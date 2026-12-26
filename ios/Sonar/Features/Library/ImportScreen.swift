@@ -21,6 +21,7 @@ final class ImportModel {
     private(set) var capped: String?
 
     @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var sourceScope: RemoteLibraryScope?
     @ObservationIgnored private let backend: any ImportBackend
 
     /// Один импорт на приложение: экран берёт его, а не заводит свой.
@@ -28,7 +29,7 @@ final class ImportModel {
 
     /// Есть что показать при входе без ссылки: идёт импорт или готов несохранённый.
     var hasLiveImport: Bool {
-        running || (state.head != nil && savedID == nil && error == nil)
+        sourceScope?.isCurrent() == true && (running || (state.head != nil && savedID == nil && error == nil))
     }
 
     init(backend: any ImportBackend = CoreImportBackend()) {
@@ -46,11 +47,23 @@ final class ImportModel {
         error = nil
         savedID = nil
         capped = nil
+        let soundCloud: Bool
+        switch PlaylistImport.target(link) {
+        case .soundCloud: soundCloud = true
+        case let .collection(ref): soundCloud = ServiceRegistry.service(of: ref) == .sc
+        default: soundCloud = false
+        }
+        guard let scope = RemoteLibraryScope.capture(soundCloud: soundCloud) else { return }
+        sourceScope = scope
         running = true
         let events = PlaylistImport.events(link, backend: backend)
         task = Task { [weak self] in
             for await event in events {
                 guard !Task.isCancelled, let self else { return }
+                guard scope.isCurrent() else {
+                    self.reset()
+                    return
+                }
                 self.apply(event)
             }
             guard !Task.isCancelled else { return }
@@ -68,6 +81,7 @@ final class ImportModel {
     /// Назад к вводу ссылки: импорт останавливается, найденное забывается.
     func reset() {
         stop()
+        sourceScope = nil
         link = ""
         state = .empty
         error = nil
@@ -96,6 +110,7 @@ final class ImportModel {
     /// Сохранить найденное смешанным плейлистом (источник — `sourceRef`, как на ПК). Нечего сохранять — nil.
     @discardableResult
     func create(name: String, in store: PlaylistStore = .shared) -> String? {
+        guard sourceScope?.isCurrent() == true else { return nil }
         if let savedID { return savedID }
         guard let head = state.head else { return nil }
         let all = PlaylistImport.importTracks(state)

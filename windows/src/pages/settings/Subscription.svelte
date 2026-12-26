@@ -55,7 +55,7 @@
 
 {#if sub.tier === 'dev'}
   <section class="dev-card" aria-label={t('Твоя подписка')}>
-    <span class="dev-mark" aria-hidden="true"><Icon name="waveform" size={20} /></span>
+    <span class="dev-mark" aria-hidden="true"><Icon name="deep" size={20} /></span>
     <div class="dev-text">
       <span class="dev-title">
         <b>{SUB_NAME}</b>

@@ -10,8 +10,8 @@ enum GestureRunner {
     static func perform(_ action: GestureAction, track: Track?, remove: (@MainActor () -> Void)? = nil) {
         let engine = PlaybackEngine.shared
         let library = LibraryStore.shared
-        // свайп сработал (смена трека, лайк, в очередь…) — лёгкий тык
-        if action != .off { Haptics.tap() }
+        // Для переключения отдельный микроотклик только после принятого шага.
+        if action != .off && action != .next && action != .previous { Haptics.tap() }
         switch action {
         case .off:
             return
@@ -28,9 +28,9 @@ enum GestureRunner {
             engine.enqueue(track, next: true)
             engine.message = "Следующим: «\(track.title)»"
         case .next:
-            engine.next()
+            return Haptics.trackStep(at: engine.pos) { engine.next() }
         case .previous:
-            engine.previous()
+            return Haptics.trackStep(at: engine.pos) { engine.previous() }
         case .delete:
             guard let remove else {
                 engine.message = "Здесь удалять нечего"

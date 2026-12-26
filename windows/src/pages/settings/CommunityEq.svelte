@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from '../../components/Icon.svelte'
   import { account } from '../../lib/account.svelte'
   import { communityEqTicket } from '../../lib/community-eq.svelte'
   import { t } from '../../lib/i18n.svelte'
@@ -9,11 +10,11 @@
   const ticket = $derived(communityEqTicket())
 </script>
 
-<section class="community-eq" aria-labelledby="community-eq-heading">
-  <h4 id="community-eq-heading">{t('Эквалайзер')}</h4>
-  {#if settingsPanel.returnToEq}
-    <button type="button" class="back" onclick={() => settingsPanel.close()}>{t('Назад к эквалайзеру')}</button>
-  {/if}
+<section class="community-eq" aria-label={t('Эквалайзер')}>
+  <button type="button" class="back" onclick={() => settingsPanel.returnToEq ? settingsPanel.close() : settingsPanel.show('community', 'community-home')}>
+    <Icon name="chevronLeft" size={16} />
+    {t(settingsPanel.returnToEq ? 'Назад к эквалайзеру' : 'Назад к сообществу')}
+  </button>
   {#if !account.signedIn}
     <p>{t('Войди в аккаунт Sonar, чтобы открыть каталог пресетов.')}</p>
   {:else if offline.on}
@@ -25,8 +26,7 @@
 
 <style>
   .community-eq { display: grid; gap: 10px; }
-  h4 { margin: 0; }
   p { margin: 0; color: var(--text-2); }
-  .back { justify-self: start; text-decoration: underline; text-underline-offset: .2em; color: var(--text-2); min-height: 32px; }
+  .back { justify-self: start; display: inline-flex; align-items: center; gap: var(--sp-1); color: var(--text-2); min-height: var(--ctl-m); }
   .back:hover { color: var(--text); }
 </style>

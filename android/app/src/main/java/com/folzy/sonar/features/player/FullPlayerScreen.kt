@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -37,6 +38,7 @@ import com.folzy.sonar.playback.PlayerController
 import com.folzy.sonar.ui.components.LocalTrackMenu
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
+import com.folzy.sonar.ui.theme.TypeScale
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -113,6 +115,7 @@ private fun LocalFullPlayerScreen(
     var quickPanel by rememberSaveable { mutableStateOf(PlayerQuickPanel.Closed) }
     val sound by player.sound.collectAsState()
     val heardRate by player.heardRate.collectAsState()
+    val room = roomControls(state.context)
     val blendRating by player.blendRating.collectAsState()
     val (blendPrefs, _) = rememberBlendPrefs()
     val blendOff = rememberBlendRemoteOff()
@@ -144,6 +147,8 @@ private fun LocalFullPlayerScreen(
         },
     ) {
         if (!lyricsOpen) PlayerLargeBackdrop(track.coverUrl, Modifier.fillMaxSize())
+        // The text screen has a real theme gradient, not cover art. Draw translucent tint over that gradient.
+        ProvidePlayerBackdrop(if (lyricsOpen) PlayerBackdropKind.Gradient else PlayerBackdropKind.Artwork) {
         Column(
             Modifier
                 .fillMaxSize()
@@ -203,8 +208,10 @@ private fun LocalFullPlayerScreen(
                     source = PlayerTimelineSource(
                         track.ref, state.durationMs, epoch = state.timelineEpoch, queuePosition = state.pos, context = state.context,
                     ),
-                    enabled = !state.isLoading,
-                    timelineCenter = if (upNext == null) null else ({
+                    enabled = !state.isLoading && room?.canSeek != false,
+                    timelineCenter = if (room?.pauseNote != null) ({
+                        Text(room.pauseNote.orEmpty(), color = Theme.textSecondary, style = TypeScale.small.style())
+                    }) else if (upNext == null) null else ({
                         PlayerQueueFooter(upNext, onOpenQueue = { showQueue = true })
                     }),
                     onSeek = { source, ms ->
@@ -220,7 +227,8 @@ private fun LocalFullPlayerScreen(
                     },
                 )
                 PlayerControls(
-                    shuffle = state.shuffle,
+                    shuffle = state.shuffle && room == null,
+                    room = room,
                     repeat = state.repeat,
                     isPlaying = state.isPlaying,
                     onShuffle = { player.setShuffle(!state.shuffle) },
@@ -232,7 +240,8 @@ private fun LocalFullPlayerScreen(
                 PlayerBottomRow(
                     lyricsOpen = lyricsOpen,
                     blendOn = !blendOff && BlendScreensLogic.isOn(blendPrefs.enabled, partyTitle, state.context),
-                    rate = SoundSheetLogic.shownRate(sound, rateDrag = null, heard = heardRate),
+                    rate = room?.room?.rate ?: SoundSheetLogic.shownRate(sound, rateDrag = null, heard = heardRate),
+                    roomSpeed = room?.speedLabel(),
                     ratingWaiting = blendRating.waiting,
                     onLyrics = { lyrics.set(!lyricsOpen) },
                     onSound = { quickPanel = PlayerQuickPanel.openSound() },
@@ -240,6 +249,7 @@ private fun LocalFullPlayerScreen(
                 )
             }
             Spacer(Modifier.height(BottomGap))
+        }
         }
     }
 

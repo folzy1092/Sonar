@@ -229,6 +229,93 @@ final class SyncBlobTests: XCTestCase {
 
     // MARK: snapshot страницами
 
+    /// Смена сессии происходит внутри ожидаемого запроса. Транспорт всё равно отдаёт ответ старой сессии.
+    private func staleSnapshot(later: Bool, status: Int) async throws {
+        let file = tempDirectory().appendingPathComponent("sync.json")
+        let adapter = MapAdapter()
+        let engine = SyncEngine(deviceId: "ios", adapters: [adapter], file: file)
+        adapter.values["mine"] = .int(1)
+        engine.scan()
+        engine.markPushed(engine.journal.rev)
+        let fetch: APIClient.Fetch = { request in
+            if later && query(request, "after") == "0" {
+                return (Data(#"{"rev":5,"changes":[{"type":"setting","key":"a","value":1,"rev":1}],"next":1,"more":true}"#.utf8), 200)
+            }
+            await MainActor.run {
+                engine.reset()
+                adapter.values = ["new": .int(7)]
+                engine.scan()
+            }
+            if status == 401 { return (Data(#"{"error":{"code":"unauthorized","message":"expired"}}"#.utf8), 401) }
+            return (Data(#"{"rev":8,"changes":[{"type":"setting","key":"old","value":2,"rev":8}],"next":8,"more":false}"#.utf8), 200)
+        }
+        let transport = HTTPSyncTransport(client: APIClient(base: apiBase, fetch: fetch))
+        do {
+            _ = try await engine.takeAll(transport)
+            XCTFail("Запоздавшая страница не должна примениться")
+        } catch is CancellationError {}
+        XCTAssertEqual(adapter.values, ["new": .int(7)])
+        XCTAssertEqual(engine.journal.pulledRev, 0)
+        XCTAssertEqual(engine.pendingOps().ops.map(\.key), ["new"])
+        let disk = try JSONDecoder().decode(SyncJournal.self, from: Data(contentsOf: file))
+        XCTAssertEqual(disk, engine.journal)
+    }
+
+    func testTakeAllRejectsFirstPageAfterSignOut() async throws {
+        try await staleSnapshot(later: false, status: 200)
+    }
+
+    func testTakeAllRejectsSecondPageWithoutRollingBackNewSession() async throws {
+        try await staleSnapshot(later: true, status: 200)
+    }
+
+    func testTakeAllOldUnauthorizedIsCancellationNotSessionEnd() async throws {
+        try await staleSnapshot(later: true, status: 401)
+    }
+
+    func testCancelledFirstSnapshotDoesNotWriteJournal() async throws {
+        let file = tempDirectory().appendingPathComponent("sync.json")
+        let adapter = MapAdapter()
+        adapter.values["mine"] = .int(7)
+        let engine = SyncEngine(deviceId: "ios", adapters: [adapter], file: file)
+        let fetch: APIClient.Fetch = { _ in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return (Data(#"{"rev":1,"changes":[]}"#.utf8), 200)
+        }
+        let transport = HTTPSyncTransport(client: APIClient(base: apiBase, fetch: fetch))
+        let task = Task { try await engine.takeAll(transport) }
+        do {
+            _ = try await task.value
+            XCTFail("Отмена не должна заменять медиатеку")
+        } catch is CancellationError {}
+        XCTAssertEqual(adapter.values, ["mine": .int(7)])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    func testIntermediateSnapshotKeepsBothCursorsOnDisk() async throws {
+        let file = tempDirectory().appendingPathComponent("sync.json")
+        let adapter = MapAdapter()
+        adapter.values["mine"] = .int(1)
+        let engine = SyncEngine(deviceId: "ios", adapters: [adapter], file: file)
+        let fetch: APIClient.Fetch = { request in
+            switch query(request, "after") {
+            case "0":
+                return (Data(#"{"rev":2,"changes":[{"type":"setting","key":"a","value":1,"rev":1}],"next":1,"more":true}"#.utf8), 200)
+            case "1":
+                return (Data(#"{"rev":5,"changes":[{"type":"setting","key":"b","value":2,"rev":4}],"next":4,"more":true}"#.utf8), 200)
+            default:
+                let disk = try JSONDecoder().decode(SyncJournal.self, from: Data(contentsOf: file))
+                XCTAssertEqual(disk.pushedRev, 0)
+                XCTAssertEqual(disk.pulledRev, 0)
+                XCTAssertEqual(disk.pendingCount, 1)
+                return (Data(#"{"rev":5,"changes":[],"more":false}"#.utf8), 200)
+            }
+        }
+        _ = try await engine.takeAll(HTTPSyncTransport(client: APIClient(base: apiBase, fetch: fetch)))
+        XCTAssertEqual(engine.journal.pulledRev, 2)
+        XCTAssertEqual(engine.journal.pendingCount, 0)
+    }
+
     func testTakeAllCollectsTwoSnapshotPages() async throws {
         let log = Log()
         let fetch: APIClient.Fetch = { request in

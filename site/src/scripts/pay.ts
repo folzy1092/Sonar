@@ -30,6 +30,7 @@ import {
   type OrderView,
   type PaymentsLive,
 } from '../lib/pay-live'
+import { ownPromo, promoBody, promosEnabled, PromoPreview, readPromoQuote } from '../lib/pay-promo'
 import { tweenNumber } from './count'
 
 interface PayStrings {
@@ -47,6 +48,7 @@ interface PayStrings {
   lower: string
   /** Подпись под тарифами, когда часть из них закрыта. */
   lockedNote: string
+  promo: { pending: string; applied: string; invalid: string; retry: string; reapply: string }
   errors: Record<string, string>
   result: {
     paid: string
@@ -57,6 +59,7 @@ interface PayStrings {
     returned: string
     support: string
     unknown: string
+    login: string
   }
   locale: string
 }
@@ -135,7 +138,9 @@ export function initPay(root: HTMLElement): void {
         : escapeHtml(strings.noUser)
     }
     const shown = nickInUrl ? sel : { ...sel, username: '' }
-    history.replaceState(history.state, '', `${location.pathname}${payQuery(shown)}${location.hash}`)
+    const query = new URLSearchParams(payQuery(shown))
+    if (order) query.set('order', order)
+    history.replaceState(history.state, '', `${location.pathname}?${query}${location.hash}`)
   }
 
   planInputs.forEach((input) =>
@@ -175,13 +180,21 @@ export function initPay(root: HTMLElement): void {
 
   initSheet(root)
   render()
-  void loadViewer().then((who) => {
-    if (!who) return
-    viewer = who
-    // выбор подменяем один раз — когда пришёл ответ и в поле свой ник; дальше выбор не трогаем (причина видна под кнопкой)
-    sel = { ...sel, plan: allowedPlan(sel.plan, ownStatus(sel.username, viewer), Date.now()) }
-    render()
-    root.dispatchEvent(new CustomEvent('pay:viewer'))
+  let viewerGeneration = 0
+  const refreshViewer = (initial: boolean): void => {
+    const generation = ++viewerGeneration
+    void loadViewer().then((who) => {
+      if (generation !== viewerGeneration) return
+      viewer = who
+      // выбор подменяем один раз — когда пришёл ответ и в поле свой ник; дальше выбор не трогаем (причина видна под кнопкой)
+      if (initial) sel = { ...sel, plan: allowedPlan(sel.plan, ownStatus(sel.username, viewer), Date.now()) }
+      render()
+      root.dispatchEvent(new CustomEvent('pay:viewer'))
+    })
+  }
+  refreshViewer(true)
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') refreshViewer(false)
   })
   void initLive(root, strings, () => sel, () => viewer, order)
 }
@@ -204,9 +217,9 @@ function show(el: HTMLElement | null, on: boolean): void {
   if (el) el.hidden = !on
 }
 
-async function getJson(url: string, init?: RequestInit): Promise<{ ok: boolean; data: unknown }> {
+async function getJson(url: string, init?: RequestInit): Promise<{ ok: boolean; status: number; data: unknown }> {
   const res = await fetch(url, { cache: 'no-store', ...init, headers: { Accept: 'application/json', ...init?.headers } })
-  return { ok: res.ok, data: await res.json().catch(() => null) }
+  return { ok: res.ok, status: res.status, data: await res.json().catch(() => null) }
 }
 
 async function initLive(
@@ -222,8 +235,11 @@ async function initLive(
     void watchOrder(root, strings, order, retry)
   }
   let live: PaymentsLive
+  let promoEnabled = false
   try {
-    live = readPayments((await getJson('/api/config')).data)
+    const config = (await getJson('/api/config')).data
+    live = readPayments(config)
+    promoEnabled = promosEnabled(config)
   } catch (err) {
     console.warn('pay: /api/config недоступен — оплата остаётся выключенной', err)
     return
@@ -236,7 +252,7 @@ async function initLive(
     const plain = el.parentElement?.querySelector<HTMLElement>('[data-free-plain]')
     if (plain) plain.hidden = true
   })
-  enableForm(root, strings, live, selection, viewer)
+  enableForm(root, strings, live, selection, viewer, promoEnabled)
 }
 
 function enableForm(
@@ -245,6 +261,7 @@ function enableForm(
   live: PaymentsLive,
   selection: () => PaySelection,
   viewer: () => AccountSession | null,
+  promoEnabled: boolean,
 ): void {
   const box = root.querySelector<HTMLElement>('[data-pay-methods]')
   const btn = root.querySelector<HTMLButtonElement>('[data-pay-btn]')
@@ -265,6 +282,98 @@ function enableForm(
 
   const current = () => radios.find((i) => i.checked)?.value ?? ''
   let busy = false
+  const promo = new PromoPreview()
+  const promoGroup = root.querySelector<HTMLElement>('[data-promo-group]')
+  const promoInput = root.querySelector<HTMLInputElement>('[data-promo-input]')
+  const apply = root.querySelector<HTMLButtonElement>('[data-promo-apply]')
+  const clear = root.querySelector<HTMLButtonElement>('[data-promo-clear]')
+  const promoStatus = root.querySelector<HTMLElement>('[data-promo-status]')
+  let promoMessage = ''
+  let promoKey = ''
+  let shownPromo = false
+  let attemptKey = ''
+  let attemptId = ''
+  let frozen: HTMLInputElement[] = []
+  function freezeForm(): void {
+    frozen = [...root.querySelectorAll<HTMLInputElement>('input')].filter((input) => !input.disabled)
+    frozen.forEach((input) => { input.disabled = true })
+  }
+  function thawForm(): void {
+    frozen.forEach((input) => { input.disabled = false })
+    frozen = []
+  }
+  const code = () => promoInput?.value.trim() ?? ''
+  const eligible = () => promoEnabled && ownPromo(selection().username, viewer()?.username ?? null)
+  const request = () => ({ ...selection(), method: ids.get(current())!, lang: strings.locale })
+  function renderPromo(): void {
+    const allowed = eligible()
+    show(promoGroup, allowed)
+    if (!allowed && promoInput) promoInput.value = ''
+    const key = allowed ? JSON.stringify([request(), code(), viewer()?.username]) : ''
+    if (promoKey !== key) {
+      promoKey = key
+      attemptKey = ''
+      attemptId = ''
+      promoMessage = ''
+      promo.update(key)
+    }
+    const quote = promo.quote
+    if (quote || shownPromo) {
+      const total = quote?.amount ?? price(findPlan(selection().plan), findPeriod(selection().period))
+      root.querySelectorAll<HTMLElement>('[data-sum-total]').forEach((el) => {
+        el.dataset.value = String(total)
+        el.textContent = rub(total)
+      })
+    }
+    shownPromo = !!quote
+    root.querySelectorAll<HTMLElement>('[data-promo-breakdown]').forEach((el) => show(el, !!quote))
+    if (quote) {
+      setText(root, '[data-promo-base]', rub(quote.list_amount))
+      setText(root, '[data-promo-discount]', '−' + rub(quote.discount))
+    }
+    if (promoStatus) {
+      const message = promo.pending ? strings.promo.pending : quote ? strings.promo.applied :
+        promoMessage || (code() ? strings.promo.reapply : '')
+      if (promoStatus.textContent !== message) promoStatus.textContent = message
+    }
+    if (apply) apply.disabled = busy || !allowed || !code() || promo.pending || ids.get(current()) === undefined || !!quote
+    if (clear) clear.disabled = busy || !code()
+    if (promoInput) promoInput.disabled = busy
+  }
+
+  async function applyPromo(): Promise<void> {
+    if (busy || !eligible() || !code() || promo.pending || promo.quote || ids.get(current()) === undefined) return
+    const generation = promo.begin()
+    const body = promoBody(request(), code())
+    promoMessage = ''
+    sync()
+    let quote: ReturnType<typeof readPromoQuote> = null
+    let message = strings.promo.invalid
+    try {
+      const { ok, data } = await getJson('/api/web/pay/promo/quote', {
+        method: 'POST', credentials: 'same-origin', body,
+        headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(10_000),
+      })
+      if (ok) quote = readPromoQuote(data)
+    } catch {
+      message = strings.promo.retry
+    }
+    if (!promo.finish(generation, quote)) return
+    promoMessage = message
+    sync()
+  }
+  apply?.addEventListener('click', () => void applyPromo())
+  promoInput?.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') { event.preventDefault(); void applyPromo() }
+  })
+  clear?.addEventListener('click', () => {
+    if (busy || !promoInput) return
+    promoInput.value = ''
+    promo.invalidate()
+    promoMessage = ''
+    sync()
+    promoInput.focus()
+  })
   const reasonOf = (): BlockReason | null => {
     const sel = selection()
     return blockReason({ username: sel.username, agreed: !!agree?.checked, plan: sel.plan, viewer: viewer(), now: Date.now() })
@@ -275,12 +384,13 @@ function enableForm(
     return strings.lower.replace('{plan}', findPlan(r.plan).name).replace('{date}', dayLabel(r.until, strings.locale as Lang))
   }
   const sync = () => {
+    renderPromo()
     if (methodRow) methodRow.textContent = strings.methods[current()] ?? ''
     const method = ids.get(current())
     const reason = reasonOf()
-    if (btn) btn.disabled = busy || reason !== null || method === undefined
+    if (btn) btn.disabled = busy || reason !== null || method === undefined || (!!code() && !promo.quote)
     // причина видна под кнопкой (на телефоне title не показывается); во время отправки её нет
-    const text = busy || !reason ? '' : reasonText(reason)
+    const text = busy ? '' : reason ? reasonText(reason) : code() && !promo.quote ? strings.promo.reapply : ''
     // строка всегда в DOM, текст пишем только при смене: читалка не повторяет его на каждую букву ника
     if (reasonEl && reasonEl.textContent !== text) reasonEl.textContent = text
   }
@@ -289,27 +399,62 @@ function enableForm(
   root.addEventListener('input', sync)
   root.addEventListener('change', sync)
   root.addEventListener('pay:viewer', sync)
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && !busy) {
+      promo.invalidate()
+      sync()
+    }
+  })
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) {
+      busy = false
+      thawForm()
+      promo.invalidate()
+      if (btnText) btnText.textContent = strings.go
+      sync()
+    }
+  })
   sync()
 
   btn?.addEventListener('click', async () => {
     const sel = selection()
     const method = ids.get(current())
-    if (busy || reasonOf() !== null || method === undefined) return
+    if (busy || reasonOf() !== null || method === undefined || (!!code() && !promo.quote)) return
+    const quote = promo.quote
+    const promoCode = code()
     busy = true
+    if (quote) freezeForm()
     show(error, false)
     if (btnText) btnText.textContent = strings.going
     sync()
     const lang = strings.locale
-    const body = orderBody({ username: sel.username, plan: sel.plan, period: sel.period, method, lang })
+    const req = { username: sel.username, plan: sel.plan, period: sel.period, method, lang }
     try {
-      const { ok, data } = await getJson('/api/pay/orders', { method: 'POST', body, headers: { 'Content-Type': 'application/json' } })
+      let body = orderBody(req)
+      if (quote) {
+        const base = promoBody(req, promoCode, quote)
+        if (base !== attemptKey) {
+          attemptKey = base
+          attemptId = quote.request_id ?? crypto.randomUUID()
+        }
+        body = JSON.stringify({ ...JSON.parse(base), request_id: attemptId })
+      }
+      const { ok, status, data } = await getJson(quote ? '/api/web/pay/promo/orders' : '/api/pay/orders', { method: 'POST', credentials: 'same-origin', body, headers: { 'Content-Type': 'application/json' } })
       const url = ok && data && typeof data === 'object' ? (data as { url?: unknown }).url : null
       if (typeof url === 'string' && url.startsWith('https://')) {
         location.assign(url)
         return
       }
       const code = (data as { error?: { code?: string } } | null)?.error?.code ?? ''
-      fail(strings.errors[code] ?? strings.errors.generic)
+      // An unknown provider result may already have reserved a code. Keep the
+      // confirmed quote and attempt ID on transport/5xx/pending errors so the
+      // next click repeats the same request instead of creating another invoice.
+      const uncertain = status >= 500 || code === 'promo_pending' || ok
+      if (quote && !uncertain) {
+        promo.invalidate()
+        promoMessage = strings.promo.reapply
+      }
+      fail(strings.errors[code] ?? (quote && !uncertain ? strings.promo.invalid : strings.errors.generic))
     } catch (err) {
       console.warn('pay: заказ не создан', err)
       fail(strings.errors.generic)
@@ -318,6 +463,7 @@ function enableForm(
 
   function fail(text: string): void {
     busy = false
+    thawForm()
     if (error) error.textContent = text
     show(error, true)
     if (btnText) btnText.textContent = strings.go
@@ -348,12 +494,23 @@ async function watchOrder(root: HTMLElement, strings: PayStrings, order: string,
   show(retry, false)
   showResult(box, 'pending', strings.result.pending)
   try {
+    let needsLogin = false
     const view = await pollOrder(async () => {
-      const { ok, data } = await getJson(`/api/pay/orders/${encodeURIComponent(order)}`, {
-        signal: AbortSignal.timeout(10_000),
+      const { ok, status, data } = await getJson(`/api/pay/orders/${encodeURIComponent(order)}`, {
+        signal: AbortSignal.timeout(10_000), credentials: 'same-origin',
       })
+      if (!ok && (status === 401 || status === 403 || status === 404)) {
+        needsLogin = true
+        // Stop polling; don't disclose an order's status without a session.
+        return { state: 'support', username: '', until: null }
+      }
       return ok ? readOrder(data) : null
     })
+    if (needsLogin) {
+      showResult(box, 'support', strings.result.login)
+      show(retry, true)
+      return
+    }
     if (view && view.state !== 'pending') {
       showResult(box, view.state, resultText(strings, view).replace('{order}', order))
       return

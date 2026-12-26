@@ -1,6 +1,14 @@
 // Испанский словарь (auth): вход в аккаунт Sonar на ПК, «Аккаунт → Вход», ошибки сервера.
 // Ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  "Не удалось проверить сертификат сервера Sonar. Проверь дату и время на устройстве.": "No se pudo verificar el certificado del servidor de Sonar. Comprueba la fecha y la hora del dispositivo.",
+  "Не удалось связаться с сервером Sonar. Проверь подключение к интернету или попробуй другую сеть.": "No se pudo conectar con Sonar. Comprueba tu conexión a internet o prueba con otra red.",
+  "Проверочный сайт доступен, но с Sonar связи нет. Попробуй другую сеть или VPN. Если VPN уже включен, проверь, не направляет ли он домены .ru напрямую.": "El sitio de prueba responde, pero Sonar no. Prueba con otra red o una VPN. Si ya usas una VPN, comprueba si los dominios .ru quedan excluidos.",
+  "Проверочный сайт доступен, но с Sonar связи нет. Попробуй другую сеть или проверь настройки VPN.": "El sitio de prueba responde, pero Sonar no. Prueba con otra red o revisa tu VPN.",
+  "Sonar доступен с этого устройства.": "Se puede acceder a Sonar desde este dispositivo.",
+  "Сервер Sonar ответил с ошибкой. Попробуй позже.": "El servidor de Sonar devolvió un error. Inténtalo más tarde.",
+  "Не удалось выполнить запрос к Sonar. Попробуй еще раз.": "No se pudo completar la solicitud a Sonar. Inténtalo de nuevo.",
+  "Не удалось проверить доступ к бете. Попробуй позже.": "No se pudo comprobar el acceso a la beta. Inténtalo más tarde.",
   "Войти или создать аккаунт": "Inicia sesión o crea una cuenta",
   "Войди в Sonar": "Inicia sesión en Sonar",
   "Аккаунт хранит лайки, плейлисты и настройки и переносит их на телефон и другие компьютеры.": "Tu cuenta guarda los me gusta, listas y ajustes y los lleva a tu teléfono y otros ordenadores.",

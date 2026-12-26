@@ -93,7 +93,7 @@ struct WaveOptionsRows: View {
             Button {
                 settings.set(key, .string(value))
             } label: {
-                Text((key == MixOptions.language ? (value == "en" ? "🇺🇸 " : value == "ru" ? "🇷🇺 " : "") : "") + t(label))
+                Text(t(label))
                     .foregroundStyle(Theme.text)
                     .font(.subheadline)
                     .multilineTextAlignment(.leading)

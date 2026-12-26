@@ -27,12 +27,12 @@ object CommunityLogic {
     /** «Показать до 50» — только когда список полный (десять строк пришло) и ещё не раскрывали. */
     fun canShowMore(itemCount: Int, more: Boolean): Boolean = itemCount >= CommunityCore.TOP && !more
 
-    /** Строка группового чата в списке: «Ты: привет», «Аня: 🎵 Трек», «Пока пусто». */
+    /** Строка группового чата в списке: «Ты: привет», «Аня: Трек», «Пока пусто». */
     fun groupPreview(chat: GroupChat, messages: List<DMMessage>, me: String, nameOf: (String) -> String): String {
         val last = messages.lastOrNull { it.threadId == GroupsCore.thread(chat.id) } ?: chat.last ?: return t("Пока пусто")
         if (last.deleted) return t("Сообщение удалено")
         val who = if (last.from == me) t("Ты") else nameOf(last.from)
-        val what = last.text.ifEmpty { "🎵 " + t("Трек") }
+        val what = last.text.ifEmpty { t("Трек") }
         return "$who: $what"
     }
 

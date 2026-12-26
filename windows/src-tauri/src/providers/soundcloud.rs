@@ -124,8 +124,16 @@ impl SoundCloud<'_> {
   }
 
   pub async fn user_albums(&self, id: &str) -> Result<Vec<Album>> {
+    self.albums_for(id, album_from_json).await
+  }
+
+  pub async fn released_albums(&self, id: &str) -> Result<Vec<Album>> {
+    self.albums_for(id, released_album).await
+  }
+
+  async fn albums_for(&self, id: &str, parse: fn(&Value) -> Option<Album>) -> Result<Vec<Album>> {
     let v = self.get(&format!("{API}/users/{id}/albums"), &[("limit", "30")]).await?;
-    Ok(v["collection"].as_array().map(|a| a.iter().filter_map(album_from_json).collect()).unwrap_or_default())
+    Ok(v["collection"].as_array().map(|a| a.iter().filter_map(parse).collect()).unwrap_or_default())
   }
 
   /// Репосты пользователя (как вкладка «Reposts» в профиле SoundCloud) — сырой JSON треков, новые первыми.
@@ -225,8 +233,14 @@ impl SoundCloud<'_> {
   /// JSON трека → ссылка на поток (вариант выбирает `pick_transcoding`).
   pub async fn stream(&self, track: &Value) -> Result<Source> {
     let t = pick_transcoding(track).ok_or_else(|| super::unplayable::unavailable("SoundCloud: у трека нет доступного потока"))?;
+    if self.creds.oauth_token.is_none() && track["policy"] == "SNIP" && t["snipped"].as_bool() != Some(true) {
+      return Err(super::unplayable::Unplayable::new(super::unplayable::Reason::Preview, "SoundCloud: доступен только отрывок").into());
+    }
     let url = t["url"].as_str().ok_or_else(|| anyhow!("SoundCloud: пустая ссылка потока"))?;
     let auth = track["track_authorization"].as_str().unwrap_or("");
+    if self.creds.oauth_token.is_none() && !public_stream_authority(url, auth) {
+      return Err(super::unplayable::unavailable("SoundCloud: поток недоступен без входа"));
+    }
     let data = self.get(url, &[("track_authorization", auth)]).await?;
     let link = data["url"].as_str().ok_or_else(|| anyhow!("SoundCloud: поток без ссылки"))?.to_owned();
     let quality = quality_label(t);
@@ -321,6 +335,33 @@ pub fn pick_transcoding(track: &Value) -> Option<&Value> {
   list.iter().filter_map(|t| score(t).map(|s| (s, t))).max_by_key(|(s, _)| *s).map(|(_, t)| t)
 }
 
+pub fn catalog_metadata(track: &Value) -> Value {
+  // Retain only fields used to match exact catalog entries and determine snippet policy.
+  let formats = track["media"]["transcodings"].as_array().into_iter().flatten().map(|t|
+    serde_json::json!({"format": {"protocol": t["format"]["protocol"], "mime_type": t["format"]["mime_type"]},
+      "preset": t["preset"], "snipped": t["snipped"]})).collect::<Vec<_>>();
+  serde_json::json!({"id": track["id"], "title": track["title"],
+    "user": {"username": track["user"]["username"]},
+    "publisher_metadata": {"artist": track["publisher_metadata"]["artist"]},
+    "duration": track["duration"], "full_duration": track["full_duration"],
+    "policy": track["policy"], "sharing": track["sharing"], "streamable": track["streamable"],
+    "media": {"transcodings": formats}})
+}
+
+pub fn public_stream_authority(url: &str, authorization: &str) -> bool {
+  !authorization.trim().is_empty() && url::Url::parse(url).ok().is_some_and(|u|
+    u.scheme() == "https" && u.host_str() == Some("api-v2.soundcloud.com")
+      && u.username().is_empty() && u.password().is_none() && u.port().is_none())
+}
+
+/// Anonymous playback only trusts explicit public policy and fresh metadata from
+/// the anonymous request; absence of a field is not evidence of permission.
+pub fn public_playback_metadata(track: &Value) -> bool {
+  track["sharing"] == "public"
+    && matches!(track["policy"].as_str(), Some("ALLOW" | "SNIP"))
+    && track["streamable"].as_bool() == Some(true)
+}
+
 /// Играть можно только отрывок: `policy: SNIP` (без Go+) или лучший вариант потока — обрезанный.
 pub fn is_snippet(track: &Value) -> bool {
   track["policy"] == "SNIP" || pick_transcoding(track).is_some_and(|t| t["snipped"].as_bool() == Some(true))
@@ -380,6 +421,12 @@ pub fn artist_from_json(u: &Value) -> Option<Artist> {
 /// Обложка плейлиста: своя, иначе первого трека.
 fn playlist_cover(p: &Value) -> Option<String> {
   p["artwork_url"].as_str().or(p["tracks"][0]["artwork_url"].as_str()).map(big_artwork)
+}
+
+// На Главной нужна именно дата релиза. В каталоге по-прежнему допустима дата публикации.
+fn released_album(p: &Value) -> Option<Album> {
+  p["release_date"].as_str()?.get(..10)?;
+  album_from_json(p)
 }
 
 /// Альбом SoundCloud — это плейлист с `set_type` album/ep; ref `scalb:<id>`.
@@ -462,6 +509,39 @@ mod tests {
     let e = sc_err(&format!("http://127.0.0.1:{port}/search/tracks")).await;
     assert!(!e.contains(SECRET), "{e}");
     assert!(!e.contains("client_id"), "{e}");
+  }
+
+  #[test]
+  fn anonymous_stream_requires_fresh_authorization_and_provider_https() {
+    assert!(public_stream_authority("https://api-v2.soundcloud.com/media/fixture", "fixture"));
+    for url in ["http://api-v2.soundcloud.com/media/fixture", "https://api-v2.soundcloud.com.evil.invalid/media",
+      "https://name@api-v2.soundcloud.com/media", "https://api-v2.soundcloud.com:444/media"] {
+      assert!(!public_stream_authority(url, "fixture"));
+    }
+    assert!(!public_stream_authority("https://api-v2.soundcloud.com/media", ""));
+  }
+
+  #[test]
+  fn anonymous_metadata_requires_explicit_public_access() {
+    let make = |sharing: &str, policy: &str, streamable: bool| json!({"sharing":sharing,"policy":policy,"streamable":streamable});
+    assert!(public_playback_metadata(&make("public", "ALLOW", true)));
+    assert!(public_playback_metadata(&make("public", "SNIP", true)));
+    assert!(!public_playback_metadata(&make("private", "ALLOW", true)));
+    assert!(!public_playback_metadata(&make("public", "BLOCK", true)));
+    assert!(!public_playback_metadata(&make("public", "ALLOW", false)));
+    assert!(!public_playback_metadata(&json!({"policy":"ALLOW"})));
+    assert!(!public_playback_metadata(&json!({"sharing":"public","policy":"ALLOW"})));
+  }
+
+  #[test]
+  fn catalog_cache_does_not_store_stream_authority() {
+    let data = json!({"id": 123, "title": "fixture", "track_authorization": "secret", "policy": "SNIP",
+      "media": {"transcodings": [{"url": "fixture-signed", "snipped": true, "format":{"protocol":"progressive","mime_type":"audio/mpeg"}}]}});
+    let cached = catalog_metadata(&data);
+    assert!(cached.get("track_authorization").is_none());
+    assert!(cached["media"]["transcodings"][0].get("url").is_none());
+    assert!(is_snippet(&cached));
+    assert_eq!(cached["id"], 123);
   }
 
   #[test]
@@ -556,6 +636,15 @@ mod tests {
       assert!(text.starts_with("#EXTM3U"));
       println!("{}", &text[..text.len().min(1500)]);
     }
+  }
+
+  #[test]
+  fn home_release_never_uses_upload_date() {
+    let mut item = json!({"id": 77, "title": "GTA 666 GOLDEN EDITION", "created_at":"2026-12-21", "published_at":"2026-12-20"});
+    assert!(released_album(&item).is_none());
+    assert_eq!(album_from_json(&item).unwrap().released.as_deref(), Some("2026-12-20"));
+    item["release_date"] = json!("2026-11-27T00:00:00Z");
+    assert_eq!(released_album(&item).unwrap().released.as_deref(), Some("2026-11-27"));
   }
 
   #[test]

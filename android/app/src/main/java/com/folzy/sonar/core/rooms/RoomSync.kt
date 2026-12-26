@@ -42,9 +42,9 @@ object RoomSync {
     fun serverTime(localNow: Long, clock: ClockEstimate?): Long = localNow + (clock?.offset ?: 0)
 
     /** Что сделать слушателю; `drift` > 0 — мы отстаём, < 0 — убежали вперёд. */
-    fun action(playing: Boolean, anchor: RoomAnchor, localPosition: Long, serverNow: Long): SyncAction {
+    fun action(playing: Boolean, anchor: RoomAnchor, localPosition: Long, serverNow: Long, speedHundredths: Int = 100): SyncAction {
         if (playing && anchor.serverTs > serverNow) return SyncAction.Wait(startIn = anchor.serverTs - serverNow)
-        val target = RoomCore.anchorPosition(playing = playing, anchor = anchor, serverNow = serverNow)
+        val target = RoomCore.anchorPosition(playing, anchor, serverNow, speedHundredths)
         val drift = target - localPosition
         if (abs(drift) < OK_MS) return SyncAction.None(drift = drift)
         if (!playing || abs(drift) > NUDGE_MAX_MS) return SyncAction.Seek(position = target, drift = drift)
@@ -52,7 +52,7 @@ object RoomSync {
     }
 
     fun action(room: Room, localPosition: Long, serverNow: Long): SyncAction =
-        action(playing = room.playing, anchor = room.anchor, localPosition = localPosition, serverNow = serverNow)
+        action(room.playing, room.anchor, localPosition, serverNow, room.speedHundredths)
 
     /** За сколько мс подстройка скоростью закроет расхождение. */
     fun nudgeDuration(drift: Long, rate: Double = RATE): Long =

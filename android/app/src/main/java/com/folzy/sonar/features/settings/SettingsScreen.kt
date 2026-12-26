@@ -1,5 +1,7 @@
 package com.folzy.sonar.features.settings
 
+import com.folzy.sonar.core.share.LocalSettings
+
 import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,6 +36,10 @@ import com.folzy.sonar.features.player.EqualizerLogic
 import com.folzy.sonar.features.player.EqualizerSheet
 import com.folzy.sonar.features.player.EqualizerUserPresets
 import com.folzy.sonar.features.player.SleepButtonSetting
+import com.folzy.sonar.features.player.PlayerMaterial
+import com.folzy.sonar.features.player.PlayerSurfacePreferences
+import com.folzy.sonar.features.player.PlayerSurfaceSpec
+import com.folzy.sonar.features.player.blend.BlendSliderRow
 import com.folzy.sonar.features.player.blend.TransitionSection
 import com.folzy.sonar.playback.RestoreMode
 import com.folzy.sonar.playback.SharedPrefsSoundStore
@@ -139,6 +145,8 @@ fun SettingsScreen(
                 )
                 RowDivider()
                 RestoreModeRow()
+                RowDivider()
+                PlayerMaterialRow()
             }
         }
         item { NetworkSection() }
@@ -160,12 +168,37 @@ fun SettingsScreen(
     if (showCommunityEq) CommunityEqScreen(onDismiss = { showCommunityEq = false })
 }
 
+@Composable
+private fun PlayerMaterialRow() {
+    val context = LocalContext.current
+    val settings = PlayerSurfacePreferences.observe()
+    InfoRow(R.drawable.ic_palette, t("Материал плеера"),
+        when {
+            !settings.showsOpacity -> null
+            android.os.Build.VERSION.SDK_INT < PlayerSurfaceSpec.GLASS_MIN_SDK ->
+                t("На этой версии Android стекло остается прозрачным, без размытия обложки. Контраст защищен.")
+            else -> t("Стекло размывает фон обложки или пропускает настоящий фон с защитой контраста. Очередь остается матовой.")
+        })
+    Segments(
+        options = listOf(PlayerMaterial.Matte to t("Матовый"), PlayerMaterial.Glass to t("Стекло")),
+        selected = settings.material,
+        onSelect = { PlayerSurfacePreferences.setMaterial(context, it) },
+    )
+    if (settings.showsOpacity) {
+        val stops = PlayerSurfaceSpec.OPACITY_STOPS
+        BlendSliderRow(t("Непрозрачность"), null, settings.opacityIndex,
+            stops.indices, settings.opacity.toString() + "%",
+            onChange = { PlayerSurfacePreferences.setOpacity(context, stops[it]) })
+    }
+}
+
 /** «При запуске» (`general.restore`): что вернуть при открытии — ничего, трек или очередь; как «Очередь» → «При запуске» на ПК. */
 @Composable
 private fun RestoreModeRow() {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
-    var mode by remember { mutableStateOf(RestoreMode.read(prefs)) }
+    val local by LocalSettings.values.collectAsState()
+    var mode by remember(local) { mutableStateOf(RestoreMode.read(prefs)) }
     InfoRow(R.drawable.ic_queue, t("При запуске"), t("Что вернуть при открытии приложения"))
     Segments(
         options = listOf(

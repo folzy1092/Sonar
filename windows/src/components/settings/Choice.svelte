@@ -46,6 +46,7 @@
         onclick={() => onchange?.(o.id)}
         title={o.soon ? t('{label}: скоро', { label: o.label }) : o.label}
         aria-label={o.label}
+        aria-pressed={value === o.id}
       >
         {#if o.flag}<Flag lang={o.flag} size={18} />{:else if o.svg}<span class="svg" aria-hidden="true">{@html o.svg}</span>{:else if o.icon}<Icon name={o.icon} size={15} />{/if}
         {#if !icons}<span>{o.label}{#if o.sub}<i>{o.sub}</i>{/if}</span>{/if}

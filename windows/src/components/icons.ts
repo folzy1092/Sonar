@@ -1,5 +1,8 @@
 // Иконки Tabler (tabler.io/icons, MIT): контуры path, viewBox 24×24, stroke 2.
+import { SONAR_DEEP_PATHS } from '../../../shared/sonar-deep-mark'
+
 export const icons = {
+  deep: SONAR_DEEP_PATHS,
   home: ['M5 12l-2 0l9 -9l9 9l-2 0', 'M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2v-7', 'M9 21v-6a2 2 0 0 1 2 -2h2a2 2 0 0 1 2 2v6'],
   search: ['M10 10m-7 0a7 7 0 1 0 14 0a7 7 0 1 0 -14 0', 'M21 21l-6 -6'],
   library: ['M5 4h4l3 3h7a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2'],
@@ -122,6 +125,7 @@ export const icons = {
   // «Свежее» в Sonar Mix — рисуется MingCute `leaf` (mingcute.ts), здесь — запасной контур листа Tabler
   fresh: ['M5 21c.5 -4.5 2.5 -8 7 -10', 'M9 18c6.218 0 10.5 -3.288 11 -12v-2h-4.014c-9 0 -11.986 4 -12 9c0 1 0 3 2 5h3z'],
   // веб-сессия сайта в списке устройств — рисует MingCute `globe` (mingcute.ts), здесь — запасной контур Tabler
+  externalLink: ['M15 5h4v4', 'M11 13l8 -8', 'M19 13v5a2 2 0 0 1 -2 2h-11a2 2 0 0 1 -2 -2v-11a2 2 0 0 1 2 -2h5'],
   browser: ['M3 12a9 9 0 1 0 18 0a9 9 0 0 0 -18 0', 'M3.6 9h16.8', 'M3.6 15h16.8', 'M11.5 3a17 17 0 0 0 0 18', 'M12.5 3a17 17 0 0 1 0 18'],
 } as const
 

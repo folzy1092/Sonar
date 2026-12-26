@@ -195,6 +195,34 @@ def test_status_in_group_is_public_view_without_owner_details():
     assert "Хранилище" in private.html
 
 
+def test_public_status_route_distinguishes_server_checks_from_client_connectivity():
+    from sonar.status import DOWN, OK, Item
+
+    class Samples(StatusStub):
+        samples = {}
+
+        async def current(self, max_age_s):
+            return self.samples
+
+        def never_ok(self):
+            return {k for k, item in self.samples.items() if item.state != OK}
+
+    st = Samples()
+    c = status_ctx(st)
+
+    def shown(**samples):
+        st.samples = {k: Item(k, value) for k, value in samples.items()}
+        return asyncio.run(H.status_screen(c, 5, group=True)).html
+
+    assert "Нет данных о состоянии Sonar" in shown()
+    assert "VPN" in shown(main=OK, bot=OK)
+    down = shown(main=DOWN, bot=OK)
+    assert "Сбой: Основной" in down and "VPN" not in down
+    for sample in (dict(main=OK, bot=DOWN), dict(main=OK, bot=OK, soundcloud=DOWN)):
+        partial = shown(**sample)
+        assert "с перебоями" in partial and "VPN" not in partial
+
+
 def test_second_status_in_same_group_within_45s_is_ignored(monkeypatch):
     H._status_group_last.clear()
     now = [1000.0]

@@ -1,11 +1,5 @@
-//! Значок приложения (`appearance.app_icon`, Интерфейс → Вид → «Значок приложения», решение владельца
-//! 2026-11-24): основной — «Стекло», остальные на выбор. Меняется на лету: малый значок окна и значок в
-//! трее — средствами Tauri, большой значок окна (панель задач, Alt+Tab) — сообщением `WM_SETICON`, потому
-//! что `Window::set_icon` ставит только малый (tao `set_window_icon`).
-//!
-//! Ярлыки и сам exe остаются с основным значком: его Windows берёт из ресурса exe, при запущенном Sonar
-//! этого не поменять; закреплённая на панели задач кнопка тоже. Файлы — `icons/app/<id>-64|32.png`
-//! (`brand/app-icons/build.mjs`); список id — `lib/app-icons.ts` (оба сверяют тесты).
+//! Фиксированный значок Windows — «Подушка». Старые настройки принимаются для совместимости, но
+//! не меняют окно, панель задач или трей. Файлы variants сохранены для старых профилей.
 
 use tauri::image::Image;
 use tauri::{AppHandle, Manager};
@@ -13,7 +7,7 @@ use tauri::{AppHandle, Manager};
 /// Ключ настройки.
 pub const KEY: &str = "appearance.app_icon";
 /// Основной значок: тот, что вшит в exe.
-pub const DEFAULT: &str = "glass";
+pub const DEFAULT: &str = "puff";
 
 /// id, значок 64 px (большой значок окна), значок 32 px (заголовок и трей).
 type Entry = (&'static str, &'static [u8], &'static [u8]);
@@ -45,12 +39,12 @@ const ICONS: &[Entry] = &[
 
 /// Значок по id; незнакомый (настройка из другой сборки) — основной.
 fn find(id: &str) -> &'static Entry {
-  ICONS.iter().find(|i| i.0 == id).unwrap_or(&ICONS[0])
+  ICONS.iter().find(|i| i.0 == id).unwrap_or_else(|| ICONS.iter().find(|i| i.0 == DEFAULT).expect("fixed icon"))
 }
 
 /// Поставить значок всем окнам и в трей (из потока команды — она идёт в главном потоке).
-pub fn apply(app: &AppHandle, id: &str) {
-  let (name, big, small) = find(id);
+pub fn apply(app: &AppHandle, _id: &str) {
+  let (name, big, small) = find(DEFAULT);
   let (Ok(big), Ok(small)) = (Image::from_bytes(big), Image::from_bytes(small)) else {
     eprintln!("значок приложения «{name}»: файл не читается");
     return;
@@ -71,11 +65,9 @@ pub fn apply(app: &AppHandle, id: &str) {
   }
 }
 
-/// Значок из сохранённой настройки при запуске: основной уже в exe, трогаем только другой.
-pub fn apply_saved(app: &AppHandle, saved: Option<&serde_json::Value>) {
-  if let Some(id) = saved.and_then(|v| v.as_str()).filter(|id| *id != DEFAULT) {
-    apply(app, id);
-  }
+/// При запуске всегда применяем Подушку, независимо от старой настройки.
+pub fn apply_saved(app: &AppHandle, _saved: Option<&serde_json::Value>) {
+  apply(app, DEFAULT);
 }
 
 #[cfg(windows)]
@@ -135,8 +127,8 @@ mod tests {
   use super::*;
 
   #[test]
-  fn primary_is_first() {
-    assert_eq!(ICONS[0].0, DEFAULT);
+  fn fixed_default_is_puff() {
+    assert_eq!(DEFAULT, "puff");
     assert_eq!(find("нет-такого").0, DEFAULT);
   }
 

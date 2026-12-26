@@ -18,13 +18,19 @@ struct TrackMatch: Sendable {
 
     static let versionWords: Set<String> = [
         "remix", "rmx", "live", "acoustic", "sped", "speed", "slowed", "reverb", "nightcore", "instrumental", "karaoke",
-        "cover", "edit", "mix", "version", "demo", "ремикс", "акустика",
+        "cover", "edit", "mix", "version", "demo", "ремикс", "лайв", "акустика", "акустическая",
     ]
     static let word = Pattern(#"[\p{L}\p{N}]+"#)
     static let artistSplit = Pattern(#"(?i)\s*,\s*|\s+(?:&|feat\.?|ft\.?|x|\+|×|и|and|with|w/)\s+"#)
 
     static func versions(_ s: String) -> Set<String> {
-        Set(word.findAll(s.lowercased())).intersection(versionWords)
+        Set(word.findAll(s.lowercased()).map { token in
+            switch token {
+            case "spedup": "sped"
+            case "speedup": "speed"
+            default: token
+            }
+        }).intersection(versionWords)
     }
 
     static func artistNames(_ s: String) -> [String] {
@@ -110,6 +116,16 @@ struct TrackMatch: Sendable {
         let wanted = Set(artists.flatMap(Self.artistNames))
         let theirs = Set(names.filter { !$0.isEmpty })
         guard !theirs.isDisjoint(with: wanted), Self.versions(candidate.title) == versions else { return nil }
+        foundTitles.removeAll { $0.isEmpty }
+        // У двух ремиксов может отличаться всего пара букв в имени автора.
+        // Если очистка сняла весь блок с пометкой ремикса, одного названия оригинала недостаточно.
+        let remix = ["remix", "rmx", "ремикс"]
+        if !versions.isDisjoint(with: remix) {
+            let exact = foundTitles.contains { found in
+                remix.contains { found.contains($0) } && titles.contains { TrackText.norm($0) == found }
+            }
+            return exact ? 1 : nil
+        }
         let score = titles.flatMap { title in foundTitles.map { TrackText.similarity(TrackText.norm(title), $0) } }.max() ?? 0
         return score >= Self.minTitle ? score : nil
     }

@@ -399,3 +399,213 @@ def test_stale_status_updates_during_notification_failure_with_retry_and_dedup(c
         assert reports == ["stale", "stale"]  # доставленный статус больше не шлём
 
     asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("listing", ["absent", "unavailable", "unreadable"])
+def test_successful_copy_missing_from_remote_listing_is_not_reported_saved(con, tmp_path, monkeypatch, listing):
+    from sonar.backup_store import BackupStore
+    events, notices = [], []
+
+    def store_run(self, *args, error):
+        events.append(args[0])
+        if args[0] == "copyto":
+            return b""
+        assert args[0] == "lsf"
+        if listing == "unavailable":
+            raise BackupStoreError("simulated list failure")
+        return b"" if listing == "absent" else b"\xff"
+
+    def fake_archive(db_path, data_dir, output, recipients):
+        output.write_bytes(b"fixture only")
+        return _ok_result().metadata
+
+    async def notify(state, message):
+        notices.append(state)
+
+    monkeypatch.setattr(BackupStore, "_run", store_run)
+    monkeypatch.setattr(backup_jobs, "create_archive", fake_archive)
+    asyncio.run(_run_loop(con, _loop_settings(tmp_path), notify, duration=.15))
+    assert notices == ["upload_failed"]
+    assert kv_get(con, backup_jobs.LAST) is None
+    assert float(kv_get(con, backup_jobs.RETRY_AT)) > time.time()
+    assert events == ["copyto", "lsf"]
+
+
+def test_existing_generic_incident_gets_one_detailed_notice_then_no_repeat(con, tmp_path, monkeypatch, caplog):
+    import subprocess
+    notices = []
+    calls = []
+
+    def fake_archive(db_path, data_dir, output, recipients):
+        output.write_bytes(b"fixture only")
+        return _ok_result().metadata
+
+    def fail(cmd, **kwargs):
+        calls.append(cmd)
+        raise subprocess.CalledProcessError(1, cmd, stderr=b"HTTP status 401 token=secret")
+
+    async def notify(state, message):
+        notices.append((state, message))
+
+    monkeypatch.setattr(backup_jobs, "create_archive", fake_archive)
+    monkeypatch.setattr(subprocess, "run", fail)
+    # A prior version already delivered the generic upload_failed state.
+    kv_set(con, backup_jobs.CURRENT_STATE, "upload_failed")
+    kv_set(con, backup_jobs.STATE, "upload_failed")
+    kv_set(con, backup_jobs.FAILURES, "1")
+    kv_set(con, backup_jobs.RETRY_AT, str(time.time() + 3600))
+    settings = _loop_settings(tmp_path)
+
+    asyncio.run(_run_loop(con, settings, notify, duration=.15))
+    assert not calls and not notices  # startup cannot manufacture a new upload
+    kv_set(con, backup_jobs.RETRY_AT, "0")  # simulate next scheduled attempt
+    asyncio.run(_run_loop(con, settings, notify, duration=.15))
+    assert len(calls) == 1 and len(notices) == 1
+    assert notices[0][0] == "upload_failed"
+    assert "отправка" in notices[0][1] and "авторизацию" in notices[0][1]
+    assert "secret" not in notices[0][1] + caplog.text
+    assert kv_get(con, backup_jobs.DETAIL_NOTIFIED) == "1"
+    assert kv_get(con, backup_jobs.LAST) is None
+    assert kv_get(con, backup_jobs.FAILURES) == "2"
+    assert 3590 < float(kv_get(con, backup_jobs.RETRY_AT)) - time.time() <= 3600
+    kv_set(con, backup_jobs.RETRY_AT, "0")
+    asyncio.run(_run_loop(con, settings, notify, duration=.15))
+    assert len(calls) == 2 and len(notices) == 1
+    assert kv_get(con, backup_jobs.FAILURES) == "3"
+    assert 14390 < float(kv_get(con, backup_jobs.RETRY_AT)) - time.time() <= 14400
+    assert caplog.text.count("отклонило авторизацию") >= 2
+
+
+def test_invalid_remote_is_reported_as_config_before_archive(con, tmp_path, monkeypatch):
+    notices = []
+    monkeypatch.setattr(backup_jobs, "create_archive", lambda *a, **k: pytest.fail("invalid config reached archive"))
+
+    async def notify(state, message):
+        notices.append((state, message))
+
+    settings = Settings(data_dir=tmp_path, backup_remote="secret-invalid", backup_recipients=("fixture",))
+    asyncio.run(_run_loop(con, settings, notify, duration=.15))
+    assert notices[0][0] == "upload_failed"
+    assert "настройка" in notices[0][1]
+    assert "SONAR_BACKUP_REMOTE" in notices[0][1]
+    assert "secret" not in notices[0][1]
+    assert kv_get(con, backup_jobs.LAST) is None
+
+
+def test_listing_failure_keeps_precise_stage_and_cannot_update_last(con, tmp_path, monkeypatch):
+    import subprocess
+    notices = []
+    calls = []
+
+    def fake_archive(db_path, data_dir, output, recipients):
+        output.write_bytes(b"fixture only")
+        return _ok_result().metadata
+
+    def run(cmd, **kwargs):
+        if "copyto" in cmd:
+            calls.append("copyto")
+            return subprocess.CompletedProcess(cmd, 0, stdout=b"")
+        assert "lsf" in cmd
+        calls.append("lsf")
+        raise subprocess.CalledProcessError(1, cmd, stderr=b"HTTP status 403 secret")
+
+    async def notify(state, message):
+        notices.append((state, message))
+
+    monkeypatch.setattr(backup_jobs, "create_archive", fake_archive)
+    monkeypatch.setattr(subprocess, "run", run)
+    asyncio.run(_run_loop(con, _loop_settings(tmp_path), notify, duration=.15))
+    assert calls == ["copyto", "lsf"]
+    assert notices[0][0] == "upload_failed"
+    assert "не подтвердило наличие" in notices[0][1] and "список" in notices[0][1]
+    assert "Отказано в доступе" in notices[0][1]
+    assert "secret" not in notices[0][1]
+    assert kv_get(con, backup_jobs.LAST) is None
+
+
+def test_switch_to_local_resets_remote_success_and_retry(con, tmp_path, monkeypatch):
+    async def exercise():
+        calls = []
+        reports = []
+        async def alert(state, message):
+            reports.append((state, message))
+        def run(settings):
+            calls.append(settings.backup_local)
+            return _ok_result()
+        monkeypatch.setattr(backup_jobs, "run_backup", run)
+        kv_set(con, backup_jobs.LAST, str(time.time()))
+        kv_set(con, backup_jobs.RETRY_AT, str(time.time() + 9999))
+        kv_set(con, backup_jobs.VERIFIED, "1234")
+        kv_set(con, backup_jobs.STATE, "ok")
+        settings = Settings(data_dir=tmp_path, backup_remote="local", backup_encryption=False)
+        await _run_loop(con, settings, alert)
+        assert calls == [True]
+        assert kv_get(con, backup_jobs.STORAGE_MODE) == "local"
+        assert kv_get(con, backup_jobs.VERIFIED) == "5"
+        assert any("Локальная резервная копия сохранена" in message for _, message in reports)
+        await _run_loop(con, settings, alert)
+        assert calls == [True]
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("code, hint", [
+    ("no_space", "свободное место"),
+    ("age_unavailable", "PATH"),
+    ("invalid_recipients", "SONAR_BACKUP_RECIPIENTS"),
+    ("sqlite_integrity", "целостность"),
+    ("missing_attachment", "вложение"),
+    ("unknown-private-fixture", "журнал"),
+])
+def test_archive_failure_gives_operator_a_safe_next_step(con, tmp_path, monkeypatch, caplog, code, hint):
+    notices = []
+
+    async def notify(state, message):
+        notices.append((state, message))
+
+    def fail(settings):
+        raise BackupError(code)
+
+    monkeypatch.setattr(backup_jobs, "run_backup", fail)
+    asyncio.run(_run_loop(con, _loop_settings(tmp_path), notify, duration=.2))
+    assert len(notices) == 1 and notices[0][0] == "archive_failed"
+    assert hint in notices[0][1]
+    assert "private-fixture" not in notices[0][1] + caplog.text
+    assert kv_get(con, backup_jobs.LAST) is None
+    assert float(kv_get(con, backup_jobs.RETRY_AT)) > time.time()
+
+
+def test_local_damaged_verified_copy_clears_date_and_stops_retention(con, tmp_path):
+    from sonar import backup_store, db
+
+    settings = Settings(data_dir=tmp_path, backup_remote="local", backup_encryption=False)
+    db.connect(settings.db_path).close()
+    store = backup_store.LocalBackupStore(settings.backup_directory)
+    saved = settings.backup_directory / backup_store.backup_name(encrypted=False)
+    saved.write_bytes(b"changed")
+    saved.with_suffix(".zip.verified").write_text("0" * 64 + "\n", encoding="ascii")
+    kv_set(con, backup_jobs.STORAGE_MODE, "local")
+    kv_set(con, backup_jobs.VERIFIED, "1234")
+    reports = []
+
+    async def exercise():
+        notified = asyncio.Event()
+
+        async def alert(state, message):
+            reports.append((state, message))
+            notified.set()
+
+        task = asyncio.create_task(backup_jobs.backup_loop(con, settings, alert))
+        try:
+            await asyncio.wait_for(notified.wait(), timeout=10)
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(exercise())
+    assert saved.read_bytes() == b"changed"
+    assert len(list(store.directory.glob("*.zip"))) == 2
+    assert float(kv_get(con, backup_jobs.LAST)) > 0
+    assert kv_get(con, backup_jobs.VERIFIED) == "0"
+    assert kv_get(con, backup_jobs.CURRENT_STATE) == "retention_failed"
+    assert len(reports) == 1 and "Проверь восстановление" in reports[0][1]

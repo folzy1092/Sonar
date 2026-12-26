@@ -181,10 +181,12 @@ enum WaveCachePlan {
     /// upcoming — ref'ы «Далее» волны по порядку; cached — что уже в кэше; downloaded — скачанные вручную;
     /// attempted — уже пробовали в эту сессию (HLS без файла и ошибки не долбим).
     static func plan(upcoming: [String], current: String?, cached: Set<String>, downloaded: Set<String>,
-                     attempted: Set<String>, enabled: Bool) -> Plan {
-        guard enabled else { return Plan(fetch: [], evict: cached.sorted()) }
+                     attempted: Set<String>, enabled: Bool, pinned: Set<String> = []) -> Plan {
+        // Renderer-owned files remain until exact slot release. A disabled cache
+        // still stops fetching; only automatic removal of the live files is delayed.
+        guard enabled else { return Plan(fetch: [], evict: cached.subtracting(pinned).sorted()) }
         let window = Array(upcoming.prefix(ahead))
-        var keep = Set(window)
+        var keep = Set(window).union(pinned)
         if let current { keep.insert(current) }
         var seen = Set<String>()
         let fetch = window.filter { ref in

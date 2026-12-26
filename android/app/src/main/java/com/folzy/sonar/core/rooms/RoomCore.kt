@@ -1,5 +1,7 @@
 package com.folzy.sonar.core.rooms
 
+import com.folzy.sonar.playback.SoundMath
+import kotlin.math.roundToInt
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -20,6 +22,7 @@ data class RoomMember(
 data class RoomItem(
     val ref: String,
     @SerialName("added_by") val addedBy: String,
+    @SerialName("entry_id") val entryId: String? = null,
 )
 
 /** Якорь времени: в момент `serverTs` (часы сервера, мс) лидер был на `position` (мс). */
@@ -34,7 +37,7 @@ data class Room(
     val id: String,
     /** Создал комнату, единственный может её закрыть. */
     val host: String,
-    /** Чьи Play / пауза / перемотка главные. */
+    /** Ведущий вместе с хостом выбирает треки и перематывает. Общий play/pause только у хоста. */
     val leader: String,
     /** Могут менять очередь (хост и лидер — всегда, без записи здесь). */
     val djs: List<String>,
@@ -46,8 +49,13 @@ data class Room(
     val anchor: RoomAnchor,
     val rev: Int,
     val closed: Boolean,
+    /** Нет поля у старого сервера — слушаем на 1×, настройка недоступна. */
+    val speed: Double? = null,
 ) {
     fun isMember(username: String): Boolean = members.any { it.username == username }
+
+    val speedHundredths: Int get() = RoomCore.validSpeed(speed) ?: 100
+    val rate: Double get() = speedHundredths / 100.0
 }
 
 enum class RoomRole(val title: String) {
@@ -77,6 +85,10 @@ sealed interface RoomOp {
         override val name get() = "pause"
     }
 
+    data class SpeedSet(val speed: Double) : RoomOp {
+        override val name get() = "speed.set"
+    }
+
     data class Seek(val position: Long) : RoomOp {
         override val name get() = "seek"
     }
@@ -95,6 +107,10 @@ sealed interface RoomOp {
 
     data class QueueAdd(val ref: String) : RoomOp {
         override val name get() = "queue.add"
+    }
+
+    data object QueueClear : RoomOp {
+        override val name get() = "queue.clear"
     }
 
     data class QueueRemove(val index: Int) : RoomOp {
@@ -129,6 +145,8 @@ enum class RoomError(val code: String, val message: String?) {
     Full("full", "В комнате нет мест"),
     NotMember("not_member", "Ты не в комнате"),
     BadIndex("bad_index", "Так нельзя: этот трек играет или очередь кончилась"),
+    Incompatible("incompatible", "Для общей скорости всем участникам нужно обновить Sonar"),
+    BadSpeed("bad_speed", "Допустимая скорость от 0,50× до 2,00× с шагом 0,01×"),
     NoUser("no_user", "Этого участника уже нет в комнате"),
 
     /** Ничего не изменилось; молчит. */
@@ -148,6 +166,7 @@ object RoomCore {
     /** Участников бесплатно и с Sonar Deep у хоста (решение владельца 2026-11-25; потом — `GET /config`). */
     const val MAX_MEMBERS = 4
     const val MAX_MEMBERS_DEEP = 8
+    const val MAX_QUEUE = 1000
 
     /** Через сколько после команды стартует новый трек: у каждого успевает прогреться поток. */
     const val START_DELAY_MS = 1500L
@@ -172,13 +191,22 @@ object RoomCore {
     fun mainRole(room: Room, username: String): RoomRole? = roles(room, username).firstOrNull()
 
     fun canControl(room: Room, username: String): Boolean =
-        room.isMember(username) && room.leader == username
+        room.isMember(username) && (room.host == username || room.leader == username)
+
+    fun validSpeed(speed: Double?): Int? {
+        if (speed == null || !speed.isFinite() || speed !in SoundMath.RATE_MIN..SoundMath.RATE_MAX) return null
+        return (speed * 100).roundToInt().takeIf { it / 100.0 == speed }
+    }
+
+    fun canChangeSpeed(room: Room, username: String): Boolean =
+        !room.closed && validSpeed(room.speed) != null && room.isMember(username) &&
+            (room.host == username || username in room.djs)
 
     fun canEditQueue(room: Room, username: String): Boolean =
         room.isMember(username) && (room.host == username || room.leader == username || username in room.djs)
 
     fun canManageRoles(room: Room, username: String): Boolean =
-        room.isMember(username) && (room.host == username || room.leader == username)
+        room.isMember(username) && room.host == username
 
     fun can(room: Room, username: String, op: RoomOp): Boolean {
         if (op is RoomOp.Join) return !room.closed
@@ -186,19 +214,28 @@ object RoomCore {
         return when (op) {
             is RoomOp.Join -> !room.closed
             RoomOp.Leave, is RoomOp.Suggest -> true
-            is RoomOp.Play, is RoomOp.Pause, is RoomOp.Seek, RoomOp.Next, RoomOp.Prev, is RoomOp.Jump ->
-                canControl(room, username)
+            is RoomOp.Play, is RoomOp.Pause -> room.host == username
+            is RoomOp.SpeedSet -> canChangeSpeed(room, username)
+            is RoomOp.Seek, RoomOp.Next, RoomOp.Prev, is RoomOp.Jump -> canControl(room, username)
             is RoomOp.QueueAdd, is RoomOp.QueueRemove, is RoomOp.QueueMove -> canEditQueue(room, username)
             is RoomOp.LeaderSet, is RoomOp.DjSet -> canManageRoles(room, username)
-            RoomOp.Close -> room.host == username
+            RoomOp.QueueClear, RoomOp.Close -> room.host == username
         }
     }
 
     /** Позиция лидера сейчас по якорю (часы сервера). */
-    fun anchorPosition(playing: Boolean, anchor: RoomAnchor, serverNow: Long): Long =
-        if (playing) anchor.position + maxOf(0L, serverNow - anchor.serverTs) else anchor.position
+    fun anchorPosition(playing: Boolean, anchor: RoomAnchor, serverNow: Long, speedHundredths: Int = 100): Long =
+        if (playing) anchor.position + (maxOf(0L, serverNow - anchor.serverTs) * speedHundredths + 50) / 100
+        else anchor.position
 
-    fun anchorPosition(room: Room, serverNow: Long): Long = anchorPosition(room.playing, room.anchor, serverNow)
+    fun anchorPosition(room: Room, serverNow: Long): Long =
+        anchorPosition(room.playing, room.anchor, serverNow, room.speedHundredths)
+
+    fun advanceWait(room: Room, serverNow: Long, duration: Long): Long {
+        val remaining = maxOf(0L, duration - anchorPosition(room, serverNow))
+        val speed = room.speedHundredths
+        return maxOf(0L, room.anchor.serverTs - serverNow) + (remaining * 100 + speed - 1) / speed
+    }
 
     /** Применить операцию участника [by] в момент [serverNow]. Принятая — `rev + 1`, отказ — ошибка. */
     fun apply(room: Room, by: String, op: RoomOp, serverNow: Long, maxMembers: Int = MAX_MEMBERS): RoomResult {
@@ -210,6 +247,7 @@ object RoomCore {
             return done(room) { it.copy(members = it.members + op.member) }
         }
         if (!room.isMember(by)) return fail(RoomError.NotMember)
+        if (op is RoomOp.SpeedSet && validSpeed(room.speed) == null) return fail(RoomError.Incompatible)
         if (!can(room, by, op)) return fail(RoomError.Forbidden)
 
         fun at(position: Long, playing: Boolean? = null): (Room) -> Room = { r ->
@@ -227,11 +265,18 @@ object RoomCore {
             is RoomOp.Join -> fail(RoomError.Noop)
             RoomOp.Leave -> leave(room, by, serverNow)
             is RoomOp.Play -> {
-                if (room.playing && op.position == null) fail(RoomError.Noop)
+                if (room.playing) fail(RoomError.Noop)
                 else done(room, at(op.position ?: now, playing = true))
             }
             is RoomOp.Pause -> {
-                if (!room.playing) fail(RoomError.Noop) else done(room, at(op.position, playing = false))
+                if (!room.playing) fail(RoomError.Noop) else done(room, at(now, playing = false))
+            }
+            is RoomOp.SpeedSet -> {
+                val speed = validSpeed(op.speed) ?: return fail(RoomError.BadSpeed)
+                if (speed == room.speedHundredths) fail(RoomError.Noop)
+                else done(room) {
+                    it.copy(speed = speed / 100.0, anchor = RoomAnchor(maxOf(serverNow, room.anchor.serverTs), now))
+                }
             }
             is RoomOp.Seek -> done(room, at(op.position))
             RoomOp.Next -> {
@@ -246,7 +291,16 @@ object RoomCore {
                 if (op.index !in room.queue.indices) fail(RoomError.BadIndex)
                 else done(room, startTrack(op.index))
             }
-            is RoomOp.QueueAdd -> done(room) { it.copy(queue = it.queue + RoomItem(op.ref, by)) }
+            is RoomOp.QueueAdd -> {
+                if (room.queue.size >= MAX_QUEUE) fail(RoomError.Full)
+                else done(room) { it.copy(queue = it.queue + RoomItem(op.ref, by, "r${it.rev + 1}")) }
+            }
+            RoomOp.QueueClear -> {
+                if (room.queue.isEmpty() && !room.playing) fail(RoomError.Noop)
+                else done(room) {
+                    it.copy(queue = emptyList(), pos = 0, playing = false, anchor = RoomAnchor(serverNow, 0L))
+                }
+            }
             is RoomOp.QueueRemove -> {
                 if (op.index !in room.queue.indices || op.index == room.pos) fail(RoomError.BadIndex)
                 else done(room) { r ->
@@ -269,7 +323,7 @@ object RoomCore {
                 if (!room.isMember(op.username)) fail(RoomError.NoUser)
                 else if (room.leader == op.username) fail(RoomError.Noop)
                 // новый лидер подхватывает с той же точки — у слушателей ничего не дёргается
-                else done(room) { it.copy(leader = op.username, anchor = RoomAnchor(serverNow, now)) }
+                else done(room) { it.copy(leader = op.username, anchor = leaderAnchor(room, serverNow)) }
             }
             is RoomOp.DjSet -> {
                 if (!room.isMember(op.username)) fail(RoomError.NoUser)
@@ -283,8 +337,12 @@ object RoomCore {
         }
     }
 
+    private fun leaderAnchor(room: Room, serverNow: Long) = RoomAnchor(
+        if (room.playing) maxOf(serverNow, room.anchor.serverTs) else serverNow,
+        anchorPosition(room, serverNow),
+    )
+
     private fun leave(room: Room, by: String, serverNow: Long): RoomResult {
-        val now = anchorPosition(room, serverNow)
         return done(room) { r ->
             val rest = r.copy(members = r.members.filter { it.username != by })
             when {
@@ -294,7 +352,7 @@ object RoomCore {
                 room.leader == by -> rest.copy(
                     djs = rest.djs.filter { it != by },
                     leader = room.host,
-                    anchor = RoomAnchor(serverNow, now),
+                    anchor = leaderAnchor(room, serverNow),
                 )
                 else -> rest.copy(djs = rest.djs.filter { it != by })
             }
@@ -325,11 +383,12 @@ object RoomCore {
         leader = host.username,
         djs = emptyList(),
         members = listOf(host),
-        queue = queue.map { RoomItem(it, host.username) },
+        queue = queue.mapIndexed { index, ref -> RoomItem(ref, host.username, "q$index") },
         pos = 0,
         playing = false,
         anchor = RoomAnchor(serverNow, 0L),
         rev = 1,
         closed = false,
+        speed = 1.0,
     )
 }

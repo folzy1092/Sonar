@@ -42,6 +42,7 @@ final class TelemetryLive {
     /// Слать было можно при последней проверке.
     private var wasReady = false
     private var sending = false
+    private var collectionEpoch = 0
     private var started = false
     /// Настройка была включена при последней проверке (nil — ещё не проверяли): стираем только при переходе в «выкл».
     private var wasEnabled: Bool?
@@ -189,6 +190,7 @@ final class TelemetryLive {
 
     /// Стереть всё накопленное (настройку выключили) и в памяти, и на диске.
     func wipe() {
+        collectionEpoch &+= 1
         store = [:]
         pending = nil
         saveTask?.cancel()
@@ -230,12 +232,13 @@ final class TelemetryLive {
         let snapshot = store ?? DailySummary.parseStore(try? Data(contentsOf: file))
         sending = true
         defer { sending = false }
+        let epoch = collectionEpoch
         let result = await DailySummary.flush(snapshot, today: today(), appVersion: version) { [weak self] body in
             guard let self else { throw CancellationError() }
-            try await self.post(body)
+            try await self.post(body, epoch: epoch)
         }
         // за время запроса настройку могли выключить — стёртое не воскрешаем
-        guard collecting, !result.erase.isEmpty else { return }
+        guard epoch == collectionEpoch, collecting, !result.erase.isEmpty else { return }
         var current = store ?? snapshot
         for day in result.erase { current[day] = nil }
         store = current
@@ -244,12 +247,13 @@ final class TelemetryLive {
 
     /// Один день на сервер. 400 / 413 / 422 — сводку выбрасываем (не бросаем ошибку, день сотрётся); сессия кончилась
     /// (401, бан) — выходим из аккаунта и останавливаемся; остальное (429, 5xx, нет сети) — день остаётся на потом.
-    private func post(_ body: SummaryBody) async throws {
+    private func post(_ body: SummaryBody, epoch: Int) async throws {
+        guard epoch == collectionEpoch, collecting, !offline() else { throw CancellationError() }
         do {
             try await send(body)
         } catch let error as APIError {
             if DailySummary.isDropped(status: error.status) { return }
-            if error.endsSession { sessionEnded(error) }
+            if epoch == collectionEpoch, error.endsSession { sessionEnded(error) }
             throw error
         }
     }

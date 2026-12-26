@@ -24,7 +24,11 @@
   })
 </script>
 
-{#if cl}
+{#if name === 'deep'}
+  <svg class="i-deep" width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    {#each icons.deep as d}<path {d} />{/each}
+  </svg>
+{:else if cl}
   <svg
     class="i-{name} classic-icon"
     width={size}

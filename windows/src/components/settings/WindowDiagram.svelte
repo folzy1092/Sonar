@@ -10,7 +10,17 @@
 
 <span class="win" class:active aria-hidden="true">
   <span class="part page" style={place(d.page)}></span>
-  {#if d.queue}<span class="part queue" style={place(d.queue)}></span>{/if}
+  {#if d.queue}
+    <span class="part queue" style={place(d.queue)}>
+      <svg viewBox="0 0 64 40" preserveAspectRatio="none" aria-hidden="true">
+        <rect x="5" y="5" width="16" height="4" rx="1" fill="currentColor" />
+        {#each [15, 23, 31] as y (y)}
+          <rect x="5" y={y} width="5" height="5" rx="1" fill="currentColor" opacity=".8" />
+          <rect x="14" y={y + 1} width={y === 23 ? 29 : 41} height="3" rx="1" fill="currentColor" opacity=".7" />
+        {/each}
+      </svg>
+    </span>
+  {/if}
   {#if d.mini}<span class="part mini" style={place(d.mini)}></span>{/if}
   <span class="part rail" class:round={d.round} class:notch={d.notch} style={place(d.rail)}></span>
 </span>
@@ -40,14 +50,28 @@
     background: var(--plate);
   }
   .queue {
-    background: var(--surface-3);
-    opacity: 0.9;
+    display: grid;
+    place-items: stretch;
+    border: 1px solid var(--text-3);
+    color: var(--text-2);
+    background: var(--surface-2);
+    z-index: 1;
+  }
+  .queue svg {
+    width: 100%;
+    height: 100%;
+  }
+  .active .queue {
+    border-color: var(--accent);
+    color: var(--accent);
   }
   .mini {
+    z-index: 2;
     border-radius: 999px;
     background: var(--text-3);
   }
   .rail {
+    z-index: 2;
     background: var(--text-2);
   }
   /* круглые значки — точечный пунктир вместо полосы */

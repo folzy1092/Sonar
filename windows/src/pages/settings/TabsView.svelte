@@ -38,14 +38,13 @@
 <Tiles
   title={t('Стиль вкладок')}
   hint={t('Как выглядит панель разделов')}
-  value={style}
+  value={style === 'round' || style === 'full' ? 'default' : style}
   options={[
     { id: 'notch' as const, label: t('Чёлка'), sub: t('Разделы в выемке сверху') },
     { id: 'titlebar' as const, label: t('Вкладки в заголовке'), sub: t('Разделы словами и поиск') },
     { id: 'sonar' as const, label: 'Sonar', sub: t('Подписи и плейлисты') },
     { id: 'default' as const, label: t('Значки'), sub: t('Классическая панель') },
     { id: 'compact' as const, label: t('Компактный'), sub: t('Минимум места') },
-    { id: 'round' as const, label: t('Круглый'), sub: t('Круглые иконки') },
     { id: 'floating' as const, label: t('Плавающий'), sub: t('Парящий островок') },
   ].map((o) => ({ ...o, diagram: { tabs: position, style: o.id, mini } }))}
   onchange={(v) => settings.set('tabs.style', v)}

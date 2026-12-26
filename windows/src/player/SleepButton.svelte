@@ -51,7 +51,12 @@
     return () => clearInterval(id)
   })
 
-  const badge = $derived(sleep.endsAt !== null ? leftLabel(sleep.left) : sleep.endOfTrack ? '♪' : '')
+  const countdown = $derived(sleep.endsAt !== null ? leftLabel(sleep.left) : null)
+  const showEndIcon = $derived(countdown === null && sleep.endOfTrack)
+  const badge = $derived(countdown !== null || showEndIcon)
+  const label = $derived(sleep.active
+    ? t('Таймер сна: {left}', { left: sleep.endOfTrack ? t('до конца трека') : t('{n} мин', { n: leftLabel(sleep.left) }) })
+    : t('Таймер сна'))
 
   function run() {
     sleep.start(minutes)
@@ -83,14 +88,16 @@
     class="moon"
     class:active={sleep.active}
     class:open
-    title={sleep.active ? t('Таймер сна: {left}', { left: sleep.endOfTrack ? t('до конца трека') : t('{n} мин', { n: leftLabel(sleep.left) }) }) : t('Таймер сна')}
-    aria-label={t('Таймер сна')}
+    title={label}
+    aria-label={label}
     aria-haspopup="dialog" aria-expanded={open}
     onclick={toggle}
   >
-    {#key badge === ''}
-      <span class="face" class:badge={badge !== ''}>
-        {#if badge}{badge}{:else}<Icon name="moon" size={17} />{/if}
+    {#key badge}
+      <span class="face" class:badge={badge} aria-hidden="true">
+        {#if countdown !== null}{countdown}
+        {:else if showEndIcon}<Icon name="music" size={16} />
+        {:else}<Icon name="moon" size={17} />{/if}
       </span>
     {/key}
   </button>

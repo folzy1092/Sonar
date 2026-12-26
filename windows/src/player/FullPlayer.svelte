@@ -71,16 +71,11 @@
   useClipScreen(() => clipTrack(track, shown))
   const clipsOff = $derived(clips.unavailable)
   const clipStaged = $derived(!clipsOff && clips.staged)
-  const currentLyrics = $derived(!!track && lyrics.ref === track.ref)
-  const hasLyrics = $derived(currentLyrics && lyrics.status === 'ready' && !!lyrics.data?.lines.some(line => line.text.trim()))
+  const hasLyrics = $derived(lyrics.hasText)
   // В клипе по умолчанию показываем текст под кадром, если пользователь не отключил его в настройках вида.
   // Явный выбор внутри клипа не меняет обычный плеер.
   const effectiveView = $derived(clipStaged ? clipView ?? (lyrics.view === 'cover' ? 'cover' : 'both') : lyrics.view)
   const withText = $derived(clipStaged ? effectiveView !== 'cover' && hasLyrics : lyrics.shown)
-  const clipTextNote = $derived(clipStaged && effectiveView !== 'cover' && !hasLyrics
-    ? offline.on ? t('Нет сети для поиска текста')
-      : currentLyrics && (lyrics.status === 'none' || lyrics.status === 'ready') ? t('Текст не найден') : t('Ищу текст…')
-    : '')
   $effect(() => {
     // idle означает, в частности, что окно временно скрыто. Это не выход из клипа.
     if (!clipStaged && clips.view.kind !== 'idle') clipView = null
@@ -414,7 +409,7 @@
     <div class="center">
       {#if !withCol && !clipStaged && track}
         <!-- «только текст»: сверху плашка с обложкой, названием и исполнителем -->
-        <div class="pill" transition:fade={{ duration: 200 }}>
+        <div class="pill player-material player-material-dark" transition:fade={{ duration: 200 }}>
           <Cover url={track.cover_url} size={30} radius="50%" />
           <span>
             <b class="selectable">{title}</b>
@@ -547,16 +542,16 @@
   <!-- одна раскладка во всех видах (PACK_3 §3, порядок — controls-layout.ts): слева трек, по центру транспорт,
        справа громкость, текст и звук; переключение Т ничего не двигает -->
   <footer class="fullscreen-control bottom-control" inert={away} bind:offsetHeight={footerH}>
-    <div class="group left">
+    <div class="group left player-material player-material-dark">
       {#if track}{#each trackGroup as b (b)}{@render control(b)}{/each}{/if}
     </div>
-    <div class="transport">
+    <div class="transport player-material player-material-dark">
       {#each transport as b (b)}{@render control(b)}{/each}
     </div>
     <div class="right">
       <Volume inline />
       <!-- сведение, скорость и звук трека: плашка «Свой звук» открывает всплывашку скорости -->
-      <div class="group speed-slot">{#each screenGroup as b (b)}{@render control(b)}{/each}</div>
+      <div class="group speed-slot player-material player-material-dark">{#each screenGroup as b (b)}{@render control(b)}{/each}</div>
     </div>
   </footer>
 
@@ -660,7 +655,7 @@
     <ClipMenu anchor={clipMenu} onclose={closeClipMenu} />
   {/if}
   {#if menuAt}
-    <LyricsMenu currentView={effectiveView} onview={changeView} trackRef={track?.ref} {clipTextNote} at={menuAt === 'button' ? null : menuAt} opener={menuTrigger} onclose={closeMenu} />
+    <LyricsMenu currentView={effectiveView} onview={changeView} at={menuAt === 'button' ? null : menuAt} opener={menuTrigger} onclose={closeMenu} />
   {/if}
   {#if card}
     <LyricCardDialog lines={card.lines} track={card.track} onclose={() => (card = null)} />
@@ -802,8 +797,8 @@
     margin-top: 2px;
     padding: var(--sp-1) var(--sp-4) var(--sp-1) var(--sp-1);
     border-radius: 999px;
-    background: rgba(0, 0, 0, 0.22);
-    backdrop-filter: blur(16px);
+    background: var(--material-bg);
+    backdrop-filter: var(--material-backdrop);
   }
   .pill span {
     display: flex;
@@ -1205,8 +1200,8 @@
     gap: 22px;
     padding: var(--sp-1) var(--sp-5);
     border-radius: 999px;
-    background: rgba(0, 0, 0, 0.22);
-    backdrop-filter: blur(16px);
+    background: var(--material-bg);
+    backdrop-filter: var(--material-backdrop);
     border: 1px solid rgba(255, 255, 255, 0.08);
   }
   .transport :global(.icon-btn) {
@@ -1226,8 +1221,8 @@
     gap: var(--sp-1);
     padding: var(--sp-1);
     border-radius: 999px;
-    background: rgba(0, 0, 0, 0.22);
-    backdrop-filter: blur(16px);
+    background: var(--material-bg);
+    backdrop-filter: var(--material-backdrop);
     border: 1px solid rgba(255, 255, 255, 0.08);
   }
   .group:empty {

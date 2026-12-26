@@ -69,14 +69,17 @@ def test_failed_or_ambiguous_run_does_not_hide_other_good_archive():
     assert not more and partial
 
 
-def test_owner_only_shows_actions_archive_without_stage_or_db_side_effect(ctx, con):
+@pytest.mark.parametrize("release_available", [True, False])
+def test_owner_picker_reads_only_releases_even_with_ready_dev_artifacts(ctx, con, release_available):
     calls = []
 
-    async def fake(platform, page):
+    async def artifacts(platform, page):
         calls.append((platform, page))
         return [actions_inbox.Archive("Sonar-ios-1718", 100, 200, "dev", SHA)], True, False
 
-    ctx.github.inbox_actions_page = fake
+    ctx.github.inbox_actions_page = artifacts
+    if not release_available:
+        ctx.github.by_tag.clear()
     for cmd in ("bld:in:ios:1", "bld:gh:ios"):
         assert press(ctx, cmd, STRANGER).answers == ["Только для владельца"]
         q = query(cmd)
@@ -85,22 +88,9 @@ def test_owner_only_shows_actions_archive_without_stage_or_db_side_effect(ctx, c
         assert not calls and not ctx.shower.shown
     press(ctx, "bld:in:ios:1")
     screen = ctx.shower.shown[-1]
-    assert calls == [("ios", 1)]
-    assert "Sonar-ios-1718" in screen.html and "aaaaaaaa" in screen.html
-    assert [b.url for row in screen.kb for b in row if b.url] == [
-        f"https://github.com/{builds.REPO}/actions/runs/100/artifacts/200"]
-    assert "bld:self:ios-build-1718" not in buttons(screen)
-    assert "bld:self:ios-build-776" in buttons(screen)
-    assert "bld:in:ios:2" in buttons(screen)
+    assert not calls, "Opening Releases must not contact Actions"
+    assert "Actions" not in screen.html and "Sonar-ios-1718" not in screen.html
+    assert not [b.url for row in screen.kb for b in row if b.url]
+    assert ("bld:self:ios-build-776" in buttons(screen)) == release_available
+    assert "bld:in:ios:2" not in buttons(screen)
     assert builds.listing(con) == [] and builds.selected_id(con, "ios", "dev") is None
-
-
-def test_release_picker_still_works_when_actions_permission_is_unavailable(ctx, con):
-    async def denied(platform, page):
-        raise builds.BuildError("github")
-    ctx.github.inbox_actions_page = denied
-    press(ctx, "bld:in:ios:1")
-    screen = ctx.shower.shown[-1]
-    assert "Не удалось прочитать GitHub Actions" in screen.html
-    assert "bld:self:ios-build-776" in buttons(screen)
-    assert not builds.listing(con)

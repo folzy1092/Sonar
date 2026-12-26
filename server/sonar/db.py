@@ -135,6 +135,7 @@ CREATE TABLE IF NOT EXISTS playlist_collab (
 ) WITHOUT ROWID;
 -- комнаты совместного прослушивания (rooms.py, docs/ROOMS.md): состояние и очередь; закрытые чистятся через 7 дней
 CREATE TABLE IF NOT EXISTS rooms (
+  speed_hundredths INTEGER NOT NULL DEFAULT 100,
   id            TEXT PRIMARY KEY,
   host_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   leader_id     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -160,7 +161,28 @@ CREATE TABLE IF NOT EXISTS room_queue (
   idx           INTEGER NOT NULL,
   ref           TEXT NOT NULL,
   added_by      TEXT REFERENCES users(id) ON DELETE SET NULL,
+  entry_id      TEXT,
   PRIMARY KEY (room_id, idx)
+) WITHOUT ROWID;
+-- Части очереди скрыты от участников до успешного создания комнаты.
+CREATE TABLE IF NOT EXISTS room_seeds (
+  host_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  request_id    TEXT NOT NULL,
+  total         INTEGER NOT NULL,
+  created_at    INTEGER NOT NULL,
+  room_id       TEXT UNIQUE REFERENCES rooms(id) ON DELETE CASCADE,
+  manifest      TEXT,
+  PRIMARY KEY (host_id, request_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS room_seeds_pending ON room_seeds(created_at) WHERE room_id IS NULL;
+CREATE TABLE IF NOT EXISTS room_seed_parts (
+  host_id       TEXT NOT NULL,
+  request_id    TEXT NOT NULL,
+  part          INTEGER NOT NULL,
+  payload       TEXT,
+  digest        TEXT NOT NULL,
+  PRIMARY KEY (host_id, request_id, part),
+  FOREIGN KEY (host_id, request_id) REFERENCES room_seeds(host_id, request_id) ON DELETE CASCADE
 ) WITHOUT ROWID;
 -- кого позвали и ещё не вошёл: войти в комнату можно только по приглашению
 CREATE TABLE IF NOT EXISTS room_invites (
@@ -419,6 +441,65 @@ CREATE TABLE IF NOT EXISTS payments (
 );
 CREATE INDEX IF NOT EXISTS payments_user ON payments(user_id, created_at);
 CREATE INDEX IF NOT EXISTS payments_status ON payments(status, created_at);
+-- Merchant identity only, no API credentials. Empty means legacy cashier unknown after rotation.
+CREATE TABLE IF NOT EXISTS payment_merchant_bindings (
+  order_id TEXT PRIMARY KEY REFERENCES payments(id) ON DELETE CASCADE,
+  merchant_id TEXT NOT NULL
+);
+-- Immutable principal and required payer total for a new owner-selected top-up or opt-in SBP split invoice.
+CREATE TABLE IF NOT EXISTS payment_sbp_quotes (
+  order_id TEXT PRIMARY KEY REFERENCES payments(id),
+  principal_rub INTEGER NOT NULL CHECK(principal_rub>0),
+  charge_minor INTEGER NOT NULL CHECK(charge_minor>0),
+  buyer_percent INTEGER NOT NULL CHECK(buyer_percent IN (0,1)),
+  quoted_provider_id TEXT UNIQUE,
+  quoted_merchant_id TEXT,
+  CHECK(charge_minor = principal_rub*(100+buyer_percent))
+);
+-- Promo campaigns are immutable; reservations belong to actual orders.
+CREATE TABLE IF NOT EXISTS promo_campaigns (
+  id INTEGER PRIMARY KEY,
+  code TEXT UNIQUE NOT NULL,
+  label TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('draft','active','paused','archived')),
+  kind TEXT NOT NULL CHECK(kind IN ('percent','fixed')),
+  value INTEGER NOT NULL CHECK(value > 0),
+  min_total INTEGER NOT NULL CHECK(min_total > 0),
+  min_payable INTEGER NOT NULL CHECK(min_payable > 0),
+  total_limit INTEGER NOT NULL CHECK(total_limit > 0),
+  per_user_limit INTEGER NOT NULL CHECK(per_user_limit > 0),
+  starts_at INTEGER NOT NULL,
+  ends_at INTEGER NOT NULL CHECK(ends_at > starts_at),
+  plans TEXT NOT NULL, periods TEXT NOT NULL,
+  methods TEXT NOT NULL, users TEXT NOT NULL,
+  first_paid INTEGER NOT NULL CHECK(first_paid IN (0,1))
+);
+CREATE TABLE IF NOT EXISTS promo_reservations (
+  order_id TEXT PRIMARY KEY REFERENCES payments(id),
+  request_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  campaign_id INTEGER NOT NULL REFERENCES promo_campaigns(id),
+  list_amount INTEGER NOT NULL CHECK(list_amount > 0),
+  amount INTEGER NOT NULL CHECK(amount > 0 AND amount < list_amount),
+  discount INTEGER NOT NULL CHECK(discount = list_amount-amount),
+  state TEXT NOT NULL CHECK(state IN ('reserved','used','released','review','refunded','review_closed')),
+  consumes INTEGER NOT NULL DEFAULT 1 CHECK(consumes IN (0,1)),
+  expires_at INTEGER NOT NULL,
+  checkout_url TEXT,
+  UNIQUE(user_id, request_id)
+);
+CREATE INDEX IF NOT EXISTS promo_reservations_capacity ON promo_reservations(campaign_id,state,user_id);
+CREATE INDEX IF NOT EXISTS promo_reservations_account ON promo_reservations(user_id,state);
+CREATE TABLE IF NOT EXISTS promo_history (
+  id INTEGER PRIMARY KEY,
+  campaign_id INTEGER NOT NULL REFERENCES promo_campaigns(id),
+  ts INTEGER NOT NULL,
+  actor TEXT NOT NULL,
+  action TEXT NOT NULL,
+  detail TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS promo_history_campaign ON promo_history(campaign_id,id);
+
 -- Внутренний баланс (юр-текст: 20 % от пополнений приглашённого, не выводится): сумма строк — баланс, ₽.
 CREATE TABLE IF NOT EXISTS balance_ledger (
   id            INTEGER PRIMARY KEY,
@@ -751,16 +832,17 @@ def now_ms() -> int:
 
 
 @contextmanager
-def tx(con: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
+def tx(con: sqlite3.Connection, *, immediate: bool = True) -> Iterator[sqlite3.Connection]:
     """Явная транзакция: база открыта с isolation_level=None, а при нём `with con:` ничего не начинает.
 
     BEGIN IMMEDIATE сразу берёт запись — шаги действия (бан + выход + журнал) либо все, либо ни одного.
+    Для согласованного чтения immediate=False не резервирует запись.
     Вложенный вызов входит во внешнюю транзакцию.
     """
     if con.in_transaction:
         yield con
         return
-    con.execute("BEGIN IMMEDIATE")
+    con.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
     try:
         yield con
     except BaseException:
@@ -782,6 +864,9 @@ def connect(path: Path | str) -> sqlite3.Connection:
 
 # Колонки, добавленные после первого запуска: CREATE TABLE IF NOT EXISTS их в старую базу не добавит.
 COLUMNS = [
+    ("rooms", "speed_hundredths", "INTEGER NOT NULL DEFAULT 100"),
+    ("room_queue", "entry_id", "TEXT"),
+    ("payment_sbp_quotes", "quoted_merchant_id", "TEXT"),
     ("onboarding_artists", "generations_json", "TEXT NOT NULL DEFAULT '{}'"),
     ("telemetry_launch_events", "observation_started_at", "INTEGER NOT NULL DEFAULT 0"),
     ("users", "ban_reason", "TEXT"),

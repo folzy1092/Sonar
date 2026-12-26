@@ -24,7 +24,8 @@ export function placeTiles(style: string): { ids: readonly TabsPosition[]; locke
 }
 
 export function openMode(position: TabsPosition, style: string): OpenMode {
-  return placeTabs(position, style)
+  // A bottom rail still reserves its own edge; all panels open as a top-down shutter.
+  return placeTabs(position, style) === 'bottom' ? 'bottom' : 'top'
 }
 
 export const isShutter = (mode: OpenMode) => mode === 'top' || mode === 'bottom'

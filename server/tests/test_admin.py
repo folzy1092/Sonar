@@ -15,7 +15,7 @@ from sonar.config import Settings
 from sonar.db import now_ms
 from sonar.web import create_app
 
-FACTORY_PASSWORD = ""  # случайный, его задаёт фикстура app (create_app сам печатает пароль в журнал)
+FACTORY_PASSWORD = ""  # случайный, его задает только тестовая фикстура
 NEW_PASSWORD = "river-sonar-42"
 
 
@@ -82,14 +82,43 @@ def test_factory_password_differs_per_install(tmp_path):
     assert first != second
 
 
-def test_factory_password_logged_once(con, tmp_path, caplog):
-    with caplog.at_level("WARNING", logger="sonar.web"):
-        create_app(con, Settings(data_dir=tmp_path))
-        create_app(con, Settings(data_dir=tmp_path))
-    shown = [r.getMessage() for r in caplog.records if "пароль" in r.getMessage()]
-    assert len(shown) == 1
-    password = shown[0].split("пароль: ")[1].split(" ")[0]
-    run(AdminAuth(con).login("folzy", password, "1.1.1.1"))
+def test_factory_warning_only_shows_private_setup_command(con, tmp_path, caplog, monkeypatch):
+    from unittest.mock import patch
+    from sonar.admin import __main__ as cli
+
+    marker = "bootstrap-placeholder-for-test"
+    with patch("sonar.admin.auth.secrets.token_urlsafe", return_value=marker):
+        with caplog.at_level("INFO", logger="sonar.web"):
+            create_app(con, Settings(data_dir=tmp_path))
+            create_app(con, Settings(data_dir=tmp_path))
+    # No value in the text OR record arguments (handlers may serialize the latter).
+    records = [r for r in caplog.records if r.name == "sonar.web"]
+    assert sum("python -m sonar.admin passwd" in r.getMessage() for r in records) == 1
+    assert all(marker not in repr(r.__dict__) for r in records)
+    # First-time operator has the same supported console command, without needing a previous password.
+    monkeypatch.setattr(cli.config, "load", lambda: Settings(data_dir=tmp_path))
+    monkeypatch.setattr(cli, "connect", lambda _: con)
+    monkeypatch.setattr(cli.getpass, "getpass", lambda _: NEW_PASSWORD)
+    assert cli.main(["passwd"]) == 0
+    _, session = run(AdminAuth(con).login(FACTORY_LOGIN, NEW_PASSWORD, "127.0.0.1"))
+    assert not session.admin.must_change
+
+
+def test_demo_password_command_only_affects_demo(tmp_path, monkeypatch):
+    from sonar.admin import __main__ as cli
+    from sonar.db import connect
+
+    settings = Settings(data_dir=tmp_path)
+    monkeypatch.setattr(cli.config, "load", lambda: settings)
+    monkeypatch.setattr(cli.getpass, "getpass", lambda _: NEW_PASSWORD)
+    assert cli.main(["passwd", "--demo"]) == 0
+    assert not settings.db_path.exists()
+    con = connect(tmp_path / "demo.db")
+    try:
+        _, session = run(AdminAuth(con).login(FACTORY_LOGIN, NEW_PASSWORD, "127.0.0.1"))
+        assert not session.admin.must_change
+    finally:
+        con.close()
 
 
 def test_factory_password_not_in_source():
@@ -356,6 +385,64 @@ def test_settings_legal_block_in_config(client, app):
         r = client.post("/admin/settings", data={**form, "legal_contact": bad}, follow_redirects=False)
         assert "e=bad_contact" in r.headers["location"], bad
     assert client.get("/config").json()["legal"]["contact"] == "help@try-sonar.ru"
+
+
+
+def test_settings_android_download_url_override_and_automatic_default(client, app, con):
+    from sonar.bot import screens as S
+
+    logged_in(client)
+    page = client.get("/admin/settings").text
+    assert 'name="download_url_android"' in page
+    form = {"csrf": csrf_of(page), "registration_open": "1", "yandex_enabled": "1",
+            "site_url": "https://sonar.example.test/", "download_url_android": ""}
+    assert "m=saved" in client.post("/admin/settings", data=form, follow_redirects=False).headers["location"]
+    st = app.state.settings
+    assert st.download_url_android == ""
+    expected = "https://sonar.example.test/downloads/release/Sonar.apk"
+    assert S.download_url(st, "android") == expected
+    page = client.get("/admin/settings").text
+    assert f'name="download_url_android" type="text" value="" maxlength="300" placeholder="{expected}"' in page
+    assert f"Автоматическая ссылка: {expected}" in page
+    assert client.get("/api/config").json()["links"]["android"] == expected
+    custom = "https://downloads.example.test/Sonar.apk"
+    form["download_url_android"] = custom
+    assert "m=saved" in client.post("/admin/settings", data=form, follow_redirects=False).headers["location"]
+    assert prefs.get(con, "download_url_android") == custom
+    assert S.download_url(st, "android") == custom
+    page = client.get("/admin/settings").text
+    assert f'name="download_url_android" type="text" value="{custom}" maxlength="300" placeholder="{expected}"' in page
+    assert client.get("/config").json()["links"]["android"] == custom
+    invalid = client.post("/admin/settings", data={**form, "download_url_android": "http://example.test/a.apk"},
+                          follow_redirects=False)
+    assert "e=not_https" in invalid.headers["location"]
+    assert prefs.get(con, "download_url_android") == custom
+    assert "m=saved" in client.post("/admin/settings", data={**form, "download_url_android": ""},
+                                    follow_redirects=False).headers["location"]
+    assert client.get("/config").json()["links"]["android"] == expected
+
+
+def test_seller_details_collapsed_but_saved_inputs_and_api_preserved(client, con):
+    from html import unescape
+
+    seller = {"legal_seller": "Test Seller", "legal_country": "Test Country", "legal_reg_id": "TESTREG"}
+    prefs.save(con, {**seller, "legal_contact": "help@example.test", "legal_refund_contact": "refund@example.test"})
+    logged_in(client)
+    page = client.get("/admin/settings").text
+    section = re.search(r'<details id="legal-seller-details"([^>]*)>(.*?)</details>', page, re.S)
+    assert section is not None and "open" not in section.group(1)
+    collapsed = section.group(2)
+    for key, value in seller.items():
+        match = re.search(r'name="' + key + r'"[^>]*value="([^"]*)"', collapsed)
+        assert match is not None and unescape(match.group(1)) == value
+        assert "disabled" not in match.group(0)
+    assert 'name="legal_contact"' in page and 'name="legal_contact"' not in collapsed
+    assert 'name="legal_refund_contact"' in page and 'name="legal_refund_contact"' not in collapsed
+    cfg = client.get("/config").json()["legal"]
+    form = {"csrf": csrf_of(page), "registration_open": "1", "yandex_enabled": "1", **seller,
+            "legal_contact": cfg["contact"], "legal_refund_contact": cfg["refund_contact"], "bot_notice": "Other setting"}
+    assert "m=saved" in client.post("/admin/settings", data=form, follow_redirects=False).headers["location"]
+    assert client.get("/config").json()["legal"] == cfg
 
 
 # ---- приём событий ----

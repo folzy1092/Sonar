@@ -44,7 +44,7 @@ import { mergeMissing } from '../lib/track-backfill'
 import { RECAP_CONTEXT } from '../lib/recap-music'
 import { isRoomContext, repeatIn } from '../lib/rooms/room-context'
 import { recentWindow } from './recent-window'
-import { isCutShort, isShortStream } from './truncated'
+import { isCutShort, streamExtent } from './truncated'
 
 
 type RestoreMode = 'none' | 'track' | 'queue'
@@ -112,6 +112,7 @@ function loadIntent(autoplay: boolean, startMs: number) {
   return { autoplay, startMs, issued: false, done, finish }
 }
 type LoadIntent = ReturnType<typeof loadIntent>
+type TrackEndHook = (t: Track, listenedMs: number, skipped: boolean, technical: boolean) => void
 type Fade = { el: HTMLAudioElement; hls: Hls | null; timer: ReturnType<typeof setTimeout> | null }
 
 class Player {
@@ -209,8 +210,7 @@ class Player {
   private loadToken = 0
   /** Загрузка, для которой обрезку потока уже лечили (тот же трек из резерва с места обрыва): второй раз — дальше. */
   private truncatedTried = -1
-  /** Свой поток короче трека из метаданных (<60%) — похоже на отрывок; до его конца сведение и кроссфейд не стартуют. */
-  private shortStream = false
+  private explicitPreview = false
   private listenedMs = 0
   private startedAt = 0
   private lastTick = 0
@@ -247,7 +247,7 @@ class Player {
   leveler: Leveler | null = null
   private effects: Effects | null = null
   /** Кто слушает конец трека (своя волна): трек, сколько прослушано, пропущен ли вручную. */
-  private endHooks = new Set<(t: Track, listenedMs: number, skipped: boolean) => void>()
+  private endHooks = new Set<TrackEndHook>()
   /** Очередь доиграла до конца: вернуть true, если кто-то продолжил (похожие после очереди). */
   onQueueEnd: ((last: Track) => boolean) | null = null
   /** Спектр звука для волны на странице плеера (Web Audio). */
@@ -322,11 +322,16 @@ class Player {
   /** Сведение (DJ-переходы, docs/BLEND.md): ведёт переход вместо кроссфейда, когда есть анализ обоих треков. */
   readonly blend = new BlendController<Track, PlayerDeck>(this.blendHost)
 
-  /** Скорость комнаты (`lib/rooms/room-playback.svelte.ts`): 1× или 1 ± 3 % на подстройку, тон не трогаем. null — обычная
-   *  скорость из меню. Действует только пока играет контекст `room:`. */
+  /** Движок подстраивается к общей скорости. В меню при этом остаётся значение с сервера. */
   private roomRate = $state<number | null>(null)
+  private roomBaseRate = $state<number | null>(null)
 
-  setRoomRate(rate: number | null) {
+  get roomSpeedLabel(): number | null {
+    return isRoomContext(this.context) ? this.roomBaseRate ?? 1 : null
+  }
+
+  setRoomRate(rate: number | null, base = rate) {
+    this.roomBaseRate = base
     if (this.roomRate === rate) return
     this.roomRate = rate
     this.applySpeed()
@@ -425,13 +430,18 @@ class Player {
     })
     addEventListener('durationchange', () => {
       if (Number.isFinite(a.duration) && a.duration > 0) this.durationMs = a.duration * 1000
-      // свой поток короче трека из метаданных — отрывок без флага: сведение не стартуем, на конце пойдём в резерв
-      this.shortStream = this.via === null && !!this.current && isShortStream(this.current.duration_ms, a.duration * 1000)
+      // Длительность может уточниться уже после подготовки B.
+      if (streamExtent(this.current?.duration_ms ?? 0, a.duration * 1000, this.explicitPreview) !== 'full') {
+        this.blend.abort()
+      }
     })
-    addEventListener('timeupdate', () => this.onTime())
-    // до метаданных currentTime = 0 ничего не значит (смена src) — держим позицию из place()
+    // The logical queue entry changes before the reused native element is mounted to its new source.
+    // An event from A must not latch A's position into B's monotonic clock, even for equal refs.
+    // HLS may already be attached while currentTime is still 0 before metadata; preserve place().
+    const ownsTimeline = () => this.speedDeck === a && a.readyState !== HTMLMediaElement.HAVE_NOTHING
+    addEventListener('timeupdate', () => { if (ownsTimeline()) this.onTime() })
     const tick = (fn: () => void) => () => {
-      if (a.readyState === HTMLMediaElement.HAVE_NOTHING) return
+      if (!ownsTimeline()) return
       fn()
       this.syncFrames()
     }
@@ -566,7 +576,7 @@ class Player {
     }
   }
 
-  onTrackEnd(cb: (t: Track, listenedMs: number, skipped: boolean) => void): () => void {
+  onTrackEnd(cb: TrackEndHook): () => void {
     this.endHooks.add(cb)
     return () => this.endHooks.delete(cb)
   }
@@ -579,9 +589,24 @@ class Player {
     // пропавшие файлы с компьютера в очередь не идут — на них плеер встал бы с ошибкой; в офлайне — и то, чего нет на диске
     const { tracks, index } = playableQueue(all, start, offline.allows)
     if (!tracks.length) return
-    if (prepared) this.restoredUntouched = false
-    else this.touch()
-    this.finishPlay()
+    const inRoom = isRoomContext(context)
+    if (inRoom) {
+      // Снимаем очередь только после успешного поиска, до первого изменения дек.
+      if (!isRoomContext(this.context)) {
+        this.saveState()
+        const snap = this.snapshotQueue()
+        this.beforeRoom = snap && snap.context !== RECAP_CONTEXT ? {
+          snap, session: account.sessionGeneration, shuffle: this.shuffle, repeat: this.repeat, fixed: this.fixedTempo,
+        } : null
+      }
+      this.finishPlay()
+      this.resetQueueAudio()
+    } else {
+      this.beforeRoom = null
+      if (prepared) this.restoredUntouched = false
+      else this.touch()
+      this.finishPlay()
+    }
     this.tracks = tracks
     this.entryIds = this.freshIds(tracks.length)
     if (this.fixedTempo?.scope !== context) this.fixedTempo = null
@@ -591,7 +616,35 @@ class Player {
     this.order = makeOrder(tracks.length, index, this.shuffle)
     this.pos = this.shuffle ? 0 : index
     void api.cacheTracks(tracks).catch(() => {})
-    await this.load(true, startMs, false, 0, prepared)
+    // Даже на мгновение не запускаем общую паузу или ещё не наступивший якорь.
+    await this.load(!inRoom, startMs, false, 0, prepared)
+  }
+
+  private beforeRoom: {
+    snap: QueueSnapshot
+    session: number
+    shuffle: boolean
+    repeat: Repeat
+    fixed: { scope: string; target: FixedTempoTarget } | null
+  } | null = null
+
+  /** Отзываем и текущую загрузку, и подготовленную деку. Пустая комната сохраняет право на возврат. */
+  resetRoom(context: string, leave: boolean) {
+    if (!isRoomContext(context) || this.context !== context) return
+    this.pause()
+    this.finishPlay()
+    this.resetQueueAudio()
+    if (!leave) {
+      this.context = context
+      return
+    }
+    const personal = this.beforeRoom
+    this.beforeRoom = null
+    if (!personal || personal.session !== account.sessionGeneration) return
+    this.shuffle = personal.shuffle
+    this.repeat = personal.repeat
+    this.fixedTempo = personal.fixed
+    void this.restoreQueue(personal.snap, false)
   }
 
   private provisionalRef: string | null = null
@@ -794,6 +847,7 @@ class Player {
   }
 
   async next(manual = true) {
+    if (manual && this.routeRoomCommand('next')) return
     action('next')
     this.touch(manual)
     // идёт сведение и B уже звучит — он сразу становится текущим (§6.4)
@@ -814,6 +868,7 @@ class Player {
   }
 
   async prev() {
+    if (this.routeRoomCommand('prev')) return
     this.touch()
     if (this.positionMs > 3000) return this.seek(0)
     // на первой позиции — только в начало трека: без перезагрузки, «пропуска» и разворота на конец
@@ -848,11 +903,11 @@ class Player {
   async sourceChanged(ref: string) {
     action('source')
     if (this.current?.ref !== ref) return
-    await this.load(this.playing || this.loading, this.positionMs)
+    await this.load(!isRoomContext(this.context) && (this.playing || this.loading), this.positionMs)
   }
 
   async play(user = true) {
-    if (this.installedBuildBlocked) return
+    if (this.installedBuildBlocked || (user && this.routeRoomCommand('play'))) return
     action('play')
     if (!this.audio || !this.current) return
     if (user) this.touch()
@@ -910,6 +965,7 @@ class Player {
   }
 
   toggle() {
+    if (this.routeRoomCommand('toggle')) return
     if (this.playing) this.pause()
     else void this.play()
   }
@@ -917,6 +973,17 @@ class Player {
   /** Крючок режима клипа (`lib/clips/session.svelte.ts`): пока источник — видео, команды пользователя
    *  (медиаклавиши, пульт, мини-плеер, быстрое окно) идут ему, а не музыке. `true` — команду забрали. */
   commandHook: ((cmd: PlayerCommand) => boolean) | null = null
+  roomCommandHook: ((context: string, cmd: PlayerCommand | 'seek', ms?: number) => void) | null = null
+
+  /** Служебные паузы, автопереходы и подстройка к якорю не меняют общий транспорт. */
+  private routeRoomCommand(cmd: PlayerCommand | 'seek', ms?: number): boolean {
+    const context = this.context
+    if (!context || !isRoomContext(context)) return false
+    if (ms === undefined) this.roomCommandHook?.(context, cmd)
+    else this.roomCommandHook?.(context, cmd, ms)
+    return true
+  }
+
   /** Пока источник — видео, «играет» для медиапанели Windows — состояние видео (музыка там на паузе); null — своё. */
   mediaPlayingHook: (() => boolean | null) | null = null
 
@@ -929,7 +996,9 @@ class Player {
     if (this.commandHook?.(cmd)) return
     switch (cmd) {
       case 'play': return this.play()
-      case 'pause': return this.pause()
+      case 'pause':
+        if (!this.routeRoomCommand('pause')) this.pause()
+        return
       case 'toggle': return this.toggle()
       case 'next': return this.next()
       case 'prev': return this.prev()
@@ -937,7 +1006,7 @@ class Player {
   }
 
   seek(ms: number, user = true) {
-    if (!this.audio) return
+    if ((user && this.routeRoomCommand('seek', ms)) || !this.audio) return
     this.touch(user)
     const max = this.durationMs || this.current?.duration_ms || 0
     const t = Math.max(0, Math.min(ms, max))
@@ -1065,7 +1134,7 @@ class Player {
     this.effects?.setReverb(withSpaceReverb(gatedReverb(tempo.reverbOn, sub) ? tempo.reverb : 0, space))
     this.effects?.setSpace(space)
     if (this.blendHeld) return
-    // в комнате скорость и тон не наши: 1× (или подстройка к лидеру) без смены тона
+    // В комнате общая скорость и поправка дрейфа, без личной смены тона.
     const { room, fixed: currentTempo, rate } = this.speedPlan
     const inRoom = room !== null
     const el = this.audio
@@ -1135,7 +1204,8 @@ class Player {
     }
     this.leveler?.trackChanged()
     this.endGlide(false)
-    tempo.trackChanged(this.current?.ref ?? null)
+    if (isRoomContext(this.context)) tempo.enterRoom()
+    else tempo.trackChanged(this.current?.ref ?? null)
     const a = this.audio
     const track = this.current
     if (!a || !track) return
@@ -1149,7 +1219,7 @@ class Player {
     this.error = null
     this.fallbackNeeded = false
     this.via = null
-    this.shortStream = false
+    this.explicitPreview = false
     this.source = null
     this.loading = true
     this.stage(0)
@@ -1205,13 +1275,18 @@ class Player {
       return
     }
     hls?.on(Hls.Events.ERROR, (_e, data) => {
-      if (data.fatal && token === this.loadToken) void this.onMediaError(`HLS: ${data.details}`)
+      if (data.fatal && token === this.loadToken && hls === this.hls) void this.onMediaError(`HLS: ${data.details}`)
     })
     hls?.on(Hls.Events.MANIFEST_PARSED, () => token === this.loadToken && this.loadProgress !== null && this.stage(0.6))
     hls?.on(Hls.Events.FRAG_LOADED, () => token === this.loadToken && this.loadProgress !== null && this.stage(0.9))
     this.hls = hls
     this.applySpeed()
-    if (a === this.audio) this.rateSource = { el: a, ref }
+    if (a === this.audio) {
+      this.rateSource = { el: a, ref }
+      // A new source owns the timeline now. Invalidate the previous source's monotonic floor;
+      // keep the current intent (including an explicit seek during loading).
+      this.place(intent.startMs)
+    }
     this.listenedMs = 0
     this.startedAt = Date.now()
     this.lastTick = 0
@@ -1237,6 +1312,7 @@ class Player {
 
   /** Плашка качества и всплывашка «Играет из YouTube Music — в SoundCloud недоступен» (одна на трек, 4 с). */
   private announce(s: StreamUrl, ref: string) {
+    this.explicitPreview = s.preview === true
     this.quality = s.quality
     this.via = s.via
     this.source = s.source ?? null
@@ -1252,7 +1328,7 @@ class Player {
   private returnOwn(ref: string) {
     if (this.current?.ref !== ref) return
     this.fallbackShown = null
-    void this.load(this.playing || this.loading, this.positionMs)
+    void this.load(!isRoomContext(this.context) && (this.playing || this.loading), this.positionMs)
   }
 
   /** Загрузка, для которой уже звали `stream_fallback`, и сколько раз: первый сбой ядро чинит свежей ссылкой своего
@@ -1268,19 +1344,27 @@ class Player {
     if (track && this.provisionalRef === track.ref) return this.onError(message)
     const token = this.loadToken
     const tries = this.fallbackTried === token ? this.fallbackCount : 0
-    const canRetry = track && !isLocalRef(track.ref) && tries < 2 && settings.get('audio.fallback')
+    // Резерв мог открыться только со второй попытки. Поиск после ended ограничен отдельно в cutShortAtEnd.
+    const canRetry = track && !isLocalRef(track.ref) && (orNext || tries < 2) && settings.get('audio.fallback')
     // `orNext` — отрывок дослушан до конца, а не сбой: замены нет — идём дальше, трек в ошибке не залипает
-    if (!track || !canRetry) return orNext && track ? void this.next(false) : this.onError(message)
+    if (!track || !canRetry) return orNext && track ? this.finishPreview() : this.onError(message)
+    const endedRef = orNext ? (this.via?.ref ?? track.ref) : undefined
+    this.blend.abort()
     this.fallbackTried = token
     this.fallbackCount = tries + 1
     // на конце потока <audio> уже на паузе (`playing` false), но слушали до этого — продолжаем играть
-    const resume = this.pendingLoad?.autoplay ?? (orNext || this.playing || this.loading)
+    const resume = !isRoomContext(this.context) && (this.pendingLoad?.autoplay ?? (orNext || this.playing || this.loading))
     ++this.playEpoch
     const intent = this.pendingLoad = loadIntent(resume, this.positionMs)
     this.loading = resume
     try {
-      const s = await api.streamFallback(track.ref, track)
+      const s = await api.streamFallback(track.ref, track, endedRef)
       if (token !== this.loadToken || this.pendingLoad !== intent) return
+      if (orNext && (s.preview || (s.via?.ref ?? track.ref) === endedRef || !settings.get('audio.fallback'))) {
+        if (intent.autoplay) this.finishPreview()
+        return
+      }
+      this.durationMs = track.duration_ms
       this.hls?.destroy()
       this.hls = null
       this.error = null
@@ -1288,7 +1372,7 @@ class Player {
       await this.attach(s, track.ref, token, intent)
     } catch {
       if (token !== this.loadToken || this.pendingLoad !== intent) return
-      if (orNext && intent.autoplay) void this.next(false)
+      if (orNext && intent.autoplay) this.finishPreview()
       else this.onError(message)
     } finally {
       if (this.pendingLoad === intent) this.pendingLoad = null
@@ -1345,10 +1429,9 @@ class Player {
    *  За 6 с до перехода поток следующего трека запрашивается заранее, чтобы старт был мгновенным. */
   private maybeCrossfade(a: HTMLAudioElement, ms: number) {
     if (this.crossing || this.loading || !this.playing || !this.ctx || this.repeatMode === 'one') return
-    // отрывок вместо трека: дать дойти до конца — там onEnded продолжит этот же трек из резерва, а не уйдёт на другой
-    if (this.shortStream && this.via === null && this.truncatedTried !== this.loadToken && settings.get('audio.fallback')) return
-    const dur = Number.isFinite(a.duration) && a.duration > 0 ? a.duration * 1000 : this.durationMs
-    if (!dur || dur < 20_000) return
+    // До метаданных нельзя планировать по длине карточки. Отрывок слушаем до ended даже без резерва.
+    const dur = a.duration * 1000
+    if (streamExtent(this.current?.duration_ms ?? 0, dur, this.explicitPreview) !== 'full' || dur < 20_000) return
     const p = nextPos(this.pos, this.order.length, this.repeatMode, false)
     const next = p === null ? null : (this.tracks[this.order[p]] ?? null)
     const blendOn = this.blendOn
@@ -1448,7 +1531,6 @@ class Player {
     this.fallbackNeeded = false
     this.loading = false
     this.durationMs = Number.isFinite(el.duration) && el.duration > 0 ? el.duration * 1000 : track.duration_ms
-    this.shortStream = s.via === null && isShortStream(track.duration_ms, el.duration * 1000)
     this.announce(s, track.ref)
     this.listenedMs = listenedMs
     this.startedAt = Date.now() - listenedMs
@@ -1472,20 +1554,27 @@ class Player {
     // Конец старого декодера может уже стоять в очереди событий при передаче клипу (или смене src).
     // Очередь продвигает только настоящий конец текущего источника.
     if (!this.audio?.ended || this.mediaPlayingHook?.() != null) return
+    if (this.pendingLoad && !this.pendingLoad.issued) return
     if (this.cutShortAtEnd()) return
     void this.next(false)
   }
 
-  /** Поток кончился, не доиграв и 60% трека из метаданных: это отрывок без флага. Тот же трек из резервного сервиса
-   *  с места обрыва (`onMediaError`); замены нет — дальше по очереди. Один раз на загрузку (`truncatedTried`). */
+  private finishPreview() {
+    toast.show(t('Только отрывок'))
+    void this.next(false)
+  }
+
+  /** Продолжить A с места обрыва один раз за загрузку. Это не обычный повтор сбойной ссылки. */
   private cutShortAtEnd(): boolean {
     const track = this.current
     const a = this.audio
-    if (!track || !a || isLocalRef(track.ref) || this.via !== null || this.crossing || this.blend.started()) return false
-    if (!settings.get('audio.fallback') || this.truncatedTried === this.loadToken) return false
-    // на конце потока currentTime = длительность элемента; если уже сброшен — последняя позиция из timeupdate
-    const endMs = a.currentTime * 1000 > 0 ? a.currentTime * 1000 : this.positionMs
-    if (!isCutShort(track.duration_ms, endMs)) return false
+    if (!track || !a || isLocalRef(track.ref) || this.crossing || this.blend.started()) return false
+    const endMs = a.currentTime > 0 ? a.currentTime * 1000 : this.positionMs
+    if (!this.explicitPreview && !isCutShort(track.duration_ms, endMs)) return false
+    if (!settings.get('audio.fallback') || this.truncatedTried === this.loadToken) {
+      this.finishPreview()
+      return true
+    }
     this.truncatedTried = this.loadToken
     this.positionMs = endMs
     void this.onMediaError(t('Только отрывок'), true)
@@ -1562,7 +1651,12 @@ class Player {
     const t = this.current
     if (!t || !this.startedAt) return
     const listened = Math.round(this.listenedMs)
-    for (const cb of this.endHooks) cb(t, listened, skipped)
+    // Конец отрывка и Next после ошибки не выражают предпочтение. История прослушивания остаётся отдельной.
+    const a = this.audio
+    const technical = this.error !== null || (this.pendingLoad !== null && this.fallbackTried === this.loadToken)
+      || streamExtent(t.duration_ms, (a?.duration ?? 0) * 1000, this.explicitPreview) === 'preview'
+      || (!!a?.ended && isCutShort(t.duration_ms, a.currentTime > 0 ? a.currentTime * 1000 : this.positionMs))
+    for (const cb of this.endHooks) cb(t, listened, skipped, technical)
     // прослушивание трека итогов в статистику не пишем — иначе итоги накручивают сами себя
     if (this.context !== RECAP_CONTEXT && countsAsPlay(listened, t.duration_ms)) {
       void api
@@ -1591,7 +1685,7 @@ class Player {
 
   private saveState() {
     // очередь итогов не сохраняем: закрыли приложение посреди итогов — вернётся то, что играло до них
-    if (this.provisionalRef || !this.current || this.context === RECAP_CONTEXT) return
+    if (this.provisionalRef || !this.current || this.context === RECAP_CONTEXT || isRoomContext(this.context)) return
     this.snap.schedule()
     if (this.restoredUntouched) return // восстановленное состояние на сервер не шлём, пока пользователь ничего не сделал
     // длительность плеера — для «сейчас играет», если в кэше трека 0
@@ -1667,8 +1761,14 @@ class Player {
 
   /** Тело снимка из текущего состояния; итоги и пустой плеер не пишем (как `saveState`). */
   private snapshotBody(acc: string, seq: number): SnapshotBody | null {
-    if (this.provisionalRef || !this.current || this.context === RECAP_CONTEXT) return null
     if (settings.get('general.restore') === 'none') return null // «При запуске: ничего» — снимков не ведём
+    if (isRoomContext(this.context)) {
+      // Отложенная запись может начаться уже после смены контекста. Общий трек не подменяет личный снимок.
+      const saved = this.beforeRoom
+      if (!saved || saved.session !== account.sessionGeneration) return null
+      return buildSnapshot({ ...saved.snap, account: acc, seq, savedAt: Date.now(), shuffle: saved.shuffle, repeat: saved.repeat })
+    }
+    if (this.provisionalRef || !this.current || this.context === RECAP_CONTEXT) return null
     return buildSnapshot({
       account: acc,
       seq,
@@ -1744,6 +1844,7 @@ class Player {
     if (this.snapTimer) clearInterval(this.snapTimer)
     this.snapTimer = null
     this.snapAccount = next
+    this.beforeRoom = null
     this.resetQueueAudio()
     void this.resumeWriter(next)
   }

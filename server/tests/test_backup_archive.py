@@ -1,4 +1,5 @@
 import hashlib
+import json
 import os
 import shutil
 import sqlite3
@@ -6,6 +7,7 @@ import subprocess
 import threading
 import time
 import zipfile
+from contextlib import closing
 from types import SimpleNamespace
 
 import pytest
@@ -336,3 +338,185 @@ def test_verify_restore_failed_attempt_leaves_no_new_workdir(tmp_path, monkeypat
         verify_restore(tmp_path / "copy", tmp_path / "identity", destination)
     assert not destination.exists()
     assert not list(tmp_path.glob(".restore-*"))
+
+
+@pytest.mark.skipif(shutil.which("rclone") is None, reason="rclone required for local storage smoke")
+def test_job_to_offsite_to_operator_cli_restore(source, tmp_path, age_keys, capsys):
+    """Full supported path; throwaway keys, real age/rclone, synthetic SQLite, no network."""
+    from sonar import backup_cli, backup_jobs
+    from sonar.config import Settings
+
+    root, _, _ = source
+    attachment = _add_attachment(source)
+    identities, recipients = age_keys
+    destination = tmp_path / "fake-offsite"
+    config = tmp_path / "fixture-rclone"
+    config.write_text("[fixture]\ntype = local\n")
+    remote = f"fixture:{destination}"
+    settings = Settings(data_dir=root, backup_remote=remote, backup_rclone_config=str(config),
+                        backup_recipients=recipients[:1])
+    job = backup_jobs.run_backup(settings)
+    assert job.retention_ok and job.verified_at is None
+    archive, = destination.glob("*.zip.age")
+    restored = tmp_path / "restored-offsite"
+    args = [str(archive), "--identity", str(identities[0])]
+    assert backup_cli.main(["verify", *args, "--output", str(restored)]) == 0
+    assert (restored / "support_files" / attachment.name).read_bytes() == attachment.read_bytes()
+    with sqlite3.connect(restored / "sonar.db") as con:
+        assert con.execute("SELECT id FROM users").fetchall() == [("listener",)]
+        assert set(con.execute("SELECT type, key FROM sync_rows WHERE value_json IS NOT NULL")) == {
+            ("playlist", "album"), ("playlist_item", "entry"), ("like", "sc:1")}
+    assert backup_cli.main(["mark-verified", *args, "--remote", remote, "--rclone-config", str(config)]) == 0
+    assert (destination / (archive.name + ".verified")).is_file()
+    assert not list(root.glob(".sonar-backup-*"))
+    assert str(identities[0]) not in capsys.readouterr().out
+
+
+def test_plain_backup_round_trip_without_age(source, tmp_path, monkeypatch):
+    root, database, _ = source
+    attachment = _add_attachment(source)
+    (root / ".env").write_text("outside-backup")
+    (root / "fernet.key").write_text("outside-backup")
+    monkeypatch.setattr(backup_archive, "_age", lambda *a, **k: pytest.fail("age must not run"))
+    archive = tmp_path / "backup.zip"
+    meta = create_archive(database, root, archive, (), encrypted=False)
+    assert archive.stat().st_mode & 0o777 == 0o600
+    assert meta.archive_sha256 == hashlib.sha256(archive.read_bytes()).hexdigest()
+    with zipfile.ZipFile(archive) as zipped:
+        assert set(zipped.namelist()) == {"sonar.db", "manifest.json", "support_files/" + attachment.name}
+    restored = tmp_path / "restored-plain"
+    checked = verify_restore(archive, output=restored)
+    assert checked.archive_sha256 == meta.archive_sha256
+    assert checked.counts == meta.counts
+    assert (restored / "support_files" / attachment.name).read_bytes() == attachment.read_bytes()
+    with sqlite3.connect(restored / "sonar.db") as con:
+        assert con.execute("SELECT id FROM users").fetchall() == [("listener",)]
+    assert not list(root.glob(".backup-*"))
+    with pytest.raises(BackupError, match="invalid_recipients"):
+        create_archive(database, root, tmp_path / "default.zip.age", ())
+    with pytest.raises(BackupError, match="identity_required"):
+        verify_restore(tmp_path / "default.zip.age")
+
+
+@pytest.mark.skipif(shutil.which("rclone") is None, reason="rclone required for local storage smoke")
+def test_plain_job_to_offsite_to_operator_cli_restore(source, tmp_path, monkeypatch):
+    from sonar import backup_cli, backup_jobs
+    from sonar.config import Settings
+
+    root, _, _ = source
+    monkeypatch.setattr(backup_archive, "_age", lambda *a, **k: pytest.fail("age must not run"))
+    destination = tmp_path / "fake-offsite"
+    config = tmp_path / "fixture-rclone"
+    config.write_text("[fixture]\ntype = local\n")
+    remote = f"fixture:{destination}"
+    settings = Settings(data_dir=root, backup_remote=remote,
+                        backup_rclone_config=config, backup_encryption=False)
+    assert settings.backup_missing == []
+    job = backup_jobs.run_backup(settings)
+    assert job.retention_ok
+    archive, = destination.glob("*.zip")
+    assert not list(destination.glob("*.age"))
+    assert backup_cli.main(["verify", str(archive)]) == 0
+    assert backup_cli.main(["mark-verified", str(archive), "--remote", remote, "--rclone-config", str(config)]) == 0
+    assert (destination / (archive.name + ".verified")).is_file()
+    assert not list(root.glob(".sonar-backup-*"))
+
+
+def test_local_job_and_cli_restore_without_external_tools(source, tmp_path, monkeypatch, capsys):
+    from sonar import backup_cli, backup_jobs
+    from sonar.config import Settings
+
+    attachment = _add_attachment(source)
+    root, database, original = source
+    # 2 000 отдельных записей, включая повторы одного трека.
+    with db.tx(original):
+        for index in range(2, 2001):
+            sync.put(original, "listener", "playlist_item", f"entry-{index}",
+                     {"playlist_id": "album", "ref": "sc:1", "position": index}, index)
+    rows = "SELECT type, key, value_json, rev, client_ts FROM sync_rows ORDER BY rev"
+    expected = [tuple(row) for row in original.execute(rows)]
+    monkeypatch.setattr(backup_archive, "_age", lambda *a, **k: pytest.fail("age must not run"))
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("no external command"))
+    settings = Settings(data_dir=root, backup_remote="local", backup_encryption=False)
+    assert settings.backup_missing == []
+    result = backup_jobs.run_backup(settings)
+    assert result.retention_ok
+    archive, = settings.backup_directory.glob("*.zip")
+    assert archive.stat().st_mode & 0o777 == 0o600
+    assert settings.backup_directory.stat().st_mode & 0o777 == 0o700
+    restored = tmp_path / "restored-local"
+    assert backup_cli.main(["verify", str(archive), "--output", str(restored)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    assert report["archive_sha256"] == digest == result.metadata.archive_sha256
+    assert report["duration_s"] >= 0 and not report["verified_marker"]
+    assert report["counts"] == result.metadata.counts == {
+        "users": 1, "tickets": 0, "support_messages": 0, "support_files": 1,
+        "playlists": 1, "playlist_items": 2000, "likes": 1,
+    }
+    assert not (restored / "sonar.db").samefile(database)
+    with closing(sqlite3.connect(restored / "sonar.db")) as con:
+        assert con.execute("SELECT id FROM users").fetchall() == [("listener",)]
+        assert con.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+        assert con.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert con.execute(rows).fetchall() == expected
+        assert con.execute("SELECT path FROM support_files").fetchone() == (str(restored / "support_files" / attachment.name),)
+    assert (restored / "support_files" / attachment.name).read_bytes() == attachment.read_bytes()
+    assert backup_cli.main(["mark-verified", str(archive), "--remote", "local",
+                            "--local-dir", str(settings.backup_directory)]) == 0
+    marked = json.loads(capsys.readouterr().out)
+    assert marked["verified_marker"] and marked["archive_sha256"] == digest
+    marker = settings.backup_directory / (archive.name + ".verified")
+    assert marker.read_text("ascii").splitlines() == [digest, f"duration_s={marked['duration_s']:.2f}"]
+    assert not list(settings.backup_directory.glob(".partial-*"))
+    assert not list(root.glob(".sonar-backup-*"))
+
+
+def test_restore_reports_sqlite_full_and_leaves_no_partial_database(source, tmp_path, monkeypatch):
+    root, database, _ = source
+    _add_attachment(source)
+    archive = tmp_path / "snapshot.zip"
+    create_archive(database, root, archive, (), encrypted=False)
+    output = tmp_path / "restored"
+    connect = sqlite3.connect
+
+    class FullDisk(sqlite3.Connection):
+        def executemany(self, sql, parameters):
+            if sql.startswith("UPDATE support_files"):
+                exc = sqlite3.OperationalError("disk full")
+                exc.sqlite_errorcode = sqlite3.SQLITE_FULL
+                raise exc
+            return super().executemany(sql, parameters)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", lambda *a, **kw: connect(*a, factory=FullDisk, **kw))
+        with pytest.raises(BackupError, match="no_space"):
+            verify_restore(archive, output=output)
+    assert not output.exists()
+    assert not list(tmp_path.glob(".restore-sonar-*"))
+    assert verify_restore(archive, output=output).attachment_count == 1
+
+
+@pytest.mark.parametrize("damage,code", [("attachment", "archive_checksum"), ("counts", "archive_counts")])
+def test_restore_rejects_inconsistent_manifest_without_output(source, tmp_path, damage, code):
+    root, database, _ = source
+    attachment = _add_attachment(source)
+    archive = tmp_path / "snapshot.zip"
+    create_archive(database, root, archive, (), encrypted=False)
+    damaged = tmp_path / "damaged.zip"
+    # ZIP корректен, включая CRC. Ошибку можно заметить только при сверке манифеста.
+    with zipfile.ZipFile(archive) as src, zipfile.ZipFile(damaged, "w") as dst:
+        for name in src.namelist():
+            data = src.read(name)
+            if damage == "attachment" and name == "support_files/" + attachment.name:
+                data = bytes([data[0] ^ 1]) + data[1:]
+            if damage == "counts" and name == "manifest.json":
+                manifest = json.loads(data)
+                manifest["counts"]["playlist_items"] += 1
+                data = json.dumps(manifest).encode()
+            dst.writestr(name, data)
+    output = tmp_path / "restored"
+    with pytest.raises(BackupError, match=code):
+        verify_restore(damaged, output=output)
+    assert not output.exists()
+    assert not list(tmp_path.glob(".restore-sonar-*"))

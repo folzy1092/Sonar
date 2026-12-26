@@ -5,6 +5,7 @@
   import { untrack } from 'svelte'
   import UserFace from '../components/UserFace.svelte'
   import Icon from '../components/Icon.svelte'
+  import ChatPreviewLine from '../components/ChatPreviewLine.svelte'
   import { pop } from '../lib/motion'
   import { friends } from '../lib/friends.svelte'
   import { dmLive } from '../lib/dm/dm-live.svelte'
@@ -65,7 +66,7 @@
   })
   const invites = $derived(usable ? roomLive.invites.slice(0, PANEL_ROWS) : [])
   const notice = $derived(
-    !account.signedIn ? t('Нужен вход') : account.checked && !account.reachable ? t('Сервер Sonar не отвечает') : offline.on ? t('Офлайн-режим') : '',
+    !account.signedIn ? t('Нужен вход') : offline.on ? t('Офлайн-режим') : account.checked && !account.reachable ? account.connectionIssue : '',
   )
 
   let lastLoad = 0
@@ -120,10 +121,9 @@
     router.go('social', 'chat')
   })
   const nameOf = (u: string) => dmLive.names.get(u) ?? u
-  const preview = (m: DMMessage) => m.text.trim() || (m.attachments[0]?.kind === 'track' ? '🎵 ' + t('Трек') : t('Вложение'))
-  const dmLine = (m: DMMessage | null) => (m ? (m.deleted ? t('Сообщение удалено') : `${m.from === me ? t('Ты') + ': ' : ''}${preview(m)}`) : t('Пока пусто'))
-  const groupLine = (m: DMMessage | null) =>
-    m ? (m.deleted ? t('Сообщение удалено') : `${m.from === me ? t('Ты') : (groups.authors.get(m.from)?.display_name ?? m.from)}: ${preview(m)}`) : t('Пока пусто')
+  const dmPrefix = (m: DMMessage | null) => m?.from === me ? t('Ты') + ': ' : ''
+  const groupPrefix = (m: DMMessage | null) =>
+    m ? `${m.from === me ? t('Ты') : (groups.authors.get(m.from)?.display_name ?? m.from)}: ` : ''
   const inviterName = (u: string) => friends.now.find((f) => f.user.username === u)?.user.display_name ?? nameOf(u)
 </script>
 
@@ -177,7 +177,7 @@
                 <UserFace url={null} name={nameOf(c.th.peer ?? '?')} size={36} />
                 <span class="meta">
                   <b>{c.th.room_id ? t('Чат комнаты') : nameOf(c.th.peer ?? '')}</b>
-                  <small>{dmLine(c.last)}</small>
+                  <small><ChatPreviewLine message={c.last} prefix={dmPrefix(c.last)} /></small>
                 </span>
                 <span class="end">
                   {#if c.last}<small>{stamp(c.last.sent_at, Date.now(), lang())}</small>{/if}
@@ -196,7 +196,7 @@
                 <span class="grp" aria-hidden="true"><Icon name="world" size={18} /></span>
                 <span class="meta">
                   <b>{t(GROUP_TITLES[c.g.id])}</b>
-                  <small>{groupLine(c.last)}</small>
+                  <small><ChatPreviewLine message={c.last} prefix={groupPrefix(c.last)} /></small>
                 </span>
                 {#if c.unread}<span class="badge" title={t('Непрочитанные')}>{c.unread}</span>{/if}
               </button>

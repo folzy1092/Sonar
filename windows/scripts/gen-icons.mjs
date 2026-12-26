@@ -35,7 +35,7 @@ const MAP = {
   chat: 'chat-3', send: 'send-plane', group: 'group', crown: 'vip-1', reply: 'corner-up-left',
   pin: 'pin', fresh: 'leaf', addCircle: 'add-circle',
   // веб-сессия сайта в списке устройств аккаунта
-  browser: 'globe',
+  browser: 'globe', externalLink: 'external-link',
 }
 
 /** Знаки брендов — Simple Icons (CC0), одна заливка: и контур, и `filled` одинаковые. */

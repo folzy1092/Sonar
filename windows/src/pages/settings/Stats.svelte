@@ -3,6 +3,7 @@
   // график по периоду, любимые артисты и треки. Клик по артисту/треку — открыть / включить.
   import CountUp from '../../components/CountUp.svelte'
   import Icon from '../../components/Icon.svelte'
+  import AvatarImage from '../../components/AvatarImage.svelte'
   import StatsRecaps from './StatsRecaps.svelte'
   import { api, type Stats, type StatsPeriod } from '../../lib/api'
   import { t, tn } from '../../lib/i18n.svelte'
@@ -99,7 +100,7 @@
       {#each artists as a (a.name)}
         <button class="artist" onclick={() => openArtist(a.ref)} disabled={!a.ref}>
           <span class="av">
-            {#if a.avatar_url}<img class="fade-img" src={offline.src(a.avatar_url)} alt="" onload={(e) => e.currentTarget.classList.add('loaded')} />{:else}<Icon name="user" size={34} />{/if}
+            <AvatarImage url={a.avatar_url} size={100}><Icon name="user" size={34} /></AvatarImage>
           </span>
           <b>{a.name}</b>
           <small>{timeText(a.ms)}</small>
@@ -223,11 +224,6 @@
   }
   .artist:hover:not(:disabled) .av {
     transform: scale(1.04);
-  }
-  .av img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
   }
   .artist b {
     max-width: 100%;

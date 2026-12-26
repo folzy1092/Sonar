@@ -11,6 +11,7 @@ struct BlendSettingsCard: View {
     @Environment(SettingsStore.self) private var settings
     @Environment(PlaybackEngine.self) private var engine
     @State private var picker: Pick?
+    @AppStorage(SingleOutputLabLaunch.requestKey) private var labRequested = false
 
     private var isDev: Bool {
         SonarDeep.amDev
@@ -44,6 +45,10 @@ struct BlendSettingsCard: View {
                                 subtitle: t("Карточка у плеера: анализ треков, план перехода и его фазы. Только для Dev"),
                                 isOn: Binding(get: { settings.bool("audio.blend_debug") },
                                               set: { settings.set("audio.blend_debug", $0) }))
+                PlayerRowDivider()
+                PlayerToggleRow(icon: .wave, title: t("Тест единого аудиовыхода"),
+                                subtitle: t("Закрой и снова открой Sonar. Один запуск теста двух скачанных треков, без обычного плеера."),
+                                isOn: $labRequested)
             }
         }
         .choiceSheet(item: $picker, height: { pick in

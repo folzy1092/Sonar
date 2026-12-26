@@ -112,12 +112,6 @@
       <!-- при наведении — две стрелки (как у обложки в нижнем плеере): откроется полноэкранный плеер -->
       <span class="expand" aria-hidden="true"><Icon name="expand" size={30} /></span>
     </button>
-    {#if settings.get('player.pip_cover') && track?.cover_url}
-      <!-- «обложка в обложке»: маленькая чёткая копия в углу поверх большой -->
-      {#key track.cover_url}
-        <img class="pip" src={offline.src(track.cover_url)} alt="" draggable="false" />
-      {/key}
-    {/if}
     {#if track}
       <button
         class="on-cover left"
@@ -184,7 +178,7 @@
 
     {#if settings.get('player.visualizer') === 'bar'}<Wave height={52} />{/if}
 
-    <div class="panel controls">
+    <div class="panel controls player-material player-material-layer">
       <button class="menu-btn" aria-label={t('Меню трека')} title={t('Меню трека')} disabled={!track} onclick={(e) => track && trackMenu.openAt({ track }, e.currentTarget)}>
         <Icon name="dots" size={18} />
       </button>
@@ -217,7 +211,7 @@
     </div>
 
     <div class="row">
-      <div class="panel volume" onwheel={(e) => player.setVolume(player.volume + (e.deltaY < 0 ? 0.05 : -0.05))}>
+      <div class="panel volume player-material player-material-layer">
         <Icon name={player.volume === 0 ? 'volumeOff' : 'volume'} size={17} />
         <input
           type="range"
@@ -230,7 +224,7 @@
           oninput={(e) => player.setVolume(Number(e.currentTarget.value))}
         />
       </div>
-      <div class="panel extra">
+      <div class="panel extra player-material player-material-layer">
         <BlendButton />
         <SpeedButton bind:this={speed} />
         <!-- таймер сна — только по тумблеру (Интерфейс → Плеер); уже запущенный видно, чтобы отменить -->
@@ -245,8 +239,8 @@
 </div>
 
 {#if settings.get('queue.show')}
-<section class="panel queue" class:compact={settings.get('queue.view') === 'normal'} transition:slide={{ duration: 260 }}>
-  <button class="chip" onclick={openContext} title={t('Открыть источник очереди')}><Icon name={contextIcon} size={14} filled={contextIcon === 'heart'} /> {chipTitle}{#if player.shuffle}<Icon name="shuffle" size={14} />{/if}</button>
+<section class="panel queue player-material player-material-layer" class:compact={settings.get('queue.view') === 'normal'} transition:slide={{ duration: 260 }}>
+  <button class="chip player-material" onclick={openContext} title={t('Открыть источник очереди')}><Icon name={contextIcon} size={14} filled={contextIcon === 'heart'} /> {chipTitle}{#if player.shuffle}<Icon name="shuffle" size={14} />{/if}</button>
 
   <!-- одна лента на все разделы: трек из «Далее» переезжает в «Сейчас играет», оттуда в «Ранее»;
        каскад — только при открытии очереди, дальше строки двигаются сами -->
@@ -421,26 +415,6 @@
   .open-full:hover:not(:disabled) .expand :global(svg) {
     transform: none;
   }
-  .pip {
-    position: absolute;
-    top: 14px;
-    right: 14px;
-    width: 30%;
-    aspect-ratio: 1;
-    border-radius: 10px;
-    object-fit: cover;
-    box-shadow:
-      0 0 0 1px rgba(255, 255, 255, 0.18),
-      0 10px 26px rgba(0, 0, 0, 0.55);
-    pointer-events: none;
-    animation: pip-in 0.45s var(--ease);
-  }
-  @keyframes pip-in {
-    from {
-      opacity: 0;
-      transform: translate(8px, -8px) scale(0.85);
-    }
-  }
   .open-full:disabled {
     cursor: default;
   }
@@ -590,7 +564,8 @@
     border: 1px solid var(--card-line);
     box-shadow: var(--sheen);
     border-radius: 16px;
-    background: var(--plate);
+    background: transparent;
+    /* Glass is the shared ::before layer, so menu anchors and overflow remain intact. */
   }
   .controls {
     display: grid;
@@ -684,6 +659,8 @@
     border: 1px solid var(--border-strong);
     font-size: calc(12px * var(--fs, 1));
     color: var(--text-2);
+    background: var(--material-bg);
+    backdrop-filter: var(--material-backdrop);
   }
   h3 {
     margin: 16px 6px 6px;

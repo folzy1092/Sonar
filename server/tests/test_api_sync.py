@@ -260,3 +260,94 @@ def test_player_state(client, devices):
     assert client.get("/api/player/state", headers=h(phone)).json() == state
 
 
+
+
+@pytest.mark.parametrize("path", ["sync/push", "sync/replace", "plays", "player/state"])
+def test_old_request_after_device_relogin_does_not_write(client, devices, con, monkeypatch, path):
+    from sonar import sessions
+    from sonar.api import sync as api_sync
+
+    pc, phone = devices
+    seeded = [op("keep", "playlist_item", "item", {"playlist_id": "list", "ref": "sc:1", "position": 0})]
+    assert client.post("/api/sync/push", headers=h(phone), json={"ops": seeded}).is_success
+    before = client.get("/api/sync/snapshot", headers=h(phone)).json()
+    uid = sessions.by_token(con, pc).user_id
+    reader = "small_body" if path == "player/state" else "body"
+    read = getattr(api_sync, reader)
+
+    async def read_then_relogin(request):
+        data = await read(request)
+        sessions.create(con, uid, sessions.DeviceInfo.parse(PC))
+        return data
+
+    monkeypatch.setattr(api_sync, reader, read_then_relogin)
+    payload = {
+        "sync/push": {"ops": [op("late", "playlist_item", "item", None)]},
+        "sync/replace": {"ops": []},
+        "plays": {"plays": [{"ref": "sc:1", "played_at": now_ms(), "listened_ms": 1000}]},
+        "player/state": {"ref": "sc:1", "queue": ["sc:1"], "queue_index": 0, "is_playing": True},
+    }[path]
+    send = client.put if path == "player/state" else client.post
+    response = send("/api/" + path, headers=h(pc), json=payload)
+    assert response.status_code == 401
+    assert client.get("/api/sync/snapshot", headers=h(phone)).json() == before
+    assert con.execute("SELECT count(*) FROM sync_ops").fetchone()[0] == 1
+    assert con.execute("SELECT count(*) FROM plays").fetchone()[0] == 0
+    assert con.execute("SELECT count(*) FROM player_state").fetchone()[0] == 0
+
+
+def test_snapshot_restarts_from_first_revision_after_edits_and_late_retry(client, devices):
+    pc, phone = devices
+
+    def item(i):
+        return op(f"add-{i}", "playlist_item", f"id-{i}",
+                  {"playlist_id": "list", "position": 10_000 + i, "ref": "sc:1", "added_at": 1})
+
+    def push(token, ops):
+        response = client.post("/api/sync/push", headers=h(token), json={"ops": ops})
+        assert response.is_success and response.json()["applied"] == [o["op_id"] for o in ops]
+        return response.json()["rev"]
+
+    # Одинаковый размер полей даёт границы ровно 500, 1 000 и 1 500 записей.
+    budget = 500 * (len(json.dumps(item(1)["value"])) + sync.CHANGE_OVERHEAD)
+    for start in range(1, 2001, 500):
+        initial = push(pc, [item(i) for i in range(start, start + 500)])
+    after, rows = 0, {}
+    for page_no in range(1, 7):
+        def page():
+            return client.get("/api/sync/snapshot", headers=h(phone),
+                              params={"after": after, "max_bytes": budget}).json()
+
+        result = page()
+        if page_no == 1:
+            first_rev = result["rev"]
+            assert first_rev == initial
+        if page_no <= 3:
+            assert result["more"] and len(result["changes"]) == 500
+            assert page() == result  # ответ потерялся, запросили с прежнего курсора
+        for change in result["changes"]:
+            rows[change["key"]] = change["value"]
+        after = result["next"]
+        if not result["more"]:
+            break
+        if page_no <= 3:
+            index = page_no * 500
+            moved = item(index)
+            moved["value"]["position"] = -index
+            moved["op_id"] = f"move-{index}"
+            latest = push(pc, [moved, op(f"del-{index}", "playlist_item", f"id-{index - 1}", None)])
+            assert push(phone, [item(index), item(index - 1)]) == latest
+    assert not result["more"]
+    # Как SyncEngine.takeAll, догоняем от первой страницы. Последняя уже не содержит удалённых строк.
+    delta = client.get("/api/sync/pull", headers=h(phone), params={"since": first_rev}).json()
+    assert not delta["more"] and len(delta["changes"]) == 6
+    for change in delta["changes"]:
+        if change["value"] is None:
+            rows.pop(change["key"])
+        else:
+            rows[change["key"]] = change["value"]
+    expected = client.get("/api/sync/snapshot", headers=h(pc)).json()
+    assert delta["rev"] == expected["rev"]
+    assert rows == {change["key"]: change["value"] for change in expected["changes"]}
+    assert len(rows) == 1997
+    assert sorted(rows, key=lambda key: rows[key]["position"])[:3] == ["id-1500", "id-1000", "id-500"]

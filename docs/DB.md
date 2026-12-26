@@ -799,6 +799,7 @@ CREATE TABLE payments (                         -- заказ до формы Pl
 CREATE INDEX payments_user ON payments(user_id, created_at);
 CREATE INDEX payments_status ON payments(status, created_at);
 
+-- Тестовый заказ остается mismatch после сверки; событие pay_test_review в admin_audit хранит оператора и причину.
 CREATE TABLE balance_ledger (                   -- внутренний баланс: сумма строк, ₽; не выводится
   id            INTEGER PRIMARY KEY,
   user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -1102,6 +1103,7 @@ CREATE TABLE rooms (
   playing       INTEGER NOT NULL DEFAULT 0,
   anchor_ts     INTEGER NOT NULL,               -- часы сервера, мс
   anchor_pos    INTEGER NOT NULL DEFAULT 0,     -- мс
+  speed_hundredths INTEGER NOT NULL DEFAULT 100, -- общая скорость, в сотых долях
   rev           INTEGER NOT NULL DEFAULT 1,     -- +1 на каждую принятую операцию, в одной транзакции с ней
   closed_at     INTEGER,                        -- закрыта; через 7 дней строка стирается (rooms.prune)
   created_at    INTEGER NOT NULL
@@ -1113,12 +1115,33 @@ CREATE TABLE room_members (                     -- ушёл (leave) — стро
   joined_at     INTEGER NOT NULL,
   PRIMARY KEY (room_id, user_id)
 ) WITHOUT ROWID;  -- индекс (user_id)
-CREATE TABLE room_queue (                       -- до 500 строк; при любой правке очереди переписывается целиком
+CREATE TABLE room_queue (                       -- до 1 000 строк; при любой правке очереди переписывается целиком
   room_id       TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
   idx           INTEGER NOT NULL,
   ref           TEXT NOT NULL,                  -- до 200 символов
   added_by      TEXT REFERENCES users(id) ON DELETE SET NULL,   -- удалённый аккаунт: в снимке added_by = ''
+  entry_id      TEXT,                         -- идентификатор вхождения трека в комнате
   PRIMARY KEY (room_id, idx)
+) WITHOUT ROWID;
+-- Части очереди скрыты от участников до успешного создания комнаты.
+CREATE TABLE room_seeds (
+  host_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  request_id    TEXT NOT NULL,
+  total         INTEGER NOT NULL,
+  created_at    INTEGER NOT NULL,
+  room_id       TEXT UNIQUE REFERENCES rooms(id) ON DELETE CASCADE,
+  manifest      TEXT,
+  PRIMARY KEY (host_id, request_id)
+) WITHOUT ROWID;
+CREATE INDEX room_seeds_pending ON room_seeds(created_at) WHERE room_id IS NULL;
+CREATE TABLE room_seed_parts (
+  host_id       TEXT NOT NULL,
+  request_id    TEXT NOT NULL,
+  part          INTEGER NOT NULL,
+  payload       TEXT,
+  digest        TEXT NOT NULL,
+  PRIMARY KEY (host_id, request_id, part),
+  FOREIGN KEY (host_id, request_id) REFERENCES room_seeds(host_id, request_id) ON DELETE CASCADE
 ) WITHOUT ROWID;
 CREATE TABLE room_invites (                     -- позвали и ещё не вошёл; войти в комнату можно только по приглашению
   room_id       TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,

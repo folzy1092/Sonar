@@ -30,7 +30,7 @@ pre { white-space: pre-wrap; word-break: break-word; background: var(--plate); p
 <body>
 <main>
 <h1>Диагностика связи с Sonar</h1>
-<p>Страница качает с сервера куски разного размера и смотрит, на каком что-то рвётся. Около 30 запросов, до 4 МБ трафика, меньше минуты. Твой IP сюда не попадает.</p>
+<p>Страница качает с сервера куски разного размера и смотрит, на каком что-то рвётся. Около 30 запросов, до 4 МБ трафика, при таймаутах проверка может занять несколько минут. Твой IP сюда не попадает.</p>
 <div class="row">
   <button id="run">Проверить</button>
   <button id="copy" disabled>Скопировать результат</button>
@@ -92,17 +92,26 @@ function addRow(res) {
 }
 
 async function serverInfo() {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
+  let answered = false;
   try {
-    const r = await fetch(`/api/diag?r=${Date.now()}`, { cache: "no-store" });
+    const r = await fetch(`/api/diag?r=${Date.now()}`, { cache: "no-store", signal: ctl.signal });
+    answered = true;
     return r.ok ? await r.json() : { error: `HTTP ${r.status}` };
   } catch (e) {
-    return { error: "ошибка сети" };
+    return { error: ctl.signal.aborted ? "таймаут" : answered ? "не удалось прочитать ответ" : "ошибка сети" };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
 function summarize(results) {
   const bad = results.filter((r) => r.outcome !== "ok");
   if (!bad.length) return { ok: true, text: `Всё дошло: ${results.length} из ${results.length}.` };
+  if (results.every(r => r.ttfb === null)) {
+    return { ok: false, text: "Устройство не получило ответа ни на один запрос загрузки. Открой Google или другой сайт в отдельной вкладке. Если он открывается, попробуй другую сеть или VPN. Если VPN уже включен, проверь, не идет ли try-sonar.ru напрямую по правилу для .ru." };
+  }
   const first = bad[0];
   return { ok: false, text: `Сбоев ${bad.length} из ${results.length}. Первый — ${first.kb} КБ ${first.tag}: ${first.outcome}.` };
 }

@@ -74,10 +74,15 @@ final class BanTests: XCTestCase {
     func testDeadServerDoesNotLockTheApp() async {
         let api = FakeAPI()
         api.on("GET /health", 502, "<html>")
+        api.on("GET /health", 200, "{}")
         let store = makeStore(api: api)
         await store.checkServer()
         XCTAssertFalse(store.reachable)
-        XCTAssertFalse(store.needsGate, "сервер лёг — пускаем, как на ПК")
+        XCTAssertFalse(store.needsGate, "ошибка проверки не закрывает доступ")
+        XCTAssertEqual(store.healthError, "Сервер Sonar ответил с ошибкой. Попробуй позже.")
+        await store.checkServer()
+        XCTAssertTrue(store.reachable)
+        XCTAssertNil(store.healthError, "после восстановления не показываем старое предупреждение")
     }
 
     // MARK: бан
@@ -162,7 +167,8 @@ final class BanTests: XCTestCase {
                 XCTFail("ждали ошибку сети")
             } catch let error as APIError {
                 XCTAssertEqual(error.code, "network")
-                XCTAssertEqual(error.message, "Нет связи с сервером Sonar", "сообщение прежнее — оно переводится")
+                XCTAssertFalse(error.message.contains("VPN"))
+                XCTAssertEqual(error.routeFailure, [.timedOut, .cannotFindHost].contains(code))
                 XCTAssertEqual(error.detail, expected)
             } catch {
                 XCTFail("\(error)")

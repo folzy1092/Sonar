@@ -4,11 +4,17 @@ import android.content.Context
 import android.os.PowerManager
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import com.folzy.sonar.core.rooms.RoomCommand
 
 /** Что `QueuePlayer` берёт у сервиса: нашу очередь и загрузку текущего трека. Все вызовы — на главном потоке. */
 internal interface QueueHost {
+    val inRoom: Boolean
+    val canSeek: Boolean
+    fun roomCommand(command: RoomCommand)
+
     /** Есть куда «вперёд» по нашей очереди. */
     val hasNext: Boolean
 
@@ -43,6 +49,14 @@ internal class QueuePlayer(player: ExoPlayer, private val host: QueueHost) : For
 
     override fun getAvailableCommands(): Player.Commands {
         val builder = super.getAvailableCommands().buildUpon()
+        if (host.inRoom) builder.remove(Player.COMMAND_SET_SPEED_AND_PITCH)
+        if (!host.canSeek) {
+            builder.remove(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)
+                .remove(Player.COMMAND_SEEK_TO_DEFAULT_POSITION)
+                .remove(Player.COMMAND_SEEK_TO_MEDIA_ITEM)
+                .remove(Player.COMMAND_SEEK_FORWARD)
+                .remove(Player.COMMAND_SEEK_BACK)
+        }
         nextCommands.forEach { builder.addIf(it, host.hasNext).removeIf(it, !host.hasNext) }
         previousCommands.forEach { builder.addIf(it, host.hasQueue).removeIf(it, !host.hasQueue) }
         return builder.build()
@@ -67,10 +81,46 @@ internal class QueuePlayer(player: ExoPlayer, private val host: QueueHost) : For
     override fun setPlayWhenReady(playWhenReady: Boolean) {
         if (playWhenReady && !com.folzy.sonar.SonarApp.buildPlaybackAllowed()) return
         when {
+            host.inRoom -> host.roomCommand(RoomCommand.SetPlaying(playWhenReady))
             host.isLoading -> host.setWantPlay(playWhenReady)
             host.isStopped && playWhenReady -> host.reloadCurrent()
             else -> super.setPlayWhenReady(playWhenReady)
         }
+    }
+
+    override fun seekTo(positionMs: Long) {
+        if (host.inRoom) host.roomCommand(RoomCommand.Seek(positionMs.coerceAtLeast(0)))
+        else super.seekTo(positionMs)
+    }
+
+    override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+        if (host.inRoom) {
+            if (mediaItemIndex == currentMediaItemIndex) seekTo(positionMs)
+        } else super.seekTo(mediaItemIndex, positionMs)
+    }
+
+    override fun seekForward() {
+        if (host.inRoom) seekTo(currentPosition + seekForwardIncrement) else super.seekForward()
+    }
+
+    override fun seekBack() {
+        if (host.inRoom) seekTo(currentPosition - seekBackIncrement) else super.seekBack()
+    }
+
+    override fun seekToDefaultPosition() {
+        if (host.inRoom) seekTo(0) else super.seekToDefaultPosition()
+    }
+
+    override fun seekToDefaultPosition(mediaItemIndex: Int) {
+        if (host.inRoom) seekTo(mediaItemIndex, 0) else super.seekToDefaultPosition(mediaItemIndex)
+    }
+
+    override fun setPlaybackSpeed(speed: Float) {
+        if (!host.inRoom) super.setPlaybackSpeed(speed)
+    }
+
+    override fun setPlaybackParameters(playbackParameters: PlaybackParameters) {
+        if (!host.inRoom) super.setPlaybackParameters(playbackParameters)
     }
 
     // Выбор в машине (и любой другой `setMediaItems` контроллера извне) приходит без ссылок на поток: очередь уже построил сервис
@@ -91,7 +141,7 @@ internal class QueuePlayer(player: ExoPlayer, private val host: QueueHost) : For
     override fun prepare() {
         if (!com.folzy.sonar.SonarApp.buildPlaybackAllowed()) return
         when {
-            host.isLoading -> Unit
+            host.inRoom || host.isLoading -> Unit
             host.isStopped -> host.reloadCurrent()
             else -> super.prepare()
         }

@@ -175,6 +175,8 @@ enum Service: String, Codable, Sendable, CaseIterable {
 /// Ошибка сервиса — понятным текстом для пользователя (как `http_error` в Rust).
 struct ServiceError: LocalizedError, Equatable {
     let message: String
+    var httpService: String? = nil
+    var httpStatus: Int? = nil
 
     var errorDescription: String? { message }
 
@@ -188,7 +190,7 @@ struct ServiceError: LocalizedError, Equatable {
         case 451: "недоступно в твоей стране"
         default: "сервис ответил ошибкой"
         }
-        return ServiceError(message: "\(service): \(why) (HTTP \(status))")
+        return ServiceError(message: "\(service): \(why) (HTTP \(status))", httpService: service, httpStatus: status)
     }
 }
 

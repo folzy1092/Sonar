@@ -11,12 +11,9 @@
   const icon = $derived(player.volume === 0 ? 'volumeOff' : 'volume')
   const description = $derived(t('Громкость {n}%', { n: Math.round(player.volume * 100) }))
 
-  function wheel(e: WheelEvent) {
-    if (e.deltaY !== 0) player.setVolume(player.volume + (e.deltaY < 0 ? 0.05 : -0.05))
-  }
 </script>
 
-<div class="vol" class:inline title={inline ? description : undefined} onwheel={wheel}>
+<div class="vol" class:inline title={inline ? description : undefined}>
   {#if inline}
     <span class="speaker"><Icon name={icon} size={20} /></span>
   {:else}

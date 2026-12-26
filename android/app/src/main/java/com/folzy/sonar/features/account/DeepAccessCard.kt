@@ -11,12 +11,18 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import com.folzy.sonar.R
 import com.folzy.sonar.core.account.AccountUser
@@ -28,6 +34,7 @@ import com.folzy.sonar.core.i18n.I18n
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.features.settings.ToggleRow
 import com.folzy.sonar.ui.theme.Ctl
+import com.folzy.sonar.ui.theme.IconSize
 import com.folzy.sonar.ui.theme.Line
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
@@ -97,18 +104,30 @@ internal fun DeepAccessCard(user: AccountUser?, testing: Boolean) {
     }
 }
 
-/** Капсула «Тест Free ×» поверх приложения, пока режим действует: нажатие — выход (ПК `FreeTestChip.svelte`). */
+/** Капсула теста Free над приложением: вся область нажимается для выхода из тестового режима. */
 @Composable
 fun FreeTestChip(modifier: Modifier = Modifier) {
-    Text(
-        t("Тест Free") + "  ×",
-        style = TypeScale.meta.style(FontWeight.SemiBold),
-        color = Theme.accentInk,
-        modifier = modifier
-            .background(Theme.accent, CircleShape)
-            .clickable(onClickLabel = t("Выйти из режима тестирования Free")) { FreeTestMode.disable() }
-            .padding(horizontal = Sp.s3, vertical = Sp.s1),
-    )
+    Box(
+        modifier
+            .sizeIn(minWidth = Ctl.l, minHeight = Ctl.l)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClickLabel = t("Выйти из режима тестирования Free")) {
+                FreeTestMode.disable()
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            Modifier
+                .background(Theme.accent, CircleShape)
+                .padding(horizontal = Sp.s3, vertical = Sp.s1),
+            horizontalArrangement = Arrangement.spacedBy(Sp.s1),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(t("Тест Free"), style = TypeScale.meta.style(FontWeight.SemiBold), color = Theme.accentInk)
+            Icon(painterResource(R.drawable.ic_close), contentDescription = null, tint = Theme.accentInk,
+                modifier = Modifier.size(IconSize.s))
+        }
+    }
 }
 
 @Composable

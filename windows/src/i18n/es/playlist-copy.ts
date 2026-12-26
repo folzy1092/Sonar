@@ -1,5 +1,6 @@
 // Испанский словарь (playlist-copy).
 export default {
+  'Убрать из моих плейлистов': 'Quitar de mis listas',
   'В мои плейлисты': 'A mis playlists',
   'Ещё копия': 'Otra copia',
   'Название плейлиста': 'Nombre de la playlist',

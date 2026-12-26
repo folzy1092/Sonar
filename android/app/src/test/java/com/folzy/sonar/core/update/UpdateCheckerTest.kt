@@ -8,6 +8,8 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
+import com.folzy.sonar.core.account.ApiError
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
 
@@ -44,7 +46,9 @@ class UpdateCheckerTest {
         installed: Int = 10,
         allowed: List<String>? = listOf("dev", "beta", "release"),
         offline: Boolean = false,
-    ) = UpdateChecker(source, settings, memory, installed, { allowed }, { offline }, { "ru" }, { clock })
+        diagnose: (suspend () -> String)? = null,
+        diagnosticScope: kotlinx.coroutines.CoroutineScope? = null,
+    ) = UpdateChecker(source, settings, memory, installed, { allowed }, { offline }, { "ru" }, { clock }, diagnoseConnection = diagnose, diagnosisScope = diagnosticScope)
 
     @Test
     fun `offline means no request at all`() = runTest {
@@ -165,7 +169,7 @@ class UpdateCheckerTest {
     @Test
     fun `fresh release explains why the feed could not be asked`() = runTest {
         val unreachable = assertFailsWith<ApkDownloadException> { checker(FakeSource { _, _ -> null }).freshRelease(30) }
-        assertEquals("Нет связи с сервером обновлений", unreachable.reason)
+        assertEquals(ApiError.CONNECTION_HINT, unreachable.reason)
 
         val offline = assertFailsWith<ApkDownloadException> { checker(source(), offline = true).freshRelease(30) }
         assertEquals("Офлайн-режим: проверка выключена", offline.reason)
@@ -259,11 +263,50 @@ class UpdateCheckerTest {
     }
 
     @Test
+    fun `only a failed manual transport check uses the two host diagnostic`() = runTest {
+        val box = listOf(null to false, null to true, UpdateReply(503, "") to false,
+            UpdateReply(403, "") to false, UpdateReply(0, "", ApiError.TLS_HINT) to false)
+        for ((reply, silent) in box) {
+            var probes = 0
+            val check = checker(FakeSource { _, _ -> reply }, diagnosticScope = this, diagnose = {
+                probes++
+                com.folzy.sonar.core.net.SonarNetworkCheck.ONLY_SONAR_RU
+            })
+            check.check(silent)
+            runCurrent()
+            val shouldProbe = reply == null && !silent
+            assertEquals(if (shouldProbe) 1 else 0, probes)
+            if (shouldProbe) assertEquals(com.folzy.sonar.core.net.SonarNetworkCheck.ONLY_SONAR_RU,
+                assertIs<UpdateStatus.Failed>(check.status.value).reason)
+        }
+    }
+
+    @Test
+    fun `slow diagnostic does not block retry or overwrite a newer successful check`() = runTest {
+        val hold = kotlinx.coroutines.CompletableDeferred<String>()
+        var canReach = false
+        val check = checker(FakeSource { path, _ ->
+            if (!canReach) null else if (path.endsWith("history")) emptyHistory else feed(30)
+        }, diagnosticScope = this, diagnose = { hold.await() })
+        check.check()
+        assertEquals(ApiError.CONNECTION_HINT, assertIs<UpdateStatus.Failed>(check.status.value).reason)
+        runCurrent()
+        canReach = true
+        check.check()
+        assertIs<UpdateStatus.Available>(check.status.value)
+        hold.complete(com.folzy.sonar.core.net.SonarNetworkCheck.ONLY_SONAR_RU)
+        runCurrent()
+        assertIs<UpdateStatus.Available>(check.status.value)
+    }
+
+    @Test
     fun `failures say what went wrong`() = runTest {
         val cases = listOf(
-            null to "Нет связи с сервером обновлений",
+            null to ApiError.CONNECTION_HINT,
             UpdateReply(404, "") to "Объявленных сборок пока нет",
-            UpdateReply(502, "") to "Сервер обновлений ответил 502",
+            UpdateReply(502, "") to ApiError.SERVER_RESPONSE_HINT,
+            UpdateReply(0, "", ApiError.TLS_HINT) to ApiError.TLS_HINT,
+            UpdateReply(403, "") to "Сервер обновлений ответил 403",
             UpdateReply(200, "мусор") to "Сервер ответил непонятно",
         )
         for ((reply, text) in cases) {

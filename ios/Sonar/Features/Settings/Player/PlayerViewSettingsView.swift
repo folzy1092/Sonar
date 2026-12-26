@@ -15,6 +15,9 @@ struct PlayerViewSettingsView: View {
     @State private var picker: Pick?
 
     private var style: PlayerStyle { .current(settings) }
+    private var surface: PlayerSurfacePreferences { .current(settings) }
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         PlayerSettingsPage(title: "Вид плеера") {
@@ -31,6 +34,26 @@ struct PlayerViewSettingsView: View {
             }
             .cascade(1)
 
+            PlayerCard(title: t("player-surface::Материал интерфейса и плеера"),
+                       footer: surface.material == .glass && (reduceTransparency || contrast == .increased)
+                         ? t("player-surface::Системные настройки требуют матовый фон") : nil) {
+                ChoiceTiles(items: [
+                    ChoiceItem(id: "matte", icon: .square, title: t("player-surface::Матовый")),
+                    ChoiceItem(id: "glass", icon: .layers, title: t("player-surface::Стекло")),
+                ], selected: surface.material.rawValue, height: 80) { raw in
+                    PlayerSurfacePreferences.setMaterial(PlayerSurfaceMaterial.resolve(raw), in: settings)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                if surface.material == .glass {
+                    PlayerRowDivider()
+                    LookSlider(title: t("Непрозрачность"), range: 5 ... 100, step: 5,
+                               value: Binding(get: { Double(surface.opacity) },
+                                              set: { PlayerSurfacePreferences.setOpacity($0, in: settings) }))
+                }
+            }
+            .cascade(2)
+
             PlayerCard(title: "Выравнивание названия") {
                 ChoiceTiles(items: TitleAlign.allCases.map(\.item), selected: TitleAlign.current(settings).rawValue, height: 80) {
                     TitleAlign.from($0).save(settings)
@@ -38,14 +61,14 @@ struct PlayerViewSettingsView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
             }
-            .cascade(2)
+            .cascade(3)
 
             PlayerCard(title: "Ползунок") {
                 ForEach(SliderStyle.allCases) { slider in
                     sliderRow(slider)
                 }
             }
-            .cascade(3)
+            .cascade(4)
 
             PlayerCard(title: "Кнопка «играть»") {
                 ChoiceTiles(items: PlayButtonStyle.allCases.map(\.item), selected: PlayButtonStyle.current(settings).rawValue, height: 80) {
@@ -54,7 +77,7 @@ struct PlayerViewSettingsView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 4)
             }
-            .cascade(4)
+            .cascade(5)
 
             PlayerCard {
                 PlayerToggleRow(icon: .user, title: "Аватарки артистов",
@@ -74,7 +97,7 @@ struct PlayerViewSettingsView: View {
                                     if !on { engine.setSleep(nil) }
                                 }))
             }
-            .cascade(5)
+            .cascade(6)
         }
         .animation(Motion.spring, value: style)
         .choiceSheet(item: $picker, height: { _ in ChoiceSheet.height(PlayerBackground.allCases.count) }) { _ in
@@ -160,10 +183,13 @@ private struct PlayerPreview: View {
         .padding(16)
         .background {
             ZStack {
-                Theme.raised.opacity(0.6)
+                Theme.background
                 if style != .large, PlayerBackground.current(settings) == .cover_color {
                     LinearGradient(colors: [Theme.tint.opacity(0.5), .clear], startPoint: .top, endPoint: .bottom)
                 }
+                PlayerSurfaceFill(shape: RoundedRectangle(cornerRadius: 26, style: .continuous), role: .miniPalette,
+                                  coverURL: track?.coverURL,
+                                  showsCover: style == .large || PlayerBackground.current(settings) == .cover_blur)
             }
             .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
         }

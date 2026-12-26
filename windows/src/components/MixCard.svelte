@@ -140,7 +140,7 @@
     height: 34px;
     border-radius: 50%;
     background: var(--text);
-    color: var(--surface-0);
+    color: var(--on-text);
     box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
     opacity: 0;
     translate: 0 6px;

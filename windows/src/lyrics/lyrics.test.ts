@@ -6,6 +6,7 @@ const fake = vi.hoisted(() => ({
   current: null as { ref: string } | null,
   lyrics: vi.fn(),
   offset: vi.fn(),
+  setOffset: vi.fn(),
   annotations: vi.fn(),
   translate: vi.fn(),
   event: null as ((e: { payload: { ref: string; snapshot: LyricsSnapshot } }) => void) | null,
@@ -14,7 +15,7 @@ const fake = vi.hoisted(() => ({
 // Подмена моста Tauri: тестируем настоящее действие меню без живой сети.
 vi.mock('../player/player.svelte', () => ({ player: { get current() { return fake.current }, upNext: [] } }))
 vi.mock('../lib/api', () => ({ api: {
-  lyrics: fake.lyrics, lyricsOffset: fake.offset, lyricsAnnotations: fake.annotations,
+  lyrics: fake.lyrics, lyricsOffset: fake.offset, setLyricsOffset: fake.setOffset, lyricsAnnotations: fake.annotations,
   lyricsTranslate: fake.translate, getSetting: vi.fn().mockResolvedValue(null),
 } }))
 vi.mock('../lib/i18n.svelte', () => ({ lang: () => 'ru', t: (s: string) => s }))
@@ -85,8 +86,52 @@ describe('команда «Найти текст заново»', () => {
     fake.event = null
     fake.lyrics.mockReset()
     fake.offset.mockReset().mockResolvedValue(0)
+    fake.setOffset.mockReset().mockResolvedValue(undefined)
     fake.annotations.mockReset().mockResolvedValue([])
     fake.translate.mockReset().mockResolvedValue({ source: 'en', lines: ['перевод'] })
+  })
+
+  it.each([0, -1.25])('позднее чтение сдвига не отменяет ручной выбор %s с', async sec => {
+    const pending = deferred<number>()
+    fake.offset.mockReturnValueOnce(pending.promise)
+    fake.lyrics.mockResolvedValueOnce(snapshot('A', 1, true))
+    const { lyrics } = await import('./lyrics.svelte')
+    track(lyrics, 'sc:a')
+    await settle()
+    lyrics.setOffset(sec)
+    expect(fake.setOffset).toHaveBeenCalledWith('sc:a', sec * 1000)
+    pending.resolve(850)
+    await settle()
+    expect(lyrics.offset).toBe(sec)
+
+    fake.offset.mockResolvedValueOnce(1400)
+    fake.lyrics.mockResolvedValueOnce(snapshot('B', 1, true))
+    track(lyrics, 'sc:b')
+    await settle()
+    expect(lyrics.offset).toBe(1.4)
+  })
+
+  it.each(['lyrics', 'both'] as const)('ошибка, пустой ответ и немедленный повтор сохраняют %s', async view => {
+    const { lyrics } = await import('./lyrics.svelte')
+    lyrics.view = view
+    fake.lyrics.mockRejectedValueOnce(new Error('offline'))
+    track(lyrics, 'sc:missing')
+    await settle()
+    expect(lyrics.lookupFailed).toBe(true)
+    expect(lyrics.coverShown).toBe(true)
+    fake.lyrics.mockResolvedValueOnce({ ...snapshot('  ', 2), refresh_outcome: 'missing' })
+    void lyrics.reload()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(lyrics.lookupFailed).toBe(false)
+    expect(lyrics.status).toBe('none')
+    expect(lyrics.shown).toBe(false)
+    fake.lyrics.mockResolvedValueOnce({ ...snapshot('нашлось', 3), refresh_outcome: 'found' })
+    void lyrics.reload()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(lyrics.view).toBe(view)
+    expect(lyrics.shown).toBe(true)
+    expect(lyrics.coverShown).toBe(view === 'both')
+    expect(fake.lyrics).toHaveBeenCalledTimes(3)
   })
 
   it('сохраняет экран и перевод при пустом ответе, ошибке и повторном неизменном результате', async () => {

@@ -45,7 +45,6 @@ struct RootView: View {
         }
         .onChange(of: UpdateChecker.currentChannel) { _, _ in SelfUpdater.shared.invalidateRestrictedPayload() }
         .onChange(of: UpdateChecker.reviewedAccountID) { _, _ in SelfUpdater.shared.invalidateRestrictedPayload() }
-        .onChange(of: account.user?.id) { _, _ in SettingsProfileInbox.shared.clear() }
         .onChange(of: offline.isOn) { _, on in
             buildAccess.refresh()
             SelfUpdater.shared.invalidateRestrictedPayload()
@@ -168,7 +167,7 @@ struct RootView: View {
             }
 
             // с клавиатурой панель прячется целиком, мини-плеер тоже (FIXES Э5б §3.1); клавиатура ушла — вернулась
-            BottomChrome(bottomInset: bottomInset) { router.playerOpen = true }
+            BottomChrome(bottomInset: bottomInset) { router.openPlayerFromMini() }
                 .padding(.bottom, BottomChrome.edgePadding)
                 .offset(y: barGone ? 190 : 0)
                 .opacity(barGone ? 0 : 1)
@@ -431,7 +430,7 @@ struct RouteScreen: View {
         case .liked: PlaylistScreen(source: .liked)
         case .downloaded: PlaylistScreen(source: .downloaded)
         case .recent: PlaylistScreen(source: .recent)
-        case let .playlist(playlist): PlaylistScreen(source: .service(playlist))
+        case let .playlist(playlist, scope): PlaylistScreen(source: .service(playlist), originScope: scope)
         case let .sonarPlaylist(id): PlaylistScreen(source: .sonar(id))
         case let .smartPlaylist(id): SmartPlaylistScreen(id: id)
         case let .artist(ref, name): ArtistScreen(ref: ref, name: name)
@@ -514,7 +513,7 @@ struct BottomChrome: View {
         let nested = router.depth(chrome.tab) > 0
         let collapsed = Self.isCollapsed(chrome.collapsed, hasMini: hasMini, nested: nested,
                                          allowed: settings.bool(LookKey.tabsCollapse))
-        let tint: Color? = settings.bool(LookKey.tabsAdapt) ? Theme.tint : nil
+        let adapted = settings.bool(LookKey.tabsAdapt)
         GeometryReader { geo in
             let w = geo.size.width
             let h = geo.size.height
@@ -548,7 +547,7 @@ struct BottomChrome: View {
                 // вкладки и круги; на вложенном экране уходят вниз, остаётся мини-плеер
                 Group {
                 // панель вкладок ⇄ круг текущей вкладки
-                BarSurface(top: top, bottom: bottom, tint: tint, edge: style.fullWidth && !collapsed, solid: collapsed)
+                BarSurface(top: top, bottom: bottom, adapted: adapted, edge: style.fullWidth && !collapsed)
                     .frame(width: collapsed ? Self.circle : barW, height: collapsed ? Self.circle : barH + extra)
                     .position(x: collapsed ? leftX : w / 2, y: collapsed ? rowCenterY : barCenterY + extra / 2)
 
@@ -563,7 +562,7 @@ struct BottomChrome: View {
                     .allowsHitTesting(false)
 
                 // круг поиска: вырастает из лупы панели
-                BarSurface(top: r, bottom: r, tint: tint, solid: true)
+                BarSurface(top: r, bottom: r, adapted: adapted)
                     .frame(width: Self.circle, height: Self.circle)
                     .scaleEffect(searchCircle ? 1 : 0.5)
                     .opacity(searchCircle ? 1 : 0)
@@ -634,11 +633,16 @@ struct BottomChrome: View {
 /// Затемнение под нижней панелью: от прозрачного к цвету фона, на высоту панели и чуть выше.
 private struct BottomFade: View {
     let height: CGFloat
+    @Environment(SettingsStore.self) private var settings
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     /// Сколько затемнение заходит выше панели.
     static let reach: CGFloat = 28
 
     var body: some View {
-        LinearGradient(colors: [Theme.background.opacity(0), Theme.background.opacity(0.92)],
+        let alpha = PlayerSurfacePreferences.current(settings).chromeFadeAlpha(
+            reduceTransparency: reduceTransparency, increasedContrast: contrast == .increased)
+        LinearGradient(colors: [Theme.background.opacity(0), Theme.background.opacity(alpha)],
                        startPoint: .top, endPoint: .bottom)
             .frame(height: height)
             .frame(maxHeight: .infinity, alignment: .bottom)
@@ -652,8 +656,14 @@ private struct TabIcon: View {
     let selected: Bool
     var title = false
     var small = false
+    @Environment(SettingsStore.self) private var settings
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
+        let prefs = PlayerSurfacePreferences.current(settings)
+        let clear = prefs.effectiveMaterial(reduceTransparency: reduceTransparency, increasedContrast: contrast == .increased) == .glass
+            && settings.string(LookKey.glassType) == GlassType.noBlur.rawValue && prefs.opacity < 50
         VStack(spacing: 3) {
             SonarIcon(tab.icon, filled: selected, size: small ? 24 : 27)
             if title {
@@ -664,6 +674,8 @@ private struct TabIcon: View {
             }
         }
         .foregroundStyle(selected ? Theme.text : Theme.textSecondary)
+        // Мелкий контрастный ореол у знака, не плотная плашка поверх всего списка.
+        .shadow(color: clear ? (Theme.isLight ? Color.white : Color.black).opacity(0.9) : .clear, radius: 1.5)
         .scaleEffect(selected ? 1.04 : 1)
     }
 }
@@ -673,22 +685,14 @@ private struct TabIcon: View {
 private struct BarSurface: View {
     let top: CGFloat
     let bottom: CGFloat
-    var tint: Color?
+    var adapted = false
     /// Панель у края экрана: тень вверх, а не вниз.
     var edge = false
-    /// Круг свёрнутой панели: сплошная подложка, без стекла — размытая обложка под лупой была кашей (FIXES Э5б §3.5).
-    var solid = false
 
     var body: some View {
         let shape = UnevenRoundedRectangle(topLeadingRadius: top, bottomLeadingRadius: bottom,
                                            bottomTrailingRadius: bottom, topTrailingRadius: top, style: .continuous)
-        Group {
-            if solid {
-                shape.fill(Theme.background).overlay(shape.fill(Theme.plate))
-            } else {
-                GlassFill(shape: shape, tint: tint)
-            }
-        }
+        GlassFill(shape: shape, adapted: adapted, overScrollingContent: true)
             .overlay(shape.stroke(Theme.line, lineWidth: 1))
             .shadow(color: .black.opacity(Theme.isLight ? 0.1 : 0.28), radius: edge ? 10 : 14, y: edge ? -2 : 6)
     }

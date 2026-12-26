@@ -16,7 +16,7 @@ import FoundationNetworking
 /// 3. У ошибок с готовым текстом без кода (`ServiceError`, `Unplayable`, `APIError`) — этот текст как есть.
 /// 4. Остальное — «Ошибка: описание, код».
 ///
-/// У причин из пунктов 1–2 впереди название сервиса («SoundCloud: …»), если оно известно.
+/// Только подтверждённый ответ сервиса получает его название. Ошибка транспорта не указывает виновника.
 enum ServiceErrorText {
     /// Что не загрузилось: трек или список (плейлист, альбом). «Удалено по жалобе правообладателя» — только про трек.
     enum Subject: Sendable {
@@ -37,7 +37,8 @@ enum ServiceErrorText {
     }
 
     static let offline = "Нет сети"
-    static let timedOut = "Сервис не ответил вовремя"
+    static let timedOut = "Время ожидания соединения истекло"
+    static let connection = "Не удалось установить соединение"
     static let notFound = "Не найдено: удалено или закрыто"
     static let removedSoundCloud = "удалено — возможно, по жалобе правообладателя (HTTP 404)"
     static let tokenRejected = "токен не подошёл или устарел (HTTP 401)"
@@ -49,7 +50,7 @@ enum ServiceErrorText {
     static let generic = "Ошибка: {reason}"
 
     /// Все строки с кодом и без — для проверки переводов.
-    static let allKeys = [offline, timedOut, notFound, removedSoundCloud, tokenRejected, noAccess, needSubscription,
+    static let allKeys = [offline, timedOut, connection, notFound, removedSoundCloud, tokenRejected, noAccess, needSubscription,
                           rateLimited, unavailable, geoBlocked, generic]
 
     /// Причина по-русски (журнал, тесты); для экрана — `text`, она ещё и переводит.
@@ -68,10 +69,12 @@ enum ServiceErrorText {
 
     /// `service` — чьё имя ставим впереди; у SoundCloud и вида `.track` 404 значит «удалён по жалобе правообладателя».
     nonisolated static func line(for error: Error, service: Service? = nil, subject: Subject = .track) -> Line {
-        let layers = chain(error)
-        for layer in layers {
-            if let url = layer as? URLError, let found = network(url, service: service) { return found }
+        if error is SoundCloudRepair.VerificationPending { return Line("Не удалось проверить") }
+        if let refusal = error as? SoundCloudRepair.ResourceDenied {
+            return Line(noAccess, ["code": String(refusal.status)], service: service)
         }
+        let layers = chain(error)
+        if let found = networkLine(error) { return found }
         let status = layers.compactMap { coreMediaStatus($0) }.first ?? statusIn(error.localizedDescription)
         if let status { return http(status, service: service, subject: subject) }
         if error is ServiceError || error is Unplayable || error is APIError {
@@ -111,14 +114,28 @@ enum ServiceErrorText {
     }
 
     /// nil — сеть ни при чём, эта ошибка не про неё (её причину возьмём из кода или описания).
-    nonisolated private static func network(_ error: URLError, service: Service?) -> Line? {
-        switch error.code {
-        case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .internationalRoamingOff:
-            return Line(offline, service: service)
-        case .timedOut:
-            return Line(timedOut, service: service)
-        default:
-            return nil
+    nonisolated static func networkLine(_ error: Error) -> Line? {
+        for layer in chain(error) {
+            if let api = layer as? APIError, api.code == "network" { return Line(connection) }
+            let ns = layer as NSError
+            guard ns.domain == NSURLErrorDomain else { continue }
+            switch URLError.Code(rawValue: ns.code) {
+            case .notConnectedToInternet, .dataNotAllowed, .internationalRoamingOff: return Line(offline)
+            case .timedOut: return Line(timedOut)
+            case .networkConnectionLost, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed, .cannotLoadFromNetwork,
+                 .callIsActive, .secureConnectionFailed, .serverCertificateHasBadDate, .serverCertificateUntrusted,
+                 .serverCertificateHasUnknownRoot, .serverCertificateNotYetValid, .clientCertificateRejected,
+                 .clientCertificateRequired, .backgroundSessionWasDisconnected: return Line(connection)
+            default: continue
+            }
+        }
+        return nil
+    }
+
+    nonisolated static func isCancellation(_ error: Error) -> Bool {
+        chain(error).contains { layer in
+            let ns = layer as NSError
+            return layer is CancellationError || (ns.domain == NSURLErrorDomain && ns.code == URLError.cancelled.rawValue)
         }
     }
 

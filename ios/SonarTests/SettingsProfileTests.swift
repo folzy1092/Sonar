@@ -5,6 +5,218 @@ import XCTest
 final class SettingsProfileTests: XCTestCase {
     private let fixture = "v1.ios.mode=focus~discovery=high~language=en~genre=rap~lyricsSize=XL~lyricsMode=lines~lyricsStyle=cinema~animations=off"
 
+    @MainActor
+    func testFullProfileV2PreviewCancelApplyRestartAndRestore() throws {
+        let suite = "local-profile-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let source = SettingsStore(storage: defaults)
+        source.set("player.surface_material", .string("glass"))
+        source.set("player.surface_opacity", .int(65))
+        source.set("appearance.mode", .string("light"))
+        source.set("audio.eq", .string("-3,2,1,-1,0,1,-1,-4,-2,3,0,0"))
+        source.set("audio.eq_enabled", false)
+        source.set(EqualizerUserPresets.key, .string(EqualizerUserPresets.encode([
+            .init(name: "Бас", gains: Array(repeating: 2, count: 12))
+        ])))
+        source.set("profile.name", .string("private-sentinel"))
+        let data = try SettingsFileV2.export(source)
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("private-sentinel"))
+        let invalid = String(decoding: data, as: UTF8.self).replacingOccurrences(of: "Бас", with: "file:///name")
+        XCTAssertNil(SettingsProfile(file: Data(invalid.utf8)))
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString).appendingPathExtension(SettingsProfile.fileExtension)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try data.write(to: file, options: .atomic)
+        let profile = try SettingsProfile.readLocal(from: file)
+        XCTAssertEqual(Set(profile.updates.keys), SettingsFileV2.keys)
+        source.reset()
+        let target = SettingsStore(storage: defaults, owner: { "A" })
+        // Отменённый просмотр не пишет ни одного ключа.
+        _ = try SettingsProfile.readLocal(from: file)
+        XCTAssertFalse(target.hasLocalProfile)
+        var writes = 0
+        target.onChange = { _ in writes += 1 }
+        target.apply(profile)
+        XCTAssertEqual(writes, 0)
+        XCTAssertTrue(target.storedValues.isEmpty)
+        let restarted = SettingsStore(storage: defaults, owner: { "A" })
+        XCTAssertEqual(try SettingsFileV2.export(restarted), data)
+        XCTAssertFalse(SettingsStore(storage: defaults, owner: { "B" }).hasLocalProfile)
+        restarted.set("appearance.mode", .string("system"), fromSync: true)
+        XCTAssertEqual(restarted.string("appearance.mode"), "light")
+        restarted.set("player.surface_opacity", .int(85))
+        XCTAssertEqual(restarted.double("player.surface_opacity"), 85)
+        XCTAssertFalse(restarted.bool("audio.eq_enabled"))
+        restarted.clearProfile()
+        XCTAssertEqual(restarted.string("appearance.mode"), "system")
+        XCTAssertTrue(restarted.bool("audio.eq_enabled"))
+        XCTAssertFalse(SettingsStore(storage: defaults, owner: { "A" }).hasLocalProfile)
+    }
+
+    @MainActor
+    func testUnifiedSurfaceLocalFileMigratesAliasesAndExportsEffectiveChoice() throws {
+        let suite = "unified-surface-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsStore(storage: defaults, owner: { "A" })
+        settings.set(LookKey.glass, false)
+        settings.set(LookKey.opacity, .int(80))
+        let legacy = #"["sonarprefs",2,"ios",[["player.surface_material","glass"],["player.surface_opacity",15]]]"#
+        let profile = try XCTUnwrap(SettingsProfile(file: Data(legacy.utf8)))
+        // Preview receives the same canonical changes which apply will use.
+        XCTAssertEqual(profile.updates[LookKey.glass], .bool(true))
+        XCTAssertEqual(profile.updates[LookKey.opacity], .int(15))
+        XCTAssertEqual(SettingsFileV2.previewKeys(profile.updates), [LookKey.glass, LookKey.opacity].sorted())
+        XCTAssertEqual(PlayerSurfacePreferences.current(settings).material, .matte)
+        let storedBefore = settings.storedValues
+        settings.apply(profile)
+        XCTAssertEqual(settings.storedValues, storedBefore)
+        XCTAssertEqual(PlayerSurfacePreferences.current(settings).material, .glass)
+        XCTAssertEqual(PlayerSurfacePreferences.current(settings).opacity, 15)
+        let reopened = SettingsStore(storage: defaults, owner: { "A" })
+        XCTAssertEqual(PlayerSurfacePreferences.current(reopened).opacity, 15)
+        let full = try XCTUnwrap(SettingsFileV2.decode(SettingsFileV2.export(reopened)))
+        XCTAssertEqual(full[LookKey.glass], .bool(true))
+        XCTAssertEqual(full[LookKey.opacity], .int(15))
+        XCTAssertEqual(full[PlayerSurfaceMaterial.key], .string("glass"))
+        XCTAssertEqual(full[PlayerSurfacePreferences.opacityKey], .int(15))
+        reopened.clearProfile()
+        XCTAssertEqual(PlayerSurfacePreferences.current(reopened).material, .matte)
+        XCTAssertEqual(PlayerSurfacePreferences.current(reopened).opacity, 80)
+        let conflicting = #"["sonarprefs",2,"ios",[["appearance.glass",false],["appearance.opacity",20],["player.surface_material","glass"],["player.surface_opacity",90]]]"#
+        reopened.apply(try XCTUnwrap(SettingsProfile(file: Data(conflicting.utf8))))
+        XCTAssertEqual(PlayerSurfacePreferences.current(reopened).material, .matte)
+        XCTAssertEqual(PlayerSurfacePreferences.current(reopened).opacity, 20)
+        PlayerSurfacePreferences.setMaterial(.glass, in: reopened)
+        PlayerSurfacePreferences.setOpacity(35, in: reopened)
+        XCTAssertEqual(PlayerSurfacePreferences.current(reopened).material, .glass)
+        XCTAssertEqual(PlayerSurfacePreferences.current(reopened).opacity, 35)
+        let afterRestart = SettingsStore(storage: defaults, owner: { "A" })
+        XCTAssertEqual(PlayerSurfacePreferences.current(afterRestart).material, .glass)
+        XCTAssertEqual(PlayerSurfacePreferences.current(afterRestart).opacity, 35)
+        let otherAccount = SettingsStore(storage: defaults, owner: { "B" })
+        XCTAssertFalse(otherAccount.hasLocalProfile)
+        XCTAssertEqual(PlayerSurfacePreferences.current(otherAccount).opacity, 35)
+    }
+
+    @MainActor
+    func testCachedLegacySurfaceOverridesSurviveUntilEdited() throws {
+        let suite = "cached-legacy-surface-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = SettingsStore(storage: defaults, owner: { "A" })
+        settings.set(LookKey.glass, false)
+        settings.set(LookKey.opacity, .int(80))
+        let legacy: [String: SettingValue] = [PlayerSurfaceMaterial.key: .string("glass"),
+            PlayerSurfacePreferences.opacityKey: .int(15), "wave.mode": .string("calm")]
+        defaults.set(try JSONEncoder().encode(legacy), forKey: "sonar.local.profile.2.A")
+        let reopened = SettingsStore(storage: defaults, owner: { "A" })
+        XCTAssertEqual(PlayerSurfacePreferences.current(reopened).material, .glass)
+        XCTAssertEqual(PlayerSurfacePreferences.current(reopened).opacity, 15)
+        let other = SettingsStore(storage: defaults, owner: { "B" })
+        XCTAssertEqual(PlayerSurfacePreferences.current(other).material, .matte)
+        XCTAssertEqual(PlayerSurfacePreferences.current(other).opacity, 80)
+        PlayerSurfacePreferences.setMaterial(.matte, in: reopened)
+        PlayerSurfacePreferences.setOpacity(40, in: reopened)
+        let restarted = SettingsStore(storage: defaults, owner: { "A" })
+        XCTAssertEqual(PlayerSurfacePreferences.current(restarted).material, .matte)
+        XCTAssertEqual(PlayerSurfacePreferences.current(restarted).opacity, 40)
+        XCTAssertEqual(restarted.string("wave.mode"), "calm")
+        XCTAssertEqual(other.string("wave.mode"), "own")
+    }
+
+    @MainActor
+    func testFullProfilePreservesSavedStyleAndRejectsUnsafeOrDanglingValues() throws {
+        let name = "style-profile-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = SettingsStore(storage: defaults)
+        let axes = CustomStyleAxes(preset: StylePreset.all[1])
+        let own = CustomStyle(id: "abc123", name: "Вечер", axes: axes)
+        store.set(CustomStyles.key, .string(CustomStyles.encode([own])))
+        CustomStyles.apply(own, store)
+        let data = try SettingsFileV2.export(store)
+        let text = String(decoding: data, as: UTF8.self)
+        XCTAssertTrue(text.contains("Вечер"))
+        XCTAssertFalse(text.contains("{"))
+        let imported = try XCTUnwrap(SettingsProfile(file: data))
+        store.reset()
+        store.apply(imported)
+        XCTAssertEqual(store.string(LookKey.style), own.styleID)
+        XCTAssertEqual(CustomStyles.load(store), [own])
+        XCTAssertEqual(CustomStyles.currentAxes(store), axes)
+        let orphan = #"["sonarprefs",2,"ios",[["appearance.custom_styles",[]]]]"#
+        XCTAssertNil(SettingsProfile(file: Data(orphan.utf8)))
+        XCTAssertEqual(try SettingsFileV2.export(store), data)
+        XCTAssertTrue(store.storedValues.isEmpty)
+        for (old, bad) in [("Вечер", "../private"), ("custom:abc123", "custom:zzzzzz"),
+                           ("Golos Text Variable", "/tmp/a.ttf"), ("anim_track", "anim_like")] {
+            let changed = text.replacingOccurrences(of: old, with: bad)
+            XCTAssertNotEqual(changed, text)
+            XCTAssertNil(SettingsProfile(file: Data(changed.utf8)))
+        }
+        store.clearProfile()
+        XCTAssertTrue(CustomStyles.load(store).isEmpty)
+        store.set(LookKey.style, .string(own.styleID))
+        XCTAssertThrowsError(try SettingsFileV2.export(store))
+    }
+
+    @MainActor
+    func testV2AllowsCommaAndClosingBracketInQuotedStyleNameOnly() throws {
+        let suite = "style-punctuation-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SettingsStore(storage: defaults)
+        let style = CustomStyle(id: "abc123", name: #"Вечер ", ]"#, axes: .classic)
+        store.set(CustomStyles.key, .string(CustomStyles.encode([style])))
+        let data = try SettingsFileV2.export(store)
+        store.reset()
+        let profile = try XCTUnwrap(SettingsProfile(file: data))
+        store.apply(profile)
+        XCTAssertEqual(CustomStyles.load(store), [style])
+        store.clearProfile()
+        XCTAssertTrue(CustomStyles.load(store).isEmpty)
+
+        let invalid = #"["sonarprefs",2,"ios",[["wave.mode","own"], ]]"#
+        XCTAssertNil(SettingsProfile(file: Data(invalid.utf8)))
+    }
+
+    @MainActor
+    func testV2RoundTripsPresetNamesWithBrackets() throws {
+        let suite = "preset-punctuation-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SettingsStore(storage: defaults)
+        let gains = Array(repeating: 2.0, count: 12)
+        let first = EqualizerUserPresets.adding(#"Бас "[, }""#, gains: gains, to: [])
+        let presets = EqualizerUserPresets.adding("Вечер, ]", gains: gains, to: first)
+        XCTAssertEqual(presets.first?.name, "Вечер, ]")
+        let key = EqualizerUserPresets.key
+        store.set(key, .string(EqualizerUserPresets.encode(presets)))
+        let data = try SettingsFileV2.export(store)
+        store.reset()
+        store.apply(try XCTUnwrap(SettingsProfile(file: data)))
+        let imported = EqualizerUserPresets.parse(store.string(key))
+        XCTAssertEqual(imported.map(\.name), ["Вечер, ]", #"Бас "[, }""#])
+        XCTAssertEqual(imported.first?.gains, gains)
+        store.clearProfile()
+        XCTAssertTrue(EqualizerUserPresets.parse(store.string(key)).isEmpty)
+
+        let raw = String(decoding: data, as: UTF8.self)
+        for bad in ["a/b", #"a\\b"#, "a:b", "a@b", #"a\nb"#] {
+            let invalid = raw.replacingOccurrences(of: "Вечер, ]", with: bad)
+            XCTAssertNil(SettingsProfile(file: Data(invalid.utf8)))
+        }
+    }
+
+    func testInvalidV2IsRejectedAsAWhole() {
+        for extra in [#""profile.name","x""#, #""appearance.mode","dark""#, #""audio.eq",[1,2]"#,
+                      #""audio.eq_enabled",1"#, #""player.surface_opacity",4"#, #""audio.eq",{}"#] {
+            XCTAssertNil(SettingsProfile(file: Data(#"["sonarprefs",2,"ios",[["appearance.mode","light"],[\#(extra)]]]"#.utf8)))
+        }
+    }
+
     func testCanonicalFileAndLinks() throws {
         let p = try XCTUnwrap(SettingsProfile(fixture))
         XCTAssertEqual(p.raw, fixture)

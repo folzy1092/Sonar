@@ -33,7 +33,7 @@ pub struct Wanted {
 
 static VERSION_WORDS: &[&str] = &[
   "remix", "rmx", "live", "acoustic", "sped", "speed", "slowed", "reverb", "nightcore", "instrumental", "karaoke",
-  "cover", "edit", "mix", "version", "demo", "ремикс", "акустика", "live",
+  "cover", "edit", "mix", "version", "demo", "ремикс", "лайв", "акустика", "акустическая",
 ];
 static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}]+").unwrap());
 static ARTIST_SPLIT: LazyLock<Regex> =
@@ -41,7 +41,11 @@ static ARTIST_SPLIT: LazyLock<Regex> =
 
 fn versions(s: &str) -> HashSet<&'static str> {
   let lower = s.to_lowercase();
-  let words: HashSet<&str> = WORD.find_iter(&lower).map(|m| m.as_str()).collect();
+  let words: HashSet<&str> = WORD.find_iter(&lower).map(|m| match m.as_str() {
+    "spedup" => "sped",
+    "speedup" => "speed",
+    word => word,
+  }).collect();
   VERSION_WORDS.iter().copied().filter(|v| words.contains(v)).collect()
 }
 
@@ -128,6 +132,16 @@ impl Wanted {
       return None;
     }
     let found = norm(&clean_title(&c.title));
+    if found.is_empty() {
+      return None;
+    }
+    // У двух ремиксов может отличаться всего пара букв в имени автора.
+    // Если очистка сняла весь блок с пометкой ремикса, одного названия оригинала недостаточно.
+    let remix = ["remix", "rmx", "ремикс"];
+    if remix.iter().any(|v| self.versions.contains(v)) {
+      let exact = remix.iter().any(|v| found.contains(v)) && self.titles.iter().any(|t| norm(t) == found);
+      return exact.then_some(1.0);
+    }
     let score = self.titles.iter().map(|t| similarity(&norm(t), &found)).fold(0.0, f64::max);
     (score >= MIN_TITLE).then_some(score)
   }
@@ -236,6 +250,28 @@ mod tests {
     assert!(same_track(&y, &sc));
     assert!(!same_track(&y, &ym("3", "Кизару", "Дежавю (Slowed)", 181_000)));
     assert!(!same_track(&y, &ym("4", "Кизару", "Дежавю", 200_000)));
+  }
+
+  #[test]
+  fn rejects_version_substitution_even_when_the_title_core_matches() {
+    let plain = ym("1", "A", "Morning Lights", 100_000);
+    for label in ["Live", "Remix", "Acoustic", "Sped Up", "SpedUp", "SpeedUp", "Лайв", "Акустическая"] {
+      let other = ym("2", "A", &format!("Morning Lights ({label})"), 100_000);
+      assert!(!same_track(&other, &plain), "{label}");
+      assert!(Wanted::from_track(&other).best(std::slice::from_ref(&plain)).is_none(), "{label}");
+    }
+    let joined = ym("3", "A", "Morning Lights (SpedUp)", 100_000);
+    assert!(same_track(&joined, &ym("4", "A", "Morning Lights [Sped Up]", 100_000)));
+  }
+
+  #[test]
+  fn rejects_nearly_identical_named_remixes_and_empty_titles() {
+    let first = ym("1", "A", "Morning Lights (DJ One Remix)", 100_000);
+    let other = ym("2", "A", "Morning Lights (DJ Two Remix)", 100_000);
+    assert!(!same_track(&first, &other));
+    assert!(!same_track(&first, &ym("6", "A", "Morning Lights (DJ Two Remix Official Audio)", 100_000)));
+    assert!(same_track(&first, &ym("3", "A", "Morning Lights [DJ ONE Remix]", 100_000)));
+    assert!(!same_track(&ym("4", "A", "---", 100_000), &ym("5", "A", "!!!", 100_000)));
   }
 
   #[test]

@@ -9,9 +9,9 @@ def test_three_downs_in_a_row(con, tmp_path):
     st = Status(con, tmp_path, Settings())
     for n in range(3):
         con.execute("INSERT INTO status_checks (ts, item, state) VALUES (?, 'yandex', 'down')", (n,))
-        assert st._smooth(Item("yandex", DOWN)).state == (DOWN if n == 2 else PARTIAL)
+        assert st.smooth_at(Item("yandex", DOWN), n).state == (DOWN if n == 2 else PARTIAL)
     con.execute("INSERT INTO status_checks (ts, item, state) VALUES (9, 'yandex', 'ok')")
-    assert st._smooth(Item("yandex", OK)).state == PARTIAL  # недавние сбои ещё видны
+    assert st.smooth_at(Item("yandex", OK), 9).state == PARTIAL  # недавние сбои ещё видны
 
 
 def test_uptime(con, tmp_path):
@@ -307,3 +307,77 @@ def test_history_incidents_newest_first_and_days_without_checks_absent(con, tmp_
     assert [i["from"] for i in h["incidents"]] == [b, a]
     dates = [d["date"] for d in h["days"]]
     assert dates == sorted(dates) and len(dates) == 2           # 19-го проверок нет, и дня в ответе нет (20-й — «сейчас»)
+
+
+def test_public_summary_empty_or_stale_is_not_fresh_green(con, tmp_path):
+    from sonar.api.status import CHECK_EVERY_MS, summary
+    monitor = Status(con, tmp_path, Settings())
+    empty = summary(monitor, con)
+    assert empty["state"] == "unknown" and empty["checked_at"] is None
+    t = now_ms()
+    old = t - 3 * CHECK_EVERY_MS - 1000
+    con.executemany("INSERT INTO status_checks(ts,item,state) VALUES (?,?,?)",
+                    [(old, "main", OK), (old, "bot", OK), (t, "storage", OK)])
+    cached = summary(monitor, con)
+    assert cached["state"] == "unknown" and cached["checked_at"] == old
+    assert all(row["state"] in ("unknown", "unset") for row in cached["infra"])
+    con.execute("INSERT INTO status_checks(ts,item,state) VALUES (?, 'main', ?)", (t, OK))
+    fresh = summary(monitor, con)
+    assert fresh["checked_at"] == t
+    assert next(row for row in fresh["infra"] if row["id"] == "bot")["state"] == "unknown"
+    assert fresh["state"] == "unknown"  # partial sample cannot claim everything is healthy
+
+
+def test_public_summary_first_failed_core_is_not_optional_and_unproven_probe_hidden(con, tmp_path):
+    from sonar.api.status import summary
+    monitor = Status(con, tmp_path, Settings())
+    t = now_ms()
+    con.executemany("INSERT INTO status_checks(ts,item,state) VALUES (?,?,?)",
+                    [(t, "main", OK), (t, "bot", DOWN), (t, "genius", PARTIAL)])
+    snap = summary(monitor, con)
+    assert snap["state"] == "degraded"  # первый отказ: 1/3, пункт не считается не настроенным
+    assert not any(row["id"] == "genius" for row in snap["platforms"])
+    con.execute("INSERT INTO status_checks(ts,item,state) VALUES (?, 'genius', ?)", (t - 500, OK))
+    assert next(row for row in summary(monitor, con)["platforms"] if row["id"] == "genius")["state"] == "degraded"
+
+
+def test_history_day_window_preserves_a_cross_midnight_outage(con, tmp_path, monkeypatch):
+    midnight = 20 * HDAY
+    start = midnight - 4 * STEP
+    checks = _run(start, 5) + [(midnight + STEP, "ok")]
+    today = _hist(con, tmp_path, monkeypatch, checks, days=1)
+    assert len(today["days"]) == 1
+    assert _pct(today, 20) == 50.0
+    assert today["incidents"] == [{"id": "lrclib", "from": start, "to": midnight + STEP,
+                                   "minutes": 25, "ongoing": False}]
+
+
+def test_history_window_does_not_join_a_previous_gap_or_recovery(con, tmp_path, monkeypatch):
+    midnight = 20 * HDAY
+    checks = _run(midnight - 7 * STEP, 3) + _run(midnight, 2)
+    assert _hist(con, tmp_path, monkeypatch, checks, days=1)["incidents"] == []
+    con.execute("DELETE FROM status_checks")
+    checks = _run(midnight - 3 * STEP, 2) + [(midnight - STEP, "ok")] + _run(midnight, 2)
+    assert _hist(con, tmp_path, monkeypatch, checks, days=1)["incidents"] == []
+
+
+def test_history_ignores_future_checks_and_recovers_from_a_clock_jump(con, tmp_path, monkeypatch):
+    checks = _run(HNOW - STEP, 3) + _run(HNOW + HDAY, 3)
+    history = _hist(con, tmp_path, monkeypatch, checks, days=1)
+    assert history["incidents"] == []
+    assert len(history["days"]) == 1
+    assert _pct(history, 20) == 100.0
+
+
+def test_future_success_cannot_publish_an_unproven_probe_or_change_uptime(con, tmp_path, monkeypatch):
+    from sonar.api import status as api
+    monkeypatch.setattr(api, "now_ms", lambda: HNOW)
+    monitor = Status(con, tmp_path, Settings())
+    con.executemany("INSERT INTO status_checks(ts,item,state) VALUES (?,?,?)",
+                    [(HNOW, "main", OK), (HNOW, "bot", OK), (HNOW, "genius", PARTIAL),
+                     (HNOW + STEP, "genius", OK), (HNOW + STEP, "main", DOWN)])
+    snap = api.summary(monitor, con)
+    assert snap["uptime_30d"] == 100.0
+    assert "genius" not in {row["id"] for row in snap["platforms"]}
+    history = api.history(monitor, con, days=1)
+    assert history["days"][0]["items"] == {"api": 100.0, "bot": 100.0}

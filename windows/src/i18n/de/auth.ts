@@ -1,6 +1,14 @@
 // Немецкий словарь (auth): вход в аккаунт Sonar на ПК, «Аккаунт → Вход», ошибки сервера.
 // Ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  "Не удалось проверить сертификат сервера Sonar. Проверь дату и время на устройстве.": "Das Zertifikat des Sonar-Servers konnte nicht geprüft werden. Prüfe Datum und Uhrzeit deines Geräts.",
+  "Не удалось связаться с сервером Sonar. Проверь подключение к интернету или попробуй другую сеть.": "Sonar ist nicht erreichbar. Prüfe deine Internetverbindung oder versuche es mit einem anderen Netzwerk.",
+  "Проверочный сайт доступен, но с Sonar связи нет. Попробуй другую сеть или VPN. Если VPN уже включен, проверь, не направляет ли он домены .ru напрямую.": "Die Testseite ist erreichbar, Sonar jedoch nicht. Probiere ein anderes Netzwerk oder ein VPN. Falls du schon ein VPN nutzt, prüfe, ob .ru-Domains davon ausgenommen sind.",
+  "Проверочный сайт доступен, но с Sonar связи нет. Попробуй другую сеть или проверь настройки VPN.": "Die Testseite ist erreichbar, Sonar jedoch nicht. Probiere ein anderes Netzwerk oder prüfe deine VPN-Einstellungen.",
+  "Sonar доступен с этого устройства.": "Sonar ist von diesem Gerät aus erreichbar.",
+  "Сервер Sonar ответил с ошибкой. Попробуй позже.": "Der Sonar-Server hat einen Fehler gemeldet. Versuche es später erneut.",
+  "Не удалось выполнить запрос к Sonar. Попробуй еще раз.": "Die Anfrage an Sonar konnte nicht ausgeführt werden. Versuche es erneut.",
+  "Не удалось проверить доступ к бете. Попробуй позже.": "Der Beta-Zugriff konnte nicht geprüft werden. Versuche es später erneut.",
   "Войти или создать аккаунт": "Anmelden oder Konto erstellen",
   "Войди в Sonar": "Bei Sonar anmelden",
   "Аккаунт хранит лайки, плейлисты и настройки и переносит их на телефон и другие компьютеры.": "Dein Konto speichert Likes, Playlists und Einstellungen und bringt sie aufs Handy und andere Computer.",

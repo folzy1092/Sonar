@@ -1,5 +1,6 @@
 package com.folzy.sonar.core.sync
 
+import com.folzy.sonar.core.account.ApiError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -394,6 +395,37 @@ class SyncServiceTest {
         assertTrue(phone.service.syncWhole(SyncService.Whole.TAKE))
 
         assertEquals(listOf("sc:2"), phone.device.likedRefs())
+    }
+
+    @Test
+    fun lateWholeResponseCannotChangeNewSessionStatus() = runTest {
+        for (unauthorized in listOf(false, true)) {
+            val release = CompletableDeferred<Unit>()
+            val gate = object : StubTransport() {
+                override suspend fun snapshotPage(after: Long): SnapshotPage {
+                    release.await()
+                    if (unauthorized) throw ApiError(401, "unauthorized", "Сеанс завершён")
+                    return SnapshotPage(7, emptyList(), 7, false)
+                }
+            }
+            val device = StoreDevice("phone")
+            val service = Phone(backgroundScope, device, { gate }, device::freshEngine).service
+            service.start()
+            runCurrent()
+            val old = async { service.syncWhole(SyncService.Whole.TAKE) }
+            runCurrent()
+            assertTrue(service.status.value.syncing)
+            service.stopAndForget()
+            service.start()
+            runCurrent()
+            val fresh = service.status.value
+            release.complete(Unit)
+            assertFalse(old.await())
+            assertEquals(fresh, service.status.value)
+            assertTrue(service.syncNow())
+            assertNotNull(service.status.value.lastSyncAt)
+            service.stopAndForget()
+        }
     }
 
     @Test

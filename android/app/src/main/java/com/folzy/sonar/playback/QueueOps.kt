@@ -53,6 +53,12 @@ data class QueueModel<T>(val items: List<T>, val order: List<Int>, val pos: Int)
     fun jumpTo(target: Int): QueueModel<T> = if (target in order.indices) copy(pos = target) else this
 }
 
+/** A queued tap must never reinterpret the row's old ordinal against a different queue. */
+internal object QueueRowSelection {
+    fun accepts(target: Int, expectedEpoch: Long, liveEpoch: Long, size: Int): Boolean =
+        expectedEpoch == liveEpoch && target in 0 until size
+}
+
 /** Решения по подгруженному в ExoPlayer следующему треку после правки очереди. */
 object PreloadSync {
     /**

@@ -1,5 +1,6 @@
 // Польский словарь (playlist-copy).
 export default {
+  'Убрать из моих плейлистов': 'Usuń z moich playlist',
   'В мои плейлисты': 'Do moich playlist',
   'Ещё копия': 'Kolejna kopia',
   'Название плейлиста': 'Nazwa playlisty',

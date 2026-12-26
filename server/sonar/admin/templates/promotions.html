@@ -1,0 +1,144 @@
+{% extends "base.html" %}
+{% block title %}Промокоды{% endblock %}
+{% block main %}
+<div class="head">
+  <div><h1>{% if view == 'detail' %}{{ c.label }}{% elif view == 'form' %}Новый черновик{% else %}Промокоды{% endif %}</h1>
+  <p>Скидки на собственную подписку Sonar Deep, без начисления средств в кошелек.</p></div>
+  {% if view == 'list' %}<a class="btn primary" href="{{ BASE }}/promotions/new">Создать черновик</a>
+  {% else %}<a class="btn ghost" href="{{ BASE }}/promotions">Все промокоды</a>{% endif %}
+</div>
+<div class="stack">
+<div class="panel">
+  <h2>Прием промокодов: <span class="tag {{ 'deep' if enabled else 'bad' }}">{{ 'Включен' if enabled else 'Выключен' }}</span></h2>
+  <p class="note">Новые заказы принимаются только для активных кампаний и при общем включении поддержки промокодов в конфигурации сервера. Уже переданные кассе заказы обрабатываются отдельно. Для способов без настроенного минимального платежа скидка недоступна.</p>
+</div>
+{% if error %}<div class="flash err" role="alert">{{ error }}</div>{% endif %}
+{% if view == 'list' %}
+  <form class="filters" method="post" action="{{ BASE }}/promotions/search">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="search" name="q" value="{{ q }}" placeholder="Код или название" aria-label="Поиск" maxlength="100">
+    <select name="status" aria-label="Статус"><option value="">Любой статус</option>
+      {% for k, label in states.items() %}<option value="{{ k }}" {{ 'selected' if selected == k }}>{{ label }}</option>{% endfor %}
+    </select><button class="btn">Показать</button>
+    {% if q or selected %}<a class="btn ghost" href="{{ BASE }}/promotions">Сбросить</a>{% endif %}
+  </form>
+  {% if rows %}
+  <div class="table-wrap"><table><thead><tr><th>Название / код</th><th>Скидка</th><th>Статус</th><th>Срок (UTC)</th><th>Лимит</th></tr></thead><tbody>
+  {% for p in rows %}<tr><td><a href="{{ BASE }}/promotions/{{ p.id }}">{{ p.label }}</a><br><span class="mono">{{ p.code }}</span></td>
+    <td>{{ p.value }} {{ '%' if p.kind == 'percent' else '₽' }}</td>
+    <td><span class="tag {{ 'deep' if p.status == 'active' }}">{{ states.get(p.status, p.status) }}</span></td>
+    <td>{{ p.starts_at | promo_utc }} — {{ p.ends_at | promo_utc }}</td>
+    <td>{{ p.total_limit | num }} всего / {{ p.per_user_limit | num }} на аккаунт</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% else %}<div class="empty">Кампаний не найдено</div>{% endif %}
+{% elif view == 'form' %}
+<div class="panel">
+  <h2>Условия кампании</h2>
+  <p>Новый промокод сохраняется неактивным. Его можно проверить перед отдельной активацией.</p>
+  <form method="post" action="{{ BASE }}/promotions/new" class="form-grid">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="field"><label for="code">Код</label><input id="code" name="code" type="text" autocomplete="off" required minlength="2" maxlength="40" pattern="[A-Za-z0-9_\-]+" value="{{ values.code }}"></div>
+    <div class="field"><label for="label">Название для владельца</label><input id="label" name="label" type="text" required maxlength="120" value="{{ values.label }}"></div>
+    <div class="field"><label for="kind">Тип скидки</label><select id="kind" name="kind"><option value="percent" {{ 'selected' if values.kind == 'percent' }}>Процент</option><option value="fixed" {{ 'selected' if values.kind == 'fixed' }}>Сумма в рублях</option></select></div>
+    <div class="field"><label for="value">Размер скидки</label><input id="value" name="value" type="number" min="1" required value="{{ values.value }}"><span class="hint">В процентах от 1 до 99 либо целая сумма в рублях. Применяется после тарифной скидки.</span></div>
+    <div class="field"><label for="min-total">Минимальная исходная цена (₽)</label><input id="min-total" name="min_total" type="number" min="1" required value="{{ values.min_total }}"></div>
+    <div class="field"><label for="min-payable">Минимальная итоговая цена (₽)</label><input id="min-payable" name="min_payable" type="number" min="1" required value="{{ values.min_payable }}"></div>
+    <div class="field"><label for="total-limit">Максимум использований всего</label><input id="total-limit" name="total_limit" type="number" min="1" required value="{{ values.total_limit }}"></div>
+    <div class="field"><label for="user-limit">Максимум использований на аккаунт</label><input id="user-limit" name="per_user_limit" type="number" min="1" required value="{{ values.per_user_limit }}"></div>
+    <div class="field"><label for="starts">Начало (UTC)</label><input id="starts" type="datetime-local" name="starts_at" required value="{{ values.starts_at }}"></div>
+    <div class="field"><label for="ends">Окончание (UTC)</label><input id="ends" type="datetime-local" name="ends_at" required value="{{ values.ends_at }}"></div>
+    <div class="field"><label for="plans">Тарифы (через запятую)</label><input id="plans" name="plans" type="text" value="{{ values.plans }}" maxlength="200"><span class="hint">Допустимые: {{ PLANS.keys() | join(', ') }}. Пусто = все.</span></div>
+    <div class="field"><label for="periods">Сроки (через запятую)</label><input id="periods" name="periods" type="text" value="{{ values.periods }}" maxlength="200"><span class="hint">Допустимые: {{ periods.keys() | join(', ') }}. Пусто = все.</span></div>
+    <div class="field"><label for="methods">Способы оплаты (номера через запятую)</label><input id="methods" name="methods" type="text" value="{{ values.methods }}" maxlength="200"><span class="hint">{% for k, label in methods.items() %}{{ k }} — {{ label }}{{ ', ' if not loop.last }}{% endfor %}. Пусто = все разрешенные способы с настроенным минимумом.</span></div>
+    <div class="field"><label for="users">Внутренние ID аккаунтов (через запятую)</label><textarea id="users" name="users" maxlength="2000" rows="3">{{ values.users }}</textarea><span class="hint">Пусто = все аккаунты. Только внутренние ID Sonar из карточек пользователей, не Telegram ID.</span></div>
+    <div class="field"><label for="first-paid"><input id="first-paid" name="first_paid" type="checkbox" value="1" {{ 'checked' if values.first_paid }}> Только первый оплаченный заказ</label></div>
+    <div class="row"><button class="btn primary">Сохранить черновик</button><a class="btn ghost" href="{{ BASE }}/promotions">Отмена</a></div>
+  </form>
+</div>
+{% else %}
+<div class="panel">
+  <div class="row between"><h2>Условия <span class="tag {{ 'deep' if c.status == 'active' }}">{{ states.get(c.status, c.status) }}</span></h2><a class="btn" href="{{ BASE }}/promotions/{{ c.id }}/copy">Копировать условия в новый код</a></div>
+  <dl class="facts">
+    <dt>Код</dt><dd class="mono">{{ c.code }}</dd>
+    <dt>Скидка</dt><dd>{{ c.value }} {{ '%' if c.kind == 'percent' else '₽' }}</dd>
+    <dt>Минимум до / после скидки</dt><dd>{{ c.min_total }} ₽ / {{ c.min_payable }} ₽</dd>
+    <dt>Период (UTC)</dt><dd>{{ c.starts_at | promo_utc }} — {{ c.ends_at | promo_utc }}</dd>
+    <dt>Лимиты</dt><dd>{{ c.total_limit }} всего, {{ c.per_user_limit }} на аккаунт</dd>
+    <dt>Тарифы</dt><dd>{{ c.plans | join(', ') if c.plans else 'Все' }}</dd>
+    <dt>Сроки</dt><dd>{{ c.periods | join(', ') if c.periods else 'Все' }}</dd>
+    <dt>Способы</dt><dd>{% for method in c.methods %}{{ methods.get(method, method) }}{{ ', ' if not loop.last }}{% else %}Все с настроенным минимумом{% endfor %}</dd>
+    <dt>Доступ</dt><dd>{% if c.users %}{{ c.users | join(', ') }}{% else %}Все аккаунты{% endif %}</dd>
+    <dt>Первый оплаченный заказ</dt><dd>{{ 'Только первый' if c.first_paid else 'Любой' }}</dd>
+  </dl>
+  <p class="note">Условия неизменяемы. Для изменения создай новый черновик с другим кодом; предыдущую кампанию при необходимости поставь на паузу.</p>
+</div>
+<div class="panel">
+  <h2>Проверка суммы</h2>
+  <p>Только расчет цены по каталогу и ограничениям кампании. Не проверяет срок, статус, лимиты использований или конкретный аккаунт и не создаёт заказ.</p>
+  <form method="post" action="{{ BASE }}/promotions/{{ c.id }}/preview" class="form-grid">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="field"><label for="preview-plan">Тариф</label><select id="preview-plan" name="plan">{% for k, label in PLAN_NAMES.items() %}<option value="{{ k }}">{{ label }}</option>{% endfor %}</select></div>
+    <div class="field"><label for="preview-period">Срок</label><select id="preview-period" name="period">{% for k, label in periods.items() %}<option value="{{ k }}">{{ label }}</option>{% endfor %}</select></div>
+    <div class="field"><label for="preview-method">Способ</label><select id="preview-method" name="method">{% for k, label in methods.items() %}<option value="{{ k }}">{{ label }} · {{ floors[k] ~ ' ₽ минимум' if k in floors else 'минимум не задан' }}</option>{% endfor %}</select></div>
+    <div><button class="btn">Рассчитать цену</button></div>
+  </form>
+  {% if simulation %}<dl class="facts"><dt>Тариф</dt><dd>{{ simulation.plan }}, {{ simulation.period }}</dd><dt>Исходная цена</dt><dd>{{ simulation.base }} ₽</dd><dt>Скидка</dt><dd>−{{ simulation.discount }} ₽</dd><dt>Итого</dt><dd>{{ simulation.final }} ₽</dd></dl>{% endif %}
+</div>
+{% if c.status != 'archived' %}
+<div class="panel">
+  <h2>Управление кампанией</h2>
+  {% if c.status != 'active' %}
+  <form method="post" action="{{ BASE }}/promotions/{{ c.id }}/active" class="form-grid"><input type="hidden" name="csrf" value="{{ csrf }}">
+    <label><input type="checkbox" name="confirm" value="1" required> Подтверждаю активацию кампании с указанными условиями</label><div><button class="btn primary">Активировать</button></div></form>
+  {% else %}
+  <form method="post" action="{{ BASE }}/promotions/{{ c.id }}/paused" class="form-grid"><input type="hidden" name="csrf" value="{{ csrf }}">
+    <label><input type="checkbox" name="confirm" value="1" required> Остановить новые заказы по этому коду</label><div><button class="btn">Приостановить</button></div></form>
+  {% endif %}
+  <form method="post" action="{{ BASE }}/promotions/{{ c.id }}/archived" class="form-grid gap-top"><input type="hidden" name="csrf" value="{{ csrf }}">
+    <label><input type="checkbox" name="confirm" value="1" required> Окончательно архивировать код; история сохраняется</label><div><button class="btn danger">Архивировать</button></div></form>
+  <p class="note">Пауза и архив останавливают новые заказы, но не отменяют уже переданные кассе платежи.</p>
+</div>
+{% endif %}
+<div class="panel"><h2>Использования и резервы</h2>
+  <dl class="facts">
+    <dt>Свободные места</dt><dd>{{ c.total_limit - usage.counted }} из {{ c.total_limit }}</dd>
+    <dt>Использовано</dt><dd>{{ usage.get('used', 0) }}</dd>
+    <dt>Резервы (действующие / истекшие)</dt><dd>{{ usage.get('reserved', 0) - usage.expired }} / {{ usage.expired }}</dd>
+    <dt>Требуют сверки / возвраты</dt><dd>{{ usage.get('review', 0) }} / {{ usage.get('refunded', 0) }}</dd>
+    <dt>Освобожденные резервы</dt><dd>{{ usage.get('released', 0) }}</dd>
+    <dt>Ручные сверки закрыты без выдачи</dt><dd>{{ usage.get('review_closed', 0) }}</dd>
+  </dl><p class="note">Возврат не восстанавливает использованный лимит автоматически.</p>
+</div>
+<div class="panel"><h2>Заказы, требующие ручной сверки{% if reviews %} <span class="tag bad">{{ reviews | length }}</span>{% endif %}</h2>
+  {% if reviews %}
+  <p class="note">{% if reviews | length == 100 %}Показаны первые 100 заказов; после их обработки список обновится. {% endif %}Проверь данные кассы перед решением. Закрытие сверки не выдает подписку, не начисляет деньги и не возвращает платеж. Не закрывай спорный платеж, пока не выяснен его итог у кассы.</p>
+  {% for review in reviews %}
+  <div class="panel gap-top">
+    <h3>Заказ <span class="mono">…{{ review.short_id }}</span></h3>
+    <dl class="facts"><dt>Создан (UTC)</dt><dd>{{ review.created_at | promo_utc }}</dd><dt>Сумма заказа</dt><dd>{{ review.amount }} ₽</dd><dt>Состояние</dt><dd>{{ 'Требует сверки' if review.state == 'review' else 'Результат создания в кассе неизвестен' }}</dd><dt>Привязка к кассе</dt><dd>{{ 'Есть' if review.has_provider else 'Нет' }}</dd></dl>
+    {% if not review.has_provider and review.order_status == 'created' %}
+    <form class="form-grid" method="post" action="{{ BASE }}/promotions/{{ c.id }}/review/{{ review.selector }}/link">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <div class="field"><label for="provider-{{ review.selector }}">Идентификатор операции из кассы</label><input id="provider-{{ review.selector }}" type="text" name="provider_id" maxlength="128" autocomplete="off" required><span class="hint">Сервер запросит саму операцию и свяжет ее только при точном соответствии заказа, суммы и валюты. Уже связанный заказ не перепривязывается.</span></div>
+      <div class="field"><label for="link-reason-{{ review.selector }}">Причина сверки (без ключей и реквизитов)</label><input id="link-reason-{{ review.selector }}" name="reason" maxlength="200" required></div>
+      <label><input type="checkbox" name="confirm" value="1" required> Проверить привязку по данным кассы</label><div><button class="btn">Проверить и связать заказ</button></div>
+    </form>
+    {% endif %}
+    <form class="form-grid gap-top" method="post" action="{{ BASE }}/promotions/{{ c.id }}/review/{{ review.selector }}/close">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <div class="field"><label for="close-reason-{{ review.selector }}">Причина закрытия (без ключей и реквизитов)</label><input id="close-reason-{{ review.selector }}" name="reason" maxlength="200" required></div>
+      <label><input type="checkbox" name="confirm" value="1" required> Закончил сверку: закрыть без выдачи, начисления и возврата</label>
+      <div><button class="btn danger">Закрыть ручную сверку без выдачи</button></div>
+    </form>
+  </div>
+  {% endfor %}
+  {% else %}<div class="empty">На ручной сверке заказов нет</div>{% endif %}
+</div>
+<div class="panel"><h2>История действий и использований</h2>
+  {% if history %}<div class="table-wrap"><table><thead><tr><th>Когда (UTC)</th><th>Кто</th><th>Действие</th><th>Детали</th></tr></thead><tbody>
+  {% for h in history %}<tr><td>{{ h.ts | promo_utc }}</td><td>{{ h.actor }}</td><td>{{ h.action }}</td><td>{{ h.detail }}</td></tr>{% endfor %}</tbody></table></div>
+  {% else %}<div class="empty">История пока пуста</div>{% endif %}
+</div>
+{% endif %}
+</div>
+{% endblock %}

@@ -1,5 +1,7 @@
 package com.folzy.sonar
 
+import com.folzy.sonar.core.share.LocalSettings
+
 import com.folzy.sonar.core.onboarding.starterWire
 import com.folzy.sonar.core.onboarding.PersistentStarterEvents
 import com.folzy.sonar.app.RemoteGraph
@@ -234,7 +236,7 @@ class SonarApp : Application() {
      * лямбды происходит уже при запросе, когда оба `lazy` созданы.
      */
     val apiClient: ApiClient by lazy {
-        ApiClient(sessionVault, baseUrl = ::serverBaseUrl, onSessionEnded = { accountStore.sessionEnded(it) })
+        ApiClient(sessionVault, baseUrl = ::serverBaseUrl, noActiveNetwork = { networkStatus.hasNoActiveNetwork() }, onSessionEnded = { accountStore.sessionEnded(it) })
     }
 
     private val communityEqApi by lazy { CommunityEqApi(apiClient) }
@@ -253,21 +255,34 @@ class SonarApp : Application() {
      */
     internal val accountEpoch = java.util.concurrent.atomic.AtomicLong()
 
+    private fun selectLocalSettings(id: String?) {
+        LocalSettings.select(this, id)
+        refreshLocalSettings()
+    }
+
+    internal fun refreshLocalSettings() {
+        waveOptions.reloadProfile()
+        com.folzy.sonar.playback.SoundPrefs.of(this).reloadProfile()
+        com.folzy.sonar.playback.wave.WaveStore.loadMode(this)
+    }
+
     val accountStore: AccountStore by lazy {
         AccountStore(
             vault = sessionVault,
             api = AccountAPI(apiClient),
             device = { DeviceInfo.current(this, it) },
             enabled = ::serverEnabled,
+            detailedCheck = { connectivityCheck.run() },
             onboarding = { onboardingStore },
             onProfile = { user -> if (user == null) buildChannels.clear() else buildChannels.save(user.buildChannels) },
+            selectLocalSettings = ::selectLocalSettings,
             onSessionBoundary = {
                 accountEpoch.incrementAndGet()
                 if (updateCheckerDelegate.isInitialized()) updateChecker.invalidateSource()
                 com.folzy.sonar.core.share.SettingsProfileInbox.invalidate()
                 if (BuildConfig.SONAR_INSTALLED_BUILD_GATE) installedBuild.invalidate()
             },
-        )
+        ).also { selectLocalSettings(it.user?.id) }
     }
 
     /**
@@ -322,6 +337,13 @@ class SonarApp : Application() {
 
     /** Сеть телефона: есть ли связь, безлимитная ли. Следит с `connectDownloads`. */
     val networkStatus: NetworkStatus by lazy { NetworkStatus(this) }
+
+    private val connectivityCheck by lazy {
+        com.folzy.sonar.core.net.SonarNetworkCheck(
+            base = ::serverBaseUrl, offline = { OfflineFlag.isOn },
+            noNetwork = { networkStatus.hasNoActiveNetwork() }, route = { networkStatus.activeRouteKey() },
+        )
+    }
 
     /**
      * Скачанные треки (A7): очередь «Скачать», `Downloads/downloads.json`, файлы, обложки. Начинать — только в безлимитной
@@ -579,6 +601,7 @@ class SonarApp : Application() {
             sessionVault,
             baseUrl = ::serverBaseUrl,
             client = ApiHttp.client.newBuilder().followRedirects(false).followSslRedirects(false).build(),
+            noActiveNetwork = { networkStatus.hasNoActiveNetwork() },
             onSessionEnded = { accountStore.sessionEnded(it) },
         )
     }
@@ -598,6 +621,8 @@ class SonarApp : Application() {
             acceptDecision = signedUpdateReplay::accept,
             sessionToken = { sessionVault.token },
             betaRights = ::betaRights,
+            diagnoseConnection = { connectivityCheck.run() },
+            diagnosisScope = appScope,
             sessionEpoch = accountEpoch::get,
         )
     }
@@ -628,7 +653,7 @@ class SonarApp : Application() {
         val client = ApiHttp.client.newBuilder().followRedirects(false).followSslRedirects(false)
         if (callTimeoutSeconds != null) client.callTimeout(callTimeoutSeconds, java.util.concurrent.TimeUnit.SECONDS)
         return ApiClient(sessionVault, baseUrl = { InstalledBuildGate.trustedApi(serverBaseUrl()) },
-            client = client.build(), onSessionEnded = { accountStore.sessionEnded(it) })
+            client = client.build(), noActiveNetwork = { networkStatus.hasNoActiveNetwork() }, onSessionEnded = { accountStore.sessionEnded(it) })
     }
 
     private val installedAccessApi by lazy { restrictedUpdateApi() }
@@ -812,6 +837,7 @@ class SonarApp : Application() {
             filesDir = filesDir,
             hasSession = { accountStore.sessionToken != null },
             sessionToken = { accountStore.sessionToken },
+            ownerGeneration = { accountStore.ownerGeneration.value },
             username = { accountStore.user?.username },
             baseUrl = ::serverBaseUrl,
             syncNow = { syncService.syncNow() },
@@ -1178,6 +1204,7 @@ class SonarApp : Application() {
 
         /** Аккаунт Sonar: вход, ворота, события входа / выхода. */
         val account: AccountStore get() = instance.accountStore
+        internal val networkCheck get() = instance.connectivityCheck
 
         internal val communityEq: CommunityEqApi get() = instance.communityEqApi
         internal val communityEqCopies: CommunityEqShelf get() = instance.communityEqShelf

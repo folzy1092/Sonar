@@ -97,7 +97,7 @@
   <section class="deep" aria-label={t('Твоя подписка')} use:cascade={info.deep}>
     {#if info.deep}
       <div class="row">
-        <span class="mark" aria-hidden="true"><Icon name="waveform" size={20} /></span>
+        <span class="mark" aria-hidden="true"><Icon name="deep" size={20} /></span>
         <div class="text">
           {#if info.via === 'seat' && info.owner}
             <b>{t('Место в подписке @{u}', { u: info.owner.username })}</b>

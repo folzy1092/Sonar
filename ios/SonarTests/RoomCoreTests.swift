@@ -58,10 +58,47 @@ final class RoomCoreTests: XCTestCase {
         let passed = ok(RoomCore.apply(r, by: "host", .leaderSet(username: "ann"), serverNow: 5000))
         XCTAssertEqual(passed.leader, "ann")
         XCTAssertEqual(RoomCore.anchorPosition(passed, serverNow: 5000), 13_000)
-        XCTAssertTrue(RoomCore.can(passed, "ann", .pause(position: 0)))
-        XCTAssertFalse(RoomCore.can(passed, "host", .pause(position: 0)))
+        XCTAssertFalse(RoomCore.can(passed, "ann", .pause(position: 0)))
+        XCTAssertTrue(RoomCore.can(passed, "host", .pause(position: 0)))
+        XCTAssertTrue(RoomCore.can(passed, "ann", .seek(position: 0)))
+        XCTAssertFalse(RoomCore.can(passed, "ann", .speedSet(1.25)))
+        XCTAssertFalse(RoomCore.can(passed, "ann", .djSet(username: "ann", on: true)))
         XCTAssertTrue(RoomCore.can(passed, "host", .leaderSet(username: "dj")))
         XCTAssertEqual(err(passed, "host", .leaderSet(username: "nope")), .noUser)
+    }
+
+    func testLeaderTransferAndLeaveKeepFutureStartOnlyWhenPlaying() {
+        for playing in [true, false] {
+            var source = room()
+            source.playing = playing
+            let next = ok(RoomCore.apply(source, by: "host", .next, serverNow: 2000))
+            let passed = ok(RoomCore.apply(next, by: "host", .leaderSet(username: "ann"), serverNow: 2001))
+            let left = ok(RoomCore.apply(passed, by: "ann", .leave, serverNow: 2002))
+            XCTAssertEqual(passed.anchor.serverTs, playing ? next.anchor.serverTs : 2001)
+            XCTAssertEqual(left.anchor.serverTs, playing ? next.anchor.serverTs : 2002)
+            XCTAssertEqual(RoomCore.anchorPosition(left, serverNow: 2003), 0)
+            XCTAssertEqual(left.playing, playing)
+        }
+    }
+
+    func testSharedSpeedReanchorsAtOldPositionAndPauseIgnoresClientClock() throws {
+        var r = room()
+        r.playing = true
+        let fast = ok(RoomCore.apply(r, by: "dj", .speedSet(1.25), serverNow: 2000))
+        XCTAssertEqual(fast.anchor.position, 1000)
+        XCTAssertEqual(RoomCore.anchorPosition(fast, serverNow: 12_000), 13_500)
+        XCTAssertEqual(RoomCore.anchorPosition(fast, serverNow: 2002), 1003)
+        let slow = ok(RoomCore.apply(fast, by: "host", .speedSet(0.9), serverNow: 12_000))
+        let paused = ok(RoomCore.apply(slow, by: "host", .pause(position: 42), serverNow: 13_000))
+        XCTAssertEqual(paused.anchor.position, 14_400)
+        let changed = ok(RoomCore.apply(paused, by: "host", .speedSet(2), serverNow: 18_000))
+        XCTAssertEqual(RoomCore.anchorPosition(changed, serverNow: 21_000), 14_400)
+        XCTAssertFalse(changed.playing)
+        for value in [0.49, 2.01, 1.234, .nan, .infinity] { XCTAssertEqual(err(r, "host", .speedSet(value)), .badSpeed) }
+        r.speed = nil
+        let old = try JSONDecoder().decode(Room.self, from: JSONEncoder().encode(r))
+        XCTAssertEqual(old.sharedSpeed, 1)
+        XCTAssertEqual(err(old, "host", .speedSet(1.25)), .incompatible)
     }
 
     func testLeaderLeavesThenHostLeaves() {
@@ -125,7 +162,7 @@ final class RoomCoreTests: XCTestCase {
     func testQueueEditKeepsPlayingTrack() {
         var r = ok(RoomCore.apply(room(), by: "host", .jump(index: 1), serverNow: 0))
         r = ok(RoomCore.apply(r, by: "dj", .queueAdd(ref: "sc:9"), serverNow: 0))
-        XCTAssertEqual(r.queue.last, RoomItem(ref: "sc:9", addedBy: "dj"))
+        XCTAssertEqual(r.queue.last, RoomItem(ref: "sc:9", addedBy: "dj", entryID: "r\(r.rev)"))
         XCTAssertEqual(err(r, "dj", .queueRemove(index: 1)), .badIndex)
         r = ok(RoomCore.apply(r, by: "dj", .queueRemove(index: 0), serverNow: 0))
         XCTAssertEqual(r.queue[r.pos].ref, "ym:2")
@@ -140,6 +177,59 @@ final class RoomCoreTests: XCTestCase {
         XCTAssertEqual(RoomCore.movedPos(2, from: 0, to: 3), 1)
         XCTAssertEqual(RoomCore.movedPos(2, from: 4, to: 1), 3)
         XCTAssertEqual(RoomCore.movedPos(2, from: 3, to: 4), 2)
+    }
+
+    func testRoomQueueIdentityAndLimit() throws {
+        for size in [0, 1, 255, 1000] {
+            let refs = (0 ..< size).map { "sc:\($0 % 36 + 1)" }
+            var source = RoomCore.newRoom(id: "r", host: m("host"), queue: refs, serverNow: 1000)
+            if size >= 37 {
+                source.pos = 36
+                source.anchor.position = 31_000
+            }
+            let data = try JSONEncoder().encode(source)
+            let decoded = try JSONDecoder().decode(Room.self, from: data)
+            XCTAssertEqual(decoded.queue.map(\.ref), refs)
+            XCTAssertEqual(decoded.queue.compactMap(\.entryID), refs.indices.map { "q\($0)" })
+            if size >= 37 {
+                XCTAssertEqual(decoded.queue[decoded.pos].ref, decoded.queue[0].ref)
+                XCTAssertEqual(decoded.queue[decoded.pos].entryID, "q36")
+                XCTAssertEqual(decoded.anchor.position, 31_000)
+                let moved = try RoomCore.apply(decoded, by: "host", .queueMove(from: 36, to: 0), serverNow: 2000).get()
+                XCTAssertEqual(moved.queue[moved.pos].entryID, "q36")
+                XCTAssertEqual(moved.anchor, decoded.anchor)
+            }
+            if size == 1000 {
+                XCTAssertEqual(err(decoded, "host", .queueAdd(ref: "sc:1")), .full)
+            } else {
+                let added = try RoomCore.apply(decoded, by: "host", .queueAdd(ref: "sc:1"), serverNow: 2000).get()
+                XCTAssertEqual(added.queue.last?.entryID, "r2")
+            }
+        }
+        let migrated = try JSONDecoder().decode(RoomItem.self, from: Data(#"{"ref":"sc:1","added_by":"h","entry_id":"l0"}"#.utf8))
+        XCTAssertEqual(migrated.entryID, "l0")
+    }
+
+    func testOnlyHostCanClearAndRoomSurvives() throws {
+        var r = room()
+        r.leader = "ann"
+        r.pos = 1
+        r.playing = true
+        r.anchor.position = 31_000
+        for name in ["ann", "dj"] { XCTAssertEqual(err(r, name, .queueClear), .forbidden) }
+        XCTAssertEqual(err(r, "outsider", .queueClear), .notMember)
+        let cleared = try RoomCore.apply(r, by: "host", .queueClear, serverNow: 2300).get()
+        var expected = r
+        expected.queue = []
+        expected.playing = false
+        expected.pos = 0
+        expected.rev += 1
+        expected.anchor = RoomAnchor(serverTs: 2300, position: 0)
+        XCTAssertEqual(cleared, expected)
+        XCTAssertEqual(err(cleared, "host", .queueClear), .noop)
+        expected.playing = true
+        XCTAssertFalse(try RoomCore.apply(expected, by: "host", .queueClear, serverNow: 2301).get().playing)
+        XCTAssertEqual(RoomWire.op(.queueClear) as? [String: String], ["type": "queue.clear"])
     }
 
     func testSuggestAndClose() {
@@ -168,6 +258,7 @@ final class RoomCoreTests: XCTestCase {
         let room = try JSONDecoder().decode(Room.self, from: Data(json.utf8))
         XCTAssertEqual(room.anchor, RoomAnchor(serverTs: 5, position: 7))
         XCTAssertEqual(room.queue.first?.addedBy, "h")
+        XCTAssertNil(room.queue.first?.entryID)
     }
 
     func testErrorsHaveTranslatedMessages() {

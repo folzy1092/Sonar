@@ -92,6 +92,25 @@ final class PlayerSettingsTests: XCTestCase {
 
     // MARK: - Очередь
 
+    func testHistoryReplayKeepsExactOccurrenceAndTail() throws {
+        // Current B is a different occurrence of the same ref as history B.
+        let tracks = ["A", "B", "B", "C", "D"]
+        let order = [4, 1, 3, 2, 0]
+        let selected = QueueHistorySelection(queue: 5, trackIndex: 1)
+        let target = try XCTUnwrap(selected.target(queue: 5, order: order, pos: 3))
+        XCTAssertEqual(target, 1)
+        XCTAssertEqual(order[target...].map { tracks[$0] }, ["B", "C", "B", "A"])
+        XCTAssertEqual(QueueMath.nextPos(target, length: order.count, repeat: .off, manual: false), 2)
+        XCTAssertEqual(QueueMath.nextPos(target, length: order.count, repeat: .all, manual: false), 2)
+        XCTAssertEqual(QueueMath.nextPos(target, length: order.count, repeat: .one, manual: false), target)
+        XCTAssertNil(selected.target(queue: 6, order: order, pos: 3))
+        XCTAssertNil(selected.target(queue: 5, order: order, pos: 1))
+        XCTAssertNil(selected.target(queue: 5, order: order, pos: 0))
+        XCTAssertNil(selected.target(queue: 5, order: [4, 3, 2, 0], pos: 3))
+        XCTAssertNil(selected.target(queue: 5, order: order, pos: order.count))
+        XCTAssertEqual(selected.target(queue: 5, order: [1, 4, 3, 2, 0], pos: 3), 0)
+    }
+
     func testRemoveUpcoming() {
         // играет позиция 1; «Далее»: 2, 3, 4
         let order = [0, 1, 2, 3, 4]

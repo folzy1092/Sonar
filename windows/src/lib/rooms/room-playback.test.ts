@@ -8,6 +8,10 @@ const h = vi.hoisted(() => ({
     positionMs: 0,
     durationMs: 0,
     playing: false,
+    resetRoom: vi.fn(() => {
+      h.player.pause()
+      Object.assign(h.player, {context: null, contextTitle: null, current: null})
+    }),
     pause: vi.fn(),
     play: vi.fn(),
     seek: vi.fn(),
@@ -15,6 +19,7 @@ const h = vi.hoisted(() => ({
     setRoomRate: vi.fn(),
   },
 }))
+vi.mock('../account.svelte', () => ({ account: { sessionGeneration: 0 } }))
 vi.mock('../../player/player.svelte', () => ({ player: h.player }))
 
 import { canResync, currentRef, planPlayback } from './room-playback'
@@ -139,6 +144,12 @@ describe('кнопка «Синхронизировать» — кому вид�
     expect(canResync(withMembers(), 'zed')).toBe(false)
   })
 
+  it('ведущий может вернуться из личной очереди, посторонний — нет', () => {
+    const r = withMembers({})
+    expect(canResync(r, r.leader, true)).toBe(true)
+    expect(canResync(r, 'absent', true)).toBe(false)
+  })
+
   it('нет текущего трека или комната закрыта — нет', () => {
     expect(canResync(withMembers({ queue: [], pos: 0 }), 'bob')).toBe(false)
     expect(canResync(withMembers({ closed: true }), 'bob')).toBe(false)
@@ -193,8 +204,8 @@ describe('плеер под комнату: не трогаем чужое', () 
     h.player.positionMs = 2000 // как у лидера по якорю: подстройка не нужна
     follower.follow(room())
     await flush()
-    expect(h.player.playList).toHaveBeenCalledWith([expect.objectContaining({ ref: 'sc:1' })], 0, 'room:r1')
-    expect(h.player.setRoomRate).toHaveBeenCalledWith(1)
+    expect(h.player.playList).toHaveBeenCalledWith([expect.objectContaining({ ref: 'sc:1' })], 0, 'room:r1', null, 2000)
+    expect(h.player.setRoomRate).toHaveBeenCalledWith(1, 1)
   })
 
   it('stop: плеер на паузу, скорость пользователя возвращается, контекст комнаты снят', async () => {
@@ -214,8 +225,8 @@ describe('плеер под комнату: не трогаем чужое', () 
     follower.resyncNow()
     await flush()
     expect(h.player.seek).toHaveBeenCalledTimes(1)
-    expect(h.player.seek).toHaveBeenCalledWith(2000)
-    expect(h.player.setRoomRate).toHaveBeenLastCalledWith(1)
+    expect(h.player.seek).toHaveBeenCalledWith(2000, false)
+    expect(h.player.setRoomRate).toHaveBeenLastCalledWith(1, 1)
     follower.follow(room({ rev: 2 })) // следующий шаг — обычный: перемотки по кругу нет
     await flush()
     expect(h.player.seek).toHaveBeenCalledTimes(1)
@@ -229,15 +240,16 @@ describe('плеер под комнату: не трогаем чужое', () 
     follower.resyncNow() // попали во время загрузки: просьба не теряется
     await flush()
     expect(h.player.playList).toHaveBeenCalled()
-    expect(h.player.seek).toHaveBeenCalledWith(2000)
+    expect(h.player.seek).toHaveBeenCalledWith(2000, false)
   })
 
   it('resyncNow: трек комнаты не нашли — просьба не копится и не срабатывает позже', async () => {
-    resolve.mockResolvedValueOnce(null as never)
+    resolve.mockResolvedValueOnce(null as never).mockResolvedValueOnce(null as never)
     follower.follow(room()) // в плеере пусто, sc:1 не нашли — он «пропавший»
     await flush()
-    follower.resyncNow() // шаг выходит по `missing`: флаг гасится
+    follower.resyncNow() // один явный повтор, второй отказ тоже снимает флаг
     await flush()
+    expect(resolve).toHaveBeenCalledTimes(2)
     Object.assign(h.player, { context: 'room:r1', current: { ref: 'sc:1' }, positionMs: 2100, durationMs: 60_000, playing: true })
     follower.follow(room({ rev: 2 })) // трек появился в плеере сам: перемотки по старой просьбе нет
     await flush()
@@ -261,4 +273,26 @@ describe('плеер под комнату: не трогаем чужое', () 
     expect(h.player.pause).not.toHaveBeenCalled()
     expect(h.player.context).toBe('favorites')
   })
+})
+
+it('поправка дрейфа умножает общую скорость, перепривязка возвращает её без поправки', () => {
+  const local = { ref:'sc:1', positionMs:1500, durationMs:32000, playing:true }
+  const fast = room({speed:1.25})
+  expect(planPlayback(fast, local, 12000).rate).toBeCloseTo(1.25 * 1.03)
+  expect(planPlayback(fast, {...local, positionMs:3500}, 12000).rate).toBeCloseTo(1.25 * 0.97)
+  expect(planPlayback(fast, local, 12000, true)).toMatchObject({rate:1.25, seekMs:2500})
+  expect(planPlayback(fast, local, 14000)).toMatchObject({rate:1.25, seekMs:5000})
+  expect(planPlayback(fast, {...local, positionMs:2500}, 12000).rate).toBe(1.25)
+  expect(planPlayback({...fast, playing:false}, local, 12000).rate).toBe(1.25)
+})
+
+it('на пределе скорости переходит к эфиру, если поправка не сокращает дрейф', () => {
+  const local = { ref: 'sc:1', positionMs: 19000, durationMs: 32000, playing: true }
+  expect(planPlayback(room({ speed: 2 }), local, 20000)).toMatchObject({ rate: 2, seekMs: 20000 })
+  expect(planPlayback(room({ speed: 0.5 }), { ...local, positionMs: 6000 }, 20000))
+    .toMatchObject({ rate: 0.5, seekMs: 5000 })
+  expect(planPlayback(room({ speed: 2 }), { ...local, positionMs: 21000 }, 20000))
+    .toMatchObject({ rate: 1.94, seekMs: null })
+  expect(planPlayback(room({ speed: 0.5 }), { ...local, positionMs: 4000 }, 20000))
+    .toMatchObject({ rate: 0.515, seekMs: null })
 })

@@ -39,10 +39,10 @@
       {:else}
         <div class="rows app-scroll" use:cascade>
           {#each newReleases.fresh as r (r.key)}
-            <button class="row" onclick={() => ((open = false), newReleases.open(r))}>
+            <button class="row" title={r.kind === 'album' ? t('Открыть') : t('Слушать')} onclick={() => ((open = false), newReleases.open(r))}>
               <Cover url={r.cover_url} size={36} source={r.ref} />
               <span class="txt"><span class="t">{#if newReleases.marked.has(r.ref)}<i class="new" role="img" aria-label={t('Новое')}></i>{/if}{r.title}</span><span class="a">{r.artist}{#if r.count > 1}&nbsp;· {tracksText(r.count)}{/if} · {releaseLabel(r.released) ?? r.released}</span></span>
-              <Icon name={r.kind === 'album' ? 'disc' : 'play'} size={14} />
+              <span class="action" aria-hidden="true"><Icon name={r.kind === 'album' ? 'disc' : 'play'} size={20} filled={r.kind !== 'album'} /></span>
             </button>
           {/each}
         </div>
@@ -122,8 +122,26 @@
     color: var(--text-3);
     transition: background var(--fast) var(--ease);
   }
-  .row:hover {
+  .row:hover,
+  .row:focus-visible {
     background: var(--hover);
+  }
+  /* A stable action slot keeps a short play symbol from reading like text.
+     The complete row remains the only button (no nested interactive target). */
+  .action {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 32px;
+    height: 32px;
+    color: var(--text-2);
+    border-radius: var(--radius-s);
+    transition: color var(--fast) var(--ease), background var(--fast) var(--ease);
+  }
+  .row:hover .action,
+  .row:focus-visible .action {
+    color: var(--text);
+    background: var(--press);
   }
   .txt {
     display: flex;

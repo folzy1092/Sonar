@@ -7,13 +7,14 @@
   // «Меньше движения» — только прозрачность: ч/б плавно становится цветным, круг без вращения.
   // Кладётся внутрь контейнера обложки (position: relative; overflow: hidden).
   import { player } from '../player/player.svelte'
+  import type { LoadingLook } from '../theme/style'
   import { settings } from '../lib/settings.svelte'
   import { fade } from 'svelte/transition'
   import { offline } from '../lib/offline.svelte'
 
   /** `url` — обложка трека: для варианта `color` поверх кладутся её ч/б и цветная копии. */
   /** `demo` — показать на примере (экран «Стиль»): свой прогресс вместо плеера, без задержки 150 мс. */
-  let { on = true, url = null, demo }: { on?: boolean; url?: string | null; demo?: number | null } = $props()
+  let { on = true, url = null, demo, demoLook }: { on?: boolean; url?: string | null; demo?: number | null; demoLook?: LoadingLook } = $props()
 
   let shown = $state(false)
   let timer: ReturnType<typeof setTimeout> | null = null
@@ -31,7 +32,7 @@
     }
   })
 
-  const look = $derived(settings.get('appearance.loading'))
+  const look = $derived(demoLook ?? settings.get('appearance.loading'))
   const unknown = $derived(p !== null && p < 0)
   const pct = $derived(p === null ? 100 : p < 0 ? 0 : Math.round(p * 100))
 </script>

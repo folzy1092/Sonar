@@ -124,3 +124,28 @@ def test_unreadable_credentials_fail_instead_of_looking_disconnected(client, con
     r = client.get("/api/services/credentials", headers=h(pc))
     assert r.status_code == 500
     assert r.json()["error"]["code"] == "credentials_unreadable"
+
+
+def test_soundcloud_reconnect_or_disconnect_does_not_change_imported_library(client, devices):
+    """Provider account state is not the owner of the Sonar snapshot, on either device."""
+    pc, phone = devices
+    rows = [
+        ("like", "sc:1", {"kind": "track", "added_at": 1}),
+        ("playlist", "pl_import", {"name": "Imported", "hidden": False, "source_ref": "scpl:likes",
+                                   "created_at": 1, "updated_at": 1}),
+        ("playlist_item", "pi_import", {"playlist_id": "pl_import", "ref": "sc:1", "position": 1, "added_at": 1}),
+    ]
+    ops = [{"op_id": f"fixture-{i}", "type": kind, "key": key, "value": value, "client_ts": i + 1}
+           for i, (kind, key, value) in enumerate(rows)]
+    assert client.post("/api/sync/push", headers=h(pc), json={"ops": ops}).status_code == 200
+    before = client.get("/api/sync/pull?since=0", headers=h(phone)).json()
+    assert {(c["type"], c["key"]) for c in before["changes"]} == {(k, r) for k, r, _ in rows}
+    for payload in ({"client_id": "a" * 32, "oauth_token": "fixture-old"},
+                    {"client_id": "b" * 32, "oauth_token": "fixture-new"}, None):
+        assert client.put("/api/services/credentials", headers=h(phone), json={"sc": payload}).status_code == 204
+        after = client.get("/api/sync/pull?since=0", headers=h(pc)).json()
+        assert after["changes"] == before["changes"]
+    assert client.put("/api/services/credentials", headers=h(pc),
+                      json={"sc": {"client_id": "c" * 32, "oauth_token": "fixture-newer"}}).status_code == 204
+    assert client.delete("/api/services/soundcloud", headers=h(phone)).status_code == 204
+    assert client.get("/api/sync/pull?since=0", headers=h(phone)).json()["changes"] == before["changes"]

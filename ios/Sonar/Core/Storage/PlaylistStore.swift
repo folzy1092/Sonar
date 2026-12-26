@@ -9,7 +9,7 @@ struct SonarPlaylist: Codable, Hashable, Sendable, Identifiable {
     var tracks: [Track]
     /// Скрыт из «Все» в Медиатеке (во вкладке «Плейлисты» виден).
     var hidden: Bool
-    /// `scpl:…` / `ympl:…`, если перенесён из сервиса.
+    /// Источник переноса, общей ссылки или снимка подборки (sonar:reco/v1/…).
     var sourceRef: String?
     /// Миллисекунды с 1970 — как `created_at` / `updated_at` в DB.md.
     var createdAt: Int
@@ -186,6 +186,29 @@ final class PlaylistStore {
     /// Перенесённый из сервиса (`scpl:…` / `ympl:…`), если он уже есть.
     func playlist(source ref: String) -> SonarPlaylist? {
         playlists.first { $0.sourceRef == ref }
+    }
+
+    /// Только связанная с этим снимком личная копия, не старый плейлист с похожим названием.
+    func recommendationPlaylist(source: String, me: String?) -> SonarPlaylist? {
+        guard source.hasPrefix("sonar:reco/v1/") else { return nil }
+        return playlists.first { $0.sourceRef == source && $0.owner == nil && !$0.isCollab && $0.owned(by: me) }
+    }
+
+    /// MainActor serializes the existence check and creation.
+    @discardableResult
+    func saveRecommendation(name: String, tracks: [Track], source: String, me: String?) -> String? {
+        guard !tracks.isEmpty, source.hasPrefix("sonar:reco/v1/"), !degraded else { return nil }
+        if let existing = recommendationPlaylist(source: source, me: me) { return existing.id }
+        return create(name: name, tracks: tracks, sourceRef: source)
+    }
+
+    /// После подтверждения удаляем ровно тот связанный список, который был показан пользователю.
+    @discardableResult
+    func removeRecommendation(id: String, source: String, me: String?) -> Bool {
+        guard source.hasPrefix("sonar:reco/v1/"), !degraded, let existing = playlist(id),
+              existing.sourceRef == source, existing.owner == nil, !existing.isCollab, existing.owned(by: me) else { return false }
+        delete(id)
+        return true
     }
 
     func contains(_ ref: String, in id: String) -> Bool {

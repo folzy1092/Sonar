@@ -354,7 +354,7 @@ enum DailySummary {
     // MARK: исход трека
 
     /// `finish` — дослушан: ≥ 90 % длины (без длины — ≥ 150 с); сменился сам, без пропуска, — с 80 % (сведение и
-    /// кроссфейд режут конец раньше). Иначе `skip` — до 30 с, `partial` — после 30 с.
+    /// кроссфейд режут конец раньше). Иначе skip — только ручной пропуск до 30 с, остальные исходы — partial.
     static func outcomeOf(listenedMs: Int, durationMs: Int, skipped: Bool) -> TelemetryOutcome {
         let listened = max(0, listenedMs)
         if durationMs > 0 {
@@ -363,7 +363,7 @@ enum DailySummary {
         } else if listened >= finishUnknownMs {
             return .finish
         }
-        return listened < earlyMs ? .skip : .partial
+        return skipped && listened < earlyMs ? .skip : .partial
     }
 
     // MARK: дни

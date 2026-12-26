@@ -189,7 +189,7 @@ fun TasteScreen(onPlayMix: () -> Unit, contentPadding: PaddingValues, modifier: 
             }
         }
         item {
-            SettingsSection(title = t("Не нравится"), footer = t("Треки с 👎 не попадают в Sonar Mix и похожие")) {
+            SettingsSection(title = t("Не нравится"), footer = t("Треки с отметкой «Не нравится» не попадают в Sonar Mix и похожие")) {
                 if (disliked.isEmpty()) {
                     Note(t("Таких треков нет"))
                 } else {

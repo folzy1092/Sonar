@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('./settings.svelte', () => ({ settings: { get: () => 'ru' } }))
 
-const { APP_ICONS, DEFAULT_APP_ICON, appIconOr, appIconSrc, isAppIcon } = await import('./app-icons')
+const { APP_ICONS, DEFAULT_APP_ICON, WINDOWS_APP_ICON, appIconOr, appIconSrc, isAppIcon } = await import('./app-icons')
 const { dictionary } = await import('./i18n.svelte')
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -19,6 +19,16 @@ describe('значки приложения', () => {
     expect(DEFAULT_APP_ICON).toBe('glass')
     expect(APP_ICONS[0].id).toBe(DEFAULT_APP_ICON)
     expect(new Set(APP_ICONS.map((i) => i.id)).size).toBe(APP_ICONS.length)
+  })
+
+  it('Windows locks runtime and embedded assets to pillow', () => {
+    expect(WINDOWS_APP_ICON).toBe('puff')
+    const native = readFileSync(resolve(RUST, 'src/app_icon.rs'), 'utf8')
+    expect(native).toContain('pub const DEFAULT: &str = "puff"')
+    expect(native).toContain('find(DEFAULT)')
+    expect(native).toContain('apply(app, DEFAULT)')
+    const svg = readFileSync(resolve(RUST, 'icons/sonar_icon_windows.svg'), 'utf8')
+    expect(svg).toContain('clipPath id="tile"')
   })
 
   it('незнакомый id — основной значок', () => {

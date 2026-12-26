@@ -288,6 +288,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     if (!c.enabled && this.host.disabledRemotely?.() && this.live?.bPlaying) return true
     if (!c.enabled || !c.b || c.durMs < MIN_TRACK_MS) return this.drop()
     const pairKey = `${c.a.ref}>${c.b.ref}`
+    if (this.failed !== null && this.failed !== pairKey) this.failed = null
     if (this.failed === pairKey || this.straightFallback === pairKey) return false
     const settings = this.host.settings()
     // вокал нужен «Авто» и «Начать за N с» (там — чтобы назвать настоящую причину, если момент не влез)
@@ -380,6 +381,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
 
   /** Плеер грузит другой трек: переход бросить сразу, без хвостов (новый трек играет с чистой цепочки). */
   abort() {
+    this.failed = null // a fresh playback must retry a transient preroll failure
     this.noPlan = null
     this.straightFallback = null
     const { pair, live } = this

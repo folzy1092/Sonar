@@ -25,8 +25,10 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.root.MiniPlayerState
+import com.folzy.sonar.app.root.MiniRoomReturn
 import com.folzy.sonar.app.root.miniPlayerState
 import com.folzy.sonar.app.root.playbackProgress
+import com.folzy.sonar.app.root.projectMiniPlayer
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.playback.wave.WaveMode
 import com.folzy.sonar.core.blend.BlendRatingView
@@ -40,6 +42,8 @@ import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.providers.playable
 import com.folzy.sonar.core.rooms.RoomContext
+import com.folzy.sonar.core.rooms.RoomControl
+import com.folzy.sonar.features.player.roomControls
 import com.folzy.sonar.playback.wave.MyWave
 import com.folzy.sonar.playback.wave.SonarWaveInputs
 import com.folzy.sonar.playback.wave.SonarWaveSource
@@ -182,6 +186,13 @@ class PlayerController internal constructor(
 
     fun toggle() = PlaybackService.commands.toggle()
 
+    internal fun toggleMini(roomReturn: MiniRoomReturn?) {
+        if (roomReturn == null) return PlaybackService.commands.toggle(RoomControl.MiniPlayer)
+        if (SonarApp.buildPlaybackAllowed()) {
+            roomReturn.resume(SonarApp.rooms, state.value.context, PlaybackCommands.roomGeneration)
+        }
+    }
+
     internal fun toggleIfCurrent(ref: String, epoch: Long) = PlaybackService.commands.toggleIfCurrent(ref, epoch)
 
     fun next() = PlaybackService.commands.next()
@@ -260,6 +271,8 @@ class PlayerController internal constructor(
 
     /** Тап по треку в очереди: позиция в `state.queue`. */
     fun jumpTo(pos: Int) = PlaybackService.commands.jumpTo(pos)
+
+    internal fun jumpToQueueRow(pos: Int, epoch: Long) = PlaybackService.commands.jumpToQueueRow(pos, epoch)
 
     /** «Следующим». В пустую очередь — начать играть. */
     fun playNext(track: Track) = enqueue { it.playNext(track) }
@@ -445,8 +458,14 @@ internal fun errorToShow(error: String?, lastShown: String?): String? = error?.t
 fun PlayerController.collectMiniState(): MiniPlayerState? {
     val progress = remember(this) { state.map(::playbackProgress) }.collectAsState(playbackProgress(state.value))
     val progressOf: () -> Float = remember(progress) { { progress.value } }
-    val mini = remember(this, progressOf) {
-        combine(state, liked) { playback, refs -> miniPlayerState(playback, refs, progressOf) }.distinctUntilChanged()
-    }.collectAsState(miniPlayerState(state.value, liked.value, progressOf))
-    return mini.value
+    // Контекст и карточка — из одного снимка. При возврате личной очереди не смешиваем её с комнатой.
+    val (context, mini) = remember(this, progressOf) {
+        combine(state, liked) { playback, refs ->
+            playback.context to miniPlayerState(playback, refs, progressOf)
+        }.distinctUntilChanged()
+    }.collectAsState(state.value.let { it.context to miniPlayerState(it, liked.value, progressOf) }).value
+    val controls = roomControls(context) ?: return mini
+    val live = SonarApp.rooms
+    val tracks = if (mini == null && controls.localPaused) live.tracks.collectAsState().value else emptyMap()
+    return projectMiniPlayer(mini, context, controls, tracks, live.session, PlaybackCommands.roomGeneration)
 }

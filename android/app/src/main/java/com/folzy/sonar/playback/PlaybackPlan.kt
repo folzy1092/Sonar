@@ -83,10 +83,15 @@ object PlaybackPlan {
         return if (target == pos) PreviousAction.Restart else PreviousAction.GoTo(target)
     }
 
-    /** Порядок и позиция после смены перемешивания: текущий трек остаётся тем же. */
-    fun reorder(order: List<Int>, pos: Int, length: Int, shuffle: Boolean, random: () -> Double = { kotlin.random.Random.nextDouble() }): Pair<List<Int>, Int> {
+    /** Как QueueMath.toggledOrder на iPhone: после офлайн-фильтра в order могут остаться не все индексы tracks. */
+    fun reorder(order: List<Int>, pos: Int, shuffle: Boolean, random: () -> Double = { kotlin.random.Random.nextDouble() }): Pair<List<Int>, Int> {
         val current = order.getOrNull(pos) ?: return order to pos
-        val next = QueueMath.makeOrder(length, current, shuffle, random)
-        return next to maxOf(0, next.indexOf(current))
+        if (shuffle) {
+            // Перемешиваем позиции в живой очереди. Две записи с одним ref сохраняют разные индексы.
+            val positions = QueueMath.makeOrder(order.size, pos, true, random)
+            return positions.map(order::get) to 0
+        }
+        val plain = order.sorted()
+        return plain to plain.indexOf(current)
     }
 }

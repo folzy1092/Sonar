@@ -12,6 +12,8 @@ export interface RoomMember {
 export interface RoomItem {
   ref: string
   added_by: string
+  /** Стабилен при перестановках. На прежнем сервере отсутствует. */
+  entry_id?: string
 }
 
 /** Якорь времени: в момент `server_ts_ms` (часы сервера) лидер был на `position_ms`. */
@@ -24,7 +26,7 @@ export interface Room {
   id: string
   /** Создал комнату, единственный может её закрыть. */
   host: string
-  /** Чьи Play / пауза / перемотка главные. По умолчанию хост. */
+  /** Кто ведёт очередь и переключает треки. Общая пауза остаётся у хоста. */
   leader: string
   /** Могут менять очередь. Хост и лидер — всегда, без записи здесь. */
   djs: string[]
@@ -33,6 +35,8 @@ export interface Room {
   /** Индекс играющего трека в `queue`. */
   pos: number
   playing: boolean
+  /** Общая скорость. Прежний сервер не присылает поле и всегда играет на 1×. */
+  speed?: number
   anchor: RoomAnchor
   /** Номер версии: растёт на каждую принятую операцию. */
   rev: number
@@ -47,10 +51,12 @@ export type RoomOp =
   | { type: 'play'; position_ms?: number }
   | { type: 'pause'; position_ms: number }
   | { type: 'seek'; position_ms: number }
+  | { type: 'speed.set'; speed: number }
   | { type: 'next' }
   | { type: 'prev' }
   | { type: 'jump'; index: number }
   | { type: 'queue.add'; ref: string }
+  | { type: 'queue.clear' }
   | { type: 'queue.remove'; index: number }
   | { type: 'queue.move'; from: number; to: number }
   | { type: 'leader.set'; username: string }
@@ -58,12 +64,13 @@ export type RoomOp =
   | { type: 'suggest'; ref: string }
   | { type: 'close' }
 
-export type RoomError = 'closed' | 'forbidden' | 'full' | 'not_member' | 'bad_index' | 'no_user' | 'noop'
+export type RoomError = 'closed' | 'forbidden' | 'full' | 'not_member' | 'bad_index' | 'no_user' | 'noop' | 'bad_speed'
 
 export type RoomResult = { ok: true; room: Room } | { ok: false; error: RoomError }
 
 /** Участников бесплатно и с Sonar Deep у хоста (решение владельца 2026-11-25; потом — `GET /config`). */
 export const ROOM_MAX_MEMBERS = 4
+export const ROOM_QUEUE_MAX = 1000
 export const ROOM_MAX_MEMBERS_DEEP = 8
 
 /** Предел комнаты: решает подписка хоста, а не того, кто заходит. */
@@ -86,9 +93,9 @@ export function mainRole(room: Room, username: string): RoomRole | null {
   return rolesOf(room, username)[0] ?? null
 }
 
-/** Управляет воспроизведением: только лидер. */
+/** Переключает треки и перематывает: хост и назначенный им ведущий. */
 export function canControl(room: Room, username: string): boolean {
-  return isMember(room, username) && room.leader === username
+  return isMember(room, username) && (room.host === username || room.leader === username)
 }
 
 /** Меняет очередь: хост, лидер и диджеи. */
@@ -96,10 +103,16 @@ export function canEditQueue(room: Room, username: string): boolean {
   return isMember(room, username) && (room.host === username || room.leader === username || room.djs.includes(username))
 }
 
-/** Раздаёт лидерство и диджеев: хост и действующий лидер. */
+/** Только хост назначает ведущего и диджеев. */
 export function canManageRoles(room: Room, username: string): boolean {
-  return isMember(room, username) && (room.host === username || room.leader === username)
+  return isMember(room, username) && room.host === username
 }
+
+export function validSpeed(speed: unknown): speed is number {
+  return typeof speed === 'number' && speed >= 0.5 && speed <= 2 && Math.round(speed * 100) / 100 === speed
+}
+
+export const roomSpeed = (room: Pick<Room, 'speed'>) => validSpeed(room.speed) ? room.speed : 1
 
 /** Разрешена ли операция (без проверки аргументов — их проверяет `applyOp`). */
 export function can(room: Room, username: string, op: RoomOp['type']): boolean {
@@ -111,6 +124,9 @@ export function can(room: Room, username: string, op: RoomOp['type']): boolean {
       return true
     case 'play':
     case 'pause':
+      return room.host === username
+    case 'speed.set':
+      return validSpeed(room.speed) && (room.host === username || room.djs.includes(username))
     case 'seek':
     case 'next':
     case 'prev':
@@ -123,15 +139,24 @@ export function can(room: Room, username: string, op: RoomOp['type']): boolean {
     case 'leader.set':
     case 'dj.set':
       return canManageRoles(room, username)
+    case 'queue.clear':
     case 'close':
       return room.host === username
   }
 }
 
 /** Позиция лидера сейчас по якорю (часы сервера). */
-export function anchorPosition(room: Pick<Room, 'anchor' | 'playing'>, serverNow: number): number {
+export function anchorPosition(room: Pick<Room, 'anchor' | 'playing' | 'speed'>, serverNow: number): number {
   const { server_ts_ms, position_ms } = room.anchor
-  return room.playing ? position_ms + Math.max(0, serverNow - server_ts_ms) : position_ms
+  const elapsed = Math.max(0, serverNow - server_ts_ms)
+  return room.playing ? position_ms + Math.round(elapsed * Math.round(roomSpeed(room) * 100) / 100) : position_ms
+}
+
+function reanchor(room: Room, now: number): RoomAnchor {
+  return {
+    server_ts_ms: room.playing ? Math.max(now, room.anchor.server_ts_ms) : now,
+    position_ms: anchorPosition(room, now),
+  }
 }
 
 /** Через сколько после команды стартует новый трек: у каждого успевает прогреться поток. */
@@ -163,11 +188,15 @@ export function applyOp(room: Room, by: string, op: RoomOp, serverNow: number, m
     case 'leave':
       return leave(room, by, serverNow)
     case 'play':
-      if (room.playing && op.position_ms === undefined) return fail('noop')
+      if (room.playing) return fail('noop')
       return done(room, at(op.position_ms ?? anchorPosition(room, serverNow), true))
     case 'pause':
       if (!room.playing) return fail('noop')
-      return done(room, at(op.position_ms, false))
+      return done(room, at(anchorPosition(room, serverNow), false))
+    case 'speed.set':
+      if (!validSpeed(op.speed)) return fail('bad_speed')
+      if (op.speed === room.speed) return fail('noop')
+      return done(room, { speed: op.speed, anchor: reanchor(room, serverNow) })
     case 'seek':
       return done(room, at(op.position_ms))
     case 'next':
@@ -181,7 +210,11 @@ export function applyOp(room: Room, by: string, op: RoomOp, serverNow: number, m
       if (!inRange(room.queue, op.index)) return fail('bad_index')
       return done(room, startTrack(op.index))
     case 'queue.add':
-      return done(room, { queue: [...room.queue, { ref: op.ref, added_by: by }] })
+      if (room.queue.length >= ROOM_QUEUE_MAX) return fail('full')
+      return done(room, { queue: [...room.queue, { ref: op.ref, added_by: by, entry_id: 'r' + (room.rev + 1) }] })
+    case 'queue.clear':
+      if (!room.queue.length && !room.playing) return fail('noop')
+      return done(room, { queue: [], pos: 0, ...at(0, false) })
     case 'queue.remove': {
       if (!inRange(room.queue, op.index) || op.index === room.pos) return fail('bad_index')
       const queue = room.queue.filter((_, i) => i !== op.index)
@@ -199,7 +232,7 @@ export function applyOp(room: Room, by: string, op: RoomOp, serverNow: number, m
       if (!isMember(room, op.username)) return fail('no_user')
       if (room.leader === op.username) return fail('noop')
       // новый лидер подхватывает с той же точки — у слушателей ничего не дёргается
-      return done(room, { leader: op.username, ...at(anchorPosition(room, serverNow)) })
+      return done(room, { leader: op.username, anchor: reanchor(room, serverNow) })
     case 'dj.set': {
       if (!isMember(room, op.username)) return fail('no_user')
       const has = room.djs.includes(op.username)
@@ -224,7 +257,7 @@ function leave(room: Room, by: string, serverNow: number): RoomResult {
     members,
     djs,
     leader: room.host,
-    anchor: { server_ts_ms: serverNow, position_ms: anchorPosition(room, serverNow) },
+    anchor: reanchor(room, serverNow),
   })
 }
 
@@ -256,10 +289,11 @@ export function newRoom(id: string, host: RoomMember, queue: string[], serverNow
     leader: host.username,
     djs: [],
     members: [host],
-    queue: queue.map((ref) => ({ ref, added_by: host.username })),
+    queue: queue.map((ref, i) => ({ ref, added_by: host.username, entry_id: 'q' + i })),
     pos: 0,
     // комната открывается на паузе: хост сам решает, когда начать
     playing: false,
+    speed: 1,
     anchor: { server_ts_ms: serverNow, position_ms: 0 },
     rev: 1,
     closed: false,

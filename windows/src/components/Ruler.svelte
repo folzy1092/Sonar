@@ -20,15 +20,19 @@
     /** Длинное деление каждые столько шагов. */
     major?: number
     disabled?: boolean
+    /** При наличии предпросмотра onchange вызывается только при отпускании указателя. */
+    onpreview?: (v: number | null) => void
     onchange: (v: number) => void
   }
-  let { label, valueText, value, min, max, step, reset = 0, px = 6, major = 10, disabled = false, onchange }: Props = $props()
+  let { label, valueText, value, min, max, step, reset = 0, px = 6, major = 10, disabled = false, onchange, onpreview }: Props = $props()
 
   /** То, что сейчас нарисовано (догоняет `value`). */
   // svelte-ignore state_referenced_locally
   let shown = $state(value)
   let raf = 0
   let dragging = false
+  let pointer = -1
+  let draft = 0
   let startX = 0
   let startV = 0
 
@@ -54,26 +58,35 @@
     }
     raf = requestAnimationFrame(tick)
   })
-  onDestroy(() => cancelAnimationFrame(raf))
+  onDestroy(() => {
+    cancelAnimationFrame(raf)
+    if (dragging) onpreview?.(null)
+  })
 
   /** Сдвиг ленты: значение `shown` стоит ровно под меткой. */
   const offset = $derived(((shown - min) / step) * px)
 
   function down(e: PointerEvent) {
-    if (disabled) return
+    if (disabled || dragging) return
     ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
     dragging = true
     startX = e.clientX
-    startV = value
+    pointer = e.pointerId
+    startV = draft = value
+    onpreview?.(value)
   }
   function move(e: PointerEvent) {
-    if (!dragging) return
+    if (!dragging || e.pointerId !== pointer || disabled) return
     // тянешь ленту вправо — под меткой оказываются меньшие значения
     const v = snap(startV - ((e.clientX - startX) / px) * step)
-    if (v !== value) onchange(Number(v.toFixed(4)))
+    draft = Number(v.toFixed(4))
+    if (draft !== value) (onpreview ?? onchange)(draft)
   }
-  function up() {
+  function up(e: PointerEvent) {
+    if (!dragging || pointer !== e.pointerId) return
     dragging = false
+    if (onpreview && !disabled && e.type === 'pointerup' && draft !== startV) onchange(draft)
+    onpreview?.(null)
   }
   function wheel(e: WheelEvent) {
     if (disabled) return
@@ -113,6 +126,7 @@
   onpointermove={move}
   onpointerup={up}
   onpointercancel={up}
+  onlostpointercapture={up}
   onwheel={wheel}
   ondblclick={() => !disabled && onchange(reset)}
 >

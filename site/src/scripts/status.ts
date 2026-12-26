@@ -1,10 +1,12 @@
 // Живая часть /status: даты полосок на сегодня, подсказка при наведении на день, а когда у сайта есть
 // API (`API_URL` в config.ts) — опрос `GET /status` и `GET /status/history` раз в минуту.
+import { failureKind, fetchSonar, SonarHttpError } from '../lib/sonar-response'
 import { pluralIndex, type Lang } from '../i18n'
 import {
   HISTORY_DAYS,
   UPTIME_DEGRADED,
   averageUptime,
+  currentSample,
   formatDuration,
   formatUptime,
   lastDays,
@@ -22,7 +24,7 @@ import {
 interface Strings {
   api: string | null
   words: Record<State, string>
-  banner: Record<'ok' | 'degraded' | 'down' | 'error' | 'errorText', string>
+  banner: Record<'ok' | 'degraded' | 'down' | 'error' | 'network' | 'server' | 'other', string>
   ago: string
   justNow: string
   uptime: string
@@ -79,8 +81,8 @@ function initHints(root: HTMLElement, s: Strings, locale: string): void {
 }
 
 async function getJson(url: string): Promise<unknown> {
-  const res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS), headers: { Accept: 'application/json' } })
-  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`)
+  const res = await fetchSonar(url, { signal: AbortSignal.timeout(TIMEOUT_MS), headers: { Accept: 'application/json' } })
+  if (!res.ok) throw new SonarHttpError(res.status)
   return res.json()
 }
 
@@ -91,15 +93,15 @@ function agoText(s: Strings, lang: Lang, checkedAt: number): string {
   return fill(forms[Math.min(pluralIndex(lang, n), forms.length - 1)], { n })
 }
 
-function renderBanner(root: HTMLElement, s: Strings, lang: Lang, locale: string, report: StatusReport | null): void {
+function renderBanner(root: HTMLElement, s: Strings, lang: Lang, locale: string, report: StatusReport | null, error: unknown): void {
   const banner = root.querySelector<HTMLElement>('[data-banner]')
   const title = root.querySelector<HTMLElement>('[data-banner-title]')
   const text = root.querySelector<HTMLElement>('[data-banner-text]')
   const meta = root.querySelector<HTMLElement>('[data-banner-meta]')
   if (!banner || !title || !text || !meta) return
   banner.dataset.state = report ? report.state : 'error'
-  title.textContent = report ? s.banner[report.state] : s.banner.error
-  text.textContent = s.banner.errorText
+  title.textContent = !report ? s.banner.error : report.state === 'none' ? s.words.none : s.banner[report.state]
+  text.textContent = report ? '' : s.banner[failureKind(error)]
   text.hidden = report !== null
   meta.hidden = report === null
   if (report) {
@@ -109,15 +111,16 @@ function renderBanner(root: HTMLElement, s: Strings, lang: Lang, locale: string,
       const n = report.people[k]
       return n === null ? [] : [fill(s.people[k], { n: num.format(n) })]
     })
-    meta.textContent = [agoText(s, lang, report.checkedAt), uptime, ...people].join(' · ')
+    meta.textContent = [...(report.checkedAt === null ? [] : [agoText(s, lang, report.checkedAt)]), uptime, ...people].join(' · ')
   }
 }
 
-function renderRow(row: HTMLElement, s: Strings, locale: string, report: StatusReport, history: readonly HistoryDay[]): void {
+function renderRow(row: HTMLElement, s: Strings, locale: string, report: StatusReport | null, history: readonly HistoryDay[]): void {
   const id = row.dataset.row ?? ''
-  const state: State = report.items.get(id)?.state ?? 'none'
+  const state: State = report?.items.get(id)?.state ?? 'none'
   const byDate = new Map(history.map((d) => [d.date, d.items[id]]))
   const avg = averageUptime(history, id)
+  row.hidden = !!row.closest('[data-status-group]') && state === 'none' && avg === null
   row.dataset.state = state
   const word = row.querySelector<HTMLElement>('[data-row-word]')
   if (word) word.textContent = s.words[state]
@@ -127,6 +130,9 @@ function renderRow(row: HTMLElement, s: Strings, locale: string, report: StatusR
     if (!row.querySelector('[data-bars]:hover')) hint.textContent = hint.dataset.default
   }
   const bars = row.querySelector<HTMLElement>('[data-bars]')
+  if (bars) bars.hidden = avg === null
+  const foot = row.querySelector<HTMLElement>('.row__foot')
+  if (foot) foot.hidden = avg === null
   bars?.setAttribute('aria-label', fill(s.barsLabel, { name: rowName(row), pct: avg === null ? s.words.none : formatUptime(avg, locale) }))
   bars?.querySelectorAll<HTMLElement>('.bar').forEach((bar) => {
     const pct = byDate.get(bar.dataset.date ?? '')
@@ -209,28 +215,28 @@ function renderIncidents(
   )
   list.hidden = incidents.length === 0
   empty.hidden = incidents.length > 0
-  emptyText.textContent = s.noIncidents
+  const observed = history.some((d) => Object.keys(d.items).some(id => names.has(id)))
+  emptyText.textContent = observed ? s.noIncidents : s.words.none
 }
 
-async function refresh(root: HTMLElement, s: Strings, lang: Lang, locale: string, api: string): Promise<void> {
-  try {
-    const [status, history] = await Promise.all([
-      getJson(`${api}/status`),
-      getJson(`${api}/status/history?days=${HISTORY_DAYS}`),
-    ])
-    const report = parseStatus(status)
-    if (!report) throw new Error('status: неожиданный ответ')
-    const days = parseHistory(history)
-    renderBanner(root, s, lang, locale, report)
-    for (const row of rows(root)) renderRow(row, s, locale, report, days)
-    renderIncidents(root, s, locale, days, parseIncidents(history))
-  } catch (err) {
-    console.warn('Sonar status:', err)
-    renderBanner(root, s, lang, locale, null)
-    // журнал не пришёл — не оставлять «Загружаем журнал…» навсегда
-    const emptyText = root.querySelector<HTMLElement>('[data-incidents-text]')
-    if (emptyText) emptyText.textContent = s.words.none
+async function refresh(root: HTMLElement, s: Strings, lang: Lang, locale: string, api: string, current: () => boolean): Promise<void> {
+  const [status, history] = await Promise.allSettled([
+    getJson(`${api}/status`),
+    getJson(`${api}/status/history?days=${HISTORY_DAYS}`),
+  ])
+  if (!current()) return  // an earlier poll must not overwrite a fresher one
+  const report = currentSample(status.status === 'fulfilled' ? parseStatus(status.value) : null, Date.now())
+  const rawHistory = history.status === 'fulfilled' ? history.value : null
+  const days = parseHistory(rawHistory)
+  relabelDays(root)  // includes midnight in a long-lived status tab
+  renderBanner(root, s, lang, locale, report, status.status === 'rejected' ? status.reason : null)
+  for (const row of rows(root)) renderRow(row, s, locale, report, days)
+  for (const group of root.querySelectorAll<HTMLElement>('[data-status-group], [data-status-services]')) {
+    group.hidden = !group.querySelector('[data-row]:not([hidden])')
   }
+  const legend = root.querySelector<HTMLElement>('[data-status-legend]')
+  if (legend) legend.hidden = !root.querySelector('[data-bars]:not([hidden])')
+  renderIncidents(root, s, locale, days, parseIncidents(rawHistory))
 }
 
 export function initStatus(root: HTMLElement): void {
@@ -243,7 +249,11 @@ export function initStatus(root: HTMLElement): void {
   initHints(root, s, locale)
   if (!s.api) return
   const api = s.api.replace(/\/+$/, '')
-  const load = () => void refresh(root, s, lang, locale, api)
+  let request = 0
+  const load = () => {
+    const id = ++request
+    void refresh(root, s, lang, locale, api, () => request === id)
+  }
   // Первый раз — сразу; дальше — раз в минуту, пока вкладку видно, и при возвращении на неё.
   load()
   setInterval(() => {

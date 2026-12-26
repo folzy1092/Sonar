@@ -375,7 +375,7 @@ CREATE INDEX wave_events_ref ON wave_events(session_id, ref);
 - `docs/DB.md` — колонка `tracks.tags`, комментарий к `skips`, таблица `wave_events`.
 - `docs/SPEC.md` §3.7 и `docs/PSEUDOCODE.md` §11 — коротко новый алгоритм, ссылка сюда.
 - `docs/API.md` — если там описан запрос порции волны, поля `history` и `session_id`.
-- `docs/ROADMAP.md` — отметка по каждому этапу; `CLAUDE.md` — одна строка про эту спеку.
+- `docs/ROADMAP.md` — отметка по каждому этапу; `AGENTS.md` — одна строка про эту спеку.
 
 ## 5. Готово, когда
 

@@ -2,75 +2,13 @@ import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
 
-@MainActor
-@Observable
-final class SettingsProfileInbox {
-    struct Review: Identifiable {
-        let id = UUID()
-        let profile: SettingsProfile
-        let owner: String?
-    }
-
-    static let shared = SettingsProfileInbox()
-    var review: Review?
-    private var generation = UUID()
-
-    private var owner: String? { AccountStore.shared.user?.id }
-
-    func clear() {
-        generation = UUID()
-        review = nil
-    }
-
-    /// Only the settings route is consumed here; other Sonar intents keep their own routing.
-    func handle(_ url: URL, router: Router) -> Bool {
-        if url.isFileURL, url.pathExtension.lowercased() == SettingsProfile.fileExtension {
-            read(url, router: router)
-            return true
-        }
-        guard url.scheme?.lowercased() == "sonar", url.host()?.lowercased() == "settings" else { return false }
-        clear()
-        if let profile = SettingsProfile(appURL: url) {
-            review = Review(profile: profile, owner: owner)
-        } else {
-            router.say(t("Профиль повреждён или предназначен для другой платформы"))
-        }
-        return true
-    }
-
-    func read(_ url: URL, router: Router) {
-        clear()
-        let id = generation, account = owner
-        Task {
-            let profile = await Task.detached(priority: .userInitiated) {
-                try? SettingsProfile.readLocal(from: url)
-            }.value
-            guard id == generation, owner == account else { return }
-            if let profile {
-                review = Review(profile: profile, owner: account)
-            } else {
-                router.say(t("Профиль повреждён или предназначен для другой платформы"))
-            }
-        }
-    }
-
-    func apply(_ request: Review, to settings: SettingsStore) -> Bool {
-        guard review?.id == request.id, request.owner == owner else { return false }
-        settings.apply(request.profile)
-        // The player keeps its own current mood; use the normal mood change path after saving all filters.
-        if let raw = request.profile.values[.mode] { PlaybackEngine.shared.setWaveMode(WaveMode.stored(raw)) }
-        clear()
-        return true
-    }
-}
-
 private struct SettingsProfileDocument: FileDocument {
     static let type = UTType(exportedAs: SettingsProfile.typeIdentifier, conformingTo: .plainText)
     static var readableContentTypes: [UTType] { [type] }
 
     let data: Data
 
-    init(_ profile: SettingsProfile) { self.data = profile.fileData }
+    @MainActor init(_ store: SettingsStore) throws { data = try SettingsFileV2.export(store) }
 
     init(configuration: ReadConfiguration) throws {
         guard let data = configuration.file.regularFileContents, SettingsProfile(file: data) != nil else {
@@ -90,6 +28,7 @@ struct SettingsProfileSection: View {
     @Environment(Router.self) private var router
     @State private var importing = false
     @State private var pickedFile: URL?
+    @State private var fileIntent: SettingsProfileInbox.Intent?
     @State private var exporting = false
     @State private var document: SettingsProfileDocument?
 
@@ -101,11 +40,23 @@ struct SettingsProfileSection: View {
             }
             RowDivider()
             SystemButtonRow(icon: .arrowUp, title: t("Сохранить профиль в файл")) {
-                document = SettingsProfileDocument(.snapshot(settings))
+                guard let saved = try? SettingsProfileDocument(settings) else { router.say(t("Не удалось сохранить настройки")); return }
+                document = saved
                 exporting = true
             }
             RowDivider()
-            SystemButtonRow(icon: .arrowDown, title: t("Открыть файл настроек")) { importing = true }
+            SystemButtonRow(icon: .arrowDown, title: t("Открыть файл настроек")) {
+                fileIntent = SettingsProfileInbox.shared.begin()
+                pickedFile = nil
+                importing = true
+            }
+            if settings.hasLocalProfile {
+                RowDivider()
+                SystemButtonRow(icon: .refresh, title: t("Использовать настройки аккаунта")) {
+                    settings.clearProfile()
+                    PlaybackEngine.shared.refreshProfileMode()
+                }
+            }
         }
         .fileExporter(isPresented: $exporting, document: document, contentType: SettingsProfileDocument.type,
                       defaultFilename: "Sonar-iPhone") { result in
@@ -121,9 +72,9 @@ struct SettingsProfileSection: View {
     }
 
     private func readPickedFile() {
-        guard let url = pickedFile else { return }
-        pickedFile = nil
-        SettingsProfileInbox.shared.read(url, router: router)
+        defer { pickedFile = nil; fileIntent = nil }
+        guard let url = pickedFile, let fileIntent else { return }
+        SettingsProfileInbox.shared.read(url, for: fileIntent, router: router)
     }
 }
 
@@ -137,10 +88,135 @@ struct SettingsProfileReviewSheet: View {
     @State private var document: SettingsProfileDocument?
     @State private var exportFailed = false
 
+    private static let titles = [
+        "appearance.custom_styles": "Свои стили", "appearance.font": "Шрифт",
+        "appearance.font_display": "Шрифт заголовков", "appearance.title_style": "Стиль заголовков",
+        "appearance.icon_stroke": "Толщина иконок", "appearance.anim_track": "Смена трека",
+        "appearance.anim_like": "Анимация лайка", "appearance.anim_nav": "Анимация вкладок",
+        "appearance.progress_look": "Индикатор прогресса", "appearance.loading": "Загрузка",
+        "appearance.animations": "Анимации",
+        "appearance.background": "Фон приложения",
+        "appearance.bg_blur": "Размытие",
+        "appearance.bg_dim": "Затемнение",
+        "appearance.corner_radius": "Скругления",
+        "appearance.cover_shape": "Форма обложки",
+        "appearance.cover_strength": "Сила цвета обложки",
+        "appearance.cover_theme": "Под трек",
+        "appearance.glass": "player-surface::Материал интерфейса и плеера",
+        "appearance.glass_type": "Тип стекла",
+        "appearance.mini_background": "Фон мини-плеера",
+        "appearance.mode": "Тема",
+        "appearance.opacity": "Непрозрачность",
+        "appearance.preset": "Цветовая тема",
+        "appearance.progress_indicator": "Индикатор прогресса",
+        "appearance.style": "Стиль",
+        "appearance.surface": "Поверхности",
+        "appearance.tab_style": "Стиль вкладок",
+        "appearance.tint": "Подкраска интерфейса",
+        "audio.blend": "Сведение",
+        "audio.blend_cut": "Можно срезать",
+        "audio.blend_key": "Подгонять тональность",
+        "audio.blend_length": "Длина перехода",
+        "audio.blend_start_before": "До конца трека",
+        "audio.blend_tempo": "Допуск темпа",
+        "audio.blend_timing": "Момент перехода",
+        "audio.blend_type": "Вид сведения",
+        "audio.crossfade": "Кроссфейд",
+        "audio.eq": "Эквалайзер",
+        "audio.eq_enabled": "Эквалайзер включён",
+        "audio.eq_presets": "Свои пресеты эквалайзера",
+        "audio.gapless": "Бесшовное воспроизведение",
+        "audio.normalize": "Нормализация громкости",
+        "audio.on_interruption": "При прерывании",
+        "audio.quality": "Качество звука",
+        "audio.space": "Пространственный звук",
+        "audio.yt_quality": "Качество YouTube Music",
+        "general.add_position": "Добавление",
+        "general.haptics": "Тактильный отклик",
+        "general.restore": "Продолжить с прошлого раза",
+        "general.similar_autoplay": "Продолжать очередь",
+        "lyrics.animation": "Анимация текста",
+        "lyrics.mode": "Текст по строкам или словам",
+        "lyrics.reupload_display": "Названия перезаливов",
+        "lyrics.size": "Размер текста",
+        "lyrics.style": "Стиль текста",
+        "player.artist_avatars": "Фото артистов",
+        "player.background": "Фон плеера",
+        "player.pitch": "Тон",
+        "player.pitch_linked": "Связь тона со скоростью",
+        "player.play_button": "Кнопка воспроизведения",
+        "player.reverb": "Реверберация",
+        "player.sleep_button": "Кнопка таймера",
+        "player.slider": "Вид ползунка",
+        "player.style": "Вид плеера",
+        "player.surface_material": "Материал плеера",
+        "player.surface_opacity": "Непрозрачность",
+        "player.title_align": "Заголовок",
+        "player.wave_why": "Почему этот трек",
+        "queue.add_following": "Добавлять следующие",
+        "queue.preview": "Предпросмотр очереди",
+        "queue.view": "Вид очереди",
+        "tabs.adapt": "Подстраивать вкладки",
+        "tabs.collapse": "Сворачивать вкладки",
+        "wave.discovery": "Новые исполнители",
+        "wave.genre": "Жанр",
+        "wave.mode": "Настроение Mix",
+        "wave.track_language": "Язык треков",
+    ]
+
+    private func label(_ key: String) -> String {
+        if let title = Self.titles[key] { return t(title) }
+        for context in GestureContext.allCases {
+            for direction in SwipeDirection.allCases where key == Gestures.key(context, direction) {
+                return t(context.title) + " · " + t(direction.title)
+            }
+        }
+        for tap in CoverTap.allCases where key == Gestures.key(tap) { return t(tap.title) }
+        return key
+    }
+
+    private func display(_ key: String, _ value: SettingValue) -> String {
+        switch value {
+        case .bool(let on):
+            if key == LookKey.glass { return t(on ? "player-surface::Стекло" : "player-surface::Матовый") }
+            return t(on ? "Включено" : "Выключено")
+        case .int(let n): return key == LookKey.opacity ? "\(PlayerSurfacePreferences.clampOpacity(Double(n)))%" : key.hasSuffix("opacity") ? "\(n)%" : String(n)
+        case .double(let n): return key == LookKey.opacity ? "\(PlayerSurfacePreferences.clampOpacity(n))%" : n.formatted()
+        case .string(let raw):
+            if key == CustomStyles.key {
+                let names = CustomStyles.decode(raw).map(\.name)
+                return names.isEmpty ? "—" : names.joined(separator: ", ")
+            }
+            if key == LookKey.style, case let .string(styles) = request.profile.local?[CustomStyles.key],
+               let selected = CustomStyles.named(raw, in: CustomStyles.decode(styles)) { return selected.name }
+            if key == EqualizerUserPresets.key {
+                let names = EqualizerUserPresets.parse(raw).map(\.name)
+                return names.isEmpty ? "—" : names.joined(separator: ", ")
+            }
+            if key.hasPrefix("gestures."), let action = GestureAction(rawValue: raw) { return t(action.title) }
+            if let field = SettingsProfile.Field.allCases.first(where: { $0.key == key }) { return t(field.display(raw)) }
+            switch raw {
+            case "glass": return t("Стекло")
+            case "matte": return t("Матовый")
+            case "light": return t("Светлая")
+            case "dark": return t("Тёмная")
+            default: return raw.isEmpty ? "—" : raw
+            }
+        }
+    }
+
     var body: some View {
         NavigationStack {
             List {
                 Section {
+                    if let local = request.profile.local {
+                        ForEach(SettingsFileV2.previewKeys(local), id: \.self) { key in
+                            if let value = local[key] {
+                                LabeledContent(label(key), value: display(key, value))
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                    }
                     ForEach(SettingsProfile.Field.allCases, id: \.self) { field in
                         if let value = request.profile.values[field] {
                             LabeledContent(t(field.title), value: t(field.display(value)))
@@ -152,18 +228,19 @@ struct SettingsProfileReviewSheet: View {
                     Text(t("Заменятся только перечисленные настройки. Если понадобится вернуть прежние, сначала сохрани свой профиль в файл."))
                 }
                 Section {
-                    if AccountStore.shared.signedIn {
+                    if request.profile.local == nil && AccountStore.shared.signedIn {
                         Text(t("Общие настройки могут измениться и на других устройствах, если включена синхронизация."))
                             .font(.footnote)
                     }
                     Button(t("Сохранить профиль в файл")) {
-                        document = SettingsProfileDocument(.snapshot(settings))
+                        guard let saved = try? SettingsProfileDocument(settings) else { exportFailed = true; return }
+                        document = saved
                         exporting = true
                     }
                     Button(t("Применить настройки"), role: .destructive) {
                         if SettingsProfileInbox.shared.apply(request, to: settings) {
                             router.say(t("Настройки применены"))
-                        }
+                        } else { router.say(t("Профиль повреждён или предназначен для другой платформы")) }
                         dismiss()
                     }
                 }
@@ -216,13 +293,14 @@ private struct SettingsProfileReview: ViewModifier {
     @State private var inbox = SettingsProfileInbox.shared
 
     func body(content: Content) -> some View {
-        let pending = enabled ? inbox.review : nil
+        let pending = enabled ? inbox.review.flatMap { inbox.current($0.intent) ? $0 : nil } : nil
         return content.sheet(item: Binding(get: { pending }, set: { request in
             // A delayed dismissal must not discard a newer link.
             if let pending, inbox.review?.id == pending.id { inbox.review = request }
         })) { request in
             SettingsProfileReviewSheet(request: request)
         }
+        .onChange(of: inbox.owner) { _, _ in inbox.clearIfStale() }
     }
 }
 

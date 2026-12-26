@@ -42,7 +42,7 @@ object ReportLog {
     const val PATH = "reports"
     const val MASK = "***"
 
-    const val FAILED = "Не получилось отправить журнал. Проверь интернет и попробуй ещё раз"
+    const val FAILED = "Не удалось отправить журнал. Попробуй еще раз."
     const val SESSION_ENDED = "Сессия закончилась — войди заново"
     const val TOO_MANY = "Слишком много отчётов, попробуй через час"
     const val COPIED = "Код {code} скопирован — вставь его в обращение"
@@ -155,6 +155,11 @@ object ReportLog {
         if (error is ApiError) {
             if (error.kind == ApiError.Kind.UNAUTHORIZED) return translate(SESSION_ENDED, emptyMap())
             if (error.status == STATUS_TOO_MANY) return translate(TOO_MANY, emptyMap())
+            return when (error.kind) {
+                ApiError.Kind.NETWORK, ApiError.Kind.SERVER_OFF -> translate(error.message, emptyMap())
+                ApiError.Kind.SERVER -> translate(ApiError.SERVER_RESPONSE_HINT, emptyMap())
+                else -> translate(FAILED, emptyMap())
+            }
         }
         return translate(FAILED, emptyMap())
     }

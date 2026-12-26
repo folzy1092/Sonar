@@ -34,7 +34,7 @@ from xml.sax.saxutils import escape
 from fastapi import APIRouter, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 
-from .. import build_access, builds, sessions, subs, subscriber_beta, update_keys, update_signing, web_sessions
+from .. import build_access, builds, ci_token, sessions, subs, subscriber_beta, update_keys, update_signing, web_sessions
 from ..builds import FILES, Build, BuildError
 from ..db import now_ms, tx
 from .deps import bearer
@@ -691,12 +691,8 @@ async def download_pinned(request: Request, channel: str, tag: str, name: str):
 
 # ---- CI объявляет сборку (SERVER_PROMPT этап 7 п. 4) ----
 
-CI_TOKEN_MIN = 32
-
-
 def _ci_token() -> str:
-    tok = os.environ.get("SONAR_CI_TOKEN", "")
-    return tok if len(tok) >= CI_TOKEN_MIN else ""
+    return ci_token.effective(os.environ.get("SONAR_CI_TOKEN", ""))
 
 
 @router.post("/ci", status_code=202)

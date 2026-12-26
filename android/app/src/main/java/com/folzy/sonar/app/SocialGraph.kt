@@ -55,6 +55,7 @@ class SocialGraph(
     private val mainScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
     /** Плеер-«ведомый» комнаты (`RoomPlayback` поверх сервиса) — ставит `SonarApp`; в тестах нет. */
     private val roomFollower: (RoomLive) -> RoomFollower? = { null },
+    private val ownerGeneration: () -> Long = { 0L },
 ) {
     @Volatile
     private var appInForeground = false
@@ -132,6 +133,8 @@ class SocialGraph(
     private val roomDeps: RoomLiveDepsLive by lazy {
         RoomLiveDepsLive(
             api = api,
+            sessionToken = sessionToken,
+            sessionGeneration = ownerGeneration,
             dm = { dm },
             scope = mainScope,
             username = username,

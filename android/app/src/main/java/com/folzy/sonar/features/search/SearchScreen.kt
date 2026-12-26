@@ -238,7 +238,8 @@ private fun SuggestionChip(query: String, suggestion: Autocomplete.Suggestion, o
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(text, style = TypeScale.body.style(FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-        Text("↗", style = TypeScale.body.style(FontWeight.Medium), color = Theme.textSecondary)
+        Icon(painterResource(R.drawable.ic_arrow_right), contentDescription = null,
+            tint = Theme.textSecondary, modifier = Modifier.size(18.dp))
     }
 }
 

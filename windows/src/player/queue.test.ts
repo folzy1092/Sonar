@@ -139,6 +139,16 @@ describe('restoreQueue', () => {
     expect(restoreQueue(tracks, refs, 0, false, queueExtra([2, 0, 3], [])).order).toEqual([0, 1, 2, 3])
     expect(restoreQueue(tr('b', 'c', 'd'), refs, 0, false, queueExtra([2, 0, 3, 1], [])).order).toEqual([0, 1, 2])
   })
+  it.each([false, true])('в старом формате второй дубль не заменяется первым, shuffle=%s', (shuffle) => {
+    const saved = ['a', 'b', 'c', 'a', 'd']
+    for (const extra of [null, queueExtra([2, 1], []), queueExtra([0, 0, 2, 3, 4], [])]) {
+      const full = restoreQueue(tr(...saved), saved, 3, shuffle, extra, () => 0.5)
+      expect(full.order[full.pos]).toBe(3)
+      const offline = restoreQueue(tr('a', 'c', 'a', 'd'), saved, 3, shuffle, extra, () => 0.5)
+      expect(offline.order[offline.pos]).toBe(2)
+    }
+  })
+
   it('повторы одного трека: текущий — именно тот, что играл', () => {
     const dup = ['a', 'b', 'c', 'a']
     const extra = queueExtra([0, 1, 2, 3], [])

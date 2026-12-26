@@ -19,6 +19,7 @@
   import { router } from '../app/router.svelte'
   import { player } from '../player/player.svelte'
   import { community } from '../lib/community.svelte'
+  import { importScopeEpoch } from '../lib/import-scope'
   import { saveToMine } from '../lib/save-mine.svelte'
   import { friends } from '../lib/friends.svelte'
   import { confirm } from '../lib/confirm.svelte'
@@ -85,6 +86,7 @@
 
   async function save() {
     if (!snap || saving) return
+    const epoch = importScopeEpoch()
     // плейлист друга показан не весь: копия будет короче оригинала — сначала спрашиваем
     if (fromProfile && cut) {
       const ok = await confirm.ask({
@@ -94,6 +96,7 @@
         no: t('Отмена'),
       })
       if (!ok || !snap) return
+      if (epoch !== importScopeEpoch()) return
     }
     saving = true
     try {

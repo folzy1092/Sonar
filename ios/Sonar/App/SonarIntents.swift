@@ -18,6 +18,7 @@ struct SonarIntentError: Error, CustomLocalizedStringResourceConvertible {
 
 @MainActor
 private func runQuick(_ target: PlayTarget) async throws {
+    guard SingleOutputLabLaunch.admitOrdinaryIntent() else { throw SonarIntentError(message: t("Заверши тест аудиовыхода")) }
     let access = InstalledBuildAccess.shared
     guard await access.awaitInitialAuthorization(in: access.session) else {
         throw SonarIntentError(message: t("У вас нет доступа к этой версии"))
@@ -65,7 +66,7 @@ struct PausePlaybackIntent: AudioPlaybackIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        PlaybackEngine.shared.pause()
+        if !SingleOutputLabLaunch.stopIfActive(), SingleOutputLabLaunch.admitOrdinaryIntent() { PlaybackEngine.shared.userPause() }
         return .result()
     }
 }
@@ -75,17 +76,18 @@ struct ResumePlaybackIntent: AudioPlaybackIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
+        guard SingleOutputLabLaunch.admitOrdinaryIntent() else { throw SonarIntentError(message: t("Заверши тест аудиовыхода")) }
         let access = InstalledBuildAccess.shared
         guard await access.awaitInitialAuthorization(in: access.session) else {
             throw SonarIntentError(message: t("У вас нет доступа к этой версии"))
         }
         let engine = PlaybackEngine.shared
-        guard engine.current != nil else {
+        guard engine.current != nil || engine.inRoom else {
             // очереди нет (первый запуск) — Sonar Mix, как кнопка на Главной
             try await runQuick(.wave)
             return .result()
         }
-        engine.resume()
+        engine.userResume()
         return .result()
     }
 }
@@ -95,12 +97,13 @@ struct NextTrackIntent: AudioPlaybackIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
+        guard SingleOutputLabLaunch.admitOrdinaryIntent() else { throw SonarIntentError(message: t("Заверши тест аудиовыхода")) }
         let access = InstalledBuildAccess.shared
         guard await access.awaitInitialAuthorization(in: access.session) else {
             throw SonarIntentError(message: t("У вас нет доступа к этой версии"))
         }
         let engine = PlaybackEngine.shared
-        guard engine.current != nil else { throw SonarIntentError(message: t("Сейчас ничего не играет")) }
+        guard engine.current != nil || engine.inRoom else { throw SonarIntentError(message: t("Сейчас ничего не играет")) }
         engine.next()
         return .result()
     }

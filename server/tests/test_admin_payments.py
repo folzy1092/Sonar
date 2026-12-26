@@ -463,10 +463,12 @@ def test_owner_test_topup_verified_once_without_subscription_or_bonus(site, conf
     assert public.status_code == 400
     assert st.platega.created == []
     status = outsider.get(path, headers=cookies)
-    assert status.json() == {"enabled": True, "balance": 0, "order_id": None, "status": None}
+    assert status.json() == {"enabled": True, "balance": 0, "order_id": None, "amount": None, "status": None, "can_start": True}
     assert status.headers["cache-control"] == "no-store"
     r = outsider.post(path, headers={**cookies, **origin}, json={"amount": 999, "method": 13, "user_id": ref})
-    assert r.status_code == 200 and r.json() == {"url": "https://pay.example/tx-1"}
+    assert r.status_code == 400 and not st.platega.created
+    r = outsider.post(path, headers={**cookies, **origin})
+    assert r.status_code == 200 and r.json() == {"url": "https://pay.example/tx-1", "amount": 10}
     assert r.headers["cache-control"] == "no-store"
     form = st.platega.created[0]
     assert (form["amount"], form["method"], form["payer"].user_id) == (10, 2, owner)
@@ -477,7 +479,7 @@ def test_owner_test_topup_verified_once_without_subscription_or_bonus(site, conf
     oid = form["order_id"]
     assert client.get(f"/api/pay/orders/{oid}").status_code == 404
     assert outsider.get(path, headers=cookies).json() == {
-        "enabled": True, "balance": 0, "order_id": oid, "status": "pending",
+        "enabled": True, "balance": 0, "order_id": oid, "amount": 10, "status": "pending", "can_start": False,
     }
     assert payments.get(site.con, oid).status == "pending"
     assert payments.balance(site.con, owner) == 0
@@ -507,7 +509,7 @@ def test_owner_test_topup_verified_once_without_subscription_or_bonus(site, conf
     assert payments.balance(site.con, ref) == 0
     st.settings.test_topup_enabled = True
     assert outsider.get(path, headers=cookies).json() == {
-        "enabled": True, "balance": 10, "order_id": oid, "status": "paid",
+        "enabled": True, "balance": 10, "order_id": oid, "amount": 10, "status": "paid", "can_start": False,
     }
     assert sub_count(site.con, owner) == 0
     assert site.app.state.notices == []
@@ -557,7 +559,7 @@ def test_owner_profile_topup_poll_is_throttled_and_reconciles_verified_pending(s
     site.con.execute("UPDATE payments SET checked_at = 0 WHERE id = ?", (oid,))
     for _ in range(2):
         assert client.get(path, headers=cookie).json() == {
-            "enabled": True, "balance": 10, "order_id": oid, "status": "paid",
+            "enabled": True, "balance": 10, "order_id": oid, "amount": 10, "status": "paid", "can_start": False,
         }
     assert calls == ["tx-1", "tx-1"]
     assert site.con.execute("SELECT COUNT(*) FROM balance_ledger WHERE payment_id = ?", (oid,)).fetchone()[0] == 1
@@ -684,3 +686,191 @@ def test_terminal_topup_mismatch_admin_reconcile_does_not_report_success(site):
     assert result.headers["location"].endswith("?m=pay_out_topup_mismatch")
     assert "деньги не зачислены" in site.owner.get(result.headers["location"]).text
     assert payments.get(site.con, order.id).status == "mismatch" and payments.balance(site.con, owner) == 0
+
+def test_owner_can_close_reviewed_mismatch_and_start_distinct_topup(site):
+    from test_payments import FakePlatega as Checkout
+
+    st, client = site.app.state, site.owner
+    st.platega = Checkout()
+    st.settings.owner_tg_id = 42
+    st.settings.test_topup_enabled = True
+    owner = add_user(site.con, "owner_review_topup", tg_id=42)
+    browser = TestClient(site.app)
+    headers = {"Cookie": f"{web_sessions.COOKIE}={web_sessions.create(site.con, owner, None)}",
+               "Origin": st.settings.site_url}
+    path = "/api/web/profile/test-topup"
+    assert browser.post(path, headers=headers).status_code == 200
+    old = st.platega.created[0]["order_id"]
+    assert payments.apply(site.con, old, "CONFIRMED", "10.10", "RUB", verified_provider=True) == "mismatch"
+    assert browser.get(path, headers=headers).json()["can_start"] is False
+    assert browser.post(path, headers=headers).status_code == 409
+    card = f"/admin/payments/{old}"
+    action = card + "/close-test-review"
+    assert "Закрыть сверку без зачисления" in client.get(card).text
+    helper = _panel_helper(site)
+    assert "Закрыть сверку без зачисления" not in helper.get(card).text
+    form = {"csrf": csrf(client.get(card).text), "reason": "Сверено в кассе", "confirm": "1"}
+    assert helper.post(action, data=form, follow_redirects=False).status_code in (303, 403)
+    assert "csrf" in client.post(action, data={**form, "csrf": ""}, follow_redirects=False).headers["location"]
+    assert "pay_no_confirm" in client.post(action, data={**form, "confirm": ""}, follow_redirects=False).headers["location"]
+    assert "pay_test_need_reason" in client.post(action, data={**form, "reason": ""}, follow_redirects=False).headers["location"]
+    assert "pay_test_reviewed" in client.post(action, data=form, follow_redirects=False).headers["location"]
+    assert "pay_test_not_reviewable" in client.post(action, data=form, follow_redirects=False).headers["location"]
+    rows = site.con.execute("SELECT admin, detail FROM admin_audit WHERE action = 'pay_test_review' AND target = ?",
+                            (old,)).fetchall()
+    assert len(rows) == 1 and rows[0]["admin"] and "Сверено в кассе" in rows[0]["detail"]
+    assert len(st.platega.created) == 1
+    from sonar.admin import payments as admin_pay
+    assert admin_pay.attention(site.con)["mismatch"] == 0
+    assert "Сверено без зачисления" in client.get(card).text
+    assert browser.get(path, headers=headers).json() == {
+        "enabled": True, "balance": 0, "order_id": old, "amount": 10, "status": "test_reviewed", "can_start": True,
+    }
+    st.platega.states["tx-1"].update(status="CONFIRMED", paymentMethod="SBPQR")
+    late = browser.post("/api/pay/platega/callback", json={"id": "tx-1", "status": "CONFIRMED"})
+    assert late.status_code == 200 and late.json() == {"ok": True}
+    assert browser.get(path, headers=headers).json()["status"] == "test_reviewed"
+    assert browser.post(path, headers=headers).status_code == 200
+    new = st.platega.created[1]["order_id"]
+    assert new != old and browser.get(path, headers=headers).json()["order_id"] == new
+    assert browser.post(path, headers=headers).status_code == 409
+    for status in ("CONFIRMED", "PARTIALLY_REFUNDED", "REFUNDED", "CHARGEBACKED"):
+        assert payments.apply(site.con, old, status, "10.00", "RUB", verified_provider=True) == "noop"
+    assert payments.get(site.con, old).status == "mismatch"
+    assert payments.balance(site.con, owner) == 0
+    assert payments.apply(site.con, new, "CONFIRMED", "10.00", "RUB", verified_provider=True) == "paid"
+    assert payments.apply(site.con, new, "REFUNDED", "10.00", "RUB", verified_provider=True) == "refunded"
+    assert browser.post(path, headers=headers).status_code == 409
+
+def test_test_topup_concurrent_creators_leave_one_order(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from sonar.db import connect
+
+    db_file = tmp_path / "topup.sqlite"
+    con = connect(db_file)
+    owner = add_user(con, "owner_parallel_topup")
+    gate = Barrier(2)
+
+    def start():
+        db = connect(db_file)
+        try:
+            gate.wait(timeout=5)
+            try:
+                return payments.create_test_topup(db, owner).status
+            except payments.PayError as exc:
+                return exc.code
+        finally:
+            db.close()
+
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(f.result(timeout=10) for f in [pool.submit(start), pool.submit(start)]) == [
+            "created", "pay_test_exists",
+        ]
+    assert con.execute("SELECT COUNT(*) FROM payments WHERE user_id = ?", (owner,)).fetchone()[0] == 1
+    con.close()
+
+
+def test_late_confirmed_and_attach_do_not_revive_closed_test_order(con):
+    uid = add_user(con, "closed_wallet")
+    order = payments.create_test_topup(con, uid)
+    payments.attach(con, order.id, "tx-a")
+    assert payments.apply(con, order.id, "CANCELED", 10, "RUB", verified_provider=True) == "canceled"
+    assert payments.apply(con, order.id, "CONFIRMED", 10, "RUB", verified_provider=True) == "noop"
+    payments.attach(con, order.id, "tx-b")
+    stored = payments.get(con, order.id)
+    assert (stored.status, stored.provider_id) == ("canceled", "tx-a")
+    assert payments.balance(con, uid) == 0
+
+
+def test_duplicate_attach_does_not_replace_pending_test_transaction(con):
+    uid = add_user(con, "bound_wallet")
+    order = payments.create_test_topup(con, uid)
+    payments.attach(con, order.id, "first")
+    payments.attach(con, order.id, "replacement")
+    assert payments.get(con, order.id).provider_id == "first"
+
+
+@pytest.mark.parametrize(("field", "value"), [("amount", 9), ("currency", "USD"), ("method", 13)])
+def test_wrong_local_topup_contract_never_credits(con, field, value):
+    uid = add_user(con, "wrong_wallet_contract")
+    order = payments.create_test_topup(con, uid)
+    payments.attach(con, order.id, "tx")
+    con.execute(f"UPDATE payments SET {field}=? WHERE id=?", (value, order.id))
+    assert payments.apply(con, order.id, "CONFIRMED", 10, "RUB", verified_provider=True) == "mismatch"
+    assert payments.balance(con, uid) == 0
+    assert con.execute("SELECT COUNT(*) FROM balance_ledger WHERE payment_id=?", (order.id,)).fetchone()[0] == 0
+
+
+def test_stale_create_response_never_hands_out_checkout_link(site, monkeypatch):
+    from test_payments import FakePlatega as Checkout
+
+    st = site.app.state
+    st.platega = Checkout()
+    st.settings.owner_tg_id, st.settings.test_topup_enabled = 42, True
+    uid = add_user(site.con, "stale_create", tg_id=42)
+    original_create = st.platega.create
+
+    async def delayed_create(**fields):
+        result = await original_create(**fields)
+        payments.fail(site.con, fields["order_id"])  # заказ закрыт во время ожидания Platega
+        return result
+
+    monkeypatch.setattr(st.platega, "create", delayed_create)
+    session = web_sessions.create(site.con, uid, None)
+    headers = {"Cookie": f"{web_sessions.COOKIE}={session}", "Origin": st.settings.site_url}
+    response = TestClient(site.app).post("/api/web/profile/test-topup", headers=headers)
+    assert response.status_code == 409 and "url" not in response.json()
+    stored = payments.get(site.con, st.platega.created[0]["order_id"])
+    assert stored.status == "failed" and stored.provider_id is None and payments.balance(site.con, uid) == 0
+
+
+def test_owner_create_receipt_is_observed_only_after_attach(site, caplog):
+    from sonar.platega import Platega
+
+    st = site.app.state
+    st.settings.owner_tg_id, st.settings.test_topup_enabled = 42, True
+    owner = add_user(site.con, "receipt_owner", tg_id=42)
+    client = TestClient(site.app)
+    cookie = {"Cookie": f"{web_sessions.COOKIE}={web_sessions.create(site.con, owner, None)}"}
+    create_client = Platega("fixture-merchant", "fixture-key", "https://cashier.invalid")
+
+    async def create_stub(method, path, body, *, observe_json=False):
+        assert observe_json is True
+        assert body["paymentDetails"] == {"amount": 10, "currency": "RUB"}
+        return {"transactionId":"fake-private-id", "redirect":"https://cashier.invalid/private-link",
+                "paymentDetails":"10.10 RUB", "comission":"0.80", "comissionType":0,
+                "customer":"secret-customer-name"}
+
+    st.platega = create_client
+    create_client._call = create_stub
+    caplog.set_level("INFO", logger="sonar.pay_notify")
+    response = client.post("/api/web/profile/test-topup", headers={**cookie, "Origin": st.settings.site_url})
+    assert response.status_code == 200 and response.json() == {"url":"https://cashier.invalid/private-link", "amount":10}
+    log = next(r.message for r in caplog.records if "receipt_source=create" in r.message)
+    assert "observed_at_ms=" in log and "nominal=10 RUB" in log
+    assert "amount=10.10 amount_type=string currency=RUB commission=0.80 commission_type=0" in log
+    for private in ("secret-customer-name", "fake-private-id", "private-link", "fixture-key", "fixture-merchant"):
+        assert private not in log
+    assert payments.balance(site.con, owner) == 0
+
+
+@pytest.mark.parametrize("data", [
+    {"paymentDetails": "10.10 RUB\nprivate", "comission": ["secret"], "comissionType": "ROOM private"},
+    {"paymentDetails": {"amount":{"x":"secret"}, "currency":"SECRET"}},
+    {"paymentDetails": {"amount": True, "currency":["secret"]}, "comission": float("inf")},
+    {"paymentDetails": {"amount":"1e99999", "currency":"RUB"}, "comissionType": True},
+])
+def test_malformed_receipt_does_not_log_untrusted_strings(data):
+    from sonar.platega_observation import ReceiptFields
+
+    receipt = ReceiptFields.from_data(data, "create")
+    assert receipt.amount == "—" and receipt.commission == "—" and receipt.commission_type == "—"
+    assert "secret" not in repr(receipt).lower() and "private" not in repr(receipt).lower()
+
+
+def test_receipt_decimal_parser_is_bounded_and_precise():
+    from sonar.platega_observation import loads_receipt
+    from decimal import Decimal
+    observed = loads_receipt('{"amount":10.000000000000000001,"commission":1e999999999999999999999999,"unused":1e' + '9'*200 + '}')
+    assert observed == {"amount": Decimal("10.000000000000000001"), "commission": None, "unused": None}

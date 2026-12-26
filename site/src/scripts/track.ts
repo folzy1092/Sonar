@@ -376,14 +376,23 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
         linesEl.replaceChildren(
           ...lines.map((l, i) => {
             const li = document.createElement('li')
-            li.textContent = l.text || '♪'
-            if (!l.text) li.classList.add('is-gap')
-            li.dataset.i = String(i)
+            if (!l.text) {
+              li.textContent = '♪'
+              li.classList.add('is-gap')
+              return li
+            }
+            const line = document.createElement('button')
+            line.type = 'button'
+            line.className = 'lyric-line'
+            line.dataset.i = String(i)
+            line.disabled = live.hidden
+            line.textContent = l.text
+            li.append(line)
             return li
           }),
         )
         linesEl.hidden = false
-        linesEl.classList.toggle('is-live', !!player)
+        setLyricSeek(!live.hidden)
       } else if (ly.kind === 'plain') {
         state.textContent = s.lyricsPlain
         const plain = $(root, '[data-plain]')!
@@ -397,10 +406,15 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
     })
     .catch(() => (state.textContent = s.lyricsError))
 
+  function setLyricSeek(ready: boolean) {
+    linesEl.classList.toggle('is-live', ready)
+    linesEl.querySelectorAll<HTMLButtonElement>('button[data-i]').forEach((line) => { line.disabled = !ready })
+  }
+
   linesEl.addEventListener('click', (e) => {
-    const li = (e.target as HTMLElement).closest<HTMLElement>('li[data-i]')
-    if (!li || !player) return
-    const at = lines[Number(li.dataset.i)]?.at
+    const line = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-i]')
+    if (!line || line.disabled || !player) return
+    const at = lines[Number(line.dataset.i)]?.at
     if (at === undefined) return
     record('lyric-seek-play')
     player.seek(at)
@@ -500,7 +514,7 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
       li.classList.toggle('is-past', j < i)
     }
     current = i
-    if (i >= 0) scrollTo(i)
+    if (i >= 0 && !linesEl.querySelector('.lyric-line:focus-visible')) scrollTo(i)
   }
 
   function frame() {
@@ -530,7 +544,7 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
     current = -2
     for (const li of Array.from(linesEl.children)) li.classList.remove('is-now', 'is-past')
     live.hidden = true
-    linesEl.classList.remove('is-live')
+    setLyricSeek(false)
     $(root, '[data-via]')!.hidden = true
     $(root, '[data-start]')!.hidden = noEmbed
     listen.hidden = noEmbed
@@ -590,7 +604,7 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
         $(root, '[data-start]')!.hidden = true
         listen.disabled = false
         live.hidden = false
-        linesEl.classList.add('is-live')
+        setLyricSeek(true)
       }
       if (heldForSample && (!clock.playing || performance.now() - clock.at < CLOCK_LOOKAHEAD_S * 1000)) {
         if (clock.playing) record('position-fresh')
@@ -614,7 +628,7 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
       listen.classList.remove('is-playing')
       listenLabel.textContent = s.loading
       live.hidden = true
-      linesEl.classList.remove('is-live')
+      setLyricSeek(false)
       clearReadyTimer()
       timer = startTimer()
       debugPhase('connecting')

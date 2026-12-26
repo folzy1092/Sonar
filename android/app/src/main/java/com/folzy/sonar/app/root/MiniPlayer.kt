@@ -45,14 +45,25 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.res.painterResource
 import com.folzy.sonar.R
 import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.rooms.RoomCommand
+import com.folzy.sonar.core.rooms.RoomContext
+import com.folzy.sonar.core.rooms.RoomControl
+import com.folzy.sonar.core.rooms.RoomGeneration
+import com.folzy.sonar.core.rooms.RoomLive
+import com.folzy.sonar.core.rooms.RoomPlan
 import com.folzy.sonar.playback.PlaybackState
+import com.folzy.sonar.features.player.RoomControls
+import com.folzy.sonar.features.player.PlayerSurfaceRole
+import com.folzy.sonar.features.player.PlayerMatteSecondary
+import com.folzy.sonar.features.player.playerSurface
 import com.folzy.sonar.ui.components.CoverImage
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.SonarTheme
 import com.folzy.sonar.ui.theme.Theme
 
 // Мини-плеер — порт ios/Sonar/Features/Player/MiniPlayer.swift и MiniPlayerSurface (MiniStyle.swift), вид «Капсула»
-// по умолчанию, компактный размер IOS_COMPACT Э4: обложка 40, название 15 semibold, исполнитель 13, ♥ и ⏯ по 40,
+// по умолчанию, компактный размер IOS_COMPACT Э4: обложка 40, название 15 semibold, исполнитель 13, ♥ и ⏯ с видимым значком 22 и Android-целью 48,
 // полоска прогресса 2 внизу внутри. Размер и место задаёт `BottomChrome` (modifier), скругление — половина высоты.
 // Менять в обоих местах: размеры и подложка.
 
@@ -67,12 +78,59 @@ data class MiniPlayerState(
     val coverUrl: String? = null,
     /** Играет ПК (пульт): под названием «Играет на {имя}» акцентом вместо исполнителя, ♥ нет (на iPhone — `RemoteMiniPlayer`). */
     val remoteName: String? = null,
-)
+    val toggleLabel: String? = null,
+    val canToggle: Boolean = true,
+    val roomReturn: MiniRoomReturn? = null,
+) {
+    internal fun withRoom(controls: RoomControls) = copy(
+        artist = controls.pauseNote ?: artist,
+        isPlaying = controls.playing,
+        toggleLabel = controls.toggleLabel,
+        canToggle = controls.canToggle,
+    )
+}
 
 /** Доля трека 0..1; при неизвестной длине (0) — 0. */
 fun playbackProgress(playback: PlaybackState): Float {
     val fraction = if (playback.durationMs > 0) playback.positionMs.toFloat() / playback.durationMs else 0f
     return fraction.coerceIn(0f, 1f)
+}
+
+/** Кнопка относится к посещению комнаты. Двойное нажатие не должно вернуть личную паузу. */
+data class MiniRoomReturn(val roomId: String, val session: Long, val generation: RoomGeneration) {
+    internal fun resume(live: RoomLive, context: String?, current: RoomGeneration) {
+        if (generation != current || !live.localPaused.value || context != RoomContext.of(roomId)) return
+        if (live.room.value?.let(RoomPlan::currentRef) == null) return
+        live.transport(roomId, RoomCommand.SetPlaying(true), RoomControl.MiniPlayer, session)
+    }
+}
+
+/** На личной паузе новый источник не открывается. Карточку берём из очереди комнаты без запуска плеера. */
+internal fun projectMiniPlayer(
+    current: MiniPlayerState?,
+    context: String?,
+    controls: RoomControls?,
+    tracks: Map<String, Track>,
+    session: Long,
+    generation: RoomGeneration,
+): MiniPlayerState? {
+    if (controls == null) return current
+    if (current != null) return current.withRoom(controls)
+    if (!controls.localPaused || !controls.canToggle) return null
+    val room = controls.room ?: return null
+    if (RoomContext.of(room.id) != context) return null
+    val ref = RoomPlan.currentRef(room) ?: return null
+    val track = tracks[ref]
+    return MiniPlayerState(
+        title = track?.title?.takeIf { it.isNotBlank() } ?: t("Комната"),
+        artist = controls.pauseNote.orEmpty(),
+        isPlaying = false,
+        isLiked = false,
+        progress = { 0f },
+        coverUrl = track?.coverUrl,
+        toggleLabel = controls.toggleLabel,
+        roomReturn = MiniRoomReturn(room.id, session, generation),
+    )
 }
 
 /**
@@ -97,7 +155,8 @@ fun miniPlayerState(
 
 private val CoverSide = 40.dp
 private val CoverRadius = 8.dp
-private val ButtonSide = 40.dp
+// Keep the 22dp drawing; reserve a real Android touch area, distinct from the capsule action.
+private val ButtonSide = 48.dp
 private val IconSide = 22.dp
 private val ProgressHeight = 2.dp
 private val ProgressBottom = 5.dp
@@ -112,8 +171,6 @@ private val PadEndCompact = Sp.s1
 private val GapExpanded = 10.dp
 private val GapCompact = Sp.s2
 
-/** Подложка `raised` не прозрачнее 0.94 (MiniPlayerSurface.minAlpha); размытия под ней на Android нет — берём плотнее. */
-private const val SURFACE_ALPHA = 0.97f
 private const val BORDER_ALPHA = 0.08f
 private const val SHADOW_ALPHA = 0.3f
 private val ShadowElevation = 12.dp
@@ -141,10 +198,10 @@ fun MiniPlayer(
             Modifier
                 .fillMaxSize()
                 .shadow(ShadowElevation, shape, ambientColor = Color.Black.copy(SHADOW_ALPHA), spotColor = Color.Black.copy(SHADOW_ALPHA))
-                .background(Theme.raised.copy(alpha = SURFACE_ALPHA), shape)
+                .playerSurface(PlayerSurfaceRole.Mini, shape)
                 .border(1.dp, Theme.text.copy(alpha = BORDER_ALPHA), shape)
                 .clip(shape)
-                .clickable(onClick = onOpen),
+                .clickable(role = Role.Button, onClickLabel = t("Открыть"), onClick = onOpen),
         ) {
             Row(
                 Modifier
@@ -169,12 +226,12 @@ fun MiniPlayer(
                             )
                         }
                     } else {
-                        Text(state.artist, style = ArtistStyle, color = Theme.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
+                        Text(state.artist, style = ArtistStyle, color = PlayerMatteSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 1.dp))
                     }
                 }
                 // зазор до кнопки едет вместе с ней: уезжающий лайк не оставляет пустого места
                 AnimatedVisibility(
-                    visible = !compact && state.remoteName == null,
+                    visible = !compact && state.remoteName == null && state.roomReturn == null,
                     enter = fadeIn() + expandHorizontally(),
                     exit = fadeOut() + shrinkHorizontally(),
                 ) {
@@ -192,8 +249,9 @@ fun MiniPlayer(
                 Spacer(Modifier.width(gap))
                 MiniButton(
                     icon = if (state.isPlaying) R.drawable.ic_pause_fill else R.drawable.ic_play_fill,
-                    tint = Theme.text,
-                    description = if (state.isPlaying) t("Пауза") else t("Играть"),
+                    tint = if (state.canToggle) Theme.text else Theme.textTertiary,
+                    description = state.toggleLabel ?: if (state.isPlaying) t("Пауза") else t("Играть"),
+                    enabled = state.canToggle,
                     onClick = onTogglePlay,
                 )
             }
@@ -208,9 +266,9 @@ fun MiniPlayer(
 }
 
 @Composable
-private fun MiniButton(icon: Int, tint: Color, description: String, onClick: () -> Unit) {
+private fun MiniButton(icon: Int, tint: Color, description: String, onClick: () -> Unit, enabled: Boolean = true) {
     Box(
-        Modifier.size(ButtonSide).clip(CircleShape).clickable(role = Role.Button, onClick = onClick),
+        Modifier.size(ButtonSide).clip(CircleShape).clickable(role = Role.Button, enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(painterResource(icon), contentDescription = description, tint = tint, modifier = Modifier.size(IconSide))

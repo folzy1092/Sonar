@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Run the real iOS DJ host promote/release bodies with observable item/slot doubles.
+Pass another checkout as argv[1] for before/after. Not an AVFoundation or acoustic test.
+"""
+from pathlib import Path
+import tempfile, subprocess, os, sys
+root = Path(__file__).resolve().parents[2]
+# Supply an extracted ios-build-2118 tree to replay the same chain before the fix.
+baseline = len(sys.argv)>1
+playback = (Path(sys.argv[1]).resolve() if baseline else root) / "ios/Sonar/Playback"
+src = (playback / "PlaybackEngine.swift").read_text()
+def member(needle):
+    start=src.index(needle)
+    return src[start:src.index("\n    }",start)+6]
+methods=[member(s) for s in ("func promote(_ deck:","func release(_ deck:")]
+helper=playback/"PlaybackStagedRetire.swift"
+if baseline:
+    methods += [member(s) for s in ("private func stageOldDeckIfOwned(","private func closeStagedRetire(")]
+    load=member("func load(_ ref:")
+    install=load[load.index("let standby = self.standby"):load.index("self.preloaded = Preloaded")]
+    methods.append("func installBlendStandby(_ item: AVPlayerItem,gain:Double)->AVQueuePlayer {\n"
+                   + install + load.split("deck.baseGain = Loudness.gain",1)[1].split("\n",1)[1]
+                   .split("Journal.shared.trace",1)[0].replace("deck.baseGain","gain")+"return standby\n}")
+    methods.append("""let stagedRetire = PlaybackStagedRetire<BlendPlayerDeck>()
+var stagedPair:(old:AVPlayerItem,live:AVPlayerItem,generation:Int)?""")
+else:
+    methods += [member("private func blendOwner("), member("private func installBlendStandby(")]
+swift=r"""
+import Foundation
+@MainActor protocol BlendTimer: AnyObject {func cancel()}
+@MainActor final class Job:BlendTimer {
+ let at:Double,f:@MainActor ()->Void; var cancelled=false
+ init(_ n:Double,_ f:@escaping @MainActor ()->Void){at=n;self.f=f}
+ func cancel(){cancelled=true}
+}
+@MainActor final class UserDefaults {static let standard=UserDefaults();var legacy=false
+ func bool(forKey k:String)->Bool {k=="diag.legacyDeckRetire" && legacy}}
+@MainActor enum SonarDeep {static var amDev=true}
+struct AVURLAsset {let url:URL}
+struct Clock {var seconds:Double}
+@MainActor final class AVPlayerItem {
+ let asset:Any; var duration=Clock(seconds:12),position=Clock(seconds:5)
+ init(_ local:Bool=true){asset=AVURLAsset(url:local ? URL(fileURLWithPath:"/fixture.wav") : URL(string:"https://example.invalid/fixture")!)}
+ func currentTime()->Clock{position}
+}
+@MainActor final class AVQueuePlayer {
+ var currentItem:AVPlayerItem?; var volume:Float=1 {didSet {writes.append("volume")}}
+ var rate:Float=0, pauses=0,removes=0, writes=[String](), insertedAt:Float?, detachedObserver=false
+ func insert(_ i:AVPlayerItem,after:AVPlayerItem?){precondition(currentItem==nil);currentItem=i;insertedAt=volume}
+ func removeTimeObserver(_ token:Int){detachedObserver=true}
+ func removeAllItems(){currentItem=nil}
+ func items()->[AVPlayerItem]{[currentItem].compactMap{$0}}
+ func pause(){pauses+=1;rate=0;writes.append("pause")}
+ func remove(_ i:AVPlayerItem){precondition(i===currentItem);removes+=1;currentItem=nil;writes.append("detach")}
+}
+@MainActor protocol BlendDeckControl:AnyObject{}
+@MainActor final class BlendPlayerDeck:BlendDeckControl {
+ let item:AVPlayerItem,player:AVQueuePlayer;var hls=false;let dsp=1
+ init(_ i:AVPlayerItem,_ p:AVQueuePlayer){item=i;player=p}
+ var rate:Double{Double(player.rate)}
+ var isLoaded:Bool{player.currentItem===item}
+ var stops=0;func stop(cancelPendingPositioning:Bool=false){stops+=1;player.writes.append("stop")}
+}
+struct Attempt {let id:Int,generation:Int}
+struct Field {init(_ k:StaticString,_ n:Int){};init(_ k:StaticString,_ n:Bool){}}
+@MainActor final class Journal {static let shared=Journal();var events=[String]()
+ func trace(_ a:Attempt,_ event:StaticString,_ f:[Field]=[]){events.append("\(event)")}}
+enum PlaybackFlight {static func ms(_ s:Double)->Int{ s.isFinite ? Int(s*1000) : -1 }}
+struct PlayerRateDeck {let player:AVQueuePlayer,item:AVPlayerItem,dsp:Int?;var ownsSelection:@MainActor ()->Bool={true}}
+enum Phase {case retiring}
+@MainActor final class Ratings {static let shared=Ratings();func open(_ s:Int){};func blendDone(_ s:Int){}}
+typealias BlendRatings=Ratings;typealias TelemetryLive=Ratings
+final class RateReturn{var current:PlayerRateDeck?;func promoted(_ d:PlayerRateDeck,heard:Float){current=d}}
+struct Preload {var forBlend=true,onStandby=true,pos=1,ref="test";let item:AVPlayerItem;var blendOwner:PlaybackLegacyOwnership.Handoff?}
+@MainActor final class Host {
+ func promoteRender(_ d:any BlendDeckControl,listened:Double,accepted:()->Void)->Bool{false}
+ func releaseRender(_ d:any BlendDeckControl)->Bool{false}
+ var decks=[AVQueuePlayer(),AVQueuePlayer()]
+ struct Control { func cancel(){} }
+ var timeObservers=[0:0,1:1],timeControls=[0:Control(),1:Control()]
+ func observePlayer(at index:Int){timeObservers[index]=index;timeControls[index]=Control()}
+ var legacySelection:PlaybackLegacyOwnership.Selection? {
+   .init(generation:loadToken,slot:active,queue:queue,trackIndex:order[pos],ref:"test")
+ }
+ var pos=0,queue=12,order=[0,1,2,3],holdsOfflineStop=false
+ struct Sleep {var isEndOfTrack=true}
+ var sleep:Sleep?
+ let sessionActivation=PlaybackSessionActivation()
+ var active=0, loadToken=1; var player:AVQueuePlayer{decks[active]};var standby:AVQueuePlayer{decks[1-active]}
+ var currentItem:AVPlayerItem?,flightOldItem:AVPlayerItem?,flightNextItem:AVPlayerItem?
+ var preloaded:Preload?, preloadStatus:Int?=nil, flightOldHLS=false,isHLS=false,inRoom=false,flightOldOp=0
+ var loadIntent=(autoplay:true,id:1),currentTrace:Attempt?=Attempt(id:1,generation:1),blendPromoted=false
+ var rateReturn=RateReturn(),listenedMs=0.0,isPlaying=true,blend=(done:nil as Int?,traceActive:false,generation:1)
+ var traceDeckA=0, traceReleased=[false,false],jobs=[Job]()
+ var blendDecks=[ObjectIdentifier:BlendPlayerDeck]()
+ func after(_ sec:Double,_ f:@escaping @MainActor ()->Void)->BlendTimer{let j=Job(sec,f);jobs.append(j);return j}
+ func now()->Double{0}
+ func advance(to next:Preload){pos=next.pos;isHLS=false;currentItem=next.item;loadToken+=1;currentTrace=Attempt(id:loadToken,generation:loadToken)}
+ func refreshHeldDeckRate(){};func updateFades(){};func preloadTargetMatches(_ p:Int,ref:String)->Bool{true}
+ func finishPlay(skipped:Bool){};func outputSnapshot(_ s:StaticString){};func blendEvent(_ s:String,_ info:String){}
+ func recordFlight(_ trace:Attempt,_ phase:Phase,item:AVPlayerItem,deck:BlendPlayerDeck,hls:Bool,oldOp:Int){}
+ func seed(_ index:Int,hls:Bool)->BlendPlayerDeck{
+   active=index;isHLS=hls
+   let item=AVPlayerItem(!hls),a=BlendPlayerDeck(item,player)
+   currentItem=item;player.currentItem=item;player.rate=1;a.hls=hls
+   blendDecks[ObjectIdentifier(item)]=a
+   return a
+ }
+ func cue(_ gain:Double=1)->BlendPlayerDeck{
+   let item=AVPlayerItem(),p=installBlendStandby(item,gain:gain)
+   var row=Preload(pos:pos+1,item:item)
+   // OWNER
+   preloaded=row
+   let b=BlendPlayerDeck(item,p)
+   blendDecks[ObjectIdentifier(item)]=b
+   p.rate=1;p.writes=[]
+   return b
+ }
+"""
+if baseline: swift=swift.replace('var row=Preload(', 'let row=Preload(')
+else: swift=swift.replace('// OWNER','row.blendOwner=blendOwner(at:row.pos)')
+swift+='\n'.join(methods)+'\n}\n'
+swift+=r"""
+@main enum Test {
+ @MainActor static func main(){
+ let baseline=CommandLine.arguments.contains("--baseline")
+ var n=0
+ func ok(_ test:Bool,_ msg:String){n+=1;precondition(test,msg)}
+ func transfer(_ e:Host,_ b:BlendPlayerDeck){
+   var accepted=false
+   e.promote(b,listenedMs:9504){accepted=true}
+   ok(accepted && e.currentItem===b.item && e.player===b.player,"take over exactly this rolling B")
+ }
+ for slot in 0...1 {
+   for hls in [true,false] {
+     let e=Host()
+     e.loadToken=2
+     let first=e.seed(slot,hls:hls), second=e.cue(0.73)
+     if hls {first.player.volume=0} // outgoing HLS envelope reached silence
+     transfer(e,second)
+     e.release(first)
+     e.jobs.forEach{$0.f()};e.jobs=[]
+     ok(e.pos==1 && e.active==1-slot && second.player.volume==0.73 && second.player.writes.isEmpty,"HLS or local to normalized file")
+     let third=e.cue()
+     ok((third.player===first.player)==baseline,"physical reuse of the first slot")
+     ok(third.player.insertedAt==(baseline ? 0:1),"native gain when item is attached")
+     if !baseline {ok(first.player.detachedObserver,"periodic token removed on the player that issued it")}
+     third.item.position=Clock(seconds:9.504)
+     second.item.duration=Clock(seconds:76.80);second.item.position=Clock(seconds:75.566)
+     second.player.writes=[]
+     transfer(e,third)
+     ok(e.pos==2 && e.active==slot && e.loadToken==4,"second handoff in same queue and slots")
+     e.release(second) // controller's release after the natural curve / tail
+     if baseline {
+       ok(e.jobs.map(\.at)==[0.75,2] && second.player.rate==1 && second.player.volume==0,"2118 park before timers")
+       e.jobs[0].f();ok(second.player.rate==0 && second.player.removes==0,"2118 pause")
+       e.jobs[1].f()
+     } else {
+       ok(e.jobs.isEmpty && second.player.writes==["pause","stop","detach"],"retire after fade in one pass")
+     }
+     ok(second.player.removes==1 && second.stops==1,"one teardown")
+     e.release(first);e.release(second);e.release(third)
+     ok(e.player.currentItem===third.item && third.player.rate==1 && third.player.volume==1 && third.player.writes.isEmpty,
+        "stale and duplicate releases leave B alone")
+     ok(third.item.position.seconds==9.504 && third.stops==0 && e.blendDecks[ObjectIdentifier(third.item)]===third,"no implicit seek or live DSP reset")
+     print("slot \(slot), HLS=\(hls), reused=\(third.player===first.player), insertGain=\(third.player.insertedAt!), A=\(second.player.writes), B=\(third.player.writes)")
+   }
+ }
+ if !baseline {
+   for change in ["plan","generation","queue","sameRef","logical","native","interruption","sleep","offline","pause","wrapper","slot"] {
+     let e=Host(),a=e.seed(0,hls:false),b=e.cue()
+     let alias=BlendPlayerDeck(b.item,b.player)
+     e.release(alias)
+     ok(e.preloaded?.item===b.item && alias.stops==0,"stale wrapper cannot clear B")
+     switch change {
+     case "plan":e.blend.generation+=1
+     case "generation":e.loadToken+=1
+     case "queue":e.queue+=1
+     case "sameRef":e.order.swapAt(1,2)
+     case "logical":e.currentItem=AVPlayerItem()
+     case "native":e.player.currentItem=AVPlayerItem()
+     case "interruption":e.sessionActivation.beganInterruption()
+     case "sleep":e.sleep=Host.Sleep()
+     case "offline":e.holdsOfflineStop=true
+     case "pause":e.loadIntent.autoplay=false
+     case "slot":e.active=1
+     default:break
+     }
+     var accepted=false
+     e.promote(change=="wrapper" ? alias:b,listenedMs:1){accepted=true}
+     ok(!accepted && e.pos==0 && a.player.pauses==0 && b.player.writes.isEmpty,"reject stale \(change)")
+   }
+   let e=Host(),a=e.seed(1,hls:false),b=e.cue()
+   a.player.currentItem=nil
+   transfer(e,b);e.release(a)
+   ok(a.player.pauses==0 && b.player.writes.isEmpty && e.jobs.isEmpty,"natural EOF before release")
+   let f=Host(),fa=f.seed(0,hls:false),fb=f.cue()
+   transfer(f,fb)
+   let rate=f.rateReturn.current!
+   ok(rate.ownsSelection(),"rate belongs to promoted B")
+   f.loadToken+=1
+   ok(!rate.ownsSelection(),"old return loses its generation even on the same item")
+   let c=AVPlayerItem();fa.player.currentItem=c;fa.player.volume=0.39
+   f.release(fa)
+   ok(fa.player.currentItem===c && fa.player.pauses==0 && fa.player.volume==0.39,"new owner of old slot untouched")
+ }
+ print("\(n) command checks passed, physical sound unknown")
+ }}
+"""
+
+with tempfile.TemporaryDirectory() as d:
+    p=Path(d)/'main.swift';p.write_text(swift)
+    command=[os.environ.get("SWIFTC","swiftc"),"-swift-version","6","-parse-as-library",str(p)]
+    command.extend(str(root/"ios/Sonar/Playback"/f) for f in ("PlaybackLegacyOwnership.swift","PlaybackSessionActivation.swift"))
+    if baseline: command.append(str(helper))
+    exe=str(Path(d)/'run')
+    subprocess.run(command+['-o',exe],check=True)
+    subprocess.run([exe]+(["--baseline"] if baseline else []),check=True,timeout=30)

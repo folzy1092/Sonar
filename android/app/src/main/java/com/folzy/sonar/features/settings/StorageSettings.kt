@@ -11,6 +11,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -55,7 +57,10 @@ internal fun NetworkSection() {
         available = if (offline) SonarApp.offline.availableTracks.size else 0,
         blocked = blocked,
     )
-    SettingsSection(title = t("Сеть"), footer = footer) {
+    val scope = rememberCoroutineScope()
+    var checking by remember { mutableStateOf(false) }
+    var diagnosis by remember(offline) { mutableStateOf<String?>(null) }
+    SettingsSection(title = t("Сеть"), footer = listOfNotNull(footer, diagnosis?.let { t(it) }).joinToString("\n").takeIf { it.isNotBlank() }) {
         ToggleRow(
             icon = R.drawable.ic_cloud_off,
             title = t("Офлайн-режим"),
@@ -71,6 +76,14 @@ internal fun NetworkSection() {
             checked = prefs.offlineSuggest,
             onChange = prefs::changeOfflineSuggest,
         )
+        RowDivider()
+        ActionRow(title = t("Проверить подключение"), enabled = !offline && !checking, busy = checking, onClick = {
+            if (!offline && !checking) {
+                checking = true
+                diagnosis = null
+                scope.launch { try { diagnosis = SonarApp.networkCheck.run() } finally { checking = false } }
+            }
+        })
     }
 }
 

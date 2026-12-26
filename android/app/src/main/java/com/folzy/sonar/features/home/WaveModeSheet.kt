@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -193,12 +194,22 @@ private fun MixChoices(title: String, current: String, choices: List<Pair<String
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         for ((key, label) in choices) {
             val checked = current == key
-            val flag = when (key) { "en" -> "🇺🇸 "; "ru" -> "🇷🇺 "; else -> "" }
-            Text(text = (if (checked) "✓  " else "    ") + flag + t(label), color = Theme.text,
-                style = TypeScale.body.style(),
-                modifier = Modifier.fillMaxWidth().pressable(role = Role.RadioButton, onClick = { select(key) })
+            Row(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .pressable(role = Role.RadioButton, onClick = { select(key) })
                     .semantics { selected = checked }.background(Theme.raised, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                // Keep both states aligned; selection is exposed on the row, not spoken twice.
+                Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+                    if (checked) Icon(painterResource(R.drawable.ic_check), contentDescription = null,
+                        tint = Theme.accent, modifier = Modifier.size(18.dp))
+                }
+                Text(text = t(label), color = Theme.text, style = TypeScale.body.style(),
+                    modifier = Modifier.weight(1f))
+            }
         }
     }
 }

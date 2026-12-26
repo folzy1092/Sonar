@@ -57,20 +57,44 @@ export function inkFor(c: RGB): RGB {
   return contrast(c, [10, 10, 11]) >= contrast(c, [255, 255, 255]) ? [10, 10, 11] : [255, 255, 255]
 }
 
-/** k-means по пикселям RGBA; возвращает центры и доли. Детерминирован (центры — по равным шагам). */
+function distanceSquared(p: RGB, c: RGB): number {
+  return (p[0] - c[0]) ** 2 + (p[1] - c[1]) ** 2 + (p[2] - c[2]) ** 2
+}
+
+/** k-means по пикселям RGBA; возвращает центры и доли. */
 export function kmeans(px: Uint8ClampedArray | number[], k = 5, iters = 8): { color: RGB; share: number }[] {
   const pts: RGB[] = []
   for (let i = 0; i + 3 < px.length; i += 4) if (px[i + 3] > 128) pts.push([px[i], px[i + 1], px[i + 2]])
   if (!pts.length) return []
   const step = Math.max(1, Math.floor(pts.length / k))
-  let centers: RGB[] = Array.from({ length: Math.min(k, pts.length) }, (_, i) => [...pts[Math.min(pts.length - 1, i * step)]] as RGB)
+  let centers: RGB[] = []
+  for (let i = 0; i < Math.min(k, pts.length); i++) {
+    const seed = pts[i * step]
+    if (!centers.some(c => distanceSquared(seed, c) === 0)) centers.push(seed)
+  }
+  // Равномерная сетка может целиком попасть на одноцветные полосы. Вместо дублей
+  // берём пиксели, наиболее удалённые от ближайшего выбранного центра.
+  while (centers.length < k) {
+    let farthest: RGB | null = null
+    let maxDistance = 0
+    for (const p of pts) {
+      let nearest = Infinity
+      for (const c of centers) nearest = Math.min(nearest, distanceSquared(p, c))
+      if (nearest > maxDistance) {
+        farthest = p
+        maxDistance = nearest
+      }
+    }
+    if (!farthest) break
+    centers.push(farthest)
+  }
   let assign = new Array<number>(pts.length).fill(0)
   for (let it = 0; it < iters; it++) {
     assign = pts.map((p) => {
       let best = 0
       let bd = Infinity
       centers.forEach((c, j) => {
-        const d = (p[0] - c[0]) ** 2 + (p[1] - c[1]) ** 2 + (p[2] - c[2]) ** 2
+        const d = distanceSquared(p, c)
         if (d < bd) {
           bd = d
           best = j
@@ -100,17 +124,47 @@ export interface CoverInfo {
   /** Кластеры сохраняются для локальных акцентов обложек, не связанных с темой окна. */
   accent: RGB | null
   base: RGB | null
-  /** Теме окна передаём только светлоту, если типичный пиксель почти серый. */
+  /** Теме окна передаём только светлоту, если у картинки нет выраженных цветовых полей. */
   automaticNeutral: boolean
 }
 
 /** Цвет занимает не больше 8% площади: отделяем маленькие надписи и логотипы от цветного поля.
  *  Считаем до кластеризации: смешанные края надписи могут попасть в тот же кластер, что и буквы. */
 const MAX_LOGO_SHARE = 0.08
-// Нижняя медиана OKLCH C. При равных долях нейтрального и цветного поля отдаём приоритет
-// нейтральному: цвет лица, блики или отдельный объект не должны красить всё окно. Не усредняем
-// оттенки: даже очень разные оттенки считаются цветом, если образуют большую часть обложки.
+// Нижняя медиана OKLCH C для обычного цветного поля. Отдельный объект на нейтральном фоне
+// не красит окно; исключение для нескольких крупных контрастных цветов проверяется отдельно.
 const NEUTRAL_MEDIAN_CHROMA = 0.04
+// В тёмном поле та же насыщенность даёт меньшую абсолютную цветность.
+// Сохраняем порог площади и отсечение шума в почти чёрных тенях.
+const DARK_FIELD_CHROMA = 0.03
+const DARK_FIELD_MIN_CHROMA = 0.015
+const DARK_FIELD_RELATIVE_CHROMA = 0.08
+
+function medianChromaCutoff(l: number): number {
+  if (l >= 0.45) return NEUTRAL_MEDIAN_CHROMA
+  return Math.min(DARK_FIELD_CHROMA, Math.max(DARK_FIELD_MIN_CHROMA, l * DARK_FIELD_RELATIVE_CHROMA))
+}
+
+// Для коллажа на белой бумаге цвет может не занять половины всей картинки. Считаем
+// только отчётливые оттенки, отдельно от слабых полутонов, голосующих за общую площадь.
+const DISTINCT_CHROMA = 0.06
+const VIVID_CHROMA = 0.12
+const HUE_BINS = 12
+
+function hasSubstantialFields(bins: number[], vivid: number[], count: number) {
+  // Два соседних сектора по 30° объединяем, чтобы оттенок у границы не распался.
+  // Между окнами оставляем зазор в ≥60°: соседние оттенки одного поля не считаем дважды.
+  const band = (b: number[], i: number) => b[i % HUE_BINS] + b[(i + 1) % HUE_BINS]
+  const logo = count * MAX_LOGO_SHARE
+  for (let i = 0; i < HUE_BINS; i++) {
+    if (band(vivid, i) * 3 > count) return true // один насыщенный оттенок занимает более трети обложки
+    if (band(bins, i) <= logo) continue
+    for (let offset = 4; offset <= HUE_BINS / 2; offset++) {
+      if (band(bins, i + offset) > logo) return true
+    }
+  }
+  return false
+}
 
 /** Один проход для светлоты, исходного правила малой доли и проверки медианы без сортировки. */
 function coverage(px: Uint8ClampedArray | number[]) {
@@ -118,17 +172,38 @@ function coverage(px: Uint8ClampedArray | number[]) {
   let count = 0
   let colored = 0
   let aboveMedianCutoff = 0
+  let mutedLightField = 0
+  let strongDarkField = 0
+  const hueBins = new Array<number>(HUE_BINS).fill(0)
+  const vividBins = new Array<number>(HUE_BINS).fill(0)
   for (let i = 0; i + 3 < px.length; i += 4) {
     if (px[i + 3] <= 128) continue // как в kmeans
-    const { l, c } = rgbToOklch([px[i], px[i + 1], px[i + 2]])
+    const { l, c, h } = rgbToOklch([px[i], px[i + 1], px[i + 2]])
     sum += l
     count++
     if (l >= 0.15 && c >= 0.025) colored++ // не усиливаем шум в тенях
-    if (l >= 0.15 && c > NEUTRAL_MEDIAN_CHROMA) aboveMedianCutoff++
+    if (l >= 0.15 && c > medianChromaCutoff(l)) aboveMedianCutoff++
+    if (l >= 0.45 && c >= 0.025 && c < DISTINCT_CHROMA) mutedLightField++
+    if (l >= 0.15 && l < 0.45 && c >= DISTINCT_CHROMA) strongDarkField++
+    if (l >= 0.15 && c >= DISTINCT_CHROMA) {
+      const bin = Math.floor(h / 30) % HUE_BINS
+      hueBins[bin]++
+      if (c >= VIVID_CHROMA) vividBins[bin]++
+    }
   }
   if (!count) return null
-  const smallSwatch = colored <= count * MAX_LOGO_SHARE
-  return { lightness: sum / count, smallSwatch, automaticNeutral: smallSwatch || aboveMedianCutoff * 2 <= count }
+  const colorMajority = aboveMedianCutoff * 2 > count
+  // Большое темное поле с относительной цветностью не является маленьким логотипом,
+  // даже если его абсолютная хрома ниже порога 0.025.
+  const smallSwatch = !colorMajority && colored <= count * MAX_LOGO_SHARE
+  // Одно цветное лицо, надпись или небольшие пёстрые детали не перекрашивают окно.
+  const fields = !colorMajority && aboveMedianCutoff * 3 > count && hasSubstantialFields(hueBins, vividBins, count)
+  // Черная рамка и пастельные цветные стены могут увести медиану C ниже порога,
+  // даже когда на большей части обложки есть настоящий цвет. Разрешаем только сочетание
+  // крупного приглушенного светлого поля и отдельного насыщенного темного поля;
+  // одной кожи/пастели, шума в черном или логотипа <=8% по-прежнему недостаточно.
+  const tonalFields = colored * 2 > count && mutedLightField * 4 > count && strongDarkField > count * MAX_LOGO_SHARE
+  return { lightness: sum / count, smallSwatch, automaticNeutral: !(colorMajority || fields || tonalFields) }
 }
 
 /** null — нет видимых пикселей. Для серого изображения сохраняем сдвиг светлоты во всех режимах. */
@@ -308,7 +383,7 @@ export const SURFACES_LIGHT: Record<Surface, SurfaceFormula> = {
   monolith: { bgL: 0.985, bgC: 0, bgMax: 0, sL: [0.965, 0.94, 0.91], sC: 0, sMax: 0, bdL: 0.88, bdC: 0, bdMax: 0, txL: 0.16, t2L: 0.42, t3L: 0.52, accL: 0.54, accMax: 0.19, softA: 0.14, grayText: true },
 }
 
-/** Ниже этой насыщенности обложка считается монохромной. */
+/** Порог отдельного акцента; для подтвержденного темного поля учитывается его светлота. */
 export const MONO_C = 0.03
 
 export type TokenName = 'bg' | 's0' | 's1' | 's2' | 's3' | 'border' | 'text' | 't2' | 't3' | 'accent' | 'word' | 'ink' | 'track'
@@ -356,6 +431,8 @@ export const MAX_COVER_SHIFT = 0.2
 export interface CoverShift {
   strength: CoverStrength
   lightness: number
+  /** Цветное поле подтверждено анализом всей обложки, а не одного кластера. */
+  confirmedColor?: boolean
 }
 
 /**
@@ -445,6 +522,11 @@ export interface TintOptions {
   tone?: RGB | null
 }
 
+function validRgb(rgb: RGB | null | undefined): rgb is RGB {
+  const validChannel = (v: number) => Number.isFinite(v) && v >= 0 && v <= 255
+  return Array.isArray(rgb) && rgb.length === 3 && validChannel(rgb[0]) && validChannel(rgb[1]) && validChannel(rgb[2])
+}
+
 export function themeFrom(
   src: RGB | null,
   surface: Surface = 'echo',
@@ -452,7 +534,12 @@ export function themeFrom(
   cover: CoverShift | null = null,
   opts: TintOptions = {},
 ): ThemeTokens {
-  const paint: Paint = { tint: opts.tint ?? 'full', tone: opts.tint === 'duo' ? (opts.tone ?? null) : null }
+  if (!validRgb(src)) src = null
+  const paint: Paint = {
+    tint: opts.tint ?? 'full',
+    tone: opts.tint === 'duo' && validRgb(opts.tone) ? opts.tone : null,
+    confirmedColor: cover?.confirmedColor === true,
+  }
   if (!cover) return build(src, surface, light, NO_SHADE, paint)
   const k = COVER_STRENGTH[cover.strength] ?? COVER_STRENGTH.medium
   const base = build(src, surface, light, { f: 0, chroma: k.chroma, hue: k.hue }, paint)
@@ -468,6 +555,7 @@ export function themeFrom(
 interface Paint {
   tint: Tint
   tone: RGB | null
+  confirmedColor: boolean
 }
 
 /**
@@ -486,12 +574,15 @@ const WASH = { m: 0.5, max: 0.07 }
 function build(src: RGB | null, surface: Surface, light: boolean, shade: Shade, paint: Paint): ThemeTokens {
   const k = (light ? SURFACES_LIGHT : SURFACES)[surface]
   const base = src ? rgbToOklch(src) : { l: 0, c: 0, h: 0 }
-  const mono = base.c < MONO_C
+  // Порог отдельного цвета не должен гасить уже подтвержденное темное поле.
+  // Ручные пресеты и локальные акценты без анализа площади используют прежний порог.
+  const hasColor = (x: Lch) => x.c >= MONO_C || (paint.confirmedColor && x.l >= 0.15 && x.l < 0.45 && x.c > medianChromaCutoff(x.l))
+  const mono = !hasColor(base)
   const c = mono ? 0 : base.c
   const h = base.h
   // «Два цвета»: поверхности и текст — оттенок и насыщенность основного цвета обложки, акцент — свой
   const toneLch = !mono && paint.tone ? rgbToOklch(paint.tone) : null
-  const tone = toneLch && toneLch.c >= MONO_C ? toneLch : null
+  const tone = toneLch && hasColor(toneLch) ? toneLch : null
   const sc0 = tone ? tone.c : c
   const sh0 = tone ? tone.h : h
   const full = paint.tint !== 'calm'
@@ -521,6 +612,14 @@ function build(src: RGB | null, surface: Surface, light: boolean, shade: Shade, 
     ink: light ? ok(0.985, mono || gray ? 0 : cc(0.03, 0.008)) : mono ? ok(0.16, 0) : gray ? ok(0.12, 0) : ok(0.18, cc(0.35, 0.05)),
     // дорожка прогресса: у Сигнала своя, насыщенная; у остальных — поверхность 3
     track: surface === 'signal' ? okS(sh(light ? 0.82 : 0.42), ccS(0.4, 0.06)) : surf(k.sL[2], k.sC, k.sMax),
+  }
+  // Сдвиг поверхностей не меняет акцент. На светлой теме зелёный фон кнопки
+  // иногда слишком светлый для надписи. Оставляем запас на округление CSS.
+  if (light && !mono) {
+    const ink = oklchToRgb(lch.ink)
+    for (let step = 1; step <= 4 && contrast(oklchToRgb(lch.accent), ink) < 4.60; step++) {
+      lch.accent = ok(k.accL - step * 0.005, Math.min(c, k.accMax))
+    }
   }
   const s = (x: Lch, a = 1) => oklch(x, a)
   const vars: Record<string, string> = {

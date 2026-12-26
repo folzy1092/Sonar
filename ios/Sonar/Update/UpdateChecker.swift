@@ -35,7 +35,6 @@ enum SignedFeedReply: Equatable, Sendable {
         case 200: return .decision
         case 204: return .noUpdate
         case 404: return .failure(.notFound)
-        case 500 ... 599: return .failure(.network)
         default: return .failure(.serverStatus(code))
         }
     }
@@ -51,6 +50,7 @@ final class UpdateChecker {
     static let interval: TimeInterval = 6 * 60 * 60
 
     private var lastStatus: UpdateStatus?
+    @ObservationIgnored private var checkID = UUID()
     private var displayAccount: String?
     private var displayToken: String?
     private var displayReviewed: String?
@@ -90,11 +90,11 @@ final class UpdateChecker {
         guard !Task.isCancelled, Self.reviewScope == scope, AccountStore.shared.sessionToken == token else { return }
         if access == .allowed { capabilityAccount = scope; capabilityToken = token }
     }
-    private static func reviewedAccess(_ scope: String, token: String) async -> UpdateBetaAccess {
+    private static func reviewedAccess(_ scope: String, token: String, onRouteFailure: (() -> Void)? = nil) async -> UpdateBetaAccess {
         await UpdateFeed.loadReviewedCapability(isCurrent: {
             !OfflineFlag.isOn && scope == reviewScope && AccountStore.shared.sessionToken == token
         }, fetch: {
-            await Self.fetch(UpdateFeed.capabilitiesURL, token: token, signed: true)
+            await Self.fetch(UpdateFeed.capabilitiesURL, token: token, signed: true, onRouteFailure: onRouteFailure)
         })
     }
     private(set) var isChecking = false
@@ -155,7 +155,28 @@ final class UpdateChecker {
         // офлайн-режим: проверки обновлений нет вовсе (OFFLINE.md §4.1)
         guard !isChecking, !OfflineFlag.isOn else { return }
         isChecking = true
-        defer { isChecking = false }
+        let requestID = UUID()
+        checkID = requestID
+        // Ошибку обновления показываем немедленно. Результат пары запросов уточняет её позже,
+        // только для этой ручной проверки, этого аккаунта/канала и реальной ошибки транспорта.
+        let originalSetting = SettingsStore.shared.string("update.channel")
+        let originalBase = AccountStore.shared.apiBaseURL
+        var failurePresented = false
+        var failedBase: URL?
+        let recordRouteFailure: () -> Void = { failedBase = URL(string: UpdateFeed.server + "/api") }
+        defer {
+            isChecking = false
+            if !silent, failurePresented, let base = failedBase {
+                Task {
+                    guard let report = await SonarConnectionProbe.shared.run(base: base),
+                          requestID == checkID, matchesDisplayScope, !OfflineFlag.isOn,
+                          SettingsStore.shared.string("update.channel") == originalSetting,
+                          AccountStore.shared.apiBaseURL == originalBase,
+                          case let .failed(reason) = lastStatus else { return }
+                    lastStatus = .failed(reason + "\n" + t(report.message))
+                }
+            }
+        }
         let installed = Self.installedBuild
         var result: UpdateStatus
         var notice: String?
@@ -169,13 +190,14 @@ final class UpdateChecker {
         let route = UpdateFeed.route(setting: setting, allowed: UpdateFeed.allowedChannels(account.buildChannels))
         if reviewedScope == nil && route == .beta {
             // право на бету — по свежему /me при каждой проверке; без ответа сервера — честная ошибка, не релиз
-            switch await Self.betaAccess(account) {
+            switch await Self.betaAccess(account, onRouteFailure: { failedBase = account.apiBaseURL }) {
             case .allowed:
                 break
             case .denied:
                 notice = UpdateBetaAccess.deniedMessage
             case .serverDown:
                 if silent { return }
+                failurePresented = true
                 finish(.failed(t(UpdateBetaAccess.serverDownMessage)), channel: "beta", notice: nil, silent: silent)
                 return
             }
@@ -186,7 +208,7 @@ final class UpdateChecker {
         let channel = reviewedScope != nil ? "beta" : route == .selected ? "dev" : (notice == nil ? Self.currentChannel : "release")
         if reviewedScope != nil || channel == "dev" || Self.requiresSignedUpdates {
             do {
-                if let release = try await Self.signedRelease() {
+                if let release = try await Self.signedRelease(onRouteFailure: recordRouteFailure) {
                     result = .available(release)
                 } else {
                     result = .upToDate(nil)
@@ -201,7 +223,7 @@ final class UpdateChecker {
                     result = .failed(t(failure.localizedDescription))
                 }
             }
-        } else if let (data, code) = await Self.fetch(UpdateFeed.serverURL(channel: channel, lang: currentLang().rawValue, installed: installed), token: account.sessionToken) {
+        } else if let (data, code) = await Self.fetch(UpdateFeed.serverURL(channel: channel, lang: currentLang().rawValue, installed: installed), token: account.sessionToken, onRouteFailure: recordRouteFailure) {
             if (200 ..< 300).contains(code), let manifest = UpdateManifest.parse(data) {
                 result = .from(manifest: manifest, installedBuild: installed)
             } else if code == 404 {
@@ -223,6 +245,7 @@ final class UpdateChecker {
         }
         guard account.user?.id == startID, account.sessionToken == startToken, Self.reviewedAccountID == reviewedScope,
               SettingsStore.shared.string("update.channel") == setting, !OfflineFlag.isOn else { return }
+        if case .failed = result { failurePresented = true }
         finish(result, channel: channel, notice: notice, silent: silent)
     }
 
@@ -243,13 +266,14 @@ final class UpdateChecker {
 
     /// Право на бету по свежему /me. Не вошли или сессии больше нет — права нет; сервер выключен, лёг или ответил
     /// не то — `serverDown` (никакого тихого перехода на релиз).
-    private static func betaAccess(_ account: AccountStore) async -> UpdateBetaAccess {
+    private static func betaAccess(_ account: AccountStore, onRouteFailure: () -> Void) async -> UpdateBetaAccess {
         guard account.signedIn else { return .denied }
         do {
             try await account.refreshMe()
         } catch let error as APIError where error.endsSession {
             return .denied
         } catch {
+            if (error as? APIError)?.routeFailure == true { onRouteFailure() }
             return .serverDown
         }
         return UpdateFeed.betaAccess(channels: account.user?.buildChannels, serverReachable: true)
@@ -260,7 +284,7 @@ final class UpdateChecker {
         catch { return true }
     }
 
-    static func signedRelease() async throws -> UpdateRelease? {
+    static func signedRelease(onRouteFailure: (() -> Void)? = nil) async throws -> UpdateRelease? {
         guard !OfflineFlag.isOn else { throw SelfUpdateError.offline }
         guard let verifier = try SignedUpdateVerifier.configuration(),
               let installed = installedBuild, installed > 0 else { throw SelfUpdateError.badSignature }
@@ -271,7 +295,7 @@ final class UpdateChecker {
         let token = account.sessionToken
         if let scope = reviewedScope {
             guard let token else { throw SelfUpdateError.replaced }
-            let access = await reviewedAccess(scope, token: token)
+            let access = await reviewedAccess(scope, token: token, onRouteFailure: onRouteFailure)
             guard account.sessionToken == token, reviewedAccountID == scope else { throw SelfUpdateError.replaced }
             switch access {
             case .allowed: break
@@ -281,7 +305,7 @@ final class UpdateChecker {
         }
         if channel == "dev", accountID == nil || token == nil { throw SelfUpdateError.replaced }
         let url = UpdateFeed.signedURL(channel: channel, lang: currentLang().rawValue, installed: installed, reviewed: reviewedScope != nil)
-        let reply = await fetch(url, token: token, signed: true)
+        let reply = await fetch(url, token: token, signed: true, onRouteFailure: onRouteFailure)
         guard !OfflineFlag.isOn else { throw SelfUpdateError.offline }
         // пока шёл запрос, сменили аккаунт, сессию или канал: ответ про другую область, подпись тут ни при чём
         guard account.user?.id == accountID, account.sessionToken == token, currentChannel == channel, reviewedAccountID == reviewedScope else {
@@ -356,7 +380,7 @@ final class UpdateChecker {
 
     /// Параметр-метка мимо кэша CDN raw.githubusercontent (~5 мин): только что объявленная сборка видна сразу.
     /// `token` — сессия Sonar, только своему серверу (`Authorization: Bearer`: бета и сборки с аудиторией); GitHub её не видит.
-    private static func fetch(_ url: URL, token: String? = nil, signed: Bool = false) async -> (Data, Int)? {
+    private static func fetch(_ url: URL, token: String? = nil, signed: Bool = false, onRouteFailure: (() -> Void)? = nil) async -> (Data, Int)? {
         var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         var items = components?.queryItems ?? []
         items.append(URLQueryItem(name: "t", value: String(Int(Date().timeIntervalSince1970))))
@@ -367,7 +391,16 @@ final class UpdateChecker {
            url.scheme == "https", url.host == "try-sonar.ru", (url.port ?? 443) == 443 { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         let session = signed ? URLSession(configuration: Net.configuration(.ephemeral), delegate: SignedUpdateRedirectPolicy(), delegateQueue: nil) : .shared
         defer { if signed { session.finishTasksAndInvalidate() } }
-        guard let (data, response) = try? await session.data(for: request) else { return nil }
-        return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+        do {
+            let (data, response) = try await session.data(for: request)
+            return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+        } catch {
+            switch (error as? URLError)?.code {
+            case .timedOut, .cannotFindHost, .dnsLookupFailed, .cannotConnectToHost, .networkConnectionLost:
+                onRouteFailure?()
+            default: break
+            }
+            return nil
+        }
     }
 }

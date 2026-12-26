@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.map
 // (`ios/Sonar/Features/Library/PlaylistScreen.swift`: `countLine`, `emptyText`, удаление трека с возвратом).
 
 /** Что на экране списка, если треков нет. */
-enum class ListEmpty { Liked, Playlist, Service, Downloaded }
+enum class ListEmpty { Liked, Playlist, Service, Downloaded, Offline }
 
 /** Что нужно экрану списка от хранилища: удалить трек и вернуть его на то же место. */
 class TrackListBackend(
@@ -54,7 +54,6 @@ object TrackListLogic {
         }
     }
 
-    /** Пустой экран: что сказать — отдельно от слов, их ставит экран через `t()`. */
     /** Номера треков, что видны при поиске по названию и исполнителю и фильтре по сервису; без условий — все по порядку. */
     fun view(tracks: List<Track>, query: String, source: SourceFilter): List<Int> {
         val q = query.trim()
@@ -65,8 +64,13 @@ object TrackListLogic {
         }
     }
 
-    fun emptyKind(tracks: List<Track>, liked: Boolean): ListEmpty? =
-        if (tracks.isNotEmpty()) null else if (liked) ListEmpty.Liked else ListEmpty.Playlist
+    /** Пустая коллекция и непустая без доступных на устройстве треков требуют разных подсказок. */
+    fun emptyKind(tracks: List<Track>, liked: Boolean, filteredOffline: Boolean = false): ListEmpty? = when {
+        tracks.isNotEmpty() -> null
+        filteredOffline -> ListEmpty.Offline
+        liked -> ListEmpty.Liked
+        else -> ListEmpty.Playlist
+    }
 
     /** Состояние «Отменить» после удаления: убрано ничего — плашки нет. */
     fun undoFor(spots: List<PlaylistSpot>): UndoRemoval? = if (spots.isEmpty()) null else UndoRemoval(spots)

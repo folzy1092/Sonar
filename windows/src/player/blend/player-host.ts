@@ -114,9 +114,13 @@ function ready(el: HTMLAudioElement, hls: Hls | null): Promise<void> {
 
 export function createBlendHost(side: HostSide): BlendHost<Track, PlayerDeck> {
   const held = new Map<HTMLAudioElement, Held>()
+  // A prepared handle belongs to one load, not to the reusable element or queue entry.
+  const leases = new WeakMap<PlayerDeck, Held>()
 
   function release(deck: PlayerDeck, onStep?: (step: 'stopped' | 'released', opMs: number) => void) {
     const h = held.get(deck.el)
+    const lease = leases.get(deck)
+    if (lease && lease !== h) return
     held.delete(deck.el)
     // плеер уже играет в этот дек (кроссфейд забрал его, пока B грузился): свой поток и ручки не трогаем,
     // снимаем только hls.js B — он чистит `src`, лишь если тот ещё его собственный
@@ -167,9 +171,11 @@ export function createBlendHost(side: HostSide): BlendHost<Track, PlayerDeck> {
     const chain = el && side.chain(el)
     if (!ctx || !el || !chain) return null
     silence(chain, ctx)
-    const mine = { hls: null, stream: null, track }
+    const mine: Held = { hls: null, stream: null, track }
+    const previous = held.get(el)
     held.set(el, mine)
-    const ours = () => held.get(el)?.track === track
+    previous?.hls?.destroy()
+    const ours = () => held.get(el) === mine
     // дек стал текущим у плеера (обычный кроссфейд, пока B грузился) — в него больше не лезем
     const stale = () => !ours() || side.otherDeck() !== el
     const drop = () => {
@@ -184,13 +190,16 @@ export function createBlendHost(side: HostSide): BlendHost<Track, PlayerDeck> {
         hls?.destroy()
         return drop()
       }
-      held.set(el, { hls, stream, track })
+      mine.hls = hls
+      mine.stream = stream
       await ready(el, hls)
       if (stale()) return drop()
       hls?.on(Hls.Events.ERROR, (_e, data) => {
         if (data.fatal) side.deckError(el)
       })
-      return { el, chain }
+      const deck = { el, chain }
+      leases.set(deck, mine)
+      return deck
     } catch {
       return drop()
     }
@@ -214,7 +223,7 @@ export function createBlendHost(side: HostSide): BlendHost<Track, PlayerDeck> {
     load,
     promote(deck, listenedMs, sound) {
       const h = held.get(deck.el)
-      if (!h?.stream || !h.track) return
+      if (!h?.stream || !h.track || leases.get(deck) !== h) return
       held.delete(deck.el)
       const savedSound = sound.savedSound?.scope === importScopeEpoch() ? sound.savedSound.value : undefined
       const oldHls = side.promote(deck.el, h.hls, h.stream, h.track, listenedMs, savedSound)

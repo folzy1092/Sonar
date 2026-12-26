@@ -67,6 +67,16 @@ data class TrackMatch(
         val wanted = artists.flatMap(::artistNames).toSet()
         val theirs = names.filter { it.isNotEmpty() }.toSet()
         if (theirs.none { it in wanted } || versionsOf(candidate.title) != versions) return null
+        foundTitles.removeAll { it.isEmpty() }
+        if (foundTitles.isEmpty()) return null
+        // У двух ремиксов может отличаться всего пара букв в имени автора.
+        // Если очистка сняла весь блок с пометкой ремикса, одного названия оригинала недостаточно.
+        if (versions.any { it in remix }) {
+            val exact = foundTitles.any { found ->
+                remix.any { it in found } && titles.any { TrackText.norm(it) == found }
+            }
+            return if (exact) 1.0 else null
+        }
         val score = titles.maxOfOrNull { title ->
             foundTitles.maxOf { TrackText.similarity(TrackText.norm(title), it) }
         } ?: 0.0
@@ -78,16 +88,23 @@ data class TrackMatch(
         const val MIN_TITLE = 0.9
         private const val QUERY_ARTISTS = 2
 
+        private val remix = setOf("remix", "rmx", "ремикс")
         private val versionWords = setOf(
             "remix", "rmx", "live", "acoustic", "sped", "speed", "slowed", "reverb", "nightcore", "instrumental", "karaoke",
-            "cover", "edit", "mix", "version", "demo", "ремикс", "акустика",
+            "cover", "edit", "mix", "version", "demo", "ремикс", "лайв", "акустика", "акустическая",
         )
         private val word = Regex("""[\p{L}\p{N}]+""")
         private val artistSplit = Regex("""(?iu)\s*,\s*|\s+(?:&|feat\.?|ft\.?|x|\+|×|и|and|with|w/)\s+""")
 
         /** Слова «версий» в названии. */
         fun versionsOf(text: String): Set<String> =
-            word.findAll(text.lowercase()).map { it.value }.filter { it in versionWords }.toSet()
+            word.findAll(text.lowercase()).map {
+                when (it.value) {
+                    "spedup" -> "sped"
+                    "speedup" -> "speed"
+                    else -> it.value
+                }
+            }.filter { it in versionWords }.toSet()
 
         fun artistNames(text: String): List<String> =
             artistSplit.split(text).map(TrackText::norm).filter { it.isNotEmpty() }

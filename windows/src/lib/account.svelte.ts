@@ -4,6 +4,8 @@
 import { invoke } from '@tauri-apps/api/core'
 import { isTauri } from './tauri'
 import { settings } from './settings.svelte'
+import { sonarProbe } from './sonar-probe'
+import { SONAR_REQUEST_FAILED, SONAR_TRANSPORT, sonarFailureKey } from './sonar-connection'
 import { offline } from './offline.svelte'
 import { listen } from '@tauri-apps/api/event'
 import { parseBan, sessionEnded, type Ban } from './account-ban'
@@ -107,6 +109,13 @@ class Account {
   sessionGeneration = $state(0)
   /** Сервер ответил на `/health` при последней проверке. */
   reachable = $state(false)
+  pinging = $state(false)
+  private probeId = 0
+  private probeIssue = $state('')
+  get connectionIssue(): string {
+    if (offline.on) return t('Офлайн-режим')
+    return t(this.probeIssue || SONAR_REQUEST_FAILED)
+  }
   checked = $state(false)
   server = $state('')
   /** Аккаунт заблокирован (`403 account_banned`): ворота показывают срок и причину вместо обычного входа. */
@@ -129,8 +138,7 @@ class Account {
     this.user = st.user
     // Native account_status has already loaded local identity. /health is not a prerequisite for local profile access.
     onLocalStatus?.()
-    this.reachable = await call<boolean>('account_ping').catch(() => false)
-    this.checked = true
+    await this.ping()
     // Фон Rust (синк, «сейчас играет») узнал, что сессии больше нет или аккаунт заблокирован: выходим сразу.
     void listen<string>('account-ended', (ev) => this.ended(ev.payload))
     if (this.signedIn && this.reachable) {
@@ -140,8 +148,24 @@ class Account {
   }
 
   /** Перепроверить сервер (кнопка «Повторить» на плашке, смена офлайн-режима). */
-  async ping() {
-    this.reachable = await call<boolean>('account_ping').catch(() => false)
+  async ping(diagnostic = false) {
+    const id = ++this.probeId
+    this.pinging = true
+    let ok = false
+    let issue = ''
+    if (diagnostic) {
+      issue = (await sonarProbe()) ?? ''
+      ok = !issue
+    } else {
+      try { ok = await call<boolean>('account_ping') } catch (e) { issue = sonarFailureKey(e) }
+    }
+    if (id !== this.probeId) return
+    this.pinging = false
+    this.probeIssue = issue
+    this.reachable = ok
+    this.checked = true
+    // Do not hold up local sign-in/startup while diagnosing an actual failed transport.
+    if (!diagnostic && issue === SONAR_TRANSPORT && !offline.on) void this.ping(true)
   }
 
   /** Сессии больше нет: отозвана на другом устройстве (`signed_out`) или аккаунт заблокирован — показываем вход. */

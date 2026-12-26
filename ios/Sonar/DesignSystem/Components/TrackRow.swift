@@ -219,6 +219,7 @@ struct TrackTitle: View {
                         .foregroundStyle(Theme.background)
                         .frame(width: 13, height: 13)
                         .background(Theme.textSecondary, in: RoundedRectangle(cornerRadius: 3))
+                        .accessibilityLabel(t("Нецензурная лексика"))
                 }
                 Text(track.artist)
                     .sonarFont(.small)

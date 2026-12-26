@@ -7,7 +7,7 @@
 
 ## 0. Как работать
 
-1. Прочитай `CLAUDE.md`, этот файл, `docs/PLATFORMS.md`, `docs/IOS_COMPACT.md`, `docs/API.md`, `docs/SETTINGS.md`.
+1. Прочитай `AGENTS.md`, этот файл, `docs/PLATFORMS.md`, `docs/IOS_COMPACT.md`, `docs/API.md`, `docs/SETTINGS.md`.
 2. Навыки — `.claude/skills/`: `spec-driven-development`, `incremental-implementation`, `test-driven-development`,
    `source-driven-development` (Media3, Compose — по документации, со ссылками), `frontend-ui-engineering`,
    `antislop-layoutmobile`, `ux-audit`, `security-and-hardening` (вход, токены).
@@ -16,7 +16,7 @@
 4. Каждый этап — коммит в `main` (по-русски, от Folzy, без следов агента), CI `android.yml` зелёный.
 5. Строки — те же ключи-русские строки, что на iOS и ПК, на пять языков (генератор — как `ios/scripts/gen-i18n.mjs`).
 
-## 1. Стек (решает агент, владелец не выбирает — `CLAUDE.md`)
+## 1. Стек (решает агент, владелец не выбирает — `AGENTS.md`)
 
 | Что | Чем | Почему |
 |---|---|---|

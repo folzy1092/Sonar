@@ -1,0 +1,63 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<main id="screen" style="height:100vh;overflow:auto;padding:16px"></main><div id="dialog"></div><div id="toast"></div>
+<script type="module">
+import { mount, unmount } from 'svelte'
+import { mockIPC } from '@tauri-apps/api/mocks'
+import '/src/app.css'
+const rows=Array.from({length:30},(_,i)=>({ref:'sc:'+(i+1),title:'Трек '+(i+1),artist:'Исполнитель',artists:[],album:null,cover_url:null,duration_ms:90000,available:true,url:null,explicit:false}))
+const calls=[]
+const stores=new Map()
+let scope=0, seq=0, pause=false, pending=null
+const accountRows=()=>{ if(!stores.has(scope)) stores.set(scope,[{id:'pl_unrelated_'+scope,name:'Мой список',source_ref:null,tracks:[],track_count:0,owner:null,collaborators:[],covers:[],duration_ms:0,hidden:false,created_at:0,updated_at:0}]); return stores.get(scope) }
+const key=(shelf,refs)=>JSON.stringify([shelf,[...new Set(refs)]])
+let pcopy=(p)=>structuredClone(p)
+const linked=(shelf,refs)=>accountRows().find(p=>p.source_ref===key(shelf,refs))??null
+mockIPC((cmd,args)=>{
+  if(cmd==='recommendation_state') return {scopeToken:'scope-'+scope,playlist:pcopy(linked(args.shelf,args.refs))}
+  if(cmd==='save_recommendation'){
+    calls.push({cmd,scope:args.scopeToken,refs:args.tracks.map(t=>t.ref)})
+    const apply=()=>{
+      if(args.scopeToken!=='scope-'+scope) throw new Error('profile_stale')
+      const refs=args.tracks.map(t=>t.ref), old=linked(args.shelf,refs)
+      if(old) return pcopy(old)
+      const p={id:'pl_'+(++seq),name:args.name,source_ref:key(args.shelf,refs),tracks:args.tracks,track_count:refs.length,owner:null,collaborators:[],covers:[],duration_ms:2700000,hidden:false,created_at:seq,updated_at:seq}
+      accountRows().push(p);return pcopy(p)
+    }
+    if(pause) return new Promise((resolve,reject)=>pending=()=>{pending=null;try{resolve(apply())}catch(e){reject(e)}})
+    return apply()
+  }
+  if(cmd==='remove_recommendation'){
+    calls.push({cmd,scope:args.scopeToken,id:args.id})
+    if(args.scopeToken!=='scope-'+scope || linked(args.shelf,args.refs)?.id!==args.id) throw new Error('profile_stale')
+    const list=accountRows(), i=list.findIndex(p=>p.id===args.id)
+    if(i<0) throw new Error('missing'); list.splice(i,1); return null
+  }
+  if(cmd==='playlists') return pcopy(accountRows())
+  if(cmd==='all_settings') return {'general.language':'ru','appearance.classic_switched':true,'tabs.sonar_switched':true,'tabs.titlebar_switched':true}
+  if(cmd==='liked_refs') return []
+  return null
+},{shouldMockEvents:true})
+const { settings }=await import('/src/lib/settings.svelte.ts')
+const { library }=await import('/src/lib/library.svelte.ts')
+const { router }=await import('/src/app/router.svelte.ts')
+const { mixes }=await import('/src/pages/mixes.svelte.ts')
+const { home }=await import('/src/pages/home-data.svelte.ts')
+const { invalidateImportScope }=await import('/src/lib/import-scope.ts')
+const { default: MixPage }=await import('/src/pages/MixPage.svelte')
+const { default: ConfirmDialog }=await import('/src/app/ConfirmDialog.svelte')
+const { default: Toast }=await import('/src/app/Toast.svelte')
+await settings.load()
+settings.set('general.language','ru')
+home.load=async()=>{}
+mixes.load=async()=>{}
+mixes.newTracks=rows
+library.playlists=pcopy(accountRows())
+router.go('mix','new')
+let page=mount(MixPage,{target:document.querySelector('#screen')})
+mount(ConfirmDialog,{target:document.querySelector('#dialog')})
+mount(Toast,{target:document.querySelector('#toast')})
+window.fixture={calls, count:()=>accountRows().length, ids:()=>accountRows().map(p=>p.id), saved:()=>pcopy(linked('discoveries',mixes.newTracks.map(t=>t.ref))), paused:()=>!!pending,
+  pause:on=>pause=on, resolve:()=>pending?.(), scope:()=>scope, switchScope:()=>{scope++;invalidateImportScope();library.playlists=pcopy(accountRows())},
+  setSnapshot:n=>{mixes.newTracks=n===0?rows:[...rows.slice(0,29),{...rows[29],ref:'sc:999'}]},
+  reopen:async()=>{await unmount(page);router.go('home');router.go('mix','new');page=mount(MixPage,{target:document.querySelector('#screen')})}}
+</script>

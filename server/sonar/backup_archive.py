@@ -283,11 +283,12 @@ def _fsync_directory(directory: Path) -> None:
         os.close(descriptor)
 
 
-def create_archive(db_path: Path, data_dir: Path, output: Path, recipients: tuple[str, ...]) -> BackupMetadata:
-    """Создаёт новый проверенный локальный шифротекст. Снимок и ZIP остаются в приватной временной папке."""
+def create_archive(db_path: Path, data_dir: Path, output: Path, recipients: tuple[str, ...],
+                   *, encrypted: bool = True) -> BackupMetadata:
+    """Create a private snapshot; only an explicit opt-out permits a plain ZIP."""
     started = time.monotonic()
     created = time.time_ns() // 1_000_000
-    if not recipients or len(recipients) > 16 or any(RECIPIENT.fullmatch(r) is None for r in recipients):
+    if encrypted and (not recipients or len(recipients) > 16 or any(RECIPIENT.fullmatch(r) is None for r in recipients)):
         raise BackupError("invalid_recipients")
     if output.exists() or output.is_symlink():
         raise BackupError("output_exists")
@@ -296,13 +297,20 @@ def create_archive(db_path: Path, data_dir: Path, output: Path, recipients: tupl
             stage = Path(work)
             counts = _pack(stage, db_path, data_dir, created)
             with TemporaryDirectory(prefix=".backup-publish-", dir=output.parent) as pending:
-                safe = Path(pending) / "backup.age"
+                safe = Path(pending) / ("backup.age" if encrypted else "backup.zip")
                 args = [flag for recipient in recipients for flag in ("-r", recipient)]
                 archive = stage / "archive.zip"
                 if shutil.disk_usage(output.parent).free < archive.stat().st_size:
                     raise BackupError("no_space")
-                _age([*args, str(archive.absolute())], "encrypt_failed", safe)
-                encrypted = _file_metadata(safe, MAX_ARCHIVE_BYTES)
+                if encrypted:
+                    _age([*args, str(archive.absolute())], "encrypt_failed", safe)
+                else:
+                    with archive.open("rb") as source, safe.open("xb") as target:
+                        os.fchmod(target.fileno(), 0o600)
+                        _copy_and_hash(source, target, MAX_ARCHIVE_BYTES)
+                        target.flush()
+                        os.fsync(target.fileno())
+                archive_meta = _file_metadata(safe, MAX_ARCHIVE_BYTES)
                 os.link(safe, output)
                 _fsync_directory(output.parent)
     except FileExistsError:
@@ -315,7 +323,7 @@ def create_archive(db_path: Path, data_dir: Path, output: Path, recipients: tupl
     except OSError as error:
         raise BackupError(_error_code(error)) from None
     return BackupMetadata(created, time.monotonic() - started, counts, counts["support_files"],
-                          int(encrypted["size"]), str(encrypted["sha256"]))
+                          int(archive_meta["size"]), str(archive_meta["sha256"]))
 
 
 def _zip_entries(archive: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
@@ -487,7 +495,7 @@ def _restore_workdir(parent: Path):
         yield stage
 
 
-def verify_restore(encrypted: Path, identity: Path, output: Path | None = None) -> BackupMetadata:
+def verify_restore(encrypted: Path, identity: Path | None = None, output: Path | None = None) -> BackupMetadata:
     """Проверяет и при необходимости восстанавливает в новый каталог. Не запускает приложение и не ходит в сеть."""
     started = time.monotonic()
     if output is not None and (output.exists() or output.is_symlink()):
@@ -495,15 +503,29 @@ def verify_restore(encrypted: Path, identity: Path, output: Path | None = None) 
     try:
         parent = output.parent if output is not None else Path(gettempdir())
         with _restore_workdir(parent) as stage:
-            key = stage / "identity"
-            fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(_read_identities(identity))
             zipped = stage / "backup.zip"
-            try:
-                encrypted_meta = _decrypt(encrypted, key, zipped)
-            finally:
-                key.unlink(missing_ok=True)
+            if identity is None:
+                if encrypted.suffix.lower() != ".zip":
+                    raise BackupError("identity_required")
+                with encrypted.open("rb") as source, zipped.open("xb") as target:
+                    before = os.fstat(source.fileno())
+                    if not stat.S_ISREG(before.st_mode):
+                        raise BackupError("invalid_archive")
+                    os.fchmod(target.fileno(), 0o600)
+                    encrypted_meta = _copy_and_hash(source, target, MAX_ARCHIVE_BYTES)
+                    after = os.fstat(source.fileno())
+                    if (before.st_size != after.st_size or before.st_ctime_ns != after.st_ctime_ns
+                            or before.st_mtime_ns != after.st_mtime_ns):
+                        raise BackupError("archive_changed")
+            else:
+                key = stage / "identity"
+                fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(_read_identities(identity))
+                try:
+                    encrypted_meta = _decrypt(encrypted, key, zipped)
+                finally:
+                    key.unlink(missing_ok=True)
             restore = stage / "data"
             restore.mkdir(mode=0o700)
             created, counts = _unpack(zipped, restore, output.absolute() if output is not None else None)
@@ -515,7 +537,10 @@ def verify_restore(encrypted: Path, identity: Path, output: Path | None = None) 
                 _fsync_directory(restore)
                 restore.rename(output)
                 _fsync_directory(output.parent)
-    except (sqlite3.Error, ValueError, TypeError, zipfile.BadZipFile, EOFError, RuntimeError, zlib.error):
+    except sqlite3.Error as error:
+        code = getattr(error, "sqlite_errorcode", 0) & 0xFF
+        raise BackupError("no_space" if code == sqlite3.SQLITE_FULL else "invalid_archive") from None
+    except (ValueError, TypeError, zipfile.BadZipFile, EOFError, RuntimeError, zlib.error):
         raise BackupError("invalid_archive") from None
     except OSError as error:
         raise BackupError(_error_code(error)) from None

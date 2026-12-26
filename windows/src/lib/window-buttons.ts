@@ -1,10 +1,6 @@
-// Кнопки окна (Интерфейс → Вид → Форма): «Авто» — как в системе, где запущен Sonar; exe собирается только
-// под Windows, но в браузере для проверки вёрстки на Mac «Авто» честно показывает кружки.
-
+// Windows application: legacy auto means Windows, unless the user explicitly chose macOS.
 export type WindowButtons = 'auto' | 'windows' | 'macos'
 
-/** Какие кнопки рисовать: настройка + строка платформы (`navigator.platform` / userAgent). */
-export function windowButtonsLook(setting: WindowButtons, platform: string): 'windows' | 'macos' {
-  if (setting !== 'auto') return setting
-  return /mac/i.test(platform) ? 'macos' : 'windows'
+export function windowButtonsLook(setting: WindowButtons, _platform?: string): 'windows' | 'macos' {
+  return setting === 'macos' ? 'macos' : 'windows'
 }

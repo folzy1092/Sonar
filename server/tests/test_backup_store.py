@@ -173,3 +173,151 @@ def test_cli_mark_verified_passes_restore_duration(tmp_path, monkeypatch, capsys
     assert backup_cli.main(["mark-verified", str(encrypted), "--identity", str(tmp_path / "id"),
                             "--remote", "backup:sonar"]) == 0
     assert saved == {"expected_sha256": "1" * 64, "duration_s": 3.456}
+
+
+def test_plain_and_encrypted_retention_are_independent(tmp_path):
+    store = FixtureStore()
+    old_encrypted = _archive(tmp_path, 120).name
+    old_plain = backup_name(START - timedelta(days=120), encrypted=False)
+    verified_plain = backup_name(START - timedelta(days=100), encrypted=False)
+    daily_names = [backup_name(START - timedelta(days=n), encrypted=False) for n in range(1, 7)]
+    weekly_names = [backup_name(START - timedelta(days=n), encrypted=False) for n in (10, 17, 24, 31)]
+    new = tmp_path / backup_name(START, encrypted=False)
+    new.write_bytes(b"fixture zip")
+    store.files.update({old_encrypted, old_encrypted + ".verified", old_plain,
+                        *daily_names, *weekly_names, verified_plain, verified_plain + ".verified"})
+    store.upload(new)
+    assert store.prune(uploaded_name=new.name) == [old_plain]
+    assert old_encrypted in store.files and old_encrypted + ".verified" in store.files
+    assert verified_plain in store.files
+
+
+@pytest.mark.parametrize(("stderr", "reason"), [
+    (b"didn't find section in config file (secret-path)", "invalid_config"),
+    (b"oauth error: invalid_grant secret-token", "auth"),
+    (b"HTTP status 401 token=secret", "auth"),
+    (b"Error 403: storageQuotaExceeded, secret", "quota"),
+    (b"403 Forbidden secret-folder", "permission"),
+    (b"mkdir: permission denied secret-folder", "permission"),
+    (b"dial tcp: lookup secret-host: no such host", "network"),
+    (b"i/o timeout secret-host", "timeout"),
+    (b"unrecognized secret diagnostics\xff", "unknown"),
+])
+def test_failure_reason_is_bounded_and_never_exposes_diagnostics(tmp_path, monkeypatch, stderr, reason):
+    store = BackupStore("backup:secret-folder")
+    local = _archive(tmp_path)
+
+    def fail(*args, **kwargs):
+        assert kwargs["stderr"] == subprocess.PIPE
+        raise subprocess.CalledProcessError(1, ["rclone", "secret-folder"], stderr=stderr)
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    with pytest.raises(BackupStoreError) as caught:
+        store.upload(local)
+    assert caught.value.reason == reason
+    assert caught.value.phase == "copyto"
+    assert caught.value.returncode == 1
+    assert "код выхода rclone: 1" in caught.value.diagnostic
+    assert "secret" not in caught.value.diagnostic + str(caught.value)
+    assert caught.value.__suppress_context__
+    assert store._uploaded is None
+
+
+@pytest.mark.parametrize(("exception", "reason"), [
+    (FileNotFoundError("secret executable"), "rclone_missing"),
+    (PermissionError("secret executable"), "rclone_unavailable"),
+    (subprocess.TimeoutExpired(["secret"], 1800, stderr=b"secret"), "timeout"),
+])
+def test_launch_failure_and_timeout_are_distinguished(tmp_path, monkeypatch, exception, reason):
+    store = BackupStore("backup:secret-folder")
+    local = _archive(tmp_path)
+
+    def fail(*args, **kwargs):
+        raise exception
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    with pytest.raises(BackupStoreError) as caught:
+        store.upload(local)
+    assert caught.value.reason == reason
+    assert "secret" not in caught.value.diagnostic + str(caught.value)
+    assert caught.value.returncode is None
+
+
+def test_invalid_config_has_pre_archive_phase():
+    with pytest.raises(BackupStoreError) as caught:
+        BackupStore("secret-invalid")
+    assert caught.value.reason == "invalid_config"
+    assert caught.value.phase == "config"
+    assert "secret" not in caught.value.diagnostic
+
+
+def test_local_store_refuses_symlink_and_public_directory(tmp_path):
+    from sonar.backup_store import LocalBackupStore
+    directory = tmp_path / "public"
+    directory.mkdir(mode=0o755)
+    directory.chmod(0o755)
+    with pytest.raises(BackupStoreError, match="Небезопасный"):
+        LocalBackupStore(directory)
+    directory.chmod(0o700)
+    link = tmp_path / "link"
+    link.symlink_to(directory, target_is_directory=True)
+    with pytest.raises(BackupStoreError, match="Небезопасный"):
+        LocalBackupStore(link)
+
+
+def test_local_store_retains_verified_and_never_overwrites(tmp_path):
+    from sonar.backup_store import LocalBackupStore
+    store = LocalBackupStore(tmp_path / "private")
+    recent, old, verified = (_archive(tmp_path, n) for n in (0, 100, 107))
+    for file in (old, verified):
+        store.upload(file)
+    store.mark_verified(verified, expected_sha256=hashlib.sha256(verified.read_bytes()).hexdigest())
+    store.upload(recent)
+    assert store.prune(uploaded_name=recent.name) == []  # weekly slots have room
+    old_bytes = (store.directory / recent.name).read_bytes()
+    recent.write_bytes(b"unexpected replacement")
+    with pytest.raises(BackupStoreError):
+        store.upload(recent)
+    assert (store.directory / recent.name).read_bytes() == old_bytes
+    with pytest.raises(BackupStoreError):
+        store.prune(uploaded_name=recent.name)
+    assert not list(store.directory.glob(".partial-*"))
+
+
+@pytest.mark.parametrize("corrupt", ["archive", "marker"])
+def test_local_retention_rechecks_latest_verified_before_deleting_older_copy(tmp_path, corrupt):
+    from sonar.backup_store import LocalBackupStore
+
+    store = LocalBackupStore(tmp_path / "private")
+
+    def upload(days, *, verified=False):
+        archive = tmp_path / backup_name(START - timedelta(days=days), encrypted=False)
+        archive.write_bytes(f"archive-{days}".encode())
+        store.upload(archive)
+        if verified:
+            store.mark_verified(archive, expected_sha256=hashlib.sha256(archive.read_bytes()).hexdigest())
+        return store.directory / archive.name
+
+    # Обе отмеченные копии вне обычных дневных и недельных слотов.
+    old = upload(107, verified=True)
+    newer = upload(100, verified=True)
+    for age in (31, 24, 17, 10, 6, 5, 4, 3, 2, 1):
+        upload(age)
+    latest = upload(0)
+    if corrupt == "archive":
+        newer.write_bytes(b"damaged-100")
+    else:
+        newer.with_suffix(".zip.verified").write_bytes(b"")
+    before = set(store.directory.iterdir())
+    with pytest.raises(BackupStoreError) as error:
+        store.prune(uploaded_name=latest.name)
+    assert error.value.phase == "hashsum"
+    assert store.last_verified_at is None
+    assert old.read_bytes() == b"archive-107"
+    assert set(store.directory.iterdir()) == before
+
+    # После проверки новой копии очистка снова доступна.
+    store.mark_verified(latest, expected_sha256=hashlib.sha256(latest.read_bytes()).hexdigest())
+    assert set(store.prune(uploaded_name=latest.name)) == {old.name, newer.name}
+    assert store.last_verified_at == START.timestamp()
+    assert latest.read_bytes() == b"archive-0"

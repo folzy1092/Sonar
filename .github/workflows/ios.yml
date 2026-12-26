@@ -84,6 +84,34 @@ jobs:
       - name: Xcode 16
         run: sudo xcode-select -s /Applications/Xcode_16.4.app || sudo xcode-select -s /Applications/Xcode_16.app
 
+      - name: Регрессии аудиоперехода
+        run: |
+          python3 scripts/test-dj-live-handoff.py
+          python3 scripts/test-blend-handoff.py
+          python3 scripts/test-offline-end.py
+          python3 scripts/test-retired-slot.py
+          python3 scripts/test-tap-source-contract.py
+          python3 scripts/test-flight-host.py
+          python3 scripts/test-pcm-flight.py
+          python3 scripts/test_analyze_playback.py
+          python3 scripts/test-track-haptics.py
+          python3 scripts/test-player-surfaces.py
+          python3 scripts/test-settings-pinned-headers.py
+          python3 scripts/test-next-footer.py
+          python3 scripts/test-output-rewrite-wiring.py
+          swiftc -swift-version 6 Sonar/Playback/SingleOutputPairPlan.swift scripts/test-output-rewrite-plan.swift -o "$RUNNER_TEMP/sonar-output-plan"
+          "$RUNNER_TEMP/sonar-output-plan"
+          python3 scripts/test-single-output-rate-source.py
+          python3 scripts/test-render-access-wiring.py
+          python3 scripts/test-render-cache-pins.py
+          python3 scripts/test-render-rolling-correction.py
+          swiftc -swift-version 6 -parse-as-library Sonar/Playback/PlaybackRenderAccess.swift scripts/test-render-access.swift -o "$RUNNER_TEMP/sonar-render-access"
+          "$RUNNER_TEMP/sonar-render-access"
+          swiftc -swift-version 6 -parse-as-library Sonar/Playback/SingleOutputRateTrajectory.swift scripts/test-single-output-rate-trajectory.swift -o "$RUNNER_TEMP/sonar-output-rate-trajectory"
+          "$RUNNER_TEMP/sonar-output-rate-trajectory"
+          swiftc -swift-version 6 Sonar/App/SingleOutputLabLaunch.swift scripts/test-output-rewrite-launch.swift -o "$RUNNER_TEMP/sonar-output-launch"
+          for a in 0 1; do for b in 0 1; do for c in 0 1; do for d in 0 1; do "$RUNNER_TEMP/sonar-output-launch" "$a" "$b" "$c" "$d"; done; done; done; done
+
       - name: XcodeGen
         run: |
           brew install xcodegen

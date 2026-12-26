@@ -50,7 +50,11 @@ enum CrashLog {
     static var pendingReport: CrashReport? { Journal.shared.pending }
 
     /// Журнал этого запуска целиком (последние 500 строк) со строкой устройства сверху — «Отправить журнал сведения».
-    static func sessionText() -> String { Journal.shared.sessionText() }
+    @MainActor static var capturePlaybackOnExport: (() -> Void)?
+    @MainActor static func sessionText() -> String {
+        capturePlaybackOnExport?() // same code path for Files and either send action; never initialise the player here
+        return Journal.shared.sessionText()
+    }
 
     /// Отчёт отправлен или закрыт — снять его.
     static func dismiss() { Journal.shared.dismiss() }
@@ -93,6 +97,45 @@ final class Journal: @unchecked Sendable {
     private let lock = NSLock()
     // поля ниже — только на `queue`
     private var ring: LogRing
+    private var playback = PlaybackTrace.Ring()
+    private var flights = PlaybackTrace.Flights()
+    private var compactFlights = PlaybackTrace.CompactFlights()
+    private var ignoreAttemptsThrough = 0
+    func trace(_ attempt: PlaybackTrace.Attempt, _ stage: StaticString, _ fields: [PlaybackTrace.Field] = []) {
+        let line = attempt.line(stage, fields: fields)
+        queue.async {
+            guard attempt.id > self.ignoreAttemptsThrough else { return }
+            self.playback.add(line)
+        }
+    }
+    func flight(_ attempt: PlaybackTrace.Attempt, phase: Int, marker: Int, rows header: [[PlaybackTrace.Field]],
+                compact: (@Sendable () -> String?)? = nil, details: (@Sendable () -> [[PlaybackTrace.Field]])? = nil) {
+        let now = ProcessInfo.processInfo.systemUptime, date = Date()
+        queue.async {
+            guard attempt.id > self.ignoreAttemptsThrough else { return }
+            let rows = header + (details?() ?? [])
+            var kept: [String] = [], bytes = 0
+            for fields in rows {
+                let line = attempt.line("output.flight", fields: fields, now: now, date: date)
+                guard bytes + line.utf8.count + 1 <= 5900 else { break }
+                kept.append(line); bytes += line.utf8.count + 1
+            }
+            if kept.count < rows.count {
+                kept.append(attempt.line("output.flight", fields: [.init("phase", phase), .init("marker", marker),
+                    .init("omitted", rows.count-kept.count)], now: now, date: date))
+            }
+            self.compactFlights.save(phase: phase, marker: marker, text: compact?())
+            self.flights.save(op: attempt.id, phase: phase, marker: marker, text: kept.joined(separator: "\n"))
+        }
+    }
+    func clearPlaybackTrace(through last: Int) {
+        queue.async {
+            self.ignoreAttemptsThrough = max(self.ignoreAttemptsThrough, last)
+            self.playback = PlaybackTrace.Ring()
+            self.flights = PlaybackTrace.Flights()
+            self.compactFlights = PlaybackTrace.CompactFlights()
+        }
+    }
     // At most one waiting write, even if the disk stalls.
     private var actions = ActionHistory()
     private var writePending = false
@@ -247,8 +290,15 @@ final class Journal: @unchecked Sendable {
             lock.lock()
             let snapshot = actions.text
             lock.unlock()
-            return [device?.line, ring.text, snapshot.isEmpty ? nil : "ACTIONS\n" + snapshot]
-                .compactMap { $0 }.joined(separator: "\n")
+            let header = device?.line ?? "Sonar"
+            let trace = playback.text
+            let flight = flights.text
+            let exact = compactFlights.text
+            let sections = [trace.isEmpty ? nil : "PLAYBACK (UTC)\n" + trace, flight.isEmpty ? nil : "PLAYBACK FLIGHTS (UTC)\n" + flight, exact.isEmpty ? nil : "PCM100 (relative ms; no acoustic output)\n" + exact, snapshot.isEmpty ? nil : "ACTIONS\n" + snapshot].compactMap { $0 }
+            let trailer = sections.isEmpty ? "" : "\n" + sections.joined(separator: "\n")
+            let budget = max(0, PlaybackTrace.exportBytes - header.utf8.count - trailer.utf8.count - 1)
+            let legacy = ReportServer.tail(LogMask.forExport(ring.text), max: budget)
+            return header + "\n" + legacy + trailer
         }
     }
 

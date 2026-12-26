@@ -52,6 +52,7 @@ struct SettingsProfile: Equatable, Sendable {
     private static let wirePrefix = "v1.ios."
 
     let values: [Field: String]
+    private(set) var local: [String: SettingValue]?
 
     private init(values: [Field: String]) { self.values = values }
 
@@ -77,6 +78,11 @@ struct SettingsProfile: Equatable, Sendable {
     }
 
     init?(file: Data) {
+        if let local = SettingsFileV2.decode(file) {
+            self.init(values: [:])
+            self.local = local
+            return
+        }
         guard file.count <= Self.maxBytes + 2 else { return nil }
         var content = file[...]
         if content.last == 10 {
@@ -106,7 +112,7 @@ struct SettingsProfile: Equatable, Sendable {
     var link: String { Self.webPrefix + raw }
     var fileData: Data { Data((raw + "\n").utf8) }
     var updates: [String: SettingValue] {
-        Dictionary(uniqueKeysWithValues: values.map { ($0.key.key, $0.key.value($0.value)) })
+        local ?? Dictionary(uniqueKeysWithValues: values.map { ($0.key.key, $0.key.value($0.value)) })
     }
 
     static func readLocal(from url: URL) throws -> Self {
@@ -124,7 +130,7 @@ struct SettingsProfile: Equatable, Sendable {
         defer { try? file.close() }
         // Read one byte beyond the limit; never decode an allowed-looking prefix of a larger file.
         var data = Data()
-        let limit = maxBytes + 3
+        let limit = SettingsFileV2.limit + 1
         while data.count < limit, let next = try file.read(upToCount: limit - data.count), !next.isEmpty {
             data.append(next)
         }

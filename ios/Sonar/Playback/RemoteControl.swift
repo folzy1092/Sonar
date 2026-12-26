@@ -335,7 +335,7 @@ final class RemoteControl {
         codeError = nil
         // на ПК ещё ничего не играло — состояние не придёт, показываем пустой плеер ПК
         if state == nil { state = RemoteState(track: nil, device: .init(id: pc.id, name: pc.name, kind: "pc")) }
-        if PlaybackEngine.shared.isPlaying { PlaybackEngine.shared.pause() }
+        PlaybackEngine.shared.suspendForRemoteControl()
     }
 
     /// Ответ `error`: до входа — код или ключ не подошли, после — команда не выполнилась.

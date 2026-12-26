@@ -18,6 +18,7 @@ struct PlaylistScreen: View {
     }
 
     let source: Source
+    var originScope: RemoteLibraryScope? = nil
     @Environment(PlaybackEngine.self) private var engine
     @Environment(LibraryStore.self) private var library
     @Environment(ChromeState.self) private var chrome
@@ -26,6 +27,9 @@ struct PlaylistScreen: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var loaded: [Track] = []
+    @State private var loadedRemoteScope: RemoteLibraryScope?
+    @State private var remoteLoadID = UUID()
+    @State private var remoteInvalidated = false
     @State private var loading = false
     @State private var failed: String?
     @State private var searching = false
@@ -52,6 +56,19 @@ struct PlaylistScreen: View {
     @State private var renaming = false
     @State private var nameDraft = ""
     @State private var confirmDelete = false
+    private struct RecoAction: Equatable {
+        let origin: String
+        let scope: String
+        let linkedID: String?
+    }
+    private struct RecoDelete {
+        let id: String
+        let origin: String
+        let scope: String
+        let name: String
+    }
+    @State private var recoOwner: String?
+    @State private var recoDelete: RecoDelete?
     /// «Скачать всё» больше 50 треков или 1 ГБ — сначала спросить (`docs/OFFLINE.md` §8.2).
     @State private var batch: DownloadPlan.Batch?
     @State private var addAllToPlaylist = false
@@ -108,7 +125,7 @@ struct PlaylistScreen: View {
         case .liked: library.liked
         case .downloaded: downloads.downloaded
         case .recent: PlayHistory.shared.recent
-        case .service: loaded
+        case .service: validRemoteRoute && loadedRemoteScope?.isCurrent() == true ? loaded : []
         case .sonar: own?.tracks ?? []
         case .mix(.forYou): HomeFeed.shared.forYou
         case .mix(.discoveries): HomeFeed.shared.discoveries
@@ -157,7 +174,23 @@ struct PlaylistScreen: View {
 
     // MARK: - Вид
 
+    private var validRemoteRoute: Bool {
+        if case .service = source { return !remoteInvalidated && originScope?.isCurrent() == true }
+        return true
+    }
+
     var body: some View {
+        if validRemoteRoute {
+            page
+        } else {
+            // Do not render the former account's title, cover, tracks, sheets or menus.
+            Color.clear
+                .pageBackground()
+                .task { dismiss() }
+        }
+    }
+
+    private var page: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 artwork
@@ -218,7 +251,9 @@ struct PlaylistScreen: View {
         .animation(Motion.spring, value: editing)
         .animation(Motion.spring, value: searching)
         .animation(Motion.spring, value: tracks.count)
-        .task(id: source) { await load() }
+        .task(id: source) { recoOwner = RemoteLibraryScope.ownerKey; await load() }
+        .onChange(of: RemoteLibraryScope.ownerKey) { _, _ in invalidateRemotePage() }
+        .onReceive(NotificationCenter.default.publisher(for: .servicesChanged)) { _ in invalidateRemotePage() }
         .task(id: glowCovers) { await loadLikedGlow() }
         .onChange(of: own == nil) { _, gone in
             // свой плейлист удалили (здесь или синком) — назад
@@ -262,6 +297,18 @@ struct PlaylistScreen: View {
         } message: {
             Text(t("Треки останутся в Любимых и сервисах — удалится только список"))
         }
+        .alert(t("Удалить плейлист?"),
+               isPresented: Binding(get: { recoDelete != nil }, set: { if !$0 { recoDelete = nil } }),
+               presenting: recoDelete) { target in
+            Button(t("Отмена"), role: .cancel) {}
+            Button(t("Удалить"), role: .destructive) {
+                guard target.scope == RemoteLibraryScope.ownerKey, target.origin == recoSource,
+                      store.removeRecommendation(id: target.id, source: target.origin, me: AccountStore.shared.user?.username) else { return }
+                router.say(t("Плейлист «{name}» удалён", ["name": target.name]))
+            }
+        } message: { _ in
+            Text(t("Треки останутся в Любимых и сервисах — удалится только список"))
+        }
         .onDisappear {
             if let menuID { playlistMenu.close(id: menuID) }
             if editing { finishEditing(apply: false) }
@@ -293,7 +340,11 @@ struct PlaylistScreen: View {
             .presentationBackground(Theme.background)
         }
         .sheet(isPresented: $addAllToPlaylist) {
-            AddToPlaylistSheet(tracks: tracks) { message in
+            let scope = loadedRemoteScope
+            AddToPlaylistSheet(tracks: tracks, stillCurrent: {
+                if case .service = source { return scope?.isCurrent() == true }
+                return true
+            }) { message in
                 addAllToPlaylist = false
                 router.say(message)
             }
@@ -504,8 +555,8 @@ struct PlaylistScreen: View {
     private var listenButton: some View {
         ListenCapsuleButton(playing: listen.showsPause, minWidth: ListenCapsuleMetrics.minimumWidth) {
             switch listen {
-            case .pause: engine.pause()
-            case .resume: engine.resume()
+            case .pause: engine.userPause()
+            case .resume: engine.userResume()
             case .start: play(shuffle: false)
             }
         }
@@ -523,11 +574,12 @@ struct PlaylistScreen: View {
         // «В медиатеку» и «Поделиться» — рядом со «Слушать» (просьба владельца 2026-11-30)
         if canSaveMine {
             // ⊕ — одна кнопка «в свои» везде (COMMUNITY Э10); у своего плейлиста — новая копия
-            CircleButton(icon: .addCircle, label: isOwnList ? t("Сделать копию") : t("В мои плейлисты")) {
-                saveMine()
+            let shownAction = recoAction
+            CircleButton(icon: mineIcon, label: mineLabel) {
+                saveMine(expectedReco: shownAction)
                 Haptics.select()
             }
-            .disabled(tracks.isEmpty)
+            .disabled(tracks.isEmpty || (isRecommendation && recoSource == nil))
             .transition(.scale.combined(with: .opacity))
         }
         if !tracks.isEmpty {
@@ -556,18 +608,72 @@ struct PlaylistScreen: View {
         return false
     }
 
+    private var isRecommendation: Bool {
+        if case .mix = source { return true }
+        return false
+    }
+
+    private var recoSource: String? {
+        guard case let .mix(mix) = source, recoOwner == RemoteLibraryScope.ownerKey else { return nil }
+        let shelf: String = switch mix {
+        case .forYou: "for-you"
+        case .discoveries: "discoveries"
+        case .capsule: "capsule"
+        }
+        return PlaylistCopy.recommendationSource(shelf: shelf, refs: allTracks.map(\.ref))
+    }
+
+    private var savedReco: SonarPlaylist? {
+        recoSource.flatMap { store.recommendationPlaylist(source: $0, me: AccountStore.shared.user?.username) }
+    }
+
+    private var recoAction: RecoAction? {
+        guard let origin = recoSource else { return nil }
+        return RecoAction(origin: origin, scope: RemoteLibraryScope.ownerKey, linkedID: savedReco?.id)
+    }
+
+    private var mineIcon: IconName { savedReco == nil ? .addCircle : .minusCircle }
+    private var mineLabel: String {
+        if savedReco != nil { return t("Убрать из моих плейлистов") }
+        return isOwnList ? t("Сделать копию") : t("В мои плейлисты")
+    }
+
     /// «В мои плейлисты» (COMMUNITY Э10): копия без подтверждения, тост с «Открыть». Сервис — с памятью источника
-    /// (второй раз — «Уже в твоих плейлистах» с «Ещё копия»); подборка, «Недавнее», свой — всегда новая копия.
+    /// (второй раз — «Уже в твоих плейлистах» с «Ещё копия»); подборка — переключатель связанного снимка,
+    /// «Недавнее» и свой — намеренная новая копия.
     /// Копируется весь список (`allTracks`), не только то, что видно в офлайне, — как на ПК и в Медиатеке.
-    private func saveMine() {
+    private func saveMine(expectedReco: RecoAction? = nil) {
         // быстрый двойной тап — одна копия (вызов синхронный, второй тап приходит в тот же миг)
         guard Date().timeIntervalSince(lastSave) > 1 else { return }
         lastSave = Date()
         let open: (String) -> Void = { id in router.push(.sonarPlaylist(id: id), on: chrome.tab, chrome: chrome) }
         switch source {
         case let .service(playlist):
-            SaveToMine.save(name: playlist.title, tracks: allTracks, source: playlist.ref, router: router, open: open)
-        case .mix, .recent:
+            guard let scope = loadedRemoteScope, scope.isCurrent() else { return }
+            SaveToMine.save(name: playlist.title, tracks: allTracks, source: playlist.ref, router: router,
+                            stillCurrent: { scope.isCurrent() }, open: open)
+        case .mix:
+            // The menu may still display an old snapshot or the old add/remove action.
+            guard let expectedReco, expectedReco == recoAction, recoDelete == nil else { return }
+            let origin = expectedReco.origin
+            if let existing = savedReco {
+                recoDelete = RecoDelete(id: existing.id, origin: origin, scope: RemoteLibraryScope.ownerKey, name: existing.name)
+                return
+            }
+            let name = PlaylistCopy.copyName(t(title), taken: store.playlists.map(\.name), word: t("копия"))
+            guard let id = store.saveRecommendation(name: name, tracks: allTracks, source: origin,
+                                                    me: AccountStore.shared.user?.username) else {
+                router.say(t("Не удалось сохранить плейлист"))
+                return
+            }
+            let scope = RemoteLibraryScope.ownerKey
+            router.say(t("Сохранено в мои плейлисты"), seconds: SaveToMine.toastSeconds, actions: [
+                Router.ToastAction(label: t("Открыть")) {
+                    guard scope == RemoteLibraryScope.ownerKey else { return }
+                    open(id)
+                },
+            ])
+        case .recent:
             SaveToMine.save(name: t(title), tracks: allTracks, router: router, open: open)
         case .sonar:
             // своё название не переводим: плейлист «Очередь» не должен стать «Queue (copy)»
@@ -630,7 +736,7 @@ struct PlaylistScreen: View {
 
     private var emptyText: String {
         switch source {
-        case .liked: "Нажми ♥ у трека — он появится здесь"
+        case .liked: t("Добавь трек в Любимые, и он появится здесь")
         case .downloaded: "Скачанные треки играют без интернета. Скачать — в меню трека или плейлиста"
         case .recent: "Здесь будут треки, которые ты слушал"
         case .service: offline.isOn ? t("Плейлисты сервисов открываются только с сетью.") : "В плейлисте пусто"
@@ -892,6 +998,7 @@ struct PlaylistScreen: View {
     private var menuRows: [PlaylistSheet.Row] {
         var rows: [PlaylistSheet.Row] = []
         let list = tracks
+        let remoteScope = loadedRemoteScope
         if !list.isEmpty {
             rows.append(.init(icon: .next, title: t("Следующими"), subtitle: t("Сыграют после текущего")) {
                 // каждый встаёт сразу за текущим — идём с конца, чтобы порядок сохранился
@@ -904,6 +1011,7 @@ struct PlaylistScreen: View {
             })
             if source != .liked {
                 rows.append(.init(icon: .heart, title: t("Лайкнуть все треки"), subtitle: t("Все — в Любимые")) {
+                    if case .service = source, remoteScope?.isCurrent() != true { return }
                     let missing = list.filter { !library.isLiked($0) }
                     guard !missing.isEmpty else {
                         router.say(t("Все треки уже в Любимых"))
@@ -915,6 +1023,7 @@ struct PlaylistScreen: View {
                 })
             }
             rows.append(.init(icon: .listCheck, title: t("Добавить в плейлист"), subtitle: t("Все треки списка")) {
+                if case .service = source, remoteScope?.isCurrent() != true { return }
                 addAllToPlaylist = true
             })
             if list.count >= 2 {
@@ -972,9 +1081,12 @@ struct PlaylistScreen: View {
                 confirmClearDownloads = true
             })
         }
-        if canSaveMine, !list.isEmpty {
-            rows.append(.init(icon: .addCircle, title: isOwnList ? t("Сделать копию") : t("В мои плейлисты"),
-                              subtitle: t("Свой плейлист из этих треков")) { saveMine() })
+        if canSaveMine, !list.isEmpty, !isRecommendation || recoSource != nil {
+            let shownAction = recoAction
+            rows.append(.init(icon: mineIcon, title: mineLabel,
+                              subtitle: savedReco == nil ? t("Свой плейлист из этих треков") : nil) {
+                saveMine(expectedReco: shownAction)
+            })
         }
         switch source {
         case let .sonar(id):
@@ -1019,10 +1131,17 @@ struct PlaylistScreen: View {
     private func refresh() async {
         switch source {
         case let .service(playlist):
+            guard validRemoteRoute else { return }
             do {
+                guard let scope = originScope, scope.isCurrent(),
+                      loadedRemoteScope == nil || loadedRemoteScope == scope else { return }
+                let request = UUID()
+                remoteLoadID = request
                 let fresh = try await HTTP.$fresh.withValue(true) { try await MusicCore.shared.playlist(playlist.ref).tracks }
+                guard scope.isCurrent(), remoteLoadID == request, !Task.isCancelled else { return }
                 withAnimation(Motion.spring) {
                     loaded = fresh
+                    loadedRemoteScope = scope
                     failed = nil
                 }
             } catch {
@@ -1037,16 +1156,35 @@ struct PlaylistScreen: View {
         }
     }
 
+    private func invalidateRemotePage() {
+        guard case .service = source else { return }
+        remoteLoadID = UUID()
+        remoteInvalidated = true
+        loadedRemoteScope = nil
+        loaded = []
+        loading = false
+        addAllToPlaylist = false
+        // The route may now refer to the prior account's private list; require reopening it.
+        failed = t("Не удалось обновить")
+    }
+
     private func load() async {
         // Перенесённые любимые без обложек и длины — добить лениво, текущий трек первым
         if source == .liked { TrackBackfiller.shared.fillLiked(first: engine.current?.ref) }
-        guard case let .service(playlist) = source, !offline.isOn else { return }
+        guard case let .service(playlist) = source, !offline.isOn, validRemoteRoute else { return }
+        guard let scope = originScope, scope.isCurrent() else { return }
+        let request = UUID()
+        remoteLoadID = request
         loading = true
-        defer { loading = false }
+        defer { if remoteLoadID == request { loading = false } }
         do {
-            loaded = try await MusicCore.shared.playlist(playlist.ref).tracks
+            let fresh = try await MusicCore.shared.playlist(playlist.ref).tracks
+            guard scope.isCurrent(), remoteLoadID == request, !Task.isCancelled else { return }
+            loaded = fresh
+            loadedRemoteScope = scope
             failed = nil
         } catch {
+            guard scope.isCurrent(), remoteLoadID == request, !Task.isCancelled else { return }
             failed = ServiceErrorText.text(error, service: Service(ref: playlist.ref), subject: .list)
         }
     }

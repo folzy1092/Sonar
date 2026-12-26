@@ -312,6 +312,9 @@ class BlendController(internal val host: BlendHost) {
 
     fun failedFor(a: String, b: String): Boolean = failed == "$a>$b" || noPlan?.pair == "$a>$b"
 
+    /** A timing decision, not a decoder/output failure: only this means “no suitable moment”. */
+    internal fun noMomentFor(a: String, b: String) = noPlan?.pair == "$a>$b"
+
     internal fun failedOutputFor(a: String, b: String) = failedOutput == "$a>$b"
 
     internal fun clearOutputFallback() {
@@ -356,7 +359,7 @@ class BlendController(internal val host: BlendHost) {
             choosePair(null)
             noPlan = NoPlan(pairKey, key, settings)
             onFallback?.invoke(stat(null, anA, anB))
-            return true
+            return false // no DJ plan owns this tick: let the ordinary crossfade start now
         }
         choosePair(Pairing(c.a, b, c.deckA, anA, anB, key, settings, c.rateA, soundB, plan, fixedTempo = fixedRate != null))
         phase = BlendPhase.PLANNED

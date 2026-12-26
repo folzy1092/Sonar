@@ -68,4 +68,68 @@ class SettingsProfileTest {
         assertTrue(SettingsProfileInbox.take(SettingsProfileInbox.preview.value!!) { writes++ })
         assertEquals(1, writes)
     }
+    @Test fun fullFileReviewApplyRestartAndManualEdit() {
+        val disk = mutableMapOf<String, String>()
+        fun open() = ProfileLayer(disk::get) { key, raw -> if (raw == null) disk.remove(key) else disk[key] = raw }
+        val presets = com.folzy.sonar.features.player.EqualizerUserPresets.encode(
+            listOf(com.folzy.sonar.playback.fx.EqMath.Preset("Бас", List(12) { 2.0 })))
+        val data = SettingsFileV2.defaults + mapOf("audio.eq_presets" to presets, "player.surface_material" to "glass", "player.surface_opacity" to 37,
+            "audio.eq" to "-3,2,1,-1,0,1,-1,-4,-2,3,0,0", "audio.eq_enabled" to false, "wave.discovery" to "high")
+        val raw = SettingsFileV2.encode(data)
+        assertTrue(raw.contains("Бас"))
+        assertNull(SettingsFileV2.decode(raw.replace("Бас", "file:///name")))
+        val bytes = SettingsFileV2.fileBytes(raw)
+        assertEquals(raw, bytes.decodeToString())
+        val file = requireNotNull(SettingsProfile.readFile(bytes.inputStream()))
+        val layer = open().apply { select("first") }
+        fun preview(): SettingsProfileInbox.Preview {
+            assertTrue(SettingsProfileInbox.offer(SettingsProfileInbox.begin(), file))
+            return requireNotNull(SettingsProfileInbox.preview.value)
+        }
+        assertTrue(SettingsProfileInbox.take(preview()))
+        assertTrue(disk.isEmpty())
+        val confirmed = preview()
+        assertTrue(SettingsProfileInbox.take(confirmed) { layer.replace(SettingsFileV2.parseValues(confirmed.values)) })
+        assertFalse(SettingsProfileInbox.take(confirmed))
+        val restored = open().apply { select("first") }
+        assertEquals(data, restored.values.value)
+        assertEquals(raw, SettingsFileV2.encode(restored.values.value))
+        restored.select("second")
+        assertTrue(restored.values.value.isEmpty())
+        restored.select("first")
+        restored.drop("player.surface_opacity")
+        assertEquals(data - "player.surface_opacity", restored.values.value)
+        restored.replace(emptyMap())
+        assertTrue(disk.isEmpty())
+    }
+
+    @Test fun punctuationInPresetNamesSurvivesFileAndCancelledPreview() {
+        val presets = com.folzy.sonar.features.player.EqualizerUserPresets.encode(
+            listOf("Вечер, ]", "Бас \"[, }\"").map { com.folzy.sonar.playback.fx.EqMath.Preset(it, List(12) { 2.0 }) })
+        val data = mapOf("audio.eq_presets" to presets, "player.surface_opacity" to 37)
+        val raw = SettingsFileV2.encode(data)
+        val file = requireNotNull(SettingsProfile.readFile(raw.byteInputStream()))
+        assertEquals(data, SettingsFileV2.parseValues(file))
+        for (bad in listOf("file:///name", "user@site", "\\uD800", "\\u0000", "x".repeat(25))) {
+            assertNull(SettingsProfile.readFile(raw.replace("Вечер, ]", bad).byteInputStream()))
+        }
+        assertNull(SettingsFileV2.decode("[".repeat(1000) + raw + "]".repeat(1000)))
+        assertTrue(SettingsProfileInbox.offer(SettingsProfileInbox.begin(), file))
+        val shown = requireNotNull(SettingsProfileInbox.preview.value)
+        assertTrue(SettingsProfileInbox.take(shown))
+        assertFalse(SettingsProfileInbox.take(shown) { fail("Отменённый профиль применён") })
+    }
+
+    @Test fun invalidV2RejectsAllFields() {
+        val prefix = """["sonarprefs",2,"android",[["player.surface_opacity",35],"""
+        for (entry in listOf("""["account","x"]""", """["player.surface_opacity",65]""",
+            """["player.pitch",+2]""", """["player.pitch",01]""", """["audio.eq_enabled",TRUE]""",
+            """["audio.eq",[1]]""", """["audio.eq_enabled","true"]""", """["player.pitch",13]""",
+            """["player.surface_material",{}]""", """["audio.eq_enabled",1]""")) {
+            assertNull(SettingsProfile.readFile((prefix + entry + "]]").byteInputStream()))
+        }
+        val good = SettingsFileV2.encode(SettingsFileV2.defaults)
+        for (bad in listOf("\uFEFF" + good, good.replace("android", "ios"), good + " ".repeat(65536)))
+            assertNull(SettingsProfile.readFile(bad.byteInputStream()))
+    }
 }

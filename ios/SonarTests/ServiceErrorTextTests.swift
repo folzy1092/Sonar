@@ -30,8 +30,8 @@ final class ServiceErrorTextTests: XCTestCase {
             ("503", ServiceError.http("YouTube Music", 503), .youtube, .track, "YouTube Music: Сервис недоступен (HTTP 503)"),
             ("500", ServiceError.http("SoundCloud", 500), .soundcloud, .list, "SoundCloud: Сервис недоступен (HTTP 500)"),
             ("другой код", ServiceError.http("Яндекс Музыка", 418), .yandex, .track, "Яндекс Музыка: Ошибка: HTTP 418"),
-            ("нет сети", URLError(.notConnectedToInternet), .soundcloud, .track, "SoundCloud: Нет сети"),
-            ("таймаут", URLError(.timedOut), .youtube, .track, "YouTube Music: Сервис не ответил вовремя"),
+            ("нет сети", URLError(.notConnectedToInternet), .soundcloud, .track, "Нет сети"),
+            ("таймаут", URLError(.timedOut), .youtube, .track, "Время ожидания соединения истекло"),
         ]
         for row in table {
             XCTAssertEqual(ru(row.error, row.service, row.subject), row.expected, row.name)
@@ -41,8 +41,8 @@ final class ServiceErrorTextTests: XCTestCase {
     func testWithoutServiceNoPrefix() {
         XCTAssertEqual(ru(ServiceError.http("Яндекс Музыка", 404)), "Не найдено: удалено или закрыто")
         XCTAssertEqual(ru(ServiceError.http("Яндекс Музыка", 403)), "Нет доступа (HTTP 403)")
-        XCTAssertEqual(ru(URLError(.networkConnectionLost)), "Нет сети")
-        XCTAssertEqual(ru(URLError(.timedOut)), "Сервис не ответил вовремя")
+        XCTAssertEqual(ru(URLError(.networkConnectionLost)), "Не удалось установить соединение")
+        XCTAssertEqual(ru(URLError(.timedOut)), "Время ожидания соединения истекло")
     }
 
     func testCodeFromPlainText() {
@@ -55,7 +55,7 @@ final class ServiceErrorTextTests: XCTestCase {
     /// Плеер прячет сетевую причину внутри своей ошибки.
     func testUnderlyingErrorsOfPlayer() {
         let timeout = NSError(domain: "AVFoundationErrorDomain", code: -11800, userInfo: [NSUnderlyingErrorKey: URLError(.timedOut)])
-        XCTAssertEqual(ru(timeout), "Сервис не ответил вовремя")
+        XCTAssertEqual(ru(timeout), "Время ожидания соединения истекло")
         let notFound = NSError(domain: "AVFoundationErrorDomain", code: -11800, userInfo: [
             NSUnderlyingErrorKey: NSError(domain: "CoreMediaErrorDomain", code: -12938),
         ])
@@ -66,11 +66,30 @@ final class ServiceErrorTextTests: XCTestCase {
         XCTAssertEqual(ru(forbidden), "Нет доступа (HTTP 403)")
     }
 
+    func testDeniedTrackIsNotAnExpiredLoginWhenProfileWorks() {
+        XCTAssertEqual(ru(SoundCloudRepair.ResourceDenied(status: 401), .soundcloud), "SoundCloud: Нет доступа (HTTP 401)")
+        XCTAssertEqual(ru(SoundCloudRepair.VerificationPending(), .soundcloud), "Не удалось проверить")
+    }
+
+    func testWrappedTransportDoesNotImplicateProviderOrHideRealHTTP() {
+        for code: URLError.Code in [.notConnectedToInternet, .timedOut, .dnsLookupFailed, .cannotConnectToHost,
+                                     .networkConnectionLost, .dataNotAllowed] {
+            let cause = NSError(domain: NSURLErrorDomain, code: code.rawValue)
+            let wrapped = NSError(domain: "AVFoundationErrorDomain", code: -11800, userInfo: [NSUnderlyingErrorKey: cause])
+            XCTAssertNotNil(ServiceErrorText.networkLine(wrapped))
+            XCTAssertEqual(ru(wrapped, .soundcloud), ru(cause))
+        }
+        for code in [401, 403, 404, 429, 503] {
+            XCTAssertNil(ServiceErrorText.networkLine(ServiceError.http("SoundCloud", code)))
+        }
+        XCTAssertNil(ServiceErrorText.networkLine(NSError(domain: "AVFoundationErrorDomain", code: -11821)))
+    }
+
     func testReadyMessageKeptAndUnknownDescribed() {
         XCTAssertEqual(ru(ServiceError(message: "Нет в офлайне — скачай трек, пока есть сеть")), "Нет в офлайне — скачай трек, пока есть сеть")
         let unknown = NSError(domain: "X", code: 5, userInfo: [NSLocalizedDescriptionKey: "Boom"])
         XCTAssertEqual(ru(unknown), "Ошибка: Boom, 5")
-        XCTAssertEqual(ru(URLError(.cannotFindHost)).hasPrefix("Ошибка: "), true)
+        XCTAssertEqual(ru(URLError(.cannotFindHost), .soundcloud), "Не удалось установить соединение")
     }
 
     func testScreenStringsTranslated() {

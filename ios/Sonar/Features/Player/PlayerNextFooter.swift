@@ -1,23 +1,17 @@
 import SwiftUI
 
-enum PlayerMatteFill {
-    static let context = Color(red: 0.29, green: 0.29, blue: 0.30).opacity(0.94)
-    static let controls = Color(red: 0.16, green: 0.17, blue: 0.17).opacity(0.96)
-    static let next = Color(red: 0.26, green: 0.26, blue: 0.27).opacity(0.94)
-}
-
-/// Оформление кнопки не зависит от текущей позиции плеера: меняется только
-/// отсчет, а не строка, которую двигает MarqueeText.
+/// Капсула следующего трека: постоянная строка без обратного отсчета.
+/// Текущее и полное время остаются снаружи, доступное место занимают название и исполнитель.
 struct PlayerNextFooter: View {
     let title: String
     let artist: String
     let coverURL: String?
-    let countdown: Int?
     let openQueue: @MainActor () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var line: String { "\(t("Далее")): \(title)" }
-    private var accessLabel: String { artist.isEmpty ? line : "\(line), \(artist)" }
+    private var nextTitle: String { "\(t("Далее")): \(title)" }
+    private var line: String { artist.isEmpty ? nextTitle : "\(nextTitle) · \(artist)" }
+    private var accessLabel: String { artist.isEmpty ? nextTitle : "\(nextTitle), \(artist)" }
 
     var body: some View {
         Button(action: openQueue) {
@@ -36,12 +30,6 @@ struct PlayerNextFooter: View {
                                 speed: 24, gap: 24, initialPause: 1.2)
                         .layoutPriority(1)
                 }
-                if let countdown {
-                    Text(verbatim: FullPlayerView.time(Double(countdown)))
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(Color(PlayerMetrics.inactive))
-                        .fixedSize(horizontal: true, vertical: false)
-                }
             }
             // Обложка физически слева при любом языке интерфейса; строка
             // сохраняет обычное обработанное системой направление своих слов.
@@ -50,7 +38,7 @@ struct PlayerNextFooter: View {
             .padding(.horizontal, 9)
             .padding(.vertical, 4)
             .frame(minHeight: 32)
-            .background(PlayerMatteFill.next, in: Capsule())
+            .background { PlayerSurfaceFill(shape: Capsule(), role: .next) }
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }

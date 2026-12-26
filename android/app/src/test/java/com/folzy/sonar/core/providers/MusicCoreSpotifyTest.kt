@@ -118,7 +118,7 @@ class MusicCoreSpotifyTest {
     }
 
     private fun scJson() =
-        """{"id": 9, "title": "Song", "policy": "ALLOW", "duration": 100000, "track_authorization": "auth",
+        """{"id": 9, "title": "Song", "policy": "ALLOW", "sharing": "public", "streamable": true, "duration": 100000, "track_authorization": "auth",
             "user": {"id": 5, "username": "A"},
             "media": {"transcodings": [{"url": "${base("/v2/media/9")}", "preset": "aac_160k", "snipped": false,
               "format": {"protocol": "hls", "mime_type": "audio/mp4; codecs=\"mp4a.40.2\""}}]}}"""

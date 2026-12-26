@@ -61,45 +61,49 @@ struct MiniPlayerSettingsView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                HStack(spacing: 12) {
-                    CircleButton(icon: .back, label: "Назад") { dismiss() }
-                    Text("Мини-плеер")
-                        .sonarFont(.sub)
-                        .foregroundStyle(Theme.textSecondary)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 52)
-                        .background(Theme.raised.opacity(0.92), in: Capsule())
-                }
-                .padding(.top, 8)
-
-                if engine.current != nil {
-                    MiniPlayer { }
-                        .frame(height: BottomChrome.miniHeight)
-                        .background(MiniPlayerSurface(height: BottomChrome.miniHeight))
-                        .padding(.top, 6)
-                } else {
-                    HintCard(icon: .play, text: "Включи любой трек, и здесь появится живой мини-плеер")
-                }
-
-                presets
-
-                VStack(spacing: 0) {
-                    row("Фон", style.background.title, icon: style.background.icon) { picker = .background }
-                    row("Индикаторы прогресса", progressSummary, icon: .wave) { picker = .progress }
-                    row("Форма обложки", style.cover.title, icon: style.cover.icon) { picker = .cover }
-                    row("Скругление границ", style.corners.title, icon: style.corners.icon) { picker = .corners }
-                }
-                .padding(.vertical, 6)
-                .background(Theme.raised.opacity(0.6), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        VStack(spacing: 0) {
+            HStack(spacing: 12) {
+                CircleButton(icon: .back, label: t("навигация::Назад"), chromeMaterial: true) { dismiss() }
+                Text("Мини-плеер")
+                    .sonarFont(.sub)
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 52)
+                    .background { GlassFill(shape: Capsule()) }
+                    .accessibilityAddTraits(.isHeader)
             }
             .padding(.horizontal, Theme.gutter)
-            .padding(.bottom, BottomChrome.rootListInset)
+            .padding(.top, 8)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if engine.current != nil {
+                        MiniPlayer { }
+                            .frame(height: BottomChrome.miniHeight)
+                            .background(MiniPlayerSurface(height: BottomChrome.miniHeight))
+                            .padding(.top, 6)
+                    } else {
+                        HintCard(icon: .play, text: "Включи любой трек, и здесь появится живой мини-плеер")
+                    }
+
+                    presets
+
+                    VStack(spacing: 0) {
+                        row("Фон", style.background.title, icon: style.background.icon) { picker = .background }
+                        row("Индикаторы прогресса", progressSummary, icon: .wave) { picker = .progress }
+                        row("Форма обложки", style.cover.title, icon: style.cover.icon) { picker = .cover }
+                        row("Скругление границ", style.corners.title, icon: style.corners.icon) { picker = .corners }
+                    }
+                    .padding(.vertical, 6)
+                    .background(Theme.raised.opacity(0.6), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+                }
+                .padding(.horizontal, Theme.gutter)
+                .padding(.top, 18)
+                .padding(.bottom, BottomChrome.rootListInset)
+            }
+            .scrollIndicators(.hidden)
         }
-        .scrollIndicators(.hidden)
         .pageBackground()
-        .statusBarBackdrop(page: true)
         .toolbar(.hidden, for: .navigationBar)
         .animation(Motion.spring, value: style)
         .sheet(item: $picker) { kind in

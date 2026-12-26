@@ -14,6 +14,7 @@ import type { AppIconId } from './app-icons'
 import type { AnimLike, AnimNav, AnimTrack, CustomStyle, IconStroke, LoadingLook, ProgressLook, TitleStyle } from '../theme/style'
 import type { ArtistPrefs } from './artist-prefs-core'
 import type { PinItem } from '../app/rail-pins'
+import { DEFAULT_SURFACE_OPACITY, type PlayerSurfaceMaterial } from '../theme/player-material'
 
 export type MiniStyle = 'off' | 'full' | 'rounded' | 'hybrid' | 'deck'
 
@@ -106,9 +107,9 @@ export const DEFAULTS = {
   'system.reliability_queue': '' as string,
   'appearance.cover_theme': true,
   /** Насколько тема идёт за обложкой: поверхности темнее / светлее (palette.ts COVER_STRENGTH). */
-  'appearance.cover_strength': 'medium' as CoverStrength,
+  'appearance.cover_strength': 'strong' as CoverStrength,
   /** Подкраска интерфейса цветом темы: как раньше / весь интерфейс / два цвета обложки (palette.ts Tint). */
-  'appearance.tint': 'duo' as Tint,
+  'appearance.tint': 'full' as Tint,
   /** Прозрачность окна (Mica / Acrylic под окном, glass.rs). */
   'appearance.glass': false,
   /** Непрозрачность фона окна и карточек при прозрачности, % (100 — как без неё). */
@@ -119,9 +120,9 @@ export const DEFAULTS = {
   'appearance.animations': true,
   'appearance.scale_window': 100,
   /** Масштаб, когда окно развёрнуто; `0` — «Авто», как в окне. */
-  'appearance.scale_fullscreen': 100 as number,
+  'appearance.scale_fullscreen': 0 as number,
   /** Кнопки окна: `auto` — как в системе (на Windows — Windows), `windows` — значки, `macos` — три кружка. */
-  'appearance.window_buttons': 'auto' as 'auto' | 'windows' | 'macos',
+  'appearance.window_buttons': 'windows' as 'auto' | 'windows' | 'macos',
   /** Значок сервиса рядом с длительностью трека в списках («Показывать площадки»). */
   'appearance.show_sources': false,
   /** Шрифт интерфейса; по умолчанию — как в стиле Sonar (theme/style.ts). */
@@ -152,7 +153,7 @@ export const DEFAULTS = {
   /** «Классика» стала основным видом (2026-11-22): один раз переключаем на неё и тех, у кого был прежний стиль. */
   'appearance.classic_switched': false as boolean,
   /** Значок приложения: окно, панель задач и трей (Rust `app_icon.rs`); список — `lib/app-icons.ts`. */
-  'appearance.app_icon': 'glass' as AppIconId,
+  'appearance.app_icon': 'puff' as AppIconId,
   /** Панель вкладок (Интерфейс → Вкладки): где она, какая, подстраивается ли под страницу. */
   'tabs.position': 'left' as 'left' | 'top' | 'bottom' | 'right',
   /** `titlebar` — «Вкладки в заголовке» (основной с 2026-12-11: чёлка перекрывала левое меню): полоса над карточкой с
@@ -173,7 +174,7 @@ export const DEFAULTS = {
   'tabs.float_x': 0.045 as number,
   'tabs.float_y': 0.5 as number,
   /** Подстраивать вкладки: цвет панели — от страницы (подкраска обложки). */
-  'tabs.adapt': false,
+  'tabs.adapt': true,
   /** Скрытие элементов: мышь не двигается 3 с — панель вкладок и мини-плеер гаснут. */
   'tabs.autohide': false,
   /** Кеширование треков: прослушанное складывается на диск и играет оттуда (track_cache.rs). */
@@ -283,6 +284,8 @@ export const DEFAULTS = {
   'player.visualizer': 'bar' as 'off' | 'bar' | 'cover' | 'slider',
   /** Стиль страницы плеера: обычный / пластинка (винил крутится, игла) / большой (обложка на всю высоту). */
   'player.style': 'standard' as 'standard' | 'vinyl' | 'large',
+  'player.surface_material': 'matte' as PlayerSurfaceMaterial,
+  'player.surface_opacity': DEFAULT_SURFACE_OPACITY as number,
   /** Стиль визуализатора: волна или столбцы. */
   'player.visualizer_style': 'wave' as 'wave' | 'bars',
   /** Спектр звука на дне полноэкранного плеера (тихо, за текстом). */
@@ -381,6 +384,8 @@ export const DEFAULTS = {
 }
 export type SettingKey = keyof typeof DEFAULTS
 type Value<K extends SettingKey> = (typeof DEFAULTS)[K]
+const PREVIEW_EFFECTS = ['appearance.anim_track', 'appearance.anim_like', 'appearance.loading'] as const
+type PreviewEffect = (typeof PREVIEW_EFFECTS)[number]
 
 /** Заставка (index.html) рисуется раньше, чем настройки дочитываются из базы, — ей нужен свой
  *  быстрый флаг: «Звук при запуске» дублируется в localStorage. */
@@ -396,6 +401,7 @@ class Settings {
   private values = $state<Record<string, unknown>>({})
   private profileOverrides = $state<Record<string, ProfileV2RuntimeValue>>({})
   private profileListDrafts = $state<Record<string, ProfileV2RuntimeValue[]>>({})
+  private previewChoices = $state<Record<string, unknown>>({})
   private profileScopeToken: string | undefined
   private readonly profileKeyRevisions = new Map<string, number>()
   private profileEditTail: Promise<void> = Promise.resolve()
@@ -432,6 +438,7 @@ class Settings {
 
   /** Presentation-only projection. Neither base values, mirrors, nor unioned values are written to sync here. */
   replaceProfileOverrides(profile: ProfileV2Overlay) {
+    if (this.profileScopeToken !== profile.scopeToken) this.previewChoices = {}
     this.profileScopeToken = profile.scopeToken
     const next = Object.fromEntries(profile.values)
     // A reset may clear this list without changing the native session token.
@@ -462,6 +469,16 @@ class Settings {
     return this.profileOverrides[key] !== undefined && Object.hasOwn(this.profileOverrides, key)
   }
 
+  /** A non-secret native generation, invalidated on every account boundary including same-id relogin. */
+  verifiedProfileStamp(): string | undefined { return this.profileScopeToken }
+
+  /** Only the native legacy importer calls this, with its committed allowlisted keys. No global
+   * preferences reload can come back late and repaint an unrelated session. */
+  projectCommittedPreset(values: Record<string, string | boolean>) {
+    this.values = { ...this.values, ...values }
+    this.observeWaveSettings()
+  }
+
   hasVerifiedProfileScope(): boolean { return !!this.profileScopeToken }
 
   private bumpProfileValue(key: string) { this.profileKeyRevisions.set(key, this.profileValueRevision(key) + 1) }
@@ -469,16 +486,30 @@ class Settings {
 
   /** Includes fields owned by specialized player stores, not just entries in DEFAULTS. */
   effectiveValue(key: string): unknown {
+    if (key === 'appearance.app_icon' || key === 'appearance.font_weight') return this.normalValue(key)
     return this.hasProfileOverride(key) ? this.profileListDrafts[key] ?? this.profileOverrides[key] : this.normalValue(key)
   }
 
   normalValue(key: string): unknown {
+    // Removed choices must not remain hidden, unchangeable customizations on Windows.
+    // Keep storage/wire compatibility with legacy profiles, but the effective value is fixed.
+    if (key === 'appearance.app_icon') return 'puff'
+    if (key === 'appearance.font_weight') return 'auto'
     const value = this.values[key]
     return value == null && Object.hasOwn(DEFAULTS, key) ? DEFAULTS[key as SettingKey] : value
   }
 
   get<K extends SettingKey>(key: K): Value<K> {
-    return this.effectiveValue(key) as Value<K>
+    const value = this.effectiveValue(key)
+    if (key === 'tabs.style' && (value === 'round' || value === 'full')) return 'default' as Value<K>
+    if (key === 'appearance.window_buttons' && value === 'auto') return 'windows' as Value<K>
+    return value as Value<K>
+  }
+
+  /** До ответа Windows только образец и его переключатели показывают новый эффект.
+   * Сам плеер и сохранение стиля по-прежнему читают подтверждённые настройки. */
+  previewChoice<K extends PreviewEffect>(key: K): Value<K> {
+    return (this.previewChoices[key] ?? this.get(key)) as Value<K>
   }
 
   async saveReviewedAccount(id: string) {
@@ -495,6 +526,7 @@ class Settings {
     const epoch = importScopeEpoch()
     const operation = { token: scopeToken }
     this.queuedProfileEdits.set(key, operation)
+    if (PREVIEW_EFFECTS.some(effect => effect === key)) this.previewChoices[key] = value
     const localList = key === 'appearance.custom_styles' || key === 'audio.eq_presets'
     if (localList && this.hasProfileOverride(key) && Array.isArray(value)) this.profileListDrafts[key] = value
     this.profileEditTail = this.profileEditTail.catch(() => {}).then(async () => {
@@ -513,6 +545,7 @@ class Settings {
       } finally {
         if (this.queuedProfileEdits.get(key) === operation) {
           this.queuedProfileEdits.delete(key)
+          delete this.previewChoices[key]
           if (localList) delete this.profileListDrafts[key]
         }
       }

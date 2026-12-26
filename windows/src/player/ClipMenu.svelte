@@ -90,9 +90,9 @@
     <div class="calibration" role="group" aria-label={t('Начало песни в клипе')}>
       <div class="intro">
         <span class="label">{t('Песня в клипе с')}</span>
-        <button type="button" role="menuitem" aria-label={t('Раньше на 0,5 с')} title={t('Раньше на 0,5 с')} onclick={() => clips.nudgeIntro(-1)}>−</button>
+        <button type="button" role="menuitem" aria-label={t('Раньше на 0,5 с')} title={t('Раньше на 0,5 с')} onclick={() => clips.nudgeIntro(-1)}><Icon name="minus" size={16} /></button>
         <b class="val">{formatIntro(clips.introSec)}</b>
-        <button type="button" role="menuitem" aria-label={t('Позже на 0,5 с')} title={t('Позже на 0,5 с')} onclick={() => clips.nudgeIntro(1)}>+</button>
+        <button type="button" role="menuitem" aria-label={t('Позже на 0,5 с')} title={t('Позже на 0,5 с')} onclick={() => clips.nudgeIntro(1)}><Icon name="plus" size={16} /></button>
       </div>
       <div class="hint-row">
         <small class="hint">{t('Если слова отстают или спешат: где в ролике начинается сама песня')}</small>
@@ -185,7 +185,10 @@
   button[role='menuitem']:hover:not(:disabled),
   button[role='menuitem']:focus-visible {
     background: var(--hover);
-    outline: none;
+  }
+  button[role='menuitem']:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
   button[role='menuitem']:active:not(:disabled) {
     background: var(--press);
@@ -230,8 +233,7 @@
     justify-content: center;
     min-width: 32px;
     min-height: 32px;
-    padding: 0 8px;
-    font-weight: 650;
+    padding: 0;
   }
   .hint-row {
     display: flex;

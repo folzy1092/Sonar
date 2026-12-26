@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { shownSonarFailure } from '../lib/sonar-route.svelte'
   // «Друзья» (этап 4, API.md «Друзья»): входящие заявки, поиск по @нику, список друзей, отправленные.
   // Открывается из Ctrl+K, с Главной («Все друзья») и из Аккаунт → Приватность.
   import { untrack } from 'svelte'
@@ -7,6 +8,7 @@
   import { friends } from '../lib/friends.svelte'
   import { cleanNick, type Member } from '../lib/friends-core'
   import { account } from '../lib/account.svelte'
+  import { sonarFailureKey } from '../lib/sonar-connection'
   import { errorText } from '../lib/api'
   import { toast } from '../lib/toast.svelte'
   import { router } from '../app/router.svelte'
@@ -22,7 +24,7 @@
   let query = $state('')
   let found = $state<Member[]>([])
   let searching = $state(false)
-  let searchFailed = $state(false)
+  let searchError = $state('')
   let timer: ReturnType<typeof setTimeout> | undefined
 
   // `untrack`: `inbox.load` читает и пишет `inbox.items` — без него эффект перезапускается на каждый ответ
@@ -49,7 +51,7 @@
   $effect(() => {
     const q = cleanNick(query)
     clearTimeout(timer)
-    searchFailed = false
+    searchError = ''
     if (q.length < 2) {
       found = []
       return
@@ -60,10 +62,10 @@
       friends
         .search(q)
         .then((r) => cleanNick(query) === q && (found = r))
-        .catch(() => {
+        .catch((e) => {
           if (cleanNick(query) !== q) return
           found = []
-          searchFailed = true
+          searchError = sonarFailureKey(e)
         })
         .finally(() => cleanNick(query) === q && (searching = false))
     }, 250)
@@ -101,10 +103,13 @@
   const open = (u: string) => router.go('user', u)
 </script>
 
-{#snippet person(m: Member, meta?: string)}
+{#snippet person(m: Member, meta?: string, listening = false)}
   <button class="who" onclick={() => open(m.username)}>
     {#if m.avatar_url}<img src={offline.src(m.avatar_url, 40)} alt="" draggable="false" />{:else}<span class="ph">{(m.display_name || m.username)[0]?.toUpperCase()}</span>{/if}
-    <span class="name"><b>{m.display_name || m.username}</b><small>@{m.username}{meta ? ` · ${meta}` : ''}</small></span>
+    <span class="name">
+      <b>{m.display_name || m.username}</b>
+      <small>@{m.username}{#if meta}{' · '}{#if listening}<span class="now-icon" role="img" aria-label={t('Сейчас слушает')}><Icon name="music" size={13} /></span>{/if}{meta}{/if}</small>
+    </span>
   </button>
 {/snippet}
 
@@ -132,7 +137,7 @@
             {/if}
           </li>
         {:else}
-          <li class="none">{searching ? t('Ищу…') : searchFailed ? t('Нет связи с сервером Sonar') : t('Никого не нашлось')}</li>
+          <li class="none">{searching ? t('Ищу…') : searchError ? t(shownSonarFailure(searchError)) : t('Никого не нашлось')}</li>
         {/each}
       </ul>
     {/if}
@@ -152,7 +157,7 @@
 
     <h2>{t('Мои друзья')} {#if friends.list?.length}<span class="count">{friends.list.length}</span>{/if}</h2>
     {#if friends.list === null && friends.trouble === 'error'}
-      <p class="none">{t('Сервер Sonar не отвечает. Попробуй позже')}</p>
+      <p class="none">{t(shownSonarFailure(friends.listIssue))}</p>
     {:else if friends.list === null}
       <p class="none">{t('Загружаю…')}</p>
     {:else if !friends.list.length}
@@ -162,7 +167,7 @@
         {#each friends.list as f (f.username)}
           {@const np = playing.get(f.username)}
           <li>
-            {@render person(f, np ? `♪ ${np.title} — ${np.artist}` : undefined)}
+            {@render person(f, np ? `${np.title} — ${np.artist}` : undefined, !!np)}
             {#if np}<ReactRow username={f.username} track={np} />{/if}
           </li>
         {/each}
@@ -258,9 +263,11 @@
     padding: 0;
     list-style: none;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--sp-1);
   }
   .list li {
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: var(--sp-2);
@@ -310,6 +317,7 @@
     color: var(--text-3);
     font-size: calc(var(--fs-meta) * var(--fs, 1));
   }
+  .now-icon { display: inline-flex; vertical-align: middle; margin-inline: 2px 4px; }
   .pill {
     height: var(--ctl-s);
     padding: 0 var(--sp-3);

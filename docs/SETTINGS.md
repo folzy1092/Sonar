@@ -289,9 +289,9 @@ SoundCloud через Яндекс, прогрессивный mp3 SoundCloud, �
 | `appearance.progress_indicator` | `none` или набор через запятую из `line` (линия внизу мини-плеера) / `fill` (заливка фона) / `ring` (кольцо на обложке) — можно несколько сразу (`line,ring`); iOS — Профиль → Мини-плеер (2026-11-17) | `ring` | да |
 | `appearance.cover_shape` | `rounded` / `circle` / `hidden` (обложка в мини-плеере) | `circle` | да |
 | `appearance.corner_radius` | `none` / `soft` / `rounded` / `pill` (Нет / Маленькое / Среднее / Большое) | `rounded` | да |
-| `appearance.glass` | bool — прозрачность окна: Windows 11 — Mica, Windows 10 — Acrylic (`glass.rs`); iPhone — стекло нижней панели (выкл. — плотная поверхность темы) | `false` (PC), `true` (iOS) | да |
+| `appearance.glass` | bool — прозрачность окна: Windows 11 — Mica, Windows 10 — Acrylic (`glass.rs`); iPhone — общий материал верхних/нижних панелей и плеера (выкл. — матовый) | `false` (PC/iOS) | да |
 | `appearance.glass_type` | `balance` / `ultra` / `no_blur` — iPhone: Баланс — плотное размытие, Ультра — тонкое, Без размытия — только прозрачность | `ultra` | да |
-| `appearance.opacity` | 15–100 % — альфа фона окна и карточек при прозрачности (iPhone — поверхности панели) | `80` | да |
+| `appearance.opacity` | 15–100 % (PC), 5–100 % (iPhone) — альфа фона окна и карточек при прозрачности (iPhone — общая подкраска панелей и плеера; защитный слой контраста отдельно) | `80` | да |
 | `appearance.glass_blur` | 0–40 px — радиус размытия у панелей и меню | `16` (PC) | да |
 | `appearance.bg_blur` | 0–40 px — размытие фона-картинки (у «Самой обложки» поверх своего) | `0` | да |
 | `appearance.bg_dim` | 0–90 % — затемнение фона-картинки сверх базового | `0` | да |
@@ -420,7 +420,7 @@ SoundCloud через Яндекс, прогрессивный mp3 SoundCloud, �
 | Ключ | Значения | По умолч. | sync |
 |---|---|---|---|
 | `queue.show` (PC) | bool | `true` | да |
-| `queue.preview` | bool — карточка «Дальше» за 10 с до конца (мини-плеер и плеер) | `true` | да |
+| `queue.preview` | bool — карточка «Дальше» за 10 с до конца (iPhone — мини-плеер; полный плеер показывает реальный следующий трек без отсчета) | `true` | да |
 | `queue.view` | `normal` (компактно, без обложек) / `extended` | `extended` | да |
 | `queue.position` (PC) | `bottom` / `left` / `right` | `bottom` | да |
 | `queue.add_following` | bool — тап по треку ставит и следующие за ним (iPhone: `engine.play(…, tapped: true)` у строк треков; «Слушать» / «Перемешать» — всегда весь список) | `true` | да |
@@ -428,7 +428,7 @@ SoundCloud через Яндекс, прогрессивный mp3 SoundCloud, �
 **iPhone** (Профиль → Очередь, `QueueSettingsView`): «Продолжить с прошлого раза» (`general.restore`: очередь —
 `Application Support/Sonar/player-state.json`, до 50 прошлых и 300 следующих, на паузе с той же секунды),
 `queue.view` (лист очереди без обложек / с обложками), `queue.preview` (мини-плеер: «Дальше · …» вместо
-исполнителя, плеер: «через N с» у «Далее»), «Авто похожие» и `queue.add_following`. `queue.show` и
+исполнителя; капсула «Далее» полного плеера показывает название и исполнителя без отсчета независимо от этой настройки), «Авто похожие» и `queue.add_following`. `queue.show` и
 `queue.position` — только ПК.
 
 ### Моя волна (iPhone: Профиль → Очередь → «Моя волна»)

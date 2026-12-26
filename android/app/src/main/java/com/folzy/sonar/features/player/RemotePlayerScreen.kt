@@ -114,6 +114,7 @@ fun RemotePlayerScreen(onClose: () -> Unit, onDevices: () -> Unit, modifier: Mod
         // Обложка закрывает пульт, остальная колонка по-прежнему прокручивается.
         backdrop = Modifier.background(Brush.verticalGradient(0f to Theme.tint, BACKGROUND_FADE to Theme.background, 1f to Theme.background)),
     ) {
+        ProvidePlayerBackdrop(PlayerBackdropKind.Gradient) {
         Column(
             Modifier
                 .fillMaxSize()
@@ -154,6 +155,7 @@ fun RemotePlayerScreen(onClose: () -> Unit, onDevices: () -> Unit, modifier: Mod
             RemoteVolume(ui, Modifier.padding(top = Sp.s4))
             RemoteQueue(ui, Modifier.padding(top = Sp.s5 - 2.dp))
         }
+        }
     }
 }
 
@@ -181,7 +183,7 @@ private fun RemoteTopBar(ui: RemoteUiState, onClose: () -> Unit, onDevices: () -
                 Modifier
                     .heightIn(min = ChipHeight)
                     .clip(CircleShape)
-                    .background(Theme.text.copy(alpha = PLATE_ALPHA), CircleShape)
+                    .playerSurface(PlayerSurfaceRole.Context, CircleShape)
                     .padding(horizontal = Sp.s4),
                 horizontalArrangement = Arrangement.spacedBy(Sp.s2),
                 verticalAlignment = Alignment.CenterVertically,
@@ -398,7 +400,7 @@ private fun RemoteQueue(ui: RemoteUiState, modifier: Modifier = Modifier) {
                     .fillMaxWidth()
                     .heightIn(min = WaveHeight)
                     .clip(CircleShape)
-                    .background(Theme.text.copy(alpha = PLATE_ALPHA), CircleShape)
+                    .playerSurface(PlayerSurfaceRole.Context, CircleShape)
                     .pressable { controller.send(RemoteCommand.PlayWave) },
                 horizontalArrangement = Arrangement.spacedBy(Sp.s3 - 2.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically,

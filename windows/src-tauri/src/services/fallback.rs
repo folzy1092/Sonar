@@ -43,6 +43,8 @@ pub struct Via {
 /// Что играть. `found` — трек замены из поиска (в кэш `tracks`).
 #[derive(Debug)]
 pub struct Played {
+  /// Признак самого потока. Via.reason относится к источнику, который заменили.
+  pub preview: bool,
   pub source: Source,
   pub via: Option<Via>,
   pub found: Option<Track>,
@@ -204,7 +206,7 @@ pub fn candidates(order: &[ServiceId], from: ServiceId, skip: &[ServiceId]) -> V
 
 impl Played {
   fn own(source: Source) -> Self {
-    Self { source, via: None, found: None }
+    Self { source, via: None, found: None, preview: false }
   }
 }
 
@@ -241,7 +243,7 @@ impl Core {
         self.forget_stream(&via.ref_);
       } else if let Ok(src) = self.resolve_own_retrying(&via.ref_).await {
         self.fallback.routed.lock().unwrap().insert(track_ref.to_owned(), via.clone());
-        return Ok(Played { source: src, via: Some(via), found: None });
+        return Ok(Played { preview: false, source: src, via: Some(via), found: None });
       }
       self.fallback.forget(track_ref, via.service);
       skip.push(via.service);
@@ -320,9 +322,41 @@ impl Core {
     }
     // замены нет: отрывок — лучше, чем ничего (как раньше), иначе — исходная ошибка
     match preview_of(&err) {
-      Some(src) => Ok(Played::own(src)),
+      Some(src) => Ok(Played { preview: true, ..Played::own(src) }),
       None => Err(err),
     }
+  }
+
+  /// На настоящем конце отрывка повтор ссылки того же источника бесполезен.
+  /// В отличие от обычного сбоя, ищем только полный поток и не возвращаем preview_of.
+  pub async fn after_preview(&self, track_ref: &str, meta: Option<&Track>, ended_ref: &str) -> Result<Played> {
+    let track_service = |r: &str| parse_ref(r)
+      .filter(|(svc, kind)| *kind == RefKind::Track && svc.id != ServiceId::Local)
+      .map(|(svc, _)| svc.id);
+    let (Some(from), Some(ended)) = (track_service(track_ref), track_service(ended_ref)) else {
+      return Err(anyhow!("неизвестный источник отрывка"));
+    };
+    if !self.fallback.enabled.load(Ordering::Relaxed) {
+      return Err(anyhow!("резерв выключен"));
+    }
+    self.fallback.routed.lock().unwrap().remove(track_ref);
+    // Если закончилась замена, исходный сервис мог быть доступен (например, при закреплении).
+    if from != ended {
+      if let Ok(src) = self.resolve_own_retrying(track_ref).await {
+        return Ok(Played::own(src));
+      }
+    }
+    if let Some(wanted) = self.wanted(track_ref, meta).await {
+      for svc in candidates(&self.fallback.order(), from, &[ended]) {
+        if !self.fallback.enabled.load(Ordering::Relaxed) { break; }
+        if self.can_search(svc).await {
+          if let Some(full) = self.try_alias(track_ref, &wanted, svc, from, Reason::Preview).await {
+            return Ok(full);
+          }
+        }
+      }
+    }
+    Err(anyhow!("только отрывок"))
   }
 
   /// Сервис может искать замену прямо сейчас: SoundCloud (публичный client_id) и YouTube Music
@@ -345,7 +379,7 @@ impl Core {
     let json = match (cached, &sc_id, meta) {
       (Some(j), _, _) => Some(j),
       (None, Some(id), None) => {
-        let creds = self.sc_creds(false).await.ok()?.0;
+        let creds = self.sc_public_creds(false).await.ok()?;
         soundcloud::SoundCloud { http: &self.http(), creds: &creds }.track_json(id).await.ok()
       }
       _ => None,
@@ -391,7 +425,7 @@ impl Core {
       Ok(src) => {
         let via = Via { ref_: alias, service: svc, from, reason };
         self.fallback.routed.lock().unwrap().insert(track_ref.to_owned(), via.clone());
-        Some(Played { source: src, via: Some(via), found })
+        Some(Played { preview: false, source: src, via: Some(via), found })
       }
       Err(e) => {
         log::warn!("[fallback] поток {alias}: {e}");
@@ -459,6 +493,29 @@ impl Core {
 #[cfg(test)]
 mod route_tests {
   use super::*;
+
+  #[tokio::test]
+  async fn preview_skips_spent_service_without_retrying_it() {
+    let core = Core::new_empty();
+    core.fallback.set_order(vec![ServiceId::Sc, ServiceId::Yt]);
+    let src = Source::File { url: "test".into(), quality: "test".into() };
+    let meta: Track = serde_json::from_value(serde_json::json!({
+      "ref":"ym:1", "title":"Wormganger", "artist":"G19", "artists":[], "duration_ms":180000,
+      "explicit":false, "available":true
+    })).unwrap();
+    for (svc, alias) in [(ServiceId::Sc, "sc:2"), (ServiceId::Yt, "yt:3")] {
+      core.fallback.put("ym:1", svc, Some(alias.into()));
+      core.streams.lock().unwrap().insert(alias.into(), (src.clone(), std::time::Instant::now()));
+    }
+    core.fallback.enabled.store(false, Ordering::Relaxed);
+    assert!(core.after_preview("ym:1", Some(&meta), "sc:2").await.is_err());
+    core.fallback.enabled.store(true, Ordering::Relaxed);
+    let played = core.after_preview("ym:1", Some(&meta), "sc:2").await.unwrap();
+    assert!(!played.preview);
+    assert_eq!(played.via.unwrap().ref_, "yt:3");
+    core.fallback.set_order(vec![ServiceId::Sc]);
+    assert!(core.after_preview("sc:2", Some(&meta), "sc:2").await.is_err());
+  }
 
   #[test]
   fn new_start_drops_route_after_failure() {

@@ -104,7 +104,7 @@ enum DeepLink: Equatable {
                         if !Task.isCancelled, owner == AccountStore.shared.user?.id, intent == engine.intentGeneration { router.say(t("Трек не найден")) }
                         return
                     }
-                } else if !engine.isPlaying && !engine.isLoading { engine.resume() }
+                } else if !engine.isPlaying && !engine.isLoading { engine.userResume() }
                 guard !Task.isCancelled, owner == AccountStore.shared.user?.id, engine.current?.ref == ref else { return }
                 router.trackMenu = nil
                 router.playerOpen = true

@@ -31,10 +31,10 @@ const [kind, id] = row.icon.split(':')
       <span data-row-word>{t('Нет данных')}</span>
     </span>
   </div>
-  <div class="bars" data-bars role="img" aria-label={t('{name}: аптайм за 30 дней — нет данных', { name })}>
+  <div class="bars" data-bars hidden role="img" aria-label={t('{name}: аптайм за 30 дней — нет данных', { name })}>
     {days.map((date, i) => <i class="bar" data-date={date} data-state="none" style={`--i: ${i}`}></i>)}
   </div>
-  <div class="row__foot" aria-hidden="true">
+  <div class="row__foot" hidden aria-hidden="true">
     <span>{t('30 дней назад')}</span>
     <span class="row__hint" data-row-hint></span>
     <span>{t('Сегодня')}</span>

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { SERVICES } from './services'
+import access from '../i18n/en/service-access'
 
 let current = 'ru'
 vi.mock('./settings.svelte', () => ({ settings: { get: () => current } }))
@@ -38,6 +39,21 @@ function registryStrings(): string[] {
 }
 
 describe('переводы реестра сервисов', () => {
+  it.each(['en', 'uk', 'es', 'de', 'pl'] as const)('%s: статусы сервисов и время проверки', (l) => {
+    current = l
+    try {
+      for (const key of Object.keys(access)) {
+        expect(dictionary(l)[key]?.trim(), key).toBeTruthy()
+        if (key.includes('{sec}')) {
+          expect(t(key, { sec: '1.4' })).toContain('1.4')
+          expect(t(key, { sec: '1.4' })).not.toContain('{')
+        }
+      }
+    } finally {
+      current = 'ru'
+    }
+  })
+
   it.each(['en', 'uk'] as const)('%s: у каждой русской строки реестра есть перевод', (l) => {
     const dict = dictionary(l)
     const missing = registryStrings().filter((k) => !dict[k]?.trim())

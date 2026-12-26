@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -42,13 +43,12 @@ import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.ui.components.CoverImage
 import com.folzy.sonar.ui.components.pressable
 import com.folzy.sonar.ui.theme.TypeScale
+import com.folzy.sonar.ui.theme.Theme
 
-/** Same neutral plates and readable inks in both themes; art cannot recolor them. */
-internal val PlayerMatteContext = Color(0xE84A4A4D)
-internal val PlayerMatteControls = Color(0xE8292B2B)
-internal val PlayerMatteNext = Color(0xE8424245)
-internal val PlayerMatteInk = Color(0xFFF5F5F5)
-internal val PlayerMatteSecondary = Color(0xFFCECECE)
+/** Existing readable foreground inks; backgrounds now follow selected artwork material. */
+internal val PlayerMatteInk: Color @Composable @ReadOnlyComposable get() = Theme.text
+internal val PlayerMatteSecondary: Color @Composable @ReadOnlyComposable
+    get() = if (Theme.tokens.light) Color(0xFF353535) else Color(0xFFCECECE)
 
 internal val QueueFooterTouchHeight = 48.dp
 private val QueueFooterWidth = 188.dp
@@ -73,7 +73,7 @@ internal fun PlayerQueueFooter(next: Track, onOpenQueue: () -> Unit, modifier: M
             Row(
                 Modifier.heightIn(min = 32.dp)
                     .clip(CircleShape)
-                    .background(PlayerMatteNext, CircleShape)
+                    .playerSurface(PlayerSurfaceRole.Next, CircleShape)
                     .padding(start = 5.dp, end = 9.dp, top = 4.dp, bottom = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,

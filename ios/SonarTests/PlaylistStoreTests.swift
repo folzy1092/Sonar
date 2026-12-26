@@ -43,6 +43,52 @@ final class PlaylistStoreTests: XCTestCase {
         XCTAssertTrue(store(dir).playlists.isEmpty)
     }
 
+    func testRecommendationToggleOnlyExactSavedCopy() throws {
+        let dir = tempDirectory()
+        let s = store(dir)
+        let tracks = [makeTrack("sc:1", "A"), makeTrack("ym:2", "B")]
+        // A pre-upgrade snapshot has no provenance. It must not be deleted or adopted by name.
+        let legacy = try XCTUnwrap(s.create(name: "Открытия (копия)", tracks: tracks))
+        let origin = try XCTUnwrap(PlaylistCopy.recommendationSource(shelf: "discoveries", refs: tracks.map(\.ref)))
+        let linked = try XCTUnwrap(s.saveRecommendation(name: "Открытия (копия 2)", tracks: tracks, source: origin, me: nil))
+        XCTAssertEqual(s.saveRecommendation(name: "Discoveries (copy)", tracks: tracks, source: origin, me: nil), linked)
+        XCTAssertEqual(s.playlists.count, 2)
+
+        let again = store(dir)
+        XCTAssertEqual(again.recommendationPlaylist(source: origin, me: nil)?.id, linked)
+        let newTracks = [makeTrack("sc:3", "C")]
+        let newOrigin = try XCTUnwrap(PlaylistCopy.recommendationSource(shelf: "discoveries", refs: newTracks.map(\.ref)))
+        let other = try XCTUnwrap(again.saveRecommendation(name: "Открытия (копия 3)", tracks: newTracks, source: newOrigin, me: nil))
+        XCTAssertFalse(again.removeRecommendation(id: linked, source: newOrigin, me: nil))
+        XCTAssertFalse(again.removeRecommendation(id: legacy, source: origin, me: nil))
+        XCTAssertTrue(again.removeRecommendation(id: linked, source: origin, me: nil))
+        XCTAssertFalse(again.removeRecommendation(id: linked, source: origin, me: nil))
+        XCTAssertNil(again.recommendationPlaylist(source: origin, me: nil))
+        XCTAssertNotNil(again.playlist(legacy))
+        XCTAssertNotNil(again.playlist(other))
+        let fresh = try XCTUnwrap(again.saveRecommendation(name: "Открытия (копия 2)", tracks: tracks, source: origin, me: nil))
+        XCTAssertNotEqual(fresh, linked)
+        XCTAssertEqual(store(dir).recommendationPlaylist(source: origin, me: nil)?.id, fresh)
+    }
+
+    func testRecommendationCannotRemoveAnotherOwnersLinkedCopy() throws {
+        let s = store(tempDirectory())
+        let tracks = [makeTrack("sc:1", "A")]
+        let origin = try XCTUnwrap(PlaylistCopy.recommendationSource(shelf: "capsule", refs: tracks.map(\.ref)))
+        let foreign = SonarPlaylist(id: "foreign", name: "Capsule", tracks: tracks, hidden: false,
+                                    sourceRef: origin, createdAt: 1, updatedAt: 1, owner: "other")
+        s.applySynced(upsert: [foreign])
+        XCTAssertNil(s.recommendationPlaylist(source: origin, me: "me"))
+        XCTAssertFalse(s.removeRecommendation(id: foreign.id, source: origin, me: "me"))
+        XCTAssertEqual(s.playlist(foreign.id), foreign)
+        let shared = SonarPlaylist(id: "shared", name: "Capsule", tracks: tracks, hidden: false,
+                                   sourceRef: origin, createdAt: 1, updatedAt: 1, owner: "me", collaborators: ["other"])
+        s.applySynced(upsert: [shared])
+        XCTAssertNil(s.recommendationPlaylist(source: origin, me: "me"))
+        XCTAssertFalse(s.removeRecommendation(id: shared.id, source: origin, me: "me"))
+        XCTAssertEqual(s.playlist(shared.id), shared)
+    }
+
     func testEmptyNameIsRejectedAndNewestFirst() {
         let s = store(tempDirectory())
         XCTAssertNil(s.create(name: " \n "))

@@ -27,7 +27,8 @@ fn load_overrides(conn: &Connection, scope: &str) -> rusqlite::Result<Pairs> {
   for row in rows {
     let (key,raw)=row?;
     if let Ok(value)=serde_json::from_str::<Value>(&raw)
-      && codec::valid_wire(&key,&value) {
+      && codec::valid_wire(&key,&value) && !codec::fixed_preference(&key) {
+      let value=codec::canonical_wire(&key,value);
       values.insert(key,value);
     }
   }
@@ -86,7 +87,7 @@ pub(crate) fn apply(conn: &mut Connection, scope: &str, local_user: &str, langua
   if values.is_empty() || values.iter().any(|(k,v)| !codec::valid_wire(k,v)) { return Err(ProfileError::Invalid) }
   let tx=storage(conn.transaction())?;
   let mut overrides=storage(load_overrides(&tx,scope))?;
-  overrides.extend(values.clone());
+  overrides.extend(values.iter().filter(|(key,_)|!codec::fixed_preference(key)).map(|(key,value)|(key.clone(),value.clone())));
   let mut effective=load_base(&tx,local_user,language)?;
   effective.extend(overrides.clone());
   codec::validate_effective(&effective)?;
@@ -96,6 +97,7 @@ pub(crate) fn apply(conn: &mut Connection, scope: &str, local_user: &str, langua
         ON CONFLICT(scope,key) DO UPDATE SET wire_json=excluded.wire_json"
     ))?;
     for (key,value) in values {
+      if codec::fixed_preference(key) { continue }
       storage(write.execute(params![scope,key,value.to_string()]))?;
     }
   }
@@ -129,6 +131,63 @@ mod tests {
        INSERT INTO settings(user_id,key,value_json,rev) VALUES('local','overlay.monitor','\"unique-local-monitor\"',16)") .unwrap();
     init(&db).unwrap();
     db
+  }
+
+  #[test]
+  fn legacy_fixed_pref_records_are_read_as_fixed_and_never_advertised_on_reset() {
+    let mut db=setup();
+    db.execute("INSERT INTO settings(user_id,key,value_json,rev) VALUES('local','appearance.app_icon','\"echo\"',17)",[]).unwrap();
+    db.execute("INSERT INTO settings_profile_overrides(scope,key,wire_json) VALUES('guest','appearance.font_weight','\"700\"')",[]).unwrap();
+    assert!(read(&db,"guest").unwrap().is_empty());
+    let snap=snapshot(&db,"guest","local",None).unwrap();
+    assert_eq!(snap["appearance.app_icon"],"puff");
+    assert_eq!(snap["appearance.font_weight"],"auto");
+    let values=Pairs::from([("appearance.app_icon".into(),json!("black")),("appearance.font_weight".into(),json!("400"))]);
+    assert!(apply(&mut db,"guest","local",None,&values).unwrap().is_empty());
+    assert_eq!(snapshot(&db,"guest","local",None).unwrap(),snap);
+  }
+
+  #[test]
+  fn old_overlay_and_export_match_the_actual_window_buttons() {
+    let db=setup();
+    db.execute("INSERT INTO settings_profile_overrides VALUES('guest','appearance.window_buttons',?1)",[json!("auto").to_string()]).unwrap();
+    assert_eq!(read(&db,"guest").unwrap()["appearance.window_buttons"],"windows");
+    let exported=encode(&snapshot(&db,"guest","local",None).unwrap()).unwrap();
+    assert_eq!(parse(&exported).unwrap()["appearance.window_buttons"],"windows");
+  }
+
+  #[test]
+  fn complete_file_survives_cancel_reopen_and_reset() {
+    let source=setup();
+    for (k,v) in [("player.surface_material",json!("glass")),("player.surface_opacity",json!(65)),
+        ("audio.eq",json!([-3,2,1,-1,0,1,-1,-4,-2,3,0,0])),("audio.eq_enabled",json!(false))] {
+      source.execute("INSERT INTO settings(user_id,key,value_json,rev) VALUES('local',?1,?2,17)",
+          [k,&v.to_string()]).unwrap();
+    }
+    let bytes=encode(&snapshot(&source,"guest","local",None).unwrap()).unwrap();
+    let file=parse(&bytes).unwrap();
+    assert_eq!(file["player.surface_material"],"glass");
+    assert_eq!(file["player.surface_opacity"],65);
+    assert_eq!(file["audio.eq"][0],-3);
+    let path=std::env::temp_dir().join(format!("sonar-profile-{}-{}.sqlite",
+        std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let mut db=setup();
+    db.execute("VACUUM INTO ?1",[path.to_str().unwrap()]).unwrap();
+    db=Connection::open(&path).unwrap();
+    let original=snapshot(&db,"A","local",None).unwrap();
+    let preview=codec::plan_import(&original,&file).unwrap();
+    drop(preview);
+    assert_eq!(snapshot(&db,"A","local",None).unwrap(),original);
+    apply(&mut db,"A","local",None,&file).unwrap();
+    drop(db);
+    let db=Connection::open(&path).unwrap();
+    assert_eq!(snapshot(&db,"A","local",None).unwrap(),file);
+    assert_eq!(snapshot(&db,"B","local",None).unwrap(),original);
+    clear(&db,"A").unwrap();
+    let restored=snapshot(&db,"A","local",None).unwrap();
+    drop(db);
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(restored,original);
   }
 
   #[test]

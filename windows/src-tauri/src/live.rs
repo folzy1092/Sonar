@@ -41,7 +41,7 @@ const API_TIMEOUT: Duration = Duration::from_secs(15);
 static CONNECTED: AtomicBool = AtomicBool::new(false);
 static WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
 /// Сессия, которую сервер отверг (4401): с ней не стучимся, ждём новую.
-static REJECTED: Mutex<Option<String>> = Mutex::new(None);
+static REJECTED: Mutex<Option<u64>> = Mutex::new(None);
 /// Очередь исходящих текущей сессии; вне сессии — `None`.
 static OUT: Mutex<Option<Sender<String>>> = Mutex::new(None);
 
@@ -103,6 +103,7 @@ pub fn room_route_ok(method: &str, path: &str) -> bool {
   match (method.to_ascii_uppercase().as_str(), segs.as_slice()) {
     ("GET", ["config"]) => true,
     ("GET" | "POST", ["rooms"]) => true,
+    ("POST", ["rooms", "queue", "part" | "create"]) => true,
     ("GET", ["rooms", id]) => id_ok(id),
     ("POST", ["rooms", id, "invite"]) => id_ok(id),
     _ => false,
@@ -179,11 +180,8 @@ pub fn close_end(code: Option<u16>) -> End {
   }
 }
 
-fn usable(token: &Option<String>) -> bool {
-  match token {
-    None => false,
-    Some(t) => REJECTED.lock().map(|r| r.as_deref() != Some(t.as_str())).unwrap_or(true),
-  }
+fn usable(generation: Option<u64>) -> bool {
+  generation.is_some() && REJECTED.lock().map(|r| *r != generation).unwrap_or(false)
 }
 
 async fn idle(d: Duration) {
@@ -197,11 +195,12 @@ pub async fn run(app: tauri::AppHandle) {
   let mut fails = 0u32;
   loop {
     let token = crate::account::token();
-    if crate::offline::is_on() || !usable(&token) {
+    let generation = token.as_deref().and_then(crate::account::live_generation);
+    if crate::offline::is_on() || !usable(generation) {
       idle(IDLE_WAIT).await;
       continue;
     }
-    let token = token.unwrap_or_default();
+    let (Some(token), Some(generation)) = (token, generation) else { continue };
     let base = {
       let Some(db) = app.try_state::<Db>() else {
         idle(IDLE_WAIT).await;
@@ -213,14 +212,14 @@ pub async fn run(app: tauri::AppHandle) {
       idle(IDLE_WAIT).await;
       continue;
     };
-    let end = session(&app, &url, &token).await;
+    let end = session(&app, &url, &token, generation).await;
     CONNECTED.store(false, Ordering::Relaxed);
     let _ = app.emit("live-state", false);
     match end {
       End::Clean => fails = 0,
       End::Unauthorized => {
         if let Ok(mut r) = REJECTED.lock() {
-          *r = Some(token);
+          *r = Some(generation);
         }
         fails = fails.saturating_add(1);
       }
@@ -233,11 +232,15 @@ pub async fn run(app: tauri::AppHandle) {
   }
 }
 
-fn should_stay() -> bool {
-  !crate::offline::is_on() && crate::account::token().is_some()
+fn should_stay(token: &str, generation: u64) -> bool {
+  !crate::offline::is_on() && crate::account::live_generation(token) == Some(generation)
 }
 
-async fn session(app: &tauri::AppHandle, url: &str, token: &str) -> End {
+async fn session(app: &tauri::AppHandle, url: &str, token: &str, generation: u64) -> End {
+  let current = || should_stay(token, generation);
+  if !current() {
+    return End::Clean;
+  }
   let mut req = match url.into_client_request() {
     Ok(r) => r,
     Err(e) => return End::Failed(e.to_string()),
@@ -258,6 +261,9 @@ async fn session(app: &tauri::AppHandle, url: &str, token: &str) -> End {
     Ok(Err(e)) => return End::Failed(e.to_string()),
     Err(_) => return End::Failed("подключение дольше 15 с".into()),
   };
+  if !current() {
+    return End::Clean;
+  }
   let (mut tx, mut rx) = ws.split();
   let (out_tx, mut out_rx) = channel::<String>(OUT_QUEUE);
   // очередь живёт, пока живёт сессия (при любом `return` ниже — снимется); неотправленное не копим: после
@@ -270,18 +276,21 @@ async fn session(app: &tauri::AppHandle, url: &str, token: &str) -> End {
   loop {
     tokio::select! {
       _ = WAKE.notified() => {
-        if !should_stay() {
+        if !current() {
           let _ = tx.send(Message::Close(None)).await;
           return End::Clean;
         }
       }
       Some(text) = out_rx.recv() => {
+        if !current() {
+          return End::Clean;
+        }
         if let Err(e) = tx.send(Message::Text(text.into())).await {
           return End::Failed(e.to_string());
         }
       }
       _ = ping.tick() => {
-        if !should_stay() {
+        if !current() {
           let _ = tx.send(Message::Close(None)).await;
           return End::Clean;
         }
@@ -295,10 +304,16 @@ async fn session(app: &tauri::AppHandle, url: &str, token: &str) -> End {
         }
       }
       msg = rx.next() => {
+        if !current() {
+          return End::Clean;
+        }
         heard = Instant::now();
         match msg {
           Some(Ok(Message::Text(text))) => {
             if let Ok(v) = serde_json::from_str::<Value>(&text) {
+              if !current() {
+                return End::Clean;
+              }
               let _ = app.emit("live-event", v);
             }
           }
@@ -342,10 +357,10 @@ mod tests {
 
   #[test]
   fn rejected_session_is_skipped_until_it_changes() {
-    *REJECTED.lock().unwrap() = Some("old".into());
-    assert!(!usable(&Some("old".into())));
-    assert!(usable(&Some("new".into())));
-    assert!(!usable(&None));
+    *REJECTED.lock().unwrap() = Some(7);
+    assert!(!usable(Some(7)));
+    assert!(usable(Some(8)));
+    assert!(!usable(None));
     *REJECTED.lock().unwrap() = None;
   }
 
@@ -387,6 +402,11 @@ mod tests {
   #[test]
   fn room_bridge_allows_only_room_routes() {
     assert!(room_route_ok("POST", "rooms"));
+    assert!(room_route_ok("POST", "rooms/queue/part"));
+    assert!(room_route_ok("POST", "rooms/queue/create"));
+    assert!(!room_route_ok("GET", "rooms/queue/part"));
+    assert!(!room_route_ok("POST", "rooms/queue/create/x"));
+    assert!(!room_route_ok("POST", "rooms/queue/other"));
     assert!(room_route_ok("GET", "/rooms"));
     assert!(room_route_ok("GET", "rooms/r_abc-1"));
     assert!(room_route_ok("post", "rooms/r_abc-1/invite"));

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from .. import payments
+from ..builds import FILES
 from ..config import Settings
 from ..db import kv_get, kv_set, tx
 
@@ -28,6 +29,7 @@ class Pref:
     kind: str          # toggle | text | textarea | url | contact | percent
     hint: str = ""
     attr: str | None = None   # поле Settings, которое переопределяет
+    advanced: bool = False   # поле остаётся в форме, но свёрнуто по умолчанию
 
 
 FEE_SECTION = "Оплата: комиссия кассы"
@@ -93,12 +95,14 @@ SECTIONS: list[tuple[str, list[Pref]]] = [
              "Если в боте нет проверенной версии.", "download_url"),
         Pref("download_url_ios", "Скачать для iPhone",
              "https://try-sonar.ru/downloads/release/Sonar.ipa", "url", "", "download_url_ios"),
+        Pref("download_url_android", "Скачать для Android", "", "url",
+             "Пусто — /downloads/release/Sonar.apk на указанном сайте. Не меняет доступность и выпуск сборок.", "download_url_android"),
     ]),
     ("Юр-данные сайта", [
         Pref("legal_seller", "Продавец", "", "text",
-             "Имя или название — в «Условиях подписки». Пусто — сайт пишет, что продавец появится вместе с оплатой."),
-        Pref("legal_country", "Страна продавца", "", "text", "Например: Латвия."),
-        Pref("legal_reg_id", "Рег. номер продавца", "", "text", "Номер регистрации или налоговый, если есть. Пусто — не показывается."),
+             "Имя или название — в «Условиях подписки». Пусто — сайт пишет, что продавец появится вместе с оплатой.", advanced=True),
+        Pref("legal_country", "Страна продавца", "", "text", "Например: Латвия.", advanced=True),
+        Pref("legal_reg_id", "Рег. номер продавца", "", "text", "Номер регистрации или налоговый, если есть. Пусто — не показывается.", advanced=True),
         # Контакт по умолчанию — менять вместе с `DEFAULT_CONTACT` в site/src/lib/legal-live.ts.
         Pref("legal_contact", "Контакт для обращений и претензий", "@SonarMusicApp", "contact",
              "Почта, @ник в Telegram или ссылка https:// — в разделе «Связь» всех документов."),
@@ -197,6 +201,10 @@ def apply(con: sqlite3.Connection, s: Settings) -> None:
             setattr(s, p.attr, v == "1" if p.kind == "toggle" else v)
 
 
+def android_download_default(site_url: str) -> str:
+    return f"{site_url.rstrip('/')}/downloads/release/{FILES['android']}"
+
+
 def public_config(con: sqlite3.Connection) -> dict:
     """`GET /config` — что клиентам можно знать без входа."""
     v = values(con)
@@ -206,7 +214,8 @@ def public_config(con: sqlite3.Connection) -> dict:
             "maintenance": {"on": v["maintenance"] == "1", "text": v["maintenance_text"]},
             "services": {"yandex": v["yandex_enabled"] == "1"},
             "links": {"site": v["site_url"], "channel": v["channel"], "windows": v["download_url"],
-                      "ios": v["download_url_ios"]},
+                      "ios": v["download_url_ios"],
+                      "android": v["download_url_android"] or android_download_default(v["site_url"])},
             "legal": legal(v, kv_get(con, LEGAL_UPDATED_KEY) or "")}
 
 

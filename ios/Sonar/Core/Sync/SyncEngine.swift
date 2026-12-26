@@ -88,6 +88,9 @@ final class SyncEngine {
     static let pushEnvelopeBytes = 40
 
     let deviceId: String
+    private(set) var exchangeGeneration = 0
+    /// До последней страницы снимка свой курсор отправки продвигается только в памяти.
+    private var takingFrom: Int?
     private var blobTask: Task<Void, Never>?
     private(set) var journal: SyncJournal
     /// Идёт применение пришедшего — уведомления хранилищ в это время не свои изменения.
@@ -183,14 +186,34 @@ final class SyncEngine {
         save()
     }
 
+    /// Отменённый запрос может вернуть и данные, и 401 уже после нового входа в тот же аккаунт.
+    func invalidateExchanges() {
+        exchangeGeneration &+= 1
+        if let takingFrom { journal.restorePushed(takingFrom) }
+        takingFrom = nil
+        blobTask?.cancel()
+        blobTask = nil
+    }
+
+    private func checkedReply<T: Sendable>(for generation: Int, _ request: @MainActor () async throws -> T) async throws -> T {
+        guard generation == exchangeGeneration, !Task.isCancelled else { throw CancellationError() }
+        let result: Result<T, Error>
+        do { result = .success(try await request()) }
+        catch { result = .failure(error) }
+        guard generation == exchangeGeneration, !Task.isCancelled else { throw CancellationError() }
+        return try result.get()
+    }
+
     /// «Отправить на сервер» (SPEC §3.10): правда — телефон. Всё своё уходит заново со свежим `client_ts` (настройки
     /// побеждают), а что телефон у себя удалил (в журнале `null`), удаляется и на сервере, даже если там его вернули.
     /// Строки, которых журнал не знает (пришли после последнего `pull`), и строки, которых телефон хранить не умеет
     /// (настройки-объекты ПК, старый журнал волны), не трогаются: телефон их просто не видел — поэтому не
     /// `POST /sync/replace`: тот стёр бы всё чужое и берёт до 500 строк одним телом. Дальше — обычный обмен пачками.
     func sendAll(_ transport: SyncTransport) async throws -> SyncReport {
+        try Task.checkCancellation()
+        let generation = exchangeGeneration
         scan(allowMassDelete: true)
-        let remote = try await transport.snapshot()
+        let remote = try await checkedReply(for: generation) { try await transport.snapshot() }
         var gone: [SyncKey] = []
         for change in remote.changes where !change.value.isNull {
             let key = SyncKey(change.type, change.key)
@@ -209,10 +232,12 @@ final class SyncEngine {
     @discardableResult
     func takeAll(_ transport: SyncTransport) async throws -> Int {
         // первая страница — до сброса своего неотправленного: не дошла — ничего не потеряно
-        var page = try await transport.snapshotPage(after: 0)
+        let generation = exchangeGeneration
+        var page = try await checkedReply(for: generation) { try await transport.snapshotPage(after: 0) }
         scan()
         let keptPushed = journal.pushedRev
         let keptPulled = journal.pulledRev
+        takingFrom = keptPushed
         journal.markPushed(journal.rev) // своё неотправленное — забыто
         var present = Set<SyncKey>()
         var applied = 0
@@ -222,19 +247,21 @@ final class SyncEngine {
         do {
             while true {
                 present.formUnion(page.changes.map { SyncKey($0.type, $0.key) })
-                applied += apply(page.changes) // страница ложится сразу, не копится в памяти
+                // Обрыв или выгрузка между страницами не должны пропустить параллельное удаление.
+                applied += apply(page.changes, moveCursor: false)
                 guard page.more else { break }
                 guard page.next > after else { throw SyncError.badPaging }
                 after = page.next
-                page = try await transport.snapshotPage(after: after)
+                page = try await checkedReply(for: generation) { try await transport.snapshotPage(after: after) }
             }
         } catch {
+            guard generation == exchangeGeneration else { throw CancellationError() }
+            takingFrom = nil
             // оборвалось на странице 2+: неотправленное снова неотправлено, курсор pull — как был. Уже применённые
             // страницы остаются (по их ключам своё неотправленное заменено серверным), удаление «чего нет на сервере»
             // не делается — повтор «Получить всё» доводит до конца
             journal.restorePushed(keptPushed)
             journal.pulledRev = keptPulled
-            save()
             throw error
         }
         // страницы могли сдвинуть соседние строки (порядок Любимых через added_at) — scan принял бы это за свои
@@ -246,7 +273,8 @@ final class SyncEngine {
             .filter { !present.contains($0.key) && !$0.value.value.isNull }
             .map { SyncChange(type: $0.key.type, key: $0.key.key, value: .null, rev: 0) }
         applied += apply(missing.sorted { SyncKey($0.type, $0.key) < SyncKey($1.type, $1.key) })
-        journal.pulledRev = max(keptPulled, firstRev) // apply мог поднять выше rev поздних страниц — возвращаем
+        journal.pulledRev = max(keptPulled, firstRev)
+        takingFrom = nil
         save()
         startBlobFetch(transport)
         return applied
@@ -285,9 +313,11 @@ final class SyncEngine {
     /// Докачка заглушек после обмена: не держит `syncOnce`, одна за раз.
     func startBlobFetch(_ transport: SyncTransport) {
         guard !journal.blobs.isEmpty, blobTask == nil else { return }
+        let generation = exchangeGeneration
         blobTask = Task { [weak self] in
+            guard self?.exchangeGeneration == generation else { return }
             await self?.fetchBlobs(transport)
-            self?.blobTask = nil
+            if self?.exchangeGeneration == generation { self?.blobTask = nil }
         }
     }
 
@@ -295,12 +325,14 @@ final class SyncEngine {
     /// до следующего обмена; 404 — убираются (на сервере их уже нет). Вернёт, сколько применено.
     @discardableResult
     func fetchBlobs(_ transport: SyncTransport) async -> Int {
+        let generation = exchangeGeneration
         pruneParts()
         var done = 0
         for (key, ref) in journal.blobs.sorted(by: { $0.key < $1.key }) {
             let part = blobDir.appendingPathComponent("\(ref.sha).part")
             do {
                 let data = try await fetchBlob(transport, ref, part: part)
+                guard generation == exchangeGeneration, !Task.isCancelled else { return done }
                 guard journal.blobs[key] == ref else { // пока качали, пришла новая версия
                     try? FileManager.default.removeItem(at: part)
                     continue
@@ -324,6 +356,7 @@ final class SyncEngine {
                 done += 1
             } catch {
                 // сеть — остаётся до следующего раза, переходим к следующей; 404 — на сервере её уже нет
+                guard generation == exchangeGeneration, !Task.isCancelled else { return done }
                 guard (error as? APIError)?.status == 404 else { continue }
                 try? FileManager.default.removeItem(at: part)
                 if journal.blobs[key] == ref {
@@ -451,6 +484,8 @@ final class SyncEngine {
     /// и сверка с хранилищем, и `push` идут с флагом. Окно читается на каждой пачке отправки, как на ПК: открытое
     /// посреди многопачечной отправки действует сразу.
     func syncOnce(_ transport: SyncTransport, allowMassDelete explicit: Bool = false) async throws -> SyncReport {
+        try Task.checkCancellation()
+        let generation = exchangeGeneration
         var report = SyncReport()
         scan(allowMassDelete: explicit)
         while true {
@@ -462,7 +497,9 @@ final class SyncEngine {
             // тело ≤ 16 КБ: пачка режется по размеру, курсор сдвигается по каждой отправленной части
             let parts = Self.chunks(plan.ops)
             for (index, part) in parts.enumerated() {
-                let reply = try await transport.push(part, allowMassDelete: explicit || massDeleteWindowIsOpen)
+                let reply = try await checkedReply(for: generation) {
+                    try await transport.push(part, allowMassDelete: explicit || massDeleteWindowIsOpen)
+                }
                 let applied = Set(reply.applied)
                 // сервер подтверждает каждую операцию; не все — курсор не сдвигаем, повторим позже
                 if part.contains(where: { !applied.contains($0.opId) }) {
@@ -490,14 +527,14 @@ final class SyncEngine {
                     if cut > 0 { batch = Array(batch.prefix(cut)) } // иначе вся пачка с одной меткой — шлём как есть
                 }
                 guard let last = batch.last?.playedAt else { break }
-                _ = try await transport.plays(batch)
+                _ = try await checkedReply(for: generation) { try await transport.plays(batch) }
                 report.plays += batch.count
                 journal.playsUploadedAt = max(journal.playsUploadedAt, last)
                 save()
                 if batch.count == all.count { break }
             }
         }
-        let reply = try await transport.pull(since: journal.pulledRev)
+        let reply = try await checkedReply(for: generation) { try await transport.pull(since: journal.pulledRev) }
         report.pulled = apply(reply.changes)
         if reply.rev > journal.pulledRev {
             journal.pulledRev = reply.rev
@@ -509,17 +546,22 @@ final class SyncEngine {
 
     /// С кем обмен (`SyncTarget.tag`): сменилась сторона — курсоры с нуля.
     func use(target tag: String) {
+        if (journal.target ?? "server") != tag { invalidateExchanges() }
         if journal.use(target: tag) { save() }
     }
 
     /// Выход из аккаунта.
     func reset() {
+        invalidateExchanges()
         journal.reset()
         save()
     }
 
     private func save() {
-        guard let file, let data = try? JSONEncoder().encode(journal) else { return }
+        guard let file else { return }
+        var snapshot = journal
+        if let takingFrom { snapshot.restorePushed(takingFrom) }
+        guard let data = try? JSONEncoder().encode(snapshot) else { return }
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: file, options: .atomic)
     }

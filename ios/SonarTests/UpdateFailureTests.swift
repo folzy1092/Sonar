@@ -9,11 +9,11 @@ final class UpdateFailureTests: XCTestCase {
         XCTAssertEqual(SignedFeedReply.classify(statusCode: 404), .failure(.notFound))
     }
 
-    func testNetworkTimeoutAndServerErrorsAreNetworkFailures() {
+    func testOnlyNoResponseIsTransportAnd5xxPreservesStatus() {
         XCTAssertEqual(SignedFeedReply.classify(statusCode: nil), .failure(.network))
         XCTAssertEqual(SignedFeedReply.classify(statusCode: 0), .failure(.network))
         for code in [500, 502, 503, 504, 599] {
-            XCTAssertEqual(SignedFeedReply.classify(statusCode: code), .failure(.network), "\(code)")
+            XCTAssertEqual(SignedFeedReply.classify(statusCode: code), .failure(.serverStatus(code)), "\(code)")
         }
     }
 
@@ -64,6 +64,7 @@ final class UpdateFailureTests: XCTestCase {
     func testOnlyNetworkAndOfflineAreQuietInBackground() {
         XCTAssertTrue(SelfUpdateError.network.isTransient)
         XCTAssertTrue(SelfUpdateError.offline.isTransient)
+        XCTAssertTrue(SelfUpdateError.serverStatus(503).isTransient)
         let loud: [SelfUpdateError] = [.badSignature, .replaced, .expired, .notFound, .serverStatus(403)]
         for error in loud {
             XCTAssertFalse(error.isTransient, "\(error)")
@@ -71,7 +72,7 @@ final class UpdateFailureTests: XCTestCase {
     }
 
     func testPreparedFileSurvivesOnlyNetworkOfflineAndExpiry() {
-        let kept: [SelfUpdateError] = [.network, .offline, .expired]
+        let kept: [SelfUpdateError] = [.network, .offline, .expired, .serverStatus(503)]
         for error in kept {
             XCTAssertTrue(error.keepsPreparedFile, "\(error)")
         }

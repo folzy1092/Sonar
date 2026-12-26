@@ -8,7 +8,7 @@
   import Icon from '../../components/Icon.svelte'
   import ServiceCard, { FREE_LOCK, type ServiceLock } from './ServiceCard.svelte'
   import { t } from '../../lib/i18n.svelte'
-  import { api, errorText, onServicesChanged, type ServiceCheck, type ServiceStatus, type ServicesStatus } from '../../lib/api'
+  import { api, errorText, onServicesChanged, onSoundCloudRelogin, type ServiceCheck, type ServiceStatus, type ServicesStatus } from '../../lib/api'
   import { slide } from '../../lib/motion'
   import { ACCOUNT_SERVICES, serviceOf, statusOf, type ServiceInfo } from '../../lib/services'
   import { listen } from '@tauri-apps/api/event'
@@ -21,30 +21,54 @@
   let loadError = $state<string | null>(null)
   let lock = $state<ServiceLock>(FREE_LOCK)
 
+  import { sonarProbe } from '../../lib/sonar-probe'
+  let routeSummary = $state<string | null>(null)
   let checking = $state(false)
   let checks = $state<ServiceCheck[] | null>(null)
   let checkError = $state<string | null>(null)
 
-  /** «Проверить сервисы»: каждый подключённый ищет одну строку — сразу видно, кто жив. */
-  async function runCheck() {
-    checking = true
+  // Проверка относится к тому набору подключений, на котором её запустили.
+  let checkVersion = 0
+  let statusVersion = 0
+
+  function resetCheck() {
+    ++checkVersion
+    checks = null
     checkError = null
+    routeSummary = null
+    checking = false
+  }
+
+  $effect(() => {
+    if (offline.on) resetCheck()
+  })
+
+  async function runCheck() {
+    if (checking || offline.on || !status) return
+    resetCheck()
+    const version = checkVersion
+    const active = () => version === checkVersion && !offline.on
+    checking = true
+    const route = sonarProbe().then(issue => {
+      if (active()) routeSummary = issue ?? 'Sonar доступен с этого устройства.'
+    })
     try {
-      checks = await api.checkServices()
+      const rows = await api.checkServices()
+      if (active()) checks = rows
     } catch (e) {
-      checkError = errorText(e)
+      if (active()) checkError = errorText(e)
     } finally {
-      checking = false
+      await route
+      if (active()) checking = false
     }
   }
 
   /** VK убран (2026-11-25): плашку видят те, у кого в Любимых остались его треки — им и важно, куда они делись. */
   const hasVkTracks = $derived([...library.liked].some((r) => serviceOf(r) === 'vk'))
 
-  const nameOf = (key: string) => ACCOUNT_SERVICES.find((s) => s.key === key)?.name ?? key
-  const secText = (ms: number) => (ms / 1000).toFixed(1)
-
   function update(info: ServiceInfo, next: ServiceStatus) {
+    ++statusVersion
+    resetCheck()
     status = { ...status!, [info.key]: next }
   }
 
@@ -57,22 +81,27 @@
   })
 
   async function loadStatus() {
+    const version = ++statusVersion
+    resetCheck()
+    loadError = null
     try {
-      status = await api.servicesStatus()
-      loadError = null
+      const next = await api.servicesStatus()
+      if (version === statusVersion) status = next
     } catch (e) {
-      loadError = errorText(e)
+      if (version === statusVersion) loadError = errorText(e)
     }
   }
 
   onMount(() => {
     void loadStatus()
-    return onServicesChanged(() => void loadStatus())
+    const off = onServicesChanged(() => void loadStatus())
+    const scOff = onSoundCloudRelogin(() => void loadStatus())
+    return () => { off(); scOff() }
   })
 </script>
 
 {#if loadError}
-  <p class="note">{loadError}</p>
+  <p class="note" role="status">{loadError} <button class="run press" onclick={loadStatus}>{t('Повторить')}</button></p>
 {/if}
 
 {#if offline.on}
@@ -84,46 +113,37 @@
 {/if}
 
 <!-- офлайн: карточки видны, но не нажимаются — вход и проверка ключей ходят в сеть -->
-<div class="cards" class:off={offline.on} inert={offline.on} use:cascade={ACCOUNT_SERVICES.length}>
+<div class="cards" use:cascade={ACCOUNT_SERVICES.length}>
   {#each ACCOUNT_SERVICES as s (s.id)}
-    <ServiceCard info={s} state={statusOf(status, s)} onchange={(next) => update(s, next)} bind:lock />
+    {@const current = statusOf(status, s)}
+    <ServiceCard
+      info={s}
+      state={current}
+      pending={!current ? (status || loadError ? t('Не удалось проверить') : t('Загрузка…')) : null}
+      checking={checking && !checks && !!current?.connected}
+      check={checks?.find(row => row.service === s.key)}
+      onchange={(next) => update(s, next)}
+      bind:lock
+    />
   {/each}
 </div>
 
-<section class="check" class:off={offline.on} inert={offline.on}>
+<section class="check">
   <div class="check-head">
     <span>
       <b>{t('Проверка сервисов')}</b>
-      <small>{t('Каждый подключённый сервис ищет одну строку: видно, жив ли ключ и отвечает ли сервис')}</small>
+      <small>{t('Проверим поиск в каталоге и по возможности запросим ссылку на поток. Музыка не заиграет.')}</small>
     </span>
-    <button class="run press" disabled={checking} onclick={runCheck}>
+    <button class="run press" disabled={checking || offline.on || !status} onclick={runCheck}>
       <Icon name="refresh" size={15} />
       {checking ? t('Проверяю…') : t('Проверить')}
     </button>
   </div>
+  {#if routeSummary}<p class="muted" role="status">{t(routeSummary)}</p>{/if}
   {#if checkError}
     <p class="bad" transition:slide={{ duration: 180 }}>{checkError}</p>
   {:else if checks && checks.length === 0}
     <p class="muted" transition:slide={{ duration: 180 }}>{t('Ни один сервис не подключён')}</p>
-  {:else if checks}
-    <ul use:cascade={checks.length} transition:slide={{ duration: 200 }}>
-      {#each checks as c (c.service)}
-        <li class:fail={!c.ok}>
-          <i class="dot"></i>
-          <b>{nameOf(c.service)}</b>
-          {#if c.ok}
-            <span>{c.stream ? t('Работает, поток открывается · {sec} с', { sec: secText(c.ms) }) : t('Работает · {sec} с', { sec: secText(c.ms) })}</span>
-          {:else if c.stream === false}
-            <span class="err">{t('Поиск работает, поток не открылся: {error}', { error: c.error ?? '' })}</span>
-          {:else}
-            <span class="err">{c.error}</span>
-            {#if c.cert}
-              <span class="hint">{t('Ошибка сертификата. Проверь VPN или антивирус: они могут подменять сертификаты')}</span>
-            {/if}
-          {/if}
-        </li>
-      {/each}
-    </ul>
   {/if}
 </section>
 
@@ -134,13 +154,9 @@
   .cards {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr));
-    align-items: start;
+    align-items: stretch;
     gap: 12px;
     margin-bottom: 14px;
-    transition: opacity 0.2s ease;
-  }
-  .cards.off {
-    opacity: 0.5;
   }
   .offline {
     display: flex;
@@ -183,18 +199,17 @@
     border-radius: 16px;
     background: var(--plate);
     border: 1px solid var(--card-line);
-    transition: opacity 0.2s ease;
-  }
-  .check.off {
-    opacity: 0.5;
   }
   .check-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
     gap: 16px;
   }
   .check-head span {
+    flex: 1 1 260px;
+    overflow-wrap: anywhere;
     display: flex;
     flex-direction: column;
     gap: 2px;
@@ -231,46 +246,11 @@
   .run:disabled {
     opacity: 0.6;
   }
-  .check ul {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    margin: 12px 0 0;
-    padding: 0;
-    list-style: none;
-  }
-  .check li {
-    display: grid;
-    grid-template-columns: 8px 120px 1fr;
-    align-items: baseline;
-    gap: 10px;
-    font-size: calc(13px * var(--fs, 1));
-  }
-  .check li span {
-    color: var(--text-2);
-    font-variant-numeric: tabular-nums;
-  }
-  /* подсказка под ошибкой — во второй строке, под текстом ошибки */
-  .check .hint {
-    grid-column: 3;
-    color: var(--text-3);
-  }
-  .check .err,
   .bad {
     color: var(--danger, #e5484d);
   }
   .bad,
   .muted {
     margin: 10px 0 0;
-  }
-  .dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--online);
-    align-self: center;
-  }
-  .fail .dot {
-    background: var(--danger, #e5484d);
   }
 </style>

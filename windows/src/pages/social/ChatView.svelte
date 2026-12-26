@@ -1,6 +1,8 @@
 <script lang="ts">
   // Личные и групповые чаты. Быстрое приглашение в комнату доступно только в личном диалоге.
-  import { tick, untrack } from 'svelte'
+  import { account } from '../../lib/account.svelte'
+  import { chatDrafts } from '../../lib/dm/dm-drafts.svelte'
+  import { tick, untrack, onMount } from 'svelte'
   import Cover from '../../components/Cover.svelte'
   import Icon from '../../components/Icon.svelte'
   import { cascade } from '../../lib/cascade'
@@ -11,7 +13,9 @@
   import { trackMenu } from '../../lib/menu.svelte'
   import { attachmentAction } from '../../lib/attachment-action'
   import { windowsRoomText } from '../../lib/rooms/windows-copy'
-  import { roomLabel, roomLive, shareableTrack } from '../../lib/rooms/room-live.svelte'
+  import { roomLabel, roomLive } from '../../lib/rooms/room-live.svelte'
+  import type { RoomSeed } from '../../lib/rooms/room-seed'
+  import RoomStart from './RoomStart.svelte'
   import type { ListTrack, Track } from '../../lib/api'
   import {
     canDelete, canEdit, checkDraft, deleteMessage, editMessage, groupRuns, parseSonarLinks, replyPreview, seenByPeer, timeline,
@@ -44,10 +48,10 @@
     chat, me, names, byRef, onsend, onreplace, onread, hasOlder, onolder, onopenroom, titleOf, lockOf, unreadOf,
     active = $bindable(untrack(() => chat.threads[0]?.id ?? '')),
   }: Props = $props()
-  let draft = $state('')
-  let attached = $state<DMAttachment[]>([])
-  let replyTo = $state<string | null>(null)
-  let editing = $state<string | null>(null)
+  const composer = $derived(chatDrafts.forThread(me, account.sessionGeneration, active))
+  onMount(() => {
+    if (composer.text || composer.attached.length || composer.replyTo) field?.focus({ preventScroll: true })
+  })
   let feed: HTMLElement | undefined = $state()
   let loadingOlder = $state(false)
   let field: HTMLTextAreaElement | undefined = $state()
@@ -70,7 +74,7 @@
   const invited = $derived(!!room && !!peer && roomLive.invited.includes(peer))
   const together = $derived(!!peer && room?.members.some(m => m.username === peer))
   const disabled = $derived(!roomLive.usable || roomLive.me !== me || roomLive.busy || (!!peer && roomLive.inviting.includes(peer)))
-  let confirm = $state.raw<{ thread: string; peer: string; me: string; roomId?: string; first: Track | null } | null>(null)
+  let confirm = $state.raw<{ thread: string; peer: string; me: string; roomId?: string } | null>(null)
   let opener = $state<HTMLButtonElement>()
   let submitInvite = $state<HTMLButtonElement>()
 
@@ -84,6 +88,10 @@
     void tick().then(() => opener?.focus({ preventScroll: true }))
   }
 
+  export function rememberPosition() {
+    composer.returnScroll = feed?.scrollTop ?? null
+  }
+
   function roomAction() {
     if (disabled || !peer) return
     if (together || invited) return onopenroom()
@@ -92,21 +100,21 @@
       return
     }
     if (confirm) return closeInvite()
-    confirm = { thread: active, peer, me, roomId: room?.id, first: room ? null : shareableTrack(player.current) }
+    confirm = { thread: active, peer, me, roomId: room?.id }
     void tick().then(() => submitInvite?.focus({ preventScroll: true }))
   }
 
-  async function sendInvitation() {
+  async function sendInvitation(seed?: RoomSeed) {
     const req = confirm
     if (!req || disabled || req.thread !== active || req.peer !== peer || req.me !== me || req.roomId !== room?.id) return
-    const sent = await roomLive.inviteFromChat(req.thread, req.peer, nameOf(req.peer), req.first, onsend)
+    const sent = await roomLive.inviteFromChat(req.thread, req.peer, nameOf(req.peer), seed, onsend)
     if (active !== req.thread || me !== req.me || document.activeElement !== document.body) return
     if (sent && !confirm) opener?.focus({ preventScroll: true })
     else if (confirm === req) submitInvite?.focus({ preventScroll: true })
   }
 
   function escapeInvite(e: KeyboardEvent) {
-    if (!confirm || e.key !== 'Escape') return
+    if (!confirm || roomLive.busy || e.key !== 'Escape') return
     e.preventDefault()
     e.stopImmediatePropagation()
     closeInvite()
@@ -129,7 +137,12 @@
     active
     line.at(-1)?.id
     const box = feed
-    void tick().then(() => box?.scrollTo({ top: box.scrollHeight }))
+    const draft = composer
+    void tick().then(() => {
+      if (!box || box !== feed || draft !== composer) return
+      box.scrollTop = draft.returnScroll ?? box.scrollHeight
+      draft.returnScroll = null
+    })
   })
 
   async function loadOlder() {
@@ -154,51 +167,43 @@
 
   function attachCurrent() {
     const tr = player.current
-    if (!tr || attached.some((a) => a.kind === 'track' && a.ref === tr.ref)) return
-    attached = [...attached, trackAttachment(tr)]
+    if (!tr || composer.attached.some((a) => a.kind === 'track' && a.ref === tr.ref)) return
+    composer.attached = [...composer.attached, trackAttachment(tr)]
   }
 
   function submit() {
-    if (editing) {
-      const msg = byId.get(editing)
-      const next = msg && editMessage(msg, me, draft, Date.now())
-      if (next) onreplace(next)
-      editing = null
-      draft = ''
+    if (composer.editing) {
+      const msg = byId.get(composer.editing)
+      const next = msg && editMessage(msg, me, composer.text, Date.now())
+      if (!next) return
+      onreplace(next)
+      composer.editing = null
+      composer.text = ''
       return
     }
     // ссылки на треки из медиатеки — карточками
-    const fromLinks = parseSonarLinks(draft)
-      .filter((l) => l.kind === 'track' && byRef.has(l.value) && !attached.some((a) => a.kind === 'track' && a.ref === l.value))
+    const fromLinks = parseSonarLinks(composer.text)
+      .filter((l) => l.kind === 'track' && byRef.has(l.value) && !composer.attached.some((a) => a.kind === 'track' && a.ref === l.value))
       .map((l) => trackAttachment(byRef.get(l.value)!))
-    const all = [...attached, ...fromLinks]
-    const ok = checkDraft(draft, all)
+    const all = [...composer.attached, ...fromLinks]
+    const ok = checkDraft(composer.text, all)
     if (!ok.ok) {
       if (ok.error !== 'empty') toast.show(ok.error === 'too_long' ? t('Слишком длинное сообщение') : t('Не больше четырёх вложений'))
       return
     }
-    const keep = { draft, attached, replyTo }
     const result = onsend({
       id: `local_${Date.now()}`,
       thread_id: active,
       from: me,
       text: ok.text,
       attachments: all,
-      reply_to: replyTo,
+      reply_to: composer.replyTo,
       sent_at: Date.now(),
       edited_at: null,
       deleted: false,
     })
-    draft = ''
-    attached = []
-    replyTo = null
-    // не ушло (слишком часто, ссылка, мут) — вернуть набранное, если человек ещё не начал новое
-    void Promise.resolve(result).then((ok) => {
-      if (ok !== false || draft) return
-      draft = keep.draft
-      attached = keep.attached
-      replyTo = keep.replyTo
-    })
+    const restore = composer.sending()
+    void Promise.resolve(result).then(ok => { if (ok === false) restore() }, restore)
   }
 
   function onkey(e: KeyboardEvent) {
@@ -209,22 +214,22 @@
   }
 
   function startEdit(m: DMMessage) {
-    editing = m.id
-    replyTo = null
-    draft = m.text
+    composer.editing = m.id
+    composer.replyTo = null
+    composer.text = m.text
     void tick().then(() => field?.focus())
   }
 
   function startReply(m: DMMessage) {
-    replyTo = m.id
-    editing = null
+    composer.replyTo = m.id
+    composer.editing = null
     void tick().then(() => field?.focus())
   }
 
   function cancel() {
-    if (editing) draft = ''
-    editing = null
-    replyTo = null
+    if (composer.editing) composer.text = ''
+    composer.editing = null
+    composer.replyTo = null
   }
 
   function remove(m: DMMessage) {
@@ -315,20 +320,27 @@
           {together || invited ? windowsRoomText('Открыть комнату') : incoming ? t('Войти') : room ? t('Пригласить') : windowsRoomText('Слушать вместе')}
         </button>
       </header>
-      {#if confirm}
-        {@const first = confirm.first}
+      {#if confirm && room}
         <div class="room-confirm" role="group" aria-label={t('Приглашение в комнату')}>
-          {#if first}<Cover url={first.cover_url} size={40} source={first.ref} />
-          {:else}<span class="ava"><Icon name="headphones" size={18} /></span>{/if}
+          <span class="ava"><Icon name="headphones" size={18} /></span>
           <span class="tt">
             <small>{t('Приглашение в комнату')}</small>
-            <b>{first ? [first.artist, first.title].filter(Boolean).join(' — ') : room ? roomLabel(room) : t('Моя комната')}</b>
+            <b>{roomLabel(room)}</b>
           </span>
-          <button class="join press" bind:this={submitInvite} {disabled} onclick={sendInvitation}>
-            {disabled ? t('Загружаю…') : room ? t('Пригласить') : windowsRoomText('Создать и пригласить')}
+          <button class="join press" bind:this={submitInvite} {disabled} onclick={() => sendInvitation()}>
+            {disabled ? t('Загружаю…') : t('Пригласить')}
           </button>
           <button class="mini" aria-label={t('Закрыть')} onclick={closeInvite}><Icon name="x" size={16} /></button>
         </div>
+      {:else if confirm}
+        <RoomStart busy={disabled} send={sendInvitation} cancel={closeInvite}>
+          {#snippet actions(submit, blocked)}
+            <button class="listen press" {disabled} onclick={closeInvite}>{t('Отмена')}</button>
+            <button class="join press" bind:this={submitInvite} disabled={blocked} onclick={submit}>
+              {disabled ? t('Загружаю…') : windowsRoomText('Создать и пригласить')}
+            </button>
+          {/snippet}
+        </RoomStart>
       {/if}
     {/if}
     <div class="scroll" bind:this={feed} style:overflow-anchor="none">
@@ -410,28 +422,28 @@
       <div class="locked"><Icon name="lock" size={14} /><span>{lock}</span></div>
     {:else}
     <div class="composer">
-      {#if replyTo || editing}
+      {#if composer.replyTo || composer.editing}
         <div class="context">
-          <Icon name={editing ? 'pencil' : 'reply'} size={13} />
-          <span>{editing ? t('Правка сообщения') : (replyPreview(byId.get(replyTo ?? '')) ?? '')}</span>
+          <Icon name={composer.editing ? 'pencil' : 'reply'} size={13} />
+          <span>{composer.editing ? t('Правка сообщения') : (replyPreview(byId.get(composer.replyTo ?? '')) ?? '')}</span>
           <button aria-label={t('Отмена')} onclick={cancel}><Icon name="x" size={13} /></button>
         </div>
       {/if}
-      {#if attached.length}
+      {#if composer.attached.length}
         <div class="context">
-          {#each attached as a, i (i)}
+          {#each composer.attached as a, i (i)}
             <span class="chipatt">
               <Icon name="music" size={12} />{a.title}
-              <button aria-label={t('Убрать')} onclick={() => (attached = attached.filter((_, j) => j !== i))}><Icon name="x" size={12} /></button>
+              <button aria-label={t('Убрать')} onclick={() => (composer.attached = composer.attached.filter((_, j) => j !== i))}><Icon name="x" size={12} /></button>
             </span>
           {/each}
         </div>
       {/if}
       <div class="input">
-        <button class="mini press" disabled={!player.current || !!editing} aria-label={t('Прикрепить, что играет')} title={t('Прикрепить, что играет')} onclick={attachCurrent}>
+        <button class="mini press" disabled={!player.current || !!composer.editing} aria-label={t('Прикрепить, что играет')} title={t('Прикрепить, что играет')} onclick={attachCurrent}>
           <Icon name="music" size={16} />
         </button>
-        <textarea bind:this={field} bind:value={draft} rows="1" placeholder={t('Сообщение…')} onkeydown={onkey}></textarea>
+        <textarea bind:this={field} bind:value={composer.text} rows="1" placeholder={t('Сообщение…')} onkeydown={onkey}></textarea>
         <button class="send press" aria-label={t('Отправить')} title={t('Отправить')} onclick={submit}><Icon name="send" size={16} /></button>
       </div>
     </div>

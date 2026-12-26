@@ -55,6 +55,14 @@ enum LogMask {
     static let minSecret = 8
     private static let stops: Set<Character> = ["&", "\"", "'", ")", "]", "}", ",", ";", "<", ">"]
 
+    /// Legacy free-text events can contain NSError URLs or request headers. Strip those from
+    /// the opt-in manual export (new PLAYBACK events accept neither).
+    static func forExport(_ journal: String) -> String {
+        journal.replacingOccurrences(of: #"(?i)\b(?:https?|file)://[^\s<>"']+"#, with: "[url]", options: .regularExpression)
+            .replacingOccurrences(of: #"(?im)\b(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key)\s*[:=][^\r\n]*"#,
+                                  with: "[header]", options: .regularExpression)
+    }
+
     static func mask(_ msg: String) -> String {
         let chars = Array(msg)
         let lower = chars.map { $0.isASCII ? Character($0.lowercased()) : $0 }

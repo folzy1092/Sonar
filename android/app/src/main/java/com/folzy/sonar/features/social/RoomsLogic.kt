@@ -71,18 +71,21 @@ object RoomsLogic {
     fun trackArtist(track: Track?): String = track?.artist.orEmpty()
 
     fun nowPlayingFooter(room: Room, me: String, nameOf: (String) -> String): String =
-        if (RoomCore.canControl(room, me)) {
+        if (room.host == me) {
             t("Пульт у тебя: пауза и перемотка — у всех сразу")
+        } else if (RoomCore.canControl(room, me)) {
+            t("Ты выбираешь треки и перематываешь для всех. Пауза только у тебя.")
         } else {
             t("Пультом управляет {name}", mapOf("name" to nameOf(room.leader)))
         }
 
-    /**
-     * «Синхронизировать» — только у слушателя (пульт не у меня) и пока в комнате есть что играть: у ведущего якорь —
-     * он сам, подстраиваться не к чему.
-     */
-    fun canResync(room: Room, me: String): Boolean =
-        room.isMember(me) && !RoomCore.canControl(room, me) && RoomPlan.currentRef(room) != null
+    /** Даже ведущий возвращается из личной очереди в комнату явным действием. */
+    fun canResync(room: Room, me: String, personal: Boolean = false): Boolean =
+        room.isMember(me) && (personal || !RoomCore.canControl(room, me)) && RoomPlan.currentRef(room) != null
+
+    fun mayConfirmClear(shown: Room, current: Room?, me: String): Boolean =
+        current != null && !current.closed && current.host == me && current.queue.isNotEmpty() &&
+            shown.id == current.id && shown.rev == current.rev && shown.queue == current.queue
 
     private fun durationOf(track: Track?): Long = (track?.durationMs ?: 0).toLong()
 
@@ -102,17 +105,6 @@ object RoomsLogic {
 
     fun timeLine(positionMs: Long, durationMs: Long): String = "${clock(positionMs)} / ${clock(durationMs)}"
 
-    /**
-     * Что отправить кнопкой «Пауза / Играть». Паузу ставим на позиции по часам сервера в момент нажатия, а не на последней
-     * отрисованной; длительность неизвестна — ограничения сверху нет.
-     */
-    fun playPauseOp(room: Room, track: Track?, serverNow: Long): RoomOp {
-        if (!room.playing) return RoomOp.Play(null)
-        val duration = durationOf(track)
-        val limit = if (duration > 0) duration else Long.MAX_VALUE
-        return RoomOp.Pause(minOf(limit, RoomCore.anchorPosition(room, serverNow)))
-    }
-
     // --- участники
 
     fun membersTitle(room: Room, capacity: Int): String = "${t("Участники")} · ${room.members.size} / $capacity"
@@ -129,9 +121,9 @@ object RoomsLogic {
         return if (handedOver(room, username)) "$role · ${t("пульт отдан")}" else role
     }
 
-    /** Кнопки «Отдать пульт» и «Диджей» под участником: могу раздавать роли, а он не лидер. */
+    /** Хост может назначить диджеем и действующего ведущего. */
     fun canGiveRoles(room: Room, me: String, member: RoomMember): Boolean =
-        RoomCore.canManageRoles(room, me) && member.username != room.leader
+        RoomCore.canManageRoles(room, me) && (member.username != room.leader || canToggleDj(room, member))
 
     /** «Диджей» не у хоста: ему и так можно всё. */
     fun canToggleDj(room: Room, member: RoomMember): Boolean = member.username != room.host

@@ -1,6 +1,6 @@
 // Дек после оборванного сведения не должен нести фильтр перехода следующему треку («играет за стенкой»),
 // а опоздавшая загрузка B — лезть в дек, который плеер уже забрал под кроссфейд.
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { restDeck, setDeck } from './automation'
 import { DeckChain, HP_REST_HZ } from './deck-chain'
 import { FakeContext, type FakeParam } from './fake-audio'
@@ -69,6 +69,46 @@ describe('хост сведения отпускает дек', () => {
   beforeEach(() => {
     ctx = new FakeContext()
     streamUrl.mockReset()
+  })
+
+  afterEach(() => vi.unstubAllGlobals())
+
+  function reuseSetup() {
+    vi.stubGlobal('HTMLMediaElement', { HAVE_FUTURE_DATA: 3 })
+    const el = Object.assign(fakeEl(), { removeEventListener: vi.fn() })
+    other = el
+    const { c } = dirtyChain(ctx)
+    const s = { ...side(), chain: () => c, promote: vi.fn(() => null) }
+    const host = createBlendHost(s)
+    const b = { ref: 'sc:1' } as never
+    const stream = { kind: 'file', url: 'track-new' }
+    return { el, s, host, b, stream }
+  }
+
+  it('does not install an obsolete stream when the same queue entry is loaded twice', async () => {
+    const { el, s, host, b, stream } = reuseSetup()
+    let resolve!: (stream: unknown) => void
+    streamUrl.mockReturnValueOnce(new Promise(r => { resolve = r })).mockResolvedValueOnce(stream)
+    const old = host.load(b, 3)
+    const current = await host.load(b, 18)
+    expect(current).not.toBeNull()
+    resolve({ kind: 'file', url: 'track-old' })
+    expect(await old).toBeNull()
+    expect(s.mount.mock.calls).toEqual([[el, stream, 18]])
+    expect(el.pause).not.toHaveBeenCalled()
+  })
+
+  it('late release of a prepared deck cannot tear down its replacement on the same element', async () => {
+    const { el, s, host, b, stream } = reuseSetup()
+    streamUrl.mockResolvedValue(stream)
+    const old = await host.load(b, 3)
+    const current = await host.load(b, 18)
+    expect(old).not.toBeNull()
+    expect(current).not.toBeNull()
+    host.release(old!)
+    expect(el.pause).not.toHaveBeenCalled()
+    host.promote(current!, 500, { rate: 1, pitch: 0, linked: false })
+    expect(s.promote).toHaveBeenCalledTimes(1)
   })
 
   it('свободный дек: останавливает и приводит цепочку в покой', () => {

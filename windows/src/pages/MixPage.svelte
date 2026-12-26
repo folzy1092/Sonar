@@ -9,7 +9,7 @@
   import Icon from '../components/Icon.svelte'
   import TrackRow from '../components/TrackRow.svelte'
   import TrackPicker from '../components/TrackPicker.svelte'
-  import type { Track } from '../lib/api'
+  import { api, errorText, type Playlist, type Track } from '../lib/api'
   import { durationText, tracksText } from '../lib/format'
   import { router } from '../app/router.svelte'
   import { player } from '../player/player.svelte'
@@ -18,7 +18,11 @@
   import { PixelCollage } from '../lib/pixel-collage.svelte'
   import { home } from './home-data.svelte'
   import { mixes } from './mixes.svelte'
-  import { saveToMine } from '../lib/save-mine.svelte'
+  import { library } from '../lib/library.svelte'
+  import { copyName } from '../lib/playlist-copy'
+  import { toast } from '../lib/toast.svelte'
+  import { confirm } from '../lib/confirm.svelte'
+  import { importScopeEpoch, onImportScopeChange } from '../lib/import-scope'
 
   const id: MixId = isMixId(router.param) ? router.param : 'daypart'
   const context = `mix:${id}`
@@ -26,12 +30,19 @@
   let filter = $state('')
   let saving = $state(false)
   let picking = $state(false)
+  let scopeEpoch = $state(importScopeEpoch())
+  let savedState = $state<{ key: string; scopeToken: string; playlist: Playlist | null } | null>(null)
+  const shelf = id === 'new' ? 'discoveries' : id
   let tracksEl: HTMLDivElement | undefined = $state()
 
   const items = $derived(mixes.tracks(id))
   const pc = new PixelCollage()
   $effect(() => pc.set(items))
   const title = $derived(mixes.title(id))
+  const refs = $derived([...new Set(items.map(x => x.ref))])
+  const copyWord = $derived(t('копия'))
+  const saveKey = $derived(JSON.stringify([scopeEpoch, shelf, refs, title, copyWord]))
+  const saved = $derived(savedState?.key === saveKey ? savedState : null)
   const loading = $derived(mixes.isLoading(id) && !items.length)
   const visible = $derived.by(() => {
     const q = filter.trim().toLowerCase()
@@ -40,6 +51,7 @@
   const total = $derived(items.reduce((s, x) => s + x.duration_ms, 0))
 
   onMount(() => {
+    const unsubscribe = onImportScopeChange(() => { scopeEpoch = importScopeEpoch(); savedState = null })
     // прямой переход (Ctrl+K, история) — Главная могла ещё не грузиться
     const ready = !home.recent.length && !home.mix.length ? home.load() : Promise.resolve()
     void ready.then(() => {
@@ -47,15 +59,54 @@
       // «Похоже на трек» без истории и без выбора — сразу предложить выбрать (история уже пришла)
       if (id === 'like' && !mixes.seed) picking = true
     })
+    return unsubscribe
+  })
+
+  // Re-open, recommendation refresh, language and library mutations re-read the local database.
+  $effect(() => {
+    library.version
+    const key = saveKey
+    const trackRefs = $state.snapshot(refs)
+    const currentTitle = title
+    const word = copyWord
+    let active = true
+    savedState = null
+    if (trackRefs.length) void api.recommendationState(shelf, currentTitle, word, trackRefs).then(
+      result => { if (active && key === saveKey) savedState = { key, ...result } },
+      e => { if (active && key === saveKey) toast.show(errorText(e)) },
+    )
+    return () => { active = false }
   })
 
   const play = (i: number) => player.playList(visible, i, context, title)
 
   async function save() {
-    if (!items.length || saving) return
+    if (!items.length || saving || !saved) return
+    const state = saved
+    const key = saveKey
+    const currentTitle = title
+    const word = copyWord
+    const trackRefs = $state.snapshot(refs)
+    const tracks = $state.snapshot(items) as Track[]
+    const epoch = importScopeEpoch()
+    const currentScope = () => epoch === importScopeEpoch()
+    const current = () => currentScope() && key === saveKey
     saving = true
-    await saveToMine({ name: title, tracks: $state.snapshot(items) as Track[] })
-    saving = false
+    try {
+      if (state.playlist) {
+        const p = state.playlist
+        if (!await confirm.ask({ title: t('Убрать из моих плейлистов'), text: p.name, yes: t('Удалить'), no: t('Отмена'), danger: true }) || !current()) return
+        await api.removeRecommendation(shelf, currentTitle, word, trackRefs, state.scopeToken, p.id)
+        if (current()) { savedState = { key, scopeToken: state.scopeToken, playlist: null }; toast.show(t('Плейлист «{title}» удалён', { title: p.name })) }
+      } else {
+        if (!library.roomForPlaylist() || !current()) return
+        const p = await api.saveRecommendation(shelf, currentTitle, word, copyName(currentTitle, library.playlists.map(p => p.name), word), tracks, state.scopeToken)
+        if (current()) { savedState = { key, scopeToken: state.scopeToken, playlist: p }; toast.show(t('Сохранено в мои плейлисты'), 4000, { label: t('Открыть'), run: () => { if (currentScope()) router.go('playlist', p.id) } }) }
+      }
+      if (currentScope()) await library.refreshPlaylists(currentScope)
+    } catch (e) {
+      if (current()) toast.show(errorText(e))
+    } finally { saving = false }
   }
 
   async function pick(track: Track) {
@@ -91,8 +142,8 @@
         {/if}
       </span>
     {/if}
-    <button class="tool" disabled={saving || !items.length} onclick={save}>
-      <Icon name="addCircle" size={16} /> {t('В мои плейлисты')}
+    <button class="tool" disabled={saving || !items.length || !saved} onclick={save}>
+      <Icon name={saved?.playlist ? "check" : "addCircle"} size={16} /> {t(saved?.playlist ? 'Убрать из моих плейлистов' : 'В мои плейлисты')}
     </button>
   {/snippet}
   {#snippet tools()}

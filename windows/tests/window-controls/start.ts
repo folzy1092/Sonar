@@ -17,6 +17,7 @@ mockIPC((cmd) => {
 }, { shouldMockEvents: true })
 
 const { default: TitleBar } = await import('../../src/app/TitleBar.svelte')
+const { default: Queue } = await import('../../src/pages/settings/Queue.svelte')
 const { default: Volume } = await import('../../src/player/Volume.svelte')
 const { default: FullPlayer } = await import('../../src/player/FullPlayer.svelte')
 const { player } = await import('../../src/player/player.svelte')
@@ -35,5 +36,11 @@ Object.assign(window, {
   fixture: {
     volumeChanges, windowActions, setMac: () => settings.set('appearance.window_buttons', 'macos'),
     full: () => mount(FullPlayer, { target: document.body }),
+    queue: () => {
+      const target = document.createElement('section')
+      target.id = 'queue-demo'
+      document.body.append(target)
+      mount(Queue, { target })
+    },
   },
 })

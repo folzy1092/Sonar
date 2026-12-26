@@ -28,6 +28,32 @@ enum OfflineQueue {
     static let fadeSteps = 12
     static let fadeStepMs = 50
 
+    /// Неявный переход запрещен только для исходного AV-элемента в его загрузке.
+    struct StopOwner {
+        let generation: Int
+        let item: ObjectIdentifier
+
+        func owns(generation: Int, item: AnyObject) -> Bool {
+            self.generation == generation && self.item == ObjectIdentifier(item)
+        }
+    }
+
+    /// Не ставить на паузу новую запись, даже если смена случилась после последнего шага громкости.
+    @MainActor
+    static func fade(
+        while ownsItem: @MainActor () -> Bool, setGain: @MainActor (Float) -> Void,
+        finish: @MainActor () -> Void,
+        wait: @MainActor () async throws -> Void = { try await Task.sleep(for: .milliseconds(fadeStepMs)) }
+    ) async {
+        for step in (0..<fadeSteps).reversed() {
+            guard !Task.isCancelled, ownsItem() else { return }
+            setGain(Float(step) / Float(fadeSteps))
+            do { try await wait() } catch { return }
+        }
+        guard !Task.isCancelled, ownsItem() else { return }
+        finish()
+    }
+
     static func prune(order: [Int], pos: Int, isAvailable: (Int) -> Bool) -> (order: [Int], pos: Int) {
         guard order.indices.contains(pos) else { return (order.filter(isAvailable), 0) }
         let before = order[..<pos].filter(isAvailable)

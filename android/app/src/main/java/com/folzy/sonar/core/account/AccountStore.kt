@@ -75,12 +75,15 @@ class AccountStore(
     private val onProfile: (AccountUser?) -> Unit = {},
     /** Before publishing a new session, even if a fresh login has the same account id. Never runs for a routine /me. */
     private val onSessionBoundary: () -> Unit = {},
+    private val detailedCheck: (suspend () -> String)? = null,
+    private val selectLocalSettings: (String?) -> Unit = {},
 ) {
     private data class Core(
         val user: AccountUser? = null,
         val banned: BanInfo? = null,
         val signingIn: Boolean = false,
         val reachable: Boolean = false,
+        val healthHint: String? = null,
     )
 
     private val lock = Any()
@@ -88,6 +91,9 @@ class AccountStore(
 
     private val _state = MutableStateFlow<AccountState>(AccountState.SignedOut)
     private val _reachable = MutableStateFlow(false)
+    private var healthGeneration = 0L // guarded by lock
+    private val _healthHint = MutableStateFlow<String?>(null)
+    val healthHint: StateFlow<String?> = _healthHint.asStateFlow()
     private val _gateRequired = MutableStateFlow(false)
     private val _devices = MutableStateFlow<List<AccountDevice>>(emptyList())
     private val _pendingApproval = MutableStateFlow<String?>(null)
@@ -145,7 +151,12 @@ class AccountStore(
 
     /** Настройка сервера поменялась — пересчитать состояние и ворота. */
     fun refreshEnabled() {
-        change { it }
+        change {
+            if (enabled()) it else {
+                ++healthGeneration
+                it.copy(reachable = false, healthHint = null)
+            }
+        }
     }
 
     private fun api(): AccountAPI {
@@ -178,9 +189,21 @@ class AccountStore(
     }
 
     /** Спросить сервер, жив ли он: ворота входа встают только тогда (при запуске, на возврате в приложение, после офлайна). */
-    suspend fun checkServer() {
-        val alive = enabled() && api.ping()
-        change { it.copy(reachable = alive) }
+    suspend fun checkServer(detailed: Boolean = false) {
+        val generation = synchronized(lock) { ++healthGeneration }
+        if (detailed && detailedCheck != null && enabled()) {
+            val result = detailedCheck.invoke()
+            val alive = result == com.folzy.sonar.core.net.SonarNetworkCheck.ONLINE
+            change { if (generation == healthGeneration) it.copy(reachable = alive, healthHint = result.takeUnless { alive }) else it }
+            return
+        }
+        val error = if (enabled()) api.healthFailure() else ApiError.serverOff
+        val hint = when (error?.kind) {
+            ApiError.Kind.NETWORK, ApiError.Kind.SERVER_OFF -> error.message
+            ApiError.Kind.SERVER -> ApiError.SERVER_RESPONSE_HINT
+            else -> null // A 4xx or malformed reply is not a network diagnosis.
+        }
+        change { if (generation == healthGeneration) it.copy(reachable = error == null, healthHint = hint) else it }
     }
 
     // --- вход
@@ -438,6 +461,7 @@ class AccountStore(
         if (newSession || next.user?.id != before.user?.id) {
             _ownerGeneration.value += 1
             onSessionBoundary()
+            selectLocalSettings(next.user?.id)
         }
         core = next
         publish()
@@ -457,6 +481,7 @@ class AccountStore(
             current.banned != null -> AccountState.Banned(current.banned)
             else -> AccountState.SignedOut
         }
+        _healthHint.value = if (on) current.healthHint else null
         _reachable.value = current.reachable
         _gateRequired.value = on && current.reachable && user == null
     }

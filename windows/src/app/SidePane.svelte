@@ -62,7 +62,7 @@
   }
 </script>
 
-<aside class="pane" transition:fly={{ x: reducedMotion() ? 0 : 40, duration: 260 }} aria-label={mode === 'lyrics' ? t('Текст песни') : t('Очередь')}>
+<aside class="pane" class:player-material={mode === 'queue'} transition:fly={{ x: reducedMotion() ? 0 : 40, duration: 260 }} aria-label={mode === 'lyrics' ? t('Текст песни') : t('Очередь')}>
   {#if hasText}
     <div class="switch-row" transition:reveal>
       <div class="switch" role="tablist" aria-label={t('Вид панели')} use:indicator={{ key: mode, kind: 'pill' }}>
@@ -138,6 +138,7 @@
     box-shadow: var(--sheen);
     overflow: hidden;
   }
+  .pane.player-material { background: var(--material-bg); backdrop-filter: var(--material-backdrop); }
   .body {
     flex: 1;
     min-height: 0;

@@ -18,8 +18,10 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -37,18 +39,24 @@ import com.folzy.sonar.R
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.rooms.Room
+import com.folzy.sonar.core.rooms.RoomCommand
+import com.folzy.sonar.core.rooms.RoomControl
 import com.folzy.sonar.core.rooms.RoomCore
 import com.folzy.sonar.core.rooms.RoomInvite
 import com.folzy.sonar.core.rooms.RoomLive
 import com.folzy.sonar.core.rooms.RoomMember
 import com.folzy.sonar.core.rooms.RoomOp
 import com.folzy.sonar.core.rooms.RoomSuggestion
+import com.folzy.sonar.features.player.RoomControls
+import com.folzy.sonar.features.player.RoomSpeedControl
 import com.folzy.sonar.features.friends.FriendAvatar
 import com.folzy.sonar.features.settings.RowDivider
 import com.folzy.sonar.features.settings.SettingsSection
 import com.folzy.sonar.ui.components.CircleButton
+import com.folzy.sonar.ui.components.ConfirmDialog
 import com.folzy.sonar.ui.components.CoverImage
 import com.folzy.sonar.ui.components.pressable
+import com.folzy.sonar.ui.format.tracksCount
 import com.folzy.sonar.ui.theme.Ctl
 import com.folzy.sonar.ui.theme.IconSize
 import com.folzy.sonar.ui.theme.Line
@@ -77,7 +85,6 @@ private val TitleGap = 3.dp
 private val ProgressGap = 6.dp
 private val LineGap = 2.dp
 private const val TICK_MS = 500L
-private const val CONTROLS_OFF_ALPHA = 0.4f
 private const val ROW_OFF_ALPHA = 0.45f
 
 // --- кирпичики (на iPhone — `SystemRow`, `SystemButtonRow`, `chip`)
@@ -176,28 +183,28 @@ internal fun InviteCard(invite: RoomInvite, live: RoomLive) {
 // --- нет комнаты / закрыта / грузится
 
 @Composable
-internal fun NoRoomCard(live: RoomLive, busy: Boolean) {
+internal fun NoRoomCard(live: RoomLive) {
     SettingsSection(
         title = t("Своей комнаты пока нет"),
         footer = t("Создай комнату и позови друзей: очередь общая, играет у всех в одно время."),
     ) {
-        RoomActionRow(R.drawable.ic_plus, t("Создать комнату"), enabled = !busy, onClick = { live.createRoom() })
+        RoomSeedAction(live)
     }
 }
 
 @Composable
-internal fun ClosedRoomCard(live: RoomLive, busy: Boolean) {
+internal fun ClosedRoomCard(live: RoomLive) {
     SettingsSection(title = null) {
         RoomInfoRow(t("Комната закрыта"), icon = R.drawable.ic_close)
         RowDivider()
-        RoomActionRow(R.drawable.ic_plus, t("Создать комнату"), enabled = !busy, onClick = { live.createRoom() })
+        RoomSeedAction(live)
     }
 }
 
 @Composable
 internal fun LoadingNote(failed: Boolean = false) {
     Text(
-        if (failed) t("Нет связи с сервером Sonar") else t("Загружаю…"),
+        if (failed) t("Не удалось загрузить данные. Попробуй еще раз.") else t("Загружаю…"),
         style = TypeScale.small.style(),
         color = Theme.textTertiary,
         textAlign = TextAlign.Center,
@@ -208,8 +215,10 @@ internal fun LoadingNote(failed: Boolean = false) {
 // --- «Сейчас играет»
 
 @Composable
-internal fun NowPlayingCard(room: Room, track: Track?, live: RoomLive) {
-    val control = RoomCore.canControl(room, live.me)
+internal fun NowPlayingCard(room: Room, track: Track?, live: RoomLive, personal: Boolean) {
+    val localPaused by live.localPaused.collectAsState()
+    val controls = RoomControls(room, live.me, localPaused)
+    val session = live.session
     SettingsSection(
         title = RoomsLogic.roomTitle(room, live::nameOf),
         footer = RoomsLogic.nowPlayingFooter(room, live.me, live::nameOf),
@@ -234,18 +243,26 @@ internal fun NowPlayingCard(room: Room, track: Track?, live: RoomLive) {
                     )
                 }
             }
-            NowPlayingProgress(room, track, control, live)
-            if (RoomsLogic.canResync(room, live.me)) {
+            NowPlayingProgress(room, track, controls, live)
+            controls.pauseNote?.let { Text(it, style = TypeScale.body.style(), color = Theme.text) }
+            if (localPaused) {
+                RoomChip(t("Вернуться в эфир"), on = false, onClick = {
+                    live.transport(room.id, RoomCommand.SetPlaying(true), RoomControl.Room, session)
+                })
+            } else if (RoomsLogic.canResync(room, live.me, personal)) {
                 // слушатель уехал от ведущего (пауза, звонок, плохая сеть) — встать на его позицию сейчас, не ждать подстройки
-                RoomChip(t("Синхронизировать"), on = false, onClick = { live.resyncNow() })
+                RoomChip(t("Синхронизировать"), on = false, onClick = { if (session == live.session) live.resyncNow() })
             }
+            RoomSpeedControl(controls, live)
         }
     }
 }
 
 /** Шкала и кнопки пульта; позиция пересчитывается раз в секунду (`TimelineView` на iPhone). */
 @Composable
-private fun NowPlayingProgress(room: Room, track: Track?, control: Boolean, live: RoomLive) {
+private fun NowPlayingProgress(room: Room, track: Track?, controls: RoomControls, live: RoomLive) {
+    val session = live.session
+    fun command(action: RoomCommand) = live.transport(room.id, action, RoomControl.Room, session)
     var tick by remember { mutableLongStateOf(0L) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -270,33 +287,32 @@ private fun NowPlayingProgress(room: Room, track: Track?, control: Boolean, live
                 modifier = Modifier.weight(1f),
             )
             Row(
-                Modifier.alpha(if (control) 1f else CONTROLS_OFF_ALPHA),
                 horizontalArrangement = Arrangement.spacedBy(Sp.s2),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 CircleButton(
                     R.drawable.ic_prev,
                     t("Предыдущий трек"),
-                    { live.op(RoomOp.Prev) },
+                    { command(RoomCommand.Previous) },
                     size = SideButton,
                     iconSize = SideIcon,
-                    enabled = control,
+                    enabled = controls.canPrevious,
                 )
                 CircleButton(
-                    icon = if (room.playing) R.drawable.ic_pause_fill else R.drawable.ic_play_fill,
-                    contentDescription = if (room.playing) t("Пауза") else t("Играть"),
-                    onClick = { live.op(RoomsLogic.playPauseOp(room, track, live.now())) },
+                    icon = if (controls.playing) R.drawable.ic_pause_fill else R.drawable.ic_play_fill,
+                    contentDescription = controls.toggleLabel,
+                    onClick = { command(RoomCommand.Toggle) },
                     size = MainButton,
                     iconSize = MainIcon,
-                    enabled = control,
+                    enabled = controls.canToggle,
                 )
                 CircleButton(
                     R.drawable.ic_next,
                     t("Следующий трек"),
-                    { live.op(RoomOp.Next) },
+                    { command(RoomCommand.Next) },
                     size = SideButton,
                     iconSize = SideIcon,
-                    enabled = control,
+                    enabled = controls.canNext,
                 )
             }
         }
@@ -309,7 +325,7 @@ private fun NowPlayingProgress(room: Room, track: Track?, control: Boolean, live
 internal fun MembersCard(room: Room, capacity: Int, live: RoomLive) {
     SettingsSection(
         title = RoomsLogic.membersTitle(room, capacity),
-        footer = t("Звук у каждого свой: эквалайзер и эффекты не синхронизируются, скорость в комнате — всегда 1×."),
+        footer = t("Эквалайзер и эффекты остаются на твоём устройстве."),
     ) {
         room.members.forEachIndexed { index, member ->
             if (index > 0) RowDivider()
@@ -344,7 +360,9 @@ private fun MemberRow(room: Room, member: RoomMember, live: RoomLive) {
         }
         if (RoomsLogic.canGiveRoles(room, live.me, member)) {
             Row(horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
-                RoomChip(t("Отдать пульт"), on = false, onClick = { live.op(RoomOp.LeaderSet(member.username)) })
+                if (member.username != room.leader) {
+                    RoomChip(t("Отдать пульт"), on = false, onClick = { live.op(RoomOp.LeaderSet(member.username)) })
+                }
                 if (RoomsLogic.canToggleDj(room, member)) {
                     val dj = RoomsLogic.isDj(room, member.username)
                     RoomChip(t("Диджей"), on = dj, onClick = { live.op(RoomOp.DjSet(member.username, !dj)) })
@@ -416,13 +434,34 @@ internal fun QueueCard(
     live: RoomLive,
 ) {
     val edit = RoomCore.canEditQueue(room, live.me)
+    val waiting by live.awaitingConfirmation.collectAsState()
+    var confirmClear by remember(room.id, room.rev, waiting) { mutableStateOf(false) }
+    val full = room.queue.size >= RoomCore.MAX_QUEUE
     SettingsSection(title = t("Очередь комнаты")) {
         RoomActionRow(
             icon = R.drawable.ic_plus,
-            title = RoomsLogic.queueAddTitle(edit),
-            enabled = playingRef != null,
+            title = if (edit && full) t("Очередь комнаты заполнена") else RoomsLogic.queueAddTitle(edit),
+            enabled = playingRef != null && (!edit || !full),
             onClick = { playingRef?.let { live.op(RoomsLogic.queueAddOp(edit, it)) } },
         )
+        if (room.host == live.me && room.queue.isNotEmpty()) {
+            RowDivider()
+            RoomActionRow(
+                R.drawable.ic_trash, t("Очистить очередь"), enabled = !waiting,
+                onClick = { confirmClear = true }, tint = Theme.danger,
+            )
+            if (confirmClear && !waiting) ConfirmDialog(
+                title = t("Очистить очередь комнаты?"),
+                message = t("Остановить музыку и убрать {count} у всех?", mapOf("count" to tracksCount(room.queue.size))),
+                confirmLabel = t("Очистить"),
+                destructive = true,
+                onConfirm = {
+                    confirmClear = false
+                    if (RoomsLogic.mayConfirmClear(room, live.room.value, live.me)) live.op(RoomOp.QueueClear)
+                },
+                onDismiss = { confirmClear = false },
+            )
+        }
         suggestions.forEach { suggestion ->
             RowDivider()
             SuggestionRow(suggestion, tracks[suggestion.ref], edit, live)

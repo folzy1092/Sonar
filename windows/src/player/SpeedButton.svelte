@@ -8,6 +8,11 @@
   import { t } from '../lib/i18n.svelte'
   import { PITCH_MAX, PITCH_MIN, SPEED_MAX, SPEED_MIN, SPEED_PRESETS, badge, tempo } from './tempo.svelte'
   import { player } from './player.svelte'
+  import RoomSpeed from './RoomSpeed.svelte'
+  import { roomLive } from '../lib/rooms/room-live.svelte'
+  import { roomContext } from '../lib/rooms/room-context'
+  import { roomSpeed } from '../lib/rooms/room-core'
+  import { formatRoomSpeed } from '../lib/rooms/room-speed'
   import { SPACE_PRESETS } from './space'
   import { mySubscription } from '../lib/my-subscription.svelte'
   import { DEEP_SPACE_FROM, deepLocked } from '../lib/subscription'
@@ -24,8 +29,10 @@
     media?.addEventListener('ratechange', update)
     return () => media?.removeEventListener('ratechange', update)
   })
-  const shownRate = $derived(deckRate ?? Math.round(player.speedTarget * 100) / 100)
-  const shownBadge = $derived(badge(shownRate, tempo.linked ? 0 : tempo.pitch, tempo.reverbOn ? tempo.reverb : 0, tempo.space))
+  const activeRoom = $derived(roomLive.room && player.context === roomContext(roomLive.room.id) ? roomLive.room : null)
+  const sharedRate = $derived(activeRoom ? roomSpeed(activeRoom) : player.roomSpeedLabel)
+  const shownRate = $derived(sharedRate ?? deckRate ?? Math.round(player.speedTarget * 100) / 100)
+  const shownBadge = $derived(sharedRate != null ? formatRoomSpeed(sharedRate) : badge(shownRate, tempo.linked ? 0 : tempo.pitch, tempo.reverbOn ? tempo.reverb : 0, tempo.space))
 
   let open = $state(false)
   /** Оплата включена, а Sonar Deep нет: реверб и пространство с 3D закрыты (docs/DEEP.md). */
@@ -122,14 +129,14 @@
     class="speed"
     bind:this={trigger}
     class:active={shownBadge !== ''}
-    class:mine={tempo.perTrack}
+    class:mine={sharedRate == null && tempo.perTrack}
     class:open
-    title={tempo.perTrack && shownRate === tempo.rate
+    title={sharedRate != null ? t('В комнате {speed}', { speed: shownBadge }) : tempo.perTrack && shownRate === tempo.rate
       ? t('Свой звук трека: {rate}', { rate: fmtRate(shownRate) })
       : shownBadge !== ''
         ? t('Скорость и тональность: {rate}', { rate: fmtRate(shownRate) })
         : t('Скорость и тональность')}
-    aria-label={t('Скорость и тональность')}
+    aria-label={sharedRate != null ? t('В комнате {speed}', { speed: shownBadge }) : t('Скорость и тональность')}
     aria-haspopup="dialog" aria-expanded={open}
     onclick={toggle}
   >
@@ -143,6 +150,12 @@
   {#if open}
     <div class="pop" class:down bind:this={panel} style:max-height="{room}px" style:width="{wide}px" style:right="{edge}px"
       data-local-menu="speed" role="dialog" aria-label={t('Скорость и тональность')} tabindex="0" in:pop={{ y: 0 }} out:pop={{ y: 0 }}>
+      {#if sharedRate != null}
+        {#if activeRoom}
+          <RoomSpeed room={activeRoom} viewer={roomLive.me} onop={(op) => roomLive.op(op)} />
+        {/if}
+        <p class="room-hint">{t('В комнате личная скорость и тон отключены.')}</p>
+      {:else}
       <div class="presets" use:indicator={{ key: tempo.rate, kind: 'pill' }}>
         {#each SPEED_PRESETS as p (p)}
           <button class:on={tempo.rate === p} aria-pressed={tempo.rate === p} onclick={() => tempo.setRate(p)}>x{p === 1 ? '1.0' : p}</button>
@@ -162,8 +175,12 @@
         />
         <Switch title={t('Менять тон со скоростью')} on={tempo.linked} onchange={(v) => tempo.setLinked(v)} />
         <Switch title={t('Сохранять скорость и тон')} hint={t('Для следующих треков')} on={tempo.keep} onchange={(v) => tempo.setKeep(v)} />
+      </div>
+      {/if}
+      <div class="switches">
         <Switch
-          title={t('Реверберация ✦')}
+          title={t('Реверберация')}
+          marker="sparkles"
           hint={locked ? t('Только с Sonar Deep') : undefined}
           on={tempo.reverbOn && !locked}
           disabled={locked}
@@ -179,7 +196,8 @@
 
       <div class="switches">
         <Switch
-          title={t('Пространство ✦')}
+          title={t('Пространство')}
+          marker="sparkles"
           hint={t('Лучше в наушниках')}
           on={tempo.space > 0}
           onchange={(v) => tempo.setSpaceOn(v, locked ? DEEP_SPACE_FROM - 1 : Infinity)}
@@ -295,6 +313,7 @@
     bottom: auto;
     transform-origin: top right;
   }
+  .room-hint { color: var(--text-2); font-size: calc(12px * var(--fs, 1)); }
   .presets {
     display: grid;
     grid-template-columns: repeat(6, minmax(0, 1fr));

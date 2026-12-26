@@ -9,6 +9,7 @@ import com.folzy.sonar.core.rooms.RoomMember
 import com.folzy.sonar.core.rooms.RoomOp
 import com.folzy.sonar.core.rooms.RoomSuggestion
 import com.folzy.sonar.core.social.FriendMember
+import com.folzy.sonar.features.player.RoomControls
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -40,8 +41,21 @@ class RoomsLogicTest {
         assertTrue(RoomsLogic.canResync(room(), "bob")) // ведёт ann
         assertTrue(RoomsLogic.canResync(room(leader = "bob"), "cat"))
         assertFalse(RoomsLogic.canResync(room(), "ann")) // я ведущий
+        assertTrue(RoomsLogic.canResync(room(), "ann", personal = true))
         assertFalse(RoomsLogic.canResync(room(leader = "bob"), "bob"))
         assertFalse(RoomsLogic.canResync(room(), "zed")) // не участник
+    }
+
+    @Test
+    fun clearRequiresTheSameOpenQueueAndHostAsInConfirmation() {
+        val shown = room()
+        assertTrue(RoomsLogic.mayConfirmClear(shown, shown, shown.host))
+        assertFalse(RoomsLogic.mayConfirmClear(shown, shown, "zed"))
+        assertFalse(RoomsLogic.mayConfirmClear(shown, shown.copy(id = "other"), shown.host))
+        assertFalse(RoomsLogic.mayConfirmClear(shown, shown.copy(rev = shown.rev + 1), shown.host))
+        assertFalse(RoomsLogic.mayConfirmClear(shown, shown.copy(queue = emptyList()), shown.host))
+        assertFalse(RoomsLogic.mayConfirmClear(shown, shown.copy(closed = true), shown.host))
+        assertFalse(RoomsLogic.mayConfirmClear(shown, null, shown.host))
     }
 
     @Test
@@ -166,20 +180,40 @@ class RoomsLogicTest {
     }
 
     @Test
-    fun `play pause button pauses at server position and plays from the anchor`() {
-        val t = track("sc:2", durationMs = 60_000)
-        assertEquals(RoomOp.Play(null), RoomsLogic.playPauseOp(room(playing = false), t, 30_000))
-        assertEquals(RoomOp.Pause(25_000), RoomsLogic.playPauseOp(room(playing = true), t, 30_000))
-        assertEquals(RoomOp.Pause(60_000), RoomsLogic.playPauseOp(room(playing = true), t, 500_000))
-        // длительность неизвестна — сверху не режем
-        assertEquals(RoomOp.Pause(490_000), RoomsLogic.playPauseOp(room(playing = true), null, 495_000))
+    fun roomTransportShowsTheDifferenceBetweenGuestHoldAndHostPause() {
+        val initial = room(playing = true, leader = "cat", djs = listOf("bob")).copy(speed = 1.15)
+        val listener = RoomControls(initial, "bob", false)
+        assertTrue(listener.playing)
+        assertTrue(listener.canToggle)
+        assertFalse(listener.canSeek)
+        assertNull(listener.speedRestriction)
+        assertEquals("В комнате 1,15×", listener.speedLabel())
+        val leader = RoomControls(initial, "cat", false)
+        assertTrue(leader.canSeek && leader.canPrevious && leader.canNext)
+        assertEquals("Скорость меняет хост или диджей", leader.speedRestriction)
+        val paused = initial.copy(playing = false)
+        val waiting = RoomControls(paused, "bob", false)
+        assertEquals("Хост поставил на паузу", waiting.pauseNote)
+        assertFalse(waiting.canToggle)
+        assertTrue(RoomControls(paused, "ann", false).canToggle)
+        val held = RoomControls(paused, "bob", true)
+        assertTrue(held.canToggle)
+        assertEquals("Пауза у тебя", held.pauseNote)
+        assertEquals("Вернуться в эфир", held.toggleLabel)
+        assertFalse(held.copy(room = initial).playing)
+        val oldServer = RoomControls(room(), "ann", false)
+        assertEquals("В комнате 1,00×", oldServer.speedLabel())
+        assertEquals("Эта комната не поддерживает смену скорости", oldServer.speedRestriction)
+        assertFalse(RoomControls(room(queue = emptyList()), "ann", false).canToggle)
     }
 
     @Test
     fun `now playing footer tells who holds the remote`() {
         assertEquals("Пульт у тебя: пауза и перемотка — у всех сразу", RoomsLogic.nowPlayingFooter(room(), "ann", names))
         assertEquals("Пультом управляет ann", RoomsLogic.nowPlayingFooter(room(), "bob", names))
-        assertEquals("Пультом управляет Боб", RoomsLogic.nowPlayingFooter(room(leader = "bob"), "ann", names))
+        assertEquals("Пульт у тебя: пауза и перемотка — у всех сразу", RoomsLogic.nowPlayingFooter(room(leader = "bob"), "ann", names))
+        assertEquals("Ты выбираешь треки и перематываешь для всех. Пауза только у тебя.",
+            RoomsLogic.nowPlayingFooter(room(leader = "bob"), "bob", names))
     }
 
     @Test
@@ -202,14 +236,14 @@ class RoomsLogicTest {
     }
 
     @Test
-    fun `role buttons show for host and leader, not for the leader row, dj not for host`() {
+    fun `only host may manage roles and may make leader a dj`() {
         val r = room(host = "ann", leader = "bob")
         val ann = member("ann")
         val bob = member("bob")
         val cat = member("cat")
         assertTrue(RoomsLogic.canGiveRoles(r, "ann", ann))
-        assertFalse(RoomsLogic.canGiveRoles(r, "ann", bob))
-        assertTrue(RoomsLogic.canGiveRoles(r, "bob", cat))
+        assertTrue(RoomsLogic.canGiveRoles(r, "ann", bob))
+        assertFalse(RoomsLogic.canGiveRoles(r, "bob", cat))
         assertFalse(RoomsLogic.canGiveRoles(r, "cat", ann))
         assertFalse(RoomsLogic.canToggleDj(r, ann))
         assertTrue(RoomsLogic.canToggleDj(r, cat))

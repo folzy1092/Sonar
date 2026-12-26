@@ -25,6 +25,7 @@ struct ServicesView: View {
     @State private var soundCloudChange: FirstArtistsStore.ServiceChange?
     /// SoundCloud отверг сохранённый вход — вместо «Подключено» «Вход устарел» и «Войти заново».
     @State private var soundCloudStale = false
+    @State private var soundCloudPending = false
     /// Токен, который SoundCloud уже не принимает, — окно входа его не возьмёт.
     @State private var staleToken: String?
     @State private var showYouTubeLogin = false
@@ -53,7 +54,10 @@ struct ServicesView: View {
                             : nil) {
                 if let account = status.soundCloud {
                     connected(.soundcloud, account, stale: soundCloudStale)
-                    if soundCloudStale {
+                    if soundCloudPending && !soundCloudStale {
+                        HintCard(icon: .info, text: t("SoundCloud: обновление библиотеки приостановлено"))
+                    }
+                    if soundCloudStale || soundCloudPending {
                         RowDivider()
                         Button {
                             error = nil
@@ -186,12 +190,23 @@ struct ServicesView: View {
             // «Подключено» — только если SoundCloud правда принимает вход (а не просто ключи сохранены)
             if status.soundCloud != nil, only == nil || only == .soundcloud {
                 soundCloudStale = !(await MusicCore.shared.soundCloudSignedIn())
+                soundCloudPending = await MusicCore.shared.soundCloudAccountRefreshPending()
                 status = await MusicCore.shared.status()
             }
         }
         // вход пришёл или ушёл с другого устройства (`CredentialSync`)
         .onReceive(NotificationCenter.default.publisher(for: .servicesChanged)) { _ in
-            Task { status = await MusicCore.shared.status() }
+            Task {
+                status = await MusicCore.shared.status()
+                soundCloudStale = await MusicCore.shared.soundCloudNeedsLogin()
+                soundCloudPending = await MusicCore.shared.soundCloudAccountRefreshPending()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: SoundCloudRepair.reloginNeeded)) { _ in
+            Task {
+                soundCloudStale = await MusicCore.shared.soundCloudNeedsLogin()
+                soundCloudPending = await MusicCore.shared.soundCloudAccountRefreshPending()
+            }
         }
         .sheet(isPresented: $showSoundCloudLogin, onDismiss: {
             FirstArtistsStore.shared.cancelServiceChange(soundCloudChange)
@@ -240,7 +255,8 @@ struct ServicesView: View {
                 let id = try await SoundCloud.publicClientId()
                 _ = try await MusicCore.shared.connectSoundCloud(SoundCloudCreds(clientId: id, oauthToken: token))
                 FirstArtistsStore.shared.serviceEvent(change, connected: true)
-                withAnimation(Motion.spring) { error = nil; soundCloudStale = false }
+                withAnimation(Motion.spring) { error = nil; soundCloudStale = false; soundCloudPending = false }
+                SoundCloudRelogin.shared.dismiss()
                 staleToken = nil
                 status = await MusicCore.shared.status()
             } catch {
@@ -364,6 +380,11 @@ struct ServicesView: View {
                 do {
                     _ = try await connect()
                     FirstArtistsStore.shared.serviceEvent(change, connected: hasCredentials)
+                    if service == .soundcloud {
+                        soundCloudStale = false
+                        soundCloudPending = false
+                        SoundCloudRelogin.shared.dismiss()
+                    }
                     status = await MusicCore.shared.status()
                 } catch {
                     self.error = t(error.localizedDescription)
@@ -392,6 +413,8 @@ struct ServicesView: View {
         if service == .soundcloud {
             await SoundCloudWebStore.forget()
             soundCloudStale = false
+            soundCloudPending = false
+            SoundCloudRelogin.shared.dismiss()
             staleToken = nil
         }
         status = await MusicCore.shared.status()

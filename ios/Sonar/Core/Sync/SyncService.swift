@@ -112,6 +112,9 @@ final class SyncService {
         soon?.cancel()
         soon = nil
         running?.cancel()
+        // Ручной обмен выполняется в задаче экрана и не входит в running.
+        engine?.invalidateExchanges()
+        syncing = false
     }
 
     /// Выход из аккаунта: журнал забывается (другой аккаунт — чистое слияние), данные на телефоне остаются.
@@ -127,11 +130,14 @@ final class SyncService {
 
     /// Входы в сервисы с сервером (`CredentialSync`). Не прошёл — синк данных всё равно удался; 401 — выход.
     private func syncCredentials(_ client: APIClient) async {
+        let session = account.buildAccessSessionEpoch
         do {
-            if try await CredentialSyncer.shared.run(client: client, vault: account.vault) {
+            if try await CredentialSyncer.shared.run(client: client, vault: account.vault),
+               session == account.buildAccessSessionEpoch, !Task.isCancelled {
                 NotificationCenter.default.post(name: .servicesChanged, object: nil)
             }
         } catch let error as APIError where error.endsSession {
+            guard session == account.buildAccessSessionEpoch, !Task.isCancelled else { return }
             account.sessionEnded(error)
         } catch {
             CrashLog.warn("обмен входами в сервисы не прошёл: \(error.localizedDescription)")
@@ -153,37 +159,50 @@ final class SyncService {
 
     private func runExchange() async -> Bool {
         let target = currentTarget()
-        guard !syncing, let engine, let tag = target.tag else { return true }
+        guard !Task.isCancelled, !syncing, let engine, let tag = target.tag else { return true }
+        engine.use(target: tag)
+        let generation = engine.exchangeGeneration
+        func current() -> Bool {
+            self.engine === engine && engine.exchangeGeneration == generation && !Task.isCancelled
+        }
         syncing = true
         // остаток считаем до снятия `syncing`: иначе карточка на миг покажет «готово» при ещё не ушедших правках
         defer {
-            refreshPending()
-            syncing = false
+            if self.engine === engine, engine.exchangeGeneration == generation {
+                refreshPending()
+                syncing = false
+            }
         }
-        engine.use(target: tag)
         self.target = target
         do {
             switch target {
             case .server:
                 guard let base = account.apiBaseURL, let token = account.sessionToken else { return true }
                 let client = APIClient(base: base, token: token)
-                lastReport = try await engine.syncOnce(HTTPSyncTransport(client: client))
+                let report = try await engine.syncOnce(HTTPSyncTransport(client: client))
+                guard current() else { return true }
+                lastReport = report
                 await syncCredentials(client)
+                guard current() else { return true }
                 await AppOpen.flush(client: client)
+                guard current() else { return true }
                 await YandexReport.runIfDue(client: client)
             case let .lan(pcID):
                 guard let key = RemoteControl.key(for: pcID) else { return true }
                 let transport = LANSyncTransport(pcID: pcID, key: key, device: RemoteControl.device,
                                                  known: RemoteControl.shared.target)
                 defer { transport.close() }
-                lastReport = try await engine.syncOnce(transport)
+                let report = try await engine.syncOnce(transport)
+                guard current() else { return true }
+                lastReport = report
             case .none:
                 return true
             }
+            guard current() else { return true }
             lastSyncAt = Date()
             lastError = nil
             return true
-        } catch where Task.isCancelled {
+        } catch where !current() {
             // отменили (`stop`, новый цикл): ошибка обрыва — не ошибка синка, `lastError` не трогаем, показывать нечего
             return true
         } catch let error as APIError where error.endsSession {
@@ -212,23 +231,31 @@ final class SyncService {
             lastError = t("Отправить или получить всё целиком можно только с сервером Sonar")
             return false
         }
-        syncing = true
-        defer {
-            refreshPending()
-            syncing = false
-        }
         soon?.cancel()
         engine.use(target: tag)
+        let generation = engine.exchangeGeneration
+        syncing = true
+        defer {
+            if self.engine === engine, engine.exchangeGeneration == generation {
+                refreshPending()
+                syncing = false
+            }
+        }
         target = .server
         let transport = HTTPSyncTransport(client: APIClient(base: base, token: token))
         do {
+            let report: SyncReport
             switch direction {
-            case .send: lastReport = try await engine.sendAll(transport)
-            case .take: lastReport = SyncReport(pulled: try await engine.takeAll(transport))
+            case .send: report = try await engine.sendAll(transport)
+            case .take: report = SyncReport(pulled: try await engine.takeAll(transport))
             }
+            guard self.engine === engine, engine.exchangeGeneration == generation, !Task.isCancelled else { return false }
+            lastReport = report
             lastSyncAt = Date()
             lastError = nil
             return true
+        } catch where self.engine !== engine || engine.exchangeGeneration != generation || Task.isCancelled {
+            return false
         } catch let error as APIError where error.endsSession {
             account.sessionEnded(error)
         } catch {

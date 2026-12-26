@@ -33,7 +33,6 @@ private final class Deck: BlendDeckControl, RateReturnDeck {
         case back(Float, audible: Bool)
         /// Запись скорости самим плеером (человек, новый трек).
         case player(Float)
-        case duck(Bool)
     }
 
     let name: String
@@ -45,10 +44,10 @@ private final class Deck: BlendDeckControl, RateReturnDeck {
     private var stallLeft = 0.0
     private var rendered = false
     private(set) var pcmAt = 0.0
-    private(set) var ducked = false
     var startDelaySec = 0.25
     /// Перестройка рендера AVPlayer после записи скорости играющему деку.
     var writeStallSec = 0.2
+    var callbackDuringWrite = false
     /// Тап молчит после записи (HLS / тап не вернулся) — PCM не придёт.
     var pcmLost = false
     var current = true
@@ -105,11 +104,8 @@ private final class Deck: BlendDeckControl, RateReturnDeck {
         let audible = !isPaused
         speed = Double(rate)
         if audible { stallLeft = writeStallSec }
+        if callbackDuringWrite { pcmAt = clock() }
         note(.back(rate, audible: audible))
-    }
-    func duck(_ down: Bool) {
-        ducked = down
-        note(.duck(down))
     }
     var lastPCMAt: Double { pcmAt }
 
@@ -206,14 +202,16 @@ private final class Player: BlendHost {
     }
     func analysis(_ ref: String) -> BlendAnalysis? { analyses[ref] }
     func sound(_ ref: String) -> BlendSound { sounds[ref] ?? .none }
-    func load(_ ref: String, startSec: Double, done: @escaping @MainActor ((any BlendDeckControl)?) -> Void) {
+    func load(_ ref: String, startSec: Double, done: @escaping @MainActor ((any BlendDeckControl)?) -> Void) -> (@MainActor () -> Void)? {
         let d = Deck(ref, clock: { [unowned self] in self.now() })
         d.currentTime = startSec
         decks.append(d)
-        _ = after(0) { done(d) }
+        let timer = after(0) { done(d) }
+        return { timer.cancel() }
     }
-    func promote(_ deckB: any BlendDeckControl, listenedMs: Double) {
+    func promote(_ deckB: any BlendDeckControl, listenedMs: Double, accepted: () -> Void) {
         let b = deckB as! Deck
+        accepted()
         pos += 1
         deck = b
         // `advance` → `applyTrackSound`: новый трек, прежний возврат забыт, цель — B
@@ -416,8 +414,123 @@ private final class Bench {
 
 @MainActor
 final class BlendRateReturnTests: XCTestCase {
+    func testCallbackDuringRateCommandIsNotEvidenceOfPostWritePCM() {
+        let s = Bench(heard: 1.05)
+        s.deck.pcmLost = true
+        s.deck.callbackDuringWrite = true
+        var results: [BlendRateReturn.Measurement] = []
+        s.back.onMeasurement = { results.append($0) }
+        s.ended()
+        s.advance(4)
+        XCTAssertEqual(results.map(\.phase), ["timeout"])
+    }
+
+    func testFreshFileRateReturnWritesTargetOnceWithoutMuting() {
+        for (goal, coefficient): (Float, Float) in [(1, 1.083), (1, 0.962), (1, 1.035), (0.85, 1.077), (2, 1.077)] {
+            let from = goal * coefficient
+            let s = Bench(heard: from, goal: goal)
+            s.deck.writeStallSec = 0.12
+            var measurements: [BlendRateReturn.Measurement] = []
+            s.back.onMeasurement = { measurements.append($0) }
+            s.ended()
+            s.advance(1.7)
+            XCTAssertTrue(s.deck.returnWrites.isEmpty, "handoff window must stay untouched")
+            s.advance(2)
+            XCTAssertEqual(s.deck.returnWrites, [.back(goal, audible: true)])
+            XCTAssertEqual(measurements.map(\.step), [1])
+            XCTAssertEqual(measurements.first?.phase, "pcm_fresh")
+            XCTAssertEqual(measurements.first?.requested, goal)
+            XCTAssertEqual(s.back.heard, goal)
+            XCTAssertEqual(s.back.phase, .idle)
+        }
+    }
+
+    func testLosingPCMBeforeFirstStepKeepsProtectedHandoffDelay() {
+        let s = Bench(heard: 1.077)
+        s.ended()
+        s.deck.pcmLost = true
+        s.advance(1.7)
+        XCTAssertTrue(s.deck.returnWrites.isEmpty)
+        s.advance(1.4)
+        XCTAssertEqual(s.deck.returnWrites, [.back(1, audible: true)])
+    }
+
+    func testMissingPCMOrHLSNeverTriggersMute() {
+        for hls in [false, true] {
+            let s = Bench(heard: 1.077)
+            s.deck.tap = !hls
+            s.deck.pcmLost = !hls
+            s.advance(0.3)
+            var samples: [BlendRateReturn.Measurement] = []
+            s.back.onMeasurement = { samples.append($0) }
+            s.ended()
+            s.advance(1.5)
+            XCTAssertTrue(s.deck.returnWrites.isEmpty)
+            s.advance(2)
+            XCTAssertEqual(s.deck.returnWrites, [.back(1, audible: true)])
+            XCTAssertEqual(samples.count, 1)
+            XCTAssertEqual(samples.first?.phase, hls ? "hls_transport" : "timeout")
+            XCTAssertEqual(samples.first?.protectedMute, false)
+        }
+    }
+
+    func testSlowDirectWriteNeverRetriesAndNeverMutesFutureReturn() {
+        let s = Bench(heard: 1.077)
+        s.deck.writeStallSec = 0.35
+        var samples: [BlendRateReturn.Measurement] = []
+        s.back.onMeasurement = { samples.append($0) }
+        s.ended()
+        s.advance(3)
+        XCTAssertEqual(samples.map(\.protectedMute), [false])
+        XCTAssertEqual(s.deck.returnWrites, [.back(1, audible: true)])
+        s.deck.playerWrite(1.077)
+        s.ended()
+        s.advance(4)
+        XCTAssertEqual(samples.map(\.protectedMute), [false, false])
+        XCTAssertEqual(s.deck.returnWrites.count, 2)
+        XCTAssertEqual(s.deck.playingRate, 1)
+    }
+
+    func testPendingRateReturnCannotOverwriteManualSpeedNewSlotOrPause() {
+        for interruption in 0 ..< 4 {
+            let s = Bench(heard: 1.077)
+            s.deck.writeStallSec = 0.04
+            s.ended()
+            s.advance(0.6)
+            XCTAssertTrue(s.deck.returnWrites.isEmpty)
+            switch interruption {
+            case 0:
+                s.back.cancel()
+                s.deck.playerWrite(0.85)
+            case 1:
+                s.deck.current = false
+            case 2:
+                s.deck.pause()
+                s.back.settle()
+            default:
+                s.back.transitionStarting()
+            }
+            s.advance(3)
+            XCTAssertEqual(s.back.phase, .idle)
+            if interruption < 2 { XCTAssertTrue(s.deck.returnWrites.isEmpty) }
+            if interruption == 0 { XCTAssertEqual(s.deck.playingRate, 0.85) }
+            if interruption == 2 { XCTAssertTrue(s.deck.isPaused) }
+            if interruption >= 2 { XCTAssertEqual(s.deck.returnWrites.count, 1); XCTAssertEqual(s.deck.playingRate, 1) }
+        }
+        // A direct write is already complete logically, but the callback monitor still owns the timer.
+        let s = Bench(heard: 1.083)
+        s.deck.writeStallSec = 0.5
+        s.ended()
+        s.advance(2.1)
+        s.back.cancel()
+        s.deck.playerWrite(0.85)
+        s.advance(3)
+        XCTAssertEqual(s.deck.returnWrites.count, 1)
+        XCTAssertEqual(s.deck.playingRate, 0.85)
+    }
+
     /// A→B→C→D: коэффициенты 1.05, 0.97, 0.93. Каждый следующий план — от цели (1×), а не от скорости, на которой
-    /// дек остался после сведения; каждый B через `delaySec` после конца перехода одним шагом под провалом
+    /// дек остался после сведения; каждый B через `delaySec` после конца перехода одной записью
     /// громкости возвращается к 1×, в момент передачи дека скорость не пишется.
     func testChainCoefficientsDoNotCarryOver() throws {
         let bpmA = 128.0
@@ -444,9 +557,9 @@ final class BlendRateReturnTests: XCTestCase {
             XCTAssertTrue(deckB.returnWrites.isEmpty, "в момент передачи и сразу после — без записи скорости")
             p.advance(1.0)
             let after = deckB.cmds(after: ended).filter { if case .blend = $0 { return false } else { return true } }
-            XCTAssertEqual(after, [.duck(true), .back(1, audible: true), .duck(false)])
+            XCTAssertEqual(deckB.returnWrites, [.back(1, audible: true)])
+            XCTAssertEqual(after, [.back(1, audible: true)])
             XCTAssertEqual(deckB.playingRate, 1)
-            XCTAssertFalse(deckB.ducked)
             XCTAssertNil(p.back.temporary)
             XCTAssertEqual(p.heard, 1)
             XCTAssertEqual(p.back.phase, .idle)
@@ -484,7 +597,6 @@ final class BlendRateReturnTests: XCTestCase {
         try p.until(maxSec: 30) { p.holds.last?.on == false }
         p.advance(BlendRateReturn.delaySec + 1)
         XCTAssertTrue(deckB.returnWrites.isEmpty)
-        XCTAssertFalse(deckB.log.contains { $0.cmd == .duck(true) })
         XCTAssertEqual(deckB.rate, 1.05, accuracy: 1e-5)
     }
 
@@ -508,34 +620,34 @@ final class BlendRateReturnTests: XCTestCase {
         XCTAssertNil(p.back.temporary)
     }
 
-    /// Ручная скорость во время возврата: возврат забыт (и провал снят), звучит выбор человека.
+    /// Ручная скорость во время возврата: возврат забыт, звучит выбор человека.
     func testManualRateDuringReturnCancelsIt() {
         for wait in [1.0, BlendRateReturn.delaySec + 0.05] {
             let s = Bench()
+            s.deck.neverSteady = true
             s.ended()
             s.advance(wait)
             s.back.cancel()
             s.deck.playerWrite(1.25)
             s.advance(3)
             XCTAssertEqual(s.deck.playingRate, 1.25)
-            XCTAssertFalse(s.deck.ducked)
-            XCTAssertFalse(s.deck.returnWrites.contains(.back(1, audible: true)))
+            XCTAssertEqual(s.deck.returnWrites, wait < BlendRateReturn.delaySec ? [] : [.back(1, audible: true)])
             XCTAssertEqual(s.back.phase, .idle)
         }
     }
 
-    /// Пауза во время ожидания и во время провала: скорость к цели тихо, дек не запускается, провал снят.
+    /// Пауза до и после записи скорости не запускает дек повторно.
     func testPauseDuringReturnSettlesSilentlyAndStaysPaused() {
         for wait in [1.0, BlendRateReturn.delaySec + 0.05] {
             let s = Bench()
+            s.deck.neverSteady = true
             s.ended()
             s.advance(wait)
             s.deck.pause()
             s.back.settle()
             s.advance(3)
             XCTAssertTrue(s.deck.isPaused, "пауза не снимается")
-            XCTAssertEqual(s.deck.returnWrites, [.back(1, audible: false)])
-            XCTAssertFalse(s.deck.ducked)
+            XCTAssertEqual(s.deck.returnWrites, [.back(1, audible: wait >= BlendRateReturn.delaySec)])
             XCTAssertEqual(s.deck.playingRate, 1)
             XCTAssertNil(s.back.temporary)
         }
@@ -567,7 +679,6 @@ final class BlendRateReturnTests: XCTestCase {
         p.seek(pos + 30)
         p.advance(3)
         XCTAssertEqual(deckB.returnWrites, [.back(1, audible: true)])
-        XCTAssertFalse(deckB.log.contains { $0.cmd == .duck(true) })
         XCTAssertGreaterThan(deckB.currentTime, pos + 30)
     }
 
@@ -596,21 +707,20 @@ final class BlendRateReturnTests: XCTestCase {
         p.newQueue(bpm: 100)
         p.advance(3, player: false)
         XCTAssertTrue(deckB.returnWrites.isEmpty)
-        XCTAssertFalse(deckB.ducked)
         XCTAssertEqual(p.deck.playingRate, 1)
         XCTAssertNil(p.back.temporary)
     }
 
-    /// Следующий переход начинается раньше возврата (`hold(true)`): шаг сразу, с провалом; план следующего — от цели.
+    /// Следующий переход начинается раньше возврата (`hold(true)`): шаг сразу; план следующего — от цели.
     func testNextTransitionBeforeReturnFinishesItFirst() {
         let s = Bench()
         s.ended()
         s.advance(0.5)
         let started = s.now()
         s.back.transitionStarting()
-        XCTAssertEqual(s.back.phase, .ducking)
+        XCTAssertEqual(s.back.phase, .writing)
         s.advance(1)
-        XCTAssertEqual(s.deck.cmds(after: started - step / 2), [.duck(true), .back(1, audible: true), .duck(false)])
+        XCTAssertEqual(s.deck.cmds(after: started - step / 2), [.back(1, audible: true)])
         XCTAssertEqual(s.back.phase, .idle)
         XCTAssertNil(s.back.temporary)
         // прошлый таймер ожидания (`delaySec`) не стреляет второй раз
@@ -618,70 +728,28 @@ final class BlendRateReturnTests: XCTestCase {
         XCTAssertEqual(s.deck.returnWrites.count, 1)
     }
 
-    /// HLS (тапа нет): тот же провал громкости, одна запись; громкость возвращается, когда плеер играет и после записи
-    /// прошло `hlsSettleSec` — раньше скорость писалась в звучащий дек без провала (обрыв 100–500 мс).
-    func testHLSDeckDucksAroundWriteAndReleasesAfterSettle() throws {
-        let s = Bench()
-        s.deck.tap = false
-        s.ended()
-        s.advance(BlendRateReturn.delaySec + 1.5)
-        XCTAssertEqual(s.deck.cmds(after: 0.5), [.duck(true), .back(1, audible: true), .duck(false)])
-        let wrote = try XCTUnwrap(s.deck.log.first { if case .back = $0.cmd { return true } else { return false } }?.at)
-        let released = try XCTUnwrap(s.deck.log.last { $0.cmd == .duck(false) }?.at)
-        XCTAssertGreaterThanOrEqual(released - wrote, BlendRateReturn.hlsSettleSec - 1e-9, "до 0,3 с после записи громкость не возвращается")
-        XCTAssertLessThan(released - wrote, BlendRateReturn.hlsMaxDuckSec)
-        XCTAssertFalse(s.deck.ducked)
-        XCTAssertEqual(s.back.phase, .idle)
-        XCTAssertFalse(s.notes.last?.contains("не дождались") == true)
+    func testUnsteadyTransportAndLatePCMOnlyAffectMeasurement() {
+        for hls in [false, true] {
+            for timeout in [false, true] {
+                let s = Bench()
+                s.deck.tap = !hls
+                s.deck.neverSteady = timeout
+                s.deck.pcmLost = timeout
+                s.deck.writeStallSec = 0.5
+                s.ended()
+                s.advance(BlendRateReturn.delaySec + 0.2)
+                XCTAssertEqual(s.back.phase, .writing)
+                s.advance(1.5)
+                XCTAssertEqual(s.deck.cmds(after: 0.5), [.back(1, audible: true)])
+                XCTAssertEqual(s.back.phase, .idle)
+                XCTAssertTrue(s.notes.last?.contains(timeout ? "timeout" : (hls ? "hls_transport" : "pcm_fresh")) == true)
+            }
+        }
     }
 
-    /// HLS: плеер не выходит в `.playing` — провал снимается по потолку `hlsMaxDuckSec`, в журнале «звук не дождались».
-    func testHLSDuckReleasedOnTimeoutWhenNeverSteady() throws {
-        let s = Bench()
-        s.deck.tap = false
-        s.ended()
-        s.deck.neverSteady = true
-        s.advance(BlendRateReturn.delaySec + BlendRateReturn.duckLeadSec + BlendRateReturn.hlsMaxDuckSec + 0.3)
-        let wrote = try XCTUnwrap(s.deck.log.first { if case .back = $0.cmd { return true } else { return false } }?.at)
-        let released = try XCTUnwrap(s.deck.log.last { $0.cmd == .duck(false) }?.at)
-        XCTAssertGreaterThanOrEqual(released - wrote, BlendRateReturn.hlsMaxDuckSec - 1e-9)
-        XCTAssertFalse(s.deck.ducked)
-        XCTAssertEqual(s.back.phase, .idle)
-        XCTAssertTrue(s.notes.last?.contains("звук не дождались") == true)
-    }
-
-    /// Файл: блок PCM, пришедший не после записи скорости, громкость не возвращает — ждём блок новее базы (перестройка
-    /// рендера 0,5 с: пока тап молчит, провал держится).
-    func testTapDuckHeldUntilPCMNewerThanWrite() throws {
-        let s = Bench()
-        s.deck.writeStallSec = 0.5
-        s.ended()
-        s.advance(BlendRateReturn.delaySec + BlendRateReturn.duckLeadSec + 0.2)
-        XCTAssertTrue(s.deck.ducked, "после записи тап молчит — провал держится")
-        s.advance(1)
-        XCTAssertFalse(s.deck.ducked)
-        let wrote = try XCTUnwrap(s.deck.log.first { if case .back = $0.cmd { return true } else { return false } }?.at)
-        let released = try XCTUnwrap(s.deck.log.last { $0.cmd == .duck(false) }?.at)
-        XCTAssertGreaterThanOrEqual(released - wrote, 0.5 - 1e-9)
-        XCTAssertFalse(s.notes.last?.contains("не дождались") == true)
-    }
-
-    /// Тап не отдал PCM: провал всё равно снимается через `maxDuckSec`, в журнале — «не дождались».
-    func testDuckReleasedOnTimeoutWithoutPCM() {
-        let s = Bench()
-        s.ended()
-        s.advance(BlendRateReturn.delaySec)
-        s.deck.pcmLost = true
-        s.advance(BlendRateReturn.duckLeadSec + BlendRateReturn.maxDuckSec + 0.1)
-        XCTAssertFalse(s.deck.ducked)
-        XCTAssertEqual(s.back.phase, .idle)
-        XCTAssertTrue(s.notes.last?.contains("не дождались") == true)
-    }
-
-    /// Слышимая скорость (кнопка, экран блокировки, часы текста) в каждый момент: передача → ожидание → провал →
-    /// запись → после.
     func testHeardRateEachMoment() {
         let s = Bench()
+        s.deck.neverSteady = true
         s.back.promoted(s.deck, heard: 1.05)
         XCTAssertEqual(s.back.heard, 1.05)
         XCTAssertEqual(s.back.phase, .held)
@@ -689,8 +757,7 @@ final class BlendRateReturnTests: XCTestCase {
         s.advance(1)
         XCTAssertEqual(s.back.heard, 1.05)
         s.advance(BlendRateReturn.delaySec - 1)
-        XCTAssertEqual(s.back.phase, .ducking)
-        XCTAssertEqual(s.back.heard, 1.05, "пока скорость не записана, звучит прежняя")
+        XCTAssertEqual(s.back.phase, .writing)
         s.advance(0.1)
         XCTAssertEqual(s.back.heard, 1)
         s.advance(1)
@@ -743,6 +810,7 @@ final class BlendRateReturnTests: XCTestCase {
     /// Человек менял скорость, пока B уже текущий, а переход ещё держит деки: на конце — его выбор, возврата нет.
     func testCancelWhileHeldThenEndDoesNothing() {
         let s = Bench()
+        s.deck.neverSteady = true
         s.back.promoted(s.deck, heard: 1.05)
         s.back.cancel()
         s.back.transitionEnded()

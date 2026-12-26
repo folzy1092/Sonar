@@ -59,8 +59,8 @@ struct PageHeader: View {
             HStack(spacing: Sp.s3) {
                 ListenCapsuleButton(playing: listen.showsPause, height: Ctl.l) {
                     switch listen {
-                    case .pause: engine.pause()
-                    case .resume: engine.resume()
+                    case .pause: engine.userPause()
+                    case .resume: engine.userResume()
                     case .start:
                         guard !tracks.isEmpty else { return }
                         if engine.shuffle { engine.toggleShuffle() }
@@ -207,6 +207,8 @@ struct ArtistScreen: View {
     @State private var failed: String?
     /// Сервис не ответил — страница собрана из Любимых и истории (PACK_3 §2.5).
     @State private var saved = false
+    @State private var savedRelogin = false
+    @State private var savedCause: String?
     /// Что исполнитель репостнул (только SoundCloud) — раздел под альбомами.
     @State private var reposts: [Track] = []
     @State private var repostsOpen = false
@@ -294,7 +296,7 @@ struct ArtistScreen: View {
                 failed = nil
                 saved = false
             } catch {
-                showSaved(or: error)
+                await showSaved(or: error)
             }
         }
         .task(id: ref) {
@@ -346,7 +348,10 @@ struct ArtistScreen: View {
     }
 
     /// Сервис не отвечает: что есть в Любимых и истории — вместо ошибки.
-    private func showSaved(or error: Error) {
+    private func showSaved(or error: Error) async {
+        let relogin = Service(ref: ref) == .soundcloud ? await MusicCore.shared.soundCloudNeedsLogin() : false
+        guard !Task.isCancelled else { return }
+        let reason = ServiceErrorText.text(error, service: Service(ref: ref), subject: .list)
         // в офлайне — прежнее поведение: сеть закрыта нарочно, «не отвечает» было бы враньём (как ПК)
         let local = OfflineFlag.isOn ? nil : SavedArtistPage.build(
             artistRef: ref, liked: library.liked, recent: PlayHistory.shared.recent,
@@ -354,22 +359,23 @@ struct ArtistScreen: View {
             followed: collections.artists.first { $0.artist.ref == ref }?.artist
         )
         guard let local else {
-            failed = error.localizedDescription
+            failed = reason
             return
         }
+        savedRelogin = relogin
+        savedCause = reason
         page = (local.artist, local.tracks, [])
         saved = true
         failed = nil
     }
 
-    /// «SoundCloud не отвечает — показываю сохранённое» и у SoundCloud — «Войти заново».
+    /// Кэш страницы не означает, что аккаунт слетел. Кнопка входа только для подтверждённого отказа.
     private var savedNote: some View {
-        let service = ServiceRegistry.parse(ref: ref).map { t($0.info.name) } ?? ""
-        return HStack(spacing: Sp.s3) {
-            Text(t("{service} не отвечает — показываю сохранённое", ["service": service]))
+        HStack(spacing: Sp.s3) {
+            Text([savedCause, t("Показываю сохранённые треки")].compactMap { $0 }.joined(separator: " · "))
                 .sonarFont(.meta)
                 .foregroundStyle(Theme.textSecondary)
-            if ServiceRegistry.service(of: ref) == .sc {
+            if savedRelogin {
                 Button { SoundCloudRelogin.shared.signInNow() } label: {
                     Text(t("Войти заново")).sonarFont(.meta, weight: .semibold).foregroundStyle(Theme.text)
                 }

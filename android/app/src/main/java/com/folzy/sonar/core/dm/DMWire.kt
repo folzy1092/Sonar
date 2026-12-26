@@ -215,7 +215,7 @@ data class DMState(
     /** Непрочитанные по треду с сервера: ленты остальных тредов мы не тянем. */
     val serverUnread: Map<String, Int> = emptyMap(),
     val loaded: Boolean = false,
-    /** Запрос списка тредов не ответил, а списка ещё нет: вместо «Загружаю…» — «Нет связи с сервером Sonar». */
+    /** Загрузка списка завершилась ошибкой; причины (HTTP или сеть) в этом флаге нет. */
     val loadFailed: Boolean = false,
     val history: Map<String, DMHistory> = emptyMap(),
 ) {

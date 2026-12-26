@@ -122,7 +122,7 @@
 >
   <!-- фон и полоса прогресса обрезаются по скруглению отдельным слоем: сам плеер не обрезает
        содержимое, иначе всплывашки эквалайзера и скорости прятались бы под страницей -->
-  <div class="clip" aria-hidden="true" bind:this={clip}>
+  <div class="clip player-material" aria-hidden="true" bind:this={clip}>
     <!-- мягкое свечение цвета обложки слева (тема под обложку): появляется и гаснет прозрачностью -->
     <span class="cover-glow" class:on={!!track && settings.get('appearance.cover_theme') && settings.get('mini.background') !== 'cover'}></span>
     {#if settings.get('mini.background') === 'cover' && track?.cover_url}
@@ -226,7 +226,7 @@
   <div class="right">
     <!-- «Тактиль»: пять светодиодов, по ним бежит огонёк при смене трека (theme/fx.css) -->
     <span class="mini-leds" data-fx-leds aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
-    <div class="capsule">
+    <div class="capsule player-material player-material-layer" class:player-material-dark={settings.get('mini.background') === 'cover'}>
       <EqButton />
       <BlendButton />
       <SpeedButton bind:this={speed} />
@@ -275,7 +275,7 @@
     border-radius: max(var(--radius-l), calc(var(--player-h) / 2 * var(--cap-k, 1)));
     padding-left: calc(8px + 4px * var(--cap-k, 1));
     /* «Сигнал»: мини-плеер — поверхность 2 (palette.ts SURFACE_DECOR) */
-    background: var(--mini-bg);
+    background: transparent;
     border: 1px solid var(--card-line);
     box-shadow: var(--sheen);
     transition:
@@ -288,10 +288,12 @@
     border-radius: inherit;
     overflow: hidden;
     pointer-events: none;
+    background: var(--material-bg);
+    backdrop-filter: var(--material-backdrop);
   }
   /* mini.background (Настройки → Плеер → Мини плеер): тема / обложка / цвет обложки */
-  .mini.bg-cover_color {
-    background: color-mix(in srgb, var(--tint) 75%, var(--surface-1));
+  .mini.bg-cover_color .clip {
+    --material-tone: color-mix(in srgb, var(--tint) 75%, var(--player-matte-tone));
   }
   .mini.bg-cover {
     background: #000;
@@ -299,6 +301,8 @@
     --text-2: rgba(255, 255, 255, 0.88);
     --text-3: rgba(255, 255, 255, 0.74);
   }
+  /* The explicitly selected image backdrop remains independent of the material. */
+  .mini.bg-cover .clip { background: #000; backdrop-filter: none; }
   /* свечение обложки: --glow меняется плавно (tokens.css @property), сам слой — только прозрачностью.
      Ореол только вокруг обложки: центр — середина обложки (отступ плеера 8 + 4·cap-k, .now 4, полобложки 23),
      радиус 34px гасит его до нуля раньше колонки названия и артиста (обложка 46 + зазор 12) — свечение
@@ -595,6 +599,8 @@
     padding: 3px;
     border-radius: 999px;
     border: 1px solid var(--border-strong);
+    background: transparent;
+    /* Shared background layer, no clipping or filter on any menu parent. */
   }
   .capsule :global(.icon-btn) {
     width: 32px;

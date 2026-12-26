@@ -55,17 +55,42 @@ enum AudioTap {
             process: { tap, frames, _, buffers, framesOut, flagsOut in
                 // кусок файла этого блока — по нему дек сведения знает такт перехода
                 var range = CMTimeRange.invalid
+                let context = Unmanaged<TapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
+                let entered = mach_absolute_time()
+                context.blend?.flight.enter(entered)
+                defer { context.blend?.flight.finish(entered) }
                 let status = MTAudioProcessingTapGetSourceAudio(tap, frames, buffers, flagsOut, &range, framesOut)
-                guard status == noErr else { return }
-                Unmanaged<TapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
-                    .process(buffers, frames: Int(framesOut.pointee), range: range)
+                let sourceReady = mach_absolute_time()
+                context.blend?.flight.sourceReturned(entered)
+                // Output parameters are undefined on source failure; never read them there.
+                let timing = BlendPCMFlightTiming(entered: entered, sourceReady: sourceReady, requested: Int(frames),
+                                                  flags: status == noErr ? flagsOut.pointee : 0)
+                guard status == noErr else {
+                    // GetSourceAudio's out parameters need not be set on error. The process
+                    // callback still owes AVFoundation a defined count and flags on return.
+                    framesOut.pointee = 0
+                    flagsOut.pointee = 0
+                    context.sourceFailed(timing, status: status)
+                    return
+                }
+                if !context.process(buffers, frames: Int(framesOut.pointee), range: range, timing: timing) {
+                    framesOut.pointee = 0
+                    // Keep the successful source read's start/end flags, including on an empty final buffer.
+                }
             }
         )
+        // SDK 27 импортирует retained out-параметр непосредственно под ARC.
+        #if compiler(>=6.4)
+        var result: MTAudioProcessingTap?
+        let status = MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks,
+                                                MTAudioProcessingTapCreationFlags(kMTAudioProcessingTapCreationFlag_PostEffects), &result)
+        #else
         var unmanaged: Unmanaged<MTAudioProcessingTap>?
         let status = MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks,
                                                 MTAudioProcessingTapCreationFlags(kMTAudioProcessingTapCreationFlag_PostEffects), &unmanaged)
-        // Create отдаёт +1 (правило Create) — забираем владение
-        guard status == noErr, let tap = unmanaged?.takeRetainedValue() else {
+        let result = unmanaged?.takeRetainedValue()
+        #endif
+        guard status == noErr, let tap = result else {
             // init не позвали — удержание снимаем сами
             Unmanaged<TapContext>.fromOpaque(info).release()
             return nil
@@ -140,11 +165,12 @@ final class TapContext: @unchecked Sendable {
     private let params: AudioTapParams
     /// Выравниватель для этого трека (нет — громкость уже выровнена по R128).
     private let useLeveler: Bool
-    private let blend: BlendDeckDSP?
+    fileprivate let blend: BlendDeckDSP?
     private var version = -1
     private var sampleRate: Double = 44100
     private var ready = false
     private var channels = 0
+    private var channelsPerBuffer = 0
     private var eqOn = false
     private var normalize = false
     private var leveler = Leveler.State()
@@ -194,7 +220,13 @@ final class TapContext: @unchecked Sendable {
             && format.mBitsPerChannel == 32
         sampleRate = format.mSampleRate > 0 ? format.mSampleRate : 44100
         channels = Int(format.mChannelsPerFrame)
-        ready = isFloat && channels > 0 && channels <= Self.maxChannels
+        // Strides below index native Float samples; padded and big-endian LPCM need
+        // a converter. Pass such formats through unchanged, never mutate padding as audio.
+        let planar = format.mFormatFlags & AudioFormatFlags(kAudioFormatFlagIsNonInterleaved) != 0
+        let isNative = format.mFormatFlags & AudioFormatFlags(kAudioFormatFlagIsBigEndian) == 0 // iOS is little-endian
+        channelsPerBuffer = planar ? 1 : channels
+        ready = isFloat && isNative && channels > 0 && channels <= Self.maxChannels
+            && Int(format.mBytesPerFrame) == MemoryLayout<Float>.stride * channelsPerBuffer
         version = -1
         states.update(repeating: BiquadState(), count: Self.bands * Self.maxChannels)
         hpStates.update(repeating: BiquadState(), count: Self.hpBands * Self.maxChannels)
@@ -247,33 +279,83 @@ final class TapContext: @unchecked Sendable {
         }
     }
 
-    func process(_ list: UnsafeMutablePointer<AudioBufferList>, frames: Int, range: CMTimeRange) {
-        guard ready, frames > 0 else { return }
+    func noteInvalidBlock() { blend?.noteInvalidBlock() }
+
+    func sourceFailed(_ timing: BlendPCMFlightTiming, status: OSStatus) {
+        noteInvalidBlock()
+        blend?.recordFlight(timing, ended: timing.sourceReady, frames: 0, rate: sampleRate, mask: 1, error: status)
+    }
+
+    /// False only when the decoded count cannot safely be returned to the sink.
+    @discardableResult
+    func process(_ list: UnsafeMutablePointer<AudioBufferList>, frames: Int, range: CMTimeRange,
+                 timing: BlendPCMFlightTiming? = nil) -> Bool {
+        guard ready, frames > 0 else {
+            noteInvalidBlock()
+            if let timing {
+                blend?.recordFlight(timing, ended: mach_absolute_time(), frames: frames, rate: sampleRate, mask: !ready ? 2 : 4)
+            }
+            return frames >= 0 // zero frames or an unsupported, untouched format
+        }
         let buffers = UnsafeMutableAudioBufferListPointer(list)
         // framesOut alone is not evidence that the callback delivered readable PCM for this deck.
         let arrival = mach_absolute_time()
         var layout = BlendPCMLayout(frames: frames, channels: channels)
         var valid = true
         for b in buffers {
-            if !layout.add(channels: Int(b.mNumberChannels), bytes: Int(b.mDataByteSize), hasData: b.mData != nil) {
+            if Int(b.mNumberChannels) != channelsPerBuffer ||
+                !layout.add(channels: Int(b.mNumberChannels), bytes: Int(b.mDataByteSize), hasData: b.mData != nil) {
                 valid = false
                 break
             }
         }
         var inputSignal: Bool?, outputSignal: Bool?
+        var inputPeak: Float?, outputPeak: Float?
+        var effectsMask = 0
+        // Probe only when the existing flight recorder is present. This does not affect DSP/admission.
+        let measureStereo = timing != nil && blend != nil && channels == 2 && valid && layout.complete
+        let beforeStereo = measureStereo ? Self.stereoProbe(buffers, frames: frames) : nil
+
+        let sourceStart = Self.ms(range.start)
         defer {
             if valid && layout.complete {
-                blend?.noteBlock(frames: frames, at: arrival, inputSignal: inputSignal, outputSignal: outputSignal)
+                blend?.noteBlock(frames: frames, at: arrival, inputSignal: inputSignal, outputSignal: outputSignal,
+                                 inputPeak: inputPeak, outputPeak: outputPeak, effectsMask: effectsMask, mediaStartMs: sourceStart)
+            } else { noteInvalidBlock() }
+            if let timing {
+                let afterStereo = measureStereo ? Self.stereoProbe(buffers, frames: frames) : nil
+                blend?.recordFlight(timing, ended: mach_absolute_time(), frames: frames, rate: sampleRate,
+                                    mask: valid && layout.complete ? 0 : 8, mediaMs: sourceStart,
+                                    input: inputPeak, output: outputPeak,
+                                    tapChannels: valid && layout.complete ? channels : 0,
+                                    tapLayout: channels == 1 ? 0 : channelsPerBuffer == 1 ? 2 : 1,
+                                    beforeStereo: beforeStereo, afterStereo: afterStereo)
             }
         }
+        // A short plane cannot back framesOut frames. Reject the entire block before
+        // changing channel samples, filter histories, blend timeline or the leveler.
+        guard valid && layout.complete else { return false }
         refresh()
-        let blending = blend?.begin(startMs: Self.ms(range.start), durationMs: Self.ms(range.duration) ?? 0,
+        let blending = blend?.begin(startMs: sourceStart, durationMs: Self.ms(range.duration) ?? 0,
                                     frames: frames) == true
+        if let edge = blend?.takeReturnEdge(), edge != 0, channels == 2, !pitchOn {
+            let length = min(frames, Int(sampleRate * 0.08))
+            for buffer in buffers {
+                guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
+                for c in 0..<channelsPerBuffer {
+                    BlendDeckDSP.smooth(data + c, stride: channelsPerBuffer, frames: length, delta: edge)
+                }
+            }
+        }
         let levelerBusy = normalize || abs(leveler.gain - 1) > 0.001
         let space = spatializer.flatMap { $0.idle ? nil : $0 }
         let effectsOn = pitchOn || reverbOn || blending || space != nil || hpOn
-        guard eqOn || effectsOn || levelerBusy else { return }
-        var hasInput = false, hasOutput = false
+        effectsMask = (eqOn ? 1 : 0) | (pitchOn ? 2 : 0) | (reverbOn ? 4 : 0) | (blending ? 8 : 0)
+        effectsMask |= (space != nil ? 16 : 0) | (hpOn ? 32 : 0) | (levelerBusy ? 64 : 0)
+        guard eqOn || effectsOn || levelerBusy else { return true }
+        // Peak only, within the two already-existing passes. No new scan, logarithms, heap use or locks per sample.
+        var inMax: Float = 0, outMax: Float = 0
+        var inFinite = true, outFinite = true
         var sum: Double = 0
         var count = 0
 
@@ -297,7 +379,7 @@ final class TapContext: @unchecked Sendable {
                 var i = c
                 for frame in 0 ..< length {
                     var x = data[i]
-                    hasInput = hasInput || BlendPCMObservation.signal(x)
+                    if x.isFinite { inMax = max(inMax, abs(x)) } else { inFinite = false }
                     if let deck { x = deck.process(x, channel: channel, frame: frame) }
                     // 0. коррекция наушников — до своего эквалайзера (PACK_2 §2)
                     if hpN > 0 {
@@ -320,7 +402,8 @@ final class TapContext: @unchecked Sendable {
             channelBase += stride
         }
 
-        inputSignal = hasInput
+        inputPeak = inFinite ? inMax : nil
+        inputSignal = inputPeak.map(BlendPCMObservation.signal)
 
         // 1б. пространство — по кадру сразу на оба канала: один буфер «через один» или два буфера по каналу
         if let space { Self.spatialize(space, buffers, frames: frames) }
@@ -331,26 +414,61 @@ final class TapContext: @unchecked Sendable {
                                        dt: Double(frames) / sampleRate, enabled: normalize,
                                        held: blending))
         let boosting = eqOn || effectsOn || after > 1 || before > 1
-        guard levelerBusy || boosting else { return }
-        for buffer in buffers {
-            guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
-            let stride = max(1, Int(buffer.mNumberChannels))
-            let length = min(frames, Int(buffer.mDataByteSize) / (MemoryLayout<Float>.size * stride))
-            guard length > 0 else { continue }
-            let step = (after - before) / Float(length)
+        guard levelerBusy || boosting else { return true }
+        if channels == 2 {
+            // Геометрия уже проверена целиком выше: либо один плотный interleaved буфер,
+            // либо две полные planar плоскости. Один коэффициент на L/R сохраняет ширину.
+            let left = buffers[0].mData!.assumingMemoryBound(to: Float.self)
+            let stride = channelsPerBuffer
+            let right = stride == 2 ? left.advanced(by: 1) : buffers[1].mData!.assumingMemoryBound(to: Float.self)
+            let step = (after - before) / Float(frames)
             var gain = before
             var i = 0
-            for _ in 0 ..< length {
-                for c in 0 ..< stride {
-                    let sample = Self.soft(data[i + c] * gain)
-                    data[i + c] = sample
-                    hasOutput = hasOutput || BlendPCMObservation.signal(sample)
-                }
+            for _ in 0 ..< frames {
+                let (l, r) = StereoPeakLimiter.frame(left[i] * gain, right[i] * gain)
+                left[i] = l; right[i] = r
+                if l.isFinite, r.isFinite { outMax = max(outMax, abs(l), abs(r)) } else { outFinite = false }
                 gain += step
                 i += stride
             }
+        } else {
+            for buffer in buffers {
+                guard let data = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
+                let stride = max(1, Int(buffer.mNumberChannels))
+                let length = min(frames, Int(buffer.mDataByteSize) / (MemoryLayout<Float>.size * stride))
+                guard length > 0 else { continue }
+                let step = (after - before) / Float(length)
+                var gain = before
+                var i = 0
+                for _ in 0 ..< length {
+                    for c in 0 ..< stride {
+                        let sample = StereoPeakLimiter.soft(data[i + c] * gain)
+                        data[i + c] = sample
+                        if sample.isFinite { outMax = max(outMax, abs(sample)) } else { outFinite = false }
+                    }
+                    gain += step
+                    i += stride
+                }
+            }
         }
-        outputSignal = hasOutput
+        outputPeak = outFinite ? outMax : nil
+        outputSignal = outputPeak.map(BlendPCMObservation.signal)
+        return true
+    }
+
+    /// Geometry is validated for the full frame count before this read-only probe.
+    /// Exactly two channels only: never assume which speakers a multichannel format represents.
+    private static func stereoProbe(_ buffers: UnsafeMutableAudioBufferListPointer,
+                                    frames: Int) -> BlendPCMFlightBucket.Stereo? {
+        guard let first = buffers.first, let a = first.mData?.assumingMemoryBound(to: Float.self) else { return nil }
+        if first.mNumberChannels == 2 {
+            return BlendPCMFlightBucket.Stereo.measure(frames: frames) { i in (a[i * 2], a[i * 2 + 1]) }
+        }
+        if first.mNumberChannels == 1, buffers.count == 2,
+           let b = buffers[1].mData?.assumingMemoryBound(to: Float.self) {
+            return BlendPCMFlightBucket.Stereo.measure(frames: frames) { i in (a[i], b[i]) }
+        }
+        return nil
     }
 
     private static func spatialize(_ space: Spatializer, _ buffers: UnsafeMutableAudioBufferListPointer, frames: Int) {
@@ -383,14 +501,5 @@ final class TapContext: @unchecked Sendable {
         guard time.isValid, time.isNumeric else { return nil }
         let sec = time.seconds
         return sec.isFinite ? sec * 1000 : nil
-    }
-
-    /// Мягкий предел выше 0.9: усиленный эквалайзером или выравнивателем звук не хрипит.
-    @inline(__always)
-    private static func soft(_ x: Float) -> Float {
-        let a = abs(x)
-        guard a > 0.9 else { return x }
-        let limited = 0.9 + 0.1 * tanh((a - 0.9) / 0.1)
-        return x < 0 ? -limited : limited
     }
 }

@@ -2,6 +2,7 @@ package com.folzy.sonar.playback
 
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.rooms.RoomContext
+import com.folzy.sonar.core.rooms.RoomGeneration
 import com.folzy.sonar.core.rooms.RoomLocal
 import com.folzy.sonar.core.rooms.RoomOpen
 import com.folzy.sonar.core.rooms.RoomPlayer
@@ -15,7 +16,7 @@ import com.folzy.sonar.core.rooms.RoomRules
 // перехватывает (`PlaybackCommands.play`), подпись — «Комната» (`PlaybackState.contextLabel`). Комната
 // в снимок очереди не пишется (`ServiceSnapshot`), а контекст `room:` при восстановлении срезается `RoomRules.restoredContext`.
 
-/** Звук, который слышно в комнате: скорость — комнатная (1× или подстройка ±3 %), тон не меняется; эквалайзер свой. */
+/** К общей скорости применяется поправка дрейфа. Эквалайзер остаётся личным, тон не меняется. */
 internal object RoomSound {
     fun effective(state: SoundState, inRoom: Boolean, roomRate: Float?): SoundState {
         if (!inRoom) return state
@@ -29,7 +30,27 @@ internal object RoomSound {
  * ExoPlayer — переходы флага гоняют тесты. Всё — с главного потока.
  */
 internal class ServiceRoom {
-    /** Скорость, которую просит синхронизация комнаты (1 ± 3 %); null — 1×. */
+    private data class Personal(val account: String, val generation: Long, val queue: RestoredQueue)
+    private var personal: Personal? = null
+
+    /** Сохраняем порядок и секунду единожды до подмены личной очереди первым треком комнаты. */
+    fun remember(account: String, generation: Long, queue: RestoredQueue) {
+        personal = if (!RoomContext.isRoom(queue.context) && queue.pos in queue.order.indices) {
+            Personal(account, generation, queue)
+        } else null
+    }
+
+    fun forget() {
+        personal = null
+    }
+
+    fun takePersonal(account: String, generation: Long): RestoredQueue? {
+        val saved = personal
+        forget()
+        return saved?.takeIf { it.account == account && it.generation == generation }?.queue
+    }
+
+    /** Общая скорость с поправкой синхронизации. */
     var rate: Float? = null
         private set
 
@@ -82,8 +103,8 @@ internal class ServiceRoom {
 
 /**
  * `RoomPlayer` на движке Android: состояние берёт из `PlaybackService.state`, команды шлёт через [PlaybackCommands]
- * (они исполняются на главном потоке, асинхронно). [ensureService] — поднять сервис, если он не запущен (приложение
- * подставляет `PlayerController`; без него команды ждут запуска сервиса).
+ * на главном потоке. [ensureService] поднимает сервис через `PlayerController`. Только открытие трека ждёт
+ * запуска сервиса. Подстройка скорости и транспорт относятся к уже открытой комнате.
  *
  * Позиция: `state.positionMs` обновляется раз в 0,5 с, а допуск рассинхрона — 250 мс (`RoomSync.OK_MS`), поэтому
  * [local] берёт живую позицию ExoPlayer ([livePosition]; на главном потоке при поднятом сервисе), иначе — из состояния.
@@ -93,6 +114,8 @@ class ServiceRoomPlayer(
     private val livePosition: () -> Long? = { PlaybackCommands.livePositionMs() },
     private val ensureService: () -> Unit = {},
 ) : RoomPlayer {
+    override val generation: RoomGeneration get() = PlaybackCommands.roomGeneration
+
     override fun local(inRoom: String): RoomLocal? {
         val now = state()
         if (now.context != RoomContext.of(inRoom)) return null
@@ -123,19 +146,20 @@ class ServiceRoomPlayer(
         return RoomOpen.Queued
     }
 
-    override fun syncRate(rate: Double?) = PlaybackCommands.setRoomRate(rate?.toFloat())
+    override fun syncRate(rate: Double?) = PlaybackCommands.controlRoom(state().context) { it.setRoomRate(rate?.toFloat()) }
 
-    override fun seek(toMs: Long) = PlaybackCommands.seek(toMs)
+    override fun seek(toMs: Long) = PlaybackCommands.controlRoom(state().context) { it.seek(toMs) }
 
-    override fun resume() = PlaybackCommands.resume()
+    override fun resume() = PlaybackCommands.controlRoom(state().context) { it.resume() }
 
-    override fun pauseForRoom() = PlaybackCommands.pauseForRoom()
+    override fun pauseForRoom() = PlaybackCommands.controlRoom(state().context) { it.pauseForRoom() }
 
     override val pausedOutsideRoom: Boolean get() = state().pausedOutsideRoom
 
-    override fun releaseRoomHold() = PlaybackCommands.releaseRoomHold()
+    override fun releaseRoomHold() = PlaybackCommands.controlRoom(state().context) { it.releaseRoomHold() }
 
     override val lastFailedRef: String? get() = state().failedRef
 
-    override fun endRoom() = PlaybackCommands.endRoom()
+    override fun stopRoom(inRoom: String, leaving: Boolean) =
+        PlaybackCommands.stopRoom(RoomContext.of(inRoom), leaving)
 }

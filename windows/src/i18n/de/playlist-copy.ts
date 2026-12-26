@@ -1,5 +1,6 @@
 // Немецкий словарь (playlist-copy).
 export default {
+  'Убрать из моих плейлистов': 'Aus meinen Playlists entfernen',
   'В мои плейлисты': 'Zu meinen Playlists',
   'Ещё копия': 'Noch eine Kopie',
   'Название плейлиста': 'Name der Playlist',

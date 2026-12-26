@@ -16,6 +16,8 @@ class AccountAPI(private val client: ApiClient) {
     /** Отвечает ли сервер (`GET /health`). */
     suspend fun ping(): Boolean = client.ping()
 
+    internal suspend fun healthFailure(): ApiError? = client.healthFailure()
+
     suspend fun register(login: String, password: String, device: JsonObject): AuthResult =
         client.send("POST", "auth/register", AuthResult.serializer(), body = credentials(login, password, device))
 

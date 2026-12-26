@@ -38,6 +38,26 @@ final class RecentCacheTests: XCTestCase {
         }
     }
 
+    func testOwnedRecentFilesCountAgainstCapAndRetireWithoutLeaking() {
+        let refs = ["a", "b", "c", "d", "e", "old"]
+        let files = refs.map { RecentCachePlan.File(ref: $0, bytes: 10) }
+        let pinned = RecentCachePlan.plan(queue: ["b", "c", "d", "e"], pos: 0, history: ["a", "b"],
+            files: files, limit: 30, pinned: ["a", "b"])
+        XCTAssertEqual(pinned.keep, ["b", "c", "a"])
+        XCTAssertEqual(pinned.drop, ["d", "e", "old"])
+        let released = RecentCachePlan.plan(queue: ["b", "c", "d", "e"], pos: 0, history: ["a", "b"],
+            files: files, limit: 30, pinned: ["b"])
+        XCTAssertEqual(released.keep, ["b", "c", "d"])
+        XCTAssertTrue(released.drop.contains("a"))
+        let cap = RecentCachePlan.plan(queue: ["b", "c", "d"], pos: 0, history: [],
+            files: files, limit: 10, pinned: ["a", "b"])
+        XCTAssertEqual(cap.keep, ["b", "a"], "only exact owned files may temporarily exceed cap")
+        let count = RecentCachePlan.plan(queue: refs, pos: 3, history: ["a", "b", "c", "d"],
+            files: files, pinned: ["a", "d"])
+        XCTAssertEqual(Set(count.keep).count, count.keep.count)
+        XCTAssertLessThanOrEqual(count.keep.count, 1 + RecentCachePlan.back + RecentCachePlan.ahead + 2)
+    }
+
     func testNeverMoreThanFive() {
         let queue = (0..<20).map { "t\($0)" }
         let files = queue.map { RecentCachePlan.File(ref: $0, bytes: 1) }

@@ -40,8 +40,13 @@ extension MusicCore {
                 // сломалась замена, а не свой поток
                 ownBroken = false
                 streams[via.ref] = nil
-            } else if let source = try? await stream(via.ref, fresh: fresh, safe: safe) {
-                return Playable(source: FallbackPlan.labeled(source, via.service), via: via)
+            } else {
+                do {
+                    let source = try await stream(via.ref, fresh: fresh, safe: safe)
+                    return Playable(source: FallbackPlan.labeled(source, via.service), via: via)
+                } catch where FallbackGate.keepsCurrent(error) {
+                    throw error // a temporary outage does not disprove the known track match
+                } catch { /* Retry a different route below. */ }
             }
             routed[ref] = nil
             forget(ref, via.service)
@@ -73,13 +78,16 @@ extension MusicCore {
                 failure = error
             }
         }
+        if FallbackGate.keepsCurrent(failure) { throw failure }
         let reason = Unplayable.reason(of: failure)
         let network = FallbackGate.isNetwork(failure)
         if !FallbackGate.allows(reason, attempts: attempts, network: network) {
             CrashLog.note("[fallback] \(ref): без резерва (\(reason.rawValue), сеть \(network)): \(failure.localizedDescription)")
         } else if fallback.enabled {
             for service in FallbackPlan.candidates(order: fallback.order, from: from, skip: skip) where canSearch(service) {
-                if let played = await tryAlias(track, from: from, in: service, reason: reason, fresh: fresh) { return played }
+                // Do not query the denied origin a third time merely to search another catalog.
+                if let played = await tryAlias(track, from: from, in: service, reason: reason, fresh: fresh,
+                                               allowOriginFetch: !(failure is SoundCloudRepair.ResourceDenied) && !(failure is SoundCloudRepair.PublicAdmissionDenied)) { return played }
             }
         }
         if let preview = Unplayable.preview(of: failure) { return Playable(source: preview, via: nil) }
@@ -131,7 +139,7 @@ extension MusicCore {
     private func ownStream(_ ref: String, fresh: Bool, safe: Bool) async throws -> StreamSource {
         do {
             return try await stream(ref, fresh: fresh, safe: safe)
-        } catch where !(error is Unplayable) && !fresh {
+        } catch where !(error is Unplayable) && FallbackGate.mayRetryOwn(error) && !fresh {
             return try await stream(ref, fresh: true, safe: safe)
         }
     }
@@ -146,8 +154,9 @@ extension MusicCore {
     }
 
     /// Тот же трек в `service` и его поток; нет или не играет — nil.
-    private func tryAlias(_ track: Track, from: ServiceID, in service: ServiceID, reason: FallbackReason, fresh: Bool) async -> Playable? {
-        guard let wanted = await fallbackMatch(ref: track.ref, meta: track),
+    private func tryAlias(_ track: Track, from: ServiceID, in service: ServiceID, reason: FallbackReason, fresh: Bool,
+                          allowOriginFetch: Bool = true) async -> Playable? {
+        guard let wanted = await fallbackMatch(ref: track.ref, meta: track, allowOriginFetch: allowOriginFetch),
               let alias = await aliasRef(track.ref, wanted: wanted, in: service) else { return nil }
         guard let source = try? await stream(alias, fresh: fresh) else {
             // найденное перестало играть — в следующий раз искать заново
@@ -160,11 +169,13 @@ extension MusicCore {
     }
 
     /// Что искать. SoundCloud — по сырому JSON (исполнитель из метаданных, полная длительность), иначе — по треку.
-    func fallbackMatch(ref: String, meta: Track?) async -> TrackMatch? {
+    func fallbackMatch(ref: String, meta: Track?, allowOriginFetch: Bool = true) async -> TrackMatch? {
         if ServiceRegistry.service(of: ref) == .sc {
             let id = String(ref.dropFirst("sc:".count))
             let cached = soundCloudRaw[ref]
-            let json: JSONValue? = if let cached { cached } else { try? await withSoundCloud { try await $0.trackJSON(id) } }
+            let json: JSONValue? = if let cached { cached }
+                else if allowOriginFetch { try? await withPublicSoundCloud { try await $0.trackJSON(id) } }
+                else { nil }
             if let json {
                 soundCloudRaw[ref] = json
                 return TrackMatch.soundCloud(

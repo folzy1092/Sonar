@@ -27,6 +27,28 @@ const strings = {
   telegram: { linked: t('Привязан'), none: t('Не привязан') },
 }
 
+const topupStrings = {
+  lang,
+  empty: t('Пополнение не оформляет подписку и не начисляет бонусы.'),
+  invalid: t('Введи целую сумму от 10 до 1000 ₽.'),
+  unverified: t('Касса не подтвердила выбранную сумму. Не оплачивай заказ до сверки.'),
+  checkFailed: t('Не удалось проверить заказ. Попробуй проверить оплату еще раз.'),
+  unknown: t('Не удалось открыть оплату. Проверь заказ перед повтором.'),
+  statuses: {
+    created: t('Создаем платеж в Platega.'),
+    pending: t('Ждем подтверждения от Platega.'),
+    paid: t('Platega подтвердила пополнение.'),
+    canceled: t('Платеж отменен.'),
+    refunded: t('Платеж возвращен.'),
+    chargeback: t('Пополнение отменено после возврата.'),
+    disputed: t('Платеж на проверке. Сумма пополнения временно недоступна.'),
+    partial_review: t('Частичный возврат на сверке. Сумма пополнения пока недоступна.'),
+    failed: t('Ссылка не получена. Сначала проверь платеж в кабинете Platega.'),
+    test_reviewed: t('Предыдущий заказ сверили и закрыли без зачисления. Можно начать новый тест.'),
+    mismatch: t('Данные кассы не совпали с заказом. Зачисления нет. Не оплачивай повторно до сверки.'),
+  },
+}
+
 const inviteStrings = {
   lang,
   copy: t('Скопировать'),
@@ -73,12 +95,23 @@ const inviteStrings = {
     <div class="cols">
       <div class="col">
         <article class="owner-topup card" data-owner-topup hidden>
-          <h3>Тестовое пополнение</h3>
-          <p>Баланс: <strong data-topup-balance></strong></p>
+          <h3>{t('Тестовое пополнение')}</h3>
+          <p>{t('Баланс')}: <strong data-topup-balance></strong></p>
+          <p data-topup-order hidden>{t('Сумма счета:')} <strong data-topup-order-amount></strong></p>
           <p class="muted" data-topup-status aria-live="polite"></p>
-          <button type="button" class="btn btn--primary" data-topup-start hidden>Пополнить на 10 ₽ через СБП</button>
-          <button type="button" class="btn" data-topup-recheck hidden>Проверить оплату</button>
-          <p role="alert" data-topup-error hidden></p>
+          <form data-topup-form novalidate hidden>
+            <label class="field" for="owner-topup-input">
+              <span class="field__label">{t('Сумма зачисления, ₽')}</span>
+              <input id="owner-topup-input" class="field__input" data-topup-amount name="amount"
+                type="text" inputmode="numeric" pattern="[0-9]{2,4}" value="10"
+                autocomplete="off" required aria-describedby="owner-topup-help owner-topup-error" />
+            </label>
+            <p class="muted" id="owner-topup-help">{t('Реальный платеж через СБП: от 10 до 1000 ₽, целыми рублями. На баланс зачисляется сумма счета. Если есть комиссия покупателя, касса добавит ее при оплате.')}</p>
+            <button type="submit" class="btn btn--primary" data-topup-start>{t('Сделать тестовый платеж')}</button>
+          </form>
+          <button type="button" class="btn" data-topup-recheck hidden>{t('Проверить оплату')}</button>
+          <p id="owner-topup-error" role="alert" data-topup-error hidden></p>
+          <script type="application/json" data-topup-strings set:html={jsonForScript(topupStrings)} />
         </article>
         <article class="plan card">
           <span class="plan__icon" aria-hidden="true">
@@ -170,7 +203,8 @@ const inviteStrings = {
 
 <style>
   .owner-topup { display: grid; gap: 8px; justify-items: start; padding: 16px; }
-  .owner-topup[hidden] { display: none; }
+  .owner-topup form { display: grid; gap: 8px; justify-items: start; }
+  .owner-topup [hidden], .owner-topup[hidden] { display: none; }
   .owner-topup p, .owner-topup h3 { margin: 0; }
   .pane { display: grid; gap: 16px; align-content: start; min-height: 160px; padding-block: 8px; }
   .state { display: grid; gap: 12px; justify-items: start; margin: 0; }

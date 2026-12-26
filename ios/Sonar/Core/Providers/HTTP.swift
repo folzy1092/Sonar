@@ -31,11 +31,56 @@ enum HTTP {
     /// не действует (его GraphQL — POST, `URLCache` их и так не кэширует).
     @TaskLocal static var fresh = false
 
+    /// A callback exists only inside the task resolving an actual playback attempt. Never pass the
+    /// request, URL, payload, headers or response to the callback, even on failure.
+    struct PlaybackObservation: Sendable {
+        let stage: StaticString
+        var endpoint: StaticString = "other"
+        var service: StaticString = "other"
+        var status: Int? = nil
+        var elapsedMs: Int = 0
+        var urlCode: Int? = nil
+    }
+    @TaskLocal static var playbackObserver: (@Sendable (PlaybackObservation) -> Void)?
+
+    private static func endpoint(_ url: URL?) -> StaticString {
+        switch url?.pathComponents.dropFirst().first {
+        case "me": "account"
+        case "tracks": "tracks"
+        case "media", "stream", "streams": "stream"
+        case "search": "search"
+        case "resolve": "resolve"
+        default: "other"
+        }
+    }
+
     static func data(_ request: URLRequest, service: String, session: URLSession = .shared) async throws -> Data {
         var request = request
         if fresh { request.cachePolicy = .reloadIgnoringLocalCacheData }
-        let (data, response) = try await session.data(for: request)
+        let observer = playbackObserver
+        let route: StaticString = observer == nil ? "other" : endpoint(request.url)
+        let name: StaticString
+        switch service {
+        case "SoundCloud": name = "sc"
+        case "Яндекс Музыка", "Яндекс", "Yandex Music": name = "ym"
+        case "YouTube Music", "YouTube": name = "yt"
+        default: name = "other"
+        }
+        let started = observer == nil ? 0 : ProcessInfo.processInfo.systemUptime
+        func elapsed() -> Int { Int(max(0, ProcessInfo.processInfo.systemUptime - started) * 1000) }
+        observer?(.init(stage: "http.begin", endpoint: route, service: name))
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            let failure = error as NSError
+            observer?(.init(stage: "http.transport", endpoint: route, service: name, elapsedMs: elapsed(),
+                            urlCode: failure.domain == NSURLErrorDomain ? failure.code : nil))
+            throw error
+        }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        observer?(.init(stage: "http.response", endpoint: route, service: name, status: status, elapsedMs: elapsed()))
         guard (200 ..< 300).contains(status) else { throw ServiceError.http(service, status) }
         return data
     }

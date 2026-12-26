@@ -6,6 +6,7 @@ import androidx.glance.action.ActionParameters
 import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.updateAll
 import com.folzy.sonar.playback.PlaybackService
+import com.folzy.sonar.core.rooms.RoomControl
 
 // Кнопки управления на виджете: те же команды плееру, что у приложения и уведомления (`PlaybackCommands`), своей логики нет.
 // Колбэк идёт в процессе приложения. Если процесс начался с этого касания (виджет остался от прошлого запуска, сервис не
@@ -25,9 +26,9 @@ private suspend fun run(context: Context, command: WidgetCommand) {
     }
     val commands = PlaybackService.commands
     when (command) {
-        WidgetCommand.Previous -> commands.previous()
-        WidgetCommand.Toggle -> commands.toggle()
-        WidgetCommand.Next -> commands.next()
+        WidgetCommand.Previous -> commands.previous(RoomControl.Widget)
+        WidgetCommand.Toggle -> commands.toggle(RoomControl.Widget)
+        WidgetCommand.Next -> commands.next(RoomControl.Widget)
     }
 }
 

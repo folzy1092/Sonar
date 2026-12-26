@@ -27,6 +27,7 @@ mod glass;
 mod gvideo;
 mod hotkeys;
 mod import_link;
+mod recommendation_copy;
 mod installed_build_access;
 mod launch_marker;
 mod track_cache;
@@ -278,13 +279,14 @@ pub fn run() {
       Ok(())
     })
     .invoke_handler(tauri::generate_handler![
-      track_links::take_shared_track,
+      track_links::take_shared_link,
       settings_profile::take_settings_profile,
       settings_profile::apply_settings_profile,
       settings_profile::save_settings_profile,
       settings_profile::settings_profile_v1_snapshot,
       settings_profile::preview_settings_profile_v2,
       settings_profile::preview_reset_settings_profile_v2,
+      settings_profile::cancel_settings_profile_v2,
       settings_profile::apply_settings_profile_v2,
       settings_profile::settings_profile_v2_effective,
       settings_profile::set_profile_v2_preference,
@@ -308,6 +310,7 @@ pub fn run() {
       first_artists::starter_artists_remove,
       first_artists::starter_artists_likes,
       account::account_ping,
+      account::sonar_connection_check,
       account::account_login,
       account::account_register,
       account::account_logout,
@@ -437,6 +440,9 @@ pub fn run() {
       import_link::import_link,
       import_link::import_cancel,
       import_link::import_create,
+      recommendation_copy::recommendation_state,
+      recommendation_copy::save_recommendation,
+      recommendation_copy::remove_recommendation,
       commands::set_like,
       commands::liked_refs,
       commands::favorites,
@@ -552,8 +558,8 @@ fn set_sc_hooks(core: &Core, app: &tauri::AppHandle) {
     server: Box::new(move || {
       let app = server_app.clone();
       Box::pin(async move {
-        let core = app.try_state::<Arc<Core>>()?.inner().clone();
-        let db = app.try_state::<Db>()?;
+        let core = app.try_state::<Arc<Core>>().ok_or_else(|| anyhow::anyhow!("SoundCloud: Sonar не готов"))?.inner().clone();
+        let db = app.try_state::<Db>().ok_or_else(|| anyhow::anyhow!("SoundCloud: Sonar не готов"))?;
         cred_sync::soundcloud_from_server(&core, &db.0).await
       })
     }),

@@ -216,8 +216,8 @@ class ReportLogTest {
     fun failureTextByKind() {
         assertEquals(ReportLog.SESSION_ENDED, ReportLog.failureText(ApiError(401, "unauthorized", "x"), plain))
         assertEquals(ReportLog.TOO_MANY, ReportLog.failureText(ApiError(429, "too_many", "x"), plain))
-        assertEquals(ReportLog.FAILED, ReportLog.failureText(ApiError.network("таймаут"), plain))
-        assertEquals(ReportLog.FAILED, ReportLog.failureText(ApiError(500, "server", "x"), plain))
+        assertEquals(ApiError.CONNECTION_HINT, ReportLog.failureText(ApiError.network("таймаут"), plain))
+        assertEquals(ApiError.SERVER_RESPONSE_HINT, ReportLog.failureText(ApiError(500, "server", "x"), plain))
         assertEquals(ReportLog.FAILED, ReportLog.failureText(IOException("boom"), plain))
         assertFailsWith<CancellationException> { ReportLog.failureText(CancellationException("стоп"), plain) }
     }
@@ -287,7 +287,7 @@ class ReportLogTest {
         server.close()
         val error = assertFailsWith<ApiError> { runBlocking { sender().send("c", "n", "l", "1.0", null) } }
         assertEquals(ApiError.Kind.NETWORK, error.kind)
-        assertEquals(ReportLog.FAILED, ReportLog.failureText(error, plain))
+        assertEquals(ApiError.CONNECTION_HINT, ReportLog.failureText(error, plain))
     }
 
     // --- кнопка
@@ -316,7 +316,7 @@ class ReportLogTest {
 
         controller.send()
         val failed = assertIs<LogSend.Failed>(controller.state.value)
-        assertEquals(ReportLog.FAILED, failed.text)
+        assertEquals(ApiError.CONNECTION_HINT, failed.text)
 
         controller.send()
         assertEquals(LogSend.Sent("SN-OK"), controller.state.value)

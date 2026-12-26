@@ -89,7 +89,7 @@ fun PlaylistScreen(
                 ),
             )
         },
-        empty = TrackListLogic.emptyKind(tracks, liked = false),
+        empty = TrackListLogic.emptyKind(tracks, liked = false, filteredOffline = offline && allTracks.isNotEmpty()),
         currentRef = playing,
         env = env,
         onPlay = { list, index -> onPlay(list, index, title) },

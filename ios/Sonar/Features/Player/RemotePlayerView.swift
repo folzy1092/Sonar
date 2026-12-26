@@ -80,6 +80,7 @@ struct RemotePlayerView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle(scale: 0.88))
+            .accessibilityLabel(t("Свернуть"))
             Spacer()
             HStack(spacing: 8) {
                 SonarIcon(.computer, size: 15)
@@ -94,7 +95,7 @@ struct RemotePlayerView: View {
             .foregroundStyle(Theme.text)
             .padding(.horizontal, 16)
             .frame(height: 40)
-            .background(.ultraThinMaterial, in: Capsule())
+            .background { PlayerSurfaceFill(shape: Capsule(), role: .theme) }
             Spacer()
             deviceButton
         }
@@ -230,7 +231,11 @@ struct RemotePlayerView: View {
             queueControl(.cycleRepeat, icon: repeatMode == .one ? .repeatOne : .repeatAll, selected: repeatMode != .off,
                          title: repeatMode == .off ? t("Повтор выключен") : t("Повтор включён"))
             Spacer(minLength: 0)
-            Button { remote.send(.prev) } label: { SonarIcon(.prev, filled: true, size: 30) }
+            Button { remote.send(.prev) } label: {
+                SonarIcon(.prev, filled: true, size: 30)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
                 .accessibilityLabel(t("Предыдущий"))
             Spacer(minLength: 0)
             Button { remote.send(.toggle) } label: {
@@ -243,7 +248,11 @@ struct RemotePlayerView: View {
             }
             .accessibilityLabel(playing ? t("Пауза") : t("Играть"))
             Spacer(minLength: 0)
-            Button { remote.send(.next) } label: { SonarIcon(.next, filled: true, size: 30) }
+            Button { remote.send(.next) } label: {
+                SonarIcon(.next, filled: true, size: 30)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
                 .accessibilityLabel(t("Следующий"))
             Spacer(minLength: 0)
             queueControl(.toggleShuffle, icon: .shuffle, selected: state?.shuffle == true,
@@ -253,7 +262,7 @@ struct RemotePlayerView: View {
         .buttonStyle(PressableStyle(scale: 0.88))
         .padding(.horizontal, 22)
         .frame(height: 88)
-        .background(.ultraThinMaterial, in: Capsule())
+        .background { PlayerSurfaceFill(shape: Capsule(), role: .theme) }
         .disabled(!remote.isConnected)
         .opacity(remote.isConnected ? 1 : 0.6)
         .animation(Motion.spring, value: playing)
@@ -284,6 +293,8 @@ struct RemotePlayerView: View {
                     SonarIcon(.heart, filled: liked, size: 26)
                         .foregroundStyle(liked ? Theme.accent : Theme.text)
                         .scaleEffect(liked ? 1.08 : 1)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableStyle(scale: 0.85))
                 .accessibilityLabel(liked ? t("Убрать из Любимых") : t("В Любимые"))
@@ -301,7 +312,7 @@ struct RemotePlayerView: View {
         }
         .padding(.horizontal, 22)
         .frame(height: 56)
-        .background(.ultraThinMaterial, in: Capsule())
+        .background { PlayerSurfaceFill(shape: Capsule(), role: .theme) }
         .disabled(!remote.isConnected)
         .animation(Motion.spring, value: liked)
     }
@@ -319,7 +330,7 @@ struct RemotePlayerView: View {
                     }
                     .foregroundStyle(Theme.text)
                     .frame(maxWidth: .infinity, minHeight: 52)
-                    .background(.ultraThinMaterial, in: Capsule())
+                    .background { PlayerSurfaceFill(shape: Capsule(), role: .theme) }
                 }
                 .buttonStyle(PressableStyle())
                 .disabled(!remote.isConnected)

@@ -38,6 +38,7 @@ class Settings:
     # канал новостей и обновлений — посты с кнопками от имени бота (бот — админ канала)
     channel: str = "@SonarUpdates"
     download_url_ios: str = "https://try-sonar.ru/downloads/release/Sonar.ipa"
+    download_url_android: str = ""  # пусто — адрес выпущенного APK на site_url
     # ссылка на группу «Sonar Chat»: кнопка «+ Чат» и подвал постов канала (BOT.md §2.6д); пусто — их нет
     chat_url: str | None = None
     support_group_id: int | None = None
@@ -46,6 +47,7 @@ class Settings:
     log_chat_id: int | None = None
     backup_remote: str = ""
     backup_recipients: tuple[str, ...] = ()
+    backup_encryption: bool = True
     backup_rclone_config: Path | None = None
     monitor_enabled: bool = True
     launch_telemetry_enabled: bool = False
@@ -70,13 +72,34 @@ class Settings:
     data_dir: Path = field(default_factory=lambda: SERVER_DIR / "data")
     # Оплата Sonar Deep (payments.py): включается только PAYMENTS_ENABLED=1 и обоими ключами Platega из кабинета.
     payments_enabled: bool = False
+    promotions_enabled: bool = False
+    promo_method_minimums: dict[int, int] = field(default_factory=dict)
+    platega_sbp_buyer_fee_percent: str = '0'  # 1: verify SBP payer total BEFORE returning checkout URL
     test_topup_enabled: bool = False
+    platega_env_path: Path | None = field(default=None, repr=False)
     platega_merchant_id: str = ""
     platega_secret: str = ""
     platega_base_url: str = "https://api.payplatform.cc"
     platega_methods: tuple[int, ...] = (2, 13)   # СБП, крипта — что открыто магазину
     # Закрытая группа подписчиков в Telegram: бот — её админ (выдаёт ссылки-заявки, одобряет своих и выгоняет по окончании Deep).
     deep_chat_id: int | None = None
+
+    @property
+    def backup_local(self) -> bool:
+        return self.backup_remote == "local"
+
+    @property
+    def backup_directory(self) -> Path:
+        return self.data_dir / ".sonar-backups"
+
+    @property
+    def backup_missing(self) -> list[str]:
+        missing = []
+        if not self.backup_remote:
+            missing.append("SONAR_BACKUP_REMOTE")
+        if self.backup_encryption and not self.backup_recipients:
+            missing.append("SONAR_BACKUP_RECIPIENTS")
+        return missing
 
     @property
     def db_path(self) -> Path:
@@ -107,6 +130,7 @@ def load(env_file: Path | None = None, *, startup_report: bool = False) -> Setti
         support_group_id=_int("SUPPORT_GROUP_ID") or SUPPORT_GROUP_ID,
         log_chat_id=_int("SONAR_LOG_CHAT_ID") or LOG_CHAT_ID,
         backup_remote=os.getenv("SONAR_BACKUP_REMOTE", "").strip(),
+        backup_encryption=os.getenv("SONAR_BACKUP_ENCRYPTION", "1").strip() != "0",
         backup_recipients=tuple(value.strip() for value in os.getenv("SONAR_BACKUP_RECIPIENTS", "").split(",") if value.strip()),
         monitor_enabled=os.getenv("SONAR_MONITOR_ENABLED", "1").strip() != "0",
         launch_telemetry_enabled=os.getenv("SONAR_LAUNCH_TELEMETRY_ENABLED", "").strip() == "1",
@@ -115,6 +139,8 @@ def load(env_file: Path | None = None, *, startup_report: bool = False) -> Setti
         port=_int("PORT") or 8080,
     )
     _payments(s)
+    if s.payments_enabled:
+        s.platega_env_path = Path(os.environ["SONAR_HOME"]) / ".env" if os.getenv("SONAR_HOME") else (env_file or SERVER_DIR / ".env")
     if backup_config := os.getenv("SONAR_BACKUP_RCLONE_CONFIG", "").strip():
         s.backup_rclone_config = Path(backup_config)
     s.admin_host, s.admin_path, s.admin_access_team, s.admin_access_aud = _admin_hidden(s.public_url, warn=not startup_report)
@@ -191,8 +217,23 @@ def _support_files_cap(default: int) -> int:
     return int(gb * 1024 ** 3) if gb > 0 else default
 
 
+def parse_promo_method_minimums(text: str) -> dict[int, int]:
+    """Merchant-confirmed RUB minimums by method. Any invalid or duplicate entry rejects the whole list."""
+    limits = {}
+    for value in text.strip().split(','):
+        match = re.fullmatch(r'\s*(2|3|11|12|13|14):([1-9][0-9]{0,4})\s*', value)
+        if not match or int(match[2]) > 10_000 or int(match[1]) in limits:
+            return {}
+        limits[int(match[1])] = int(match[2])
+    return limits
+
+
 def _payments(s: Settings) -> None:
     """Без ключей оплата не включается, даже если PAYMENTS_ENABLED=1: кнопка на сайте иначе вела бы в ошибку."""
+    limits = parse_promo_method_minimums(os.getenv('SONAR_PROMO_METHOD_MINIMUMS', ''))
+    s.promo_method_minimums = limits
+    s.promotions_enabled = os.getenv('SONAR_PROMOTIONS_ENABLED', '').strip() == '1' and bool(limits)
+    s.platega_sbp_buyer_fee_percent = os.getenv("PLATEGA_SBP_BUYER_FEE_PERCENT", "").strip() or "0"
     s.test_topup_enabled = os.getenv("SONAR_TEST_TOPUP_ENABLED", "").strip() == "1"
     s.platega_merchant_id = os.getenv("PLATEGA_MERCHANT_ID", "").strip()
     s.platega_secret = os.getenv("PLATEGA_SECRET", "").strip()

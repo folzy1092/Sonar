@@ -62,7 +62,8 @@ final class DailySummaryTests: XCTestCase {
     func testOutcomeWithoutDurationFinishesFromOneHundredFiftySeconds() {
         XCTAssertEqual(DS.outcomeOf(listenedMs: 150_000, durationMs: 0, skipped: true), .finish)
         XCTAssertEqual(DS.outcomeOf(listenedMs: 149_999, durationMs: 0, skipped: true), .partial)
-        XCTAssertEqual(DS.outcomeOf(listenedMs: 10_000, durationMs: -1, skipped: false), .skip)
+        XCTAssertEqual(DS.outcomeOf(listenedMs: 10_000, durationMs: -1, skipped: false), .partial)
+        XCTAssertEqual(DS.outcomeOf(listenedMs: 10_000, durationMs: 200_000, skipped: false), .partial)
     }
 
     // MARK: значения под контракт

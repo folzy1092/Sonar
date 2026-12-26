@@ -1,14 +1,18 @@
 <script lang="ts">
+  import { shownSonarFailure } from '../lib/sonar-route.svelte'
   // «Сообщество» (глобус, COMMUNITY Э3): кто из друзей играет сейчас, чаты, таблица «Слушатели» (сколько часов музыки за
   // неделю / месяц / всё время — среди друзей или во всём Sonar, своя строка всегда внизу), чарты Sonar и популярные
-  // открытые плейлисты (`/p/<код>`). Без входа или сети — одна честная заглушка, без пустых полок. Комнат пока нет —
-  // раздела нет (сервер комнат ждёт замера, docs/ROOMS_MEASURE.md).
+  // открытые плейлисты (`/p/<код>`). Без входа или сети видна причина недоступности.
+  import { roomLive } from '../lib/rooms/room-live.svelte'
+  import { windowsRoomText } from '../lib/rooms/windows-copy'
   import Cover from '../components/Cover.svelte'
   import Icon from '../components/Icon.svelte'
+  import ChatPreviewLine from '../components/ChatPreviewLine.svelte'
   import EmptyState from '../components/EmptyState.svelte'
   import UserFace from '../components/UserFace.svelte'
   import Nick from '../components/profile/Nick.svelte'
   import SonarCharts from '../components/SonarCharts.svelte'
+  import { SONAR_REQUEST_FAILED } from '../lib/sonar-connection'
   import { community } from '../lib/community.svelte'
   import { hoursLabel, ownFooter, PERIODS, SCOPES, share, TOP, TOP_MORE, type Period, type Scope } from '../lib/community'
   import { friends, NOW_EVERY_MS } from '../lib/friends.svelte'
@@ -28,7 +32,7 @@
   let scope = $state<Scope>('all')
   let more = $state(false)
 
-  const usable = $derived(account.signedIn && !offline.on)
+  const usable = $derived(account.signedIn && !offline.on && (!account.checked || account.reachable))
   const me = $derived(account.user?.username ?? '')
   const limit = $derived(more ? TOP_MORE : TOP)
 
@@ -73,22 +77,29 @@
   const hours = (h: number) => t('{n} ч', { n: hoursLabel(h, lang()) })
   const plays = (n: number) => `${n} ${tn(n, ['прослушивание', 'прослушивания', 'прослушиваний'])}`
   const nameOf = (u: string) => dmLive.names.get(u) ?? u
-  const preview = (text: string, kind: boolean) => (text.trim() || (kind ? '🎵 ' + t('Трек') : t('Вложение')))
 </script>
 
 <div class="community">
   <header class="head">
-    <h1>{t('Сообщество')}</h1>
+    <div class="ph">
+      <h1>{t('Сообщество')}</h1>
+      {#if usable && roomLive.usable}
+        {@const open = !!roomLive.room || roomLive.invites.length > 0}
+        <button class="link press" onclick={() => router.go('social', open ? 'room' : 'create')}>
+          {open ? windowsRoomText('Открыть комнату') : t('Создать комнату')}
+        </button>
+      {/if}
+    </div>
     <p>{t('Друзья, чаты и то, что слушают в Sonar')}</p>
   </header>
 
   {#if !account.signedIn}
     <EmptyState icon="group" title={t('Нужен вход')} text={t('Друзья, чаты и слушатели живут на сервере Sonar. Войди в аккаунт.')} />
-  {:else if account.checked && !account.reachable}
-    <!-- вход и сеть есть, а сервер молчит: одна честная заглушка, а не «никто не слушает» во всех панелях -->
-    <EmptyState icon="wifiOff" title={t('Сервер Sonar не отвечает')} text={t('Друзья, чаты и слушатели появятся, когда он вернётся.')} />
   {:else if offline.on}
     <EmptyState icon="wifiOff" title={t('Офлайн-режим')} text={t('Включён офлайн-режим: «Сообщество» появится, когда вернётся сеть.')} />
+  {:else if account.checked && !account.reachable}
+    <EmptyState icon="wifiOff" title={t('Сообщество')} text={account.connectionIssue} />
+    <button class="link more" disabled={account.pinging} onclick={() => account.ping(true)}>{t('Повторить')}</button>
   {:else}
     <div class="grid">
       <div class="side">
@@ -133,7 +144,7 @@
                     <span class="grp" aria-hidden="true"><Icon name="world" size={18} /></span>
                     <span class="meta">
                       <b>{t(GROUP_TITLES[g.id])}</b>
-                      <small>{last ? (last.deleted ? t('Сообщение удалено') : `${last.from === me ? t('Ты') : (groups.authors.get(last.from)?.display_name ?? last.from)}: ${preview(last.text, last.attachments[0]?.kind === 'track')}`) : t('Пока пусто')}</small>
+                      <small><ChatPreviewLine message={last ?? null} prefix={last ? `${last.from === me ? t('Ты') : (groups.authors.get(last.from)?.display_name ?? last.from)}: ` : ''} /></small>
                     </span>
                     {#if unread}<span class="badge" title={t('Непрочитанные')}>{unread}</span>{/if}
                   </button>
@@ -145,7 +156,7 @@
                     <UserFace url={null} name={nameOf(c.th.peer ?? '?')} size={40} />
                     <span class="meta">
                       <b>{c.th.room_id ? t('Чат комнаты') : nameOf(c.th.peer ?? '')}</b>
-                      <small>{c.last ? (c.last.deleted ? t('Сообщение удалено') : preview(c.last.text, c.last.attachments[0]?.kind === 'track')) : t('Пока пусто')}</small>
+                      <small><ChatPreviewLine message={c.last} /></small>
                     </span>
                     {#if c.unread}<span class="badge" title={t('Непрочитанные')}>{c.unread}</span>{/if}
                   </button>
@@ -206,7 +217,7 @@
             <button class="link more" onclick={() => (more = true)}>{t('Показать до {n}', { n: TOP_MORE })}</button>
           {/if}
         {:else if shown?.failed}
-          <p class="quiet">{t('Сервер не ответил, попробуй позже.')}</p>
+          <p class="quiet">{t(shownSonarFailure(shown.issue || SONAR_REQUEST_FAILED))}</p>
         {:else if shown}
           <p class="quiet">{scope === 'friends' ? t('Друзья за этот период ничего не слушали. Или прячут статистику.') : t('За этот период пусто.')}</p>
         {:else}
@@ -243,6 +254,14 @@
     display: flex;
     flex-direction: column;
     gap: var(--section-gap, var(--sp-7));
+  }
+  .head .ph {
+    flex-wrap: wrap;
+    margin-bottom: 0;
+  }
+  .head .link {
+    min-height: 32px;
+    color: var(--text);
   }
   .head h1 {
     margin: 0;

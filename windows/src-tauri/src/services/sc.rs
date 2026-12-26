@@ -20,14 +20,14 @@ impl ScProvider<'_> {
   pub(super) async fn artist_reposts(&self, id: &str, limit: u32) -> Result<Vec<Track>> {
     let http = &self.core.http();
     let raw =
-      self.core.with_sc(|c| async move { soundcloud::SoundCloud { http, creds: &c }.user_reposts(id, limit).await }).await?;
+      self.core.with_sc_public(|c| async move { soundcloud::SoundCloud { http, creds: &c }.user_reposts(id, limit).await }).await?;
     Ok(self.core.sc_keep(raw))
   }
 
   /// Похожие исполнители от SoundCloud.
   pub(super) async fn similar_artists(&self, id: &str) -> Result<Vec<crate::providers::Artist>> {
     let http = &self.core.http();
-    self.core.with_sc(|c| async move { soundcloud::SoundCloud { http, creds: &c }.related_artists(id).await }).await
+    self.core.with_sc_public(|c| async move { soundcloud::SoundCloud { http, creds: &c }.related_artists(id).await }).await
   }
 }
 
@@ -38,7 +38,7 @@ impl Provider for ScProvider<'_> {
 
   async fn search(&self, q: &str, limit: u32) -> Result<Vec<Track>> {
     let core = self.core;
-    let found = core.with_sc(|c| async move { core.sc_search(&c, q, limit).await }).await?;
+    let found = core.with_sc_public(|c| async move { core.sc_search(&c, q, limit).await }).await?;
     let mut raw = core.sc_raw.lock().unwrap();
     if raw.len() > 2000 {
       raw.clear();
@@ -46,7 +46,7 @@ impl Provider for ScProvider<'_> {
     Ok(found
       .into_iter()
       .map(|(t, j)| {
-        raw.insert(t.ref_.clone(), j);
+        raw.insert(t.ref_.clone(), soundcloud::catalog_metadata(&j));
         t
       })
       .collect())
@@ -55,7 +55,7 @@ impl Provider for ScProvider<'_> {
   async fn search_more(&self, q: &str, limit: u32) -> Result<SearchResults> {
     let http = &self.core.http();
     let (artists, albums, playlists) =
-      self.core.with_sc(|c| async move { soundcloud::SoundCloud { http, creds: &c }.search_more(q, limit).await }).await?;
+      self.core.with_sc_public(|c| async move { soundcloud::SoundCloud { http, creds: &c }.search_more(q, limit).await }).await?;
     Ok(SearchResults { tracks: vec![], artists, albums, playlists })
   }
 
@@ -63,7 +63,7 @@ impl Provider for ScProvider<'_> {
     let http = &self.core.http();
     let (user, top, albums) = self
       .core
-      .with_sc(|c| async move {
+      .with_sc_public(|c| async move {
         let sc = soundcloud::SoundCloud { http, creds: &c };
         let (user, top, albums) = futures_util::join!(sc.user(id), sc.top_tracks(id, 10), sc.user_albums(id));
         Ok((user?, top.unwrap_or_default(), albums.unwrap_or_default()))
@@ -75,7 +75,7 @@ impl Provider for ScProvider<'_> {
 
   async fn artist_tracks(&self, id: &str) -> Result<Vec<ArtistTrack>> {
     let http = &self.core.http();
-    let raw = self.core.with_sc(|c| async move { soundcloud::SoundCloud { http, creds: &c }.user_tracks(id, MAX).await }).await?;
+    let raw = self.core.with_sc_public(|c| async move { soundcloud::SoundCloud { http, creds: &c }.user_tracks(id, MAX).await }).await?;
     let extra: Vec<(Option<u64>, Option<String>)> = raw
       .iter()
       .map(|j| {
@@ -100,25 +100,25 @@ impl Provider for ScProvider<'_> {
 
   async fn artist_top(&self, id: &str, limit: u32) -> Result<Vec<Track>> {
     let http = &self.core.http();
-    let raw = self.core.with_sc(|c| async move { soundcloud::SoundCloud { http, creds: &c }.top_tracks(id, limit).await }).await?;
+    let raw = self.core.with_sc_public(|c| async move { soundcloud::SoundCloud { http, creds: &c }.top_tracks(id, limit).await }).await?;
     Ok(self.core.sc_keep(raw))
   }
 
   async fn artist_albums(&self, id: &str) -> Result<Vec<Album>> {
     let http = &self.core.http();
-    self.core.with_sc(|c| async move { soundcloud::SoundCloud { http, creds: &c }.user_albums(id).await }).await
+    self.core.with_sc_public(|c| async move { soundcloud::SoundCloud { http, creds: &c }.user_albums(id).await }).await
   }
 
   async fn album_page(&self, id: &str) -> Result<AlbumPage> {
     let http = &self.core.http();
-    let (head, raw) = self.core.with_sc(|c| async move { soundcloud::SoundCloud { http, creds: &c }.playlist(id).await }).await?;
+    let (head, raw) = self.core.with_sc_public(|c| async move { soundcloud::SoundCloud { http, creds: &c }.playlist(id).await }).await?;
     let album = soundcloud::album_from_json(&head).ok_or_else(|| anyhow!("SoundCloud: альбом не найден"))?;
     Ok(AlbumPage { album, tracks: self.core.sc_keep(raw) })
   }
 
   async fn similar(&self, id: &str, limit: u32) -> Result<Vec<Track>> {
     let http = &self.core.http();
-    let raw = self.core.with_sc(|c| async move { soundcloud::SoundCloud { http, creds: &c }.related(id, limit).await }).await?;
+    let raw = self.core.with_sc_public(|c| async move { soundcloud::SoundCloud { http, creds: &c }.related(id, limit).await }).await?;
     Ok(self.core.sc_keep(raw))
   }
 
@@ -138,7 +138,7 @@ impl Provider for ScProvider<'_> {
       track_count: 0,
     }];
     let (http, uid) = (&core.http(), uid.as_str());
-    out.extend(core.with_sc(|c| async move { soundcloud::SoundCloud { http, creds: &c }.user_playlists(uid).await }).await?);
+    out.extend(core.with_sc_personal(uid, |c| async move { soundcloud::SoundCloud { http, creds: &c }.user_playlists(uid).await }).await?);
     Ok(out)
   }
 
@@ -148,8 +148,8 @@ impl Provider for ScProvider<'_> {
       // через with_sc: на 401 — свежий client_id и тихий вход, а не голая ошибка
       let (_, uid) = core.sc_uid().await?.ok_or_else(|| anyhow!("Нужен OAuth-токен SoundCloud"))?;
       let (http, uid) = (&core.http(), uid.as_str());
-      let raw = core.with_sc(|c| async move { soundcloud::SoundCloud { http, creds: &c }.user_likes(uid, MAX_LIKES).await }).await?;
-      let tracks = core.sc_keep(raw);
+      let raw = core.with_sc_personal(uid, |c| async move { soundcloud::SoundCloud { http, creds: &c }.user_likes(uid, MAX_LIKES).await }).await?;
+      let tracks = raw.iter().filter_map(soundcloud::track_from_json).collect::<Vec<_>>();
       let mut head = self.playlists().await.ok().and_then(|l| l.into_iter().next()).unwrap_or(ServicePlaylist {
         ref_: "scpl:likes".into(),
         title: "Лайки SoundCloud".into(),
@@ -162,8 +162,8 @@ impl Provider for ScProvider<'_> {
       return Ok(PlaylistPage { playlist: head, tracks });
     }
     let http = &core.http();
-    let (head, raw) = core.with_sc(|c| async move { soundcloud::SoundCloud { http, creds: &c }.playlist(id).await }).await?;
+    let (head, raw) = core.with_sc_catalog(|c| async move { soundcloud::SoundCloud { http, creds: &c }.playlist(id).await }).await?;
     let playlist = soundcloud::playlist_from_json(&head).ok_or_else(|| anyhow!("SoundCloud: плейлист не найден"))?;
-    Ok(PlaylistPage { playlist, tracks: core.sc_keep(raw) })
+    Ok(PlaylistPage { playlist, tracks: raw.iter().filter_map(soundcloud::track_from_json).collect() })
   }
 }

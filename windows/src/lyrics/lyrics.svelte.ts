@@ -58,6 +58,7 @@ class LyricsStore {
   notes = $state<Map<number, Annotation>>(new Map())
   private notesCache = new Map<string, Annotation[]>()
   status = $state<'idle' | 'loading' | 'ready' | 'none'>('idle')
+  lookupFailed = $state(false)
   /** Сдвиг текущего трека, секунды. */
   offset = $state(0)
 
@@ -91,13 +92,15 @@ class LyricsStore {
   /** Есть ли у текста пословный тайминг — без него «По словам» неактивно. */
   hasWords = $derived(!!this.data?.lines.some((l) => l.words?.length))
   /** Есть что показать справа в полноэкранном плеере. */
-  shown = $derived(this.view !== 'cover' && this.status === 'ready' && !!this.data?.lines.length)
+  hasText = $derived(this.ref !== null && this.ref === player.current?.ref && this.status === 'ready'
+    && !!this.data?.lines.some(line => line.text.trim()))
+  shown = $derived(this.view !== 'cover' && this.hasText)
   /** Колонка с обложкой: нет её только в режиме «только текст», когда текст есть. */
   coverShown = $derived(this.view !== 'lyrics' || !this.shown)
 
   private lookup = new LyricsLookup()
   private presented: Lyrics | null = null
-  private viewEpoch = 0
+  private offsetEpoch = 0
   private loadEpoch = 0
   private checkEpoch = 0
   private clearCheck: ReturnType<typeof setTimeout> | undefined
@@ -212,6 +215,7 @@ class LyricsStore {
     const same = sameTexts(this.presented, l)
     this.presented = l
     this.data = l
+    this.lookupFailed = false
     this.status = 'ready'
     if (same) return
     this.clearAttachments()
@@ -224,8 +228,9 @@ class LyricsStore {
     const ref = track?.ref ?? null
     if (ref === this.ref && !refresh && this.status !== 'idle') return
     const token = ++this.loadEpoch
+    this.lookupFailed = false
     if (this.ref !== ref) {
-      this.viewEpoch += 1
+      this.offsetEpoch += 1
       if (!refresh) this.resetCheck()
       this.ref = ref
       this.presented = null
@@ -234,9 +239,9 @@ class LyricsStore {
       this.offset = 0
       this.status = 'idle'
       if (ref !== null) {
-        const view = this.viewEpoch
+        const revision = this.offsetEpoch
         void api.lyricsOffset(ref).then((ms) => {
-          if (this.viewEpoch === view) this.offset = fromMs(ms)
+          if (this.offsetEpoch === revision) this.offset = fromMs(ms)
         }).catch(() => {})
       }
     }
@@ -255,10 +260,16 @@ class LyricsStore {
       }) : await this.fetch(track)
       if (this.loadEpoch !== token || player.current?.ref !== ref) return
       if (updated) this.present(track, updated)
-      else if (!this.data) this.status = 'none'
+      else if (!this.data) {
+        this.lookupFailed = refresh && outcome === 'error'
+        this.status = 'none'
+      }
     } catch {
       // Ошибка поиска не убирает текст с экрана.
-      if (this.loadEpoch === token && player.current?.ref === ref && !this.data) this.status = 'none'
+      if (this.loadEpoch === token && player.current?.ref === ref && !this.data) {
+        this.lookupFailed = true
+        this.status = 'none'
+      }
     }
     return this.loadEpoch === token && player.current?.ref === ref ? outcome : 'superseded'
   }
@@ -381,9 +392,12 @@ class LyricsStore {
     this.checkResult = null
   }
 
+  readonly retryDisabled = $derived(!this.canCheck || this.checking ||
+    (this.hasText && !!this.checkResult && this.checkResult !== 'error'))
+
   async reload() {
     const track = player.current
-    if (!track || !this.canCheck || this.checking || (this.checkResult && this.checkResult !== 'error')) return
+    if (!track || this.retryDisabled) return
     this.resetCheck()
     const token = this.checkEpoch
     this.checking = true
@@ -403,6 +417,8 @@ class LyricsStore {
   setOffset(sec: number) {
     const ref = this.ref
     if (!ref) return
+    // Поздний ответ из базы не должен отменить ручной сдвиг или сброс на ноль.
+    this.offsetEpoch += 1
     this.offset = clampOffset(sec)
     void api.setLyricsOffset(ref, toMs(this.offset)).catch(() => {})
   }

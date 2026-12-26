@@ -1,5 +1,7 @@
 package com.folzy.sonar.playback.wave
 
+import com.folzy.sonar.core.share.LocalSettings
+
 import android.content.SharedPreferences
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -27,8 +29,10 @@ class WaveOptionsStore(private val prefs: SharedPreferences) {
     @Volatile
     var onChange: (() -> Unit)? = null
 
+    internal fun reloadProfile() = synchronized(lock) { publish() }
+
     private fun read(): MixOptions {
-        val values = prefs.all
+        val values = prefs.all + LocalSettings.values.value
         return MixOptions(normalize(DISCOVERY, values[DISCOVERY] as? String), normalize(LANGUAGE, values[LANGUAGE] as? String),
             normalize(GENRE, values[GENRE] as? String))
     }
@@ -43,7 +47,8 @@ class WaveOptionsStore(private val prefs: SharedPreferences) {
         if (key !in keys) return
         val changed = synchronized(lock) {
             val value = normalize(key, raw)
-            if (prefs.all[key] == value) return@synchronized false
+            LocalSettings.drop(key)
+            if (prefs.all[key] == value) { publish(); return@synchronized false }
             prefs.edit().putString(key, value).apply()
             publish()
             true
@@ -54,6 +59,7 @@ class WaveOptionsStore(private val prefs: SharedPreferences) {
     fun resetFilters() {
         val changed = synchronized(lock) {
             if (!flow.value.filtered) return@synchronized false
+            LocalSettings.drop(LANGUAGE, GENRE)
             prefs.edit().putString(LANGUAGE, "any").putString(GENRE, "any").apply()
             publish()
             true
@@ -76,7 +82,7 @@ class WaveOptionsStore(private val prefs: SharedPreferences) {
             val editor = prefs.edit()
             for (key in keys) editor.remove(key)
             editor.apply()
-            publish(MixOptions())
+            publish()
         }
     }
 

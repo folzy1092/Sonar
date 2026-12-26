@@ -9,6 +9,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Test
 
@@ -220,7 +221,8 @@ class SyncBlobEngineTest {
             }
         }
         val adapter = MapAdapter().apply { values["stale"] = jsonOf(0) } // на сервере нет — «Получить» её уберёт
-        val engine = engineOf(adapter)
+        val file = File(tempDir(), "sync.json")
+        val engine = engineOf(adapter, file = file)
 
         val applied = engine.takeAll(transport)
 
@@ -229,6 +231,65 @@ class SyncBlobEngineTest {
         assertEquals(4, applied, "три пришедших и одно удалённое")
         assertEquals(5L, engine.journal.pulledRev, "курсор — rev первой страницы: удаление между страницами придёт следующим pull")
         assertEquals(0, engine.pendingCount)
+        val restarted = engineOf(adapter, file = file)
+        assertEquals(5L, restarted.journal.pulledRev)
+        assertEquals(engine.journal.rev, restarted.journal.pushedRev)
+    }
+
+    @Test
+    fun changingTargetDuringSnapshotIgnoresLatePageAndDropsTemporaryCursor() = runBlocking {
+        val file = File(tempDir(), "sync.json")
+        val adapter = MapAdapter().apply { values["mine"] = jsonOf(7) }
+        val engine = engineOf(adapter, file = file)
+        engine.scan()
+        engine.markPushed(engine.journal.rev)
+        val transport = PagedSnapshotTransport { after ->
+            if (after == 0L) page(5, 1, true, "a" to 1L) else {
+                engine.use("lan:test")
+                page(9, 9, false, "late" to 9L)
+            }
+        }
+        assertEquals(0, engine.takeAll(transport))
+        val restarted = engineOf(adapter, file = file)
+        assertEquals("lan:test", restarted.journal.target)
+        assertEquals(0L to 0L, restarted.journal.pushedRev to restarted.journal.pulledRev)
+        assertEquals(setOf("mine", "a"), adapter.values.keys)
+        assertEquals(2, restarted.pendingCount)
+    }
+
+    @Test
+    fun restartDuringSnapshotKeepsPendingAndPullsDeletionBetweenPages() = runBlocking {
+        val dir = tempDir()
+        val file = File(dir, "sync.json")
+        val interrupted = File(dir, "interrupted.json")
+        val adapter = MapAdapter().apply { values["mine"] = jsonOf(7) }
+        val engine = engineOf(adapter, file = file)
+        engine.scan()
+        val transport = PagedSnapshotTransport { after ->
+            when (after) {
+                0L -> page(5, 1, true, "a" to 1L)
+                1L -> page(9, 9, true, "b" to 9L)
+                else -> {
+                    // Копия до обработки ошибки: если процесс убит, catch уже не перепишет этот журнал.
+                    file.copyTo(interrupted)
+                    throw IOException("обрыв")
+                }
+            }
+        }
+        assertFailsWith<IOException> { engine.takeAll(transport) }
+        val restarted = engineOf(adapter, file = interrupted)
+        assertEquals(0L to 0L, restarted.journal.pushedRev to restarted.journal.pulledRev)
+        assertEquals(listOf("mine"), restarted.pendingOps().ops.map { it.key })
+        assertEquals(JsonPrimitive(1), adapter.values["a"])
+        val reply = restarted.syncOnce(object : StubTransport() {
+            override suspend fun pull(since: Long): SyncPullReply {
+                val deletion = SyncChange("setting", "a", JsonNull, rev = 6)
+                return SyncPullReply(9, listOf(deletion).filter { it.rev > since })
+            }
+        })
+        assertEquals(1, reply.pushed)
+        assertNull(adapter.values["a"])
+        assertEquals(JsonPrimitive(9), adapter.values["b"])
     }
 
     @Test

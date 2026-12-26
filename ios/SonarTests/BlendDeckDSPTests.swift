@@ -21,6 +21,81 @@ final class BlendDeckDSPTests: XCTestCase {
         BlendDeckProgram(curves: curves(b: b), side: .b, gainMul: 1, map: BlendBarMap(bar0: 0, ms0: 0, msPerBar: 1000))
     }
 
+    func testReturnEdgeCannotCrossGraphOrManualCancellation() {
+        let d = BlendDeckDSP()
+        d.prepare(sampleRate: 48000, channels: 2, maxFrames: 512)
+        func block() -> Double {
+            _ = d.begin(startMs: nil, durationMs: 10, frames: 480)
+            return d.takeReturnEdge()
+        }
+        d.returnEdge(0.08)
+        XCTAssertEqual(block(), 0.08)
+        XCTAssertEqual(block(), 0)
+        d.returnEdge(-0.07)
+        d.unprepare()
+        d.prepare(sampleRate: 44100, channels: 2, maxFrames: 512)
+        XCTAssertEqual(block(), 0)
+        d.returnEdge(0.05)
+        d.returnEdge(0)
+        XCTAssertEqual(block(), 0)
+    }
+
+    func testReturnOnStereoTonesComparedWithLinearInterpolation() {
+        let n = 2048
+        for delta in [0.083, -0.1] {
+            let tones = [440.0, 8_000.0]
+            func sample(_ x: Double, _ c: Int) -> Double {
+                0.8 * sin(x * (2 * Double.pi * tones[c] / 48_000) + 0.17)
+            }
+            let input = (0..<(2*n)).map { Float(sample(Double($0 / 2), $0 % 2)) }
+            var output = input
+            for c in 0...1 {
+                output.withUnsafeMutableBufferPointer { p in
+                    BlendDeckDSP.smooth(p.baseAddress! + c, stride: 2, frames: n, delta: delta)
+                }
+                var sum = 0.0, linear = 0.0
+                for i in 1..<(n-1) {
+                    let x = Double(i) * (1 + delta * pow(1 - Double(i)/Double(n-1), 6))
+                    let j = Int(x), t = x - Double(j)
+                    let expected = sample(x, c)
+                    let previous = sample(Double(j), c) * (1 - t) + sample(Double(j+1), c) * t
+                    let observed = Double(output[2*i+c])
+                    XCTAssertTrue(observed.isFinite && abs(observed) <= 1)
+                    sum += (observed - expected) * (observed - expected)
+                    linear += (previous - expected) * (previous - expected)
+                }
+                XCTAssertEqual(input[c], output[c])
+                XCTAssertEqual(input[2*(n-1)+c], output[2*(n-1)+c])
+                XCTAssertLessThan(sqrt(sum / Double(n)), sqrt(linear / Double(n)) * 0.25)
+            }
+        }
+        var full = (0..<n).map { Float(($0 / 3).isMultiple(of: 2) ? -1 : 1) }
+        BlendDeckDSP.smooth(&full, stride: 1, frames: n, delta: -0.12)
+        XCTAssertTrue(full.allSatisfy { abs($0) <= 1 })
+    }
+
+    func testOneWriteRateEdgeAgainstStepAndLinearRamp() {
+        for delta in [0.083, -0.038, 0.077, -0.1] {
+            let n = 2048
+            // Индекс исходного кадра даёт мгновенную скорость через первую разность.
+            var xy = (0..<n).flatMap { [Float($0), -Float($0)] }
+            xy.withUnsafeMutableBufferPointer { samples in
+                for c in 0...1 {
+                    BlendDeckDSP.smooth(samples.baseAddress! + c, stride: 2, frames: n, delta: delta)
+                }
+            }
+            let v = (1..<n).map { Double(xy[2*$0] - xy[2*$0-2]) }
+            XCTAssertEqual(v[0], 1 + delta, accuracy: 0.001)
+            XCTAssertEqual(v.last!, 1, accuracy: 0.001)
+            XCTAssertTrue(zip(v, v.dropFirst()).allSatisfy { abs($0 - $1) < 0.002 })
+            XCTAssertTrue(v.allSatisfy { $0 > 0 && abs($0 - 1) <= abs(delta) + 0.001 })
+            XCTAssertEqual(xy[2*n-2], Float(n-1))
+            XCTAssertTrue((0..<n).allSatisfy { xy[2*$0] == -xy[2*$0+1] })
+            let linearDrift = delta * Double(n-1) / 2
+            XCTAssertGreaterThan(abs(linearDrift), 30)
+        }
+    }
+
     func testPCMLayoutRequiresAllFramesAndChannelsButNotNonzeroSamples() {
         var planar = BlendPCMLayout(frames: 8, channels: 2)
         XCTAssertFalse(planar.complete)
@@ -60,14 +135,31 @@ final class BlendDeckDSPTests: XCTestCase {
             list.mBuffers.mDataByteSize = 64
             tap.process(&list, frames: 8, range: range)
             XCTAssertNotEqual(dsp.latestPCMBlock, 0)
+            XCTAssertEqual(dsp.pcmObservation.badBlocks, 2)
+            XCTAssertEqual(dsp.pcmObservation.validBlocks, 1)
+            XCTAssertEqual(PlaybackOutputWatch.db(dsp.pcmObservation.inputPeak), -120)
+            XCTAssertEqual(PlaybackOutputWatch.db(dsp.pcmObservation.outputPeak), -120)
             XCTAssertEqual(dsp.pcmObservation.inputSignal, false)
             XCTAssertEqual(dsp.pcmObservation.outputSignal, false)
+            let lastGood = dsp.latestPCMBlock
+            list.mBuffers.mDataByteSize = 32
+            tap.process(&list, frames: 8, range: range)
+            XCTAssertEqual(dsp.latestPCMBlock, 0, "a newer invalid callback cannot confirm this deck")
+            XCTAssertEqual(dsp.pcmObservation.block, lastGood, "raw evidence must remain available to diagnostics")
+            list.mBuffers.mDataByteSize = 64
             data[1] = 0.3
             tap.process(&list, frames: 8, range: range)
+            XCTAssertGreaterThan(dsp.latestPCMBlock, lastGood)
+            XCTAssertEqual(dsp.pcmObservation.validBlocks, 2)
+            XCTAssertEqual(PlaybackOutputWatch.db(dsp.pcmObservation.inputPeak), -10)
+            XCTAssertNotNil(dsp.pcmObservation.outputPeak)
             XCTAssertEqual(dsp.pcmObservation.inputSignal, true)
             XCTAssertEqual(dsp.pcmObservation.outputSignal, true)
         }
+        let preReset = dsp.latestPCMBlock
         tap.unprepare()
+        dsp.noteBlock(frames: 8, at: preReset) // in-flight callback captured on the old graph
+        XCTAssertEqual(dsp.latestPCMBlock, 0)
         XCTAssertEqual(dsp.pcmObservation.trace(now: 0), "PCM(нет)")
     }
 

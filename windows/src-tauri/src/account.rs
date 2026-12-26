@@ -128,13 +128,20 @@ pub async fn probe(app: &tauri::AppHandle) {
   }
 }
 
+const SONAR_TRANSPORT: &str = "Не удалось связаться с сервером Sonar. Проверь подключение к интернету или попробуй другую сеть.";
+const SONAR_ROUTE_RU: &str = "Проверочный сайт доступен, но с Sonar связи нет. Попробуй другую сеть или VPN. Если VPN уже включен, проверь, не направляет ли он домены .ru напрямую.";
+const SONAR_ROUTE: &str = "Проверочный сайт доступен, но с Sonar связи нет. Попробуй другую сеть или проверь настройки VPN.";
+const SONAR_TLS: &str = "Не удалось проверить сертификат сервера Sonar. Проверь дату и время на устройстве.";
+pub(crate) const SONAR_SERVER_ERROR: &str = "Сервер Sonar ответил с ошибкой. Попробуй позже.";
+const SONAR_REQUEST_FAILED: &str = "Не удалось выполнить запрос к Sonar. Попробуй еще раз.";
+
 /// Разбор тела ошибки; не JSON (прокси хостера, 502) — общий текст по коду.
 pub fn parse_error(status: u16, body: &str) -> ApiError {
   let v: Value = serde_json::from_str(body).unwrap_or(Value::Null);
   let e = &v["error"];
   let fallback = match status {
     429 => "Слишком много попыток — подожди немного",
-    500..=599 => "Сервер Sonar не отвечает — попробуй позже",
+    500..=599 => SONAR_SERVER_ERROR,
     _ => "Сервер Sonar ответил ошибкой",
   };
   ApiError {
@@ -295,6 +302,11 @@ impl SessionCache {
     self.0.lock().unwrap_or_else(|p| p.into_inner())
   }
 
+  fn live_generation(&self, sent: &str) -> Option<u64> {
+    let state = self.state();
+    (!state.revoked && state.token.as_deref() == Some(sent)).then_some(state.generation)
+  }
+
   /// Локальная сессия: из памяти, иначе из keyring. `Unreadable` в кэш не попадает — только запоминается на
   /// [`UNREADABLE_MEMO`], потом keyring перечитается.
   fn local(&self, store: &impl SessionStore, pause: Duration, now: std::time::Instant) -> Local {
@@ -365,6 +377,11 @@ impl SessionCache {
 
 fn local_session() -> Local {
   SESSION_CACHE.local(&KeyringSession, READ_PAUSE, std::time::Instant::now())
+}
+
+/// Сверка уже открытого соединения не читает системное хранилище.
+pub(crate) fn live_generation(sent: &str) -> Option<u64> {
+  SESSION_CACHE.live_generation(sent)
 }
 
 pub(crate) fn token() -> Option<String> {
@@ -577,7 +594,7 @@ impl CallError {
     match self {
       CallError::Api(e) => e.to_front(),
       CallError::SignedOut => "signed_out".into(),
-      CallError::Transport => "Нет связи с сервером Sonar".into(),
+      CallError::Transport => SONAR_TRANSPORT.into(),
       CallError::Other(s) => s,
     }
   }
@@ -585,7 +602,7 @@ impl CallError {
 
 /// Сбой связи с сервером — в журнал: раздел пути без кодов и id (опрос входа `auth/link/<код>/poll` отдаёт по коду
 /// сессию — код в журнал не пишем), ошибка без адреса, один и тот же раздел — не чаще раза в минуту (опрос раз в 2 с).
-fn note_unreachable(path: &str, e: reqwest::Error) {
+fn note_unreachable(path: &str, e: &anyhow::Error) {
   use std::collections::HashMap;
   use std::time::Instant;
   static SEEN: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
@@ -596,7 +613,22 @@ fn note_unreachable(path: &str, e: reqwest::Error) {
     return;
   }
   map.insert(head.clone(), Instant::now());
-  log::warn!("сервер Sonar, {head}/…: {}", crate::net::why(&e.without_url()));
+  log::warn!("сервер Sonar, {head}/…: {}", crate::net::why(e.as_ref()));
+}
+
+fn send_failure(path: &str, e: reqwest::Error) -> CallError {
+  if crate::offline::is_on() { return CallError::Other(crate::offline::MESSAGE.into()); }
+  let transport = !e.is_builder() && (e.is_connect() || e.is_timeout() || e.is_request() || e.is_body());
+  let e = anyhow::Error::new(e.without_url());
+  note_unreachable(path, &e);
+  if crate::tls::is_cert_error(&e) {
+    return CallError::Other(SONAR_TLS.into());
+  }
+  if transport { CallError::Transport } else { CallError::Other(SONAR_REQUEST_FAILED.into()) }
+}
+
+pub(crate) fn sonar_request_error(path: &str, e: reqwest::Error) -> String {
+  send_failure(path, e).into_front()
 }
 
 /// То же, что [`call_with`], но ошибку сервера отдаёт целиком — когда фронту нужен код, а не текст.
@@ -647,11 +679,7 @@ async fn request_at(
   if let Some(b) = body {
     req = req.json(&b);
   }
-  let r = req.send().await.map_err(|e| {
-    let transport = e.is_connect() || e.is_timeout() || e.is_request() || e.is_body();
-    note_unreachable(path, e);
-    if transport { CallError::Transport } else { CallError::Other("Нет связи с сервером Sonar".into()) }
-  })?;
+  let r = req.send().await.map_err(|e| send_failure(path, e))?;
   let status = r.status().as_u16();
   let text = match r.text().await {
     Ok(text) => text,
@@ -717,6 +745,94 @@ pub fn account_status(db: State<'_, Db>) -> AccountStatus {
   })
 }
 
+fn health_document(body: &[u8]) -> bool {
+  serde_json::from_slice::<Value>(body).ok().is_some_and(|v| v["ok"].as_bool() == Some(true))
+}
+
+/// GET /health has a tiny {"ok":true} contract. A captive portal's 200 HTML isn't a Sonar response.
+async fn check_health(client: &reqwest::Client, root: &str, timeout: Duration) -> Res<()> {
+  let mut reply = client.get(format!("{root}/health")).timeout(timeout).send().await
+    .map_err(|e| send_failure("health", e).into_front())?;
+  if !reply.status().is_success() {
+    // Здесь не было попытки входа: HTTP 401 от прокси на /health не завершает сессию.
+    return Err(parse_error(reply.status().as_u16(), "").message);
+  }
+  let mut body = Vec::new();
+  // HTTP headers already arrived: a truncated or undecodable body is not evidence that the route failed.
+  while let Some(chunk) = reply.chunk().await.map_err(|_| {
+    (if crate::offline::is_on() { crate::offline::MESSAGE } else { SONAR_REQUEST_FAILED }).to_owned()
+  })? {
+    if chunk.len() > 4096 - body.len() { return Err(SONAR_REQUEST_FAILED.into()); }
+    body.extend_from_slice(&chunk);
+  }
+  if health_document(&body) { Ok(()) } else { Err(SONAR_REQUEST_FAILED.into()) }
+}
+
+// Only fixed HTTPS GET, no account, token, device ID, referrer, cookies or redirects.
+// Throttle concurrent retries across account, service diagnostics and update UI; never poll.
+const NEUTRAL_URL: &str = "https://www.google.com/generate_204";
+const CHECK_CACHE_TTL: Duration = Duration::from_secs(8);
+type LastProbe = (String, std::time::Instant, Res<bool>);
+static PROBE_CACHE: tokio::sync::Mutex<Option<LastProbe>> = tokio::sync::Mutex::const_new(None);
+
+fn route_result(root: &str, neutral: bool, sonar: Res<()>) -> Res<bool> {
+  match sonar {
+    Ok(()) => Ok(true), // A failed control does not mean offline or an inactive VPN.
+    Err(e) if neutral && e == SONAR_TRANSPORT => {
+      let ru = reqwest::Url::parse(root).ok().is_some_and(|url| url.host_str().is_some_and(|h| h.ends_with(".ru")));
+      Err(if ru { SONAR_ROUTE_RU } else { SONAR_ROUTE }.into())
+    }
+    Err(e) => Err(e), // explicit HTTP, TLS and intentional offline beat network advice.
+  }
+}
+
+async fn inspect_route(root: &str, neutral_url: &str, client: &reqwest::Client) -> Res<bool> {
+  crate::offline::guard()?;
+  let neutral = client.get(neutral_url).timeout(Duration::from_secs(6)).send().await
+    .is_ok_and(|r| r.status() == reqwest::StatusCode::NO_CONTENT);
+  crate::offline::guard()?;
+  let health = check_health(client, root, Duration::from_secs(8)).await;
+  crate::offline::guard()?;
+  route_result(root, neutral, health)
+}
+
+// Unlike authenticated sync calls, the diagnostic may only contact a plain HTTP(S) API base.
+fn anonymous_api_base(root: &str) -> bool {
+  let Some((_, rest)) = root.split_once("://") else { return false; };
+  let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+  if authority.is_empty() || authority.contains('@') || root.contains('\\') || root.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control()) {
+    return false;
+  }
+  reqwest::Url::parse(root).is_ok_and(|url| matches!(url.scheme(), "http" | "https") && url.has_host()
+    && url.username().is_empty() && url.password().is_none() && url.query().is_none() && url.fragment().is_none())
+}
+
+async fn coalesced_health(
+  cache: &tokio::sync::Mutex<Option<LastProbe>>, root: &str, neutral: &str, client: &reqwest::Client,
+) -> Res<bool> {
+  crate::offline::guard()?;
+  // Reject before any request (including the independent control) or cache lookup.
+  if !anonymous_api_base(root) { return Err(SONAR_REQUEST_FAILED.into()); }
+  let mut last = cache.lock().await;
+  crate::offline::guard()?;
+  if let Some((origin, when, result)) = &*last {
+    if origin == root && when.elapsed() < CHECK_CACHE_TTL { return result.clone(); }
+  }
+  let result = inspect_route(root, neutral, client).await;
+  crate::offline::guard()?;
+  *last = Some((root.to_owned(), std::time::Instant::now(), result.clone()));
+  result
+}
+
+#[tauri::command]
+pub async fn sonar_connection_check(db: State<'_, Db>, for_update: bool) -> Res<bool> {
+  // Updates contact the official origin even if a different sync server is configured.
+  let root = if for_update { DEFAULT_API.to_owned() } else { base(&db.0) };
+  crate::offline::guard()?;
+  static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+  coalesced_health(&PROBE_CACHE, &root, NEUTRAL_URL, CLIENT.get_or_init(crate::net::update_client)).await
+}
+
 /// Сервер отвечает? Ворота входа на ПК — только когда да (иначе пускаем как раньше). Ответил —
 /// заодно берём `GET /config` (API.md §7): ID приложения Discord приходит оттуда.
 #[tauri::command]
@@ -729,9 +845,9 @@ pub async fn account_ping(
     return Ok(false);
   }
   let root = base(&db.0);
-  let alive = matches!(core.sonar().get(format!("{root}/health")).timeout(Duration::from_secs(5)).send().await, Ok(r) if r.status().is_success());
+  check_health(core.sonar(), &root, Duration::from_secs(5)).await?;
   // конфиг — фоном и раз за запуск: ворота входа ждут только `/health`, «Повторить» конфиг не перечитывает
-  if alive && !CONFIG_ASKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+  if !CONFIG_ASKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
     let (core, discord) = (core.inner().clone(), discord.inner().clone());
     tauri::async_runtime::spawn(async move {
       match server_config(&core, &root).await {
@@ -745,7 +861,7 @@ pub async fn account_ping(
       }
     });
   }
-  Ok(alive)
+  Ok(true)
 }
 
 /// `GET /config` за этот запуск уже спрошен (или спрашивается).
@@ -1192,10 +1308,127 @@ mod tests {
   }
 
   #[test]
+  fn route_hint_requires_a_204_control_and_sonar_transport_failure() {
+    for neutral in [true, false] {
+      assert_eq!(route_result(DEFAULT_API, neutral, Ok(())), Ok(true));
+      for k in [SONAR_SERVER_ERROR, SONAR_TLS, SONAR_REQUEST_FAILED, crate::offline::MESSAGE, "Сервер Sonar ответил ошибкой"] {
+        assert_eq!(route_result(DEFAULT_API, neutral, Err(k.into())), Err(k.into()));
+      }
+    }
+    assert_eq!(route_result(DEFAULT_API, false, Err(SONAR_TRANSPORT.into())), Err(SONAR_TRANSPORT.into()));
+    assert_eq!(route_result(DEFAULT_API, true, Err(SONAR_TRANSPORT.into())), Err(SONAR_ROUTE_RU.into()));
+    assert_eq!(route_result("https://sonar.invalid/api", true, Err(SONAR_TRANSPORT.into())), Err(SONAR_ROUTE.into()));
+  }
+
+  #[tokio::test]
+  async fn anonymous_probe_refuses_unsafe_target_without_contacting_either_endpoint() {
+    let _guard = crate::offline::tests::FLAG.lock().unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let neutral = format!("http://{addr}/control");
+    let cache = tokio::sync::Mutex::new(None);
+    assert!(anonymous_api_base(DEFAULT_API));
+    assert!(anonymous_api_base(&format!("http://{addr}/api")));
+    for target in [
+      format!("http://alice:example@{addr}/api"), format!("http://@{addr}/api"),
+      format!("http://{addr}/api?token=example"), format!("http://{addr}/api#private"),
+      format!("file://{addr}/api"), "https:///nohost".into(), "/relative".into(),
+    ] {
+      let result = tokio::time::timeout(Duration::from_secs(1), coalesced_health(&cache, &target, &neutral, &client)).await;
+      assert_eq!(result.unwrap(), Err(SONAR_REQUEST_FAILED.into()));
+    }
+    assert!(cache.lock().await.is_none());
+    assert!(tokio::time::timeout(Duration::from_millis(50), listener.accept()).await.is_err());
+  }
+
+  #[tokio::test]
+  async fn neutral_then_health_is_anonymous_and_concurrent_checks_share_one_pair() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _guard = crate::offline::tests::FLAG.lock().unwrap();
+    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().unwrap();
+    for response in ["204 No Content", "200 OK", "302 Found"] {
+      let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+      let addr = listener.local_addr().unwrap();
+      let srv = tokio::spawn(async move {
+        for path in ["/control", "/api/health"] {
+          let (mut sock, _) = listener.accept().await.unwrap();
+          let mut req = [0; 4096];
+          let n = sock.read(&mut req).await.unwrap();
+          let text = String::from_utf8_lossy(&req[..n]).to_ascii_lowercase();
+          assert!(text.starts_with(&format!("get {path} http/1.1")));
+          assert!(!["authorization:", "cookie:", "referer:", "x-sonar-"].iter().any(|key| text.contains(*key)));
+          if path == "/control" {
+            sock.write_all(format!("HTTP/1.1 {response}\r\nLocation: /must-not-follow\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+          }
+          // Close the Sonar socket without HTTP headers: a genuine transport failure.
+        }
+      });
+      let base = format!("http://{addr}/api");
+      let neutral = format!("http://{addr}/control");
+      let cache = tokio::sync::Mutex::new(None);
+      let (a,b) = tokio::join!(coalesced_health(&cache, &base, &neutral, &client), coalesced_health(&cache, &base, &neutral, &client));
+      assert_eq!(a,b);
+      assert_eq!(a, Err(if response.starts_with("204") { SONAR_ROUTE } else { SONAR_TRANSPORT }.into()));
+      srv.await.unwrap();
+    }
+  }
+
+  #[tokio::test]
+  async fn health_checks_the_actual_reply_without_treating_http_as_a_transport_failure() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for (status, body, expected) in [
+      ("200 OK", r#"{"ok":true}"#, Ok(())),
+      ("200 OK", "<html>Login</html>", Err(SONAR_REQUEST_FAILED.to_owned())),
+      ("401 Unauthorized", "", Err("Сервер Sonar ответил ошибкой".to_owned())),
+      ("503 Service Unavailable", "", Err(SONAR_SERVER_ERROR.to_owned())),
+    ] {
+      let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+      let addr = listener.local_addr().unwrap();
+      let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut req = [0; 1024];
+        let _ = socket.read(&mut req).await.unwrap();
+        let reply = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        socket.write_all(reply.as_bytes()).await.unwrap();
+      });
+      assert_eq!(check_health(&client, &format!("http://{addr}"), Duration::from_secs(5)).await, expected);
+      server.await.unwrap();
+    }
+  }
+
+  #[tokio::test]
+  async fn incomplete_health_after_200_does_not_suggest_a_vpn() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let _guard = crate::offline::tests::FLAG.lock().unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+      let (mut socket, _) = listener.accept().await.unwrap();
+      let mut req = [0; 1024];
+      let _ = socket.read(&mut req).await.unwrap();
+      socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 42\r\nConnection: close\r\n\r\n{").await.unwrap();
+    });
+    let outcome = check_health(&client, &base, Duration::from_secs(2)).await;
+    assert_eq!(route_result(&base, true, outcome), Err(SONAR_REQUEST_FAILED.into()));
+    server.await.unwrap();
+  }
+
+  #[test]
+  fn health_requires_sonar_json_not_a_captive_page() {
+    assert!(health_document(br#"{"ok":true}"#));
+    for body in [b"<html>Login</html>".as_slice(), b"{}", br#"{"ok":false}"#, br#"{"ok":"true"}"#, b""] {
+      assert!(!health_document(body));
+    }
+  }
+
+  #[test]
   fn parses_server_errors() {
     let e = parse_error(409, r#"{"error":{"code":"login_taken","message":"Логин уже занят"}}"#);
     assert_eq!(e, ApiError { status: 409, code: "login_taken".into(), message: "Логин уже занят".into(), until: None, reason: None });
-    assert_eq!(parse_error(502, "<html>").message, "Сервер Sonar не отвечает — попробуй позже");
+    assert_eq!(parse_error(502, "<html>").message, SONAR_SERVER_ERROR);
     assert_eq!(parse_error(401, r#"{"error":{"code":"unauthorized","message":"x"}}"#).to_front(), "signed_out");
     // Неверный пароль — тоже 401, но это не «вышли»: показываем текст сервера.
     assert_eq!(parse_error(401, r#"{"error":{"code":"bad_credentials","message":"Неверный логин или пароль"}}"#).to_front(),
@@ -1349,6 +1582,21 @@ mod tests {
 
   fn cache() -> SessionCache {
     SessionCache(Mutex::new(CacheState::default()))
+  }
+
+  #[test]
+  fn live_generation_follows_direct_switch_and_same_account_sign_in() {
+    let c = cache();
+    assert_eq!(c.live_generation("a"), None);
+    c.set("a");
+    let initial = c.live_generation("a").unwrap();
+    c.set("b");
+    assert_eq!(c.live_generation("a"), None);
+    assert!(c.live_generation("b").is_some());
+    c.set("a");
+    assert_ne!(c.live_generation("a").unwrap(), initial);
+    assert!(c.forget_if(&FakeStore::with("a"), Some("a")));
+    assert_eq!(c.live_generation("a"), None);
   }
 
   fn after(cache: &SessionCache, store: &FakeStore, status: u16, body: &str, sent: &str) -> Verdict {

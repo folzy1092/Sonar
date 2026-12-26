@@ -37,7 +37,7 @@ data class RoomToastAction(val label: String, val run: () -> Unit)
 /** То, что приходит по сокету. */
 sealed interface RoomEvent {
     data class Pong(val t0: Long, val serverTs: Long) : RoomEvent
-    data class State(val room: Room) : RoomEvent
+    data class State(val room: Room, val pauseCheck: String? = null) : RoomEvent
     data class Error(val room: String, val code: String) : RoomEvent
     data class Suggested(val room: String, val by: String, val ref: String) : RoomEvent
     data class Invite(val roomId: String, val from: String) : RoomEvent
@@ -53,6 +53,7 @@ object RoomWire {
         when (op) {
             is RoomOp.Play -> op.position?.let { out["position_ms"] = JsonPrimitive(it) }
             is RoomOp.Pause -> out["position_ms"] = JsonPrimitive(op.position)
+            is RoomOp.SpeedSet -> out["speed"] = JsonPrimitive(op.speed)
             is RoomOp.Seek -> out["position_ms"] = JsonPrimitive(op.position)
             is RoomOp.Jump -> out["index"] = JsonPrimitive(op.index)
             is RoomOp.QueueRemove -> out["index"] = JsonPrimitive(op.index)
@@ -67,7 +68,7 @@ object RoomWire {
                 out["username"] = JsonPrimitive(op.username)
                 out["on"] = JsonPrimitive(op.on)
             }
-            is RoomOp.Join, RoomOp.Leave, RoomOp.Next, RoomOp.Prev, RoomOp.Close -> Unit
+            is RoomOp.Join, RoomOp.Leave, RoomOp.Next, RoomOp.Prev, RoomOp.QueueClear, RoomOp.Close -> Unit
         }
         return out
     }
@@ -81,7 +82,12 @@ object RoomWire {
         ),
     )
 
-    fun join(room: String): String = json(mapOf("type" to JsonPrimitive("room.join"), "room" to JsonPrimitive(room)))
+    fun join(room: String, pauseCheck: String? = null): String = json(buildMap {
+        put("type", JsonPrimitive("room.join"))
+        put("room", JsonPrimitive(room))
+        put("transport_version", JsonPrimitive(2))
+        if (pauseCheck != null) put("pause_check", JsonPrimitive(pauseCheck))
+    })
 
     fun leave(room: String): String = json(mapOf("type" to JsonPrimitive("room.leave"), "room" to JsonPrimitive(room)))
 
@@ -130,7 +136,7 @@ object RoomWire {
     private fun state(raw: JsonObject): RoomEvent? {
         val element = raw["room"] as? JsonObject ?: return null
         return try {
-            RoomEvent.State(SonarJson.decodeFromJsonElement(Room.serializer(), element))
+            RoomEvent.State(SonarJson.decodeFromJsonElement(Room.serializer(), element), raw["pause_check"]?.string)
         } catch (_: IllegalArgumentException) {
             null
         }

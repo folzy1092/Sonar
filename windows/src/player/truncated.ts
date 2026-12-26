@@ -19,3 +19,9 @@ export function isCutShort(expectedMs: number, playedMs: number): boolean {
 export function isShortStream(expectedMs: number, elementDurationMs: number): boolean {
   return isCutShort(expectedMs, elementDurationMs)
 }
+
+/** Метаданные карточки не доказывают длину файла, пока сам дек её не сообщил. */
+export function streamExtent(expectedMs: number, durationMs: number, preview: boolean): 'preview' | 'unknown' | 'full' {
+  if (preview || isShortStream(expectedMs, durationMs)) return 'preview'
+  return usable(durationMs) ? 'full' : 'unknown'
+}

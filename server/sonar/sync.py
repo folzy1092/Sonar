@@ -252,43 +252,48 @@ _SHA_CACHE: dict[tuple[str, str, int], str] = {}
 
 def pull(con: sqlite3.Connection, user_id: str, since: int, budget: int = PULL_BUDGET, blobs: bool = False) -> Pull:
     """Изменения после since по возрастанию rev, пока влезают в budget (хотя бы одно). `more` — просить ещё."""
-    out = Pull(rev=since)
-    used = 0
-    for r in con.execute("SELECT type, key, value_json, rev FROM sync_rows WHERE user_id = ? AND rev > ? ORDER BY rev",
-                         (user_id, since)):
-        change, size = _change(r, blobs)
-        if out.changes and used + size > budget:
-            out.more = True
-            break
-        used += size
-        out.changes.append(change)
-        out.rev = r["rev"]
-    if not out.more:
-        out.rev = max(out.rev, current_rev(con))
+    # Строки и курсор читаем в одном снимке SQLite, чтобы курсор не пропустил параллельную запись.
+    with tx(con, immediate=False):
+        out = Pull(rev=since)
+        used = 0
+        for r in con.execute("SELECT type, key, value_json, rev FROM sync_rows WHERE user_id = ? AND rev > ?"
+                             " ORDER BY rev", (user_id, since)):
+            change, size = _change(r, blobs)
+            if out.changes and used + size > budget:
+                out.more = True
+                break
+            used += size
+            out.changes.append(change)
+            out.rev = r["rev"]
+        if not out.more:
+            out.rev = max(out.rev, current_rev(con))
     return out
 
 
 def snapshot_page(con: sqlite3.Connection, user_id: str, after: int, budget: int, blobs: bool = False) -> dict:
     """Страница снимка: живые строки с rev > after по возрастанию, пока влезают в budget (хотя бы одна).
     `next` — rev последней строки (следующий `after`), `more` — есть ли ещё, `rev` — текущий счётчик сервера."""
-    changes, used, more, nxt = [], 0, False, after
-    for r in con.execute("SELECT type, key, value_json, rev FROM sync_rows WHERE user_id = ? AND rev > ?"
-                         " AND value_json IS NOT NULL ORDER BY rev", (user_id, after)):
-        change, size = _change(r, blobs)
-        if changes and used + size > budget:
-            more = True
-            break
-        used += size
-        changes.append(change)
-        nxt = r["rev"]
-    return {"rev": current_rev(con), "changes": changes, "next": nxt, "more": more}
+    with tx(con, immediate=False):
+        changes, used, more, nxt = [], 0, False, after
+        for r in con.execute("SELECT type, key, value_json, rev FROM sync_rows WHERE user_id = ? AND rev > ?"
+                             " AND value_json IS NOT NULL ORDER BY rev", (user_id, after)):
+            change, size = _change(r, blobs)
+            if changes and used + size > budget:
+                more = True
+                break
+            used += size
+            changes.append(change)
+            nxt = r["rev"]
+        return {"rev": current_rev(con), "changes": changes, "next": nxt, "more": more}
 
 
 def snapshot(con: sqlite3.Connection, user_id: str) -> dict:
     """Всё живое (без удалённых) — для нового устройства одним ответом."""
-    rows = con.execute("SELECT type, key, value_json, rev FROM sync_rows WHERE user_id = ? AND value_json IS NOT NULL"
-                       " ORDER BY rev", (user_id,)).fetchall()
-    return {"rev": current_rev(con),
+    with tx(con, immediate=False):
+        rows = con.execute("SELECT type, key, value_json, rev FROM sync_rows WHERE user_id = ?"
+                           " AND value_json IS NOT NULL ORDER BY rev", (user_id,)).fetchall()
+        rev = current_rev(con)
+    return {"rev": rev,
             "changes": [{"type": r["type"], "key": r["key"], "value": json.loads(r["value_json"]), "rev": r["rev"]}
                         for r in rows]}
 

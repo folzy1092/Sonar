@@ -260,6 +260,28 @@ class FallbackTest {
     }
 
     @Test
+    fun rejectsVersionSubstitutionEvenWhenTheTitleCoreMatches() {
+        val plain = track("ym:1", "A", "Morning Lights", 100_000)
+        for (label in listOf("Live", "Remix", "Acoustic", "Sped Up", "SpedUp", "SpeedUp", "Лайв", "Акустическая")) {
+            val other = track("ym:2", "A", "Morning Lights ($label)", 100_000)
+            assertFalse(TrackMatch.sameTrack(other, plain), label)
+            assertNull(TrackMatch.from(other).best(listOf(plain)), label)
+        }
+        val joined = track("ym:3", "A", "Morning Lights (SpedUp)", 100_000)
+        assertTrue(TrackMatch.sameTrack(joined, track("ym:4", "A", "Morning Lights [Sped Up]", 100_000)))
+    }
+
+    @Test
+    fun rejectsNearlyIdenticalNamedRemixesAndEmptyTitles() {
+        val first = track("ym:1", "A", "Morning Lights (DJ One Remix)", 100_000)
+        val other = track("ym:2", "A", "Morning Lights (DJ Two Remix)", 100_000)
+        assertFalse(TrackMatch.sameTrack(first, other))
+        assertFalse(TrackMatch.sameTrack(first, track("ym:6", "A", "Morning Lights (DJ Two Remix Official Audio)", 100_000)))
+        assertTrue(TrackMatch.sameTrack(first, track("ym:3", "A", "Morning Lights [DJ ONE Remix]", 100_000)))
+        assertFalse(TrackMatch.sameTrack(track("ym:4", "A", "---", 100_000), track("ym:5", "A", "!!!", 100_000)))
+    }
+
+    @Test
     fun sameTrackAcrossServices() {
         val youtube = track("yt:abc", "Кизару", "Дежавю", 180_000)
         val yandex = track("ym:8", "Кизару", "Дежавю", 181_500)

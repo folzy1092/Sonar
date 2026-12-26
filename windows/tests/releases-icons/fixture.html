@@ -1,0 +1,32 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><title>Sonar · releases icon fixture</title></head>
+<body><main id="host" style="position:fixed;right:120px;top:8px"></main><script type="module">
+import { mount } from 'svelte'
+import '@fontsource-variable/inter/opsz.css'
+import '/src/app.css'
+import ReleasesBell from '/src/app/ReleasesBell.svelte'
+import { newReleases } from '/src/lib/new-releases.svelte.ts'
+import { settings } from '/src/lib/settings.svelte.ts'
+import { themeFrom } from '/src/theme/palette.ts'
+
+const params = new URLSearchParams(location.search)
+const surface = params.get('surface') === 'classic' ? 'classic' : 'echo'
+const warm = params.get('tone') === 'warm'
+settings.loadFailed = true
+settings.set('appearance.surface', surface)
+settings.set('general.language', 'ru')
+// Actual palette tokens from the same pure function used in the live app.
+const colors = themeFrom(warm ? [161,98,63] : [58,115,169], surface, false,
+  { strength:'medium', lightness:0.48, confirmedColor:true }, { tint:'full' })
+for (const [key,value] of Object.entries(colors.vars)) document.documentElement.style.setProperty(key,value)
+const cover = (a,b) => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36"><rect width="36" height="36" fill="${a}"/><circle cx="23" cy="12" r="10" fill="${b}"/></svg>`)
+const released = new Date().toISOString().slice(0,10)
+newReleases.fresh = [
+  {key:'qa-single',kind:'single',ref:'sc:example',title:'Пример новой композиции',artist:'Исполнитель',cover_url:cover('#664f3f','#987759'),released,count:1,items:[]},
+  {key:'qa-album',kind:'album',ref:'ymal:example',title:'Проверка очень длинного названия альбома без перекрытия иконки',artist:'Пример исполнителя',cover_url:cover('#24567a','#679ab1'),released,count:4,items:[]},
+]
+newReleases.unread = 2
+// Never invoke playback or navigate to catalog providers in this UI fixture.
+window.auditOpened = []
+newReleases.open = group => window.auditOpened.push(group.kind)
+mount(ReleasesBell,{target:document.getElementById('host')})
+</script></body></html>

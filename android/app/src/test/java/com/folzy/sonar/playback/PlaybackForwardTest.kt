@@ -95,6 +95,16 @@ class PlaybackForwardTest {
     }
 
     @Test
+    fun queueRowTapNeverWaitsForANewService() {
+        val pending = ArrayDeque<() -> Unit>()
+        PlaybackCommands.poster = { pending.addLast(it) }
+        PlaybackCommands.jumpToQueueRow(1, PlaybackTimelineEpoch().current)
+        assertEquals(1, pending.size)
+        pending.removeFirst().invoke()
+        assertEquals(0, queuedForService)
+    }
+
+    @Test
     fun playGoesToPcAndNotToService() {
         val pc = FakeForwarder(active = true).also { PlaybackCommands.forwarder = it }
 

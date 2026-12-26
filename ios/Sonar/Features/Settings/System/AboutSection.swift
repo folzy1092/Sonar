@@ -1,5 +1,19 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
+
+/// System Files export: no service URL, account or network is needed.
+private struct PlaybackJournalDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.plainText] }
+    let bytes: Data
+    init(_ text: String) { bytes = Data(text.utf8) }
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+        bytes = data
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: bytes) }
+}
+
 
 /// Низ «Общего» — «О приложении» (как Windows `AboutBlock.svelte`): знак Sonar, название и версия,
 /// ссылки (Сайт, Телеграм, Соглашение, Конфиденциальность), «Сбросить настройки» с подтверждением.
@@ -32,6 +46,9 @@ struct AboutSection: View {
     @State private var confirmReset = false
     @State private var showUpdate = false
     @State private var logSend: LogSend = .idle
+    @State private var exportingJournal = false
+    @State private var journalDocument: PlaybackJournalDocument?
+
 
     var body: some View {
         VStack(spacing: 18) {
@@ -97,6 +114,17 @@ struct AboutSection: View {
             tipsAgainBlock
 
             journalBlock
+            outputMarkerBlock
+            Button(t("Сохранить журнал в Файлы")) {
+                journalDocument = PlaybackJournalDocument(CrashLog.sessionText())
+                exportingJournal = true
+            }
+            .font(.subheadline)
+            .fileExporter(isPresented: $exportingJournal, document: journalDocument, contentType: .plainText,
+                          defaultFilename: "Sonar-playback") { result in
+                journalDocument = nil
+                if case .failure = result { router.say(t("Не удалось сохранить файл")) }
+            }
 
             Button(role: .destructive) {
                 confirmReset = true
@@ -152,6 +180,31 @@ struct AboutSection: View {
                 .sonarFont(.meta)
                 .foregroundStyle(Theme.textTertiary)
                 .multilineTextAlignment(.center)
+        }
+    }
+
+    @ViewBuilder
+    private var outputMarkerBlock: some View {
+        let engine = PlaybackEngine.shared
+        if engine.soundMarker != nil {
+            VStack(spacing: 10) {
+                Text(t("Метка сохранена в журнале. Изменился звук?")).sonarFont(.meta)
+                if engine.canRetryMarkedOutput {
+                    Button(t("Повторить с текущего места")) { engine.retryMarkedOutput() }
+                }
+                HStack {
+                    Button(t("Звук вернулся")) { engine.reportMarkedOutput(heard: true) }
+                    Button(t("Все еще тихо")) { engine.reportMarkedOutput(heard: false) }
+                }
+                Button(t("Закрыть")) { engine.reportMarkedOutput(heard: nil) }
+            }
+            .font(.subheadline)
+        } else {
+            Button(t("Нет звука")) {
+                if !engine.markMissingSound() { router.say(t("Сначала выбери трек")) }
+            }
+            .font(.subheadline)
+            .accessibilityHint(t("Отметить момент в журнале, не меняя воспроизведение"))
         }
     }
 
@@ -216,7 +269,7 @@ struct AboutSection: View {
     /// Журнал этого запуска — на сервер; код — в буфер и на экран. Сеть — в `Task`, результат — в `@State` на главном акторе.
     private func sendLog() {
         guard logSend != .sending else { return }
-        guard let server = ReportServer.live else {
+        guard !offline.isOn, let server = ReportServer.live else {
             logSend = .failed
             return
         }
@@ -232,7 +285,8 @@ struct AboutSection: View {
                 Haptics.success()
                 withAnimation(Motion.spring) { logSend = .sent(code) }
             } catch {
-                CrashLog.warn("журнал из «О приложении» не отправился: \(error)")
+                let why = PlaybackTrace.failure(error, http: (error as? APIError)?.status).map(\.text).joined(separator: " ")
+                CrashLog.warn("журнал из «О приложении» не отправился: \(why)")
                 logSend = .failed
             }
         }

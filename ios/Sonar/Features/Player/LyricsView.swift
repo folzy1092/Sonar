@@ -126,7 +126,7 @@ struct LyricsView: View {
     }
 
     @ViewBuilder
-    private func lineView(_ line: LyricLine, index: Int, current: Int?, t: Double) -> some View {
+    private func lineView(_ line: LyricLine, index: Int, current: Int?, t time: Double) -> some View {
         let delta = current.map { index - $0 } ?? (lyrics.synced ? index + 1 : 0)
         let m = LyricsMotion.lineLook(style: look.style, animation: look.animation, delta: delta,
                                       synced: lyrics.synced, reduced: reduceMotion)
@@ -137,11 +137,18 @@ struct LyricsView: View {
             Group {
                 if line.isPause, lyrics.synced {
                     // проигрыш: три точки наливаются, пока он идёт
-                    GapDots(progress: isCurrent ? LyricsClock.gapProgress(lyrics.lines, at: t) : 0, time: isCurrent ? t : 0)
+                    GapDots(progress: isCurrent ? LyricsClock.gapProgress(lyrics.lines, at: time) : 0, time: isCurrent ? time : 0)
+                } else if line.text.isEmpty {
+                    HStack {
+                        SonarIcon(.music, size: look.size.points)
+                            .foregroundStyle(Color.white)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(t("Проигрыш"))
                 } else if isCurrent, look.words {
-                    karaoke(line, t: t)
+                    karaoke(line, t: time)
                 } else {
-                    Text(line.text.isEmpty ? "♪" : line.text)
+                    Text(line.text)
                         .foregroundStyle(Color.white)
                 }
             }

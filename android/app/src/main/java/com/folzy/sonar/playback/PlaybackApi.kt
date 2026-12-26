@@ -7,7 +7,10 @@ import java.util.concurrent.atomic.AtomicLong
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.rooms.RoomCommand
+import com.folzy.sonar.core.rooms.RoomControl
 import com.folzy.sonar.core.rooms.RoomContext
+import com.folzy.sonar.core.rooms.RoomGeneration
 import com.folzy.sonar.playback.wave.WaveMode
 
 // Что `PlaybackService` отдаёт приложению: состояние (`PlaybackState`) и команды (`PlaybackCommands`).
@@ -43,6 +46,8 @@ data class PlaybackState(
     val timelineEpoch: Long = 0,
     val audioQuality: String? = null,
     val nextTrackPreview: Track? = null,
+    /** Identity of the ordered queue, independent of automatic playback advancement. */
+    val queueLayoutEpoch: Long = 0,
 ) {
     /** Подпись источника очереди для плашки: в комнате — «Комната», а не служебный `room:<id>` (`contextLabel` iPhone). */
     val contextLabel: String? get() = if (RoomContext.isRoom(context)) t("Комната")
@@ -67,10 +72,24 @@ object PlaybackCommands {
     internal var onMain: () -> Boolean = { Looper.myLooper() == Looper.getMainLooper() }
 
     /** Команда, ждущая сервис. [roomKey] (комната + ref) — только у play комнаты: он в очереди один (`playRoom`). */
-    private class Waiting(val roomKey: Pair<String, String>?, val run: (PlaybackService) -> Unit)
+    private class Waiting(val roomKey: Pair<String, String>?, val run: (PlaybackService) -> Unit) {
+        val generation = if (roomKey == null) null else roomGeneration
+    }
 
     private val waiting = ArrayDeque<Waiting>()
     private var service: PlaybackService? = null
+    private val accountEpoch = AtomicLong()
+    private val personalEpoch = AtomicLong()
+    internal val accountGeneration: Long get() = accountEpoch.get()
+    internal val roomGeneration: RoomGeneration get() = RoomGeneration(accountGeneration, personalEpoch.get())
+
+    internal fun personalQueueChosen() {
+        personalEpoch.incrementAndGet()
+    }
+
+    private fun roomMain(action: () -> Unit) {
+        if (onMain()) action() else poster(action)
+    }
 
     /**
      * Пульт ПК (`RemoteGraph.init`): включён — play / «Следующим» / «В очередь» / волна уходят на ПК, телефон молчит
@@ -85,6 +104,7 @@ object PlaybackCommands {
         // комната играет на этом устройстве со своими часами: пульт её не перехватывает (как `RoomContext.isRoom` в iOS `play`)
         if (index !in tracks.indices || !SonarApp.buildPlaybackAllowed()) return
         if (!RoomContext.isRoom(context) && forwarder?.forward(tracks, index) == true) return
+        if (!RoomContext.isRoom(context)) personalQueueChosen()
         postQueueEdit { it.startQueue(tracks, index, context) }
     }
 
@@ -164,15 +184,18 @@ object PlaybackCommands {
     internal fun playRoom(track: Track, context: String) {
         if (!SonarApp.buildPlaybackAllowed()) return
         val key = context to track.ref
-        poster {
-            if (!SonarApp.buildPlaybackAllowed()) return@poster
+        val generation = roomGeneration
+        roomMain {
+            if (!SonarApp.buildPlaybackAllowed() || generation != roomGeneration) return@roomMain
             val target = service
             when {
                 target != null -> target.startQueue(listOf(track), 0, context)
-                waiting.any { it.roomKey == key } -> Unit
+                waiting.any { it.roomKey == key && it.generation == generation } -> Unit
                 else -> {
                     waiting.removeAll { it.roomKey != null }
-                    enqueueWaiting(Waiting(key) { it.startQueue(listOf(track), 0, context) })
+                    enqueueWaiting(Waiting(key) {
+                        if (generation == roomGeneration) it.startQueue(listOf(track), 0, context)
+                    })
                 }
             }
         }
@@ -184,23 +207,34 @@ object PlaybackCommands {
         return if (onMain()) target.livePositionMs() else null
     }
 
-    /** Комната: включить плеер (нажали бы play). */
-    fun resume() = post { it.resume() }
+    /** Подстройка действует только на загруженную комнату. Старые play/seek не должны догнать личную очередь. */
+    internal fun controlRoom(expected: String?, action: (PlaybackService) -> Unit) {
+        if (!RoomContext.isRoom(expected)) return
+        roomMain {
+            val current = service ?: return@roomMain
+            if (current.context == expected && SonarApp.buildPlaybackAllowed()) action(current)
+        }
+    }
 
-    /** Комната: скорость подстройки (1 ± 3 %); null — 1×. Своя скорость и тон в комнате не действуют. */
-    fun setRoomRate(rate: Float?) = post { it.setRoomRate(rate) }
+    internal fun stopRoom(expected: String, leaving: Boolean) = roomMain {
+        waiting.removeAll { it.roomKey?.first == expected }
+        service?.stopRoom(expected, leaving)
+    }
 
-    /** Комната: пауза по воле комнаты — не «пауза не от комнаты». */
-    fun pauseForRoom() = post { it.pauseForRoom() }
+    /** Отложенная кнопка не должна перейти из комнаты в личный плеер или обратно. */
+    private fun userCommand(command: RoomCommand, source: RoomControl) {
+        val context = PlaybackService.state.value.context
+        val generation = roomGeneration
+        val session = if (RoomContext.isRoom(context)) SonarApp.rooms.session else null
+        post {
+            if (session != null) {
+                if (it.context != context || generation != roomGeneration || session != SonarApp.rooms.session) return@post
+            } else if (it.inRoom) return@post
+            it.userCommand(command, source)
+        }
+    }
 
-    /** Комната: пришло новое состояние — снова ведёт она, чужая пауза снята. */
-    fun releaseRoomHold() = post { it.releaseRoomHold() }
-
-    /** Комната кончилась: играл её трек — пауза и контекст сброшен, звук снова свой. */
-    fun endRoom() = post { it.endRoom() }
-
-    /** Пауза / продолжить. */
-    fun toggle() = post { it.toggle() }
+    fun toggle(source: RoomControl = RoomControl.Player) = userCommand(RoomCommand.Toggle, source)
 
     /** A cover tap only owns the playback instance visible on release; do not queue it for service startup. */
     internal fun toggleIfCurrent(ref: String, epoch: Long) {
@@ -212,12 +246,12 @@ object PlaybackCommands {
     fun pause() = post { it.pause() }
 
     /** Следующий по нашей очереди (повтор трека «вперёд» не держит). */
-    fun next() = post { it.next() }
+    fun next(source: RoomControl = RoomControl.Player) = userCommand(RoomCommand.Next, source)
 
     /** «Назад»: после 3 с — в начало трека, раньше — на предыдущий. */
-    fun previous() = post { it.previous() }
+    fun previous(source: RoomControl = RoomControl.Player) = userCommand(RoomCommand.Previous, source)
 
-    fun seek(positionMs: Long) = post { it.seek(positionMs) }
+    fun seek(positionMs: Long) = userCommand(RoomCommand.Seek(positionMs), RoomControl.Player)
 
     /** The track can advance between the UI's release callback and this main-looper command. */
     internal fun seekTimeline(
@@ -233,6 +267,14 @@ object PlaybackCommands {
 
     /** Тап по треку в очереди: перейти на позицию [pos] в `PlaybackState.queue` (дальше или уже сыгранную). */
     fun jumpTo(pos: Int) = post { it.jumpTo(pos) }
+
+    /** A list-row tap owns the exact visible occurrence, never a later queue or service. */
+    internal fun jumpToQueueRow(pos: Int, epoch: Long) {
+        if (!SonarApp.buildPlaybackAllowed()) return
+        poster {
+            if (SonarApp.buildPlaybackAllowed()) service?.jumpToQueueRow(pos, epoch)
+        }
+    }
 
     /** «Следующим»: сразу после текущего. В пустую очередь — начать играть. */
     fun playNext(track: Track) = enqueue(track, next = true)
@@ -330,10 +372,22 @@ object PlaybackCommands {
     fun flushSnapshot() = poster { service?.flushSnapshot() }
 
     /** Вход из «без аккаунта»: снимок `local` стереть, очередь дальше писать под новым id. Сервис не поднят — ничего. */
-    fun adoptAccount() = poster { service?.adoptAccount() }
+    fun adoptAccount() {
+        accountEpoch.incrementAndGet()
+        poster {
+            waiting.removeAll { it.roomKey != null }
+            service?.adoptAccount()
+        }
+    }
 
     /** Выход из аккаунта: очередь в памяти и ждущие записи снимка прежнего аккаунта — прочь. Сервис не поднят — ничего. */
-    fun forgetQueue() = poster { service?.forgetForSignOut() }
+    fun forgetQueue() {
+        accountEpoch.incrementAndGet()
+        poster {
+            waiting.removeAll { it.roomKey != null }
+            service?.forgetForSignOut()
+        }
+    }
 
     /** Лайки поменялись снаружи (сердце в приложении) — перерисовать ♥ в уведомлении. */
     fun refreshLike() = post { it.refreshLikeButton() }

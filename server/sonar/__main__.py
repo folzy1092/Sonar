@@ -84,6 +84,9 @@ async def serve_web(con, settings, status, ctx) -> None:
         await logs.event("⚠️", titles.get(alert["kind"], titles["low_data"]), lines=lines, error=True)
 
     if logs is not None:
+        async def platega_reload(code, message):
+            await logs.event("✅" if code == "active" else "⚠️", "Настройки Platega", lines=[message], error=code != "active")
+        app.state.on_platega_reload = platega_reload
         app.state.on_monitor_alert = monitor_alert
         app.state.on_rollout_alert = rollout_alert
     box = AlarmBox() if logs is not None else None     # тревога о входах в админку: сразу или сводкой (admin/alarm.py)
@@ -249,13 +252,14 @@ async def prune_loop(con, every_s: float = PRUNE_EVERY_S) -> None:
 async def _start_backups(con, settings, logs, issues, startup_notice: asyncio.Task[bool] | None) -> None:
     # A configured scheduler starts immediately. Only the duplicate missing-env
     # alert waits for the bounded report; HTTP and the bot never wait for it.
-    missing = not settings.backup_remote or not settings.backup_recipients
-    logged = missing and any(item.name in ("SONAR_BACKUP_REMOTE", "SONAR_BACKUP_RECIPIENTS")
+    missing = settings.backup_missing
+    logged = bool(missing) and any(item.name in missing
                              and item.state == "не задано" for item in issues)
     sent = await startup_notice if logged and startup_notice is not None else False
     await backup_jobs.backup_loop(con, settings, logs.backup_notice,
                                   startup_missing_logged=logged, startup_missing_sent=sent,
-                                  startup_missing_group_explicit=startup_environment.configured_log_group() is not None)
+                                  startup_missing_group_explicit=(startup_environment.configured_log_group() is not None
+                                                                  and settings.log_chat_id == startup_environment.configured_log_group()))
 
 
 async def main() -> Updater:
@@ -294,6 +298,10 @@ async def main() -> Updater:
         raise SystemExit("Sonar не запустился: не удалось проверить бота в Telegram") from None
     startup_environment.console(issues)
     con = connect(settings.db_path)
+    promo_policy_issues = startup_environment.inspect_promo_payment_policy(con, settings, issues)
+    if promo_policy_issues:
+        startup_environment.console(promo_policy_issues)
+        issues += promo_policy_issues  # keep one consolidated Telegram report
     status = Status(con, settings.data_dir, settings, bot)
     logs = LogGroup(bot, con, settings.log_chat_id, settings.owner_tg_id)
     ctx = Ctx(bot=bot, settings=settings, accounts=Accounts(con, settings.fernet_key), shower=Shower(bot, con),
@@ -333,7 +341,7 @@ async def main() -> Updater:
     log.info("бот Sonar запущен, база подключена")
     web = asyncio.create_task(serve_web(con, settings, status, ctx))
     checks = asyncio.create_task(status.loop())
-    startup_notice = startup_environment.schedule_group(bot, issues)
+    startup_notice = startup_environment.schedule_group(bot, issues, logs=logs)
     backups = asyncio.create_task(_start_backups(con, settings, logs, issues, startup_notice))
     expiry = asyncio.create_task(bans_loop(con))
     pruning = asyncio.create_task(prune_loop(con))

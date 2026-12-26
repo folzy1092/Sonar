@@ -1,5 +1,7 @@
 package com.folzy.sonar.features.player.blend
 
+import com.folzy.sonar.core.share.LocalSettings
+
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.Composable
@@ -85,6 +87,7 @@ internal class BlendPrefsEditor(
 
     fun setEnabled(on: Boolean) {
         if (on && refusedByDeep()) return
+        LocalSettings.drop(BlendKeyNames.ENABLED)
         prefs.edit().putBoolean(BlendKeyNames.ENABLED, on).apply()
     }
 
@@ -92,6 +95,7 @@ internal class BlendPrefsEditor(
     fun setMode(mode: TransitionMode) {
         if (mode == TransitionMode.BLEND && refusedByDeep()) return
         val values = BlendScreensLogic.pick(mode, snapshot().crossfadeSec)
+        LocalSettings.drop(BlendKeyNames.ENABLED, BlendKeyNames.CROSSFADE)
         prefs.edit()
             .putBoolean(BlendKeyNames.ENABLED, values.blend)
             .putInt(BlendKeyNames.CROSSFADE, values.crossfade.toInt())
@@ -101,19 +105,19 @@ internal class BlendPrefsEditor(
     /** Сведение — Sonar Deep: без подписки при включённых пределах (и в «Тест Free») не включаем, причина — тостом. */
     private fun refusedByDeep(): Boolean = BlendDeepLock.refused(user())
 
-    fun setCrossfade(sec: Int) = prefs.edit().putInt(BlendKeyNames.CROSSFADE, sec).apply()
+    fun setCrossfade(sec: Int) = prefs.edit().also { LocalSettings.drop(BlendKeyNames.CROSSFADE) }.putInt(BlendKeyNames.CROSSFADE, sec).apply()
 
-    fun setType(raw: String) = prefs.edit().putString(BlendKeyNames.TYPE, raw).apply()
+    fun setType(raw: String) = prefs.edit().also { LocalSettings.drop(BlendKeyNames.TYPE) }.putString(BlendKeyNames.TYPE, raw).apply()
 
-    fun setLength(sec: Int) = prefs.edit().putInt(BlendKeyNames.LENGTH, sec).apply()
+    fun setLength(sec: Int) = prefs.edit().also { LocalSettings.drop(BlendKeyNames.LENGTH) }.putInt(BlendKeyNames.LENGTH, sec).apply()
 
-    fun setTiming(mode: String) = prefs.edit().putString(BlendKeyNames.TIMING, mode).apply()
-    fun setStart(sec: Int) = prefs.edit().putInt(BlendKeyNames.START_BEFORE, sec.coerceIn(1, 45)).apply()
-    fun setCut(sec: Int) = prefs.edit().putInt(BlendKeyNames.CUT, sec).apply()
+    fun setTiming(mode: String) = prefs.edit().also { LocalSettings.drop(BlendKeyNames.TIMING) }.putString(BlendKeyNames.TIMING, mode).apply()
+    fun setStart(sec: Int) = prefs.edit().also { LocalSettings.drop(BlendKeyNames.START_BEFORE) }.putInt(BlendKeyNames.START_BEFORE, sec.coerceIn(1, 45)).apply()
+    fun setCut(sec: Int) = prefs.edit().also { LocalSettings.drop(BlendKeyNames.CUT) }.putInt(BlendKeyNames.CUT, sec).apply()
 
-    fun setTempo(pct: Int) = prefs.edit().putInt(BlendKeyNames.TEMPO, pct).apply()
+    fun setTempo(pct: Int) = prefs.edit().also { LocalSettings.drop(BlendKeyNames.TEMPO) }.putInt(BlendKeyNames.TEMPO, pct).apply()
 
-    fun setKeyShift(on: Boolean) = prefs.edit().putBoolean(BlendKeyNames.KEY, on).apply()
+    fun setKeyShift(on: Boolean) = prefs.edit().also { LocalSettings.drop(BlendKeyNames.KEY) }.putBoolean(BlendKeyNames.KEY, on).apply()
 
     fun setDebug(on: Boolean) = prefs.edit().putBoolean(DEBUG_KEY, on).apply()
 }
@@ -131,7 +135,8 @@ internal fun rememberBlendPrefs(): Pair<BlendPrefsSnapshot, BlendPrefsEditor> {
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
-    val snapshot = remember(version, editor) { editor.snapshot() }
+    val local by LocalSettings.values.collectAsState()
+    val snapshot = remember(version, editor, local) { editor.snapshot() }
     return snapshot to editor
 }
 

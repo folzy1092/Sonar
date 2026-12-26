@@ -4,13 +4,17 @@
   // которую страница отдаёт в `room-live` (предсказание сразу, правда — от сервера).
   import { onMount, untrack } from 'svelte'
   import Cover from '../../components/Cover.svelte'
+  import RoomSpeed from '../../player/RoomSpeed.svelte'
   import Icon from '../../components/Icon.svelte'
   import { cascade } from '../../lib/cascade'
   import { t } from '../../lib/i18n.svelte'
+  import { confirm } from '../../lib/confirm.svelte'
+  import { tracksText } from '../../lib/format'
   import { player } from '../../player/player.svelte'
   import { offline } from '../../lib/offline.svelte'
   import type { Track } from '../../lib/api'
   import { anchorPosition, canControl, canEditQueue, canManageRoles, mainRole, type Room, type RoomOp, type RoomRole } from '../../lib/rooms/room-core'
+  import { roomContext } from '../../lib/rooms/room-context'
   import { canResync } from '../../lib/rooms/room-playback'
   import { shareableTrack, type RoomSuggestion } from '../../lib/rooms/room-live.svelte'
   import { windowsRoomText } from '../../lib/rooms/windows-copy'
@@ -31,27 +35,32 @@
     suggestions: RoomSuggestion[]
     /** Часы сервера сейчас: позиция и пауза считаются по ним, а не по часам этого компьютера. */
     serverNow: () => number
+    localPaused: boolean
+    ontoggle: () => void
     onop: (op: RoomOp) => void
     onleave: () => void
     /** «Синхронизировать»: плеер встаёт на якорь комнаты сейчас. */
     onresync: () => void
     oninvite: (username: string, name: string) => Promise<boolean>
     onsuggestion: (s: RoomSuggestion, toQueue: boolean) => void
-    onnew: () => void
   }
-  let { room, viewer, byRef, names, title, capacity, friends, inviting, invited, suggestions, serverNow, onop, onleave, onresync, oninvite, onsuggestion, onnew }: Props = $props()
+  let { room, viewer, byRef, names, title, capacity, friends, inviting, invited, suggestions, serverNow, localPaused, ontoggle, onop, onleave, onresync, oninvite, onsuggestion }: Props = $props()
 
   let now = $state(untrack(() => serverNow()))
+  let mounted = false
   onMount(() => {
+    mounted = true
     const id = setInterval(() => (now = serverNow()), 500)
-    return () => clearInterval(id)
+    return () => { mounted = false; clearInterval(id) }
   })
 
   const current = $derived(byRef.get(room.queue[room.pos]?.ref ?? ''))
   const duration = $derived(current?.duration_ms ?? 0)
   const position = $derived(Math.min(duration, anchorPosition(room, now)))
+  const host = $derived(room.host === viewer)
+  const playing = $derived(room.playing && !localPaused)
   const control = $derived(canControl(room, viewer))
-  const resync = $derived(canResync(room, viewer))
+  const resync = $derived(canResync(room, viewer, player.context !== roomContext(room.id)))
   const editQueue = $derived(canEditQueue(room, viewer))
   const manage = $derived(canManageRoles(room, viewer))
   const nameOf = (u: string) => names.get(u) ?? u
@@ -63,9 +72,26 @@
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
   }
 
-  // Паузу ставим на позиции по часам сервера в момент нажатия, а не на последней отрисованной.
-  const pauseAt = () => Math.min(duration || Number.MAX_SAFE_INTEGER, anchorPosition(room, serverNow()))
   // Конец трека у лидера и переход на следующий — в `room-live` (по часам сервера), не здесь.
+
+  async function clearQueue() {
+    const id = room.id, revision = room.rev, count = room.queue.length
+    if (!count || room.host !== viewer) return
+    const yes = await confirm.ask({
+      title: t('Очистить очередь комнаты?'),
+      text: t('Остановить музыку и убрать {count} у всех?', { count: tracksText(count) }),
+      yes: t('Очистить'), no: t('Отмена'), danger: true,
+    })
+    if (yes && mounted && room.id === id && room.rev === revision && !room.closed && room.host === viewer) onop({ type: 'queue.clear' })
+  }
+
+  async function closeRoom() {
+    const id = room.id
+    const yes = await confirm.ask({
+      title: t('Закрыть комнату'), yes: t('Закрыть'), no: t('Отмена'), danger: true,
+    })
+    if (yes && mounted && room.id === id && !room.closed && room.host === viewer) onop({ type: 'close' })
+  }
 
   function addCurrent() {
     const tr = shareableTrack(player.current)
@@ -74,13 +100,6 @@
   }
 </script>
 
-{#if room.closed}
-  <div class="closed">
-    <Icon name="x" size={22} />
-    <b>{t('Комната закрыта')}</b>
-    <button class="primary press" onclick={onnew}>{t('Создать комнату')}</button>
-  </div>
-{:else}
   <div class="room">
     <section class="now card">
       <Cover url={current?.cover_url} size={112} radius="var(--radius-m)" source={current?.ref} />
@@ -95,19 +114,30 @@
             <button class="round press" disabled={!control} aria-label={t('Предыдущий трек')} onclick={() => onop({ type: 'prev' })}><Icon name="prev" size={18} /></button>
             <button
               class="round big press"
-              disabled={!control}
-              aria-label={room.playing ? t('Пауза') : t('Играть')}
-              onclick={() => onop(room.playing ? { type: 'pause', position_ms: pauseAt() } : { type: 'play' })}
+              disabled={!room.queue.length || (!host && !room.playing && !localPaused)}
+              aria-label={localPaused ? t('Вернуться в эфир') : playing ? t('Пауза') : t('Играть')}
+              onclick={ontoggle}
             >
-              <Icon name={room.playing ? 'pause' : 'play'} size={20} filled />
+              <Icon name={playing ? 'pause' : 'play'} size={20} filled />
             </button>
             <button class="round press" disabled={!control} aria-label={t('Следующий трек')} onclick={() => onop({ type: 'next' })}><Icon name="next" size={18} /></button>
           </span>
         </div>
         <small class="hint">
-          {control ? t('Пульт у тебя: пауза и перемотка — у всех сразу') : t('Пультом управляет {name}', { name: nameOf(room.leader) })}
+          {#if host}
+            {t('Пульт у тебя: пауза и перемотка — у всех сразу')}
+          {:else if localPaused}
+            {t('Пауза у тебя')}
+          {:else if !room.playing}
+            {t('Хост поставил на паузу')}
+          {:else}
+            {control ? t('Ты выбираешь треки и перематываешь для всех. Пауза только у тебя.') : t('Пауза действует только у тебя.')}
+          {/if}
         </small>
-        {#if resync}
+        <RoomSpeed {room} {viewer} {onop} />
+        {#if localPaused}
+          <button class="pill press sync" onclick={ontoggle}>{t('Вернуться в эфир')}</button>
+        {:else if resync}
           <!-- слушатель уехал от лидера (пауза, звонок, плохая сеть) — встать на его позицию сейчас, не ждать подстройки -->
           <button class="pill press sync" onclick={onresync}>{t('Синхронизировать')}</button>
         {/if}
@@ -130,11 +160,13 @@
                 {role ? t(ROLE[role]) : ''}{#if room.host === m.username && room.leader !== m.username} · {t('пульт отдан')}{/if}
               </small>
             </span>
-            {#if manage && m.username !== room.leader}
+            {#if manage && (m.username !== room.leader || m.username !== room.host)}
               <span class="mact">
-                <button class="pill press" onclick={() => onop({ type: 'leader.set', username: m.username })}>{t('Отдать пульт')}</button>
+                {#if m.username !== room.leader}
+                  <button class="pill press" onclick={() => onop({ type: 'leader.set', username: m.username })}>{t('Отдать пульт')}</button>
+                {/if}
                 {#if m.username !== room.host}
-                  <button class="pill press" class:on={room.djs.includes(m.username)} onclick={() => onop({ type: 'dj.set', username: m.username, on: !room.djs.includes(m.username) })}>
+                  <button class="pill press" aria-pressed={room.djs.includes(m.username)} class:on={room.djs.includes(m.username)} onclick={() => onop({ type: 'dj.set', username: m.username, on: !room.djs.includes(m.username) })}>
                     {t('Диджей')}
                   </button>
                 {/if}
@@ -143,9 +175,9 @@
           </li>
         {/each}
       </ul>
-      <p class="note">{t('Звук у каждого свой: эквалайзер и эффекты не синхронизируются, скорость в комнате — всегда 1×.')}</p>
+      <p class="note">{t('Эквалайзер и эффекты остаются на твоём устройстве.')}</p>
       {#if viewer === room.host}
-        <button class="danger press" onclick={() => onop({ type: 'close' })}><Icon name="x" size={14} />{t('Закрыть комнату')}</button>
+        <button class="danger press" onclick={closeRoom}><Icon name="x" size={14} />{t('Закрыть комнату')}</button>
       {:else}
         <button class="danger press" onclick={onleave}><Icon name="x" size={14} />{t('Выйти из комнаты')}</button>
       {/if}
@@ -188,6 +220,9 @@
     <section class="queue card">
       <div class="qhead">
         <h3>{t('Очередь комнаты')}</h3>
+        {#if viewer === room.host && room.queue.length}
+          <button class="pill press" onclick={clearQueue}>{t('Очистить очередь')}</button>
+        {/if}
         <button class="pill press" disabled={!shareableTrack(player.current)} onclick={addCurrent}>
           <Icon name="plus" size={14} />{editQueue ? t('Добавить, что играет у меня') : t('Предложить, что играет у меня')}
         </button>
@@ -210,7 +245,7 @@
         </ul>
       {/if}
       <ol use:cascade>
-        {#each room.queue as item, i (item.ref + ':' + i)}
+        {#each room.queue as item, i (item.entry_id ?? item.ref + ':' + i)}
           {@const tr = byRef.get(item.ref)}
           <li class:playing={i === room.pos} class:past={i < room.pos}>
             <button class="pick" disabled={!control || i === room.pos} onclick={() => onop({ type: 'jump', index: i })}>
@@ -230,10 +265,11 @@
       </ol>
     </section>
   </div>
-{/if}
 
 <style>
   .room {
+    container-type: inline-size;
+    min-width: 0;
     display: grid;
     grid-template-columns: minmax(0, 1.4fr) minmax(260px, 1fr);
     grid-template-areas: 'now members' 'queue members' 'queue invite';
@@ -242,11 +278,12 @@
   }
   @media (max-width: 860px) {
     .room {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
       grid-template-areas: 'now' 'members' 'invite' 'queue';
     }
   }
   .card {
+    min-width: 0;
     padding: 16px;
     border-radius: var(--radius-l);
     background: var(--plate);
@@ -457,6 +494,8 @@
   }
   .mact {
     display: flex;
+    max-width: 65%;
+    flex-wrap: wrap;
     gap: 6px;
     flex-shrink: 0;
   }
@@ -464,8 +503,11 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    height: 28px;
-    padding: 0 10px;
+    min-height: 28px;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    padding: 4px 10px;
     border-radius: 999px;
     border: 1px solid var(--border-strong);
     color: var(--text-2);
@@ -505,6 +547,7 @@
   }
   .qhead {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
@@ -585,14 +628,6 @@
     background: var(--hover);
     color: var(--text);
   }
-  .closed {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 12px;
-    padding: 48px 0;
-    color: var(--text-2);
-  }
   .primary {
     height: 36px;
     padding: 0 16px;
@@ -600,5 +635,12 @@
     background: var(--accent);
     color: var(--accent-ink);
     font-weight: 600;
+  }
+  @container (width < 490px) {
+    .now { flex-direction: column; align-items: stretch; }
+    .members li, .row { flex-wrap: wrap; }
+    .qhead h3 { width: 100%; }
+    .who { min-width: 7em; }
+    .mact { max-width: 100%; }
   }
 </style>

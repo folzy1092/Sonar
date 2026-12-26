@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
+vi.mock('./sonar-probe', () => ({ sonarProbe: async () => null }))
 vi.mock('@tauri-apps/api/app', () => ({ getVersion: async () => '0.0.0' }))
 vi.mock('@tauri-apps/plugin-process', () => ({ relaunch: async () => {} }))
 const invoke = vi.hoisted(() => vi.fn())

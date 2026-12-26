@@ -158,9 +158,9 @@ final class RoomPlaybackTests: XCTestCase {
         XCTAssertTrue(RoomPlan.canResync(roomWithMembers(leader: "bob"), me: "cat"))
     }
 
-    func testLeaderAndNonMemberCannotResync() {
+    func testDelegatedLeaderCanResyncButHostAndNonMemberCannot() {
         XCTAssertFalse(RoomPlan.canResync(roomWithMembers(), me: "host"))
-        XCTAssertFalse(RoomPlan.canResync(roomWithMembers(leader: "bob"), me: "bob"))
+        XCTAssertTrue(RoomPlan.canResync(roomWithMembers(leader: "bob"), me: "bob"))
         XCTAssertFalse(RoomPlan.canResync(roomWithMembers(), me: "zed"))
     }
 
@@ -173,6 +173,8 @@ final class RoomPlaybackTests: XCTestCase {
 
     @MainActor
     final class FakePlayer: RoomPlayer {
+        var roomQueueGeneration = 0
+        private(set) var roomRate: Double?
         var state: RoomLocal?
         var opening = false
         var accepts = true
@@ -190,11 +192,15 @@ final class RoomPlaybackTests: XCTestCase {
         func open(_ track: Track, inRoom id: String) -> Bool {
             calls.append("open:\(track.ref)")
             guard accepts else { return false }
+            roomQueueGeneration += 1
             state = RoomLocal(ref: track.ref, positionMs: openPosition, durationMs: track.durationMs, playing: false)
             return true
         }
 
-        func syncRate(_ rate: Double?) { calls.append("rate:\(rate.map { String($0) } ?? "nil")") }
+        func syncRate(_ rate: Double?) {
+            roomRate = rate
+            calls.append("rate:\(rate.map { String($0) } ?? "nil")")
+        }
         func seek(toMs ms: Int) { calls.append("seek:\(ms)") }
         func resume() {
             calls.append("resume")
@@ -212,7 +218,16 @@ final class RoomPlaybackTests: XCTestCase {
             pausedOutsideRoom = false
         }
 
-        func endRoom() { calls.append("end") }
+        func clearRoomQueue(_ id: String) {
+            calls.append("clear")
+            roomQueueGeneration += 1
+            state = nil
+        }
+
+        func endRoom(_ id: String) {
+            roomRate = nil
+            calls.append("end")
+        }
     }
 
     private final class Counter {
@@ -234,6 +249,44 @@ final class RoomPlaybackTests: XCTestCase {
         return playback
     }
 
+    func testRateLimitSeeksOnlyWhenNudgeCannotCorrectDrift() {
+        var r = room()
+        r.speed = 2
+        XCTAssertEqual(RoomPlan.make(r, local: local(at: 7000, playing: true), serverNow: 5000).seekMs, 8000)
+        XCTAssertNil(RoomPlan.make(r, local: local(at: 9000, playing: true), serverNow: 5000).seekMs)
+        r.speed = 0.5
+        XCTAssertEqual(RoomPlan.make(r, local: local(at: 3000, playing: true), serverNow: 5000).seekMs, 2000)
+        let behind = RoomPlan.make(r, local: local(at: 1000, playing: true), serverNow: 5000)
+        XCTAssertNil(behind.seekMs)
+        XCTAssertEqual(behind.rate, 0.515, accuracy: 0.000001)
+    }
+
+    func testSharedRateUsesRelativeDriftAndExplicitReturnRestoresBase() {
+        var r = room()
+        r.speed = 1.25
+        XCTAssertEqual(RoomPlan.make(r, local: local(at: 4000, playing: true), serverNow: 5000).rate, 1.25 * 1.03)
+        XCTAssertEqual(RoomPlan.make(r, local: local(at: 6000, playing: true), serverNow: 5000).rate, 1.25 * 0.97)
+        XCTAssertEqual(RoomPlan.make(r, local: local(at: 6000, playing: true), serverNow: 5000, force: true).rate, 1.25)
+    }
+
+    func testGuestPauseSurvivesTwoTrackChangesAndHostPauseUntilExplicitReturn() async {
+        let player = FakePlayer()
+        let playback = await follow(room(), player: player)
+        defer { playback.stop() }
+        playback.pauseLocally()
+        player.calls.removeAll()
+        for (i, position) in [1, 2, 2, 2].enumerated() {
+            playback.follow(room(queue: ["sc:1", "sc:2", "sc:3"], playing: i != 2, pos: position, rev: i + 2))
+            await playback.run()
+            XCTAssertFalse(player.calls.contains("resume"))
+        }
+        playback.resyncNow()
+        await playback.run()
+        for _ in 0 ..< 20 { await Task.yield() }
+        XCTAssertEqual(player.state?.ref, "sc:3")
+        XCTAssertEqual(player.state?.playing, true)
+    }
+
     func testLoadsRoomTrackAndStartsPlaying() async {
         let player = FakePlayer()
         let playback = await follow(room(), player: player)
@@ -248,6 +301,39 @@ final class RoomPlaybackTests: XCTestCase {
         let playback = await follow(room(queue: []), player: player)
         XCTAssertEqual(player.calls, [])
         playback.stop()
+    }
+
+    func testClearingQueuePausesEvenDuringOpeningAndAcceptsNewEntry() async {
+        let player = FakePlayer()
+        let playback = await follow(room(), player: player)
+        defer { playback.stop() }
+        player.opening = true
+        playback.follow(room(queue: [], playing: false, rev: 2))
+        XCTAssertNil(player.state)
+        XCTAssertEqual(player.calls.last, "clear")
+        XCTAssertFalse(player.calls.contains("end"))
+        player.opening = false
+        playback.follow(room(queue: ["sc:3"], rev: 3))
+        await playback.run()
+        XCTAssertEqual(player.state?.ref, "sc:3")
+        XCTAssertEqual(player.state?.playing, true)
+    }
+
+    func testClearingQueueDuringResolutionDiscardsLateTrack() async {
+        let player = FakePlayer()
+        let cleared = room(queue: [], playing: false, rev: 2)
+        weak var follower: RoomPlayback?
+        let playback = RoomPlayback(player: player, resolve: { _ in
+            follower?.follow(cleared)
+            return makeTrack("sc:1", "A")
+        }, serverNow: { 1000 })
+        follower = playback
+        defer { playback.stop() }
+        playback.follow(room())
+        await playback.run()
+        XCTAssertTrue(player.calls.contains("release"))
+        XCTAssertFalse(player.calls.contains("open:sc:1"))
+        XCTAssertFalse(player.calls.contains("resume"))
     }
 
     func testStopsAtTrackEnd() async {
@@ -289,6 +375,25 @@ final class RoomPlaybackTests: XCTestCase {
         playback.stop()
     }
 
+    func testExplicitResyncRetriesMissingOnceAndCanRecover() async {
+        let player = FakePlayer()
+        var requested = 0
+        let playback = RoomPlayback(player: player, resolve: { ref in
+            requested += 1
+            return requested == 2 ? makeTrack(ref, "A") : nil
+        }, serverNow: { 1000 })
+        defer { playback.stop() }
+        playback.follow(room())
+        await playback.run()
+        await playback.run()
+        XCTAssertEqual(requested, 1)
+        playback.resyncNow()
+        await playback.run()
+        await playback.run()
+        XCTAssertEqual(requested, 2)
+        XCTAssertEqual(player.state?.playing, true)
+    }
+
     func testRefusedOpenDoesNotLoop() async {
         let player = FakePlayer()
         player.accepts = false
@@ -302,9 +407,11 @@ final class RoomPlaybackTests: XCTestCase {
     func testClosedRoomStopsPlayerAndReleasesRate() async {
         let player = FakePlayer()
         let playback = await follow(room(), player: player)
+        XCTAssertEqual(player.roomRate, 1)
         player.calls = []
         playback.follow(room(closed: true))
-        XCTAssertEqual(player.calls, ["rate:nil", "end"])
+        XCTAssertEqual(player.calls, ["end"])
+        XCTAssertNil(player.roomRate)
         playback.stop()
     }
 
@@ -312,7 +419,151 @@ final class RoomPlaybackTests: XCTestCase {
         let player = FakePlayer()
         let playback = await follow(room(queue: []), player: player)
         playback.stop()
-        XCTAssertEqual(player.calls, ["rate:nil", "end"])
+        XCTAssertEqual(player.calls, ["end"])
+    }
+
+    func testPersonalChoiceDuringRoomIsNotOverwrittenByTickOrLeave() async {
+        let player = FakePlayer()
+        let playback = await follow(room(), player: player)
+        player.roomQueueGeneration += 1
+        player.state = nil
+        player.calls = []
+        playback.follow(room(rev: 2))
+        await playback.run()
+        playback.follow(room(queue: [], playing: false, rev: 3))
+        playback.stop()
+        XCTAssertTrue(player.calls.isEmpty)
+    }
+
+    func testLateRoomResolutionCannotOverwritePersonalSelection() async {
+        let player = FakePlayer()
+        var requested = false
+        let playback = RoomPlayback(player: player, resolve: { ref in
+            requested = true
+            player.roomQueueGeneration += 1
+            return makeTrack(ref, "A")
+        }, serverNow: { 1000 })
+        playback.follow(room())
+        await playback.run()
+        playback.stop()
+        XCTAssertTrue(requested)
+        XCTAssertTrue(player.calls.isEmpty)
+    }
+
+    func testFailedDuplicateIsRetriedOnlyForDifferentEntry() async throws {
+        let player = FakePlayer()
+        let initial = room(queue: ["sc:1", "sc:1"])
+        let moved = try RoomCore.apply(initial, by: "host", .queueMove(from: 0, to: 1), serverNow: 1000).get()
+        var requests = 0
+        let playback = RoomPlayback(player: player, resolve: { ref in
+            requests += 1
+            return requests == 1 ? nil : makeTrack(ref, "A")
+        }, serverNow: { 1000 })
+        defer { playback.stop() }
+        playback.follow(initial)
+        await playback.run()
+        playback.follow(moved)
+        await playback.run()
+        XCTAssertEqual(requests, 1)
+        playback.follow(try RoomCore.apply(moved, by: "host", .jump(index: 0), serverNow: 1000).get())
+        await playback.run()
+        XCTAssertEqual(requests, 2)
+        XCTAssertEqual(player.state?.ref, "sc:1")
+    }
+
+    func testNewDuplicateDoesNotWaitForOldResolutionAndRejectsItsReply() async {
+        let player = FakePlayer()
+        let first = room(queue: ["sc:1", "sc:1"])
+        let next = room(queue: ["sc:1", "sc:1"], pos: 1, rev: 2)
+        var requests = 0
+        weak var follower: RoomPlayback?
+        let playback = RoomPlayback(player: player, resolve: { ref in
+            requests += 1
+            if requests == 1 {
+                follower?.follow(next)
+                await follower?.run()
+                XCTAssertEqual(player.state?.durationMs, 20_000)
+                return makeTrack(ref, "Old", durationMs: 10_000)
+            }
+            return makeTrack(ref, "New", durationMs: 20_000)
+        }, serverNow: { 1000 })
+        follower = playback
+        defer { playback.stop() }
+        playback.follow(first)
+        await playback.run()
+        XCTAssertEqual(player.state?.durationMs, 20_000)
+        XCTAssertEqual(player.calls.filter { $0 == "open:sc:1" }.count, 1)
+    }
+
+    func testReturningToSameSnapshotAfterRollbackRejectsFirstReply() async {
+        let player = FakePlayer()
+        let first = room()
+        let next = room(pos: 1, rev: 2)
+        var requests = 0
+        weak var follower: RoomPlayback?
+        let playback = RoomPlayback(player: player, resolve: { ref in
+            requests += 1
+            if requests == 1 {
+                follower?.follow(next)
+                follower?.follow(first)
+                return makeTrack(ref, "Old", durationMs: 10_000)
+            }
+            return makeTrack(ref, "New", durationMs: 20_000)
+        }, serverNow: { 1000 })
+        follower = playback
+        defer { playback.stop() }
+        playback.follow(first)
+        await playback.run()
+        await playback.run()
+        XCTAssertEqual(player.state?.durationMs, 20_000)
+    }
+
+    func testOpeningOldDuplicateIsDroppedButMoveKeepsCurrent() async throws {
+        let initial = room(queue: ["sc:1", "sc:1"])
+        let player = FakePlayer()
+        let playback = await follow(initial, player: player)
+        defer { playback.stop() }
+        player.calls.removeAll()
+        let moved = try RoomCore.apply(initial, by: "host", .queueMove(from: 0, to: 1), serverNow: 1000).get()
+        playback.follow(moved)
+        await playback.run()
+        XCTAssertFalse(player.calls.contains("clear"))
+        XCTAssertFalse(player.calls.contains("open:sc:1"))
+        player.opening = true
+        playback.follow(try RoomCore.apply(moved, by: "host", .jump(index: 0), serverNow: 1000).get())
+        XCTAssertNil(player.state)
+        XCTAssertEqual(player.calls.last, "clear")
+    }
+
+    func testPersonalTempoIsScopedToRestoredRowAndSoundChipOmitsInactiveSettings() throws {
+        let target = try XCTUnwrap(BlendFixedTempoTarget(BlendFixtures.track("sc:1", bpm: 120), effectiveRate: 0.9))
+        let tempo = RoomQueueReturn.Tempo(fixed: target, manual: 0.9)
+        XCTAssertEqual(tempo.fixed?.bpm, 108)
+        XCTAssertEqual(tempo.rate(moved: false, hasTrackSound: false), 0.9)
+        XCTAssertNil(tempo.rate(moved: true, hasTrackSound: false))
+        XCTAssertNil(tempo.rate(moved: false, hasTrackSound: true))
+        let personal = TrackSound(rate: 0.85, pitch: -2, reverb: 0.5)
+        XCTAssertEqual(RoomRules.ownSoundParts(personal, inRoom: true), ["Reverb"])
+        XCTAssertNil(RoomRules.ownSoundParts(TrackSound(rate: 0.85, pitch: -2), inRoom: true))
+        XCTAssertEqual(RoomRules.ownSoundParts(personal, inRoom: false), personal.ownParts)
+    }
+
+    func testRoomReturnIsBoundToAccountAndContextAndPreservesDuplicate() {
+        let saved = PlaybackSnapshot(tracks: [makeTrack("sc:1", "A"), makeTrack("sc:1", "B"), makeTrack("sc:3", "C")],
+            order: [2, 1, 0], pos: 1, position: 31, context: "Личное", shuffle: true, repeatMode: .off, autoRefs: [])
+        let fixed = BlendFixedTempoTarget(BlendFixtures.track("sc:1", bpm: 120), effectiveRate: 1.25)
+        let before = RoomQueueReturn(account: "me", roomID: "r1", snapshot: saved, tempo: .init(fixed: fixed, manual: 0.9))
+        let playback = before.personalPlayback(account: "me", roomID: "r1", context: "room:r1")
+        XCTAssertEqual(playback?.snapshot.current?.artist, "B")
+        XCTAssertEqual(playback?.tempo?.fixed?.bpm, 150)
+        XCTAssertEqual(playback?.tempo?.manual, 0.9)
+        XCTAssertNil(before.personalPlayback(account: "other", roomID: "r1", context: "room:r1"))
+        XCTAssertNil(before.personalPlayback(account: "me", roomID: "r2", context: "room:r2"))
+        XCTAssertNil(before.personalPlayback(account: "me", roomID: "r1", context: "Личное"))
+        XCTAssertEqual(before.personalQueue(account: "me", roomID: "r1", context: "room:r1"), saved)
+        XCTAssertNil(before.personalQueue(account: "other", roomID: "r1", context: "room:r1"))
+        XCTAssertNil(before.personalQueue(account: "me", roomID: "r2", context: "room:r2"))
+        XCTAssertNil(before.personalQueue(account: "me", roomID: "r1", context: "Личное"))
     }
 
     func testFailedTrackIsRetriedOnlyOnNewRoomState() async {
@@ -405,7 +656,7 @@ final class RoomPlaybackTests: XCTestCase {
     func testResyncNowIsDroppedWhenTrackCannotBeFound() async {
         let player = FakePlayer()
         let playback = await follow(room(), player: player, serverNow: 5000, found: false)
-        playback.resyncNow() // шаг выходит по `missing`: флаг гасится
+        playback.resyncNow() // повторный поиск также не дал трек, флаг гасится
         for _ in 0 ..< 20 { await Task.yield() }
         player.state = RoomLocal(ref: "sc:1", positionMs: 4100, durationMs: 200_000, playing: true) // трек появился сам
         playback.follow(room(rev: 2))

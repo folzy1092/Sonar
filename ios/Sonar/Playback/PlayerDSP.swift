@@ -186,6 +186,32 @@ struct FloatBiquad: Sendable {
     }
 }
 
+// MARK: - Ограничитель стерео
+
+/// Одна мягкая характеристика на кадр стерео: более громкий канал проходит ту же кривую,
+/// что раньше, второй получает ТОТ ЖЕ коэффициент. Независимые tanh каждого канала
+/// превращали два разных больших положительных (или отрицательных) отсчёта почти в одно число.
+/// Ни задержки, ни состояния/скачка коэффициента между блоками; под коленом сигнал не меняется.
+enum StereoPeakLimiter {
+    @inline(__always)
+    static func soft(_ x: Float) -> Float {
+        let a = abs(x)
+        guard a > 0.9 else { return x }
+        let limited = 0.9 + 0.1 * tanh((a - 0.9) / 0.1)
+        return x < 0 ? -limited : limited
+    }
+
+    @inline(__always)
+    static func frame(_ left: Float, _ right: Float) -> (Float, Float) {
+        // Невалидный PCM не может отнять корректный соседний канал; сохраняем старый безопасный путь.
+        guard left.isFinite, right.isFinite else { return (soft(left), soft(right)) }
+        let peak = max(abs(left), abs(right))
+        guard peak > 0.9 else { return (left, right) }
+        let bounded = soft(peak)
+        return (left / peak * bounded, right / peak * bounded)
+    }
+}
+
 // MARK: - Нормализация громкости
 
 /// Выравниватель (порт `leveler.ts`): медленная оценка громкости (RMS в дБ, тишину не считает) и плавное

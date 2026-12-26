@@ -177,7 +177,7 @@ class SyncModelsTest {
 
     @Test
     fun deviceSettingsDoNotSync() {
-        for (key in listOf("general.language", "audio.quality", "player.volume", "audio.headphones", "lyrics.view", "obs.token")) {
+        for (key in listOf("general.language", "audio.quality", "player.volume", "player.surface_material", "player.surface_opacity", "audio.headphones", "lyrics.view", "obs.token")) {
             assertFalse(SyncPolicy.settingSyncs(key), key)
         }
         for (key in listOf("system.autostart", "update.channel", "storage.cache_mb", "sync.server", "server.url", "account.enabled")) {

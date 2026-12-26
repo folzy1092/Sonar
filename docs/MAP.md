@@ -6,12 +6,14 @@
 ```
 Sonar/
 ├── AGENTS.md                 инструкции для агента (читать первым)
-├── CLAUDE.md                 подключает AGENTS.md в Claude Code
 ├── README.md                 коротко о проекте
 ├── LICENSE                   проприетарная лицензия
 ├── .gitignore
 │
 ├── docs/                     вся теория
+│   ├── SONAR_PROJECT_MEMORY.md    постоянная память владельца
+│   ├── SONAR_NEXT_SESSION.md      задание и договор квот
+│   ├── SONAR_PROGRESS.md          состояние этапов и проверки
 │   ├── TZ.md                 что делаем и зачем, объём MVP
 │   ├── SPEC.md               как устроено: архитектура, стек, алгоритмы
 │   ├── API.md                контракт сервера (эндпоинты, JSON)

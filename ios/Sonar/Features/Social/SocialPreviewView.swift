@@ -8,6 +8,8 @@ struct SocialPreviewView: View {
     @Environment(PlaybackEngine.self) private var engine
     @State private var live = RoomLive.shared
     @State private var friends = FriendsStore.shared
+    @State private var clearTarget: Room?
+    var invitePeer: String? = nil
 
     private var me: String { live.me }
 
@@ -40,6 +42,18 @@ struct SocialPreviewView: View {
         .animation(Motion.quick, value: live.invites.count)
         .task { await friends.refresh() }
         .task { await live.watch() }
+        .confirmationDialog(t("Очистить очередь комнаты?"),
+                            isPresented: Binding(get: { clearTarget != nil }, set: { if !$0 { clearTarget = nil } }),
+                            titleVisibility: .visible, presenting: clearTarget) { target in
+            Button(t("Очистить очередь"), role: .destructive) {
+                guard let current = live.room, current.id == target.id, current.rev == target.rev,
+                      current.queue == target.queue, RoomCore.can(current, me, .queueClear) else { return }
+                act(.queueClear)
+            }
+            Button(t("Отмена"), role: .cancel) {}
+        } message: { _ in
+            Text(t("Музыка остановится у всех. Участники останутся в комнате."))
+        }
     }
 
     // MARK: — без входа и офлайн
@@ -82,34 +96,24 @@ struct SocialPreviewView: View {
             // замер точности до сетевой части комнат (ROOMS §4.1) — нужен ПК с пультом
             if RemoteControl.shared.state != nil { RoomMeasureCard() }
         } else if live.room?.closed == true {
-            SystemSection {
-                SystemRow(icon: .close, title: t("Комната закрыта"))
-                RowDivider()
-                SystemButtonRow(icon: .plus, title: t("Создать комнату"), enabled: !live.busy) { createRoom() }
-            }
+            RoomSeedCard(live: live, invitePeer: invitePeer, title: t("Комната закрыта"))
+                .id(live.me)
         } else if !live.loaded {
             Text(live.listLoad.failed ? t("Нет связи с сервером Sonar") : t("Загружаю…"))
                 .font(.system(size: 14)).foregroundStyle(Theme.textTertiary)
                 .frame(maxWidth: .infinity).padding(.vertical, 24)
         } else {
-            SystemSection(title: t("Своей комнаты пока нет"),
-                          footer: t("Создай комнату и позови друзей: очередь общая, играет у всех в одно время.")) {
-                SystemButtonRow(icon: .plus, title: t("Создать комнату"), enabled: !live.busy) { createRoom() }
-            }
+            RoomSeedCard(live: live, invitePeer: invitePeer, title: t("Своей комнаты пока нет"))
+                .id(live.me)
         }
-    }
-
-    private func createRoom() {
-        live.dismissClosed()
-        Task { _ = await live.create() }
     }
 
     private func nowPlaying(_ room: Room) -> some View {
         let current = room.queue.indices.contains(room.pos) ? live.tracks[room.queue[room.pos].ref] : nil
         let control = RoomCore.canControl(room, me)
-        return SystemSection(title: roomTitle, footer: control
-            ? t("Пульт у тебя: пауза и перемотка — у всех сразу")
-            : t("Пультом управляет {name}", ["name": live.nameOf(room.leader)])) {
+        let hint = room.host == me ? t("Пульт у тебя: пауза и перемотка — у всех сразу")
+            : t("Пауза действует только у тебя.")
+        return SystemSection(title: roomTitle, footer: hint) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 14) {
                     CoverImage(url: current?.coverURL, cornerRadius: 12).frame(width: 72, height: 72)
@@ -130,23 +134,30 @@ struct SocialPreviewView: View {
                             Spacer()
                             HStack(spacing: 8) {
                                 CircleButton(icon: .prev, size: 38, iconSize: 18, label: t("Предыдущий трек")) { act(.prev) }
-                                CircleButton(icon: room.playing ? .pause : .play, size: 44, iconSize: 20, filled: true,
-                                             label: room.playing ? t("Пауза") : t("Играть")) {
-                                    // паузу ставим на позиции по часам сервера в момент нажатия, а не на последней отрисованной
-                                    let now = min(duration > 0 ? duration : .max, RoomCore.anchorPosition(room, serverNow: live.now()))
-                                    act(room.playing ? .pause(position: now) : .play(position: nil))
+                                    .disabled(!control).opacity(control ? 1 : 0.4)
+                                CircleButton(icon: live.effectivePlaying ? .pause : .play, size: 44, iconSize: 20, filled: true,
+                                             label: live.effectivePlaying ? t("Пауза") : t("Играть")) {
+                                    live.transport(.toggle)
+                                    Haptics.select()
                                 }
+                                .disabled(room.queue.isEmpty)
                                 CircleButton(icon: .next, size: 38, iconSize: 18, label: t("Следующий трек")) { act(.next) }
+                                    .disabled(!control).opacity(control ? 1 : 0.4)
                             }
-                            .disabled(!control)
-                            .opacity(control ? 1 : 0.4)
                         }
                     }
                 }
                 if RoomPlan.canResync(room, me: me) {
-                    // слушатель уехал от ведущего (пауза, звонок, плохая сеть) — встать на его позицию сейчас, не ждать подстройки
-                    chip(t("Синхронизировать"), on: false) { live.resyncNow() }
+                    if live.localPaused || !room.playing {
+                        Text(live.localPaused ? t("Пауза у тебя") : t("Хост поставил на паузу"))
+                            .font(.subheadline).foregroundStyle(Theme.textSecondary)
+                    }
+                    chip(live.localPaused ? t("Вернуться в эфир") : t("Синхронизировать"), on: live.localPaused) {
+                        live.resyncNow()
+                    }
                 }
+                Divider().overlay(Theme.line)
+                RoomSpeedControl(live: live)
             }
             .padding(16)
         }
@@ -155,7 +166,7 @@ struct SocialPreviewView: View {
     private func membersCard(_ room: Room) -> some View {
         let manage = RoomCore.canManageRoles(room, me)
         return SystemSection(title: "\(t("Участники")) · \(room.members.count) / \(capacity(room))",
-                             footer: t("Звук у каждого свой: эквалайзер и эффекты не синхронизируются, скорость в комнате — всегда 1×.")) {
+                             footer: t("Эквалайзер, эффекты и громкость у каждого свои.")) {
             ForEach(Array(room.members.enumerated()), id: \.element.username) { index, member in
                 if index > 0 { RowDivider() }
                 memberRow(room, member, manage: manage)
@@ -203,7 +214,8 @@ struct SocialPreviewView: View {
     }
 
     private func inviteCard(_ room: Room) -> some View {
-        let friendsList = invitable(room)
+        let available = invitable(room)
+        let friendsList = available.filter { $0.username == invitePeer } + available.filter { $0.username != invitePeer }
         return SystemSection(title: t("Позвать друга")) {
             if room.members.count >= capacity(room) {
                 SystemRow(title: t("В комнате нет мест"))
@@ -234,8 +246,14 @@ struct SocialPreviewView: View {
         let edit = RoomCore.canEditQueue(room, me)
         let control = RoomCore.canControl(room, me)
         return SystemSection(title: t("Очередь комнаты")) {
+            if RoomCore.can(room, me, .queueClear), !room.queue.isEmpty || room.playing {
+                SystemButtonRow(icon: .trash, title: t("Очистить очередь"),
+                                subtitle: live.queueConfirmed ? nil : t("Дождись подтверждения очереди."),
+                                tint: Theme.danger, enabled: live.queueConfirmed) { clearTarget = room }
+                RowDivider()
+            }
             SystemButtonRow(icon: .plus, title: edit ? t("Добавить, что играет у меня") : t("Предложить, что играет у меня"),
-                            enabled: engine.current != nil) {
+                            enabled: engine.current.map(RoomSeed.shareable) == true && (!edit || room.queue.count < RoomCore.maxQueue)) {
                 guard let ref = engine.current?.ref else { return }
                 act(edit ? .queueAdd(ref: ref) : .suggest(ref: ref))
             }
@@ -325,5 +343,146 @@ struct SocialPreviewView: View {
     private static func clock(_ ms: Int) -> String {
         let s = ms / 1000
         return "\(s / 60):\(String(format: "%02d", s % 60))"
+    }
+}
+
+/// Один и тот же регулятор в комнате и в полном плеере. На сервер уходит одно значение при отпускании.
+struct RoomSpeedControl: View {
+    let live: RoomLive
+    @State private var preview: Double?
+
+    static func value(_ speed: Double) -> String {
+        String(format: "%.2f×", locale: currentLang().locale, speed)
+    }
+
+    var body: some View {
+        if let room = live.room, !room.closed {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(t("В комнате {speed}", ["speed": Self.value(preview ?? room.sharedSpeed)]))
+                    .font(.headline.monospacedDigit()).foregroundStyle(Theme.text)
+                if let reason = live.speedRestriction {
+                    Text(reason).font(.subheadline).foregroundStyle(Theme.textSecondary)
+                } else {
+                    DrumRuler(value: room.sharedSpeed, range: 0.5 ... 2, step: 0.01, medium: 5, major: 25,
+                              label: { Self.value($0) }, reset: 1, onPreview: { preview = $0 }) { value in
+                        guard live.room?.id == room.id, live.room?.rev == room.rev else { return }
+                        live.transport(.speed((value * 100).rounded() / 100))
+                    }
+                    .id(room.rev)
+                    .accessibilityLabel(t("Скорость"))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onChange(of: room.rev) { _, _ in preview = nil }
+        }
+    }
+}
+
+/// В чате и в списке комнат показываем один и тот же состав до отправки.
+private struct RoomSeedCard: View {
+    @Environment(PlaybackEngine.self) private var engine
+    let live: RoomLive
+    let invitePeer: String?
+    let title: String
+    @State private var preview: RoomSeed?
+    @State private var attempt: RoomSeed?
+    @State private var sending: Task<Void, Never>?
+    @State private var trackTitle = ""
+    @State private var changed = false
+
+    private func capture(_ mode: RoomSeed.Mode) -> RoomSeed {
+        RoomSeed(engine.currentSnapshot(), playing: engine.isPlaying, generation: engine.roomSelectionGeneration, mode: mode)
+    }
+
+    private func select(_ mode: RoomSeed.Mode) {
+        guard !live.busy else { return }
+        preview = capture(mode)
+        trackTitle = engine.current?.title ?? ""
+        attempt = nil
+        changed = false
+    }
+
+    private func submit(_ preview: RoomSeed) {
+        guard !live.busy else { return }
+        let fresh = capture(preview.mode)
+        guard preview.sameSelection(as: fresh) else {
+            select(preview.mode)
+            changed = true
+            return
+        }
+        // После потери ответа повторяем тот же манифест, включая позицию.
+        let sent = attempt ?? fresh
+        attempt = sent
+        sending = Task {
+            _ = await live.create(invite: invitePeer.map { [$0] } ?? [], seed: sent, onClosed: {
+                attempt = nil
+                self.preview = capture(sent.mode)
+            }) {
+                sent.sameSelection(as: capture(sent.mode))
+            }
+        }
+    }
+
+    @ViewBuilder private func choice(_ mode: RoomSeed.Mode, _ label: String, seed: RoomSeed) -> some View {
+        Button {
+            if seed.mode != mode { select(mode) }
+        } label: {
+            SystemRow(icon: seed.mode == mode ? .check : nil, title: label,
+                      tint: seed.mode == mode ? Theme.accent : nil)
+        }
+        .buttonStyle(PressableStyle(scale: 0.99))
+        .accessibilityAddTraits(seed.mode == mode ? .isSelected : [])
+        .disabled(live.busy)
+    }
+
+    private func summary(_ seed: RoomSeed) -> String {
+        var lines: [String] = []
+        if changed { lines.append(t("Очередь изменилась. Проверь выбор ещё раз.")) }
+        if seed.mode != .empty {
+            lines.append(t("В очереди {n} из 1000", ["n": String(seed.refs.count)]))
+            if seed.currentAvailable {
+                let seconds = seed.positionMs / 1000
+                lines.append("\(seed.pos + 1). \(trackTitle) · \(seconds / 60):\(String(format: "%02d", seconds % 60))")
+            }
+            if seed.skipped > 0 {
+                lines.append(t("Пропущено локальных и недоступных треков · {n}", ["n": String(seed.skipped)]))
+            }
+            if !seed.valid { lines.append(t("Проверь очередь и позицию трека.")) }
+        }
+        lines.append(seed.playing ? t("Воспроизведение продолжится в комнате.") : t("Комната откроется на паузе."))
+        return lines.joined(separator: "\n")
+    }
+
+    var body: some View {
+        SystemSection(title: title) {
+            if let seed = preview {
+                if let invitePeer {
+                    SystemRow(icon: .userHeart, title: t("Пригласим {name}", ["name": invitePeer]))
+                    RowDivider()
+                }
+                if engine.current != nil && !engine.inRoom || seed.mode != .empty {
+                    choice(.all, t("Вся очередь"), seed: seed)
+                    RowDivider()
+                    choice(.current, t("Только текущий трек"), seed: seed)
+                    RowDivider()
+                    choice(.empty, t("Пустая комната"), seed: seed)
+                    RowDivider()
+                }
+                SystemRow(icon: .queue, title: seed.mode == .empty ? t("Пустая комната") : t("Очередь комнаты"),
+                          subtitle: summary(attempt ?? seed))
+                RowDivider()
+                SystemButtonRow(icon: .plus, title: live.busy ? t("Загружаю…") :
+                                (attempt == nil ? t("Создать комнату") : t("Повторить")),
+                                enabled: !live.busy && seed.valid) { submit(seed) }
+            }
+        }
+        .onAppear { if preview == nil { select(engine.current == nil || engine.inRoom ? .empty : .all) } }
+        .onChange(of: live.busy) { _, busy in
+            if !busy && preview == nil { select(engine.current == nil || engine.inRoom ? .empty : .all) }
+        }
+        .onDisappear {
+            sending?.cancel()
+            sending = nil
+        }
     }
 }

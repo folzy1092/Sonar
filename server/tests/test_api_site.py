@@ -559,3 +559,54 @@ def test_artist_catalog_uses_only_exact_visible_credit_and_does_not_pick_a_names
     assert 'ref_verified' not in entries()['одиссея']
     put_row(con, uid, 'setting', 'privacy.stats', 'nobody')
     assert entries() == {}
+
+
+@pytest.mark.parametrize("name", [".env.local", "build/.env", "nested/.git/config", "private.db-wal",
+                                  "export/SONAR.P12", "archive/settings.sqlite3", "rclone.conf",
+                                  ".well-known/private.key", "sonar-backup-20261224T040000Z-0123456789ab.zip",
+                                  "nested/sonar-backup-20261224T040000Z-0123456789ab.zip.age"])
+def test_public_static_excludes_private_artifacts(client, site, name):
+    # Only a synthetic placeholder in tmp_path. Use the same GET/HEAD handlers as ordinary site assets.
+    fixture = site / name
+    fixture.parent.mkdir(exist_ok=True, parents=True)
+    fixture.write_text("fixture, not a credential")
+    for method in ("GET", "HEAD"):
+        response = client.request(method, "/" + name)
+        assert response.status_code == 404
+        assert "fixture, not a credential" not in response.text
+
+
+def test_public_static_still_serves_well_known_and_assets(client, site):
+    name = ".well-known/apple-app-site-association"
+    fixture = site / name
+    fixture.parent.mkdir()
+    fixture.write_text("public association fixture")
+    assert client.get("/" + name).text == "public association fixture"
+    assert client.head("/_astro/app.abc123.js").status_code == 200
+
+
+def test_www_alias_only_redirects_for_configured_domains(client):
+    unknown = client.get("/", headers={"host": "www.unspecified.test"}, follow_redirects=False)
+    assert "location" not in unknown.headers
+    allowed = client.get("/faq?lang=test", headers={"host": "WWW.TRY-SONAR.RU:443"}, follow_redirects=False)
+    assert allowed.status_code == 301
+    assert allowed.headers["location"] == "https://try-sonar.ru/faq?lang=test"
+
+
+def test_private_static_alias_not_treated_as_a_public_asset(client, site):
+    fixture = site / "placeholder.key"
+    fixture.write_text("test data only")
+    (site / "label.txt").symlink_to(fixture.name)
+    assert client.get("/label.txt").status_code == 404
+
+
+def test_www_alias_follows_saved_site_settings_without_restart(client, con):
+    from sonar.admin import prefs
+    # The same save/apply pair as the live admin settings form.
+    prefs.save(con, {"site_url": "https://music.example.test:8443"})
+    prefs.apply(con, client.app.state.settings)
+    new = client.get("/faq?lang=test", headers={"host": "www.music.example.test:8443"}, follow_redirects=False)
+    assert new.status_code == 301
+    assert new.headers["location"] == "https://music.example.test:8443/faq?lang=test"
+    old = client.get("/", headers={"host": "www.try-sonar.ru"}, follow_redirects=False)
+    assert "location" not in old.headers

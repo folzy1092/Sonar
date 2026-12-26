@@ -20,8 +20,10 @@ export const APP_ICONS = [
 
 export type AppIconId = (typeof APP_ICONS)[number]['id']
 
-/** Основной значок: тот, что вшит в exe и в сборку iOS. */
+/** Исторический основной значок бренда; iOS пока использует его. */
 export const DEFAULT_APP_ICON: AppIconId = 'glass'
+/** Windows больше не предлагает выбор: постоянная Подушка. */
+export const WINDOWS_APP_ICON: AppIconId = 'puff'
 
 export const isAppIcon = (id: unknown): id is AppIconId => APP_ICONS.some((i) => i.id === id)
 

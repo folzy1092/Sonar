@@ -87,6 +87,14 @@ class TrackListLogicTest {
         assertNull(TrackListLogic.emptyKind(listOf(track(1)), liked = true))
     }
 
+    @Test
+    fun `offline filter does not make a populated collection look new`() {
+        for (liked in listOf(true, false)) {
+            assertEquals(ListEmpty.Offline, TrackListLogic.emptyKind(emptyList(), liked, filteredOffline = true))
+            assertNull(TrackListLogic.emptyKind(listOf(track(1)), liked, filteredOffline = true))
+        }
+    }
+
     // endregion
 
     // region удаление и «Отменить»

@@ -48,6 +48,15 @@ class NetworkStatus(context: Context) {
         )
     }
 
+    /** Обнаружен ли именно отсутствующий маршрут у приложения. Не считаем невалидированную сеть доказательством офлайна. */
+    fun hasNoActiveNetwork(): Boolean {
+        val connectivity = manager ?: return false
+        return try { connectivity.activeNetwork == null } catch (_: SecurityException) { false }
+    }
+
+    /** Local cache identity only; never logged or sent with the probe. */
+    fun activeRouteKey(): Long? = try { manager?.activeNetwork?.networkHandle } catch (_: SecurityException) { null }
+
     private fun current(): NetworkState {
         val network = manager?.activeNetwork ?: return NetworkState.of(hasInternet = false, notMetered = false)
         val capabilities = manager.getNetworkCapabilities(network) ?: return NetworkState.of(hasInternet = false, notMetered = false)

@@ -272,7 +272,7 @@ object DailySummary {
 
     /**
      * `finish` — дослушан: ≥ 90 % длины (без длины — ≥ 150 с); сменился сам, без пропуска, — с 80 % (сведение и кроссфейд
-     * режут конец раньше). Иначе `skip` — до 30 с, `partial` — после 30 с.
+     * режут конец раньше). Иначе skip — только ручной пропуск до 30 с, остальные исходы — partial.
      */
     fun outcomeOf(listenedMs: Int, durationMs: Int, skipped: Boolean): TelemetryOutcome {
         val listened = maxOf(0, listenedMs)
@@ -282,7 +282,7 @@ object DailySummary {
         } else if (listened >= FINISH_UNKNOWN_MS) {
             return TelemetryOutcome.Finish
         }
-        return if (listened < EARLY_MS) TelemetryOutcome.Skip else TelemetryOutcome.Partial
+        return if (skipped && listened < EARLY_MS) TelemetryOutcome.Skip else TelemetryOutcome.Partial
     }
 
     // endregion

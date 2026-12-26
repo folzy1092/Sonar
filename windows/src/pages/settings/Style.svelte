@@ -18,12 +18,16 @@
   import { likeFx } from '../../lib/like-fx'
   import { toast } from '../../lib/toast.svelte'
   import { t } from '../../lib/i18n.svelte'
+  import { tick, onDestroy } from 'svelte'
+  import { reducedMotion } from '../../lib/motion'
   import { player } from '../../player/player.svelte'
   import type { RGB } from '../../theme/palette'
 
   const current = $derived(theme.activeStyle)
   const customs = $derived(settings.get('appearance.custom_styles'))
   const axes = $derived(theme.axes)
+  const previewTrackEffect = $derived(settings.previewChoice('appearance.anim_track'))
+  const previewLikeEffect = $derived(settings.previewChoice('appearance.anim_like'))
   // цвет миниатюр — текущей темы (под трек или готовой)
   const accent = $derived<RGB | null>(
     settings.get('appearance.cover_theme') ? theme.accent : (PRESETS.find((p) => p.id === settings.get('appearance.preset'))?.accent ?? null),
@@ -70,43 +74,65 @@
   }
   const base = $derived(nearestPreset(axes))
 
-  // ---- «Показать» ----
-  let heart: HTMLSpanElement | undefined = $state()
+  // One private preview. No transport command, queue mutation or actual like is issued.
+  let preview = $state<HTMLElement>()
+  let heart = $state<HTMLSpanElement>()
   let liked = $state(false)
-  function showLike() {
-    liked = false
-    requestAnimationFrame(() => {
+  let demo = $state<number | null>(null)
+  let flip = $state(false)
+  let generation = 0
+  let timers: ReturnType<typeof setTimeout>[] = []
+  let previewPulse = $state(0)
+  let previewKind = $state<StyleAxes['anim_track']>('classic')
+  let demoLook = $state<StyleAxes['loading']>('color')
+  const alternate = $derived(player.tracks[player.order[player.pos + 1]] ?? player.tracks[player.order[player.pos - 1]])
+  const previewTrack = $derived(flip ? alternate : player.current)
+  const previewCover = $derived(previewTrack?.cover_url ?? null)
+  function clearDemo() {
+    generation++
+    timers.forEach(clearTimeout)
+    timers = []
+    demo = null
+  }
+  onDestroy(clearDemo)
+  type DemoChoice = { [K in 'anim_track' | 'anim_like' | 'loading']: { axis: K; value: StyleAxes[K] } }['anim_track' | 'anim_like' | 'loading']
+  async function demonstrate(choice: DemoChoice) {
+    clearDemo()
+    const ticket = generation
+    if (choice.axis === 'anim_track') {
+      previewKind = choice.value
+      flip = !flip
+      previewPulse++
+      await tick()
+      if (ticket === generation && preview) trackChange(preview, choice.value)
+    } else if (choice.axis === 'anim_like') {
+      liked = false
+      await tick()
+      if (ticket !== generation) return
       liked = true
-      if (heart && !likeFx(heart)) {
+      await tick()
+      if (ticket === generation && heart && !likeFx(heart, choice.value) && !reducedMotion()) {
         heart.classList.remove('like-pop')
         void heart.offsetWidth
         heart.classList.add('like-pop')
       }
-    })
+    } else {
+      demoLook = choice.value
+      demo = 0
+      ;[0.35, 0.6, 0.9, 1, null].forEach((value, i) => timers.push(setTimeout(() => {
+        if (ticket === generation) demo = value
+      }, (i + 1) * 260)))
+    }
   }
-  let demo = $state<number | null>(null)
-  function showLoading() {
-    const steps = [0, 0.35, 0.6, 0.9, 1]
-    steps.forEach((s, i) => setTimeout(() => (demo = s), i * 360))
-    setTimeout(() => (demo = null), steps.length * 360 + 250)
+  function selectDemo(choice: DemoChoice) {
+    setAxis(choice.axis, choice.value)
+    void demonstrate(choice)
   }
-  // Демо смены трека — на своей обложке рядом с кнопкой (окно отъехало за настройками): текущий трек
-  // сменяется на следующий из очереди, а если он последний — на предыдущий; трек один — на «ноту»;
-  // ничего не играет — просто цвет (жёлтый ⇄ розовый). Каждый «Показать» — туда и обратно.
-  let trackDemo = $state<HTMLElement>()
-  let demoFlip = $state(false)
-  const demoCovers = $derived.by<[string | null, string | null] | null>(() => {
-    if (!player.current) return null
-    const at = (i: number) => player.tracks[player.order[i]]?.cover_url ?? null
-    const pos = player.pos
-    const other = pos + 1 < player.order.length ? at(pos + 1) : pos > 0 ? at(pos - 1) : null
-    return [player.current.cover_url ?? null, other]
-  })
-  function showTrack() {
-    replay('now')
-    demoFlip = !demoFlip
-    requestAnimationFrame(() => trackDemo && trackChange(trackDemo))
-  }
+  const descriptions = {
+    classic: 'Мягкое появление', echo: 'Расходящиеся кольца', signal: 'Импульс и волна',
+    edge: 'Свет по контуру', tactile: 'Короткая вспышка', monolith: 'Мягкое свечение',
+    fade: 'Плавное затухание', pop: 'Лёгкий прыжок',
+  } as const
 </script>
 
 {#snippet card(id: string, title: string, a: StyleAxes, own: boolean, hint = '')}
@@ -216,28 +242,30 @@
   onchange={(v) => settings.set('appearance.corner_radius', v)}
 />
 
-<div class="axis">
-  <Choice title={t('Смена трека')} hint={t('Как обложка и заголовок встречают новый трек')} wide fill value={axes.anim_track} options={[...ANIMS, { id: 'fade' as const, label: t('Плавно') }]} onchange={(v) => setAxis('anim_track', v)} />
-  <span class="show-row">
-    <span class="demo-cover track" bind:this={trackDemo}>
-      <span class="demo-frame" data-fx-cover data-fx-frame>
-        {#if demoCovers}
-          <Cover url={demoCovers[demoFlip ? 1 : 0]} size={44} radius="9px" />
-        {:else}
-          <span class="swatch" class:flip={demoFlip}></span>
-        {/if}
+<div class="live-demo">
+  <p class="caption">{t('Предпросмотр анимаций')}</p>
+  <div bind:this={preview} class="preview-stick" data-fx-preview><div class="demo-player" data-fx-frame>
+    <div class="preview-art" data-fx-cover>
+      <Cover url={previewCover} size={48} radius="9px" />
+      <LoadFx url={previewCover} demo={demo} {demoLook} />
+    </div>
+    <div class="preview-text" data-fx-title>
+      <b>{previewTrack?.title ?? (flip ? t('Следующий трек') : t('Sonar Mix'))}</b>
+      <small>{previewTrack?.artist ?? 'Sonar'}</small>
+    </div>
+    <span class="demo-heart" bind:this={heart} class:liked><Icon name="heart" size={18} filled={liked} /></span>
+    <span class="demo-control" aria-hidden="true"><Icon name="play" size={19} filled /></span>
+    <span class="demo-control next" aria-hidden="true"><Icon name="next" size={17} filled /></span>
+    {#key previewPulse}
+      <span class="preview-leds mini-leds" class:signal={previewKind === 'signal' && previewPulse > 0} data-fx-leds aria-hidden="true">
+        {#each [3, 5, 9, 5, 3] as h}<i style:height="{h}px"></i>{/each}
       </span>
-    </span>
-    <button class="show" onclick={showTrack}><Icon name="play" size={12} filled /> {t('Показать')}</button>
-  </span>
-</div>
-<div class="axis">
-  <Choice title={t('Лайк')} hint={t('Что происходит с сердцем, когда ставишь лайк')} wide fill value={axes.anim_like} options={[...ANIMS, { id: 'pop' as const, label: t('Прыжок') }]} onchange={(v) => setAxis('anim_like', v)} />
-  <!-- сердце стоит отдельно, справа от него — место под эффект лайка, чтобы он не ложился на подпись -->
-  <span class="show-row">
-    <span class="demo-heart" bind:this={heart}><Icon name="heart" size={15} filled={liked} /></span>
-    <button class="show" onclick={showLike}><Icon name="play" size={12} filled /> {t('Показать')}</button>
-  </span>
+    {/key}
+  </div></div>
+  <p class="preview-note">{t('Выбери вариант ниже — эффект сразу появится здесь. Музыка не изменится.')}</p>
+  <Choice title={t('Смена трека')} hint={t(descriptions[previewTrackEffect])} wide fill value={previewTrackEffect} options={[...ANIMS, { id: 'fade' as const, label: t('Плавно') }]} onchange={(v) => selectDemo({ axis: 'anim_track', value: v })} />
+  <Choice title={t('Лайк')} hint={t(descriptions[previewLikeEffect])} wide fill value={previewLikeEffect} options={[...ANIMS, { id: 'pop' as const, label: t('Прыжок') }]} onchange={(v) => selectDemo({ axis: 'anim_like', value: v })} />
+  <Choice title={t('Загрузка трека')} hint={t('Пока трек грузится: по настоящему прогрессу')} wide fill value={settings.previewChoice('appearance.loading')} options={[{ id: 'color' as const, label: t('Цвет возвращается') }, { id: 'ring' as const, label: t('Круг') }]} onchange={(v) => selectDemo({ axis: 'loading', value: v })} />
 </div>
 <Choice
   title={t('Выбранный раздел')}
@@ -266,24 +294,6 @@
   ]}
   onchange={(v) => setAxis('progress_look', v)}
 />
-<div class="axis">
-  <Choice
-    title={t('Загрузка трека')}
-    hint={t('Пока трек грузится: по настоящему прогрессу')}
-    wide
-    fill
-    value={axes.loading}
-    options={[
-      { id: 'color' as const, label: t('Цвет возвращается') },
-      { id: 'ring' as const, label: t('Круг') },
-    ]}
-    onchange={(v) => setAxis('loading', v)}
-  />
-  <button class="show" onclick={showLoading}>
-    <span class="demo-cover"><Cover url={null} size={22} radius="6px" /><LoadFx demo={demo} /></span> {t('Показать')}
-  </button>
-</div>
-
 <style>
   .caption {
     margin: 4px 0 10px;
@@ -394,72 +404,27 @@
     outline: none;
     border-color: var(--accent);
   }
-  .axis {
-    position: relative;
+  .live-demo { margin: 18px 0 12px; }
+  .preview-stick { position: sticky; top: 0; z-index: 3; }
+  .demo-player {
+    position: relative; display: flex; align-items: center; gap: 12px;
+    padding: 12px; min-height: 76px; border-radius: var(--radius-l);
+    background: var(--mini-bg, var(--surface-1)); border: 1px solid var(--border);
   }
-  .show {
-    position: absolute;
-    top: 9px;
-    right: 0;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 26px;
-    padding: 0 10px;
-    border-radius: 999px;
-    font-size: calc(12px * var(--fs, 1));
-    font-weight: 600;
-    color: var(--text-2);
-    background: var(--surface-2);
-    transition:
-      color var(--fast) var(--ease),
-      background var(--fast) var(--ease);
-  }
-  .show:hover {
-    color: var(--text);
-    background: var(--surface-3);
-  }
-  .show-row {
-    position: absolute;
-    top: 9px;
-    right: 0;
-    display: inline-flex;
-    align-items: center;
-    gap: 40px;
-  }
-  .show-row .show {
-    position: static;
-  }
-  .demo-heart {
-    display: grid;
-    color: var(--accent);
-  }
-  .demo-frame {
-    display: grid;
-    border-radius: 6px;
-  }
-  .demo-cover {
-    position: relative;
-    display: grid;
-    overflow: hidden;
-    border-radius: 6px;
-  }
-  .demo-cover.track,
-  .demo-cover.track .demo-frame {
-    border-radius: 9px;
-    overflow: visible;
-  }
-  /* ничего не играет — смена трека показана сменой цвета */
-  .swatch {
-    width: 44px;
-    height: 44px;
-    border-radius: 9px;
-    background: oklch(0.85 0.16 95);
-    transition: background-color 0.6s var(--ease);
-  }
-  .swatch.flip {
-    background: oklch(0.72 0.19 350);
-  }
+  .preview-art { position: relative; flex: none; overflow: hidden; border-radius: 9px; }
+  .preview-text { min-width: 0; flex: 1; display: grid; gap: 4px; }
+  .preview-text b, .preview-text small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .preview-text small, .preview-note { color: var(--text-2); font-size: calc(12px * var(--fs, 1)); }
+  .preview-note { margin: 8px 0 4px; }
+  .demo-heart, .demo-control { display: grid; place-items: center; flex: none; color: var(--text-2); }
+  .demo-heart.liked { color: var(--accent); }
+  .demo-control { width: 36px; height: 36px; border-radius: 50%; background: var(--accent); color: var(--accent-ink); }
+  .demo-control.next { width: 24px; background: transparent; color: var(--text); }
+  .preview-leds { position: absolute; bottom: 3px; left: 72px; display: flex; align-items: center; gap: 3px; opacity: 0.65; }
+  .preview-leds i { width: 3px; border-radius: 2px; background: var(--accent); }
+  .preview-leds.signal i { animation: preview-signal 520ms var(--ease) both; }
+  @keyframes preview-signal { from { transform: scaleY(.1); } to { transform: scaleY(1); } }
+  @media (prefers-reduced-motion: reduce) { .preview-leds.signal i { animation: none; } }
   .hint {
     display: block;
     margin-top: -2px;

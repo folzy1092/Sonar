@@ -6,9 +6,11 @@ import XCTest
 final class PlayerTimeRowLayoutTests: XCTestCase {
     @MainActor
     func testProductionLayoutCentersTheButtonOrPlacesItBelowBothTimes() throws {
-        for (width, leadingWidth, trailingWidth, inline) in [
-            (272.0, 23.0, 32.0, true),
-            (272.0, 72.0, 81.0, false),
+        for (width, leadingWidth, trailingWidth, inline, expectedWidth) in [
+            (272.0, 23.0, 32.0, true, 192.0),
+            (272.0, 72.0, 81.0, false, 272.0),
+            (345.0, 25.0, 32.0, true, 265.0),
+            (393.0, 25.0, 32.0, true, 280.0),
         ] {
             let footer = PlayerTimeRowLayout {
                 Marker(id: "elapsed").frame(width: leadingWidth, height: 18)
@@ -33,7 +35,7 @@ final class PlayerTimeRowLayoutTests: XCTestCase {
             let next = try frame("next")
             XCTAssertEqual(next.midX, (left.minX + right.maxX) / 2, accuracy: 1)
             XCTAssertEqual(left.midY, right.midY, accuracy: 1)
-            XCTAssertEqual(next.width, 188, accuracy: 1)
+            XCTAssertEqual(next.width, CGFloat(expectedWidth), accuracy: 1)
             if inline {
                 XCTAssertEqual(left.midY, next.midY, accuracy: 1)
                 XCTAssertGreaterThan(next.minX, left.maxX)
@@ -46,12 +48,12 @@ final class PlayerTimeRowLayoutTests: XCTestCase {
 
     @MainActor
     func testRealNextFooterStaysWithinItsSingleLineTouchRowForLongTrack() {
-        let width: CGFloat = 188
+        let width: CGFloat = 280
         let names = ["Один", String(repeating: "Очень длинное название следующего трека ", count: 8)]
-        for (offset, title) in names.enumerated() {
+        for title in names {
             let footer = PlayerNextFooter(title: title, artist: "Исполнитель", coverURL: nil,
-                                          countdown: offset == 0 ? nil : 9, openQueue: {})
-            // Геометрия именно боевой кнопки, включая обложку, строку и отсчет.
+                                          openQueue: {})
+            // Геометрия именно боевой кнопки, включая обложку, название и исполнителя, без отсчета.
             let host = UIHostingController(rootView: footer)
             let size = host.sizeThatFits(in: CGSize(width: width, height: 300))
             XCTAssertGreaterThan(size.width, 23)

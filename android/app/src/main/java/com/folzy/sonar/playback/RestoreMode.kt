@@ -1,5 +1,7 @@
 package com.folzy.sonar.playback
 
+import com.folzy.sonar.core.share.LocalSettings
+
 import android.content.SharedPreferences
 
 /**
@@ -21,9 +23,10 @@ enum class RestoreMode(val raw: String) {
         /** Значение настройки; нет или мусор — [DEFAULT]. */
         fun of(raw: String?): RestoreMode = entries.firstOrNull { it.raw == raw } ?: DEFAULT
 
-        fun read(prefs: SharedPreferences): RestoreMode = of(prefs.getString(KEY, null))
+        fun read(prefs: SharedPreferences): RestoreMode = of(LocalSettings[KEY] as? String ?: prefs.getString(KEY, null))
 
         fun write(prefs: SharedPreferences, mode: RestoreMode) {
+            LocalSettings.drop(KEY)
             prefs.edit().putString(KEY, mode.raw).apply()
         }
     }

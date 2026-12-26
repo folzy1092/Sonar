@@ -121,7 +121,7 @@ class PlaybackPlanTest {
 
     @Test
     fun reorderKeepsCurrentTrackWhenShuffleTurnsOn() {
-        val (order, pos) = PlaybackPlan.reorder(listOf(0, 1, 2, 3, 4), 2, 5, shuffle = true) { 0.5 }
+        val (order, pos) = PlaybackPlan.reorder(listOf(0, 1, 2, 3, 4), 2, shuffle = true) { 0.5 }
         assertEquals(0, pos)
         assertEquals(2, order[pos])
         assertEquals(listOf(0, 1, 2, 3, 4), order.sorted())
@@ -129,13 +129,13 @@ class PlaybackPlanTest {
 
     @Test
     fun reorderRestoresPlainOrderAndFindsCurrentTrack() {
-        val (order, pos) = PlaybackPlan.reorder(listOf(3, 1, 4, 0, 2), 2, 5, shuffle = false)
+        val (order, pos) = PlaybackPlan.reorder(listOf(3, 1, 4, 0, 2), 2, shuffle = false)
         assertEquals(listOf(0, 1, 2, 3, 4), order)
         assertEquals(4, pos)
     }
 
     @Test
     fun reorderOfEmptyQueueChangesNothing() {
-        assertEquals(emptyList<Int>() to 0, PlaybackPlan.reorder(emptyList(), 0, 0, shuffle = true))
+        assertEquals(emptyList<Int>() to 0, PlaybackPlan.reorder(emptyList(), 0, shuffle = true))
     }
 }

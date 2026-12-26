@@ -15,27 +15,36 @@
 </script>
 
 <script lang="ts">
-  // Карточка сервиса в Настройки → Сервисы: шапка (значок, имя, статус, «Отключить»), вход в один клик
+  // Карточка сервиса в Настройки → Сервисы: шапка (значок, имя, статус, тариф), вход в один клик
   // и ручной ввод ключей — всё из реестра lib/services.ts. Значения полей не уходят ни в ошибки, ни в
   // интерфейс: после успеха поля очищаются, ошибку показываем ту, что вернул Rust.
   import SourceIcon from '../../components/SourceIcon.svelte'
   import { t } from '../../lib/i18n.svelte'
   import { account } from '../../lib/account.svelte'
   import { firstArtists } from '../../lib/first-artists.svelte'
-  import { api, errorText, type ServiceState, type ServiceStatus } from '../../lib/api'
+  import { offline } from '../../lib/offline.svelte'
+  import { serviceErrorText } from '../../lib/service-error'
+  import { api, errorText, type ServiceCheck, type ServiceState, type ServiceStatus } from '../../lib/api'
   import { ICONS } from '../../lib/service-icons'
   import { pop, reducedMotion, xfade, slide } from '../../lib/motion'
   import { toast } from '../../lib/toast.svelte'
+  import { confirm } from '../../lib/confirm.svelte'
   import { LOGIN_NOTES, siteLoginWipeFailed, statusOf, type ServiceInfo } from '../../lib/services'
 
   let {
     info,
     state: current,
+    pending = null,
+    checking = false,
+    check,
     onchange,
     lock = $bindable(FREE_LOCK),
   }: {
     info: ServiceInfo
     state: ServiceState | ServiceStatus | null
+    pending?: string | null
+    checking?: boolean
+    check?: ServiceCheck
     /** Новый статус после входа, ключей или отключения (родитель кладёт его к себе, как раньше). */
     onchange: (next: ServiceStatus) => void
     lock?: ServiceLock
@@ -49,18 +58,25 @@
   let err = $state<string | null>(null)
   /** Ручной ввод ключей раскрыт. */
   let manual = $state(false)
+  let manage = $state(false)
+  let busy = $state(false)
+  const disabled = $derived(offline.on || !!pending || busy || lock.waiting !== null || lock.busy !== null)
 
   const isConnected = $derived(!!current?.connected)
   const accountName = $derived(current ? ('account_name' in current ? current.account_name : current.name) : null)
-  const premium = $derived(current?.premium === true)
+  const needsLogin = $derived(isConnected && current?.reauth_required === true)
+  const plan = $derived(!isConnected || needsLogin || current?.premium == null ? null
+    : info.id === 'ym' ? (current.premium ? t('Яндекс Плюс') : t('Без Плюса'))
+    : current.premium ? t('Премиум') : t('Без Premium'))
   const statusText = $derived(
-    isConnected ? (accountName ? t(info.status.connectedAs, { name: accountName }) : t(info.status.connected)) : t(info.status.disconnected),
+    pending ?? (needsLogin ? accountName : isConnected ? (accountName ? t(info.status.connectedAs, { name: accountName }) : t(info.status.connected)) : t(info.status.disconnected)),
   )
   const relogin = $derived(info.reloginLabel !== null && (info.reloginWhen === 'named' ? !!accountName : isConnected))
+  const prominentLogin = $derived(!isConnected || !relogin || needsLogin)
   const canLogin = $derived(info.caps.login && info.loginLabel !== null)
   const canKey = $derived(info.caps.key && info.keyFields.length > 0)
   const loginText = $derived(
-    lock.waiting === info.id ? t(info.loginBusyLabel ?? '') : relogin ? t(info.reloginLabel ?? '') : t(info.loginLabel ?? ''),
+    lock.waiting === info.id ? t(info.loginBusyLabel ?? '') : relogin || needsLogin ? t(info.reloginLabel ?? '') : t(info.loginLabel ?? ''),
   )
   const submitText = $derived(
     lock.busy === info.id ? t('Проверяю…') : isConnected && info.keyReplaceLabel ? t(info.keyReplaceLabel) : t('Подключить'),
@@ -86,11 +102,29 @@
     }
   }
 
+  async function reopenLogin() {
+    const loginCode = code
+    if (!loginCode || offline.on) return
+    try {
+      await api.openUrl(loginCode.url)
+    } catch {
+      if (code === loginCode) toast.show(offline.on ? t('Недоступно в офлайне') : t('Не получилось открыть ссылку'))
+    }
+  }
+
   function cancelLogin() {
     void api.cancelLogin().catch(() => {})
   }
 
+  function closeControls() {
+    manage = false
+    manual = false
+    values = blankValues()
+    err = null
+  }
+
   async function login() {
+    if (disabled) return
     lock = { ...lock, waiting: info.id }
     err = null
     const change = firstArtists.beginServiceChange(account.user?.id ?? null, info.id)
@@ -98,6 +132,7 @@
       const next = await api.loginService(info.key)
       if (next.connected) firstArtists.serviceEvent(change, true)
       onchange(next)
+      closeControls()
     } catch (e) {
       err = errorText(e)
     } finally {
@@ -108,6 +143,7 @@
 
   async function connectKey(e: SubmitEvent) {
     e.preventDefault()
+    if (disabled || !manual || missingRequired) return
     lock = { ...lock, busy: info.id }
     err = null
     const change = firstArtists.beginServiceChange(account.user?.id ?? null, info.id)
@@ -116,7 +152,7 @@
       // An anonymous SoundCloud client ID alone is not a successful sign-in.
       if (next.connected) firstArtists.serviceEvent(change, info.id !== 'sc' || Boolean(values.oauth_token?.trim()))
       onchange(next)
-      values = blankValues()
+      closeControls()
     } catch (e2) {
       err = errorText(e2)
     } finally {
@@ -125,9 +161,6 @@
     }
   }
 
-  /** Идёт «Отключить» или «Другой аккаунт»: ключи и вход на сайте ещё стираются, вторую операцию не начинаем. */
-  let busy = $state(false)
-
   /** Отключить и стереть вход на сайте сервиса. `true` — всё стёрто; ошибка — тост с причиной (что именно упало — по статусу). */
   async function wipe(): Promise<boolean> {
     const change = firstArtists.beginServiceChange(account.user?.id ?? null, info.id)
@@ -135,6 +168,7 @@
       await api.disconnectService(info.key)
       firstArtists.serviceEvent(change, false)
       onchange(DISCONNECTED)
+      closeControls()
       return true
     } catch (e) {
       // ключи могли уже стереться, а вход на сайте — нет: показываем то, что есть на самом деле
@@ -142,6 +176,7 @@
       if (real) {
         if (!real.connected) firstArtists.serviceEvent(change, false)
         onchange(real)
+        if (!real.connected) closeControls()
       }
       const reason = errorText(e)
       toast.show(siteLoginWipeFailed(real)
@@ -154,7 +189,9 @@
   }
 
   async function disconnect() {
-    if (busy) return
+    if (disabled || !isConnected) return
+    if (!await confirm.ask({ title: `${t('Отключить')}: ${t(info.name)}?`, yes: t('Отключить'), no: t('Отмена'), danger: true })) return
+    if (disabled || !isConnected) return
     busy = true
     try {
       await wipe()
@@ -165,7 +202,9 @@
 
   /** Другой аккаунт: отключить, стереть вход на сайте и сразу открыть окно входа на чистой странице. */
   async function otherAccount() {
-    if (busy) return
+    if (disabled || !isConnected) return
+    if (!await confirm.ask({ title: `${t('Другой аккаунт')}: ${t(info.name)}?`, yes: t('Другой аккаунт'), no: t('Отмена') })) return
+    if (disabled || !isConnected) return
     busy = true
     let cleared = false
     try {
@@ -177,42 +216,77 @@
   }
 </script>
 
-<section class="svc">
+<section class="svc" aria-label={t(info.name)}>
   <header>
     <span class="logo {info.id}"><SourceIcon service={info.id} size={iconSize} plain /></span>
     <div>
-      <h2>
-        {t(info.name)}
-        {#if premium}<span class="pill" transition:pop>{t('Премиум')}</span>{/if}
-      </h2>
-      <p>{statusText}</p>
+      <div class="identity">
+        <h2>{t(info.name)}</h2>
+        {#if plan}<span class="pill" transition:pop>{plan}</span>{/if}
+      </div>
+      {#if statusText}<p>{statusText}</p>{/if}
+      {#if needsLogin}<p role="status">{t('Нужно войти заново')}</p>{/if}
     </div>
-    {#if isConnected}
-      {#if canLogin}
-        <button class="ghost" disabled={busy || lock.waiting !== null} onclick={otherAccount}>{t('Другой аккаунт')}</button>
-      {/if}
-      <button class="ghost" disabled={busy} onclick={disconnect}>{t('Отключить')}</button>
-    {/if}
   </header>
 
-  {#if canLogin || canKey}
-    <div class="one">
-      {#if canLogin}
-        <button class="primary big" disabled={lock.waiting !== null} onclick={login}>{loginText}</button>
+  {#if checking}
+    <p class="result" role="status">{t('Проверяю…')}</p>
+  {:else if check && isConnected}
+    {@const sec = (check.ms / 1000).toFixed(1)}
+    <p class="result" role="status">
+      {#if check.ok}
+        {#if !info.caps.stream}
+          {t('Поиск работает. Sonar ищет звук в других сервисах · {sec} с', { sec })}
+        {:else if check.stream === true}
+          {t('Поиск работает. Ссылка на поток получена · {sec} с', { sec })}
+        {:else}
+          {t('Поиск работает. Поток не проверяли · {sec} с', { sec })}
+        {/if}
+      {:else}
+        {@const error = check.error ? serviceErrorText(check.error, 'list') : t('Не удалось проверить')}
+        {check.stream === false ? t('Поиск работает, поток не открылся: {error}', { error }) : error}
+        {#if check.cert}
+          {t('Ошибка сертификата. Проверь VPN или антивирус: они могут подменять сертификаты')}
+        {/if}
       {/if}
-      {#if canKey}
-        <button class="toggle" class:on={manual} onclick={() => (manual = !manual)}>{t('Вручную')}</button>
+    </p>
+  {/if}
+  {#if !pending && (canLogin || canKey || isConnected)}
+    <div class="actions">
+      <div class="one" class:single={isConnected && !prominentLogin}>
+        {#if canLogin && prominentLogin}
+          <button class="primary" {disabled} onclick={login}>{loginText}</button>
+        {/if}
+        {#if isConnected}
+          <button class="ghost" class:on={manage} aria-expanded={manage} {disabled} onclick={() => manage ? closeControls() : manage = true}>{t('Управлять')}</button>
+        {:else if canKey}
+          <button class="ghost" class:on={manual} aria-expanded={manual} {disabled} onclick={() => (manual = !manual)}>{t('Вручную')}</button>
+        {/if}
+      </div>
+      {#if isConnected && manage}
+        <div class="one">
+          {#if canLogin && !prominentLogin}
+            <button class="ghost" {disabled} onclick={login}>{loginText}</button>
+          {/if}
+          {#if canKey}
+            <button class="ghost" class:on={manual} aria-expanded={manual} {disabled} onclick={() => (manual = !manual)}>{t('Вручную')}</button>
+          {/if}
+          {#if canLogin}
+            <button class="ghost" {disabled} onclick={otherAccount}>{t('Другой аккаунт')}</button>
+          {/if}
+          <button class="ghost" {disabled} onclick={disconnect}>{t('Отключить')}</button>
+        </div>
       {/if}
     </div>
   {/if}
-  {#if loginNote && !isConnected}<p class="note">{t(loginNote)}</p>{/if}
+  {#if loginNote && !pending && !isConnected}<p class="note">{t(loginNote)}</p>{/if}
   {#if code}
     <!-- вход в браузере по умолчанию: код вводится на странице сервиса, токен Sonar заберёт сам -->
     <div class="device" transition:reveal={{ duration: 220 }}>
       <p>{t('В браузере открылась страница Яндекса. Войди и введи код:')}</p>
       <button class="code" title={t('Скопировать код')} onclick={copyCode}>{code.code}</button>
       <div class="device-actions">
-        <button class="ghost" onclick={() => code && api.openUrl(code.url)}>{t('Открыть страницу снова')}</button>
+        <button class="ghost" disabled={offline.on} onclick={reopenLogin}>{t('Открыть страницу снова')}</button>
         <button class="ghost" onclick={cancelLogin}>{t('Отмена')}</button>
       </div>
     </div>
@@ -238,41 +312,50 @@
           <p class="hint">{#each info.keyHint as part, i (i)}{#if 'code' in part}<code>{part.code}</code>{:else if 'text' in part}{t(part.text)}{:else}{part.raw}{/if}{/each}</p>
         {/if}
         {#if err}<p class="error">{err}</p>{/if}
-        <button class="primary" disabled={lock.busy !== null || missingRequired}>{submitText}</button>
+        <button class="primary" disabled={disabled || missingRequired}>{submitText}</button>
       </form>
     </div>
   {/if}
 </section>
 
 <style>
+  .actions {
+    margin-top: auto;
+    padding-top: 16px;
+  }
+  .single {
+    justify-items: start;
+  }
+  .one + .one {
+    margin-top: 8px;
+  }
   .one {
-    display: flex;
-    align-items: center;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: stretch;
     gap: 8px;
-    margin-top: 16px;
   }
-  .primary.big {
-    height: 40px;
-    padding: 0 20px;
-  }
-  .toggle {
-    height: 40px;
-    padding: 0 14px;
-    border-radius: 12px;
+  .one > button {
+    min-height: 36px;
+    height: auto;
+    padding: 7px 10px;
+    text-align: center;
     font-size: calc(13px * var(--fs, 1));
     font-weight: 600;
-    color: var(--text-3);
-    transition:
-      color var(--fast) var(--ease),
-      background var(--fast) var(--ease);
+    overflow-wrap: anywhere;
   }
-  .toggle:hover,
-  .toggle.on {
+  .ghost.on {
     color: var(--text);
     background: var(--hover);
   }
+  .ghost:disabled {
+    opacity: .5;
+    cursor: default;
+  }
   /* ширину задаёт сетка карточек в Services.svelte (1–2 колонки по ширине панели) */
   .svc {
+    display: flex;
+    flex-direction: column;
     min-width: 0;
     padding: 18px 20px 20px;
     border-radius: var(--radius-l);
@@ -293,13 +376,20 @@
     flex: 1;
     min-width: 0;
   }
+  .identity {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
   h2 {
+    overflow-wrap: anywhere;
     font-size: calc(17px * var(--fs, 1));
     font-weight: 700;
   }
   .pill {
     display: inline-block;
-    margin-left: 8px;
+    overflow-wrap: anywhere;
     padding: 2px 8px;
     border-radius: 999px;
     background: var(--surface-3);
@@ -308,14 +398,21 @@
     font-weight: 700;
     vertical-align: middle;
   }
-  header p {
+  header p,
+  .result {
     margin: 2px 0 0;
     font-size: calc(13px * var(--fs, 1));
-    color: var(--text-3);
+    color: var(--text-2);
+    overflow-wrap: anywhere;
+  }
+  .result {
+    margin-top: 10px;
+    font-variant-numeric: tabular-nums;
   }
   .logo {
     display: grid;
     place-items: center;
+    flex: none;
     width: 40px;
     height: 40px;
     border-radius: var(--radius-m);
@@ -401,7 +498,7 @@
     border: 1px solid var(--border-strong);
     color: var(--text-2);
   }
-  .ghost:hover {
+  .ghost:hover:not(:disabled) {
     color: var(--text);
     background: var(--hover);
   }

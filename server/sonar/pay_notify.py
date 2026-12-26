@@ -18,9 +18,9 @@ import logging
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
 
 from . import payments, subs
+from .platega_observation import ReceiptFields, _safe_amount, _safe_currency, _safe_topup_amount
 from .db import now_ms, tx
 
 log = logging.getLogger("sonar.pay_notify")
@@ -252,9 +252,13 @@ _PROVIDER_STATUS = frozenset({"PENDING", "CONFIRMED", "CANCELED", "FAILED", "EXP
                               "REFUNDED", "DISPUTED", "PARTIALLY_REFUNDED"})
 _TECHNICAL = {
     "create_failed": "касса не создала платёж",
+    "late_confirmation": "касса подтвердила оплату закрытого заказа; зачисления нет, проверь вручную",
+    "attach_conflict": "не удалось привязать ответ кассы к ожидающему заказу; ссылка не выдана",
     "provider_unavailable": "не удалось сверить платёж с кассой",
     "identity_mismatch": "касса не подтвердила привязку транзакции к заказу",
     "method_unverified": "касса не подтвердила способ оплаты СБП",
+    "dispute_needs_review": "по спорному заказу касса снова вернула CONFIRMED; проверь решение по спору в кабинете. Повторной выдачи нет",
+    "quote_unverified": "касса не подтвердила сумму к оплате до выдачи ссылки; ссылка не выдана",
     "status_unverified": "касса пока не подтвердила заявленный статус",
     "provider_status_unknown": "касса вернула неизвестный статус",
     "callback_auth": "заголовки кассы не подтвердились",
@@ -265,22 +269,6 @@ _TECHNICAL = {
     "mismatch": "расхождение: сумма, валюта или аккаунт не сошлись; зачисления нет",
     "provider_failed": "касса сообщила о сбое платежа",
 }
-
-
-def _safe_amount(value) -> str:
-    if type(value) not in (str, int, float, Decimal):
-        return "—"
-    text = str(value)
-    if not re.fullmatch(r"[0-9]{1,12}(?:[.][0-9]{1,8})?", text):
-        return "—"
-    try:
-        return format(Decimal(text), "f")
-    except InvalidOperation:
-        return "—"
-
-
-def _safe_currency(value) -> str:
-    return value.upper() if type(value) is str and value.upper() in {"RUB", "USD", "EUR", "BYN", "KZT", "USDT"} else "—"
 
 
 def provider_error(err: BaseException) -> str:
@@ -299,8 +287,10 @@ def provider_error(err: BaseException) -> str:
 def payment_logged(order: payments.Order, stage: str, outcome: str, *, data=None) -> str:
     details = data.get("paymentDetails") if isinstance(data, dict) else None
     details = details if isinstance(details, dict) else {}
-    actual = f"{_safe_amount(details.get('amount'))} {_safe_currency(details.get('currency'))}"
-    kind = "test_topup" if order.plan == payments.TEST_TOPUP_PLAN else "subscription"
+    test = order.plan == payments.TEST_TOPUP_PLAN
+    display = _safe_topup_amount if test else _safe_amount
+    actual = f"{display(details.get('amount'))} {_safe_currency(details.get('currency'))}"
+    kind = "test_topup" if test else "subscription"
     status = data.get("status") if isinstance(data, dict) else None
     status = status.upper() if type(status) is str and status.upper() in _PROVIDER_STATUS else "—"
     log.log(logging.WARNING if outcome in _TECHNICAL else logging.INFO,
@@ -309,19 +299,38 @@ def payment_logged(order: payments.Order, stage: str, outcome: str, *, data=None
     return actual
 
 
-def _technical_text(order: payments.Order, outcome: str, actual: str) -> str:
+def receipt_logged(order: payments.Order, source: str, receipt: ReceiptFields) -> None:
+    """Наблюдение источника, не решение о деньгах. Только после установления привязки."""
+    log.info("payment kind=test_topup order=%s receipt_source=%s observed_at_ms=%s nominal=%s %s "
+             "amount=%s amount_type=%s currency=%s commission=%s commission_type=%s",
+             order.id[-8:], source, now_ms(), _safe_topup_amount(order.amount), _safe_currency(order.currency),
+             receipt.amount, receipt.amount_type, receipt.currency, receipt.commission, receipt.commission_type)
+
+
+def _technical_text(order: payments.Order, outcome: str, actual: str, quote=None) -> str:
     suffix = f"; ожидалось {order.amount} RUB, по сверке кассы {actual}" if outcome == "mismatch" else ""
+    if quote and quote["buyer_percent"] and outcome == "mismatch":
+        rub, kop = divmod(quote["charge_minor"], 100)
+        suffix = (f"; номинал {quote['principal_rub']} RUB, ожидалось к оплате {rub}.{kop:02} RUB, "
+                  f"по сверке кассы {actual}")
     return _group_order_text(order, _TECHNICAL[outcome] + suffix)
 
 
 async def payment_event(st, order: payments.Order, stage: str, outcome: str, *, data=None) -> bool:
     actual = payment_logged(order, stage, outcome, data=data)
     test = order.plan == payments.TEST_TOPUP_PLAN
+    quote = payments.quote_for(st.con, order.id)
+    if quote and quote["buyer_percent"] and stage in ("callback","poll"):
+        details = data.get("paymentDetails") if isinstance(data, dict) else None
+        if isinstance(details, dict):
+            actual = f"{_safe_topup_amount(details.get('amount'))} {_safe_currency(details.get('currency'))}"
+        log.info("payment order=%s nominal_rub=%s expected_payer_minor=%s observed=%s outcome=%s",
+                 order.id[-8:], quote["principal_rub"], quote["charge_minor"], actual, outcome)
     if outcome in _TECHNICAL:
         # Долговечен только факт уже зафиксированного расхождения. Временный сбой не должен
         # прийти в группу после того, как касса подтвердила платёж.
-        historical = outcome == "mismatch"
-        return await _send(st, f"technical:{order.id}:{outcome}", _technical_text(order, outcome, actual),
+        historical = outcome in ("mismatch", "late_confirmation")
+        return await _send(st, f"technical:{order.id}:{outcome}", _technical_text(order, outcome, actual, quote),
                            None if historical else ERROR_EVERY_MS, durable=historical)
     if test and outcome in ("paid", "refunded", "chargeback", "disputed", "partial_review", "canceled"):
         words = {"paid": "подтверждено, баланс пополнен", "refunded": "касса подтвердила возврат",

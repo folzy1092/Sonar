@@ -93,16 +93,6 @@
   options={[12, 14, 16, 18, 20].map((n) => ({ id: n, label: String(n), sub: n === 16 ? t('Авто') : undefined }))}
   onchange={(v) => settings.set('appearance.font_size', v)}
 />
-<Choice
-  title={t('Жирность шрифта')}
-  hint={t('Плотность начертания обычного текста')}
-  wide
-  fill
-  value={settings.get('appearance.font_weight')}
-  options={[{ id: 'auto' as const, label: t('Авто') }, ...(['400', '500', '600', '700'] as const).map((n) => ({ id: n, label: n }))]}
-  onchange={(v) => settings.set('appearance.font_weight', v)}
-/>
-
 <style>
   .block {
     display: flex;

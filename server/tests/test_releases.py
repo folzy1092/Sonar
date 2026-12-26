@@ -97,6 +97,17 @@ def test_versions_android_only_with_current_build():
     assert "Android: скачай APK" in with_android.html and "Android: <b>0.1.0</b> (14)" in with_android.html
 
 
+
+def test_custom_android_link_does_not_bypass_release_gate():
+    custom = "https://downloads.example.test/Sonar.apk"
+    s = Settings(download_url_android=custom)
+    build = Build(id=1, platform="android", channel="release", tag="android-build-14", version="0.1.0", build=14,
+                  notes={}, signature=None, file="Sonar.apk", size=1, sha256="test", published_at=0,
+                  published_by="test", revoked=False)
+    assert all(button.url != custom for row in S.versions(s).kb for button in row)
+    assert S.versions(s, {"android": build}).kb[0][2].url == custom
+
+
 def test_android_is_a_release_platform(rels):
     s = Settings()
     apk = "https://github.com/folzy1092/Sonar/releases/download/android-build-300/Sonar.apk"

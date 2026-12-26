@@ -10,7 +10,7 @@
   import SearchResults from '../components/settings/SearchResults.svelte'
   import { SUB_LEADS, type CatalogEntry } from '../lib/settings-catalog'
   import { jumpToSetting } from '../lib/settings-jump'
-  import { SHUTTER_MS, isShutter, openMode, springEasing, veilClip, type Box } from '../lib/settings-open'
+  import { SHUTTER_MS, isShutter, openMode, placeTabs, springEasing, type Box } from '../lib/settings-open'
   import { settings } from '../lib/settings.svelte'
   import Icon from '../components/Icon.svelte'
   import Services from './settings/Services.svelte'
@@ -36,6 +36,7 @@
   import Overlay from './settings/Overlay.svelte'
   import Taste from './settings/Taste.svelte'
   import CommunityEq from './settings/CommunityEq.svelte'
+  import CommunityHome from './settings/CommunityHome.svelte'
   import { NAV, navSub, settingsPanel, type SettingsTab } from './settings-section.svelte'
   import { profileInitial } from '../lib/public-profile'
   import { amDev } from '../lib/my-subscription.svelte'
@@ -69,6 +70,44 @@
   const searching = $derived(query.trim().length > 0)
   let pageTitle = $state<HTMLHeadingElement>()
 
+  let panelEl = $state<HTMLElement>()
+  let opener: HTMLElement | null = null
+  let focusEpoch = 0
+  let wasOpen = false
+
+  $effect.pre(() => {
+    const open = settingsPanel.open
+    if (open === wasOpen) return
+    wasOpen = open
+    const epoch = ++focusEpoch
+    const active = document.activeElement
+    if (open) {
+      // Read before the renderer makes .shell inert. An external dialog is
+      // not a settings opener and should keep its own focus.
+      opener = active instanceof HTMLElement && !!active.closest('.shell') ? active : null
+      const external = active instanceof HTMLElement && active !== document.body && !opener
+      void tick().then(() => {
+        if (epoch !== focusEpoch || !settingsPanel.open || external) return
+        const current = document.activeElement
+        if (current instanceof HTMLElement && current !== document.body &&
+            !current.closest('.shell') && !panelEl?.contains(current)) return
+        if (!panelEl?.contains(current)) (pageTitle ?? panelEl)?.focus({ preventScroll: true })
+      })
+    } else {
+      const restore = opener
+      opener = null
+      const hadPanelFocus = !active || active === document.body || panelEl?.contains(active) || !!active.closest('.veil')
+      void tick().then(() => {
+        if (epoch !== focusEpoch || settingsPanel.open || !hadPanelFocus) return
+        const current = document.activeElement
+        if (current && current !== document.body && !panelEl?.contains(current) && !current.closest('.veil')) return
+        const target = restore?.isConnected && !restore.closest('[inert]') ? restore
+          : document.querySelector<HTMLElement>('.shell [data-onboard-tip~="settings"]')
+        target?.focus({ preventScroll: true })
+      })
+    }
+  })
+
   $effect(() => {
     const jump = settingsPanel.eqJump
     if (!jump) return
@@ -84,28 +123,42 @@
     scroller?.scrollTo({ top: 0 })
   })
 
+  // На вложенной странице фокус остаётся в текущем разделе, а не теряется после размонтирования плитки.
+  $effect(() => {
+    const current = sub
+    if (!settingsPanel.open || (current !== 'community-home' && current !== 'community-eq')) return
+    void tick().then(() => {
+      if (settingsPanel.open && sub === current && !searching) pageTitle?.focus()
+    })
+  })
+
   /** Пункт из поиска: открыть его раздел, дождаться страницы и докрутить до самой настройки. */
   async function pick(entry: CatalogEntry) {
     query = ''
     settingsPanel.show(entry.tab, entry.sub)
     await tick()
+    if (entry.key === 'appearance.cover_strength' || entry.key === 'appearance.tint') {
+      scroller?.querySelector<HTMLButtonElement>('.theme-more[aria-expanded="false"]')?.click()
+      await tick()
+    }
     requestAnimationFrame(() => scroller && void jumpToSetting(scroller, t(entry.title)))
   }
 
-  // Шторка: вкладки окна сверху или снизу (плавающие — как слева)
-  // сторона — по тому, где вкладки на деле («Вкладки в заголовке» — всегда сверху, позиция им не указ)
+  // Единая шторка сверху вниз, отдельно от положения вкладок.
   const mode = $derived(openMode(settings.get('tabs.position'), settings.get('tabs.style')))
   const shutter = $derived(isShutter(mode))
   const easing = springEasing()
-  /** Где панель вкладок окна: шторка выходит из-под неё, вуаль её не затемняет. */
+  /** Горизонтальные вкладки остаются видны за вуалью; клик по ним закрывает настройки. */
   let rail = $state<Box | null>(null)
 
   $effect(() => {
     settingsPanel.open
     void mode
+    settings.get('tabs.position')
+    settings.get('tabs.style')
     if (!shutter) return
     const el = document.querySelector<HTMLElement>('.shell .rail')
-    if (!el) return
+    if (!el) { rail = null; return }
     const measure = () => {
       const r = el.getBoundingClientRect()
       rail = { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
@@ -121,7 +174,7 @@
     }
   })
 
-  const edgeTop = $derived(rail && mode === 'top' ? rail.bottom : 0)
+  const edgeTop = $derived(rail && placeTabs(settings.get('tabs.position'), settings.get('tabs.style')) === 'top' ? rail.bottom : 0)
   const edgeBottom = $derived(rail && mode === 'bottom' ? window.innerHeight - rail.top : 0)
 </script>
 
@@ -132,17 +185,17 @@
     class:open={settingsPanel.open}
     tabindex="-1"
     aria-label={t('Закрыть настройки')}
-    style:clip-path={veilClip(rail)}
     onclick={() => settingsPanel.close()}
   ></button>
 {/if}
 
 <aside
+  bind:this={panelEl}
+  tabindex="-1"
   class="panel"
   class:open={settingsPanel.open}
   class:shutter
-  class:from-top={shutter && mode === 'top'}
-  class:from-bottom={shutter && mode === 'bottom'}
+  class:from-top={shutter}
   style:--edge-top="{edgeTop}px"
   style:--edge-bottom="{edgeBottom}px"
   style:--shutter-t="{SHUTTER_MS}ms"
@@ -192,7 +245,7 @@
               {#if info}
                 <button
                   class="item"
-                  class:on={!searching && settingsPanel.tab === it.tab && sub === it.sub}
+                  class:on={!searching && settingsPanel.tab === it.tab && (sub === it.sub || (it.sub === 'community-home' && sub === 'community-eq'))}
                   class:off={info.soon || info.lock}
                   disabled={info.soon || info.lock}
                   title={info.soon ? t('{label}: скоро', { label: t(info.title) }) : t(info.title)}
@@ -244,6 +297,8 @@
               <Overlay />
             {:else if sub === 'audio'}
               <Audio />
+            {:else if sub === 'community-home'}
+              <CommunityHome />
             {:else if sub === 'community-eq'}
               <CommunityEq />
             {:else if sub === 'taste'}
@@ -300,8 +355,7 @@
   .panel.open {
     transform: none;
   }
-  /* Шторка (вкладки окна сверху или снизу): панель во всю ширину с полями выходит из-под панели
-     вкладок — сверху вниз или снизу вверх, пружиной ~350 мс. Окно не двигается, лежит под вуалью. */
+  /* Шторка во всю ширину: сверху вниз, пружиной ~350 мс. Основное окно за единой вуалью. */
   .panel.shutter {
     --shutter-r: var(--radius-xl);
     z-index: 40;
@@ -326,10 +380,6 @@
   .panel.from-top:not(.open) {
     clip-path: inset(0 0 100% 0 round var(--shutter-r));
     transform: translateY(-16px);
-  }
-  .panel.from-bottom:not(.open) {
-    clip-path: inset(100% 0 0 0 round var(--shutter-r));
-    transform: translateY(16px);
   }
   /* «Меньше движения» — шторка только проявляется, без сдвига и раскрытия */
   @media (prefers-reduced-motion: reduce) {
@@ -364,13 +414,13 @@
     pointer-events: auto;
   }
   /* панель вкладок справа — настройки зеркально выезжают справа (App.svelte, :root.side-right) */
-  :global(:root.side-right) .panel {
+  :global(:root.side-right) .panel:not(.shutter) {
     inset: 0 0 0 auto;
     border-right: 0;
     border-left: 1px solid var(--border);
     transform: translateX(100%);
   }
-  :global(:root.side-right) .panel.open {
+  :global(:root.side-right) .panel.open:not(.shutter) {
     transform: none;
   }
   .layout {
@@ -557,6 +607,9 @@
     font-weight: 800;
     letter-spacing: -0.02em;
   }
+  /* Заголовок вложенной страницы получает фокус программно для читателя экрана, но не является контролом. */
+  /* The heading is a programmatic focus target, not an interactive control. */
+  .title[tabindex="-1"]:focus { outline: none; }
   /* узкая панель — меню одними значками */
   @container (max-width: 640px) {
     .layout {

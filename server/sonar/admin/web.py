@@ -31,7 +31,7 @@ from .. import bans, build_access, build_pauses, builds, builds_view, lyrics, st
 from ..db import now_ms
 from ..events import tz
 from ..web_sessions import COOKIE as SITE_COOKIE
-from . import alarm, charts, dashboard, kassa, payments, prefs, user_io, users
+from . import alarm, charts, dashboard, kassa, payments, prefs, promo_admin, user_io, users
 from .auth import PASSWORD_MIN, AdminAuth, AuthError, Session
 
 log = logging.getLogger("sonar.admin")
@@ -62,6 +62,15 @@ MESSAGES = {
     "bad_days": "Срок — от 1 до 3660 дней", "bad_amount": "Сумма не может быть меньше нуля",
     "banned": "Пользователь заблокирован, все его сессии закрыты", "unbanned": "Блокировка снята",
     "login_set": "Логин изменён", "sub_granted": "Подписка выдана", "saved": "Сохранено",
+    "promo_review_closed": "Сверка закрыта без выдачи и без возврата средств",
+    "promo_link_pending": "Касса подтвердила привязку, заказ ожидает оплаты",
+    "promo_link_paid": "Касса подтвердила оплату, заказ обработан по обычным правилам",
+    "promo_link_mismatch": "Заказ требует отдельной сверки",
+    "promo_link_noop": "Касса не подтвердила точное соответствие или изменений нет; заказ не изменен",
+    "promo_link_canceled": "Касса подтвердила отмену заказа",
+    "promo_link_disputed": "По данным кассы открыт спор", "promo_link_refunded": "Касса подтвердила возврат",
+    "promo_link_chargeback": "Касса подтвердила чарджбек", "promo_link_partial_review": "Требуется сверка возврата",
+    "promo_link_unknown": "Проверь текущее состояние заказа",
     "sub_repeat": "Это действие уже выполнено. Повторно подписка не менялась",
     "sub_form": "Форма устарела. Обнови карточку и попробуй снова",
     "sub_busy": "База занята. Изменения не внесены, попробуй ещё раз",
@@ -106,7 +115,7 @@ MESSAGES = {
     "self": "Себя не блокируем", "admin_login_taken": "Такой логин уже занят другим входом в админку",
     "pay_no_order": "Такого заказа нет", "pay_off": "Оплата не подключена: ключей Platega на сервере нет, спросить кассу нечем",
     "pay_no_provider": "У заказа нет номера платежа в кассе, сверять нечего",
-    "pay_out_topup_paid": "Касса подтвердила оплату: на баланс зачислено 10 ₽",
+    "pay_out_topup_paid": "Касса подтвердила оплату: на баланс зачислена сумма заказа",
     "pay_out_topup_mismatch": "Расхождение при сверке пополнения: деньги не зачислены. Проверь сумму и валюту в кассе; не оплачивай повторно.",
     "pay_out_topup_refunded": "Возврат подтвержден: пополнение отменено",
     "pay_out_topup_chargeback": "Касса подтвердила чарджбек: пополнение отменено",
@@ -120,6 +129,9 @@ MESSAGES = {
     "pay_need_reason": "Причина обязательна: впиши, почему зачитываешь вручную", "pay_reason_long": "Причина длиннее 300 знаков",
     "pay_already": "Заказ уже оплачен: второй раз не зачитываю", "pay_not_creditable": "Из этого статуса вручную не зачесть",
     "pay_no_user": "Аккаунт покупателя удалён: зачесть некому", "pay_credited": "Заказ зачтён вручную, подписка выдана",
+    "pay_test_need_reason": "Укажите результат сверки с кассой",
+    "pay_test_not_reviewable": "Закрыть так можно только незачисленное тестовое пополнение с расхождением",
+    "pay_test_reviewed": "Сверка закрыта без зачисления. Новый тест доступен в профиле",
     "pay_not_closable": "Закрыть можно только заказ, который ждёт оплаты", "pay_closed": "Заказ закрыт как неудачный",
     "pay_not_refundable": "Вернуть можно только оплаченный заказ", "pay_refund_sent": "Касса приняла возврат. Подписка снимется, когда касса подтвердит его колбэком (или нажми «Сверить сейчас»)",
     "pay_refund_running": "Возврат по этому платежу у кассы уже выполняется: второй раз не запускал",
@@ -143,6 +155,7 @@ ACTIONS = {"login": "Вход в админку", "password": "Смена пар
            "reset_admin_password": "Сброс пароля админки из бота", "ban_expired": "Срок бана вышел",
            "report_block": "Закрыты обращения", "report_unblock": "Открыты обращения", "update_site": "Обновление сайта", "update_server": "Обновление сервера", "restart_server": "Перезапуск сервера", "restart_bot": "Перезапуск бота", "restart_api": "Перезапуск API",
            "grant_staff": "Выданы права", "revoke_staff": "Забраны права",
+           "pay_test_review": "Тестовое пополнение сверено без зачисления",
            "pay_reconcile": "Оплата: сверка с кассой", "pay_credit": "Оплата: зачтено вручную", "pay_close": "Оплата: закрыт как неудачный",
            "pay_refund": "Оплата: возврат отправлен в кассу", "pay_refund_refused": "Оплата: касса отказала в возврате",
            "balance_adjust": "Баланс: корректировка вручную",
@@ -175,7 +188,7 @@ def _fmt_day(day: str) -> str:
     return date.fromisoformat(day).strftime("%d.%m.%Y")
 
 
-templates.env.filters.update(num=_fmt_num, dt=_fmt_dt, day=_fmt_day)
+templates.env.filters.update(num=_fmt_num, dt=_fmt_dt, day=_fmt_day, promo_utc=promo_admin.utc_display)
 templates.env.globals.update(ADMIN_CSS=ADMIN_CSS, SERVICE_NAMES=SERVICE_NAMES, PLATFORM_NAMES=PLATFORM_NAMES, PLANS=subs.PLANS,
                              PLAN_NAMES={k: v[0] for k, v in subs.PLANS.items()},
                              MESSAGES=MESSAGES, ACTIONS=ACTIONS, PERMS=staff.PERMS, PERM_NAMES=staff.PERM_NAMES)
@@ -721,7 +734,9 @@ async def settings_page(request: Request):
     s = _guard(request, staff.OWNER)
     if not isinstance(s, Session):
         return s
-    return _page(request, "settings.html", s, sections=prefs.SECTIONS, values=prefs.values(_state(request).con),
+    values = prefs.values(_state(request).con)
+    return _page(request, "settings.html", s, sections=prefs.SECTIONS, values=values,
+                 android_download_default=prefs.android_download_default(values["site_url"]),
                  pay_state=kassa.state(_state(request)), FEE_SECTION=prefs.FEE_SECTION, bad=request.query_params.get("k"),
                  nav="settings")
 
@@ -748,7 +763,162 @@ async def settings_submit(request: Request):
 
 # ---- оплаты ----
 
-PAY_ACTIONS = ("check", "credit", "close", "refund")
+# ---- Промокоды (P04): только владелец, без изменения выпущенных условий ----
+
+
+def _promo_origin_ok(request: Request) -> bool:
+    """Только точный origin хоста админки. Для POST без Origin допускается собственный Referer."""
+    expected = ("https" if _https(request) else "http") + "://" + request.url.netloc.lower()
+    supplied = request.headers.get("origin")
+    if supplied is not None:
+        return supplied.strip().lower() == expected
+    try:
+        referer = urlsplit(request.headers.get("referer", ""))
+        return f"{referer.scheme}://{referer.netloc}".lower() == expected
+    except ValueError:
+        return False
+
+
+async def _promo_write(request: Request):
+    s = _guard(request, staff.OWNER)
+    if not isinstance(s, Session):
+        return s
+    if not _promo_origin_ok(request):
+        return _forbidden(request, s)
+    form = await _form(request)
+    # Форма читается асинхронно: после её чтения повторно подтверждаем сессию и право.
+    current = _guard(request, staff.OWNER)
+    if not isinstance(current, Session):
+        return current
+    if current.token_hash != s.token_hash or not _csrf_ok(current, form):
+        return _forbidden(request, current)
+    return current, form
+
+
+def _promo_page(request: Request, s: Session, campaign=None, *, values=None, error="", status=200, simulation=None, q="", selected=""):
+    st = _state(request)
+    q = q.strip()[:100]
+    if selected not in promo_admin.STATUSES:
+        selected = ""
+    if values is not None:
+        view = "form"
+    elif campaign is not None:
+        view = "detail"
+    else:
+        view = "list"
+    response = _page(request, "promotions.html", s, status=status, nav="promos", view=view,
+                     enabled=st.settings.promotions_enabled, methods=payments.METHOD_NAMES,
+                     floors=st.settings.promo_method_minimums, periods=promo_admin.PERIODS,
+                     states=promo_admin.STATUSES, rows=promo_admin.list_campaigns(st.con, q, selected) if view == "list" else [],
+                     q=q, selected=selected, c=campaign, values=values, error=error,
+                     history=promo_admin.history(st.con, campaign["id"]) if view == "detail" else [],
+                     usage=promo_admin.usage(st.con, campaign["id"]) if view == "detail" else {},
+                     reviews=promo_admin.review_rows(st.con, campaign["id"]) if view == "detail" else [], simulation=simulation)
+    # no-referrer превращает Origin навигационного POST в null в браузерах. Скрываем Referer
+    # от других хостов, но оставляем same-origin формы совместимыми со строгим Origin/CSRF.
+    response.headers["Referrer-Policy"] = "same-origin"
+    return response
+
+
+@router.get("/promotions", response_class=HTMLResponse)
+async def promotions_page(request: Request):
+    s = _guard(request, staff.OWNER)
+    return s if not isinstance(s, Session) else _promo_page(request, s)
+
+
+@router.post("/promotions/search", response_class=HTMLResponse)
+async def promo_search(request: Request):
+    # Поиск по коду только в теле формы: не оставляем код в URL, истории браузера и журнале запросов.
+    pair = await _promo_write(request)
+    if not isinstance(pair, tuple):
+        return pair
+    s, form = pair
+    return _promo_page(request, s, q=form.get("q", ""), selected=form.get("status", ""))
+
+
+@router.get("/promotions/new", response_class=HTMLResponse)
+async def promo_new(request: Request):
+    s = _guard(request, staff.OWNER)
+    if not isinstance(s, Session):
+        return s
+    return _promo_page(request, s, values=promo_admin.form_of())
+
+
+@router.post("/promotions/new")
+async def promo_create(request: Request):
+    pair = await _promo_write(request)
+    if not isinstance(pair, tuple):
+        return pair
+    s, form = pair
+    try:
+        campaign_id = promo_admin.create(_state(request).con, form, s.admin.login)
+    except promo_admin.PromoError as exc:
+        return _promo_page(request, s, values=promo_admin.form_of(form, raw=True), error=promo_admin.message(exc), status=400)
+    return _go(request, f"/promotions/{campaign_id}", m="saved")
+
+
+@router.get("/promotions/{campaign_id}/copy", response_class=HTMLResponse)
+async def promo_copy(request: Request, campaign_id: int):
+    s = _guard(request, staff.OWNER)
+    if not isinstance(s, Session):
+        return s
+    c = promo_admin.get_campaign(_state(request).con, campaign_id)
+    if c is None:
+        return _page(request, "404.html", s, status=404)
+    return _promo_page(request, s, values=promo_admin.form_of(c, clone=True))
+
+
+@router.get("/promotions/{campaign_id}", response_class=HTMLResponse)
+async def promo_detail(request: Request, campaign_id: int):
+    s = _guard(request, staff.OWNER)
+    if not isinstance(s, Session):
+        return s
+    c = promo_admin.get_campaign(_state(request).con, campaign_id)
+    if c is None:
+        return _page(request, "404.html", s, status=404)
+    return _promo_page(request, s, c)
+
+
+@router.post("/promotions/{campaign_id}/review/{selector}/{action}")
+async def promotion_review_action(request: Request, campaign_id: int, selector: str, action: str):
+    pair = await _promo_write(request)
+    if not isinstance(pair, tuple):
+        return pair
+    s, form = pair
+    st = _state(request)
+    c = promo_admin.get_campaign(st.con, campaign_id)
+    if c is None:
+        return _page(request, "404.html", s, status=404)
+    try:
+        result = await promo_admin.review_action(st, campaign_id, selector, action, form, s.admin.login)
+    except promo_admin.PromoError as exc:
+        return _promo_page(request, s, c, error=promo_admin.message(exc), status=400)
+    return _go(request, f"/promotions/{campaign_id}", m=result)
+
+
+@router.post("/promotions/{campaign_id}/{action}")
+async def promo_action(request: Request, campaign_id: int, action: str):
+    pair = await _promo_write(request)
+    if not isinstance(pair, tuple):
+        return pair
+    s, form = pair
+    st = _state(request)
+    c = promo_admin.get_campaign(st.con, campaign_id)
+    if c is None:
+        return _page(request, "404.html", s, status=404)
+    try:
+        if action == "preview":
+            simulation = promo_admin.simulate(c, form, st.settings.promo_method_minimums)
+            return _promo_page(request, s, c, simulation=simulation)
+        if action not in ("active", "paused", "archived") or form.get("confirm") != "1":
+            raise promo_admin.PromoError("no_confirm")
+        promo_admin.set_status(st.con, campaign_id, action, s.admin.login)
+    except promo_admin.PromoError as exc:
+        return _promo_page(request, s, c, error=promo_admin.message(exc), status=400)
+    return _go(request, f"/promotions/{campaign_id}", m="saved")
+
+
+PAY_ACTIONS = ("check", "credit", "close", "refund", "close-test-review")
 
 
 def _pay_query(f: dict[str, str]) -> str:
@@ -835,6 +1005,10 @@ async def payment_action(request: Request, order_id: str, action: str):
             msg = await payments.refund(st, s.admin.login, order_id, form.get("reason", ""))
         elif action == "credit":
             msg = await payments.credit(st, s.admin.login, order_id, form.get("reason", ""))
+        elif action == "close-test-review":
+            if form.get("confirm") != "1":
+                return _go(request, path, e="pay_no_confirm")
+            msg = payments.close_test_mismatch(st.con, s.admin.login, order_id, form.get("reason", ""))
         else:
             msg = payments.close_failed(st.con, s.admin.login, order_id, form.get("reason", ""))
     except payments.PayAdminError as err:

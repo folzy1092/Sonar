@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shutil
+import subprocess
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -61,7 +63,7 @@ def test_hosted_warnings_are_conditional_and_values_never_render(monkeypatch, ca
     issues = findings()
     assert set(issues) == set(examples) - {"SONAR_HOME", "PAYMENTS_ENABLED", "SONAR_LAUNCH_TELEMETRY_ENABLED"} | {
         "SONAR_PUBLIC_URL", "SONAR_ADMIN_HOST", "SONAR_ADMIN_ACCESS_TEAM", "SONAR_ADMIN_ACCESS_AUD",
-        "PLATEGA_MERCHANT_ID", "SONAR_UPDATE_DECISION_KEY_FILE", "SONAR_LAUNCH_TELEMETRY_HMAC_KEY",
+        "PLATEGA_MERCHANT_ID", "SONAR_UPDATE_DECISION_KEY_FILE", "SONAR_LAUNCH_TELEMETRY_HMAC_KEY", "SONAR_CI_TOKEN",
     }
     with caplog.at_level(logging.WARNING):
         startup.console(tuple(issues.values()))
@@ -88,6 +90,7 @@ def test_valid_hosted_configuration_does_not_warn_and_does_not_require_youtube(m
         "SONAR_ADMIN_PATH": "opaque-private-route",
         "SONAR_ADMIN_ACCESS_TEAM": "team",
         "SONAR_ADMIN_ACCESS_AUD": "aud",
+        "SONAR_CI_TOKEN": "a" * 32,
         "SONAR_BACKUP_REMOTE": "db:sonar",
         "SONAR_BACKUP_RECIPIENTS": "age1" + "q" * 58,
         "SONAR_UPDATE_CI_PUBLIC_KEYS": base64.urlsafe_b64encode(ci_key).decode().rstrip("="),
@@ -99,8 +102,27 @@ def test_valid_hosted_configuration_does_not_warn_and_does_not_require_youtube(m
     }
     for key, value in keys.items():
         monkeypatch.setenv(key, value)
+    monkeypatch.setattr(shutil, "which", lambda name: "/tools/" + name)
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=b"db:\n"))
     assert startup.inspect() == ()
     assert startup.configured_log_group() == -10012345
+    with monkeypatch.context() as local:
+        local.setenv("SONAR_BACKUP_REMOTE", "local")
+        local.setenv("SONAR_BACKUP_ENCRYPTION", "0")
+        local.delenv("SONAR_BACKUP_RECIPIENTS")
+        local.setattr(shutil, "which", lambda name: pytest.fail("local ZIP requires no external programs"))
+        issues = startup.inspect()
+        assert issues == ()
+        bot = SimpleNamespace(send_message=AsyncMock())
+        assert asyncio.run(startup.group(bot, startup.configured_log_group(), issues,
+                                         layout=startup.env_sort.Result("sorted", 28, 7)))
+        message = bot.send_message.await_args.kwargs["text"]
+        assert message.startswith("✅ Настройки запуска Sonar")
+        assert "Проверка окружения: проблем не найдено." in message
+        assert "⚠️" not in message and "Резервные копии" not in message
+    monkeypatch.delenv("SONAR_LOG_CHAT_ID")
+    assert startup.inspect() == ()
+    assert startup.configured_log_group() == config.LOG_CHAT_ID
     monkeypatch.setenv("PLATEGA_METHODS", "13")
     monkeypatch.setenv("SONAR_TEST_TOPUP_ENABLED", "1")
     assert set(findings()) == {"PLATEGA_METHODS"}
@@ -109,9 +131,14 @@ def test_valid_hosted_configuration_does_not_warn_and_does_not_require_youtube(m
     assert set(findings()) == {"PLATEGA_METHODS", "SONAR_UPDATE_DECISION_KEY_FILE"}
 
 
-def test_report_sends_once_to_explicit_group_and_never_renders_delivery_exception(monkeypatch, caplog):
+def test_report_respects_effective_group_and_never_renders_delivery_exception(monkeypatch, caplog):
     bot = SimpleNamespace(send_message=AsyncMock())
     problems = tuple(findings().values())
+    assert startup.configured_log_group() == config.LOG_CHAT_ID
+    assert asyncio.run(startup.group(bot, startup.configured_log_group(), problems))
+    assert bot.send_message.await_args.kwargs["chat_id"] == config.LOG_CHAT_ID
+    bot.send_message.reset_mock()
+    monkeypatch.setenv("SONAR_LOG_CHAT_ID", "invalid")
     assert not asyncio.run(startup.group(bot, startup.configured_log_group(), problems))
     bot.send_message.assert_not_called()
     monkeypatch.setenv("SONAR_LOG_CHAT_ID", "-10012345")
@@ -263,7 +290,7 @@ def test_slow_group_send_does_not_block_normal_backup_start(monkeypatch):
     asyncio.run(run())
 
 
-def test_no_explicit_group_never_uses_backup_fallback_for_missing_env(con, tmp_path, caplog):
+def test_invalid_group_never_uses_backup_fallback_for_missing_env(con, tmp_path, caplog):
     alert = AsyncMock()
     asyncio.run(backup_jobs.backup_loop(con, config.Settings(data_dir=tmp_path), alert,
                                        startup_missing_group_explicit=False))
@@ -285,3 +312,195 @@ def test_invalid_data_path_and_optional_toggles(monkeypatch, tmp_path):
     assert "SONAR_TEST_TOPUP_ENABLED" in issues
     assert "SONAR_LAUNCH_TELEMETRY_ENABLED" in issues
     assert "SONAR_MONITOR_ENABLED" not in issues
+
+def test_configured_backup_missing_commands_are_reported(monkeypatch, caplog):
+    monkeypatch.setenv("SONAR_BACKUP_REMOTE", "private-remote:hidden-folder")
+    monkeypatch.setenv("SONAR_BACKUP_RECIPIENTS", "age1" + "q" * 58)
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: pytest.fail("missing executable"))
+    issues = findings()
+    assert {"age", "rclone"} <= set(issues)
+    startup.console(tuple(issues.values()))
+    assert "private-remote" not in caplog.text and "hidden-folder" not in caplog.text
+    monkeypatch.setenv("SONAR_LOG_CHAT_ID", "-10012345")
+    bot = SimpleNamespace(send_message=AsyncMock())
+    assert asyncio.run(startup.group(bot, startup.configured_log_group(), tuple(issues.values())))
+    message = bot.send_message.await_args.kwargs["text"]
+    assert "age:" in message and "rclone:" in message
+    assert "private-remote" not in message and "hidden-folder" not in message
+
+
+def test_backup_remote_not_registered_is_reported_without_names(monkeypatch):
+    monkeypatch.setenv("SONAR_BACKUP_REMOTE", "private-remote:hidden-folder")
+    monkeypatch.setenv("SONAR_BACKUP_RECIPIENTS", "age1" + "q" * 58)
+    monkeypatch.setattr(shutil, "which", lambda name: "/tools/" + name)
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=b"some-other-remote:\n"))
+    issues = findings()
+    warning = issues["SONAR_BACKUP_REMOTE"].line()
+    assert "rclone" in warning and "private-remote" not in warning and "hidden-folder" not in warning
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=b"private-remote:\n"))
+    assert "SONAR_BACKUP_REMOTE" not in findings()
+
+
+def test_backup_config_probe_is_bounded_and_only_reads_remote_names(monkeypatch, tmp_path):
+    monkeypatch.setenv("SONAR_BACKUP_REMOTE", "private-remote:hidden-folder")
+    monkeypatch.setenv("SONAR_BACKUP_RECIPIENTS", "age1" + "q" * 58)
+    config_path = tmp_path / "rclone.conf"
+    config_path.touch()
+    monkeypatch.setenv("SONAR_BACKUP_RCLONE_CONFIG", str(config_path))
+    monkeypatch.setattr(shutil, "which", lambda name: "/tools/" + name)
+    def timeout(argv, **kwargs):
+        assert argv == ["/tools/rclone", "--config", str(config_path), "--ask-password=false", "listremotes"]
+        assert kwargs["timeout"] <= 3
+        assert kwargs["stdin"] == subprocess.DEVNULL and kwargs["stderr"] == subprocess.DEVNULL
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+    monkeypatch.setattr(subprocess, "run", timeout)
+    warning = findings()["SONAR_BACKUP_REMOTE"].line()
+    assert "rclone" in warning and str(config_path) not in warning
+    config_path.unlink()
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: pytest.fail("invalid config must not be opened"))
+    assert "SONAR_BACKUP_RCLONE_CONFIG" in findings()
+
+
+@pytest.mark.parametrize("flag", ["", "0"])
+def test_promotions_off_is_quiet_even_with_leftover_minimums(monkeypatch, flag):
+    monkeypatch.setenv("SONAR_PROMOTIONS_ENABLED", flag)
+    monkeypatch.setenv("SONAR_PROMO_METHOD_MINIMUMS", "private-wrong-floor")
+    assert not ({"SONAR_PROMOTIONS_ENABLED", "SONAR_PROMO_METHOD_MINIMUMS", "PAYMENTS_ENABLED"} & findings().keys())
+
+
+@pytest.mark.parametrize("raw,allowed,ok", [
+    ("", "2,13", False), ("private-wrong-floor", "2", False), ("2:1,2:2", "2", False),
+    ("2:0", "2", False), ("2:10001", "2", False), ("9:5", "2", False), ("11:1", "", False),
+    ("2:1", "", True), ("11:5,2:10000", "11", True),
+])
+def test_promo_config_warning_agrees_with_runtime(monkeypatch, caplog, raw, allowed, ok):
+    for name,value in (("SONAR_PROMOTIONS_ENABLED","1"),("SONAR_PROMO_METHOD_MINIMUMS",raw),
+                       ("PAYMENTS_ENABLED","1"),("PLATEGA_MERCHANT_ID","unit-merchant"),
+                       ("PLATEGA_SECRET","unit-secret"),("PLATEGA_METHODS",allowed)):
+        monkeypatch.setenv(name,value)
+    opts=config.Settings(); config._payments(opts)
+    eligible=opts.promotions_enabled and bool(set(opts.platega_methods) & opts.promo_method_minimums.keys())
+    issues=findings()
+    assert eligible is ok
+    assert ("SONAR_PROMO_METHOD_MINIMUMS" not in issues) is ok
+    startup.console(tuple(issues.values()))
+    assert not any(v in caplog.text for v in ("unit-secret", "unit-merchant", "private-wrong-floor"))
+    if not ok and raw:
+        assert raw not in issues["SONAR_PROMO_METHOD_MINIMUMS"].line()
+
+
+@pytest.mark.parametrize("enable,merchant,secret,problem", [
+    ("0","unit-merchant","unit-secret","PAYMENTS_ENABLED"),
+    ("1","","unit-secret","PLATEGA_MERCHANT_ID"),
+    ("1","unit-merchant","","PLATEGA_SECRET"),
+])
+def test_promo_startup_reports_disabled_or_incomplete_checkout(monkeypatch, enable, merchant, secret, problem):
+    for key,value in (("SONAR_PROMOTIONS_ENABLED","1"),("SONAR_PROMO_METHOD_MINIMUMS","2:1"),
+                      ("PAYMENTS_ENABLED",enable),("PLATEGA_MERCHANT_ID",merchant),("PLATEGA_SECRET",secret)):
+        monkeypatch.setenv(key,value)
+    issues=findings()
+    assert problem in issues
+    assert any("промокодом недоступна" in item.impact for item in issues.values())
+
+
+def test_startup_promotions_live_admin_switch_and_methods(con):
+    from sonar.admin import prefs
+    from sonar.db import kv_set
+    opts = config.Settings(payments_enabled=True, promotions_enabled=True, promo_method_minimums={2:1})
+    assert not startup.inspect_promo_payment_policy(con, opts, ())
+    kv_set(con, "setting:" + prefs.PAY_SWITCH, "0")
+    issues = startup.inspect_promo_payment_policy(con, opts, ())
+    assert len(issues) == 1 and "выключен в админке" in issues[0].state
+    kv_set(con, "setting:" + prefs.PAY_SWITCH, "1")
+    kv_set(con, "setting:" + prefs._pay_method_key(2), "0")
+    assert "способ" in startup.inspect_promo_payment_policy(con, opts, ())[0].state
+    opts.promotions_enabled = False
+    assert not startup.inspect_promo_payment_policy(con, opts, ())
+
+
+def test_startup_promos_do_not_duplicate_environment_failures(con):
+    opts = config.Settings(payments_enabled=True, promotions_enabled=True, promo_method_minimums={2:2})
+    assert not startup.inspect_promo_payment_policy(con, opts, (
+        startup.Finding("SONAR_PROMO_METHOD_MINIMUMS", "не задано", "недоступно"),))
+
+
+@pytest.mark.parametrize("delivered", [True, False])
+def test_backup_missing_alert_uses_effective_default_group(monkeypatch, con, tmp_path, delivered):
+    settings = config.Settings(data_dir=tmp_path, log_chat_id=config.LOG_CHAT_ID)
+    logs = SimpleNamespace(backup_notice=AsyncMock())
+    issues = startup.inspect()
+    async def entry():
+        async def report():
+            return delivered
+        await process._start_backups(con, settings, logs, issues, asyncio.create_task(report()))
+    asyncio.run(entry())
+    assert logs.backup_notice.await_count == (0 if delivered else 1)
+    assert kv_get(con, backup_jobs.STATE) == "unconfigured"
+
+
+@pytest.mark.parametrize("mode,encrypted", [("0", False), ("1", True), ("typo", True), ("", True)])
+def test_backup_encryption_explicit_opt_out(monkeypatch, tmp_path, mode, encrypted):
+    monkeypatch.setenv("SONAR_BACKUP_ENCRYPTION", mode)
+    monkeypatch.setenv("SONAR_BACKUP_REMOTE", "fixture:backups")
+    monkeypatch.setenv("SONAR_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("SONAR_FERNET_KEY", Fernet.generate_key().decode())
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    settings = config.load(tmp_path / "does-not-exist.env")
+    assert settings.backup_encryption is encrypted
+    issues = findings()
+    assert ("SONAR_BACKUP_RECIPIENTS" in issues) is encrypted
+    assert settings.backup_missing == (["SONAR_BACKUP_RECIPIENTS"] if encrypted else [])
+    if not encrypted:
+        assert "age" not in issues
+        assert "rclone" in issues
+        assert "отключено" in issues["SONAR_BACKUP_ENCRYPTION"].state
+    if mode == "typo":
+        assert "SONAR_BACKUP_ENCRYPTION" in issues
+
+
+def test_local_backup_does_not_require_rclone_or_age(monkeypatch):
+    monkeypatch.setenv("SONAR_BACKUP_REMOTE", "local")
+    monkeypatch.setenv("SONAR_BACKUP_ENCRYPTION", "0")
+    monkeypatch.setenv("SONAR_BACKUP_RCLONE_CONFIG", "/not-present")
+    def missing(name):
+        pytest.fail("local unencrypted mode must not check external tools")
+    monkeypatch.setattr(shutil, "which", missing)
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: pytest.fail("no external command"))
+    issues = findings()
+    assert "rclone" not in issues and "age" not in issues
+    assert "SONAR_BACKUP_RCLONE_CONFIG" not in issues
+    assert "SONAR_BACKUP_REMOTE" not in issues
+    assert "SONAR_BACKUP_ENCRYPTION" not in issues
+    assert "SONAR_BACKUP_RECIPIENTS" not in issues
+
+
+def test_local_encrypted_backup_still_warns_when_age_missing(monkeypatch):
+    monkeypatch.setenv("SONAR_BACKUP_REMOTE", "local")
+    monkeypatch.setenv("SONAR_BACKUP_ENCRYPTION", "1")
+    monkeypatch.setenv("SONAR_BACKUP_RECIPIENTS", "age1" + "q" * 58)
+    monkeypatch.setattr(shutil, "which", lambda name: None if name == "age" else
+                        pytest.fail("local storage does not require rclone"))
+    issues = findings()
+    assert "age" in issues
+    assert "rclone" not in issues
+    assert "SONAR_BACKUP_REMOTE" not in issues
+    assert "SONAR_BACKUP_ENCRYPTION" not in issues
+
+
+def test_bad_local_configuration_not_hidden(monkeypatch):
+    monkeypatch.setenv("SONAR_BACKUP_REMOTE", "local")
+    monkeypatch.setenv("SONAR_BACKUP_ENCRYPTION", "typo")
+    issues = findings()
+    assert "SONAR_BACKUP_ENCRYPTION" in issues
+    assert "SONAR_BACKUP_RECIPIENTS" in issues
+
+
+@pytest.mark.parametrize("enabled,methods,expect_warning", [
+    ("0", "2", False), ("1", "13", False), ("1", "2,13", True), ("1", "", True),
+])
+def test_sbp_fee_warning_only_for_enabled_sbp(monkeypatch, enabled, methods, expect_warning):
+    monkeypatch.setenv("PAYMENTS_ENABLED", enabled)
+    monkeypatch.setenv("PLATEGA_METHODS", methods)
+    monkeypatch.setenv("PLATEGA_SBP_BUYER_FEE_PERCENT", "invalid-fee")
+    assert ("PLATEGA_SBP_BUYER_FEE_PERCENT" in findings()) == expect_warning

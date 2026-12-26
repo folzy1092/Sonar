@@ -1,9 +1,23 @@
 import Foundation
+import CryptoKit
 
 /// «В мои плейлисты» и «Сохранить очередь» (COMMUNITY Э10): имя копии и что сохранять из очереди — порт ПК
 /// `windows/src/lib/playlist-copy.ts`, общий пример `windows/src/lib/playlist-copy.fixture.json` (**менять в обоих местах**).
 /// Длина считается по Unicode-скалярам — как `[...s]` на ПК.
 enum PlaylistCopy {
+    /// Снимок подборки: тот же ключ на ПК и телефоне, без переведённого названия.
+    /// Порядок и точный ref каждого первого вхождения совпадают с сохранённым списком.
+    static func recommendationSource(shelf: String, refs: [String]) -> String? {
+        var seen = Set<String>()
+        let ordered = refs.filter { !$0.isEmpty && seen.insert($0).inserted }
+        guard !ordered.isEmpty else { return nil }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        guard let bytes = try? encoder.encode(ordered) else { return nil }
+        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        return "sonar:reco/v1/\(shelf)/\(digest)"
+    }
+
     /// Больше треков в сохранённую очередь не берём.
     static let queueMax = 1000
 

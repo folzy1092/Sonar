@@ -32,6 +32,8 @@ describe('старые значения настроек', () => {
 
   it('убранный стиль вкладок «Полный» читается как «По умолчанию», остальные не трогает', () => {
     expect(migrateSettings({ 'tabs.style': 'full' })['tabs.style']).toBe('default')
+    expect(migrateSettings({ 'tabs.style': 'round' })['tabs.style']).toBe('default')
+    expect(migrateSettings({ 'appearance.window_buttons': 'auto' })['appearance.window_buttons']).toBe('windows')
     expect(migrateSettings({ 'tabs.style': 'floating' })['tabs.style']).toBe('floating')
   })
 

@@ -25,6 +25,8 @@ final class RoomLiveTests: XCTestCase {
         var followed: [Room] = []
         var stops = 0
         var resyncs = 0
+        var localPauses = 0
+        func pauseLocally() { localPauses += 1 }
         func follow(_ room: Room) { followed.append(room) }
         func stop() { stops += 1 }
         func resyncNow() { resyncs += 1 }
@@ -33,6 +35,9 @@ final class RoomLiveTests: XCTestCase {
     @MainActor
     final class Rig {
         var me = "host"
+        var selection = 0
+        var onList: (@MainActor () -> Void)?
+        var onCreate: (@MainActor () -> Void)?
         var usable = true
         var localNow = 1000
         var sent: [String] = []
@@ -48,6 +53,9 @@ final class RoomLiveTests: XCTestCase {
         var keep: [Bool] = []
         var tracks: [String: Track] = [:]
         var created: Room?
+        var staged: [RoomSeed.Part] = []
+        var manifests: [RoomSeed.Manifest] = []
+        var onPart: (() -> Void)?
         let follower = Follower()
         var live: RoomLive!
 
@@ -56,6 +64,7 @@ final class RoomLiveTests: XCTestCase {
             // освобождён: `unowned` тут роняет весь процесс тестов, поэтому только `weak` и безобидные значения по умолчанию.
             let deps = RoomLiveDeps(
                 me: { [weak self] in self?.me ?? "" },
+                selection: { [weak self] in self?.selection ?? 0 },
                 usable: { [weak self] in self?.usable ?? false },
                 localNow: { [weak self] in self?.localNow ?? 0 },
                 send: { [weak self] text in
@@ -66,11 +75,19 @@ final class RoomLiveTests: XCTestCase {
                 list: { [weak self] in
                     guard let self else { return RoomList(rooms: [], invites: []) }
                     self.listCalls += 1
+                    self.onList?()
                     if self.failList { throw URLError(.notConnectedToInternet) }
                     return RoomList(rooms: self.rooms, invites: self.invites)
                 },
                 limits: { nil },
-                create: { [weak self] _ in
+                postPart: { [weak self] part in
+                    self?.staged.append(part)
+                    self?.onPart?()
+                    return .init(part: part.part, total: part.total)
+                },
+                create: { [weak self] manifest in
+                    self?.manifests.append(manifest)
+                    self?.onCreate?()
                     guard let room = self?.created else { throw APIError(status: 409, code: "already_open", message: "") }
                     return room
                 },
@@ -135,8 +152,10 @@ final class RoomLiveTests: XCTestCase {
         return r
     }
 
-    private func state(_ room: Room) -> Data {
-        var out = Data(#"{"type":"room.state","room":"#.utf8)
+    private func state(_ room: Room, pauseCheck: String? = nil) -> Data {
+        var out = Data(#"{"type":"room.state","#.utf8)
+        if let pauseCheck { out.append(Data(#""pause_check":"\#(pauseCheck)","#.utf8)) }
+        out.append(Data(#""room":"#.utf8))
         out.append((try? JSONEncoder().encode(room)) ?? Data())
         out.append(Data("}".utf8))
         return out
@@ -173,6 +192,155 @@ final class RoomLiveTests: XCTestCase {
         let message = Rig.object(rig.sent.last ?? "")
         XCTAssertEqual(message?["client_rev"] as? Int, 1)
         XCTAssertEqual(message?["room"] as? String, "r1")
+    }
+
+    func testClearNeedsConfirmedRevisionAndWaitsForStateOnStale() async throws {
+        let rig = await joined()
+        let first = try XCTUnwrap(rig.live.room)
+        rig.live.op(.queueAdd(ref: "sc:9"))
+        XCTAssertFalse(rig.live.queueConfirmed)
+        rig.live.op(.queueClear)
+        await settle()
+        XCTAssertEqual(rig.sentOps, ["queue.add"])
+        let confirmed = try RoomCore.apply(first, by: "host", .queueAdd(ref: "sc:9"), serverNow: 1000).get()
+        rig.live.receive(state(confirmed))
+        XCTAssertTrue(rig.live.queueConfirmed)
+        rig.live.op(.queueClear)
+        await settle()
+        XCTAssertEqual(rig.sentOps, ["queue.add", "queue.clear"])
+        XCTAssertEqual(Rig.object(rig.sent.last ?? "")?["client_rev"] as? Int, confirmed.rev)
+        XCTAssertEqual(rig.live.room?.queue, [])
+        rig.live.receive(event(#"{"type":"room.error","room":"r1","code":"stale"}"#))
+        XCTAssertEqual(rig.follower.followed.last?.queue, [])
+        let newer = try RoomCore.apply(confirmed, by: "host", .queueAdd(ref: "sc:10"), serverNow: 1000).get()
+        rig.live.receive(state(newer))
+        XCTAssertEqual(rig.live.room, newer)
+        XCTAssertTrue(rig.live.queueConfirmed)
+    }
+
+    func testForeignRevisionCannotAcknowledgePauseBeforeOrAfterStale() async {
+        for foreignFirst in [true, false] {
+            let initial = room(playing: true, rev: 7)
+            let rig = await joined(initial)
+            let first = rig.follower.followed.count
+            rig.live.transport(.pause)
+            await settle()
+            var foreign = initial
+            foreign.rev = 8
+            foreign.members.append(RoomMember(username: "ann"))
+            if foreignFirst {
+                rig.live.receive(state(foreign))
+                XCTAssertTrue(rig.live.room?.isMember("ann") == true)
+                XCTAssertFalse(rig.live.queueConfirmed)
+            }
+            rig.live.receive(event(#"{"type":"room.error","room":"r1","code":"stale"}"#))
+            rig.live.receive(state(initial))
+            XCTAssertFalse(rig.follower.followed.dropFirst(first).contains(where: \.playing))
+            rig.live.receive(state(foreign))
+            XCTAssertTrue(rig.live.queueConfirmed)
+            XCTAssertTrue(rig.live.effectivePlaying)
+            XCTAssertEqual(rig.sentOps, ["pause"])
+        }
+    }
+
+    func testForeignQueueEditKeepsHostPausedUntilActualPauseConfirmation() async {
+        let rig = await joined(room(playing: true, rev: 7))
+        rig.live.transport(.pause)
+        var changed = room(queue: ["sc:1", "sc:2", "sc:3"], playing: true, rev: 8)
+        rig.live.receive(state(changed))
+        XCTAssertEqual(rig.live.room?.queue.count, 3)
+        XCTAssertFalse(rig.live.effectivePlaying)
+        changed.playing = false
+        changed.rev = 9
+        rig.live.receive(state(changed))
+        XCTAssertTrue(rig.live.queueConfirmed)
+        XCTAssertFalse(rig.live.effectivePlaying)
+        rig.live.onConnected()
+        await settle()
+        XCTAssertTrue(rig.sent.compactMap { Rig.object($0)?["pause_check"] as? String }.isEmpty)
+    }
+
+    func testOnlyLatestPauseCheckCanReconcileAnEqualRevision() async throws {
+        let initial = room(playing: true, rev: 7)
+        let rig = await joined(initial)
+        rig.live.transport(.pause)
+        rig.fire(RoomLive.predictTTLMs)
+        await settle()
+        let first = try XCTUnwrap(rig.sent.compactMap { Rig.object($0)?["pause_check"] as? String }.last)
+        XCTAssertNotNil(UUID(uuidString: first))
+        rig.live.onConnected()
+        await settle()
+        let second = try XCTUnwrap(rig.sent.compactMap { Rig.object($0)?["pause_check"] as? String }.last)
+        XCTAssertNotEqual(first, second)
+        rig.live.receive(state(initial))
+        rig.live.receive(state(initial, pauseCheck: first))
+        rig.live.receive(state(room(playing: true, rev: 6), pauseCheck: second))
+        XCTAssertFalse(rig.live.effectivePlaying)
+        XCTAssertFalse(rig.live.queueConfirmed)
+        rig.live.receive(state(initial, pauseCheck: second))
+        XCTAssertTrue(rig.live.effectivePlaying)
+        XCTAssertTrue(rig.live.queueConfirmed)
+        XCTAssertEqual(rig.said.last, t("Сервер не подтвердил паузу. Комната продолжает играть."))
+        rig.live.transport(.pause)
+        rig.live.receive(state(initial, pauseCheck: second))
+        XCTAssertFalse(rig.live.effectivePlaying)
+    }
+
+    func testLatePauseCheckCannotUndoManualPlayOrNewRoomSession() async throws {
+        for leave in [true, false] {
+            let initial = room(playing: true, rev: 7)
+            let rig = await joined(initial)
+            rig.live.transport(.pause)
+            rig.fire(RoomLive.predictTTLMs)
+            await settle()
+            let check = try XCTUnwrap(rig.sent.compactMap { Rig.object($0)?["pause_check"] as? String }.last)
+            if leave {
+                rig.live.leave()
+                rig.live.receive(event(#"{"type":"room.error","room":"r1","code":"not_member"}"#))
+                await rig.live.load()
+            } else { rig.live.transport(.play) }
+            rig.live.receive(state(room(playing: false, rev: 10), pauseCheck: check))
+            XCTAssertTrue(rig.live.effectivePlaying)
+        }
+    }
+
+    func testTimeoutAndStaleNeverResumeFromBeforeTheHostPause() async {
+        let rig = await joined(room(playing: true))
+        rig.live.transport(.pause)
+        rig.fire(RoomLive.predictTTLMs)
+        await settle()
+        XCTAssertEqual(rig.sentOps, ["pause"])
+        XCTAssertEqual(rig.sentTypes.last, "room.join")
+        rig.live.receive(state(room(playing: true)))
+        rig.live.receive(event(#"{"type":"room.error","room":"r1","code":"stale"}"#))
+        XCTAssertEqual(rig.follower.followed.last?.playing, false)
+        rig.live.receive(state(room(playing: false, rev: 2)))
+        XCTAssertEqual(rig.live.room?.playing, false)
+        XCTAssertTrue(rig.live.queueConfirmed)
+    }
+
+    func testRevokedDJAndOldServerCannotSendSharedSpeed() async {
+        let rig = Rig()
+        rig.me = "ann"
+        var r = room(members: ["ann"])
+        r.djs = ["ann"]
+        rig.rooms = [r]
+        await rig.live.load()
+        XCTAssertNil(rig.live.speedRestriction)
+        r.djs = []
+        r.rev += 1
+        rig.live.receive(state(r))
+        XCTAssertNotNil(rig.live.speedRestriction)
+        rig.live.transport(.speed(1.25))
+        XCTAssertEqual(rig.said.last, RoomLive.roomErrorText("forbidden"))
+        r.djs = ["ann"]
+        r.speed = nil
+        r.rev += 1
+        rig.live.receive(state(r))
+        rig.live.transport(.speed(1.25))
+        await settle()
+        XCTAssertEqual(rig.said.last, RoomLive.roomErrorText("incompatible"))
+        XCTAssertTrue(rig.sentOps.isEmpty)
     }
 
     func testPredictionRollsBackAfterTTL() async {
@@ -429,6 +597,71 @@ final class RoomLiveTests: XCTestCase {
 
     // MARK: автопереход
 
+    func testHostTransportAfterDelegationSendsVisibleRevisionForEachClick() async {
+        let rig = await joined(room(leader: "ann", members: ["ann"], playing: true))
+        rig.live.transport(.toggle)
+        rig.live.transport(.toggle)
+        rig.live.transport(.speed(1.25)) // надо дождаться подтверждения
+        await settle()
+        XCTAssertEqual(rig.sentOps, ["pause", "play"])
+        XCTAssertEqual(rig.sent.compactMap { Rig.object($0)?["client_rev"] as? Int }, [1, 2])
+        rig.live.receive(state(room(leader: "ann", members: ["ann"], playing: true, rev: 3)))
+        rig.live.transport(.speed(1.25))
+        await settle()
+        XCTAssertEqual(rig.sentOps, ["pause", "play", "speed.set"])
+        XCTAssertEqual(rig.live.room?.sharedSpeed, 1.25)
+    }
+
+    func testGuestPausePersistsAcrossHostCommandsAndReconnectUntilReturn() async {
+        let rig = Rig()
+        rig.me = "ann"
+        var r = room(leader: "ann", members: ["ann"], playing: true)
+        rig.rooms = [r]
+        await rig.live.load()
+        rig.live.transport(.pause)
+        rig.live.transport(.speed(1.25))
+        rig.live.onConnected()
+        for playing in [false, true] {
+            r.rev += 1
+            r.playing = playing
+            rig.live.receive(state(r))
+            XCTAssertTrue(rig.live.localPaused)
+            XCTAssertFalse(rig.live.effectivePlaying)
+        }
+        rig.live.transport(.play)
+        await settle()
+        XCTAssertTrue(rig.live.effectivePlaying)
+        XCTAssertEqual(rig.follower.localPauses, 1)
+        XCTAssertEqual(rig.follower.resyncs, 1)
+        XCTAssertEqual(rig.sentOps, [])
+        rig.live.transport(.pause)
+        rig.live.leave()
+        XCTAssertFalse(rig.live.localPaused)
+    }
+
+    func testAdvanceRequiresConfirmedPlayAndAccountsForSpeedAndFutureStart() async throws {
+        let rig = Rig()
+        rig.tracks = ["sc:1": makeTrack("sc:1", "A", durationMs: 12_501)]
+        var r = room()
+        r.speed = 1.25
+        rig.rooms = [r]
+        await rig.live.load()
+        rig.live.transport(.play)
+        await settle()
+        XCTAssertEqual(rig.liveTimers.map(\.ms), [RoomLive.predictTTLMs])
+        r.rev += 1
+        r.playing = true
+        r.anchor.serverTs = 2000
+        rig.live.receive(state(r))
+        await settle()
+        XCTAssertEqual(rig.liveTimers.map(\.ms), [11_001])
+        let old = try XCTUnwrap(rig.liveTimers.first)
+        rig.live.transport(.pause)
+        old.work()
+        await settle()
+        XCTAssertEqual(rig.sentOps, ["play", "pause"])
+    }
+
     func testOnlyLeaderAdvancesWhenTrackEnds() async {
         let rig = Rig()
         rig.tracks = ["sc:1": makeTrack("sc:1", "A", durationMs: 200_000), "sc:2": makeTrack("sc:2", "B")]
@@ -517,6 +750,107 @@ final class RoomLiveTests: XCTestCase {
         XCTAssertEqual(rig.sentTypes, ["room.join"])
     }
 
+    func testClosedRetryDoesNotJoinAndNextCreationUsesFreshID() async {
+        let rig = Rig()
+        var closed = room()
+        closed.closed = true
+        closed.members = []
+        rig.created = closed
+        let sent = RoomSeed(nil, playing: false, generation: 0, mode: .empty)
+        var retry: RoomSeed? = sent
+        let first = await rig.live.create(seed: sent, onClosed: { retry = nil })
+        await settle()
+        XCTAssertFalse(first)
+        XCTAssertNil(retry)
+        XCTAssertNil(rig.live.room)
+        XCTAssertFalse(rig.live.busy)
+        XCTAssertTrue(rig.sentTypes.isEmpty)
+        XCTAssertEqual(rig.said.last, t("Комната закрыта"))
+        rig.created = room()
+        let second = await rig.live.create()
+        await settle()
+        XCTAssertTrue(second)
+        XCTAssertNotEqual(rig.manifests.first?.requestID, rig.manifests.last?.requestID)
+        XCTAssertEqual(rig.sentTypes, ["room.join"])
+    }
+
+    func testListAndCreateCannotJoinAfterABAOrLeave() async {
+        for list in [true, false] {
+            for change in ["account", "selection", "leave"] {
+                let rig = Rig()
+                rig.rooms = [room()]
+                rig.created = room()
+                let invalidate = { @MainActor [weak rig] in
+                    guard let rig else { return }
+                    switch change {
+                    case "account":
+                        rig.me = "other"
+                        rig.live.syncUsable()
+                        rig.me = "host"
+                        rig.live.syncUsable()
+                    case "selection":
+                        rig.selection += 2
+                    default:
+                        rig.live.leave()
+                    }
+                }
+                if list {
+                    rig.onList = invalidate
+                    await rig.live.load()
+                    XCTAssertEqual(rig.listCalls, 1)
+                } else {
+                    rig.onCreate = invalidate
+                    let made = await rig.live.create()
+                    XCTAssertFalse(made)
+                    XCTAssertEqual(rig.manifests.count, 1)
+                }
+                await settle()
+                XCTAssertNil(rig.live.room)
+                XCTAssertTrue(rig.follower.followed.isEmpty)
+                XCTAssertFalse(rig.sentTypes.contains("room.join"))
+                XCTAssertFalse(rig.live.busy)
+            }
+        }
+    }
+
+    func testCancelledFinalizationCannotOpenRoomAfterLeavingPreview() async {
+        let rig = Rig()
+        rig.created = room()
+        rig.onCreate = { withUnsafeCurrentTask { $0?.cancel() } }
+        let task = Task { await rig.live.create() }
+        let result = await task.value
+        await settle()
+        XCTAssertFalse(result)
+        XCTAssertFalse(rig.live.busy)
+        XCTAssertNil(rig.live.room)
+        XCTAssertEqual(rig.manifests.count, 1)
+        XCTAssertTrue(rig.sentTypes.isEmpty)
+    }
+
+    func testSeedHandoffStopsAtAccountOrQueueChangeAndCarriesChatInvite() async {
+        let snapshot = PlaybackSnapshot(tracks: [makeTrack("sc:1", "A")], order: [0], pos: 0, position: 31,
+            context: "Личное", shuffle: false, repeatMode: .off, autoRefs: [])
+        let seed = RoomSeed(snapshot, playing: true, generation: 1, mode: .all)
+        for reason in ["account", "queue", "ok"] {
+            let rig = Rig()
+            rig.created = room(queue: seed.refs)
+            var valid = true
+            rig.onPart = { [weak rig] in
+                if reason == "account" { rig?.me = "another" }
+                if reason == "queue" { valid = false }
+            }
+            let made = await rig.live.create(invite: ["friend"], seed: seed, stillCurrent: { valid })
+            XCTAssertEqual(rig.staged.count, 1)
+            XCTAssertEqual(made, reason == "ok")
+            XCTAssertEqual(rig.live.room != nil, reason == "ok")
+            XCTAssertEqual(rig.manifests.count, reason == "ok" ? 1 : 0)
+            if made {
+                XCTAssertEqual(rig.manifests.first?.invite, ["friend"])
+                XCTAssertEqual(rig.manifests.first?.positionMs, 31_000)
+            }
+        }
+    }
+
     func testClosedRoomReleasesSocket() async {
         let rig = await joined()
         XCTAssertEqual(rig.keep.last, true)
@@ -559,6 +893,40 @@ final class RoomLiveTests: XCTestCase {
         XCTAssertEqual(withSocket, 1) // только первое чтение при открытии экрана
         let withoutSocket = await watchedListCalls(socketOn: false)
         XCTAssertGreaterThan(withoutSocket, 1)
+    }
+
+    func testOldInviteToastCannotAbandonNewGuestRoomOrReviveDismissedInvite() async {
+        for change in ["guest", "dismissed", "differentUser", "sameUserAgain", "offline", "failedJoin"] {
+            let rig = Rig()
+            rig.me = "ann"
+            var opened = 0
+            RoomLive.openHook = { opened += 1 }
+            defer { RoomLive.openHook = nil }
+            rig.live.receive(event(#"{"type":"room.invite","room_id":"r7","from":"host"}"#))
+            let action = rig.saidActions.last?.first
+            XCTAssertNotNil(action)
+            switch change {
+            case "guest":
+                await rig.live.accept("r1")
+                rig.live.receive(state(room(members: ["ann"])))
+            case "dismissed": rig.live.decline("r7")
+            case "differentUser": rig.me = "bob"
+            case "sameUserAgain":
+                rig.me = "bob"
+                rig.live.syncUsable()
+                rig.me = "ann"
+                rig.live.syncUsable()
+                rig.live.receive(event(#"{"type":"room.invite","room_id":"r7","from":"host"}"#))
+            case "failedJoin": rig.sendError = URLError(.notConnectedToInternet)
+            default: rig.usable = false
+            }
+            let before = rig.sent
+            action?.run()
+            await settle()
+            if change != "failedJoin" { XCTAssertEqual(rig.sent, before, change) }
+            XCTAssertEqual(opened, 0, change)
+            if change == "guest" { XCTAssertEqual(rig.live.room?.id, "r1") }
+        }
     }
 
     func testInviteToastEnterAcceptsAndOpensRoomsScreen() async {
@@ -625,7 +993,7 @@ final class RoomLiveTests: XCTestCase {
         XCTAssertEqual(move["type"] as? String, "queue.move")
         XCTAssertEqual(move["from"] as? Int, 2)
         XCTAssertEqual(move["to"] as? Int, 0)
-        XCTAssertEqual(RoomWire.join("r1"), #"{"room":"r1","type":"room.join"}"#)
+        XCTAssertEqual(RoomWire.join("r1"), #"{"room":"r1","transport_version":2,"type":"room.join"}"#)
         XCTAssertEqual(RoomWire.leave("r1"), #"{"room":"r1","type":"room.leave"}"#)
     }
 

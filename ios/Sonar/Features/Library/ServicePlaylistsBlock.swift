@@ -1,5 +1,36 @@
 import SwiftUI
 
+/// Identity of a remote shelf — separate from the durable imported Sonar playlist.
+struct RemoteLibraryScope: Hashable, Sendable {
+    let owner: String
+    let soundCloudEpoch: UUID?
+
+    nonisolated static func ownerKey(base: String?, userID: String?, signedIn: Bool, epoch: Int) -> String {
+        "\(base ?? "-")|\(signedIn ? userID ?? "-" : "signed-out")|\(epoch)"
+    }
+
+    @MainActor static var ownerKey: String {
+        let account = AccountStore.shared
+        return ownerKey(base: account.apiBaseURL?.absoluteString, userID: account.user?.id,
+                        signedIn: account.signedIn, epoch: account.buildAccessSessionEpoch)
+    }
+
+    @MainActor static func capture(soundCloud: Bool) -> Self? {
+        let owner = ownerKey
+        let provider = soundCloud ? MusicCore.shared.soundCloudSessionEpoch() : nil
+        guard owner == ownerKey else { return nil }
+        return Self(owner: owner, soundCloudEpoch: provider)
+    }
+
+    @MainActor func isCurrent() -> Bool {
+        guard owner == Self.ownerKey else { return false }
+        if let soundCloudEpoch {
+            guard MusicCore.shared.soundCloudSessionEpoch() == soundCloudEpoch else { return false }
+        }
+        return owner == Self.ownerKey
+    }
+}
+
 /// Сервисы с плейлистами, по порядку реестра: SoundCloud, Яндекс, YouTube Music, Spotify.
 @MainActor
 enum LibraryServices {
@@ -34,6 +65,20 @@ enum LibraryServices {
         all.filter { ServiceRegistry.service(of: $0.ref) == id && !moved.contains($0.ref) }
     }
 
+    /// Only a known matching provider account and matching Sonar owner may retain a failed live read.
+    nonisolated static func sameSoundCloudOwner(oldOwner: String?, newOwner: String, oldUID: String?, newUID: String?) -> Bool {
+        guard let oldOwner, oldOwner == newOwner, let oldUID, !oldUID.isEmpty else { return false }
+        return oldUID == newUID
+    }
+
+    /// Local imported playlists live elsewhere and are never touched here. A failed live shelf does not prove emptiness.
+    nonisolated static func mergeSoundCloudSnapshot(fresh: [ServicePlaylist], previous: [ServicePlaylist],
+                                                  failed: Bool, sameOwner: Bool) -> [ServicePlaylist] {
+        guard failed, sameOwner else { return fresh }
+        let refs = Set(fresh.map(\.ref))
+        return fresh + previous.filter { ServiceRegistry.service(of: $0.ref) == .sc && !refs.contains($0.ref) }
+    }
+
     /// Сервис подключён — значит, вернул хотя бы строку «Лайки».
     static func connected(_ all: [ServicePlaylist], _ id: ServiceID) -> Bool {
         all.contains { ServiceRegistry.service(of: $0.ref) == id }
@@ -46,6 +91,7 @@ enum LibraryServices {
 struct ServicePlaylistsBlock: View {
     let playlists: [ServicePlaylist]
     let moved: Set<String>
+    let failures: [ServiceID: String]
     let loading: Bool
     let grid: Bool
     let open: @MainActor (ServicePlaylist) -> Void
@@ -99,42 +145,50 @@ struct ServicePlaylistsBlock: View {
     @ViewBuilder
     private var content: some View {
         let list = LibraryServices.playlists(playlists, of: current.id, moved: moved)
-        if loading && playlists.isEmpty {
-            HStack(spacing: 14) {
-                ForEach(0 ..< 2, id: \.self) { _ in
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .fill(Theme.raised.opacity(0.6))
-                        .aspectRatio(1, contentMode: .fit)
-                }
+        VStack(alignment: .leading, spacing: 10) {
+            if let failure = failures[current.id] {
+                HintCard(icon: .info, text: t(failure))
+                    .padding(.horizontal, Theme.gutter)
             }
-            .padding(.horizontal, Theme.gutter)
-        } else if !LibraryServices.connected(playlists, current.id) {
-            Button { connect(current.id) } label: {
-                HintCard(icon: .link, text: t("{service}: не подключено — нажми, чтобы войти", ["service": t(current.name)]))
-            }
-            .buttonStyle(PressableStyle(scale: 0.98))
-            .padding(.horizontal, Theme.gutter)
-        } else if list.isEmpty {
-            HintCard(icon: .transfer, text: t("Все плейлисты {service} уже перенесены в Sonar.", ["service": t(current.name)]))
-                .padding(.horizontal, Theme.gutter)
-        } else if grid {
-            LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
-                ForEach(Array(list.enumerated()), id: \.element.ref) { index, playlist in
-                    tile(playlist)
-                }
-            }
-            .padding(.horizontal, Theme.gutter)
-        } else {
-            ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: 14) {
-                    ForEach(Array(list.enumerated()), id: \.element.ref) { index, playlist in
-                        tile(playlist)
-                            .frame(width: 160)
+            if loading && playlists.isEmpty {
+                HStack(spacing: 14) {
+                    ForEach(0 ..< 2, id: \.self) { _ in
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .fill(Theme.raised.opacity(0.6))
+                            .aspectRatio(1, contentMode: .fit)
                     }
                 }
                 .padding(.horizontal, Theme.gutter)
+            } else if failures[current.id] != nil && list.isEmpty {
+                EmptyView()
+            } else if !LibraryServices.connected(playlists, current.id) {
+                Button { connect(current.id) } label: {
+                    HintCard(icon: .link, text: t("{service}: не подключено — нажми, чтобы войти", ["service": t(current.name)]))
+                }
+                .buttonStyle(PressableStyle(scale: 0.98))
+                .padding(.horizontal, Theme.gutter)
+            } else if list.isEmpty {
+                HintCard(icon: .transfer, text: t("Все плейлисты {service} уже перенесены в Sonar.", ["service": t(current.name)]))
+                    .padding(.horizontal, Theme.gutter)
+            } else if grid {
+                LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
+                    ForEach(Array(list.enumerated()), id: \.element.ref) { index, playlist in
+                        tile(playlist)
+                    }
+                }
+                .padding(.horizontal, Theme.gutter)
+            } else {
+                ScrollView(.horizontal) {
+                    LazyHStack(alignment: .top, spacing: 14) {
+                        ForEach(Array(list.enumerated()), id: \.element.ref) { index, playlist in
+                            tile(playlist)
+                                .frame(width: 160)
+                        }
+                    }
+                    .padding(.horizontal, Theme.gutter)
+                }
+                .scrollIndicators(.hidden)
             }
-            .scrollIndicators(.hidden)
         }
     }
 
@@ -162,6 +216,8 @@ struct ServicePlaylistsBlock: View {
 /// «+» → «Импорт»: плейлисты всех подключённых сервисов, «Перенести» — свой плейлист Sonar из треков.
 struct ImportPlaylistsSheet: View {
     let playlists: [ServicePlaylist]
+    let failures: [ServiceID: String]
+    let scope: RemoteLibraryScope?
     let connect: @MainActor (ServiceID) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var busy: Set<String> = []
@@ -207,7 +263,12 @@ struct ImportPlaylistsSheet: View {
                     .font(.system(size: 19, weight: .semibold))
                     .foregroundStyle(Theme.text)
             }
-            if list.isEmpty {
+            if let failure = failures[service.id] {
+                Text(t(failure))
+                    .font(.system(size: 15))
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            if list.isEmpty && failures[service.id] == nil {
                 Button {
                     dismiss()
                     connect(service.id)
@@ -216,7 +277,7 @@ struct ImportPlaylistsSheet: View {
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(Theme.accent)
                 }
-            } else {
+            } else if !list.isEmpty {
                 VStack(spacing: 4) {
                     ForEach(Array(list.enumerated()), id: \.element.ref) { index, playlist in
                         row(playlist)
@@ -273,6 +334,7 @@ struct ImportPlaylistsSheet: View {
                     .frame(height: 34)
                     .background(Theme.accent, in: Capsule())
                     .buttonStyle(PressableStyle())
+                    .disabled(ServiceRegistry.service(of: playlist.ref).map { failures[$0] != nil } ?? false)
             }
         }
         .padding(.vertical, 6)
@@ -281,12 +343,18 @@ struct ImportPlaylistsSheet: View {
     }
 
     private func transfer(_ playlist: ServicePlaylist) {
+        guard let shelfScope = scope, shelfScope.isCurrent() else { return }
         busy.insert(playlist.ref)
         failed[playlist.ref] = nil
+        let owner = shelfScope.owner
+        let soundCloud = ServiceRegistry.service(of: playlist.ref) == .sc
         Task {
             defer { busy.remove(playlist.ref) }
             do {
+                guard let scope = RemoteLibraryScope.capture(soundCloud: soundCloud), scope.owner == owner,
+                      (!soundCloud || shelfScope == scope) else { return }
                 let tracks = try await MusicCore.shared.playlist(playlist.ref).tracks
+                guard scope.isCurrent(), !Task.isCancelled else { return }
                 guard !tracks.isEmpty else {
                     failed[playlist.ref] = t("Плейлист пуст")
                     return

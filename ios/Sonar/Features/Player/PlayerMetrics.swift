@@ -102,7 +102,7 @@ enum PlayerMetrics {
             static let addIcon: CGFloat = 26 // PLAYER_D4 §2.1
             static let lyricsIcon: CGFloat = 24 // PLAYER_D4 §2.1
             static let equalizerIcon: CGFloat = 24 // PLAYER_D4 §2.1
-            /// Т при открытом тексте: белый круг.
+            /// Значок текста при открытом тексте: белый круг.
             static let lyricsActiveCircle: CGFloat = 40 // PLAYER_D4 §2.1
             static let lyricsActiveIcon: CGFloat = 22 // PLAYER_D4 §2.1
             static let lyricsActiveCircleFill = PlayerMetrics.pureWhite // PLAYER_D4 §2.1 (макет)
@@ -178,8 +178,8 @@ enum PlayerMetrics {
         static let chipBlur: CGFloat = 24 // PLAYER_D4 §2.3
         /// Не в разметке: см. `chipBlur` (HANDOFF, отклонения).
         static let chipSaturation: Double = 1.5 // PLAYER_D4 §2.3
-        /// Последние секунды трека, когда чип показывает «через N с» (`queue.preview`).
-        static let previewSeconds: Double = 10 // PLAYER_D4 §2.3
+        /// Последние секунды для подписи следующего трека в мини-плеере; не обратный отсчет.
+        static let previewSeconds: Double = 10
         static let chipFont: CGFloat = 14 // PLAYER_D4 §2.3
         static let chipCover: CGFloat = 26 // PLAYER_D4 §2.3
         static let chipCoverRadius: CGFloat = 7 // PLAYER_D4 §2.3

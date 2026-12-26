@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { MAX_PROFILE_V2_BYTES, profileImportGate, profileMayApply, profileRestoreMode, publishProfileV2Overlay, readProfileFile, watchProfileV2Scope, type ProfileV2Overlay } from './settings-profile-v2-live'
+import { importScopeEpoch, invalidateImportScope } from './import-scope'
 import { parseProfile, shareURL } from '../../../shared/settings-profile'
 
 describe('Windows profile V2: separate from old links', () => {
@@ -11,6 +12,18 @@ describe('Windows profile V2: separate from old links', () => {
     expect(parseProfile(full, 'windows')).toBeNull()
     expect(parseProfile(encodeURIComponent(full), 'windows')).toBeNull()
     expect(await readProfileFile(new Blob([full]))).toEqual({ kind: 'full', bytes: new TextEncoder().encode(full) })
+  })
+
+  it('сохраняет «Вечер, ]» в пресете эквалайзера на границе 65 536 байт UTF-8', async () => {
+    const presets = [['Вечер, ]', Array(12).fill(0)]]
+    const json = JSON.stringify(['sonarprefs', 2, 'windows', [['audio.eq_presets', presets]]])
+    const padding = ' '.repeat(MAX_PROFILE_V2_BYTES - new Blob([json]).size)
+    const file = new Blob([json, padding])
+    expect(file.size).toBe(65_536)
+    const result = await readProfileFile(file)
+    if (result.kind !== 'full') throw new Error(result.kind)
+    expect(new TextDecoder('utf-8', { fatal: true }).decode(result.bytes)).toBe(json + padding)
+    expect(await readProfileFile(new Blob([file, ' ']))).toEqual({ kind: 'too-large' })
   })
 
   it('rejects overlong or incomplete reads and passes original UTF-8 and BOM through for strict native validation', async () => {
@@ -25,7 +38,7 @@ describe('Windows profile V2: separate from old links', () => {
 
   it('never applies after dismissal, stale chooser, or same-account relogin', async () => {
     let epoch = 5
-    const gate = profileImportGate(() => epoch)
+    const gate = profileImportGate(() => epoch, () => 'scope-A')
     const apply = vi.fn(async () => null)
     const cancelled = gate.begin(); gate.cancel()
     expect(await gate.confirm(cancelled, apply)).toEqual({ applied: false })
@@ -36,9 +49,44 @@ describe('Windows profile V2: separate from old links', () => {
     expect(apply).not.toHaveBeenCalled()
   })
 
+  it('до уведомления A → B → A старая сессия не открывает превью и не даёт применить файл', async () => {
+    let stamp: string | undefined = 'scope-A-1'
+    const gate = profileImportGate(() => 1, () => stamp)
+    const selection = gate.begin()
+    stamp = 'scope-A-3'
+    const apply = vi.fn(async () => null)
+    expect(gate.current(selection)).toBe(false)
+    expect(await gate.confirm(selection, apply)).toEqual({ applied: false })
+    stamp = undefined
+    const unknown = gate.begin()
+    expect(await gate.confirm(unknown, apply)).toEqual({ applied: false })
+    expect(apply).not.toHaveBeenCalled()
+  })
+
+  it('пропускает ровно 65 536 байт, чтение ограничено при неверном размере', async () => {
+    const full = new Blob([new Uint8Array(MAX_PROFILE_V2_BYTES)])
+    expect((await readProfileFile(full)).kind).toBe('full')
+    const slice = vi.fn(() => new Blob([new Uint8Array(MAX_PROFILE_V2_BYTES + 1)]))
+    expect(await readProfileFile({ size: 1, slice })).toEqual({ kind: 'too-large' })
+    expect(slice).toHaveBeenCalledWith(0, MAX_PROFILE_V2_BYTES + 1)
+  })
+
+  it('после A → B → A за один тик отбрасывает старый ответ даже при совпадении метки аккаунта', async () => {
+    let account = 'A'
+    const gate = profileImportGate(importScopeEpoch, () => account)
+    const pending = gate.confirm(gate.begin(), async () => 'old')
+    account = 'B'
+    invalidateImportScope()
+    account = 'A'
+    invalidateImportScope()
+    expect(await pending).toEqual({ applied: false })
+    const fresh = gate.begin()
+    expect(await gate.confirm(fresh, async () => 'new')).toEqual({ applied: true, value: 'new' })
+  })
+
   it('only invokes Apply once and ignores an old completion after the session changes', async () => {
     let epoch = 1
-    const gate = profileImportGate(() => epoch)
+    const gate = profileImportGate(() => epoch, () => 'scope-A')
     const ticket = gate.begin()
     let completed!: (value: string) => void
     const apply = vi.fn(() => new Promise<string>(resolve => { completed = resolve }))
@@ -86,6 +134,7 @@ describe('live overlay follows only a verified native scope', () => {
   it('only enables a partial apply when native approved the specific nonblocked plan', () => {
     const safe = { key: 'appearance.mode', group: 'appearance', before: 'dark', after: 'light' }
     const blocked = { key: 'player.tempo.reverb', group: 'audio', before: false, after: true, blocked: 'Sonar Deep' }
+    expect(profileMayApply({ token: '1', rows: [] })).toBe(false)
     expect(profileMayApply({ token: '1', rows: [safe] })).toBe(true)
     expect(profileMayApply({ token: '1', rows: [safe, blocked] })).toBe(false)
     expect(profileMayApply({ token: '1', rows: [blocked], allowPartial: true })).toBe(false)

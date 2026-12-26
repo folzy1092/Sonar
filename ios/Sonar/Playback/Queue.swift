@@ -21,8 +21,29 @@ enum PlaybackLoadIntent {
 
     var autoplay: Bool { self == .play }
 
+    enum ResumeAction { case playItem, waitForLoad, startLoad }
+
+    /// Повторный Play меняет намерение, но не отбирает у текущего запроса право установить трек.
+    mutating func requestPlay(hasItem: Bool, isLoading: Bool) -> ResumeAction {
+        self = .play
+        if hasItem { return .playItem }
+        return isLoading ? .waitForLoad : .startLoad
+    }
+
     func autoplayForReload(isPlaying: Bool, isLoading: Bool) -> Bool {
         autoplay && (isPlaying || isLoading)
+    }
+}
+
+/// Точное вхождение в секции «Ранее»: одинаковые ref могут встретиться несколько раз.
+struct QueueHistorySelection {
+    let queue: Int
+    let trackIndex: Int
+
+    func target(queue currentQueue: Int, order: [Int], pos: Int) -> Int? {
+        guard queue == currentQueue, order.indices.contains(pos),
+              let target = order[..<pos].firstIndex(of: trackIndex) else { return nil }
+        return target
     }
 }
 

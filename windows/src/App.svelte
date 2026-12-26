@@ -16,6 +16,8 @@
   import Library from './pages/Library.svelte'
   import Search from './pages/Search.svelte'
   import Player from './pages/Player.svelte'
+  import { scaleShortcut } from './lib/window-scale'
+  import { setWindowScale } from './lib/window-scale.svelte'
   import SettingsPanel from './pages/SettingsPanel.svelte'
   import { settingsPanel } from './pages/settings-section.svelte'
   import PlaylistPage from './pages/PlaylistPage.svelte'
@@ -58,7 +60,7 @@
   import { watchSettingsProfiles } from './lib/settings-profile-live'
   import { watchProfileV2Scope, type ProfileV2Overlay } from './lib/settings-profile-v2-live'
   import { importScopeEpoch, invalidateImportScope, onImportScopeChange } from './lib/import-scope'
-  import { watchSharedTracks } from './lib/track-link-live'
+  import { watchSharedLinks } from './lib/track-link-live'
   import { isTauri } from './lib/tauri'
   import { mini } from './lib/mini.svelte'
   import { startThumbbar } from './lib/thumbbar.svelte'
@@ -212,6 +214,7 @@
     } else startWorkspace()
     accessStarted = true
     return () => {
+      player.roomCommandHook = null
       disposed = true; refreshProfileScope = undefined; unwatchProfile?.(); buildGate.dispose()
       void nativeUnlisten.then(stop => stop?.())
     }
@@ -222,11 +225,12 @@
     void dmLive.listenGlobal()
     void groups.listenGlobal()
     void inbox.listenGlobal()
+    player.roomCommandHook = (context, cmd, ms) => roomLive.transport(cmd, context, ms)
     void roomLive.listenGlobal()
     downloads.init()
     player.init(profileReady)
-    if (isTauri) void accountReady.catch(() => {}).then(watchSharedTracks).catch(() => {})
-    if (isTauri) void accountReady.catch(() => {}).then(watchSettingsProfiles).catch(() => {})
+    if (isTauri) void accountReady.catch(() => {}).then(watchSharedLinks).catch(() => {})
+    if (isTauri) void accountReady.catch(() => {}).then(() => watchSettingsProfiles(profileReady)).catch(() => {})
     wave.init()
     autoplay.init()
     initTrackFx()
@@ -366,6 +370,12 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    const scale = hotkeys.suspended ? undefined : scaleShortcut(e, settings.get('appearance.scale_window'))
+    if (scale !== undefined) {
+      e.preventDefault()
+      setWindowScale(scale)
+      return
+    }
     if (e.key === 'Escape' && settingsPanel.open && !lyrics.fullscreen) return settingsPanel.close()
     // сочетания из Приложение → Клавиши внутри окна (по всей системе их ставит Rust)
     hotkeys.handleKey(e)
@@ -386,7 +396,7 @@
 <SettingsPanel />
 
 <div class="stage">
-<div class="shell tabs-{tabsAt} tstyle-{style} mini-{settings.get('mini.position')}" class:away class:solo={!slotUp} inert={away} style:--island-w={islandW ? `${islandW}px` : null}>
+<div class="shell tabs-{tabsAt} tstyle-{style} mini-{settings.get('mini.position')}" class:away class:solo={!slotUp} inert={settingsPanel.open} style:--island-w={islandW ? `${islandW}px` : null}>
   {#if tabsAt === 'top' && !floatTabs && !titleTabs}
     <!-- островок вкладок сверху узкий — окно таскается и за пустое место вокруг него -->
     <div class="top-drag" data-tauri-drag-region></div>

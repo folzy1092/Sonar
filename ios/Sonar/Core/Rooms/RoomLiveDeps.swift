@@ -19,8 +19,17 @@ final class RoomSocketKeeper {
     }
 }
 
+extension APIClient {
+    func stageRoomQueue(_ part: RoomSeed.Part) async throws -> RoomSeed.Ack {
+        try await send("POST", "rooms/queue/part", body: part, as: RoomSeed.Ack.self)
+    }
+
+    func createRoom(_ manifest: RoomSeed.Manifest) async throws -> Room {
+        try await send("POST", "rooms/queue/create", body: manifest, as: Room.self)
+    }
+}
+
 extension RoomLiveDeps {
-    private struct CreateBody: Encodable { var invite: [String] }
     private struct InviteBody: Encodable { var username: String }
     private struct InviteReply: Decodable { var sent: Bool }
     private struct Lossy<T: Decodable & Sendable>: Decodable, Sendable {
@@ -71,6 +80,7 @@ extension RoomLiveDeps {
     static var live: RoomLiveDeps {
         RoomLiveDeps(
             me: { AccountStore.shared.user?.username ?? "" },
+            selection: { PlaybackEngine.shared.roomSelectionGeneration },
             usable: { !OfflineFlag.isOn && AccountStore.shared.sessionToken != nil },
             localNow: { Int(Date().timeIntervalSince1970 * 1000) },
             send: { try await DMStore.shared.sendRaw($0) },
@@ -83,7 +93,8 @@ extension RoomLiveDeps {
                 guard let free = reply.roomLimit?.free, let deep = reply.roomLimit?.deep else { return nil }
                 return RoomLimit(free: free, deep: deep)
             },
-            create: { try await client().send("POST", "rooms", body: CreateBody(invite: $0), as: Room.self) },
+            postPart: { try await client().stageRoomQueue($0) },
+            create: { try await client().createRoom($0) },
             invite: { room, username in
                 try await client().send("POST", "rooms/\(segment(room))/invite", body: InviteBody(username: username), as: InviteReply.self).sent
             },

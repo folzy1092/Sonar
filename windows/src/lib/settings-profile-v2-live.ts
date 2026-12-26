@@ -25,15 +25,16 @@ export async function readProfileFile(file: Pick<Blob, 'size' | 'slice'>): Promi
   }
 }
 
-export type ProfileIntent = Readonly<{ nonce: number; epoch: number }>
+export type ProfileIntent = Readonly<{ nonce: number; epoch: number; scopeToken: string | undefined }>
 
 /** A UI check in addition to the native authorization at commit, not a substitute for it. */
-export function profileImportGate(scopeEpoch: () => number) {
+export function profileImportGate(scopeEpoch: () => number, stamp: () => string | undefined) {
   let nonce = 0
   let used = false
-  const matches = (intent: ProfileIntent) => nonce === intent.nonce && scopeEpoch() === intent.epoch
+  const matches = (intent: ProfileIntent) => nonce === intent.nonce && scopeEpoch() === intent.epoch &&
+    !!intent.scopeToken && stamp() === intent.scopeToken
   return {
-    begin(): ProfileIntent { used = false; return { nonce: ++nonce, epoch: scopeEpoch() } },
+    begin(): ProfileIntent { used = false; return { nonce: ++nonce, epoch: scopeEpoch(), scopeToken: stamp() } },
     current(intent: ProfileIntent): boolean { return matches(intent) && !used },
     cancel(): void { ++nonce; used = true },
     async confirm<T>(intent: ProfileIntent, apply: () => Promise<T>): Promise<{ applied: true; value: T } | { applied: false }> {
@@ -57,6 +58,7 @@ export type ProfileV2Row = {
 }
 export type ProfileV2Preview = { token: string; rows: ProfileV2Row[]; allowPartial?: boolean }
 export function profileMayApply(preview: ProfileV2Preview): boolean {
+  if (!preview.rows.length) return false
   return !preview.rows.some(row => !!row.blocked) ||
     (preview.allowPartial === true && preview.rows.some(row => !row.blocked))
 }

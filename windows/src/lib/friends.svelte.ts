@@ -1,3 +1,4 @@
+import { SONAR_REQUEST_FAILED, sonarFailureKey } from './sonar-connection'
 // Друзья на ПК (этап 4, API.md «Друзья»): список, заявки, поиск, отношение, профиль друга, «Сейчас слушают друзья».
 // Ядро — `friends-core.ts`; запросы — `server-api.ts`. Без входа в аккаунт и в офлайне всё пусто, без ошибок на экране.
 import { serverApi, nick } from './server-api'
@@ -17,6 +18,7 @@ export type FriendsTrouble = 'offline' | 'signed_out' | 'error' | null
 class Friends {
   list = $state<Friend[] | null>(null)
   trouble = $state<FriendsTrouble>(null)
+  listIssue = $state(SONAR_REQUEST_FAILED)
   incoming = $state<FriendRequest[]>([])
   outgoing = $state<FriendRequest[]>([])
   now = $state<NowFriend[]>([])
@@ -47,12 +49,13 @@ class Friends {
 
   async refresh() {
     if (!this.ready()) return
-    let failed = false
+    let issue = ''
     const [list, req] = await Promise.all([
-      serverApi<{ friends: Friend[] }>('GET', 'friends').catch(() => ((failed = true), null)),
+      serverApi<{ friends: Friend[] }>('GET', 'friends').catch((e) => { issue = sonarFailureKey(e); return null }),
       serverApi<{ incoming: FriendRequest[]; outgoing: FriendRequest[] }>('GET', 'friends/requests').catch(() => null),
     ])
-    this.trouble = failed ? 'error' : null
+    this.listIssue = issue || SONAR_REQUEST_FAILED
+    this.trouble = issue ? 'error' : null
     if (list) this.list = list.friends
     if (req) {
       this.incoming = req.incoming

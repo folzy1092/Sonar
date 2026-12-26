@@ -13,6 +13,7 @@ import com.folzy.sonar.core.model.StreamSource
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.model.bool
 import com.folzy.sonar.core.model.get
+import com.folzy.sonar.core.model.idString
 import com.folzy.sonar.core.model.string
 import com.folzy.sonar.core.storage.SecretStore
 import com.folzy.sonar.core.storage.SecretStoreException
@@ -142,17 +143,21 @@ class MusicCore(
         host = object : SoundCloudHost {
             override fun stored() = locked { soundCloud }
 
-            override suspend fun replaceCreds(creds: SoundCloudCreds): Boolean {
-                val account = locked { soundCloud?.account } ?: return false
-                val stored = StoredService(creds, account)
-                saveStored(Service.Soundcloud, SoundCloudCreds.serializer(), stored)
-                locked {
-                    soundCloud = stored
-                    streams.clear()
-                    publishStatus()
+            override suspend fun replaceCreds(expected: StoredService<SoundCloudCreds>, creds: SoundCloudCreds): Boolean =
+                withContext(ioDispatcher) {
+                    locked {
+                        if (soundCloud !== expected) return@locked false
+                        val stored = StoredService(creds, expected.account)
+                        val text = SonarJson.encodeToString(StoredService.serializer(SoundCloudCreds.serializer()), stored)
+                        try { secrets.put(vaultKey(Service.Soundcloud), text) }
+                        catch (_: SecretStoreException) { throw ServiceError(SecretStoreException.MESSAGE) }
+                        soundCloud = stored
+                        streams.clear()
+                        soundCloudRaw.clear()
+                        publishStatus()
+                        true
+                    }
                 }
-                return true
-            }
         },
         clients = clients,
         serverCreds = serverCreds,
@@ -166,6 +171,7 @@ class MusicCore(
 
     /** Сырой JSON треков SoundCloud — в нём варианты потока. */
     private val soundCloudRaw = HashMap<String, JsonElement>()
+    private var soundCloudGeneration = 0L
     private val streams = HashMap<String, Pair<StreamSource, Long>>()
 
     /** Состояние резерва: что играет вместо трека, найденные пары ref → ref, настройки (`MusicCoreFallback.kt`). */
@@ -265,15 +271,24 @@ class MusicCore(
         loaded.await()
         val clean = SoundCloudCreds(creds.clientId.trim(), creds.oauthToken?.trim()?.takeIf { it.isNotEmpty() })
         if (clean.clientId.length < SoundCloudManualInput.MIN_CLIENT_ID) throw ServiceError("client_id SoundCloud — строка из 32 символов")
+        val generation = locked { soundCloudGeneration }
         val account = clients.soundCloud(clean).account()
+        if (!clean.oauthToken.isNullOrEmpty() && account.uid.isNullOrEmpty()) throw ServiceError("SoundCloud: не удалось проверить аккаунт")
         val stored = StoredService(clean, account)
-        saveStored(Service.Soundcloud, SoundCloudCreds.serializer(), stored)
-        locked {
-            soundCloud = stored
-            streams.clear()
-            publishStatus()
+        withContext(ioDispatcher) {
+            locked {
+                if (soundCloudGeneration != generation) throw CancellationException()
+                val text = SonarJson.encodeToString(StoredService.serializer(SoundCloudCreds.serializer()), stored)
+                try { secrets.put(vaultKey(Service.Soundcloud), text) }
+                catch (_: SecretStoreException) { throw ServiceError(SecretStoreException.MESSAGE) }
+                soundCloud = stored
+                soundCloudGeneration++
+                soundCloudRaw.clear()
+                streams.clear()
+                session.reset()
+                publishStatus()
+            }
         }
-        session.reset()
         return account
     }
 
@@ -311,7 +326,7 @@ class MusicCore(
         locked {
             touched += service
             when (service) {
-                Service.Soundcloud -> soundCloud = null
+                Service.Soundcloud -> { soundCloud = null; soundCloudGeneration++; soundCloudRaw.clear(); session.reset() }
                 Service.Yandex -> yandex = null
                 Service.Youtube -> youtube = null
             }
@@ -328,6 +343,7 @@ class MusicCore(
     suspend fun soundCloudSignedIn(): Boolean {
         loaded.await()
         if (locked { soundCloud?.creds?.oauthToken.isNullOrEmpty() }) return true
+        if (session.isStale()) return false
         return try {
             withSoundCloud { it.account() }
             true
@@ -374,6 +390,16 @@ class MusicCore(
     suspend fun <T> withSoundCloud(call: suspend (SoundCloud) -> T): T {
         loaded.await()
         return session.call(call)
+    }
+
+    suspend fun checkSoundCloudOnForeground() {
+        loaded.await()
+        session.checkOnForeground()
+    }
+
+    suspend fun <T> withPublicSoundCloud(call: suspend (SoundCloud) -> T): T {
+        loaded.await()
+        return session.publicCall(call)
     }
 
     /**
@@ -445,13 +471,13 @@ class MusicCore(
     // Поиск
 
     suspend fun search(query: String, service: Service, limit: Int = 30): List<Track> = when (service) {
-        Service.Soundcloud -> keep(withSoundCloud { it.search(query, limit) }.map { it.json })
+        Service.Soundcloud -> withPublicSoundCloud { it.search(query, limit) }.map { it.track }
         Service.Yandex -> yandex().search(query, limit)
         Service.Youtube -> youTubeClient().search(query, limit)
     }
 
     suspend fun searchMore(query: String, service: Service, limit: Int = 12): SearchResults = when (service) {
-        Service.Soundcloud -> withSoundCloud { it.searchMore(query, limit) }
+        Service.Soundcloud -> withPublicSoundCloud { it.searchMore(query, limit) }
             .let { SearchResults(artists = it.artists, albums = it.albums, playlists = it.playlists) }
         Service.Yandex -> yandex().searchMore(query, limit)
             .let { SearchResults(artists = it.artists, albums = it.albums, playlists = it.playlists) }
@@ -623,7 +649,8 @@ class MusicCore(
     // Поток
 
     /**
-     * Свой поток трека `sc:123` / `ym:456` — без резерва (с ним — `playable` в `MusicCoreFallback.kt`). `fresh` — не брать из кэша (ссылка протухла).
+     * Свой поток трека `sc:123` / `ym:456` — без резерва (с ним — `playable` в `MusicCoreFallback.kt`). SoundCloud
+     * на каждом разрешении получает новую метадату/разрешение; `fresh` — не брать из кэша остальных источников.
      * `safe` — запасной путь, если поток не открылся: без FLAC (Яндекс — mp3 до 320). Не играет — `Unplayable` с причиной.
      * YouTube Music (`yt:`) — гостем, AAC (`MusicCoreYouTube.kt`).
      */
@@ -633,18 +660,23 @@ class MusicCore(
         rejectRetired(ref)
         val parts = ref.split(":", limit = 2)
         if (parts.size != 2 || parts[0].isEmpty() || parts[1].isEmpty()) throw ServiceError("Неверный трек $ref")
-        if (!safe && !fresh) {
+        loaded.await()
+        val scGeneration = locked { soundCloudGeneration }
+        if (!safe && !fresh && parts[0] != "sc") {
             val cached = locked { streams[ref] }
             if (cached != null && clockMs() - cached.second < STREAM_TTL_MS) return cached.first
         }
         val id = parts[1]
         val source = when (parts[0]) {
-            "sc" -> soundCloudStream(ref, id, fresh = fresh || safe)
+            "sc" -> soundCloudStream(ref, id, scGeneration)
             "ym" -> yandex().stream(id, if (safe) minOf(locked { maxKbps }, SAFE_MAX_KBPS) else locked { maxKbps })
             "yt" -> youTubeStream(id, fresh = fresh || safe)
-            else -> if (safe) soundCloudStream(ref, id, fresh = true) else throw ServiceError("Неизвестный источник в $ref")
+            else -> if (safe) soundCloudStream(ref, id, scGeneration) else throw ServiceError("Неизвестный источник в $ref")
         }
-        locked { streams[ref] = source to clockMs() }
+        locked {
+            if (parts[0] == "sc" && soundCloudGeneration != scGeneration) throw CancellationException()
+            if (parts[0] == "ym" || parts[0] == "yt") streams[ref] = source to clockMs()
+        }
         return source
     }
 
@@ -652,22 +684,60 @@ class MusicCore(
      * Поток SoundCloud. Только отрывок (`policy: SNIP`, обрезанный вариант) — `Unplayable` с превью: резерв найдёт полный
      * трек, а нет — сыграет отрывок.
      */
-    private suspend fun soundCloudStream(ref: String, id: String, fresh: Boolean): StreamSource {
-        val cached = if (fresh) null else locked { soundCloudRaw[ref] }
-        val played: Pair<JsonElement, StreamSource> = try {
+    private suspend fun soundCloudStream(ref: String, id: String, generation: Long): StreamSource {
+        // The anonymous route is available only on its own fresh provider metadata.
+        // Never supply a cached personal authorization or URL to the anonymous client.
+        val hasPersonal = locked {
+            if (soundCloudGeneration != generation) throw CancellationException()
+            !soundCloud?.creds?.oauthToken.isNullOrEmpty()
+        }
+        var publicPreview: Unplayable? = null
+        var explicitPrivate = false
+        try {
+            return session.publicCall { client ->
+                val json = client.trackJson(id)
+                explicitPrivate = json["id"].idString == id && json["sharing"].string == "private" &&
+                    json["policy"].string != "BLOCK"
+                if (!SoundCloud.publicStreamTrack(json, id)) {
+                    throw Unplayable(FallbackReason.Unavailable, "SoundCloud: публичный поток недоступен")
+                }
+                val source = client.stream(json)
+                if (locked { soundCloudGeneration != generation }) throw CancellationException()
+                if (SoundCloud.isSnippet(json)) {
+                    throw Unplayable(FallbackReason.Preview, "SoundCloud: доступен только отрывок", preview = source)
+                }
+                source
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            if (!hasPersonal || FallbackGate.isNetwork(error)) throw error
+            val accessDenied = explicitPrivate || (error is Unplayable && error.reason == FallbackReason.Preview) || MusicCore.isAuthError(error) ||
+                (error is ServiceError && error.message.contains("HTTP 404"))
+            if (!accessDenied) throw error
+            publicPreview = (error as? Unplayable)?.takeIf { it.reason == FallbackReason.Preview && it.preview != null }
+            // Personal authorization is still required for non-public access; no entitlement bypass.
+        }
+        if (locked { soundCloudGeneration != generation }) throw CancellationException()
+        val played = try {
             withSoundCloud { client ->
-                val json = cached ?: client.trackJson(id)
+                if (locked { soundCloudGeneration != generation }) throw CancellationException()
+                val json = client.trackJson(id)
+                if (locked { soundCloudGeneration != generation }) throw CancellationException()
+                if (json["id"].idString != id) throw ServiceError("SoundCloud: неверный идентификатор трека")
                 json to client.stream(json)
             }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
-            if (cached == null) throw error
-            // в сохранённом JSON могла протухнуть track_authorization — берём трек заново
-            val json = withSoundCloud { it.trackJson(id) }
-            json to withSoundCloud { it.stream(json) }
+            if (locked { soundCloudGeneration != generation }) throw CancellationException()
+            throw publicPreview ?: error
         }
-        locked { soundCloudRaw[ref] = played.first }
+        locked {
+            if (soundCloudGeneration != generation) throw CancellationException()
+            // Public metadata is never written here. Existing download behavior is not expanded.
+            soundCloudRaw[ref] = played.first
+        }
         if (SoundCloud.isSnippet(played.first)) {
             throw Unplayable(FallbackReason.Preview, "SoundCloud: доступен только отрывок", preview = played.second)
         }

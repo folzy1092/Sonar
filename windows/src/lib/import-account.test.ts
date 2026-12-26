@@ -100,3 +100,55 @@ describe('account boundary of a playlist import', () => {
     expect(router.page).toBe('home')
   })
 })
+
+describe('остановленный и повторный импорт', () => {
+  const track = { ref: 'sc:11', title: 'Песня', artist: 'Артист', artists: [], album: null, duration_ms: 120000,
+    cover_url: null, url: null, explicit: false, available: true }
+  const draft: ImportResult = { head: { ...result('Черновик').head, total: 2 },
+    tracks: [track, { ...track, ref: 'sc:12' }], steps: [{ index: 0, status: 'kept', track }] }
+
+  it.each([true, false])('после остановки сохраняет видимый результат и игнорирует запоздалый ответ (%s)', async (success) => {
+    const pending = deferred<ImportResult>()
+    const started = deferred<string>()
+    io.read.mockImplementationOnce((_: string, job: string) => { started.resolve(job); return pending.promise })
+    const request = importJob.start('source')
+    const job = await started.promise
+    const progress: (ev: ImportProgress) => void = io.listen.mock.calls[0][0]
+    progress({ kind: 'head', job, head: draft.head, tracks: draft.tracks })
+    progress({ kind: 'step', job, step: draft.steps[0] })
+    importJob.stop()
+    expect(io.cancel).toHaveBeenCalledWith(job)
+    progress({ kind: 'head', job, head: result('Позднее событие').head, tracks: [] })
+    if (success) pending.resolve(result('Поздний ответ'))
+    else pending.reject(new Error('Отменён'))
+    await request
+    expect(importJob.state.head?.title).toBe('Черновик')
+    expect(importJob.state.steps).toEqual([draft.steps[0], null])
+    expect(importJob.error).toBeNull()
+    expect(importJob.running).toBe(false)
+  })
+
+  it('повторное открытие того же черновика во время сохранения не создаёт второй плейлист', async () => {
+    io.read.mockResolvedValueOnce(draft)
+    await importJob.start('source')
+    const save = deferred<{ name: string }>()
+    io.save.mockReturnValue(save.promise)
+    const first = importJob.create('Список')
+    await importJob.start('source')
+    const second = importJob.create('Список')
+    save.resolve({ name: 'Список' })
+    await Promise.all([first, second])
+    expect(io.save).toHaveBeenCalledWith('Список', draft.head.source, [track])
+    expect(io.save).toHaveBeenCalledTimes(1)
+    expect(importJob.saved?.name).toBe('Список')
+  })
+
+  it('ошибка сохранения оставляет возможность повтора', async () => {
+    io.read.mockResolvedValueOnce(draft)
+    await importJob.start('source')
+    io.save.mockRejectedValueOnce(new Error('Ошибка записи')).mockResolvedValueOnce({ name: 'Повтор' })
+    await expect(importJob.create('Список')).rejects.toThrow('Ошибка записи')
+    await expect(importJob.create('Повтор')).resolves.toEqual({ name: 'Повтор' })
+    expect(io.save).toHaveBeenCalledTimes(2)
+  })
+})

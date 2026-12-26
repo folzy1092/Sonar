@@ -11,7 +11,7 @@ use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
@@ -34,6 +34,7 @@ pub use provider::{AnyProvider, Provider};
 
 /// Ссылки SoundCloud и Яндекса живут минуты — держим чуть меньше, при 403 берём заново.
 const STREAM_TTL: Duration = Duration::from_secs(240);
+const SC_PRIVATE_ACCESS: &str = "SoundCloud: для этого трека нужен личный вход";
 
 /// Что нашлось по ссылке из строки поиска.
 #[derive(Debug, Clone, Serialize)]
@@ -51,11 +52,14 @@ pub enum LinkItem {
 pub struct Stored<C> {
   pub creds: C,
   pub account: Account,
+  #[serde(default)]
+  pub reauth_required: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct ServiceStatus {
   pub connected: bool,
+  pub reauth_required: bool,
   pub name: Option<String>,
   pub avatar_url: Option<String>,
   /// Платная подписка сервиса (Яндекс Плюс); None — сервис не говорит.
@@ -115,6 +119,7 @@ pub struct ServiceEntry {
   #[serde(flatten)]
   pub info: &'static ServiceInfo,
   pub connected: bool,
+  pub reauth_required: bool,
   pub account_name: Option<String>,
   pub avatar_url: Option<String>,
   pub premium: Option<bool>,
@@ -149,6 +154,7 @@ pub struct Core {
   sc_raw: Mutex<HashMap<String, Value>>,
   /// Публичный client_id с soundcloud.com — когда своих ключей нет (поиск и открытые треки).
   sc_auto: RwLock<Option<String>>,
+  sc_public_retry: tokio::sync::Mutex<Option<Instant>>,
   /// Тихий вход SoundCloud (скрытое окно, `login::soundcloud_silent`) и плашка «Войди заново» —
   /// ставит `lib.rs`, у ядра нет окна (services/sc_repair.rs).
   pub sc_hooks: std::sync::OnceLock<ScHooks>,
@@ -156,8 +162,10 @@ pub struct Core {
   sc_repair: tokio::sync::Mutex<()>,
   /// Починить не вышло — до нового входа плашку не повторяем и окно не открываем.
   sc_stale: AtomicBool,
+  sc_epoch: AtomicU64,
   /// Отказы токена подряд, которые не починились (плашка — со второго, PACK_3 §2.4).
-  sc_strikes: Mutex<sc_repair::Strikes>,
+  sc_retry_at: Mutex<Option<Instant>>,
+  sc_profile_verified_at: Mutex<Option<Instant>>,
   streams: Mutex<HashMap<String, (Source, Instant)>>,
   /// Потолок битрейта Яндекса (`audio.quality`): 192 / 256 / 320 / 1411 (FLAC без потерь).
   pub max_kbps: AtomicU32,
@@ -173,7 +181,7 @@ pub struct Core {
 pub type ScRelogin = Box<dyn Fn(Option<String>) -> futures_util::future::BoxFuture<'static, sc_repair::Silent> + Send + Sync>;
 
 /// Вход SoundCloud с сервера Sonar (`GET /services/credentials`) — шаг починки перед плашкой (IOS_COMPACT Э9).
-pub type ScServer = Box<dyn Fn() -> futures_util::future::BoxFuture<'static, Option<soundcloud::Creds>> + Send + Sync>;
+pub type ScServer = Box<dyn Fn() -> futures_util::future::BoxFuture<'static, Result<Option<soundcloud::Creds>>> + Send + Sync>;
 
 pub struct ScHooks {
   pub relogin: ScRelogin,
@@ -186,6 +194,7 @@ fn status<C>(s: &Option<Stored<C>>) -> ServiceStatus {
   match s {
     Some(s) => ServiceStatus {
       connected: true,
+      reauth_required: s.reauth_required,
       name: s.account.name.clone(),
       avatar_url: s.account.avatar_url.clone(),
       premium: s.account.premium,
@@ -210,10 +219,12 @@ impl Core {
   }
 
   pub fn new() -> Self {
+    let sc: Option<Stored<soundcloud::Creds>> = secrets::load(ServiceId::Sc.key());
+    let stale = sc.as_ref().is_some_and(|s| s.reauth_required && s.creds.oauth_token.as_deref().is_some_and(|t| !t.is_empty()));
     Self {
       live: crate::net::client(false),
       dead: crate::net::client(true),
-      sc: RwLock::new(secrets::load(ServiceId::Sc.key())),
+      sc: RwLock::new(sc),
       ym: RwLock::new(secrets::load(ServiceId::Ym.key())),
       yt: RwLock::new(secrets::load(ServiceId::Yt.key())),
       yt_visitor: RwLock::new(None),
@@ -223,10 +234,13 @@ impl Core {
       sp_totp: spotify::TotpStore::default(),
       sc_raw: Mutex::new(HashMap::new()),
       sc_auto: RwLock::new(None),
+      sc_public_retry: tokio::sync::Mutex::new(None),
       sc_hooks: std::sync::OnceLock::new(),
       sc_repair: tokio::sync::Mutex::new(()),
-      sc_stale: AtomicBool::new(false),
-      sc_strikes: Mutex::new(sc_repair::Strikes::default()),
+      sc_stale: AtomicBool::new(stale),
+      sc_epoch: AtomicU64::new(0),
+      sc_retry_at: Mutex::new(None),
+      sc_profile_verified_at: Mutex::new(None),
       streams: Mutex::new(HashMap::new()),
       max_kbps: AtomicU32::new(crate::providers::yandex::LOSSLESS_KBPS),
       // по умолчанию выключено (решение владельца 2026-11-17): на Яндексе треки бывают заблюрены
@@ -243,38 +257,38 @@ impl Core {
     if let Some(s) = self.sc.read().await.as_ref() {
       return Ok((s.creds.clone(), false));
     }
+    self.sc_public_creds(renew).await.map(|c| (c, true))
+  }
+
+  async fn sc_public_creds(&self, renew: bool) -> Result<soundcloud::Creds> {
+    let saved = self.sc.read().await.as_ref().map(|s| s.creds.client_id.clone());
+    let mut auto = self.sc_auto.write().await;
     if !renew {
-      if let Some(id) = self.sc_auto.read().await.clone() {
-        return Ok((soundcloud::Creds { client_id: id, oauth_token: None }, true));
+      if let Some(id) = auto.clone().or(saved) {
+        return Ok(soundcloud::Creds { client_id: id, oauth_token: None });
       }
     }
     let id = soundcloud::public_client_id(&self.http()).await?;
-    *self.sc_auto.write().await = Some(id.clone());
-    Ok((soundcloud::Creds { client_id: id, oauth_token: None }, true))
+    *auto = Some(id.clone());
+    Ok(soundcloud::Creds { client_id: id, oauth_token: None })
   }
 
   async fn sc_search(&self, creds: &soundcloud::Creds, q: &str, limit: u32) -> Result<Vec<(Track, Value)>> {
     soundcloud::SoundCloud { http: &self.http(), creds }.search(q, limit).await
   }
 
-  async fn sc_stream(&self, creds: &soundcloud::Creds, track_ref: &str, id: &str, fresh: bool) -> Result<Source> {
+  // Every mode uses its own fresh provider metadata and authorization from the same
+  // request context. No account-scoped cached JSON or URL crosses to anonymous playback.
+  async fn sc_stream(&self, creds: &soundcloud::Creds, id: &str) -> Result<Source> {
     let sc = soundcloud::SoundCloud { http: &self.http(), creds };
-    let cached = self.sc_raw.lock().unwrap().get(track_ref).cloned();
-    let json = match cached {
-      Some(j) if !fresh => j,
-      _ => sc.track_json(id).await?,
-    };
-    let (src, json) = match sc.stream(&json).await {
-      Ok(src) => (src, json),
-      // в сохранённом JSON могла протухнуть track_authorization — берём трек заново
-      Err(_) if !fresh => {
-        let json = sc.track_json(id).await?;
-        self.sc_raw.lock().unwrap().insert(track_ref.to_owned(), json.clone());
-        (sc.stream(&json).await?, json)
-      }
-      Err(e) => return Err(e),
-    };
-    // только отрывок (без Go+): сыграет, если тот же трек больше нигде не нашёлся
+    let json = sc.track_json(id).await?;
+    if json["id"].as_u64().map(|n| n.to_string()).as_deref() != Some(id) || json["policy"] == "BLOCK" {
+      return Err(unavailable("SoundCloud: трек недоступен"));
+    }
+    if creds.oauth_token.is_none() && !soundcloud::public_playback_metadata(&json) {
+      return Err(unavailable(if json["sharing"] == "private" { SC_PRIVATE_ACCESS } else { "SoundCloud: трек недоступен без входа" }));
+    }
+    let src = sc.stream(&json).await?;
     if soundcloud::is_snippet(&json) {
       return Err(Unplayable::preview("SoundCloud: доступен только отрывок", src).into());
     }
@@ -285,7 +299,7 @@ impl Core {
   #[cfg(test)]
   pub fn with_soundcloud(creds: soundcloud::Creds) -> Self {
     let core = Self::new_empty();
-    *core.sc.try_write().unwrap() = Some(Stored { creds, account: Account::default() });
+    *core.sc.try_write().unwrap() = Some(Stored { creds, account: Account::default(), reauth_required: false });
     core
   }
 
@@ -310,10 +324,13 @@ impl Core {
       sp_totp: spotify::TotpStore::default(),
       sc_raw: Mutex::new(HashMap::new()),
       sc_auto: RwLock::new(None),
+      sc_public_retry: tokio::sync::Mutex::new(None),
       sc_hooks: std::sync::OnceLock::new(),
       sc_repair: tokio::sync::Mutex::new(()),
       sc_stale: AtomicBool::new(false),
-      sc_strikes: Mutex::new(sc_repair::Strikes::default()),
+      sc_epoch: AtomicU64::new(0),
+      sc_retry_at: Mutex::new(None),
+      sc_profile_verified_at: Mutex::new(None),
       streams: Mutex::new(HashMap::new()),
       max_kbps: AtomicU32::new(crate::providers::yandex::LOSSLESS_KBPS),
       sc_via_yandex: AtomicBool::new(false),
@@ -378,7 +395,11 @@ impl Core {
 
   pub async fn status(&self) -> ServicesStatus {
     ServicesStatus {
-      soundcloud: status(&*self.sc.read().await),
+      soundcloud: {
+        let mut st = status(&*self.sc.read().await);
+        st.reauth_required = st.connected && self.sc_stale.load(Ordering::Acquire);
+        st
+      },
       yandex: status(&*self.ym.read().await),
       youtube: status(&*self.yt.read().await),
       spotify: status(&*self.sp.read().await),
@@ -444,7 +465,7 @@ impl Core {
           ServiceId::Sp => spotify.clone(),
           _ => ServiceStatus::default(),
         };
-        ServiceEntry { info, connected: st.connected, account_name: st.name, avatar_url: st.avatar_url, premium: st.premium }
+        ServiceEntry { info, connected: st.connected, reauth_required: st.reauth_required, account_name: st.name, avatar_url: st.avatar_url, premium: st.premium }
       })
       .collect()
   }
@@ -454,11 +475,18 @@ impl Core {
       bail!("client_id SoundCloud — строка из 32 символов");
     }
     let account = soundcloud::SoundCloud { http: &self.http(), creds: &creds }.account().await?;
-    let stored = Stored { creds, account };
+    if creds.oauth_token.as_deref().is_some_and(|t| !t.is_empty()) && account.uid.as_deref().map_or(true, str::is_empty) {
+      bail!("SoundCloud: не удалось проверить аккаунт");
+    }
+    let stored = Stored { creds, account, reauth_required: false };
+    let mut guard = self.sc.write().await;
     secrets::save(ServiceId::Sc.key(), &stored)?;
-    *self.sc.write().await = Some(stored.clone());
+    *guard = Some(stored.clone());
+    self.sc_epoch.fetch_add(1, Ordering::AcqRel);
+    self.sc_raw.lock().unwrap().clear();
     self.sc_stale.store(false, Ordering::Relaxed);
-    *self.sc_strikes.lock().unwrap() = sc_repair::Strikes::default();
+    *self.sc_retry_at.lock().unwrap() = None;
+    *self.sc_profile_verified_at.lock().unwrap() = None;
     self.streams.lock().unwrap().clear();
     Ok(status(&Some(stored)))
   }
@@ -468,7 +496,7 @@ impl Core {
       bail!("Вставь токен Яндекс Музыки");
     }
     let account = yandex::Yandex { http: &self.http(), creds: &creds }.account().await?;
-    let stored = Stored { creds, account };
+    let stored = Stored { creds, account, reauth_required: false };
     secrets::save(ServiceId::Ym.key(), &stored)?;
     *self.ym.write().await = Some(stored.clone());
     self.streams.lock().unwrap().clear();
@@ -479,7 +507,7 @@ impl Core {
   pub async fn connect_youtube(&self, cookie: &str) -> Result<ServiceStatus> {
     let creds = youtube::Creds { cookie: youtube::auth::normalize_cookie(cookie)? };
     let account = youtube::YouTube { http: &self.http(), creds: Some(&creds) }.account().await?;
-    let stored = Stored { creds, account };
+    let stored = Stored { creds, account, reauth_required: false };
     secrets::save(ServiceId::Yt.key(), &stored)?;
     *self.yt.write().await = Some(stored.clone());
     Ok(status(&Some(stored)))
@@ -533,15 +561,28 @@ impl Core {
   }
 
   pub async fn disconnect(&self, service: &str) -> Result<()> {
+    self.disconnect_with(service, secrets::delete).await
+  }
+
+  pub(crate) async fn disconnect_with(&self, service: &str, erase: impl FnOnce(&str) -> Result<()>) -> Result<()> {
     let Some(info) = by_key(service) else { bail!("неизвестный сервис {service}") };
     match info.id {
-      ServiceId::Sc => *self.sc.write().await = None,
+      ServiceId::Sc => {
+        let mut guard = self.sc.write().await;
+        *guard = None;
+        self.sc_epoch.fetch_add(1, Ordering::AcqRel);
+        self.sc_raw.lock().unwrap().clear();
+        self.streams.lock().unwrap().clear();
+        self.sc_stale.store(false, Ordering::Release);
+        *self.sc_retry_at.lock().unwrap() = None;
+        *self.sc_profile_verified_at.lock().unwrap() = None;
+      }
       ServiceId::Ym => *self.ym.write().await = None,
       ServiceId::Yt => *self.yt.write().await = None,
       ServiceId::Sp => self.forget_spotify().await,
       _ => bail!("неизвестный сервис {service}"),
     }
-    secrets::delete(info.key)
+    erase(info.key)
   }
 
   /// Клиент сервиса по id; убранный сервис (VK) — «недоступен», чтобы трек ушёл в резерв.
@@ -587,7 +628,9 @@ impl Core {
       .into_iter()
       .filter_map(|j| {
         let t = soundcloud::track_from_json(&j)?;
-        cache.insert(t.ref_.clone(), j);
+        if soundcloud::public_playback_metadata(&j) {
+          cache.insert(t.ref_.clone(), soundcloud::catalog_metadata(&j));
+        }
         Some(t)
       })
       .collect()
@@ -595,104 +638,175 @@ impl Core {
 
   /// Вызов SoundCloud с починкой ключей при 401/403: публичный client_id — берём свежий; свои
   /// ключи — свежий client_id, тихий вход, иначе плашка (services/sc_repair.rs).
-  async fn with_sc<T, F, Fut>(&self, f: F) -> Result<T>
-  where
-    F: Fn(soundcloud::Creds) -> Fut,
-    Fut: std::future::Future<Output = Result<T>>,
-  {
-    let (creds, public) = self.sc_creds(false).await?;
-    let err = match f(creds.clone()).await {
-      Err(e) if is_auth_error(&e) => e,
-      r => {
-        if r.is_ok() {
-          *self.sc_strikes.lock().unwrap() = sc_repair::Strikes::default();
-        }
-        return r;
+  async fn with_sc_public<T, F, Fut>(&self, f: F) -> Result<T>
+  where F: Fn(soundcloud::Creds) -> Fut, Fut: std::future::Future<Output = Result<T>> {
+    let creds = self.sc_public_creds(false).await?;
+    match f(creds.clone()).await {
+      Err(e) if is_auth_error(&e) => {
+        let mut retry = self.sc_public_retry.lock().await;
+        let current = self.sc_public_creds(false).await?;
+        let next = if current.client_id != creds.client_id { current } else {
+          if retry.is_some_and(|at| at.elapsed() < Duration::from_secs(30)) { return Err(e); }
+          *retry = Some(Instant::now());
+          self.sc_public_creds(true).await?
+        };
+        drop(retry);
+        if next.client_id == creds.client_id { Err(e) } else { f(next).await }
       }
-    };
-    if public {
-      return f(self.sc_creds(true).await?.0).await;
+      result => result,
     }
-    self.sc_fix(creds, err, &f).await
   }
 
-  async fn sc_fix<T, F, Fut>(&self, failed: soundcloud::Creds, err: anyhow::Error, f: &F) -> Result<T>
-  where
-    F: Fn(soundcloud::Creds) -> Fut,
-    Fut: std::future::Future<Output = Result<T>>,
-  {
-    let _one = self.sc_repair.lock().await;
-    let Some(current) = self.sc.read().await.as_ref().map(|s| s.creds.clone()) else { return Err(err) };
-    // пока ждали очереди, ключи уже починил другой запрос
-    if current.client_id != failed.client_id || current.oauth_token != failed.oauth_token {
-      return f(current).await;
+  async fn with_sc_catalog<T, F, Fut>(&self, f: F) -> Result<T>
+  where F: Fn(soundcloud::Creds) -> Fut, Fut: std::future::Future<Output = Result<T>> {
+    let epoch = self.sc_epoch.load(Ordering::Acquire);
+    match self.with_sc_public(&f).await {
+      Err(e) if is_auth_error(&e) || e.to_string().contains("HTTP 404") => {
+        self.check_sc_epoch(epoch)?;
+        let account = self.sc.read().await.as_ref().is_some_and(|s| s.creds.oauth_token.as_deref().is_some_and(|t| !t.is_empty()));
+        if !account || self.sc_stale.load(Ordering::Acquire) { return Err(e); }
+        let result = self.with_sc_at(f, epoch).await;
+        self.check_sc_epoch(epoch)?;
+        result
+      }
+      r => r,
     }
-    if self.sc_stale.load(Ordering::Relaxed) {
+  }
+
+  async fn with_sc_personal<T, F, Fut>(&self, uid: &str, f: F) -> Result<T>
+  where F: Fn(soundcloud::Creds) -> Fut, Fut: std::future::Future<Output = Result<T>> {
+    let epoch = self.sc_epoch.load(Ordering::Acquire);
+    let account = self.sc.read().await.clone().ok_or_else(sc_repair::relogin_error)?;
+    if account.account.uid.as_deref() != Some(uid) || account.creds.oauth_token.as_deref().map_or(true, str::is_empty) {
       return Err(sc_repair::relogin_error());
     }
-    // остальные запросы той же страницы после отказа — не чиним заново и вторым отказом не считаем
-    if self.sc_strikes.lock().unwrap().in_burst(Instant::now()) {
-      return Err(sc_repair::retry_error());
+    self.check_sc_epoch(epoch)?;
+    let creds = account.creds;
+    if self.sc_stale.load(Ordering::Acquire) { return Err(sc_repair::relogin_error()); }
+    let result = f(creds.clone()).await;
+    self.check_sc_epoch(epoch)?;
+    match result {
+      Err(e) if is_auth_error(&e) => self.sc_fix(creds, e, &f, epoch).await,
+      r => r,
     }
+  }
+
+  async fn with_sc<T, F, Fut>(&self, f: F) -> Result<T>
+  where F: Fn(soundcloud::Creds) -> Fut, Fut: std::future::Future<Output = Result<T>> {
+    self.with_sc_at(f, self.sc_epoch.load(Ordering::Acquire)).await
+  }
+
+  async fn with_sc_at<T, F, Fut>(&self, f: F, epoch: u64) -> Result<T>
+  where F: Fn(soundcloud::Creds) -> Fut, Fut: std::future::Future<Output = Result<T>> {
+    self.check_sc_epoch(epoch)?;
+    let (creds, public) = self.sc_creds(false).await?;
+    self.check_sc_epoch(epoch)?;
+    if public || creds.oauth_token.as_deref().map_or(true, str::is_empty) {
+      let result = self.with_sc_public(f).await;
+      self.check_sc_epoch(epoch)?;
+      return result;
+    }
+    if self.sc_stale.load(Ordering::Acquire) { return Err(sc_repair::relogin_error()) }
+    let result = f(creds.clone()).await;
+    self.check_sc_epoch(epoch)?;
+    match result {
+      Err(e) if is_auth_error(&e) => self.sc_fix(creds, e, &f, epoch).await,
+      r => r,
+    }
+  }
+
+  fn check_sc_epoch(&self, epoch: u64) -> Result<()> {
+    if self.sc_epoch.load(Ordering::Acquire) != epoch {
+      bail!("SoundCloud: аккаунт изменился");
+    }
+    Ok(())
+  }
+
+  async fn sc_fix<T, F, Fut>(&self, failed: soundcloud::Creds, err: anyhow::Error, f: &F, epoch: u64) -> Result<T>
+  where F: Fn(soundcloud::Creds) -> Fut, Fut: std::future::Future<Output = Result<T>> {
+    let _one = self.sc_repair.lock().await;
+    self.check_sc_epoch(epoch)?;
+    let Some(stored) = self.sc.read().await.clone() else { return Err(err) };
+    self.check_sc_epoch(epoch)?;
+    let current = stored.creds;
+    if self.sc_stale.load(Ordering::Acquire) { return Err(sc_repair::relogin_error()) }
+    if self.sc_retry_at.lock().unwrap().is_some_and(|at| at.elapsed() < Duration::from_secs(30)) { return Err(sc_repair::retry_error()); }
+    if current.client_id != failed.client_id || current.oauth_token != failed.oauth_token {
+      let result = f(current).await;
+      self.check_sc_epoch(epoch)?;
+      return result;
+    }
+    // Coalesce bursts of resource-level denials after a successful /me.
+    if self.sc_profile_verified_at.lock().unwrap().is_some_and(|at| at.elapsed() < Duration::from_secs(30)) {
+      return Err(err);
+    }
+    // A resource-specific rejection is not an account rejection. Confirm /me and
+    // verify every replacement against the same account before saving anything.
+    let uid = stored.account.uid.ok_or_else(|| anyhow!("SoundCloud: не удалось проверить аккаунт"))?;
+    let verify = |c: soundcloud::Creds| {
+      let uid = uid.clone();
+      async move {
+        let account = soundcloud::SoundCloud { http: &self.http(), creds: &c }.account().await?;
+        if account.uid.as_deref() != Some(uid.as_str()) { bail!("SoundCloud: не удалось проверить аккаунт") }
+        Ok(())
+      }
+    };
+    let refusal = match verify(failed.clone()).await {
+      Ok(()) => {
+        self.check_sc_epoch(epoch)?;
+        *self.sc_retry_at.lock().unwrap() = None;
+        *self.sc_profile_verified_at.lock().unwrap() = Some(Instant::now());
+        let result = f(failed).await;
+        self.check_sc_epoch(epoch)?;
+        return result;
+      }
+      Err(e) if is_auth_error(&e) => e,
+      Err(e) => { self.check_sc_epoch(epoch)?; *self.sc_retry_at.lock().unwrap() = Some(Instant::now()); return Err(e); },
+    };
+    self.check_sc_epoch(epoch)?;
     let hooks = self.sc_hooks.get();
     let old_token = failed.oauth_token.clone();
     let out = sc_repair::repair(
-      &failed,
-      err,
-      f,
+      &failed, refusal, &verify,
       || soundcloud::public_client_id(&self.http()),
-      || async move {
-        match hooks {
-          Some(h) => (h.relogin)(old_token).await,
-          None => sc_repair::Silent::WindowFailed,
-        }
-      },
-      || async move {
-        match hooks {
-          Some(h) => (h.server)().await,
-          None => None,
-        }
-      },
-    )
-    .await;
-    for note in &out.notes {
-      crate::crashlog::write("info", note);
-    }
+      || async move { match hooks { Some(h) => (h.relogin)(old_token).await, None => sc_repair::Silent::WindowFailed } },
+      || async move { match hooks { Some(h) => (h.server)().await, None => Ok(None) } },
+    ).await;
+    self.check_sc_epoch(epoch)?;
+    for note in &out.notes { crate::crashlog::write("info", note); }
     if let Some((creds, fix)) = out.save {
+      let mut guard = self.sc.write().await;
+      self.check_sc_epoch(epoch)?;
+      let Some(current) = guard.as_mut() else { return Err(err) };
+      let next = Stored { creds: creds.clone(), account: current.account.clone(), reauth_required: false };
+      secrets::save(ServiceId::Sc.key(), &next)?;
+      *current = next;
+      self.sc_raw.lock().unwrap().clear();
+      *self.sc_retry_at.lock().unwrap() = None;
+      *self.sc_profile_verified_at.lock().unwrap() = Some(Instant::now());
+      self.streams.lock().unwrap().clear();
       crate::crashlog::write("info", fix.journal());
-      *self.sc_strikes.lock().unwrap() = sc_repair::Strikes::default();
-      if let Err(e) = self.save_sc_creds(creds).await {
-        log::warn!("SoundCloud: новые ключи не сохранились: {e}");
-      }
+      drop(guard);
+      let result = f(creds).await;
+      self.check_sc_epoch(epoch)?;
+      return result;
     }
     if out.relogin {
-      let strikes = {
-        let mut st = self.sc_strikes.lock().unwrap();
-        *st = st.refused(Instant::now());
-        *st
-      };
-      if !strikes.plaque_due() {
-        crate::crashlog::write("info", sc_repair::NOTE_FIRST_STRIKE);
-        return Err(sc_repair::retry_error());
+      let mut guard = self.sc.write().await;
+      self.check_sc_epoch(epoch)?;
+      if let Some(stored) = guard.as_mut() {
+        stored.reauth_required = true;
+        if secrets::save(ServiceId::Sc.key(), stored).is_err() {
+          crate::crashlog::write("warn", "SoundCloud: не сохранился статус входа");
+        }
       }
       crate::crashlog::write("warn", sc_repair::JOURNAL_RELOGIN);
-      self.sc_stale.store(true, Ordering::Relaxed);
-      if let Some(h) = hooks {
-        (h.notice)();
-      }
+      self.sc_stale.store(true, Ordering::Release);
+      *self.sc_profile_verified_at.lock().unwrap() = None;
+      if let Some(h) = hooks { (h.notice)(); }
     }
-    out.result
-  }
-
-  /// Обновлённые ключи SoundCloud — в keyring и в ядро (аккаунт прежний).
-  async fn save_sc_creds(&self, creds: soundcloud::Creds) -> Result<()> {
-    let mut guard = self.sc.write().await;
-    let Some(stored) = guard.as_mut() else { return Ok(()) };
-    let next = Stored { creds, account: stored.account.clone() };
-    secrets::save(ServiceId::Sc.key(), &next)?;
-    *guard = Some(next);
-    self.streams.lock().unwrap().clear();
-    Ok(())
+    *self.sc_retry_at.lock().unwrap() = Some(Instant::now());
+    Err(out.result.err().unwrap_or_else(sc_repair::retry_error))
   }
 
   async fn ym_creds(&self) -> Result<Stored<yandex::Creds>> {
@@ -756,7 +870,7 @@ impl Core {
   pub async fn sc_followings(&self, artist_ref: &str, max: usize) -> Result<Vec<Artist>> {
     let id = artist_ref.strip_prefix("sca:").ok_or_else(|| anyhow!("не исполнитель SoundCloud: {artist_ref}"))?;
     let http = &self.http();
-    self.with_sc(|c| async move { soundcloud::SoundCloud { http, creds: &c }.followings(id, max).await }).await
+    self.with_sc_public(|c| async move { soundcloud::SoundCloud { http, creds: &c }.followings(id, max).await }).await
   }
 
   /// Свежие треки исполнителя SoundCloud (`sca:<id>`) с датой выхода — для «Новинок» (на SoundCloud
@@ -764,7 +878,7 @@ impl Core {
   pub async fn sc_recent_tracks(&self, artist_ref: &str, limit: usize) -> Result<Vec<ArtistTrack>> {
     let id = artist_ref.strip_prefix("sca:").ok_or_else(|| anyhow!("не исполнитель SoundCloud: {artist_ref}"))?;
     let http = &self.http();
-    let raw = self.with_sc(|c| async move { soundcloud::SoundCloud { http, creds: &c }.user_tracks(id, limit).await }).await?;
+    let raw = self.with_sc_public(|c| async move { soundcloud::SoundCloud { http, creds: &c }.user_tracks(id, limit).await }).await?;
     let dates: HashMap<String, String> = raw
       .iter()
       .filter_map(|j| {
@@ -795,18 +909,25 @@ impl Core {
     p.artist_albums(id).await
   }
 
+  pub async fn home_artist_albums(&self, artist_ref: &str) -> Result<Vec<Album>> {
+    let Some(id) = artist_ref.strip_prefix("sca:") else { return self.artist_albums(artist_ref).await };
+    let http = self.http();
+    self.with_sc_public(|c| async move { soundcloud::SoundCloud { http, creds: &c }.released_albums(id).await }).await
+  }
+
   /// Новинки Яндекса — когда у любимых исполнителей свежего нет.
-  pub async fn yandex_new_releases(&self, limit: usize) -> Result<Vec<Album>> {
+  pub async fn yandex_new_releases(&self) -> Result<Vec<Album>> {
     let s = self.ym_creds().await?;
-    yandex::Yandex { http: &self.http(), creds: &s.creds }.new_releases(limit).await
+    yandex::Yandex { http: &self.http(), creds: &s.creds }.new_releases().await
   }
 
   /// id своего аккаунта в сервисе: из сохранённого, иначе спросить у сервиса.
   async fn sc_uid(&self) -> Result<Option<(soundcloud::Creds, String)>> {
     let Some(s) = self.sc.read().await.clone() else { return Ok(None) };
-    if s.creds.oauth_token.is_none() {
+    if s.creds.oauth_token.as_deref().map_or(true, str::is_empty) {
       return Ok(None);
     }
+    if self.sc_stale.load(Ordering::Acquire) { return Err(sc_repair::relogin_error()); }
     let uid = match s.account.uid.clone() {
       Some(u) => u,
       None => soundcloud::SoundCloud { http: &self.http(), creds: &s.creds }
@@ -889,10 +1010,10 @@ impl Core {
           url
         };
         let url = &long;
-        let v = self.with_sc(|c| async move { soundcloud::SoundCloud { http, creds: &c }.resolve(url).await }).await?;
+        let v = self.with_sc_catalog(|c| async move { soundcloud::SoundCloud { http, creds: &c }.resolve(url).await }).await?;
         let none = || anyhow!("SoundCloud: по ссылке ничего не нашлось");
         match v["kind"].as_str() {
-          Some("track") => Ok(LinkItem::Track { track: self.sc_keep(vec![v]).into_iter().next().ok_or_else(none)? }),
+          Some("track") => Ok(LinkItem::Track { track: soundcloud::track_from_json(&v).ok_or_else(none)? }),
           Some("playlist") => {
             let album = matches!(v["set_type"].as_str(), Some("album" | "ep" | "single" | "compilation")) || v["is_album"].as_bool() == Some(true);
             if album {
@@ -921,9 +1042,27 @@ impl Core {
     }
   }
 
+  /// Keep the prior credential admission for explicit file acquisition (downloads,
+  /// offline cache and blend scratch). Anonymous playback is not new download permission.
+  pub async fn resolve_for_download(&self, track_ref: &str) -> Result<Source> {
+    let routed = self.fallback.routed_ref(track_ref);
+    let r = routed.as_deref().unwrap_or(track_ref);
+    if let Some((info, RefKind::Track)) = parse_ref(r) {
+      if info.id == ServiceId::Sc {
+        let (_, id) = split_ref(r).ok_or_else(|| anyhow!("SoundCloud: плохой ref"))?;
+        let epoch = self.sc_epoch.load(Ordering::Acquire);
+        let source = self.with_sc_at(|c| async move { self.sc_stream(&c, id).await }, epoch).await?;
+        self.check_sc_epoch(epoch)?;
+        return Ok(source);
+      }
+    }
+    self.resolve(track_ref, false).await
+  }
+
   /// Поток со своего сервиса трека, без резерва.
   async fn resolve_own(&self, track_ref: &str, fresh: bool) -> Result<Source> {
-    if !fresh {
+    let is_sc = crate::providers::registry::is_kind(track_ref, ServiceId::Sc, RefKind::Track);
+    if !fresh && !is_sc {
       if let Some((src, at)) = self.streams.lock().unwrap().get(track_ref) {
         if at.elapsed() < STREAM_TTL {
           return Ok(src.clone());
@@ -933,7 +1072,7 @@ impl Core {
     let (p, id) = self.route(track_ref, RefKind::Track, "неизвестный источник в")?;
     let src = p.stream(id, fresh).await?;
     // путь к файлу не протухает, а файл могли переместить — локальные не кэшируем
-    if p.id() != ServiceId::Local {
+    if p.id() != ServiceId::Local && !is_sc {
       self.streams.lock().unwrap().insert(track_ref.to_owned(), (src.clone(), Instant::now()));
     }
     Ok(src)
@@ -959,15 +1098,43 @@ impl Core {
 
   /// Поток SoundCloud как есть (публичный client_id обновляется при 401/403).
   async fn sc_resolve(&self, track_ref: &str, id: &str, fresh: bool) -> Result<Source> {
-    // повтор после 401 — с только что взятым JSON трека (в старом — подпись прежних ключей)
-    let again = AtomicBool::new(false);
-    self
-      .with_sc(|c| {
-        let fresh = fresh || again.swap(true, Ordering::Relaxed);
-        async move { self.sc_stream(&c, track_ref, id, fresh).await }
-      })
-      .await
+    let epoch = self.sc_epoch.load(Ordering::Acquire);
+    // Only successful anonymous full streams enter this cache. Signed-in URLs
+    // are never cached here and this cache is never consulted for file downloads.
+    if !fresh {
+      if let Some((src, at)) = self.streams.lock().unwrap().get(track_ref) {
+        if at.elapsed() < STREAM_TTL { self.check_sc_epoch(epoch)?; return Ok(src.clone()); }
+      }
+    }
+    let public = self.with_sc_public(|c| async move { self.sc_stream(&c, id).await }).await;
+    self.check_sc_epoch(epoch)?;
+    match public {
+      Ok(src) => {
+        let _guard = self.sc.read().await;
+        self.check_sc_epoch(epoch)?;
+        self.streams.lock().unwrap().insert(track_ref.to_owned(), (src.clone(), Instant::now()));
+        Ok(src)
+      },
+      Err(e) => {
+        // No anonymous bypass of rights: the only alternative here is an already
+        // connected account's normal entitled path. Never try it for transport errors.
+        let eligible = sc_account_eligible(&e);
+        let account = self.sc.read().await.as_ref().is_some_and(|s| s.creds.oauth_token.as_deref().is_some_and(|t| !t.is_empty()));
+        if !eligible || !account || self.sc_stale.load(Ordering::Acquire) { return Err(e) }
+        let result = self.with_sc_at(|c| async move { self.sc_stream(&c, id).await }, epoch).await;
+        self.check_sc_epoch(epoch)?;
+        match result { Err(_) if preview_of(&e).is_some() => Err(e), r => r }
+      }
+    }
   }
+}
+
+// A provider BLOCK, mismatched identity or malformed authorization are not
+// triggers to seek another transport. Only the normal entitled account route
+// can be used after an account-required response or an authorized preview.
+fn sc_account_eligible(e: &anyhow::Error) -> bool {
+  is_auth_error(e) || e.to_string().contains("HTTP 404") || reason_of(e) == Reason::Preview
+    || e.to_string() == SC_PRIVATE_ACCESS
 }
 
 /// 401/403 от сервиса — ключ не подошёл (публичный client_id SoundCloud время от времени меняется).
@@ -1006,6 +1173,38 @@ mod tests {
       Ok(_) => panic!("ожидалась ошибка"),
       Err(e) => e.to_string(),
     }
+  }
+
+  #[test]
+  fn account_fallback_never_treats_block_or_bad_authority_as_entitlement() {
+    assert!(!sc_account_eligible(&unavailable("SoundCloud: трек недоступен")));
+    assert!(!sc_account_eligible(&unavailable("SoundCloud: поток недоступен без входа")));
+    assert!(sc_account_eligible(&unavailable(SC_PRIVATE_ACCESS)));
+    assert!(sc_account_eligible(&anyhow!("HTTP 404")));
+    assert!(sc_account_eligible(&anyhow!("HTTP 401")));
+    assert!(!sc_account_eligible(&anyhow!("HTTP 429")));
+    assert!(!sc_account_eligible(&anyhow!("HTTP 451")));
+    assert!(!sc_account_eligible(&anyhow!("HTTP 503")));
+  }
+
+  #[tokio::test]
+  async fn stale_personal_account_stays_connected_and_public_creds_are_anonymous() {
+    let core = Core::with_soundcloud(soundcloud::Creds { client_id: "fixture-id".into(), oauth_token: Some("fixture-token".into()) });
+    core.sc_stale.store(true, Ordering::Release);
+    let status = core.status().await;
+    assert!(status.soundcloud.connected && status.soundcloud.reauth_required);
+    let creds = core.sc_public_creds(false).await.unwrap();
+    assert_eq!(creds.client_id, "fixture-id");
+    assert!(creds.oauth_token.is_none());
+    assert!(core.sc_uid().await.is_err());
+  }
+
+  #[test]
+  fn old_stored_json_defaults_to_not_stale() {
+    let value = serde_json::json!({"creds":{"client_id":"fixture-id","oauth_token":null},
+      "account":Account::default()});
+    let stored: Stored<soundcloud::Creds> = serde_json::from_value(value).unwrap();
+    assert!(!stored.reauth_required);
   }
 
   #[test]
@@ -1143,7 +1342,7 @@ mod tests {
     let json = serde_json::to_value(&list).unwrap();
     let keys = [
       "id", "key", "name", "color", "icon", "icon_mono", "prefixes", "caps", "implemented", "connected", "account_name",
-      "avatar_url", "premium",
+      "avatar_url", "premium", "reauth_required",
     ];
     for entry in json.as_array().unwrap() {
       let obj = entry.as_object().unwrap();
@@ -1152,6 +1351,7 @@ mod tests {
       got.sort_unstable();
       want.sort_unstable();
       assert_eq!(got, want);
+      assert_eq!(obj.get("reauth_required"), Some(&Value::Bool(false)));
     }
     assert_eq!(json[0]["id"], "sc");
     assert_eq!(json[0]["key"], "soundcloud");
@@ -1171,6 +1371,7 @@ mod tests {
     *core.sc.write().await = Some(Stored {
       creds: soundcloud::Creds { client_id: "id".into(), oauth_token: None },
       account: Account { name: Some("dj".into()), ..Account::default() },
+      reauth_required: false,
     });
     let list = core.list().await;
     assert!(list[0].connected);
@@ -1183,7 +1384,7 @@ mod tests {
 
   #[test]
   fn status_carries_premium() {
-    let stored = Some(Stored { creds: (), account: Account { premium: Some(true), ..Account::default() } });
+    let stored = Some(Stored { creds: (), account: Account { premium: Some(true), ..Account::default() }, reauth_required: false });
     assert_eq!(status(&stored).premium, Some(true));
     assert_eq!(status::<()>(&None).premium, None);
   }
@@ -1214,6 +1415,7 @@ mod tests {
     *core.sp.write().await = Some(Stored {
       creds: spotify::Creds { sp_dc: "x".repeat(40) },
       account: Account { premium: Some(true), ..Account::default() },
+      reauth_required: false,
     });
     assert_eq!(err_text(core.resolve("sp:4uLU6hMCjMI75M1A2tKUQC", true).await), spotify::NEEDS_FALLBACK);
   }
@@ -1245,6 +1447,7 @@ mod tests {
     *core.sp.write().await = Some(Stored {
       creds: spotify::Creds { sp_dc: "x".repeat(40) },
       account: Account { name: Some("F".into()), premium: Some(false), ..Account::default() },
+      reauth_required: false,
     });
     let st = core.status().await;
     assert!(st.spotify.connected && st.spotify.premium == Some(false));

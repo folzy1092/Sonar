@@ -168,9 +168,10 @@ pub(crate) async fn signed_update_reviewed_capability(app: AppHandle) -> Res<boo
   if crate::account::base(&db.0) != crate::account::DEFAULT_API { return Ok(false); }
   let Some(token) = crate::account::token() else { return Ok(false) };
   let mut response = crate::net::update_client().get(format!("{ORIGIN}/api/updates/capabilities"))
-    .timeout(CHECK_TIMEOUT).bearer_auth(&token).send().await.map_err(|_| NETWORK)?;
+    .timeout(CHECK_TIMEOUT).bearer_auth(&token).send().await.map_err(|e| crate::account::sonar_request_error("updates", e))?;
   if matches!(response.status().as_u16(), 401 | 403) { return Ok(false); }
-  if !response.status().is_success() { return Err(NETWORK.into()); }
+  if response.status().is_server_error() { return Err(crate::account::SONAR_SERVER_ERROR.into()); }
+  if !response.status().is_success() { return Err("Сервер Sonar ответил ошибкой".into()); }
   let mut data = Vec::new();
   while let Some(chunk) = response.chunk().await.map_err(|_| NETWORK)? {
     if chunk.len() > 4096 - data.len() { return Err(NETWORK.into()); }
@@ -238,7 +239,7 @@ async fn check_signed(
     .query(&[("installed", installed.as_str()), ("lang", lang)])
     .timeout(CHECK_TIMEOUT);
   let request = if let Some(token) = token { request.bearer_auth(token) } else { request };
-  let mut response = request.send().await.map_err(|_| NETWORK)?;
+  let mut response = request.send().await.map_err(|e| crate::account::sonar_request_error("updates", e))?;
   binding.validate_source(app, binding.reviewed)?;
   binding.check(&binding.channel, binding.account_id.as_deref())?;
   crate::offline::guard()?;
@@ -247,7 +248,8 @@ async fn check_signed(
     return Ok(None);
   }
   if response.status() != reqwest::StatusCode::OK {
-    return Err(if response.status() == reqwest::StatusCode::NOT_FOUND { "Update feed not found" } else { NETWORK }.into());
+    return Err(if response.status().is_server_error() { crate::account::SONAR_SERVER_ERROR }
+      else if response.status() == reqwest::StatusCode::NOT_FOUND { "Update feed not found" } else { "Сервер Sonar ответил ошибкой" }.into());
   }
 
   let mut bytes = Vec::new();

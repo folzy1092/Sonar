@@ -297,7 +297,8 @@ private fun ListHeader(
 @Composable
 private fun EmptyList(kind: ListEmpty, modifier: Modifier = Modifier) {
     val (icon, text) = when (kind) {
-        ListEmpty.Liked -> R.drawable.ic_heart to t("Нажми ♥ у трека — он появится здесь")
+        ListEmpty.Liked -> R.drawable.ic_heart to t("Нажми на сердце у трека — он появится здесь.")
+        ListEmpty.Offline -> R.drawable.ic_cloud_off to t("Офлайн: здесь ничего нет")
         ListEmpty.Playlist -> R.drawable.ic_music to t("Добавляй треки через меню трека: «Добавить в плейлист».")
         ListEmpty.Service -> R.drawable.ic_music to t("В плейлисте пусто")
         ListEmpty.Downloaded -> R.drawable.ic_download to t("Скачанные треки играют без интернета. Скачать — в меню трека или плейлиста")

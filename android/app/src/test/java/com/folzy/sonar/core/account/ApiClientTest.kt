@@ -168,7 +168,7 @@ class ApiClientTest {
         val unauthorized = assertFailsWith<ApiError> { client().call("GET", "x") }
 
         assertEquals(ApiError.Kind.SERVER, gateway.kind)
-        assertEquals("Сервер Sonar сейчас недоступен", gateway.text())
+        assertEquals(ApiError.SERVER_RESPONSE_HINT, gateway.text())
         assertEquals("http_502", gateway.code)
         assertEquals("Слишком много попыток, попробуй позже", limit.text())
         assertEquals("Ошибка сервера (418)", other.text())
@@ -202,7 +202,7 @@ class ApiClientTest {
         val error = assertFailsWith<ApiError> { client().call("GET", "me") }
 
         assertEquals(ApiError.Kind.NETWORK, error.kind)
-        assertEquals("Нет связи с сервером Sonar", error.text())
+        assertEquals(ApiError.OFFLINE_HINT, error.text())
         assertEquals("офлайн-режим", error.detail)
         assertEquals(0, server.requestCount)
     }
@@ -216,9 +216,20 @@ class ApiClientTest {
         val error = assertFailsWith<ApiError> { client(base = { base }).call("GET", "me") }
 
         assertEquals(ApiError.Kind.NETWORK, error.kind)
+        assertEquals(ApiError.CONNECTION_HINT, error.text())
         assertEquals("нет соединения с узлом", error.detail)
         assertEquals("tok", vault.token)
         assertTrue(ended.isEmpty())
+    }
+
+    @Test
+    fun noActiveNetworkAfterTransportErrorOffersWifiNotVpn() = runBlocking {
+        val base = server.url("/api").toString()
+        server.close()
+        val disconnected = ApiClient(vault, baseUrl = { base }, noActiveNetwork = { true })
+        val error = assertFailsWith<ApiError> { disconnected.call("GET", "me") }
+        assertEquals(ApiError.NO_NETWORK_HINT, error.text())
+        assertFalse(error.endsSession)
     }
 
     @Test

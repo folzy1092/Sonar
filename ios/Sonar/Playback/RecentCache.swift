@@ -32,7 +32,8 @@ enum RecentCachePlan {
 
     /// `queue` — порядок игры, `pos` — позиция текущего, `history` — сыгранные по порядку (последний — свежий),
     /// `files` — что лежит.
-    static func plan(queue: [String], pos: Int, history: [String], files: [File], limit: Int64 = limitBytes) -> Plan {
+    static func plan(queue: [String], pos: Int, history: [String], files: [File], limit: Int64 = limitBytes,
+                     pinned: Set<String> = []) -> Plan {
         var ring: [String] = []
         var backRefs: [String] = []
         var aheadRefs: [String] = []
@@ -51,6 +52,10 @@ enum RecentCachePlan {
                 aheadRefs.append(ref)
             }
         }
+        // An iOS render slot may still own a retiring file outside the normal
+        // recent ring. Count its bytes against the cap, but do not evict it.
+        // With no pins the shared cross-platform plan is unchanged.
+        ring.append(contentsOf: pinned.sorted().filter { ref in !ring.contains(ref) && files.contains { $0.ref == ref } })
         func size(_ ref: String) -> Int64? { files.first { $0.ref == ref }?.bytes }
         var total = ring.compactMap(size).reduce(Int64(0), +)
         // вытесняем: самые старые сыгранные, затем дальние следующие
@@ -58,7 +63,7 @@ enum RecentCachePlan {
         let order: [String] = Array(backRefs.reversed()) + Array(aheadRefs.reversed())
         for ref in order {
             guard total > limit else { break }
-            if let bytes = size(ref) {
+            if !pinned.contains(ref), let bytes = size(ref) {
                 total -= bytes
                 evicted.insert(ref)
             }
@@ -91,6 +96,8 @@ final class RecentCache {
     private var pending: Track?
     /// Уже пробовали в эту сессию: не скачался (HLS без файла, ошибка) — ссылку повторно не дёргаем.
     private var attempted: Set<String> = []
+    private var renderPins: Set<String> = []
+    private var lastRetention: (queue: [String], pos: Int)?
 
     init(directory: URL = FileManager.default.temporaryDirectory.appendingPathComponent("recent", isDirectory: true),
          fetcher: DownloadFetcher = CoreDownloadFetcher()) {
@@ -100,6 +107,24 @@ final class RecentCache {
             !SettingsStore.shared.bool(DownloadStore.wifiOnlyKey) || NetworkStatus.shared.isUnmetered
         }
         store.fetchesCovers = false
+    }
+
+    var renderRefs: Set<String> { Set(store.downloaded.map(\.ref)) }
+
+    func setRenderFiles(_ files: [DownloadStore.SingleOutputAuthorization]) {
+        let next = Set(files.compactMap { file in store.localURL(file.ref) == file.url ? file.ref : nil })
+        guard next != renderPins else { return }
+        let released = !renderPins.subtracting(next).isEmpty
+        renderPins = next
+        if released, let lastRetention { prune(queue: lastRetention.queue, pos: lastRetention.pos) }
+    }
+
+    func renderFile(_ ref: String) -> DownloadStore.SingleOutputAuthorization? {
+        store.singleOutputAuthorization(ref: ref)
+    }
+
+    func retainsRenderAuthorization(_ file: DownloadStore.SingleOutputAuthorization) -> Bool {
+        store.retainsRenderAuthorization(file)
     }
 
     func localURL(_ ref: String) -> URL? {
@@ -122,19 +147,25 @@ final class RecentCache {
             history.append(current.ref)
             if history.count > Self.historyLimit { history.removeFirst(history.count - Self.historyLimit) }
         }
+        let refs = queue.map(\.ref)
+        lastRetention = (refs, pos)
+        prune(queue: refs, pos: pos)
+        if pending?.ref != current?.ref { pending = current }
+    }
+
+    private func prune(queue: [String], pos: Int) {
         let files = store.downloaded.compactMap { track -> RecentCachePlan.File? in
             guard let url = store.localURL(track.ref) else { return nil }
             let bytes = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
             return RecentCachePlan.File(ref: track.ref, bytes: bytes)
         }
-        let plan = RecentCachePlan.plan(queue: queue.map(\.ref), pos: pos, history: history, files: files)
+        let plan = RecentCachePlan.plan(queue: queue, pos: pos, history: history, files: files, pinned: renderPins)
         for ref in plan.drop { store.remove(ref) }
         // качается то, что из кольца уже выпало, — оборвать (вернётся в кольцо — можно снова)
         for ref in Array(store.progress.keys) where !plan.ring.contains(ref) {
             store.remove(ref)
             attempted.remove(ref)
         }
-        if pending?.ref != current?.ref { pending = current }
     }
 
     /// Плеер копит прослушанное текущего трека: отыграл `fetchAfterSeconds` — в память (один раз).

@@ -169,6 +169,7 @@ pub async fn search(
 
 #[derive(Serialize)]
 pub struct StreamUrl {
+  preview: bool,
   kind: &'static str,
   url: String,
   /// Что реально играет: «AAC 160», «MP3 320», «FLAC», «Opus 160 · YouTube Music».
@@ -201,13 +202,13 @@ pub async fn stream_url(
     };
     let url = crate::stream::track_url(port.0, "file", &track_ref);
     let source = db.0.lock().unwrap().track_source(&track_ref).unwrap_or(None);
-    return Ok(StreamUrl { kind: "file", url, quality: quality.into(), via: None, source });
+    return Ok(StreamUrl { preview: false, kind: "file", url, quality: quality.into(), via: None, source });
   }
   // офлайн: свои файлы с диска играют, всё прочее — только из кэша (выше)
   if crate::offline::is_on() && !crate::local::is_local_ref(&track_ref) {
     return Err(OFFLINE_MISSING.into());
   }
-  playable_url(&core, &db, port.0, &track_ref, track, false).await
+  playable_url(&core, &db, port.0, &track_ref, track, false, None).await
 }
 
 /// Ошибка плеера в офлайне: трека нет на диске (не сетевая — `docs/OFFLINE.md` §6.6).
@@ -238,9 +239,10 @@ pub async fn stream_fallback(
   port: State<'_, StreamPort>,
   track_ref: String,
   track: Option<Track>,
+  ended_preview: Option<String>,
 ) -> Res<StreamUrl> {
   crate::offline::guard()?;
-  playable_url(&core, &db, port.0, &track_ref, track, true).await
+  playable_url(&core, &db, port.0, &track_ref, track, true, ended_preview.as_deref()).await
 }
 
 /// «Поделиться»: тот же трек в YouTube Music, SoundCloud и Яндексе для ссылки на сайт
@@ -282,7 +284,9 @@ pub async fn share_twins(
   Ok(twins)
 }
 
-async fn playable_url(core: &Core, db: &Db, port: u16, track_ref: &str, track: Option<Track>, broken: bool) -> Res<StreamUrl> {
+async fn playable_url(
+  core: &Core, db: &Db, port: u16, track_ref: &str, track: Option<Track>, broken: bool, ended_preview: Option<&str>,
+) -> Res<StreamUrl> {
   let (known, meta, pin) = {
     let db = db.0.lock().unwrap();
     let known = db.track_aliases(track_ref).unwrap_or_else(|e| {
@@ -298,7 +302,10 @@ async fn playable_url(core: &Core, db: &Db, port: u16, track_ref: &str, track: O
   };
   core.fallback.remember(&known);
   // YouTube Music не открылся — ещё раз с новой visitorData, причина — в журнал ошибок
-  let played = core.resolve_playable(track_ref, meta.as_ref(), broken, pin).await;
+  let played = match ended_preview {
+    Some(ended) => core.after_preview(track_ref, meta.as_ref(), ended).await,
+    None => core.resolve_playable(track_ref, meta.as_ref(), broken, pin).await,
+  };
   // найденные пары, «не нашлось» и переставшие играть — на диск, даже когда замены нет
   let writes = core.fallback.take_writes();
   if !writes.is_empty() {
@@ -321,7 +328,10 @@ async fn playable_url(core: &Core, db: &Db, port: u16, track_ref: &str, track: O
   };
   let own = crate::providers::registry::parse_ref(track_ref).map(|(i, _)| i.id);
   let source = pin.and_then(|_| played.via.as_ref().map(|v| v.service).or(own));
-  Ok(StreamUrl { kind, url: crate::stream::track_url(port, path, track_ref), quality, via: played.via, source })
+  let mut url = crate::stream::track_url(port, path, track_ref);
+  // Под исходным ref уже мог лежать прослушанный отрывок.
+  if ended_preview.is_some() { url.push_str("&continuation=true"); }
+  Ok(StreamUrl { preview: played.preview, kind, url, quality, via: played.via, source })
 }
 
 #[derive(Serialize)]
@@ -626,7 +636,17 @@ pub fn set_setting(
     core.yt_high.store(crate::services::yt_high(value.as_str()), Ordering::Relaxed);
     core.forget_streams();
   }
-  db.0.lock().unwrap().set_setting(&key, &value).map_err(err)?;
+  {
+    let store = db.0.lock().unwrap();
+    store.set_setting(&key, &value).map_err(err)?;
+    // Keep write and native effect ordered, including rapid Ctrl +/- keystrokes.
+    // Profile edits have their own scoped transaction and apply_profile_runtime.
+    if key == "appearance.scale_window" {
+      if let (Some(percent),Some(window)) = (value.as_f64(), app.get_webview_window("main")) {
+        crate::zoom::set(&window, "window", percent);
+      }
+    }
+  }
   // офлайн-режим — после записи: флаг и база не расходятся, если запись упала
   if key == crate::offline::KEY {
     crate::offline::switch(&app, crate::offline::from_setting::<String>(Ok(Some(value))));
@@ -2094,28 +2114,31 @@ pub fn daypart_mix(db: State<'_, Db>, tz_min: Option<i64>, limit: Option<usize>)
   store.tracks(&refs).map_err(err)
 }
 
-/// «Релизы недели»: свежие альбомы и синглы тех, на кого стоят лайки (новые первыми, с датой
-/// `released`, неделю отсекает клиент); пусто — новинки Яндекса.
+/// Семь местных календарных дат из того же окна, которое выводит подписи на Главной.
 #[tauri::command]
-pub async fn home_releases(core: State<'_, Arc<Core>>, db: State<'_, Db>) -> Res<Vec<crate::providers::Album>> {
+pub async fn home_releases(core: State<'_, Arc<Core>>, db: State<'_, Db>, days: [String; 7]) -> Res<Vec<crate::providers::Album>> {
   crate::offline::guard()?;
   let artists = db.0.lock().unwrap().release_artist_refs(16).map_err(err)?;
   let has_ym = core.has_yandex().await;
   let artists: Vec<String> = artists.into_iter().filter(|r| has_ym || is_kind(r, ServiceId::Sc, RefKind::Artist)).collect();
-  let lists = futures_util::future::join_all(artists.iter().map(|r| core.artist_albums(r))).await;
-  let mut seen = std::collections::HashSet::new();
-  let mut albums: Vec<crate::providers::Album> =
-    lists.into_iter().flat_map(|r| r.unwrap_or_default().into_iter().take(6)).filter(|a| seen.insert(a.ref_.clone())).collect();
-  // свежие первыми: по дате выхода, без даты — по году (внутри — как отдал сервис)
-  albums.sort_by_cached_key(|a| std::cmp::Reverse(release_key(a)));
-  albums.truncate(20);
+  let lists = futures_util::future::join_all(artists.iter().map(|r| core.home_artist_albums(r))).await;
+  let mut albums = lists.into_iter().flatten().flatten().collect();
+  select_home_releases(&mut albums, &days);
   if albums.len() < 4 && has_ym {
-    if let Ok(more) = core.yandex_new_releases(16).await {
-      albums.extend(more.into_iter().filter(|a| seen.insert(a.ref_.clone())));
-      albums.truncate(20);
+    if let Ok(more) = core.yandex_new_releases().await {
+      albums.extend(more);
+      select_home_releases(&mut albums, &days);
     }
   }
   Ok(albums)
+}
+
+fn select_home_releases(albums: &mut Vec<crate::providers::Album>, days: &[String]) {
+  albums.retain(|a| a.released.as_ref().is_some_and(|d| days.contains(d)));
+  albums.sort_by(|a, b| b.released.cmp(&a.released));
+  let mut seen = std::collections::HashSet::new();
+  albums.retain(|a| seen.insert(a.ref_.clone()));
+  albums.truncate(20);
 }
 
 /// Новинка исполнителя для колокольчика «Новинки» (`lib/new-releases.svelte.ts`): альбом или сингл
@@ -2178,11 +2201,6 @@ pub async fn release_feed(
   items.sort_by(|a, b| b.released.cmp(&a.released));
   items.truncate(60);
   Ok(items)
-}
-
-/// Ключ сортировки релиза: `YYYY-MM-DD`, без даты — `YYYY-00-00`.
-fn release_key(a: &crate::providers::Album) -> String {
-  a.released.clone().unwrap_or_else(|| format!("{:04}-00-00", a.year.unwrap_or(0)))
 }
 
 /// Сырьё «Вкуса» (TASTE_AUTO): артисты за 90 дней — прослушивания, лайки, ранние пропуски, обложки — и пары соавторов.
@@ -2464,6 +2482,19 @@ pub fn set_tray_mode(on: bool) {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn home_releases_filters_before_dedup_and_limit() {
+    let album = |id: u32, date: &str| yandex::album_from_json(&serde_json::json!({
+      "id": id, "title": "GTA 666 GOLDEN EDITION", "releaseDate": date
+    })).unwrap();
+    let mut list: Vec<_> = (1..=60).map(|id| album(id, "2033-11-27")).collect();
+    list.extend([album(1, "2026-12-20"), album(1, "2026-12-19"), album(2, "2026-12-21"), album(3, "2025-03-30")]);
+    let days: Vec<_> = (15..=21).map(|d| format!("2026-12-{d}")).collect();
+    select_home_releases(&mut list, &days);
+    assert_eq!(list, [album(2, "2026-12-21"), album(1, "2026-12-20")]);
+  }
+
   use crate::providers::registry::info;
 
   #[test]

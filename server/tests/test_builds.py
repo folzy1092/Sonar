@@ -560,6 +560,32 @@ def test_ci_announce_records_receipt_without_publication(client, con, gh, monkey
     assert builds.selected_id(con, "windows", "dev") is None
 
 
+
+@pytest.mark.parametrize("raw,expected_status", [
+    ("0123456789abcdef" * 2, 202),
+    ("  " + "0123456789abcdef" * 2 + "\n", 202),
+    ("0" * 31, 404),
+    ("0" * 31 + " " + "1", 404),
+    ("0" * 32 + "\x07", 404),
+    ("0" * 32 + "é", 404),
+])
+def test_ci_startup_and_bearer_use_same_effective_secret(client, con, monkeypatch, raw, expected_status):
+    from sonar import startup_environment
+
+    monkeypatch.setenv("SONAR_CI_TOKEN", raw)
+    warning = next((f for f in startup_environment.inspect() if f.name == "SONAR_CI_TOKEN"), None)
+    assert (warning is None) == (expected_status == 202)
+    token = "0123456789abcdef" * 2
+    assert client.post("/api/updates/ci", json={"tag": "ios-build-751"},
+                       headers={"Authorization": "Bearer " + token}).status_code == expected_status
+    if expected_status == 202:
+        assert client.post("/api/updates/ci", json={"tag": "ios-build-751"},
+                           headers={"Authorization": "Bearer " + "0" * 32}).status_code == 401
+    assert con.execute("SELECT COUNT(*) FROM build_inbox_receipts").fetchone()[0] == (expected_status == 202)
+    if warning is not None:
+        assert raw not in warning.line()
+
+
 def test_beta_prefers_newer_server_build_over_stale_github_feed(client, con, tmp_path, gh):
     gh.feeds[builds.BETA_FEEDS["windows"]] = {**LATEST, "version": "0.1.11"}
     pub(con, tmp_path, gh, "windows-v0.1.13", "beta")

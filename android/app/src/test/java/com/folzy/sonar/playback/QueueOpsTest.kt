@@ -1,6 +1,8 @@
 package com.folzy.sonar.playback
 
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import kotlin.test.assertSame
 import org.junit.Test
 
@@ -112,6 +114,37 @@ class QueueOpsTest {
         val q = plain("a", "b")
         assertSame(q, q.jumpTo(2))
         assertSame(q, q.jumpTo(-1))
+    }
+
+    @Test
+    fun historyReplayPreservesExactShuffledOccurrenceAndContinuation() {
+        val items = listOf("same", "before", "same", "after", "now")
+        val queue = QueueModel(items, listOf(1, 0, 3, 2, 4), pos = 4)
+        val layout = PlaybackTimelineEpoch()
+        assertTrue(QueueRowSelection.accepts(1, layout.current, layout.current, queue.order.size))
+        val first = queue.jumpTo(1)
+        assertEquals(0, first.order[first.pos])
+        assertEquals(listOf("after", "same", "now"), first.upcoming)
+        val second = queue.jumpTo(3)
+        assertEquals(2, second.order[second.pos])
+        assertEquals(listOf("now"), second.upcoming)
+        assertSame(queue.order, first.order)
+        assertSame(queue.items, first.items)
+        // The current track can advance without invalidating the same visible occurrence.
+        val advanced = first.jumpTo(2)
+        assertTrue(QueueRowSelection.accepts(1, layout.current, layout.current, advanced.order.size))
+    }
+
+    @Test
+    fun queueReorderReplacementAndNewServiceRejectStaleRowEvenForSameRef() {
+        val layout = PlaybackTimelineEpoch()
+        val tap = layout.current
+        layout.replace()
+        assertFalse(QueueRowSelection.accepts(1, tap, layout.current, 5))
+        assertTrue(QueueRowSelection.accepts(1, layout.current, layout.current, 5))
+        assertFalse(QueueRowSelection.accepts(1, tap, PlaybackTimelineEpoch().current, 5))
+        assertFalse(QueueRowSelection.accepts(-1, layout.current, layout.current, 5))
+        assertFalse(QueueRowSelection.accepts(5, layout.current, layout.current, 5))
     }
 
     // Подгруженный следующий после правки очереди (`PreloadSync`)

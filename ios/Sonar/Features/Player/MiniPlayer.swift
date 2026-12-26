@@ -74,6 +74,7 @@ struct MiniPlayer: View {
                 .onChange(of: track.ref) { _, _ in queueChanged() }
                 .onDisappear { reset() }
             }
+            .onAppear { Haptics.preparePlayer() }
             .sheet(isPresented: $showSpeed) {
                 SpeedSheet()
                     .presentationDetents([.height(PlayerMetrics.Sheets.speedHeight), .large])
@@ -125,8 +126,7 @@ struct MiniPlayer: View {
                 let action = direction == .left ? frame.left : frame.right
                 if let neighbor = frame.neighbor(direction), engine.neighbor(for: action)?.ref == neighbor.track.ref {
                     settling = true
-                    Haptics.tap()
-                    engine.swipe(to: action) // звук переключается один раз, не после анимации
+                    Haptics.trackStep(at: engine.pos) { engine.swipe(to: action) } // звук переключается один раз, не после анимации
                     finish(at: -CGFloat(neighbor.slot) * CoverCarousel.step(width: width))
                 } else {
                     if action == .like { GestureRunner.perform(action, track: frame.pages[0].track) }
@@ -190,10 +190,10 @@ private struct MiniReadout {
         let name = ReuploadStore.shared.artistLine(for: track)
         artist = engine.playsFrom(for: track).map { "\(name) · \($0)" } ?? name
         nextTitle = settings.bool("queue.preview") && engine.duration > 0 && engine.position > 0
-            && engine.duration - engine.position <= 10 ? Self.nextInQueue(engine)?.title : nil
+            && engine.duration - engine.position <= PlayerMetrics.Title.previewSeconds ? Self.nextInQueue(engine)?.title : nil
         sound = engine.ownSoundParts
         loading = engine.isLoading
-        playing = engine.isPlaying
+        playing = engine.transportPlaying
     }
 
     /// Очередь может содержать тысячи песен. Для подписи нужен только один индекс, не массив upNext.
@@ -231,7 +231,7 @@ private struct MiniTrackCard: View {
     private var nextTitle: String? {
         if let captured { return captured.nextTitle }
         guard live, settings.bool("queue.preview"), engine.duration > 0, engine.position > 0,
-              engine.duration - engine.position <= 10 else { return nil }
+              engine.duration - engine.position <= PlayerMetrics.Title.previewSeconds else { return nil }
         return MiniReadout.nextInQueue(engine)?.title
     }
 
@@ -241,8 +241,8 @@ private struct MiniTrackCard: View {
     }
 
     var body: some View {
-        // компактный вид (IOS_COMPACT Э4): обложка 40, название 15 semibold, исполнитель 13, ♥ и ⏯ по 40
-        HStack(spacing: compact ? Sp.s2 : 10) {
+        // Значки 22 pt, область нажатия 44 pt. Сокращаем промежутки вместо сжатия названия.
+        HStack(spacing: compact ? Sp.s1 : 6) {
             strip(track, current: live || captured != nil)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if !compact {
@@ -252,7 +252,7 @@ private struct MiniTrackCard: View {
                     SonarIcon(.heart, filled: library.isLiked(track), size: 22)
                         .foregroundStyle(library.isLiked(track) ? Theme.accent : Theme.text)
                         .scaleEffect(library.isLiked(track) ? 1.06 : 1)
-                        .frame(width: 40, height: 40)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableStyle(scale: 0.82))
@@ -262,14 +262,14 @@ private struct MiniTrackCard: View {
             Button {
                 engine.toggle()
             } label: {
-                SonarIcon((captured?.playing ?? engine.isPlaying) ? .pause : .play, filled: true, size: 22)
+                SonarIcon((captured?.playing ?? engine.transportPlaying) ? .pause : .play, filled: true, size: 22)
                     .foregroundStyle(Theme.text)
                     .contentTransition(.opacity)
-                    .frame(width: 40, height: 40)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle(scale: 0.82))
-            .accessibilityLabel(engine.isPlaying ? t("Пауза") : t("Играть"))
+            .accessibilityLabel(engine.transportPlaying ? t("Пауза") : t("Играть"))
         }
         .padding(.leading, style.cover == .hidden ? Sp.s3 : (compact ? 6 : Sp.s2))
         .padding(.trailing, compact ? Sp.s1 : 6)

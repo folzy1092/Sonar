@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import clipReleaseEnabled from './clips/release-enabled.json'
 import { isTauri } from './tauri'
+import { importScopeEpoch } from './import-scope'
 import { t } from './i18n.svelte'
 import { serviceErrorText, type ErrorSubject } from './service-error'
 import type { LyricsSnapshot } from '../lyrics/core/types'
@@ -229,6 +230,7 @@ export interface PlayerState {
 
 export interface ServiceStatus {
   connected: boolean
+  reauth_required?: boolean
   name: string | null
   avatar_url: string | null
   /** Подписка (Яндекс Плюс); у SoundCloud всегда null. */
@@ -258,11 +260,14 @@ export interface ServiceState {
   implemented: boolean
   connected: boolean
   account_name: string | null
+  reauth_required?: boolean
   avatar_url: string | null
   premium: boolean | null
 }
 
 export interface StreamUrl {
+  /** Признак звучащего потока. via.reason описывает заменённый источник. */
+  preview?: boolean
   kind: 'file' | 'hls'
   url: string
   /** Что реально играет: «AAC 160», «MP3 320», «FLAC», «Opus 160 · YouTube Music». */
@@ -533,7 +538,8 @@ export const api = {
   /** Свой поток открылся, но не играет — тот же трек из резервного сервиса (или ошибка). */
   /** «Поделиться»: тот же трек в YouTube Music, SoundCloud и Яндексе (services/share.rs, ≤ 4 с). */
   shareTwins: (trackRef: string, track?: Track) => call<ShareTwins>('share_twins', { trackRef, track: track ?? null }),
-  streamFallback: (trackRef: string, track?: Track) => call<StreamUrl>('stream_fallback', { trackRef, track: track ?? null }),
+  streamFallback: (trackRef: string, track?: Track, endedPreview?: string) =>
+    call<StreamUrl>('stream_fallback', { trackRef, track: track ?? null, endedPreview: endedPreview ?? null }),
 
   cacheTracks: (tracks: Track[]) => call<void>('cache_tracks', { tracks }),
   /** «Sonar Mix офлайн»: следующие треки — в кэш треков заранее (фоном; кэш выключен — ничего). */
@@ -597,8 +603,23 @@ export const api = {
   importLink: (link: string, job: string) => call<ImportResult>('import_link', { link, job }),
   importCancel: (job: string) => call<void>('import_cancel', { job }),
   /** Сохранить найденное смешанным плейлистом; тот же `source` второй раз дописывает прежний. */
-  importCreate: (name: string, source: string, tracks: Track[]) =>
-    call<Playlist>('import_create', { name, source, tracks }).then((p) => (playlistEdited(p.id), p)),
+  importCreate: async (name: string, source: string, tracks: Track[]) => {
+    const epoch = importScopeEpoch()
+    const p = await call<Playlist>('import_create', { name, source, tracks })
+    if (epoch === importScopeEpoch()) playlistEdited(p.id)
+    return p
+  },
+
+  recommendationState: (shelf: string, title: string, copyWord: string, refs: string[]) =>
+    call<{ scopeToken: string; playlist: Playlist | null }>('recommendation_state', { shelf, title, copyWord, refs }),
+  saveRecommendation: (shelf: string, title: string, copyWord: string, name: string, tracks: Track[], scopeToken: string) => {
+    const epoch = importScopeEpoch()
+    return call<Playlist>('save_recommendation', { shelf, title, copyWord, name, tracks, scopeToken }).then(p => { if (epoch === importScopeEpoch()) playlistEdited(p.id); return p })
+  },
+  removeRecommendation: (shelf: string, title: string, copyWord: string, refs: string[], scopeToken: string, id: string) => {
+    const epoch = importScopeEpoch()
+    return call<void>('remove_recommendation', { shelf, title, copyWord, refs, scopeToken, id }).then(r => { if (epoch === importScopeEpoch()) playlistEdited(id, true); return r })
+  },
 
   setLike: (itemRef: string, on: boolean, item?: Track | Album | Artist) => call<void>('set_like', { itemRef, on, item }),
   likedRefs: () => call<string[]>('liked_refs'),
@@ -706,7 +727,7 @@ export const api = {
   similarTracks: (trackRef: string, limit = 20) => call<Track[]>('similar_tracks', { trackRef, limit }),
   cachedTracks: (refs: string[]) => call<Track[]>('cached_tracks', { refs }),
   recentTracks: (limit = 20) => call<Track[]>('recent_tracks', { limit }),
-  homeReleases: () => call<Album[]>('home_releases'),
+  homeReleases: (days: string[]) => call<Album[]>('home_releases', { days }),
   /** Новинки любимых исполнителей для колокольчика (commands.rs `release_feed`). */
   releaseFeed: (filter?: { allow: string[]; block: string[] }) => call<ReleaseItem[]>('release_feed', filter ?? {}),
   /** Сырьё «Вкуса» за 90 дней (commands.rs `taste_sources`, TASTE_AUTO). */

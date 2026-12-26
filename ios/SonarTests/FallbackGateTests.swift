@@ -18,6 +18,35 @@ final class FallbackGateTests: XCTestCase {
         XCTAssertFalse(FallbackGate.isNetwork(Unplayable(reason: .failed, message: "HTTP 401")))
     }
 
+    func testWrappedTransportStopsOnCurrentTrackButDecodeOrHTTPRemainsEligible() {
+        let offline = NSError(domain: "AVFoundationErrorDomain", code: -11800, userInfo: [
+            NSUnderlyingErrorKey: NSError(domain: NSURLErrorDomain, code: URLError.networkConnectionLost.rawValue)
+        ])
+        for cause in [offline, URLError(.dataNotAllowed) as NSError] {
+            XCTAssertTrue(FallbackGate.isNetwork(cause))
+            XCTAssertFalse(FallbackGate.allows(.failed, attempts: 2, network: FallbackGate.isNetwork(cause)))
+        }
+        let terminal: [any Error] = [ServiceError.http("SoundCloud", 404),
+                                     NSError(domain: "AVFoundationErrorDomain", code: -11821)]
+        for cause in terminal {
+            XCTAssertFalse(FallbackGate.isNetwork(cause))
+            XCTAssertTrue(FallbackGate.allows(.failed, attempts: 2, network: FallbackGate.isNetwork(cause)))
+        }
+    }
+
+    func testUnverifiedLoginDoesNotExhaustQueueOrBlameProvider() {
+        XCTAssertTrue(FallbackGate.keepsCurrent(SoundCloudRepair.VerificationPending()))
+        XCTAssertTrue(FallbackGate.keepsCurrent(URLError(.notConnectedToInternet)))
+        XCTAssertTrue(FallbackGate.keepsCurrent(CancellationError()))
+        XCTAssertTrue(FallbackGate.keepsCurrent(URLError(.cancelled)))
+        XCTAssertFalse(FallbackGate.keepsCurrent(ServiceError.http("SoundCloud", 503)))
+        let scoped = SoundCloudRepair.ResourceDenied(status: 403)
+        XCTAssertFalse(FallbackGate.keepsCurrent(scoped))
+        XCTAssertFalse(FallbackGate.mayRetryOwn(scoped))
+        XCTAssertTrue(FallbackGate.allows(.failed, attempts: 2, network: FallbackGate.isNetwork(scoped)))
+        XCTAssertTrue(FallbackGate.mayRetryOwn(ServiceError.http("SoundCloud", 503)))
+    }
+
     func testFailedToastNamesTheService() {
         let via = FallbackVia(ref: "ym:1", service: .ym, from: .sc, reason: .failed)
         XCTAssertEqual(FallbackPlan.toast(via, lang: .ru), "Играет из Яндекс Музыка: SoundCloud не отдал поток")

@@ -100,7 +100,13 @@ class AuthGateLogicTest {
 
     @Test
     fun networkErrorShowsReasonInBrackets() {
-        assertEquals("Нет связи с сервером Sonar (таймаут)", text(ApiError.network("таймаут")))
+        assertEquals("${ApiError.CONNECTION_HINT} (таймаут)", text(ApiError.network("таймаут")))
+    }
+
+    @Test
+    fun offlineAndTlsAreNotVpnHints() {
+        assertEquals(ApiError.OFFLINE_HINT, text(ApiError.network("офлайн-режим")))
+        assertEquals(ApiError.TLS_HINT, text(ApiError.network("ошибка TLS")))
     }
 
     @Test
@@ -124,8 +130,8 @@ class AuthGateLogicTest {
 
     @Test
     fun serverFailureHasOneText() {
-        assertEquals("Сервер Sonar сейчас недоступен", text(ApiError.fromResponse(502, "")))
-        assertEquals("Сервер Sonar сейчас недоступен", text(ApiError(500, "internal", "что-то внутри")))
+        assertEquals(ApiError.SERVER_RESPONSE_HINT, text(ApiError.fromResponse(502, "")))
+        assertEquals(ApiError.SERVER_RESPONSE_HINT, text(ApiError(500, "internal", "что-то внутри")))
     }
 
     @Test
@@ -137,7 +143,7 @@ class AuthGateLogicTest {
 
     @Test
     fun serverOffAndBadResponseKeepOwnText() {
-        assertEquals("Сервер Sonar недоступен", text(ApiError.serverOff))
+        assertEquals(ApiError.SERVER_SETTINGS_HINT, text(ApiError.serverOff))
         assertEquals("Сервер ответил непонятно", text(ApiError.badResponse))
     }
 
@@ -149,7 +155,7 @@ class AuthGateLogicTest {
     @Test
     fun unknownFailureDoesNotLeakExceptionText() {
         val shown = text(IOException("secret details"))
-        assertEquals("Ошибка: сбой сети", shown)
+        assertEquals(AuthGateText.UNKNOWN_FAILURE, shown)
     }
 
     @Test

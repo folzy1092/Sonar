@@ -82,6 +82,8 @@ fun ThreadScreen(
     Column(
         modifier.fillMaxSize().padding(top = env.padding.calculateTopPadding(), bottom = chatBottomInset(env)),
     ) {
+        val peer = state.threads.firstOrNull { it.id == threadId && it.roomId == null }?.peer
+        if (peer != null && dm.available) RoomSeedAction(SonarApp.rooms, peer, onOpenRooms)
         val onOlder: (() -> Unit)? = if (state.history[threadId]?.more == true) {
             {
                 if (!loadingOlder) {

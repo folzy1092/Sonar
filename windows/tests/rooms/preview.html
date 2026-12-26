@@ -1,0 +1,113 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<main id="screen" style="height:100vh;overflow:auto;padding:0 16px 40px"></main>
+<script type="module">
+import { mount } from 'svelte'
+import { mockIPC } from '@tauri-apps/api/mocks'
+import { settings } from '/src/lib/settings.svelte.ts'
+import { api } from '/src/lib/api.ts'
+import { friends } from '/src/lib/friends.svelte.ts'
+import { offline } from '/src/lib/offline.svelte.ts'
+import { roomLive } from '/src/lib/rooms/room-live.svelte.ts'
+import { sendSeed } from '/src/lib/rooms/room-seed.ts'
+import { dmLive } from '/src/lib/dm/dm-live.svelte.ts'
+import { player } from '/src/player/player.svelte.ts'
+import { theme } from '/src/theme/theme.svelte.ts'
+import SocialPage from '/src/pages/SocialPage.svelte'
+import '@fontsource-variable/inter/opsz.css'
+import '@fontsource-variable/roboto-flex/full.css'
+import '/src/theme/fonts.css'
+import '/src/app.css'
+const q = new URLSearchParams(location.search)
+const base = { 'general.language': q.get('lang') || 'ru', 'appearance.mode':'dark',
+  'appearance.surface': q.get('style') || 'classic', 'appearance.classic_switched':true,
+  'tabs.sonar_switched':true, 'tabs.titlebar_switched':true }
+const commands = []
+mockIPC((cmd, args) => {
+  if (cmd === 'live_send' && args.msg.type === 'room.op') commands.push(args.msg)
+  return null
+})
+api.favorites = async () => []
+api.allSettings = async () => base
+friends.refresh = async () => {}
+Object.defineProperty(dmLive, 'usable', {get: () => false})
+Object.defineProperty(roomLive, 'usable', {get: () => !offline.on})
+roomLive.start = roomLive.stop = () => {}
+roomLive.loaded = true
+const posts = []
+roomLive.create = async (invite, seed) => {
+  roomLive.busy = true
+  try {
+    await sendSeed(seed, invite, async (path, body) => {
+      posts.push([path, body])
+      if (path.endsWith('/part')) return {part:body.part, total:body.total}
+      throw new Error('fixture: lost reply')
+    }, () => true)
+  } catch (e) { if (e.message !== 'fixture: lost reply') throw e }
+  finally { roomLive.busy = false }
+  return false
+}
+await settings.reload()
+theme.init()
+function setRows(n) {
+  player.tracks = Array.from({length:n},(_,i) => ({
+    ref:i === 1 ? 'local:private' : 'sc:'+(i%36),title:'Обратный путь '+(i+1),
+    artist:'Eine sehr lange Künstlerbezeichnung für längere Übersetzungen',
+    artists:[],duration_ms:98000,available:true,cover_url:null
+  }))
+  player.order=player.tracks.map((_,i)=>i)
+  player.entryIds=player.tracks.map((_,i)=>i+1)
+  player.pos=n>37 ? 37 : 0
+  player.positionMs=31000
+  player.playing=true
+}
+setRows(256)
+if (!q.has('navigation')) mount(SocialPage,{target:document.querySelector('#screen')})
+if (q.has('controls') || q.has('navigation')) {
+  const { default: SpeedButton } = await import('/src/player/SpeedButton.svelte')
+  const { account } = await import('/src/lib/account.svelte.ts')
+  Object.defineProperty(roomLive, 'me', {get: () => 'me'})
+  roomLive.ownerSession = account.sessionGeneration
+  roomLive.owner = 'me'
+  roomLive.roomId = 'test'
+  roomLive.playback = {follow: () => {}, stop: () => {}, resyncNow: () => {}}
+  player.context = 'room:test'
+  player.setRoomRate(1.2875, 1.25)
+  const target = document.createElement('div')
+  target.style.cssText = 'position:fixed;right:10px;bottom:10px'
+  document.body.append(target)
+  if (!q.has('navigation')) mount(SpeedButton, {target})
+  roomLive.tracks = new Map(player.tracks.slice(2,5).map(t => [t.ref,t]))
+  const initial = {id:'test', closed:false, host:'other',leader:'other',djs:[],speed:1.25,
+    members:['me','other'].map(username => ({username, display_name:username,avatar_url:null})),
+    playing:true, pos:0, anchor:{server_ts_ms:Date.now(),position_ms:1000}, rev:1,
+    queue:[...roomLive.tracks.keys()].map((ref,i) => ({ref,entry_id:'q'+i,added_by:'me'}))}
+  roomLive.onState(initial)
+  window.snapshot = (patch) => roomLive.onState({...roomLive.confirmed,rev:roomLive.confirmed.rev+1,...patch})
+}
+const { router } = await import('/src/app/router.svelte.ts')
+if (q.has('navigation')) {
+  const { default: Navigation } = await import('./Navigation.svelte')
+  const { account } = await import('/src/lib/account.svelte.ts')
+  const { community } = await import('/src/lib/community.svelte.ts')
+  const { groups } = await import('/src/lib/groups/groups-live.svelte.ts')
+  account.signedIn = true
+  account.checked = false
+  account.user = {username:'me'}
+  roomLive.ownerSession = account.sessionGeneration
+  friends.loadNow = community.loadPlaylists = community.loadListeners = groups.load = async () => {}
+  dmLive.loaded = true
+  dmLive.active = 'thread'
+  dmLive.threads = [{id:'thread',room_id:null,peer:'other',my_read_at:0,peer_read_at:0}]
+  dmLive.names = new Map([['other','Друг']])
+  dmLive.messages = Array.from({length: 38}, (_, i) => ({
+    id: 'message'+i, thread_id:'thread', from:'me', text:'Сообщение '+i, attachments:[],
+    reply_to:null, sent_at:1700000000000+i*60000, edited_at:null, deleted:false
+  }))
+  if (q.has('host')) window.snapshot({host:'me',leader:'me'})
+  if (q.has('dialog')) {
+    router.go('social', 'chat')
+  } else router.go('social', 'room')
+  mount(Navigation, {target:document.querySelector('#screen')})
+}
+window.fixture = {posts, player, setRows, offline, roomLive, commands, router, dmLive}
+</script>

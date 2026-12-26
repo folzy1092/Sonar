@@ -8,6 +8,7 @@
 //   classic  — спокойный подскок сердца .84→1.1→1, без колец;
 //   pop      — прежний подскок (.like-pop).
 // «Меньше движения» — только прозрачность: заливка сердца проявляется, без колец и подскоков.
+import type { AnimLike } from '../theme/style'
 import { settings } from './settings.svelte'
 import { reducedMotion } from './motion'
 import { restart, spawn, visible } from './fx-layer'
@@ -15,8 +16,8 @@ import { restart, spawn, visible } from './fx-layer'
 const HEART = 'M12 19.6s-7.3-4.4-8.9-8.9C1.9 7.4 4 4.4 7.2 4.4c2 0 3.5 1.1 4.8 2.9 1.3-1.8 2.8-2.9 4.8-2.9 3.2 0 5.3 3 4.1 6.3-1.6 4.5-8.9 8.9-8.9 8.9Z'
 
 /** Сыграть анимацию лайка на значке. Вернёт false, если анимация — прежний `pop` (его играет pulse). */
-export function likeFx(node: HTMLElement): boolean {
-  const kind = settings.get('appearance.anim_like')
+export function likeFx(node: HTMLElement, previewKind?: AnimLike): boolean {
+  const kind = previewKind ?? settings.get('appearance.anim_like')
   if (kind === 'pop') return false
   if (reducedMotion()) return true
   const r = visible(node)
