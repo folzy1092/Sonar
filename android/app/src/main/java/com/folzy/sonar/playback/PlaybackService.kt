@@ -1326,14 +1326,6 @@ class PlaybackService : MediaLibraryService() {
             }
         }
 
-        override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
-            // При звонке Media3 может оставить playWhenReady включённым. Только основной
-            // ExoPlayer владеет фокусом, поэтому второй дек останавливаем вместе с ним.
-            if (loading || playbackSuppressionReason != exo.playbackSuppressionReason) return
-            if (playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) decks.onPause()
-            else decks.onResume()
-        }
-
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying != exo.isPlaying) return
             ticker?.cancel()
