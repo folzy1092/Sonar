@@ -139,9 +139,16 @@ pub async fn sync_once(db: &Mutex<Store>, t: &impl Transport) -> Result<SyncRepo
   let reply = t.pull(since).await?;
   t.with_current(|| {
     let mut store = db.lock().unwrap();
+    // Другой обмен мог уже применить часть этой страницы. Ревизия растёт на сервере,
+    // поэтому повторное применение старого начала затёрло бы более позднее значение.
+    let current = store.pulled_rev()?;
+    let mut changes = reply.changes;
+    if current > since {
+      changes.retain(|c| c.rev > current);
+    }
     // крупные значения приходят заглушкой: запоминаем, не применяем, докачаем ниже
     let old = store.pending_blobs();
-    let (rest, pending) = split_blobs(reply.changes, old.clone());
+    let (rest, pending) = split_blobs(changes, old.clone());
     if pending != old {
       store.set_pending_blobs(&pending)?;
     }
@@ -242,7 +249,9 @@ async fn download_blob(t: &impl Transport, b: &PendingBlob, cache: &BlobDownload
   if buf.len() as u64 > b.bytes {
     buf.clear();
   }
-  match fill_blob(t, b, &mut buf).await {
+  let filled = fill_blob(t, b, &mut buf).await;
+  t.with_current(|| Ok(()))?;
+  match filled {
     Ok(true) => {}
     Ok(false) => return Ok(None),
     Err(e) => {
@@ -316,7 +325,7 @@ fn spawn_blobs(app: &tauri::AppHandle) {
   use std::sync::atomic::{AtomicBool, Ordering};
   use tauri::{Emitter, Manager};
   static RUNNING: AtomicBool = AtomicBool::new(false);
-  static DOWNLOADS: LazyLock<BlobDownloads> = LazyLock::new(BlobDownloads::default);
+  static DOWNLOADS: LazyLock<Mutex<(String, BlobDownloads)>> = LazyLock::new(Mutex::default);
   let has = app.try_state::<crate::commands::Db>().is_some_and(|db| !db.0.lock().unwrap().pending_blobs().is_empty());
   if !has || RUNNING.swap(true, Ordering::SeqCst) {
     return;
@@ -325,7 +334,14 @@ fn spawn_blobs(app: &tauri::AppHandle) {
   tauri::async_runtime::spawn(async move {
     if let (Some(core), Some(db)) = (app.try_state::<std::sync::Arc<crate::services::Core>>(), app.try_state::<crate::commands::Db>()) {
       if !crate::offline::is_on() && let Ok(t) = Http::connected(core.sonar(), &db.0) {
-        let n = fetch_blobs(&db.0, &t, &DOWNLOADS).await;
+        // Одна фоновая задача. Буферы и счётчики ошибок пригодны лишь для того же входа.
+        let (stamp, old) = std::mem::take(&mut *DOWNLOADS.lock().unwrap());
+        let cache = if stamp == t.session { old } else { BlobDownloads::default() };
+        let n = fetch_blobs(&db.0, &t, &cache).await;
+        let _ = t.with_current(|| {
+          *DOWNLOADS.lock().unwrap() = (t.session.clone(), cache);
+          Ok(())
+        });
         if n > 0 {
           let _ = app.emit("sync-applied", n);
         }
@@ -941,6 +957,59 @@ mod tests {
       self.0.set(true);
       Ok(None)
     }
+  }
+
+  #[test]
+  fn delayed_page_cannot_undo_a_more_recent_pull_or_revive_an_old_banner() {
+    struct Race<'a>(&'a Mutex<Store>);
+    impl Transport for Race<'_> {
+      async fn push(&self, _: &[Op], _: bool) -> Result<PushReply> { unreachable!() }
+      async fn plays(&self, _: &[PlayUpload]) -> Result<usize> { unreachable!() }
+      async fn pull(&self, since: i64) -> Result<PullReply> {
+        assert_eq!(since, 0);
+        let change = |rev, value| Change {
+          kind: "setting".into(), key: "wave.mode".into(), value: Some(serde_json::json!(value)), rev,
+        };
+        // Ручной обмен уже применил новую версию, пока фоновый ждал ответа.
+        let latest = Flags::default();
+        latest.pulled.lock().unwrap().push(change(11, "fun"));
+        Box::pin(sync_once(self.0, &latest)).await?;
+        Ok(PullReply { rev: 10, more: false, changes: vec![change(9, "sad"), stub("profile.banner", "cc", 3000, 10)] })
+      }
+    }
+    let db = store_with_likes(&[]);
+    let result = block(sync_once(&db, &Race(&db))).unwrap();
+    let store = db.lock().unwrap();
+    assert_eq!(store.pulled_rev().unwrap(), 11);
+    assert_eq!(store.setting("wave.mode").unwrap(), Some(serde_json::json!("fun")));
+    assert!(store.pending_blobs().is_empty());
+    assert_eq!(result.pulled, 0);
+  }
+
+  #[test]
+  fn switching_during_a_blob_never_keeps_a_partial_buffer_for_another_login() {
+    struct Partial(std::cell::Cell<bool>);
+    impl Transport for Partial {
+      fn with_current<R>(&self, f: impl FnOnce() -> Result<R>) -> Result<R> {
+        if self.0.get() { bail!("сессия сменилась") }
+        f()
+      }
+      async fn push(&self, _: &[Op], _: bool) -> Result<PushReply> { unreachable!() }
+      async fn plays(&self, _: &[PlayUpload]) -> Result<usize> { unreachable!() }
+      async fn pull(&self, _: i64) -> Result<PullReply> { unreachable!() }
+      async fn blob_part(&self, _: &str, _: Option<(u64, u64)>) -> Result<Option<Vec<u8>>> {
+        self.0.set(true);
+        Ok(Some(vec![1; BLOB_PART as usize]))
+      }
+    }
+    let db = store_with_likes(&[]);
+    let t = Flags::default();
+    t.pulled.lock().unwrap().push(stub("profile.banner", "cc", BLOB_PART as usize * 2, 2));
+    block(sync_once(&db, &t)).unwrap();
+    let parts = BlobDownloads::default();
+    block(fetch_blobs(&db, &Partial(false.into()), &parts));
+    assert!(parts.parts.lock().unwrap().is_empty());
+    assert_eq!(db.lock().unwrap().pending_blobs().len(), 1);
   }
 
   #[test]
