@@ -5,6 +5,7 @@ import com.folzy.sonar.core.importer.FakeImportBackend.Companion.spotify
 import com.folzy.sonar.core.importer.FakeImportBackend.Companion.yandex
 import com.folzy.sonar.core.model.ServiceID
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.providers.Journal
 import com.folzy.sonar.core.providers.PlaylistContents
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
@@ -16,6 +17,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -187,5 +189,83 @@ class ImportReportTest {
         assertEquals(before, importer.progress.value.state)
         assertNull(importer.progress.value.error)
         assertTrue(!importer.progress.value.retryError.isNullOrEmpty())
+    }
+
+    @Test
+    fun cancellingOneOfTwoImportsOfTheSameLinkOnlyResumesItsUncheckedRows() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val otherGate = CompletableDeferred<Unit>()
+        var reads = 0
+        var lastCalls = 0
+        val tracks = listOf(soundCloud(1), spotify(2), spotify(4), spotify(3))
+        val provider = FakeImportBackend(order = listOf(ServiceID.Ym), playlists = mapOf(source to tracks)) { query, _ ->
+            when {
+                query.contains("Song2") || query.contains("Song4") -> emptyList()
+                ++lastCalls == 1 -> withContext(NonCancellable) {
+                    gate.await()
+                    listOf(yandex(30, artist = "Artist3", title = "Song3"))
+                }
+                lastCalls == 2 -> {
+                    otherGate.await()
+                    listOf(yandex(3))
+                }
+                else -> listOf(yandex(3))
+            }
+        }
+        val backend = object : ImportBackend by provider {
+            override suspend fun playlist(ref: String): PlaylistContents {
+                reads++
+                return provider.playlist(ref)
+            }
+        }
+        val first = PlaylistImporter(backend, this, parallel = 1)
+        val second = PlaylistImporter(backend, this, parallel = 1)
+        first.start(source)
+        runCurrent()
+        second.start(source)
+        runCurrent()
+        val untouched = second.progress.value
+        try {
+            assertTrue(untouched.running)
+            assertTrue(first.progress.value.running)
+            first.cancel()
+            assertEquals(listOf(1, 2), first.progress.value.summary.missing)
+            assertNull(first.progress.value.state.steps[3])
+            assertTrue(first.choose(requireNotNull(first.selection(1)), yandex(42)))
+            provider.queries.clear()
+            first.resumeUnchecked()
+            first.resumeUnchecked()
+            runCurrent()
+            assertEquals(untouched, second.progress.value)
+        } finally {
+            gate.complete(Unit)
+            otherGate.complete(Unit)
+        }
+        advanceUntilIdle()
+        assertEquals(2, reads)
+        assertEquals(listOf(ServiceID.Ym to "Artist3 Song3"), provider.queries)
+        assertTrue(second.progress.value.summary.done)
+        assertEquals(listOf(1, 2), second.progress.value.summary.missing)
+        assertEquals(listOf(soundCloud(1), yandex(3)), PlaylistImport.importTracks(second.progress.value.state))
+        assertEquals(listOf(2), first.progress.value.summary.missing)
+        assertEquals(listOf(soundCloud(1), yandex(42), yandex(3)), PlaylistImport.importTracks(first.progress.value.state))
+        assertTrue(first.progress.value.summary.done)
+        first.resumeUnchecked()
+        advanceUntilIdle()
+        assertEquals(1, provider.queries.size)
+    }
+
+    @Test
+    fun allRemainingNativeTracksNeedNoProviderOrderOrSearch() = runTest {
+        val native = soundCloud(42)
+        val provider = object : ImportBackend by FakeImportBackend() {
+            override suspend fun order(): List<ServiceID> = error("unexpected network request")
+        }
+        val state = ImportState(
+            tracks = listOf(spotify(1), native),
+            steps = listOf(ImportStep(0, ImportStatus.Missing, null), null),
+        )
+        val events = PlaylistImport.retry(state, listOf(1), provider, 1, Journal.None).toList()
+        assertEquals(listOf(ImportEvent.Step(ImportStep(1, ImportStatus.Kept, native)), ImportEvent.Finished), events)
     }
 }

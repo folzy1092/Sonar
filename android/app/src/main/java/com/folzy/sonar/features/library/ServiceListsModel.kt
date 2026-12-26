@@ -137,9 +137,10 @@ class ImportSession(backend: ImportBackend, scope: CoroutineScope, ownerCurrent:
         importer.start(next)
     }
 
-    /** Explicit stop retains matches. Simply leaving the screen is not a stop. */
-    fun cancel() {
-        importer.cancel()
+    /** Кнопка из прошлого показа не должна останавливать новый поиск по той же ссылке. */
+    fun cancel(expectedRun: Int? = importer.progress.value.activeRun) {
+        if (!isCurrent() || expectedRun == null || importer.progress.value.activeRun != expectedRun) return
+        importer.cancel(expectedRun)
         if (importer.progress.value == ImportProgress()) linkFlow.value = ""
     }
 

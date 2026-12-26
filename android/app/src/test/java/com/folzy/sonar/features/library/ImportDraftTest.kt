@@ -242,4 +242,25 @@ class ImportDraftTest {
         assertEquals("scpl:y", draft.importer.progress.value.state.head?.source)
         assertEquals(listOf("sc:9"), draft.importer.progress.value.state.tracks.map { it.ref })
     }
+
+    @Test fun staleStopFromOldRunDoesNotCancelContinuationOfTheSameLink() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val backend = FakeImportBackend(playlists = mapOf(
+            "sppl:x" to listOf(FakeImportBackend.soundCloud(1), FakeImportBackend.spotify(2)),
+        )) { _, _ -> gate.await(); listOf(FakeImportBackend.yandex(2)) }
+        val draft = ImportSession(backend, this)
+        draft.start("sppl:x")
+        runCurrent()
+        val original = requireNotNull(draft.importer.progress.value.activeRun)
+        draft.cancel(original)
+        draft.importer.resumeUnchecked()
+        runCurrent()
+        draft.cancel(original)
+        val resumed = draft.importer.progress.value
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(resumed.running)
+        assertTrue(resumed.activeRun != original)
+        assertEquals(2, draft.importer.progress.value.summary.matched)
+    }
 }

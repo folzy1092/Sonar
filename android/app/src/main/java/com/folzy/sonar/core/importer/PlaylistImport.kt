@@ -290,7 +290,7 @@ object PlaylistImport {
     /** Повтор не читает плейлист заново. Номера относятся к прежней выдаче, включая повторы треков. */
     internal fun retry(
         state: ImportState,
-        missing: List<Int>,
+        indices: List<Int>,
         backend: ImportBackend,
         parallel: Int,
         journal: Journal,
@@ -301,11 +301,13 @@ object PlaylistImport {
                 backend.search(query, service).also { replies.incrementAndGet() }
         }
         try {
-            val order = source.order()
-            matchAll(missing.map { state.tracks[it] }, order, source, parallel, journal) { step ->
-                send(ImportEvent.Step(step.copy(index = missing[step.index])))
+            val tracks = indices.map { state.tracks[it] }
+            val needsSearch = tracks.any { !ImportMatcher.keepsOwn(it.ref) }
+            val order = if (needsSearch) source.order() else emptyList()
+            matchAll(tracks, order, source, parallel, journal) { step ->
+                send(ImportEvent.Step(step.copy(index = indices[step.index])))
             }
-            if (replies.get() == 0) send(ImportEvent.Failed(t("Сервисы не ответили. Проверь подключение.")))
+            if (needsSearch && replies.get() == 0) send(ImportEvent.Failed(t("Сервисы не ответили. Проверь подключение.")))
             else send(ImportEvent.Finished)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -394,6 +396,7 @@ data class ImportProgress(
     val error: String? = null,
     val saved: ImportSaved? = null,
     val retryError: String? = null,
+    internal val activeRun: Int? = null,
 ) {
     val summary: ImportSummary get() = PlaylistImport.summary(state)
 }
@@ -447,12 +450,20 @@ class PlaylistImporter(
         if (isCurrent()) run(ImportProgress(), retry = false) { PlaylistImport.events(raw, it, parallel, journal) }
     }
 
-    fun retryMissing() {
+    fun retryMissing() = retry(unchecked = false)
+
+    /** Продолжение остановленного переноса не повторяет уже законченный поиск, даже неудачный. */
+    fun resumeUnchecked() = retry(unchecked = true)
+
+    private fun retry(unchecked: Boolean) {
         val previous = flow.value
-        if (!isCurrent() || previous.running || previous.saved != null || previous.state.head == null) return
-        val missing = previous.summary.missing
-        if (missing.isEmpty()) return
-        run(previous, retry = true) { PlaylistImport.retry(previous.state, missing, it, parallel, journal) }
+        val state = previous.state
+        if (!isCurrent() || previous.running || previous.saved != null || state.head == null) return
+        val indices = if (unchecked) {
+            state.steps.indices.filter { state.steps[it] == null && it !in state.choices }
+        } else previous.summary.missing
+        if (indices.isEmpty()) return
+        run(previous, retry = true) { PlaylistImport.retry(state, indices, it, parallel, journal) }
     }
 
     // На больших списках публикуем состояния порциями, без копии всех строк на каждый ответ.
@@ -474,7 +485,7 @@ class PlaylistImporter(
             job?.cancel()
             pending.clear()
             lastUpdate = 0L
-            flow.value = initial.copy(running = true, retryError = null)
+            flow.value = initial.copy(running = true, retryError = null, activeRun = run)
             run
         }
         job = scope.launch {
@@ -498,16 +509,17 @@ class PlaylistImporter(
                     }
                 }
             }
-            flow.update { if (isCurrent() && run == runs.get()) it.copy(running = false) else it }
+            flow.update { if (isCurrent() && run == runs.get()) it.copy(running = false, activeRun = null) else it }
         }
     }
 
     /** Остановка сохраняет и последние ответы, которые ещё не появились на экране. */
-    fun cancel() = synchronized(pending) {
+    fun cancel(expectedRun: Int? = flow.value.activeRun) = synchronized(pending) {
+        if (expectedRun == null || expectedRun != runs.get()) return@synchronized
         runs.incrementAndGet()
         job?.cancel()
         val current = drain(flow.value)
-        flow.value = if (current.state.head == null && current.error == null) ImportProgress() else current.copy(running = false)
+        flow.value = if (current.state.head == null && current.error == null) ImportProgress() else current.copy(running = false, activeRun = null)
     }
 
     /** При другой ссылке или смене аккаунта незавершённые ответы не нужны. */

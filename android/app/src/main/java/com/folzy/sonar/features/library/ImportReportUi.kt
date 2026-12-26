@@ -86,20 +86,23 @@ internal fun rememberReportExport(session: ImportSession): () -> Unit {
 
 @Composable
 internal fun ImportReportActions(
+    canResume: Boolean,
     canRetry: Boolean,
     retryError: String?,
     offline: Boolean,
+    onResume: () -> Unit,
     onRetry: () -> Unit,
     onExport: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier.fillMaxWidth().padding(top = Sp.s2)) {
-        if (canRetry) {
+        if (canResume || canRetry) {
             if (offline) {
                 Text(t("Выйди из офлайна, чтобы продолжить поиск."), style = TypeScale.small.style(), color = Theme.textSecondary)
             } else {
                 if (retryError != null) Text(retryError, style = TypeScale.small.style(), color = Theme.danger)
-                ReportAction(t("Повторить для ненайденных"), R.drawable.ic_search, onRetry)
+                if (canResume) ReportAction(t("Продолжить"), R.drawable.ic_play, onResume)
+                if (canRetry) ReportAction(t("Повторить для ненайденных"), R.drawable.ic_search, onRetry)
             }
         }
         ReportAction(t("Отчёт без личных данных (CSV)"), R.drawable.ic_download, onExport)

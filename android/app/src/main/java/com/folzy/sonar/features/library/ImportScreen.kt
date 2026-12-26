@@ -74,7 +74,7 @@ fun ImportScreen(
     onSearch: (query: String) -> Unit,
 ) {
     val context = LocalContext.current
-    val progress by session.importer.progress.collectAsState()
+    val progress = session.importer.progress.collectAsState().value
     val link by session.link.collectAsState()
     val screen = ImportLogic.state(link, progress)
     val input by session.input.collectAsState()
@@ -146,7 +146,7 @@ fun ImportScreen(
                 AskLink(input, { session.input.value = it }, { session.start(input) }, Modifier.padding(horizontal = PageGutter))
             }
             ImportScreenState.Reading -> item(key = "reading") {
-                Reading(session::cancel, Modifier.padding(horizontal = PageGutter))
+                Reading({ session.cancel(progress.activeRun) }, Modifier.padding(horizontal = PageGutter))
             }
             is ImportScreenState.Failed -> item(key = "failed") {
                 Failed(screen.message, { session.start(link) }, Modifier.padding(horizontal = PageGutter))
@@ -156,13 +156,19 @@ fun ImportScreen(
                 progress = progress,
                 name = name,
                 onName = { session.name.value = it },
-                onStop = session::cancel,
+                onStop = { session.cancel(progress.activeRun) },
                 sourcePage = ImportPage.at(progress.state.tracks.size, sourceOffset),
                 missingPage = ImportPage.at(screen.summary.missing.size, missingOffset),
                 showSource = { sourceOffset = it },
                 showMissing = { missingOffset = it },
                 repeats = repeats,
                 offline = offline,
+                onResume = {
+                    if (session.isCurrent() && !OfflineFlag.isOn && session.importer.progress.value === progress) {
+                        selection = null
+                        session.importer.resumeUnchecked()
+                    }
+                },
                 onRetryMissing = {
                     if (session.isCurrent() && !OfflineFlag.isOn && session.importer.progress.value === progress) {
                         missingOffset = 0
@@ -245,6 +251,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.loaded(
     showMissing: (Int) -> Unit,
     repeats: Map<Int, Int>,
     offline: Boolean,
+    onResume: () -> Unit,
     onRetryMissing: () -> Unit,
     onExport: () -> Unit,
     onSave: () -> Unit,
@@ -259,9 +266,11 @@ private fun androidx.compose.foundation.lazy.LazyListScope.loaded(
     item(key = "save") { SaveForm(screen, name, onName, onSave, onOpenSaved, gutter) }
     if (!screen.running) item(key = "report") {
         ImportReportActions(
+            canResume = screen.savedId == null && !screen.summary.done,
             canRetry = screen.savedId == null && screen.showMissing,
             retryError = progress.retryError,
             offline = offline,
+            onResume = onResume,
             onRetry = onRetryMissing,
             onExport = onExport,
             modifier = gutter,
@@ -321,6 +330,15 @@ private fun SummaryBlock(screen: ImportScreenState.Loaded, onStop: () -> Unit, m
         } else if (summary.missing.isNotEmpty()) {
             val n = summary.missing.size
             Text("$n " + tn(n, "трек не нашёлся", "трека не нашлись", "треков не нашлись"), style = TypeScale.small.style(), color = Theme.textSecondary)
+        }
+        if (!screen.running && !summary.done) {
+            Text(
+                t("Поиск остановлен. Проверено {checked} из {total}.", mapOf(
+                    "checked" to summary.checked.toString(), "total" to summary.total.toString(),
+                )),
+                style = TypeScale.small.style(),
+                color = Theme.textSecondary,
+            )
         }
         ProgressBar(share, screen.running)
     }
