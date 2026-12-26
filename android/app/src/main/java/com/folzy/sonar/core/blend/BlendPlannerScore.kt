@@ -97,12 +97,18 @@ fun BlendPlanner.kindFit(kind: BlendKind, f: BlendFacts): Double {
 
 class KeyTerm(val term: Double, val match: CamelotMatch)
 
-fun BlendPlanner.keyFor(p: BlendPair, kind: BlendKind, sync: Boolean): KeyTerm {
+fun BlendPlanner.keyFor(p: BlendPair, kind: BlendKind, sync: Boolean, out: Int, entry: Int, bars: Int): KeyTerm {
     if (kind !in overlapKinds) {
         // наложения нет или оно — хвост эха: тон не сдвигаем, а несовместимость почти не слышна
         return KeyTerm(max(0.5, p.keyFixed.score), p.keyFixed.copy(shift = 0.0))
     }
-    val match = if (sync) p.keySync else p.keyFree
+    val match = if (p.hasLocalKeys) {
+        val ratio = if (sync) p.beatRatio else p.tempoB / p.tempoA
+        val barsB = max(1, ceil(bars * ratio).toInt())
+        val keyA = BlendLocalKey.overlapKey(p.a.bars, out, bars)
+        val keyB = BlendLocalKey.overlapKey(p.b.bars, entry, barsB)
+        p.localMatch(keyA, keyB, sync)
+    } else if (sync) p.keySync else p.keyFree
     return KeyTerm(match.score, match)
 }
 
@@ -125,7 +131,7 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
     val energyB = mean(b.bars.energy, entry, entry + EDGE_BARS)
     val midA = mean(a.bars.mid, outBar, anchor)
     val midB = mean(b.bars.mid, entry, entry + overlapB)
-    val key = keyFor(p, kind, sync)
+    val key = keyFor(p, kind, sync, outBar, entry, shape.bars)
     val endAMs = barTime(a, anchor)
     val inMs = barTime(b, entry)
     val auto = p.opts.type == BlendType.AUTO && p.opts.timing == BlendTiming.Auto
@@ -154,7 +160,7 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
     val lowGap = abs(mean(a.bars.low, outBar, anchor) - mean(b.bars.low, entry, entry + overlapB))
     val facts = BlendFacts(
         syncOk = syncOk,
-        clash = p.keySync.clash,
+        clash = if (p.hasLocalKeys) key.match.clash else p.keySync.clash,
         calm = energyA < CALM && energyB < CALM,
         loud = energyA > LOUD,
         outroA = phraseAt(a, outBar) == PhraseKind.OUTRO,

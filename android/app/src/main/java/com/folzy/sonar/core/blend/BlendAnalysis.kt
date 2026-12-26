@@ -43,6 +43,10 @@ data class BlendBars(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val pulse: List<Int>? = null,
     /** Маска сильных долей, младший бит — первая доля такта. */
     @EncodeDefault(EncodeDefault.Mode.NEVER) val accents: List<Int>? = null,
+    /** Тональность в окне четырёх тактов, −1 — не определена. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val localKey: List<Int>? = null,
+    /** Уверенность в локальной тональности, 0…100. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val localKeyConf: List<Int>? = null,
 )
 
 @OptIn(ExperimentalSerializationApi::class)
@@ -90,6 +94,12 @@ data class BlendAnalysis(
         if (pulse != null || accents != null) {
             if (version != BLEND_ANALYSIS_VERSION || pulse?.size != count || pulse.any { it !in -1..100 } ||
                 accents?.size != count || accents.any { it !in 0..15 }) return false
+        }
+        val local = bars.localKey
+        val confidence = bars.localKeyConf
+        if (local != null || confidence != null) {
+            if (version != BLEND_ANALYSIS_VERSION || local?.size != count || local.any { it !in -1..23 } ||
+                confidence?.size != count || confidence.any { it !in 0..100 }) return false
         }
         return when (version) {
             1 -> masks == null

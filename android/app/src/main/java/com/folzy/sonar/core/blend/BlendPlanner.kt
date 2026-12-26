@@ -358,6 +358,7 @@ class BlendPair(val a: BlendAnalysis, val b: BlendAnalysis, val opts: PlanOpts) 
     val keySync: CamelotMatch
     val keyFree: CamelotMatch
     val keyFixed: CamelotMatch
+    val hasLocalKeys = a.bars.localKey != null || b.bars.localKey != null
     val phrasesA: Map<Int, PhraseKind> = a.phrases.associate { it.bar to it.kind }
     val phrasesB: Map<Int, PhraseKind> = b.phrases.associate { it.bar to it.kind }
     val gainDb: Double
@@ -378,6 +379,15 @@ class BlendPair(val a: BlendAnalysis, val b: BlendAnalysis, val opts: PlanOpts) 
         val silent = a.loudness <= BlendPlanner.SILENT_LUFS || b.loudness <= BlendPlanner.SILENT_LUFS
         val maxGain = BlendPlanner.MAX_GAIN_DB
         gainDb = if (silent) 0.0 else BlendMath.round(BlendMath.clamp(a.loudness - b.loudness, -maxGain, maxGain), 1)
+    }
+
+    /** Сдвиг допустим только при согласии локальных и глобальных оценок на обеих деках. */
+    internal fun localMatch(keyA: Int?, keyB: Int?, sync: Boolean): CamelotMatch {
+        val rateB = if (sync) tempoA * beatRatio / b.bpm else opts.rateB
+        return BlendCamelot.keyMatch(
+            keyA, keyB, driftA = drift(opts.linkedA, opts.rateA), driftB = drift(opts.linkedB, rateB),
+            allowShift = opts.keyShift && a.key == keyA && b.key == keyB,
+        )
     }
 
     private fun drift(linked: Boolean, rate: Double): Double =
