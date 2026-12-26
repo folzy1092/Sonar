@@ -923,20 +923,40 @@ impl Core {
 
   /// id своего аккаунта в сервисе: из сохранённого, иначе спросить у сервиса.
   async fn sc_uid(&self) -> Result<Option<(soundcloud::Creds, String)>> {
+    self.sc_uid_with(|creds| async move {
+      soundcloud::SoundCloud { http: &self.http(), creds: &creds }.account().await
+    }).await
+  }
+
+  async fn sc_uid_with<F, Fut>(&self, profile: F) -> Result<Option<(soundcloud::Creds, String)>>
+  where F: FnOnce(soundcloud::Creds) -> Fut, Fut: std::future::Future<Output = Result<Account>> {
+    let epoch = self.sc_epoch.load(Ordering::Acquire);
     let Some(s) = self.sc.read().await.clone() else { return Ok(None) };
+    self.check_sc_epoch(epoch)?;
     if s.creds.oauth_token.as_deref().map_or(true, str::is_empty) {
       return Ok(None);
     }
     if self.sc_stale.load(Ordering::Acquire) { return Err(sc_repair::relogin_error()); }
-    let uid = match s.account.uid.clone() {
-      Some(u) => u,
-      None => soundcloud::SoundCloud { http: &self.http(), creds: &s.creds }
-        .account()
-        .await?
-        .uid
-        .ok_or_else(|| anyhow!("SoundCloud: не узнал id аккаунта"))?,
-    };
-    Ok(Some((s.creds, uid)))
+    if let Some(uid) = s.account.uid.filter(|u| !u.is_empty()) {
+      return Ok(Some((s.creds, uid)));
+    }
+
+    // Старые подключения не содержали uid. Одновременно его могут запросить
+    // список плейлистов и Любимые. Сеть не держит замок смены аккаунта.
+    let _one = self.sc_repair.lock().await;
+    let Some(current) = self.sc.read().await.clone() else { return Err(sc_repair::relogin_error()) };
+    self.check_sc_epoch(epoch)?;
+    if self.sc_stale.load(Ordering::Acquire) { return Err(sc_repair::relogin_error()); }
+    if let Some(uid) = current.account.uid.filter(|u| !u.is_empty()) {
+      return Ok(Some((current.creds, uid)));
+    }
+    let uid = profile(current.creds).await?.uid.filter(|u| !u.trim().is_empty())
+      .ok_or_else(|| anyhow!("SoundCloud: не узнал id аккаунта"))?;
+    let mut guard = self.sc.write().await;
+    self.check_sc_epoch(epoch)?;
+    let stored = guard.as_mut().ok_or_else(sc_repair::relogin_error)?;
+    stored.account.uid = Some(uid.clone());
+    Ok(Some((stored.creds.clone(), uid)))
   }
 
   async fn ym_uid(&self) -> Result<Option<(yandex::Creds, String)>> {
@@ -1197,6 +1217,44 @@ mod tests {
     assert_eq!(creds.client_id, "fixture-id");
     assert!(creds.oauth_token.is_none());
     assert!(core.sc_uid().await.is_err());
+  }
+
+  #[tokio::test]
+  async fn legacy_sc_uid_allows_personal_request_without_a_second_profile_fetch() {
+    let core = Core::with_soundcloud(soundcloud::Creds { client_id: "fixture".into(), oauth_token: Some("fixture".into()) });
+    let (_, uid) = core.sc_uid_with(|_| async {
+      Ok(Account { uid: Some("42".into()), ..Account::default() })
+    }).await.unwrap().unwrap();
+    let result = core.with_sc_personal(&uid, |creds| async move { Ok(creds.oauth_token.is_some()) }).await;
+    assert!(result.unwrap());
+    assert_eq!(core.sc_uid_with(|_| async { panic!("повторный запрос профиля") }).await.unwrap().unwrap().1, uid);
+    assert!(core.with_sc_personal("43", |_| async { Ok(()) }).await.is_err());
+  }
+
+  #[tokio::test]
+  async fn legacy_sc_uid_coalesces_simultaneous_library_requests() {
+    let core = Core::with_soundcloud(soundcloud::Creds { client_id: "fixture".into(), oauth_token: Some("fixture".into()) });
+    let calls = AtomicU64::new(0);
+    let lookup = |_| async {
+      calls.fetch_add(1, Ordering::Relaxed);
+      tokio::task::yield_now().await;
+      Ok(Account { uid: Some("42".into()), ..Account::default() })
+    };
+    let (a, b) = tokio::join!(core.sc_uid_with(lookup), core.sc_uid_with(lookup));
+    assert_eq!(a.unwrap().unwrap().1, "42");
+    assert_eq!(b.unwrap().unwrap().1, "42");
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+  }
+
+  #[tokio::test]
+  async fn legacy_sc_uid_discards_profile_after_disconnect() {
+    let core = Core::with_soundcloud(soundcloud::Creds { client_id: "fixture".into(), oauth_token: Some("fixture".into()) });
+    let result = core.sc_uid_with(|_| async {
+      core.disconnect_with("soundcloud", |_| Ok(())).await?;
+      Ok(Account { uid: Some("42".into()), ..Account::default() })
+    }).await;
+    assert!(result.is_err());
+    assert!(core.sc.read().await.is_none());
   }
 
   #[test]
