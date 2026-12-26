@@ -1494,7 +1494,7 @@ impl<'a> WaveScope<'a> {
 
   fn capture(owners: &'a crate::settings_profile_v2_scope::Reviews, db: &'a Db, expected: Option<&str>) -> Res<Self> {
     let stamp = owners.with_scoped_owner(|_, current| {
-      if expected.is_some_and(|old| old != current) {
+      if expected != Some(current) {
         return Err(crate::settings_profile_v2_codec::ProfileError::Stale);
       }
       Ok(current.to_owned())
@@ -2237,13 +2237,30 @@ mod wave_scope_tests {
     }]))
   }
 
+  fn current_scope<'a>(owners: &'a Reviews, db: &'a Db) -> WaveScope<'a> {
+    let stamp = owners.with_scoped_owner(|_, stamp| Ok(stamp.to_owned())).unwrap();
+    WaveScope::capture(owners, db, Some(&stamp)).unwrap()
+  }
+
+  #[test]
+  fn unconfirmed_window_cannot_adopt_a_newly_installed_library() {
+    let owners = Reviews::default();
+    let db = Db(Mutex::new(Store::memory().unwrap()));
+    for owner in [Owner::Guest, account("A"), account("B")] {
+      owners.change(owner).unwrap();
+      assert!(WaveScope::capture(&owners, &db, None).is_err());
+      assert!(WaveScope::capture(&owners, &db, Some("")).is_err());
+      current_scope(&owners, &db).check().unwrap();
+    }
+  }
+
   #[test]
   fn late_portion_and_feedback_cannot_cross_owner_or_relogin() {
     let owners = Reviews::default();
     let db = Db(Mutex::new(Store::memory().unwrap()));
     assert!(WaveScope::capture(&owners, &db, None).is_err());
     owners.change(account("A")).unwrap();
-    let old = WaveScope::capture(&owners, &db, None).unwrap();
+    let old = current_scope(&owners, &db);
     let t = track();
     // Между запросом каталога и ответом сменили вход. В том числе вернулись к тому же id.
     for owner in [account("B"), account("A"), Owner::Unknown, Owner::Guest] {
@@ -2270,7 +2287,7 @@ mod wave_scope_tests {
       let owners = Reviews::default();
       let db = Db(Mutex::new(Store::memory().unwrap()));
       owners.change(owner.clone()).unwrap();
-      let old = WaveScope::capture(&owners, &db, None).unwrap();
+      let old = current_scope(&owners, &db);
       owners.change(owner).unwrap();
       let stamp = owners.with_scoped_owner(|_, stamp| Ok(stamp.to_owned())).unwrap();
       let scope = WaveScope::capture(&owners, &db, Some(&stamp)).unwrap();
@@ -2300,13 +2317,13 @@ mod wave_scope_tests {
     let db = Db(Mutex::new(Store::memory().unwrap()));
     let memo = Mutex::new(None);
     owners.change(account("A")).unwrap();
-    let old = WaveScope::capture(&owners, &db, None).unwrap();
+    let old = current_scope(&owners, &db);
     old.remember_fresh(&memo, true, &[(track(), None)]).unwrap();
     assert!(old.fresh(&memo, true).unwrap().is_some());
     assert!(old.fresh(&memo, false).unwrap().is_none());
     for owner in [account("B"), account("A")] {
       owners.change(owner).unwrap();
-      let current = WaveScope::capture(&owners, &db, None).unwrap();
+      let current = current_scope(&owners, &db);
       assert!(current.fresh(&memo, true).unwrap().is_none());
       assert!(old.remember_fresh(&memo, true, &[(track(), None)]).is_err());
       current.remember_fresh(&memo, true, &[(track(), None)]).unwrap();
