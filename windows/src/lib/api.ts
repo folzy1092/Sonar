@@ -802,7 +802,7 @@ export const api = {
   offlineSetFiles: (refs: string[], scopeToken: string) =>
     call<(SetFile | null)[]>('offline_set_files', { refs, scopeToken }),
   offlineSetCandidates: (durationMs: number, excluded: string[], offset: number, scopeToken: string) =>
-    call<SetCandidate[]>('offline_set_candidates', { durationMs, excluded, offset, scopeToken }),
+    call<{ rows: SetCandidate[]; next: number | null }>('offline_set_candidates', { durationMs, excluded, offset, scopeToken }),
   offlineTracks: () => call<Track[]>('offline_tracks'),
   /** Сколько запросов в сеть отрезано с включения офлайн-режима (`offline.rs` `blocked`). */
   offlineBlocked: () => call<number>('offline_blocked'),

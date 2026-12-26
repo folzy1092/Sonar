@@ -18,6 +18,9 @@ pub struct Ready { file: usize, bytes: u64 }
 #[derive(Serialize)]
 pub struct Candidate { track: Track, analysis: Option<BlendRow> }
 
+#[derive(Serialize)]
+pub struct CandidatePage { rows: Vec<Candidate>, next: Option<usize> }
+
 struct Cached {
   track: String,
   index: Option<(String, String, u64)>,
@@ -34,7 +37,11 @@ struct Inventory(Vec<Source>);
 impl Store {
   fn set_sources(&self, refs: &[String]) -> Result<Inventory> {
     ensure!(refs.len() <= MAX + PAGE, RETRY);
-    let mut metadata = self.db.prepare_cached("SELECT file, kind, bytes FROM offline_tracks WHERE ref=?1")?;
+    // Разные ref могут дать одно имя файла кэша. Без однозначной привязки
+    // обещать этот файл нельзя. У alias строка одна, для фактического ref.
+    let mut metadata = self.db.prepare_cached(
+      "SELECT o.file, o.kind, o.bytes FROM offline_tracks o WHERE o.ref=?1 AND NOT EXISTS (
+         SELECT 1 FROM offline_tracks x WHERE x.file=o.file AND x.kind=o.kind AND x.ref<>o.ref)")?;
     let mut result = Vec::with_capacity(refs.len());
     for r in refs {
       if local::is_local_ref(r) {
@@ -58,25 +65,28 @@ impl Store {
   }
 
   // Запрашиваем карты только для одной страницы. На клиенте карту ещё проверит decodeAnalysis.
-  fn set_candidates(&self, duration: u64, excluded: &[String], offset: usize) -> Result<Vec<Candidate>> {
+  fn set_candidates(&self, duration: u64, excluded: &[String], offset: usize) -> Result<CandidatePage> {
     ensure!(excluded.len() <= MAX && duration <= i64::MAX as u64 && offset <= i64::MAX as usize, RETRY);
     let mut query = self.db.prepare_cached(
       "WITH pool AS (
-         SELECT o.ref, coalesce(json_extract(o.meta_json, '$.duration_ms'), t.duration_ms) AS ms,
+         SELECT o.ref, coalesce(CASE WHEN json_valid(o.meta_json)
+           THEN nullif(json_extract(o.meta_json, '$.duration_ms'),0) END, t.duration_ms) AS ms,
            o.meta_json AS snapshot
          FROM offline_tracks o LEFT JOIN tracks t ON o.ref=t.ref
-         WHERE o.bytes>0 AND coalesce(json_extract(o.meta_json, '$.available'), 1)=1
+         WHERE o.bytes>0 AND coalesce(CASE WHEN json_valid(o.meta_json)
+           THEN json_extract(o.meta_json, '$.available') END, 1)=1
          UNION ALL SELECT ref, duration_ms, NULL FROM local_files WHERE size>0
        )
-       SELECT p.ref, p.snapshot FROM pool p LEFT JOIN blend_analysis a ON a.ref=p.ref
+       SELECT p.ref, p.snapshot, p.ms FROM pool p LEFT JOIN blend_analysis a ON a.ref=p.ref
        WHERE p.ms>0 AND p.ref NOT IN (SELECT value FROM json_each(?1))
        ORDER BY a.ref IS NULL, abs(p.ms-?2), p.ref LIMIT ?3 OFFSET ?4")?;
     let picked = query.query_map(params![serde_json::to_string(excluded)?, duration as i64, PAGE as i64, offset as i64], |row| {
-      Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+      Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, i64>(2)?))
     })?.collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut analyses = self.blend_get(&picked.iter().map(|(r, _)| r.clone()).collect::<Vec<_>>())?;
+    let next = if picked.len() == PAGE { offset.checked_add(PAGE) } else { None };
+    let mut analyses = self.blend_get(&picked.iter().map(|(r, _, _)| r.clone()).collect::<Vec<_>>())?;
     let mut rows = Vec::new();
-    for (r, json) in picked {
+    for (r, json, duration_ms) in picked {
       let track = if local::is_local_ref(&r) {
         self.local_file(&r)?.map(|f| f.to_track(true))
       } else {
@@ -85,16 +95,18 @@ impl Store {
           None => self.tracks(std::slice::from_ref(&r))?.pop(),
         }
       };
-      if let Some(track) = track {
+      if let Some(mut track) = track {
+        if track.duration_ms == 0 { track.duration_ms = duration_ms as u64 }
         rows.push(Candidate { track, analysis: analyses.remove(&r) });
       }
     }
-    Ok(rows)
+    Ok(CandidatePage { rows, next })
   }
 }
 
-fn readable(path: &Path, size: u64) -> Option<PathBuf> {
-  let meta = path.metadata().ok()?;
+fn readable(path: &Path, size: u64) -> Option<same_file::Handle> {
+  let meta = path.symlink_metadata().ok()?;
+  if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("part")) { return None }
   if !meta.is_file() || size != meta.len() || size == 0 { return None }
   let mut file = File::open(path).ok()?;
   let mut byte = [0];
@@ -102,7 +114,7 @@ fn readable(path: &Path, size: u64) -> Option<PathBuf> {
   file.seek(SeekFrom::Start(size - 1)).ok()?;
   file.read_exact(&mut byte).ok()?;
   if file.metadata().ok()?.len() != size { return None }
-  path.canonicalize().ok()
+  same_file::Handle::from_file(file).ok()
 }
 
 impl Inventory {
@@ -154,7 +166,7 @@ pub async fn offline_set_files(
 #[tauri::command]
 pub async fn offline_set_candidates(
   app: tauri::AppHandle, duration_ms: u64, excluded: Vec<String>, offset: usize, scope_token: String,
-) -> Result<Vec<Candidate>, String> {
+) -> Result<CandidatePage, String> {
   tauri::async_runtime::spawn_blocking(move || {
     scoped(&app, &scope_token, |store| store.set_candidates(duration_ms, &excluded, offset))
   }).await.map_err(|_| RETRY.to_owned())?
@@ -239,12 +251,69 @@ mod tests {
     let mut result = Vec::new();
     for offset in [0, PAGE, PAGE * 2] {
       let page = store.set_candidates(1000, &omitted, offset).unwrap();
-      assert!(page.len() <= PAGE);
-      for item in page { result.push(item.track.ref_) }
+      assert!(page.rows.len() <= PAGE);
+      for item in page.rows { result.push(item.track.ref_) }
     }
     assert_eq!(&result[..3], &["sc:24", "sc:0", "sc:2"]);
     result.sort(); result.dedup();
     assert_eq!(result.len(), 23);
     assert!(omitted.iter().all(|r| !result.contains(r)));
+  }
+  #[test]
+  fn same_physical_file_and_conflicting_cache_keys() {
+    let mut store = Store::memory().unwrap();
+    let dir = temp_dir("hard-link");
+    let a = dir.join("a.wav");
+    let b = dir.join("b.wav");
+    write_wav(&a, 1000);
+    std::fs::hard_link(&a, &b).unwrap();
+    let index = local::Index::default();
+    let rows = [indexed(&a), indexed(&b)];
+    index.replace(&rows);
+    store.apply_local_scan(&rows, &[]).unwrap();
+    let found = store.set_sources(&rows.map(|r| r.ref_)).unwrap().check(&index, |_| None);
+    assert_eq!(found[0], found[1]);
+    assert!(found[0].is_some());
+
+    let path = dir.join("yt_123456789_J.audio");
+    std::fs::write(&path, b"sample").unwrap();
+    let refs = ["yt:123456789-J".to_string(), "yt:123456789_J".to_string()];
+    for r in &refs { store.offline_put(r, "yt_123456789_J.audio", "audio/mpeg", 6, KIND_PINNED).unwrap() }
+    let checked = store.set_sources(&refs).unwrap().check(&index, |_| Some((path.clone(), KIND_PINNED)));
+    assert_eq!(checked, [None, None]);
+    std::fs::remove_dir_all(dir).unwrap();
+  }
+
+  #[test]
+  fn older_snapshot_does_not_hide_a_new_duration_or_break_an_unrelated_row() {
+    let mut store = Store::memory().unwrap();
+    for (i, r) in ["sc:11", "sc:12"].into_iter().enumerate() {
+      let mut track = stub_track(r);
+      store.upsert_tracks(&[track.clone()]).unwrap();
+      store.offline_put(r, &format!("sc_{i}.audio"), "audio/mpeg", 5, KIND_CACHE).unwrap();
+      track.duration_ms = 126_000;
+      store.upsert_tracks(&[track]).unwrap();
+    }
+    store.db.execute("UPDATE offline_tracks SET meta_json='{' WHERE ref='sc:11'", []).unwrap();
+    let picked = store.set_candidates(125_000, &[], 0).unwrap();
+    assert_eq!(picked.rows.len(), 2);
+    assert!(picked.rows.iter().all(|it| it.track.duration_ms == 126_000));
+  }
+  #[test]
+  fn cursor_moves_past_old_incomplete_records() {
+    let mut store = Store::memory().unwrap();
+    for i in 0..PAGE {
+      store.offline_put(&format!("sc:{i}"), &format!("sc_{i}.audio"), "audio/mpeg", 8, KIND_CACHE).unwrap();
+    }
+    store.db.execute("UPDATE offline_tracks SET meta_json=?1", [r#"{"duration_ms":1000}"#]).unwrap();
+    let mut track = stub_track("sc:99");
+    track.duration_ms = 1010;
+    store.upsert_tracks(&[track]).unwrap();
+    store.offline_put("sc:99", "sc_99.audio", "audio/mpeg", 8, KIND_CACHE).unwrap();
+    let first = store.set_candidates(1000, &[], 0).unwrap();
+    assert!(first.rows.is_empty());
+    let last = store.set_candidates(1000, &[], first.next.unwrap()).unwrap();
+    assert_eq!(last.rows[0].track.ref_, "sc:99");
+    assert_eq!(last.next, None);
   }
 }
