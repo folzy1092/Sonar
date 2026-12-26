@@ -4,6 +4,7 @@
 //! логика целиком проверена тестами на сервере в памяти (`MemoryServer`): два устройства одного
 //! аккаунта обмениваются лайками, плейлистами, настройками и журналом волны.
 
+use crate::settings_profile::PROFILE_REVIEWS;
 use crate::store::{Change, Op, PendingBlob, PlayUpload, Store};
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
@@ -54,6 +55,10 @@ const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// Куда отправлять: HTTP к серверу или сервер в памяти (тесты).
 #[allow(async_fn_in_trait)]
 pub trait Transport {
+  /// Короткая операция с базой и проверка сессии неделимы. Сеть всегда вне замка.
+  fn with_current<R>(&self, f: impl FnOnce() -> Result<R>) -> Result<R> {
+    f()
+  }
   /// `allow_mass_delete` — пользователь явно снимает много лайков: сервер применит удаление, а не откатит его.
   async fn push(&self, ops: &[Op], allow_mass_delete: bool) -> Result<PushReply>;
   async fn pull(&self, since: i64) -> Result<PullReply>;
@@ -83,15 +88,16 @@ pub struct SyncReport {
 pub async fn sync_once(db: &Mutex<Store>, t: &impl Transport) -> Result<SyncReport> {
   let mut report = SyncReport::default();
   loop {
-    let plan = db.lock().unwrap().pending_ops(PUSH_BATCH)?;
+    let plan = t.with_current(|| db.lock().unwrap().pending_ops(PUSH_BATCH))?;
     if plan.ops.is_empty() {
-      db.lock().unwrap().mark_pushed(plan.upto)?;
+      t.with_current(|| db.lock().unwrap().mark_pushed(plan.upto))?;
       break;
     }
-    let allow = db.lock().unwrap().mass_delete_allowed()?;
+    let allow = t.with_current(|| db.lock().unwrap().mass_delete_allowed())?;
     let base = PUSH_BODY_BASE + if allow { PUSH_BODY_MASS_DELETE } else { 0 };
     let chunks = split_body(&plan.ops, PUSH_BODY_MAX, base);
     for (i, chunk) in chunks.iter().enumerate() {
+      t.with_current(|| Ok(()))?;
       let reply = t.push(chunk, allow).await?;
       // сервер подтверждает каждую операцию; не все — не сдвигаем курсор, повторим в следующий раз
       if chunk.iter().any(|o| !reply.applied.contains(&o.op_id)) {
@@ -105,32 +111,33 @@ pub async fn sync_once(db: &Mutex<Store>, t: &impl Transport) -> Result<SyncRepo
         Some(next) if next.rev == last => last - 1,
         Some(_) => last,
       };
-      db.lock().unwrap().mark_pushed(upto)?;
+      t.with_current(|| db.lock().unwrap().mark_pushed(upto))?;
     }
     if plan.ops.len() < PUSH_BATCH {
       break;
     }
   }
   while t.sends_plays() {
-    let plays = db.lock().unwrap().plays_to_upload(PLAYS_BATCH)?;
+    let plays = t.with_current(|| db.lock().unwrap().plays_to_upload(PLAYS_BATCH))?;
     if plays.is_empty() {
       break;
     }
     // тело ≤ 16 КБ, курсор — по id последнего отправленного (плеи идут по возрастанию id)
     for chunk in split_body(&plays, PUSH_BODY_MAX, PLAYS_BODY_BASE) {
+      t.with_current(|| Ok(()))?;
       t.plays(chunk).await?;
       report.plays += chunk.len();
       if let Some(last) = chunk.last() {
-        db.lock().unwrap().mark_plays_uploaded(last.id)?;
+        t.with_current(|| db.lock().unwrap().mark_plays_uploaded(last.id))?;
       }
     }
     if plays.len() < PLAYS_BATCH {
       break;
     }
   }
-  let since = db.lock().unwrap().pulled_rev()?;
+  let since = t.with_current(|| db.lock().unwrap().pulled_rev())?;
   let reply = t.pull(since).await?;
-  {
+  t.with_current(|| {
     let mut store = db.lock().unwrap();
     // крупные значения приходят заглушкой: запоминаем, не применяем, докачаем ниже
     let old = store.pending_blobs();
@@ -143,7 +150,8 @@ pub async fn sync_once(db: &Mutex<Store>, t: &impl Transport) -> Result<SyncRepo
     if reply.rev > store.pulled_rev()? {
       store.set_pulled_rev(reply.rev)?;
     }
-  }
+    Ok(())
+  })?;
   Ok(report)
 }
 
@@ -208,6 +216,7 @@ async fn fill_blob(t: &impl Transport, b: &PendingBlob, buf: &mut Vec<u8>) -> Re
     let range = (b.bytes > BLOB_PART).then_some((from, to));
     let mut tries = 0;
     let part = loop {
+      t.with_current(|| Ok(()))?;
       match t.blob_part(&b.sha, range).await {
         Ok(p) => break p,
         Err(e) if tries + 1 < BLOB_TRIES => {
@@ -263,10 +272,11 @@ async fn download_blob(t: &impl Transport, b: &PendingBlob, cache: &BlobDownload
 /// Докачка после обмена: ошибка — оставить до следующего раза, 404 — убрать. Вернёт, сколько применено.
 async fn fetch_blobs(db: &Mutex<Store>, t: &impl Transport, cache: &BlobDownloads) -> usize {
   let mut applied = 0;
-  let list = db.lock().unwrap().pending_blobs();
+  let Ok(list) = t.with_current(|| Ok(db.lock().unwrap().pending_blobs())) else { return 0 };
   // недокачанное для снятых записей не копим
   cache.parts.lock().unwrap().retain(|sha, _| list.iter().any(|b| &b.sha == sha));
   for b in list {
+    if t.with_current(|| Ok(())).is_err() { break; }
     let done = match download_blob(t, &b, cache).await {
       Ok(v) => v,
       Err(e) => {
@@ -274,25 +284,29 @@ async fn fetch_blobs(db: &Mutex<Store>, t: &impl Transport, cache: &BlobDownload
         continue;
       }
     };
-    let mut store = db.lock().unwrap();
-    let mut cur = store.pending_blobs();
-    if !cur.contains(&b) {
-      continue; // пока качали, строку заменили
-    }
-    if let Some(value) = done {
-      let change = Change { kind: b.kind.clone(), key: b.key.clone(), value: Some(value), rev: b.rev };
-      match store.apply_changes(&[change]) {
-        Ok(n) => applied += n,
-        Err(e) => {
-          log::warn!("синхронизация: картинка {} не применилась: {e:#}", b.key);
-          continue;
+    let saved = t.with_current(|| {
+      let mut store = db.lock().unwrap();
+      let mut cur = store.pending_blobs();
+      if !cur.contains(&b) {
+        return Ok(()); // пока качали, строку заменили
+      }
+      if let Some(value) = done {
+        let change = Change { kind: b.kind.clone(), key: b.key.clone(), value: Some(value), rev: b.rev };
+        match store.apply_changes(&[change]) {
+          Ok(n) => applied += n,
+          Err(e) => {
+            log::warn!("синхронизация: картинка {} не применилась: {e:#}", b.key);
+            return Ok(());
+          }
         }
       }
-    }
-    cur.retain(|p| p != &b);
-    if let Err(e) = store.set_pending_blobs(&cur) {
-      log::warn!("синхронизация: список докачки не сохранился: {e:#}");
-    }
+      cur.retain(|p| p != &b);
+      if let Err(e) = store.set_pending_blobs(&cur) {
+        log::warn!("синхронизация: список докачки не сохранился: {e:#}");
+      }
+      Ok(())
+    });
+    if saved.is_err() { break; }
   }
   applied
 }
@@ -310,8 +324,8 @@ fn spawn_blobs(app: &tauri::AppHandle) {
   let app = app.clone();
   tauri::async_runtime::spawn(async move {
     if let (Some(core), Some(db)) = (app.try_state::<std::sync::Arc<crate::services::Core>>(), app.try_state::<crate::commands::Db>()) {
-      if let Some((base, token)) = configured(&db.0).filter(|_| !crate::offline::is_on()) {
-        let n = fetch_blobs(&db.0, &Http { http: core.sonar(), base, token }, &DOWNLOADS).await;
+      if !crate::offline::is_on() && let Ok(t) = Http::connected(core.sonar(), &db.0) {
+        let n = fetch_blobs(&db.0, &t, &DOWNLOADS).await;
         if n > 0 {
           let _ = app.emit("sync-applied", n);
         }
@@ -335,9 +349,28 @@ pub struct Http<'a> {
   pub http: &'a reqwest::Client,
   pub base: String,
   pub token: String,
+  session: String,
+}
+
+impl<'a> Http<'a> {
+  fn connected(http: &'a reqwest::Client, db: &Mutex<Store>) -> Result<Self> {
+    // Адрес, учётные данные и поколение читаются под одним замком входа и выхода.
+    let (access, session) = PROFILE_REVIEWS.with_runtime_owner(|_, stamp| Ok((access(db), stamp.to_owned())))
+      .map_err(|_| anyhow::anyhow!("недоступно состояние сессии"))?;
+    match access {
+      Access::Ready { base, token } => Ok(Self { http, base, token, session }),
+      other => bail!("{}", other.refusal().unwrap_or_default()),
+    }
+  }
 }
 
 impl Transport for Http<'_> {
+  fn with_current<R>(&self, f: impl FnOnce() -> Result<R>) -> Result<R> {
+    PROFILE_REVIEWS.with_runtime_owner(|_, current| {
+      Ok(if self.session == current { f() } else { Err(anyhow::anyhow!("сессия сменилась")) })
+    }).map_err(|_| anyhow::anyhow!("недоступно состояние сессии"))?
+  }
+
   async fn push(&self, ops: &[Op], allow_mass_delete: bool) -> Result<PushReply> {
     let body = push_body(ops, allow_mass_delete);
     let r = self
@@ -356,6 +389,7 @@ impl Transport for Http<'_> {
   async fn pull(&self, since: i64) -> Result<PullReply> {
     let mut out = PullReply { rev: since, changes: Vec::new(), more: false };
     for _ in 0..PULL_PAGES {
+      self.with_current(|| Ok(()))?;
       let got: Result<PullReply> = async {
         Ok(
           self
@@ -467,13 +501,10 @@ pub(crate) fn configured(db: &Mutex<Store>) -> Option<(String, String)> {
 
 /// Обмен сейчас (команда `sync_now`): не вошли в аккаунт или Windows не отдал вход — понятная ошибка.
 pub async fn sync_now(http: &reqwest::Client, db: &Mutex<Store>) -> Result<SyncReport> {
-  let (base, token) = match access(db) {
-    Access::Ready { base, token } => (base, token),
-    other => bail!("{}", other.refusal().unwrap_or_default()),
-  };
-  // без входа ПК менялся с хабом в локальной сети — курсоры того обмена серверу не подходят
-  db.lock().unwrap().sync_target("server")?;
-  sync_once(db, &Http { http, base, token }).await
+  let t = Http::connected(http, db)?;
+  // Без входа ПК менялся с хабом в локальной сети — курсоры того обмена серверу не подходят.
+  t.with_current(|| db.lock().unwrap().sync_target("server"))?;
+  sync_once(db, &t).await
 }
 
 /// Не чаще раза в `every`: пропуски фонового обмена из-за сбоя keyring пишем в журнал по разу в минуту, не каждые 5 с.
@@ -884,6 +915,74 @@ mod tests {
     Mutex::new(s)
   }
 
+  // Меняем владельца, пока ответ находится в пути. Никаких реальных учётных данных.
+  struct Switching(std::cell::Cell<bool>);
+  impl Transport for Switching {
+    fn with_current<R>(&self, f: impl FnOnce() -> Result<R>) -> Result<R> {
+      if self.0.get() { bail!("сессия сменилась") }
+      f()
+    }
+    async fn push(&self, ops: &[Op], _: bool) -> Result<PushReply> {
+      self.0.set(true);
+      Ok(PushReply { applied: ops.iter().map(|op| op.op_id.clone()).collect() })
+    }
+    async fn plays(&self, plays: &[PlayUpload]) -> Result<usize> {
+      self.0.set(true);
+      Ok(plays.len())
+    }
+    async fn pull(&self, _: i64) -> Result<PullReply> {
+      self.0.set(true);
+      Ok(PullReply {
+        rev: 7, more: false,
+        changes: vec![Change { kind: "setting".into(), key: "wave.mode".into(), value: Some(serde_json::json!("fun")), rev: 7 }],
+      })
+    }
+    async fn blob_part(&self, _: &str, _: Option<(u64,u64)>) -> Result<Option<Vec<u8>>> {
+      self.0.set(true);
+      Ok(None)
+    }
+  }
+
+  #[test]
+  fn switched_push_keeps_unsent_revision() {
+    let db = store_with_likes(&[]);
+    db.lock().unwrap().set_like("sc:1", true).unwrap();
+    let result = block(sync_once(&db, &Switching(false.into())));
+    assert!(db.lock().unwrap().has_unpushed().unwrap());
+    assert!(result.is_err());
+    assert_eq!(block(sync_once(&db, &MemoryServer::default())).unwrap().pushed, 1);
+  }
+
+  #[test]
+  fn switched_pull_leaves_value_and_cursor_untouched() {
+    let db = store_with_likes(&[]);
+    let result = block(sync_once(&db, &Switching(false.into())));
+    let s = db.lock().unwrap();
+    assert_eq!(s.pulled_rev().unwrap(), 0);
+    assert_eq!(s.setting("wave.mode").unwrap(), None);
+    assert!(result.is_err());
+  }
+
+  #[test]
+  fn switched_plays_does_not_acknowledge_history() {
+    let db = store_with_likes(&[]);
+    db.lock().unwrap().add_play(&Play { ref_: "sc:1".into(), artist: "A".into(), context: None, played_at: now_ms(), listened_ms: 90_000 }).unwrap();
+    let result = block(sync_once(&db, &Switching(false.into())));
+    assert_eq!(db.lock().unwrap().plays_to_upload(2).unwrap().len(), 1);
+    assert!(result.is_err());
+  }
+
+  #[test]
+  fn switched_blob_does_not_drop_pending_download() {
+    let db = store_with_likes(&[]);
+    let t = Flags::default();
+    t.pulled.lock().unwrap().push(stub("profile.banner", "cc", 3000, 2));
+    block(sync_once(&db, &t)).unwrap();
+    assert_eq!(db.lock().unwrap().pending_blobs().len(), 1);
+    block(fetch_blobs(&db, &Switching(false.into()), &BlobDownloads::default()));
+    assert_eq!(db.lock().unwrap().pending_blobs().len(), 1);
+  }
+
   #[test]
   fn push_body_carries_flag_only_when_allowed() {
     assert!(push_body(&[], false).get("allow_mass_delete").is_none());
@@ -1017,7 +1116,8 @@ mod tests {
   }
 
   fn http<'a>(client: &'a reqwest::Client, base: String) -> Http<'a> {
-    Http { http: client, base, token: "t".into() }
+    let session = PROFILE_REVIEWS.with_runtime_owner(|_, stamp| Ok(stamp.to_owned())).unwrap();
+    Http { http: client, base, token: "t".into(), session }
   }
 
   fn stub(key: &str, sha: &str, bytes: usize, rev: i64) -> Change {
