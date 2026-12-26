@@ -4,6 +4,7 @@
   import CountUp from '../../components/CountUp.svelte'
   import Icon from '../../components/Icon.svelte'
   import AvatarImage from '../../components/AvatarImage.svelte'
+  import ListeningHistory from './ListeningHistory.svelte'
   import StatsRecaps from './StatsRecaps.svelte'
   import { api, type Stats, type StatsPeriod } from '../../lib/api'
   import { t, tn } from '../../lib/i18n.svelte'
@@ -62,6 +63,7 @@
 {:else if !stats}
   <div class="card skel big"></div>
 {:else if !stats.plays}
+  <ListeningHistory />
   <div class="card empty">
     <Icon name="headphones" size={26} />
     <p>{t('Пока пусто. Слушай музыку: засчитывается трек, прослушанный хотя бы наполовину (или 30 секунд).')}</p>
@@ -92,6 +94,7 @@
     </div>
   </div>
 
+  <ListeningHistory />
   <StatsRecaps />
 
   {#if artists.length}

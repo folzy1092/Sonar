@@ -807,6 +807,10 @@ export const api = {
   tasteSources: () => call<{ artists: TasteArtist[]; edges: TasteEdge[] }>('taste_sources'),
   /** Подборка под время суток на главной: что слушаешь в эти часы + лайки. */
   daypartMix: (limit = 24) => call<Track[]>('daypart_mix', { tzMin: new Date().getTimezoneOffset(), limit }),
+  listeningPage: (scopeToken: string, after: number, through?: number) =>
+    call<import('./listening-history').ListeningPage>('listening_page', { scopeToken, after, through }),
+  saveReturns: (scopeToken: string, name: string, refs: string[]) =>
+    call<string>('save_returns', { scopeToken, name, refs }),
   stats: (period: StatsPeriod) => call<Stats>('stats', { period, tzMin: -new Date().getTimezoneOffset() }),
   recap: (kind: 'month' | 'year', year: number, month: number | null) =>
     call<Recap>('recap', { kind, year, month, tzMin: -new Date().getTimezoneOffset() }),
