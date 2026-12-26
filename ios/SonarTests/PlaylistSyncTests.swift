@@ -223,6 +223,37 @@ final class PlaylistSyncTests: XCTestCase {
         XCTAssertEqual(PlaylistMath.reorder([a, b], to: [a.ref, a.ref]), [a])
     }
 
+    func testDeletingExactTwinSurvivesRestartBeforeScanAndStaysLocal() async throws {
+        let server = MemorySyncServer()
+        let phone = Phone("first")
+        let a = makeTrack("sc:1", "A")
+        let b = makeTrack("sc:2", "B")
+        let id = try XCTUnwrap(phone.store.create(name: "Сет", tracks: [a, a, a, b], preserveOccurrences: true))
+        let key = PlaylistOrder.itemId(playlist: id, ref: a.ref)
+        try await phone.sync(server)
+        phone.tick()
+        _ = phone.store.removeAt([PlaylistSpot(index: 0, track: a)], from: id)
+        _ = phone.store.removeAt([PlaylistSpot(index: 1, track: a)], from: id)
+        phone.store.rename(id, to: "Копия")
+        let restored = Phone("first", dir: phone.dir)
+        XCTAssertEqual(restored.store.playlist(id)?.removedSlots?.map(\.indices), [[0], [1]])
+        try await restored.sync(server)
+        let main = await server.value("playlist_item", key)
+        let second = await server.value("playlist_item", key + "_r2")
+        let third = await server.value("playlist_item", key + "_r3")
+        let header = await server.value("playlist", id)
+        XCTAssertEqual(main, .null)
+        XCTAssertEqual(second?["ref"].string, a.ref)
+        XCTAssertEqual(third, .null)
+        XCTAssertTrue(header?["removed_slots"].isNull == true)
+        let other = Phone("second")
+        try await other.sync(server)
+        XCTAssertEqual(other.refs, [a.ref, b.ref])
+        XCTAssertNil(other.store.playlist(id)?.removedSlots)
+        restored.store.setOrder([b.ref, a.ref], in: id)
+        XCTAssertNil(restored.store.playlist(id)?.removedSlots)
+    }
+
     func testCanonicalRepetitionBeforeFirstAndArbitraryTwins() async throws {
         let server = MemorySyncServer()
         let phone = Phone("ios")

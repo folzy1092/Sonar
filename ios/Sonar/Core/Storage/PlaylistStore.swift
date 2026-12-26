@@ -19,9 +19,21 @@ struct SonarPlaylist: Codable, Hashable, Sendable, Identifiable {
     var owner: String?
     var collaborators: [String]?
 
+    /// Локальная привязка удаления до сканирования журнала. В снимок обмена не передаётся.
+    struct RemovedSlots: Codable, Hashable, Sendable {
+        let beforeCount: Int
+        let indices: [Int]
+        enum CodingKeys: String, CodingKey {
+            case beforeCount = "before_count"
+            case indices
+        }
+    }
+    var removedSlots: [RemovedSlots]?
+
     enum CodingKeys: String, CodingKey {
         case id, name, tracks, hidden, owner, collaborators
         case sourceRef = "source_ref"
+        case removedSlots = "removed_slots"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
     }
@@ -269,7 +281,7 @@ final class PlaylistStore {
         guard let current = playlist(id) else { return [] }
         let result = PlaylistMath.removing(spots, from: current.tracks)
         guard !result.removed.isEmpty else { return [] }
-        edit(id) { $0.tracks = result.list }
+        edit(id, removing: result.removed.map(\.index)) { $0.tracks = result.list }
         return result.removed
     }
 
@@ -297,9 +309,19 @@ final class PlaylistStore {
     }
 
     /// `live: false` — правка, которой нет в снимке «Поделиться» (скрытие в Медиатеке): живая ссылка не переотправляется.
-    private func edit(_ id: String, live: Bool = true, _ change: (inout SonarPlaylist) -> Void) {
+    private func edit(_ id: String, live: Bool = true, removing: [Int]? = nil, _ change: (inout SonarPlaylist) -> Void) {
         guard let index = playlists.firstIndex(where: { $0.id == id }) else { return }
+        let before = playlists[index].tracks
         change(&playlists[index])
+        if before != playlists[index].tracks {
+            if let indices = removing,
+               playlists[index].removedSlots != nil || Set(before.map(\.ref)).count < before.count {
+                let step = SonarPlaylist.RemovedSlots(beforeCount: before.count, indices: indices)
+                playlists[index].removedSlots = (playlists[index].removedSlots ?? []) + [step]
+            } else {
+                playlists[index].removedSlots = nil
+            }
+        }
         playlists[index].updatedAt = now()
         save()
         if live { ListShareLive.shared.edited(id) }

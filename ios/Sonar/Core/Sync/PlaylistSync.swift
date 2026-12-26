@@ -142,10 +142,30 @@ final class PlaylistSyncAdapter: SyncAdapter {
         return sorted.filter { $0.repeated || primary[$0.ref]?.key == $0.key }
     }
 
-    private func previous(_ tracks: [Track], in known: [Item]) -> [Item?] {
+    /// В A, A, Б одинаковые карточки не подскажут, какую A убрали. Номера
+    /// применимы только к тому же составу журнала, включая все промежуточные удаления.
+    private func surviving(_ playlist: SonarPlaylist, in known: [Item]) -> [Item]? {
+        guard let steps = playlist.removedSlots,
+              let start = steps.firstIndex(where: { $0.beforeCount == known.count }) else { return nil }
+        var rows = known
+        for step in steps[start...] {
+            guard step.beforeCount == rows.count, !step.indices.isEmpty,
+                  step.indices.count <= rows.count, step.indices.allSatisfy(rows.indices.contains) else { return nil }
+            let gone = Set(step.indices)
+            guard gone.count == step.indices.count, step.indices == step.indices.sorted() else { return nil }
+            rows = rows.enumerated().compactMap { gone.contains($0.offset) ? nil : $0.element }
+        }
+        guard rows.count == playlist.tracks.count,
+              zip(rows, playlist.tracks).allSatisfy({ $0.ref == $1.ref && $0.value["track"] == card($1) }) else { return nil }
+        return rows
+    }
+
+    private func previous(_ playlist: SonarPlaylist, in known: [Item]) -> [Item?] {
+        let tracks = playlist.tracks
         // Удаление из A, Б, A первого A должно оставить Б и вторую A. У соседних
         // повторов могут различаться подписи, поэтому сравниваем ещё и карточки.
         if tracks.count < known.count && !known.contains(where: { $0.foreign }) {
+            if let rows = surviving(playlist, in: known) { return rows.map { Optional($0) } }
             var cursor = 0
             var keep: [Item?] = []
             for track in tracks {
@@ -190,7 +210,7 @@ final class PlaylistSyncAdapter: SyncAdapter {
                 "owner": playlist.owner.map { JSONValue.object(["username": .string($0)]) } ?? .null,
                 "collaborators": .array((playlist.collaborators ?? []).map { .object(["username": .string($0)]) }),
             ])
-            let known = previous(playlist.tracks, in: Self.visible(items[playlist.id] ?? []))
+            let known = previous(playlist, in: Self.visible(items[playlist.id] ?? []))
             let positions = PlaylistOrder.positions(known.map { $0?.position })
             var nextNumber: [String: Int] = [:]
             for (index, track) in playlist.tracks.enumerated() {
