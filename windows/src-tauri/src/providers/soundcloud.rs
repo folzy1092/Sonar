@@ -1,6 +1,6 @@
 //! SoundCloud через api-v2: поиск, трек, ссылка на поток. Опыт — selfbot `sc_api.py`, `sc_audio.py`.
 
-use super::{http_error, Account, Album, Artist, ArtistRef, ServicePlaylist, Source, Track, UA};
+use super::{http_error, Account, Album, Artist, ArtistRef, SearchKind, ServicePlaylist, Source, Track, UA};
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -12,15 +12,6 @@ pub struct Creds {
   pub client_id: String,
   /// OAuth-токен необязателен: без него играют только открытые треки.
   pub oauth_token: Option<String>,
-}
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum SearchKind {
-  Tracks,
-  Artists,
-  Albums,
-  Playlists,
 }
 
 impl SearchKind {

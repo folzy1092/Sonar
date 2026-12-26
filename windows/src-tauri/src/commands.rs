@@ -700,7 +700,7 @@ pub async fn search_page(
   db: State<'_, Db>,
   q: String,
   src: String,
-  kind: soundcloud::SearchKind,
+  kind: crate::providers::SearchKind,
   cursor: u32,
 ) -> Res<SearchPage> {
   crate::offline::guard()?;

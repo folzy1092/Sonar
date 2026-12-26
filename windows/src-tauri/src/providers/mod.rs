@@ -96,6 +96,15 @@ pub struct ServicePlaylist {
   pub track_count: u32,
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchKind {
+  Tracks,
+  Artists,
+  Albums,
+  Playlists,
+}
+
 /// Ответ поиска — как `GET /search` в docs/API.md §3.
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct SearchResults {

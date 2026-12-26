@@ -3,7 +3,7 @@
 //! (вариант 3 из SPEC §3.7а), не чаще, чем просит пользователь.
 
 use super::unplayable::Unplayable;
-use super::{http_error, Account, Album, AlbumRef, Artist, ArtistRef, ServicePlaylist, Source, Track};
+use super::{http_error, Account, Album, AlbumRef, Artist, ArtistRef, SearchKind, SearchResults, ServicePlaylist, Source, Track};
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -80,6 +80,19 @@ impl Yandex<'_> {
       return Err(anyhow!("Яндекс Музыка: токен не подошёл"));
     }
     Ok(account_from_status(&st))
+  }
+
+  pub async fn search_page(&self, q: &str, kind: SearchKind, page: u32) -> Result<(SearchResults, Option<u32>)> {
+    let category = match kind {
+      SearchKind::Tracks => "track",
+      SearchKind::Artists => "artist",
+      SearchKind::Albums => "album",
+      SearchKind::Playlists => "playlist",
+    };
+    let data = self.get(&format!("{API}/search"), &[
+      ("text", q), ("type", category), ("page", &page.to_string()), ("nocorrect", "false"),
+    ]).await?;
+    search_chunk(&data, kind, page)
   }
 
   /// Исполнители, альбомы и плейлисты для вкладок поиска (один запрос `type=all`).
@@ -454,6 +467,35 @@ pub fn track_from_json(j: &Value) -> Option<Track> {
   })
 }
 
+fn search_chunk(data: &Value, kind: SearchKind, page: u32) -> Result<(SearchResults, Option<u32>)> {
+  let section = match kind {
+    SearchKind::Tracks => &data["tracks"],
+    SearchKind::Artists => &data["artists"],
+    SearchKind::Albums => &data["albums"],
+    SearchKind::Playlists => &data["playlists"],
+  };
+  if data["misspellResult"].as_bool() == Some(true) && section.is_null() {
+    return Ok((SearchResults::default(), None));
+  }
+  let mut items = SearchResults::default();
+  let total = section["total"].as_u64();
+  if total == Some(0) { return Ok((items, None)); }
+  let raw = section["results"].as_array().ok_or_else(|| anyhow!("Яндекс Музыка: нет списка результатов"))?;
+  match kind {
+    SearchKind::Tracks => items.tracks = raw.iter().filter_map(track_from_json).collect(),
+    SearchKind::Artists => items.artists = raw.iter().filter_map(artist_from_json).collect(),
+    SearchKind::Albums => items.albums = raw.iter().filter_map(album_from_json).collect(),
+    SearchKind::Playlists => items.playlists = raw.iter().filter_map(playlist_from_json).collect(),
+  }
+  // Яндекс присылает номер страницы, а не смещение. Не отрезаем остаток ответа.
+  let per_page = section["perPage"].as_u64().filter(|n| *n > 0).unwrap_or(raw.len() as u64);
+  let next = page.checked_add(1).filter(|&next| match total {
+    Some(total) if per_page > 0 => u64::from(next).saturating_mul(per_page) < total,
+    _ => !raw.is_empty() && raw.len() as u64 >= per_page,
+  });
+  Ok((items, next))
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -473,6 +515,19 @@ mod tests {
   }
   use super::*;
   use serde_json::json;
+
+  #[test]
+  fn search_uses_provider_page_width_even_for_empty_or_filtered_rows() {
+    let mut data = json!({"artists":{"total":35,"perPage":12,"results":[]}});
+    assert_eq!(search_chunk(&data, SearchKind::Artists, 0).unwrap().1, Some(1));
+    data["artists"]["results"] = json!([null,{"id":1,"name":"Example"}]);
+    let (items, next) = search_chunk(&data, SearchKind::Artists, 1).unwrap();
+    assert_eq!(items.artists.len(), 1);
+    assert_eq!(next, Some(2));
+    assert_eq!(search_chunk(&data, SearchKind::Artists, 2).unwrap().1, None);
+    assert!(search_chunk(&data, SearchKind::Albums, 1).is_err());
+    assert_eq!(search_chunk(&json!({"tracks":{"total":0}}), SearchKind::Tracks, 0).unwrap().1, None);
+  }
 
   #[test]
   fn full_track_beats_preview() {

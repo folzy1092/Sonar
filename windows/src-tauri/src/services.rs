@@ -814,13 +814,20 @@ impl Core {
   }
 
   pub async fn search_page(
-    &self, q: &str, src: &str, kind: soundcloud::SearchKind, cursor: u32,
+    &self, q: &str, src: &str, kind: crate::providers::SearchKind, cursor: u32,
   ) -> Result<(SearchResults, Option<u32>)> {
-    use soundcloud::SearchKind;
-    if src != "sc" || q.is_empty() {
-      return Err(anyhow!("Некорректный запрос страницы поиска"));
-    }
+    use crate::providers::SearchKind;
+    if q.is_empty() { bail!("Пустой запрос поиска"); }
     let http = &self.http();
+    match self.source(src)? {
+      AnyProvider::Ym(_) => {
+        let stored = self.ym_creds().await?;
+        return yandex::Yandex { http, creds: &stored.creds }.search_page(q, kind, cursor).await;
+      }
+      AnyProvider::Sp(provider) => return provider.search_page(q, kind, cursor).await,
+      AnyProvider::Sc(_) => {}
+      _ => bail!("Источник не поддерживает страницы поиска"),
+    }
     let (raw, next) = self.with_sc_public(|creds| async move {
       soundcloud::SoundCloud { http, creds: &creds }.search_page(q, kind, cursor).await
     }).await?;

@@ -8,7 +8,7 @@
 //! Образцы ответов — `fixtures/spotify/` (публичные сняты вживую анонимным токеном, ответы аккаунта
 //! собраны по коду веб-плеера: анонимно их не получить).
 
-use super::{Account, Album, AlbumRef, Artist, ArtistRef, ServicePlaylist, Track, UA};
+use super::{Account, Album, AlbumRef, Artist, ArtistRef, SearchKind, SearchResults, ServicePlaylist, Track, UA};
 use regex::Regex;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -431,6 +431,30 @@ pub fn search_tracks(data: &Value) -> Vec<Track> {
   page(&data["searchV2"]["tracksV2"]).0.iter().filter_map(|i| track(&i["item"]["data"], None)).collect()
 }
 
+pub fn search_chunk(
+  data: &Value, kind: SearchKind, offset: u32, limit: u32,
+) -> anyhow::Result<(SearchResults, Option<u32>)> {
+  let key = match kind {
+    SearchKind::Tracks => "tracksV2",
+    SearchKind::Artists => "artists",
+    SearchKind::Albums => "albumsV2",
+    SearchKind::Playlists => "playlists",
+  };
+  let section = &data["searchV2"][key];
+  if !section["items"].is_array() { anyhow::bail!("Spotify: нет списка результатов"); }
+  let (raw, total) = page(section);
+  let mut items = SearchResults::default();
+  match kind {
+    SearchKind::Tracks => items.tracks = search_tracks(data),
+    SearchKind::Artists => items.artists = raw.iter().filter_map(|i| artist(&i["data"])).collect(),
+    SearchKind::Albums => items.albums = raw.iter().filter_map(|i| album(&i["data"])).collect(),
+    SearchKind::Playlists => items.playlists = raw.iter().filter_map(|i| playlist(&i["data"])).collect(),
+  }
+  let width = if raw.is_empty() { limit } else { raw.len() as u32 };
+  let next = offset.checked_add(width).filter(|&n| total.map_or(width >= limit && !raw.is_empty(), |t| u64::from(n) < t));
+  Ok((items, next))
+}
+
 /// Исполнители, альбомы и плейлисты из `searchDesktop`.
 pub fn search_more(data: &Value) -> (Vec<Artist>, Vec<Album>, Vec<ServicePlaylist>) {
   let s = &data["searchV2"];
@@ -557,6 +581,19 @@ mod tests {
     let bare = json!([{ "url": "300" }, { "url": "64" }, { "url": "640" }]);
     assert_eq!(best_source(&bare).as_deref(), Some("640"));
     assert_eq!(best_source(&json!([])), None);
+  }
+
+  #[test]
+  fn search_offsets_follow_the_raw_section_before_filtering() {
+    let data = json!({"searchV2":{"artists":{"items":[null,null],"totalCount":35}}});
+    assert_eq!(search_chunk(&data, SearchKind::Artists, 12, 12).unwrap().1, Some(14));
+    assert_eq!(search_chunk(&data, SearchKind::Artists, 33, 12).unwrap().1, None);
+    assert!(search_chunk(&data, SearchKind::Albums, 0, 12).is_err());
+    let data = fx("search_desktop");
+    for kind in [SearchKind::Tracks, SearchKind::Artists, SearchKind::Albums, SearchKind::Playlists] {
+      let (r, _) = search_chunk(&data, kind, 0, 12).unwrap();
+      assert_eq!([r.tracks.len(), r.artists.len(), r.albums.len(), r.playlists.len()].iter().filter(|&&n| n > 0).count(), 1);
+    }
   }
 
   #[test]

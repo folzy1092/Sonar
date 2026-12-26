@@ -11,7 +11,7 @@
 //! запасной. `sp_dc` не попадает ни в ошибки, ни в лог.
 
 use super::spotify_gql::{self as gql, Op};
-use super::{http_error, net_error, Account, Album, Artist, ArtistRef, ServicePlaylist, Track, UA};
+use super::{http_error, net_error, Account, Album, Artist, ArtistRef, SearchKind, SearchResults, ServicePlaylist, Track, UA};
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -339,21 +339,35 @@ impl Spotify<'_> {
   }
 
   pub async fn search(&self, q: &str, limit: u32) -> Result<Vec<Track>> {
-    let vars = json!({
-      "searchTerm": q, "offset": 0, "limit": limit.clamp(1, gql::PAGE), "numberOfTopResults": 5,
-      "includeAudiobooks": false, "includePreReleases": false, "includeAuthors": false,
-    });
-    Ok(gql::search_tracks(&self.query(Op::SearchTracks, vars).await?))
+    Ok(gql::search_tracks(&self.search_data(q, true, 0, limit).await?))
   }
 
   pub async fn search_more(&self, q: &str, limit: u32) -> Result<(Vec<Artist>, Vec<Album>, Vec<ServicePlaylist>)> {
+    Ok(gql::search_more(&self.search_data(q, false, 0, limit).await?))
+  }
+
+  pub async fn search_page(&self, q: &str, kind: SearchKind, offset: u32) -> Result<(SearchResults, Option<u32>)> {
+    let tracks = matches!(kind, SearchKind::Tracks);
+    let limit = if tracks { 30 } else { 12 };
+    let data = self.search_data(q, tracks, offset, limit).await?;
+    gql::search_chunk(&data, kind, offset, limit)
+  }
+
+  async fn search_data(&self, q: &str, tracks: bool, offset: u32, limit: u32) -> Result<Value> {
+    let limit = limit.clamp(1, gql::PAGE);
+    if tracks {
+      return self.query(Op::SearchTracks, json!({
+        "searchTerm": q, "offset": offset, "limit": limit, "numberOfTopResults": 5,
+        "includeAudiobooks": false, "includePreReleases": false, "includeAuthors": false,
+      })).await;
+    }
     let vars = json!({
-      "searchTerm": q, "offset": 0, "limit": limit.clamp(1, gql::PAGE), "numberOfTopResults": 5,
+      "searchTerm": q, "offset": offset, "limit": limit, "numberOfTopResults": 5,
       "includeAudiobooks": false, "includeArtistHasConcertsField": false, "includePreReleases": false,
       "includeAlbumPreReleases": false, "includeAuthors": false, "includeEpisodeContentRatingsV2": false,
       "isPrefix": null, "sectionFilters": ["GENERIC"],
     });
-    Ok(gql::search_more(&self.query(Op::SearchDesktop, vars).await?))
+    self.query(Op::SearchDesktop, vars).await
   }
 
   /// «Любимые треки» аккаунта.
