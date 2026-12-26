@@ -40,7 +40,7 @@ html[data-studio-layout] .fs:not(.clipmode) .cover-credits h1 {
   letter-spacing: -.024em;
 }
 /* Две колонки только для широкой обложки без текста. При нехватке высоты сохраняется компоновка плеера. */
-@media (min-width: 980px) and (min-height: 650px) {
+@media (min-width: 760px) and (min-height: 620px) {
   html[data-studio-layout] .fs:not(.clipmode) .body:not(.text):not(.only-text) .col {
     --art: min(64vh, 41vw, 584px);
     display: grid;
@@ -70,4 +70,40 @@ html[data-studio-layout] .fs:not(.clipmode) .cover-credits h1 {
     text-align: start;
   }
   html[data-studio-layout] .fs .body:not(.text):not(.only-text) .col > .seek { margin-top: 18px }
+}
+/* В узкой панели вторая строка действий освобождает место названию при увеличении шрифта. */
+html[data-studio-layout] .pane .row-slot > .dim {
+  container: studio-queue / inline-size;
+  font-size: calc(16px * var(--fs, 1));
+}
+@container studio-queue (max-width: 17em) {
+  html[data-studio-layout] .pane .row-slot .row.queue {
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: 5px;
+    padding-block: 8px;
+  }
+  html[data-studio-layout] .pane .row-slot .row.queue .end {
+    grid-column: 2;
+    justify-content: end;
+    flex-wrap: wrap;
+  }
+  html[data-studio-layout] .pane .row-slot .row.queue .pill {
+    height: auto;
+    min-height: 1.45em;
+  }
+  html[data-studio-layout] .pane .row-slot .row.queue .dots { opacity: 1 }
+}
+@media (max-width: 960px) {
+  html[data-studio-layout] .fs:not(.clipmode) footer {
+    gap: 8px;
+    padding-inline: 8px;
+  }
+  html[data-studio-layout] .fs:not(.clipmode) footer .transport { gap: 8px; padding-inline: 8px }
+  html[data-studio-layout] .fs:not(.clipmode) footer > .right { gap: 6px }
+}
+@media (max-width: 759px), (max-height: 619px) {
+  html[data-studio-layout] .fs:not(.clipmode) .body:not(.text):not(.only-text) .col {
+    --art: min(58vh, 74vw, max(140px, calc(100vh - 188px - 126px * var(--fs, 1))));
+    width: min(90vw, 540px);
+  }
 }

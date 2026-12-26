@@ -37,13 +37,16 @@ with sync_playwright() as pw:
           const art=rect('.fs .art'), seek=rect('.fs .seek'), footer=rect('.fs footer'), q=rect('.pane .row.queue')
           const title=rect('.fs .cover-credits h1')
           return {overflow:document.documentElement.scrollWidth>innerWidth,
-            row:q?.height, square:art && Math.abs(art.width-art.height)<1,
+            actions:footer && [...document.querySelectorAll('.fs footer button')].every(button=>{
+              const r=button.getBoundingClientRect()
+              return r.left>=-1 && r.right<=innerWidth+1
+            }), width:rect('.pane .row.queue .meta')?.width, row:q?.height, square:art && Math.abs(art.width-art.height)<1,
             timeline:seek && seek.bottom<=footer.top+1 && seek.left>=0 && seek.right<=innerWidth+1,
             title:title && title.top>=0 && title.bottom<innerHeight && title.right<=innerWidth+1,
             artTop:art?.top, controls:footer?.top, seek:seek?.bottom}
         }""")
         print(scene,width,height,scale,info,flush=True)
-        if info['overflow'] or (scene=='player' and not all(info.get(k) for k in ('timeline','title','square'))) or (scene=='queue' and (info.get('row') or 0)<44):
+        if info['overflow'] or (scene=='player' and not all(info.get(k) for k in ('timeline','title','square','actions'))) or (scene=='queue' and ((info.get('row') or 0)<44 or (info.get('width') or 0)<scale*5)):
             errors.append([scene,width,scale,info])
         if width==1280 or scale==32:
             page.screenshot(path=out/f'{scene}-{width}-{scale}.png',animations='disabled')
@@ -62,7 +65,9 @@ with sync_playwright() as pw:
             check(screen,width,height,scale)
     page.evaluate("fixture.lyrics.close()")
     page.wait_for_selector('.fs',state='hidden')
-    page.evaluate("studio.setup(true,true);fixture.settings.set('appearance.surface','monolith');fixture.settings.set('appearance.font_display','Unbounded Variable')")
+    page.reload(wait_until='commit')
+    page.wait_for_function('window.studio && window.fixture?.settings.loaded')
+    page.evaluate("fixture.settings.set('appearance.studio_layout',true);studio.setup(true,true);fixture.settings.set('appearance.surface','monolith');fixture.settings.set('appearance.font_display','Unbounded Variable')")
     check('long-de',1280,720,16)
     page.evaluate("studio.empty()")
     check('empty-de',1280,720,16)
