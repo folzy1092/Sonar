@@ -1,6 +1,18 @@
 // Импорт плейлиста по ссылке (этап 5 NEXT_PROMPT): pages/ImportPage, всплывашка в Медиатеке, ссылка в
 // поиске; ошибки Rust services/import.rs, import_link.rs, providers/apple.rs.
 export default {
+  'Продолжить импорт': 'Resume import',
+  'Источник изменился. Проверь список перед импортом.': 'The source changed. Review the list before importing.',
+  'Отменить импорт': 'Undo import',
+  'Отменить импорт?': 'Undo import?',
+  'Из плейлиста исчезнут только песни из этого импорта.': 'Only songs from this import will be removed from the playlist.',
+  'Импорт отменён': 'Import undone',
+  'В плейлисте есть ручные правки': 'The playlist has manual edits',
+  'Проверь изменённые песни. Мы оставили их в плейлисте.': 'Review the edited tracks. We kept them in the playlist.',
+  'Не удалось отменить импорт': 'Could not undo import',
+  'Начать заново': 'Start over',
+  'Сохранён предыдущий список. Продолжить с места остановки?': 'Your previous list was saved. Resume where you left off?',
+  'Не удалось сохранить ход импорта. Не закрывай приложение до завершения.': 'Could not save import progress. Keep the app open until you finish.',
   'Не удалось подтвердить аккаунт. Открой плейлист заново.': 'Could not verify the account. Reopen the playlist.',
   'Читаю список треков…': 'Reading the track list…',
   'Нашёлся {n} из {total}|Нашлось {n} из {total}|Нашлось {n} из {total}': 'Found {n} of {total}|Found {n} of {total}',

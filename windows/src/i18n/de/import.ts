@@ -1,5 +1,17 @@
 // Немецкий словарь (import): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Продолжить импорт': 'Import fortsetzen',
+  'Источник изменился. Проверь список перед импортом.': 'Die Quelle hat sich geändert. Prüfe die Liste vor dem Import.',
+  'Отменить импорт': 'Import rückgängig machen',
+  'Отменить импорт?': 'Import rückgängig machen?',
+  'Из плейлиста исчезнут только песни из этого импорта.': 'Nur die bei diesem Import hinzugefügten Titel werden aus der Playlist entfernt.',
+  'Импорт отменён': 'Import rückgängig gemacht',
+  'В плейлисте есть ручные правки': 'Die Playlist wurde manuell geändert',
+  'Проверь изменённые песни. Мы оставили их в плейлисте.': 'Prüfe die bearbeiteten Titel. Sie bleiben in der Playlist.',
+  'Не удалось отменить импорт': 'Import konnte nicht rückgängig gemacht werden',
+  'Начать заново': 'Neu beginnen',
+  'Сохранён предыдущий список. Продолжить с места остановки?': 'Die vorige Liste wurde gespeichert. An der letzten Stelle fortfahren?',
+  'Не удалось сохранить ход импорта. Не закрывай приложение до завершения.': 'Der Fortschritt konnte nicht gespeichert werden. Lass die App bis zum Ende geöffnet.',
   'Не удалось подтвердить аккаунт. Открой плейлист заново.': 'Das Konto konnte nicht bestätigt werden. Öffne die Playlist erneut.',
   'Читаю список треков…': 'Lese die Titelliste…',
   'Нашёлся {n} из {total}|Нашлось {n} из {total}|Нашлось {n} из {total}': '{n} von {total} gefunden|{n} von {total} gefunden',

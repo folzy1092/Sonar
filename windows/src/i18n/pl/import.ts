@@ -1,5 +1,17 @@
 // Польский словарь (import): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Продолжить импорт': 'Wznów import',
+  'Источник изменился. Проверь список перед импортом.': 'Źródło się zmieniło. Sprawdź listę przed importem.',
+  'Отменить импорт': 'Cofnij import',
+  'Отменить импорт?': 'Cofnąć import?',
+  'Из плейлиста исчезнут только песни из этого импорта.': 'Z playlisty znikną tylko utwory dodane w tym imporcie.',
+  'Импорт отменён': 'Cofnięto import',
+  'В плейлисте есть ручные правки': 'Playlista zawiera ręczne zmiany',
+  'Проверь изменённые песни. Мы оставили их в плейлисте.': 'Sprawdź zmienione utwory. Zostały na playliście.',
+  'Не удалось отменить импорт': 'Nie udało się cofnąć importu',
+  'Начать заново': 'Zacznij od nowa',
+  'Сохранён предыдущий список. Продолжить с места остановки?': 'Zapisano poprzednią listę. Wznowić od miejsca zatrzymania?',
+  'Не удалось сохранить ход импорта. Не закрывай приложение до завершения.': 'Nie udało się zapisać postępu importu. Nie zamykaj aplikacji do końca importu.',
   'Не удалось подтвердить аккаунт. Открой плейлист заново.': 'Nie udało się potwierdzić konta. Otwórz playlistę ponownie.',
   'Читаю список треков…': 'Czytam listę utworów…',
   'Нашёлся {n} из {total}|Нашлось {n} из {total}|Нашлось {n} из {total}': 'Znaleziono {n} z {total}|Znaleziono {n} z {total}|Znaleziono {n} z {total}',
