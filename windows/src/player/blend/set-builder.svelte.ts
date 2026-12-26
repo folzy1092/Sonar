@@ -250,8 +250,11 @@ class SetBuilderStore {
         const files = await api.offlineSetFiles(refs, this.#owner)
         if (probe !== this.#probe) return
         const target = files.at(-1)
+        // Файлы идут в исходном порядке. Проверяем только места, вошедшие в сет выбранной длины.
+        const rows = this.rows
+        const { missing } = this.#report(rows, rows.map(row => files[Number(row.slot)]))
         if (this.#owner !== importStamp() || files.length !== refs.length || !target || !matches(change, target) || hidden.has(target.identity) ||
-            files[Number(change.slot)] || files.slice(0, -1).some(f => f?.file === target.file)) {
+            missing.length !== 1 || missing[0].slot !== change.slot || files.slice(0, -1).some(f => f?.file === target.file)) {
           throw new Error('changed')
         }
       } catch {

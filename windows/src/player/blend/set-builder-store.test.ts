@@ -200,6 +200,20 @@ describe('G05 · офлайн проверяет каждое вхождение
     expect(fixture.candidates).not.toHaveBeenCalled()
   })
 
+  it('сохраняет черновик, если после предложения пропал ещё один участник сета', async () => {
+    await start(adjacent)
+    await setBuilder.checkFiles(true)
+    expect(setBuilder.report?.offer?.slot).toBe('1')
+    fixture.files.mockResolvedValueOnce([files(['sc:1'])[0], null, null, files([alt.ref])[0]])
+    await setBuilder.changeFile()
+    expect(setBuilder.ordered()).toEqual(adjacent)
+    expect(setBuilder.swap).toBeNull()
+    expect(setBuilder.report).toBeNull()
+    expect(setBuilder.notice).toContain('Проверь файлы')
+    expect(fixture.play).not.toHaveBeenCalled()
+    expect(fixture.write).not.toHaveBeenCalled()
+  })
+
   it('повторно смотрит файл замены, пропавший после проверки', async () => {
     await start(adjacent)
     await setBuilder.checkFiles(true)
