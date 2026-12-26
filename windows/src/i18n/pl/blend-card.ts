@@ -1,4 +1,12 @@
 export default {
+  "Начало перехода": "Początek przejścia",
+  "Конец перехода": "Koniec przejścia",
+  "Передача баса": "Zmiana basu",
+  "Без разметки вокала": "Brak znaczników wokalu",
+  "Настроить пробу": "Dostosuj odsłuch",
+  "Меняется только вариант B. Очередь и настройки сохраняются.": "Zmieni się tylko wersja B. Kolejka i ustawienia pozostaną bez zmian.",
+  "Привязка к долям": "Przyciągaj do rytmu",
+  "Для этих границ не хватает записи.": "Nagranie jest za krótkie dla tych znaczników.",
   'Для сравнения нужны два локальных файла до 10 минут каждый.': 'Do porównania potrzebne są dwa pliki lokalne, każdy do 10 minut.',
   'Поставь плеер на паузу для сравнения.': 'Wstrzymaj odtwarzanie, aby porównać przejścia.',
   'Сравнение сейчас недоступно.': 'Porównanie jest teraz niedostępne.',

@@ -6,6 +6,8 @@
   import { boundsFor, watchMenuAnchor } from './anchored-menu'
   import Icon from '../components/Icon.svelte'
   import BlendRate from './BlendRate.svelte'
+  import BlendLanes from './BlendLanes.svelte'
+  import type { LaneChoice } from './blend/lanes'
   import Ruler from '../components/Ruler.svelte'
   import Switch from '../components/settings/Switch.svelte'
   import SonarSelect from '../components/SonarSelect.svelte'
@@ -100,7 +102,14 @@
   let timingOpen = $state(false)
   let more = $state(false)
   const listen = new ListeningSession()
-  const versions = $derived(open && more && on ? player.blend.previewChoices() : [])
+  const available = $derived(open && more && on ? player.blend.previewChoices() : [])
+  let draft = $state.raw<{ base: LaneChoice; choice: LaneChoice | null; invalid: boolean }>()
+  const editing = $derived(draft && draft.base === available[0] ? draft : undefined)
+  const versions = $derived(editing?.choice ? [editing.base, editing.choice] : editing?.invalid ? [editing.base] : available)
+  function changePreview(choice: LaneChoice | null, invalid: boolean) {
+    listen.stop()
+    draft = choice || invalid ? {base: available[0], choice, invalid} : undefined
+  }
   const previewHint = $derived.by(() => {
     if (!a || !b || ![a, b].every(track => track.ref.startsWith('local:') && track.available &&
       offline.allows(track) && track.duration_ms > 0 && track.duration_ms <= 600_000))
@@ -329,6 +338,9 @@
                       ? t('Не удалось подготовить фрагменты. Проверь длину и доступность файлов.')
                       : listen.loading ? t('считается…') : t('12 с до перехода и 15 с после. Без коррекции высоты тона.'))}</p>
                     {#if !previewHint}
+                      {#key available[0]}
+                        <BlendLanes original={available[0]} playing={versions[listen.index]} onchange={changePreview} />
+                      {/key}
                       <div class="acts">
                         {#each versions as version, index (version.plan)}
                           <button class="act press" aria-pressed={listen.index === index} aria-describedby="{uid}-preview"

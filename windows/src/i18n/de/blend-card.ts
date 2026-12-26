@@ -1,4 +1,12 @@
 export default {
+  "Начало перехода": "Übergangsbeginn",
+  "Конец перехода": "Übergangsende",
+  "Передача баса": "Basswechsel",
+  "Без разметки вокала": "Keine Gesangsmarken",
+  "Настроить пробу": "Vorschau anpassen",
+  "Меняется только вариант B. Очередь и настройки сохраняются.": "Nur Variante B ändert sich. Warteschlange und Einstellungen bleiben gleich.",
+  "Привязка к долям": "Am Beat einrasten",
+  "Для этих границ не хватает записи.": "Die Aufnahme ist für diese Markierungen zu kurz.",
   'Для сравнения нужны два локальных файла до 10 минут каждый.': 'Zum Vergleichen brauchst du zwei lokale Dateien von je bis zu 10 Minuten.',
   'Поставь плеер на паузу для сравнения.': 'Pausiere die Wiedergabe zum Vergleichen.',
   'Сравнение сейчас недоступно.': 'Der Vergleich ist gerade nicht verfügbar.',

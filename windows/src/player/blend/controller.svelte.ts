@@ -159,6 +159,8 @@ interface Pair<T, D> {
   deckA: D
   anA: BlendAnalysis
   anB: BlendAnalysis
+  vocalsA?: VocalTiming
+  vocalsB?: VocalTiming
   key: string
   rateA: number
   soundB: OwnSound
@@ -476,7 +478,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     const want = prefer?.pairKey === `${c.a.ref}>${c.b.ref}` ? fits.find((plan) => sameMoment(plan, prefer.plan)) : undefined
     const plan = want ?? fits[0]
     if (!plan) return null
-    return this.build({ a: c.a, b: c.b, deckA: c.deckA, anA, anB, key, rateA: c.rateA, soundB, fixedTempo: !!c.tempoTarget }, plan)
+    return this.build({ a: c.a, b: c.b, deckA: c.deckA, anA, anB, vocalsA, vocalsB, key, rateA: c.rateA, soundB, fixedTempo: !!c.tempoTarget }, plan)
   }
 
   private build(base: PairBase<T, D>, plan: TransitionPlan): Pair<T, D> {
@@ -505,7 +507,11 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     const other = this.options.filter(plan => plan !== p.plan)
     const different = other.find(plan => plan.kind !== p.plan.kind)
     const plans = [p.plan, ...(different ? [different] : other.slice(0, 1))]
-    return plans.map(plan => ({ plan, bpmA: p.anA.bpm, bpmB: p.anB.bpm }))
+    return plans.map(plan => ({
+      plan, bpmA: p.anA.bpm, bpmB: p.anB.bpm,
+      sourceA: { durationMs: p.anA.durationMs, stable: p.anA.gridStable, timing: p.vocalsA },
+      sourceB: { durationMs: p.anB.durationMs, stable: p.anB.gridStable, timing: p.vocalsB },
+    }))
   }
 
   rankedPlans() { return this.next ? this.options.slice(0, 3) : [] }

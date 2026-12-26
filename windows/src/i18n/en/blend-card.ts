@@ -1,4 +1,12 @@
 export default {
+  "Начало перехода": "Transition start",
+  "Конец перехода": "Transition end",
+  "Передача баса": "Bass swap",
+  "Без разметки вокала": "No vocal timing",
+  "Настроить пробу": "Edit preview",
+  "Меняется только вариант B. Очередь и настройки сохраняются.": "Only version B changes. Your queue and settings stay the same.",
+  "Привязка к долям": "Snap to beats",
+  "Для этих границ не хватает записи.": "The recording is too short for these markers.",
   'Для сравнения нужны два локальных файла до 10 минут каждый.': 'Choose two local files of up to 10 minutes each to compare transitions.',
   'Поставь плеер на паузу для сравнения.': 'Pause playback to compare transitions.',
   'Сравнение сейчас недоступно.': 'Comparison is currently unavailable.',

@@ -50,6 +50,7 @@ jobs:
           python tests/studio/screens.py ../evidence/screens
           node tests/studio/album.mjs ../evidence/screens
           python -u tests/studio/queue_actions.py
+          python -u tests/studio/adjust.py ../evidence/transition
           python -u tests/studio/layout.py ../evidence/layout
       - name: Проверки ссылок на тестовых данных
         if: ${{ !cancelled() }}

@@ -1,4 +1,12 @@
 export default {
+  "Начало перехода": "Inicio de la transición",
+  "Конец перехода": "Fin de la transición",
+  "Передача баса": "Cambio de graves",
+  "Без разметки вокала": "Sin marcas de voz",
+  "Настроить пробу": "Ajustar la prueba",
+  "Меняется только вариант B. Очередь и настройки сохраняются.": "Solo cambia la versión B. Se conservan la cola y los ajustes.",
+  "Привязка к долям": "Ajustar al pulso",
+  "Для этих границ не хватает записи.": "La grabación es demasiado corta para estas marcas.",
   'Для сравнения нужны два локальных файла до 10 минут каждый.': 'Elige dos archivos locales de hasta 10 minutos cada uno para comparar.',
   'Поставь плеер на паузу для сравнения.': 'Pausa la reproducción para comparar.',
   'Сравнение сейчас недоступно.': 'La comparación no está disponible ahora.',
