@@ -30,6 +30,8 @@ adb shell am start -W -n com.folzy.sonar/.SonarActivity
 
 Для показа в окне убери `-no-window`. При занятом порте замени и номер эмулятора, и `-port`. Тест работает с debug APK через `run-as`. Перед первой загрузкой Sonar скрипт записывает 48 файлов AAC, шесть обложек, подписанные таймкоды, индекс DownloadStore, плейлист Studio 48, Любимые в формате до миграции на SQLite и настройки офлайна со сведением. Все URL принадлежат домену .invalid. При повторном прогоне нужен чистый тестовый профиль. Скрипт не удаляет существующее состояние.
 
+Для минимальной версии Android 8 нужен образ API 26 и отдельное имя, например SonarStudioMin. Если в системе нет команды `cmd connectivity airplane-mode`, до установки APK открой `adb shell am start -a android.settings.AIRPLANE_MODE_SETTINGS`. Включи авиарежим и отключи Wi-Fi в системных настройках этого AVD. Дождись `Active default network: none` в `adb shell dumpsys connectivity`. Задавать один флаг через `settings put` недостаточно. На этом образе имя AVD хранится в `ro.kernel.qemu.avd_name`, tar использует владельца из заголовка файла, а MediaSession возвращает числовое состояние. Проверить паузу и продолжение можно командами `adb shell input keyevent 127`, `adb shell input keyevent 126` с отдельным запуском `studio_watch.py` после каждой команды. Эти команды проверяют системные медиакнопки без подключения Bluetooth.
+
 ## Сценарии
 
 1. На Главной проверь 48 локальных треков, открой альбом Alpine и трек Horizon / Alpine. Из мини-плеера открой большой плеер. До запуска Maestro в дереве должны появиться Lyrics, Sound и кнопка скорости.

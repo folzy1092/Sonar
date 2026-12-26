@@ -6,7 +6,14 @@ import re
 import subprocess as sp
 import time
 
-from studio_fixture import APP
+from studio_fixture import APP, studio_emulator
+
+# В Android 8 dumpsys возвращает код android.media.session.PlaybackState без подписи.
+PLAYBACK_STATES = {
+    '0': 'NONE', '1': 'STOPPED', '2': 'PAUSED', '3': 'PLAYING', '4': 'FAST_FORWARDING',
+    '5': 'REWINDING', '6': 'BUFFERING', '7': 'ERROR', '8': 'CONNECTING',
+    '9': 'SKIPPING_TO_PREVIOUS', '10': 'SKIPPING_TO_NEXT', '11': 'SKIPPING_TO_QUEUE_ITEM',
+}
 
 
 def sample(graphics, memory, media):
@@ -19,18 +26,18 @@ def sample(graphics, memory, media):
     for part in re.split(r'(?m)^\s*package=', media)[1:]:
         if part.split(maxsplit=1)[:1] != [APP]:
             continue
-        state = re.search(r'state=PlaybackState\s*\{state=([A-Z_]+)', part)
+        state = re.search(r'state=PlaybackState\s*\{state=([A-Z_]+|[0-9]+)', part)
         speed = re.search(r'\bspeed=(-?\d+(?:\.\d+)?)', part)
         sessions.append({
             'active': bool(re.search(r'\bactive=true', part, re.IGNORECASE)),
-            'state': state[1] if state else None,
+            'state': PLAYBACK_STATES.get(state[1], state[1]) if state else None,
             # Позиция относится ко времени updated (elapsedRealtime), а не к моменту dumpsys.
             'updated_elapsed_ms': read(part, r'\bupdated=(\d+)'),
             'speed': float(speed[1]) if speed else None,
             'position_ms': read(part, r'\bposition=(\d+)'),
         })
     return {
-        'pss_kb': read(memory, r'TOTAL PSS:\s*(\d+)'),
+        'pss_kb': read(memory, r'(?m)^\s*TOTAL(?: PSS)?:\s*(\d+)'),
         'rss_kb': read(memory, r'TOTAL RSS:\s*(\d+)'),
         'frames': read(graphics, r'Total frames rendered:\s*(\d+)'),
         'janky_frames': read(graphics, r'Janky frames:\s*(\d+)'),
@@ -44,8 +51,7 @@ def watch(serial, count, interval):
     def shell(*cmd):
         return sp.check_output(['adb', '-s', serial, 'shell', *cmd], timeout=40).decode(errors='replace')
 
-    if (not re.fullmatch(r'emulator-[0-9]+', serial)
-            or not shell('getprop', 'ro.boot.qemu.avd_name').strip().startswith('SonarStudio')):
+    if not studio_emulator(serial, shell):
         raise SystemExit('Запусти отдельный AVD SonarStudio*')
     start = time.monotonic()
     for i in range(count):

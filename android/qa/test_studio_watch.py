@@ -30,6 +30,16 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(session['speed'], 1.25)
         self.assertIsNone(session['updated_elapsed_ms'])
 
+    def test_android_8_numeric_state_and_pss(self):
+        media = "package=com.folzy.sonar\nstate=PlaybackState {state=2, position=7544, speed=0.0}"
+        memory = "    TOTAL:   100301       TOTAL SWAP PSS:        0"
+        stats = studio_watch.sample("", memory, media)
+        self.assertEqual("PAUSED", stats["sessions"][0]["state"])
+        self.assertEqual(100301, stats["pss_kb"])
+        self.assertIsNone(stats["rss_kb"])
+        playing, = studio_watch.sample("", "", media.replace("=2,", "=3,"))["sessions"]
+        self.assertEqual("PLAYING", playing["state"])
+
     def test_missing_measurement_is_not_zero(self):
         stats = studio_watch.sample("", "", "  package=")
         self.assertIsNone(stats['pss_kb'])

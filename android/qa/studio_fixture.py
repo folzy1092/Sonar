@@ -81,13 +81,22 @@ def make_fixture(root):
                                         '<boolean name="audio.blend" value="true"/></map>', encoding='utf-8')
 
 
+def studio_emulator(serial, shell):
+    if not re.fullmatch('emulator-[0-9]+', serial):
+        return False
+    # Android 8 (API 26) использует ro.kernel вместо ro.boot для имени того же AVD.
+    name = shell('getprop', 'ro.boot.qemu.avd_name').strip()
+    if not name:
+        name = shell('getprop', 'ro.kernel.qemu.avd_name').strip()
+    return name.startswith('SonarStudio')
+
+
 def install(serial):
     def adb(*args, data=None):
         return sp.run(['adb', '-s', serial, *args], check=True, input=data, stdout=sp.PIPE).stdout.decode().strip()
 
     def check_empty():
-        if (not re.fullmatch('emulator-[0-9]+', serial)
-                or not adb('shell', 'getprop', 'ro.boot.qemu.avd_name').startswith('SonarStudio')):
+        if not studio_emulator(serial, lambda *args: adb('shell', *args)):
             raise SystemExit('Нужен отдельный чистый AVD SonarStudio*')
         if (adb('shell', 'settings', 'get', 'global', 'airplane_mode_on') != '1'
                 or adb('shell', 'settings', 'get', 'global', 'wifi_on') not in ('0', 'null')):
@@ -100,10 +109,19 @@ def install(serial):
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
         make_fixture(root)
+        # tar в Android 8 пытается назначить владельца с хоста даже при распаковке без root.
+        uid = int(adb('shell', 'run-as', APP, 'id', '-u'))
+        gid = int(adb('shell', 'run-as', APP, 'id', '-g'))
+
+        def app_owner(info):
+            info.uid, info.gid = uid, gid
+            info.uname = info.gname = ''
+            return info
+
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode='w', format=tarfile.USTAR_FORMAT) as archive:
             for name in ('files', 'shared_prefs'):
-                archive.add(root / name, arcname=name)
+                archive.add(root / name, arcname=name, filter=app_owner)
         check_empty()
         # exec-in завершает процесс на хосте раньше распаковки. shell -T ждёт код возврата tar.
         adb('shell', '-T', 'run-as', APP, 'tar', 'xf', '-', data=buf.getvalue())

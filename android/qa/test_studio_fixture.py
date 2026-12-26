@@ -23,6 +23,14 @@ class StudioFixtureTest(unittest.TestCase):
                 studio.install("emulator-5554")
             self.assertEqual(1, adb.call_count)
 
+    def test_oreo_name_only_when_modern_property_missing(self):
+        shell = Mock(side_effect=['', 'SonarStudioMin'])
+        self.assertTrue(studio.studio_emulator('emulator-5592', shell))
+        self.assertEqual([('getprop', 'ro.boot.qemu.avd_name'), ('getprop', 'ro.kernel.qemu.avd_name')],
+                         [c.args for c in shell.call_args_list])
+        for values in (['', ''], ['', 'Other'], ['Other', 'SonarStudioMin']):
+            self.assertFalse(studio.studio_emulator('emulator-5592', Mock(side_effect=values)))
+
     def test_network_and_existing_profile(self):
         for values in [[b'0'], [b'1', b'1'], [b'1', b'0', b'files', b''], [b'1', b'0', b'cache', b'111']]:
             replies = [Mock(stdout=v) for v in [b'SonarStudioPhone'] + values]
