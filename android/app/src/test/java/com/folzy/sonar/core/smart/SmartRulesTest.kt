@@ -32,6 +32,26 @@ class SmartRulesTest {
     // region Условия
 
     @Test
+    fun historyTemplatesHandleEmptyLogAndOffsetChange() {
+        val templates = SmartTemplate.all.associate { it.id to it.rules }
+        val list = cands(listOf(track("sc:1", "A"), track("sc:2", "B"), track("sc:3", "C")))
+        val at = java.time.OffsetDateTime.parse("2025-03-30T03:00:00+02:00").toInstant().toEpochMilli()
+        val edge = java.time.OffsetDateTime.parse("2025-01-29T02:00:00+01:00").toInstant().toEpochMilli()
+        assertEquals(60 * day, at - edge)
+        val h = SmartHistory(listOf("sc:1" to edge - 1, "sc:2" to edge), setOf("sc:1"))
+        fun matches(id: String, history: SmartHistory) =
+            SmartEngine.evaluate(templates.getValue(id), list, history, at).map { it.ref }
+        assertEquals(listOf("sc:1"), matches("forgotten", h))
+        assertEquals(listOf("sc:2"), matches("no_skips", h))
+        assertEquals(listOf("sc:3"), matches("unplayed", h))
+        assertEquals(emptyList(), matches("forgotten", history()))
+        assertEquals(emptyList(), matches("no_skips", history()))
+        assertEquals(listOf("sc:1", "sc:2", "sc:3"), matches("unplayed", history()))
+        val clean = templates.getValue("no_skips")
+        assertEquals(clean, SmartRulesJson.decode(SmartRulesJson.encode(clean)))
+    }
+
+    @Test
     fun playsCountsOnlyInsideWindow() {
         val list = cands(listOf(track("sc:1", "A"), track("sc:2", "B")))
         val h = history("sc:1" to now - day, "sc:1" to now - 2 * day, "sc:1" to now - 40 * day, "sc:2" to now - 40 * day)
@@ -242,7 +262,7 @@ class SmartRulesTest {
 
     @Test
     fun templatesAreValidAndMatchSpec() {
-        assertEquals(listOf("forgotten", "month_top", "barely", "worn_out", "new_liked"), SmartTemplate.all.map { it.id })
+        assertEquals(listOf("forgotten", "month_top", "barely", "worn_out", "new_liked", "unplayed", "no_skips"), SmartTemplate.all.map { it.id })
         for (template in SmartTemplate.all) {
             assertNull(SmartEngine.problem(template.rules), template.id)
             assertEquals(template.rules, template.rules.normalized, "шаблон ${template.id} уже в границах")

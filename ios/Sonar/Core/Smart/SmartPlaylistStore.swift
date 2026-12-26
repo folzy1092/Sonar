@@ -91,8 +91,10 @@ enum SmartSources {
 /// прослушиваний (`PlayLog`).
 @MainActor
 enum SmartRunner {
-    static func history(_ log: PlayLog = .shared) -> SmartHistory {
-        SmartHistory(rows: log.rows.map { (ref: $0.ref, at: Int($0.at.timeIntervalSince1970 * 1000)) })
+    static func history(_ log: PlayLog = .shared, signals: [PlaySignal] = PlayHistory.shared.signals) -> SmartHistory {
+        let skipped = Set(signals.lazy.filter { $0.kind == .skip }.map(\.ref))
+        return SmartHistory(rows: log.rows.map { (ref: $0.ref, at: Int(($0.at.timeIntervalSince1970 * 1000).rounded())) },
+                            skipped: skipped)
     }
 
     static func run(_ def: SmartPlaylistDef, library: LibraryStore = .shared, playlists: PlaylistStore = .shared,

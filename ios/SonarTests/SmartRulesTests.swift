@@ -166,8 +166,34 @@ final class SmartRulesTests: XCTestCase {
         XCTAssertThrowsError(try JSONDecoder().decode(SmartRules.self, from: Data(unknown.utf8)))
     }
 
+    func testHistoryTemplatesWithEmptyLogAndOffsetChange() throws {
+        let templates = Dictionary(uniqueKeysWithValues: SmartTemplate.all.map { ($0.id, $0.rules) })
+        let clean = try XCTUnwrap(templates["no_skips"])
+        let unplayed = try XCTUnwrap(templates["unplayed"])
+        let stale = try XCTUnwrap(templates["forgotten"])
+        let items = cands([makeTrack("sc:1", "A"), makeTrack("sc:2", "B"), makeTrack("sc:3", "C")])
+        let formatter = ISO8601DateFormatter()
+        let now = Int(try XCTUnwrap(formatter.date(from: "2025-03-30T03:00:00+02:00")).timeIntervalSince1970 * 1000)
+        let edge = Int(try XCTUnwrap(formatter.date(from: "2025-01-29T02:00:00+01:00")).timeIntervalSince1970 * 1000)
+        XCTAssertEqual(now - edge, 60 * day)
+        let h = SmartHistory(rows: [("sc:1", edge - 1), ("sc:2", edge)], skipped: ["sc:1"])
+        func matches(_ rule: SmartRules, _ history: SmartHistory) -> [String] {
+            SmartEngine.evaluate(rule, candidates: items, history: history, now: now).map(\.ref)
+        }
+        XCTAssertEqual(matches(stale, h), ["sc:1"])
+        XCTAssertEqual(matches(clean, h), ["sc:2"])
+        XCTAssertEqual(matches(unplayed, h), ["sc:3"])
+        let empty = SmartHistory(rows: [])
+        XCTAssertEqual(matches(stale, empty), [])
+        XCTAssertEqual(matches(clean, empty), [])
+        XCTAssertEqual(matches(unplayed, empty), ["sc:1", "sc:2", "sc:3"])
+        let raw = try JSONEncoder().encode(clean)
+        XCTAssertEqual(try JSONDecoder().decode(SmartRules.self, from: raw), clean)
+        XCTAssertTrue(String(decoding: raw, as: UTF8.self).contains("no_skips"))
+    }
+
     func testTemplatesAreValidAndMatchSpec() {
-        XCTAssertEqual(SmartTemplate.all.map(\.id), ["forgotten", "month_top", "barely", "worn_out", "new_liked"])
+        XCTAssertEqual(SmartTemplate.all.map(\.id), ["forgotten", "month_top", "barely", "worn_out", "new_liked", "unplayed", "no_skips"])
         for template in SmartTemplate.all {
             XCTAssertNil(SmartEngine.problem(template.rules), template.id)
             XCTAssertEqual(template.rules.normalized, template.rules, "шаблон \(template.id) уже в границах")

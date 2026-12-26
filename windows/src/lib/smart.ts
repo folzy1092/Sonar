@@ -14,6 +14,7 @@ export type SmartSource = { kind: 'liked' } | { kind: 'playlist'; id: string } |
 export type Cmp = 'gte' | 'lte'
 
 export type SmartCondition =
+  | { field: 'no_skips' }
   | { field: 'plays'; days?: number | null; op: Cmp; value: number }
   | { field: 'last_played'; op: 'before' | 'after'; days: number }
   | { field: 'added'; days: number }
@@ -35,7 +36,7 @@ export interface SmartRules {
   limit?: number | null
 }
 
-export type TemplateId = 'forgotten' | 'month_top' | 'barely' | 'worn_out' | 'new_liked'
+export type TemplateId = 'forgotten' | 'month_top' | 'barely' | 'worn_out' | 'new_liked' | 'unplayed' | 'no_skips'
 
 export interface SmartTemplate {
   id: TemplateId
@@ -53,7 +54,9 @@ export const TEMPLATES: readonly SmartTemplate[] = [
     name: 'Давно не слушал',
     rules: {
       ...base({ kind: 'liked' }),
-      conditions: [{ field: 'last_played', op: 'before', days: 60 }],
+      // В старых сохранённых правилах «раньше» включает и пустую историю.
+      // Здесь нужна именно дата, поэтому отдельно проверяем наличие прослушивания.
+      conditions: [{ field: 'plays', op: 'gte', value: 1 }, { field: 'last_played', op: 'before', days: 60 }],
       sort: { by: 'last_played', desc: false },
     },
   },
@@ -94,6 +97,24 @@ export const TEMPLATES: readonly SmartTemplate[] = [
       sort: { by: 'added', desc: true },
     },
   },
+  {
+    id: 'unplayed',
+    name: 'Добавил, но не слушал',
+    rules: {
+      ...base({ kind: 'liked' }),
+      conditions: [{ field: 'plays', op: 'lte', value: 0 }],
+      sort: { by: 'added', desc: true },
+    },
+  },
+  {
+    id: 'no_skips',
+    name: 'Только без пропусков',
+    rules: {
+      ...base({ kind: 'played' }),
+      conditions: [{ field: 'no_skips' }],
+      sort: { by: 'last_played', desc: true },
+    },
+  },
 ]
 
 /** Пустые правила для «С нуля»: все Любимые, новые сверху. */
@@ -104,6 +125,8 @@ export function blankRules(): SmartRules {
 /** Новое условие поля со значениями по умолчанию (кнопка «Условие» в конструкторе). */
 export function defaultCondition(field: SmartField, service = 'sc'): SmartCondition {
   switch (field) {
+    case 'no_skips':
+      return { field }
     case 'plays':
       return { field, days: 30, op: 'gte', value: 5 }
     case 'last_played':
@@ -133,6 +156,8 @@ const clampInt = (n: unknown, lo: number, hi: number, fallback: number) => {
 
 function normalizeCondition(c: SmartCondition): SmartCondition {
   switch (c.field) {
+    case 'no_skips':
+      return { field: 'no_skips' }
     case 'plays': {
       const days = clampInt(c.days ?? 0, 0, MAX_DAYS, 0)
       return { field: 'plays', days: days || null, op: c.op, value: clampInt(c.value, 0, 100_000, 0) }
@@ -175,6 +200,9 @@ export function parseRules(raw: unknown): SmartRules | null {
   if (!raw || typeof raw !== 'object') return null
   const r = raw as Partial<SmartRules>
   if (r.v !== RULES_VERSION || !r.source || !Array.isArray(r.conditions ?? [])) return null
+  // Незнакомое условие остаётся в исходном JSON. Не открываем его в конструкторе,
+  // который не сможет сохранить правило без потери данных.
+  if (r.conditions?.some(c => !c || !defaultCondition(c.field))) return null
   return { v: r.v, source: r.source, match: r.match === 'any' ? 'any' : 'all', conditions: r.conditions ?? [], sort: r.sort ?? null, limit: r.limit ?? null }
 }
 

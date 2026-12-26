@@ -1,5 +1,8 @@
 // Английский словарь (умные плейлисты): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Добавил, но не слушал': 'Added but never played',
+  'Только без пропусков': 'Never skipped',
+  'Хотя бы одно прослушивание и ни одного пропуска в истории этого устройства': 'At least one play and no skips in the history on this device',
   'Умный плейлист': 'Smart playlist',
   'Правила плейлиста': 'Playlist rules',
   'Например, «Вечерний топ»': 'For example, “Evening top”',

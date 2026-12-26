@@ -39,6 +39,7 @@
     { id: 'service', label: t('Сервис') },
     { id: 'artist', label: t('Исполнитель') },
     { id: 'duration', label: t('Длительность') },
+    { id: 'no_skips', label: t('Только без пропусков') },
     { id: 'mood', label: t('Настроение трека') },
   ])
   const sorts: { id: SortBy; label: string }[] = $derived([
@@ -341,8 +342,9 @@
     gap: 6px;
   }
   .chip {
-    height: 30px;
-    padding: 0 12px;
+    min-height: 30px;
+    overflow-wrap: anywhere;
+    padding: 4px 12px;
     border-radius: 999px;
     background: var(--plate);
     border: 1px solid var(--card-line);

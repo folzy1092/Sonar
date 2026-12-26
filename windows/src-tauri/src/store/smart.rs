@@ -282,7 +282,7 @@ mod tests {
 
   #[test]
   fn no_skips_preview_matches_reopened_playlist_after_new_skip() {
-    let mut store = seeded();
+    let store = seeded();
     let r = rules(r#"{"v":1,"source":{"kind":"liked"},"conditions":[{"field":"no_skips"}]}"#);
     let id = store.create_smart_playlist("Без пропусков", &r).unwrap();
     let before = store.smart_playlist(&id).unwrap().unwrap();

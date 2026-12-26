@@ -167,7 +167,7 @@ fun SmartEditorSheet(draft: SmartDraft, onDone: (String) -> Unit, onDismiss: () 
         )
     }
     var rules by rememberSaveable(editing, stateSaver = rulesSaver) { mutableStateOf(draft.rules) }
-    val history by produceState(SmartHistory(emptyList())) { value = withContext(Dispatchers.Default) { SmartRunner.history(SonarApp.playLog) } }
+    val history by produceState(SmartHistory(emptyList())) { value = withContext(Dispatchers.Default) { SmartRunner.history(SonarApp.playLog, SonarApp.history.signals) } }
     val liked by SonarApp.library.liked.collectAsState()
     val likedAt by SonarApp.library.likedAt.collectAsState()
     val moods by SonarApp.library.moods.collectAsState()
@@ -417,6 +417,7 @@ private fun fieldTitle(field: SmartField): String = when (field) {
     SmartField.Service -> t("Сервис")
     SmartField.Artist -> t("Исполнитель")
     SmartField.Duration -> t("Длительность")
+    SmartField.NoSkips -> t("Только без пропусков")
     SmartField.Mood -> t("Настроение трека")
 }
 
@@ -526,6 +527,7 @@ private fun ConditionControls(condition: SmartCondition, onChange: (SmartConditi
                 Hint(t("мин"))
             }
         }
+        SmartCondition.NoSkips -> Hint(t("Хотя бы одно прослушивание и ни одного пропуска в истории этого устройства"))
         is SmartCondition.Mood -> {
             Hint(t("Свой тег"))
             Line {

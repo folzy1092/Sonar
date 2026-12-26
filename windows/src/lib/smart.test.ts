@@ -16,24 +16,34 @@ import {
 const SERVICES = ['sc', 'ym', 'yt', 'sp', 'local']
 
 describe('умные плейлисты: шаблоны', () => {
-  it('пять шаблонов из спеки, все правила корректны', () => {
-    expect(TEMPLATES.map((t) => t.id)).toEqual(['forgotten', 'month_top', 'barely', 'worn_out', 'new_liked'])
+  it('шаблоны, все правила корректны', () => {
+    expect(TEMPLATES.map((t) => t.id)).toEqual(['forgotten', 'month_top', 'barely', 'worn_out', 'new_liked', 'unplayed', 'no_skips'])
     for (const tpl of TEMPLATES) expect(rulesProblem(tpl.rules, SERVICES), tpl.id).toBeNull()
   })
 
   it('пороги шаблонов совпадают со спекой', () => {
     const by = Object.fromEntries(TEMPLATES.map((t) => [t.id, t.rules]))
-    expect(by.forgotten.conditions).toEqual([{ field: 'last_played', op: 'before', days: 60 }])
+    expect(by.unplayed.conditions).toEqual([{ field: 'plays', op: 'lte', value: 0 }])
+    expect(by.no_skips.conditions).toEqual([{ field: 'no_skips' }])
+    expect(by.forgotten.conditions).toEqual([{ field: 'plays', op: 'gte', value: 1 }, { field: 'last_played', op: 'before', days: 60 }])
     expect(by.barely.conditions).toEqual([{ field: 'plays', op: 'lte', value: 2 }])
     expect(by.worn_out.conditions).toEqual([{ field: 'plays', days: 30, op: 'gte', value: 10 }])
     expect(by.new_liked.conditions).toEqual([{ field: 'added', days: 14 }])
     expect(by.month_top.source).toEqual({ kind: 'played' })
   })
 
+  it('старый фильтр раньше сохраняется, новое условие проходит JSON, неизвестные поля не затираются', () => {
+    const old = { ...blankRules(), conditions: [{ field: 'last_played', op: 'before', days: 60 }] }
+    expect(parseRules(old)?.conditions).toEqual(old.conditions)
+    const draft = normalizeRules({ ...blankRules(), conditions: [defaultCondition('no_skips')] })
+    expect(parseRules(JSON.parse(JSON.stringify(draft)))).toEqual(draft)
+    expect(parseRules({ ...old, conditions: [{ field: 'future_rule' }] })).toBeNull()
+  })
+
   it('копия шаблона не меняет сам шаблон', () => {
     const copy = cloneRules(TEMPLATES[0].rules)
     copy.conditions.push(defaultCondition('artist'))
-    expect(TEMPLATES[0].rules.conditions).toHaveLength(1)
+    expect(TEMPLATES[0].rules.conditions).toHaveLength(2)
   })
 })
 
@@ -75,7 +85,7 @@ describe('умные плейлисты: проверка и разбор', () =
   })
 
   it('условие по умолчанию есть у каждого поля', () => {
-    const fields: SmartField[] = ['plays', 'last_played', 'added', 'service', 'artist', 'duration']
+    const fields: SmartField[] = ['plays', 'last_played', 'added', 'service', 'artist', 'duration', 'mood', 'no_skips']
     for (const f of fields) expect(defaultCondition(f).field).toBe(f)
   })
 

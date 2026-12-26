@@ -14,14 +14,12 @@ with sync_playwright() as pw:
     page.route('**/*', lambda r:r.continue_() if r.request.url.startswith((base + '/', 'data:', 'blob:')) else r.abort())
     errors = []
     page.on('pageerror',lambda e: (errors.append(str(e)),print('pageerror',e)))
-    page.goto(base + '/tests/studio/screens.html', wait_until='commit')
-    page.wait_for_function('window.studio && window.fixture?.settings.loaded', timeout=60000)
+    page.goto(base + '/tests/studio/lists.html', wait_until='commit')
+    page.wait_for_function('window.listFixture && window.fixture?.settings.loaded', timeout=60000)
     run = page.evaluate
     run("""async () => {
       studio.setup()
-      const [{api},{library},{router},{invalidateImportScope},{playlistMenu},{offline}] = await Promise.all([
-        import('/src/lib/api.ts'),import('/src/lib/library.svelte.ts'),import('/src/app/router.svelte.ts'),
-        import('/src/lib/import-scope.ts'),import('/src/lib/playlist-menu.svelte.ts'),import('/src/lib/offline.svelte.ts')])
+      const {api,library,router,invalidateImportScope,playlistMenu,offline}=listFixture
       const {player:p,settings:s}=fixture
       const row=(i,id) => ({...p.tracks[i],ref:'sc:'+i,item_id:'item'+id,added_at:id,available:true})
       const list=(id,name,indices) => ({id,name,tracks:indices.map(row),track_count:indices.length,

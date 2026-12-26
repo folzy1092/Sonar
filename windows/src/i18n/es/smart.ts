@@ -1,5 +1,8 @@
 // Испанский словарь (smart): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Добавил, но не слушал': 'Añadidas y sin escuchar',
+  'Только без пропусков': 'Sin saltos',
+  'Хотя бы одно прослушивание и ни одного пропуска в истории этого устройства': 'Al menos una reproducción y ningún salto en el historial de este dispositivo',
   'Умный плейлист': 'Lista inteligente',
   'Правила плейлиста': 'Reglas de la lista',
   'Например, «Вечерний топ»': 'Por ejemplo, «Top de la tarde»',

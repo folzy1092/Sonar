@@ -44,6 +44,7 @@ enum SmartCondition: Hashable, Sendable {
     case duration(op: SmartCmp, value: Int)
     /// Свой тег настроения (`TrackMoods.keys`) — только поставленный руками, не по жанру.
     case mood(op: SmartIs, value: String)
+    case noSkips
 }
 
 enum SmartSortBy: String, Codable, Hashable, Sendable {
@@ -129,6 +130,7 @@ extension SmartCondition: Codable {
         case "added": self = .added(days: try int("days"))
         case "service": self = .service(op: try c.decode(SmartIs.self, forKey: AnyKey("op")), value: try str("value"))
         case "artist": self = .artist(op: try c.decode(SmartIs.self, forKey: AnyKey("op")), value: try str("value"))
+        case "no_skips": self = .noSkips
         case "mood": self = .mood(op: try c.decode(SmartIs.self, forKey: AnyKey("op")), value: try str("value"))
         case "duration": self = .duration(op: try c.decode(SmartCmp.self, forKey: AnyKey("op")), value: try int("value"))
         case let other: throw corrupt(c, "неизвестное условие: \(other)")
@@ -150,6 +152,8 @@ extension SmartCondition: Codable {
         case let .added(days):
             try c.encode("added", forKey: AnyKey("field"))
             try c.encode(days, forKey: AnyKey("days"))
+        case .noSkips:
+            try c.encode(field, forKey: AnyKey("field"))
         case let .service(op, value), let .artist(op, value), let .mood(op, value):
             try c.encode(field, forKey: AnyKey("field"))
             try c.encode(op, forKey: AnyKey("op"))
@@ -171,6 +175,7 @@ extension SmartCondition: Codable {
         case .artist: "artist"
         case .duration: "duration"
         case .mood: "mood"
+        case .noSkips: "no_skips"
         }
     }
 }
@@ -224,7 +229,10 @@ struct SmartCandidate: Sendable {
 struct SmartHistory: Sendable {
     private var plays: [String: [Int]] = [:]
 
-    init(rows: [(ref: String, at: Int)]) {
+    let skipped: Set<String>
+
+    init(rows: [(ref: String, at: Int)], skipped: Set<String> = []) {
+        self.skipped = skipped
         for row in rows { plays[row.ref, default: []].append(row.at) }
         for key in plays.keys { plays[key]?.sort() }
     }
@@ -318,6 +326,8 @@ enum SmartEngine {
             return artistMatches(cand.track, value) == (op == .is)
         case let .duration(op, value):
             return compare(op, cand.track.durationMs / 1000, value)
+        case .noSkips:
+            return history.last(ref) != nil && !history.skipped.contains(ref)
         case let .mood(op, value):
             return cand.moods.contains(value.trimmingCharacters(in: .whitespaces)) == (op == .is)
         }
@@ -367,7 +377,8 @@ struct SmartTemplate: Identifiable, Sendable {
 
     static let all: [SmartTemplate] = [
         SmartTemplate(id: "forgotten", name: "Давно не слушал", rules: SmartRules(
-            source: .liked, conditions: [.lastPlayed(op: .before, days: 60)], sort: SmartSort(by: .lastPlayed, desc: false))),
+            source: .liked, conditions: [.plays(days: nil, op: .gte, value: 1), .lastPlayed(op: .before, days: 60)],
+            sort: SmartSort(by: .lastPlayed, desc: false))),
         SmartTemplate(id: "month_top", name: "Топ месяца", rules: SmartRules(
             source: .played, conditions: [.plays(days: 30, op: .gte, value: 1)], sort: SmartSort(by: .plays, days: 30), limit: 50)),
         SmartTemplate(id: "barely", name: "Лайкнул, но почти не слушаю", rules: SmartRules(
@@ -376,6 +387,10 @@ struct SmartTemplate: Identifiable, Sendable {
             source: .played, conditions: [.plays(days: 30, op: .gte, value: 10)], sort: SmartSort(by: .plays, days: 30))),
         SmartTemplate(id: "new_liked", name: "Новое в Любимых", rules: SmartRules(
             source: .liked, conditions: [.added(days: 14)], sort: SmartSort(by: .added))),
+        SmartTemplate(id: "unplayed", name: "Добавил, но не слушал", rules: SmartRules(
+            source: .liked, conditions: [.plays(days: nil, op: .lte, value: 0)], sort: SmartSort(by: .added))),
+        SmartTemplate(id: "no_skips", name: "Только без пропусков", rules: SmartRules(
+            source: .played, conditions: [.noSkips], sort: SmartSort(by: .lastPlayed))),
     ]
 }
 
@@ -386,6 +401,7 @@ enum SmartField: String, CaseIterable, Sendable {
     case plays
     case lastPlayed = "last_played"
     case added, service, artist, duration, mood
+    case noSkips = "no_skips"
 
     /// Новое условие со значениями по умолчанию.
     func makeDefault(service: String = ServiceID.sc.rawValue) -> SmartCondition {
@@ -396,6 +412,7 @@ enum SmartField: String, CaseIterable, Sendable {
         case .service: .service(op: .is, value: service)
         case .artist: .artist(op: .is, value: "")
         case .duration: .duration(op: .gte, value: 180)
+        case .noSkips: .noSkips
         case .mood: .mood(op: .is, value: TrackMoods.keys[0])
         }
     }
@@ -417,6 +434,7 @@ extension SmartRules {
             case let .service(op, value): return .service(op: op, value: value.trimmingCharacters(in: .whitespaces))
             case let .artist(op, value): return .artist(op: op, value: value.trimmingCharacters(in: .whitespaces))
             case let .duration(op, value): return .duration(op: op, value: Self.clamp(value, 0, 24 * 3600))
+            case .noSkips: return .noSkips
             case let .mood(op, value): return .mood(op: op, value: value.trimmingCharacters(in: .whitespaces))
             }
         }

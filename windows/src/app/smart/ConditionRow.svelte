@@ -72,6 +72,8 @@
     <Pick value={c.op} options={cmp} onchange={(op) => onchange({ ...c, op })} />
     <input class="n" type="number" min="0" value={Math.round(c.value / 60)} oninput={(e) => onchange({ ...c, value: num(e) * 60 })} aria-label={t('Минут')} />
     <span class="lbl">{t('мин')}</span>
+  {:else if cond.field === 'no_skips'}
+    <span class="history">{t('Хотя бы одно прослушивание и ни одного пропуска в истории этого устройства')}</span>
   {:else if cond.field === 'mood'}
     {@const c = cond}
     <span class="lbl">{t('Свой тег')}</span>
@@ -96,6 +98,11 @@
   .lbl {
     color: var(--text-2);
     white-space: nowrap;
+  }
+  .history {
+    flex: 1 1 75%;
+    color: var(--text-2);
+    overflow-wrap: anywhere;
   }
   .spacer {
     flex: 1;

@@ -1,5 +1,8 @@
 // Польский словарь (smart): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Добавил, но не слушал': 'Dodane, ale nieodtworzone',
+  'Только без пропусков': 'Tylko bez pominięć',
+  'Хотя бы одно прослушивание и ни одного пропуска в истории этого устройства': 'Co najmniej jedno odtworzenie i żadnego pominięcia w historii tego urządzenia',
   'Умный плейлист': 'Inteligentna playlista',
   'Правила плейлиста': 'Reguły playlisty',
   'Например, «Вечерний топ»': 'Na przykład „Wieczorny top”',

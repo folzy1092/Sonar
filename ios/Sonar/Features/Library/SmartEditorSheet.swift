@@ -228,6 +228,7 @@ struct SmartEditorSheet: View {
         case .artist: t("Исполнитель")
         case .duration: t("Длительность")
         case .mood: t("Настроение трека")
+        case .noSkips: t("Только без пропусков")
         }
     }
 
@@ -421,6 +422,8 @@ struct SmartConditionRow: View {
                                  label: t("Минут"))
                 label(t("мин"))
             }
+        case .noSkips:
+            label(t("Хотя бы одно прослушивание и ни одного пропуска в истории этого устройства"))
         case let .mood(op, value):
             label(t("Свой тег"))
             HStack(spacing: 8) {

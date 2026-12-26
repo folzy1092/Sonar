@@ -58,6 +58,8 @@ sealed interface SmartCondition {
     /** Длительность в секундах не меньше / не больше `value`. */
     data class Duration(val op: SmartCmp, val value: Int) : SmartCondition
 
+    data object NoSkips : SmartCondition
+
     /** Свой тег настроения (`MOOD_KEYS`) — только поставленный руками, не по жанру. */
     data class Mood(val op: SmartIs, val value: String) : SmartCondition
 
@@ -70,6 +72,7 @@ sealed interface SmartCondition {
             is Service -> "service"
             is Artist -> "artist"
             is Duration -> "duration"
+            NoSkips -> "no_skips"
             is Mood -> "mood"
         }
 }
@@ -133,6 +136,7 @@ private fun normalize(condition: SmartCondition): SmartCondition = when (conditi
     is SmartCondition.Service -> SmartCondition.Service(condition.op, condition.value.trim())
     is SmartCondition.Artist -> SmartCondition.Artist(condition.op, condition.value.trim())
     is SmartCondition.Duration -> SmartCondition.Duration(condition.op, clamp(condition.value, 0, MAX_DURATION_SECONDS))
+    SmartCondition.NoSkips -> condition
     is SmartCondition.Mood -> SmartCondition.Mood(condition.op, condition.value.trim())
 }
 
@@ -206,6 +210,7 @@ object SmartRulesJson {
             "added" -> SmartCondition.Added(obj.int("days") ?: return null)
             "service" -> SmartCondition.Service(obj.isOp("op") ?: return null, obj["value"].text() ?: return null)
             "artist" -> SmartCondition.Artist(obj.isOp("op") ?: return null, obj["value"].text() ?: return null)
+            "no_skips" -> SmartCondition.NoSkips
             "mood" -> SmartCondition.Mood(obj.isOp("op") ?: return null, obj["value"].text() ?: return null)
             "duration" -> SmartCondition.Duration(obj.cmp("op") ?: return null, obj.int("value") ?: return null)
             else -> null
@@ -233,6 +238,7 @@ object SmartRulesJson {
                 put("op", condition.op.raw)
                 put("value", condition.value)
             }
+            SmartCondition.NoSkips -> Unit
             is SmartCondition.Mood -> {
                 put("op", condition.op.raw)
                 put("value", condition.value)
@@ -283,7 +289,7 @@ object SmartRulesJson {
 data class SmartCandidate(val track: Track, val addedAt: Long, val moods: List<String> = emptyList())
 
 /** История прослушиваний: ref → моменты прослушиваний (мс), по возрастанию. */
-class SmartHistory(rows: List<Pair<String, Long>>) {
+class SmartHistory(rows: List<Pair<String, Long>>, val skipped: Set<String> = emptySet()) {
     private val plays: Map<String, LongArray> =
         rows.groupBy({ it.first }, { it.second }).mapValues { (_, list) -> list.sorted().toLongArray() }
 
@@ -365,6 +371,7 @@ object SmartEngine {
             is SmartCondition.Service -> (ServiceRegistry.serviceOf(ref)?.raw == condition.value.trim()) == (condition.op == SmartIs.Is)
             is SmartCondition.Artist -> artistMatches(cand.track, condition.value) == (condition.op == SmartIs.Is)
             is SmartCondition.Duration -> compare(condition.op, (cand.track.durationMs / 1000).toLong(), condition.value.toLong())
+            SmartCondition.NoSkips -> history.last(ref) != null && ref !in history.skipped
             is SmartCondition.Mood -> (condition.value.trim() in cand.moods) == (condition.op == SmartIs.Is)
         }
     }
@@ -413,7 +420,7 @@ data class SmartTemplate(val id: String, val name: String, val rules: SmartRules
                 "forgotten", "Давно не слушал",
                 SmartRules(
                     source = SmartSource.Liked,
-                    conditions = listOf(SmartCondition.LastPlayed(SmartWhen.Before, 60)),
+                    conditions = listOf(SmartCondition.Plays(null, SmartCmp.Gte, 1), SmartCondition.LastPlayed(SmartWhen.Before, 60)),
                     sort = SmartSort(SmartSortBy.LastPlayed, desc = false),
                 ),
             ),
@@ -450,6 +457,22 @@ data class SmartTemplate(val id: String, val name: String, val rules: SmartRules
                     sort = SmartSort(SmartSortBy.Added),
                 ),
             ),
+            SmartTemplate(
+                "unplayed", "Добавил, но не слушал",
+                SmartRules(
+                    source = SmartSource.Liked,
+                    conditions = listOf(SmartCondition.Plays(null, SmartCmp.Lte, 0)),
+                    sort = SmartSort(SmartSortBy.Added),
+                ),
+            ),
+            SmartTemplate(
+                "no_skips", "Только без пропусков",
+                SmartRules(
+                    source = SmartSource.Played,
+                    conditions = listOf(SmartCondition.NoSkips),
+                    sort = SmartSort(SmartSortBy.LastPlayed),
+                ),
+            ),
         )
     }
 }
@@ -463,6 +486,7 @@ enum class SmartField(val raw: String) {
     Artist("artist"),
     Duration("duration"),
     Mood("mood"),
+    NoSkips("no_skips"),
     ;
 
     /** Новое условие со значениями по умолчанию. */
@@ -473,6 +497,7 @@ enum class SmartField(val raw: String) {
         Service -> SmartCondition.Service(SmartIs.Is, service)
         Artist -> SmartCondition.Artist(SmartIs.Is, "")
         Duration -> SmartCondition.Duration(SmartCmp.Gte, 180)
+        NoSkips -> SmartCondition.NoSkips
         Mood -> SmartCondition.Mood(SmartIs.Is, MOOD_KEYS[0])
     }
 }

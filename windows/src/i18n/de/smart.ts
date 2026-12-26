@@ -1,5 +1,8 @@
 // Немецкий словарь (smart): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Добавил, но не слушал': 'Hinzugefügt, noch nie gehört',
+  'Только без пропусков': 'Nie übersprungen',
+  'Хотя бы одно прослушивание и ни одного пропуска в истории этого устройства': 'Auf diesem Gerät mindestens einmal gehört und laut Verlauf nie übersprungen',
   'Умный плейлист': 'Smarte Playlist',
   'Правила плейлиста': 'Playlist-Regeln',
   'Например, «Вечерний топ»': 'Zum Beispiel „Abend-Top“',
