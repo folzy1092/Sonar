@@ -53,6 +53,8 @@ jobs:
           python -u tests/studio/adjust.py ../evidence/transition
           python -u tests/studio/import_page.py ../evidence/import
           python -u tests/studio/layout.py ../evidence/layout
+          python -u tests/studio/sync.py ../evidence/sync
+          python -u tests/studio/scrub.py ../evidence/scrub
       - name: Проверки ссылок на тестовых данных
         if: ${{ !cancelled() }}
         working-directory: site
