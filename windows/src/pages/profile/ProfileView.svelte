@@ -155,7 +155,15 @@
       {#if profile.stats}
         <section class="stats">
           <div><b><CountUp value={profile.stats.plays} /></b><span>{t('Прослушивания')}</span></div>
-          <div><b><CountUp value={profile.stats.total_ms / MS_PER_HOUR} format={formatHours} /></b><span>{tn(hoursPluralCount(profile.stats.total_ms / MS_PER_HOUR), ['час музыки', 'часа музыки', 'часов музыки'])}</span></div>
+          {#if profile.stats.total_ms < MS_PER_HOUR}
+            {@const seconds = Math.round(profile.stats.total_ms / 1000)}
+            <div>
+              <b>{seconds < 60 ? t('{n} с', { n: seconds }) : t('{n} мин', { n: Math.floor(seconds / 60) })}</b>
+              <span>{t('Длительность')}</span>
+            </div>
+          {:else}
+            <div><b><CountUp value={profile.stats.total_ms / MS_PER_HOUR} format={formatHours} /></b><span>{tn(hoursPluralCount(profile.stats.total_ms / MS_PER_HOUR), ['час музыки', 'часа музыки', 'часов музыки'])}</span></div>
+          {/if}
           <div><b><CountUp value={profile.stats.tracks} /></b><span>{t('Треки')}</span></div>
           <div><b><CountUp value={profile.stats.artists} /></b><span>{t('Артисты')}</span></div>
           {#if profile.stats.streak_days > 1}

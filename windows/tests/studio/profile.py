@@ -83,6 +83,7 @@ with tempfile.TemporaryDirectory() as temp, sync_playwright() as pw:
         main.locator('button.more').click()
         expect(main).to_contain_text('Проба 01')
         assert page.evaluate("check.calls.at(-1)") == 'friends/preview/friend/likes?after=8'
+        page.wait_for_function("!document.querySelector('article.profile .cascade')")
         page.screenshot(path=out/'friend.png',full_page=True)
         group.nth(2).click()
         blocked = 'Профиль не виден из заблокированного аккаунта'
@@ -140,6 +141,8 @@ with tempfile.TemporaryDirectory() as temp, sync_playwright() as pw:
         expect(main).to_contain_text('Топ недели')
         expect(main.locator('.rhythm span')).to_have_count(30)
         expect(main.locator('.rhythm span').last).to_have_attribute('title', re.compile('2 мин'))
+        expect(main.locator('.stats')).to_contain_text('2 мин')
+        page.wait_for_function("!document.querySelector('article.profile .cascade')")
         page.screenshot(path=out/'history.png',full_page=True)
         put('setting','privacy.stats','nobody')
         put('setting','privacy.now_playing','nobody')
