@@ -128,6 +128,57 @@ final class TrackCacheTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: cache.appendingPathComponent("x.part").path))
     }
 
+    func testSynchronousUseDuringUnlinkProtectsRemainingFilesFromClearAndEvict() async throws {
+        for manual in [true, false] {
+            let directory = try makeDirectory()
+            let keys = ["a", "b", "c", "d"]
+            for key in keys { try write(key + ".mp3", bytes: 80, at: directory, modified: 100) }
+            let cache = TrackCache(directory: directory, fetcher: NoFetch(), erase: { cache, file in
+                // Актор занят удалением первой записи. Плеер берёт остальные прямо сейчас, до touch.
+                let reserved = file.deletingPathExtension().lastPathComponent
+                XCTAssertNil(cache.use(reserved), "после начала удаления плеер не должен получить URL")
+                for key in keys where key != reserved { _ = cache.use(key) }
+                try FileManager.default.removeItem(at: file)
+            })
+            if manual {
+                let preview = await cache.preview()
+                XCTAssertEqual(preview.bytes, 320)
+                let removed = await cache.clear(preview)
+                XCTAssertEqual(removed, 80)
+            } else {
+                await cache.evict(limitBytes: 0)
+            }
+            XCTAssertEqual(keys.filter { cache.localURL($0) != nil }.count, 3)
+        }
+    }
+
+    func testUseReservationCoversAllAliasesAndSurvivesDelayedTouch() throws {
+        let index = TrackCacheIndex()
+        let group: Set<String> = ["a", "b"]
+        index.replace(["a": "a.mp3", "b": "b.mp3"])
+        let preview = index.checkpoint
+        let early = try XCTUnwrap(index.use("b"))
+        let latest = try XCTUnwrap(index.use("b"))
+        index.finishTouch("b", revision: early.revision)
+        XCTAssertFalse(index.reserve(group, through: index.checkpoint), "обновление времени ещё в очереди")
+        index.finishTouch("b", revision: latest.revision)
+        XCTAssertFalse(index.reserve(group, through: preview), "плеер взял второе имя после оценки")
+        XCTAssertTrue(index.reserve(group, through: index.checkpoint))
+        XCTAssertNil(index.use("a"))
+        XCTAssertNil(index.use("b"))
+        index.release(group)
+        XCTAssertEqual(index.get("a"), "a.mp3")
+    }
+
+    func testFailedUnlinkReleasesReservation() async throws {
+        let directory = try makeDirectory()
+        try write("a.mp3", bytes: 40, at: directory, modified: 10)
+        let cache = TrackCache(directory: directory, fetcher: NoFetch(), erase: { _, _ in throw POSIXError(.EACCES) })
+        let removed = await cache.clear()
+        XCTAssertEqual(removed, 0)
+        XCTAssertNotNil(cache.use("a"))
+    }
+
     @MainActor
     func testCleanupDeduplicatesHardLinksAndRechecksPinsAndFileIdentity() async throws {
         let root = try makeDirectory()
