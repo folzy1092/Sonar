@@ -43,4 +43,10 @@ export default {
   'Лимит для Любимых': 'Limit for Favorites',
   'Сколько места на диске могут занять скачанные треки': 'How much disk space downloaded tracks may take',
   'Лимитную сеть Sonar на ПК не различает, качает по любой, в том числе через точку доступа телефона': 'On PC, Sonar can\'t tell a metered connection apart, it downloads over any network, including a phone hotspot',
+  'Временный кэш': 'Temporary cache',
+  'Подготовлено для сведения': 'Prepared for blending',
+  'Только онлайн': 'Online only',
+  'Освободится до {size}': 'Free up to {size}',
+  'Освобождено {size}': 'Freed {size}',
+  'Все файлы сейчас используются': 'All files are in use',
 } satisfies Record<string, string>
