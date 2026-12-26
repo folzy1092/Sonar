@@ -895,6 +895,7 @@ final class PlaybackEngine {
             let reason = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
             MainActor.assumeIsolated {
                 guard let self, let item = self.currentItem, id == ObjectIdentifier(item),
+                      self.player.currentItem == nil || self.player.currentItem === item,
                       !self.holdsOfflineStop, item !== self.provisionalItem,
                       let reason, FallbackGate.isNetwork(reason), let track = self.current else { return }
                 BackgroundHold.shared.end(&self.loadHold)
@@ -2243,7 +2244,11 @@ final class PlaybackEngine {
             .receive(on: DispatchQueue.main)
             .sink { [weak self, weak item] status in
                 MainActor.assumeIsolated {
-                    guard let self, let item, item === self.currentItem else { return }
+                    guard let self, let item, item === self.currentItem, status == item.status else { return }
+                    // KVO проходит через receive(on:). Нативная очередь уже могла сменить A на B
+                    // до доставки didPlayToEnd. Ошибка при пустой деке всё ещё требует восстановления.
+                    let native = self.player.currentItem
+                    guard native === item || (native == nil && status == .failed) else { return }
                     if let trace = self.currentTrace, trace.generation == self.loadToken {
                         Journal.shared.trace(trace, "item.status", Self.traceItem(item) + (status == .failed ? Self.traceError(item.error) : []))
                     }

@@ -24,9 +24,23 @@ if '    func suspendForRemoteControl()' in s:
 methods=[]
 for name in names:
     start=s.index(name); end=s.index('\n    }',start)+6; methods.append(s[start:end])
-# Test the production AVPlayerItem.status == .failed callback after its existing identity gate.
+# Including the queued guard: the old logical item can still outlive its native slot.
+attach=s.split("private func attach(_ item:",1)[1]
+gate=attach.split('MainActor.assumeIsolated {',1)[1].split('if let trace =',1)[0]
+deck=(r/'ios/Sonar/Playback/BlendPlayerDeck.swift').read_text()
+start=deck.index('    private func cueIsCurrent(')
+methods.append(deck[start:deck.index('\n    }',start)+6])
 failed=s.split('case .failed:',1)[1].split('                    default:',1)[0]
-methods.append('func emitFailure(_ item: Item) { guard currentItem === item else {return}\n'+failed+'\n}')
+methods.append('''func emitStatus(_ item: Item, status:Status) {
+ let deliver = { [weak self, weak item] in
+''' + gate + '''
+ if status == .readyToPlay { self.readies += 1; return }
+''' + failed + '''
+ }
+ deliver()
+}
+func emitFailure(_ item:Item) {item.status = .failed;emitStatus(item,status:.failed)}
+''')
 # Run the queued AV time-control observer with controlled delivered vs live statuses.
 sink=s.split('timeControls[index] = deck.publisher(', 1)[1].split('.sink { [weak self, weak deck] status in', 1)[1].split('\n            }', 1)[0]
 methods.append('func emitControl(_ status: Control, slot index:Int=0, sender:Deck?=nil) { let deck = sender ?? player; let handler = { [weak self, weak deck] in\n'+sink+'\n}; handler() }')
@@ -106,6 +120,10 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  var order=[0,1,2],tracks=[Track(ref:"A"),Track(ref:"B"),Track(ref:"C")],pos=0,loadToken=0,active=0
  var current:Track?{tracks[order[pos]]};let player=Deck();var decks:[Deck]{[player]};var currentItem:Item?;let blend=Blend()
  var legacySelection:PlaybackLegacyOwnership.Selection?{current.map{.init(generation:loadToken,slot:active,queue:0,trackIndex:order[pos],ref:$0.ref)}}
+ var readies=0
+ var item:Item { currentItem! }
+ var seekToken=1
+ func staleCue() -> Bool {cueIsCurrent(0)}
  var tracedSeconds:Double?
  var outputSeekSequence=0, outputSeekPending:Int?
  func requestSeek(_ t:Double) {
@@ -311,6 +329,55 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
      for _ in 0..<50 where e.outputSeekPending != nil { await Task.yield() }
      e.queuedWake(actual:0.91)
      test("a seek in the last 200 ms accepts B's own completion", e.position==0.91 && e.considers==1)
+   }
+   do {
+     let e=Engine(),a=e.currentItem!, b=Item()
+     e.preloaded=Pre(item:b);e.player.currentItem=b
+     e.emitStatus(a,status:.readyToPlay)
+     e.emitFailure(a)
+     test("A ready/failure queued behind native gapless transfer cannot retry or attach to B",
+          e.readies==0 && !e.retried && e.loaded.isEmpty && e.player.currentItem===b)
+   }
+   do {
+     let e=Engine(),a=e.currentItem!
+     a.status = .failed
+     e.emitStatus(a,status:.readyToPlay)
+     test("ready callback cannot outlive live status",e.readies==0)
+     e.emitFailure(a)
+     test("a real failure on the current item still retries once",e.retried && e.loaded==["A"])
+   }
+   do {
+     let e=Engine(), a=e.currentItem!
+     e.player.currentItem=nil
+     e.emitFailure(a)
+     test("native failure after AVPlayer removed the broken item can still retry", e.retried && e.loaded==["A"])
+   }
+   do {
+     let events = ["ready","cue","end","pause","KVO","seek"]
+     var passed=0
+     for first in events {
+       for second in events where first != second {
+         let e=Engine(),a=e.currentItem!, oldPlayer=Deck()
+         e.requestSeek(0.78)
+         e.handoffToRollingB()
+         let b=e.currentItem!
+         e.requestSeek(0.15)
+         var staleCueAccepted=false
+         for event in [first,second] {
+           switch event {
+           case "ready": e.emitStatus(a,status:.readyToPlay)
+           case "cue": staleCueAccepted=e.staleCue()
+           case "end": e.emitEnded(a)
+           case "pause": e.emitControl(.paused,sender:oldPlayer)
+           case "KVO": e.emitControl(.playing,sender:oldPlayer)
+           default: a.callbacks[0](false); await Task.yield()
+           }
+         }
+         if !staleCueAccepted && e.outputSeekPending==2 && e.currentItem===b && e.isPlaying &&
+             e.loaded.isEmpty && e.readies==0 && e.nowPlaying.calls==0 && e.position==0.15 { passed+=1 }
+       }
+     }
+     test("30 ordered late event pairs leave B and its pending seek alone",passed==30)
    }
    REMOTE_TESTS
    do { let e=Engine();e.handoffToRollingB();e.endCap=0.5
