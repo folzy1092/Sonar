@@ -1408,6 +1408,8 @@ mod library_files {
     db.set_like("sc:3", true).unwrap();
     assert_eq!(db.setting(crate::offline::KEY).unwrap(), Some(json!(true)));
     db.set_device_option(crate::offline::KEY, &json!(false)).unwrap();
+    db.set_device_option("appearance.scale_window", &json!(125)).unwrap();
+    assert_eq!(db.setting("appearance.scale_window").unwrap(), Some(json!(125)));
     assert!(db.install_library(&b, || anyhow::bail!("cancelled")).is_err());
     assert_eq!(db.likes("track").unwrap()[0].0, "sc:3");
     db.install_library(&b, || Ok(())).unwrap();
@@ -1421,6 +1423,7 @@ mod library_files {
     drop(db);
     let db = Store::open(&dir.join("sonar.db")).unwrap();
     assert_eq!(db.setting(crate::offline::KEY).unwrap(), Some(json!(false)));
+    assert_eq!(db.setting("appearance.scale_window").unwrap(), None);
     drop(db);
     std::fs::remove_dir_all(dir).unwrap();
   }
