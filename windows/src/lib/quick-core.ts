@@ -50,37 +50,37 @@ type Split = { count: number; first: number; skipped: number }
 
 /** Минимум кусков, на которые делится `token`, чтобы каждый был началом очередного слова
  *  (слова можно пропускать). `null` — не делится. Ещё — первое слово и сколько слов пропущено.
- *  Перебор с запоминанием по (позиция в запросе, слово) — длинные названия не тормозят. */
+ *  Идём от последнего слова к первому. Для каждой позиции в запросе храним лучший
+ *  разбор хвоста на уже пройденных словах. Пропуск слова сохраняет этот разбор. */
 function chunks(token: string, ws: string[]): Split | null {
-  const better = (a: Split, b: Split | null) => {
-    if (!b) return true
-    if (a.count !== b.count) return a.count < b.count
-    if (a.skipped !== b.skipped) return a.skipped < b.skipped
-    return a.first < b.first
-  }
-  const memo = new Map<number, Split | null>()
+  const whole = ws.findIndex(word => word.startsWith(token))
+  if (whole !== -1) return { count: 1, first: whole, skipped: 0 }
+  if (ws.length < 2 || token.length > ws.reduce((sum, word) => sum + word.length, 0)) return null
 
-  // лучший раздел хвоста `token` с позиции `pos`, первый кусок — в слове не раньше `from`
-  const rest = (pos: number, from: number): Split | null => {
-    if (pos === token.length) return { count: 0, first: from, skipped: 0 }
-    const key = pos * (ws.length + 1) + from
-    if (memo.has(key)) return memo.get(key)!
-    let best: Split | null = null
-    for (let w = from; w < ws.length; w++) {
-      const word = ws[w]
-      let k = 0
-      while (k < word.length && pos + k < token.length && word[k] === token[pos + k]) k++
-      for (let len = k; len >= 1; len--) {
-        const tail = rest(pos + len, w + 1)
+  const best = new Array<Split | null>(token.length).fill(null)
+  for (let w = ws.length - 1; w >= 0; w--) {
+    const word = ws[w]
+    // По возрастанию pos хвост справа ещё не использовал текущее слово.
+    for (let pos = 0; pos < token.length; pos++) {
+      let pick = best[pos]
+      for (let len = 1; len <= word.length && pos + len <= token.length; len++) {
+        if (word[len - 1] !== token[pos + len - 1]) break
+        if (pos + len === token.length) {
+          pick = { count: 1, first: w, skipped: 0 }
+          break
+        }
+        const tail = best[pos + len]
         if (!tail) continue
-        const cand = { count: tail.count + 1, first: w, skipped: tail.skipped + (tail.count ? tail.first - (w + 1) : 0) }
-        if (better(cand, best)) best = cand
+        const count = tail.count + 1
+        const skipped = tail.skipped + tail.first - w - 1
+        if (!pick || count < pick.count || (count === pick.count && skipped <= pick.skipped)) {
+          pick = { count, first: w, skipped }
+        }
       }
+      best[pos] = pick
     }
-    memo.set(key, best)
-    return best
   }
-  return rest(0, 0)
+  return best[0]
 }
 
 /** Насколько `text` подходит под `query` (больше — лучше), `null` — не подходит. Каждое слово
