@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""G01, G03, K06. Отдельный сценарий SonarStudio с общей тестовой картой сета, без сети и учётной записи."""
+"""G01–G03, K06. Отдельный сценарий SonarStudio с общей тестовой картой сета, без сети и учётной записи."""
 import argparse
 import html
 import json
@@ -17,6 +17,8 @@ CASES = Path(__file__).resolve().parents[2] / 'windows/src/player/blend/set-buil
 TITLES = ['Первый снег', 'Залив', 'Острова', 'Свет в окне', 'Река', 'Маяк', 'Сентябрь', 'На холме',
           'Аврора (Live)', 'Аврора', 'Привіт', 'Hello', 'Horizon 2026', 'Horizon', 'Далёкий берег', 'Ё']
 ARTISTS = ['Север', 'Маяк', 'Север', 'Острова', 'Север', 'Маяк', 'Острова', 'Север']
+# При фиксированном темпе энергия линейна между −18 и −6 LUFS. Выше и ниже шкала насыщается.
+LEVELS = (65, 10, 80, 35, 50, 25, 90, 0, 60, 15, 95, 40, 55, 20, 100, 5, 70, 30)
 PLAYLIST = 'Вечер'
 QUERIES = {'Horizon': 'Horizon', 'Horzion': 'Horizon', 'fdhjhf': 'Аврора', 'avrora': 'Аврора', 'privit': 'Привіт'}
 
@@ -30,7 +32,7 @@ def profile(ref):
                     ('intro', 'body', 'build', 'drop', 'body', 'outro'))])
 
 
-def make_set(root, *, pins=False):
+def make_set(root, *, pins=False, energy=False):
     downloads = root / 'files/Downloads'
     maps = root / 'files/blend/analysis'
     prefs = root / 'shared_prefs'
@@ -40,10 +42,13 @@ def make_set(root, *, pins=False):
     # своё имя файла и ref. Это проверка расчёта на заданной карте, без оценки звука.
     sample = downloads / 'sc_set1.m4a'
     wave = r'aevalsrc=0.012*sin(2*PI*294*t)+0.04*lt(mod(t\,0.5)\,0.0001)|0.012*sin(2*PI*612*t):s=48000:d=180'
+    # Для сравнения заданных уровней хватает файла на 16 кГц. Метки длительности и темп остаются прежними.
+    if energy:
+        wave = wave.replace(':s=48000:', ':s=16000:')
     subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', wave, '-threads', '1',
-                    '-c:a', 'aac', '-b:a', '48k', str(sample)], check=True)
+                    '-c:a', 'aac', '-b:a', '24k' if energy else '48k', str(sample)], check=True)
     entries = []
-    for i in range(48):
+    for i in range(len(LEVELS) if energy else 48):
         album, artist, start, end, _ = ALBUMS[i % len(ALBUMS)]
         key = f'covers.invalid/studio-set-{i % len(ALBUMS)}.jpg'
         cover = cover_name(key)
@@ -55,10 +60,14 @@ def make_set(root, *, pins=False):
         if i:
             shutil.copyfile(sample, downloads / file)
         title = TITLES[i] if i < len(TITLES) else f'{album} · {i+1}'
+        analysis = profile(ref)
+        if energy:
+            analysis['loudness'] = -18 + LEVELS[i] * 12 / 100
+            title = f'{LEVELS[i]}% · {title}'
         track = dict(ref=ref, title=title, artist=ARTISTS[i] if i < len(ARTISTS) else artist, duration_ms=180000,
                      album=dict(ref=f'scalb:set{i % len(ALBUMS)}', title=album), cover_url=f'https://{key}')
         entries.append(dict(track=track, file=file, quality='normal', bytes=sample.stat().st_size, cover=cover))
-        write_json(maps / (ref.replace(':', '_3a') + '.json'), profile(ref))
+        write_json(maps / (ref.replace(':', '_3a') + '.json'), analysis)
     write_json(downloads / 'downloads.json', entries)
     tracks = [row['track'] for row in entries]
     order = tracks.copy()
@@ -166,12 +175,14 @@ if __name__ == '__main__':
     action.add_argument('--verify', type=Path, metavar='DIR', help='Проверить сохранённые деревья 20.xml, 45.xml, 90.xml')
     action.add_argument('--verify-search', type=Path, metavar='DIR', help='Проверить пять деревьев выдачи поиска')
     action.add_argument('--verify-pins', type=Path, metavar='DIR', help='Проверить копию с дублями, откат и очередь')
-    parser.add_argument('--pins', action='store_true', help='G03, повтор первого трека на шестом месте в плейлисте')
+    variant = parser.add_mutually_exclusive_group()
+    variant.add_argument('--energy', action='store_true', help='G02, 18 треков с разными уровнями энергии')
+    variant.add_argument('--pins', action='store_true', help='G03, повтор первого трека на шестом месте в плейлисте')
     args = parser.parse_args()
-    if args.pins and not (args.install or args.dry_run):
-        parser.error('--pins только с --install или --dry-run')
+    if (args.pins or args.energy) and not (args.install or args.dry_run):
+        parser.error('--pins или --energy только с --install или --dry-run')
     if args.install:
-        install(args.install, prepare=lambda root: make_set(root, pins=args.pins))
+        install(args.install, prepare=lambda root: make_set(root, pins=args.pins, energy=args.energy))
     elif args.verify_pins:
         check_pins(args.verify_pins)
         print('Закрепления 1, 4, 7 и 9, возврат к 45 минутам, копия 16/16, исходник 48/48, начало очереди')
@@ -184,9 +195,10 @@ if __name__ == '__main__':
     else:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            make_set(root, pins=args.pins)
+            make_set(root, pins=args.pins, energy=args.energy)
             seconds = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'format=duration',
                                                '-of', 'csv=p=0', str(root / 'files/Downloads/sc_set1.m4a')])
-            if abs(float(seconds) - 180) > .05 or len(list((root / 'files/blend/analysis').glob('*.json'))) != 48:
+            count = len(LEVELS) if args.energy else 48
+            if abs(float(seconds) - 180) > .05 or len(list((root / 'files/blend/analysis').glob('*.json'))) != count:
                 raise ValueError('Не совпали длительность или число карт')
-            print('48 карт, 120 BPM, 180 секунд, 1×')
+            print(f'{count} карт, 120 BPM, 180 секунд, 1×')

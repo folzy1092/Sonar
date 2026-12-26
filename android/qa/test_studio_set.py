@@ -146,3 +146,22 @@ class StudioSetTest(unittest.TestCase):
                 file.write_text(json.dumps({'playlists': playlists}))
                 with self.assertRaises(ValueError):
                     studio_set.check_copy(file, original, copy)
+
+    def test_energy_profile_matches_titles_and_maps_without_changing_time_or_key(self):
+        def emit(args, **kwargs):
+            Path(args[-1]).write_bytes(b'signal')
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(studio_set.subprocess, 'run', side_effect=emit):
+            root = Path(temp)
+            studio_set.make_set(root, energy=True)
+            playlist = json.loads((root / 'files/collections.json').read_text())['playlists'][0]['tracks']
+            self.assertEqual(18, len(playlist))
+            self.assertEqual(18, len({t['ref'] for t in playlist}))
+            self.assertEqual({0, 100}, {min(studio_set.LEVELS), max(studio_set.LEVELS)})
+            self.assertNotEqual(sorted(studio_set.LEVELS), list(studio_set.LEVELS))
+            for i, (level, row) in enumerate(zip(studio_set.LEVELS, playlist), 1):
+                expected = studio_set.profile(row['ref'])
+                expected['loudness'] = -18 + 12 * level / 100
+                self.assertEqual(expected, json.loads((root / f'files/blend/analysis/sc_3aset{i}.json').read_text()))
+                self.assertTrue(row['title'].startswith(f'{level}% · '))
+                self.assertEqual(180000, row['duration_ms'])

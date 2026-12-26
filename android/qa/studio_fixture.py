@@ -141,7 +141,8 @@ def install(serial, *, blend90=False, prepare=None):
         expected = {path.relative_to(root).as_posix() for path in root.rglob('*') if path.is_file()}
         if not expected.issubset(installed.splitlines()):
             raise SystemExit('Не все файлы профиля установлены')
-        print(f'Готово. 48 локальных файлов, 6 альбомов, Любимые, {name}. Запускай Sonar.')
+        count = len(list((root / 'files/Downloads').glob('*.m4a')))
+        print(f'Готово. {count} локальных файлов, 6 альбомов, Любимые, {name}. Запускай Sonar.')
 
 
 if __name__ == '__main__':
