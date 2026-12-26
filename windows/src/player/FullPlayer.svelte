@@ -1477,7 +1477,7 @@
     footer > .right { display: contents; }
     footer > .right :global(.vol.inline) { width: min(60vw, 220px); grid-column: 1 / -1; grid-row: 3; justify-self: center; }
     footer > .left { justify-self: start; }
-    footer > .speed-slot { justify-self: end; }
+    footer > .right > .speed-slot { justify-self: end; }
     .col { --art: min(46vh, 77vw, var(--available-art)); }
   }
   /* кнопка скорости на тёмном фоне — светлая, всплывашка остаётся в теме приложения */
