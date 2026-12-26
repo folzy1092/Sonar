@@ -32,6 +32,12 @@ let package = Package(name: "SonarDownloadHost", platforms: [.macOS(.v15)],
     targets: [.target(name: "Sonar"), .testTarget(name: "SonarTests", dependencies: ["Sonar"])])
 """)
     shutil.copyfile(core / "Storage/DownloadStore.swift", src / "DownloadStore.swift")
+    playback = ios / "Sonar/Playback"
+    shutil.copyfile(playback / "BlendStitchCache.swift", src / "BlendStitchCache.swift")
+    analysis = (playback / "BlendAnalysisStore.swift").read_text()
+    (src / "BlendAnalysisFiles.swift").write_text("import Foundation\n"
+        + section(analysis, "enum BlendAnalysisFiles {", "    static func read(_ refs:") + "}\n")
+    shutil.copyfile(tests / "BlendStitchCacheTests.swift", suite / "BlendStitchCacheTests.swift")
     cache = (core / "Storage/TrackCache.swift").read_text()
     (src / "TrackCache.swift").write_text(cache.split("    static let shared: TrackCache")[0]
         + section(cache, "    nonisolated let directory:", "extension TrackCache {"))

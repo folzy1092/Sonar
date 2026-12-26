@@ -90,14 +90,24 @@ final class BlendStitchCache: Sendable {
     /// Положить склеенный файл (переносом) и вытеснить лишнее. Возвращает новое место файла.
     @discardableResult
     func put(_ ref: String, file: URL) throws -> URL {
+        guard StoredAudio.readable(file) else { throw CocoaError(.fileReadCorruptFile) }
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
         let stem = Self.stem(ref)
-        for old in entries() where old.stem == stem { try? fm.removeItem(at: old.url) }
-        let ext = file.pathExtension.isEmpty ? "mp3" : file.pathExtension
-        let target = directory.appendingPathComponent("\(stem).\(ext)")
-        try fm.moveItem(at: file, to: target)
+        let ext = file.pathExtension.isEmpty ? "mp3" : file.pathExtension.lowercased()
+        let previous = entries().filter { $0.stem == stem }
+        let existing = previous.first { $0.url.pathExtension.lowercased() == ext }
+        let target = directory.appendingPathComponent(existing?.url.lastPathComponent ?? "\(stem).\(ext)")
+        // Оба каталога внутри контейнера приложения. При отказе переименования
+        // старая склейка остаётся на месте, в том числе при совпадении расширений.
+        try Task.checkCancellation()
+        guard rename(file.path, target.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
         mark(target)
+        for old in previous where old.url.lastPathComponent != target.lastPathComponent {
+            try? fm.removeItem(at: old.url)
+        }
         for entry in BlendStitchPlan.evict(entries(), limit: limit, protect: [stem]) {
             try? fm.removeItem(at: entry.url)
         }

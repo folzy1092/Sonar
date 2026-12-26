@@ -91,8 +91,13 @@ enum StoredAudio: String, Sendable {
     case prepared = "Подготовлено для сведения"
     case online = "Только онлайн"
 
+    static func partial(_ name: String) -> Bool {
+        let tail = name.suffix(9).lowercased()
+        return tail.hasSuffix(".part") || tail == ".part.seg"
+    }
+
     static func readable(_ url: URL?) -> Bool {
-        guard let url, url.isFileURL, (try? DownloadBody.size(url)) != nil else { return false }
+        guard let url, url.isFileURL, !partial(url.lastPathComponent), (try? DownloadBody.size(url)) != nil else { return false }
         return FileManager.default.isReadableFile(atPath: url.path)
     }
 
@@ -162,7 +167,8 @@ final class DownloadStore {
         var hasCurrentQualityMetadata: Bool?
 
         func present(in folder: String) -> Bool {
-            bytes > 0 && !file.contains("/") && !file.utf8.contains(0) && AudioFileStamp(path: folder + file)?.bytes == bytes
+            bytes > 0 && !StoredAudio.partial(file) && !file.contains("/") && !file.utf8.contains(0) &&
+                AudioFileStamp(path: folder + file)?.bytes == bytes
         }
     }
 
