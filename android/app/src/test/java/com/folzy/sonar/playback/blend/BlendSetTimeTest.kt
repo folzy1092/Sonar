@@ -1,5 +1,6 @@
 package com.folzy.sonar.playback.blend
 
+import com.folzy.sonar.core.blend.BlendAnalysis
 import com.folzy.sonar.core.blend.BlendFixtures
 import com.folzy.sonar.core.blend.BlendMix
 import com.folzy.sonar.core.blend.BlendPhrase
@@ -20,18 +21,20 @@ import kotlinx.serialization.json.double
 import kotlinx.serialization.json.int
 import org.junit.Test
 
+internal fun timedSetAnalysis(ref: String, bpm: Double): BlendAnalysis {
+    val a = BlendFixtures.track(ref, bpm, nBars = 90, tailMs = 0.0)
+    return a.copy(
+        version = 2, bars = a.bars.copy(mid = List(90) { 0.3 }, kicks = List(90) { 0x1111 }),
+        phrases = listOf(PhraseKind.INTRO, PhraseKind.BODY, PhraseKind.BUILD, PhraseKind.DROP,
+            PhraseKind.BODY, PhraseKind.OUTRO).mapIndexed { n, kind -> BlendPhrase(n * 16, kind) },
+    )
+}
+
 class BlendSetTimeTest {
     private val settings = BlendSettings.defaults
     private fun row(i: Int, durationMs: Double = 180_000.0, rate: Double = 1.0, bpm: Double = 0.0): TimedTrack {
         val ref = "sc:$i"
-        val analysis = if (bpm == 0.0) null else {
-            val a = BlendFixtures.track(ref, bpm, nBars = 90, tailMs = 0.0)
-            a.copy(
-                version = 2, bars = a.bars.copy(mid = List(90) { 0.3 }, kicks = List(90) { 0x1111 }),
-                phrases = listOf(PhraseKind.INTRO, PhraseKind.BODY, PhraseKind.BUILD, PhraseKind.DROP,
-                    PhraseKind.BODY, PhraseKind.OUTRO).mapIndexed { n, kind -> BlendPhrase(n * 16, kind) },
-            )
-        }
+        val analysis = if (bpm == 0.0) null else timedSetAnalysis(ref, bpm)
         return TimedTrack(ref, durationMs, analysis, rate)
     }
 

@@ -61,7 +61,11 @@ internal class SetFileReview(
     var failure by mutableStateOf<String?>(null)
         private set
 
-    fun allows(ref: String) = !offline || report?.missing?.none { snapshot.tracks[it].ref == ref } == true
+    fun allows(ref: String): Boolean {
+        val replacement = snapshot.replacedSlot?.let { snapshot.tracks[it].ref }
+        if (!offline && ref != replacement) return true
+        return report?.missing?.none { snapshot.tracks[it].ref == ref } == true
+    }
 
     private fun current(): Boolean = snapshot === SonarApp.blendSets.state.value &&
         snapshot.ownerGeneration == SonarApp.account.ownerGeneration.value && offline == SonarApp.offline.isOn &&
@@ -105,13 +109,17 @@ internal class SetFileReview(
         val alternative = if (undo) null else report?.alternative ?: return@run
         val bridge = SonarApp.blendBridge
         val outcome = SonarApp.blendSets.replaceOffline(
-            snapshot, slot, alternative, local, bridge.settings(), bridge.crossfadeSec, bridge.pitchLinked, ::current,
+            snapshot, slot, alternative, local, bridge.settings(), bridge.crossfadeSec, bridge.pitchLinked,
+            active = { current() && (alternative == null || source().none { it.ref == alternative.track.ref }) },
         ) { ref, duration -> SonarApp.lyrics.blendVocals(ref, duration)?.timing }
         failure = when (outcome) {
             SetSwap.APPLIED -> null
             SetSwap.PINNED -> "Сначала открепи этот трек."
             SetSwap.TOO_LONG -> "Замена не помещается в сет. Выбери другую длину."
-            SetSwap.STALE -> "Проверь файлы ещё раз."
+            SetSwap.STALE -> {
+                report = null
+                "Проверь файлы ещё раз."
+            }
         }
     }
 }

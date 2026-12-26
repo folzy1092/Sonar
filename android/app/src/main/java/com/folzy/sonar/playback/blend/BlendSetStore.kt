@@ -62,6 +62,9 @@ data class BlendSetState(
     val pinsDoNotFit: Boolean = false,
     /** Исходное вхождение для проверки списка и отмены замены. Не сохраняется вместе с копией. */
     val offlineOriginal: Pair<Int, Track>? = null,
+    val replacementVersion: SetFileVersion? = null,
+    /** Исходные ref, в том числе за пределами первых 100 мест. Хвост не отправляем на анализ. */
+    val sourceRefs: Set<String> = tracks.mapTo(hashSetOf()) { it.ref },
 ) {
     val replacedSlot: Int? get() = offlineOriginal?.first
     /** Для повторных вхождений достаточно одного анализа файла. */
@@ -86,13 +89,14 @@ internal fun BlendSetState.issue(
         val live = current.getOrNull(slot) ?: return SetIssue.ORDER
         val draft = tracks.getOrNull(slot) ?: return SetIssue.ORDER
         val original = if (slot == replacedSlot) requireNotNull(offlineOriginal).second else draft
-        if (draft.ref != row.ref || original.ref != live.ref || original.title != live.title || original.artist != live.artist) {
+        if (draft.ref != row.ref || !original.sameRecording(live)) {
             return SetIssue.ORDER
         }
     }
     if (pins.isNotEmpty() && shuffle) return SetIssue.SHUFFLE
-    if (offline || pins.isNotEmpty()) for (row in result.rows) {
+    for (row in result.rows) {
         val slot = requireNotNull(row.slot)
+        if (slot != replacedSlot && !offline && pins.isEmpty()) continue
         val actual = if (slot == replacedSlot) tracks[slot] else current[slot]
         if (!actual.available || !allowed(actual.ref)) return SetIssue.UNAVAILABLE
     }
@@ -294,7 +298,7 @@ class BlendSetStore(
             snapshot.offlineOriginal?.takeIf { it.first == slot }?.second ?: return SetSwap.STALE
         } else {
             if (slot !in before || snapshot.offlineOriginal != null ||
-                snapshot.tracks.any { it.ref == replacement.track.ref }) return SetSwap.STALE
+                replacement.track.ref in snapshot.sourceRefs) return SetSwap.STALE
             replacement.track
         }
         val tracks = snapshot.tracks.toMutableList().apply { set(slot, newTrack) }
@@ -304,6 +308,7 @@ class BlendSetStore(
             tracks = tracks, found = found, done = tracks.distinctBy { it.ref }.size,
             revision = snapshot.revision + 1, pending = null, timeFailed = false, pinsDoNotFit = false,
             offlineOriginal = if (replacement == null) null else slot to old,
+            replacementVersion = replacement?.version,
         )
         val timed = if (snapshot.minutes == 0) null else withContext(Dispatchers.Default) {
             val job = currentCoroutineContext()
@@ -319,8 +324,12 @@ class BlendSetStore(
         }
         val after = timed?.result ?: SetSlots.rank(draft.inputs(), before)
         if (after.rows.map { it.slot } != before) return SetSwap.TOO_LONG
-        if (replacement != null && !withContext(Dispatchers.IO) { offline.available(newTrack) && !offline.available(old) }) {
-            return SetSwap.STALE
+        if (replacement != null) {
+            val valid = withContext(Dispatchers.IO) {
+                val job = currentCoroutineContext()
+                offline.stillAvailable(snapshot, before, slot, replacement) { job.ensureActive() }
+            }
+            if (!valid) return SetSwap.STALE
         }
         if (!active()) return SetSwap.STALE
         synchronized(lock) {
@@ -367,6 +376,7 @@ class BlendSetStore(
             stateFlow.value = BlendSetState(
                 name = name, tracks = selected, curve = stateFlow.value.curve, cut = list.size - selected.size,
                 session = UUID.randomUUID().toString(), ownerGeneration = ownerGeneration,
+                sourceRefs = list.mapTo(hashSetOf()) { it.ref },
             )
             cached = null
             seq

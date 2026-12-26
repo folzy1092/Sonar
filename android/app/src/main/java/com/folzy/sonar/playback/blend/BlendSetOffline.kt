@@ -5,9 +5,20 @@ import com.folzy.sonar.core.blend.SetResult
 import com.folzy.sonar.core.model.Track
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileTime
 import kotlin.math.abs
 
-internal data class LocalSetTrack(val track: Track, val analysis: BlendAnalysis?)
+/** Живёт только в черновике. Повторная загрузка под тем же ref требует новой проверки. */
+class SetFileVersion internal constructor(
+    internal val key: Any, internal val bytes: Long, private val changed: FileTime,
+) {
+    internal fun matches(other: SetFileVersion?): Boolean =
+        other != null && key == other.key && bytes == other.bytes && changed == other.changed
+}
+
+internal data class LocalSetTrack(val track: Track, val analysis: BlendAnalysis?, val version: SetFileVersion)
 
 internal enum class SetSwap { APPLIED, PINNED, TOO_LONG, STALE }
 
@@ -24,12 +35,15 @@ internal class BlendSetOffline(
     private val localTracks: () -> List<Track>,
     private val savedAnalysis: (String) -> BlendAnalysis?,
 ) {
-    private fun file(track: Track): File? {
+    private fun file(track: Track): SetFileVersion? {
         if (!track.available) return null
         return try {
             val file = localFile(track.ref)?.canonicalFile ?: return null
-            if (file.extension == "part" || !file.isFile || file.length() <= 0) return null
-            file.takeIf { it.inputStream().use { stream -> stream.read() >= 0 } }
+            if (file.extension == "part") return null
+            val info = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java)
+            if (!info.isRegularFile || info.size() <= 0) return null
+            if (file.inputStream().use { it.read() } < 0) return null
+            SetFileVersion(info.fileKey() ?: file, info.size(), info.lastModifiedTime())
         } catch (_: IOException) {
             null
         } catch (_: SecurityException) {
@@ -37,46 +51,62 @@ internal class BlendSetOffline(
         }
     }
 
-    fun available(track: Track): Boolean = file(track) != null
+    private fun sameCard(track: Track): Boolean =
+        localTracks().firstOrNull { it.ref == track.ref }?.let { it.available && it.sameRecording(track) } == true
+
+    /** Нужна ровно одна пропажа, причём та же, и загруженная версия, которую видел пользователь. */
+    fun stillAvailable(
+        snapshot: BlendSetState, before: List<Int>, missing: Int, offer: LocalSetTrack, active: () -> Unit,
+    ): Boolean {
+        for (slot in before) {
+            active()
+            val source = file(snapshot.tracks[slot])
+            if (slot == missing) {
+                if (source != null) return false
+            } else if (source == null || source.key == offer.version.key) return false
+        }
+        return sameCard(offer.track) && offer.version.matches(file(offer.track))
+    }
 
     fun check(
         snapshot: BlendSetState, result: SetResult, active: () -> Unit = {},
     ): OfflineSetCheck {
         val missing = mutableListOf<Int>()
-        val files = hashSetOf<File>()
+        val files = mutableMapOf<Any, Long>()
         var analyzed = 0
         for (row in result.rows) {
             active()
             val slot = requireNotNull(row.slot)
             val track = snapshot.tracks[slot]
             val file = file(track)
-            if (file == null) missing.add(slot) else files.add(file)
-            if (snapshot.found[track.ref]?.matches(track) == true) analyzed++
+            val stale = slot == snapshot.replacedSlot &&
+                (snapshot.replacementVersion?.matches(file) != true || !sameCard(track))
+            if (file == null || stale) missing.add(slot) else files[file.key] = file.bytes
+            if (!stale && snapshot.found[track.ref]?.matches(track) == true) analyzed++
         }
         val slot = missing.singleOrNull()
         val alternative = if (slot != null && slot !in snapshot.pins && snapshot.replacedSlot == null) {
-            replacement(snapshot, slot, files, active)
+            replacement(snapshot, slot, files.keys, active)
         } else null
-        return OfflineSetCheck(result.rows.size, missing, files.sumOf { it.length() }, analyzed, alternative)
+        return OfflineSetCheck(result.rows.size, missing, files.values.sum(), analyzed, alternative)
     }
 
     /** Первая подходящая карта по разнице длительности. Если карт нет, ближайший доступный файл. */
     private fun replacement(
-        snapshot: BlendSetState, slot: Int, files: Set<File>, active: () -> Unit,
+        snapshot: BlendSetState, slot: Int, files: Set<Any>, active: () -> Unit,
     ): LocalSetTrack? {
-        val exclude = snapshot.tracks.mapTo(hashSetOf()) { it.ref }
         val duration = snapshot.tracks[slot].durationMs
-        val pool = localTracks().filter { it.available && it.ref !in exclude && it.durationMs > 0 }
+        val pool = localTracks().filter { it.available && it.ref !in snapshot.sourceRefs && it.durationMs > 0 }
             .distinctBy { it.ref }
             .sortedWith(compareBy<Track> { abs(it.durationMs.toLong() - duration) }.thenBy { it.ref })
         var fallback: LocalSetTrack? = null
         for (track in pool) {
             active()
             val file = file(track) ?: continue
-            if (file in files) continue
+            if (file.key in files) continue
             val analysis = savedAnalysis(track.ref)?.takeIf { it.matches(track) }
-            if (analysis != null) return LocalSetTrack(track, analysis)
-            if (fallback == null) fallback = LocalSetTrack(track, null)
+            if (analysis != null) return LocalSetTrack(track, analysis, file)
+            if (fallback == null) fallback = LocalSetTrack(track, null, file)
         }
         return fallback
     }
@@ -84,3 +114,7 @@ internal class BlendSetOffline(
 
 internal fun BlendAnalysis.matches(track: Track): Boolean =
     validFor(track.ref) && durationMs > 0 && !(track.durationMs >= 60_000 && durationMs < track.durationMs * 0.6)
+
+/** Данные, влияющие на выбор дорожки и длительность. Обновление обложки или счётчика ничего не меняет. */
+internal fun Track.sameRecording(other: Track): Boolean =
+    ref == other.ref && title == other.title && artist == other.artist && durationMs == other.durationMs

@@ -86,6 +86,88 @@ class BlendSetOfflineTest {
         assertEquals(2, access.answers.size, "проверка не запрашивает анализ у сети")
     }
 
+    @Test fun excludesSourceTailWithoutAnalyzingIt() = runBlocking {
+        val present = local(2)
+        val tail = local(3, analyzed = true)
+        val list = listOf(track(1)) + List(99) { present } + tail
+        store.start(list, "длинный сет")
+        assertEquals(setOf("sc:1", "sc:2"), access.answers.keys)
+        access.answers.values.forEach { it(null) }
+        assertEquals(100, store.state.value.tracks.size)
+        assertNull(check().alternative, "101-е место не считается новой записью")
+        val other = local(4, seconds = 185)
+        assertEquals(other, check().alternative?.track)
+        assertEquals(SetSwap.APPLIED, replace(0, check().alternative))
+        assertEquals(SetSwap.APPLIED, replace(0, null))
+        assertEquals(other, check().alternative?.track)
+    }
+
+    @Test fun staleCardAndChangedSourceDurationDoNotPassAsTheSameRecording() = runBlocking {
+        val list = listOf(track(1), local(2))
+        val alt = local(3)
+        open(list)
+        val before = store.state.value
+        val offer = assertNotNull(check().alternative)
+        cards[cards.indexOf(alt)] = alt.copy(durationMs = 780_000)
+        assertEquals(SetSwap.STALE, replace(0, offer))
+        assertSame(before, store.state.value)
+        val refreshed = listOf(list.first().copy(durationMs = 185_000), list.last())
+        assertEquals(SetIssue.ORDER, before.issue(store.result(), refreshed, false) { true })
+        cards[cards.lastIndex] = alt
+        assertEquals(SetSwap.APPLIED, replace(0, offer))
+        val changed = store.state.value
+        assertEquals(SetIssue.ORDER, changed.issue(store.result(), refreshed, false) { true })
+        cards[cards.lastIndex] = alt.copy(durationMs = 199_000)
+        assertEquals(listOf(0), check().missing)
+        assertEquals(SetIssue.UNAVAILABLE, changed.issue(store.result(), list, false, false) { it != alt.ref })
+        assertEquals(SetSwap.APPLIED, replace(0, null))
+    }
+
+    @Test fun replacementMustStillUseTheCheckedFileBeforeSwapAndBeforePlay() = runBlocking {
+        val list = listOf(track(1), local(2))
+        val alt = local(3, analyzed = true)
+        open(list)
+        val initial = assertNotNull(check().alternative)
+        val old = files.getValue(alt.ref)
+        val other = File(directory, "wave3.m4a").apply { writeBytes(ByteArray(5)) }
+        files[alt.ref] = other
+        assertEquals(SetSwap.STALE, replace(0, initial))
+        assertEquals(SetSwap.APPLIED, replace(0, check().alternative))
+        assertEquals(2, check().ready)
+        files[alt.ref] = old
+        val stale = check()
+        assertEquals(listOf(0), stale.missing)
+        assertEquals(5L, stale.bytes)
+        assertEquals(0, stale.analyzed)
+        assertEquals(SetSwap.APPLIED, replace(0, null))
+        assertEquals(list, store.state.value.tracks)
+    }
+
+    @Test fun onePhysicalFileUnderTwoRefsCannotReplaceAnotherSlot() = runBlocking {
+        val list = listOf(track(1), local(2))
+        val alt = local(3)
+        open(list)
+        val offer = assertNotNull(check().alternative)
+        val same = files.getValue(alt.ref).toPath()
+        Files.delete(same)
+        Files.createLink(same, files.getValue("sc:2").toPath())
+        assertNull(check().alternative)
+        assertEquals(SetSwap.STALE, replace(0, offer))
+        store.start(listOf(list.last(), alt), "два имени")
+        access.answers.values.forEach { it(null) }
+        assertEquals(2, check().ready)
+        assertEquals(5L, check().bytes)
+    }
+
+    @Test fun anotherMissingRowCancelsTheDisplayedOffer() = runBlocking {
+        open(listOf(track(1), local(2)))
+        local(3)
+        val offer = assertNotNull(check().alternative)
+        files.getValue("sc:2").delete()
+        assertEquals(SetSwap.STALE, replace(0, offer))
+        assertNull(store.state.value.offlineOriginal)
+    }
+
     @Test fun unpinnedOfflineFilesAreRequiredAndReplacementOnlyChangesTheDraft() = runBlocking {
         val source = listOf(local(1), track(2), local(3))
         val alternative = local(4)
@@ -159,6 +241,22 @@ class BlendSetOfflineTest {
         val resolve = localFirst({ _, _, _, _ -> error("network") }, sources, isOffline = { true })
         val loaded = player.queue.map { resolve(it, false, false, false).url }
         assertEquals(listOf(file, files.getValue(second.ref)).map { it.toURI().toString() }, loaded)
+    }
+
+    @Test fun swapAndUndoOfEqualDurationKeepTheNextOverrun() = runBlocking {
+        val source = (1..16).map { if (it == 4) track(it) else local(it) }
+        (source + local(18)).forEach { maps[it.ref] = timedSetAnalysis(it.ref, 120.0) }
+        open(source)
+        store.setMinutes(20)
+        forecast()
+        val before = requireNotNull(store.state.value.timed)
+        assertEquals(7, before.result.rows.size)
+        assertEquals(1_140_000.0, before.durationMs)
+        assertEquals(1_300_000.0, before.nextMs)
+        assertEquals(SetSwap.APPLIED, replace(3, check().alternative))
+        assertEquals(before.nextMs, store.state.value.timed?.nextMs)
+        assertEquals(SetSwap.APPLIED, replace(3, null))
+        assertEquals(before.nextMs, store.state.value.timed?.nextMs)
     }
 
     @Test fun timedSwapRecalculatesOnlyTheShownOrderAndKeepsPins() = runBlocking {
