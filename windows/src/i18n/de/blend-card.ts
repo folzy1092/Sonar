@@ -33,4 +33,9 @@ export default {
   'Тональность «{track}»': 'Tonart von «{track}»',
   'Сдвиг тона второго трека': 'Tonhöhenänderung des zweiten Titels',
   '{n} пт': '{n} Ht',
+  'Сохранить пробу': 'Probe speichern',
+  'Открыть пробу': 'Probe öffnen',
+  'Проба сохранена на этом устройстве.': 'Probe auf diesem Gerät gespeichert.',
+  'Запись или переход изменились.': 'Aufnahme oder Übergang hat sich geändert.',
+  'Не удалось открыть пробу.': 'Kein Zugriff auf die Probe.',
 }

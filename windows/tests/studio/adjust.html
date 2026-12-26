@@ -38,6 +38,8 @@ window.audit = {
   },
 }
 mount(BlendLanes,{target:document.querySelector('main'), props:{original,
+  binding:{address:{owner:'studio',refs:['local:a','local:b'],indices:[0,1],entries:[10,11],context:'set'},
+    current:()=>true, read: async ref=>new TextEncoder().encode(ref + (audit.replaced || '')).buffer},
   onchange(next,invalid){window.audit.next=next;window.audit.invalid=invalid}
 }})
 </script>

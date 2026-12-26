@@ -33,4 +33,9 @@ export default {
   'Тональность «{track}»': 'Tonacja «{track}»',
   'Сдвиг тона второго трека': 'Zmiana tonu drugiego utworu',
   '{n} пт': '{n} półt.',
+  'Сохранить пробу': 'Zapisz próbę',
+  'Открыть пробу': 'Otwórz próbę',
+  'Проба сохранена на этом устройстве.': 'Próba zapisana na tym urządzeniu.',
+  'Запись или переход изменились.': 'Nagranie lub przejście zmieniło się.',
+  'Не удалось открыть пробу.': 'Nie udało się otworzyć próby.',
 }

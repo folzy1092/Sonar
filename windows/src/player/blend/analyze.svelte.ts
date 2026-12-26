@@ -55,7 +55,7 @@ class WorkerClient {
 /** Проба принимает только индексированный локальный файл. Запрос не может стать сетевым при очистке кэша. */
 const MAX_BYTES = 48 * 1024 * 1024
 
-export async function decodeLocal(ref: string, src: { url: string; temp: boolean }, signal: AbortSignal, rate: number) {
+export async function localBytes(ref: string, src: { url: string; temp: boolean }, signal: AbortSignal) {
   signal.throwIfAborted()
   const url = new URL(src.url)
   if (!ref.startsWith('local:') || src.temp || url.protocol !== 'http:' || url.hostname !== '127.0.0.1' ||
@@ -69,6 +69,12 @@ export async function decodeLocal(ref: string, src: { url: string; temp: boolean
   }
   const bytes = await res.arrayBuffer()
   signal.throwIfAborted()
+  if (bytes.byteLength !== length) throw new Error('Файл прочитан не полностью')
+  return bytes
+}
+
+export async function decodeLocal(ref: string, src: { url: string; temp: boolean }, signal: AbortSignal, rate: number) {
+  const bytes = await localBytes(ref, src, signal)
   const buffer = await new OfflineAudioContext(2, 1, rate).decodeAudioData(bytes)
   signal.throwIfAborted()
   if (buffer.numberOfChannels > 2 || buffer.length > 600 * rate || buffer.length === 0)

@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte'
+  import { onImportScopeChange } from '../lib/import-scope'
+  import { previewKey, savedPreview, type PreviewBinding } from './blend/saved-preview'
   import Ruler from '../components/Ruler.svelte'
   import Switch from '../components/settings/Switch.svelte'
   import { t, lang } from '../lib/i18n.svelte'
@@ -7,16 +10,60 @@
   interface Props {
     original: LaneChoice
     playing?: LaneChoice
+    binding?: PreviewBinding
     onchange: (choice: LaneChoice | null, invalid: boolean) => void
   }
 
-  let { original, playing, onchange }: Props = $props()
+  let { original, playing, binding, onchange }: Props = $props()
   const tools = $derived(editor(original))
   type Draft = Record<Marker, number>
   let draft = $state<Draft | null>(null)
   let previous = $state<Draft | null>(null)
   let snap = $state(true)
   let expanded = $state(false)
+  let pending = $state(false)
+  let message = $state('')
+  let stored = $state(false)
+  let request: AbortController | undefined
+  function cancel() {
+    request?.abort()
+    request = undefined
+    pending = false
+    message = ''
+  }
+  const unbind = onImportScopeChange(cancel)
+  onDestroy(() => { unbind(); cancel() })
+  $effect(() => {
+    const pair = binding
+    if (!expanded || !pair) return
+    let active = true
+    void previewKey(pair.address).then(key => {
+      if (active) stored = !!localStorage.getItem(key)
+    }).catch(() => { if (active) message = t('Не удалось открыть пробу.') })
+    return () => { active = false; cancel() }
+  })
+  async function transfer(write: boolean) {
+    if (pending || !binding || (write && !draft)) return
+    const op = new AbortController()
+    request = op
+    pending = true
+    message = ''
+    try {
+      const result = await savedPreview(binding, original, op.signal, localStorage, write && draft ? {...draft} : undefined)
+      if (op.signal.aborted || !binding?.current()) return
+      if (!result) message = t('Запись или переход изменились.')
+      else if (write) { stored = true; message = t('Проба сохранена на этом устройстве.') }
+      else {
+        snap = Object.values(result).every(Number.isInteger)
+        request = undefined
+        change(result)
+      }
+    } catch {
+      if (!op.signal.aborted) message = t('Не удалось открыть пробу.')
+    } finally {
+      if (request === op) { pending = false; request = undefined }
+    }
+  }
   const proposed = $derived(draft && tools ? tools.edit(draft) : null)
   const graph = $derived(lanes(playing ?? proposed ?? original))
   const markers = $derived<Marker[]>(original.plan.kind === 'bass' ? ['start','swap','end'] : ['start','end'])
@@ -25,6 +72,7 @@
   const limits = $derived(tools && coordinates && tools.bounds(coordinates))
   const time = (ms: number) => t('{n} с', { n:(ms / 1000).toLocaleString(lang(), {maximumFractionDigits:3}) })
   function change(next: Draft | null) {
+    cancel()
     previous = draft
     draft = next
     onchange(proposed, !!draft && !proposed)
@@ -84,6 +132,13 @@
             step={snap ? 1 : 1/64} reset={tools.original[key]} major={snap ? 4 : 16}
             px={snap ? 12 : 4} onchange={v=>update(key,v)} />
         {/each}
+        {#if binding}
+          <div class="line">
+            {#if stored}<button class="btn ghost press" disabled={pending} onclick={()=>transfer(false)}>{t('Открыть пробу')}</button>{/if}
+            {#if proposed}<button class="btn ghost press" disabled={pending} onclick={()=>transfer(true)}>{t('Сохранить пробу')}</button>{/if}
+          </div>
+          <small role="status">{pending ? t('считается…') : message}</small>
+        {/if}
         <div class="line">
           <button class="btn ghost press" disabled={!draft && !previous} onclick={()=>change(previous)}>{t('Отмена')}</button>
           <button class="btn ghost press" disabled={!draft} onclick={()=>change(null)}>{t('Как было')}</button>

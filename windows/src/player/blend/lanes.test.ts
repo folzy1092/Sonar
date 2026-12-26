@@ -72,3 +72,64 @@ describe('Две шкалы предпросмотра', () => {
     expect(editor(c)!.edit(tools.original)).toBeNull()
   })
 })
+
+import { previewKey, savedPreview, type PreviewBinding } from './saved-preview'
+
+describe('Сохранённая проба для конкретной пары', () => {
+  const fixture = () => {
+    const db = new Map<string,string>()
+    const store = {getItem:(k:string)=>db.get(k)??null,setItem:(k:string,v:string)=>{db.set(k,v)}}
+    const binding: PreviewBinding = {
+      address:{ owner:'listener', context:'pl:7', refs:['local:A','local:B'], indices:[0,1], entries:[10,11] },
+      current:()=>true,
+      read:async ref=>new TextEncoder().encode(ref).buffer,
+    }
+    const signal = new AbortController().signal
+    const draft = {start:-1, end:28, swap:15.25}
+    return {db,store,binding,signal,draft}
+  }
+
+  it('после перезапуска остаются позиции, в файле нет ref и владельца',async()=>{
+    const {db,store,binding,signal,draft} = fixture()
+    await savedPreview(binding,pair(),signal,store,draft)
+    binding.address.entries = [100,101]
+    expect(await savedPreview(binding,pair(),signal,store)).toEqual(draft)
+    expect(JSON.stringify([...db])).not.toMatch(/listener|local:|pl:7/)
+  })
+
+  it('обратный порядок, другой повтор, профиль и плейлист не совпадают',async()=>{
+    const {binding:{address}} = fixture()
+    const key = await previewKey(address)
+    for (const change of [{owner:'other'}, {context:'pl:8'}, {refs:['local:B','local:A'] as [string,string]},
+      {indices:[2,3] as [number,number]}]) expect(await previewKey({...address,...change})).not.toBe(key)
+  })
+
+  it('заменённый файл, смена входа и повреждённые границы не применяются',async()=>{
+    const {db,store,binding,signal,draft} = fixture()
+    await savedPreview(binding,pair(),signal,store,draft)
+    const replaced = {...binding,read:async()=>new ArrayBuffer(20)}
+    expect(await savedPreview(replaced,pair(),signal,store)).toBeNull()
+    const changed = pair()
+    changed.plan.inMs++
+    expect(await savedPreview(binding,changed,signal,store)).toBeNull()
+    const key = await previewKey(binding.address)
+    store.setItem(key,JSON.stringify({...JSON.parse(db.get(key)!),end:0}))
+    expect(await savedPreview(binding,pair(),signal,store)).toBeNull()
+  })
+
+  it('пока читается B, смена очереди, аккаунта или закрытие отменяют запись',async()=>{
+    for (const lose of ['close','pair']) {
+      const {db,store,binding,draft} = fixture()
+      const ctrl = new AbortController()
+      binding.read = async ref => {
+        if (ref === 'local:B') {
+          if (lose === 'close') ctrl.abort()
+          else binding.current = () => false
+        }
+        return new ArrayBuffer(2)
+      }
+      await expect(savedPreview(binding,pair(),ctrl.signal,store,draft)).rejects.toBeDefined()
+      expect(db.size).toBe(0)
+    }
+  })
+})

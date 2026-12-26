@@ -33,4 +33,9 @@ export default {
   'Тональность «{track}»': 'Key of «{track}»',
   'Сдвиг тона второго трека': 'Pitch shift on the next track',
   '{n} пт': '{n} st',
+  'Сохранить пробу': 'Save preview',
+  'Открыть пробу': 'Load preview',
+  'Проба сохранена на этом устройстве.': 'Preview saved on this device.',
+  'Запись или переход изменились.': 'The recording or transition has changed.',
+  'Не удалось открыть пробу.': 'Couldn’t access the preview.',
 }

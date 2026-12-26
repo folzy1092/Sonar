@@ -33,4 +33,9 @@ export default {
   'Тональность «{track}»': 'Tonalidad de «{track}»',
   'Сдвиг тона второго трека': 'Cambio de tono de la segunda pista',
   '{n} пт': '{n} st',
+  'Сохранить пробу': 'Guardar prueba',
+  'Открыть пробу': 'Abrir prueba',
+  'Проба сохранена на этом устройстве.': 'Prueba guardada en este dispositivo.',
+  'Запись или переход изменились.': 'La grabación o la transición han cambiado.',
+  'Не удалось открыть пробу.': 'No se pudo acceder a la prueba.',
 }

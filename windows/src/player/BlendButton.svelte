@@ -16,7 +16,12 @@
   import { pop, scale, slide } from '../lib/motion'
   import { settings } from '../lib/settings.svelte'
   import { remoteFlags } from '../lib/remote-flags.svelte'
-  import { blendAnalysis } from './blend/analyze.svelte'
+  import { account } from '../lib/account.svelte'
+  import { api } from '../lib/api'
+  import { accountKeyOf } from './snapshot'
+  import { isRoomContext } from '../lib/rooms/room-context'
+  import type { PreviewBinding, PreviewAddress } from './blend/saved-preview'
+  import { blendAnalysis, localBytes } from './blend/analyze.svelte'
   import { ListeningSession } from './blend/listen.svelte'
   import { offline } from '../lib/offline.svelte'
   import { blendRatings } from './blend/ratings.svelte'
@@ -103,12 +108,27 @@
   let more = $state(false)
   const listen = new ListeningSession()
   const available = $derived(open && more && on ? player.blend.previewChoices() : [])
-  let draft = $state.raw<{ base: LaneChoice; choice: LaneChoice | null; invalid: boolean }>()
-  const editing = $derived(draft && draft.base === available[0] ? draft : undefined)
+  const address = $derived.by<PreviewAddress | null>(() => {
+    if (!available.length || !a || !b || isRoomContext(player.context)) return null
+    const owner = accountKeyOf(account)
+    const i = player.order[player.pos], j = player.order[player.pos+1]
+    if (!owner || !Number.isInteger(player.entryIds[i]) || !Number.isInteger(player.entryIds[j])) return null
+    return {owner, context:player.context, refs:[a.ref,b.ref], indices:[i,j], entries:[player.entryIds[i],player.entryIds[j]]}
+  })
+  function bindPair(snapshot: PreviewAddress | null, base: LaneChoice): PreviewBinding | undefined {
+    if (!snapshot) return
+    return {
+      address:snapshot,
+      current:() => address === snapshot && available[0] === base && !previewHint && player.blend.phase === 'planned',
+      read:async (ref,signal) => localBytes(ref,await api.blendSource(ref),signal),
+    }
+  }
+  let draft = $state.raw<{ address: PreviewAddress | null; base: LaneChoice; choice: LaneChoice | null; invalid: boolean }>()
+  const editing = $derived(draft && draft.address === address && draft.base === available[0] ? draft : undefined)
   const versions = $derived(editing?.choice ? [editing.base, editing.choice] : editing?.invalid ? [editing.base] : available)
   function changePreview(choice: LaneChoice | null, invalid: boolean) {
     listen.stop()
-    draft = choice || invalid ? {base: available[0], choice, invalid} : undefined
+    draft = choice || invalid ? {address, base: available[0], choice, invalid} : undefined
   }
   const previewHint = $derived.by(() => {
     if (!a || !b || ![a, b].every(track => track.ref.startsWith('local:') && track.available &&
@@ -121,6 +141,7 @@
   })
   $effect(() => {
     if (!open || !more || !on || previewHint || !versions.length) return
+    void address
     // Смена пары, закрытие меню, возобновление плеера или уход с экрана.
     return listen.stop
   })
@@ -338,8 +359,9 @@
                       ? t('Не удалось подготовить фрагменты. Проверь длину и доступность файлов.')
                       : listen.loading ? t('считается…') : t('12 с до перехода и 15 с после. Без коррекции высоты тона.'))}</p>
                     {#if !previewHint}
-                      {#key available[0]}
-                        <BlendLanes original={available[0]} playing={versions[listen.index]} onchange={changePreview} />
+                      {#key address ?? available[0]}
+                        <BlendLanes original={available[0]} playing={versions[listen.index]} onchange={changePreview}
+                          binding={bindPair(address,available[0])} />
                       {/key}
                       <div class="acts">
                         {#each versions as version, index (version.plan)}
