@@ -86,6 +86,21 @@ final class BlendAnalysisStoreTests: XCTestCase {
         invalid = sample(ref)
         invalid.bpm = .greatestFiniteMagnitude
         try reject(invalid)
+        invalid = sample(ref)
+        invalid.bars.pulse = [-1, 100]
+        try reject(invalid)
+        invalid.bars.accents = [0, 15]
+        XCTAssertTrue(BlendAnalysisFiles.write(invalid, in: dir))
+        XCTAssertEqual(BlendAnalysisFiles.read([ref], in: dir)[ref], invalid)
+        for pulse in [[-2, 100], [0, 101], [99]] {
+            invalid.bars.pulse = pulse
+            try reject(invalid)
+        }
+        invalid.bars.pulse = [0, 100]
+        for accents in [[0, 16], [-1, 1], [1]] {
+            invalid.bars.accents = accents
+            try reject(invalid)
+        }
         var obj = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
         obj["version"] = 2
         var bars = try XCTUnwrap(obj["bars"] as? [String: Any])

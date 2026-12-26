@@ -111,7 +111,10 @@ extension BlendPlanner {
         // где A замолкает на самом деле: у «Эха» сухой A ещё гаснет полтакта после «раз»
         let silentMs = barTime(a, anchor) + (kind == .echo ? echoDryFadeBars * barMs(a) : 0)
         if silentMs > a.durationMs - endSafeMs { return nil }
-        let sync = kind == .echo ? false : p.syncOk
+        let syncOk = p.syncOk && BlendPulse.localSync(a.bars, b.bars, out: outBar, entry: entry,
+                                                     bars: shape.bars, ratio: p.beatRatio)
+        if !syncOk, p.opts.type == .auto, kind == .bass || kind == .drop { return nil }
+        let sync = kind != .echo && syncOk
         let nA = a.bars.energy.count
         let overlapB = max(1, Int(BlendMath.jsRound(Double(shape.bars) * p.beatRatio)))
         let energyA = mean(a.bars.energy, anchor - edgeBars, anchor)
@@ -141,7 +144,7 @@ extension BlendPlanner {
             : endScore(p.phrasesA, nBars: nA, anchor)
         let lowGap = abs(mean(a.bars.low, outBar, anchor) - mean(b.bars.low, entry, entry + overlapB))
         let facts = Facts(
-            syncOk: p.syncOk,
+            syncOk: syncOk,
             clash: p.keySync.clash,
             calm: energyA < calm && energyB < calm,
             loud: energyA > loud,
@@ -152,7 +155,7 @@ extension BlendPlanner {
         )
         let rating = BlendMath.clamp(p.opts.ratings[kind] ?? 0, -1, 1)
         var parts: [ScorePart: Double] = [
-            .tempo: p.tempoScore,
+            .tempo: p.syncOk && !syncOk ? 0 : p.tempoScore,
             .key: key.term,
             .energy: 1 - abs(energyA - energyB),
             .phrases: (phraseA + inPhrase) / 2,

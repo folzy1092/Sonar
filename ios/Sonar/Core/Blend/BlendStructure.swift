@@ -66,9 +66,11 @@ enum BlendStructure {
             onsets.append(sums.onsets / n)
             chroma.append(c)
         }
+        let kicks = BlendGroove.kickMasks(f, starts: starts, barMs: barMs)
+        let rhythm = BlendPulse.localPulse(f, starts: starts, barMs: barMs, kicks: kicks)
         let bars = BlendBars(
             energy: normalized(energy), low: normalized(low), mid: normalized(mid), onsets: normalized(onsets),
-            kicks: BlendGroove.kickMasks(f, starts: starts, barMs: barMs)
+            kicks: kicks, pulse: rhythm.pulse, accents: rhythm.accents
         )
         return (bars, chroma)
     }
