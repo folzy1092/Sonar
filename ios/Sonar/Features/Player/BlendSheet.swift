@@ -317,14 +317,14 @@ struct BlendSheet: View {
 
     private var partyButton: some View {
         let active = party.isActive
-        let enabled = active || engine.tracks.count >= 2
+        let enabled = active || (!engine.inRoom && !RemoteControl.shared.isActive && engine.order.count >= 2)
         return Button {
             withAnimation(Motion.spring) {
                 if active {
                     party.end()
                 } else {
                     let name = engine.contextTitle.isEmpty ? t("Очередь") : engine.contextTitle
-                    party.start(engine.tracks, name: name)
+                    party.start(engine.order.map { engine.tracks[$0] }, name: name)
                 }
             }
         } label: {

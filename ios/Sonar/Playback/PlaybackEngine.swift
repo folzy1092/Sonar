@@ -1625,6 +1625,7 @@ final class PlaybackEngine {
         guard !playbackBlocked else { return false }
         let context = RoomContext.of(id)
         if !inRoom {
+            BlendPartyStore.shared.enteringRoom()
             roomReturn = RoomQueueReturn(account: snapAccount, roomID: id,
                 snapshot: isRecapQueue ? recapBefore : currentSnapshot(),
                 tempo: isRecapQueue ? nil : .init(fixed: scopedTempoTarget, manual: hasTrackSound ? nil : rate))
@@ -1650,6 +1651,7 @@ final class PlaybackEngine {
         dropQueueInMemory()
         // Тот же путь, что при холодном запуске. Возвращаем позицию без автозапуска.
         if let saved { apply(saved.snapshot, mode: .queue, roomTempo: saved.tempo) }
+        BlendPartyStore.shared.returnedFromRoom()
         nowPlaying.update()
     }
 
@@ -1892,11 +1894,17 @@ final class PlaybackEngine {
     /// «Следующим» / «В очередь».
     func enqueue(_ track: Track, next: Bool) {
         if RemoteControl.shared.forwardEnqueue(track, next: next) { return }
+        if let offset = BlendPartyStore.shared.automaticOffset(for: track.ref) {
+            // Отдать уже зарезервированное вхождение человеку без перезагрузки играющей B.
+            moveUpcoming(offset, toEnd: !next)
+            return
+        }
         touch()
         tempoQueueRevision &+= 1
+        let protect = next && protectingPartyNext
         tracks.append(track)
-        order = QueueMath.enqueue(order: order, pos: pos, newIndex: tracks.count - 1, next: next)
-        if next { dropPreload() }
+        order = QueueMath.enqueue(order: order, pos: protect ? pos + 1 : pos, newIndex: tracks.count - 1, next: next)
+        if next && !protect { dropPreload() }
         if order.count == 1 {
             pos = 0
             load(autoplay: true)
@@ -1904,24 +1912,51 @@ final class PlaybackEngine {
         saveSnapshot(force: true)
     }
 
+    /// Пока B уже готовится или звучит, новые заявки идут сразу после неё.
+    var protectingPartyNext: Bool {
+        BlendPartyStore.shared.isActive && order.indices.contains(pos + 1) &&
+            (blend.phase == .prerolling || blend.phase == .running)
+    }
+
+    /// Автоматический слот заменяем одним изменением порядка. Удаление человеком
+    /// идёт отдельно, иначе поздняя карта необратимо исключала бы прежний вариант.
+    func setPartyNext(_ track: Track, replacing index: Int?) -> Int? {
+        guard BlendPartyStore.shared.isActive, !playbackBlocked, !RemoteControl.shared.isActive, current != nil,
+              !protectingPartyNext, order.dropFirst(pos + 1).first == index else { return nil }
+        var updated = order
+        let added = tracks.count
+        tracks.append(track)
+        if index != nil { updated[pos + 1] = added } else { updated.append(added) }
+        order = updated
+        saveSnapshot(force: true)
+        return added
+    }
+
     /// Убрать трек «Далее» (offset 0 — ближайший) — жест «Удалить» в очереди.
     func removeUpcoming(_ offset: Int) {
+        guard !(offset == 0 && protectingPartyNext) else { return }
         let next = QueueMath.removeUpcoming(order: order, pos: pos, offset: offset)
         guard next != order else { return }
+        let removed = order[pos + 1 + offset]
         touch()
         tempoQueueRevision &+= 1
-        dropPreload()
+        if !protectingPartyNext { dropPreload() }
         order = next
+        BlendPartyStore.shared.removed(removed)
         saveSnapshot(force: true)
     }
 
     /// Трек «Далее» — сразу следующим или в конец очереди (жесты в очереди).
     func moveUpcoming(_ offset: Int, toEnd: Bool) {
-        let next = QueueMath.moveUpcoming(order: order, pos: pos, offset: offset, toEnd: toEnd)
+        let upcoming = order.dropFirst(pos + 1)
+        guard offset >= 0, offset < upcoming.count else { return }
+        BlendPartyStore.shared.picked(order[pos + 1 + offset])
+        let hold = protectingPartyNext ? 1 : 0
+        let next = QueueMath.moveUpcoming(order: order, pos: pos + hold, offset: offset - hold, toEnd: toEnd)
         guard next != order else { return }
         touch()
         tempoQueueRevision &+= 1
-        dropPreload()
+        if hold == 0 { dropPreload() }
         order = next
         saveSnapshot(force: true)
     }
@@ -2880,7 +2915,8 @@ final class PlaybackEngine {
             topUpWalk(walk)
             return
         }
-        guard !isRecapQueue, scopedTempoTarget == nil, SettingsStore.shared.bool("general.similar_autoplay"), loopMode != .one, !autoplayLoading,
+        guard !isRecapQueue, !BlendPartyStore.shared.isActive, scopedTempoTarget == nil,
+              SettingsStore.shared.bool("general.similar_autoplay"), loopMode != .one, !autoplayLoading,
               order.count - pos - 1 < Autoplay.left else { return }
         let key = "\(queueId):\(order.count)"
         guard key != deadQueue else { return }
