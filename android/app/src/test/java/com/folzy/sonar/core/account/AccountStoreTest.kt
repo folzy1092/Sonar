@@ -1,9 +1,18 @@
 package com.folzy.sonar.core.account
 
+import com.folzy.sonar.core.importer.FakeImportBackend
+import com.folzy.sonar.core.importer.ImportBackend
+import com.folzy.sonar.core.importer.PlaylistImport
+import com.folzy.sonar.core.model.ServicePlaylist
 import com.folzy.sonar.core.net.OfflineFlag
+import com.folzy.sonar.core.providers.PlaylistContents
 import com.folzy.sonar.core.onboarding.OnboardingHooks
 import com.folzy.sonar.core.share.SettingsProfileInbox
 import com.folzy.sonar.core.storage.InMemorySecretStore
+import com.folzy.sonar.core.storage.PlaylistStore
+import java.nio.file.Files
+import java.util.concurrent.Executor
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -183,6 +192,53 @@ class AccountStoreTest {
         val beforeRelogin = SettingsProfileInbox.begin()
         store.login("ann", "password")
         assertFalse(SettingsProfileInbox.current(beforeRelogin), "a new session for the same ID also invalidates")
+    }
+
+    @Test
+    fun serviceTransferChecksSessionAfterLastProviderResponseAndBeforeLocalCommit() = runBlocking {
+        val dir = Files.createTempDirectory("library-owner").toFile()
+        val file = dir.resolve("collections.json")
+        val library = PlaylistStore(file, writer = Executor { it.run() })
+        val item = ServicePlaylist("scpl:1", "Список", "Исполнитель")
+        val source = FakeImportBackend(playlists = mapOf(item.ref to listOf(FakeImportBackend.soundCloud(1))))
+        var response = userJson
+        dispatch { request ->
+            reply(200, if (request.url.encodedPath.endsWith("/me")) response else """{"session":"s","user":$response}""")
+        }
+        suspend fun transfer(afterRead: suspend () -> Unit) {
+            val owner = store.ownerGeneration.value
+            val backend = object : ImportBackend by source {
+                override suspend fun playlist(ref: String): PlaylistContents {
+                    val resolved = source.playlist(ref)
+                    afterRead()
+                    return resolved
+                }
+            }
+            PlaylistImport.transfer(item, backend, library) { edit -> store.withCurrentOwner(owner, edit) }
+        }
+        try {
+            assertFailsWith<CancellationException> { transfer { store.login("ann", "password") } }
+            assertFailsWith<CancellationException> {
+                transfer {
+                    response = userJson.replace("u1", "u2")
+                    store.login("second", "password")
+                }
+            }
+            assertFailsWith<CancellationException> {
+                transfer {
+                    response = userJson
+                    store.login("ann", "password")
+                    response = userJson.replace("u1", "u2")
+                    store.login("second", "password")
+                }
+            }
+            assertTrue(library.playlists.value.isEmpty())
+            assertFalse(file.exists())
+            transfer { store.refreshMe() }
+            assertEquals(item.ref, PlaylistStore(file).playlists.value.single().sourceRef)
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test

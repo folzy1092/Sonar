@@ -66,6 +66,68 @@ class SearchControllerTest {
     ) = SearchController(scope, backend, store, status)
 
     @Test
+    fun oldResponseCardAndHistoryCannotCrossSessionsOrReappearAfterRestart() = runTest {
+        val scope = TestScope(testScheduler)
+        val status = MutableStateFlow(both)
+        val accounts = mutableMapOf<String, MemoryStore>()
+        var generation = 0L
+        fun open(user: String?, backend: FakeBackend): SearchController {
+            val owner = ++generation
+            val store = accounts.getOrPut(SearchHistory.scope(user)) { MemoryStore() }
+            return SearchController(scope, backend, store, status, withOwner = { edit -> if (generation == owner) edit() })
+        }
+        val backend = FakeBackend()
+        val previous = open("a", backend)
+        previous.setQuery("heard", immediately = true)
+        scope.advanceUntilIdle()
+        val card = previous.state.value
+        var played = 0
+        previous.openResult(card) { played++ }
+        assertEquals(1, played)
+
+        val delayed = CompletableDeferred<Unit>()
+        backend.gate = delayed
+        previous.setQuery("pending", immediately = true)
+        scope.runCurrent()
+        val next = open("b", FakeBackend())
+        next.setQuery("own", immediately = true)
+        next.submit()
+        scope.advanceUntilIdle()
+        previous.openResult(card) { played++ }
+        previous.submit()
+        previous.remember("late")
+        previous.cycleService()
+        delayed.complete(Unit)
+        scope.advanceUntilIdle()
+        assertEquals(1, played)
+        assertTrue(previous.state.value.tracks.isEmpty())
+        assertTrue(previous.state.value.more.artists.isEmpty())
+        assertEquals("own", next.state.value.tracks.single().title)
+        assertEquals(listOf("own"), open("b", FakeBackend()).state.value.history)
+        assertTrue(open(null, FakeBackend()).state.value.history.isEmpty())
+        val returned = open("a", FakeBackend())
+        previous.remember("old callback after sign-in")
+        assertEquals(listOf("heard"), returned.state.value.history)
+        assertEquals(listOf("heard"), accounts.getValue(SearchHistory.scope("a")).history)
+        assertNull(accounts.getValue(SearchHistory.scope("a")).source)
+    }
+
+    @Test
+    fun oldCardCannotStartPlaybackAfterTheAccountChangedBeforeRecomposition() = runTest {
+        var active = true
+        val scope = TestScope(testScheduler)
+        val store = MemoryStore()
+        val controller = SearchController(scope, FakeBackend(), store, MutableStateFlow(sc), withOwner = { if (active) it() })
+        controller.setQuery("shown", immediately = true)
+        scope.advanceUntilIdle()
+        val card = controller.state.value
+        assertEquals(SearchBody.Results, card.body)
+        active = false
+        controller.openResult(card) { error("stale action") }
+        assertTrue(store.history.isEmpty())
+    }
+
+    @Test
     fun `typing waits for the pause and searches once`() = runTest {
         val scope = TestScope(testScheduler)
         val backend = FakeBackend()

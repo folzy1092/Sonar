@@ -29,6 +29,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
+import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.nav.PageEnv
 import com.folzy.sonar.core.account.ApiClient
 import com.folzy.sonar.core.i18n.t
@@ -77,6 +78,7 @@ private class Notice(val text: String, val actions: List<Pair<String, () -> Unit
 @Composable
 fun SharedListScreen(
     code: String,
+    ownerGeneration: Long,
     store: PlaylistStore,
     api: ApiClient,
     currentRef: Flow<String?>,
@@ -98,7 +100,7 @@ fun SharedListScreen(
         SharedListNotice(opened, env, onRetry = { attempt++ })
         return
     }
-    SharedListContent(code, ready, store, api, currentRef, env, onPlay, onOpenPlaylist)
+    SharedListContent(code, ownerGeneration, ready, store, api, currentRef, env, onPlay, onOpenPlaylist)
 }
 
 /** Загрузка или причина, почему плейлиста нет: тексты — как `SharedListScreen.notice` iPhone. */
@@ -124,6 +126,7 @@ private fun SharedListNotice(opened: SharedOpened?, env: PageEnv, onRetry: () ->
 @Composable
 private fun SharedListContent(
     code: String,
+    ownerGeneration: Long,
     snapshot: SharedSnapshot,
     store: PlaylistStore,
     api: ApiClient,
@@ -151,7 +154,10 @@ private fun SharedListContent(
         val now = System.currentTimeMillis()
         if (now - lastSave < DOUBLE_TAP_MS) return
         lastSave = now
-        when (val saved = SharedListSave.save(store, snapshot, code, copyWord)) {
+        val saved = SonarApp.account.withCurrentOwner(ownerGeneration) {
+            SharedListSave.save(store, snapshot, code, copyWord)
+        }
+        when (saved) {
             null -> Unit
             is SharedSaved.Created -> {
                 showCreated(saved)
@@ -161,7 +167,11 @@ private fun SharedListContent(
                 alreadyText,
                 listOf(
                     openLabel to { notice = null; onOpenPlaylist(saved.id, saved.name) },
-                    extraLabel to { SharedListSave.extraCopy(store, snapshot, copyWord)?.let(::showCreated) },
+                    extraLabel to {
+                        SonarApp.account.withCurrentOwner(ownerGeneration) {
+                            SharedListSave.extraCopy(store, snapshot, copyWord)
+                        }?.let(::showCreated)
+                    },
                 ),
             )
         }

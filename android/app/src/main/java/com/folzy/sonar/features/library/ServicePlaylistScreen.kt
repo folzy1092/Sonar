@@ -22,6 +22,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
+import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.nav.PageEnv
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
@@ -101,7 +102,7 @@ fun ServicePlaylistScreen(
             actions = {
                 DownloadAllButton(tracks)
                 if (loaded != null && !offline && ServicePlaylistLogic.canSave(tracks.size)) {
-                    SaveToMineButton(store, ref, shownTitle, tracks, onOpenPlaylist, onSaved = { saved = it })
+                    SaveToMineButton(store, model.ownerGeneration, ref, shownTitle, tracks, onOpenPlaylist, onSaved = { saved = it })
                 }
             },
         )
@@ -168,6 +169,7 @@ private fun ServiceArt(contents: PlaylistContents?) {
 @Composable
 private fun SaveToMineButton(
     store: PlaylistStore,
+    ownerGeneration: Long,
     ref: String,
     title: String,
     tracks: List<Track>,
@@ -183,8 +185,10 @@ private fun SaveToMineButton(
 
     // sourceRef — только у первой копии: она помнит, что плейлист уже в Sonar; «Ещё копия» — простой плейлист без источника
     fun copy(sourceRef: String?) {
-        val name = PlaylistCopy.copyName(title, store.playlists.value.map { it.name }, copyWord)
-        store.create(name, tracks, sourceRef)?.let { onSaved(SavedPlaylist(it, name)) }
+        SonarApp.account.withCurrentOwner(ownerGeneration) {
+            val name = PlaylistCopy.copyName(title, store.playlists.value.map { it.name }, copyWord)
+            store.create(name, tracks, sourceRef)?.let { SavedPlaylist(it, name) }
+        }?.let(onSaved)
     }
 
     fun onTap() {

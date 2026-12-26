@@ -86,6 +86,8 @@ data class SearchState(
 object SearchHistory {
     const val LIMIT = 20
 
+    internal fun scope(id: String?): String = id?.let { "account.$it" } ?: "guest"
+
     fun remember(history: List<String>, text: String): List<String> {
         val item = text.trim()
         if (item.isEmpty() || ServiceLink.looksLikeLink(item)) return history

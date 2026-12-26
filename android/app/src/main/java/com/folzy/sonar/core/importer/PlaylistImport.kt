@@ -20,6 +20,8 @@ import com.folzy.sonar.core.providers.playlist
 import com.folzy.sonar.core.storage.PlaylistStore
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -337,9 +339,17 @@ object PlaylistImport {
      * «Перенести» у плейлиста сервиса в Медиатеке (`ServicePlaylistsBlock.transfer` на iPhone): треки как есть, без поиска
      * пар. Пустой плейлист — ошибка «Плейлист пуст».
      */
-    suspend fun transfer(playlist: ServicePlaylist, backend: ImportBackend, store: PlaylistStore): ImportSaved {
+    suspend fun transfer(
+        playlist: ServicePlaylist, backend: ImportBackend, store: PlaylistStore,
+        commit: (() -> ImportSaved) -> ImportSaved?,
+    ): ImportSaved {
         val tracks = backend.playlist(playlist.ref).tracks
-        return save(store, playlist.ref, playlist.title, tracks) ?: throw ServiceError(EMPTY_PLAYLIST)
+        coroutineContext.ensureActive()
+        // Ответ провайдера уже получен. Владелец проверяется под блокировкой аккаунта
+        // на всё создание списка. Смена сеанса — отмена, а не ошибка пустого плейлиста.
+        return commit {
+            save(store, playlist.ref, playlist.title, tracks) ?: throw ServiceError(EMPTY_PLAYLIST)
+        } ?: throw CancellationException("Import superseded")
     }
 
     // endregion

@@ -104,6 +104,21 @@ class ImportDraftTest {
         }
     }
 
+    @Test fun accountChangeDoesNotRecycleOpenServicePageOrCancelItsReplacement() = runTest {
+        var owner = 1L
+        val source = FakeImportBackend(playlists = mapOf("scpl:a" to listOf(FakeImportBackend.soundCloud(1))))
+        val cache = ServiceListsCache(this, source, currentOwner = { owner }) { ServicePlaylistSnapshot() }
+        val old = cache.page(3, "scpl:a")
+        advanceUntilIdle()
+        owner++
+        val current = cache.page(3, "scpl:a")
+        cache.releaseOwner(1L)
+        advanceUntilIdle()
+        assertNotSame(old, current)
+        assertSame(current, cache.page(3, "scpl:a"))
+        assertEquals(owner, current.ownerGeneration)
+    }
+
     @Test fun closingAnUnrelatedServicePageStillCancelsItsOwnLoad() = runTest {
         val pageCancelled = CompletableDeferred<Unit>()
         val source = FakeImportBackend(playlists = mapOf("scpl:draft" to listOf(FakeImportBackend.soundCloud(3))))

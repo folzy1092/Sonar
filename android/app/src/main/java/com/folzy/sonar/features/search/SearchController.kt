@@ -12,6 +12,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,6 +48,8 @@ class SearchController(
     private val store: SearchStore,
     status: StateFlow<MusicCore.Status>,
     private val debounceMs: Long = DEBOUNCE_MS,
+    /** Не держим блокировку аккаунта над запросом. Под ней только публикация и нажатия. */
+    private val withOwner: (() -> Unit) -> Unit = { it() },
 ) {
     private val mutable = MutableStateFlow(SearchState(history = store.history))
     val state: StateFlow<SearchState> = mutable.asStateFlow()
@@ -63,45 +66,51 @@ class SearchController(
     fun suggestion(typed: String): Autocomplete.Suggestion? =
         Autocomplete.suggest(Autocomplete.candidates(emptyList(), mutable.value.history, emptyList()), typed)
 
-    fun setQuery(text: String, immediately: Boolean = false) {
-        if (text == mutable.value.query) return
+    fun setQuery(text: String, immediately: Boolean = false) = withOwner {
+        if (text == mutable.value.query) return@withOwner
         mutable.update { it.copy(query = text) }
         search(immediately)
     }
 
     /** Enter в поле: запомнить запрос и искать сразу. */
-    fun submit() {
+    fun submit() = withOwner {
         remember(mutable.value.query)
         search(immediately = true)
     }
 
     /** Принять подсказку: в поле кандидат целиком, искать сразу. */
-    fun accept(suggestion: Autocomplete.Suggestion) {
+    fun accept(suggestion: Autocomplete.Suggestion) = withOwner {
         mutable.update { it.copy(query = suggestion.full) }
         search(immediately = true)
     }
 
-    fun setKind(kind: SearchKind) {
-        if (kind == mutable.value.kind) return
+    fun setKind(kind: SearchKind) = withOwner {
+        if (kind == mutable.value.kind) return@withOwner
         mutable.update { it.copy(kind = kind) }
         search(immediately = true)
     }
 
     /** Кнопка сервиса: следующий подключённый по кругу. */
-    fun cycleService() {
+    fun cycleService() = withOwner {
         val next = SearchSources.next(mutable.value.service, currentStatus)
         chooseService(next)
     }
 
     /** Открыли результат (исполнитель, альбом) или нажали на трек — запрос стоит запомнить. */
-    fun remember(text: String) {
+    fun openResult(shown: SearchState, action: () -> Unit) = withOwner {
+        if (shown !== mutable.value || shown.body != SearchBody.Results) return@withOwner
+        saveHistory(SearchHistory.remember(shown.history, shown.query))
+        action()
+    }
+
+    fun remember(text: String) = withOwner {
         val list = SearchHistory.remember(mutable.value.history, text)
         saveHistory(list)
     }
 
-    fun forget(item: String) = saveHistory(SearchHistory.forget(mutable.value.history, item))
+    fun forget(item: String) = withOwner { saveHistory(SearchHistory.forget(mutable.value.history, item)) }
 
-    fun clearHistory() = saveHistory(emptyList())
+    fun clearHistory() = withOwner { saveHistory(emptyList()) }
 
     // region Внутри
 
@@ -118,7 +127,7 @@ class SearchController(
         search(immediately = true)
     }
 
-    private fun applyStatus(status: MusicCore.Status, search: Boolean) {
+    private fun applyStatus(status: MusicCore.Status, search: Boolean) = withOwner {
         currentStatus = status
         val picked = SearchSources.pick(store.source, status)
         val was = mutable.value
@@ -137,21 +146,30 @@ class SearchController(
         }
         val service = s.service
         val wantsMore = s.kind != SearchKind.Tracks
+        mutable.update { it.copy(tracks = emptyList(), more = SearchResults(), loading = true, error = null) }
         job = scope.launch {
             if (!immediately) delay(debounceMs)
-            mutable.update { it.copy(loading = true, error = null) }
+            var active = false
+            withOwner { active = true }
+            if (!active) return@launch
             try {
                 val (list, rest) = coroutineScope {
                     val found = async { backend.tracks(text, service) }
                     val extra = async { if (wantsMore) moreOrNull(text, service) else null }
                     found.await() to extra.await()
                 }
-                mutable.update { it.copy(tracks = list.distinctBy { t -> t.ref }, more = rest.orEmpty(), loading = false, error = null) }
+                ensureActive()
+                withOwner {
+                    mutable.update { it.copy(tracks = list.distinctBy { t -> t.ref }, more = rest.orEmpty(), loading = false, error = null) }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                val message = ServiceErrorText.text(error, service, ServiceErrorText.Subject.List)
-                mutable.update { it.copy(tracks = emptyList(), more = SearchResults(), loading = false, error = message) }
+                ensureActive()
+                withOwner {
+                    val message = ServiceErrorText.text(error, service, ServiceErrorText.Subject.List)
+                    mutable.update { it.copy(tracks = emptyList(), more = SearchResults(), loading = false, error = message) }
+                }
             }
         }
     }

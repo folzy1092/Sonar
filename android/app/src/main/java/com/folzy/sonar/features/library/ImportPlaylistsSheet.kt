@@ -35,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
+import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.importer.ImportBackend
 import com.folzy.sonar.core.importer.PlaylistImport
@@ -66,6 +67,7 @@ private val ButtonHeight = 34.dp
 @Composable
 fun ImportPlaylistsSheet(
     playlists: List<ServicePlaylist>,
+    ownerGeneration: Long,
     store: PlaylistStore,
     backend: ImportBackend,
     onConnect: (ServiceID) -> Unit,
@@ -83,7 +85,9 @@ fun ImportPlaylistsSheet(
         failed = failed - playlist.ref
         scope.launch {
             try {
-                PlaylistImport.transfer(playlist, backend, store)
+                PlaylistImport.transfer(playlist, backend, store) { edit ->
+                    SonarApp.account.withCurrentOwner(ownerGeneration, edit)
+                }
                 done = done + playlist.ref
             } catch (cancelled: CancellationException) {
                 throw cancelled

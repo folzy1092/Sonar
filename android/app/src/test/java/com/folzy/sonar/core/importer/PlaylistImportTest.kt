@@ -360,7 +360,7 @@ class PlaylistImportTest {
         val store = store()
         val backend = FakeImportBackend(playlists = mapOf(ymPlaylist to listOf(yandex(1), soundCloud(2))))
 
-        val saved = PlaylistImport.transfer(ServicePlaylist(ymPlaylist, "Дорога", "Ян"), backend, store)
+        val saved = PlaylistImport.transfer(ServicePlaylist(ymPlaylist, "Дорога", "Ян"), backend, store) { it() }
 
         assertIs<ImportSaved.Created>(saved)
         assertEquals(listOf("ym:1", "sc:2"), store.playlist(saved.id)!!.tracks.map { it.ref })
@@ -374,7 +374,7 @@ class PlaylistImportTest {
         val backend = FakeImportBackend(playlists = mapOf(ymPlaylist to emptyList()))
 
         val error = assertFailsWith<ServiceError> {
-            PlaylistImport.transfer(ServicePlaylist(ymPlaylist, "Дорога", "Ян"), backend, store)
+            PlaylistImport.transfer(ServicePlaylist(ymPlaylist, "Дорога", "Ян"), backend, store) { it() }
         }
 
         assertEquals("Плейлист пуст", error.message)
@@ -385,9 +385,9 @@ class PlaylistImportTest {
     fun transferTwiceMakesTwoPlaylists() = runBlocking {
         val store = store()
         val list = ServicePlaylist(ymPlaylist, "Дорога", "Ян")
-        val first = PlaylistImport.transfer(list, FakeImportBackend(playlists = mapOf(ymPlaylist to listOf(yandex(1)))), store)
+        val first = PlaylistImport.transfer(list, FakeImportBackend(playlists = mapOf(ymPlaylist to listOf(yandex(1)))), store) { it() }
 
-        val second = PlaylistImport.transfer(list, FakeImportBackend(playlists = mapOf(ymPlaylist to listOf(yandex(1), yandex(2)))), store)
+        val second = PlaylistImport.transfer(list, FakeImportBackend(playlists = mapOf(ymPlaylist to listOf(yandex(1), yandex(2)))), store) { it() }
 
         assertNotEquals(first.id, second.id)
         assertEquals(2, store.playlists.value.size)

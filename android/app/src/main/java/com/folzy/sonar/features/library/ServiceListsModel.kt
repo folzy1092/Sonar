@@ -87,7 +87,7 @@ class ServicePlaylistsModel(
 }
 
 /** Страница плейлиста сервиса: треки читаются один раз на открытый экран. */
-class ServicePlaylistModel(scope: CoroutineScope, backend: ImportBackend, ref: String) {
+class ServicePlaylistModel(scope: CoroutineScope, backend: ImportBackend, ref: String, val ownerGeneration: Long) {
     val page = PageLoader<PlaylistContents>(scope, { ServiceErrorText.text(it, Service.fromRef(ref), ServiceErrorText.Subject.List) }) {
         backend.playlist(ref)
     }
@@ -149,7 +149,12 @@ class ServiceListsCache(
     private var draftOwner: Long? = null
     private var lastImportEntry: Int? = null
 
-    fun page(id: Int, ref: String): ServicePlaylistModel = pages.getOrPut(id) { ServicePlaylistModel(scope, backend, ref) }
+    fun page(id: Int, ref: String, owner: Long = currentOwner()): ServicePlaylistModel {
+        val previous = pages[id]
+        if (previous?.ownerGeneration == owner) return previous
+        previous?.cancel()
+        return ServicePlaylistModel(scope, backend, ref, owner).also { pages[id] = it }
+    }
 
     /** One bounded draft per account generation. Service playlist pages keep their independent stack lifetime. */
     fun import(id: Int): ImportSession {
@@ -167,6 +172,7 @@ class ServiceListsCache(
     }
 
     fun releaseOwner(owner: Long) {
+        pages.filterValues { it.ownerGeneration == owner }.keys.forEach { pages.remove(it)?.cancel() }
         if (owner != draftOwner) return
         draft?.retire()
         draft = null

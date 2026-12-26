@@ -286,12 +286,13 @@ private fun LazyListScope.body(
         SearchBody.Empty -> item(key = "empty") { NothingFound() }
         SearchBody.Results -> results(
             state, onPlay = { list, index ->
-                dismissKeyboard()
-                controller.remember(state.query)
-                onPlay(list, index)
+                controller.openResult(state) {
+                    dismissKeyboard()
+                    onPlay(list, index)
+                }
             },
-            onOpenArtist = { controller.remember(state.query); onOpenArtist(it) },
-            onOpenAlbum = { controller.remember(state.query); onOpenAlbum(it) },
+            onOpenArtist = { artist -> controller.openResult(state) { onOpenArtist(artist) } },
+            onOpenAlbum = { album -> controller.openResult(state) { onOpenAlbum(album) } },
         )
     }
 }
