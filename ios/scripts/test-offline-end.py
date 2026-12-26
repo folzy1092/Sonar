@@ -28,8 +28,8 @@ for name in names:
 failed=s.split('case .failed:',1)[1].split('                    default:',1)[0]
 methods.append('func emitFailure(_ item: Item) { guard currentItem === item else {return}\n'+failed+'\n}')
 # Run the queued AV time-control observer with controlled delivered vs live statuses.
-sink=s.split('timeControls.append(deck.publisher(', 1)[1].split('.sink { [weak self] status in', 1)[1].split('                })', 1)[0]
-methods.append('func emitControl(_ status: Control, slot index:Int=0) { let handler = { [weak self] in\n'+sink+'\n}; handler() }')
+sink=s.split('timeControls[index] = deck.publisher(', 1)[1].split('.sink { [weak self, weak deck] status in', 1)[1].split('\n            }', 1)[0]
+methods.append('func emitControl(_ status: Control, slot index:Int=0, sender:Deck?=nil) { let deck = sender ?? player; let handler = { [weak self, weak deck] in\n'+sink+'\n}; handler() }')
 for fn in ['    private func rememberPrimaryAtHandoff()', '    private func newLoadIntent(', '    private func finishOfflineStop()', '    private func parkLateNaturalEnd()', '    private func resumeParkedNaturalEnd()']:
     if fn in s:
        start=s.index(fn); end=s.index('\n    }',start)+6; methods.append(s[start:end])
@@ -95,7 +95,6 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  var rendered:Int?
  func resumeRender(){};func pauseRender(){};func checkRenderInventory(){}
  func revokeRenderAccess(){pause();rendered=nil}
-    func closeStagedRetire() {} // this fixture has no experimental retired deck
  var order=[0,1,2],tracks=[Track(ref:"A"),Track(ref:"B"),Track(ref:"C")],pos=0,loadToken=0,active=0
  var current:Track?{tracks[order[pos]]};let player=Deck();var decks:[Deck]{[player]};var currentItem:Item?;let blend=Blend()
  var legacySelection:PlaybackLegacyOwnership.Selection?{current.map{.init(generation:loadToken,slot:active,queue:0,trackIndex:order[pos],ref:$0.ref)}}
@@ -189,6 +188,8 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
      test("live playing update still publishes the new active state", e.isPlaying && !e.queueEnded && e.nowPlaying.calls==1) }
    do { let e=Engine();e.emitControl(.paused)
      test("delayed pause cannot save a snapshot of the playing primary", e.isPlaying && e.snapshotCount==0 && e.nowPlaying.calls==0) }
+   do { let e=Engine();e.player.timeControlStatus = .paused;e.emitControl(.paused,sender:Deck())
+     test("an old player from the same slot cannot publish even a matching pause", e.isPlaying && e.snapshotCount==0 && e.nowPlaying.calls==0) }
    do { let e=Engine();e.player.timeControlStatus = .paused;e.emitControl(.paused,slot:1)
      test("an inactive slot cannot publish state", e.isPlaying && e.nowPlaying.calls==0) }
    do { let e=Engine();e.player.timeControlStatus = .paused;e.emitControl(.paused)

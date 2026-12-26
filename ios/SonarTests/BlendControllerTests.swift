@@ -554,6 +554,26 @@ final class BlendControllerTests: XCTestCase {
         XCTAssertEqual(s.ctl.phase, .idle)
     }
 
+    func testFilter100To71AtUnityKeepsBRunningAfterRetirement() throws {
+        let rig = Rig(.init(type: .filter, timing: .cutLimit, lengthSec: 9.6, bpmA: 100, bpmB: 71))
+        try rig.toPreroll()
+        let plan = try XCTUnwrap(rig.ctl.current).plan
+        XCTAssertEqual(plan.kind, .filter)
+        XCTAssertEqual(plan.bars, 4)
+        XCTAssertFalse(plan.sync)
+        try rig.until { !rig.promoted.isEmpty }
+        let b = try XCTUnwrap(rig.deckB)
+        XCTAssertTrue(rig.promoted.first?.deck === b)
+        let atHandoff = b.currentTime
+        rig.advance(23.15)
+        XCTAssertEqual(rig.released.filter { $0 === rig.deckA }.count, 1)
+        XCTAssertTrue(rig.deckA.isPaused)
+        XCTAssertFalse(b.isPaused)
+        XCTAssertEqual(b.rate, 1)
+        XCTAssertEqual(b.gain, 1, accuracy: 1e-6)
+        XCTAssertEqual(b.currentTime - atHandoff, 23.15, accuracy: 0.1)
+    }
+
     func testFullRunSilentBPromoteWithoutLoadThenRest() throws {
         let s = Rig()
         try s.toPreroll()

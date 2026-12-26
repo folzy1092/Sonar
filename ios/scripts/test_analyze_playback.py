@@ -60,6 +60,16 @@ class PlaybackAnalysis(unittest.TestCase):
         self.assertEqual(f['localization'],'nonquiet_output_seen_at_tap_device_unobservable')
         self.assertEqual(f['physical_output'],'not_measured')
 
+    def test_2118_a2dp_stereo_at_unity_is_not_an_acoustic_probe(self):
+        def event(fields):
+            return play('output.flight', 'phase=6 marker=1 '+fields, op=6, gen=4, t=23135)
+        op = report(event('captureMs=23135 path=0 slot=0 serial=4 epoch=8 route=a2dp channels=2 '
+                          'sampleRate=48000 systemVolumeMilli=450 interrupted=0 rateMilli=1000 muted=0 '
+                          'hold=0 duck=0 ramp=0 fenceAgeMs=23135 seekPending=0'),
+                    event('fromMs=-1000 toMs=0 bins=10 valid=12 signal=12 drops=0 otherGraph=0'))['playback_ops'][0]
+        self.assertEqual(op['flights'][0]['localization'], 'nonquiet_output_seen_at_tap_device_unobservable')
+        self.assertEqual(op['flights'][0]['physical_output'], 'not_measured')
+
     def test_missing_dropped_preseek_and_retiring_never_become_audible(self):
         for record in ['fromMs=-1000 toMs=0 bins=0', 'fromMs=-1000 toMs=0 bins=4 invalid=2 drops=3 otherGraph=0',
                        'fromMs=-2000 toMs=-1000 bins=5 atten=3 drops=0 otherGraph=0']:

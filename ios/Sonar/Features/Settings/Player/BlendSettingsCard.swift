@@ -12,7 +12,6 @@ struct BlendSettingsCard: View {
     @Environment(PlaybackEngine.self) private var engine
     @State private var picker: Pick?
     @AppStorage(SingleOutputLabLaunch.requestKey) private var labRequested = false
-    @AppStorage("diag.legacyDeckRetire") private var legacyRetire = false
 
     private var isDev: Bool {
         SonarDeep.amDev
@@ -46,10 +45,6 @@ struct BlendSettingsCard: View {
                                 subtitle: t("Карточка у плеера: анализ треков, план перехода и его фазы. Только для Dev"),
                                 isOn: Binding(get: { settings.bool("audio.blend_debug") },
                                               set: { settings.set("audio.blend_debug", $0) }))
-                PlayerRowDivider()
-                PlayerToggleRow(icon: .sliders, title: t("Прежнее освобождение деки"),
-                                subtitle: t("Следующий локальный переход использует прежнее освобождение деки для сравнения. Только Dev."),
-                                isOn: $legacyRetire)
                 PlayerRowDivider()
                 PlayerToggleRow(icon: .wave, title: t("Тест единого аудиовыхода"),
                                 subtitle: t("Закрой и снова открой Sonar. Один запуск теста двух скачанных треков, без обычного плеера."),

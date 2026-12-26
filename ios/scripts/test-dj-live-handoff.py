@@ -32,13 +32,13 @@ final class Player {
  func items()->[Item] {currentItem.map{[$0]} ?? []}
 }
 protocol BlendDeckControl: AnyObject {}
-final class BlendPlayerDeck: BlendDeckControl {
+@MainActor final class BlendPlayerDeck: BlendDeckControl {
  let item=Item(),player:Player,dsp=1;var hls=false,baseGain=1.0,hlsGain=1.0,rate=1.0
  init(_ p:Player){player=p;p.currentItem=item}
 }
 struct Track {let ref:String;var durationMs=101000}
 struct Via {enum Service:String {case other};var service:Service}
-struct Preloaded {var pos=1, ref="B";let item:Item;var onStandby=true,hls=false,forBlend=true,quality="",via:Via?}
+struct Preloaded {var pos=1, ref="B";let item:Item;var onStandby=true,hls=false,forBlend=true,quality="",via:Via?;var blendOwner:Int?=1}
 enum Lane {case promoted};struct Trace {let id=2}
 struct Intent {var autoplay=true;static let play=Intent()}
 struct Blend {var traceId="t";var done:Int?}
@@ -47,9 +47,8 @@ struct Journal {static let shared=Self();func trace(_ t:Trace,_ label:String,_ f
 enum BlendClock {static func now()->Double{0}}
 enum Flight {case attached}
 struct NowPlaying {func update(artworkFor:Track){};func update(){}}
-struct PlayerRateDeck {init(player:Player,item:Item,dsp:Int?){}}
+struct PlayerRateDeck {init(player:Player,item:Item,dsp:Int?,ownsSelection:@escaping @MainActor ()->Bool){}}
 struct BlendRateReturn {
- var isDucked=false
  // INSERT_HOLD_POLICY
  func promoted(_ deck:PlayerRateDeck,heard:Float){};func transitionEnded(){};func transitionStarting(){}
 }
@@ -69,6 +68,7 @@ struct Fades {static func crossOut(_ v:Double)->Double{1-v}}
  final class Gain {func store(_ v:Float,ordering:Order){};enum Order{case releasing}}
  final class Render {var preservesPitch=true;let gain=Gain();var voice:Render{self}}
  var rendered:Render?
+ var legacySelection:Int?=1
  let decks=[Player(),Player()];var active:Int
  var player:Player {decks[active]};var standby:Player {decks[1-active]}
  let a:BlendPlayerDeck,b:BlendPlayerDeck;var currentItem:Item?, preloaded:Preloaded?;var preloadStatus:Int?
@@ -77,7 +77,8 @@ struct Fades {static func crossOut(_ v:Double)->Double{1-v}}
  var currentTrace:Trace?;var flightOldItem:Item?,flightNextItem:Item?,flightOldOp=0,flightOldHLS=false,isHLS=false
  var loadIntent=Intent.play,blend=Blend(),rateReturn=BlendRateReturn(),nowPlaying=NowPlaying()
  var blendHold=true,userRateInHold=false,blendPromoted=false,isPlaying=true, listenedMs=0.0
- var stagedPair:(Item,Item,Int)?;func closeStagedRetire(){} // optional developer experiment stays off
+ var sessionActivation=(interrupted:false,id:1),holdsOfflineStop=false
+ func blendOwner(at target:Int)->Int?{1}
  func rememberPrimaryAtHandoff(){} // interruption ownership has a separate offline-end harness
  var pos=0,loadToken=0,retried=true,safeRetried=true,brokenTried=true,position=99.0,quality=""
  var endCap:Double?,endCapHit=false,duration=10.0,flightStarted:(Int,Double,Int)?

@@ -10,14 +10,12 @@ import Foundation
 // без настроек — 1×. Коэффициент сведения живёт здесь (`temporary`) только от передачи дека до возврата и никуда не
 // пишется (ни в `rate` плеера, ни в звук трека, ни в синк, ни в `rateA` следующего плана).
 //
-// Один возврат к цели спустя delaySec: устойчивый файл без искусственного приглушения, HLS и нестабильный
-// транспорт — с прежней защитой. Две записи 1.083→1.041→1.000 означали две перестройки на живом деке.
-// Однократный шаг может быть слышен при большой разнице темпа, но не повторяется. PCM не измеряет звук в динамике.
+// Одна команда транспорту. Наблюдения за PCM и HLS не управляют громкостью.
 // Менять в обоих местах (контракт «временный коэффициент не пишется в настройки, возврат к цели»): зеркала —
 // windows/src/player/blend-rate-return.test.ts (ПК), android/app/src/main/java/com/folzy/sonar/playback/BlendRateReturn.kt
 // (Android), docs/BLEND.md §6.3.
 
-/// Слышимый дек глазами возврата скорости: только команды скорости и провала громкости.
+/// Слышимый дек глазами возврата скорости: только команды скорости.
 @MainActor
 protocol RateReturnDeck: AnyObject {
     /// Скорость, на которой дек сейчас идёт (играет — у плеера, на паузе — та, с которой он поедет).
@@ -33,9 +31,6 @@ protocol RateReturnDeck: AnyObject {
     func setRate(_ rate: Float)
     func softenReturn(from: Float, to: Float)
     func cancelSmoothing()
-    /// Провал громкости: true — в тишину (файл: в тапе за 10 мс; HLS: `player.volume` в ноль), false — обратно
-    /// (у HLS плавно).
-    func duck(_ down: Bool)
     /// Когда (часы `now`) тап последний раз отдал полный блок PCM (даже тишину); 0 — не отдавал.
     var lastPCMAt: Double { get }
     /// Callback cadence at the source tap, not an acoustic gap.
@@ -53,17 +48,11 @@ final class BlendRateReturn {
     /// Через сколько секунд после конца перехода (`hold(false)`) идёт шаг к цели: A уже затих и отпущен
     /// (`BlendController.aRestSec`), момент передачи дека не трогаем.
     static let delaySec = 2.0
-    private static let healthyPCMAge = 0.15
-    /// Сколько ждать после начала провала до записи скорости: провал (10 мс) должен успеть дойти до выхода.
-    static let duckLeadSec = 0.06
     /// Как часто смотреть, пошёл ли свежий PCM после записи.
     static let pollSec = 0.02
-    /// Дольше этого провал не держим, даже если тап молчит.
-    static let maxDuckSec = 0.6
-    /// HLS: звук считается пошедшим не раньше чем через столько после записи (плеер перестраивает рендер 160–490 мс).
+    static let pcmTimeout = 0.6
     static let hlsSettleSec = 0.3
-    /// HLS: потолок провала (перестройка и сама пауза у потока длиннее, чем у файла).
-    static let hlsMaxDuckSec = 1.2
+    static let hlsTimeout = 1.2
 
     enum Phase: Equatable {
         /// Возврата нет: дек идёт на цели.
@@ -72,8 +61,6 @@ final class BlendRateReturn {
         case held
         /// Переход кончился; ждем безопасного момента очередной записи.
         case waiting
-        /// Громкость уходит, сейчас будет запись.
-        case ducking
         /// Скорость записана: ждем подтверждение PCM / транспорта или ограничение времени.
         case writing
     }
@@ -99,9 +86,6 @@ final class BlendRateReturn {
     /// Поколение: любая новая команда (пауза, перемотка, ручная скорость, новый трек, новый переход) его меняет,
     /// и отложенные шаги прошлого возврата ничего не делают.
     private(set) var generation = 0
-    private var ducked = false
-    /// Провал громкости сейчас включён (от `duck(true)` до `finish`).
-    var isDucked: Bool { ducked }
     /// Признак свежего PCM после записи: блок новее записанного в момент записи скорости и не старше 0,25 с.
     private var gate = BlendRenderGate()
     private var wroteAt = 0.0
@@ -109,9 +93,6 @@ final class BlendRateReturn {
     private var from: Float = 1
     private var requested: Float = 1
     private var returnStartedAt = 0.0
-    // A previous slow rebuild indicates that the healthy-file fast path is not reliable this session.
-    private var directWasSlow = false
-
     /// `target` — цель на момент записи (скорость трека / сессии, «В темпе трека», комната): берётся заново на каждом шаге.
     init(now: @escaping @MainActor () -> Double,
          after: @escaping @MainActor (Double, @escaping @MainActor () -> Void) -> BlendTimer,
@@ -172,7 +153,7 @@ final class BlendRateReturn {
         onChange?()
     }
 
-    /// Переход отпустил деки: начать ограниченный возврат либо обычный защищенный шаг.
+    /// Переход отпустил деки: запланировать возврат.
     func transitionEnded() {
         guard phase == .held else { return }
         phase = .waiting
@@ -210,12 +191,6 @@ final class BlendRateReturn {
 
     // MARK: - шаги
 
-    private func freshFile(_ deck: any RateReturnDeck) -> Bool {
-        let pcm = deck.lastPCMAt
-        return deck.isCurrent && deck.isPlaying && deck.isSteady && deck.hasTap &&
-            pcm > 0 && (0 ... Self.healthyPCMAge).contains(now() - pcm)
-    }
-
     private func step() {
         guard let deck, deck.isCurrent else { return finish() }
         let goal = target()
@@ -225,22 +200,7 @@ final class BlendRateReturn {
             write(goal)
             return finish()
         }
-        // Evaluate freshness at the write, never during the preceding handoff. A healthy local
-        // file gets one target write; do not intentionally mute a valid output or split it into steps.
-        if !directWasSlow, freshFile(deck) {
-            beginMeasuredWrite(goal)
-            return
-        }
-        deck.duck(true)
-        ducked = true
-        phase = .ducking
-        schedule(Self.duckLeadSec) { [weak self] in
-            guard let self else { return }
-            guard self.deck?.isCurrent == true else { return self.finish() }
-            let goal = self.target()
-            guard goal.isFinite, goal > 0, let deck = self.deck, !Self.same(deck.playingRate, goal) else { return self.finish() }
-            self.beginMeasuredWrite(goal)
-        }
+        beginMeasuredWrite(goal)
     }
 
     private func beginMeasuredWrite(_ value: Float) {
@@ -249,7 +209,7 @@ final class BlendRateReturn {
         let owner = generation
         write(value)
         guard generation == owner else { return }
-        if !ducked, deck.isCurrent, deck.isPlaying {
+        if deck.isCurrent, deck.isPlaying {
             deck.softenReturn(from: from, to: value)
         }
         phase = .writing
@@ -274,29 +234,27 @@ final class BlendRateReturn {
         guard let deck, deck.isCurrent else { return finish() }
         let waited = now() - wroteAt
         let fresh = confirmed(deck, waited: waited)
-        let limit = deck.hasTap ? Self.maxDuckSec : Self.hlsMaxDuckSec
+        let limit = deck.hasTap ? Self.pcmTimeout : Self.hlsTimeout
         guard fresh || waited >= limit - 1e-9 || !deck.isPlaying else {
             schedule(Self.pollSec) { [weak self] in self?.poll() }
             return
         }
-        let slow = !fresh || waited > Self.healthyPCMAge
-        if deck.hasTap, deck.isPlaying, slow { directWasSlow = true }
         let currentGeneration = generation
         let ms = Int((waited * 1000).rounded())
         let source = !deck.isPlaying ? "stopped" : fresh ? (deck.hasTap ? "pcm_fresh" : "hls_transport") : "timeout"
         let measured = Measurement(phase: source, waitedMs: ms, from: from, requested: requested,
-                                   actual: deck.playingRate, step: 1, protectedMute: ducked,
+                                   actual: deck.playingRate, step: 1, protectedMute: false,
                                    writeMs: Int((max(0, wroteAt - returnStartedAt) * 1000).rounded()))
         onMeasurement?(measured)
         let line = String(format: "%.3f→%.3f", Double(from), Double(requested))
         let missing = !fresh ? (deck.hasTap ? " (PCM не дождались)" : " (подтверждения не дождались)") : ""
         let window = deck.hasTap ? deck.rateCallbackNote ?? "tapSpanMs=unknown" : "tap=absent"
-        onNote?("скорость после сведения: \(line) · \(source) через \(ms) мс · шаг=1 mute=\(ducked ? 1 : 0)\(missing) · \(window)")
+        onNote?("скорость после сведения: \(line) · \(source) через \(ms) мс · шаг=1 mute=0\(missing) · \(window)")
         guard generation == currentGeneration else { return }
         finish()
     }
 
-    /// Звук пошёл на новой скорости: у файла — блок PCM новее базы записи и не старше 0,25 с (`BlendRenderGate`),
+    /// Наблюдение после команды: у файла — блок PCM новее базы записи и не старше 0,25 с (`BlendRenderGate`),
     /// у HLS — плеер играет (не буферизует) и после записи прошло `hlsSettleSec`.
     private func confirmed(_ deck: any RateReturnDeck, waited: Double) -> Bool {
         if deck.hasTap {
@@ -317,10 +275,6 @@ final class BlendRateReturn {
     private func finish() {
         generation += 1
         cancelTimer()
-        if ducked {
-            deck?.duck(false)
-            ducked = false
-        }
         deck = nil
         phase = .idle
         if temporary != nil {
@@ -348,18 +302,13 @@ final class BlendRateReturn {
 /// Слышимый дек плеера для возврата: элемент B после передачи дека, его плеер и цепочка тапа (у HLS — нет).
 @MainActor
 final class PlayerRateDeck: RateReturnDeck {
-    /// Громкость HLS возвращается за столько шагов по `hlsRampStepSec` (≈ 60 мс), а не щелчком.
-    static let hlsRampSteps = 6
-    static let hlsRampStepSec = 0.01
-
     private let player: AVQueuePlayer
     private weak var item: AVPlayerItem?
     private let dsp: BlendDeckDSP?
-    /// HLS: громкость плеера до провала и задача плавного возврата.
-    private var savedVolume: Float?
-    private var ramp: Task<Void, Never>?
+    private let ownsSelection: @MainActor () -> Bool
 
-    init(player: AVQueuePlayer, item: AVPlayerItem, dsp: BlendDeckDSP?) {
+    init(player: AVQueuePlayer, item: AVPlayerItem, dsp: BlendDeckDSP?, ownsSelection: @escaping @MainActor () -> Bool) {
+        self.ownsSelection = ownsSelection
         self.player = player
         self.item = item
         self.dsp = dsp
@@ -367,7 +316,7 @@ final class PlayerRateDeck: RateReturnDeck {
 
     var playingRate: Float { player.rate != 0 ? player.rate : player.defaultRate }
     var isPlaying: Bool { player.rate != 0 }
-    var isCurrent: Bool { item != nil && player.currentItem === item }
+    var isCurrent: Bool { ownsSelection() && item != nil && player.currentItem === item }
     var hasTap: Bool { dsp != nil }
     var isSteady: Bool { player.timeControlStatus == .playing }
 
@@ -390,32 +339,6 @@ final class PlayerRateDeck: RateReturnDeck {
         } else {
             // плеер буферизует (ждёт данных): `playImmediately` форсировал бы старт без буфера — обычная запись скорости
             player.rate = rate
-        }
-    }
-
-    /// Файл: провал в тапе (10 мс). HLS: `player.volume` — в ноль сразу, обратно плавно (как `BlendPlayerDeck.setDip`).
-    func duck(_ down: Bool) {
-        if let dsp {
-            dsp.setDip(down)
-            return
-        }
-        ramp?.cancel()
-        ramp = nil
-        guard isCurrent else { savedVolume = nil; return }
-        if down {
-            if savedVolume == nil { savedVolume = player.volume }
-            player.volume = 0
-            return
-        }
-        guard let target = savedVolume else { return }
-        savedVolume = nil
-        let from = player.volume
-        ramp = Task {
-            for k in 1 ... Self.hlsRampSteps {
-                try? await Task.sleep(nanoseconds: UInt64(Self.hlsRampStepSec * 1_000_000_000))
-                guard !Task.isCancelled, self.isCurrent else { return }
-                self.player.volume = from + (target - from) * Float(k) / Float(Self.hlsRampSteps)
-            }
         }
     }
 

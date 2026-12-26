@@ -49,6 +49,7 @@ final class BlendPlayerDeck: BlendDeckControl {
             return t.isFinite ? t : 0
         }
         set {
+            guard ownsCurrentItem else { return }
             item.seek(to: CMTime(seconds: max(0, newValue), preferredTimescale: 600),
                       toleranceBefore: .zero, toleranceAfter: .zero, completionHandler: nil)
         }
@@ -68,6 +69,7 @@ final class BlendPlayerDeck: BlendDeckControl {
     var preservesPitch: Bool {
         get { item.audioTimePitchAlgorithm != .varispeed }
         set {
+            guard ownsCurrentItem else { return }
             let algorithm: AVAudioTimePitchAlgorithm = newValue ? .timeDomain : .varispeed
             if item.audioTimePitchAlgorithm != algorithm { item.audioTimePitchAlgorithm = algorithm }
         }

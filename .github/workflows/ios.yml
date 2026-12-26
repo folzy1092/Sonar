@@ -87,9 +87,7 @@ jobs:
       - name: Регрессии аудиоперехода
         run: |
           python3 scripts/test-dj-live-handoff.py
-          python3 scripts/test-staged-retire-host.py
-          swiftc -swift-version 6 -parse-as-library scripts/test-staged-retire.swift Sonar/Playback/PlaybackStagedRetire.swift -o "$RUNNER_TEMP/sonar-staged-retire"
-          "$RUNNER_TEMP/sonar-staged-retire"
+          python3 scripts/test-blend-handoff.py
           python3 scripts/test-offline-end.py
           python3 scripts/test-retired-slot.py
           python3 scripts/test-tap-source-contract.py

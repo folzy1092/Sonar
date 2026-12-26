@@ -15,7 +15,7 @@ class LegacyContract(unittest.TestCase):
         self.assertIn('ObjectIdentifier(current) == owner',seek)
     def test_pending_explicit_seek_is_bound_and_consumed_at_attach(self):
         seek = part('func seek(to seconds:', 'func toggleShuffle(')
-        self.assertLess(seek.index('destination == .discard'),seek.index('closeStagedRetire()'))
+        self.assertLess(seek.index('destination == .discard'),seek.index('logMarkedAction("seek")'))
         self.assertIn('pendingLegacySeek = .init(selection: intended, seconds: target)',seek)
         self.assertIn('pendingStart = nil',seek)
         load = part('private func load(autoplay:', 'private func attach(')
@@ -39,8 +39,8 @@ class LegacyContract(unittest.TestCase):
         self.assertIn('loadIntent = .paused', park)
     def test_tick_reads_current_item_and_ignores_callback_time(self):
         cb = part('deck.addPeriodicTimeObserver(', '// состояние')
-        self.assertIn('[weak self] _ in',cb)
-        self.assertIn('tick(deck: index)',cb)
+        self.assertIn('[weak self, weak deck] _ in',cb)
+        self.assertLess(cb.index('self.decks[index] === deck'), cb.index('tick(deck: index)'))
         self.assertNotIn('traceProgress(',cb)
         tick = part('private func tick(deck: Int)', 'private func preloadNext(')
         self.assertIn('time = item.currentTime()',tick)

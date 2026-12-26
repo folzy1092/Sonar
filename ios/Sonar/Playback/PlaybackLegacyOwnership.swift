@@ -16,6 +16,14 @@ enum PlaybackLegacyOwnership {
         }
     }
 
+    /// Снимок от запроса B до принятия. Сосед с тем же ref в другой строке
+    /// очереди, новый план или повторное использование слота его не наследуют.
+    struct Handoff: Equatable {
+        let origin: Selection
+        let item: ObjectIdentifier
+        let plan, nextIndex: Int
+    }
+
     struct PendingSeek: Equatable {
         let selection: Selection
         let seconds: Double

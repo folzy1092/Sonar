@@ -74,7 +74,6 @@ class Journal {
 @MainActor class Engine {
     var inRoom = false
     var currentRoom: RoomProbe?
-    func closeStagedRetire() {} // fixture has no retired deck
     var pos = 0, order = [0,1,1], position = 0.0, queueEnded = false, loopMode = RepeatMode.off
     let blend = Blend()
     func finishPlay(skipped: Bool) {};func load(autoplay: Bool, userSelection: Bool = false) {};func resume() {};func seek(to: Double) { position = to }
