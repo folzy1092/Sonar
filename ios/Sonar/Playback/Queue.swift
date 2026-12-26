@@ -47,6 +47,25 @@ struct QueueHistorySelection {
     }
 }
 
+/// Пока открыт свайп, анализ может сменить следующий трек. В пределах очереди
+/// индексы в tracks не переиспользуются, даже если два трека имеют одинаковый ref.
+struct QueueUpcomingSelection: Hashable {
+    let queue: Int
+    let trackIndex: Int
+
+    init?(queue: Int, order: [Int], pos: Int, offset: Int) {
+        guard order.indices.contains(pos), offset >= 0, offset < order.count - pos - 1 else { return nil }
+        self.queue = queue
+        trackIndex = order[pos + 1 + offset]
+    }
+
+    func offset(queue currentQueue: Int, order: [Int], pos: Int) -> Int? {
+        guard queue == currentQueue, order.indices.contains(pos),
+              let at = order[(pos + 1)...].firstIndex(of: trackIndex) else { return nil }
+        return at - pos - 1
+    }
+}
+
 /// Очередь без побочных эффектов — порт `windows/src/player/queue.ts` (с теми же тестами).
 /// Менять во всех местах: Windows (`queue.ts`), iOS (этот файл), Android (`playback/Queue.kt`).
 enum QueueMath {
@@ -132,5 +151,39 @@ enum QueueMath {
         let index = out.remove(at: at)
         out.insert(index, at: toEnd ? out.count : min(pos + 1, out.count))
         return out
+    }
+}
+
+/// Автоплей принадлежит вхождению в tracks. Порядок можно перемешать или
+/// укоротить, но ни один из его индексов не переиспользуется в этой очереди.
+enum QueueAutoplay {
+    /// До появления индексов снимок хранил только ref. Не угадываем, какую из
+    /// одинаковых строк добавил человек, даже если окно позже станет короче.
+    static func unambiguous(refs: [String], legacy: [String]) -> Set<Int> {
+        guard !legacy.isEmpty else { return [] }
+        let wanted = Set(legacy)
+        var first: [String: Int] = [:]
+        var repeated: Set<String> = []
+        for (i, ref) in refs.enumerated() where wanted.contains(ref) {
+            if first.updateValue(i, forKey: ref) != nil { repeated.insert(ref) }
+        }
+        return Set(first.compactMap { repeated.contains($0.key) ? nil : $0.value })
+    }
+
+    static func withoutUpcoming(_ order: [Int], pos: Int, automatic: Set<Int>) -> [Int] {
+        guard order.indices.contains(pos), !automatic.isEmpty else { return order }
+        return Array(order[...pos]) + order[(pos + 1)...].filter { !automatic.contains($0) }
+    }
+
+    /// Под заголовком «Авто похожие» — только непрерывный хвост. После
+    /// перемешивания отдельные рекомендации могут встречаться и выше.
+    static func tailStart(_ order: ArraySlice<Int>, automatic: Set<Int>) -> Int {
+        let lastManual = order.lastIndex { !automatic.contains($0) }
+        return lastManual.map { $0 - order.startIndex + 1 } ?? 0
+    }
+
+    static func playedBoundary(_ order: ArraySlice<Int>, automatic: Set<Int>) -> Int? {
+        let first = tailStart(order, automatic: automatic)
+        return first > 0 && first < order.count ? first : nil
     }
 }

@@ -47,6 +47,70 @@ class ImportDraftTest {
         assertSame(reopened, cache.import(3))
     }
 
+    @Test fun backPreservesAManualVersionButTheNextListenerNeverSeesIt() = runTest {
+        var generation = 0L
+        val source = FakeImportBackend.spotify(2)
+        val automatic = FakeImportBackend.yandex(2)
+        val alternative = automatic.copy(ref = "ym:20", title = "Song2 (Radio Edit)")
+        val backend = FakeImportBackend(playlists = mapOf("sppl:x" to listOf(source))) { _, _ ->
+            listOf(automatic, alternative)
+        }
+        val cache = ServiceListsCache(this, backend, { generation }) { ServicePlaylistSnapshot() }
+        val first = cache.import(1)
+        first.start("sppl:x")
+        advanceUntilIdle()
+        val row = requireNotNull(first.importer.selection(0))
+        assertTrue(first.importer.choose(row, alternative))
+        cache.retain(emptySet())
+        val reopened = cache.import(2)
+        reopened.start("sppl:x")
+        val state = reopened.importer.progress.value.state
+        assertEquals(automatic, state.steps.single()?.track)
+        assertEquals(alternative, state.selectedStep(0)?.track)
+        generation++
+        val fresh = cache.import(3)
+        fresh.start("sppl:x")
+        advanceUntilIdle()
+        assertFalse(first.importer.choose(row, alternative))
+        assertFalse(fresh.importer.choose(row, alternative))
+        assertTrue(fresh.importer.progress.value.state.choices.isEmpty())
+        assertEquals(automatic, fresh.importer.progress.value.state.selectedStep(0)?.track)
+    }
+
+    @Test fun reportPickerCannotExportANewerSnapshotOrAnotherOwnersRows() = runTest {
+        var owner = 0L
+        val source = FakeImportBackend.spotify(1)
+        val backend = FakeImportBackend(playlists = mapOf("sppl:x" to listOf(source), "sppl:y" to listOf(source)))
+        val cache = ServiceListsCache(this, backend, { owner }) { ServicePlaylistSnapshot() }
+        val draft = cache.import(1)
+        assertFalse(draft.requestReport())
+        draft.start("sppl:x")
+        assertFalse(draft.requestReport())
+        advanceUntilIdle()
+        assertTrue(draft.requestReport())
+        assertSame(draft.importer.progress.value.state, draft.takeReport())
+        assertEquals(null, draft.takeReport())
+
+        assertTrue(draft.requestReport())
+        draft.importer.retryMissing()
+        advanceUntilIdle()
+        assertEquals(null, draft.takeReport())
+        assertTrue(draft.requestReport())
+        val target = requireNotNull(draft.importer.selection(0))
+        assertTrue(draft.importer.choose(target, FakeImportBackend.yandex(1)))
+        assertEquals(null, draft.takeReport())
+
+        assertTrue(draft.requestReport())
+        draft.start("sppl:y")
+        advanceUntilIdle()
+        assertEquals(null, draft.takeReport())
+        assertTrue(draft.requestReport())
+        owner++
+        assertEquals(null, draft.takeReport())
+        assertFalse(draft.requestReport())
+        assertEquals(null, cache.import(2).takeReport())
+    }
+
     @Test fun accountChangedOffscreenRetiresOldDraftAndIgnoresDelayedRead() = runTest {
         var generation = 0L
         val source = FakeImportBackend(playlists = mapOf("scpl:a" to listOf(FakeImportBackend.soundCloud(1))))
@@ -102,6 +166,21 @@ class ImportDraftTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test fun accountChangeDoesNotRecycleOpenServicePageOrCancelItsReplacement() = runTest {
+        var owner = 1L
+        val source = FakeImportBackend(playlists = mapOf("scpl:a" to listOf(FakeImportBackend.soundCloud(1))))
+        val cache = ServiceListsCache(this, source, currentOwner = { owner }) { ServicePlaylistSnapshot() }
+        val old = cache.page(3, "scpl:a")
+        advanceUntilIdle()
+        owner++
+        val current = cache.page(3, "scpl:a")
+        cache.releaseOwner(1L)
+        advanceUntilIdle()
+        assertNotSame(old, current)
+        assertSame(current, cache.page(3, "scpl:a"))
+        assertEquals(owner, current.ownerGeneration)
     }
 
     @Test fun closingAnUnrelatedServicePageStillCancelsItsOwnLoad() = runTest {
@@ -162,5 +241,26 @@ class ImportDraftTest {
         gate.complete(Unit); advanceUntilIdle()
         assertEquals("scpl:y", draft.importer.progress.value.state.head?.source)
         assertEquals(listOf("sc:9"), draft.importer.progress.value.state.tracks.map { it.ref })
+    }
+
+    @Test fun staleStopFromOldRunDoesNotCancelContinuationOfTheSameLink() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val backend = FakeImportBackend(playlists = mapOf(
+            "sppl:x" to listOf(FakeImportBackend.soundCloud(1), FakeImportBackend.spotify(2)),
+        )) { _, _ -> gate.await(); listOf(FakeImportBackend.yandex(2)) }
+        val draft = ImportSession(backend, this)
+        draft.start("sppl:x")
+        runCurrent()
+        val original = requireNotNull(draft.importer.progress.value.activeRun)
+        draft.cancel(original)
+        draft.importer.resumeUnchecked()
+        runCurrent()
+        draft.cancel(original)
+        val resumed = draft.importer.progress.value
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(resumed.running)
+        assertTrue(resumed.activeRun != original)
+        assertEquals(2, draft.importer.progress.value.summary.matched)
     }
 }

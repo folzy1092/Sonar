@@ -1,0 +1,11 @@
+{
+  "tracks": 48,
+  "trackMs": 180000,
+  "rate": 1,
+  "bpm": 120,
+  "cases": [
+    { "minutes": 20, "count": 7,  "durationMs": 1140000, "dryMs": 1260000, "overlapMs": 96000,  "skippedMs": 24000,  "remainingMs": 60000,  "nextMs": 1300000 },
+    { "minutes": 45, "count": 16, "durationMs": 2580000, "dryMs": 2880000, "overlapMs": 240000, "skippedMs": 60000,  "remainingMs": 120000, "nextMs": 2740000 },
+    { "minutes": 90, "count": 33, "durationMs": 5300000, "dryMs": 5940000, "overlapMs": 512000, "skippedMs": 128000, "remainingMs": 100000, "nextMs": 5460000 }
+  ]
+}

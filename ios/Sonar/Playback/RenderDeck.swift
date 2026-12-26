@@ -26,10 +26,7 @@ final class RenderDeck: BlendDeckControl {
     var rate: Double {
         get { voice.rate.load(ordering: .relaxed) }
         set {
-            guard newValue.isFinite, (0.25...4).contains(newValue) else { return }
-            if newValue != voice.rate.load(ordering: .acquiring) { rateRevision &+= 1 }
-            voice.rate.store(newValue, ordering: .releasing)
-            voice.dsp.setSpeed(newValue)
+            if voice.requestRate(newValue) { rateRevision &+= 1 }
         }
     }
     var preservesPitch: Bool {
@@ -169,6 +166,7 @@ final class RenderDeck: BlendDeckControl {
             }
             let installed: Bool
             if let next, !next.failed.load(ordering: .acquiring), !next.cancelled.load(ordering: .acquiring) {
+                if !rolling { next.inheritRate(beforeInstall: self.stream) }
                 self.stream.cancelled.store(true, ordering: .releasing)
                 self.epoch &+= 1
                 self.stream = next

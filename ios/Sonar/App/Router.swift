@@ -65,7 +65,17 @@ final class Router {
     var search = NavigationPath() { didSet { if search.count != oldValue.count { Haptics.step() } } }
     var trackMenu: TrackMenuItem?
     /// Запрос для поиска из другого экрана («Искать вручную» при переносе по ссылке): строка поиска берёт его и очищает.
-    var searchSeed: String?
+    private(set) var searchSeed: SearchSeed?
+
+    func requestSearch(_ query: String) {
+        searchSeed = SearchSeed(text: query, owner: RemoteLibraryScope.ownerKey,
+                                offlineRevision: OfflineMode.shared.revision)
+    }
+
+    func takeSearch(_ seed: SearchSeed) -> String? {
+        SearchSeed.consume(seed, pending: &searchSeed, owner: RemoteLibraryScope.ownerKey,
+                           offlineRevision: OfflineMode.shared.revision)
+    }
     /// Открыт полный плеер. Отдельный отклик капсулы нельзя погасить предыдущим нажатием.
     @ObservationIgnored private var openingFromMini = false
     var playerOpen = false {

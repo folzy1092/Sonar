@@ -14,6 +14,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 // Загрузка страниц исполнителя и альбома — порт `.task(id: ref)` из `ArtistAlbumScreens.swift` iPhone: страница грузится
@@ -57,10 +58,13 @@ class PageLoader<T>(
         job?.cancel()
         job = scope.launch {
             try {
-                mutable.value = PageState.Loaded(load())
+                val value = load()
+                ensureActive()
+                mutable.value = PageState.Loaded(value)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
+                ensureActive()
                 mutable.value = PageState.Failed(describe(error))
             }
         }

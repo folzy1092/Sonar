@@ -6,7 +6,7 @@ import kotlin.math.min
 // Сет-билдер (docs/PACK_2.md §1) — порт `ios/Sonar/Core/Blend/SetBuilder.swift`
 // ↔ `windows/src/player/blend/set-builder.ts`; менять во всех местах и в тестах: алгоритм и веса — в обоих
 // местах, общий пример — `windows/src/player/blend/set-builder.fixture.json` (порядок обязан совпасть).
-// Порядок выбранных треков для DJ-сета: жадный поиск с просмотром на 2 шага, стоимость перехода = расстояние
+// Порядок выбранных треков для DJ-сета: сравнение двух цепочек с локальными перестановками, стоимость перехода = расстояние
 // Camelot + разница темпа в % (с учётом ×2 / ×0,5) + отклонение энергии от кривой. Без анализа — в конец, как были.
 
 enum class SetCurve(
@@ -36,6 +36,8 @@ data class SetRow(
     val analyzed: Boolean,
     /** Переход в этот трек из предыдущего — скачок по тональности или темпу. */
     val jump: Boolean,
+    /** В редакторе сета индекс в исходном списке различает повторные вхождения. */
+    val slot: Int? = null,
 )
 
 data class SetResult(val rows: List<SetRow>, val jumps: Int, val analyzed: Int)
@@ -110,14 +112,95 @@ object SetBuilder {
     private fun stepCost(a: Item, b: Item, target: Double): Double =
         W_KEY * keyCost(a, b).toDouble() + W_BPM * bpmDiffPct(a.bpm, b.bpm) + W_ENERGY * abs(b.energy - target)
 
-    private fun isJump(a: Item, b: Item): Boolean {
-        val d = camelotDistance(a.key, b.key)
+    private fun isJump(a: Item, b: Item): Boolean = isJump(a.bpm, a.key, b.bpm, b.key)
+
+    internal fun isJump(bpmA: Double, keyA: Int?, bpmB: Double, keyB: Int?): Boolean {
+        val d = camelotDistance(keyA, keyB)
         if (d != null && d >= JUMP_KEY) return true
-        return bpmDiffPct(a.bpm, b.bpm) > JUMP_BPM_PCT
+        return bpmDiffPct(bpmA, bpmB) > JUMP_BPM_PCT
+    }
+
+    enum class Ranking { GREEDY, TWO_STEP, CHAIN }
+
+    private class Cost {
+        var worst = 0.0
+        var sum = 0.0
+        var jumps = 0
+
+        fun add(a: Item, b: Item, target: Double) {
+            val value = stepCost(a, b, target)
+            worst = maxOf(worst, value)
+            sum += value
+            if (isJump(a, b)) jumps++
+        }
+
+        fun noWorse(other: Cost): Boolean =
+            worst <= other.worst + EPS && sum <= other.sum + EPS && jumps <= other.jumps
+
+        fun preferred(other: Cost): Boolean {
+            if (abs(worst - other.worst) > EPS) return worst < other.worst
+            if (jumps != other.jumps) return jumps < other.jumps
+            return sum < other.sum - EPS
+        }
+    }
+
+    private fun cost(order: List<Item>, targets: DoubleArray): Cost {
+        val total = Cost()
+        for (i in 1 until order.size) total.add(order[i - 1], order[i], targets[i])
+        return total
+    }
+
+    /** Два прохода в пределах восьми позиций. Старт и хвост без анализа остаются на своих местах.
+     * У двух строк меняются только переходы к соседям. Общую границу считаем один раз.
+     */
+    private fun refine(seed: List<Item>, targets: DoubleArray): ArrayList<Item> {
+        val order = ArrayList(seed)
+        val n = order.size
+        for (pass in 0 until 2) {
+            var changed = false
+            for (i in 1 until n - 1) {
+                for (j in (i + 1)..min(n - 1, i + LOOKAHEAD_WIDTH)) {
+                    val before = Cost()
+                    val after = Cost()
+                    fun swapped(k: Int): Item = order[if (k == i) j else if (k == j) i else k]
+                    fun edge(k: Int) {
+                        before.add(order[k - 1], order[k], targets[k])
+                        after.add(swapped(k - 1), swapped(k), targets[k])
+                    }
+                    edge(i)
+                    edge(i + 1)
+                    if (j > i + 1) edge(j)
+                    if (j + 1 < n) edge(j + 1)
+                    if (after.noWorse(before) && after.preferred(before)) {
+                        val temp = order[i]
+                        order[i] = order[j]
+                        order[j] = temp
+                        changed = true
+                    }
+                }
+            }
+            if (!changed) break
+        }
+        return order
+    }
+
+    /** Не ухудшаем прежнюю цепочку ни по одному критерию. По возможности соблюдаем и границы жадного порядка. */
+    private fun rank(initial: List<Item>, greedy: List<Item>, targets: DoubleArray): ArrayList<Item> {
+        val baseline = cost(initial, targets)
+        val current = refine(initial, targets)
+        val left = cost(current, targets)
+        val candidate = refine(greedy, targets)
+        val right = cost(candidate, targets)
+        return if (right.noWorse(baseline) && (right.preferred(left) || !left.noWorse(cost(greedy, targets)))) {
+            candidate
+        } else if (left.noWorse(baseline)) current else ArrayList(initial)
     }
 
     /** Порядок сета. Вход — в порядке списка на экране; одинаковые ref — один раз. */
-    fun build(input: List<SetInput>, curve: SetCurve): SetResult {
+    fun build(
+        input: List<SetInput>, curve: SetCurve, ranking: Ranking = Ranking.CHAIN,
+        targets: ((Int) -> Double)? = null, offset: Int = 0,
+    ): SetResult {
         val seen = HashSet<String>()
         val items = ArrayList<Item>()
         val without = ArrayList<SetRow>()
@@ -143,41 +226,61 @@ object SetBuilder {
             sum += it.energy
         }
         val mean = sum / n.toDouble()
-        fun target(i: Int): Double = curveTarget(curve, i, n, lo, hi, mean)
+        fun target(i: Int): Double = targets?.invoke(i + offset) ?: curveTarget(curve, i, n, lo, hi, mean)
 
         // старт — ближе всех к кривой в начале
         var first = items[0]
         for (it in items) {
             if (abs(it.energy - target(0)) < abs(first.energy - target(0)) - EPS) first = it
         }
-        val order = ArrayList<Item>()
+        var order = ArrayList<Item>()
         order.add(first)
-        var rest = items.filter { it.index != first.index }
+        if (ranking != Ranking.GREEDY) {
+            var rest = items.filter { it.index != first.index }
 
-        for (j in 1 until n) {
-            val cur = order.last()
-            val scored = rest
-                .map { it to stepCost(cur, it, target(j)) }
-                .sortedWith { x, y -> if (x.second != y.second) x.second.compareTo(y.second) else x.first.index.compareTo(y.first.index) }
-                .take(LOOKAHEAD_WIDTH)
-            var best = scored[0].first
-            var bestTotal = Double.POSITIVE_INFINITY
-            for ((c, s) in scored) {
-                var ahead = 0.0
-                if (rest.size > 1) {
-                    ahead = Double.POSITIVE_INFINITY
-                    for (d in rest) {
-                        if (d.index != c.index) ahead = min(ahead, stepCost(c, d, target(j + 1)))
+            for (j in 1 until n) {
+                val cur = order.last()
+                val scored = rest
+                    .map { it to stepCost(cur, it, target(j)) }
+                    .sortedWith { x, y -> if (x.second != y.second) x.second.compareTo(y.second) else x.first.index.compareTo(y.first.index) }
+                    .take(LOOKAHEAD_WIDTH)
+                var best = scored[0].first
+                var bestTotal = Double.POSITIVE_INFINITY
+                for ((c, s) in scored) {
+                    var ahead = 0.0
+                    if (rest.size > 1) {
+                        ahead = Double.POSITIVE_INFINITY
+                        for (d in rest) {
+                            if (d.index != c.index) ahead = min(ahead, stepCost(c, d, target(j + 1)))
+                        }
+                    }
+                    val total = s + ahead
+                    if (total < bestTotal - EPS) {
+                        best = c
+                        bestTotal = total
                     }
                 }
-                val total = s + ahead
-                if (total < bestTotal - EPS) {
-                    best = c
-                    bestTotal = total
-                }
+                order.add(best)
+                rest = rest.filter { it.index != best.index }
             }
-            order.add(best)
-            rest = rest.filter { it.index != best.index }
+        }
+        if (ranking != Ranking.TWO_STEP) {
+            val greedy = arrayListOf(first)
+            val pool = items.filter { it.index != first.index }.toMutableList()
+            for (j in 1 until n) {
+                val cur = greedy[j - 1]
+                var best = 0
+                var price = Double.POSITIVE_INFINITY
+                for (i in pool.indices) {
+                    val candidate = stepCost(cur, pool[i], target(j))
+                    if (candidate < price) {
+                        price = candidate
+                        best = i
+                    }
+                }
+                greedy.add(pool.removeAt(best))
+            }
+            order = if (ranking == Ranking.GREEDY) greedy else rank(order, greedy, DoubleArray(n, ::target))
         }
 
         var jumps = 0

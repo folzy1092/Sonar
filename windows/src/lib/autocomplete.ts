@@ -1,6 +1,7 @@
 // Серая подсказка-дописывание в строке поиска: набрал «Onda» — серым «andar». Чистая часть (тесты —
 // autocomplete.test.ts): сбор кандидатов из того, что уже есть у пользователя, выбор подсказки,
 // раскладка и решение по клавише. Без Svelte и сети. Порт на iPhone — ios/Sonar/Core/Search/Autocomplete.swift.
+import { matcher, NO_MATCH } from './search-match'
 import { cyrToEn, enToRu, enToUk } from './quick-core'
 
 /** Подсказку показываем от стольких набранных символов. */
@@ -29,6 +30,7 @@ export interface CandidateSources {
   history: readonly CandidateHistory[]
   /** Недавно игравшие, новые сверху. */
   recent: readonly CandidateTrack[]
+  includeTitles?: boolean
 }
 
 function artistNames(t: CandidateTrack): string[] {
@@ -57,7 +59,8 @@ function historyText(e: CandidateHistory): string {
 /** Один список кандидатов по приоритету: Любимые → история → недавнее. Без дублей (регистр не важен),
  *  без пустых и слишком длинных. */
 export function buildCandidates(src: CandidateSources): string[] {
-  const all = [...likedArtists(src.liked), ...src.history.map(historyText), ...src.recent.flatMap((t) => [...artistNames(t), t.title])]
+  const all = [...likedArtists(src.liked), ...src.history.map(historyText), ...src.recent.flatMap((t) => [...artistNames(t), t.title]),
+    ...(src.includeTitles ? src.liked.map(t => t.title) : [])]
   const seen = new Set<string>()
   const out: string[] = []
   for (const raw of all) {
@@ -87,14 +90,28 @@ function firstStartingWith(candidates: readonly string[], typed: string): string
 /** Подсказка к набранному: только по началу всей строки (по второму слову серый хвост соврал бы). */
 export function suggest(candidates: readonly string[], typed: string): Suggestion | null {
   if (typed.trim().length < MIN_TYPED) return null
+  if (candidates.some(c => c.toLowerCase() === typed.toLowerCase())) return null
   const direct = firstStartingWith(candidates, typed)
   if (direct) return { full: direct, tail: direct.slice(typed.length), relayout: false }
-  for (const alt of [cyrToEn(typed), enToRu(typed), enToUk(typed)]) {
-    if (alt === typed.toLowerCase()) continue
+  const layouts = [cyrToEn(typed), enToRu(typed), enToUk(typed)].filter(alt => alt !== typed.toLowerCase())
+  for (const alt of layouts) {
+    const exact = candidates.find(c => c.toLowerCase() === alt)
+    if (exact) return { full: exact, tail: '', relayout: true }
+  }
+  for (const alt of layouts) {
     const hit = firstStartingWith(candidates, alt)
     if (hit) return { full: hit, tail: '', relayout: true }
   }
-  return null
+  // Исправление отличается от дописывания и требует явного принятия по Tab / →.
+  if (typed.length > MAX_CANDIDATE) return null
+  const score = matcher(typed, true)
+  let best = NO_MATCH, full = ''
+  for (const candidate of candidates) {
+    const value = score([candidate])
+    if (value < 2) return null
+    if (value < best) { full = candidate; best = value }
+  }
+  return full ? { full, tail: '', relayout: true } : null
 }
 
 /** Где курсор в поле и идёт ли ввод через IME. */

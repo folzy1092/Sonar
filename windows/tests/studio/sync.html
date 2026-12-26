@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sonar · Состояние синхронизации</title>
+<main></main>
+<script type="module">
+import '../../src/app.css'
+import { mockIPC } from '@tauri-apps/api/mocks'
+import { mount, tick } from 'svelte'
+
+const audit = window.audit = {
+  status: {
+    state: 'ready', library: 12345, plays: 32, images: 7,
+    lastSuccessMs: Date.UTC(2026, 11, 26, 10, 12), session: 'v2-0000000000000001',
+  },
+  calls: [], reads: 0, next: null, hold: null, release: null,
+}
+mockIPC(async (cmd, args) => {
+  if (cmd === 'all_settings') return { 'general.language': 'ru', 'appearance.mode': 'dark', 'appearance.animations': false }
+  if (cmd !== 'sync_status' && cmd !== 'sync_now') return null
+  let response
+  if (cmd === 'sync_status') {
+    audit.reads++
+    response = { ...audit.status, payload: 'PRIVATE-FIXTURE' }
+  } else {
+    audit.calls.push(JSON.parse(JSON.stringify(args))) // как в IPC, без полей undefined
+    const { change, report, fail } = audit.next ?? {}
+    audit.next = null
+    if (fail) throw new Error('PRIVATE-FIXTURE')
+    Object.assign(audit.status, change)
+    response = { pushed: 0, pulled: 0, plays: 0, remaining: 0, ...report }
+  }
+  // Снимок фиксируется при запросе. Ответ может прийти уже после очередного входа.
+  if (audit.hold === cmd) {
+    audit.hold = null
+    await new Promise(resolve => {
+      audit.release = () => { audit.release = null; resolve() }
+    })
+  }
+  return response
+}, { shouldMockEvents: true })
+
+const { settings } = await import('../../src/lib/settings.svelte')
+const { account } = await import('../../src/lib/account.svelte')
+const { offline } = await import('../../src/lib/offline.svelte')
+const { invalidateImportScope } = await import('../../src/lib/import-scope')
+const { theme } = await import('../../src/theme/theme.svelte')
+const { toast } = await import('../../src/lib/toast.svelte')
+const { default: SyncCard } = await import('./sync.svelte')
+await settings.load()
+theme.init()
+audit.owner = status => {
+  audit.status = { library: 0, plays: 0, images: 0, lastSuccessMs: null, ...status }
+  invalidateImportScope()
+  settings.replaceProfileOverrides({ scopeToken: status.session, values: [] })
+  account.signedIn = status.state !== 'guest'
+}
+audit.owner(audit.status)
+audit.offline = value => { offline.on = value }
+audit.language = (language, size) => {
+  document.documentElement.lang = language
+  settings.set('general.language', language)
+  settings.set('appearance.font_size', size)
+}
+audit.refresh = () => window.dispatchEvent(new Event('focus'))
+audit.clear = () => toast.hide()
+audit.settle = async () => {
+  await tick()
+  await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+}
+mount(SyncCard, { target: document.querySelector('main') })
+</script>
+<style>
+  body { overflow: auto }
+  main { max-width: 780px; margin: auto; padding: 16px; color: var(--text); background: var(--surface-1); box-sizing: border-box }
+</style>
+</html>

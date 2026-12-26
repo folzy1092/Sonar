@@ -11,13 +11,14 @@
   import { blendAnalysis } from './blend/analyze.svelte'
   import { analysisLine, minus, PART_TEXT, PHASE_TEXT, scoreParts } from './blend/debug-view'
   import { KIND_TEXT } from './blend/view'
-  import { player } from './player.svelte'
+  import { formatTime, player } from './player.svelte'
 
   const dev = $derived(amDev())
   const shown = $derived(dev && settings.get('audio.blend_debug') && player.blendOn)
 
   const blend = $derived(player.blend)
   const plan = $derived(blend.current?.plan ?? blend.next?.plan ?? null)
+  const ranked = $derived(blend.rankedPlans())
   const nextTrack = $derived<Track | null>(blend.next?.to ?? player.upNext[0] ?? null)
   const mem = $derived(blendAnalysis.stats())
 
@@ -60,15 +61,17 @@
       <dt>{t('Отладка::план')}</dt>
       <dd>
         {#if plan}
-          <code>
-            {t(KIND_TEXT[plan.kind].name)}{#if blend.next}
-              · {t('момент {rank} из {total}', { rank: blend.next.rank, total: blend.next.total })}{/if}
-          </code>
-          <span class="parts">
-            {#each scoreParts(plan.parts) as p (p.part)}
-              <span>{t(PART_TEXT[p.part])} <b>{p.value}</b></span>
-            {/each}
-          </span>
+          {#each ranked.length ? ranked : [plan] as candidate, index (candidate)}
+            <code>
+              {index + 1}. {t(KIND_TEXT[candidate.kind].name)} · {formatTime(candidate.outMs)} → {formatTime(candidate.inMs)}
+              · {candidate.score.toFixed(3)} {candidate === plan ? '●' : ''}
+            </code>
+            <span class="parts">
+              {#each scoreParts(candidate.parts) as p (p.part)}
+                <span>{t(PART_TEXT[p.part])} <b>{p.value}</b></span>
+              {/each}
+            </span>
+          {/each}
         {:else}
           <code>—</code>
         {/if}
@@ -87,6 +90,8 @@
     display: grid;
     gap: 8px;
     width: min(380px, calc(100vw - 32px));
+    max-height: calc(100dvh - var(--player-h) - 38px);
+    overflow-y: auto;
     padding: 12px;
     border-radius: 14px;
     background: var(--surface-3);

@@ -29,6 +29,13 @@ import kotlinx.serialization.SerializationException
 // Имена полей JSON — как `CodingKeys` на iPhone: `collections.json` одинаковый.
 // Отличия от iOS: `ListShareLive` (живая ссылка «Поделиться») появится с экраном «Поделиться»; `now` — Long (мс).
 
+/** Только в collections.json. Места до удаления различают даже две соседние одинаковые карточки. */
+@Serializable
+data class PlaylistRemoval(
+    @SerialName("before_count") val beforeCount: Int = 0,
+    val indices: List<Int> = emptyList(),
+)
+
 /**
  * Свой плейлист Sonar — смешанный (`sc:`, `ym:`, `yt:` вместе). Треки лежат целиком, чтобы список открывался без сети.
  */
@@ -47,6 +54,8 @@ data class SonarPlaylist(
     /** Совместный плейлист (API.md «Совместные плейлисты»): ник владельца; состав ведёт сервер, приходит синком. */
     val owner: String? = null,
     val collaborators: List<String>? = null,
+    /** Подсказка для локального журнала, в данные обмена не входит. */
+    @SerialName("removed_slots") val removedSlots: List<PlaylistRemoval>? = null,
 ) {
     /** Совместный — есть хотя бы один участник кроме владельца. */
     val isCollab: Boolean get() = !collaborators.isNullOrEmpty()
@@ -103,12 +112,12 @@ object PlaylistMath {
         return AddResult(if (atStart) fresh + to else to + fresh, fresh.size)
     }
 
-    /** Новый порядок по ref: чего нет в order — убрано, неизвестные ref — пропущены. */
+    /** Берём каждое исходное вхождение ровно один раз. Чего нет в order — убрано,
+     * неизвестные ref и повторы сверх имеющегося количества — пропущены. */
     fun reorder(list: List<Track>, order: List<String>): List<Track> {
-        val byRef = HashMap<String, Track>()
-        for (track in list) byRef.putIfAbsent(track.ref, track)
-        val seen = HashSet<String>()
-        return order.mapNotNull { ref -> byRef[ref]?.takeIf { seen.add(ref) } }
+        val byRef = HashMap<String, ArrayDeque<Track>>()
+        for (track in list) byRef.getOrPut(track.ref) { ArrayDeque(1) }.addLast(track)
+        return order.mapNotNull { ref -> byRef[ref]?.removeFirstOrNull() }
     }
 
     /**
@@ -236,14 +245,21 @@ class PlaylistStore(
     /** Есть ли место ещё под один свой плейлист (Sonar Deep, `FreeTestMode.roomForPlaylist`); тесты — всегда. */
     @Volatile var roomFor: (count: Int) -> Boolean = { true }
 
+    /** Копия предпросмотра сохраняет места всех вхождений, в том числе закреплённых повторов. */
+    internal fun createSetCopy(name: String, tracks: List<Track>): String? =
+        createPlaylist(name, tracks, sourceRef = null, keepOccurrences = true)
+
     /** Новый плейлист; пустое название или нет места (предел без Sonar Deep) — null. Возвращает id. */
-    fun create(name: String, tracks: List<Track> = emptyList(), sourceRef: String? = null): String? {
+    fun create(name: String, tracks: List<Track> = emptyList(), sourceRef: String? = null): String? =
+        createPlaylist(name, tracks, sourceRef, keepOccurrences = false)
+
+    private fun createPlaylist(name: String, tracks: List<Track>, sourceRef: String?, keepOccurrences: Boolean): String? {
         val clean = PlaylistMath.cleanName(name) ?: return null
         if (!roomFor(playlistsFlow.value.size)) return null
         val id = "pl_" + UUID.randomUUID().toString().replace("-", "").take(ID_LENGTH).lowercase()
         synchronized(lock) {
             val stamp = now()
-            val list = PlaylistMath.add(tracks, emptyList(), atStart = false).list
+            val list = if (keepOccurrences) tracks.toList() else PlaylistMath.add(tracks, emptyList(), atStart = false).list
             val created = SonarPlaylist(id, clean, list, hidden = false, sourceRef = sourceRef, createdAt = stamp, updatedAt = stamp)
             playlistsFlow.value = listOf(created) + playlistsFlow.value
             save()
@@ -276,7 +292,7 @@ class PlaylistStore(
         edit(id, skipIf = { PlaylistMath.add(tracks, it.tracks, atStart).added == 0 }) {
             val result = PlaylistMath.add(tracks, it.tracks, atStart)
             added = result.added
-            it.copy(tracks = result.list)
+            it.copy(tracks = result.list, removedSlots = null)
         }
         return added
     }
@@ -284,7 +300,9 @@ class PlaylistStore(
     fun remove(refs: Set<String>, id: String) {
         if (refs.isEmpty()) return
         edit(id, skipIf = { current -> current.tracks.none { it.ref in refs } }) { current ->
-            current.copy(tracks = current.tracks.filter { it.ref !in refs })
+            current.afterRemoval(current.tracks.filter { it.ref !in refs }) {
+                current.tracks.indices.filter { current.tracks[it].ref in refs }
+            }
         }
     }
 
@@ -297,22 +315,29 @@ class PlaylistStore(
         edit(id, skipIf = { PlaylistMath.removing(spots, it.tracks).removed.isEmpty() }) {
             val result = PlaylistMath.removing(spots, it.tracks)
             removed = result.removed
-            it.copy(tracks = result.list)
+            it.afterRemoval(result.list) { result.removed.map { spot -> spot.index } }
         }
         return removed
+    }
+
+    private fun SonarPlaylist.afterRemoval(remaining: List<Track>, indices: () -> List<Int>): SonarPlaylist {
+        val seen = HashSet<String>()
+        val remember = remaining.isNotEmpty() && (removedSlots != null || tracks.any { !seen.add(it.ref) })
+        val steps = if (remember) removedSlots.orEmpty() + PlaylistRemoval(tracks.size, indices()) else null
+        return copy(tracks = remaining, removedSlots = steps)
     }
 
     /** «Отменить» после [removeAt]: треки встают на прежние места. Возвращает, сколько вернулось. */
     fun restore(spots: List<PlaylistSpot>, id: String): Int {
         if (spots.isEmpty() || playlist(id) == null) return 0
-        edit(id) { it.copy(tracks = PlaylistMath.restoring(spots, it.tracks)) }
+        edit(id) { it.copy(tracks = PlaylistMath.restoring(spots, it.tracks), removedSlots = null) }
         return spots.size
     }
 
     /** Новый порядок (режим выбора): чего нет в order — убрано. */
     fun setOrder(order: List<String>, id: String) {
         edit(id, skipIf = { PlaylistMath.reorder(it.tracks, order) == it.tracks }) {
-            it.copy(tracks = PlaylistMath.reorder(it.tracks, order))
+            it.copy(tracks = PlaylistMath.reorder(it.tracks, order), removedSlots = null)
         }
     }
 
@@ -377,7 +402,8 @@ class PlaylistStore(
         if (upsert.isEmpty() && remove.isEmpty()) return
         synchronized(lock) {
             val list = playlistsFlow.value.filter { it.id !in remove }.toMutableList()
-            for (playlist in upsert) {
+            for (incoming in upsert) {
+                val playlist = incoming.copy(removedSlots = null)
                 val index = list.indexOfFirst { it.id == playlist.id }
                 if (index >= 0) {
                     list[index] = playlist

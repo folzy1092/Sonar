@@ -13,7 +13,8 @@ use crate::stream::{self, Target};
 use crate::track_cache;
 use serde::Serialize;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
+use tokio::sync::oneshot;
 use std::time::{Duration, Instant};
 use tauri::State;
 
@@ -45,8 +46,55 @@ fn blend_url(port: u16, track_ref: &str) -> String {
   stream::track_url(port, "blend", track_ref)
 }
 
+// Номер принадлежит конкретному вызову, в том числе при быстром A → B → A.
+// Команда отмены может прийти до первого poll асинхронной команды.
+#[derive(Default)]
+struct Requests {
+  live: HashMap<String, oneshot::Sender<()>>,
+  early: Vec<(String, Instant)>,
+}
+
+impl Requests {
+  fn register(&mut self, key: &str) -> Res<oneshot::Receiver<()>> {
+    if key.is_empty() || key.len() > 64 || self.live.contains_key(key) {
+      return Err("неверный номер анализа".into());
+    }
+    if let Some(i) = self.early.iter().position(|(k, _)| k == key) {
+      self.early.swap_remove(i);
+      return Err("анализ отменён".into());
+    }
+    let (tx, rx) = oneshot::channel();
+    self.live.insert(key.to_owned(), tx);
+    Ok(rx)
+  }
+
+  fn cancel(&mut self, key: String) {
+    if let Some(tx) = self.live.remove(&key) {
+      let _ = tx.send(());
+    } else if !key.is_empty() && key.len() <= 64 {
+      self.early.retain(|(_, when)| when.elapsed() < FETCH_DEADLINE);
+      if self.early.len() == 32 {
+        self.early.swap_remove(0);
+      }
+      self.early.push((key, Instant::now()));
+    }
+  }
+}
+
+static REQUESTS: LazyLock<Mutex<Requests>> = LazyLock::new(Default::default);
+
 #[tauri::command]
-pub async fn blend_source(core: State<'_, Arc<Core>>, port: State<'_, StreamPort>, track_ref: String) -> Res<BlendSource> {
+pub fn blend_cancel(ticket: String) {
+  REQUESTS.lock().unwrap().cancel(ticket);
+}
+
+#[tauri::command]
+pub async fn blend_source(
+  core: State<'_, Arc<Core>>,
+  port: State<'_, StreamPort>,
+  track_ref: String,
+  ticket: Option<String>,
+) -> Res<BlendSource> {
   if track_ref.is_empty() {
     return Err("пустой ref".into());
   }
@@ -54,26 +102,47 @@ pub async fn blend_source(core: State<'_, Arc<Core>>, port: State<'_, StreamPort
     return Ok(hit);
   }
   crate::offline::guard()?;
+  let download = download(&core, port.0, &track_ref);
+  let Some(ticket) = ticket else { return download.await };
+  let cancelled = REQUESTS.lock().unwrap().register(&ticket)?;
+  let result = tokio::select! {
+    biased;
+    _ = cancelled => Err("анализ отменён".into()),
+    source = download => source,
+  };
+  REQUESTS.lock().unwrap().live.remove(&ticket);
+  result
+}
+
+// select! снимает в том числе ожидание CDN. У Writer свой Drop для незаконченной записи.
+struct Claim<'a>(&'a str);
+
+impl Drop for Claim<'_> {
+  fn drop(&mut self) {
+    track_cache::release(self.0);
+  }
+}
+
+async fn download(core: &Core, port: u16, track_ref: &str) -> Res<BlendSource> {
   let started = Instant::now();
   let stop = move || crate::offline::is_on() || started.elapsed() > FETCH_DEADLINE;
   if !track_cache::enabled() {
-    fetch(&core, &track_ref, Target::Blend, &stop).await?;
-    return Ok(BlendSource { url: blend_url(port.0, &track_ref), temp: true });
+    fetch(core, track_ref, Target::Blend, &stop).await?;
+    return Ok(BlendSource { url: blend_url(port, track_ref), temp: true });
   }
-  if track_cache::claim(&track_ref) {
-    let got = fetch(&core, &track_ref, Target::Cache, &stop).await;
-    track_cache::release(&track_ref);
-    got?;
+  if track_cache::claim(track_ref) {
+    let _claim = Claim(track_ref);
+    fetch(core, track_ref, Target::Cache, &stop).await?;
   } else {
     // трек уже качает плеер (HLS) или подкачка — ждём его файл
-    while track_cache::lookup(&track_ref).is_none() {
+    while track_cache::lookup(track_ref).is_none() {
       if stop() {
         return Err("трек не скачался за 30 с".into());
       }
       tokio::time::sleep(WAIT_STEP).await;
     }
   }
-  on_disk(port.0, &track_ref).ok_or_else(|| "файл не лёг в кэш".into())
+  on_disk(port, track_ref).ok_or_else(|| "файл не лёг в кэш".into())
 }
 
 async fn fetch(core: &Core, track_ref: &str, to: Target, stop: &(dyn Fn() -> bool + Send + Sync)) -> Res<()> {
@@ -114,6 +183,35 @@ pub fn blend_balance(db: State<'_, Db>, since_ms: i64) -> Res<HashMap<String, f6
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn cancellation_is_per_analysis_and_not_per_track() {
+    let mut pending = Requests::default();
+    let mut a = pending.register("a").unwrap();
+    let mut next = pending.register("next-a").unwrap();
+    assert!(pending.register("a").is_err());
+    pending.cancel("a".into());
+    assert!(a.try_recv().is_ok());
+    assert!(matches!(next.try_recv(), Err(oneshot::error::TryRecvError::Empty)));
+    pending.cancel("early".into());
+    assert!(pending.register("early").is_err());
+    for i in 0..1000 {
+      pending.cancel(i.to_string());
+    }
+    assert_eq!(pending.early.len(), 32);
+  }
+
+  #[test]
+  fn cancelled_download_gives_the_cache_back() {
+    let key = "sc:cancel-test-001";
+    {
+      assert!(track_cache::claim(key));
+      let _claim = Claim(key);
+      assert!(!track_cache::claim(key));
+    }
+    assert!(track_cache::claim(key));
+    track_cache::release(key);
+  }
 
   #[test]
   fn local_file_is_served_as_is() {

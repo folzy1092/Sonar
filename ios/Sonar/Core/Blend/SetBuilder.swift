@@ -2,7 +2,7 @@ import Foundation
 
 // Сет-билдер (docs/PACK_2.md §1) — порт `windows/src/player/blend/set-builder.ts`: алгоритм и веса менять в обоих
 // местах, общий пример — `windows/src/player/blend/set-builder.fixture.json` (порядок обязан совпасть).
-// Порядок выбранных треков для DJ-сета: жадный поиск с просмотром на 2 шага, стоимость перехода = расстояние
+// Порядок выбранных треков для DJ-сета: сравнение двух цепочек с локальными перестановками, стоимость перехода = расстояние
 // Camelot + разница темпа в % (с учётом ×2 / ×0,5) + отклонение энергии от кривой. Без анализа — в конец, как были.
 
 enum SetCurve: String, CaseIterable, Hashable, Sendable {
@@ -15,6 +15,59 @@ enum SetCurve: String, CaseIterable, Hashable, Sendable {
         case .rise: "Разгон"
         case .wave: "Волна"
         case .fall: "На спад"
+        }
+    }
+}
+
+/// Три ручные точки на 0, 50 и 100 % сета. Переход в редактор только показывает
+/// такую форму. До первого изменения действуют старые пресеты, в том числе среднее у «Ровно».
+struct SetEnergy: Hashable, Sendable {
+    let warmup: Int
+    let peak: Int
+    let finish: Int
+
+    init(_ warmup: Int, _ peak: Int, _ finish: Int) {
+        func level(_ value: Int) -> Int { (min(max(0, value), 100) + 2) / 5 * 5 }
+        self.warmup = level(warmup)
+        self.peak = level(peak)
+        self.finish = level(finish)
+    }
+
+    init(_ curve: SetCurve) {
+        switch curve {
+        case .flat: self.init(50, 50, 50)
+        case .rise: self.init(0, 50, 100)
+        case .wave: self.init(0, 100, 0)
+        case .fall: self.init(100, 50, 0)
+        }
+    }
+
+    func target(_ position: Int, count: Int, lo: Double, hi: Double) -> Double {
+        let t = min(1, Double(position) / Double(max(1, count - 1)))
+        let level = t <= 0.5
+            ? Double(warmup) + 2 * t * Double(peak - warmup)
+            : Double(peak) + (2 * t - 1) * Double(finish - peak)
+        return lo + (hi - lo) * level / 100
+    }
+
+    /// Все промежутки используют одну шкалу и одну длину, включая закреплённые треки.
+    struct Profile: Sendable {
+        let points: SetEnergy
+        let count: Int
+        let lo: Double
+        let hi: Double
+
+        init?(_ points: SetEnergy?, input: [SetInput], count: Int) {
+            guard let points else { return nil }
+            let values = input.compactMap { item -> Double? in
+                guard let bpm = item.bpm, let loudness = item.loudness else { return nil }
+                return BlendParty.trackEnergy(loudness: loudness, bpm: bpm)
+            }
+            guard let lo = values.min(), let hi = values.max() else { return nil }
+            self.points = points
+            self.count = count
+            self.lo = lo
+            self.hi = hi
         }
     }
 }
@@ -36,6 +89,8 @@ struct SetRow: Hashable, Sendable {
     let analyzed: Bool
     /// Переход в этот трек из предыдущего — скачок по тональности или темпу.
     let jump: Bool
+    /// Позиция в исходном списке сборщика. Сам алгоритм ранжирования G04 обходит ref один раз.
+    var slot: Int? = nil
 }
 
 struct SetResult: Hashable, Sendable {
@@ -116,12 +171,97 @@ enum SetBuilder {
     }
 
     private static func isJump(_ a: Item, _ b: Item) -> Bool {
-        if let d = camelotDistance(a.key, b.key), d >= jumpKey { return true }
-        return bpmDiffPct(a.bpm, b.bpm) > jumpBpmPct
+        isJump(bpmA: a.bpm, keyA: a.key, bpmB: b.bpm, keyB: b.key)
+    }
+
+    static func isJump(bpmA: Double, keyA: Int?, bpmB: Double, keyB: Int?) -> Bool {
+        if let d = camelotDistance(keyA, keyB), d >= jumpKey { return true }
+        return bpmDiffPct(bpmA, bpmB) > jumpBpmPct
+    }
+
+    enum Ranking { case greedy, twoStep, chain }
+
+    /// Сравниваем весь сет. Меньшая цена лучше, скачки считаем по тем же правилам, что и в строке плеера.
+    private struct Cost {
+        var worst = 0.0
+        var sum = 0.0
+        var jumps = 0
+
+        mutating func add(_ cost: Double, _ jump: Bool) {
+            worst = max(worst, cost)
+            sum += cost
+            if jump { jumps += 1 }
+        }
+
+        func noWorse(than other: Self) -> Bool {
+            worst <= other.worst + eps && sum <= other.sum + eps && jumps <= other.jumps
+        }
+
+        func preferred(to other: Self) -> Bool {
+            if abs(worst - other.worst) > eps { return worst < other.worst }
+            if jumps != other.jumps { return jumps < other.jumps }
+            return sum < other.sum - eps
+        }
+    }
+
+    private static func cost(_ order: [Item], _ targets: [Double]) -> Cost {
+        var total = Cost()
+        for i in 1..<order.count {
+            total.add(stepCost(order[i - 1], order[i], targets[i]), isJump(order[i - 1], order[i]))
+        }
+        return total
+    }
+
+    /// Два прохода, перестановки в пределах восьми позиций. Старт и хвост без анализа не двигаются.
+    /// При обмене двух строк меняются только ссылки на соседей, общую границу учитываем один раз.
+    private static func refine(_ seed: [Item], _ targets: [Double]) -> [Item] {
+        let n = seed.count
+        guard n > 2 else { return seed }
+        var order = seed
+        for _ in 0..<2 {
+            var changed = false
+            for i in 1..<(n - 1) {
+                for j in (i + 1)...min(n - 1, i + lookaheadWidth) {
+                    var before = Cost(), after = Cost()
+                    func swapped(_ k: Int) -> Item { order[k == i ? j : (k == j ? i : k)] }
+                    func edge(_ k: Int) {
+                        let a = order[k - 1], b = order[k]
+                        let x = swapped(k - 1), y = swapped(k)
+                        before.add(stepCost(a, b, targets[k]), isJump(a, b))
+                        after.add(stepCost(x, y, targets[k]), isJump(x, y))
+                    }
+                    edge(i)
+                    edge(i + 1)
+                    if j > i + 1 { edge(j) }
+                    if j + 1 < n { edge(j + 1) }
+                    if after.noWorse(than: before), after.preferred(to: before) {
+                        order.swapAt(i, j)
+                        changed = true
+                    }
+                }
+            }
+            if !changed { break }
+        }
+        return order
+    }
+
+    /// Не ухудшаем прежнюю цепочку ни по одному критерию. По возможности сохраняем и
+    /// границы жадного порядка. При равенстве не переставляем строки ради другого старта.
+    private static func rank(_ initial: [Item], greedy: [Item], targets: [Double]) -> [Item] {
+        let baseline = cost(initial, targets)
+        let current = refine(initial, targets)
+        let left = cost(current, targets)
+        let candidate = refine(greedy, targets)
+        let right = cost(candidate, targets)
+        if right.noWorse(than: baseline), right.preferred(to: left) || !left.noWorse(than: cost(greedy, targets)) {
+            return candidate
+        }
+        return left.noWorse(than: baseline) ? current : initial
     }
 
     /// Порядок сета. Вход — в порядке списка на экране; одинаковые ref — один раз.
-    static func build(_ input: [SetInput], curve: SetCurve) -> SetResult {
+    static func build(_ input: [SetInput], curve: SetCurve, ranking: Ranking = .chain,
+                      profile: SetEnergy.Profile? = nil, offset: Int = 0) -> SetResult {
         var seen = Set<String>()
         var items: [Item] = []
         var without: [SetRow] = []
@@ -146,7 +286,13 @@ enum SetBuilder {
             sum += it.energy
         }
         let mean = sum / Double(n)
-        let target = { (i: Int) in curveTarget(curve, i, n, lo: lo, hi: hi, mean: mean) }
+        let targets = (0..<n).map { i -> Double in
+            if let profile {
+                return profile.points.target(offset + i, count: profile.count, lo: profile.lo, hi: profile.hi)
+            }
+            return curveTarget(curve, i, n, lo: lo, hi: hi, mean: mean)
+        }
+        func target(_ i: Int) -> Double { targets[i] }
 
         // старт — ближе всех к кривой в начале
         var first = items[0]
@@ -154,32 +300,51 @@ enum SetBuilder {
             if abs(it.energy - target(0)) < abs(first.energy - target(0)) - eps { first = it }
         }
         var order: [Item] = [first]
-        var rest = items.filter { $0.index != first.index }
+        if ranking != .greedy {
+            var rest = items.filter { $0.index != first.index }
 
-        for j in 1..<n {
-            let cur = order[order.count - 1]
-            let scored = rest
-                .map { (c: $0, s: stepCost(cur, $0, target(j))) }
-                .sorted { $0.s != $1.s ? $0.s < $1.s : $0.c.index < $1.c.index }
-                .prefix(lookaheadWidth)
-            var best = scored[scored.startIndex].c
-            var bestTotal = Double.infinity
-            for (c, s) in scored {
-                var ahead = 0.0
-                if rest.count > 1 {
-                    ahead = .infinity
-                    for d in rest where d.index != c.index {
-                        ahead = min(ahead, stepCost(c, d, target(j + 1)))
+            for j in 1..<n {
+                let cur = order[order.count - 1]
+                let scored = rest
+                    .map { (c: $0, s: stepCost(cur, $0, target(j))) }
+                    .sorted { $0.s != $1.s ? $0.s < $1.s : $0.c.index < $1.c.index }
+                    .prefix(lookaheadWidth)
+                var best = scored[scored.startIndex].c
+                var bestTotal = Double.infinity
+                for (c, s) in scored {
+                    var ahead = 0.0
+                    if rest.count > 1 {
+                        ahead = .infinity
+                        for d in rest where d.index != c.index {
+                            ahead = min(ahead, stepCost(c, d, target(j + 1)))
+                        }
+                    }
+                    let total = s + ahead
+                    if total < bestTotal - eps {
+                        best = c
+                        bestTotal = total
                     }
                 }
-                let total = s + ahead
-                if total < bestTotal - eps {
-                    best = c
-                    bestTotal = total
-                }
+                order.append(best)
+                rest = rest.filter { $0.index != best.index }
             }
-            order.append(best)
-            rest = rest.filter { $0.index != best.index }
+        }
+        if ranking != .twoStep {
+            var greedy = [first]
+            var pool = items.filter { $0.index != first.index }
+            for j in 1..<n {
+                let cur = greedy[j - 1]
+                var best = 0, price = Double.infinity
+                for i in pool.indices {
+                    let candidate = stepCost(cur, pool[i], target(j))
+                    if candidate < price {
+                        price = candidate
+                        best = i
+                    }
+                }
+                greedy.append(pool.remove(at: best))
+            }
+            order = ranking == .greedy ? greedy : rank(order, greedy: greedy, targets: targets)
         }
 
         var jumps = 0

@@ -73,7 +73,14 @@ object BlendStructure {
             onsets.add(sumOnsets / n)
             chroma.add(c)
         }
-        val bars = BlendBars(normalized(energy), normalized(low), normalized(mid), normalized(onsets))
+        val kicks = BlendGroove.kickMasks(f, starts, barMs)
+        val profile = BlendPulse.localPulse(f, starts, barMs, kicks)
+        val tonal = BlendLocalKey.tonalWindows(chroma)
+        val bars = BlendBars(
+            normalized(energy), normalized(low), normalized(mid), normalized(onsets),
+            kicks = kicks, pulse = profile.pulse, accents = profile.accents,
+            localKey = tonal.keys, localKeyConf = tonal.confidence,
+        )
         return BlendBarFeatures(bars, chroma)
     }
 

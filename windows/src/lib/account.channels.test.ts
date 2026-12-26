@@ -10,7 +10,7 @@ vi.mock('./share', () => ({ clearShareCodes: () => {} }))
 vi.mock('./offline.svelte', () => ({ offline: { on: false } }))
 const store = vi.hoisted(() => new Map<string, unknown>())
 vi.mock('./settings.svelte', () => ({
-  settings: { get: (key: string) => store.get(key) ?? (key === 'update.known_channels' ? [] : undefined), set: (key: string, value: unknown) => store.set(key, value) },
+  settings: { changeLibrary: async () => {}, get: (key: string) => store.get(key) ?? (key === 'update.known_channels' ? [] : undefined), set: (key: string, value: unknown) => store.set(key, value) },
 }))
 
 const { account } = await import('./account.svelte')

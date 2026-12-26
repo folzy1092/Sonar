@@ -43,12 +43,39 @@ struct CoverSample: Equatable, Sendable {
     var accent: RGB?
     var lightness: Double
     var base: RGB? = nil
+
+    /// У тёмного цветного поля бывает только основной цвет. Локальный акцент карточек
+    /// остаётся отдельным, а тема может использовать оба источника, как на ПК.
+    var themeAccent: RGB? { accent ?? base }
 }
 
 extension Palette {
     /// Пиксели уменьшенной обложки (RGBA) → акцент и светлота.
     static func sample(_ px: [UInt8]) -> CoverSample {
-        CoverSample(accent: pickAccent(px), lightness: coverLightness(px), base: pickBase(px))
+        let area = coverage(px)
+        guard area.hasColor else { return CoverSample(accent: nil, lightness: area.lightness) }
+        let colors = coverColors(px)
+        return CoverSample(accent: colors.accent, lightness: area.lightness, base: colors.base)
+    }
+
+    /// CGContext отдаёт каналы, уже умноженные на альфу. Светлота и тон нужны до смешивания с фоном.
+    static func samplePremultipliedRGBA(_ bytes: [UInt8]) -> CoverSample? {
+        var pixels = bytes
+        var visible = false
+        var offset = 0
+        while offset + 3 < pixels.count {
+            let alpha = Int(pixels[offset + 3])
+            if alpha > 128 {
+                visible = true
+                if alpha < 255 {
+                    for channel in offset ... offset + 2 {
+                        pixels[channel] = UInt8(clamping: (Int(pixels[channel]) * 255 + alpha / 2) / alpha)
+                    }
+                }
+            }
+            offset += 4
+        }
+        return visible ? sample(pixels) : nil
     }
 
     /// Сдвиг светлоты не больше 20 % — и ниже порога контраста не опускаемся.
@@ -66,18 +93,33 @@ extension Palette {
     static let guardTries = 8
 
     /// Средняя светлота OKLCH непрозрачных пикселей (RGBA подряд); пустая картинка — середина шкалы.
-    static func coverLightness(_ px: [UInt8]) -> Double {
+    static func coverLightness(_ px: [UInt8]) -> Double { coverage(px).lightness }
+
+    /// Та же относительная цветность тёмного поля, что в palette.ts и RecapColors.kt.
+    static func fieldChroma(_ lightness: Double) -> Double {
+        lightness >= 0.45 ? 0.04 : min(0.03, max(0.015, lightness * 0.08))
+    }
+
+    /// Логотип до 8% видимых пикселей не перекрашивает серую обложку. Считаем до k-means,
+    /// пока соседние оттенки не слились. Приглушённое тёмное поле может занять большую часть обложки.
+    private static func coverage(_ px: [UInt8]) -> (lightness: Double, hasColor: Bool) {
         var sum = 0.0
         var n = 0
+        var colored = 0, field = 0
         var i = 0
         while i + 3 < px.count {
-            if px[i + 3] >= 128 {
-                sum += oklch(RGB(Double(px[i]), Double(px[i + 1]), Double(px[i + 2]))).l
+            if px[i + 3] > 128 {
+                let x = oklch(RGB(Double(px[i]), Double(px[i + 1]), Double(px[i + 2])))
+                sum += x.l
                 n += 1
+                if x.l >= 0.15 {
+                    if x.c >= 0.025 { colored += 1 }
+                    if x.c > fieldChroma(x.l) { field += 1 }
+                }
             }
             i += 4
         }
-        return n > 0 ? sum / Double(n) : pivotLightness
+        return (n > 0 ? sum / Double(n) : pivotLightness, colored * 100 > n * 8 || field * 2 > n)
     }
 
     /// Насколько и куда сдвигать (−shift…shift): тёмная обложка — минус, светлая — плюс.
@@ -107,6 +149,30 @@ extension Palette {
     static func contrast(_ a: RGB, _ b: RGB) -> Double {
         let la = luminance(a), lb = luminance(b)
         return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+    }
+
+    /// В SwiftUI у подписей есть дополнительная прозрачность. Сохраняем её, если текст читаем,
+    /// иначе находим минимальную достаточную непрозрачность. Считаем один раз при смене палитры.
+    static func labelOpacity(_ t: ThemeTokens) -> (secondary: Double, tertiary: Double) {
+        func adjusted(_ ink: RGB, on surfaces: [RGB], startingAt initial: Double) -> Double {
+            func readable(_ opacity: Double) -> Bool {
+                surfaces.allSatisfy { background in
+                    // Округляем в сторону фона: проходят и дробный результат, и его 8-битная запись.
+                    func blend(_ f: Double, _ b: Double) -> Double { b + ((f - b) * opacity).rounded(.towardZero) }
+                    let actual = RGB(blend(ink.r, background.r), blend(ink.g, background.g), blend(ink.b, background.b))
+                    return contrast(actual, background) >= 4.5
+                }
+            }
+            if readable(initial) { return initial }
+            var lo = Int((initial * 255).rounded(.down)), hi = 255
+            while hi - lo > 1 {
+                let mid = (lo + hi) / 2
+                if readable(Double(mid) / 255) { hi = mid } else { lo = mid }
+            }
+            return Double(hi) / 255
+        }
+        return (adjusted(t.t2, on: [t.bg, t.s0, t.s1, t.s2, t.s3], startingAt: 0.85),
+                adjusted(t.t3, on: [t.bg, t.s0, t.s1], startingAt: 0.75))
     }
 
     /// Порог контраста WCAG для каждой пары из `contrasts` (как `CONTRAST_PAIRS` в `palette.ts`).

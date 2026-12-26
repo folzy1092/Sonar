@@ -7,7 +7,9 @@
 // ни при каком темпе перехода.
 
 import { HP_REST_HZ, ISO_MIN_DB } from './deck-chain'
-import { ECHO_DRY_FADE_BARS, type TransitionPlan } from './planner'
+import type { TransitionPlan } from './planner'
+
+export const ECHO_DRY_FADE_BARS = 0.5
 
 export const DECK_PARAMS = ['gain', 'low', 'mid', 'high', 'hpHz', 'hpQ', 'lpHz', 'echoSend', 'feedback'] as const
 export type DeckParam = (typeof DECK_PARAMS)[number]
@@ -88,9 +90,9 @@ function step(plan: TransitionPlan, bar: number, from: number, to: number, sec: 
 
 function bass(plan: TransitionPlan): Pick<BlendCurves, 'a' | 'b'> {
   const n = plan.bars
-  const swap = n / 2
+  const swap = plan.bassSwapBar ?? n / 2
   // «такт» перехода: на длинных — один такт, на коротких — меньше
-  const d = Math.min(1, n / 8)
+  const d = Math.min(1, n / 8, swap / 2, (n - swap) / 2)
   const fadeFrom = swap + (n - swap) / 2
   return {
     a: {
@@ -109,6 +111,28 @@ function bass(plan: TransitionPlan): Pick<BlendCurves, 'a' | 'b'> {
 
 function filter(plan: TransitionPlan, nyquist: number): Pick<BlendCurves, 'a' | 'b'> {
   const n = plan.bars
+  if (plan.inAtBar > 0) {
+    // Для двух плотных несовместимых ритмов A освобождает низ ещё до входа B.
+    const cue = plan.inAtBar
+    if (plan.vocalPickup) {
+      // Первое слово может начаться с первого отсчёта. Открываем B за 15 мс
+      // по часам A, ослабляя A ещё до вступления голоса.
+      return {
+        a: {
+          gain: [k(cue - BEAT, 1), k(cue, 0.18), k(cue + BEAT, 0)],
+          hpHz: [k(cue - BEAT, HP_FROM), k(cue, FILTER_BASS_HANDOFF_HZ, 'exp'), k(n, FILTER_HP_TO, 'exp')],
+        },
+        b: { gain: [k(cue, 0), k(cue + 0.015 * plan.tempoA / 240, 1, 'eq')] },
+      }
+    }
+    return {
+      a: {
+        gain: [k(cue, 1), k(cue + BEAT, 0.18), k(n, 0)],
+        hpHz: [k(cue - BEAT, HP_FROM), k(cue, FILTER_BASS_HANDOFF_HZ, 'exp'), k(n, FILTER_HP_TO, 'exp')],
+      },
+      b: { gain: [k(cue, 0), k(cue + BEAT, 1, 'eq')] },
+    }
+  }
   // такт, где экспонента HPF у A проходит 150 Гц (≈ середина), — оттуда бас B за такт выходит в 0 дБ
   const handoff = (n * Math.log(FILTER_BASS_HANDOFF_HZ / HP_FROM)) / Math.log(FILTER_HP_TO / HP_FROM)
   return {

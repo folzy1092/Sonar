@@ -35,7 +35,8 @@ export { shareableTrack } from './room-seed'
 import { router } from '../../app/router.svelte'
 import type { PlayerCommand } from '../../player/player.svelte'
 import { roomContext } from './room-context'
-import { anchorPosition, applyOp, roomSpeed, validSpeed, type Room, type RoomOp } from './room-core'
+import { roomSelection } from './room-selection.svelte'
+import { anchorPosition, applyOp, canEditQueue, roomSpeed, validSpeed, type Room, type RoomOp } from './room-core'
 import { CLOCK_SAMPLES, clockOffset, serverTime, type ClockEstimate, type ClockSample } from './room-sync'
 import { RoomPlayback } from './room-playback.svelte'
 
@@ -128,7 +129,10 @@ const isRoom = (v: unknown): v is Room => {
   if (!v || typeof v !== 'object') return false
   const r = v as Room
   return typeof r.id === 'string' && typeof r.closed === 'boolean' && Number.isSafeInteger(r.rev) &&
-    Array.isArray(r.members) && r.members.every(m => typeof m?.username === 'string' && m.username.length > 0) &&
+    Array.isArray(r.members) && r.members.every(m => typeof m?.username === 'string' && m.username.length > 0 &&
+      (m.queue_editor === undefined || typeof m.queue_editor === 'boolean') &&
+      (m.next_ready == null || typeof m.next_ready === 'boolean') &&
+      (m.vote_entry == null || typeof m.vote_entry === 'string')) &&
     (r.closed || r.members.some(m => m.username === r.host)) &&
     Array.isArray(r.queue) && (r.speed === undefined || validSpeed(r.speed))
 }
@@ -205,6 +209,7 @@ class RoomLive {
   private owner = ''
   private ownerSession = -1
   private roomEpoch = 0
+  private joinIntent: number | undefined
   private listRequest = 0
   private rollback: ReturnType<typeof setTimeout> | null = null
   private timer: ReturnType<typeof setInterval> | null = null
@@ -248,20 +253,23 @@ class RoomLive {
     this.closing = null
   }
 
-  private finishRoom() {
+  private finishRoom(ending?: Room) {
     ++this.listRequest
-    this.clear()
+    this.clear(ending)
     const thread = dmLive.threads.find(th => th.id === dmLive.active)
     router.finishRoom(thread?.id ?? '', account.sessionGeneration)
   }
 
   /** Освободить плеер при выходе, закрытии или смене аккаунта. */
-  private clear() {
+  private clear(ending?: Room) {
+    if (ending) roomSelection.finish(this.confirmed, ending, this.tracks, this.closing !== null)
+    else roomSelection.clear()
     this.entryId = null
     this.cancelClose()
     ++this.roomEpoch
     this.asking = new Set()
     this.roomId = null
+    this.joinIntent = undefined
     this.localPaused = false
     this.advancedKey = ''
     this.inviting = []
@@ -303,6 +311,9 @@ class RoomLive {
     ]
     // вышли из аккаунта или включили офлайн — комнаты у нас больше нет, плеер отпускаем
     this.stopWatch ??= $effect.root(() => {
+      $effect(() => {
+        if (!roomSelection.allowed) untrack(() => roomSelection.clear())
+      })
       $effect(() => {
         const usable = this.usable, me = this.me, session = account.sessionGeneration
         untrack(() => {
@@ -415,7 +426,7 @@ class RoomLive {
     if (base && (snapshot.rev < base.rev || (snapshot.rev === base.rev && !checked))) return
     if (snapshot.closed || !snapshot.members.some(m => m.username === this.me)) {
       toast.show(roomErrorText(snapshot.closed ? 'closed' : 'not_member'))
-      return this.finishRoom()
+      return this.finishRoom(snapshot)
     }
     this.confirmed = snapshot
     const index = this.pending.findLastIndex(op => op.type === 'pause')
@@ -453,6 +464,7 @@ class RoomLive {
   /** Показать комнату (снимок сервера или предсказание), подтянуть карточки треков, плеер — под комнату. */
   private adopt(room: Room) {
     this.room = room
+    if (this.suggestions.length && !canEditQueue(room, this.me)) this.suggestions = []
     this.invited = this.invited.filter((name) => !room.members.some((m) => m.username === name))
     void this.fillTracks(room.queue.map((q) => q.ref))
     this.follow(room)
@@ -512,6 +524,7 @@ class RoomLive {
 
   private onSuggested(ev: Record<string, unknown>) {
     if (ev.room !== this.roomId || typeof ev.by !== 'string' || typeof ev.ref !== 'string') return
+    if (!this.room || !canEditQueue(this.room, this.me)) return
     const known = this.suggestions.some((s) => s.by === ev.by && s.ref === ev.ref)
     if (known) return
     this.suggestions = [...this.suggestions, { by: ev.by, ref: ev.ref }].slice(-SUGGESTIONS_MAX)
@@ -545,6 +558,7 @@ class RoomLive {
     this.resetIfOtherAccount()
     const current = this.currentRoom()
     const before = this.confirmed
+    const intent = this.playback.intentVersion
     const request = ++this.listRequest
     const version = ++this.inviteVersion
     let issue = SONAR_REQUEST_FAILED
@@ -574,7 +588,7 @@ class RoomLive {
     if (this.leaving && !rooms.some((r) => r.id === this.leaving)) this.leaving = null
     const open = rooms.find((r) => !r.closed && r.id !== this.leaving)
     if (!this.roomId && open && !this.room && !this.busy) {
-      this.open(open)
+      this.open(open, intent)
     } else if (this.roomId) {
       const fresh = rooms.find((r) => r.id === this.roomId)
       // живого соединения нет — снимок из REST (тот же `rev`-фильтр)
@@ -602,8 +616,10 @@ class RoomLive {
   }
 
   /** Принять комнату с сервера как свою и подписаться на неё по сокету. */
-  private open(room: Room) {
+  private open(room: Room, intent: number) {
     this.clear()
+    this.joinIntent = intent
+    roomSelection.enter(room.id)
     this.forgetInvite(room.id)
     this.roomId = room.id
     this.confirmed = room
@@ -615,6 +631,7 @@ class RoomLive {
   async create(invite: string[] = [], seed?: RoomSeed): Promise<boolean> {
     if (!this.usable || this.busy || this.roomId) return false
     const session = this.currentSession(), current = this.currentRoom()
+    const intent = this.playback.intentVersion
     this.busy = true
     try {
       const room = seed
@@ -629,7 +646,7 @@ class RoomLive {
       if (seed && room.rev === 1 && (room.queue.length !== seed.tracks.length || room.pos !== seed.pos ||
           room.queue.some((entry, i) => entry.ref !== seed.tracks[i].ref))) throw new Error('room:queue_incomplete')
       if (seed) this.remember(seed.tracks)
-      this.open(room)
+      this.open(room, intent)
       this.invited = [...invite]
       return true
     } catch (e) {
@@ -735,6 +752,7 @@ class RoomLive {
     if (!this.usable || this.busy || this.roomId || this.entryId !== id || !password) return
     const current = this.currentRoom()
     const session = this.currentSession()
+    const intent = this.playback.intentVersion
     this.busy = true
     try {
       const joined = await roomApi<Room>('POST', `rooms/${encodeURIComponent(id)}/enter`, { password, transport_version: 2 })
@@ -742,7 +760,7 @@ class RoomLive {
       if (!isRoom(joined) || joined.id !== id || joined.closed || !joined.members.some(m => m.username === this.me)) {
         throw 'room:not_member'
       }
-      this.open(joined)
+      this.open(joined, intent)
     } catch (e) {
       if (!current() || this.entryId !== id) return
       toast.show(entryError(e))
@@ -757,7 +775,10 @@ class RoomLive {
 
   /** Войти в комнату, куда позвали. Свою открытую (я хост) не бросаем — закрыть её надо явно. */
   async accept(roomId: string) {
-    if (!this.usable || this.busy) return
+    if (!this.usable) return
+    this.resetIfOtherAccount()
+    // Повтор приглашения не сбрасывает принятую ревизию и момент первого запроса.
+    if (this.busy || this.roomId === roomId) return
     const cur = this.room
     if (cur && !cur.closed && cur.id !== roomId) {
       if (cur.host === this.me) return void toast.show(t('Сначала закрой свою комнату'))
@@ -772,6 +793,8 @@ class RoomLive {
     ++this.roomEpoch
     const current = this.currentRoom()
     this.roomId = roomId
+    roomSelection.enter(roomId)
+    this.joinIntent = this.playback.intentVersion
     this.confirmed = null
     this.pendingPause = null
     this.room = null
@@ -806,7 +829,7 @@ class RoomLive {
 
   private follow(room: Room) {
     // Личная пауза не меняет серверный снимок и не останавливает таймер ведущего.
-    this.playback.follow(this.localPaused && room.playing ? { ...room, playing: false } : room)
+    this.playback.follow(this.localPaused && room.playing ? { ...room, playing: false } : room, this.joinIntent)
   }
 
   /** Кнопки комнаты и пользовательские команды плеера, включая медиаклавиши. */
@@ -884,12 +907,26 @@ class RoomLive {
       return
     }
     if (op.type === 'suggest') return void this.suggest(op.ref)
-    if ((op.type === 'queue.clear' || op.type === 'speed.set') && (this.pending.length || cur.rev !== this.confirmed?.rev)) {
+    const awaitServer = op.type === 'leader.set' || op.type === 'dj.set' || op.type === 'queue.editor.set' ||
+      op.type === 'queue.vote' || op.type === 'queue.ready'
+    if ((awaitServer || op.type === 'queue.clear' || op.type === 'speed.set') && (this.pending.length || cur.rev !== this.confirmed?.rev)) {
       return void toast.show(roomErrorText('stale'))
     }
     const res = applyOp(cur, this.me, op, this.now(), Number.MAX_SAFE_INTEGER)
     if (!res.ok) {
       if (res.error !== 'noop') toast.show(roomErrorText(res.error))
+      return
+    }
+    // Роли, голоса и готовность показываем только после подтверждения сервера.
+    if (awaitServer) {
+      const current = this.currentRoom()
+      void liveSend({ type: 'room.op', room: id, op, client_rev: cur.rev }).catch(e => {
+        if (current() && this.confirmed?.rev === cur.rev) toast.show(failText(e))
+      })
+      this.cancelRollback()
+      this.rollback = setTimeout(() => {
+        if (current() && this.confirmed?.rev === cur.rev) void this.sendJoin()
+      }, PREDICT_TTL_MS)
       return
     }
     if (op.type === 'pause') this.pendingPause = { baseRev: this.confirmed?.rev ?? cur.rev, rejected: false }

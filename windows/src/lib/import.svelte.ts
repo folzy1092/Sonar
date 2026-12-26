@@ -1,10 +1,11 @@
 // Текущий импорт по ссылке (экран pages/ImportPage). Живёт вне страницы: «Искать вручную» уводит в
 // поиск, а «назад» возвращает к тому же импорту — с найденным, без нового чтения источника.
 // Новый импорт останавливает прежний (оставшиеся треки прежнего не ищутся).
-import { api, errorText, onImportProgress, type Playlist } from './api'
+import { api, errorText, onImportProgress, type Playlist, type Track } from './api'
+import { settings } from './settings.svelte'
 import { bindImportScope } from './import-scope'
 import { router } from '../app/router.svelte'
-import { EMPTY_IMPORT, applyProgress, fromResult, importTracks, newJobId, type ImportState } from './import'
+import { EMPTY_IMPORT, applyProgress, fromResult, importSummary, importTracks, newJobId, type ImportState } from './import'
 import { library } from './library.svelte'
 import { myQuotasOn, mySubscription, quotaTestNote, testFreeOn } from './my-subscription.svelte'
 import { importCap } from './subscription'
@@ -20,8 +21,21 @@ class ImportJob {
   saved = $state<Playlist | null>(null)
   /** Сохранён не весь перенос (предел бесплатного): что сказать человеку; `null` — всё. */
   capped = $state<string | null>(null)
-  private draftEpoch = 0
-  private savingEpoch: number | null = null
+  retryError = $state<string | null>(null)
+  private checked = $state(0)
+  private matched = $state(0)
+
+  // Пока события поступают по одному, не обходим весь массив при каждой перерисовке.
+  get summary() {
+    if (!this.running) return importSummary(this.state)
+    const total = this.state.tracks.length
+    return { total, checked: this.checked, matched: this.matched, missing: [], done: !!this.state.head && this.checked === total }
+  }
+
+  private owner = ''
+  private draftEpoch = $state(0)
+  private savingEpoch = $state<number | null>(null)
+  get saving() { return this.savingEpoch === this.draftEpoch }
   get revision() { return this.draftEpoch }
   private dispatched = false
   private job: string | null = null
@@ -32,26 +46,88 @@ class ImportJob {
     if (!force && link === this.link && !this.error) return
     this.stop()
     this.draftEpoch++
-    const job = newJobId()
-    this.job = job
+    // Поколение входа принадлежит черновику даже после остановки и ручной замены.
+    this.owner = settings.verifiedProfileStamp() ?? ''
     this.link = link
     this.state = EMPTY_IMPORT
-    this.error = null
+    this.error = this.retryError = null
     this.saved = null
     this.capped = null
+    await this.run(link, false)
+  }
+
+  /** Продолжаем тот же снимок, не теряя готовые шаги и ручные замены. */
+  async resume() {
+    if (!this.canEdit() || !this.link || !this.state.steps.includes(null)) return
+    this.error = null
+    await this.run(this.link, true)
+  }
+
+  private canEdit() {
+    return !!this.state.head && !this.running && !this.saved && this.savingEpoch !== this.draftEpoch
+  }
+
+  choose(index: number, track: Track | null, revision: number) {
+    if (!this.canEdit() || revision !== this.revision || !this.state.steps[index] || this.state.steps[index]?.status === 'kept' || !Number.isInteger(index)) return
+    const manual = { ...this.state.manual }
+    if (track === null) delete manual[index]
+    else if (track.available && track.ref) manual[index] = track
+    else return
+    this.state = { ...this.state, manual }
+  }
+
+  async retryMissing() {
+    if (!this.canEdit() || !this.link || !this.summary.missing.length) return
+    await this.run(this.link, true, true)
+  }
+
+  private async run(link: string, resume: boolean, missing = false) {
+    this.retryError = null
+    const { checked, matched } = importSummary(this.state)
+    this.checked = checked
+    this.matched = matched
+    const requested = new Set<number>()
+    if (resume) this.state.steps.forEach((step, i) => {
+      if (!this.state.manual?.[i] && (missing ? step?.status === 'missing' : step === null)) requested.add(i)
+    })
+    const pending = new Set(requested)
+    const job = newJobId()
+    this.job = job
     this.running = true
     const sub = onImportProgress((ev) => {
-      if (ev.job === job && this.job === job) this.state = applyProgress(this.state, ev)
+      if (ev.job !== job || this.job !== job || (resume && ev.kind === 'head')) return
+      if (ev.kind === 'step') {
+        // Svelte отслеживает отдельную позицию массива. Не копируем 10 000 элементов на каждый шаг.
+        const { index } = ev.step
+        if (!Number.isInteger(index) || index < 0 || index >= this.state.steps.length) return
+        if (resume ? !pending.delete(index) : !!this.state.steps[index]) return
+        if (!this.state.steps[index]) this.checked++
+        if (ev.step.status !== 'missing') this.matched++
+        const steps = this.state.steps as (typeof ev.step | null)[]
+        steps[index] = ev.step
+      } else this.state = applyProgress(this.state, ev)
     })
     this.off = sub.off
     try {
       await sub.ready
       if (this.job !== job || !this.running) return
       this.dispatched = true
-      const result = await api.importLink(link, job)
-      if (this.job === job) this.state = fromResult(result)
+      if (!resume) {
+        const result = await api.importLink(link, job, this.owner)
+        if (this.job === job) this.state = fromResult(result)
+      } else {
+        const rows: [number, Track][] = Array.from(requested, i => [i, this.state.tracks[i]])
+        const found = await api.importRetry(job, this.owner, rows)
+        if (this.job !== job) return
+        const merged = Array.from(this.state.steps)
+        for (const step of found) if (requested.has(step.index)) merged[step.index] = step
+        this.state = { ...this.state, steps: merged }
+      }
     } catch (e) {
-      if (this.job === job) this.error = errorText(e)
+      if (this.job === job) {
+        if (resume || this.state.head) this.retryError = errorText(e)
+        else this.error = errorText(e)
+      }
     } finally {
       if (this.job === job) this.finish()
     }
@@ -62,9 +138,10 @@ class ImportJob {
   reset() {
     this.draftEpoch++
     this.stop()
+    this.owner = ''
     this.link = null
     this.state = EMPTY_IMPORT
-    this.error = null
+    this.error = this.retryError = null
     this.saved = null
     this.capped = null
   }
@@ -81,14 +158,14 @@ class ImportJob {
     const head = this.state.head
     if (!head) throw new Error('Переносить нечего: ни один трек не нашёлся')
     // Страница могла открыться заново, пока прежний экземпляр сохраняет тот же черновик.
-    if (this.saved || this.savingEpoch === this.draftEpoch || !library.roomForPlaylist()) return null
+    if (this.running || this.saved || this.savingEpoch === this.draftEpoch || !library.roomForPlaylist()) return null
     const all = importTracks(this.state)
     const cap = importCap(all.length, mySubscription(), myQuotasOn())
     const epoch = this.draftEpoch
     let p: Playlist
     this.savingEpoch = epoch
     try {
-      p = await api.importCreate(name, head.source, all.slice(0, cap))
+      p = await api.importCreate(name, head.source, all.slice(0, cap), this.owner)
     } catch (e) {
       if (epoch !== this.draftEpoch) return null
       throw e
@@ -120,8 +197,11 @@ function cappedText(n: number, total: number): string {
 export const importJob = new ImportJob()
 bindImportScope(() => { importJob.reset(); router.forgetImports() })
 
-/** Открыть экран импорта по ссылке (или ref плейлиста / альбома сервиса) — всегда с новым чтением. */
+/** Открыть экран импорта по ссылке (или ref плейлиста / альбома сервиса) — при смене страницы читаем заново. */
 export function openImport(link: string) {
+  // У текущего маршрута не будет повторного монтирования страницы.
+  if (router.page === 'import' && router.param === link && importJob.link === link) return
   importJob.reset()
-  router.go('import', link)
+  if (router.page === 'import' && router.param === link) void importJob.start(link)
+  else router.go('import', link)
 }

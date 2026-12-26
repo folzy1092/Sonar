@@ -108,3 +108,24 @@ it('три источника одной записи сохраняют ref, г
   const groups = recordingGroups(rows, ['ym', 'sc', 'sp', 'yt'])
   expect(groups.map(g => g.map(t => t.ref))).toEqual([['ym:2', 'sc:1', 'sp:3'], ['sc:4'], ['sc:5'], ['yt:6'], ['sc:7']])
 })
+
+describe('K06 • порядок после объединения и предпочтительного сервиса', () => {
+  it('точное название в другом сервисе выше близкого, при равных именах предпочитаем свой сервис', () => {
+    const tracks = mergeTracks({
+      sc: [tr('sc:1', 'Звезда 2026', 'А'), tr('sc:2', 'Звезда', 'Б')],
+      ym: [tr('ym:3', 'Звезда', 'В')],
+    }, ['sc','ym'], 'звезда')
+    expect(tracks.map(t=>t.ref)).toEqual(['sc:2', 'ym:3', 'sc:1'])
+    expect(upgradeToPreferred(tracks, { 'ym:3':tr('sc:4','Звезда 2016','В') }, 'звезда')).toEqual(tracks)
+  })
+})
+
+it('K06 · точное имя сохраняется при склейке с вариантом feat и последующей подмене', () => {
+  const preferred = tr('sc:1', 'Север (feat. Маяк)', 'Север')
+  const original = tr('ym:1', 'Север', 'Север')
+  const tracks = { sc: [preferred], ym: [original] }
+  expect(mergeTracks(tracks, ['sc', 'ym'], 'север')).toEqual([original])
+  expect(mergeTracks(tracks, ['sc', 'ym'], 'маяк')).toEqual([preferred])
+  expect(mergeTracks(tracks, ['sc', 'ym'])).toEqual([preferred])
+  expect(upgradeToPreferred([original], { 'ym:1': preferred }, 'север')).toEqual([original])
+})

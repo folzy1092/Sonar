@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.widget.Toast
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -87,8 +89,12 @@ import com.folzy.sonar.ui.components.CircleButton
 import com.folzy.sonar.ui.components.HintCard
 import com.folzy.sonar.ui.components.ReleaseCard
 import com.folzy.sonar.ui.components.pressable
+import com.folzy.sonar.ui.theme.Ctl
+import com.folzy.sonar.ui.theme.LocalTypeGrid
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
+import com.folzy.sonar.ui.theme.TypeGrid
+import com.folzy.sonar.ui.theme.TypeGridShelf
 import com.folzy.sonar.ui.theme.TypeScale
 import java.time.LocalTime
 import kotlinx.coroutines.Dispatchers
@@ -233,6 +239,7 @@ private fun HomeList(
     onOpenModes: () -> Unit,
     modifier: Modifier,
 ) {
+    val grid = LocalTypeGrid.current.enabled
     val wave by player.waveState.collectAsState()
     // без `distinctUntilChanged` каждый кадр прогресса будил бы всю Главную
     val isPlaying by remember(player) { player.state.map { it.isPlaying }.distinctUntilChanged() }.collectAsState(false)
@@ -247,7 +254,7 @@ private fun HomeList(
         contentPadding = PaddingValues(top = env.padding.calculateTopPadding(), bottom = env.padding.calculateBottomPadding()),
     ) {
         item(key = "header") { HomeHeader() }
-        item(key = "field") {
+        if (!grid) item(key = "field") {
             SonarField(
                 active = env.active && !showModes,
                 playing = myWavePlaying && !offline,
@@ -266,14 +273,18 @@ private fun HomeList(
         }
         item(key = "wave-filter-notice") { WaveFilterNotice(player) }
         item(key = "recap") { RecapInvite(onOpenRecap, Modifier.padding(horizontal = Sp.gutter)) }
+        fun suggestions() {
+            item(key = "mixes") { Mixes(player, onOpenCapsule, Modifier.padding(top = if (grid) Sp.s4 else MixesTop)) }
+            item(key = "recent") { Recent(player, currentRef, onOpenRecent, Modifier.padding(top = if (grid) Sp.s4 else RecentTop)) }
+        }
+        if (grid) suggestions()
         item(key = "friends") { FriendsNowStrip(player, onOpenFriends, Modifier.padding(top = FriendsTop)) }
         // вход в «Сообщество»: сам прячется без входа и в офлайне
         item(key = "community") { CommunityEntry(onOpenCommunity, Modifier.padding(start = Sp.gutter, end = Sp.gutter, top = CommunityTop)) }
         item(key = "server") {
             HomeServerSection(player, onOpenAlbum, onOpenArtist, Modifier.padding(top = ServerTop))
         }
-        item(key = "mixes") { Mixes(player, onOpenCapsule, Modifier.padding(top = MixesTop)) }
-        item(key = "recent") { Recent(player, currentRef, onOpenRecent, Modifier.padding(top = RecentTop)) }
+        if (!grid) suggestions()
         item(key = "releases") { Releases(onOpenAlbum, Modifier.padding(top = ReleasesTop)) }
     }
 }
@@ -306,7 +317,7 @@ private fun HomeHeader() {
         Icon(painterResource(R.drawable.ic_logo), contentDescription = null, tint = Theme.accent, modifier = Modifier.size(LogoSide))
         Box(
             Modifier
-                .size(BellBox)
+                .size(if (LocalTypeGrid.current.enabled) Ctl.l else BellBox)
                 .pressable(scale = 0.88f, onClick = { Toast.makeText(context, noNotifications, Toast.LENGTH_SHORT).show() })
                 .semantics { contentDescription = label },
             contentAlignment = Alignment.Center,
@@ -339,6 +350,30 @@ private fun WaveTitle(
         else -> ""
     }
 
+    val grid = LocalTypeGrid.current.enabled
+    val greeting = buildAnnotatedString {
+        append(hello)
+        if (name.isNotEmpty()) {
+            append(", ")
+            withStyle(SpanStyle(color = accent)) { append(name) }
+        }
+    }
+    if (grid) {
+        Row(
+            modifier.fillMaxWidth().padding(horizontal = Sp.gutter),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Sp.s2),
+        ) {
+            Text(
+                greeting, style = TypeGrid.heading, color = Theme.text,
+                maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+            )
+            SonarField(
+                active = tipActive, playing = myWavePlaying, color = accent,
+                modifier = Modifier.fillMaxWidth(0.27f).height(88.dp),
+            )
+        }
+    }
     Row(
         modifier.fillMaxWidth().padding(horizontal = Sp.gutter).onboardingTip("mix", active = tipActive),
         horizontalArrangement = Arrangement.spacedBy(Sp.s3),
@@ -347,18 +382,13 @@ private fun WaveTitle(
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
                 text = if (mixLabel.isEmpty()) "Sonar Mix" else "Sonar Mix · " + t(mixLabel),
-                style = TypeScale.display.style(FontWeight.Black),
+                style = if (grid) TypeScale.sub.style(FontWeight.Bold) else TypeScale.display.style(FontWeight.Black),
                 color = Theme.text,
-                maxLines = 2,
+                maxLines = if (grid) 3 else 2,
+                overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = buildAnnotatedString {
-                    append(hello)
-                    if (name.isNotEmpty()) {
-                        append(", ")
-                        withStyle(SpanStyle(color = accent)) { append(name) }
-                    }
-                },
+            if (!grid) Text(
+                text = greeting,
                 style = TypeScale.body.style().copy(lineHeight = 22.sp),
                 color = Theme.textSecondary,
             )
@@ -428,7 +458,7 @@ private fun localHour(active: Boolean): Int {
 private fun ModeChip(wave: WaveState, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Row(
         modifier
-            .height(ChipHeight)
+            .heightIn(min = if (LocalTypeGrid.current.enabled) Ctl.l else ChipHeight)
             .pressable(onClick = onClick)
             .background(Theme.accentSoft, CircleShape)
             .padding(horizontal = Sp.s3),
@@ -484,12 +514,14 @@ private fun Mixes(player: PlayerController, onOpenCapsule: (() -> Unit)?, modifi
     val base = HomeLogic.mixes(capsule, forYou, discoveries, loading, sourceFailed)
     val content = if (starters.isNotEmpty() && base !is MixesContent.Cards) MixesContent.Cards(emptyList()) else base
     when (content) {
-        MixesContent.Loading -> Row(
-            modifier.padding(horizontal = Sp.gutter),
-            horizontalArrangement = Arrangement.spacedBy(ShelfGap),
-        ) {
-            MosaicPlaceholder()
-            MosaicPlaceholder()
+        MixesContent.Loading -> TypeGridShelf(MosaicSide, ShelfGap) { side, gap ->
+            Row(
+                modifier.padding(horizontal = Sp.gutter),
+                horizontalArrangement = Arrangement.spacedBy(gap),
+            ) {
+                MosaicPlaceholder(side = side)
+                MosaicPlaceholder(side = side)
+            }
         }
         MixesContent.Unavailable -> HintCard(
             R.drawable.ic_refresh,
@@ -501,18 +533,18 @@ private fun Mixes(player: PlayerController, onOpenCapsule: (() -> Unit)?, modifi
             t("Лайкни пару треков, и здесь появятся подборки «Для вас» и «Открытия»"),
             modifier.padding(horizontal = Sp.gutter),
         )
-        is MixesContent.Cards -> {
+        is MixesContent.Cards -> TypeGridShelf(MosaicSide, ShelfGap) { side, gap ->
             val rowState = rememberLazyListState()
             LazyRow(
                 modifier,
                 state = rowState,
                 contentPadding = ShelfPadding,
-                horizontalArrangement = Arrangement.spacedBy(ShelfGap),
+                horizontalArrangement = Arrangement.spacedBy(gap),
                 flingBehavior = rememberSnapFlingBehavior(rowState),
             ) {
                 items(starters, key = { it.artist.ref }) { shelf ->
                     val title = t("Похоже на {list}", mapOf("list" to shelf.artist.name))
-                    MosaicCard(title = title, subtitle = feed.subtitle(shelf.tracks), tracks = shelf.tracks,
+                    MosaicCard(title = title, subtitle = feed.subtitle(shelf.tracks), tracks = shelf.tracks, side = side,
                                onClick = { player.play(shelf.tracks, 0, title) })
                 }
                 items(content.cards, key = { it.mix }) { card ->
@@ -521,6 +553,7 @@ private fun Mixes(player: PlayerController, onOpenCapsule: (() -> Unit)?, modifi
                         title = title,
                         subtitle = feed.subtitle(card.tracks),
                         tracks = card.tracks,
+                        side = side,
                         onClick = {
                             if (card.mix == HomeMix.Capsule && onOpenCapsule != null) onOpenCapsule()
                             else player.play(card.tracks, 0, title)
@@ -555,7 +588,7 @@ private fun Releases(onOpenAlbum: (String, String) -> Unit, modifier: Modifier =
     Column(modifier, verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Text(
             text = t("Релизы"),
-            style = TypeScale.sub.style(FontWeight.SemiBold),
+            style = if (LocalTypeGrid.current.enabled) TypeGrid.section else TypeScale.sub.style(FontWeight.SemiBold),
             color = Theme.text,
             modifier = Modifier.padding(horizontal = Sp.gutter),
         )

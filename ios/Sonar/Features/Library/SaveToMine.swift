@@ -14,9 +14,9 @@ enum SaveToMine {
 
     /// Простая копия: «<название> (копия)», занято — с номером.
     @discardableResult
-    private static func plainCopy(name: String, tracks: [Track], router: Router, open: @escaping (String) -> Void) -> String? {
+    private static func plainCopy(name: String, tracks: [Track], preserveOccurrences: Bool = false, router: Router, open: @escaping (String) -> Void) -> String? {
         let store = PlaylistStore.shared
-        guard let id = store.create(name: PlaylistCopy.copyName(name, taken: names, word: t("копия")), tracks: tracks) else { return nil }
+        guard let id = store.create(name: PlaylistCopy.copyName(name, taken: names, word: t("копия")), tracks: tracks, preserveOccurrences: preserveOccurrences) else { return nil }
         router.say(t("Сохранено в мои плейлисты"), seconds: toastSeconds, actions: [opener(id, open)])
         return id
     }
@@ -24,9 +24,9 @@ enum SaveToMine {
     /// Одна кнопка ⊕. Свой плейлист, подборка, сет — всегда новая копия; сервис и ссылка (`source`) — один раз, второй —
     /// тост «Уже в твоих плейлистах» с «Открыть» и «Ещё копия». → id созданного плейлиста или nil.
     @discardableResult
-    static func save(name: String, tracks: [Track], source: String? = nil, router: Router, stillCurrent: @escaping @MainActor () -> Bool = { true }, open: @escaping (String) -> Void) -> String? {
+    static func save(name: String, tracks: [Track], source: String? = nil, preserveOccurrences: Bool = false, router: Router, stillCurrent: @escaping @MainActor () -> Bool = { true }, open: @escaping (String) -> Void) -> String? {
         guard !tracks.isEmpty, stillCurrent() else { return nil }
-        guard let source else { return plainCopy(name: name, tracks: tracks, router: router, open: open) }
+        guard let source else { return plainCopy(name: name, tracks: tracks, preserveOccurrences: preserveOccurrences, router: router, open: open) }
         let store = PlaylistStore.shared
         if let have = store.playlist(source: source) {
             router.say(t("Уже в твоих плейлистах"), seconds: toastSeconds, actions: [

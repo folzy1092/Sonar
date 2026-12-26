@@ -91,6 +91,8 @@ protocol BlendHost: AnyObject {
     func settings() -> BlendSettings
     /// Готовый анализ или nil (тогда хозяин сам ставит трек в очередь анализа).
     func analysis(_ ref: String) -> BlendAnalysis?
+    /// Только уже загруженная карта. Не запрашивает на каждом тике анализ заново.
+    func analysisVersion(_ ref: String) -> Int?
     func sound(_ ref: String) -> BlendSound
     /// Загрузить трек во второй дек на паузе с позиции `startSec`; nil — не вышло.
     /// Пока done не пришел, отмена принадлежит только этой подготовке, не текущей деке.
@@ -122,6 +124,7 @@ protocol BlendHost: AnyObject {
 }
 
 extension BlendHost {
+    func analysisVersion(_ ref: String) -> Int? { nil }
     func preparePlainNext(_ deck: any BlendDeckControl) { release(deck) }
     func blendNote(_ text: String) { CrashLog.note(text) }
     func blendEvent(_ name: String, _ extra: String) {}
@@ -173,7 +176,7 @@ struct BlendDone: Hashable, Sendable {
 final class BlendController {
     static let tickSec = 0.05
     static let prerollSec = 8.0
-    static let minLeadSec = 1.5
+    nonisolated static let minLeadSec = 1.5
     /// Стартовая оценка задержки старта `play()` → первый рост времени (дальше — замер, `startLatencySec`).
     static let playLeadSec = 0.25
     /// Deadline to abandon an unconfirmed start. Never used as evidence.
@@ -181,7 +184,7 @@ final class BlendController {
     /// Ignore one missed observation; a sustained loss must restore A before handoff.
     static let outputLossGraceSec = 0.45
     static let rateStartupGuardSec = 0.45
-    static let minTrackMs = 60_000.0
+    nonisolated static let minTrackMs = 60_000.0
     static let phaseSeekMs = 120.0
     /// После перемотки B столько секунд фазу перемоткой не трогаем: в AVPlayer перемотка асинхронная и глушит звук,
     /// время B пока стоит, ошибка растёт — без паузы каждая следующая перемотка отменяла прошлую, и звук B шёл
@@ -350,7 +353,7 @@ final class BlendController {
     @ObservationIgnored private weak var failedDeckA: (any BlendDeckControl)?
     /// Для пары не нашлось плана при этих настройках, скорости, темпе и тексте (`key`, как ПК `noPlan`): не пересчитываем
     /// на каждом тике, но пересчитаем, как только что-то из этого поменяется (пришёл текст, сменили настройку).
-    @ObservationIgnored private var noPlan: (pair: String, key: String, settings: BlendSettings)?
+    @ObservationIgnored private var noPlan: (pair: String, key: String, settings: BlendSettings, durationB: Double)?
     @ObservationIgnored private var options: [TransitionPlan] = []
     @ObservationIgnored private var prefer: (pairKey: String, plan: TransitionPlan)?
     @ObservationIgnored private var token = 0
@@ -408,14 +411,37 @@ final class BlendController {
             return false
         }
         let settings = host.settings()
-        // вокал нужен «Авто» и «Начать за N с» (там — чтобы назвать настоящую причину, если момент не влез)
-        let vocals = settings.timing == .cutLimit ? nil : host.vocals(c.a, durationMs: c.durMs)
-        // версия текста в ключе: текст пришёл позже — ещё не начатый план пересчитывается
-        let key = "\(pairKey)|\(c.rateA)|\(c.linkedA)|\(c.tempoTarget?.bpm ?? 0)|\(vocals?.revision ?? 0)"
-        if let noPlan, noPlan.key == key, noPlan.settings == settings { return false }
+        let intent = "\(pairKey)|\(c.rateA)|\(c.linkedA)|\(c.tempoTarget?.bpm ?? 0)|"
+        // Как на ПК, с начала загрузки B учитываем только явное изменение управления.
+        if phase == .prerolling, let pair, pair.deckA === c.deckA, pair.key.hasPrefix(intent) {
+            var controls = settings
+            controls.ratings = pair.settings.ratings
+            if controls == pair.settings { return true }
+        }
+
+        // До преролла отслеживаем обе разметки в памяти. Длительность B берём из прошлой
+        // попытки, чтобы даже при отказе не запускать анализ заново на каждом тике.
+        let vocalsA = settings.timing == .cutLimit ? nil : host.vocals(c.a, durationMs: c.durMs)
+        let versions = "\(host.analysisVersion(c.a) ?? 0)|\(host.analysisVersion(b) ?? 0)"
+        func readB(_ duration: Double) -> BlendVocalSnapshot? {
+            guard settings.timing == .auto else { return nil }
+            return b == c.a ? vocalsA : host.vocals(b, durationMs: duration)
+        }
+        func key(_ vocalsB: BlendVocalSnapshot?) -> String {
+            "\(intent)\(versions)|\(vocalsA?.revision ?? 0)|\(vocalsB?.revision ?? 0)"
+        }
+        let durationB = pair?.b == b ? pair?.anB.durationMs : (noPlan?.pair == pairKey ? noPlan?.durationB : nil)
+        let knownB = durationB.flatMap { readB($0) }
+        let currentKey = key(knownB)
+        if let noPlan, noPlan.key == currentKey, noPlan.settings == settings { return false }
         noPlan = nil
-        if let pair, pair.key != key || pair.settings != settings { drop() }
-        guard pair != nil else { return prepare(c, b: b, key: key, settings: settings, vocalsA: vocals?.timing) }
+        if let pair, pair.deckA !== c.deckA || pair.key != currentKey || pair.settings != settings { drop() }
+        guard pair != nil else {
+            guard let anA = host.analysis(c.a), let anB = host.analysis(b) else { return false }
+            let vocalsB = durationB == anB.durationMs ? knownB : readB(anB.durationMs)
+            return prepare(c, b: b, anA: anA, anB: anB, key: key(vocalsB), settings: settings,
+                           vocalsA: vocalsA?.timing, vocalsB: vocalsB?.timing)
+        }
         if phase == .planned && prerollDue(c.posMs) { preroll() }
         return true
     }
@@ -588,9 +614,8 @@ final class BlendController {
         phase == .running || phase == .promoting
     }
 
-    private func prepare(_ c: BlendConsider, b: String, key: String, settings: BlendSettings,
-                         vocalsA: BlendVocalTiming? = nil) -> Bool {
-        guard let anA = host.analysis(c.a), let anB = host.analysis(b) else { return false }
+    private func prepare(_ c: BlendConsider, b: String, anA: BlendAnalysis, anB: BlendAnalysis, key: String,
+                         settings: BlendSettings, vocalsA: BlendVocalTiming?, vocalsB: BlendVocalTiming?) -> Bool {
         let fixedRate = c.tempoTarget?.rate(for: anB)
         if c.tempoTarget != nil, fixedRate == nil { return false }
         var soundB = host.sound(b)
@@ -603,7 +628,8 @@ final class BlendController {
             type: settings.type, lengthSec: settings.lengthSec, cutSec: settings.cutSec,
             tempoTolPct: settings.tempoTolPct, keyShift: settings.keyShift,
             rateA: c.rateA, rateB: soundB.rate, linkedA: c.linkedA, linkedB: soundB.linked, ratings: settings.ratings,
-            timing: settings.timing, vocalsA: vocalsA
+            timing: settings.timing, vocalsA: vocalsA, vocalsB: vocalsB,
+            heldTempo: true
         )
         options = BlendPlanner.plan(anA, anB, opts: opts)
         let pairKey = "\(c.a)>\(b)"
@@ -617,7 +643,7 @@ final class BlendController {
         let wanted = prefer.flatMap { p in p.pairKey == pairKey ? fits.first { Self.sameMoment($0, p.plan) } : nil }
         guard let plan = wanted ?? fits.first else {
             setPair(nil)
-            noPlan = (pairKey, key, settings)
+            noPlan = (pairKey, key, settings, anB.durationMs)
             onFallback?(Self.stat(of: nil, anA, anB))
             return true
         }
@@ -662,7 +688,7 @@ final class BlendController {
     }
 
     /// Старт B ещё впереди хотя бы на полторы секунды.
-    static func ahead(_ plan: TransitionPlan, _ anA: BlendAnalysis, _ anB: BlendAnalysis, posMs: Double, rateA: Double) -> Bool {
+    nonisolated static func ahead(_ plan: TransitionPlan, _ anA: BlendAnalysis, _ anB: BlendAnalysis, posMs: Double, rateA: Double) -> Bool {
         plan.outMs + BlendTimeline.startBar(plan, anB) * BlendPlanner.barMs(anA) - posMs >= minLeadSec * 1000 * rateA
     }
 

@@ -798,3 +798,30 @@ describe('Sonar Mix: старт не гаснет молча', () => {
     } finally { offline.on = false }
   })
 })
+
+
+it('у порции Mix в приватном сеансе нет идентификатора для журнала выдачи', async () => {
+  const { privateSession } = await import('../lib/private-session.svelte')
+  await player.playList([tr('old')], 0, 'playlist')
+  api.wavePortion.mockResolvedValueOnce(batch('private', 4))
+  privateSession.set(true)
+  try {
+    await wave.start(tr('song'))
+    expect(api.wavePortion.mock.calls[0][0].session_id).toBeUndefined()
+    expect(refs()[0]).toBe('song')
+  } finally { privateSession.set(false) }
+})
+
+it('команда Mix с пульта утратила право во время ожидания и не трогает очередь', async () => {
+  await player.playList([tr('mine')], 0, 'playlist')
+  let release!: (result: unknown) => void
+  let allowed = true
+  api.wavePortion.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+  const requested = wave.startFromRemote(() => allowed)
+  allowed = false
+  release([tr('remote')])
+  await requested
+  expect(refs()).toEqual(['mine'])
+  expect(wave.loading).toBe(false)
+  expect(api.wavePortion).toHaveBeenCalledTimes(1)
+})

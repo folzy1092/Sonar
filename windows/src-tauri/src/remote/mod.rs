@@ -226,10 +226,19 @@ impl Remote {
     }
     let Some(db) = self.app.try_state::<crate::commands::Db>() else { return protocol::error("sync_failed", re) };
     // сбой keyring — не выход из аккаунта: вход есть, обмен с сервером, Wi‑Fi не подменяет его
-    if !matches!(crate::sync::access(&db.0), crate::sync::Access::SignedOut) {
+    let signed_out = || matches!(crate::sync::access(&db.0), crate::sync::Access::SignedOut);
+    let Some(hub) = sync_hub::LocalHub::connect(&db.0, &crate::settings_profile::PROFILE_REVIEWS, signed_out) else {
       return protocol::error("server_sync", re);
-    }
-    match sync_hub::answer(&db.0, device_id, req, re, crate::store::now_ms() / 1000).await {
+    };
+    let ready = || {
+      if crate::offline::is_on() || !signed_out() {
+        return false;
+      }
+      let mut inner = self.inner.lock().unwrap();
+      inner.running.is_some() && inner.vault().has(device_id)
+    };
+    match sync_hub::answer(&hub, device_id, req, re, crate::store::now_ms() / 1000, ready).await {
+      _ if !hub.is_current() => protocol::error("server_sync", re),
       Ok(a) => {
         if a.applied_on_pc > 0 {
           let _ = self.app.emit("sync-applied", a.applied_on_pc);

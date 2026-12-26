@@ -8,6 +8,32 @@ final class PlaybackRenderAccessTests: XCTestCase {
         .init(accountID: account, verifiedDev: dev, inRoom: room, remoteActive: remote, buildAllowed: allowed)
     }
 
+    func testLocalPairStaysBoundToOccurrencesWhilePreparing() throws {
+        // Вхождения 1 и 2 — один и тот же трек. Смена B на его дубль, удаление B,
+        // замена всей очереди и выключение перекрытия должны вернуть A обычному транспорту.
+        func pair(_ order: [Int], position: Int = 0, queue: Int = 5, overlap: Double = 3,
+                  recap: Bool = false, timer: Bool = false, mode: RepeatMode = .off) -> PlaybackRenderAccess.LocalPair? {
+            .init(queue: queue, order: order, position: position, trackCount: 4,
+                  naturalNext: QueueMath.nextPos(position, length: order.count, repeat: mode, manual: false),
+                  overlap: overlap, recap: recap, sleepAtEnd: timer)
+        }
+        let before = try XCTUnwrap(pair([0, 1, 2, 3]))
+        XCTAssertEqual(pair([0, 1, 3, 2]), before)
+        XCTAssertEqual(pair([3, 0, 1, 2], position: 1), before)
+        XCTAssertNotEqual(pair([0, 2, 1, 3]), before)
+        XCTAssertNotEqual(pair([0, 1, 2, 3], queue: 6), before)
+        XCTAssertNotNil(pair([1, 2]))
+        XCTAssertNil(pair([0]))
+        XCTAssertNil(pair([0, 0]))
+        XCTAssertNil(pair([0, 4]))
+        XCTAssertNil(pair([0, 1], mode: .one))
+        XCTAssertNil(pair([0, 1], position: 1, mode: .all))
+        XCTAssertNil(pair([0, 1], overlap: 0))
+        XCTAssertNil(pair([0, 1], overlap: .infinity))
+        XCTAssertNil(pair([0, 1], recap: true))
+        XCTAssertNil(pair([0, 1], timer: true))
+    }
+
     func testAsyncAdmissionRequiresExactVerifiedAccountAndCurrentEnvironment() {
         let before = facts()
         XCTAssertTrue(before.permits(account: "A"))

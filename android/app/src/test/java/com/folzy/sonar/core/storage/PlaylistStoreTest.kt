@@ -76,6 +76,13 @@ class PlaylistStoreTest {
     }
 
     @Test
+    fun reorderConsumesEachActualOccurrenceOnceWithItsOwnMetadata() {
+        val list = listOf(track(1), track(2), track(1).copy(title = "Другой вариант"), track(3))
+        val order = listOf("sc:2", "sc:1", "sc:1", "sc:1", "sc:9", "sc:2")
+        assertEquals(listOf(list[1], list[0], list[2]), PlaylistMath.reorder(list, order))
+    }
+
+    @Test
     fun removingByPlaceKeepsOtherCopies() {
         val list = listOf(track(1), track(2), track(1), track(3))
         val result = PlaylistMath.removing(listOf(PlaylistSpot(2, track(1))), list)
@@ -126,6 +133,47 @@ class PlaylistStoreTest {
     // endregion
 
     // region PlaylistStore
+
+    @Test
+    fun setCopyKeepsEachOccurrenceAndReusesPlaylistChecks() {
+        val store = store()
+        val list = listOf(track(1), track(2), track(1).copy(title = "Повтор"))
+        assertNull(store.createSetCopy("   ", list))
+        val id = assertNotNull(store.createSetCopy("  Сет  ", list))
+        val saved = assertNotNull(store().playlist(id))
+        assertEquals("Сет", saved.name)
+        assertEquals(list, saved.tracks)
+        assertNull(saved.sourceRef)
+        store.roomFor = { count -> count < 1 }
+        assertNull(store.createSetCopy("Ещё", list))
+        assertEquals(1, store.playlists.value.size)
+    }
+
+    @Test
+    fun removalPositionsAreLocalAndKeptOnlyForAnUnchangedSequenceWithDuplicates() {
+        val store = store()
+        val a = track(1)
+        val list = listOf(a, a, track(2))
+        val ordinary = store.create("Обычный", listOf(a, track(2)))!!
+        store.removeAt(listOf(PlaylistSpot(0, a)), ordinary)
+        assertFalse("removed_slots" in file.readText())
+        for (mode in listOf("restore", "append", "sort", "replace")) {
+            val id = store.createSetCopy("Сет", list)!!
+            val removed = store.removeAt(listOf(PlaylistSpot(0, a)), id)
+            store.rename(id, "Обновлённое имя")
+            store.setHidden(id, true)
+            val text = file.readText()
+            assertTrue(""""removed_slots":[{"before_count":3,"indices":[0]}]""" in text)
+            assertEquals(store.playlist(id), store().playlist(id))
+            when (mode) {
+                "restore" -> store.restore(removed, id)
+                "append" -> store.add(listOf(track(3)), id, atStart = false)
+                "sort" -> store.setOrder(listOf("sc:2", "sc:1"), id)
+                "replace" -> store.applySynced(listOf(SonarPlaylist(id, "Новая версия", listOf(a, track(2)))))
+            }
+            assertFalse("removed_slots" in file.readText(), mode)
+        }
+    }
 
     @Test
     fun createAddRemoveAndPersist() {

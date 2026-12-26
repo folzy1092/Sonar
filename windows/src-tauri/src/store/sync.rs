@@ -173,6 +173,146 @@ impl Store {
     Ok(self.state(key)?.and_then(|v| v.parse().ok()).unwrap_or(0))
   }
 
+  // В этой базе ровно одна локальная медиатека. Смена адресата не является согласием
+  // перенести в него старую очередь, историю и картинки. Привязка не меняет ни одной строки.
+  pub(crate) fn sync_owner_matches(&self, owner: &str) -> Result<bool> {
+    Ok(!owner.is_empty() && self.state("library_owner_v1")?.is_none_or(|saved| saved == owner))
+  }
+
+  pub(crate) fn bind_sync_owner(&self, owner: &str) -> Result<()> {
+    if owner.is_empty() { anyhow::bail!("ожидание входа") }
+    self.db.execute("INSERT OR IGNORE INTO sync_state(key,value) VALUES('library_owner_v1',?1)", [owner])?;
+    if !self.sync_owner_matches(owner)? { anyhow::bail!("медиатека другого аккаунта") }
+    Ok(())
+  }
+
+  pub(crate) fn primary_library_active(&self) -> bool {
+    self.primary_library.is_none()
+  }
+
+  /// Только под общей блокировкой смены профиля. Собираем новую базу целиком до замены.
+  /// Первому подтверждённому владельцу оставляем его старые данные и путь без миграции.
+  /// У гостя после выхода собственная база. Ошибка открытия не даёт доступа к текущей.
+  pub(crate) fn prepare_library(&self, tag: Option<&str>) -> Result<Option<Self>> {
+    if let Some(t) = tag && (t.len() != 64 || !t.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())) {
+      anyhow::bail!("неизвестная область медиатеки")
+    }
+    let active = self.state("library_owner_v1")?;
+    if active.as_deref() == tag || (active.is_none() && self.primary_library_active()) {
+      return Ok(None)
+    }
+    let (root, first) = if let Some(home) = &self.primary_library {
+      home.clone()
+    } else {
+      let root = self.db.path().filter(|s| !s.is_empty()).ok_or_else(|| anyhow::anyhow!("нет пути медиатеки"))?;
+      (std::path::PathBuf::from(root), active.unwrap())
+    };
+    let primary = tag == Some(first.as_str());
+    let path = if primary {
+      root.clone()
+    } else {
+      let dir = root.with_file_name("libraries").join(tag.unwrap_or("guest"));
+      std::fs::create_dir_all(&dir)?;
+      dir.join("sonar.db")
+    };
+    // Утерянный основной файл не создаём молча поверх отсутствующего.
+    if primary && !path.is_file() { anyhow::bail!("исходная медиатека недоступна") }
+    let mut next = Self::open(&path)?;
+    if !primary {
+      next.primary_library = Some((root, first));
+      next.set_state("installation_id", &self.installation_id()?)?;
+    }
+    match tag {
+      Some(t) => next.bind_sync_owner(t)?,
+      None if next.state("library_owner_v1")?.is_some() => anyhow::bail!("неверная гостевая медиатека"),
+      None => {}
+    }
+    // Настройки, черновики, идентификатор устройства, история и резервная копия — раздельные.
+    // Адрес и сетевой режим должны оставаться теми же, что у уже начатой авторизации.
+    for key in ["sync.server", crate::offline::KEY] {
+      let value = self.setting(key)?;
+      let prev = next.setting(key)?;
+      if value != prev {
+        let value = value.unwrap_or_else(|| if key == crate::offline::KEY { serde_json::json!(false) } else { serde_json::Value::Null });
+        next.set_setting(key, &value)?;
+      }
+    }
+    Ok(Some(next))
+  }
+
+  pub(crate) fn select_library(&mut self, tag: Option<&str>) -> Result<()> {
+    if let Some(next) = self.prepare_library(tag)? {
+      crate::artist_graph::invalidate();
+      *self = next;
+    }
+    else if let Some(t) = tag { self.bind_sync_owner(t)?; }
+    Ok(())
+  }
+
+  /// При уже состоявшемся выходе нельзя оставить читаемой прежнюю базу, даже если
+  /// не хватает места на новую. Запись в запасную базу отклоняем явно. При следующем
+  /// успешном выборе открываем настоящий файл с диска.
+  pub(crate) fn select_or_isolate(&mut self, tag: Option<&str>) -> Result<()> {
+    let Err(error) = self.select_library(tag) else { return Ok(()) };
+    let home = self.primary_library.clone().or_else(|| {
+      Some((self.db.path()?.into(), self.state("library_owner_v1").ok()??))
+    });
+    let mut isolated = Self::init(rusqlite::Connection::open_in_memory()?)?;
+    isolated.primary_library = home;
+    if let Ok(id) = self.installation_id() { isolated.set_state("installation_id", &id)?; }
+    for key in ["sync.server", crate::offline::KEY] {
+      if let Ok(Some(value)) = self.setting(key) { isolated.set_setting(key, &value)?; }
+    }
+    isolated.set_state("library_owner_v1", "unavailable")?;
+    isolated.db.execute_batch("PRAGMA query_only=ON")?;
+    crate::artist_graph::invalidate();
+    *self = isolated;
+    Err(error)
+  }
+
+  /// При отказе локального входа привязку старой базы откатываем вместе с ним.
+  pub(crate) fn install_library(&mut self, tag: &str, save: impl FnOnce() -> Result<()>) -> Result<()> {
+    if let Some(prepared) = self.prepare_library(Some(tag))? {
+      save()?;
+      crate::artist_graph::invalidate();
+      *self = prepared;
+      return Ok(())
+    }
+    let tx = self.db.unchecked_transaction()?;
+    self.bind_sync_owner(tag)?;
+    save()?;
+    tx.commit()?;
+    Ok(())
+  }
+
+  pub(crate) fn sync_success(&self, at: i64) -> Result<()> {
+    self.set_state("server_success_ms", &at.to_string())
+  }
+
+  pub(crate) fn sync_last_success(&self) -> Result<Option<i64>> {
+    Ok(self.state("server_success_ms")?.and_then(|v| v.parse().ok()))
+  }
+
+  /// Без формирования карточек и JSON тел. Те же семь видов строк, что в pending_ops.
+  pub(crate) fn sync_queue_sizes(&self) -> Result<(usize, usize, usize)> {
+    let since = self.pushed_rev()?;
+    let mut library: usize = self.db.query_row(
+      "SELECT (SELECT COUNT(*) FROM likes WHERE user_id = ?1 AND rev > ?2)
+        + (SELECT COUNT(*) FROM playlists WHERE user_id = ?1 AND rev > ?2)
+        + (SELECT COUNT(*) FROM playlist_items i JOIN playlists p ON p.id = i.playlist_id WHERE p.user_id = ?1 AND i.rev > ?2)
+        + (SELECT COUNT(*) FROM dislikes WHERE user_id = ?1 AND rev > ?2)
+        + (SELECT COUNT(*) FROM track_prefs WHERE user_id = ?1 AND rev > ?2)
+        + (SELECT COUNT(*) FROM wave_events WHERE user_id = ?1 AND rev > ?2)",
+      params![LOCAL_USER, since], |r| r.get::<_, i64>(0))? as usize;
+    let mut st = self.db.prepare("SELECT key FROM settings WHERE user_id = ?1 AND rev > ?2")?;
+    for key in st.query_map(params![LOCAL_USER, since], |r| r.get::<_, String>(0))? {
+      library += usize::from(setting_syncs(&key?));
+    }
+    let plays = self.db.query_row("SELECT COUNT(*) FROM plays WHERE user_id = ?1 AND id > ?2",
+                                params![LOCAL_USER, self.state_i64("plays_uploaded_id")?], |r| r.get::<_, i64>(0))? as usize;
+    Ok((library, plays, self.pending_blobs().len()))
+  }
+
   /// Отметить «открыл плеер» (`app_open.rs`): при запуске и раз в час, пока работает.
   pub fn note_app_open(&self, now: i64) -> Result<()> {
     let last = self.state_i64("app_open_last")?;
@@ -232,6 +372,13 @@ impl Store {
 
   pub fn set_pending_blobs(&self, list: &[PendingBlob]) -> Result<()> {
     self.set_state("pending_blobs", &serde_json::to_string(list)?)
+  }
+
+  /// При входе и повторной авторизации серверу нужен постоянный id установки.
+  /// Счётчики операций и device_id журналов остаются отдельными для каждой базы.
+  pub(crate) fn installation_id(&self) -> Result<String> {
+    if let Some(value) = self.state("installation_id")? { return Ok(value) }
+    self.device_id()
   }
 
   /// Id этого устройства (`d_…`), создаётся при первом запуске.
@@ -1213,6 +1360,53 @@ mod playlist_apply_tests {
   }
 
   #[test]
+  fn new_set_copy_sends_explicit_repetitions_and_keeps_original_keys() {
+    let mut s = Store::memory().unwrap();
+    let mut numbers = std::collections::HashMap::new();
+    let _ = crate::store::initial_item_id("pl_1", "sc:1", &mut numbers);
+    assert_eq!(crate::store::initial_item_id("pl_1", "sc:1", &mut numbers), "pi_3b27cfa0e90d7434_r2");
+    let refs = ["sc:1", "sc:2", "sc:1", "sc:1"].map(String::from);
+    let id = s.create_playlist("Сет", &refs, None).unwrap();
+    let rows = s.playlist(&id).unwrap().unwrap().tracks.unwrap();
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in format!("{id}|sc:1").bytes() {
+      hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+    }
+    assert_eq!(rows.len(), 4);
+    assert_ne!(rows[0].item_id, rows[2].item_id);
+    assert_eq!(rows[2].item_id, format!("pi_{hash:x}_r2"));
+    assert_eq!(rows[3].item_id, format!("pi_{hash:x}_r3"));
+    let pending = s.pending_ops(100).unwrap();
+    for row in rows {
+      assert!(pending.ops.iter().any(|op| op.kind == "playlist_item" && op.key == row.item_id));
+    }
+  }
+
+  #[test]
+  fn repeated_mobile_set_entries_survive_replay_and_exact_deletion() {
+    let mut s = Store::memory().unwrap();
+    // Ключи двух телефонов для pl_1 и sc:1, sc:2. Повтор может прийти до исходной записи.
+    let a = "pi_3b27cfa0e90d7434";
+    let b = "pi_3b27d2a0e90d794d";
+    let copy = "pi_3b27cfa0e90d7434_r2";
+    let batch = [
+      item(copy, "pl_1", "sc:1", 2.0, 1),
+      playlist("pl_1", 2),
+      item(b, "pl_1", "sc:2", 1.0, 3),
+      item(a, "pl_1", "sc:1", 0.0, 4),
+    ];
+    for _ in 0..2 {
+      s.apply_changes(&batch).unwrap();
+      let rows = s.playlist("pl_1").unwrap().unwrap().tracks.unwrap();
+      assert_eq!(rows.iter().map(|t| t.item_id.as_str()).collect::<Vec<_>>(), [a, b, copy]);
+      assert_eq!(rows.iter().map(|t| t.track.ref_.as_str()).collect::<Vec<_>>(), ["sc:1", "sc:2", "sc:1"]);
+    }
+    s.apply_changes(&[change("playlist_item", a, None, 5)]).unwrap();
+    let rows = s.playlist("pl_1").unwrap().unwrap().tracks.unwrap();
+    assert_eq!(rows.iter().map(|t| t.item_id.as_str()).collect::<Vec<_>>(), [b, copy]);
+  }
+
+  #[test]
   fn applying_the_same_batch_twice_makes_no_duplicates() {
     let mut s = Store::memory().unwrap();
     let batch = [playlist("pl", 1), item("i1", "pl", "sc:1", 0.0, 2), item("i2", "pl", "sc:2", 1.0, 3)];
@@ -1223,5 +1417,61 @@ mod playlist_apply_tests {
     assert_eq!(s.playlists().unwrap().len(), 1);
     let ids: Vec<String> = s.playlist("pl").unwrap().unwrap().tracks.unwrap().into_iter().map(|t| t.item_id).collect();
     assert_eq!(ids, ["i1", "i2"]);
+  }
+}
+
+
+#[cfg(test)]
+mod library_files {
+  use super::*;
+  #[test]
+  fn owner_is_installed_only_after_success_and_guest_isolated_even_on_disk_error() {
+    let dir = std::env::temp_dir().join(new_id("sonar-guest"));
+    std::fs::create_dir(&dir).unwrap();
+    let mut db = Store::open(&dir.join("sonar.db")).unwrap();
+    let installation = db.installation_id().unwrap();
+    let a = "a".repeat(64);
+    let b = "b".repeat(64);
+    assert!(db.install_library("../unknown", || panic!()).is_err());
+    assert!(db.install_library(&b, || anyhow::bail!("cancelled")).is_err());
+    assert!(db.primary_library_active() && db.sync_owner_matches(&a).unwrap());
+    db.install_library(&a, || Ok(())).unwrap();
+    db.set_setting("sync.server", &json!("https://example.invalid/api")).unwrap();
+    db.set_setting(crate::offline::KEY, &json!(true)).unwrap();
+    db.set_like("sc:1", true).unwrap();
+    let block = dir.join("libraries");
+    std::fs::write(&block, b"occupied").unwrap();
+    assert!(db.install_library(&b, || panic!()).is_err());
+    assert_eq!(db.likes("track").unwrap().len(), 1);
+    assert!(db.select_or_isolate(None).is_err());
+    assert!(db.likes("track").unwrap().is_empty());
+    assert!(db.set_like("sc:2", true).is_err());
+    assert!(!db.sync_owner_matches(&a).unwrap());
+    std::fs::remove_file(block).unwrap();
+    db.select_or_isolate(None).unwrap();
+    assert!(!db.primary_library_active());
+    assert_eq!(db.installation_id().unwrap(), installation);
+    assert_ne!(db.device_id().unwrap(), installation);
+    db.set_like("sc:3", true).unwrap();
+    assert_eq!(db.setting(crate::offline::KEY).unwrap(), Some(json!(true)));
+    db.set_device_option(crate::offline::KEY, &json!(false)).unwrap();
+    db.set_device_option("appearance.scale_window", &json!(125)).unwrap();
+    assert_eq!(db.setting("appearance.scale_window").unwrap(), Some(json!(125)));
+    assert!(db.install_library(&b, || anyhow::bail!("cancelled")).is_err());
+    assert_eq!(db.likes("track").unwrap()[0].0, "sc:3");
+    db.install_library(&b, || Ok(())).unwrap();
+    assert!(db.likes("track").unwrap().is_empty());
+    assert!(!db.primary_library_active());
+    assert_eq!(db.installation_id().unwrap(), installation);
+    db.install_library(&a, || Ok(())).unwrap();
+    assert_eq!(db.installation_id().unwrap(), installation);
+    assert!(db.primary_library_active());
+    assert_eq!(db.likes("track").unwrap()[0].0, "sc:1");
+    drop(db);
+    let db = Store::open(&dir.join("sonar.db")).unwrap();
+    assert_eq!(db.setting(crate::offline::KEY).unwrap(), Some(json!(false)));
+    assert_eq!(db.setting("appearance.scale_window").unwrap(), None);
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
   }
 }

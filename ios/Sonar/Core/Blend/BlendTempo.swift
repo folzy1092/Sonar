@@ -167,12 +167,13 @@ enum BlendTempo {
 
     /// Уточнение темпа перебором темпа и фазы по огибающей.
     private static func refineTempo(
-        _ env: [Float], rough: Double, from: Double, to: Double
-    ) -> (bpm: Double, phase: Double, score: Double) {
-        func search(_ lo: Double, _ hi: Double, _ step: Double) -> (bpm: Double, phase: Double, score: Double) {
+        _ env: [Float], rough: Double, from: Double, to: Double, check: () throws -> Void
+    ) rethrows -> (bpm: Double, phase: Double, score: Double) {
+        func search(_ lo: Double, _ hi: Double, _ step: Double) throws -> (bpm: Double, phase: Double, score: Double) {
             var best = (bpm: rough, phase: 0.0, score: -1.0)
             var i = 0.0
             while lo + i * step <= hi + 1e-9 {
+                try check()
                 let bpm = lo + i * step
                 let found = bestPhase(env, beat: 60000 / bpm, from: from, to: to)
                 if found.score > best.score { best = (bpm, found.phase, found.score) }
@@ -180,8 +181,8 @@ enum BlendTempo {
             }
             return best
         }
-        let coarse = search(rough * (1 - coarseSpan), rough * (1 + coarseSpan), 0.1)
-        return search(coarse.bpm - fineSpan, coarse.bpm + fineSpan, 0.01)
+        let coarse = try search(rough * (1 - coarseSpan), rough * (1 + coarseSpan), 0.1)
+        return try search(coarse.bpm - fineSpan, coarse.bpm + fineSpan, 0.01)
     }
 
     /// Расстояние от `t` до ближайшей доли сетки (`phase`, `beat`), мс.
@@ -192,13 +193,14 @@ enum BlendTempo {
 
     /// Своя сетка каждой трети (темп и фаза подобраны заново) на краях трети расходится с общей больше
     /// 40 мс — темп не постоянный. Трети без атак (пауза, тишина) не в счёт.
-    private static func driftOk(_ env: [Float], bpm: Double, phase: Double, from: Double, to: Double) -> Bool {
+    private static func driftOk(_ env: [Float], bpm: Double, phase: Double, from: Double, to: Double,
+                                check: () throws -> Void) rethrows -> Bool {
         let beat = 60000 / bpm
         let third = (to - from) / 3
-        let parts = (0..<3).map { i -> (a: Double, b: Double, bpm: Double, phase: Double, score: Double) in
+        let parts = try (0..<3).map { i -> (a: Double, b: Double, bpm: Double, phase: Double, score: Double) in
             let a = from + Double(i) * third
             let b = from + Double(i + 1) * third
-            let r = refineTempo(env, rough: bpm, from: a, to: b)
+            let r = try refineTempo(env, rough: bpm, from: a, to: b, check: check)
             return (a, b, r.bpm, r.phase, r.score)
         }
         let top = parts.map(\.score).max() ?? 0
@@ -214,9 +216,14 @@ enum BlendTempo {
 
     /// Темп и сетка долей на отрезке без тишины.
     static func grid(_ f: BlendFrames, startMs: Double, endMs: Double) -> BlendGrid {
+        grid(f, startMs: startMs, endMs: endMs, check: {})
+    }
+
+    static func grid(_ f: BlendFrames, startMs: Double, endMs: Double, check: () throws -> Void) rethrows -> BlendGrid {
         let env = onsetEnvelope(f)
+        try check()
         let rough = roughTempo(env)
-        let refined = refineTempo(env, rough: rough.bpm, from: startMs, to: endMs)
+        let refined = try refineTempo(env, rough: rough.bpm, from: startMs, to: endMs, check: check)
         var bpm = refined.bpm
         var phase = refined.phase
         let body = bodyEnvelope(f)
@@ -234,7 +241,7 @@ enum BlendTempo {
             bpmConf: rough.conf,
             beatMs: beatMs,
             firstBeatMs: phase + k * beatMs,
-            gridStable: driftOk(env, bpm: bpm, phase: phase, from: startMs, to: endMs)
+            gridStable: try driftOk(env, bpm: bpm, phase: phase, from: startMs, to: endMs, check: check)
         )
     }
 }

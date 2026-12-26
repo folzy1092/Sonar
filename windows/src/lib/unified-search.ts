@@ -3,6 +3,7 @@
 // `audio.fallback_order`. Один и тот же трек из разных сервисов — одна строка: остаётся версия того
 // сервиса, что стоит выше. Сервис не подключён или упал — просто молча выпадает из выдачи.
 import type { Album, Artist, SearchMore, ServicePlaylist, Track } from './api'
+import { matcher, orderMatches, trackFields } from './search-match'
 import { fallbackOrder } from './fallback'
 import { byId, IMPLEMENTED, type ServiceId } from './services'
 
@@ -53,18 +54,18 @@ export function trackKey(t: Pick<Track, 'title' | 'artist'>): string {
 const SAME_TRACK_MS = 10_000
 
 /** Списки по сервисам → один список в порядке `order`, без повторов. */
-export function mergeTracks(byService: Partial<Record<ServiceId, Track[]>>, order: readonly ServiceId[]): Track[] {
+export function mergeTracks(byService: Partial<Record<ServiceId, Track[]>>, order: readonly ServiceId[], query?: string): Track[] {
   const out: Track[] = []
   const seen = new Map<string, number[]>()
-  for (const id of order) {
-    for (const t of byService[id] ?? []) {
-      const key = trackKey(t)
-      const lens = seen.get(key) ?? []
-      const dupe = lens.some((ms) => !ms || !t.duration_ms || Math.abs(ms - t.duration_ms) <= SAME_TRACK_MS)
-      if (dupe) continue
-      seen.set(key, [...lens, t.duration_ms])
-      out.push(t)
-    }
+  const pool = order.flatMap(id => byService[id] ?? [])
+  // Склейка отбрасывает feat. Сначала выбираем буквальное имя, при равенстве — свой сервис.
+  for (const t of query ? orderMatches(pool, query, trackFields) : pool) {
+    const key = trackKey(t)
+    const lens = seen.get(key) ?? []
+    const dupe = lens.some((ms) => !ms || !t.duration_ms || Math.abs(ms - t.duration_ms) <= SAME_TRACK_MS)
+    if (dupe) continue
+    seen.set(key, [...lens, t.duration_ms])
+    out.push(t)
   }
   return out
 }
@@ -84,13 +85,15 @@ export function upgradeCandidates(results: readonly Track[], preferred: ServiceI
 
 /** Подмена строк двойниками из приоритетного сервиса (ключ — ref исходного трека): двойник встаёт на то же место;
  *  если он уже есть в выдаче под своим ref — строка просто убирается, без дубля. Порядок сохраняется. */
-export function upgradeToPreferred(results: readonly Track[], twins: Readonly<Record<string, Track>>): Track[] {
+export function upgradeToPreferred(results: readonly Track[], twins: Readonly<Record<string, Track>>, query?: string): Track[] {
+  const score = query && matcher(query)
   const present = new Set(results.map((t) => t.ref))
   const emitted = new Set<string>()
   const out: Track[] = []
   for (const row of results) {
     const twin = Object.hasOwn(twins, row.ref) ? twins[row.ref] : undefined
-    if (!twin || twin.ref === row.ref) {
+    const rank = score ? score(trackFields(row)) : null
+    if (!twin || twin.ref === row.ref || (score && rank !== null && rank <= 1 && score(trackFields(twin)) > rank)) {
       out.push(row)
       emitted.add(row.ref)
       continue
@@ -99,7 +102,7 @@ export function upgradeToPreferred(results: readonly Track[], twins: Readonly<Re
     out.push(twin)
     emitted.add(twin.ref)
   }
-  return out
+  return query ? orderMatches(out, query, trackFields) : out
 }
 
 function mergeBy<T>(lists: (T[] | undefined)[], key: (x: T) => string): T[] {
@@ -155,4 +158,13 @@ export function recordingGroups(rows: Track[], order: ServiceId[]): Track[][] {
   }
   for (const group of groups) group.sort((a, b) => rank(a) - rank(b))
   return groups
+}
+
+/** Полные совпадения выше приблизительных, при равенстве сохраняется порядок сервисов. */
+export function orderMore(more: SearchMore, query: string): SearchMore {
+  return {
+    artists: orderMatches(more.artists, query, a => [a.name]),
+    albums: orderMatches(more.albums, query, a => [a.title, a.artist]),
+    playlists: orderMatches(more.playlists, query, p => [p.title, p.owner ?? '']),
+  }
 }

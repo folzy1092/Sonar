@@ -63,6 +63,7 @@ data class SearchState(
     val loading: Boolean = false,
     val error: String? = null,
     val history: List<String> = emptyList(),
+    val offline: Boolean = false,
 ) {
     /** Сколько позиций есть в выбранной выдаче. */
     fun count(kind: SearchKind = this.kind): Int = when (kind) {
@@ -85,6 +86,8 @@ data class SearchState(
 /** История запросов: новые первыми, без повторов и пустых, не больше [LIMIT]; ссылки не запоминаем. */
 object SearchHistory {
     const val LIMIT = 20
+
+    internal fun scope(id: String?): String = id?.let { "account.$it" } ?: "guest"
 
     fun remember(history: List<String>, text: String): List<String> {
         val item = text.trim()

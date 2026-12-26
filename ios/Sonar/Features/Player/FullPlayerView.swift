@@ -10,6 +10,7 @@ import UIKit
 /// названия, ползунок, кнопка «играть», аватарки артистов. Свайп вбок и двойной / тройной тап по обложке —
 /// Профиль → Жесты (`gestures.player.*`, `gestures.cover.*`).
 struct FullPlayerView: View {
+    @AppStorage(LookKey.largeTypePreview) private var largeType = false
     @Environment(PlaybackEngine.self) private var engine
     @Environment(LibraryStore.self) private var library
     @Environment(SettingsStore.self) private var settings
@@ -298,7 +299,7 @@ struct FullPlayerView: View {
         .sheet(isPresented: $showQueue) {
             QueueSheet()
                 .presentationDetents([.large])
-                .presentationBackground { PlayerSurfaceFill(shape: Rectangle(), role: .theme) }
+                .presentationBackground { PlayerSurfaceFill(shape: Rectangle(), role: .queue) }
         }
         .sheet(isPresented: $showSpeed) {
             SpeedSheet()
@@ -1021,14 +1022,6 @@ struct FullPlayerView: View {
         }
     }
 
-    /// Межстрочие названия: нужная строка 30 минус естественная высота шрифта. Строка системного шрифта 26 bold ≈ 31,
-    /// то есть разница отрицательная, а отрицательный интервал SwiftUI не применяет — поэтому `max(0, …)`: строки идут
-    /// с естественным шагом ≈ 31 вместо 30 (разница около 1 pt).
-    private static var titleLineSpacing: CGFloat {
-        let m = PlayerMetrics.Title.self
-        return max(0, m.titleLine - UIFont.systemFont(ofSize: m.titleFont, weight: .bold).lineHeight)
-    }
-
     private func titleBlock(_ track: Track) -> some View {
         let align = TitleAlign.current(settings)
         let horizontal: HorizontalAlignment = align == .left ? .leading : align == .right ? .trailing : .center
@@ -1038,19 +1031,11 @@ struct FullPlayerView: View {
         let m = PlayerMetrics.Title.self
         return VStack(alignment: horizontal, spacing: Sp.s1) {
             // С открытым текстом песни блока нет — там своя строка трека
-            // название 26 / 30 жирный до двух строк, без сжатия шрифта; исполнитель 16 / 22 в одну строку (PLAYER_D4 §2.3)
-            VStack(alignment: horizontal, spacing: m.titleToArtist) {
+            VStack(alignment: horizontal, spacing: largeType ? 0 : m.titleToArtist) {
                 titleShadowed(
-                    Text(ReuploadStore.shared.title(for: track))
-                        .font(.system(size: m.titleFont, weight: .bold))
-                        .lineSpacing(Self.titleLineSpacing)
-                        .foregroundStyle(primaryColor)
-                        .multilineTextAlignment(text)
-                        .lineLimit(m.titleMaxLines)
-                        .truncationMode(.tail)
-                        // две строки не схлопываются, если места мало: ужимается обложка, а не название
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled))
+                    PlayerTrackTitle(title: ReuploadStore.shared.title(for: track), align: text,
+                                     color: primaryColor, largeType: largeType,
+                                     compact: playerSize.height < 640 || playerSize.width < 360))
                 artistLink(track)
             }
             // трек Spotify играет из другого сервиса: мелкая подпись «играет с SoundCloud», пока источник не найден — нет
@@ -1098,13 +1083,13 @@ struct FullPlayerView: View {
             }
             titleShadowed(
                 ReuploadStore.shared.artistText(for: track)
-                    .font(.system(size: PlayerMetrics.Title.artistFont))
+                    .font(largeType ? .body.weight(.medium) : .system(size: PlayerMetrics.Title.artistFont))
                     .foregroundStyle(onArt ? Color(PlayerMetrics.Title.artistColor) : Theme.textSecondary)
                     .lineLimit(1)
                     .truncationMode(.tail))
         }
-        // с аватаром и без (перезалив) — одна высота строки 22, плеер не прыгает (FIXES Э5б §1.7, PLAYER_D4 §2.3)
-        .frame(minHeight: PlayerMetrics.Title.artistLine)
+        // Размер цели касания не зависит от наличия аватара.
+        .frame(minHeight: largeType ? Ctl.l : PlayerMetrics.Title.artistLine)
         .contentShape(Rectangle())
         Group {
             if track.artists.filter({ !$0.ref.isEmpty }).count > 1 {
@@ -1697,6 +1682,9 @@ struct SpeedSheet: View {
 /// Очередь (`photo_2, 3`): контекст сверху, разделы Ранее · Сейчас играет · Далее, открыт на текущем.
 /// Вид строк — `queue.view` (обычный — без обложек), свайпы по «Далее» — Профиль → Жесты → Очередь.
 struct QueueSheet: View {
+    @AppStorage(LookKey.largeTypePreview) private var largeType = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(PlaybackEngine.self) private var engine
     @Environment(SettingsStore.self) private var settings
     @Environment(Router.self) private var router
@@ -1705,16 +1693,22 @@ struct QueueSheet: View {
     /// Сохранённая из шторки очередь (COMMUNITY Э10): строка «Очередь сохранена · Открыть» сверху списка.
     @State private var savedQueue: String?
 
+    private var textAccent: Color {
+        let prefs = PlayerSurfacePreferences.current(settings)
+        let glass = prefs.effectiveMaterial(reduceTransparency: reduceTransparency,
+                                             increasedContrast: contrast == .increased) == .glass
+        return Color(PlayerSurfacePalette.queueTextAccent(ThemeStore.shared.tokens,
+                                                          tintAlpha: glass ? prefs.tintAlpha : 1))
+    }
+
     var body: some View {
         NavigationStack {
             ScrollViewReader { proxy in
                 let history = engine.history
                 let upcoming = engine.upNext
                 // где кончилась твоя очередь и пошли похожие автоплея (в сыгранном и в «Далее»)
-                let boundary = engine.current.flatMap { current in
-                    Autoplay.playedBoundary(history + [current], auto: engine.autoRefs)
-                }
-                let autoAt = Autoplay.autoStart(upcoming, auto: engine.autoRefs)
+                let boundary = QueueAutoplay.playedBoundary(engine.order.prefix(history.count + 1), automatic: engine.autoIndices)
+                let autoAt = QueueAutoplay.tailStart(engine.order.suffix(upcoming.count), automatic: engine.autoIndices)
                 List {
                     if let savedQueue {
                         Button {
@@ -1739,11 +1733,14 @@ struct QueueSheet: View {
                             ForEach(Array(history.enumerated()), id: \.offset) { index, track in
                                 if index == boundary { autoLine }
                                 if let selection = engine.historySelection(at: index), !engine.inRoom {
-                                    Button { engine.jump(toHistory: selection) } label: { row(track).opacity(0.8) }
+                                    Button { engine.jump(toHistory: selection) } label: {
+                                        row(track, automatic: automatic(at: index), history: .replayable)
+                                    }
                                         .buttonStyle(.plain)
                                         .disabled(engine.playbackBlocked)
+                                        .listRowInsets(trackInsets)
                                 } else {
-                                    row(track).opacity(0.55)
+                                    row(track, automatic: automatic(at: index), history: .unavailable).listRowInsets(trackInsets)
                                 }
                             }
                         } header: {
@@ -1753,13 +1750,13 @@ struct QueueSheet: View {
                     if let current = engine.current {
                         Section("Сейчас играет") {
                             if boundary == history.count { autoLine }
-                            row(current, playing: true).id("current")
+                            row(current, playing: true, automatic: engine.isInAuto).id("current").listRowInsets(trackInsets)
                         }
                     }
                     if autoAt > 0 {
                         Section("Далее") {
                             ForEach(Array(upcoming[..<autoAt].enumerated()), id: \.offset) { index, track in
-                                upcomingRow(track, offset: index)
+                                upcomingRow(track, offset: index, automatic: automatic(at: engine.pos + 1 + index))
                                     .coverPrefetch(Array(upcoming), from: index)
                             }
                         }
@@ -1784,6 +1781,7 @@ struct QueueSheet: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
+                .environment(\.queueTextAccent, textAccent)
                 .onAppear { proxy.scrollTo("current", anchor: .top) }
             }
             .navigationTitle(engine.contextLabel)
@@ -1821,10 +1819,24 @@ struct QueueSheet: View {
             .listRowBackground(Color.clear)
     }
 
-    private func upcomingRow(_ track: Track, offset: Int) -> some View {
-        Button { engine.jump(toUpcoming: offset) } label: { row(track) }
-            .buttonStyle(.plain)
-            .trackSwipe(.queue, track: track, handle: { action in swiped(action, track: track, offset: offset) })
+    private func automatic(at position: Int) -> Bool {
+        engine.order.indices.contains(position) && engine.autoIndices.contains(engine.order[position])
+    }
+
+    private func upcomingRow(_ track: Track, offset: Int, automatic: Bool = false) -> some View {
+        let selection = engine.upcomingSelection(at: offset)
+        return Button {
+            guard let live = engine.upcomingOffset(for: selection) else { return }
+            engine.jump(toUpcoming: live)
+        } label: { row(track, automatic: automatic) }
+        .buttonStyle(.plain)
+        .trackSwipe(.queue, track: track, handle: { action in
+            guard let live = engine.upcomingOffset(for: selection) else { return }
+            swiped(action, track: track, offset: live)
+        })
+        .disabled(engine.inRoom || engine.playbackBlocked || (offset == 0 && engine.protectingPartyNext))
+        .id(selection)
+        .listRowInsets(trackInsets)
     }
 
     /// Жест по строке «Далее»: в очереди «следующим» и «в конец» переставляют трек, «удалить» — убирает.
@@ -1846,23 +1858,102 @@ struct QueueSheet: View {
         Haptics.tap()
     }
 
-    private func row(_ track: Track, playing: Bool = false) -> some View {
-        let extended = QueueView.current(settings) == .extended
-        return HStack(spacing: 12) {
+    private var trackInsets: EdgeInsets? {
+        largeType ? EdgeInsets(top: 0, leading: Sp.gutter, bottom: 0, trailing: Sp.gutter) : nil
+    }
+
+    private func row(_ track: Track, playing: Bool = false, automatic: Bool = false,
+                     history: QueueHistoryStyle = .none) -> some View {
+        QueueTrackRow(track: track, extended: QueueView.current(settings) == .extended,
+                      current: playing, running: playing && engine.isPlaying, largeType: largeType,
+                      automatic: automatic, history: history)
+    }
+}
+
+/// В обеих композициях название занимает до двух строк. Размер считается от
+/// окна плеера, чтобы изменение обложки не запускало новый расчёт шрифта.
+struct PlayerTrackTitle: View {
+    let title: String
+    let align: TextAlignment
+    let color: Color
+    let largeType: Bool
+    let compact: Bool
+
+    /// Межстрочие названия: нужная строка 30 минус естественная высота шрифта. Строка системного шрифта 26 bold ≈ 31,
+    /// то есть разница отрицательная, а отрицательный интервал SwiftUI не применяет — поэтому `max(0, …)`: строки идут
+    /// с естественным шагом ≈ 31 вместо 30 (разница около 1 pt).
+    private static var titleLineSpacing: CGFloat {
+        let m = PlayerMetrics.Title.self
+        return max(0, m.titleLine - UIFont.systemFont(ofSize: m.titleFont, weight: .bold).lineHeight)
+    }
+
+    var body: some View {
+        let m = PlayerMetrics.Title.self
+        Text(title)
+            .font(largeType ? (compact ? Font.title : .largeTitle).weight(.heavy) : .system(size: m.titleFont, weight: .bold))
+            .lineSpacing(Self.titleLineSpacing)
+            .foregroundStyle(color)
+            .multilineTextAlignment(align)
+            .lineLimit(m.titleMaxLines)
+            .truncationMode(.tail)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+    }
+}
+
+// Одна поправка на весь список. Вне очереди используются штатные цвета.
+private extension EnvironmentValues {
+    @Entry var queueTextAccent: Color? = nil
+}
+
+struct QueueTrackRow: View {
+    let track: Track
+    let extended: Bool
+    let current: Bool
+    let running: Bool
+    let largeType: Bool
+    var automatic = false
+    var history: QueueHistoryStyle = .none
+    @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.queueTextAccent) private var textAccent
+
+    private var titleColor: Color {
+        if current { return textAccent ?? Theme.accent }
+        if history == .unavailable { return Theme.textSecondary }
+        return Theme.text.opacity(history.titleOpacity)
+    }
+
+    var body: some View {
+        HStack(spacing: largeType ? Sp.s2 : Sp.s3) {
             if extended {
                 CoverImage(url: track.coverURL, cornerRadius: 6).frame(width: 42, height: 42)
+                    .opacity(history.coverOpacity)
                     .transition(.scale(scale: 0.6).combined(with: .opacity))
-            } else if playing {
-                EqualizerBars(playing: engine.isPlaying, color: Theme.accent)
+            } else if current {
+                EqualizerBars(playing: running, color: Theme.accent)
                     .frame(width: 20)
             }
             VStack(alignment: .leading, spacing: 2) {
-                Text(track.title).font(.system(size: 15, weight: .medium)).foregroundStyle(playing ? Theme.accent : Theme.text).lineLimit(1)
-                Text(track.artist).font(.system(size: 13)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                Text(track.title)
+                    .font(largeType ? .headline : .system(size: 15, weight: .medium))
+                    .foregroundStyle(titleColor)
+                    .lineLimit(largeType && textSize.isAccessibilitySize ? 2 : 1)
+                // Перемешивание и «Следующим» могут разорвать хвост рекомендаций.
+                // Для таких строк и истории показываем причину прямо в строке.
+                if automatic {
+                    Text(t("Авто похожие"))
+                        .sonarFont(.meta, weight: .semibold)
+                        .foregroundStyle(textAccent ?? Theme.accent)
+                }
+                Text(track.artist)
+                    .font(largeType ? .subheadline : .system(size: 13))
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
             }
-            Spacer()
+            Spacer(minLength: largeType ? 0 : nil)
         }
-        .padding(.vertical, extended ? 0 : 2)
+        .padding(.vertical, extended || largeType ? 0 : 2)
+        .frame(minHeight: largeType ? Ctl.l : nil)
         .listRowBackground(Color.clear)
         .contentShape(Rectangle())
         .animation(Motion.spring, value: extended)

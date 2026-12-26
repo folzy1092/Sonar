@@ -6,7 +6,7 @@ import UIKit
 /// - диск: `URLCache.shared` (потолок — «Хранилище» → `storage.covers_limit_mb`, там же «Очистить»); в офлайне — только
 ///   то, что уже лежит в нём, без запросов (и без счётчика заблокированных);
 /// - ссылка под размер блока (`CoverSize.sized`), уменьшенной нет (404 и т. п.) — один раз исходная; не вышло —
-///   ключ помнится до конца сессии, второй раз не просим;
+///   ключ помнится до конца сессии, второй раз не просим. Промах дискового кэша в офлайне не считается;
 /// - декод вне главного потока (`byPreparingThumbnail`), одна загрузка на ключ, сколько бы строк ни ждали;
 /// - подгрузка заранее (`prefetch`) — своя очередь на `prefetchSlots` загрузок: новые просьбы вытесняют старые, ещё не
 ///   начатые, — пролистанное быстро не держит сеть, строки на экране не ждут за ним.
@@ -54,23 +54,26 @@ final class ImageLoader: @unchecked Sendable {
         let sized = Self.request(url, px: px)
         let key = Self.key(sized, px: px)
         if let hit = memory.object(forKey: key as NSString) { return hit }
+        let cacheOnly = !url.isFileURL && OfflineFlag.isOn
+        // После возврата сети не ждать старое чтение только с диска — у него мог быть промах.
+        let requestKey = cacheOnly ? "offline|\(key)" : key
         let task: Task<UIImage?, Never>? = lock.withLock {
-            if failed.contains(key) { return nil }
-            if let running = inflight[key] { return running }
+            if !cacheOnly, failed.contains(key) { return nil }
+            if let running = inflight[requestKey] { return running }
             let task = Task.detached(priority: .userInitiated) { [self] in
-                var image = await load(sized, px: px)
-                if image == nil, sized != url { image = await load(url, px: px) }
+                var image = await load(sized, px: px, cacheOnly: cacheOnly)
+                if image == nil, sized != url { image = await load(url, px: px, cacheOnly: cacheOnly) }
                 if let image {
                     let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
                     memory.setObject(image, forKey: key as NSString, cost: cost)
                 }
                 lock.withLock {
-                    inflight[key] = nil
-                    if image == nil { failed.insert(key) }
+                    inflight[requestKey] = nil
+                    if image == nil, !cacheOnly, !OfflineFlag.isOn { failed.insert(key) }
                 }
                 return image
             }
-            inflight[key] = task
+            inflight[requestKey] = task
             return task
         }
         return await task?.value
@@ -105,8 +108,8 @@ final class ImageLoader: @unchecked Sendable {
         }
     }
 
-    private func load(_ url: URL, px: Int) async -> UIImage? {
-        guard let data = await bytes(url) else { return nil }
+    private func load(_ url: URL, px: Int, cacheOnly: Bool) async -> UIImage? {
+        guard let data = await bytes(url, cacheOnly: cacheOnly) else { return nil }
         guard let image = UIImage(data: data) else { return nil }
         // декод под размер блока: картинка крупнее нужного не держит лишнюю память
         let side = CGFloat(px)
@@ -118,10 +121,10 @@ final class ImageLoader: @unchecked Sendable {
         return await image.byPreparingForDisplay() ?? image
     }
 
-    private func bytes(_ url: URL) async -> Data? {
+    private func bytes(_ url: URL, cacheOnly: Bool) async -> Data? {
         if url.isFileURL { return try? Data(contentsOf: url) }
         // офлайн: только из дискового кэша, мимо сторожа — промах не считается заблокированным запросом
-        if OfflineFlag.isOn { return cache.cachedResponse(for: URLRequest(url: url))?.data }
+        if cacheOnly || OfflineFlag.isOn { return cache.cachedResponse(for: URLRequest(url: url))?.data }
         guard let reply = try? await session.data(from: url),
               let http = reply.1 as? HTTPURLResponse, (200 ..< 300).contains(http.statusCode)
         else { return nil }

@@ -110,6 +110,14 @@ describe('queueItems', () => {
     expect(sections).toEqual(['earlier', 'now', 'next', 'next', 'next', 'next', 'next', 'next'])
   })
 
+  it('сет оставляет видимым весь ранее поставленный хвост автоплея с ограничением окна', () => {
+    const view = queueView(src({ pos: 4, autoRefs: new Set(['g','h']) }))
+    const options = { autoSection: true, autoOn: true, party: true }
+    const items = queueItems(view, options).filter(row=>row.kind === 'track' && row.section === 'auto')
+    expect(items.map(row=>row.key)).toEqual(['e'+view.auto[0].id, 'e'+view.auto[1].id])
+    expect(keys(queueItems(view,{...options,limit:2})).at(-1)).toBe('more')
+  })
+
   it('сет: после «Далее» — «остальное — по ходу», без тумблера, похожих и «пусто»', () => {
     const view = queueView(src({ pos: 7, autoRefs: new Set(['g']) }))
     const items = keys(queueItems(view, { autoSection: true, autoOn: false, party: true }))
@@ -206,4 +214,12 @@ describe('черта «Пошли похожие»', () => {
     expect(view.auto[0]?.auto).toBe(true)
     expect(queueView(src({ pos: 7, autoRefs: new Set(['h']) })).current?.auto).toBe(true)
   })
+})
+
+it('между двумя ручными вставками рекомендация не объявляется началом непрерывного хвоста', () => {
+  const opts = { autoSection:true, autoOn:true }
+  const view = (pos: number) => queueItems(queueView(src({pos,autoIndices:new Set([1,3,4])})),opts).map(row=>row.key)
+  expect(view(2)).not.toContain('d-auto')
+  const keys = view(4)
+  expect(keys[keys.indexOf('d-auto')+1]).toBe('e103')
 })

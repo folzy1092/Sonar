@@ -99,6 +99,32 @@ final class DownloadPlanTests: XCTestCase {
 
     // MARK: очередь
 
+    func testConstrainedQueuePrioritizesOnlyRequestedNextTrack() async throws {
+        let gate = FetchGate()
+        let wifi = GateFlag()
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = DownloadStore(fetcher: GatedFetcher(gate: gate), directory: dir) { wifi.open }
+        store.scheduling = { (true, "sc:3") }
+        let refs = ["sc:1", "sc:2", "sc:3"]
+        for ref in refs { store.download(track(ref)) }
+        wifi.open = true
+        store.resume()
+        try await poll { await gate.running == 1 }
+        let initial = await gate.started
+        XCTAssertEqual(initial, ["sc:3"])
+        store.scheduling = { (false, "sc:unrequested") }
+        store.resume()
+        try await poll { await gate.running == 2 }
+        let resumed = await gate.started
+        XCTAssertEqual(resumed, ["sc:3", "sc:1"])
+        await gate.release()
+        try await poll { store.progress.isEmpty }
+        let finished = await gate.started
+        XCTAssertEqual(finished, ["sc:3", "sc:1", "sc:2"])
+        XCTAssertEqual(Set(store.downloaded.map(\.ref)), Set(refs))
+    }
+
     func testQueueRunsTwoAtATime() async throws {
         let gate = FetchGate()
         let store = DownloadStore(fetcher: GatedFetcher(gate: gate), directory: tempDirectory())
@@ -219,13 +245,15 @@ private final class GateFlag {
 
 /// Держит загрузки, пока тест не отпустит, и считает, сколько шло одновременно.
 private actor FetchGate {
+    private(set) var started: [String] = []
     private(set) var running = 0
     private(set) var peak = 0
     private(set) var entered = 0
     private(set) var aborted = 0
     private var isOpen = false
 
-    func enter() {
+    func enter(_ ref: String) {
+        started.append(ref)
         running += 1
         entered += 1
         peak = max(peak, running)
@@ -249,7 +277,7 @@ private struct GatedFetcher: DownloadFetcher {
     }
 
     func fetch(_ url: URL, to destination: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
-        await gate.enter()
+        await gate.enter(url.lastPathComponent)
         do {
             while !(await gate.opened()) {
                 try await Task.sleep(nanoseconds: 5_000_000)

@@ -120,6 +120,15 @@
   {/if}
 </Card>
 
+<Card>
+  <Switch
+    title={t('Крупный шрифт и плотная сетка')}
+    hint={t('Предпросмотр на Главной, в плеере и очереди')}
+    on={settings.get('appearance.studio_layout')}
+    onchange={(v) => settings.set('appearance.studio_layout', v)}
+  />
+</Card>
+
 <Card title={t('Прозрачность')}>
   <Switch
     title={t('Прозрачность')}

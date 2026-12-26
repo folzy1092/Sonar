@@ -18,7 +18,7 @@ object Autocomplete {
         val full: String,
         /** Что дописать после набранного. При другой раскладке — пусто (показываем `full`). */
         val tail: String,
-        /** Набрано в другой раскладке: «щтвф» → «Onda Andar»; при принятии заменяется весь текст. */
+        /** Исправление или другая раскладка: «щтвф» → «Onda Andar»; при принятии заменяется весь текст. */
         val relayout: Boolean,
     )
 
@@ -69,15 +69,32 @@ object Autocomplete {
         return candidates.firstOrNull { it.length > typed.length && it.lowercase().startsWith(query) }
     }
 
-    /** Подсказка к набранному: только по началу всей строки. Сначала прямо, потом в других раскладках. */
+    /** Сначала дописывание по началу строки, затем исправление по целому имени. */
     fun suggest(candidates: List<String>, typed: String): Suggestion? {
         if (typed.trim().length < MIN_TYPED) return null
+        val original = typed.lowercase()
+        if (candidates.any { it.lowercase() == original }) return null
         firstStarting(candidates, typed)?.let { return Suggestion(it, it.drop(typed.length), relayout = false) }
-        for (alt in listOf(Layout.cyrToEn(typed), Layout.enToRu(typed), Layout.enToUk(typed))) {
-            if (alt == typed.lowercase()) continue
+        val layouts = listOf(Layout.cyrToEn(typed), Layout.enToRu(typed), Layout.enToUk(typed)).filter { it != original }
+        for (alt in layouts) {
+            candidates.firstOrNull { it.lowercase() == alt }?.let { return Suggestion(it, "", relayout = true) }
+        }
+        for (alt in layouts) {
             firstStarting(candidates, alt)?.let { return Suggestion(it, "", relayout = true) }
         }
-        return null
+        if (typed.length > MAX_CANDIDATE) return null
+        val match = SearchMatch(typed, whole = true)
+        var best = SearchMatch.NO_MATCH
+        var suggestion: Suggestion? = null
+        for (candidate in candidates) {
+            val rank = match.rank(listOf(candidate))
+            if (rank < 2) return null
+            if (rank < best) {
+                best = rank
+                suggestion = Suggestion(candidate, "", relayout = true)
+            }
+        }
+        return suggestion
     }
 
     // раскладка

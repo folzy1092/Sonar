@@ -33,7 +33,7 @@ fun LibraryTab(
 ) {
     val status by SonarApp.music.status.collectAsState()
     val loaded by services.playlists.state.collectAsState()
-    val owner by SonarApp.account.ownerGeneration.collectAsState()
+    val owner = SonarApp.account.ownerGeneration.collectAsState().value
     val own by playlists.playlists.collectAsState()
     val moved = remember(own) { LibraryServices.moved(own) }
     val connected = LibraryServices.anyConnected(status)
@@ -70,16 +70,19 @@ fun LibraryTab(
         },
         importSheet = if (connected) {
             { dismiss ->
-                ImportPlaylistsSheet(
-                    playlists = state.playlists,
-                    store = playlists,
-                    backend = backend,
-                    onConnect = {
-                        dismiss()
-                        onConnectService()
-                    },
-                    onDismiss = dismiss,
-                )
+                androidx.compose.runtime.key(key) {
+                    ImportPlaylistsSheet(
+                        playlists = state.playlists,
+                        ownerGeneration = owner,
+                        store = playlists,
+                        backend = backend,
+                        onConnect = {
+                            dismiss()
+                            onConnectService()
+                        },
+                        onDismiss = dismiss,
+                    )
+                }
             }
         } else {
             null

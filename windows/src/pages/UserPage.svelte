@@ -4,7 +4,7 @@
   // «Принять заявку» / «В друзьях»; другу — «Схожесть» на настоящих данных (`GET /users/{u}/taste`).
   import Icon from '../components/Icon.svelte'
   import EmptyState from '../components/EmptyState.svelte'
-  import AvatarImage from '../components/AvatarImage.svelte'
+  import { captureLibraryScope } from '../lib/library-scope'
   import ProfileView from './profile/ProfileView.svelte'
   import { friends } from '../lib/friends.svelte'
   import { fromServerProfile, relationButton, type RelationInfo } from '../lib/friends-core'
@@ -34,11 +34,22 @@
   let busy = $state(false)
   let loadId = 0
 
-  async function load(u: string, clear = false) {
-    const request = ++loadId
+  // Имена могут повторяться после выхода. Проверяем весь исходный просмотр, включая возврат A → B → A.
+  function activeView() {
+    const sameOwner = captureLibraryScope()
+    const generation = account.sessionGeneration
+    const server = account.server
     const viewer = account.user?.id
-    const current = () => request === loadId && username === u && account.signedIn && account.user?.id === viewer
-    if (clear) { profile = null; relation = null; taste = null }
+    const page = username
+    const request = loadId
+    return () => sameOwner() && request === loadId && page === username && account.signedIn
+      && account.sessionGeneration === generation && account.server === server && account.user?.id === viewer
+  }
+
+  async function load(u: string, clear = false) {
+    loadId++
+    const current = activeView()
+    if (clear) { profile = null; relation = null; taste = null; mixing = false }
     failed = null
     try {
       const [p, r] = await Promise.all([friends.profile(u), friends.relation(u)])
@@ -66,12 +77,14 @@
       profile = null; relation = null; taste = null
       failed = t('Войди в аккаунт Sonar, чтобы открыть профиль')
     } else if (username) void load(username, true)
+    return () => { loadId++; busy = false; mixing = false }
   })
 
   const button = $derived(relationButton(relation))
 
   async function press() {
     if (!relation || !button?.action || busy) return
+    const current = activeView()
     busy = true
     try {
       if (button.action === 'send') await friends.send(username)
@@ -79,12 +92,12 @@
       else if (button.action === 'accept' && relation.request_id) await friends.accept(relation.request_id)
       else if (button.action === 'remove') {
         const ok = await confirm.ask({ title: t('Убрать @{name} из друзей?', { name: username }), yes: t('Убрать'), no: t('Отмена'), danger: true })
-        if (!ok) return
+        if (!ok || !current()) return
         await friends.remove(username)
       } else if (button.action === 'unblock') await friends.unblock(username)
-      await load(username)
+      if (current()) await load(username, true)
     } catch (e) {
-      toast.show(errorText(e))
+      if (current()) toast.show(errorText(e))
     } finally {
       busy = false
     }
@@ -92,11 +105,12 @@
 
   /** Личный тред с другом и сразу «Сообщество → Сообщения». */
   async function write() {
+    const current = activeView()
     try {
       await dmLive.open(username)
-      router.go('social', 'chat')
+      if (current()) router.go('social', 'chat')
     } catch (e) {
-      toast.show(errorText(e))
+      if (current()) toast.show(errorText(e))
     }
   }
 
@@ -114,17 +128,21 @@
 
   /** «Микс на двоих» (docs/PACK_2.md §11): мои Любимые + что друг открыл в профиле + соседи по карте исполнителей. */
   async function duo() {
-    if (!profile || mixing) return
+    if (!profile || mixing || busy) return
+    const current = activeView()
     mixing = true
     try {
       const mine = (await api.favorites()).map(duoTrack)
+      if (!current()) return
       const theirs = profile.likes.tracks.map(duoTrack)
       const theirArtists = profile.top_artists.map((a) => a.name)
       const names = [...topNames(mine.map((x) => x.artist)), ...topNames([...theirArtists, ...theirs.map((x) => x.artist)])]
       const lookup = await relatedLookup(names)
+      if (!current()) return
       const near = Object.fromEntries(names.map((n) => [n, lookup(n)]))
       const neighbors = [...new Set(Object.values(near).flat())]
       const extra = neighbors.length ? (await mapApi.clusterTracks(neighbors, DUO_EXTRA).catch(() => [])).map(duoTrack) : []
+      if (!current()) return
       const never = prefList(artistTaste.prefs).filter((p) => p.level === 'never').map((p) => p.name)
       const mix = duoMix({ day: today(), me: account.user?.username ?? '', friend: username, mine, theirs, theirArtists, near, extra, never })
       if (!mix.length) {
@@ -133,26 +151,30 @@
       }
       void player.playList(mix.map(cardTrack), 0, `duo:${username}`, t('Микс на двоих'))
     } catch (e) {
-      toast.show(errorText(e))
+      if (current()) toast.show(errorText(e))
     } finally {
-      mixing = false
+      if (current()) mixing = false
     }
   }
 
   async function block() {
     if (busy) return
+    const current = activeView()
     const ok = await confirm.ask({
       title: t('Заблокировать @{name}? Этот человек не сможет писать тебе и звать в друзья.', { name: username }),
       yes: t('Заблокировать'),
       no: t('Отмена'),
       danger: true,
     })
-    if (!ok) return
+    if (!ok || !current()) return
+    busy = true
     try {
       await friends.block(username)
-      await load(username)
+      if (current()) await load(username, true)
     } catch (e) {
-      toast.show(errorText(e))
+      if (current()) toast.show(errorText(e))
+    } finally {
+      busy = false
     }
   }
 </script>
@@ -171,31 +193,19 @@
         <button class="pill" onclick={write}><Icon name="share" size={16} />{t('Написать')}</button>
       {/if}
       {#if relation?.relation === 'friend' && !offline.on}
-        <button class="pill" disabled={mixing} onclick={duo}><Icon name="shuffle" size={16} />{t('Микс на двоих')}</button>
+        <button class="pill" disabled={mixing || busy} onclick={duo}><Icon name="shuffle" size={16} />{t('Микс на двоих')}</button>
       {/if}
       {#if relation?.mutual}
         <span class="mutual">{tn(relation.mutual, ['{n} общий друг', '{n} общих друга', '{n} общих друзей']).replace('{n}', String(relation.mutual))}</span>
       {/if}
       {#if relation && relation.relation !== 'blocked' && relation.relation !== 'self'}
-        <button class="ghost" onclick={block}>{t('Заблокировать')}</button>
+        <button class="ghost" disabled={busy} onclick={block}>{t('Заблокировать')}</button>
       {/if}
     </div>
     {#if relation?.relation === 'friend' && profile.now_playing && !offline.on}
       <ReactRow {username} track={profile.now_playing} />
     {/if}
     <ProfileView {profile} loading={false} look={profile.look} {taste} />
-    {#if profile.friends?.users.length}
-      <section class="friends">
-        <h2>{t('Друзья')} <span>{profile.friends.count}</span></h2>
-        <div class="faces">
-          {#each profile.friends.users as f (f.username)}
-            <button class="face" title={f.display_name || f.username} aria-label={f.display_name || f.username} onclick={() => router.go('user', f.username)}>
-              <AvatarImage url={f.avatar_url} size={48}><span>{[...(f.display_name.trim() || f.username)][0]?.toUpperCase()}</span></AvatarImage>
-            </button>
-          {/each}
-        </div>
-      </section>
-    {/if}
   {:else}
     <p class="none">{t('Загружаю…')}</p>
   {/if}
@@ -249,33 +259,6 @@
   }
   .ghost:hover {
     color: var(--danger);
-  }
-  .friends h2 {
-    display: flex;
-    gap: var(--sp-2);
-    align-items: baseline;
-    margin: 0 0 var(--sp-3);
-    font-size: calc(var(--fs-sub) * var(--fs, 1));
-  }
-  .friends h2 span {
-    color: var(--text-3);
-    font-size: calc(var(--fs-meta) * var(--fs, 1));
-  }
-  .faces {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-2);
-  }
-  .face {
-    width: var(--ctl-l);
-    height: var(--ctl-l);
-    border-radius: 50%;
-    overflow: hidden;
-    background: var(--plate);
-    display: grid;
-    place-items: center;
-    font-weight: 700;
-    color: var(--text-2);
   }
   .none {
     color: var(--text-3);

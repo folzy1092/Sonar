@@ -48,6 +48,10 @@ enum BlendFeatures {
         (((ms - onsetShiftMs) / 1000) * Double(sampleRate) - Double(frame / 2)) / Double(hop)
     }
 
+    static func frameTimeMs(_ i: Int) -> Double {
+        Double(i * hop + frame / 2) / Double(sampleRate) * 1000 + onsetShiftMs
+    }
+
     static func frameCount(_ samples: Int) -> Int {
         max(1, (samples + hop - 1) / hop)
     }
@@ -68,6 +72,10 @@ enum BlendFeatures {
 
     /// Признаки всех кадров моно-сигнала 11 025 Гц.
     static func frames(of x: [Float]) -> BlendFrames {
+        frames(of: x, check: {})
+    }
+
+    static func frames(of x: [Float], check: () throws -> Void) rethrows -> BlendFrames {
         let count = frameCount(x.count)
         var rms = [Float](repeating: 0, count: count)
         var low = [Float](repeating: 0, count: count)
@@ -91,6 +99,7 @@ enum BlendFeatures {
         let highLo = Int((fluxHighHz / binHz).rounded(.up))
 
         for f in 0..<count {
+            if f.isMultiple(of: 32) { try check() }
             let start = f * hop
             var sq = 0.0
             for i in 0..<frame {

@@ -17,16 +17,47 @@ o = Path(scratch.name)
 s=(r/'ios/Sonar/Playback/PlaybackEngine.swift').read_text()
 q=(r/'ios/Sonar/Core/Offline/OfflineFilter.swift').read_text().split('enum OfflineQueue {',1)[1].split('/// Предложить',1)[0]
 q='enum OfflineQueue {'+q
-names=['    func offlineChanged()', '    private func tick(', '    private func itemEnded(', '    func next()', '    func resume()', '    private func interrupted(']
+names=['    private func seekWatchingOutput(', '    func offlineChanged()', '    private func tick(', '    private func itemEnded(', '    func next()', '    func resume()', '    private func interrupted(']
 render_access = r/'ios/Sonar/Playback/PlaybackRenderAccess.swift'
 if '    func suspendForRemoteControl()' in s:
     names.append('    func suspendForRemoteControl()')
 methods=[]
 for name in names:
     start=s.index(name); end=s.index('\n    }',start)+6; methods.append(s[start:end])
-# Test the production AVPlayerItem.status == .failed callback after its existing identity gate.
+# Адаптеры имитируют уведомления. Решения о паузе, маршруте и возврате берём из движка.
+route=s.split("AVAudioSession.routeChangeNotification",1)[1].split("MainActor.assumeIsolated {",1)[1].split('\n            }',1)[0]
+methods.append('''func route(_ reason:AVAudioSession.RouteChangeReason?,previous:String="A2DP"){
+let handler = { [weak self] in
+''' + route + '''
+}
+handler()
+}''')
+for signature in ('    func renderRouteChanged(', '    func pause()'):
+    start=s.index(signature)
+    methods.append(s[start:s.index('\n    }',start)+6].replace('func pause()', 'func pauseEngine()'))
+if '    func currentRouteIsPrivate()' in s:
+    start=s.index('    func currentRouteIsPrivate()')
+    methods.append(s[start:s.index('\n    }',start)+6])
+output=(r/'ios/Sonar/Playback/RenderOutput.swift').read_text()
+start=output.index('    enum Action {')
+action=output[start:output.index('\n    }',output.index('    static func routeAction(',start))+6]
+# Including the queued guard: the old logical item can still outlive its native slot.
+attach=s.split("private func attach(_ item:",1)[1]
+gate=attach.split('MainActor.assumeIsolated {',1)[1].split('if let trace =',1)[0]
+deck=(r/'ios/Sonar/Playback/BlendPlayerDeck.swift').read_text()
+start=deck.index('    private func cueIsCurrent(')
+methods.append(deck[start:deck.index('\n    }',start)+6])
 failed=s.split('case .failed:',1)[1].split('                    default:',1)[0]
-methods.append('func emitFailure(_ item: Item) { guard currentItem === item else {return}\n'+failed+'\n}')
+methods.append('''func emitStatus(_ item: Item, status:Status) {
+ let deliver = { [weak self, weak item] in
+''' + gate + '''
+ if status == .readyToPlay { self.readies += 1; return }
+''' + failed + '''
+ }
+ deliver()
+}
+func emitFailure(_ item:Item) {item.status = .failed;emitStatus(item,status:.failed)}
+''')
 # Run the queued AV time-control observer with controlled delivered vs live statuses.
 sink=s.split('timeControls[index] = deck.publisher(', 1)[1].split('.sink { [weak self, weak deck] status in', 1)[1].split('\n            }', 1)[0]
 methods.append('func emitControl(_ status: Control, slot index:Int=0, sender:Deck?=nil) { let deck = sender ?? player; let handler = { [weak self, weak deck] in\n'+sink+'\n}; handler() }')
@@ -46,13 +77,13 @@ beginLoad=load.split('let token = loadToken',1)[1].split('if !fresh',1)[0].strip
 swift=r'''
 import Foundation
 @MainActor enum OfflineFlag {static var isOn=true}
-@MainActor final class BlendAnalysisHub {static let shared=BlendAnalysisHub();func forgetFailures(){}}
+@MainActor final class BlendAnalysisHub {static let shared=BlendAnalysisHub();func forgetFailures(){};func stopFollowing(){}}
 @MainActor final class InstalledBuildAccess {static let shared=InstalledBuildAccess();var permitsUse=true}
 @MainActor final class RemoteControl {static let shared=RemoteControl();var isActive=false}
 struct Tag { init(_ s:StaticString,_ n:Int){}; init(_ s:StaticString,fixed:StaticString){} }
 struct Trace { var generation=0 }
 @MainActor final class Journal {
- enum A {case next,play};static let shared=Journal();func action(_ a:A){}
+ enum A {case next,play,pause};static let shared=Journal();func action(_ a:A){}
  func trace(_ t:Trace,_ action:StaticString,_ fields:[Tag]=[]){}
 }
 enum FallbackGate { static func isNetwork(_ e:Error)->Bool { e is URLError } }
@@ -63,25 +94,51 @@ enum APIClient {static func reason(of:Error)->String {""}}
 struct ServiceError:Error {var message=""}
 struct APIError:Error {var detail:String?;var message=""}
 enum CrashLog {static func warn(_ s:String){}}
-struct CMTime {let seconds:Double}
+struct CMTime {let seconds:Double;static let zero=Self(seconds:0)}
+typealias AVPlayerItem = Item
 struct Sleep {var isEndOfTrack=false;func isDue(now:Date)->Bool {false}}
 struct Track {let ref:String;var durationMs=1000}
-enum Phase {case idle,prerolling}
+enum Phase {case idle,prerolling,promoting}
 enum Status {case readyToPlay, failed}
-@MainActor final class Item {var status=Status.readyToPlay;var error:Error?;var seconds=0.0;func currentTime()->CMTime{.init(seconds:seconds)}}
+struct AVURLAsset {let url:URL}
+@MainActor final class Item {
+ var asset:Any?
+ var requests=[Double](), callbacks=[@Sendable (Bool)->Void]()
+ func seek(to time:CMTime,toleranceBefore:CMTime,toleranceAfter:CMTime,completionHandler:@escaping @Sendable (Bool)->Void){
+    precondition(toleranceBefore.seconds==0 && toleranceAfter.seconds==0)
+    requests.append(time.seconds)
+    callbacks.append(completionHandler)
+ }
+ var status=Status.readyToPlay;var error:Error?;var seconds=0.0;func currentTime()->CMTime{.init(seconds:seconds)}}
 @MainActor final class Deck {var rate=1.0;var volume=Float(1);var currentItem:Item?=Item();var starts=0,pauses=0,defaultRate:Float=1;var timeControlStatus=Control.playing,reasonForWaitingToPlay:Reason?;func removeAllItems(){currentItem=nil};func pause(){pauses+=1;timeControlStatus = .paused};func playImmediately(atRate:Float){starts+=1};func advanceToNextItem(){}}
 @MainActor final class Blend {
     var isActive=false,phase=Phase.idle,finishes=0
     func finishNow(naturalEnd:Bool=false)->Bool {finishes+=1;return true}
     func resume(){};func invalidateHandoff(_ s:String){};func onDeckError(_ d:Deck)->Bool {false}
-    func abort(){isActive=false;phase = .idle}
+    func pause(){};func abort(){isActive=false;phase = .idle}
 }
 @MainActor struct Pre {var forBlend=false,onStandby=false,withoutOverlap=false,pos=1;var item=Item()}
 enum Fades {static func overlapSpan(seconds:Double,outgoing:Double,incoming:Double)->Double{seconds}}
 enum Autoplay {static func needsLastCall(left:Int,remaining:Double)->Bool{false};static let retrySec=1.0}
 struct Lease {var isActive=false}
 struct RateReturn {func settle(){};func cancel(){}}
-enum AVAudioSession {enum InterruptionType {case began,ended}}
+enum AVAudioSession {
+ enum InterruptionType {case began,ended}
+ enum RouteChangeReason:UInt {case newDeviceAvailable,oldDeviceUnavailable,categoryChange}
+ enum Port {case builtInSpeaker,builtInReceiver,bluetoothA2DP,bluetoothLE,bluetoothHFP,headphones}
+ struct Output {var portType=Port.bluetoothA2DP}
+ struct Route {var outputs=[Output()]}
+ struct Session {var currentRoute=Route()}
+ @MainActor static var ports:[Port] = [.bluetoothA2DP]
+ @MainActor static func sharedInstance()->Session{
+   Session(currentRoute:Route(outputs:ports.map{Output(portType:$0)}))
+ }
+}
+struct RenderOutput {
+ ACTION
+ struct Graph{var isRunning=true}
+ var engine=Graph()
+}
 @MainActor enum InterruptionMode {case pause,duck,none;static var selected=Self.none;static func current(_ settings:SettingsStore)->Self{selected}}
 struct SettingsStore {static let shared=Self()}
 struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {counter=0}}
@@ -93,12 +150,26 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
 @MainActor final class Engine {
  var currentRoom: RoomProbe?
  var rendered:Int?
+ var renderRevision=0, output:RenderOutput?, privateRoute=true, renderTail:Int?
+ func cancelPlain(){};func rememberRoute(){}
+ func noteAudioOutput(reason:String,routeReason:AVAudioSession.RouteChangeReason?,previous:String){}
  func resumeRender(){};func pauseRender(){};func checkRenderInventory(){}
  func revokeRenderAccess(){pause();rendered=nil}
  var order=[0,1,2],tracks=[Track(ref:"A"),Track(ref:"B"),Track(ref:"C")],pos=0,loadToken=0,active=0
  var current:Track?{tracks[order[pos]]};let player=Deck();var decks:[Deck]{[player]};var currentItem:Item?;let blend=Blend()
  var legacySelection:PlaybackLegacyOwnership.Selection?{current.map{.init(generation:loadToken,slot:active,queue:0,trackIndex:order[pos],ref:$0.ref)}}
+ var readies=0
+ var item:Item { currentItem! }
+ var seekToken=1
+ func staleCue() -> Bool {cueIsCurrent(0)}
  var tracedSeconds:Double?
+ var outputSeekSequence=0, outputSeekPending:Int?
+ func requestSeek(_ t:Double) {
+    if seekWatchingOutput(to:.init(seconds:t),item:currentItem!,generation:loadToken,slot:active) {
+       naturalEndGate.didSeek(generation:loadToken,autoplay:loadIntent.autoplay)
+       position=t
+    }
+ }
  func traceProgress(_ time:CMTime,on deck:Int){tracedSeconds=time.seconds}
  var offlineFadeTask:Task<Void,Never>?,endCap:Double?,endCapHit=false
  var isLoading=false,isPlaying=true,loadIntent=PlaybackLoadIntent.play,loopMode=RepeatMode.off,sleep:Sleep?,queueEnded=false
@@ -111,6 +182,7 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  var retried=false,safeRetried=false,safeNext=false,brokenTried=false,brokenNext=false,loadHold=0,provisionalItem:Item?,lastFailedRef:String?,blendDecks:[ObjectIdentifier:Deck]=[:]
  let sessionActivation=PlaybackSessionActivation(), nowPlaying=NowPlaying()
  var lastPlayingGeneration:Int?, interruptionOwner:Int?
+ var privateBeforeInterruption=false
  var naturalEndGate=PlaybackNaturalEndGate(), currentTrace:Trace?, outputTask:Int?, snapshotCount=0
  func stopOutgoing() {outgoing=nil}
  func armOutputWatch(){};func stopOutputWatch(){};func logMarkedAction(_ action:StaticString){}
@@ -125,7 +197,7 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  func applyVolumes(){player.volume=1}
  func saveSnapshot(force:Bool=false){snapshotCount+=1}
  func dropPreload(){preloaded=nil}
- func pause(){paused.append(current!.ref);loadIntent = .paused;isPlaying=false}
+ func pause(){paused.append(current!.ref);pauseEngine();isPlaying=false}
  func finishPlay(skipped:Bool){}
  func load(autoplay:Bool,fresh:Bool=false,userSelection:Bool=false){loadToken+=1;loaded.append(current!.ref);BEGIN_LOAD;isPlaying=false;player.currentItem=Item();currentItem=player.currentItem}
  func handoffToRollingB(){loadToken+=1;player.currentItem=Item();currentItem=player.currentItem;player.timeControlStatus = .playing;HANDOFF_SAMPLE;isPlaying=true}
@@ -155,6 +227,17 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
       let deadline=ContinuousClock.now.advanced(by:.seconds(5))
       while e.paused.isEmpty, ContinuousClock.now < deadline {try? await Task.sleep(for:.milliseconds(5))}
       precondition(!e.paused.isEmpty,"no pause within timeout")
+   }
+   do {let e=Engine();OfflineFlag.isOn=true
+     e.currentItem!.asset=AVURLAsset(url:URL(fileURLWithPath:"/stitched.m4a"))
+     e.offlineChanged()
+     test("offline preserves an open local stitch after cache eviction", e.offlineFadeTask==nil && e.isPlaying && e.player.pauses==0)
+   }
+   do {let e=Engine();OfflineFlag.isOn=true;e.pos=1
+     e.currentItem!.asset=AVURLAsset(url:URL(string:"https://example.invalid/stream")!)
+     e.offlineChanged()
+     test("a newly cached ref cannot waive offline stop for its open network item",e.offlineFadeTask != nil)
+     e.offlineFadeTask?.cancel()
    }
    do {let e=stream(),a=e.currentItem!;try? await Task.sleep(for:.milliseconds(200));e.player.currentItem=nil;e.emitEnded(a);e.emitEnded(a);test("stream A ended during fade; no B, A stays paused", e.pos==0 && !e.isPlaying && e.loaded.isEmpty)}
    do {let e=stream();e.finalTick();test("no blend planning or preloading during forced stop", e.considers==0 && e.preloads==0)}
@@ -199,6 +282,54 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
      test("denied resumption parks a delayed end instead of starting B", !e.loadIntent.autoplay && e.loaded.isEmpty && e.pos==0)
      e.resume()
      test("explicit Play after denied resumption consumes the end exactly once", e.loaded==["B"] && e.pos==1) }
+   for graph in [false,true] {
+     for manual in [false,true] {
+       for unplug in [false,true] {
+         let e=Engine(); if graph {e.output=RenderOutput()}
+         e.emitControl(.playing)
+         // Экран заблокирован, KVO системной паузы опережает начало звонка.
+         e.player.timeControlStatus = .paused;e.emitControl(.paused)
+         e.beginInterruption();e.beginInterruption()
+         if manual {e.pause()}
+         if unplug {
+           let before=e.paused.count
+           e.route(.oldDeviceUnavailable)
+           test("A2DP removed once, graph=\(graph), manual=\(manual)", e.paused.count==before+1)
+         }
+         e.endInterruption(allow:true);e.endInterruption(allow:true)
+         e.route(.newDeviceAvailable)
+         let shouldPlay = !manual && !unplug
+         test("KVO, call, A2DP, graph=\(graph), manual=\(manual), unplug=\(unplug)",
+              e.loadIntent.autoplay==shouldPlay && e.player.starts==(shouldPlay ? 1 : 0))
+       }
+     }
+   }
+   for manual in [false,true] {
+     for restored in [false,true] {
+       let e=Engine()
+       AVAudioSession.ports=[.bluetoothA2DP]
+       e.emitControl(.playing)
+       e.beginInterruption()
+       AVAudioSession.ports=[.builtInSpeaker]
+       e.route(.categoryChange)
+       e.beginInterruption()
+       if manual {e.pause()}
+       if restored {
+         AVAudioSession.ports=[.bluetoothA2DP]
+         e.route(.newDeviceAvailable)
+       }
+       e.endInterruption(allow:true); e.endInterruption(allow:true)
+       let play = restored && !manual
+       test("A2DP to speaker without unplug event, returned=\(restored), manual=\(manual)",
+            e.loadIntent.autoplay==play && e.player.starts==(play ? 1 : 0))
+     }
+   }
+   do {
+     AVAudioSession.ports=[.builtInSpeaker]
+     let e=Engine();e.emitControl(.playing);e.beginInterruption();e.endInterruption(allow:true)
+     test("speaker playback before the call may resume on speaker", e.player.starts==1 && e.loadIntent.autoplay)
+     AVAudioSession.ports=[.bluetoothA2DP]
+   }
    do { let e=Engine(),a=e.currentItem!;InterruptionMode.selected = .pause
      e.beginInterruption();e.endInterruption(allow:true);e.emitEnded(a)
      test("remain-paused preference survives a delayed natural end", e.loaded.isEmpty && !e.loadIntent.autoplay)
@@ -267,6 +398,85 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
      test("late primary tick during a call cannot prime the standby slot",e.considers==0 && e.preloads==0)
      e.endInterruption(allow:true);e.finalTick()
      test("authorized resumption enables planning again",e.considers==1 && e.preloads==1) }
+   do {
+     let e=Engine(), a=e.currentItem!
+     e.duration=40;e.endCap=40
+     e.requestSeek(39.85);e.requestSeek(0)
+     e.queuedWake(actual:39.95)
+     test("pending exact zero supersedes the last 150 ms, including stale pre-seek clock",e.position==0 && e.snapshotCount==0 && e.considers==0 && a.requests==[39.85,0])
+     a.callbacks[0](false)
+     await Task.yield()
+     e.queuedWake(actual:41.2)
+     test("cancelled completion cannot rearm the old end cap",e.outputSeekPending==2 && e.position==0 && e.loaded.isEmpty && !e.endCapHit)
+     a.callbacks[1](true)
+     for _ in 0..<50 where e.outputSeekPending != nil { await Task.yield() }
+     e.queuedWake(actual:0.08)
+     test("latest completion unblocks the current clock",e.outputSeekPending==nil && e.position==0.08 && e.considers==1)
+   }
+   do {
+     let e=Engine(), a=e.currentItem!
+     e.requestSeek(0)
+     e.next()
+     let b=e.currentItem!
+     e.requestSeek(0.85)
+     a.callbacks[0](true)
+     await Task.yield()
+     e.queuedWake(actual:0.01)
+     test("a completion on A cannot expose the pre-seek clock of B", e.outputSeekPending==2 && e.position==0.85 && e.currentItem===b && b.requests==[0.85])
+     b.callbacks[0](true)
+     for _ in 0..<50 where e.outputSeekPending != nil { await Task.yield() }
+     e.queuedWake(actual:0.91)
+     test("a seek in the last 200 ms accepts B's own completion", e.position==0.91 && e.considers==1)
+   }
+   do {
+     let e=Engine(),a=e.currentItem!, b=Item()
+     e.preloaded=Pre(item:b);e.player.currentItem=b
+     e.emitStatus(a,status:.readyToPlay)
+     e.emitFailure(a)
+     test("A ready/failure queued behind native gapless transfer cannot retry or attach to B",
+          e.readies==0 && !e.retried && e.loaded.isEmpty && e.player.currentItem===b)
+   }
+   do {
+     let e=Engine(),a=e.currentItem!
+     a.status = .failed
+     e.emitStatus(a,status:.readyToPlay)
+     test("ready callback cannot outlive live status",e.readies==0)
+     e.emitFailure(a)
+     test("a real failure on the current item still retries once",e.retried && e.loaded==["A"])
+   }
+   do {
+     let e=Engine(), a=e.currentItem!
+     e.player.currentItem=nil
+     e.emitFailure(a)
+     test("native failure after AVPlayer removed the broken item can still retry", e.retried && e.loaded==["A"])
+   }
+   do {
+     let events = ["ready","cue","end","pause","KVO","seek"]
+     var passed=0
+     for first in events {
+       for second in events where first != second {
+         let e=Engine(),a=e.currentItem!, oldPlayer=Deck()
+         e.requestSeek(0.78)
+         e.handoffToRollingB()
+         let b=e.currentItem!
+         e.requestSeek(0.15)
+         var staleCueAccepted=false
+         for event in [first,second] {
+           switch event {
+           case "ready": e.emitStatus(a,status:.readyToPlay)
+           case "cue": staleCueAccepted=e.staleCue()
+           case "end": e.emitEnded(a)
+           case "pause": e.emitControl(.paused,sender:oldPlayer)
+           case "KVO": e.emitControl(.playing,sender:oldPlayer)
+           default: a.callbacks[0](false); await Task.yield()
+           }
+         }
+         if !staleCueAccepted && e.outputSeekPending==2 && e.currentItem===b && e.isPlaying &&
+             e.loaded.isEmpty && e.readies==0 && e.nowPlaying.calls==0 && e.position==0.15 { passed+=1 }
+       }
+     }
+     test("30 ordered late event pairs leave B and its pending seek alone",passed==30)
+   }
    REMOTE_TESTS
    do { let e=Engine();e.handoffToRollingB();e.endCap=0.5
      // A's queued periodic callback now carries no time; model B's actual frame near its start.
@@ -292,7 +502,7 @@ remote_tests = r'''
      test("system interruption end cannot reclaim remote-owned local output", !e.loadIntent.autoplay && e.player.starts==0)
      RemoteControl.shared.isActive=false }
 ''' if '    func suspendForRemoteControl()' in s else ''
-(o/'sim.swift').write_text(swift.replace('REMOTE_TESTS',remote_tests).replace(' METHODS','\n'.join(methods)).replace('BEGIN_LOAD',beginLoad).replace('HANDOFF_SAMPLE',handoff)+'\n'+q)
+(o/'sim.swift').write_text(swift.replace(' ACTION',action).replace('REMOTE_TESTS',remote_tests).replace(' METHODS','\n'.join(methods)).replace('BEGIN_LOAD',beginLoad).replace('HANDOFF_SAMPLE',handoff)+'\n'+q)
 subprocess.run([swiftc,'-swift-version','6','-module-cache-path',str(o/'module-cache'),'-parse-as-library',str(o/'sim.swift'),str(r/'ios/Sonar/Playback/Queue.swift'),str(r/'ios/Sonar/Playback/PreloadMiss.swift'),str(r/'ios/Sonar/Playback/PlaybackNaturalEndGate.swift'),str(r/'ios/Sonar/Playback/PlaybackSessionActivation.swift'),*([str(render_access)] if render_access.exists() else []),str(r/'ios/Sonar/Playback/PlaybackLegacyOwnership.swift'),'-o',str(o/'sim')],check=True)
 # The existing CI step also covers the pure seek/slot ownership policy and source integration.
 subprocess.run([swiftc,'-swift-version','6','-module-cache-path',str(o/'module-cache'),'-parse-as-library',

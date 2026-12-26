@@ -3,6 +3,8 @@ export default {
   'источник|источника|источников': 'source|sources',
   'Показать ещё': 'Show more',
   'Больше результатов нет': 'No more results',
+  'Добавлено вручную': 'Added manually',
+  'Из списка': 'From the list',
   '{n} подп.': '{n} followers',
   '{service} не подключена': '{service} isn’t connected',
   '{service} не подключён': '{service} isn’t connected',

@@ -39,7 +39,7 @@
   import { listShareBody } from '../lib/list-share'
   import { shareList } from '../lib/list-share-action'
   import { importScopeEpoch } from '../lib/import-scope'
-  import { saveToMine } from '../lib/save-mine.svelte'
+  import { importStamp, saveToMine } from '../lib/save-mine.svelte'
 
   const W = 260
   let el: HTMLElement | undefined = $state()
@@ -52,14 +52,16 @@
 
   const cache = new Map<string, Promise<Track[]>>()
   let cacheEpoch = importScopeEpoch()
-  function tracksOf(pl: ServicePlaylist): Promise<Track[]> {
-    if (cacheEpoch !== importScopeEpoch()) {
+  let cacheStamp = ''
+  function tracksOf(pl: ServicePlaylist, scopeToken: string): Promise<Track[]> {
+    if (cacheEpoch !== importScopeEpoch() || cacheStamp !== scopeToken) {
+      cacheStamp = scopeToken
       cache.clear()
       cacheEpoch = importScopeEpoch()
     }
     let list = cache.get(pl.ref)
     if (!list) {
-      list = api.servicePlaylist(pl.ref).then((r) => r.tracks)
+      list = api.servicePlaylist(pl.ref, scopeToken).then((r) => r.tracks)
       list.catch(() => { if (cache.get(pl.ref) === list) cache.delete(pl.ref) })
       cache.set(pl.ref, list)
     }
@@ -106,19 +108,20 @@
   }
 
   /** Действие с треками плейлиста: меню закрывается сразу, треки догружаются в фоне. */
-  function withTracks(fn: (tracks: Track[], pl: ServicePlaylist) => unknown, done?: string) {
+  function withTracks(fn: (tracks: Track[], pl: ServicePlaylist, scopeToken: string) => unknown, done?: string) {
     const pl = p
     if (!pl) return
     playlistMenu.close()
     const epoch = importScopeEpoch()
-    tracksOf(pl)
+    const scopeToken = importStamp()
+    tracksOf(pl, scopeToken)
       .then((tracks) => {
-        if (epoch !== importScopeEpoch()) return
+        if (epoch !== importScopeEpoch() || scopeToken !== importStamp()) return
         if (!tracks.length) return toast.show(t('В плейлисте нет треков'))
-        fn(tracks, pl)
+        fn(tracks, pl, scopeToken)
         if (done) toast.show(done)
       })
-      .catch((e) => { if (epoch === importScopeEpoch()) toast.show(errorText(e)) })
+      .catch((e) => { if (epoch === importScopeEpoch() && scopeToken === importStamp()) toast.show(errorText(e)) })
   }
 
   /** Очистить Любимые — два вопроса подряд, во втором «Да» доступна через 3 секунды. */
@@ -395,7 +398,7 @@
       <div in:rise={{ y: 6, duration: 220 }}>
         {@render item('play', t('Слушать'), () => withOwn((list, pl) => player.playList(list, 0, ctx, pl.name)))}
         {@render item('shuffle', t('Слушать вперемешку'), () => withOwn((list, pl) => player.playShuffled(list, ctx, pl.name)))}
-        {@render item('waveform', t('Собрать сет'), () => withOwn((list, pl) => setBuilder.start(list, pl.name)))}
+        {@render item('waveform', t('Собрать сет'), () => withOwn((list, pl) => setBuilder.start(list, pl.name, pl.id)))}
         <hr />
         {@render item('playNext', t('Следующими'), () => withOwn((list) => player.addToQueue(list, true), t('Треки будут играть следующими')))}
         {@render item('queue', t('В очередь'), () => withOwn((list) => player.addToQueue(list, false), t('Треки добавлены в очередь')))}
@@ -500,7 +503,7 @@
         {@render item('playNext', t('Следующими'), () => withTracks((list) => player.addToQueue(list, true), t('Треки будут играть следующими')))}
         {@render item('queue', t('В очередь'), () => withTracks((list) => player.addToQueue(list, false), t('Треки добавлены в очередь')))}
         <hr />
-        {@render item('addCircle', t('В мои плейлисты'), () => withTracks((list, pl) => saveToMine({ name: pl.title, tracks: list, source: pl.ref })))}
+        {@render item('addCircle', t('В мои плейлисты'), () => withTracks((list, pl, scopeToken) => saveToMine({ name: pl.title, tracks: list, source: pl.ref, scopeToken })))}
         {@render item('copy', t('Копировать название'), copyTitle)}
         {#if webUrl}
           {@const shareUrl = webUrl}

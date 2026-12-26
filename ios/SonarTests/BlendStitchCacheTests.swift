@@ -56,6 +56,65 @@ final class BlendStitchCacheTests: XCTestCase {
         XCTAssertEqual(cache.totalBytes, 20)
     }
 
+    func testFailedRenameAndIncompleteInputPreservePreviousStitch() throws {
+        let cache = BlendStitchCache(directory: dir)
+        let original = try cache.put("sc:1", file: try temp(10))
+        let prior = try Data(contentsOf: original)
+        let fm = FileManager.default
+        // В целевом месте каталог. Переименование завершится настоящим отказом файловой системы.
+        let blocked = original.deletingPathExtension().appendingPathExtension("m4a")
+        try fm.createDirectory(at: blocked, withIntermediateDirectories: false)
+        let valid = try temp(20, ext: "m4a")
+        let empty = try temp(0)
+        let partial = try temp(6, ext: "part")
+        defer { for url in [valid, empty, partial] { try? fm.removeItem(at: url) } }
+        for input in [valid, empty, partial] {
+            XCTAssertThrowsError(try cache.put("sc:1", file: input))
+            XCTAssertEqual(cache.localURL("sc:1")?.lastPathComponent, original.lastPathComponent)
+            XCTAssertEqual(try Data(contentsOf: original), prior)
+        }
+        let replacement = try cache.put("sc:1", file: try temp(30))
+        XCTAssertEqual(replacement, original)
+        XCTAssertEqual(try Data(contentsOf: replacement).count, 30)
+    }
+
+    func testInterruptedStitchIsNotAPlayableFile() throws {
+        let cache = BlendStitchCache(directory: dir)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let incomplete = dir.appendingPathComponent(BlendStitchCache.stem("sc:1") + ".part")
+        try Data([1, 2, 3]).write(to: incomplete)
+        XCTAssertNil(cache.localURL("sc:1"))
+    }
+
+    func testReplacingUppercaseExtensionKeepsNewStitch() throws {
+        let cache = BlendStitchCache(directory: dir)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let old = dir.appendingPathComponent(BlendStitchCache.stem("sc:1") + ".MP3")
+        try Data([1]).write(to: old)
+        try cache.put("sc:1", file: try temp(30))
+        let new = try XCTUnwrap(cache.localURL("sc:1"))
+        XCTAssertEqual(try Data(contentsOf: new).count, 30)
+        XCTAssertEqual(cache.entries().count, 1)
+    }
+
+    @MainActor
+    func testCancellationBeforeRenameKeepsOldStitch() async throws {
+        let cache = BlendStitchCache(directory: dir)
+        let old = try cache.put("sc:1", file: try temp(10))
+        let replacement = try temp(20)
+        defer { try? FileManager.default.removeItem(at: replacement) }
+        let task = Task.detached {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try cache.put("sc:1", file: replacement)
+        }
+        do {
+            _ = try await task.value
+            XCTFail("отменённая запись не должна менять файл")
+        } catch is CancellationError {}
+        XCTAssertEqual(cache.localURL("sc:1")?.lastPathComponent, old.lastPathComponent)
+        XCTAssertEqual(try Data(contentsOf: old).count, 10)
+    }
+
     func testPutEvictsLeastRecentlyUsedButKeepsNewFile() throws {
         let cache = BlendStitchCache(directory: dir, limit: 25)
         let old = try cache.put("sc:1", file: try temp(10))

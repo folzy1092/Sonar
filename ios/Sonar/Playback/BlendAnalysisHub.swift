@@ -43,13 +43,27 @@ final class BlendAnalysisHub {
         return queue.stats()
     }
 
+    var activeRefs: Set<String> { queue.activeRefs }
+
     func request(_ ref: String, done: (@MainActor (BlendAnalysis?) -> Void)? = nil) {
-        queue.request(ref, priority: .now, done: done)
+        queue.request(ref, from: .editor, done: done)
+    }
+
+    func follow(_ current: String?, next: String?, requestNew: Bool = true) {
+        if let stitch, (stitch.ref != current && stitch.ref != next) || BlendAnalysisStore.limited {
+            stitch.task.cancel()
+            stitchTried.remove(stitch.ref)
+        }
+        queue.follow(current, next: next, requestNew: requestNew)
+    }
+
+    func stopFollowing() {
+        follow(nil, next: nil, requestNew: false)
     }
 
     /// Сет-билдер: тот же низкий приоритет, что у сета, и ответ по каждому треку (прогресс «7 из 23»).
     func requestLow(_ ref: String, done: @escaping @MainActor (BlendAnalysis?) -> Void) {
-        queue.request(ref, priority: .party, done: done)
+        queue.request(ref, from: .builder, done: done)
     }
 
     var canPrepareTempo: Bool {
@@ -58,28 +72,36 @@ final class BlendAnalysisHub {
 
     /// The recommendation is visible to the analyst only until its current request finishes.
     func prepareTempo(_ track: Track) async -> BlendAnalysis? {
-        if let hit = peek(track.ref) { return hit }
-        guard canPrepareTempo, !Task.isCancelled else { return nil }
+        let hit = peek(track.ref)
+        if hit?.version == blendAnalysisVersion || !canPrepareTempo || Task.isCancelled { return hit }
         let ref = track.ref
         candidates[ref] = (track, (candidates[ref]?.count ?? 0) + 1)
-        return await withCheckedContinuation { result in
-            requestLow(ref) { [weak self] analysis in
-                if let self, let entry = self.candidates[ref] {
-                    self.candidates[ref] = entry.count > 1 ? (entry.track, entry.count - 1) : nil
+        let owner = BlendAnalysisOwner.tempo(UUID())
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { result in
+                queue.request(ref, from: owner) { [weak self] analysis in
+                    if let self, let entry = self.candidates[ref] {
+                        self.candidates[ref] = entry.count > 1 ? (entry.track, entry.count - 1) : nil
+                    }
+                    result.resume(returning: analysis)
                 }
-                result.resume(returning: analysis)
             }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.queue.cancel([ref], from: owner) }
         }
     }
 
-    /// Сет: пул — с низким приоритетом, после текущего и следующего.
-    /// Снять ждущие фоновые анализы этих треков (закрыли сет-билдер).
+    /// Снять запросы закрытого редактора сета, сохранив активную очередь.
     func cancel(_ refs: [String]) {
-        queue.cancel(Set(refs))
+        queue.cancel(Set(refs), from: .builder)
     }
 
     func party(_ refs: [String]) {
-        for ref in refs { queue.request(ref, priority: .party) }
+        for ref in refs { queue.request(ref, from: .party) }
+    }
+
+    func endParty(_ refs: Set<String>) {
+        queue.cancel(refs, from: .party)
     }
 
     /// Сеть вернулась — сбойные из-за офлайна можно пробовать снова.
@@ -89,6 +111,7 @@ final class BlendAnalysisHub {
 
     /// Уже решали, склеивать ли трек заранее, — в эту сессию не повторять (и не листать папку на каждом тике).
     @ObservationIgnored private var stitchTried: Set<String> = []
+    @ObservationIgnored private var stitch: (ref: String, task: Task<Void, Never>)?
 
     /// Следующий трек со сведением: анализ есть, а склеенного файла нет — склеить заранее, чтобы дек сыграл
     /// файл (`BlendStitchCache`). Пока анализа нет, склейку сделает сам анализ.
@@ -96,18 +119,31 @@ final class BlendAnalysisHub {
         let ref = track.ref
         // по сотовой с «Только по Wi‑Fi» или в офлайне — не отмечаем: попробуем снова, когда сеть сменится
         let mayDownload = !SettingsStore.shared.bool(DownloadStore.wifiOnlyKey) || NetworkStatus.shared.isUnmetered
-        guard mayDownload, !OfflineFlag.isOn, !stitchTried.contains(ref), queue.peek(ref) != nil else { return }
+        guard mayDownload, !OfflineFlag.isOn, stitch == nil, !stitchTried.contains(ref),
+              queue.peek(ref) != nil, !queue.pending(ref), !BlendAnalysisStore.limited,
+              queue.activeRefs.count < BlendAnalyzeQueue.concurrency else { return }
         stitchTried.insert(ref)
         let hasFile = DownloadStore.shared.localURL(ref) != nil || WaveCache.shared.localURL(ref) != nil
             || BlendStitchCache.shared.localURL(ref) != nil
         guard BlendStitchPlan.shouldPrefetch(ref: ref, durationMs: track.durationMs, offline: false,
                                              mayDownload: true, hasFile: hasFile, attempted: false) else { return }
-        Task.detached(priority: .utility) { await BlendAnalysisStore.prefetchStitch(track) }
+        guard queue.beginPrefetch(ref) else {
+            stitchTried.remove(ref)
+            return
+        }
+        let task = Task.detached(priority: .utility) { await BlendAnalysisStore.prefetchStitch(track) }
+        stitch = (ref, task)
+        Task { [weak self] in
+            await task.value
+            self?.stitch = nil
+            self?.queue.endPrefetch()
+        }
     }
 
     /// Хранилище → «Сведение»: стереть анализы и склеенные файлы с диска и из памяти.
     func clear() {
         queue.reset()
+        stitch?.task.cancel()
         stitchTried = []
         Task.detached(priority: .utility) {
             BlendAnalysisFiles.clear()

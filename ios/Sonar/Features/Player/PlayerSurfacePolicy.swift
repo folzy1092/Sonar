@@ -1,5 +1,21 @@
 import Foundation
 
+/// Историю отличают обложка и заголовок. Прозрачность всей строки второй раз
+/// приглушала имя исполнителя и метку автоматической рекомендации.
+enum QueueHistoryStyle: Sendable {
+    case none, replayable, unavailable
+
+    var coverOpacity: Double {
+        switch self {
+        case .none: 1
+        case .replayable: 0.8
+        case .unavailable: 0.55
+        }
+    }
+
+    var titleOpacity: Double { self == .replayable ? 0.8 : 1 }
+}
+
 /// Общий материал интерфейса и плеера iPhone. Старый локальный ключ сохранён для совместимости.
 enum PlayerSurfaceMaterial: String, CaseIterable, Sendable {
     case matte, glass
@@ -51,12 +67,12 @@ struct PlayerSurfacePreferences: Equatable, Sendable {
 }
 
 enum PlayerSurfaceRole: Equatable, Sendable {
-    case context, lyrics, controls, next, theme, miniPalette, chrome, chromePalette
+    case context, lyrics, controls, next, theme, queue, miniPalette, chrome, chromePalette
 
     var onArtwork: Bool {
         switch self {
         case .context, .lyrics, .controls, .next: true
-        case .theme, .miniPalette, .chrome, .chromePalette: false
+        case .theme, .queue, .miniPalette, .chrome, .chromePalette: false
         }
     }
 
@@ -83,8 +99,10 @@ enum PlayerSurfacePalette {
         let secondary = role.onArtwork ? artInk : tokens.t2
         let alpha = role.onArtwork ? 0.66 : 0.85
         let accent = role.onArtwork ? artAccent(tokens) : tokens.accent
+        // Запас для округления при наложении мелкой подписи поверх стекла очереди.
+        let secondaryMinimum = role == .queue ? 4.6 : 4.5
         return Palette.contrast(primary, background) >= 4.5
-            && Palette.contrast(mix(background, secondary, by: alpha), background) >= 4.5
+            && Palette.contrast(mix(background, secondary, by: alpha), background) >= secondaryMinimum
             && Palette.contrast(accent, background) >= 3
     }
 
@@ -99,7 +117,7 @@ enum PlayerSurfacePalette {
             initial = Palette.rgb(Lch(l: lightness, c: saturation, h: accent.h))
         case .miniPalette:
             initial = mix(tokens.s2, tokens.accent, by: tokens.mono ? 0.08 : 0.22)
-        case .theme:
+        case .theme, .queue:
             initial = tokens.s2
         case .chrome:
             initial = tokens.s1
@@ -120,6 +138,37 @@ enum PlayerSurfacePalette {
         guard tokens.light else { return tokens.accent }
         let accent = Palette.oklch(tokens.accent)
         return Palette.rgb(Lch(l: max(0.81, accent.l), c: tokens.mono ? 0 : accent.c, h: accent.h))
+    }
+
+    /// В очереди «Авто похожие» и текущее название используют акцент как мелкий текст.
+    /// Иконкам остаётся исходный цвет. Для стекла берём предел наихудшего фона под подложкой.
+    static func queueTextAccent(_ tokens: ThemeTokens, tintAlpha: Double) -> RGB {
+        let color = matte(tokens, role: .queue)
+        let background: RGB
+        if tintAlpha < 1 {
+            let white = RGB(255, 255, 255), black = RGB(0, 0, 0)
+            let scrim = scrimAlpha(tokens, role: .queue, tintAlpha: tintAlpha)
+            let base = mix(tokens.light ? black : white, tokens.light ? white : black, by: scrim)
+            background = mix(base, color, by: tintAlpha)
+        } else {
+            background = color
+        }
+        guard Palette.contrast(tokens.accent, background) < 4.6 else { return tokens.accent }
+        // Меняем только светлоту и только настолько, насколько надо для контраста.
+        let accent = Palette.oklch(tokens.accent)
+        var lo = 0.0, hi = 1.0, best = tokens.text
+        for _ in 0 ..< 9 {
+            let fraction = (lo + hi) / 2
+            let l = accent.l + ((tokens.light ? 0 : 1) - accent.l) * fraction
+            let candidate = Palette.rgb(Lch(l: l, c: accent.c, h: accent.h))
+            if Palette.contrast(candidate, background) >= 4.6 {
+                best = candidate
+                hi = fraction
+            } else {
+                lo = fraction
+            }
+        }
+        return best
     }
 
     /// Контрастная подложка под tint: для неизвестных пикселей (обложка, фон-картинка) — границы RGB;

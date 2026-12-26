@@ -3,7 +3,11 @@ package com.folzy.sonar.playback
 import com.folzy.sonar.Action
 import com.folzy.sonar.Actions
 
+import android.content.BroadcastReceiver
 import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioManager
+import androidx.core.content.ContextCompat
 import android.os.SystemClock
 import android.util.Log
 import androidx.media3.common.AudioAttributes
@@ -121,8 +125,12 @@ class PlaybackService : MediaLibraryService() {
             queueSnapshot = value
         }
     internal var order: List<Int> = emptyList()
+    internal var origins = QueueOrigins()
+    private var visibleOrigins = QueueOrigins()
     private var queueView: List<Track> = emptyList()
     private val queueLayoutEpoch = PlaybackTimelineEpoch()
+    private var playbackOwner = PlaybackCommands.accountGeneration
+    private var playbackAccount: String? = null
     internal var pos = 0
     /** Повтор, который выбрал человек (его видит экран); в комнате не действует — [repeat]. */
     internal var ownRepeat = RepeatMode.Off
@@ -229,6 +237,16 @@ class PlaybackService : MediaLibraryService() {
         )
     }
 
+    // Во время поиска потока ExoPlayer уже на паузе. Его реакция на смену выхода
+    // не обязана дать callback, а флаг запуска нового трека пока хранится у сервиса.
+    private val noisyRoute = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != AudioManager.ACTION_AUDIO_BECOMING_NOISY) return
+            cancelPendingPlayback()
+            if (loading) pause()
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         // сервис может подняться без окна (кнопка гарнитуры) — язык и словари ставим сами
@@ -266,9 +284,16 @@ class PlaybackService : MediaLibraryService() {
             }
         }
         scope.launch { SonarApp.offline.queuePrune.collect { offlineGuard.onOffline() } }
+        ContextCompat.registerReceiver(
+            this, noisyRoute, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         // команды, ждавшие запуска сервиса, выполняются только после восстановления очереди: иначе первое действие человека
         // обгоняет снимок, и тот молча пропускается
-        snapshots.restoreAtStart { PlaybackCommands.attach(this) }
+        snapshots.restoreAtStart {
+            playbackOwner = PlaybackCommands.accountGeneration
+            playbackAccount = accountKey()
+            PlaybackCommands.attach(this)
+        }
     }
 
     private fun buildPlayer(fx: SoundFx, http: DefaultDataSource.Factory, handlesFocus: Boolean): ExoPlayer =
@@ -408,6 +433,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        unregisterReceiver(noisyRoute)
         shared?.result?.complete(false)
         shared = null
         snapshots.flush()
@@ -457,18 +483,24 @@ class PlaybackService : MediaLibraryService() {
         }
         val playable = success && request.audio.allowed(request.audio.ref, SonarApp.account.user?.id, OfflineFlag.isOn)
         if (!playable) {
-            if (request.before.hasCurrent) ServiceRecapHost(this).load(request.before, request.resume)
-            else clearQueueForSignOut()
+            if (request.before.hasCurrent) {
+                val resume = pendingLoad.resumePrevious(request.resume, loading, exo.playWhenReady)
+                ServiceRecapHost(this).load(request.before, resume)
+            } else clearQueueForSignOut()
         } else SonarApp.announceShared(request.audio.ref, request.audio.via)
         result.complete(playable)
     }
 
-    internal fun startQueue(newTracks: List<Track>, index: Int, newContext: String?, prepared: SharedAudio? = null) {
+    internal fun startQueue(
+        newTracks: List<Track>, index: Int, newContext: String?, prepared: SharedAudio? = null,
+        firstSuggestion: Int = newTracks.size,
+    ) {
         if (!SonarApp.buildPlaybackAllowed()) return
         if (index !in newTracks.indices) return
         if (!RoomContext.isRoom(newContext)) {
             // Прямые запуски (в том числе Android Auto) могут миновать очередь команд телефона.
             PlaybackCommands.personalQueueChosen()
+            SonarApp.blendParty.end()
             room.forget()
             personalTempo = null
         } else if (!inRoom) {
@@ -477,7 +509,7 @@ class PlaybackService : MediaLibraryService() {
             if (snapshotHost.snapshotAllowed && currentTrack != null) {
                 personalTempo = scopedFixedTempo
                 room.remember(accountKey(), PlaybackCommands.accountGeneration, RestoredQueue(
-                    tracks, order, pos, snapshotPositionMs(), shuffle, ownRepeat, context,
+                    tracks, order, pos, snapshotPositionMs(), shuffle, ownRepeat, context, origins,
                 ))
                 snapshots.flush()
             }
@@ -488,6 +520,7 @@ class PlaybackService : MediaLibraryService() {
         endListening(manualSkip = true, toWave = false)
         waveDriver.queueReplaced()
         tracks = newTracks.toList()
+        origins = QueueOrigins(automatic = (firstSuggestion until tracks.size).toSet())
         order = QueueMath.makeOrder(tracks.size, index, shuffle)
         pos = maxOf(0, order.indexOf(index))
         context = newContext
@@ -520,6 +553,7 @@ class PlaybackService : MediaLibraryService() {
         touched()
         waveDriver.queueReplaced()
         tracks = listOf(currentTrack ?: seed) + upcoming
+        origins = QueueOrigins(automatic = (1 until tracks.size).toSet())
         order = tracks.indices.toList()
         pos = 0
         context = tempo.scope
@@ -595,7 +629,7 @@ class PlaybackService : MediaLibraryService() {
         }
         when (command) {
             RoomCommand.Toggle -> toggle()
-            is RoomCommand.SetPlaying -> if (command.playing) resume() else pause()
+            is RoomCommand.SetPlaying -> if (command.playing) resume() else pauseByUser()
             RoomCommand.Next -> next()
             RoomCommand.Previous -> previous()
             is RoomCommand.Seek -> seek(command.positionMs)
@@ -604,6 +638,7 @@ class PlaybackService : MediaLibraryService() {
 
     internal fun toggle() {
         if (!SonarApp.buildPlaybackAllowed()) return
+        if (isWantingToPlay()) cancelPendingPlayback()
         touched()
         if (currentTrack == null) return
         if (loading) {
@@ -639,6 +674,17 @@ class PlaybackService : MediaLibraryService() {
         pendingLoad.wantsPlay = false
         decks.onLoadCurrent()
         exo.pause()
+    }
+
+    /** Внутренняя пауза машины перед подбором не отменяет его, явная кнопка человека — отменяет. */
+    internal fun pauseByUser() {
+        cancelPendingPlayback()
+        pause()
+    }
+
+    private fun cancelPendingPlayback() {
+        PlaybackCommands.pauseRequested()
+        cancelPendingWave()
     }
 
     internal fun pause() {
@@ -691,7 +737,7 @@ class PlaybackService : MediaLibraryService() {
         room.end()
         val previous = if (leaving) room.takePersonal(accountKey(), PlaybackCommands.accountGeneration) else null
         clearActiveQueue(if (leaving) null else expectedContext)
-        if (previous != null) restoreQueue(previous, personalTempo)
+        if (previous != null) restoreQueue(previous, personalTempo) else if (leaving) SonarApp.blendParty.end()
         if (leaving) personalTempo = null
         applySound()
     }
@@ -766,7 +812,7 @@ class PlaybackService : MediaLibraryService() {
             // Следующий элемент еще не установлен: не перематываем старый дек.
             pendingLoad.seek(positionMs)
             publish()
-        } else if (exo.mediaItemCount == 0) {
+        } else if (exo.mediaItemCount == 0 || exo.playbackState == Player.STATE_IDLE) {
             // поднятая из снимка очередь ещё не открыта: двигаем секунду, с которой откроется
             restoredPositionMs = positionMs.coerceAtLeast(0)
             publish()
@@ -799,11 +845,43 @@ class PlaybackService : MediaLibraryService() {
 
     /** «Следующим» / «В очередь». В пустую очередь трек становится текущим и играет. */
     internal fun enqueue(track: Track, next: Boolean) {
+        if (SonarApp.blendParty.isActive) return addManualToParty(listOf(track), next)
         appendQueueEdit { it.enqueue(track, next) }
     }
 
     internal fun appendTracks(tracks: List<Track>) {
+        if (SonarApp.blendParty.isActive) return addManualToParty(tracks, next = false)
         if (tracks.isNotEmpty()) appendQueueEdit { it.append(tracks) }
+    }
+
+    /** При принятом B новая команда меняет только продолжение после стыка. */
+    private val keepPartyHead: Boolean get() {
+        if (!SonarApp.blendParty.isActive || !(decks.blend.isActive || decks.blend.phase == BlendPhase.PREROLLING)) return false
+        val pair = decks.blend.next ?: return false
+        val head = order.getOrNull(pos + 1) ?: return false
+        return pair.from == currentTrack?.ref && pair.to == tracks[head].ref
+    }
+
+    private fun addManualToParty(tracks: List<Track>, next: Boolean) {
+        val party = SonarApp.blendParty
+        val allowed = tracks.filter(party::allowed)
+        if (allowed.isEmpty() || inRoom) return
+        val queued = party.queued
+        appendQueueEdit { it.partyManual(allowed, next, queued, keepPartyHead) }
+        if (queued != null && allowed.any { it.ref == queued }) party.picked(queued)
+    }
+
+    internal fun partyNext(track: Track, replacing: String?): Boolean {
+        val party = SonarApp.blendParty
+        val shown = state.value
+        if (inRoom || playbackOwner != PlaybackCommands.accountGeneration || !party.isActive ||
+            shown.queueLayoutEpoch != queueLayoutEpoch.current || shown.pos != pos ||
+            !party.allowed(track) || context != party.title.value) return false
+        var committed = false
+        editQueue { before ->
+            before.partyNext(track, replacing).also { committed = it !== before }
+        }
+        return committed
     }
 
     private fun appendQueueEdit(edit: (QueueModel<Track>) -> QueueModel<Track>) {
@@ -824,7 +902,8 @@ class PlaybackService : MediaLibraryService() {
         val hit = { track: Track -> QueueDrop.hit(track, keys, WaveStore.state.value.active && !recap.isActive) }
         touched()
         editQueue { it.droppingUpcoming(hit) }
-        currentTrack?.takeIf(hit)?.let { next() }
+        val playing = order.getOrNull(pos)
+        if (playing != null && playing !in origins.manual) currentTrack?.takeIf(hit)?.let { next() }
         if (!inRoom) waveDriver.topUpIfNeeded()
     }
 
@@ -864,15 +943,30 @@ class PlaybackService : MediaLibraryService() {
     internal fun endRecap() = recap.end()
 
     internal fun removeUpcoming(row: UpcomingRowTarget) {
+        if (inRoom) return
         val offset = row.offset(pos, queueLayoutEpoch.current, order.size) ?: return
+        if (offset == 0 && keepPartyHead) return
+        val ref = tracks[order[pos + 1 + offset]].ref
         touched()
         editQueue { it.removeUpcoming(offset) }
+        SonarApp.blendParty.removed(ref)
     }
 
     internal fun moveUpcoming(row: UpcomingRowTarget, toEnd: Boolean) {
+        if (inRoom) return
         val offset = row.offset(pos, queueLayoutEpoch.current, order.size) ?: return
+        val keep = keepPartyHead
+        if (offset == 0 && keep) return
+        val index = order[pos + 1 + offset]
         touched()
-        editQueue { it.moveUpcoming(offset, toEnd) }
+        val party = SonarApp.blendParty
+        editQueue {
+            val moved = it.moveUpcoming(offset, toEnd, keep)
+            if (!party.isActive) moved else {
+                party.picked(tracks[index].ref)
+                moved.copy(origins = moved.origins.copy(manual = moved.origins.manual + index))
+            }
+        }
     }
 
     /**
@@ -880,11 +974,12 @@ class PlaybackService : MediaLibraryService() {
      * трека стал не тем), подгруженный в ExoPlayer выкидывается и берётся заново.
      */
     internal fun editQueue(edit: (QueueModel<Track>) -> QueueModel<Track>) {
-        val before = QueueModel(tracks, order, pos)
+        val before = QueueModel(tracks, order, pos, origins)
         val after = edit(before)
         if (after == before) return
         val plannedBefore = preloadTargetRef()
         tracks = after.items
+        origins = after.origins
         order = after.order
         pos = after.pos
         rebuildQueueView()
@@ -912,6 +1007,7 @@ class PlaybackService : MediaLibraryService() {
 
     internal fun rebuildQueueView() {
         queueView = order.mapNotNull { tracks.getOrNull(it) }
+        visibleOrigins = origins.inOrder(order)
         queueLayoutEpoch.replace()
     }
 
@@ -1144,7 +1240,7 @@ class PlaybackService : MediaLibraryService() {
 
     private inner class PlayerEvents : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            if (loading) return
+            if (loading || mediaItem != exo.currentMediaItem) return
             // доиграл сам (в том числе круг повтора одного трека) — не пропуск
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
                 timelineEpoch.replace()
@@ -1161,7 +1257,7 @@ class PlaybackService : MediaLibraryService() {
             val expected = currentTrack?.ref
             if (mediaItem?.mediaId != expected) {
                 // ExoPlayer ушёл не туда, куда мы думали — берём трек по нашей очереди заново
-                loadCurrent(autoplay = true, newAttempt = Attempt.Plain, startMs = 0)
+                loadCurrent(autoplay = exo.playWhenReady, newAttempt = Attempt.Plain, startMs = 0)
                 return
             }
             if (exo.currentMediaItemIndex > 0) exo.removeMediaItems(0, exo.currentMediaItemIndex)
@@ -1171,6 +1267,7 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState != exo.playbackState) return
             if (shared != null && (playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED)) {
                 if (consumeSharedDecoder(playbackState == Player.STATE_READY)) return
             }
@@ -1182,6 +1279,8 @@ class PlaybackService : MediaLibraryService() {
                     maybePreload()
                 }
                 Player.STATE_ENDED -> {
+                    // Перемотка в конец на паузе или запоздалый конец A не запускают B.
+                    if (!exo.playWhenReady) return
                     // A доиграл посреди сведения — сразу на B
                     if (decks.onItemEnded()) return
                     endListening(manualSkip = false)
@@ -1227,9 +1326,19 @@ class PlaybackService : MediaLibraryService() {
             }
         }
 
+        override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+            // При звонке Media3 может оставить playWhenReady включённым. Только основной
+            // ExoPlayer владеет фокусом, поэтому второй дек останавливаем вместе с ним.
+            if (loading || playbackSuppressionReason != exo.playbackSuppressionReason) return
+            if (playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) decks.onPause()
+            else decks.onResume()
+        }
+
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (isPlaying != exo.isPlaying) return
             ticker?.cancel()
             if (!isPlaying) return
+            if (!loading) decks.onResume()
             failedListening = false
             startTicker()
         }
@@ -1408,7 +1517,9 @@ class PlaybackService : MediaLibraryService() {
         )
     }
 
-    internal fun cancelPendingWave() = waveDriver.cancelPendingStart()
+    internal fun cancelPendingWave() {
+        if (waveState.value.loading) waveDriver.cancelPendingStart()
+    }
 
     // Состояние для приложения
 
@@ -1436,6 +1547,9 @@ class PlaybackService : MediaLibraryService() {
             fixedTempoTitle = scopedFixedTempo?.title,
             timelineEpoch = timelineEpoch.current,
             queueLayoutEpoch = queueLayoutEpoch.current,
+            queueOrigins = visibleOrigins,
+            keepPartyHead = keepPartyHead,
+            accountGeneration = playbackOwner,
             audioQuality = actualAudioQuality(track),
             nextTrackPreview = QueueMath.nextPreviewPos(pos, queueView.size, repeat, sleep.isEndOfTrack)
                 ?.let(queueView::getOrNull),
@@ -1453,18 +1567,20 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun playbackDurationMs(track: Track?): Long =
-        exo.duration.takeIf { !loading && it != C.TIME_UNSET && it > 0 } ?: track?.durationMs?.toLong() ?: 0L
+        exo.duration.takeIf { !loading && exo.playbackState != Player.STATE_IDLE && it != C.TIME_UNSET && it > 0 }
+            ?: track?.durationMs?.toLong() ?: 0L
 
     /** Позиция текущего трека: открывается — с какой секунды, поднят из снимка и не открыт — сохранённая, иначе живая. */
     internal fun snapshotPositionMs(): Long = when {
         loading -> loadStartMs
-        exo.mediaItemCount == 0 -> restoredPositionMs
+        exo.mediaItemCount == 0 || exo.playbackState == Player.STATE_IDLE -> restoredPositionMs
         else -> exo.currentPosition.coerceAtLeast(0)
     }
 
     /** Что `ServiceSnapshot` берёт у сервиса (главный поток). */
     private val snapshotHost = object : SnapshotHost {
         override val tracks: List<Track> get() = this@PlaybackService.tracks
+        override val origins: QueueOrigins get() = this@PlaybackService.origins
         override val order: List<Int> get() = this@PlaybackService.order
         override val pos: Int get() = this@PlaybackService.pos
         override val shuffle: Boolean get() = this@PlaybackService.shuffle
@@ -1472,7 +1588,10 @@ class PlaybackService : MediaLibraryService() {
         override val context: String? get() = this@PlaybackService.context
 
         // итоги играют чужой трек, комната ведёт очередь сама: в снимок идёт то, что было до них (прежний файл остаётся)
-        override val snapshotAllowed: Boolean get() = shared == null && !recap.isActive && !inRoom
+        override val snapshotAllowed: Boolean
+            get() = playbackOwner == PlaybackCommands.accountGeneration && playbackAccount == accountKey() &&
+                shared == null && !recap.isActive && !inRoom
+        override val snapshotOwner: String? get() = playbackAccount
         override val wantsToPlay: Boolean get() = isWantingToPlay()
         override val isIdleAndEmpty: Boolean get() = order.isEmpty() && !loading
 
@@ -1487,6 +1606,7 @@ class PlaybackService : MediaLibraryService() {
     private fun restoreQueue(queue: RestoredQueue, tempo: FixedTempo? = null) {
         fixedTempo = tempo?.takeIf { it.scope == queue.context && it.owner == accountKey() }
         tracks = queue.tracks
+        origins = queue.origins
         order = queue.order
         pos = queue.pos
         shuffle = queue.shuffle
@@ -1501,6 +1621,7 @@ class PlaybackService : MediaLibraryService() {
     /** Выход из аккаунта: очередь прежнего пользователя — прочь (звук, очередь, подгрузка), экран пустой. */
     private fun clearQueueForSignOut() {
         room.forget()
+        SonarApp.blendParty.end()
         personalTempo = null
         clearActiveQueue(null)
     }
@@ -1525,6 +1646,7 @@ class PlaybackService : MediaLibraryService() {
         restoredPositionMs = 0
         fromSnapshot = false
         tracks = emptyList()
+        origins = QueueOrigins()
         order = emptyList()
         pos = 0
         context = nextContext
@@ -1538,10 +1660,19 @@ class PlaybackService : MediaLibraryService() {
     internal fun flushSnapshot() = snapshots.flush()
 
     /** Вход из «без аккаунта» (`SessionHooks.adoptPlayback`): снимок `local` — прочь, очередь пишется под новым id. */
-    internal fun adoptAccount() = snapshots.adoptFrom(LOCAL_ACCOUNT)
+    internal fun adoptAccount() {
+        playbackOwner = PlaybackCommands.accountGeneration
+        playbackAccount = accountKey()
+        snapshots.adoptFrom(LOCAL_ACCOUNT)
+        publish()
+    }
 
     /** Выход из аккаунта (`SessionHooks.resetPlayback`). */
-    internal fun forgetForSignOut() = snapshots.forgetForSignOut()
+    internal fun forgetForSignOut() {
+        playbackOwner = PlaybackCommands.accountGeneration
+        playbackAccount = accountKey()
+        snapshots.forgetForSignOut()
+    }
 
     // ♥ в уведомлении
 
@@ -1580,6 +1711,17 @@ class PlaybackService : MediaLibraryService() {
             pendingLoad.wantsPlay = play
             room.onPlayWanted(play, inRoom)
             publish()
+        }
+
+        override fun onUserPause() = cancelPendingPlayback()
+
+        override fun stopCurrent() {
+            pauseByUser()
+            if (currentTrack == null || isStopped) return
+            invalidatePreload()
+            decks.onLoadCurrent()
+            stopAtCurrent()
+            snapshots.flush()
         }
 
         override fun reloadCurrent() = toggle()

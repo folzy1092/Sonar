@@ -2,6 +2,7 @@ package com.folzy.sonar.features.library
 
 import com.folzy.sonar.core.importer.ImportBackend
 import com.folzy.sonar.core.importer.ImportProgress
+import com.folzy.sonar.core.importer.ImportState
 import com.folzy.sonar.core.importer.PlaylistImporter
 import com.folzy.sonar.core.model.Service
 import com.folzy.sonar.core.model.ServiceID
@@ -87,7 +88,7 @@ class ServicePlaylistsModel(
 }
 
 /** Страница плейлиста сервиса: треки читаются один раз на открытый экран. */
-class ServicePlaylistModel(scope: CoroutineScope, backend: ImportBackend, ref: String) {
+class ServicePlaylistModel(scope: CoroutineScope, backend: ImportBackend, ref: String, val ownerGeneration: Long) {
     val page = PageLoader<PlaylistContents>(scope, { ServiceErrorText.text(it, Service.fromRef(ref), ServiceErrorText.Subject.List) }) {
         backend.playlist(ref)
     }
@@ -106,6 +107,24 @@ class ImportSession(backend: ImportBackend, scope: CoroutineScope, ownerCurrent:
     val link: StateFlow<String> = linkFlow.asStateFlow()
     val input = MutableStateFlow("")
     val name = MutableStateFlow("")
+    private var pendingReport: Pair<Int, ImportState>? = null
+
+    /** Запоминаем состояние, для которого открыли системный диалог, без копирования треков в Bundle. */
+    internal fun requestReport(): Boolean {
+        val progress = importer.progress.value
+        if (!isCurrent() || progress.running || progress.state.head == null) return false
+        pendingReport = importer.revision to progress.state
+        return true
+    }
+
+    internal fun takeReport(): ImportState? {
+        val requested = pendingReport
+        pendingReport = null
+        val progress = importer.progress.value
+        return requested?.second?.takeIf {
+            isCurrent() && !progress.running && requested.first == importer.revision && it === progress.state
+        }
+    }
 
     fun start(raw: String) {
         val next = raw.trim()
@@ -113,13 +132,15 @@ class ImportSession(backend: ImportBackend, scope: CoroutineScope, ownerCurrent:
         val progress = importer.progress.value
         if (next == link.value && progress.error == null && (progress.running || (progress.state.head != null && progress.saved == null))) return
         if (next != link.value) name.value = ""
+        pendingReport = null
         linkFlow.value = next
         importer.start(next)
     }
 
-    /** Explicit stop retains matches. Simply leaving the screen is not a stop. */
-    fun cancel() {
-        importer.cancel()
+    /** Кнопка из прошлого показа не должна останавливать новый поиск по той же ссылке. */
+    fun cancel(expectedRun: Int? = importer.progress.value.activeRun) {
+        if (!isCurrent() || expectedRun == null || importer.progress.value.activeRun != expectedRun) return
+        importer.cancel(expectedRun)
         if (importer.progress.value == ImportProgress()) linkFlow.value = ""
     }
 
@@ -129,6 +150,7 @@ class ImportSession(backend: ImportBackend, scope: CoroutineScope, ownerCurrent:
     }
 
     fun reset() {
+        pendingReport = null
         importer.reset()
         linkFlow.value = ""
         input.value = ""
@@ -149,7 +171,12 @@ class ServiceListsCache(
     private var draftOwner: Long? = null
     private var lastImportEntry: Int? = null
 
-    fun page(id: Int, ref: String): ServicePlaylistModel = pages.getOrPut(id) { ServicePlaylistModel(scope, backend, ref) }
+    fun page(id: Int, ref: String, owner: Long = currentOwner()): ServicePlaylistModel {
+        val previous = pages[id]
+        if (previous?.ownerGeneration == owner) return previous
+        previous?.cancel()
+        return ServicePlaylistModel(scope, backend, ref, owner).also { pages[id] = it }
+    }
 
     /** One bounded draft per account generation. Service playlist pages keep their independent stack lifetime. */
     fun import(id: Int): ImportSession {
@@ -167,6 +194,7 @@ class ServiceListsCache(
     }
 
     fun releaseOwner(owner: Long) {
+        pages.filterValues { it.ownerGeneration == owner }.keys.forEach { pages.remove(it)?.cancel() }
         if (owner != draftOwner) return
         draft?.retire()
         draft = null

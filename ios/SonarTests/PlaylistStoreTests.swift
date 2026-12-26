@@ -138,6 +138,33 @@ final class PlaylistStoreTests: XCTestCase {
         XCTAssertTrue(store(dir).artists.isEmpty)
     }
 
+    func testRemoveAndUndoSingleOccurrenceAfterFiltering() throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let s = store(dir)
+        let a = makeTrack("sc:1", "A"), b = makeTrack("ym:2", "B")
+        let picked = makeTrack(a.ref, "A", title: "Отдельная подпись")
+        let source = [b, a, picked, a, b]
+        let id = try XCTUnwrap(s.create(name: "Сет", tracks: source, preserveOccurrences: true))
+        let rows = PlaylistRows(source) { $0.title == picked.title }
+        XCTAssertEqual(rows.visible.map(\.index), [2])
+        let spot = try XCTUnwrap(rows.visible.first)
+        XCTAssertNil(rows.remove(spot, from: id, in: s, stillCurrent: { false }))
+        let undo = try XCTUnwrap(rows.remove(spot, from: id, in: s, stillCurrent: { true }))
+        XCTAssertEqual(s.playlist(id)?.tracks, [b, a, a, b])
+        XCTAssertEqual(s.playlist(id)?.removedSlots?.last?.indices, [2])
+        XCTAssertNil(rows.remove(spot, from: id, in: s, stillCurrent: { true }))
+        XCTAssertEqual(undo(), 1)
+        XCTAssertEqual(undo(), 0)
+        XCTAssertEqual(store(dir).playlist(id)?.tracks, source)
+        let same = PlaylistRows(source) { $0.ref == a.ref }
+        let restore = try XCTUnwrap(same.remove(same.visible[2], from: id, in: s, stillCurrent: { true }))
+        XCTAssertEqual(s.playlist(id)?.tracks, [b, a, picked, b])
+        s.applyEditedTracks([a, b], in: id)
+        XCTAssertEqual(restore(), 0)
+        XCTAssertEqual(s.playlist(id)?.tracks, [a, b])
+    }
+
     func testPlaylistMath() {
         XCTAssertEqual(PlaylistMath.cleanName(String(repeating: "я", count: 150))?.count, 100)
         XCTAssertEqual(PlaylistMath.freeName("Новый плейлист", taken: []), "Новый плейлист")

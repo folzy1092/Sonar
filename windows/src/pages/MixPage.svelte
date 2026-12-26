@@ -2,7 +2,7 @@
   // Страница подборки «Для тебя» (параметр роутера — `MixId`): шапка как у плейлиста с мозаикой,
   // «Слушать», «Перемешать», ⊕ «В мои плейлисты»; у «Похоже на трек» — ещё «Выбрать трек».
   // Треки собирает `mixes` (локально, сетевые — с кэшем на день).
-  import { onMount } from 'svelte'
+  import { onMount, untrack } from 'svelte'
   import ScrollStick from '../components/ScrollStick.svelte'
   import CollectionHeader from '../components/CollectionHeader.svelte'
   import EmptyState from '../components/EmptyState.svelte'
@@ -22,7 +22,10 @@
   import { copyName } from '../lib/playlist-copy'
   import { toast } from '../lib/toast.svelte'
   import { confirm } from '../lib/confirm.svelte'
-  import { importScopeEpoch, onImportScopeChange } from '../lib/import-scope'
+  import { importScopeEpoch } from '../lib/import-scope'
+  import { captureLibraryScope, onLibraryScopeChange } from '../lib/library-scope'
+  import { settings } from '../lib/settings.svelte'
+  import { offline } from '../lib/offline.svelte'
 
   const id: MixId = isMixId(router.param) ? router.param : 'daypart'
   const context = `mix:${id}`
@@ -50,16 +53,31 @@
   })
   const total = $derived(items.reduce((s, x) => s + x.duration_ms, 0))
 
-  onMount(() => {
-    const unsubscribe = onImportScopeChange(() => { scopeEpoch = importScopeEpoch(); savedState = null })
-    // прямой переход (Ctrl+K, история) — Главная могла ещё не грузиться
-    const ready = !home.recent.length && !home.mix.length ? home.load() : Promise.resolve()
-    void ready.then(() => {
-      void mixes.load()
-      // «Похоже на трек» без истории и без выбора — сразу предложить выбрать (история уже пришла)
-      if (id === 'like' && !mixes.seed) picking = true
+  onMount(() => onLibraryScopeChange(changed => {
+    scopeEpoch = importScopeEpoch()
+    savedState = null
+    saving = false
+    picking = false
+    if (changed) filter = ''
+  }))
+
+  $effect(() => {
+    scopeEpoch
+    if (offline.on || !settings.loaded) return
+    // Повторить чтение после подтверждения области, даже если экран уже открыт.
+    settings.verifiedProfileStamp()
+    let mounted = true
+    const current = captureLibraryScope()
+    untrack(() => {
+      // При прямом переходе или смене владельца Главная могла ещё не загрузиться.
+      const ready = !home.recent.length && !home.mix.length ? home.load() : Promise.resolve(true)
+      void ready.then(loaded => {
+        if (!loaded || !mounted || !current() || offline.on) return
+        void mixes.load()
+        if (id === 'like' && !mixes.seed) picking = true
+      })
     })
-    return unsubscribe
+    return () => { mounted = false }
   })
 
   // Re-open, recommendation refresh, language and library mutations re-read the local database.
@@ -106,7 +124,7 @@
       if (currentScope()) await library.refreshPlaylists(currentScope)
     } catch (e) {
       if (current()) toast.show(errorText(e))
-    } finally { saving = false }
+    } finally { if (currentScope()) saving = false }
   }
 
   async function pick(track: Track) {

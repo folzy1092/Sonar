@@ -2,6 +2,7 @@
 // Возможности `#features` (SITE.md §3.3): сетка карточек, у каждой своя мини-иллюстрация из разметки и CSS
 // (оживает, когда карточка появилась на экране, и при наведении). Sonar Mix и статистика — широкие.
 import { useT, type Lang } from '../../i18n'
+import TransitionDemo from './TransitionDemo.astro'
 import Icon from '../Icon.astro'
 import Logo from '../Logo.astro'
 import ServiceIcon from '../ServiceIcon.astro'
@@ -86,7 +87,6 @@ const LIST_ROWS = [
   { id: 'yt', w: 70 },
 ] as const
 const LYRIC_WORDS = [t('караоке::и'), t('караоке::каждое'), t('караоке::слово'), t('караоке::вовремя')]
-const EQ_BANDS = 10
 const SWATCHES = ['#e8b4a0', '#9fb7e8', '#b9e3c6', '#e8d39f']
 const STAT_BARS = [34, 52, 41, 68, 59, 86, 72, 48, 64, 92, 77, 58]
 ---
@@ -103,7 +103,7 @@ const STAT_BARS = [34, 52, 41, 68, 59, 86, 72, 48, 64, 92, 77, 58]
       {
         FEATURES.map((f) => (
           <li class:list={['feat', 'card', { 'feat--wide': f.wide }]} data-reveal>
-            <div class={`feat__art art-${f.art}`} aria-hidden="true">
+            <div class={`feat__art art-${f.art}`} aria-hidden={f.art === 'sound' ? undefined : 'true'}>
               {f.art === 'mix' && (
                 <>
                   <div class="mix__bars">
@@ -140,14 +140,7 @@ const STAT_BARS = [34, 52, 41, 68, 59, 86, 72, 48, 64, 92, 77, 58]
                   <span class="line dim next">{t('следующая строка')}</span>
                 </div>
               )}
-              {f.art === 'sound' && (
-                <div class="eq">
-                  {Array.from({ length: EQ_BANDS }, (_, i) => (
-                    <span style={`--k: ${i}`} />
-                  ))}
-                  <span class="pill pill--deep eq__deep">3D · 8D · 16D</span>
-                </div>
-              )}
+              {f.art === 'sound' && <TransitionDemo {lang} />}
               {f.art === 'style' && (
                 <div class="style">
                   <div class="style__cover" />
@@ -341,24 +334,8 @@ const STAT_BARS = [34, 52, 41, 68, 59, 86, 72, 48, 64, 92, 77, 58]
     100% { color: var(--text-3); }
   }
 
-  /* звук */
-  .eq { position: relative; display: flex; align-items: end; gap: 8px; height: 96px; padding-bottom: 4px; }
-  .eq span:not(.eq__deep) {
-    width: 10px;
-    height: 100%;
-    border-radius: 5px;
-    background: linear-gradient(to top, var(--text) 0 50%, var(--surface-3) 50% 100%);
-    background-size: 100% 200%;
-    background-position: 0 calc(100% - (var(--k) * 7%));
-    transition: background-position 900ms var(--ease);
-  }
-  .is-in .eq span:not(.eq__deep) { animation: eq 3.2s var(--ease) infinite alternate; animation-delay: calc(var(--k) * -260ms); }
-  @keyframes eq {
-    0% { background-position: 0 85%; }
-    50% { background-position: 0 30%; }
-    100% { background-position: 0 60%; }
-  }
-  .eq__deep { position: absolute; top: -14px; right: -18px; background: var(--bg); }
+  .feat__art.art-sound { height:auto; min-height:170px; padding:16px 22px; }
+  @media (max-width: 680px) { .feat__art.art-sound { min-height:150px; padding-block:10px; } }
 
   /* стиль */
   .style { display: grid; grid-template-columns: auto auto; align-items: center; gap: 14px 20px; }

@@ -77,6 +77,21 @@ class NavTest {
     }
 
     @Test
+    fun backPreviewDoesNotMutateStacksOrDismissANewerEntry() {
+        val nav = NavController()
+        nav.push(Tab.search, artist)
+        val captured = nav.stacks.top(Tab.search)
+        val preview = nav.stacks.pop(Tab.search).top(Tab.search)
+        assertEquals(Route.Search, preview.route)
+        assertEquals(captured, nav.stacks.top(Tab.search))
+        nav.push(Tab.search, album)
+        assertFalse(nav.popIfCurrent(Tab.search, captured.id))
+        assertEquals(album, nav.stacks.top(Tab.search).route)
+        assertTrue(nav.popIfCurrent(Tab.search, nav.stacks.top(Tab.search).id))
+        assertEquals(captured, nav.stacks.top(Tab.search))
+    }
+
+    @Test
     fun `pop closes the top screen and never the root`() {
         val stacks = NavStacks().push(Tab.search, artist)
 

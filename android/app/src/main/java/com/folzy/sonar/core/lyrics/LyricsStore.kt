@@ -421,7 +421,8 @@ class LyricsStore(
     private data class VocalMemo(
         val ref: String, val lyrics: Lyrics, val offset: Double, val durationMs: Double, val result: BlendVocalSnapshot?,
     )
-    private var vocalMemo: VocalMemo? = null
+    // Два дека обращаются по очереди. Обновление подсказки B не должно менять версию A.
+    private val vocalMemos = LinkedHashMap<String, VocalMemo>(2, 0.75f, true)
     private var vocalRevision = 0
 
     /**
@@ -434,12 +435,13 @@ class LyricsStore(
             val shown = (stateFlow.value as? LyricsState.Found)?.lyrics?.takeIf { trackRefFlow.value == ref }
             val loaded = shown ?: memory[ref]?.lyrics
             if (loaded == null || !loaded.synced) return@synchronized null
-            val saved = vocalMemo
+            val saved = vocalMemos[ref]
             if (saved != null && saved.ref == ref && saved.lyrics == loaded && saved.offset == offset &&
                 saved.durationMs == durationMs
             ) return@synchronized saved.result
             val result = BlendVocalCues.timing(loaded, offset, durationMs)?.let { BlendVocalSnapshot(++vocalRevision, it) }
-            vocalMemo = VocalMemo(ref, loaded, offset, durationMs, result)
+            vocalMemos[ref] = VocalMemo(ref, loaded, offset, durationMs, result)
+            if (vocalMemos.size > 2) vocalMemos.remove(vocalMemos.keys.first())
             result
         }
     }

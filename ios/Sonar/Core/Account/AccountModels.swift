@@ -175,6 +175,8 @@ struct AuthResult: Codable, Equatable, Sendable {
 
 /// Быстрая ссылка входа (`POST /auth/link`, BOT.md §3): живёт 5 минут.
 struct AuthLink: Codable, Equatable, Sendable {
+    /// Только у ссылки, созданной этим экраном. Не входит в CodingKeys и не сохраняется.
+    var localAttempt: UUID? = nil
     var code: String
     /// `https://try-sonar.ru/auth/<code>` — открыть там, где уже вошли (ПК или iPhone).
     var url: String

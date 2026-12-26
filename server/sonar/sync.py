@@ -44,7 +44,9 @@ def value_max(kind: str, key: str) -> int:
 
 
 class SyncError(ValueError):
-    pass
+    def __init__(self, message: str, row: int | None = None):
+        self.row = row
+        super().__init__(f"Строка {row}. {message}" if row is not None else message)
 
 
 @dataclass
@@ -71,22 +73,33 @@ def parse_ops(raw) -> list[Op]:
     if len(ops) > PUSH_MAX:
         raise SyncError(f"Не больше {PUSH_MAX} операций за раз")
     out = []
-    for o in ops:
+    for row, o in enumerate(ops, start=1):
         if not isinstance(o, dict):
-            raise SyncError("Операция — объект")
+            raise SyncError("Операция — объект", row)
         op_id, kind, key, ts = o.get("op_id"), o.get("type"), o.get("key"), o.get("client_ts")
         if not isinstance(op_id, str) or not 1 <= len(op_id) <= OP_ID_MAX:
-            raise SyncError(f"op_id — строка до {OP_ID_MAX} символов")
+            raise SyncError(f"op_id — строка до {OP_ID_MAX} символов", row)
         if not isinstance(kind, str) or kind not in TYPES:
-            raise SyncError(f"Неизвестный type: {str(kind)[:40]}")
+            raise SyncError("Неизвестный type", row)
         if not isinstance(key, str) or not 1 <= len(key) <= 200:
-            raise SyncError("key — строка до 200 символов")
+            raise SyncError("key — строка до 200 символов", row)
         if not isinstance(ts, int) or isinstance(ts, bool) or not -(2**63) <= ts < 2**63:
-            raise SyncError("client_ts — целое в диапазоне Int64 (мс)")
-        value = o.get("value")
+            raise SyncError("client_ts — целое число миллисекунд в диапазоне Int64", row)
+        # Клиенты помечают удаление явным null. Неполная запись не должна удалить строку
+        # или занять op_id до того, как пользователь исправит и повторит всю пачку.
+        if "value" not in o:
+            raise SyncError("Нет поля value", row)
+        value = o["value"]
         limit = value_max(kind, key)
-        if value is not None and len(json.dumps(value, ensure_ascii=False)) > limit:
-            raise SyncError(f"Значение {kind}:{key[:40]} больше {limit // 1024} КБ")
+        try:
+            op_id.encode("utf-8")
+            key.encode("utf-8")
+            raw_value = json.dumps(value, ensure_ascii=False, allow_nan=False)
+            raw_value.encode("utf-8")
+        except (TypeError, ValueError, RecursionError):
+            raise SyncError("Проверь формат JSON и кодировку UTF-8", row) from None
+        if len(raw_value) > limit:
+            raise SyncError(f"Значение {kind} больше {limit // 1024} КБ", row)
         out.append(Op(op_id, kind, key, value, ts))
     return out
 
@@ -227,7 +240,7 @@ def _change(r, blobs: bool) -> tuple[dict, int]:
         size = len(json.dumps(value))
     else:
         value = None if r["value_json"] is None else json.loads(r["value_json"])
-        size = len(r["value_json"] or "null")
+        size = len((r["value_json"] or "null").encode("utf-8"))
     return {"type": r["type"], "key": r["key"], "value": value, "rev": r["rev"]}, size + CHANGE_OVERHEAD
 
 
@@ -355,8 +368,16 @@ def _artist(con: sqlite3.Connection, user_id: str, ref: str) -> str:
     return ""
 
 
-def add_plays(con: sqlite3.Connection, user_id: str, plays) -> int:
-    """`POST /plays`: повтор той же пачки не удваивает (UNIQUE user+ref+played_at). → сколько записано новых."""
+@dataclass
+class PlaysAck:
+    """Позиции только в текущей пачке. Новая структура на каждый запрос версии 2."""
+    inserted: list[int] = field(default_factory=list)
+    duplicates: list[int] = field(default_factory=list)
+    rejected: list[int] = field(default_factory=list)
+
+
+def add_plays(con: sqlite3.Connection, user_id: str, plays, *, ack: PlaysAck | None = None) -> int:
+    """Число новых записей. Повтор совпадает по пользователю, ref и времени начала."""
     if not isinstance(plays, list):
         raise SyncError("Нужно поле plays — список")
     if len(plays) > PLAYS_MAX:
@@ -364,18 +385,37 @@ def add_plays(con: sqlite3.Connection, user_id: str, plays) -> int:
     now = now_ms()
     n = 0
     with tx(con):
-        for p in plays:
-            if not isinstance(p, dict):
-                continue
+        for index, item in enumerate(plays):
+            p = item if isinstance(item, dict) else {}
             ref, at, ms = p.get("ref"), p.get("played_at"), p.get("listened_ms")
-            if not (isinstance(ref, str) and 1 <= len(ref) <= 200 and isinstance(at, int) and isinstance(ms, int)):
+            # Старые клиенты сохраняют прежнее поведение. Для v2 JSON boolean не означает 0 или 1 мс.
+            if not (isinstance(ref, str) and 1 <= len(ref) <= 200
+                    and isinstance(at, int) and 1_577_836_800_000 <= at <= now + 86_400_000
+                    and isinstance(ms, int) and 0 <= ms <= 6 * 3_600_000
+                    and (ack is None or not isinstance(ms, bool))):
+                if ack is not None:
+                    ack.rejected.append(index)
                 continue
-            if not (1_577_836_800_000 <= at <= now + 86400_000) or not 0 <= ms <= 6 * 3600_000:
-                continue  # до 2020 или из будущего, прослушивание дольше 6 ч — мусор
             ctx = p.get("context") if isinstance(p.get("context"), str) else None
-            artist = p.get("artist") if isinstance(p.get("artist"), str) and p.get("artist") else _artist(con, user_id, ref)
-            n += con.execute("INSERT OR IGNORE INTO plays (user_id, ref, artist, context, played_at, listened_ms)"
-                             " VALUES (?,?,?,?,?,?)", (user_id, ref, artist[:300], (ctx or "")[:200] or None, at, ms)).rowcount
+            artist = p.get("artist") if isinstance(p.get("artist"), str) else ""
+            # JSON с непарным суррогатом читается, но SQLite не сможет записать такую строку.
+            try:
+                ref.encode("utf-8")
+                artist[:300].encode("utf-8")
+                (ctx or "")[:200].encode("utf-8")
+            except UnicodeEncodeError:
+                if ack is not None:
+                    ack.rejected.append(index)
+                continue
+            artist = artist or _artist(con, user_id, ref)
+            inserted = con.execute(
+                "INSERT INTO plays (user_id, ref, artist, context, played_at, listened_ms) VALUES (?,?,?,?,?,?)"
+                " ON CONFLICT(user_id, ref, played_at) DO NOTHING",
+                (user_id, ref, artist[:300], (ctx or "")[:200] or None, at, ms),
+            ).rowcount
+            n += inserted
+            if ack is not None:
+                (ack.inserted if inserted else ack.duplicates).append(index)
     return n
 
 

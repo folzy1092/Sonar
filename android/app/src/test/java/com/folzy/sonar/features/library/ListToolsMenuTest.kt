@@ -1,6 +1,7 @@
 package com.folzy.sonar.features.library
 
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.playback.PlayerController
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -27,6 +28,16 @@ class ListToolsMenuTest {
     }
 
     @Test
+    fun onlyTheOfflineSetUsesTheSourceBeforeHidingMissingTracks() {
+        val pair = listOf(track(1), track(2))
+        fun menu(shown: List<Track>) = listToolsItems(
+            ListToolsState(), "Список", shown, dupes = null, setTracks = pair,
+        ).map { it.label }
+        assertEquals(listOf("Собрать сет"), menu(emptyList()))
+        assertEquals(listOf("Конвертировать", "Собрать сет", "Экспорт"), menu(pair.take(1)))
+    }
+
+    @Test
     fun setSheetIsNotSavedAcrossActivityRecreation() {
         val state = ListToolsState(exporting = true)
         state.building = true
@@ -34,6 +45,27 @@ class ListToolsMenuTest {
         val restored = ListToolsState.Saver.restore(saved!!)!!
         assertTrue(restored.exporting)
         assertFalse(restored.building)
+    }
+
+    @Test
+    fun rotationRestoresOnlyTheSameRunningSetAndReadsLegacyState() {
+        var active: String? = "set-1"
+        val saver = ListToolsState.sessionSaver { active }
+        val state = ListToolsState(exporting = true, finding = true, converting = true)
+        state.showSet(active)
+        val saved = with(saver) { SaverScope { true }.save(state) }!!
+        val rotated = saver.restore(saved)!!
+        assertTrue(rotated.building && rotated.exporting && rotated.finding && rotated.converting)
+        assertEquals("set-1", rotated.session)
+        active = null
+        assertFalse(saver.restore(saved)!!.building)
+        active = "set-2"
+        assertFalse(saver.restore(saved)!!.building)
+        for (legacy in listOf(listOf(true, false, true), listOf(true, false, true, true))) {
+            val restored = saver.restore(legacy)!!
+            assertTrue(restored.exporting && restored.converting)
+            assertFalse(restored.building || restored.finding)
+        }
     }
 
     @Test
@@ -48,5 +80,23 @@ class ListToolsMenuTest {
         assertFalse(state.converting)
         item.onClick()
         assertTrue(state.converting)
+    }
+
+    @Test
+    fun conversionAndSetStartTheColdPlayerBeforeSendingTheQueue() {
+        val events = mutableListOf<String>()
+        val tracks = listOf(track(1), track(2), track(1))
+        fun play(index: Int) = PlayerController.playFromSheet(
+            tracks, index, "Сет", connect = { events.add("connect") },
+        ) { list, i, title ->
+            assertEquals(tracks, list)
+            events.add("$title $i")
+        }
+        play(0)
+        assertEquals(listOf("connect", "Сет 0"), events)
+        events.clear()
+        play(-1)
+        play(tracks.size)
+        assertTrue(events.isEmpty())
     }
 }

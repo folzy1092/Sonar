@@ -35,6 +35,12 @@ internal interface QueueHost {
     /** Во время загрузки «играть / пауза» — только желание: ExoPlayer не трогаем, его запустит сама загрузка. */
     fun setWantPlay(play: Boolean)
 
+    /** Не оставлять отложенный запуск Mix после явной паузы из системы. */
+    fun onUserPause()
+
+    /** Снять отложенный запуск и запомнить позицию выбранного вхождения. */
+    fun stopCurrent()
+
     /** Открыть текущий трек заново (после остановки) и играть. */
     fun reloadCurrent()
 }
@@ -79,8 +85,13 @@ internal class QueuePlayer(player: ExoPlayer, private val host: QueueHost) : For
 
     override fun pause() = setPlayWhenReady(false)
 
+    override fun stop() {
+        if (host.inRoom) host.sessionCommand(RoomCommand.SetPlaying(false)) else host.stopCurrent()
+    }
+
     override fun setPlayWhenReady(playWhenReady: Boolean) {
         if (playWhenReady && !com.folzy.sonar.SonarApp.buildPlaybackAllowed()) return
+        if (!playWhenReady && !host.inRoom) host.onUserPause()
         when {
             host.inRoom -> host.sessionCommand(RoomCommand.SetPlaying(playWhenReady))
             host.isLoading -> host.setWantPlay(playWhenReady)
@@ -89,35 +100,24 @@ internal class QueuePlayer(player: ExoPlayer, private val host: QueueHost) : For
         }
     }
 
-    // Сессия ещё показывает прошлый элемент. Перематываем открываемый трек или позицию из снимка.
-    private val serviceSeek: Boolean get() = host.inRoom || host.isLoading || host.isStopped
-
+    // Пока сервис открывает следующую строку, текущий элемент ExoPlayer ещё старый.
+    // Восстановленная очередь и вовсе не открыта. В обоих случаях секунду хранит сервис.
     override fun seekTo(positionMs: Long) {
-        if (serviceSeek) host.sessionCommand(RoomCommand.Seek(positionMs.coerceAtLeast(0)))
-        else super.seekTo(positionMs)
+        if (host.canSeek) host.sessionCommand(RoomCommand.Seek(positionMs.coerceAtLeast(0)))
     }
 
     override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
-        if (serviceSeek) {
-            if (mediaItemIndex == currentMediaItemIndex) seekTo(positionMs)
-        } else super.seekTo(mediaItemIndex, positionMs)
+        // Соседний индекс декодера — техническая подгрузка. Очередью управляют next/previous.
+        if (mediaItemIndex == currentMediaItemIndex) seekTo(positionMs)
     }
 
-    override fun seekForward() {
-        if (serviceSeek) seekTo(host.sessionPositionMs + seekForwardIncrement) else super.seekForward()
-    }
+    override fun seekForward() = seekTo(host.sessionPositionMs + seekForwardIncrement)
 
-    override fun seekBack() {
-        if (serviceSeek) seekTo(host.sessionPositionMs - seekBackIncrement) else super.seekBack()
-    }
+    override fun seekBack() = seekTo(host.sessionPositionMs - seekBackIncrement)
 
-    override fun seekToDefaultPosition() {
-        if (serviceSeek) seekTo(0) else super.seekToDefaultPosition()
-    }
+    override fun seekToDefaultPosition() = seekTo(0)
 
-    override fun seekToDefaultPosition(mediaItemIndex: Int) {
-        if (serviceSeek) seekTo(mediaItemIndex, 0) else super.seekToDefaultPosition(mediaItemIndex)
-    }
+    override fun seekToDefaultPosition(mediaItemIndex: Int) = seekTo(mediaItemIndex, 0)
 
     override fun setPlaybackSpeed(speed: Float) {
         if (!host.inRoom) super.setPlaybackSpeed(speed)
@@ -144,11 +144,9 @@ internal class QueuePlayer(player: ExoPlayer, private val host: QueueHost) : For
 
     override fun prepare() {
         if (!com.folzy.sonar.SonarApp.buildPlaybackAllowed()) return
-        when {
-            host.inRoom || host.isLoading -> Unit
-            host.isStopped -> host.reloadCurrent()
-            else -> super.prepare()
-        }
+        // prepare без play не запускает восстановленную очередь и не открывает старую ссылку.
+        // Из IDLE сервис сам начнёт загрузку по явной команде play().
+        if (!host.inRoom && !host.isLoading && !host.isStopped) super.prepare()
     }
 }
 

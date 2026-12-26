@@ -124,6 +124,32 @@ final class BlendPartyTests: XCTestCase {
         XCTAssertEqual(o.suggest(elapsedMs: 0, look: look, planScore: score), b)
     }
 
+    func testExcludingVisibleAndWaitingRowsSurvivesLateAnalysisAndRefills() throws {
+        let refs = F.refs(24)
+        let order = PartyOrder(refs: refs, rnd: { 0 })
+        let removed = try XCTUnwrap(order.pool.first)
+        let hidden = try XCTUnwrap(refs.last)
+        XCTAssertFalse(order.pool.contains(hidden))
+        order.exclude(removed)
+        order.exclude(hidden)
+        order.exclude(removed)
+        order.refill { _ in false }
+        XCTAssertEqual(order.pool.count, BlendParty.pool)
+        var played = [order.first]
+        while let next = order.suggest(elapsedMs: 0, look: { ref in
+            PartyLook(analysis: F.an(ref, -10), failed: false)
+        }, planScore: { [removed, hidden].contains($0.ref) ? 1 : 0 }) {
+            XCTAssertFalse(played.contains(next))
+            played.append(next)
+            order.commit(next, energy: nil, elapsedMs: 0)
+            order.refill { _ in false }
+        }
+        XCTAssertEqual(Set(played), Set(refs).subtracting([removed, hidden]))
+        XCTAssertTrue(order.done)
+        let fresh = PartyOrder(refs: refs, rnd: { 0 })
+        XCTAssertTrue(fresh.pool.contains(removed))
+    }
+
     func testEnergyFollowsArc() throws {
         // 80 треков, энергия вразнобой от тихих до громких; любой переход одинаково хорош
         let all = F.refs(80)

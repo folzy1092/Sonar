@@ -20,6 +20,7 @@ struct TrackSheet: View {
     @State private var showSleep = false
     /// «Сведение» — из «⋯» играющего трека (в плеере внизу только «Т» и «Звук», IOS_COMPACT Э5).
     @State private var showBlend = false
+    @State private var preparedFile: (ref: String, url: URL)?
     /// «Играть из» — свой лист: двойники ищутся при открытии.
     @State private var showSource = false
     /// «Настроение трека» — свои теги для волны и умных плейлистов.
@@ -164,6 +165,7 @@ struct TrackSheet: View {
                             }
                         }
                         downloadRow
+                            .task(id: track.ref) { await readPreparedFile(track.ref) }
                         coverRows
                         SheetMenuRow(icon: .sparkles, title: t("Настроение трека"), subtitle: moodsSubtitle) {
                             showMoods = true
@@ -461,6 +463,29 @@ struct TrackSheet: View {
         .accessibilityLabel(label)
     }
 
+    /// Название состояния относится к файлу для сведения, а не к одному расчёту темпа.
+    /// Каталог склеек и результаты анализа читаем вне главного потока, без нового запроса к сервису.
+    private func readPreparedFile(_ ref: String) async {
+        preparedFile = nil
+        guard ServiceRegistry.service(of: ref) == .sc else { return }
+        let known = BlendAnalysisHub.shared.peek(ref) != nil
+        let result = await Task.detached(priority: .utility) { () -> URL? in
+            guard let file = BlendStitchCache.shared.localURL(ref),
+                  known || BlendAnalysisFiles.read([ref], in: BlendAnalysisFiles.directory)[ref] != nil else { return nil }
+            return file
+        }.value
+        guard !Task.isCancelled, let result, ref == track.ref else { return }
+        preparedFile = (ref, result)
+    }
+
+    private var storedAudio: StoredAudio {
+        let ref = track.ref
+        return StoredAudio.status(downloaded: downloads.localURL(ref),
+                                  temporary: [WaveCache.shared.localURL(ref), TrackCache.shared.localURL(ref),
+                                              RecentCache.shared.localURL(ref)],
+                                  prepared: preparedFile?.ref == ref ? preparedFile?.url : nil)
+    }
+
     /// Скачивание: у файла с телефона строки нет — он и так на устройстве (как на ПК, `TrackMenu.svelte`). В офлайне
     /// строка остаётся: «Удалить загрузку» нужна и без сети.
     @ViewBuilder
@@ -468,16 +493,25 @@ struct TrackSheet: View {
         if ServiceRegistry.service(of: track.ref) == .local {
             EmptyView()
         } else if let progress = downloads.progress[track.ref] {
-            SheetMenuRow(icon: .download, title: "Скачивается…", subtitle: "\(Int(progress * 100)) %", enabled: false) {}
-        } else if downloads.isDownloaded(track.ref) {
-            SheetMenuRow(icon: .trash, title: "Удалить загрузку", subtitle: "Освободит место на телефоне") {
-                downloads.remove(track.ref)
-                done("Загрузка удалена")
-            }
+            SheetMenuRow(icon: .download, title: t("Скачивается…"), subtitle: "\(Int(progress * 100)) %", enabled: false) {}
         } else {
-            SheetMenuRow(icon: .download, title: "Скачать", subtitle: "В файл на телефоне — играет без интернета") {
-                downloads.download(track)
-                done(t("Скачиваю «{title}»", ["title": Self.unwrapQuotes(track.title)]))
+            let audio = storedAudio
+            let label = t(audio.rawValue)
+            if audio == .downloaded {
+                SheetMenuRow(icon: .trash, title: t("Удалить загрузку"), subtitle: label) {
+                    downloads.remove(track.ref)
+                    done("Загрузка удалена")
+                }
+            } else if OfflineMode.shared.isOn {
+                SheetMenuRow(icon: .download, title: t("Скачать") + " · " + t("Офлайн"), subtitle: label, enabled: false) {}
+            } else if !track.available {
+                SheetMenuRow(icon: .download, title: t("Этот трек нельзя скачать"), subtitle: audio == .online ? nil : label,
+                             enabled: false) {}
+            } else {
+                SheetMenuRow(icon: .download, title: t("Скачать"), subtitle: label) {
+                    downloads.download(track)
+                    done(t("Скачиваю «{title}»", ["title": Self.unwrapQuotes(track.title)]))
+                }
             }
         }
     }

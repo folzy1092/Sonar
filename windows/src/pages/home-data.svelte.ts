@@ -9,6 +9,7 @@ import { t } from '../lib/i18n.svelte'
 import { levelFor, levelOf } from '../lib/artist-prefs-core'
 import { settings } from '../lib/settings.svelte'
 import { account } from '../lib/account.svelte'
+import { captureLibraryScope, onLibraryScopeChange } from '../lib/library-scope'
 import { firstArtists } from '../lib/first-artists.svelte'
 import { offline } from '../lib/offline.svelte'
 import { ACCOUNT_SERVICES, isLocalRef, statusOf } from '../lib/services'
@@ -55,7 +56,36 @@ export function releaseLabel(released: string | null | undefined, now = new Date
   return `${d} ${t(MONTHS[m - 1])}${y !== now.getFullYear() ? ` ${y}` : ''}`
 }
 
+/** Метка профиля подтверждает область в текущем процессе. После перезапуска её номер может повториться. */
+export function confirmedHomeOwner(): string | null {
+  if (!account.signedIn || !account.server || !account.user?.id || !settings.loaded ||
+      settings.loadFailed || !settings.verifiedProfileStamp()) return null
+  return JSON.stringify([account.server, account.user.id])
+}
+
 class Home {
+  revision = $state(0)
+  private read = 0
+
+  constructor() {
+    onLibraryScopeChange(changed => {
+      this.revision++
+      this.read++
+      this.similarEpoch++
+      this.loading = this.releasesLoading = this.similarLoading = false
+      if (!changed && confirmedHomeOwner()) return
+      this.account = null
+      this.recent = []
+      this.mix = []
+      this.releases = []
+      this.releasesAt = 0
+      this.similar = []
+      this.similarArtists = []
+      this.similarAccount = null
+      this.similarKey = this.similarStarter = ''
+    })
+  }
+
   recent = $state<Track[]>([])
   /** Подборка под время суток (`daypart_mix`). */
   mix = $state<Track[]>([])
@@ -74,27 +104,36 @@ class Home {
   private similarStarter = ''
   private similarEpoch = 0
 
-  async load() {
+  async load(): Promise<boolean> {
+    const scope = captureLibraryScope()
+    const read = ++this.read
+    const current = () => scope() && read === this.read
     this.loading = !this.recent.length
     try {
-      ;[this.recent, this.mix] = await Promise.all([api.recentTracks(RECENT), api.daypartMix(90).catch(() => [])])
+      const [recent, mix] = await Promise.all([api.recentTracks(RECENT), api.daypartMix(90).catch(() => [])])
+      if (!current()) return false
+      this.recent = recent
+      this.mix = mix
     } catch {
       // вне приложения — пусто
     } finally {
-      this.loading = false
+      if (current()) this.loading = false
     }
-    void this.loadAccount()
+    if (!current() || offline.on) return false
+    void this.loadAccount(current)
     void this.loadReleases()
     void this.loadSimilar()
+    return true
   }
 
-  private async loadAccount() {
+  private async loadAccount(current: () => boolean) {
     try {
       const s = await api.servicesStatus()
+      if (!current()) return
       // первый по порядку реестра подключённый сервис с именем аккаунта (SoundCloud, потом Яндекс)
       this.account = ACCOUNT_SERVICES.map((svc) => statusOf(s, svc)).find((a) => a?.connected && a.name) ?? null
     } catch {
-      this.account = null
+      if (current()) this.account = null
     }
   }
 
@@ -102,14 +141,17 @@ class Home {
     const now = new Date()
     if (this.releasesLoading || (this.releases.length && now.getTime() - this.releasesAt < TTL
       && localDay(new Date(this.releasesAt)) === localDay(now))) return
+    const current = captureLibraryScope()
     this.releasesLoading = true
     try {
-      this.releases = await api.homeReleases(releaseDays(now))
+      const releases = await api.homeReleases(releaseDays(now))
+      if (!current()) return
+      this.releases = releases
       this.releasesAt = now.getTime()
     } catch {
       // нет сети или сервисов — ряд покажет подсказку
     } finally {
-      this.releasesLoading = false
+      if (current()) this.releasesLoading = false
     }
   }
 
@@ -129,7 +171,8 @@ class Home {
       this.similarArtists = []
     }
     const generation = ++this.similarEpoch
-    const current = () => generation === this.similarEpoch && id === (account.user?.id ?? null) && !offline.on
+    const scope = captureLibraryScope()
+    const current = () => scope() && generation === this.similarEpoch && id === (account.user?.id ?? null) && !offline.on
     this.similarAccount = id
     this.similarStarter = chosenKey
     this.similarKey = key

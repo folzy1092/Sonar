@@ -6,6 +6,7 @@ import subprocess
 import sys
 import unittest
 
+from playback_report import session_html
 from analyze_playback import analyze, LIMIT, PCM100_COLS, PCM100_SECTION
 
 
@@ -27,6 +28,27 @@ def speed(at):
 
 
 class PlaybackAnalysis(unittest.TestCase):
+    def test_listener_marker_survives_tap_signal_and_later_recovery(self):
+        data = report(play('output.marker', 'marker=1 route=a2dp sampleScope=current sampleAgeMs=40 outDb=-2 condition=liveTap title=PRIVATE'),
+                      play('output.outcome', 'marker=1 markOp=1 nowOp=1 sameItem=1 heard=1'),
+                      play('output.monitor', 'sampleScope=current sampleAgeMs=5000 outDb=-18 route=speaker', op=2))
+        page = session_html('iPhone16,1', '2118', data)
+        self.assertIn('Тишина подтверждена слушателем. Причина неизвестна.', page)
+        self.assertIn('Затем звук вернулся', page)
+        self.assertIn('Bluetooth A2DP', page)
+        self.assertIn('-2 дБ', page)
+        self.assertIn('Динамик', page)
+        self.assertIn('Слышимость не проверена.', page)
+        self.assertNotIn('-18 дБ', page)
+        self.assertNotIn('PRIVATE', page)
+
+    def test_output_report_has_no_implicit_success_or_free_text(self):
+        page = session_html('Simulator', 'fc01ee6f', report())
+        self.assertIn('Нет меток или контрольных точек', page)
+        for model, build in [('private phone', '2118'), ('iPad12,1', '<script>')]:
+            with self.assertRaises(ValueError):
+                session_html(model, build, report())
+
     def test_pcm100_csv_numeric_only_boundary_order_and_unknown_values(self):
         chunk='PCM100 v1 op=3 gen=2 phase=6 marker=1 atMs=90000 slot=1 path=0 serial=6 epoch=2 graphAgeMs=20000 windowMs=40000 otherGraph=1 edge=0 dropTotal=2 rows=2 omitted=5'
         # Accounting: 2 valid = one unmeasured + one post-DSP signal; signed FourCC, '?' and zero are different.

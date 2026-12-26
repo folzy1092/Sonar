@@ -4,7 +4,6 @@ import com.folzy.sonar.Action
 import com.folzy.sonar.core.providers.playable
 import com.folzy.sonar.Actions
 
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -20,6 +19,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -117,6 +120,7 @@ import com.folzy.sonar.features.player.LyricsPane
 import com.folzy.sonar.features.player.SoundSheet
 import com.folzy.sonar.features.search.MusicSearchBackend
 import com.folzy.sonar.features.search.PrefsSearchStore
+import com.folzy.sonar.features.search.SearchHistory
 import com.folzy.sonar.features.search.SearchController
 import com.folzy.sonar.features.search.SearchScreen
 import com.folzy.sonar.features.settings.AppIconScreen
@@ -140,6 +144,10 @@ import com.folzy.sonar.playback.collectMiniState
 import com.folzy.sonar.ui.theme.SonarTheme
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -230,15 +238,20 @@ fun RootScreen(player: PlayerController, modifier: Modifier = Modifier) {
     if (flowOpen) {
         OnboardingFlow(onboarding, step, modifier)
     } else {
-        RootContent(player, tipsOn = step == OnboardingCore.Step.Tips, modifier) { root ->
-            when (step) {
-                // плеер, клавиатура, лист меню или всплывашка обновления поверх приложения — слой молчит (`tipsBlocked` iPhone)
-                OnboardingCore.Step.TipsOffer -> if (!root.tipsBlocked) OnboardingOffer(
-                    onboarding,
-                    Modifier.align(Alignment.BottomCenter).padding(horizontal = Sp.gutter).padding(bottom = root.chromeOffset + OFFER_GAP.dp),
-                )
-                OnboardingCore.Step.Tips -> if (!root.tipsBlocked) OnboardingTips(onboarding, root.chromeOffset)
-                else -> Unit
+        // Меню трека, карточки, стек и кэши страниц относятся к тому же сеансу, что и выдача.
+        val owner = SonarApp.account.ownerGeneration.collectAsState().value
+        val profile = SonarApp.account.withCurrentOwner(owner) { SearchHistory.scope(SonarApp.account.user?.id) } ?: return
+        key(owner, profile) {
+            RootContent(player, owner, profile, tipsOn = step == OnboardingCore.Step.Tips, modifier) { root ->
+                when (step) {
+                    // плеер, клавиатура, лист меню или всплывашка обновления поверх приложения — слой молчит (`tipsBlocked` iPhone)
+                    OnboardingCore.Step.TipsOffer -> if (!root.tipsBlocked) OnboardingOffer(
+                        onboarding,
+                        Modifier.align(Alignment.BottomCenter).padding(horizontal = Sp.gutter).padding(bottom = root.chromeOffset + OFFER_GAP.dp),
+                    )
+                    OnboardingCore.Step.Tips -> if (!root.tipsBlocked) OnboardingTips(onboarding, root.chromeOffset)
+                    else -> Unit
+                }
             }
         }
     }
@@ -250,6 +263,8 @@ private class RootOverlay(val chromeOffset: Dp, val tipsBlocked: Boolean)
 @Composable
 private fun RootContent(
     player: PlayerController,
+    importOwner: Long,
+    profile: String,
     tipsOn: Boolean,
     modifier: Modifier = Modifier,
     /** Слой поверх всего приложения (предложение и подсказки первого запуска). */
@@ -271,7 +286,7 @@ private fun RootContent(
     var playerOpen by rememberSaveable { mutableStateOf(false) }
     // AnimatedVisibility сохраняет старую композицию до конца exit. Быстрое повторное
     // открытие из мини-плеера или по ссылке должно получить новый жест с нулевым сдвигом.
-    var playerPresentation by remember { mutableIntStateOf(0) }
+    var playerPresentation by rememberSaveable { mutableIntStateOf(0) }
     fun openPlayer() {
         if (!playerOpen) {
             playerPresentation++
@@ -325,7 +340,6 @@ private fun RootContent(
         SonarApp.downloads.consumeMessage()
     }
     // «назад» на вложенном экране закрывает его; на корне — системное (выйти из приложения)
-    BackHandler(enabled = nested && !playerOpen) { nav.pop(tab) }
     val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
     // ссылка на плейлист (`sonar://playlist/<код>`, `try-sonar.ru/p/<код>`) открывает экран поверх текущей вкладки, как `DeepLink` iPhone
     val sharedCode by SharedListInbox.pending.collectAsState()
@@ -420,7 +434,6 @@ private fun RootContent(
 
     val pages = rememberPages()
     val serviceLists = rememberServiceLists()
-    val importOwner = SonarApp.account.ownerGeneration.collectAsState().value
     DisposableEffect(serviceLists, importOwner) {
         onDispose { serviceLists.releaseOwner(importOwner) }
     }
@@ -428,7 +441,7 @@ private fun RootContent(
         pages.cache.retain(nav.stacks.liveIds())
         serviceLists.retain(nav.stacks.liveIds())
     }
-    val search = rememberSearch()
+    val search = rememberSearch(importOwner, profile)
     val searchContext = t("Поиск")
     val services = rememberServicesController()
     // ссылка играющего трека — строки списков подсвечивают его; без `distinctUntilChanged` каждый кадр прогресса будил бы списки
@@ -453,12 +466,17 @@ private fun RootContent(
             if (owner == SonarApp.account.user?.id) linkMenu?.open(target, null)
             deferredTrack = null
         }
-        Box(modifier.fillMaxSize().background(Theme.background)) {
+        Box(
+            modifier.fillMaxSize().background(Theme.background)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+        ) {
             // ‹ в шапке — то же, что системная «назад»: экран с локальным состоянием («Все треки» исполнителя) закроет только его
             NavHost(
                 tab = tab,
                 stacks = nav.stacks,
                 onBack = { backDispatcher?.onBackPressed() ?: nav.pop(tab) },
+                backEnabled = nested && !playerOpen && !menuOpen,
+                onPop = { id -> !playerOpen && !menuOpen && chrome.state.tab == tab && nav.popIfCurrent(tab, id) },
                 modifier = behindOverlay,
             ) { entry, topPadding ->
                 val density = LocalDensity.current.density
@@ -506,16 +524,18 @@ private fun RootContent(
                         onConnectService = { nav.push(tab, Route.Services) },
                         onImportByLink = { nav.push(tab, Route.Import) },
                     )
-                    is Route.ServicePlaylist -> ServicePlaylistScreen(
-                        model = remember(entry.id) { serviceLists.page(entry.id, route.ref) },
-                        ref = route.ref,
-                        title = route.title,
-                        store = SonarApp.playlists,
-                        currentRef = currentRef,
-                        env = env,
-                        onPlay = player::play,
-                        onOpenPlaylist = { id, name -> nav.push(tab, Route.Playlist(id, name)) },
-                    )
+                    is Route.ServicePlaylist -> key(importOwner) {
+                        ServicePlaylistScreen(
+                            model = remember(entry.id) { serviceLists.page(entry.id, route.ref, importOwner) },
+                            ref = route.ref,
+                            title = route.title,
+                            store = SonarApp.playlists,
+                            currentRef = currentRef,
+                            env = env,
+                            onPlay = player::play,
+                            onOpenPlaylist = { id, name -> nav.push(tab, Route.Playlist(id, name)) },
+                        )
+                    }
                     Route.Import -> key(importOwner) {
                         ImportScreen(
                             session = remember(entry.id, importOwner) { serviceLists.import(entry.id) },
@@ -533,15 +553,18 @@ private fun RootContent(
                             },
                         )
                     }
-                    is Route.SharedList -> SharedListScreen(
-                        code = route.code,
-                        store = SonarApp.playlists,
-                        api = (rootContext.applicationContext as SonarApp).apiClient,
-                        currentRef = currentRef,
-                        env = env,
-                        onPlay = player::play,
-                        onOpenPlaylist = { id, name -> nav.push(tab, Route.Playlist(id, name)) },
-                    )
+                    is Route.SharedList -> key(importOwner) {
+                        SharedListScreen(
+                            code = route.code,
+                            ownerGeneration = importOwner,
+                            store = SonarApp.playlists,
+                            api = (rootContext.applicationContext as SonarApp).apiClient,
+                            currentRef = currentRef,
+                            env = env,
+                            onPlay = player::play,
+                            onOpenPlaylist = { id, name -> nav.push(tab, Route.Playlist(id, name)) },
+                        )
+                    }
                     Route.DailyCapsule -> CapsuleScreen(
                         player = player,
                         currentRef = currentRef,
@@ -867,17 +890,33 @@ private fun rememberServiceLists(): ServiceListsCache {
 
 /** Поиск живёт в корне: строка, результаты и история не пропадают от push и смены вкладки. */
 @Composable
-private fun rememberSearch(): SearchController {
+private fun rememberSearch(owner: Long, profile: String): SearchController {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     var savedQuery by rememberSaveable { mutableStateOf("") }
+    var savedOffline by rememberSaveable { mutableStateOf(SonarApp.offline.isOn) }
     val controller = remember {
-        SearchController(scope, MusicSearchBackend(SonarApp.music), PrefsSearchStore(context), SonarApp.music.status).also {
-            if (savedQuery.isNotEmpty()) it.setQuery(savedQuery, immediately = true)
+        SearchController(
+            scope, MusicSearchBackend(SonarApp.music), PrefsSearchStore(context, profile), SonarApp.music.status,
+            offline = SonarApp.offline.state,
+            local = { query ->
+                withContext(Dispatchers.Default) {
+                    val task = currentCoroutineContext()
+                    SonarApp.offline.search(query, hasAudio = { ref ->
+                        SonarApp.downloads.localFile(ref)?.isFile == true || SonarApp.waveCache.localFile(ref)?.isFile == true
+                    }) { task.ensureActive() }
+                }
+            },
+            withOwner = { edit -> SonarApp.account.withCurrentOwner(owner, edit) },
+        ).also {
+            if (savedOffline == it.state.value.offline && savedQuery.isNotEmpty()) it.setQuery(savedQuery, immediately = true)
         }
     }
-    val query = controller.state.collectAsState().value.query
-    LaunchedEffect(query) { savedQuery = query }
+    val state = controller.state.collectAsState().value
+    LaunchedEffect(state.query, state.offline) {
+        savedOffline = state.offline
+        savedQuery = state.query
+    }
     return controller
 }
 

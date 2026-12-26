@@ -1,5 +1,6 @@
 package com.folzy.sonar.features.player
 
+import com.folzy.sonar.core.stats.CoverAccent
 import com.folzy.sonar.core.stats.Lch
 import com.folzy.sonar.core.stats.Oklch
 import com.folzy.sonar.core.stats.Rgb
@@ -49,6 +50,10 @@ internal enum class PlayerSurfaceRole(val darkL: Double, val lightL: Double) {
 internal object PlayerSurfacePolicy {
     const val SIDE = 48
     private const val MONO_CHROMA = 0.035
+    private val lightLabel = Rgb(53, 53, 53)
+    private val darkLabel = Rgb(206, 206, 206)
+
+    fun secondaryInk(light: Boolean): Rgb = if (light) lightLabel else darkLabel
 
     fun mix(background: Rgb, foreground: Rgb, alpha: Double) = Rgb(
         background.r * (1 - alpha) + foreground.r * alpha,
@@ -70,7 +75,7 @@ internal object PlayerSurfacePolicy {
      * tint opacity is applied separately, so a 5% selection never makes foreground unreadable.
      */
     fun scrimAlpha(backgrounds: List<Rgb>, light: Boolean): Float {
-        val ink = if (light) Rgb(53, 53, 53) else Rgb(206, 206, 206)
+        val ink = secondaryInk(light)
         val guard = if (light) Rgb(255, 255, 255) else Rgb(0, 0, 0)
         val worst = if (backgrounds.isEmpty()) {
             if (light) Rgb(0, 0, 0) else Rgb(255, 255, 255)
@@ -86,9 +91,11 @@ internal object PlayerSurfacePolicy {
 
     /** Same accent extractor/OKLCH gamut handling as existing cover palette. No neutral gray fallback. */
     fun tint(accent: Rgb?, role: PlayerSurfaceRole, light: Boolean): Rgb {
-        val lch = accent?.let(Oklch::of)
-        val hue = lch?.takeIf { it.c >= MONO_CHROMA }?.h ?: 255.0
-        val chroma = (lch?.takeIf { it.c >= MONO_CHROMA }?.c ?: 0.070).coerceIn(0.055, 0.12)
+        // Площадь уже проверена в CoverAccent.forPlayer. Не гасим тёмное поле повторным порогом.
+        val lch = accent?.takeIf { it.valid }?.let(Oklch::of)
+            ?.takeIf { it.c >= MONO_CHROMA || CoverAccent.darkField(it) }
+        val hue = lch?.h ?: 255.0
+        val chroma = (lch?.c ?: 0.070).coerceIn(0.055, 0.12)
         return Oklch.rgb(Lch(if (light) role.lightL else role.darkL, chroma, hue))
     }
 
@@ -101,7 +108,7 @@ internal object PlayerSurfacePolicy {
     fun blurredArtwork(pixels: IntArray, accent: Rgb?, light: Boolean): IntArray {
         require(pixels.size == SIDE * SIDE)
         val fallback = tint(accent, PlayerSurfaceRole.Context, light)
-        var a = IntArray(pixels.size) { i -> if (pixels[i] ushr 24 >= 128) pixels[i] else fallback.argb }
+        var a = IntArray(pixels.size) { i -> if (pixels[i] ushr 24 > 128) pixels[i] else fallback.argb }
         var b = IntArray(a.size)
         fun channel(pixel: Int, shift: Int) = (pixel ushr shift) and 255
         fun color(r: Int, g: Int, blue: Int) = -0x1000000 or (r shl 16) or (g shl 8) or blue

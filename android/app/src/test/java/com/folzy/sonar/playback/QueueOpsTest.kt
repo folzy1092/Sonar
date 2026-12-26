@@ -1,5 +1,6 @@
 package com.folzy.sonar.playback
 
+import com.folzy.sonar.core.model.Track
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -8,6 +9,79 @@ import org.junit.Test
 
 // Правки очереди на списках строк — с перемешиванием и без. Как `PlaybackEngine.enqueue / removeUpcoming / moveUpcoming`.
 class QueueOpsTest {
+    @Test fun acceptedBStaysInPlaceWithManualAndRepeatedRequests() {
+        val (a, b, x, y) = listOf("a", "b", "x", "y").map { Track(it, it, "Artist") }
+        val queued = QueueModel(listOf(a), listOf(0), 0).partyNext(b, null)
+        val manual = queued.partyManual(listOf(x), next = true, queued = b.ref, keepNext = true)
+        assertEquals(listOf(a, b, x), manual.ordered)
+        assertEquals(0, manual.pos)
+        assertEquals(queued.order[1], manual.order[1])
+        val more = manual.partyManual(listOf(y), next = true, queued = b.ref, keepNext = true)
+        assertEquals(listOf(a, b, y, x), more.ordered)
+        assertSame(more, more.moveUpcoming(0, toEnd = true, keepNext = true))
+        assertEquals(listOf(a, b, x, y), more.moveUpcoming(2, toEnd = false, keepNext = true).ordered)
+        val claimed = more.partyManual(listOf(b.copy(title = "другая карточка")), true, b.ref, keepNext = true)
+        assertEquals(more.ordered, claimed.ordered)
+        assertEquals(setOf(1, 2, 3), claimed.origins.manual)
+        val repeat = claimed.partyManual(listOf(b), true, null, keepNext = true)
+        assertEquals(listOf(a, b, b, y, x), repeat.ordered)
+        assertEquals(claimed, repeat.removeUpcoming(1))
+        assertEquals(listOf(a, b, y, x, x, b),
+            more.partyManual(listOf(x, b, b), false, b.ref, keepNext = true).ordered)
+    }
+
+    @Test fun partyStartNeedsTheDisplayedQueueEvenWithMatchingTitleAndFirstRef() {
+        val tracks = listOf("a", "b").map { Track(it, it, "Artist") }
+        val shown = PlaybackState(current = tracks.first(), queue = tracks, context = "Сет: Вечер",
+            queueLayoutEpoch = 27, accountGeneration = 8)
+        fun accepts(live: PlaybackState) = QueueRowSelection.acceptsParty(shown, live, 8)
+        assertTrue(accepts(shown.copy(positionMs = 1500)))
+        assertFalse(accepts(shown.copy(queueLayoutEpoch = 28)))
+        assertFalse(accepts(shown.copy(accountGeneration = 9)))
+        assertFalse(accepts(shown.copy(pos = 1)))
+        assertFalse(accepts(shown.copy(isRecap = true)))
+        assertFalse(QueueRowSelection.acceptsParty(shown, shown, 9))
+        val room = shown.copy(context = "room:2")
+        assertFalse(QueueRowSelection.acceptsParty(room, room, 8))
+    }
+
+    @Test fun partyTakesOverOneAutomaticOccurrenceAndKeepsManualCopies() {
+        val (a, b, x) = listOf("a", "b", "x").map { Track(it, it, "Artist") }
+        val queue = QueueModel(listOf(a), listOf(0), 0).partyNext(b, null)
+        assertTrue(queue.origins.manual.isEmpty())
+        val manual = queue.partyManual(listOf(b), next = true, queued = b.ref)
+        assertEquals(listOf(a, b), manual.ordered)
+        assertEquals(setOf(1), manual.origins.manual)
+        assertSame(manual, manual.partyNext(x, b.ref))
+        val repeated = manual.partyManual(listOf(b, x, b), next = false, queued = null)
+        assertEquals(listOf(b, b, x, b), repeated.upcoming)
+        assertEquals(listOf(b, x, b), repeated.removeUpcoming(1).upcoming)
+        assertSame(repeated, repeated.removeUpcoming(-1))
+        assertSame(repeated, repeated.partyNext(a, null))
+    }
+
+    @Test fun partyLateSwapNeverDropsOrReordersAManualTail() {
+        val (a, b, c, x) = listOf("a", "b", "c", "x").map { Track(it, it, "Artist") }
+        val queued = QueueModel(listOf(a), listOf(0), 0).partyNext(b, null)
+        assertEquals(listOf(c), queued.partyNext(c, b.ref).upcoming)
+        val withTail = queued.partyManual(listOf(x), next = false, queued = b.ref)
+        assertSame(withTail, withTail.partyNext(c, b.ref))
+        val moved = withTail.partyManual(listOf(b), next = true, queued = b.ref)
+        assertEquals(listOf(b, x), moved.upcoming)
+        assertEquals(setOf(1, 2), moved.origins.inOrder(moved.order).manual)
+        assertSame(queued, queued.partyNext(c.copy(available = false), b.ref))
+        assertSame(queued, queued.partyNext(c, x.ref))
+    }
+
+    @Test
+    fun delayedMenuEditDoesNotRemoveTheNextOccurrenceAfterHandoff() {
+        val shown = PlaybackState(pos = 2, queueLayoutEpoch = 9L, accountGeneration = 1)
+        assertEquals(true, QueueRowSelection.sameUpcoming(shown, shown.copy(positionMs = 3525L)))
+        assertEquals(false, QueueRowSelection.sameUpcoming(shown, shown.copy(pos = 3)))
+        assertEquals(false, QueueRowSelection.sameUpcoming(shown, shown.copy(queueLayoutEpoch = 10)))
+        assertEquals(false, QueueRowSelection.sameUpcoming(shown, shown.copy(accountGeneration = 2)))
+    }
+
     private fun plain(vararg items: String, pos: Int = 0) = QueueModel(items.toList(), items.indices.toList(), pos)
 
     private fun shuffled(): QueueModel<String> {

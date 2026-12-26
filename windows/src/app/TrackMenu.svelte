@@ -406,13 +406,20 @@
     {/if}
 
     {#if view === 'main'}
-      {@render item('playNext', t('Следующим'), () => player.addToQueue([opened.track], true))}
-      {#if opened.upcomingId !== undefined}
-        <!-- трек уже в «Далее» — его можно убрать, а не добавить ещё раз -->
-        {@const id = opened.upcomingId}
-        {@render item('trash', t('Убрать из очереди'), () => player.removeUpcomingEntry(id))}
+      {#if opened.queueAt !== undefined && player.partyEntryHeld(opened.queueAt, opened.queueId)}
+        <div class="item off held" role="menuitem" aria-disabled="true">
+          <Icon name="waveform" size={17} />
+          <span>{t('Трек уже участвует в переходе.')}</span>
+        </div>
       {:else}
-        {@render item('queue', t('В очередь'), () => player.addToQueue([opened.track], false))}
+        {@render item('playNext', t('Следующим'), () => player.playNextFromMenu(opened.track, opened.queueAt === undefined ? undefined : opened.queueId))}
+        {#if opened.queueAt !== undefined}
+          {@const at = opened.queueAt}
+          {@const id = opened.queueId}
+          {@render item('trash', t('Убрать из очереди'), () => player.removeUpcoming(at, id))}
+        {:else}
+          {@render item('queue', t('В очередь'), () => player.addToQueue([opened.track], false))}
+        {/if}
       {/if}
       {#if activeRoom && shareableTrack(opened.track)}
         {@const edit = canEditQueue(activeRoom, roomLive.me)}
@@ -760,6 +767,15 @@
   .item.off {
     opacity: 0.5;
     cursor: default;
+  }
+  .item.off.held {
+    padding-block: var(--sp-2);
+    opacity: 1;
+  }
+  .held span {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.35;
   }
   .item.off:hover {
     background: none;

@@ -47,6 +47,37 @@ final class ImageLoaderTests: XCTestCase {
         XCTAssertNotNil(second)
         XCTAssertEqual(CountingProtocol.count, 1, "вторая выдача — из памяти, без сети")
     }
+
+    @MainActor
+    func testOfflineMissDoesNotBlockCacheOrRetryAfterReconnection() async throws {
+        let previous = OfflineFlag.isOn
+        defer { OfflineFlag.set(previous) }
+        CountingProtocol.reset()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CountingProtocol.self]
+        let cache = URLCache(memoryCapacity: 1024 * 1024, diskCapacity: 0, diskPath: nil)
+        let loader = ImageLoader(session: URLSession(configuration: config), cache: cache)
+        let cachedURL = try XCTUnwrap(URL(string: "https://example.invalid/late.png"))
+        let onlineURL = try XCTUnwrap(URL(string: "https://example.invalid/retry.png"))
+        OfflineFlag.set(true)
+        for source in [cachedURL, onlineURL] {
+            let miss = await loader.image(source, px: 48)
+            XCTAssertNil(miss)
+        }
+        let response = try XCTUnwrap(HTTPURLResponse(url: cachedURL, statusCode: 200, httpVersion: nil, headerFields: nil))
+        let bytes = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).pngData { context in
+            UIColor.blue.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        }
+        cache.storeCachedResponse(CachedURLResponse(response: response, data: bytes), for: URLRequest(url: cachedURL))
+        let hit = await loader.image(cachedURL, px: 48)
+        XCTAssertNotNil(hit)
+        XCTAssertEqual(CountingProtocol.count, 0)
+        OfflineFlag.set(false)
+        let online = await loader.image(onlineURL, px: 48)
+        XCTAssertNotNil(online)
+        XCTAssertEqual(CountingProtocol.count, 1)
+    }
 }
 
 /// Отдаёт картинку 300×300 и считает запросы.

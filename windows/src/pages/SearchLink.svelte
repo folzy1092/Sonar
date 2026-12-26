@@ -9,9 +9,10 @@
   import SourceIcon from '../components/SourceIcon.svelte'
   import EmptyState from '../components/EmptyState.svelte'
   import { api, errorText, type LinkItem } from '../lib/api'
+  import { offline } from '../lib/offline.svelte'
   import { library } from '../lib/library.svelte'
-  import { importScopeEpoch } from '../lib/import-scope'
-  import { saveToMine } from '../lib/save-mine.svelte'
+  import { importScopeEpoch, onImportScopeChange } from '../lib/import-scope'
+  import { importStamp, saveToMine } from '../lib/save-mine.svelte'
   import { toast } from '../lib/toast.svelte'
   import { openRef } from '../app/router.svelte'
   import { player } from '../player/player.svelte'
@@ -29,18 +30,27 @@
   let error = $state<string | null>(null)
   let busy = $state(false)
   let imported = $state(false)
+  let revision = 0
 
   $effect(() => {
     const u = url.trim()
     item = null
     error = null
-    imported = false
-    let alive = true
+    busy = imported = false
+    const request = ++revision
+    const invalidate = () => {
+      ++revision
+      item = null
+      busy = imported = false
+      error = null
+    }
+    const off = onImportScopeChange(invalidate)
+    const mode = offline.onChange(on => { if (on) invalidate() })
     api
-      .resolveLink(u)
-      .then((r) => alive && (item = r))
-      .catch((e) => alive && (error = errorText(e)))
-    return () => (alive = false)
+      .resolveLink(u, importStamp())
+      .then((r) => request === revision && (item = r))
+      .catch((e) => request === revision && (error = errorText(e)))
+    return () => { ++revision; off(); mode() }
   })
 
   const view = $derived.by(() => {
@@ -99,18 +109,18 @@
   )
 
   async function add() {
-    if (!item || busy || item.kind === 'import') return
-    const selected = item
-    const epoch = importScopeEpoch()
-    const current = () => selected === item && epoch === importScopeEpoch()
+    if (!item || busy || offline.on || item.kind === 'import') return
+    const selected = item, request = revision
+    const epoch = importScopeEpoch(), scopeToken = importStamp()
+    const current = () => request === revision && selected === item && !offline.on && epoch === importScopeEpoch() && scopeToken === importStamp()
     busy = true
     try {
       if (selected.kind === 'playlist') {
         // та же ⊕, что на странице плейлиста: копия с памятью источника, второй раз — «Уже в твоих плейлистах»
         const { ref, title } = selected.playlist
-        const page = await api.servicePlaylist(ref)
+        const page = await api.servicePlaylist(ref, scopeToken)
         if (!current()) return
-        const saved = await saveToMine({ name: title, tracks: page.tracks, source: ref })
+        const saved = await saveToMine({ name: title, tracks: page.tracks, source: ref, scopeToken })
         if (saved && current()) imported = true
       } else {
         const it = selected.kind === 'track' ? selected.track : selected.kind === 'album' ? selected.album : selected.artist
@@ -120,7 +130,7 @@
     } catch (e) {
       if (current()) toast.show(errorText(e))
     } finally {
-      busy = false
+      if (request === revision) busy = false
     }
   }
 

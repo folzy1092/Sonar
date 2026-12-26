@@ -258,11 +258,16 @@ class BlendAnalysisTest {
         val obj: JsonObject = BlendJson.parseToJsonElement(text).jsonObject
         for (name in listOf(
             "version", "ref", "durationMs", "startMs", "endMs", "bpm", "bpmConf", "beatMs",
-            "firstBeatMs", "downbeat", "gridStable", "key", "keyConf", "loudness", "bars", "phrases",
+            "firstBeatMs", "downbeat", "gridStable", "key", "keyConf", "loudness", "bars", "phrases", "sections",
         )) {
             assertNotNull(obj[name], "нет ключа $name")
         }
-        assertEquals(setOf("energy", "low", "mid", "onsets"), obj["bars"]!!.jsonObject.keys)
+        assertEquals(
+            setOf("energy", "low", "mid", "onsets", "kicks", "pulse", "accents", "localKey", "localKeyConf"),
+            obj["bars"]!!.jsonObject.keys,
+        )
+        assertEquals(a.bars.low.size, assertNotNull(a.bars.kicks).size)
+        assertTrue(a.bars.kicks.all { it in 0..0xffff })
     }
 
     @Test

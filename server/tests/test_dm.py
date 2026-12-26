@@ -333,3 +333,67 @@ def test_delayed_dm_operation_stays_in_its_original_session(client, con, tok, mo
     assert sessions.app_session(con, tok["mira"]) is None
     if replacement:
         assert client.get("/api/dm/threads", headers=h(replacement[0])).status_code == 200
+
+
+def test_replayed_message_rejects_different_body_and_author(client, con, tok):
+    tid = thread(client, tok)
+    body = {"id": "m_replay001", "text": "до обрыва"}
+    original = send(client, tok, "mira", tid, **body)
+    assert original.status_code == 201
+    assert send(client, tok, "mira", tid, **body).json() == original.json()
+    for actor, changed in [
+        ("mira", {"text": "другое"}),
+        ("mira", {"attachments": [{"kind": "track", "ref": "sc:3", "title": "a"}]}),
+        ("kostya", {}),
+    ]:
+        result = send(client, tok, actor, tid, **(body | changed))
+        assert result.status_code == 409
+    assert con.execute("SELECT COUNT(*) FROM dm_messages WHERE thread_id=?", (tid,)).fetchone()[0] == 1
+
+
+def test_page_cursor_survives_insert_and_removed_boundary(client, con, tok):
+    tid = thread(client, tok)
+    user = con.execute("SELECT id FROM users WHERE username='mira'").fetchone()[0]
+    ids = [f"m_page_{n:04}" for n in range(dm.PAGE * 2)]
+    con.executemany("INSERT INTO dm_messages (id, thread_id, from_id, text, sent_at, deleted) VALUES (?,?,?,?,?,0)",
+                    [(mid, tid, user, str(i), 100) for i, mid in enumerate(ids)])
+    first = dm.message_page(con, user, tid, None, dm.PAGE, None)
+    pivot = first["messages"][0]
+    assert first["has_older"]
+    con.execute("DELETE FROM dm_messages WHERE id=?", (pivot["id"],))
+    dm.send(con, user, tid, {"id": "m_page_new", "text": "новое"}, now=105)
+    older = dm.message_page(con, user, tid, pivot["sent_at"], dm.PAGE, pivot["id"])
+    assert not older["has_older"]
+    assert [m["id"] for m in older["messages"] + first["messages"]] == ids
+
+
+def test_receipt_replays_original_command_without_reverting_edit(client, con, tok):
+    tid = thread(client, tok)
+    user = con.execute("SELECT id FROM users WHERE username='mira'").fetchone()[0]
+    body = {"id": "m_beforeedit", "text": "черновик"}
+    original, fresh = dm.send(con, user, tid, body)
+    assert fresh
+    edited = dm.edit(con, user, original["id"], "исправлено")
+    assert dm.send(con, user, tid, body) == (edited, False)
+    dm.delete(con, user, original["id"])
+    assert con.execute("SELECT COUNT(*) FROM dm_receipts").fetchone()[0] == 0
+    with pytest.raises(dm.DMError) as error:
+        dm.send(con, user, tid, body)
+    assert error.value.status == 409
+    assert dm.get_message(con, original["id"])["deleted"]
+
+
+def test_page_queries_are_bounded_at_full_limit(client, con, tok):
+    tid = thread(client, tok)
+    user = con.execute("SELECT id FROM users WHERE username='mira'").fetchone()[0]
+    for i in range(dm.PAGE):
+        dm.send(con, user, tid, {"text": str(i), "attachments": [{"kind": "track", "ref": f"sc:{i}", "title": str(i)}]})
+    queries = []
+    con.set_trace_callback(lambda sql: queries.append(1) if sql.lstrip().upper().startswith("SELECT") else None)
+    try:
+        page = dm.message_page(con, user, tid, None, dm.PAGE, None)
+    finally:
+        con.set_trace_callback(None)
+    assert [(m["from"], m["text"], m["attachments"][0]["ref"]) for m in page["messages"]] == [
+        ("mira", str(i), f"sc:{i}") for i in range(dm.PAGE)]
+    assert len(queries) <= 6

@@ -20,6 +20,7 @@ import secrets
 import sqlite3
 from dataclasses import dataclass
 
+from . import profile_look
 from .db import now_ms, tx
 
 DAY_MS = 86_400_000
@@ -103,14 +104,19 @@ def audience(value) -> str:
 
 def visible(con: sqlite3.Connection, owner_id: str, viewer_id: str | None, value) -> bool:
     """Видит ли `viewer_id` (None — гость) раздел владельца с аудиторией `value`. Свой — всегда."""
+    return _visible(owner_id, viewer_id, value, lambda: are_friends(con, owner_id, viewer_id))
+
+
+def _visible(owner_id: str, viewer_id: str | None, value, is_friend) -> bool:
     if viewer_id == owner_id:
         return True
+    return visible_to_other(value, lambda: viewer_id is not None and is_friend())
+
+
+def visible_to_other(value, is_friend) -> bool:
+    """Чужой профиль и предпросмотр используют одну политику без подмены id."""
     a = audience(value)
-    if a == EVERYONE:
-        return True
-    if a == FRIENDS:
-        return viewer_id is not None and are_friends(con, owner_id, viewer_id)
-    return False
+    return a == EVERYONE or (a == FRIENDS and is_friend())
 
 
 def user_by_name(con: sqlite3.Connection, username: str, with_banned: bool = False) -> sqlite3.Row:
@@ -277,8 +283,17 @@ def relation(con: sqlite3.Connection, viewer_id: str, username: str) -> dict:
 def member(con: sqlite3.Connection, row: sqlite3.Row) -> dict:
     """`Member` = {username, display_name, avatar_url} — как у совместных плейлистов."""
     from .public_profile import avatar, avatar_url
-    return {"username": row["username"], "display_name": row["display_name"] or row["username"],
-            "avatar_url": avatar_url(row["username"], avatar(con, row["id"]))}
+    return _member_card(row, avatar_url(row["username"], avatar(con, row["id"])))
+
+
+def _member_card(row: sqlite3.Row, url: str | None) -> dict:
+    return {"username": row["username"], "display_name": row["display_name"] or row["username"], "avatar_url": url}
+
+
+def members(con: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict]:
+    """Та же карточка Member в том же порядке, по заранее разрешённым строкам."""
+    urls = profile_look.avatar_urls(con, {r["id"]: r["username"] for r in rows})
+    return [_member_card(r, urls.get(r["id"])) for r in rows]
 
 
 _LISTING = ("FROM friends f JOIN users u ON u.id = CASE WHEN f.a = ? THEN f.b ELSE f.a END"
@@ -291,7 +306,7 @@ def listing(con: sqlite3.Connection, user_id: str, viewer_id: str | None = None,
     `limit` — сколько собрать с аватарами (разбор аватара — на каждого, поэтому профилю — только 8)."""
     rows = con.execute(f"SELECT u.id, u.username, u.display_name, f.since {_LISTING} ORDER BY f.since DESC LIMIT ?",
                        (user_id, user_id, user_id, viewer_id or "", limit)).fetchall()
-    return [{**member(con, r), "since": r["since"]} for r in rows]
+    return [{**card, "since": r["since"]} for r, card in zip(rows, members(con, rows))]
 
 
 def listing_count(con: sqlite3.Connection, user_id: str, viewer_id: str | None = None) -> int:
@@ -345,28 +360,39 @@ ONLINE_MS = 5 * 60_000   # слышали от устройства за 5 ми�
 def now_listening(con: sqlite3.Connection, viewer_id: str, now: int | None = None) -> list[dict]:
     """Друзья и что у них играет — каждое поле по приватности друга: `privacy.now_playing` (трек), `privacy.online`
     (в сети / когда был), `privacy.device` (ПК или телефон). Играющие — первыми."""
-    from .public_profile import player
+    from .public_profile import player_card
     now = now or now_ms()
-    out = []
-    rows = con.execute(f"SELECT u.id, u.username, u.display_name, f.since {_LISTING} ORDER BY f.since DESC",
-                       (viewer_id, viewer_id, viewer_id, viewer_id)).fetchall()
-    for row in rows:
-        fid = row["id"]
-        f = member(con, row)
-        ps = con.execute("SELECT heartbeat_at, device_id FROM player_state WHERE user_id = ?", (fid,)).fetchone()
-        seen = ps["heartbeat_at"] if ps else None
-        track = None
-        if visible(con, fid, viewer_id, setting(con, fid, "privacy.now_playing", EVERYONE)):
-            track, _ = player(con, fid, now)
-        online = None
-        if visible(con, fid, viewer_id, setting(con, fid, "privacy.online", FRIENDS)) and seen:
-            online = {"online": now - seen < ONLINE_MS, "seen_at": seen}
-        device = None
-        if ps and ps["device_id"] and visible(con, fid, viewer_id, setting(con, fid, "privacy.device", FRIENDS)):
-            d = con.execute("SELECT platform FROM sessions WHERE user_id = ? AND device_id = ? ORDER BY created_at DESC LIMIT 1",
-                            (fid, ps["device_id"])).fetchone()
-            device = d["platform"] if d else None
-        out.append({"user": {k: f[k] for k in ("username", "display_name", "avatar_url")}, "now_playing": track,
-                    "presence": online, "device": device})
+    # Проверка дружбы, блокировок и приватности относится к одному снимку.
+    with tx(con, immediate=False):
+        rows = con.execute(f"SELECT u.id, u.username, u.display_name, f.a, f.b {_LISTING} ORDER BY f.since DESC",
+                           (viewer_id, viewer_id, viewer_id, viewer_id)).fetchall()
+        # Тот же порядок пары, что у are_friends, даже для старых строк с обратным порядком.
+        confirmed = {r["id"] for r in rows if r["id"] != viewer_id and (r["a"], r["b"]) == pair(r["id"], viewer_id)}
+        items = {row["id"]: {"user": card, "now_playing": None, "presence": None, "device": None}
+                 for row, card in zip(rows, members(con, rows))}
+        ids = list(items)
+        for i in range(0, len(ids), 250):
+            part = ids[i:i + 250]
+            settings = profile_look.read_settings(con, part, ("privacy.now_playing", "privacy.online", "privacy.device"))
+            marks = ",".join("?" * len(part))
+            for ps in con.execute(
+                "SELECT p.user_id, p.heartbeat_at, p.state_json, p.device_id, s.platform FROM player_state p"
+                " LEFT JOIN sessions s ON s.user_id = p.user_id AND s.device_id = p.device_id"
+                f" WHERE p.user_id IN ({marks})", part,
+            ):
+                uid = ps["user_id"]
+                item = items[uid]
+
+                def allowed(key, default):
+                    return _visible(uid, viewer_id, settings[uid].get(key, default), lambda: uid in confirmed)
+
+                if allowed("privacy.now_playing", EVERYONE):
+                    item["now_playing"], _ = player_card(ps, now)
+                seen = ps["heartbeat_at"]
+                if seen and allowed("privacy.online", FRIENDS):
+                    item["presence"] = {"online": now - seen < ONLINE_MS, "seen_at": seen}
+                if ps["device_id"] and allowed("privacy.device", FRIENDS):
+                    item["device"] = ps["platform"]
+        out = [items[row["id"]] for row in rows]
     out.sort(key=lambda x: (x["now_playing"] is None, -(x["presence"] or {}).get("seen_at", 0)))
     return out

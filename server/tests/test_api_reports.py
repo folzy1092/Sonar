@@ -134,3 +134,55 @@ def test_report_without_bot_or_when_telegram_refuses(site):
     app.state.on_report = None
     r = c.post("/api/reports", json={"log": "a"})
     assert r.status_code == 503 and r.json()["error"]["code"] == "no_bot"
+
+
+def test_report_filters_diagnostic_fields_and_transport_errors(site, caplog):
+    c, sent, app = site
+    lines = ["blend start A slot=2", "Authorization: Bearer TOKEN_SENTINEL",
+             'cause={"message":"DM_SENTINEL","secret":"SENTINEL"}',
+             r"file=C:\Users\PATH_SENTINEL\a.ogg", "read /Users/PATH_SENTINEL/Library/a.wav",
+             "https://music.invalid/x?access_token=TOKEN_SENTINEL", "blend end B slot=4"]
+    report = {"log": "\n".join(lines), "name": "/Users/PATH_SENTINEL/debug.log",
+              "device_id": "Bearer TOKEN_SENTINEL", "caption": "message=DM_SENTINEL"}
+    assert c.post("/api/reports", json=report).status_code == 200
+    assert "SENTINEL" not in repr(sent)
+    assert sent[-1][1] == "sonar.log"
+    assert b"slot=2" in sent[-1][2] and b"slot=4" in sent[-1][2]
+
+    async def fail(*args):
+        raise RuntimeError("DM_SENTINEL")
+
+    app.state.on_report = fail
+    assert c.post("/api/reports", json=report).status_code == 502
+    assert "SENTINEL" not in caplog.text
+
+
+@pytest.mark.parametrize("entry", [
+    'info\nbody:\n  DM_SENTINEL',
+    '[\n  {"cause": {\n"text": "DM_SENTINEL"\n}}\n]',
+    'source=file:///Users/PATH_SENTINEL/music\n',
+    'content://provider/FILE_SENTINEL/0',
+    'Authorization: Bearer\n TOKEN_SENTINEL',
+    'dm.send {"id":13,"value":"DM_SENTINEL"}',
+    'authToken=TOKEN_SENTINEL',
+    '{"messages":[{"content":"DM_SENTINEL"}]}',
+    r'{"error":"{\"text\":\"DM_SENTINEL\"}"}',
+    '{"auth":{"id_token":"TOKEN_SENTINEL"}}',
+    'APP_CI_TOKEN=TOKEN_SENTINEL',
+    'dmText=DM_SENTINEL',
+    'file_path=PATH_SENTINEL',
+    '{"DM":[{"string":"DM_SENTINEL"}]}',
+    'dm.send user_id=0 text=hello\nDM_SENTINEL\nblend start',
+    'service /srv/PATH_SENTINEL/',
+    'header: Basic\n TOKEN_SENTINEL',
+    'event\n[error] message=first\n DM_SENTINEL second',
+    'failed to open /storage/emulated/0/PATH_SENTINEL',
+])
+def test_report_removes_private_records_without_expanding(entry):
+    from sonar.report_fields import report_text
+    out = report_text(entry)
+    assert "SENTINEL" not in out and 0 < len(out.encode()) <= len(entry.encode())
+
+
+def test_report_checks_metadata_after_normalization():
+    assert reports._clean("to\nken=TOKEN_SENTINEL", 64) is None

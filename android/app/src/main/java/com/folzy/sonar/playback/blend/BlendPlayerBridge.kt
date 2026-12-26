@@ -7,8 +7,9 @@ import com.folzy.sonar.core.blend.BlendSettings
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.playback.PlaybackCommands
 import com.folzy.sonar.playback.PlaybackService
+import com.folzy.sonar.playback.PlayerController
+import com.folzy.sonar.playback.RepeatMode
 import com.folzy.sonar.playback.SoundPrefs
-import com.folzy.sonar.playback.UpcomingRowTarget
 
 // Мост «сет и «Свести в сет» ↔ плеер приложения»: то, что на iPhone делает сам `PlaybackEngine` (он и есть
 // `BlendPartyEngine` и `BlendSetPlayer`). Здесь — читает `PlaybackService.state` и настройки, ставит очередь командами
@@ -23,24 +24,30 @@ internal class BlendPlayerBridge(
 
     override val contextTitle: String? get() = state.context
     override val current: Track? get() = state.current
-    override val nextRef: String? get() = state.upcoming.firstOrNull()?.ref
+    override val nextRef: String? get() = state.let { it.queue.getOrNull(it.pos + 1)?.ref }
+    override val ownerGeneration: Long get() = PlaybackCommands.accountGeneration
+    override val personalGeneration: Long get() = PlaybackCommands.roomGeneration.personal
+    override fun startFirst(track: Track, title: String): Boolean =
+        PlaybackCommands.startNow(listOf(track), 0, title)
+    // Автоматический выбор занимает ровно одно место. Любой хвост держим в порядке пользователя.
+    override val manualAhead: Boolean get() = state.let { now ->
+        now.pos + 1 in now.queueOrigins.manual || now.pos + 2 < now.queue.size
+    }
     override val positionSec: Double get() = state.positionMs / MS_PER_SEC
     override val durationSec: Double get() = state.durationMs / MS_PER_SEC
     override val blendIdle: Boolean get() = PlaybackService.blendState.value.phase == BlendPhase.IDLE
     override val rate: Double get() = SoundPrefs.of(context).state.value.exactRate
     override val pitchLinked: Boolean get() = SoundPrefs.of(context).state.value.pitchLinked
 
-    override fun settings(): BlendSettings = settings(DecksPrefs.of(context.getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)), ratings())
+    private val prefs get() = DecksPrefs.of(context.getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE))
+    val crossfadeSec: Double get() = prefs.crossfadeSec
+    val shuffledOrRepeated: Boolean get() = state.shuffle || state.repeat != RepeatMode.Off
 
-    override fun enqueue(track: Track) = PlaybackCommands.addToQueue(track)
+    override fun settings(): BlendSettings = settings(prefs, ratings())
 
-    override fun removeUpcoming(index: Int) {
-        val shown = state
-        if (index !in shown.upcoming.indices) return
-        PlaybackCommands.removeUpcoming(UpcomingRowTarget(shown.pos + 1 + index, shown.queueLayoutEpoch))
-    }
+    override fun partyNext(track: Track, replacing: String?) = PlaybackCommands.partyNext(track, replacing)
 
-    override fun play(list: List<Track>, at: Int, context: String) = PlaybackCommands.play(list, at, context)
+    override fun play(list: List<Track>, at: Int, context: String) = PlayerController.playFromSheet(list, at, context)
 
     companion object {
         private const val MS_PER_SEC = 1000.0

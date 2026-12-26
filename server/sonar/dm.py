@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import secrets
@@ -111,7 +112,11 @@ def _message(con: sqlite3.Connection, r: sqlite3.Row) -> dict:
     atts = [json.loads(a["data"]) for a in con.execute(
         "SELECT data FROM dm_attachments WHERE message_id = ? ORDER BY idx", (r["id"],))] if not r["deleted"] else []
     who = F.user_row(con, r["from_id"])
-    return {"id": r["id"], "thread_id": r["thread_id"], "from": who["username"] if who else None, "text": r["text"],
+    return _serialize_message(r, who["username"] if who else None, atts)
+
+
+def _serialize_message(r: sqlite3.Row, username: str | None, atts: list[dict]) -> dict:
+    return {"id": r["id"], "thread_id": r["thread_id"], "from": username, "text": r["text"],
             "attachments": atts, "reply_to": r["reply_to"], "sent_at": r["sent_at"], "edited_at": r["edited_at"],
             "deleted": bool(r["deleted"])}
 
@@ -147,52 +152,77 @@ def messages(con: sqlite3.Connection, me: str, thread_id: str, before: int | Non
     страницы: два сообщения в одну миллисекунду на стыке страниц не теряются. Без `before_id` — строго раньше `before`."""
     _member_of(con, thread_id, me)
     t = before if before else 2**62
-    rows = con.execute("SELECT * FROM dm_messages WHERE thread_id = ? AND (sent_at < ? OR (sent_at = ? AND id < ?))"
-                       " ORDER BY sent_at DESC, id DESC LIMIT ?",
-                       (thread_id, t, t, before_id or "", max(1, min(limit, PAGE)))).fetchall()
-    return [_message(con, r) for r in reversed(rows)]
+    rows = con.execute(
+        "SELECT m.*, u.username AS sender FROM dm_messages m LEFT JOIN users u ON u.id=m.from_id "
+        "WHERE m.thread_id = ? AND (m.sent_at, m.id) < (?, ?) ORDER BY m.sent_at DESC, m.id DESC LIMIT ?",
+        (thread_id, t, before_id or "", max(1, min(limit, PAGE))),
+    ).fetchall()
+    # Только сообщения уже проверенного диалога и только текущая страница.
+    attachments = {row["id"]: [] for row in rows if not row["deleted"]}
+    if attachments:
+        slots = ",".join("?" for _ in attachments)
+        for mid, data in con.execute(
+            f"SELECT message_id, data FROM dm_attachments WHERE message_id IN ({slots}) ORDER BY message_id, idx",
+            tuple(attachments),
+        ):
+            attachments[mid].append(json.loads(data))
+    return [_serialize_message(row, row["sender"], attachments.get(row["id"], [])) for row in reversed(rows)]
 
 
 def message_page(con: sqlite3.Connection, me: str, thread_id: str, before: int | None,
                  limit: int, before_id: str | None) -> dict:
-    page = messages(con, me, thread_id, before, limit, before_id)
-    if not page:
-        return {"messages": [], "has_older": False, "unread_before": False}
-    first = page[0]
-    older = con.execute(
-        "SELECT MAX(CASE WHEN from_id != ? AND deleted = 0 THEN sent_at END), COUNT(*)"
-        " FROM dm_messages WHERE thread_id = ? AND (sent_at, id) < (?, ?)",
-        (me, thread_id, first["sent_at"], first["id"]),
-    ).fetchone()
-    read_at = con.execute("SELECT read_at FROM dm_members WHERE thread_id = ? AND user_id = ?", (thread_id, me)).fetchone()[0]
-    return {"messages": page, "has_older": older[1] > 0, "unread_before": (older[0] or 0) > read_at}
+    with tx(con, immediate=False):
+        page = messages(con, me, thread_id, before, limit, before_id)
+        if not page:
+            return {"messages": [], "has_older": False, "unread_before": False}
+        first = page[0]
+        older = con.execute(
+            "SELECT MAX(CASE WHEN from_id != ? AND deleted = 0 THEN sent_at END), COUNT(*)"
+            " FROM dm_messages WHERE thread_id = ? AND (sent_at, id) < (?, ?)",
+            (me, thread_id, first["sent_at"], first["id"]),
+        ).fetchone()
+        read_at = con.execute("SELECT read_at FROM dm_members WHERE thread_id = ? AND user_id = ?", (thread_id, me)).fetchone()[0]
+        return {"messages": page, "has_older": older[1] > 0, "unread_before": (older[0] or 0) > read_at}
 
 
 def send(con: sqlite3.Connection, me: str, thread_id: str, body: dict, now: int | None = None) -> tuple[dict, bool]:
     """→ (сообщение, новое ли). Повтор с тем же `id` — то же сообщение, `False`."""
+    mid = body.get("id")
+    if not isinstance(mid, str) or not _ID.fullmatch(mid):
+        mid = "m_" + secrets.token_urlsafe(12)
+    text = clean_text(body.get("text"))
+    raw = body.get("attachments") or []
+    if not isinstance(raw, list) or len(raw) > ATTACH_MAX:
+        raise DMError(400, "too_many_attachments", f"Не больше {ATTACH_MAX} вложений")
+    atts = [a for a in (clean_attachment(x) for x in raw) if a]
+    if not text and not atts:
+        raise DMError(400, "empty", "Пустое сообщение")
+    reply = body.get("reply_to") if isinstance(body.get("reply_to"), str) else None
+    # Сравниваем принятые поля, порядок ключей запроса не влияет. Текст второй раз не храним.
+    payload = json.dumps([text, atts, reply], sort_keys=True, separators=(",", ":")).encode()
+    digest = hashlib.sha256(payload).digest()
+    now = now or now_ms()
     with tx(con):
         _member_of(con, thread_id, me)
-        mid = body.get("id")
-        if isinstance(mid, str) and _ID.fullmatch(mid):
-            old = con.execute("SELECT * FROM dm_messages WHERE id = ?", (mid,)).fetchone()
-            if old is not None:
-                if old["thread_id"] != thread_id or old["from_id"] != me:
-                    raise DMError(409, "id_taken", "Такой id уже занят")
-                return _message(con, old), False
-        else:
-            mid = "m_" + secrets.token_urlsafe(12)
-        text = clean_text(body.get("text"))
-        raw = body.get("attachments") or []
-        if not isinstance(raw, list) or len(raw) > ATTACH_MAX:
-            raise DMError(400, "too_many_attachments", f"Не больше {ATTACH_MAX} вложений")
-        atts = [a for a in (clean_attachment(x) for x in raw) if a]
-        if not text and not atts:
-            raise DMError(400, "empty", "Пустое сообщение")
+        old = con.execute(
+            "SELECT m.*, r.payload_digest FROM dm_messages m LEFT JOIN dm_receipts r ON r.message_id=m.id"
+            " WHERE m.id=?", (mid,),
+        ).fetchone()
+        if old is not None:
+            if old["thread_id"] != thread_id or old["from_id"] != me:
+                raise DMError(409, "id_taken", "Такой id уже занят")
+            current = _message(con, old)
+            if old["payload_digest"] is None:
+                # До появления квитанций можно подтвердить только совпадение с сохранённой записью.
+                same = not current["deleted"] and (current["text"], current["attachments"], current["reply_to"]) == (text, atts, reply)
+            else:
+                same = old["payload_digest"] == digest
+            if not same:
+                raise DMError(409, "message_conflict", "Под этим номером уже отправлено другое сообщение")
+            return current, False
         _may_write(con, me, thread_id)
-        reply = body.get("reply_to") if isinstance(body.get("reply_to"), str) else None
         if reply and con.execute("SELECT 1 FROM dm_messages WHERE id = ? AND thread_id = ?", (reply, thread_id)).fetchone() is None:
             reply = None
-        now = now or now_ms()
         # `read_at` у всех версий клиента — одна миллисекунда, не пара (время, id).
         # Новый входящий не должен совпасть с уже выданной отметкой даже при остановившихся часах.
         last, receipt = con.execute(
@@ -202,6 +232,7 @@ def send(con: sqlite3.Connection, me: str, thread_id: str, body: dict, now: int 
         now = max(now, (last or 0) + 1, (receipt or 0) + 1)
         con.execute("INSERT INTO dm_messages (id, thread_id, from_id, text, reply_to, sent_at, edited_at, deleted)"
                     " VALUES (?,?,?,?,?,?,NULL,0)", (mid, thread_id, me, text, reply, now))
+        con.execute("INSERT INTO dm_receipts(message_id, payload_digest) VALUES (?, ?)", (mid, digest))
         con.executemany("INSERT INTO dm_attachments (message_id, idx, kind, data) VALUES (?,?,?,?)",
                         [(mid, i, a["kind"], json.dumps(a, ensure_ascii=False)) for i, a in enumerate(atts)])
         message = get_message(con, mid)
@@ -247,6 +278,7 @@ def delete(con: sqlite3.Connection, me: str, mid: str) -> dict:
     with tx(con):
         con.execute("UPDATE dm_messages SET deleted = 1, text = '' WHERE id = ?", (mid,))
         con.execute("DELETE FROM dm_attachments WHERE message_id = ?", (mid,))
+        con.execute("DELETE FROM dm_receipts WHERE message_id = ?", (mid,))
     return get_message(con, mid)
 
 

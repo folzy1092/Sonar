@@ -185,11 +185,12 @@ object BlendTempo {
     private class Refined(val bpm: Double, val phase: Double, val score: Double)
 
     /** Уточнение темпа перебором темпа и фазы по огибающей. */
-    private fun refineTempo(env: FloatArray, rough: Double, from: Double, to: Double): Refined {
+    private fun refineTempo(env: FloatArray, rough: Double, from: Double, to: Double, checkActive: () -> Unit): Refined {
         fun search(lo: Double, hi: Double, step: Double): Refined {
             var best = Refined(rough, 0.0, -1.0)
             var i = 0.0
             while (lo + i * step <= hi + 1e-9) {
+                checkActive()
                 val bpm = lo + i * step
                 val found = bestPhase(env, 60000 / bpm, from, to)
                 if (found.score > best.score) best = Refined(bpm, found.phase, found.score)
@@ -213,13 +214,13 @@ object BlendTempo {
      * Своя сетка каждой трети (темп и фаза подобраны заново) на краях трети расходится с общей больше
      * 40 мс — темп не постоянный. Трети без атак (пауза, тишина) не в счёт.
      */
-    private fun driftOk(env: FloatArray, bpm: Double, phase: Double, from: Double, to: Double): Boolean {
+    private fun driftOk(env: FloatArray, bpm: Double, phase: Double, from: Double, to: Double, checkActive: () -> Unit): Boolean {
         val beat = 60000 / bpm
         val third = (to - from) / 3
         val parts = (0 until 3).map { i ->
             val a = from + i.toDouble() * third
             val b = from + (i + 1).toDouble() * third
-            val r = refineTempo(env, bpm, a, b)
+            val r = refineTempo(env, bpm, a, b, checkActive)
             Part(a, b, r.bpm, r.phase, r.score)
         }
         val top = parts.maxOf { it.score }
@@ -235,10 +236,10 @@ object BlendTempo {
     }
 
     /** Темп и сетка долей на отрезке без тишины. */
-    fun grid(f: BlendFrames, startMs: Double, endMs: Double): BlendGrid {
+    fun grid(f: BlendFrames, startMs: Double, endMs: Double, checkActive: () -> Unit = {}): BlendGrid {
         val env = onsetEnvelope(f)
         val rough = roughTempo(env)
-        val refined = refineTempo(env, rough.bpm, startMs, endMs)
+        val refined = refineTempo(env, rough.bpm, startMs, endMs, checkActive)
         var bpm = refined.bpm
         var phase = refined.phase
         val body = bodyEnvelope(f)
@@ -256,7 +257,7 @@ object BlendTempo {
             bpmConf = rough.conf,
             beatMs = beatMs,
             firstBeatMs = phase + k * beatMs,
-            gridStable = driftOk(env, bpm, phase, startMs, endMs),
+            gridStable = driftOk(env, bpm, phase, startMs, endMs, checkActive),
         )
     }
 

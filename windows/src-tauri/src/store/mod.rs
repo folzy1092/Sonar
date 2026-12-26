@@ -16,10 +16,12 @@ mod blend;
 pub mod covers;
 mod dupes;
 mod hub;
+pub(crate) mod import;
 mod local_files;
 pub mod offline;
 mod recap;
 mod search;
+pub(crate) mod set_files;
 mod smart;
 mod smart_rules;
 mod snapshot;
@@ -352,6 +354,22 @@ pub fn like_kind(r: &str) -> Option<&'static str> {
   }
 }
 
+/// Первый элемент сохраняет обычный ключ ПК. При создании списка у намеренного
+/// повтора тот же префикс, что в PlaylistOrder.itemId на телефонах, и номер от двух.
+/// Действующие списки не перенумеровываем, даже если трек удаляли и вернули.
+fn initial_item_id<'a>(playlist: &str, track: &'a str, occurrences: &mut std::collections::HashMap<&'a str, usize>) -> String {
+  let count = occurrences.entry(track).or_default();
+  *count += 1;
+  if *count == 1 {
+    return new_id("pi");
+  }
+  let mut hash = 0xcbf29ce484222325u64;
+  for byte in playlist.bytes().chain([b'|']).chain(track.bytes()) {
+    hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+  }
+  format!("pi_{hash:x}_r{count}")
+}
+
 /// Id вида `pl_<26 символов>`: время в мс + случайная часть, сортируется по времени (как ULID).
 pub fn new_id(prefix: &str) -> String {
   use std::hash::{BuildHasher, Hasher};
@@ -370,6 +388,9 @@ pub struct Store {
   /// Копия настроек рядом с базой (`settings-backup.json`): таблица настроек оказалась пустой —
   /// настройки восстанавливаются из неё (жалоба владельца 2026-11-16: «после обновления слетели»).
   backup: Option<std::path::PathBuf>,
+  /// У дополнительной базы — путь к исходной и её первая подтверждённая область.
+  /// Файл исходной базы остаётся на месте даже после входа на другом сервере.
+  primary_library: Option<(std::path::PathBuf, String)>,
 }
 
 impl Store {
@@ -401,7 +422,7 @@ impl Store {
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
       db.execute_batch(&format!("BEGIN; {sql} PRAGMA user_version = {}; COMMIT;", i + 1))?;
     }
-    let store = Self { db, lyrics_jobs: Default::default(), backup: None };
+    let store = Self { db, lyrics_jobs: Default::default(), backup: None, primary_library: None };
     // у устройства свой id (журнал волны и синк знают, откуда событие); старые события — с него же
     let device = store.device_id()?;
     store.db.execute("UPDATE wave_events SET device_id = ?1 WHERE device_id = ''", [&device])?;
@@ -596,6 +617,17 @@ impl Store {
     Ok(())
   }
 
+  /// Адрес и глобальный офлайн читаются из исходной базы ещё до выбора пользователя.
+  pub(crate) fn set_device_option(&self, key: &str, value: &serde_json::Value) -> Result<()> {
+    if matches!(key, "sync.server" | crate::offline::KEY) && let Some((path, first)) = &self.primary_library {
+      if !path.is_file() { anyhow::bail!("исходная медиатека недоступна") }
+      let primary = Self::open(path)?;
+      if !primary.sync_owner_matches(first)? { anyhow::bail!("исходная медиатека сменилась") }
+      primary.set_setting(key, value)?;
+    }
+    self.set_setting(key, value)
+  }
+
   pub fn set_setting(&self, key: &str, value: &serde_json::Value) -> Result<()> {
     let rev = self.next_rev()?;
     self.db.execute(
@@ -701,7 +733,7 @@ impl Store {
       "INSERT INTO playlists (id, user_id, name, source_ref, created_at, updated_at, rev) VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)",
       params![id, LOCAL_USER, name.trim(), source_ref, now, rev],
     )?;
-    self.add_to_playlist(&id, refs, false)?;
+    self.insert_playlist_items(&id, refs, false, true)?;
     Ok(id)
   }
 
@@ -917,6 +949,10 @@ impl Store {
 
   /// Добавить треки в начало или в конец (дробные позиции — без перенумерации).
   pub fn add_to_playlist(&mut self, id: &str, refs: &[String], at_start: bool) -> Result<()> {
+    self.insert_playlist_items(id, refs, at_start, false)
+  }
+
+  fn insert_playlist_items(&mut self, id: &str, refs: &[String], at_start: bool, new_list: bool) -> Result<()> {
     self.touch(id)?;
     let rev = self.next_rev()?;
     let tx = self.db.transaction()?;
@@ -932,8 +968,10 @@ impl Store {
         "INSERT INTO playlist_items (id, playlist_id, ref, position, added_at, rev) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
       )?;
       let now = now_ms();
+      let mut occurrences = std::collections::HashMap::new();
       for (i, r) in refs.iter().enumerate() {
-        st.execute(params![new_id("pi"), id, r, first + i as f64, now, rev])?;
+        let key = if new_list { initial_item_id(id, r, &mut occurrences) } else { new_id("pi") };
+        st.execute(params![key, id, r, first + i as f64, now, rev])?;
       }
     }
     tx.commit()?;
@@ -1108,9 +1146,13 @@ mod tests {
     }
   }
 
+  fn save_import(store: &mut Store, source: &str, name: &str, tracks: &[Track]) -> anyhow::Result<String> {
+    store.import_tracks("scope", "scope", Some(source), name, tracks)
+  }
+
   #[test]
   fn import_sparse_duplicates_keep_album_and_permalink() {
-    use crate::import_link::save_import;
+
     let mut store = Store::memory().unwrap();
     let mut full = track("sc:1");
     full.album = Some(crate::providers::AlbumRef { ref_: "scalb:1".into(), title: "Альбом".into() });
@@ -1127,7 +1169,7 @@ mod tests {
 
   #[test]
   fn import_failed_item_rolls_back_marker_metadata_and_sync() {
-    use crate::import_link::save_import;
+
     let mut store = Store::memory().unwrap();
     let id = save_import(&mut store, "scpl:1", "Список", &[track("sc:1")]).unwrap();
     let before = store.playlist(&id).unwrap().unwrap();

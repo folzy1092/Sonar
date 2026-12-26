@@ -23,9 +23,16 @@ struct PlaybackSnapshot: Equatable, Sendable {
     var context: String
     var shuffle: Bool
     var repeatMode: RepeatMode
-    /// Треки «Авто похожих» — в очереди отдельным блоком.
+    /// Уникальные ref для чтения прежними версиями. Новая версия использует
+    /// индексы в tracks, включая пустой набор. nil означает старый снимок.
     var autoRefs: [String]
     var source: SnapshotSource = .queue
+    var autoIndices: [Int]? = nil
+
+    var automatic: Set<Int> {
+        if let autoIndices { return Set(autoIndices) }
+        return QueueAutoplay.unambiguous(refs: tracks.map(\.ref), legacy: autoRefs)
+    }
 
     var current: Track? {
         order.indices.contains(pos) && tracks.indices.contains(order[pos]) ? tracks[order[pos]] : nil
@@ -63,10 +70,12 @@ struct PlaybackSnapshot: Equatable, Sendable {
             remap[index] = list.count
             list.append(tracks[index])
         }
-        let refs = Set(list.map(\.ref))
+        let indices = automatic.compactMap { remap[$0] }.sorted()
+        let refs = list.map(\.ref)
+        let legacy = QueueAutoplay.unambiguous(refs: refs, legacy: indices.map { refs[$0] })
         return PlaybackSnapshot(tracks: list, order: kept.map { remap[$0]! }, pos: pos - from, position: position,
                                 context: context, shuffle: shuffle, repeatMode: repeatMode,
-                                autoRefs: autoRefs.filter(refs.contains), source: source)
+                                autoRefs: legacy.sorted().map { refs[$0] }, source: source, autoIndices: indices)
     }
 }
 
@@ -123,6 +132,7 @@ enum SnapshotCodec {
         var repeatMode: RepeatMode
         var autoRefs: [String]
         var source: String?
+        var autoIndices: [Int]?
     }
 
     /// Параметры адреса вроде токена или подписи — в снимок не идут.
@@ -183,7 +193,7 @@ enum SnapshotCodec {
             let body = Body(v: version, account: account, seq: seq, savedAt: timestamp,
                             tracks: window.tracks, order: window.order, pos: window.pos, position: window.position,
                             contextTitle: window.context, shuffle: window.shuffle, repeatMode: window.repeatMode,
-                            autoRefs: window.autoRefs, source: window.source.rawValue)
+                            autoRefs: window.autoRefs, source: window.source.rawValue, autoIndices: window.autoIndices)
             let data = try encoder.encode(body)
             return data.count <= maxBodyBytes ? String(decoding: data, as: UTF8.self) : nil
         }
@@ -211,7 +221,8 @@ enum SnapshotCodec {
         let snapshot = PlaybackSnapshot(tracks: body.tracks.map(sanitized), order: body.order, pos: body.pos,
                                         position: body.position, context: body.contextTitle, shuffle: body.shuffle,
                                         repeatMode: body.repeatMode, autoRefs: body.autoRefs,
-                                        source: body.source.flatMap(SnapshotSource.init(rawValue:)) ?? .queue)
+                                        source: body.source.flatMap(SnapshotSource.init(rawValue:)) ?? .queue,
+                                        autoIndices: body.autoIndices)
         return validated(snapshot)
     }
 
@@ -225,6 +236,10 @@ enum SnapshotCodec {
               snapshot.order.indices.contains(snapshot.pos), let current = snapshot.current,
               snapshot.position.isFinite, snapshot.position >= 0,
               current.durationMs == 0 || snapshot.position <= Double(current.durationMs) / 1000 else { return nil }
+        if let indices = snapshot.autoIndices {
+            let rows = Set(indices)
+            guard rows.count == indices.count, rows.isSubset(of: snapshot.order) else { return nil }
+        }
         return snapshot
     }
 }
@@ -263,6 +278,7 @@ enum SnapshotRestore {
         var pos: Int
         /// Текущим стал другой трек (прежний недоступен) — секунду внутри него переносить нельзя.
         var moved: Bool
+        var automatic: Set<Int> = []
     }
 
     /// Ближайшая доступная позиция: сама, потом вперёд, потом назад. Никого нет — nil. Ничего не удаляет.
@@ -283,12 +299,13 @@ enum SnapshotRestore {
 
     /// Очередь для восстановления. В сети ничего не удаляем; в офлайне недоступные треки уходят из очереди, индексы и
     /// порядок пересчитываются. Некого играть в офлайне — nil; в сети остаёмся на прежнем месте.
-    static func queue(tracks: [Track], order: [Int], pos: Int, offline: Bool, isAvailable: (Track) -> Bool) -> Queue? {
+    static func queue(tracks: [Track], order: [Int], pos: Int, offline: Bool, automatic: Set<Int> = [],
+                      isAvailable: (Track) -> Bool) -> Queue? {
         guard order.allSatisfy({ tracks.indices.contains($0) }) else { return nil }
         let at = nearestAvailable(order.map { tracks[$0] }, pos: pos, isAvailable: isAvailable)
         if at == nil, offline { return nil }
         let target = at ?? pos
-        guard offline else { return Queue(tracks: tracks, order: order, pos: target, moved: target != pos) }
+        guard offline else { return Queue(tracks: tracks, order: order, pos: target, moved: target != pos, automatic: automatic) }
         var remap: [Int: Int] = [:]
         var kept: [Track] = []
         for (index, track) in tracks.enumerated() where isAvailable(track) {
@@ -297,6 +314,7 @@ enum SnapshotRestore {
         }
         let newOrder = order.compactMap { remap[$0] }
         guard order.indices.contains(target), let now = remap[order[target]], let newPos = newOrder.firstIndex(of: now) else { return nil }
-        return Queue(tracks: kept, order: newOrder, pos: newPos, moved: target != pos)
+        return Queue(tracks: kept, order: newOrder, pos: newPos, moved: target != pos,
+                     automatic: Set(automatic.compactMap { remap[$0] }))
     }
 }

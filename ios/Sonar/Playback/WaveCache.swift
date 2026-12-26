@@ -62,10 +62,14 @@ final class WaveCache {
     private var renderPins: Set<String> = []
     private var releasedPinsNeedPrune = false
 
-    init() {
+    nonisolated static var storageDirectory: URL {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        store = DownloadStore(fetcher: CoreDownloadFetcher(), directory: base.appendingPathComponent("Sonar/WaveCache", isDirectory: true))
+        return base.appendingPathComponent("Sonar/WaveCache", isDirectory: true)
+    }
+
+    init() {
+        store = DownloadStore(fetcher: CoreDownloadFetcher(), directory: Self.storageDirectory)
         network.onChange = { [weak self] in self?.reapply() }
     }
 
@@ -111,6 +115,9 @@ final class WaveCache {
 
     /// Что лежит в кэше волны — для офлайн-главной.
     var tracks: [Track] { store.downloaded }
+
+    /// Проверка доступности из фонового поиска без обращения к состоянию кэша на каждую запись.
+    var fileSnapshot: DownloadStore.FileSnapshot { store.fileSnapshot }
 
     func quality(_ ref: String) -> String? {
         store.quality(ref).map { "\($0) · офлайн" }

@@ -6,6 +6,17 @@ import kotlin.test.assertTrue
 import org.junit.Test
 
 class PendingLoadTransportTest {
+    @Test fun failedSharedLinkRestoresPreviousQueueWithoutUndoingPauseOrStartingAnIdleQueue() {
+        val intent = PendingLoadTransport()
+        intent.begin(true, 0)
+        assertTrue(intent.resumePrevious(wasPlaying = true, loading = true, decoderWantsPlay = false))
+        assertFalse(intent.resumePrevious(wasPlaying = false, loading = true, decoderWantsPlay = true))
+        intent.wantsPlay = false
+        assertFalse(intent.resumePrevious(wasPlaying = true, loading = true, decoderWantsPlay = true))
+        intent.begin(true, 0)
+        assertFalse(intent.resumePrevious(wasPlaying = true, loading = false, decoderWantsPlay = false))
+    }
+
     @Test fun delayedResolverKeepsLatestSeekAndUserPause() {
         val intent = PendingLoadTransport()
         intent.begin(true, 3_000)

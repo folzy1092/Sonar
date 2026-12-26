@@ -35,7 +35,8 @@
   import { mergeMissing } from '../lib/track-backfill'
   import RefreshButton from '../components/RefreshButton.svelte'
   import { addedKeys, freshIn } from '../lib/fresh-rows'
-  import { saveToMine } from '../lib/save-mine.svelte'
+  import { onImportScopeChange } from '../lib/import-scope'
+  import { importStamp, saveToMine } from '../lib/save-mine.svelte'
 
   const id = router.param ?? 'favorites'
   /** `offline` — альбом или исполнитель из доступного без сети (lib/offline-groups.ts): локальный список, без сети. */
@@ -113,11 +114,51 @@
     if (usage && (await downloads.clear(usage.downloaded, usage.downloaded_bytes))) router.back()
   }
 
+  let serviceStamp = '', serviceRequest = 0
+  if (kind === 'service') onDestroy(onImportScopeChange(() => {
+    serviceRequest++
+    serviceStamp = title = owner = ''
+    image = null
+    items = []
+    loading = false
+    error = t('Аккаунт изменился. Начни перенос заново.')
+  }))
+
+  async function readService(refreshing = false) {
+    const stamp = importStamp(), request = ++serviceRequest
+    const current = () => request === serviceRequest && stamp === importStamp()
+    try {
+      const page = await api.servicePlaylist(id, stamp)
+      if (!current()) return false
+      serviceStamp = stamp
+      title = page.playlist.title
+      owner = page.playlist.owner
+      image = page.playlist.cover_url
+      items = page.tracks
+      error = null
+      return true
+    } catch (e) {
+      if (!current()) return false
+      if (refreshing) throw e
+      error = errorText(e, 'list')
+      return false
+    } finally {
+      if (request === serviceRequest) {
+        loading = false
+        if (stamp !== importStamp()) error = t('Аккаунт изменился. Начни перенос заново.')
+      }
+    }
+  }
+
   async function load() {
     error = null
     // плейлист сервиса — только из сети (OFFLINE.md §5.1)
     if (kind === 'service' && offline.on) {
       loading = false
+      return
+    }
+    if (kind === 'service') {
+      await readService()
       return
     }
     try {
@@ -147,12 +188,6 @@
         items = p.tracks ?? []
         // обложки с сервера — сразу, потом сверка по картинкам, если треки пришли
         pc.set(items, p.covers)
-      } else {
-        const page = await api.servicePlaylist(id)
-        title = page.playlist.title
-        owner = page.playlist.owner
-        image = page.playlist.cover_url
-        items = page.tracks
       }
     } catch (e) {
       error = errorText(e, 'list')
@@ -199,12 +234,7 @@
   async function refresh() {
     const before = items.map(rowKey)
     if (kind === 'service') {
-      const page = await api.servicePlaylist(id)
-      title = page.playlist.title
-      owner = page.playlist.owner
-      image = page.playlist.cover_url
-      items = page.tracks
-      error = null
+      if (!await readService(true)) return
     } else {
       // синк мог не пройти (сервер не ответил) — это не повод для тоста: перечитываем своё; тост — только если не
       // прочиталось само
@@ -258,7 +288,8 @@
   async function saveMine() {
     importing = true
     try {
-      await saveToMine({ name: title, tracks: $state.snapshot(items) as Track[], source: kind === 'service' ? id : undefined })
+      const list = { name: title, tracks: $state.snapshot(items) as Track[] }
+      await saveToMine(kind === 'service' ? { ...list, source: id, scopeToken: serviceStamp } : list)
     } finally {
       importing = false
     }

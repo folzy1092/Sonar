@@ -199,3 +199,157 @@ final class BlendPlannerTests: XCTestCase {
         XCTAssertEqual(plan(F.track("sc:a"), F.track("ym:b"), F.opts { $0.rateB = 0 }), [])
     }
 }
+
+// Условия совпадают с planner.test.ts. Эти же случаи запускаются в Swift без симулятора.
+enum BlendArrangementChecks {
+    static func run() -> [(String, Bool)] {
+        var checks = [(String, Bool)]()
+        func check(_ title: String, _ value: Bool) { checks.append((title, value)) }
+        func dense(_ ref: String, _ bpm: Double) -> BlendAnalysis {
+            var track = BlendFixtures.track(ref, bpm: bpm, energy: 0.85)
+            track.bars.low = track.bars.energy
+            track.bars.onsets = track.bars.energy
+            return track
+        }
+        let automatic = BlendFixtures.opts { $0.timing = .auto; $0.lengthSec = 10 }
+        let a = dense("a", 100)
+        var b = dense("b", 71)
+        let plan = BlendPlanner.plan(a, b, opts: automatic).first
+        check("100→71, разные сетки", plan?.kind == .filter && plan?.sync == false)
+        if let plan {
+            check("сокращено только наложение", plan.inAtBar == plan.bars - 1)
+            let curves = BlendMix.curvesFor(plan, nyquist: 24_000)
+            let cue = Double(plan.inAtBar)
+            check("фильтр открыт на входе B", BlendTimeline.deckValue(curves, side: .a, .hpHz, bar: cue) == 150)
+            check("громкость B за долю", BlendTimeline.deckValue(curves, side: .b, .gain, bar: cue + 0.25) == 1)
+        }
+        var manual = automatic
+        manual.type = .filter
+        check("ручной фильтр", BlendPlanner.plan(a, b, opts: manual).first?.inAtBar == 0)
+        b.bars.low = b.bars.low.map { _ in 0.05 }
+        check("тихое интро", BlendPlanner.plan(a, b, opts: automatic).allSatisfy { $0.kind != .filter || $0.inAtBar == 0 })
+        let left = BlendFixtures.track("a"), right = BlendFixtures.track("b")
+        var voice = automatic
+        voice.rateB = 0.98
+        voice.vocalsA = .init(confidence: 0.9, spans: [.init(startMs: 90_000, endMs: left.endMs, role: .main)])
+        voice.vocalsB = .init(confidence: 0.9, spans: [.init(startMs: 100, endMs: 2600, role: .main)])
+        let vocalPlans = BlendPlanner.plan(left, right, opts: voice)
+        check("сохранено первое слово B", !vocalPlans.isEmpty && vocalPlans.allSatisfy { $0.inMs <= 100 })
+        var pickup = right
+        pickup.firstBeatMs = 370
+        pickup.downbeat = 1
+        var early = voice
+        for cut in [0.0, 8.0] {
+            early.cutSec = cut
+            let plans = BlendPlanner.plan(left, pickup, opts: early)
+            check("слово раньше первой сильной доли", !plans.isEmpty && plans.allSatisfy {
+                $0.inMs == 0 && !$0.sync && $0.kind == .filter && $0.inAtBar == $0.bars - 1
+            })
+        }
+        check("штраф за наложение голосов", vocalPlans.contains { ($0.parts[.vocal] ?? 1) < 1 })
+        if let candidate = vocalPlans.first(where: { ($0.parts[.vocal] ?? 1) < 1 }) {
+            voice.heldTempo = true
+            let foreground = BlendPlanner.vocalOverlap(candidate, BlendPair(left, right, opts: voice))
+            voice.vocalsB?.spans[0].role = .adlib
+            let backing = BlendPlanner.vocalOverlap(candidate, BlendPair(left, right, opts: voice))
+            check("бэк-вокал имеет меньший вес на ровном темпе", foreground > 0 && abs(backing * 4 - foreground) < 1e-9)
+            voice.vocalsB?.spans[0].role = .main
+        }
+        var fallback = voice
+        fallback.timing = .cutLimit
+        check("запасной выбор сохраняет первое слово", BlendPlanner.plan(left, right, opts: fallback).allSatisfy { $0.inMs <= 100 })
+        voice.vocalsB?.confidence = 0.2
+        let uncertain = BlendPlanner.plan(left, right, opts: voice)
+        voice.vocalsB = nil
+        check("при низкой уверенности остаётся спектр", uncertain == BlendPlanner.plan(left, right, opts: voice))
+        var late = dense("b", 126)
+        for i in 0..<8 { late.bars.low[i] = 0.04 }
+        var bass = automatic
+        bass.lengthSec = 22
+        bass.cutSec = 0
+        let swap = BlendPlanner.plan(dense("a", 128), late, opts: bass).first { $0.kind == .bass }
+        check("128→126, низ после восьмого такта", swap?.bars == 12 && swap?.bassSwapBar == 8)
+        if let swap {
+            let curves = BlendMix.curvesFor(swap, nyquist: 24_000)
+            check("A сохраняет бас до входа B", BlendTimeline.deckValue(curves, side: .a, .low, bar: 7) == 0)
+            check("бас B после передачи", BlendTimeline.deckValue(curves, side: .b, .low, bar: 8.1) == 0)
+        }
+        return checks
+    }
+}
+
+extension BlendPlannerTests {
+    func testAutomaticArrangementAcrossDecks() {
+        for (title, ok) in BlendArrangementChecks.run() { XCTAssertTrue(ok, title) }
+    }
+
+    func testFirstWordAtOrJustAfterDownbeatGetsFastEntryEvenWithoutCut() throws {
+        for (from, to) in [(120.0, 120.0), (100, 71), (71, 100)] {
+            var a = F.track("a", bpm: from, nBars: 26, energy: 0.94)
+            var b = F.track("b", bpm: to, nBars: 32, energy: 0.94)
+            a.version = 2
+            b.version = 2
+            for (firstBeat, word) in [(0.0, 0.0), (370, 0), (370, 200), (370, 369), (370, 370), (370, 371)] {
+                b.firstBeatMs = firstBeat
+                let opts = F.opts {
+                    $0.cutSec = 0
+                    $0.timing = .auto
+                    $0.vocalsB = .init(confidence: 0.9, spans: [.init(startMs: word, endMs: word + 1000, role: .main)])
+                }
+                let plans = plan(a, b, opts)
+                let p = try XCTUnwrap(plans.first)
+                XCTAssertTrue(plans.allSatisfy { $0.vocalPickup == true && $0.kind == .filter && !$0.sync && $0.inMs == 0 })
+                let c = BlendMix.curvesFor(p, nyquist: 24_000)
+                let cue = Double(p.inAtBar)
+                let open = 0.015 * p.tempoA / 240
+                XCTAssertEqual(BlendMix.paramsAt(c, bar: cue - 0.25).a.gain, 1)
+                XCTAssertEqual(BlendMix.paramsAt(c, bar: cue).a.gain, 0.18, accuracy: 1e-10)
+                XCTAssertEqual(BlendMix.paramsAt(c, bar: cue).a.hpHz, 150, accuracy: 1e-10)
+                XCTAssertEqual(BlendMix.paramsAt(c, bar: cue + 0.25).a.gain, 0)
+                XCTAssertEqual(BlendMix.paramsAt(c, bar: cue).b.gain, 0)
+                XCTAssertEqual(BlendMix.paramsAt(c, bar: cue + open / 2).b.gain, sqrt(0.5), accuracy: 1e-10)
+                XCTAssertEqual(BlendMix.paramsAt(c, bar: cue + open).b.gain, 1, accuracy: 1e-10)
+                var sum = 0.0
+                for ms in 0..<100 {
+                    let gain = BlendMix.paramsAt(c, bar: cue + Double(ms) * p.tempoA / 240_000).b.gain
+                    sum += gain * gain
+                }
+                XCTAssertGreaterThan(sqrt(sum / 100), 0.95)
+            }
+        }
+    }
+
+    func testPickupReservesWallTimeAndLeavesManualOrUncertainEntryAlone() throws {
+        let a = F.track("a", bpm: 120)
+        var b = F.track("b", bpm: 120)
+        b.firstBeatMs = 5370
+        b.startMs = 5000
+        var opts = F.opts {
+            $0.timing = .auto
+            $0.vocalsB = .init(confidence: 0.9, spans: [.init(startMs: 5160, endMs: 7450, role: .main)])
+        }
+        for rate in [0.5, 1.0, 1.25, 2.0] {
+            opts.rateB = rate
+            let p = try XCTUnwrap(plan(a, b, opts).first)
+            XCTAssertEqual(p.inMs, min(b.startMs, 5160 - 250 * rate))
+            XCTAssertEqual(p.vocalPickup, true)
+            XCTAssertEqual(try JSONDecoder().decode(TransitionPlan.self, from: JSONEncoder().encode(p)), p)
+        }
+        opts.rateB = 1
+        opts.vocalsB?.spans[0].startMs = 5620
+        let ordinary = try XCTUnwrap(plan(a, b, opts).first)
+        XCTAssertNil(ordinary.vocalPickup)
+        let legacy = try JSONEncoder().encode(ordinary)
+        XCTAssertFalse(String(decoding: legacy, as: UTF8.self).contains("vocalPickup"))
+        XCTAssertEqual(try JSONDecoder().decode(TransitionPlan.self, from: legacy), ordinary)
+        opts.vocalsB?.spans[0].startMs = 5160
+        for type in BlendType.allCases {
+            opts.type = type
+            if type == .auto { opts.vocalsB?.confidence = 0.2 }
+            else { opts.vocalsB?.confidence = 0.9 }
+            var other = opts
+            other.vocalsB = nil
+            XCTAssertEqual(plan(a, b, opts), plan(a, b, other))
+        }
+    }
+}

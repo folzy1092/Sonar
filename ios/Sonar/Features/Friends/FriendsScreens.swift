@@ -237,6 +237,7 @@ struct UserProfileScreen: View {
     @State private var store = FriendsStore.shared
     @State private var relation: FriendRelation?
     @State private var profile: FriendProfile?
+    @State private var profileOwner: String?
     @State private var taste: ServerTaste?
     @State private var failed: String?
     @State private var busy = false
@@ -467,7 +468,8 @@ struct UserProfileScreen: View {
         if let ref = artist.ref, !ref.isEmpty {
             router.push(.artist(ref: ref, name: artist.name), on: chrome.tab, chrome: chrome)
         } else {
-            router.searchSeed = artist.name
+            guard profileOwner == RemoteLibraryScope.ownerKey else { return }
+            router.requestSearch(artist.name)
             chrome.select(.search)
         }
     }
@@ -504,7 +506,11 @@ struct UserProfileScreen: View {
             failed = t("Такого пользователя нет")
             return
         }
-        profile = await store.profile(username)
+        let owner = RemoteLibraryScope.ownerKey
+        let loaded = await store.profile(username)
+        guard owner == RemoteLibraryScope.ownerKey, !Task.isCancelled else { return }
+        profileOwner = owner
+        profile = loaded
         do {
             relation = try await store.relation(username)
             failed = nil

@@ -146,7 +146,7 @@ class RigEvent(val name: String, val extra: String, val id: String)
 
 /** Плеер и часы вокруг контроллера: A играет трек `a`, следующий — `b`. */
 class Rig(private val setup: RigSetup = RigSetup()) : BlendHost {
-    private val analyses = mapOf(
+    private val analyses = mutableMapOf(
         "a" to BlendFixtures.track("a", bpm = setup.bpmA),
         "b" to BlendFixtures.track("b", bpm = setup.bpmB, key = setup.keyB, loudness = setup.loudB),
     )
@@ -210,6 +210,12 @@ class Rig(private val setup: RigSetup = RigSetup()) : BlendHost {
     var analysisOfA = 0
         private set
 
+    fun replaceAnalysis(map: BlendAnalysis) {
+        analyses[map.ref] = map
+    }
+
+    override fun analysisVersion(ref: String) = analyses[ref]?.version
+
     override fun analysis(ref: String): BlendAnalysis? {
         if (ref == "a") analysisOfA += 1
         return analyses[ref]
@@ -217,11 +223,12 @@ class Rig(private val setup: RigSetup = RigSetup()) : BlendHost {
 
     /** Вокал трека по тексту (`BlendHost.vocals`) и кто его спрашивал. */
     var vocalSnapshot: BlendVocalSnapshot? = null
+    var vocalB: BlendVocalSnapshot? = null
     val vocalQueries = ArrayList<Pair<String, Double>>()
 
     override fun vocals(ref: String, durationMs: Double): BlendVocalSnapshot? {
         vocalQueries.add(ref to durationMs)
-        return vocalSnapshot
+        return if (ref == "b") vocalB else vocalSnapshot
     }
 
     /** Свой звук B (`track_pref.sound`): тон и связь со скоростью. */

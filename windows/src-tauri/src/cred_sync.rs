@@ -7,6 +7,8 @@
 //! остальное берём с сервера. Значения ключей в журнал не пишутся — только имена сервисов.
 
 use crate::services::Core;
+use crate::settings_profile::PROFILE_REVIEWS;
+use crate::settings_profile_v2_scope::Reviews;
 use crate::store::Store;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -26,6 +28,65 @@ pub const SERVICES: [&str; 4] = ["soundcloud", "yandex", "youtube", "spotify"];
 static FAILED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 /// Обмен после входа и фоновый не должны идти одновременно.
 static RUNNING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+const STALE: &str = "Сессия сменилась — повтори";
+
+/// Поколение проверяется до и после каждого ожидания. Запись на устройстве совмещена
+/// с проверкой под тем же замком, что и смена входа. Сеть и ожидание сервисов вне замка.
+pub(crate) struct Session<'a> {
+  reviews: &'a Reviews,
+  stamp: String,
+}
+
+impl Session<'static> {
+  fn matching(db: &Mutex<Store>) -> Option<Self> {
+    Some(Self { reviews: &PROFILE_REVIEWS, stamp: crate::sync::credential_session(db)? })
+  }
+}
+
+impl<'a> Session<'a> {
+  /// Исправление входа SoundCloud также работает без аккаунта Sonar. Здесь только
+  /// фиксируем момент начала, а доступ к серверной копии требует отдельной проверки.
+  pub(crate) fn observe(reviews: &'a Reviews) -> anyhow::Result<Self> {
+    let stamp = reviews.with_runtime_owner(|_, current| Ok(current.to_owned()))
+      .map_err(|_| anyhow::anyhow!(STALE))?;
+    Ok(Self { reviews, stamp })
+  }
+
+  fn with_current<T>(&self, work: impl FnOnce() -> T) -> Result<T, String> {
+    self.reviews.with_runtime_owner(|_, current| Ok((self.stamp == current).then(work)))
+      .ok().flatten().ok_or_else(|| STALE.to_owned())
+  }
+
+  async fn wait<F: std::future::Future>(&self, work: F) -> Result<F::Output, String> {
+    self.with_current(|| ())?;
+    let result = work.await;
+    self.with_current(|| result)
+  }
+
+  async fn request<T>(&self, send: impl std::future::Future<Output = Result<T, String>>) -> Result<T, String> {
+    self.with_current(|| ())?;
+    let result = send.await;
+    // Штатный 401 сам переводит локальный профиль в гостя. Не теряем сигнал
+    // окну о завершении входа и не передаём его поверх следующей сессии.
+    self.reviews.with_runtime_owner(|key, current| {
+      let ended = key == Some("guest") && matches!(&result, Err(e) if crate::account::session_ended(e));
+      Ok(if self.stamp == current || ended { result } else { Err(STALE.to_owned()) })
+    }).map_err(|_| STALE.to_owned())?
+  }
+
+  pub(crate) fn check(&self) -> anyhow::Result<()> {
+    self.with_current(|| ()).map_err(anyhow::Error::msg)
+  }
+}
+
+/// При ручном подключении сессия обмена не требуется.
+pub(crate) fn commit<T>(session: Option<&Session<'_>>, write: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+  match session {
+    Some(session) => session.with_current(write).map_err(anyhow::Error::msg)?,
+    None => write(),
+  }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
@@ -152,32 +213,33 @@ fn drop_tried(steps: &mut Vec<Step>, remote: &BTreeMap<String, Fields>, failed: 
 }
 
 /// Войти и отключить здесь по шагам плана. → было ли что-то изменено.
-async fn apply_here(core: &Core, steps: &[Step], remote: &BTreeMap<String, Fields>, failed: &mut BTreeSet<String>) -> bool {
+async fn apply_here(
+  session: &Session<'_>, core: &Core, steps: &[Step], remote: &BTreeMap<String, Fields>, failed: &mut BTreeSet<String>,
+) -> Result<bool, String> {
   let mut changed = false;
   for step in steps {
     match step {
       Step::Apply(svc) => {
         let fields = &remote[svc];
-        match core.apply_creds(svc, fields).await {
+        match session.wait(core.apply_creds(svc, fields, session)).await? {
           Ok(()) => changed = true,
-          Err(e) => {
-            log::warn!("вход в {svc} с другого устройства не прошёл: {e}");
-            FAILED.lock().unwrap().insert(format!("{svc}:{}", hash(fields)));
+          Err(_) => {
+            log::warn!("вход в {svc} с другого устройства не прошёл");
+            session.with_current(|| FAILED.lock().unwrap().insert(format!("{svc}:{}", hash(fields))))?;
             failed.insert(svc.clone());
           }
         }
       }
-      Step::Forget(svc) => match core.disconnect(svc).await {
+      Step::Forget(svc) => match session.wait(core.disconnect_synced(svc, session)).await? {
         Ok(()) => changed = true,
-        Err(e) => log::warn!("отключить {svc} по другому устройству не вышло: {e}"),
+        Err(_) => log::warn!("отключить {svc} по другому устройству не вышло"),
       },
       _ => {}
     }
   }
-  changed
+  Ok(changed)
 }
 
-/// Один обмен. → true, если здесь что-то подключилось или отключилось (окну — `services-changed`).
 /// Вход SoundCloud с сервера (шаг починки 401 перед плашкой, IOS_COMPACT Э9): нет входа в Sonar, сети или там пусто — None.
 pub async fn soundcloud_from_server(core: &Core, db: &Mutex<Store>) -> anyhow::Result<Option<crate::providers::soundcloud::Creds>> {
   match crate::sync::access(db) {
@@ -185,40 +247,116 @@ pub async fn soundcloud_from_server(core: &Core, db: &Mutex<Store>) -> anyhow::R
     crate::sync::Access::Unreadable => anyhow::bail!("SoundCloud: проверка входа на сервере Sonar недоступна"),
     crate::sync::Access::Ready { .. } => {},
   }
-  let v = crate::account::call(core, db, reqwest::Method::GET, "services/credentials", None, true).await
-    .map_err(|_| anyhow::anyhow!("SoundCloud: проверка входа на сервере Sonar недоступна"))?;
+  let session = Session::matching(db).ok_or_else(|| anyhow::anyhow!("SoundCloud: ожидание подтверждения аккаунта"))?;
+  let v = session.request(crate::account::credential_request(core, db, reqwest::Method::GET, None, &session.stamp))
+    .await.map_err(|_| anyhow::anyhow!("SoundCloud: проверка входа на сервере Sonar недоступна"))?;
   let remote = parse_remote(&v);
   let Some(f) = remote.get("soundcloud") else { return Ok(None) };
   let Some(token) = f.get("oauth_token").filter(|t| !t.is_empty()).cloned() else { return Ok(None) };
   Ok(Some(crate::providers::soundcloud::Creds { client_id: f.get("client_id").cloned().unwrap_or_default(), oauth_token: Some(token) }))
 }
 
-
+/// Один обмен. → true, если здесь что-то подключилось или отключилось (окну — `services-changed`).
 pub async fn run(core: &Core, db: &Mutex<Store>) -> Result<bool, String> {
-  let _guard = RUNNING.lock().await;
-  let local_full = core.cred_snapshot().await;
+  let Some(session) = Session::matching(db) else { return Ok(false) };
+  let _guard = session.wait(RUNNING.lock()).await?;
+  let local_full = session.wait(core.cred_snapshot()).await?;
   let local: BTreeMap<String, Fields> = local_full.iter().map(|(k, (f, _))| (k.clone(), f.clone())).collect();
-  let remote = parse_remote(&crate::account::call(core, db, reqwest::Method::GET, "services/credentials", None, true).await?);
-  let old: Base = crate::secrets::load(BASE).unwrap_or_default();
+  let remote = parse_remote(&session.request(crate::account::credential_request(
+    core, db, reqwest::Method::GET, None, &session.stamp,
+  )).await?);
+  let old: Base = session.with_current(|| crate::secrets::load(BASE).unwrap_or_default())?;
   let mut steps = plan(&local, &remote, &old);
   let mut failed = BTreeSet::new();
-  drop_tried(&mut steps, &remote, &mut failed);
+  session.with_current(|| drop_tried(&mut steps, &remote, &mut failed))?;
 
   let body = push_body(&steps, &local_full);
   if !body.is_empty() {
-    crate::account::call(core, db, reqwest::Method::PUT, "services/credentials", Some(Value::Object(body)), true).await?;
+    session.request(crate::account::credential_request(
+      core, db, reqwest::Method::PUT, Some(Value::Object(body)), &session.stamp,
+    )).await?;
   }
-  let changed = apply_here(core, &steps, &remote, &mut failed).await;
-  // за время обмена могли выйти из аккаунта — тогда базу не пишем (её уже стёр `reset`)
-  if crate::sync::configured(db).is_some() {
-    let _ = crate::secrets::save(BASE, &next_base(&local, &remote, &old, &steps, &failed));
-  }
-  Ok(changed)
+  let changed = apply_here(&session, core, &steps, &remote, &mut failed).await?;
+  let next = next_base(&local, &remote, &old, &steps, &failed);
+  session.with_current(|| {
+    let _ = crate::secrets::save(BASE, &next);
+    changed
+  })
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::settings_profile_v2_scope::Owner;
+
+  fn account(id: &str) -> Owner {
+    Owner::Account { namespace: "https://example.invalid".into(), id: id.into() }
+  }
+
+  #[tokio::test]
+  async fn switching_while_waiting_for_turn_does_not_start_a_request() {
+    let reviews = Reviews::default();
+    reviews.change(account("a")).unwrap();
+    let session = Session::observe(&reviews).unwrap();
+    let gate = tokio::sync::Mutex::new(());
+    let held = gate.lock().await;
+    let (out, _) = tokio::join!(biased;
+      session.wait(gate.lock()),
+      async { reviews.change(account("b")).unwrap(); drop(held); }
+    );
+    assert!(out.is_err());
+    let mut sent = false;
+    assert!(session.request(async { sent = true; Ok(()) }).await.is_err());
+    assert!(!sent);
+  }
+
+  #[tokio::test]
+  async fn stale_get_or_put_cannot_reach_the_next_step_even_after_relogin() {
+    for switch_at in ["get", "put", "provider", "base", "none"] {
+      let reviews = Reviews::default();
+      reviews.change(account("a")).unwrap();
+      let session = Session::observe(&reviews).unwrap();
+      let rotate = |step| if step == switch_at {
+        reviews.change(account("b")).unwrap();
+        reviews.change(account("a")).unwrap();
+      };
+      let mut trace = vec![];
+      let result: Result<(), String> = async {
+        let value = session.request(async { trace.push("get"); rotate("get"); Ok(42) }).await?;
+        session.request(async { assert_eq!(value, 42); trace.push("put"); rotate("put"); Ok(()) }).await?;
+        session.wait(async {
+          trace.push("provider");
+          rotate("provider");
+          commit(Some(&session), || { trace.push("install"); Ok(()) })
+        }).await?.map_err(|e| e.to_string())?;
+        rotate("base");
+        session.with_current(|| trace.push("base"))
+      }.await;
+      let expected = match switch_at {
+        "get" => vec!["get"],
+        "put" => vec!["get", "put"],
+        "provider" => vec!["get", "put", "provider"],
+        "base" => vec!["get", "put", "provider", "install"],
+        _ => vec!["get", "put", "provider", "install", "base"],
+      };
+      assert_eq!(trace, expected);
+      assert_eq!(result.is_ok(), switch_at == "none");
+    }
+  }
+
+  #[tokio::test]
+  async fn signed_out_reaches_guest_but_not_a_later_login() {
+    for next in [Owner::Guest, account("b")] {
+      let reviews = Reviews::default();
+      reviews.change(account("a")).unwrap();
+      let session = Session::observe(&reviews).unwrap();
+      let result: Result<(), String> = session.request(async {
+        reviews.change(next.clone()).unwrap();
+        Err("signed_out".into())
+      }).await;
+      assert_eq!(result.unwrap_err(), if next == Owner::Guest { "signed_out" } else { STALE });
+    }
+  }
 
   fn f(pairs: &[(&str, &str)]) -> Fields {
     pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
@@ -45,8 +47,11 @@ import com.folzy.sonar.ui.components.SectionTitle
 import com.folzy.sonar.ui.components.TrackRow
 import com.folzy.sonar.ui.components.pressable
 import com.folzy.sonar.ui.theme.Ctl
+import com.folzy.sonar.ui.theme.LocalTypeGrid
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
+import com.folzy.sonar.ui.theme.TypeGrid
+import com.folzy.sonar.ui.theme.TypeGridShelf
 import com.folzy.sonar.ui.theme.TypeScale
 import kotlin.random.Random
 import kotlinx.coroutines.flow.Flow
@@ -69,6 +74,7 @@ fun OfflineHome(
     onOpenDownloaded: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val grid = LocalTypeGrid.current.enabled
     val downloaded by SonarApp.downloads.downloaded.collectAsState()
     val recent by SonarApp.history.recent.collectAsState()
     val liked by SonarApp.library.liked.collectAsState()
@@ -91,7 +97,7 @@ fun OfflineHome(
     ) {
         item(key = "header") {
             Column(Modifier.padding(horizontal = Sp.gutter).padding(top = Sp.s2), verticalArrangement = Arrangement.spacedBy(Sp.s1)) {
-                Text(t("Офлайн-режим"), style = TypeScale.display.style(), color = Theme.text)
+                Text(t("Офлайн-режим"), style = if (grid) TypeGrid.heading else TypeScale.display.style(), color = Theme.text)
                 Text(OfflineHomeLogic.subtitle(content.all.size), style = TypeScale.small.style(), color = Theme.textSecondary)
             }
         }
@@ -100,6 +106,7 @@ fun OfflineHome(
                 if (content.hasMix) {
                     ListenCapsule(
                         title = mixContext,
+                        wrapLabel = grid,
                         icon = R.drawable.ic_wave,
                         onClick = {
                             val mix = OfflineHomeLogic.mix(
@@ -142,9 +149,13 @@ fun OfflineHome(
         if (content.albums.isNotEmpty()) {
             item(key = "albums") { GroupRow(t("Альбомы"), content.albums, round = false, onOpen = { group = it }) }
         }
-        if (content.artists.isNotEmpty()) {
-            item(key = "artists") { GroupRow(t("Исполнители"), content.artists, round = true, onOpen = { group = it }) }
+        fun artists() {
+            if (content.artists.isNotEmpty()) {
+                item(key = "artists") { GroupRow(t("Исполнители"), content.artists, round = true, onOpen = { group = it }) }
+            }
         }
+        // Сначала обложки и песни. На узком экране вторую ленту обложек показываем после треков.
+        if (!grid) artists()
         content.shelves.forEach { shelf ->
             item(key = "shelf-${shelf.kind}") {
                 val open: (() -> Unit)? = when (shelf.kind) {
@@ -155,6 +166,7 @@ fun OfflineHome(
                 Shelf(shelf, playing, open) { index -> player.play(shelf.tracks, index, shelf.title) }
             }
         }
+        if (grid) artists()
     }
     group?.let { open ->
         OfflineGroupSheet(
@@ -172,7 +184,7 @@ private fun QuietButton(title: String, @DrawableRes icon: Int, onClick: () -> Un
     Row(
         Modifier
             .fillMaxWidth()
-            .height(Ctl.l)
+            .then(if (LocalTypeGrid.current.enabled) Modifier.heightIn(min = Ctl.l) else Modifier.height(Ctl.l))
             .pressable(scale = 0.97f, onClick = onClick)
             .background(Theme.raised, CircleShape),
         horizontalArrangement = Arrangement.Center,
@@ -186,25 +198,31 @@ private fun QuietButton(title: String, @DrawableRes icon: Int, onClick: () -> Un
 @Composable
 private fun GroupRow(title: String, groups: List<OfflineGroup>, round: Boolean, onOpen: (OfflineGroup) -> Unit) {
     Column {
-        SectionTitle(title, Modifier.padding(horizontal = Sp.gutter))
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = Sp.gutter),
-            horizontalArrangement = Arrangement.spacedBy(TileGap),
-        ) {
-            items(groups, key = { it.id }) { group -> GroupTile(group, round, onClick = { onOpen(group) }) }
+        if (LocalTypeGrid.current.enabled) {
+            Text(title, style = TypeGrid.section, color = Theme.text,
+                modifier = Modifier.padding(horizontal = Sp.gutter).padding(top = Sp.s4, bottom = Sp.s2))
+        } else SectionTitle(title, Modifier.padding(horizontal = Sp.gutter))
+        TypeGridShelf(TileSide, TileGap) { side, gap ->
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = Sp.gutter),
+                horizontalArrangement = Arrangement.spacedBy(gap),
+            ) {
+                items(groups, key = { it.id }) { group -> GroupTile(group, round, side, onClick = { onOpen(group) }) }
+            }
         }
     }
 }
 
 @Composable
-private fun GroupTile(group: OfflineGroup, round: Boolean, onClick: () -> Unit) {
-    Column(Modifier.width(TileSide).pressable(scale = 0.96f, onClick = onClick), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        CoverImage(group.cover, TileSide, if (round) TileSide / 2 else TileRadius, Modifier.padding(bottom = Sp.s2))
+private fun GroupTile(group: OfflineGroup, round: Boolean, side: Dp, onClick: () -> Unit) {
+    val grid = LocalTypeGrid.current.enabled
+    Column(Modifier.width(side).pressable(scale = 0.96f, onClick = onClick), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        CoverImage(group.cover, side, if (round) side / 2 else TileRadius, Modifier.padding(bottom = if (grid) Sp.s1 else Sp.s2))
         Text(
             group.title,
-            style = TypeScale.body.style(FontWeight.Medium),
+            style = TypeScale.body.style(if (grid) FontWeight.Bold else FontWeight.Medium),
             color = Theme.text,
-            maxLines = 1,
+            maxLines = if (grid) 2 else 1,
             overflow = TextOverflow.Ellipsis,
         )
         Text(
@@ -220,19 +238,26 @@ private fun GroupTile(group: OfflineGroup, round: Boolean, onClick: () -> Unit) 
 @Composable
 private fun Shelf(shelf: OfflineShelf, playing: String?, onOpen: (() -> Unit)?, onPlay: (Int) -> Unit) {
     Column(Modifier.padding(horizontal = Sp.gutter)) {
-        val title = Modifier.fillMaxWidth().padding(top = Sp.s5, bottom = Sp.s2)
+        val grid = LocalTypeGrid.current.enabled
+        val title = Modifier.fillMaxWidth()
+            .then(if (onOpen != null) Modifier.pressable(onClick = onOpen) else Modifier)
+            .padding(top = if (grid) Sp.s4 else Sp.s5, bottom = Sp.s2)
         Row(
-            if (onOpen != null) title.pressable(onClick = onOpen) else title,
+            title,
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Sp.s2),
         ) {
-            Text(shelf.title, style = TypeScale.sub.style(FontWeight.SemiBold), color = Theme.text, maxLines = 1)
+            Text(
+                shelf.title, style = if (grid) TypeGrid.section else TypeScale.sub.style(FontWeight.SemiBold),
+                color = Theme.text, maxLines = if (grid) 2 else 1,
+                modifier = Modifier.weight(1f, fill = false), overflow = TextOverflow.Ellipsis,
+            )
             if (onOpen != null) {
                 Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null, tint = Theme.textSecondary, modifier = Modifier.size(ChevronSide))
             }
         }
         shelf.preview.forEachIndexed { index, track: Track ->
-            TrackRow(track = track, playing = track.ref == playing, onClick = { onPlay(index) })
+            TrackRow(track = track, dense = grid, playing = track.ref == playing, onClick = { onPlay(index) })
         }
     }
 }

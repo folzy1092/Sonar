@@ -164,6 +164,21 @@ final class AccountStore {
 
     var apiBaseURL: URL? { Self.baseURL(settings: settings, plistURL: plistURL) }
 
+    /// Отличает и повторный вход с тем же id. В отметке нет данных авторизации.
+    struct SessionStamp: Equatable, Sendable {
+        let epoch: Int
+        let serverRevision: UInt64
+        let base: URL?
+        let enabled: Bool
+    }
+
+    @ObservationIgnored private var loginLink: (id: UUID, stamp: SessionStamp)?
+    @ObservationIgnored private var registration: UUID?
+
+    var sessionStamp: SessionStamp {
+        SessionStamp(epoch: buildAccessSessionEpoch, serverRevision: settings.serverRevision, base: apiBaseURL, enabled: enabled())
+    }
+
     // MARK: вход
 
     /// Спросить сервер, жив ли он: ворота входа встают только тогда (при запуске, на возврате в приложение, после офлайна).
@@ -214,11 +229,16 @@ final class AccountStore {
             throw APIError(status: 400, code: "invalid", message: problem)
         }
         // метка «создан здесь» — до запроса: иначе поток первого запуска выберет шаг раньше, чем придёт ответ
+        let attempt = UUID()
+        registration = attempt
         OnboardingStore.shared.markCreatedHere()
         do {
             try await entering { api in try await api.register(login: login, password: password, device: deviceDescriptor) }
         } catch {
-            OnboardingStore.shared.unmarkCreatedHere()
+            if registration == attempt {
+                registration = nil
+                OnboardingStore.shared.unmarkCreatedHere()
+            }
             throw error
         }
     }
@@ -227,7 +247,8 @@ final class AccountStore {
     private func entering(_ work: (AccountAPI) async throws -> AuthResult) async throws {
         do {
             let client = try api()
-            signedIn(try await work(client), at: client.client.base)
+            let result = try await guarded(endOnRefusal: false) { try await work(client) }
+            signedIn(result, at: client.client.base)
         } catch let error as APIError where error.isBanned {
             banned = BanInfo(error)
             throw APIError(status: error.status, code: error.code, message: t("Учётная запись заблокирована"),
@@ -237,19 +258,35 @@ final class AccountStore {
 
     /// Быстрая ссылка для входа этого устройства: показать её (бот / QR), потом `waitForLink`.
     func createLoginLink() async throws -> AuthLink {
-        try await api().createLink(device: deviceDescriptor)
+        let attempt = UUID()
+        loginLink = (attempt, sessionStamp)
+        var link = try await guarded(endOnRefusal: false) { try await api().createLink(device: deviceDescriptor) }
+        guard loginLink?.id == attempt else { throw CancellationError() }
+        link.localAttempt = attempt
+        return link
     }
 
     /// Ждать, пока ссылку подтвердят в боте или на другом устройстве. Вернёт итог: `approved` — уже вошли.
     func waitForLink(_ link: AuthLink, now: @escaping () -> Date = Date.init) async throws -> AuthLinkPoll.Status {
+        let stamp = sessionStamp
+        func current() -> Bool {
+            guard !Task.isCancelled, stamp == sessionStamp else { return false }
+            guard let attempt = link.localAttempt else { return false }
+            return loginLink?.id == attempt && loginLink?.stamp == stamp
+        }
+        if Int64(now().timeIntervalSince1970 * 1000) > link.expiresAt { return .expired }
+        guard current() else { throw CancellationError() }
         let api = try api()
-        while !Task.isCancelled {
+        while current() {
             if Int64(now().timeIntervalSince1970 * 1000) > link.expiresAt { return .expired }
             // Мобильная сеть теряет ответы: таймаут одного опроса не конец ожидания — пробуем снова, пока не истечёт ссылка
-            guard let poll = try await lenient({ try await api.pollLink(link.code) }) else {
+            guard let poll = try await lenient({
+                try await guarded(endOnRefusal: false) { try await api.pollLink(link.code) }
+            }) else {
                 try await Task.sleep(for: pollInterval)
                 continue
             }
+            guard current() else { throw CancellationError() }
             switch poll.status {
             case .pending:
                 try await Task.sleep(for: pollInterval)
@@ -277,13 +314,18 @@ final class AccountStore {
 
     func logout() async {
         // сервер мог быть недоступен — локально выходим всё равно
+        let stamp = sessionStamp
         try? await api().logout()
-        signedOut()
+        if stamp == sessionStamp { signedOut() }
     }
 
     private func signedIn(_ result: AuthResult, at base: URL) {
         importModel.accountChanged() // новый вход, даже под тем же id
         if user?.id != result.user.id { discardDiagnostics() }
+        devices = []
+        pendingApproval = nil
+        loginLink = nil
+        registration = nil
         vault.save(result)
         buildAccessSessionEpoch &+= 1
         bindSmartPlaylistScope(base: base, userID: result.user.id)
@@ -305,6 +347,8 @@ final class AccountStore {
     func signedOut() {
         importModel.accountChanged()
         discardDiagnostics()
+        loginLink = nil
+        registration = nil
         vault.clear()
         buildAccessSessionEpoch &+= 1
         smartPlaylistScopeKey = nil
@@ -314,6 +358,7 @@ final class AccountStore {
         firstSync = nil
         OnboardingStore.shared.reset()
         devices = []
+        pendingApproval = nil
         GroupsCache.clear()
         DMStore.shared.disconnect()
         ListShareLive.shared.clear()
@@ -343,10 +388,17 @@ final class AccountStore {
     }
 
     /// 401 / 403 `account_banned` — сессии больше нет.
-    private func guarded<T: Sendable>(_ work: () async throws -> T) async throws -> T {
+    private func guarded<T: Sendable>(endOnRefusal: Bool = true, _ work: () async throws -> T) async throws -> T {
+        try Task.checkCancellation()
+        let stamp = sessionStamp
         do {
-            return try await work()
-        } catch let error as APIError where error.endsSession {
+            let result = try await work()
+            guard stamp == sessionStamp, !Task.isCancelled else { throw CancellationError() }
+            return result
+        } catch where stamp != sessionStamp || Task.isCancelled {
+            // Ни данные, ни отказ прежней сессии не относятся к новому входу.
+            throw CancellationError()
+        } catch let error as APIError where endOnRefusal && error.endsSession {
             sessionEnded(error)
             throw error
         }
@@ -412,14 +464,16 @@ final class AccountStore {
     /// Привязать Telegram: ссылка в бота (открыть), затем ждать подтверждения. true — привязан.
     func linkTelegram(open: @MainActor (URL) -> Void) async throws -> Bool {
         let api = try api()
+        let stamp = sessionStamp
         let start = try await guarded { try await api.startTelegramLink() }
         if let url = URL(string: start.link) { open(url) }
-        while !Task.isCancelled {
+        while !Task.isCancelled && stamp == sessionStamp {
             if Int64(Date().timeIntervalSince1970 * 1000) > start.expiresAt { return false }
             guard let poll = try await lenient({ try await guarded { try await api.telegramPoll(start.requestId) } }) else {
                 try await Task.sleep(for: pollInterval)
                 continue
             }
+            guard !Task.isCancelled, stamp == sessionStamp else { throw CancellationError() }
             switch poll.status {
             case .pending: try await Task.sleep(for: pollInterval)
             case .approved:

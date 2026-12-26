@@ -329,30 +329,29 @@ final class AutoplayTests: XCTestCase {
 
     func testSeeds() {
         let queue = [track("a"), track("b"), track("x"), track("y")]
-        XCTAssertEqual(Autoplay.seeds(queue, auto: ["x", "y"], random: { 0.99 }).map(\.ref), ["y", "b"])
-        XCTAssertEqual(Autoplay.seeds([track("a")], auto: []).map(\.ref), ["a"])
-        XCTAssertTrue(Autoplay.seeds([], auto: []).isEmpty)
+        XCTAssertEqual(Autoplay.seeds(queue, order: [0, 1, 2, 3], automatic: [2, 3], random: { 0.99 }).map(\.ref), ["y", "b"])
+        XCTAssertEqual(Autoplay.seeds([track("a")], order: [0], automatic: []).map(\.ref), ["a"])
+        XCTAssertTrue(Autoplay.seeds([], order: [], automatic: []).isEmpty)
+        let manual = queue + [track("x")]
+        XCTAssertEqual(Autoplay.seeds(manual, order: [0, 4, 2, 3], automatic: [2, 3], random: { 0.99 }).map(\.ref), ["y", "x"])
     }
 
     func testAutoStartSplitsOwnQueueFromSimilar() {
-        let upcoming = ["a", "b", "x", "y"].map { track($0) }
-        XCTAssertEqual(Autoplay.autoStart(upcoming, auto: ["x", "y"]), 2)
-        // похожих нет — вся очередь своя
-        XCTAssertEqual(Autoplay.autoStart(upcoming, auto: []), 4)
-        // очередь целиком из похожих — своей части нет
-        XCTAssertEqual(Autoplay.autoStart(upcoming, auto: ["a", "b", "x", "y"]), 0)
-        XCTAssertEqual(Autoplay.autoStart([], auto: ["x"]), 0)
+        let upcoming = [0, 1, 2, 3, 4].dropFirst()
+        XCTAssertEqual(QueueAutoplay.tailStart(upcoming, automatic: [3, 4]), 2)
+        XCTAssertEqual(QueueAutoplay.tailStart(upcoming, automatic: []), 4)
+        XCTAssertEqual(QueueAutoplay.tailStart(upcoming, automatic: [1, 2, 3, 4]), 0)
+        XCTAssertEqual(QueueAutoplay.tailStart([], automatic: [3]), 0)
+        // После перемешивания ручная запись не попадает под заголовок похожих.
+        XCTAssertEqual(QueueAutoplay.tailStart(upcoming, automatic: [1, 2, 4]), 3)
     }
 
     func testPlayedBoundaryMarksWhereSimilarStarted() {
-        let played = ["a", "b", "x", "y"].map { track($0) }
-        XCTAssertEqual(Autoplay.playedBoundary(played, auto: ["x", "y"]), 2)
-        // пока играет своя очередь — черты нет
-        XCTAssertNil(Autoplay.playedBoundary(played, auto: []))
-        // сыгранное целиком из похожих — отделять не от чего
-        XCTAssertNil(Autoplay.playedBoundary(played, auto: ["a", "b", "x", "y"]))
-        // первый похожий — текущий (последний в списке)
-        XCTAssertEqual(Autoplay.playedBoundary(played, auto: ["y"]), 3)
+        let played: ArraySlice<Int> = [0, 1, 2, 3]
+        XCTAssertEqual(QueueAutoplay.playedBoundary(played, automatic: [2, 3]), 2)
+        XCTAssertNil(QueueAutoplay.playedBoundary(played, automatic: []))
+        XCTAssertNil(QueueAutoplay.playedBoundary(played, automatic: [0, 1, 2, 3]))
+        XCTAssertEqual(QueueAutoplay.playedBoundary(played, automatic: [3]), 3)
     }
 }
 

@@ -43,4 +43,13 @@ export default {
   'Лимит для Любимых': 'Limit dla Ulubionych',
   'Сколько места на диске могут занять скачанные треки': 'Ile miejsca na dysku mogą zająć pobrane utwory',
   'Лимитную сеть Sonar на ПК не различает, качает по любой, в том числе через точку доступа телефона': 'Na PC Sonar nie odróżnia sieci z limitem danych, pobiera przez każdą, także przez hotspot telefonu',
+  'Временный кэш': 'Pamięć tymczasowa',
+  'Подготовлено для сведения': 'Przygotowano do miksowania',
+  'Только онлайн': 'Tylko online',
+  'Освободится до {size}': 'Zwolnisz do {size}',
+  'Освобождено {size}': 'Zwolniono {size}',
+  'Все файлы сейчас используются': 'Wszystkie pliki są teraz w użyciu',
+  'Выбрать плейлисты': 'Wybierz playlisty',
+  'Не хватает обложек: {covers}. Текстов: {lyrics}': 'Brakujące okładki: {covers}. Brakujące teksty: {lyrics}',
+  'Оценка загрузки': 'Szacowany rozmiar pobierania',
 } satisfies Record<string, string>

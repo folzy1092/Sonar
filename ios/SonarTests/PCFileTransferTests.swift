@@ -59,6 +59,37 @@ final class PCFileTransferTests: XCTestCase {
 
     private let mp3 = Data("ID3 это mp3 с ПК".utf8)
 
+    func testRepairsMissingOrTruncatedDownloadAfterIndexLoaded() async throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = makeStore(dir)
+        let tracks = [makeTrack("ym:1", "A"), makeTrack("sc:2", "B"), makeTrack("yt:3", "C")]
+        let transfer = PCFileTransfer(store: store, parts: dir.appendingPathComponent("parts"))
+        transfer.isOffline = { false }
+        let seed = FakePC()
+        for track in tracks { seed.add(track, mp3) }
+        await transfer.run(source: seed)
+        let missing = try XCTUnwrap(store.localURL(tracks[0].ref))
+        let truncated = try XCTUnwrap(store.localURL(tracks[1].ref))
+        try FileManager.default.removeItem(at: missing)
+        try mp3.prefix(2).write(to: truncated)
+
+        let pc = FakePC()
+        for track in tracks { pc.add(track, mp3) }
+        await transfer.run(source: pc)
+        XCTAssertNil(transfer.lastError)
+        XCTAssertEqual(transfer.lastCount, 2)
+        XCTAssertEqual(Set(pc.asked.map(\.ref)), ["ym:1", "sc:2"])
+        let reopened = makeStore(dir)
+        for state in [store, reopened] {
+            XCTAssertEqual(state.downloaded.count, 3)
+            for track in tracks {
+                let url = try XCTUnwrap(state.localURL(track.ref))
+                XCTAssertEqual(try Data(contentsOf: url), mp3)
+            }
+        }
+    }
+
     func testCopiesMissingFilesInPages() async throws {
         let dir = tempDirectory()
         let store = makeStore(dir)

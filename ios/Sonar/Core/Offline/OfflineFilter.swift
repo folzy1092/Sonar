@@ -73,16 +73,3 @@ enum OfflineSuggest {
         return (true, true)
     }
 }
-
-/// Поиск в офлайне (§6): только среди того, что есть на телефоне, по названию, артисту и альбому —
-/// каждое слово запроса должно найтись. Порядок — как в списке (скачанное сверху).
-enum OfflineSearch {
-    static func match(_ list: [Track], query: String) -> [Track] {
-        let words = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
-        guard !words.isEmpty else { return [] }
-        return list.filter { track in
-            let text = [track.title, track.artist, track.album?.title ?? ""].joined(separator: " ").lowercased()
-            return words.allSatisfy { text.contains($0) }
-        }
-    }
-}

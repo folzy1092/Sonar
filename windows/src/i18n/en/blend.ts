@@ -64,6 +64,12 @@ export default {
   'Отладочная панель': 'Debug panel',
   'Карточка у плеера: анализ треков, план перехода и его фазы. Только для Dev':
     'A card by the player: track analysis, the transition plan and its phases. Dev only',
+  'Трек уже участвует в переходе.': 'This track is already in the transition.',
+  'Закончить сет': 'End set',
+  '«Следующим» ставит твой трек первым. Дальше снова выбирает Sonar.': 'Use “Play next” to pick a track. Sonar takes over after it plays.',
+  'Для сета выключи перемешивание.': 'Turn off shuffle to start a set.',
+  'Sonar подберёт следующий трек из очереди. Текущий доиграет.': 'Sonar picks the next track from your queue. The current track keeps playing.',
+  'Запусти плейлист хотя бы с двумя доступными треками.': 'Start a playlist with at least two playable tracks.',
   'Свести в сет': 'Blend into a set',
   'Сет: {name}': 'Set: {name}',
   'остальное по ходу': 'the rest as we go',

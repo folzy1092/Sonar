@@ -80,6 +80,9 @@ function compatibleTargets(a: number): { interval: number; minorB: boolean; scor
   return out
 }
 
+// Круг не зависит от пары и скорости. Один раз для всех кандидатов в точку стыка.
+const targets = Array.from({ length: 24 }, (_, key) => compatibleTargets(key))
+
 /** Ближайший к 0 представитель x по модулю 12: −6…+6. */
 const nearest = (x: number) => mod(x + 6, 12) - 6
 
@@ -90,7 +93,7 @@ export function keyMatch(a: number | null, b: number | null, opts: KeyMatchOpts)
   // где сейчас тоника B относительно тоники A, с дробью от скоростей
   const actual = mod(b, 12) + (opts.driftB ?? 0) - (mod(a, 12) + (opts.driftA ?? 0))
   let best: KeyMatch = { score: 0, shift: 0, clash: true }
-  for (const t of compatibleTargets(a)) {
+  for (const t of targets[a] ?? compatibleTargets(a)) {
     if (t.minorB !== minorB) continue
     const need = nearest(t.interval - actual)
     const inTune = Math.abs(need) <= IN_TUNE

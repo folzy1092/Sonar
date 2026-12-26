@@ -6,17 +6,22 @@ import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.providers.MusicCore
 import com.folzy.sonar.core.providers.ServiceErrorText
 import com.folzy.sonar.core.search.Autocomplete
+import com.folzy.sonar.core.search.SearchMatch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 
 // Контроллер поиска — порт `search(immediately:)` из `SearchView.swift`: набор текста ждёт 350 мс, Enter, подсказка,
 // чип и смена сервиса ищут сразу; новый запрос отменяет прошлый. Живёт выше экрана (RootScreen), чтобы результаты
@@ -47,61 +52,81 @@ class SearchController(
     private val store: SearchStore,
     status: StateFlow<MusicCore.Status>,
     private val debounceMs: Long = DEBOUNCE_MS,
+    private val offline: StateFlow<Boolean> = MutableStateFlow(false),
+    private val local: suspend (String) -> List<Track> = { emptyList() },
+    /** Не держим блокировку аккаунта над запросом. Под ней только публикация и нажатия. */
+    private val withOwner: (() -> Unit) -> Unit = { it() },
 ) {
-    private val mutable = MutableStateFlow(SearchState(history = store.history))
+    private val mutable = MutableStateFlow(
+        SearchState(history = store.history, offline = offline.value, kind = if (offline.value) SearchKind.Tracks else SearchKind.All),
+    )
     val state: StateFlow<SearchState> = mutable.asStateFlow()
 
     private var job: Job? = null
+    private var revision = 0L
     private var currentStatus: MusicCore.Status = status.value
 
     init {
         applyStatus(status.value, search = false)
         scope.launch { status.collect { applyStatus(it, search = true) } }
+        scope.launch { offline.collect { applyMode(it) } }
     }
 
-    /** Список кандидатов подсказки: пока только история запросов (Любимых и недавнего на Android ещё нет). */
-    fun suggestion(typed: String): Autocomplete.Suggestion? =
-        Autocomplete.suggest(Autocomplete.candidates(emptyList(), mutable.value.history, emptyList()), typed)
+    /** Кандидаты только из истории текущего профиля. Замена — по явному нажатию. */
+    fun suggestion(typed: String): Autocomplete.Suggestion? {
+        var history: List<String>? = null
+        withOwner { if (!offline.value && !mutable.value.offline) history = mutable.value.history }
+        return Autocomplete.suggest(Autocomplete.candidates(emptyList(), history ?: return null, emptyList()), typed)
+    }
 
-    fun setQuery(text: String, immediately: Boolean = false) {
-        if (text == mutable.value.query) return
+    fun setQuery(text: String, immediately: Boolean = false) = withOwner {
+        if (offline.value != mutable.value.offline || text == mutable.value.query) return@withOwner
         mutable.update { it.copy(query = text) }
         search(immediately)
     }
 
     /** Enter в поле: запомнить запрос и искать сразу. */
-    fun submit() {
+    fun submit() = withOwner {
+        if (offline.value != mutable.value.offline) return@withOwner
         remember(mutable.value.query)
         search(immediately = true)
     }
 
     /** Принять подсказку: в поле кандидат целиком, искать сразу. */
-    fun accept(suggestion: Autocomplete.Suggestion) {
-        mutable.update { it.copy(query = suggestion.full) }
+    fun accept(chip: Autocomplete.Suggestion) = withOwner {
+        if (chip != suggestion(mutable.value.query)) return@withOwner
+        mutable.update { it.copy(query = chip.full) }
         search(immediately = true)
     }
 
-    fun setKind(kind: SearchKind) {
-        if (kind == mutable.value.kind) return
+    fun setKind(kind: SearchKind) = withOwner {
+        if (offline.value || mutable.value.offline || kind == mutable.value.kind) return@withOwner
         mutable.update { it.copy(kind = kind) }
         search(immediately = true)
     }
 
     /** Кнопка сервиса: следующий подключённый по кругу. */
-    fun cycleService() {
+    fun cycleService() = withOwner {
+        if (offline.value || mutable.value.offline) return@withOwner
         val next = SearchSources.next(mutable.value.service, currentStatus)
         chooseService(next)
     }
 
     /** Открыли результат (исполнитель, альбом) или нажали на трек — запрос стоит запомнить. */
-    fun remember(text: String) {
+    fun openResult(shown: SearchState, action: () -> Unit) = withOwner {
+        if (shown.offline != offline.value || shown !== mutable.value || shown.body != SearchBody.Results) return@withOwner
+        saveHistory(SearchHistory.remember(shown.history, shown.query))
+        action()
+    }
+
+    fun remember(text: String) = withOwner {
         val list = SearchHistory.remember(mutable.value.history, text)
         saveHistory(list)
     }
 
-    fun forget(item: String) = saveHistory(SearchHistory.forget(mutable.value.history, item))
+    fun forget(item: String) = withOwner { saveHistory(SearchHistory.forget(mutable.value.history, item)) }
 
-    fun clearHistory() = saveHistory(emptyList())
+    fun clearHistory() = withOwner { saveHistory(emptyList()) }
 
     // region Внутри
 
@@ -118,16 +143,30 @@ class SearchController(
         search(immediately = true)
     }
 
-    private fun applyStatus(status: MusicCore.Status, search: Boolean) {
+    private fun applyStatus(status: MusicCore.Status, search: Boolean) = withOwner {
         currentStatus = status
         val picked = SearchSources.pick(store.source, status)
         val was = mutable.value
         val changed = picked != was.service
         mutable.update { it.copy(available = SearchSources.available(status), service = picked) }
-        if (changed && search) search(immediately = true)
+        if (changed && search && !was.offline && !offline.value) search(immediately = true)
+    }
+
+    private fun applyMode(localOnly: Boolean) = withOwner {
+        if (mutable.value.offline == localOnly || offline.value != localOnly) return@withOwner
+        // По возвращении в сеть поисковая строка, введённая локально, не уходит сервису.
+        mutable.update {
+            it.copy(
+                offline = localOnly, query = if (localOnly) it.query else "",
+                kind = if (localOnly) SearchKind.Tracks else SearchKind.All,
+                tracks = emptyList(), more = SearchResults(), error = null, loading = false,
+            )
+        }
+        search(immediately = true)
     }
 
     private fun search(immediately: Boolean) {
+        val request = ++revision
         job?.cancel()
         val s = mutable.value
         val text = s.query.trim()
@@ -137,21 +176,43 @@ class SearchController(
         }
         val service = s.service
         val wantsMore = s.kind != SearchKind.Tracks
+        mutable.update { it.copy(tracks = emptyList(), more = SearchResults(), loading = true, error = null) }
         job = scope.launch {
-            if (!immediately) delay(debounceMs)
-            mutable.update { it.copy(loading = true, error = null) }
+            if (!immediately) delay(debounceMs) else yield()
+            fun current() = revision == request && s.offline == offline.value
+            var active = false
+            withOwner { active = current() }
+            if (!active) return@launch
             try {
-                val (list, rest) = coroutineScope {
-                    val found = async { backend.tracks(text, service) }
-                    val extra = async { if (wantsMore) moreOrNull(text, service) else null }
-                    found.await() to extra.await()
+                val (list, rest) = if (s.offline) {
+                    local(text) to SearchResults()
+                } else coroutineScope {
+                    // Запускаем после проверки владельца в этом же обороте главного потока.
+                    val found = async(start = CoroutineStart.UNDISPATCHED) { backend.tracks(text, service) }
+                    val extra = async(start = CoroutineStart.UNDISPATCHED) { if (wantsMore) moreOrNull(text, service) else null }
+                    val rows = found.await()
+                    ensureActive()
+                    val match = SearchMatch(text)
+                    match.tracks(rows, local = false) to extra.await().ordered(match)
                 }
-                mutable.update { it.copy(tracks = list.distinctBy { t -> t.ref }, more = rest.orEmpty(), loading = false, error = null) }
+                ensureActive()
+                withOwner {
+                    if (!current()) return@withOwner
+                    mutable.update { it.copy(tracks = list, more = rest, loading = false, error = null) }
+                }
             } catch (cancelled: CancellationException) {
+                // Сам источник может остановить активную операцию без смены текста.
+                if (isActive) withOwner {
+                    if (current()) mutable.update { it.copy(loading = false) }
+                }
                 throw cancelled
             } catch (error: Exception) {
-                val message = ServiceErrorText.text(error, service, ServiceErrorText.Subject.List)
-                mutable.update { it.copy(tracks = emptyList(), more = SearchResults(), loading = false, error = message) }
+                ensureActive()
+                withOwner {
+                    if (!current()) return@withOwner
+                    val message = ServiceErrorText.text(error, service, ServiceErrorText.Subject.List)
+                    mutable.update { it.copy(tracks = emptyList(), more = SearchResults(), loading = false, error = message) }
+                }
             }
         }
     }
@@ -165,8 +226,11 @@ class SearchController(
         null
     }
 
-    private fun SearchResults?.orEmpty(): SearchResults =
-        this?.copy(artists = artists.distinctBy { it.ref }, albums = albums.distinctBy { it.ref }) ?: SearchResults()
+    private fun SearchResults?.ordered(match: SearchMatch): SearchResults = this?.copy(
+        artists = match.order(artists) { listOf(it.name) }.distinctBy { it.ref },
+        albums = match.order(albums) { listOf(it.title, it.artist) }.distinctBy { it.ref },
+        playlists = match.order(playlists) { listOf(it.title, it.owner) }.distinctBy { it.ref },
+    ) ?: SearchResults()
 
     // endregion
 

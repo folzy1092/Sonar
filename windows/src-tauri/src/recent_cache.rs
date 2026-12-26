@@ -157,10 +157,36 @@ mod tests {
     assert!(track_cache::pin("sc:2"));
     assert!(track_cache::is_pinned("sc:2"));
     assert!(track_cache::lookup("sc:2").is_some_and(|h| h.0.starts_with(&pinned)), "теперь в скачанном");
+    // Только этот тест задаёт PINNED. Проверяем передачу готового файла до реального /file.
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(offline_alias_range());
     let _ = fs::remove_dir_all(&pinned);
 
     clear();
     assert_eq!(usage_bytes(), 0);
     let _ = fs::remove_dir_all(&dir);
   }
+
+  async fn offline_alias_range() {
+    use crate::commands::{Db, cached_stream};
+    use crate::store::{Store, TrackAlias, now_ms};
+    use crate::services::fallback::AliasWrite;
+    let mut store = Store::memory().unwrap();
+    store.apply_track_alias_writes(&[AliasWrite::Put(TrackAlias {
+      source_ref: "ym:105".into(), service: "sc".into(), alias_ref: Some("sc:2".into()), found_at: now_ms(),
+    })]).unwrap();
+    store.offline_put("sc:2", "sc_2.audio", "audio/mpeg", 3, crate::store::OFFLINE_KIND_PINNED).unwrap();
+    assert!(store.offline_refs().unwrap().contains(&"ym:105".to_string()));
+    let db = Db(std::sync::Mutex::new(store));
+    let core = std::sync::Arc::new(crate::services::Core::new_empty_for_tests());
+    let port = crate::stream::start(core).await.unwrap();
+    let url = |r: &str, offline| cached_stream(&db, port, r, offline)
+      .map(|stream| serde_json::to_value(stream).unwrap()["url"].as_str().unwrap().to_owned());
+    assert!(url("ym:105", false).is_none());
+    let alias = url("ym:105", true).unwrap();
+    assert_eq!(alias, url("sc:2", true).unwrap());
+    let response = reqwest::Client::new().get(alias).header("Range", "bytes=1-2").send().await.unwrap();
+    assert_eq!(response.status(), 206);
+    assert_eq!(response.bytes().await.unwrap().as_ref(), b"bc");
+  }
+
 }

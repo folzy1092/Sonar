@@ -77,16 +77,22 @@ export class PartyOrder {
   #peak = 0
   #last: number | null = null
 
-  constructor(refs: readonly string[], rnd: () => number = Math.random) {
+  constructor(refs: readonly string[], rnd: () => number = Math.random, current?: string) {
     const all = [...new Set(refs)]
     this.#rnd = rnd
-    this.first = all[Math.floor(rnd() * Math.min(PARTY_START_FROM, all.length))] ?? ''
+    this.first = current !== undefined && all.includes(current) ? current : all[Math.floor(rnd() * Math.min(PARTY_START_FROM, all.length))] ?? ''
     this.#rest = all.filter((r) => r !== this.first)
     this.refill(() => false)
   }
 
   get pool(): readonly string[] {
     return this.#pool
+  }
+
+  /** Очередь остаётся источником истины и после удаления, и после ручного выбора. */
+  retain(remaining: ReadonlySet<string>) {
+    this.#pool = this.#pool.filter(id => remaining.has(id))
+    this.#rest = this.#rest.filter(id => remaining.has(id))
   }
 
   /** Все сыграны. */

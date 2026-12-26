@@ -15,7 +15,9 @@ object QueueDrop {
     /** Индексы в `QueueModel.items` треков «Далее» (строго после текущего), которые надо убрать. */
     fun <T> upcomingIndices(queue: QueueModel<T>, hit: (T) -> Boolean): Set<Int> {
         if (queue.pos !in queue.order.indices) return emptySet()
-        return queue.order.drop(queue.pos + 1).filterTo(HashSet()) { index -> queue.items.getOrNull(index)?.let(hit) == true }
+        return queue.order.drop(queue.pos + 1).filterTo(HashSet()) { index ->
+            index !in queue.origins.manual && queue.items.getOrNull(index)?.let(hit) == true
+        }
     }
 }
 
@@ -23,15 +25,5 @@ object QueueDrop {
  * Убрать из «Далее» треки, для которых [hit]; текущий и сыгранные остаются. Треки уходят и из [QueueModel.items] — иначе
  * перемешивание вернуло бы их (как в `truncated`). Нечего убирать — та же очередь.
  */
-fun <T> QueueModel<T>.droppingUpcoming(hit: (T) -> Boolean): QueueModel<T> {
-    val gone = QueueDrop.upcomingIndices(this, hit)
-    if (gone.isEmpty()) return this
-    val remap = HashMap<Int, Int>()
-    val kept = ArrayList<T>(items.size - gone.size)
-    items.forEachIndexed { index, item ->
-        if (index in gone) return@forEachIndexed
-        remap[index] = kept.size
-        kept.add(item)
-    }
-    return copy(items = kept, order = order.filter { it !in gone }.map { remap.getValue(it) }, pos = pos)
-}
+fun <T> QueueModel<T>.droppingUpcoming(hit: (T) -> Boolean): QueueModel<T> =
+    withoutUpcoming(QueueDrop.upcomingIndices(this, hit))

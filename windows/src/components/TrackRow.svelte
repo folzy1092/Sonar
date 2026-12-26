@@ -24,8 +24,11 @@
   import { offline } from '../lib/offline.svelte'
   import { downloads } from '../lib/downloads.svelte'
 
+  import type { QueueEntry } from '../player/queue-view'
+
   interface Props {
     track: Track
+    searchKey?: string
     index?: number
     /** list — поиск и списки (колонка альбома); queue — очередь плеера (компактно); top — популярное артиста;
      *  album — внутри альбома (pc/album.png): номер, без обложки, длительность в капсуле; ❤ есть (решение 2026-12-08). */
@@ -35,9 +38,9 @@
     /** Строка своего плейлиста — в меню появится «Убрать из плейлиста». */
     playlistId?: string
     itemId?: string
-    /** В очереди у двух копий одного трека разные действия. */
-    queueId?: number
-    removable?: boolean
+    /** Строка «Далее» в очереди плеера (номер в upNext) — в меню «Убрать из очереди». */
+    queueAt?: number
+    queueEntry?: QueueEntry
     /** Совместный плейлист: кто добавил трек — маленький аватар перед ❤. */
     addedBy?: PlaylistMember | null
     /** Пояснение вместо колонки альбома (подборки: почему трек здесь). */
@@ -54,12 +57,14 @@
     onplay: () => void
   }
 
-  let { track, index, variant = 'list', addedAt, playlistId, itemId, queueId, removable, addedBy, note, selecting = false, selected = false, onselect, stat, statTitle, onplay }: Props = $props()
-  const isCurrent = $derived(queueId === undefined ? player.current?.ref === track.ref : player.entryIds[player.order[player.pos]] === queueId)
+  let { track, searchKey, index, variant = 'list', addedAt, playlistId, itemId, queueAt, queueEntry, addedBy, note, selecting = false, selected = false, onselect, stat, statTitle, onplay }: Props = $props()
+  const isCurrent = $derived(queueEntry ? player.entryIds[player.order[player.pos]] === queueEntry.id : player.current?.ref === track.ref)
+  const origin = $derived(queueEntry?.manual ? t('Добавлено вручную') : queueEntry?.auto ? t('Похожее') :
+    queueEntry && player.manualIndices.size && player.context !== 'wave' ? t('Из списка') : '')
   /** Текущий трек Spotify играет из другого сервиса — подпись «играет с SoundCloud» (пока источник не найден — пусто). */
   const playsFrom = $derived(isCurrent ? playsFromLabel(track.ref, player.via, player.source) : null)
   const liked = $derived(library.isLiked(track.ref))
-  const target = $derived({ track, addedAt, playlistId, itemId, upcomingId: removable ? queueId : undefined })
+  const target = $derived({ track, addedAt, playlistId, itemId, queueAt, queueId: queueEntry?.id })
   /** Файл с этого компьютера пропал — серая строка «Файл не найден» и «Найти в сервисах». */
   const missing = $derived(isMissingLocal(track))
   /** Скачивание (`docs/OFFLINE.md` §8.2): в очереди, качается, скачано или не скачалось. */
@@ -109,7 +114,10 @@
   class:selecting
   class:selected={selecting && selected}
   role="button"
+  data-search-key={searchKey}
+  aria-keyshortcuts={searchKey ? 'Shift+Enter Shift+F10' : undefined}
   tabindex="0"
+  aria-current={queueEntry && isCurrent ? 'true' : undefined}
   aria-pressed={selecting ? selected : undefined}
   onclick={activate}
   onkeydown={onKey}
@@ -138,7 +146,8 @@
   {/if}
   <span class="meta">
     <span class="title">{track.title.trim() ? track.title : t('Неизвестный трек')}{#if track.explicit}<span class="e" title={t('Нецензурная лексика')}>E</span>{/if}</span>
-    <span class="artist">
+    <span class="artist" title={origin || undefined}>
+      {#if origin}<span class="plays-from">{origin} · </span>{/if}
       {#each track.artists as a, i (a.ref + i)}{#if i},&nbsp;{/if}<span
           class="link"
           role="link"
@@ -311,7 +320,8 @@
     :global(.track-table) .row.list { grid-template-columns: var(--leading) [meta] minmax(0, 1fr); }
     :global(.track-table) .list .end { grid-column: 1 / -1; grid-row: 3; }
   }
-  .row.selected {
+  .row.selected,
+  .row[data-search-key]:focus {
     background: var(--hover);
   }
   .row.selecting:hover .hover-play {
@@ -463,6 +473,8 @@
   }
   .row:hover .like,
   .row:hover .dots,
+  .row[data-search-key]:focus .like,
+  .row[data-search-key]:focus .dots,
   .row:focus-visible .like,
   .row:focus-visible .dots,
   .row:has(:focus-visible) .like,

@@ -224,7 +224,7 @@ class PlayerController internal constructor(
     fun rateBlend(score: Int) = PlaybackService.commands.blendRate(score)
 
     /** «Свести в сет» из очереди плеера / «Закончить сет». */
-    fun startBlendParty(list: List<Track>, name: String) = PlaybackService.commands.blendStartParty(list, name)
+    fun startBlendParty(shown: PlaybackState, name: String) = PlaybackService.commands.blendStartParty(shown, name)
 
     fun endBlendParty() = PlaybackService.commands.blendEndParty()
 
@@ -413,6 +413,18 @@ class PlayerController internal constructor(
 
         /** Последний открытый плеер окна: через него комната поднимает сервис (`ServiceRoomPlayer.ensureService`). */
         private var active: PlayerController? = null
+
+        /** Запуск из листов сета и конвертации, где контроллер окна не передаётся напрямую. */
+        internal fun playFromSheet(
+            tracks: List<Track>, index: Int, context: String,
+            connect: () -> Unit = ::ensureService,
+            submit: (List<Track>, Int, String) -> Unit = PlaybackCommands::play,
+        ) {
+            if (index !in tracks.indices) return
+            // Первой командой может быть запуск уже найденных треков. Без связи с сервисом очередь останется ждать.
+            connect()
+            submit(tracks, index, context)
+        }
 
         /** Поднять сервис плеера, если открыто окно (только с главного потока). Окна нет — комната подождёт. */
         fun ensureService() {

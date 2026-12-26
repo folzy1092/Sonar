@@ -138,10 +138,21 @@ class PartyOrder(refs: List<String>, private val rnd: () -> Double = { Math.rand
         return best.first
     }
 
-    /** Трек заиграл: убрать из пула и сдвинуть дугу. energy — null, если анализа нет. */
-    fun commit(ref: String, energy: Double?, elapsedMs: Double) {
+    /** Явное удаление исключает и ещё не выбранный трек. Дуга меняется только при начале игры. */
+    fun exclude(ref: String) {
         pool = pool.filter { it != ref }
         rest = rest.filter { it != ref }
+    }
+
+    /** При отключении сети сразу отсекаем весь недоступный хвост, без сотен доборов по восемь. */
+    fun retain(available: (String) -> Boolean) {
+        pool = pool.filter(available)
+        rest = rest.filter(available)
+    }
+
+    /** Трек заиграл: убрать из пула и сдвинуть дугу. energy — null, если анализа нет. */
+    fun commit(ref: String, energy: Double?, elapsedMs: Double) {
+        exclude(ref)
         val hold = elapsedMs >= BlendParty.WARMUP_MS
         if (energy == null) {
             if (hold) sinceDip += 1

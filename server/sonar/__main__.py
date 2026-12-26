@@ -32,6 +32,7 @@ from .bot.support import Support
 from .bot.ui import Shower
 from .db import connect, now_ms
 from .logs import LogGroup
+from .report_fields import error_kind
 from .pay_notify import PayLog
 from .releases import Releases
 from .status import Status
@@ -124,8 +125,8 @@ async def alarm_digest_loop(box: AlarmBox, logs: LogGroup, every_s: float = DIGE
             text = box.drain(now_ms())
             if text:
                 await logs.admin_alarm(text)
-        except Exception:  # noqa: BLE001
-            log.exception("сводка попыток входа в админку")
+        except Exception as e:  # noqa: BLE001
+            log.error("сводка попыток входа в админку: %s", error_kind(e))
 
 
 PRUNE_EVERY_S = 3600      # чистка файлов обращений и кодов журнала — раз в час (и при старте)
@@ -163,18 +164,18 @@ async def _serve(app, host, settings, updater: Updater, pause_s: float = HTTP_PA
         except SystemExit as e:                  # порт ещё занят (uvicorn выходит так)
             if updater.api_restart and tries < API_BIND_TRIES:   # перезапуск из бота: порт освобождается не сразу
                 tries += 1
-                log.warning("HTTP: порт занят при перезапуске, попытка %d (SystemExit %s)", tries, e.code)
+                log.warning("HTTP: порт занят при перезапуске, попытка %d (SystemExit %s)", tries, e.code if type(e.code) is int else "-")
                 await asyncio.sleep(1)
                 continue
             updater.api_restart = False
-            log.error("HTTP: остановился, порт занят или uvicorn не стартовал (SystemExit %s)", e.code)
+            log.error("HTTP: остановился, порт занят или uvicorn не стартовал (SystemExit %s)", e.code if type(e.code) is int else "-")
             crashed = True
         except asyncio.CancelledError:           # остановка процесса (в том числе перед execv по /update)
             log.info("HTTP: остановка вместе с процессом")
             raise
         except Exception as e:  # noqa: BLE001
             updater.api_restart = False
-            log.exception("HTTP: uvicorn упал: %s: %s", type(e).__name__, e)
+            log.error("HTTP: uvicorn упал: %s", error_kind(e))
             crashed = True
         finally:
             if watcher:
@@ -232,8 +233,8 @@ async def bans_loop(con, every_s: int = 60) -> None:
         try:
             for uid in bans.expire(con):
                 log.info("срок бана вышел: %s", uid)
-        except Exception:  # noqa: BLE001
-            log.exception("снятие просроченных банов")
+        except Exception as e:  # noqa: BLE001
+            log.error("снятие просроченных банов: %s", error_kind(e))
         await asyncio.sleep(every_s)
 
 
@@ -245,8 +246,8 @@ async def prune_loop(con, every_s: float = PRUNE_EVERY_S) -> None:
             launch_stats.compact(con)
             if files or codes or summaries:
                 log.info("чистка: файлов обращений %s, кодов журнала %s, сводок обучения %s", files, codes, summaries)
-        except Exception:  # noqa: BLE001 — сбой чистки не должен ронять цикл
-            log.exception("плановая чистка файлов обращений, кодов журнала и сводок обучения")
+        except Exception as e:  # noqa: BLE001 — сбой чистки не должен ронять цикл
+            log.error("плановая чистка файлов обращений, кодов журнала и сводок обучения: %s", error_kind(e))
         await asyncio.sleep(every_s)
 
 
@@ -334,7 +335,7 @@ async def main() -> Updater:
     async def on_error(event):
         upd = event.update
         who = (upd.message or upd.callback_query or upd.edited_message)
-        log.exception("ошибка в обработчике", exc_info=event.exception)
+        log.error("ошибка в обработчике: %s", error_kind(event.exception))
         await logs.error("Ошибка в боте", event.exception, getattr(who, "from_user", None))
         return True
     await bot.set_my_commands([BotCommand(command="start", description="Главное меню"),

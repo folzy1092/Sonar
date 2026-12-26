@@ -14,10 +14,12 @@
   import Tile from '../components/Tile.svelte'
   import { compact, tracksText } from '../lib/format'
   import { openRef } from '../app/router.svelte'
-  import { search } from '../app/search.svelte'
+  import { search, SEARCH_TABS } from '../app/search.svelte'
+  import { searchResults } from '../lib/search-navigation'
+  import { onImportScopeChange, importScopeEpoch } from '../lib/import-scope'
   import { router } from '../app/router.svelte'
   import { settingsPanel } from './settings-section.svelte'
-  import { api, errorText, looksLikeLink, rawError, type SearchItems, type Track } from '../lib/api'
+  import { api, errorText, onLocalFilesChanged, looksLikeLink, rawError, type SearchItems, type Track } from '../lib/api'
   import SearchLink from './SearchLink.svelte'
   import { listShareCode } from '../lib/list-share'
   import { player } from '../player/player.svelte'
@@ -27,25 +29,25 @@
   import { t, tn } from '../lib/i18n.svelte'
   import { byId, serviceOf } from '../lib/services'
   import SonarSelect from '../components/SonarSelect.svelte'
-  import { recordingGroups, searchOrder, upgradeCandidates } from '../lib/unified-search'
+  import { orderMore, recordingGroups, searchOrder, upgradeCandidates } from '../lib/unified-search'
   import { account } from '../lib/account.svelte'
   import { paged, requests, appendUnique, readPage, emptyItems, withTimeout, type SearchRequest } from '../lib/search-pages'
   import { offline } from '../lib/offline.svelte'
-  import { searchOffline } from '../lib/offline-core'
+  import { matcher, orderMatches, trackFields } from '../lib/search-match'
+  import { searchOfflineAsync, uniqueByRef } from '../lib/offline-core'
 
   /** Сколько файлов с компьютера показать в поиске. */
   const LOCAL_LIMIT = 20
   /** Сколько треков показать в офлайн-поиске (docs/OFFLINE.md §8.3). */
   const OFFLINE_LIMIT = 100
-  const tabs = ['Все', 'Треки', 'Артисты', 'Альбомы', 'Плейлисты'] as const
-  let tab = $state<(typeof tabs)[number]>('Все')
+  const tab = $derived(search.tab)
   const artistLookup = $derived(search.query === search.artistQuery)
   $effect(() => {
-    if (artistLookup) tab = 'Артисты'
-    else if (search.artistQuery !== null) search.artistQuery = null
+    if (!artistLookup && search.artistQuery !== null) search.artistQuery = null
   })
   /** Какая вкладка на деле: в офлайне вкладок нет — только треки целиком. */
-  const view = $derived(offline.on ? 'Треки' : tab)
+  const localOnly = $derived(search.localOnly)
+  const view = $derived(localOnly ? 'Треки' : tab)
   const sourceName = $derived(search.source === 'all' ? t('подключённых сервисах') : t(byId(search.source)?.nameIn ?? 'Яндекс Музыке'))
 
   const categories = { Треки: 'tracks', Артисты: 'artists', Альбомы: 'albums', Плейлисты: 'playlists' } as const
@@ -53,7 +55,7 @@
   let more = $state.raw<SearchItems>(emptyItems())
   let picks = $state.raw<string[]>([])
   const priority = $derived(searchOrder(settings.get('search.preferred'), settings.get('audio.fallback_order')))
-  const groups = $derived(search.source === 'all' && !offline.on
+  const groups = $derived(search.source === 'all' && !localOnly
     ? recordingGroups(more.tracks, priority) : more.tracks.map(track => [track]))
   const results = $derived(groups.map(group => group.find(track => picks.includes(track.ref)) ?? group[0]))
 
@@ -68,7 +70,35 @@
   const labels = { tracks: 'Треки', artists: 'Артисты', albums: 'Альбомы', playlists: 'Плейлисты' }
   const empty = $derived(!results.length && !localHits.length && !more.artists.length && !more.albums.length && !more.playlists.length)
   let loading = $state(false)
+  const score = $derived(matcher(search.query))
+  const exactArtist = $derived(!!more.artists[0] && score([more.artists[0].name]) === 0)
+  const tracksFirst = $derived(!!results[0] && !!localHits[0] &&
+    score(trackFields(results[0])) < score(trackFields(localHits[0])))
+  // Локальная команда отдаёт первые совпадения по исполнителю. Остальные
+  // могут оказаться точнее, в том числе для одной буквы и длинных названий.
+  // Один снимок на экран. При пересканировании или смене сессии старые файлы не используем.
+  let files: Promise<Track[]> | null = null
+  const position = $derived(search.position(localOnly))
+  // После очистки поля даже тот же текст задаёт новый поиск, без старой прокрутки.
+  $effect(() => { void position })
+  const navigation = $derived({ place: position, tracks: [...localHits, ...results], extra: more })
   let seq = 0
+  $effect(() => onLocalFilesChanged(() => { files = null }))
+  $effect(() => onImportScopeChange(() => {
+    ++seq
+    files = null
+    openedListCode = null
+    saved = null
+    departure = null
+    more = emptyItems()
+    localHits = []
+    jobs = []
+    picks = []
+    loading = false
+    error = null
+  }))
+
+  let error = $state<string | null>(null)
   let departure: { artist: string; top: number } | null = null
 
   function openArtist(artist: SearchItems['artists'][number]) {
@@ -92,7 +122,7 @@
   /** Вставили ссылку — вместо поиска карточка того, что за ней (SearchLink). */
   // в офлайне ссылку не открыть — ищем её текст среди своего, как обычный запрос
   // ссылка Sonar на плейлист / альбом — сразу на его страницу (один раз на код: «Назад» сюда не уводит снова)
-  const listCode = $derived(artistLookup ? null : listShareCode(search.query))
+  const listCode = $derived(artistLookup || localOnly ? null : listShareCode(search.query))
   $effect(() => {
     if (!listCode) {
       openedListCode = null
@@ -102,14 +132,17 @@
     openedListCode = listCode
     router.go('shared', listCode)
   })
-  const link = $derived(!artistLookup && !offline.on && !listCode && looksLikeLink(search.query) ? search.query.trim() : null)
+  const link = $derived(!artistLookup && !localOnly && !listCode && looksLikeLink(search.query) ? search.query.trim() : null)
 
-  const identity = $derived(JSON.stringify([search.query.trim(), search.source, account.sessionGeneration, offline.on, artistLookup]))
+  const identity = $derived(JSON.stringify([search.query.trim(), search.source, account.sessionGeneration, importScopeEpoch(), localOnly, artistLookup]))
   $effect(() => {
     const key = identity
     const q = search.query.trim()
     const src = search.source
-    const off = offline.on
+    const off = localOnly
+    const scope = settings.verifiedProfileStamp()
+    error = null
+    departure = null
     const my = ++seq
     const cached = saved?.key === key ? saved : null
     saved = null
@@ -125,7 +158,7 @@
       more = cached.items
       jobs = cached.jobs
       localHits = cached.local
-      tab = cached.tab as typeof tabs[number]
+      search.tab = cached.tab as typeof SEARCH_TABS[number]
       void tick().then(() => {
         if (!current() || !scroller) return
         scroller.scrollTop = cached.top
@@ -140,13 +173,16 @@
       if (!current() || cached) return
       if (off) {
         try {
-          const hits = searchOffline(await offline.pool(), q, OFFLINE_LIMIT)
-          if (current()) more = { ...emptyItems(), tracks: hits }
-        } catch { /* локальная база пока недоступна */ }
-        if (current()) loading = false
+          const hits = await searchOfflineAsync(await offline.pool({ variants: true }), q, OFFLINE_LIMIT, current)
+          if (hits && current()) more = { ...emptyItems(), tracks: hits }
+        } catch (e) {
+          if (current()) error = errorText(e)
+        } finally {
+          if (current()) loading = false
+        }
         return
       }
-      void api.localSearch(q, LOCAL_LIMIT).then(hits => { if (current()) localHits = hits }).catch(() => {})
+      void searchFiles(q, my)
       const order = src === 'all' ? searchOrder(settings.get('search.preferred'), settings.get('audio.fallback_order')) : [src]
       jobs = requests(order)
       await Promise.all(jobs.map(job => fetchPage(job)))
@@ -156,14 +192,14 @@
       if (src !== 'all' || !preferred || !jobs.some(job => job.src === preferred && job.kind === 'tracks' && !job.error)) return
       const candidates = upgradeCandidates(results, preferred)
       if (!candidates.length) return
-      const twins = await api.preferredTwins(candidates, preferred).catch(() => null)
+      const twins = await api.preferredTwins(candidates, preferred, scope).catch(() => null)
       if (!current() || !twins) return
       const exact = candidates.flatMap(row => {
         const twin = twins[row.ref]
         return twin && recordingGroups([row, twin], order).length === 1 ? [twin] : []
       })
       if (exact.length) more = { ...more, tracks: appendUnique(more.tracks, exact) }
-    }, 350)
+    }, off ? 160 : 350)
     return () => {
       ++seq
       clearTimeout(timer)
@@ -174,10 +210,28 @@
     }
   })
 
+  async function searchFiles(q: string, my: number) {
+    const direct = await api.localSearch(q, LOCAL_LIMIT).catch(() => [])
+    if (my !== seq) return
+    localHits = uniqueByRef(orderMatches(direct, q, trackFields))
+    const rank = matcher(q)
+    if (localHits.length >= LOCAL_LIMIT && localHits.every(t => rank(trackFields(t)) === 0)) return
+    const current = files ??= api.localTracks()
+    try {
+      const pool = await current
+      const active = () => my === seq && files === current
+      if (!active()) return
+      const hits = await searchOfflineAsync([...direct, ...pool], q, LOCAL_LIMIT, active)
+      if (hits && active()) localHits = hits
+    } catch {
+      if (files === current) files = null
+    }
+  }
+
   async function fetchPage(job: SearchRequest) {
-    if (job.busy || job.cursor === null || offline.on || !jobs.includes(job)) return
+    if (job.busy || job.cursor === null || localOnly || !jobs.includes(job)) return
     const key = identity, my = seq, q = search.query.trim()
-    const current = () => key === identity && my === seq && !offline.on
+    const current = () => key === identity && my === seq && !localOnly
     const { kind, src, cursor } = job
     job.busy = true
     job.error = ''
@@ -193,23 +247,23 @@
         cursorAfter = page.nextCursor
         incoming = page.items
       } else if (kind === 'tracks') {
-        incoming = { ...emptyItems(), tracks: await withTimeout(api.search(q, src)) }
+        incoming = { ...emptyItems(), tracks: await withTimeout(api.search(q, src, 30, settings.verifiedProfileStamp())) }
       } else {
         incoming = { ...emptyItems(), ...await withTimeout(api.searchMore(q, src)) }
       }
       if (!current()) return
       job.cursor = cursorAfter
-      const artists = appendUnique(more.artists, incoming.artists)
-      if (!more.artists.length) {
-        const exact = q.toLowerCase()
-        artists.sort((a, b) => Number(b.name.toLowerCase() === exact) - Number(a.name.toLowerCase() === exact))
-      }
-      more = {
-        tracks: appendUnique(more.tracks, incoming.tracks),
-        artists,
+      // Сначала выбираем лучшее совпадение для каждого ref. Версии
+      // разных сервисов остаются доступными через выбор источника.
+      const tracks = incoming.tracks.length
+        ? uniqueByRef(orderMatches([...more.tracks, ...incoming.tracks], q, trackFields))
+        : more.tracks
+      const extra = orderMore({
+        artists: appendUnique(more.artists, incoming.artists),
         albums: appendUnique(more.albums, incoming.albums),
         playlists: appendUnique(more.playlists, incoming.playlists),
-      }
+      }, q)
+      more = { tracks, ...extra }
       if (!historyTimer && cursor === 0 && !empty)
         historyTimer = setTimeout(() => { if (current()) searchHistory.add({ kind: 'query', query: q }) }, 1200)
     } catch (e) {
@@ -242,19 +296,24 @@
 
 {#snippet localBlock(short: boolean)}
   {#if localHits.length}
-    <h2>{t('На этом компьютере')} {#if short && localHits.length > 3}<button class="more" onclick={() => (tab = 'Треки')}>{t('Показать все')}</button>{/if}</h2>
+    <h2>{t('На этом компьютере')} {#if short && localHits.length > 3}<button class="more" onclick={() => (search.tab = 'Треки')}>{t('Показать все')}</button>{/if}</h2>
     <div class="list">
       {#each short ? localHits.slice(0, 3) : localHits as lt, i (lt.ref)}
-        <TrackRow track={lt} onplay={() => playLocal(i)} />
+        <TrackRow searchKey={'track:' + lt.ref} track={lt} onplay={() => playLocal(i)} />
       {/each}
     </div>
   {/if}
 {/snippet}
 
-{#if !link && !offline.on}
+{#if localOnly && !offline.on}
+  <div class="chips reconnect">
+    <span>{t('Доступно офлайн')}</span>
+    <button class="chip" onclick={() => search.submit()}>{t('Найти в сервисах')}</button>
+  </div>
+{:else if !link && !localOnly}
   <div class="chips" bind:this={chips} use:indicator={{ key: tab, kind: 'pill' }}>
-    {#each tabs as tb (tb)}
-      <button class="chip" class:on={tab === tb} onclick={() => (tab = tb)}>{t(tb)}</button>
+    {#each SEARCH_TABS as tb (tb)}
+      <button class="chip" class:on={tab === tb} onclick={() => (search.tab = tb)}>{t(tb)}</button>
     {/each}
   </div>
 {/if}
@@ -270,14 +329,16 @@
 
 {#if link}
   <SearchLink url={link} />
-{:else if offline.on && (!search.query.trim() || (!loading && !results.length))}
+{:else if localOnly && !error && (!search.query.trim() || (!loading && !results.length))}
   <EmptyState
     icon="wifiOff"
     title={search.query.trim() ? t('Ничего не нашлось') : t('Офлайн-режим')}
-    text={t('В офлайне ищем только среди скачанного и локального.')}
+    text={offline.on ? t('В офлайне ищем только среди скачанного и локального.') : t('Доступно офлайн')}
   />
 {:else if !search.query.trim()}
   <EmptyState icon="search" title={t('Что включить?')} text={t('Ищи треки в SoundCloud и Яндекс Музыке — или вставь ссылку на трек, альбом или плейлист.')} />
+{:else if error}
+  <EmptyState icon="wifiOff" title={t('Не получилось')} text={error} />
 {:else if loading && empty}
   <div class="skeleton" aria-label={t('Ищу…')}>
     {#each { length: 6 } as _, i (i)}<div class="sk"></div>{/each}
@@ -286,14 +347,18 @@
   <EmptyState icon="search" title={t('Ничего не нашлось')} text={t('По запросу «{query}» в {source} пусто.', { query: search.query.trim(), source: sourceName })} />
 {:else}
   {@const all = view === 'Все'}
-  {#key view}<div class="tab-in">
-  {#if all || view === 'Треки'}{@render localBlock(all)}{/if}
+  {#key view}<div class="tab-in" use:searchResults={navigation}>
+  {#if all && exactArtist}
+    <h2>{t('Артисты')}</h2>
+    {@render rowOrGrid(all, artistsTiles)}
+  {/if}
+  {#if (all || view === 'Треки') && !tracksFirst}{@render localBlock(all)}{/if}
   {#if (all || view === 'Треки') && results.length}
-    <h2>{t('Треки')} {#if all && (results.length > 5 || next.some(job => job.kind === 'tracks' && job.cursor !== 0))}<button class="more" onclick={() => (tab = 'Треки')}>{t('Показать все')}</button>{/if}</h2>
+    <h2>{t('Треки')} {#if all && (results.length > 5 || next.some(job => job.kind === 'tracks' && job.cursor !== 0))}<button class="more" onclick={() => (search.tab = 'Треки')}>{t('Показать все')}</button>{/if}</h2>
     <div class="list">
       {#each all ? results.slice(0, 5) : results as track, i (groups[i][0].ref)}
         {@const group = groups[i]}
-        <TrackRow {track} index={i} onplay={() => playTrack(i)} />
+        <TrackRow searchKey={'track:' + track.ref} {track} index={i} onplay={() => playTrack(i)} />
         {#if group.length > 1}
           <div class="variants">
             <SonarSelect label={group.length + ' ' + tn(group.length, ['источник', 'источника', 'источников'])}
@@ -304,22 +369,23 @@
       {/each}
     </div>
   {/if}
-  {#if (all || view === 'Артисты') && more.artists.length}
-    <h2>{t('Артисты')} {#if all}<button class="more" onclick={() => (tab = 'Артисты')}>{t('Показать все')}</button>{/if}</h2>
+  {#if (all || view === 'Треки') && tracksFirst}{@render localBlock(all)}{/if}
+  {#if ((all && !exactArtist) || view === 'Артисты') && more.artists.length}
+    <h2>{t('Артисты')} {#if all}<button class="more" onclick={() => (search.tab = 'Артисты')}>{t('Показать все')}</button>{/if}</h2>
     {@render rowOrGrid(all, artistsTiles)}
   {/if}
   {#if (all || view === 'Альбомы') && more.albums.length}
-    <h2>{t('Альбомы')} {#if all}<button class="more" onclick={() => (tab = 'Альбомы')}>{t('Показать все')}</button>{/if}</h2>
+    <h2>{t('Альбомы')} {#if all}<button class="more" onclick={() => (search.tab = 'Альбомы')}>{t('Показать все')}</button>{/if}</h2>
     {@render rowOrGrid(all, albumsTiles)}
   {/if}
   {#if (all || view === 'Плейлисты') && more.playlists.length}
-    <h2>{t('Плейлисты')} {#if all}<button class="more" onclick={() => (tab = 'Плейлисты')}>{t('Показать все')}</button>{/if}</h2>
+    <h2>{t('Плейлисты')} {#if all}<button class="more" onclick={() => (search.tab = 'Плейлисты')}>{t('Показать все')}</button>{/if}</h2>
     {@render rowOrGrid(all, playlistsTiles)}
   {/if}
   {#if !all && !failed.length && !next.length && !loading && ((view === 'Треки' && !results.length && !localHits.length) || (view === 'Артисты' && !more.artists.length) || (view === 'Альбомы' && !more.albums.length) || (view === 'Плейлисты' && !more.playlists.length))}
     <EmptyState icon="search" title={t('Ничего не нашлось')} text={t('{what} по запросу «{query}» не нашлись.', { what: t(view), query: search.query.trim() })} />
   {/if}
-  {#if !offline.on && next.length && (!all || empty || next.some(job => job.kind !== 'more' && !more[job.kind].length))}
+  {#if !localOnly && next.length && (!all || empty || next.some(job => job.kind !== 'more' && !more[job.kind].length))}
     <div class="degraded" use:nearEnd>
       {#each next as job (job.src + job.kind)}
         {#if job.kind !== 'more' && (!all || !more[job.kind].length) && (job.cursor !== 0 || !loading)}
@@ -329,7 +395,7 @@
         {/if}
       {/each}
     </div>
-  {:else if !all && !offline.on && !loading && !failed.length && kind && more[kind].length}
+  {:else if !all && !localOnly && !loading && !failed.length && kind && more[kind].length}
     <p class="degraded" role="status">{t('Больше результатов нет')}</p>
   {/if}
   </div>{/key}
@@ -345,8 +411,9 @@
 {/snippet}
 
 {#snippet artistsTiles()}
-  {#each (view === 'Все' ? more.artists.slice(0, 6) : more.artists) as a (a.ref)}
+  {#each more.artists as a (a.ref)}
     <Tile
+      searchKey={'artist:' + a.ref}
       title={a.name}
       subtitle={a.followers != null ? t('{n} подп.', { n: compact(a.followers) }) : undefined}
       image={a.avatar_url}
@@ -360,13 +427,13 @@
 
 {#snippet albumsTiles()}
   {#each (view === 'Все' ? more.albums.slice(0, 6) : more.albums) as a (a.ref)}
-    <Tile title={a.title} subtitle={a.artist} meta={a.year ? String(a.year) : undefined} image={a.cover_url} icon="disc" onclick={() => (searchHistory.add({ kind: 'album', query: search.query, ref: a.ref, title: a.title, subtitle: a.artist, cover_url: a.cover_url }), openRef(a.ref))} />
+    <Tile searchKey={'album:' + a.ref} title={a.title} subtitle={a.artist} meta={a.year ? String(a.year) : undefined} image={a.cover_url} icon="disc" onclick={() => (searchHistory.add({ kind: 'album', query: search.query, ref: a.ref, title: a.title, subtitle: a.artist, cover_url: a.cover_url }), openRef(a.ref))} />
   {/each}
 {/snippet}
 
 {#snippet playlistsTiles()}
   {#each (view === 'Все' ? more.playlists.slice(0, 6) : more.playlists) as p (p.ref)}
-    <Tile title={p.title} subtitle={p.owner} meta={p.track_count ? tracksText(p.track_count) : undefined} image={p.cover_url} onclick={() => (searchHistory.add({ kind: 'playlist', query: search.query, ref: p.ref, title: p.title, subtitle: p.owner, cover_url: p.cover_url }), openRef(p.ref))} />
+    <Tile searchKey={'playlist:' + p.ref} title={p.title} subtitle={p.owner} meta={p.track_count ? tracksText(p.track_count) : undefined} image={p.cover_url} onclick={() => (searchHistory.add({ kind: 'playlist', query: search.query, ref: p.ref, title: p.title, subtitle: p.owner, cover_url: p.cover_url }), openRef(p.ref))} />
   {/each}
 {/snippet}
 
@@ -374,6 +441,11 @@
   .chips {
     display: flex;
     gap: 8px;
+  }
+  .reconnect {
+    align-items: center;
+    flex-wrap: wrap;
+    color: var(--text-2);
   }
   .chip {
     height: 34px;

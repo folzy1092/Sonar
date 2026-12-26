@@ -3,7 +3,7 @@ import Observation
 
 // «Свести в сет» (docs/BLEND.md §9): из очереди — по одному треку вперёд, следующий выбирается по плану
 // перехода и дуге энергии (`PartyOrder`). Порт `party.svelte.ts`. В очереди движка — только играющий и следующий,
-// остальное ждёт в пуле. Сет идёт, пока контекст движка — его название; сменили очередь — он кончился.
+// остальное ждёт в пуле. Очереди с одинаковым названием различаются по поколению движка.
 
 @MainActor
 @Observable
@@ -20,8 +20,11 @@ final class BlendPartyStore {
     @ObservationIgnored private var order: PartyOrder?
     @ObservationIgnored private var tracks: [String: Track] = [:]
     @ObservationIgnored private var played: Set<String> = []
-    /// Следующий, которого поставил сам сет (чужой — пользователь выбрал сам, не трогаем).
-    @ObservationIgnored private var queued: String?
+    /// Владение автоматическим местом определяется индексом в tracks, а не самим ref.
+    private var queue: Int?
+    private var owner: ListeningSession?
+    @ObservationIgnored private var queued: (index: Int, ref: String)?
+    @ObservationIgnored private var pausedForRoom = false
     @ObservationIgnored private var elapsedMs = 0.0
     @ObservationIgnored private var last: (ref: String, posMs: Double)?
     @ObservationIgnored private var scores: [String: Double] = [:]
@@ -30,13 +33,17 @@ final class BlendPartyStore {
     private var engine: PlaybackEngine { .shared }
     private var hub: BlendAnalysisHub { .shared }
 
-    var isActive: Bool { title != nil && engine.contextTitle == title }
+    var isActive: Bool {
+        title != nil && !engine.inRoom && owner == .current && engine.contextTitle == title &&
+            engine.roomQueueGeneration == queue
+    }
 
     /// Трек пула — для анализа (его нет в очереди движка).
-    func track(_ ref: String) -> Track? { tracks[ref] }
+    func track(_ ref: String) -> Track? { isActive ? tracks[ref] : nil }
 
     /// list — текущая очередь, name — её название.
     func start(_ list: [Track], name: String) {
+        guard !engine.inRoom, !engine.playbackBlocked, !RemoteControl.shared.isActive else { return }
         let offline = OfflineMode.shared
         let usable = list.filter { $0.available && (!offline.isOn || offline.isAvailable($0.ref)) }
         guard !usable.isEmpty else { return }
@@ -45,14 +52,21 @@ final class BlendPartyStore {
         end()
         let title = t("Сет: {name}", ["name": name])
         self.order = order
+        owner = .current
+        queue = engine.roomQueueGeneration + 1
         self.title = title
         tracks = Dictionary(usable.map { ($0.ref, $0) }, uniquingKeysWith: { a, _ in a })
         engine.play([first], at: 0, context: title)
+        guard isActive else { return end() }
         hub.party(order.pool)
     }
 
     func end() {
+        if !tracks.isEmpty { hub.endParty(Set(tracks.keys)) }
         title = nil
+        queue = nil
+        owner = nil
+        pausedForRoom = false
         order = nil
         tracks = [:]
         played = []
@@ -63,32 +77,77 @@ final class BlendPartyStore {
         scoresFor = nil
     }
 
+    func enteringRoom() {
+        pausedForRoom = isActive
+    }
+
+    func returnedFromRoom() {
+        guard pausedForRoom else { return }
+        pausedForRoom = false
+        guard owner == .current, engine.contextTitle == title, engine.current != nil else { return end() }
+        queue = engine.roomQueueGeneration
+        // При офлайн-восстановлении индексы могли измениться. Не присваивать себе
+        // чужую строку. Единственная автокопия не имеет ручного дубля в очереди.
+        if let ref = queued?.ref {
+            let index = engine.order.dropFirst(engine.pos + 1).first { engine.tracks[$0].ref == ref }
+            queued = index.map { ($0, ref) }
+        }
+    }
+
+    /// Ручной выбор B передаёт пользователю только наше место. Все уже ручные повторы остаются.
+    func automaticOffset(for ref: String) -> Int? {
+        guard isActive, let queued, queued.ref == ref, engine.order.indices.contains(engine.pos),
+              let at = engine.order[(engine.pos + 1)...].firstIndex(of: queued.index),
+              engine.tracks[queued.index].ref == ref else { return nil }
+        return at - engine.pos - 1
+    }
+
+    func picked(_ index: Int) {
+        guard isActive, queued?.index == index else { return }
+        queued = nil
+    }
+
+    func removed(_ index: Int) {
+        guard isActive, engine.tracks.indices.contains(index), let order else { return }
+        picked(index)
+        let ref = engine.tracks[index].ref
+        guard tracks[ref] != nil else { return }
+        order.exclude(ref)
+        hub.endParty([ref])
+        hub.party(order.refill { self.hub.state($0) == .failed })
+    }
+
     /// Тик плеера: отметить играющий и, если надо, поставить следующим лучший из пула.
     func step() {
         guard title != nil else { return }
+        guard owner == .current else { return end() }
+        guard !engine.inRoom else { return }
         guard isActive, let order else { return end() }
-        guard let current = engine.current else { return }
+        guard !RemoteControl.shared.isActive, let current = engine.current else { return }
+        picked(engine.order[engine.pos])
         commit(current.ref, posMs: engine.position * 1000)
-        let head = engine.upNext.first?.ref
-        if let head, head != queued { return }
-        let best = order.suggest(
-            elapsedMs: elapsedMs + engine.duration * 1000,
-            look: look,
-            planScore: { self.score(current.ref, $0) }
-        )
-        guard let best, best != head, let track = tracks[best] else { return }
-        guard let head else { return enqueue(track) }
-        // сменить уже поставленный — только если у него нет анализа, а у лучшего есть, и переход ещё не начат
-        let remainingMs = (engine.duration - engine.position) * 1000
-        guard hub.peek(head) == nil, hub.peek(best) != nil, engine.blend.phase == .idle,
-              remainingMs > Self.swapGuardMs else { return }
-        engine.removeUpcoming(0)
-        enqueue(track)
-    }
-
-    private func enqueue(_ track: Track) {
-        queued = track.ref
-        engine.enqueue(track, next: false)
+        let head = engine.order.dropFirst(engine.pos + 1).first
+        if let head {
+            guard head == queued?.index, engine.tracks[head].ref == queued?.ref,
+                  hub.peek(engine.tracks[head].ref) == nil, engine.blend.phase == .idle,
+                  (engine.duration - engine.position) * 1000 > Self.swapGuardMs else { return }
+        }
+        // Отсутствующий офлайн-файл не должен задержать подбор. За один тик ищем
+        // не больше одной восьмёрки, проверяем на диске только реальных претендентов.
+        for _ in 0..<BlendParty.pool {
+            guard let best = order.suggest(elapsedMs: elapsedMs + engine.duration * 1000, look: look,
+                                           planScore: { self.score(current.ref, $0) }),
+                  let track = tracks[best] else { return }
+            if head != nil, best == queued?.ref || hub.peek(best) == nil { return }
+            if OfflineMode.shared.isOn, !OfflineMode.shared.isAvailable(best) {
+                order.exclude(best)
+                hub.endParty([best])
+                hub.party(order.refill { self.hub.state($0) == .failed })
+                continue
+            }
+            if let index = engine.setPartyNext(track, replacing: head) { queued = (index, best) }
+            return
+        }
     }
 
     private func commit(_ ref: String, posMs: Double) {
@@ -96,7 +155,6 @@ final class BlendPartyStore {
         last = (ref, posMs)
         guard !played.contains(ref), tracks[ref] != nil, let order else { return }
         played.insert(ref)
-        if queued == ref { queued = nil }
         order.commit(ref, energy: hub.peek(ref).map(BlendParty.trackEnergy), elapsedMs: elapsedMs)
         hub.party(order.refill { self.hub.state($0) == .failed })
     }

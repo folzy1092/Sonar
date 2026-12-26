@@ -1,18 +1,22 @@
 package com.folzy.sonar.features.player
 
 import android.content.Context
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -22,11 +26,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.RemoteGraph
@@ -36,8 +41,10 @@ import com.folzy.sonar.features.player.blend.rememberBlendRemoteOff
 import com.folzy.sonar.features.player.blend.rememberBlendPrefs
 import com.folzy.sonar.playback.PlayerController
 import com.folzy.sonar.ui.components.LocalTrackMenu
+import com.folzy.sonar.ui.theme.LocalTypeGrid
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
+import com.folzy.sonar.ui.theme.TypeGrid
 import com.folzy.sonar.ui.theme.TypeScale
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -85,7 +92,7 @@ fun FullPlayerScreen(
 ) {
     val remoteUi = RemoteGraph.controller.ui
     val remoteActive by remember { remoteUi.map { it.isActive }.distinctUntilChanged() }.collectAsState(remoteUi.value.isActive)
-    var showDevices by remember { mutableStateOf(false) }
+    var showDevices by rememberSaveable { mutableStateOf(false) }
     if (remoteActive) {
         RemotePlayerScreen(onClose = onClose, onDevices = { showDevices = true }, modifier = modifier)
     } else {
@@ -111,7 +118,7 @@ private fun LocalFullPlayerScreen(
     val appContext = LocalContext.current.applicationContext
     val lyrics = remember { LyricsOpenFlag(appContext) }
     val trackMenu = LocalTrackMenu.current
-    var showQueue by remember { mutableStateOf(false) }
+    var showQueue by rememberSaveable { mutableStateOf(false) }
     var quickPanel by rememberSaveable { mutableStateOf(PlayerQuickPanel.Closed) }
     val sound by player.sound.collectAsState()
     val heardRate by player.heardRate.collectAsState()
@@ -124,11 +131,12 @@ private fun LocalFullPlayerScreen(
     val partyTitle by SonarApp.blendParty.title.collectAsState()
     val track = state.current
 
-    BackHandler(onBack = onClose)
     LaunchedEffect(track == null) { if (track == null) onClose() }
     if (track == null) return
 
     val lyricsOpen = lyrics.open
+    val grid = LocalTypeGrid.current.enabled
+    val gradientTop = if (lyricsOpen) Theme.tint else playerSurfaceTint(PlayerSurfaceRole.Queue)
     val density = LocalDensity.current
     val headerZone = with(density) { WindowInsets.statusBars.getTop(density) + HEADER_ZONE_DP.dp.toPx() }
     val closeDrag = rememberCloseDrag(if (lyricsOpen) headerZone else Float.MAX_VALUE, onClose)
@@ -140,116 +148,147 @@ private fun LocalFullPlayerScreen(
         modifier = modifier,
         pull = closeDrag,
         gesture = closeDrag.modifier,
-        backdrop = if (lyricsOpen) {
-            Modifier.background(Brush.verticalGradient(0f to Theme.tint, BACKGROUND_FADE to Theme.background, 1f to Theme.background))
-        } else {
-            Modifier.background(Color.Black)
-        },
+        backdrop = Modifier.background(
+            Brush.verticalGradient(0f to gradientTop, BACKGROUND_FADE to Theme.background, 1f to Theme.background),
+        ),
     ) {
-        if (!lyricsOpen) PlayerLargeBackdrop(track.coverUrl, Modifier.fillMaxSize())
-        // The text screen has a real theme gradient, not cover art. Draw translucent tint over that gradient.
-        ProvidePlayerBackdrop(if (lyricsOpen) PlayerBackdropKind.Gradient else PlayerBackdropKind.Artwork) {
-        Column(
-            Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding(),
-        ) {
-            if (lyricsOpen) {
-                PlayerLyricsTopBar(
-                    track = track,
-                    onClose = onClose,
-                    onBackToCover = { lyrics.set(false) },
-                    onMenu = openMenu,
-                    modifier = Modifier.padding(horizontal = HeaderInset, vertical = Sp.s1),
-                )
-                lyricsContent(Modifier.weight(1f).fillMaxWidth())
-            } else {
-                PlayerTopBar(
-                    contextLabel = PlayerContext.label(state.contextLabel, t("Очередь")),
-                    contextIcon = PlayerContext.icon(state.context, likedLabel = t("Любимые"), mixLabel = t("Sonar Mix")),
-                    hasTrack = true,
-                    onClose = onClose,
-                    onQueue = { showQueue = true },
-                    onMenu = openMenu,
-                    modifier = Modifier.padding(horizontal = HeaderInset, vertical = Sp.s1),
-                )
-                val coverEpoch = state.timelineEpoch
-                PlayerCover(
-                    ref = track.ref,
-                    coverUrl = track.coverUrl,
-                    canGo = { CoverSwipe.hasNeighbor(it, state) },
-                    onSwipe = { direction ->
-                        when (direction) {
-                            SwipeDirection.Left -> player.next()
-                            SwipeDirection.Right -> player.jumpTo(state.pos - 1)
-                        }
-                    },
-                    playbackEpoch = coverEpoch,
-                    playing = state.isPlaying,
-                    onToggle = player::toggleIfCurrent,
-                    isCurrent = {
-                        val live = player.state.value
-                        live.current?.ref == track.ref && live.timelineEpoch == coverEpoch
-                    },
-                    modifier = Modifier.weight(1f).fillMaxWidth().padding(top = CoverTopGap),
-                    showCard = false,
-                )
-                PlayerTitleBlock(
-                    track = track,
-                    liked = track.ref in liked,
-                    onToggleLike = player::toggleLike,
-                    modifier = Modifier.padding(horizontal = SideInset, vertical = Sp.s3),
-                )
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            // Подложка уходит под системные панели, колонки измеряем по месту, оставшемуся между ними.
+            val safe = WindowInsets.safeDrawing
+            val direction = LocalLayoutDirection.current
+            val width = with(density) {
+                (constraints.maxWidth - safe.getLeft(this, direction) - safe.getRight(this, direction)).toDp()
             }
-            Column(Modifier.padding(horizontal = SideInset)) {
-                PlayerSlider(
-                    position = position,
-                    source = PlayerTimelineSource(
-                        track.ref, state.durationMs, epoch = state.timelineEpoch, queuePosition = state.pos, context = state.context,
-                    ),
-                    enabled = !state.isLoading && room?.canSeek != false,
-                    timelineCenter = if (room?.pauseNote != null) ({
-                        Text(room.pauseNote.orEmpty(), color = Theme.textSecondary, style = TypeScale.small.style())
-                    }) else if (upNext == null) null else ({
-                        PlayerQueueFooter(upNext, onOpenQueue = { showQueue = true })
-                    }),
-                    onSeek = { source, ms ->
-                        val current = player.state.value
-                        val epoch = source.epoch
-                        val matches = epoch != null && current.timelineEpoch == epoch && !current.isLoading &&
-                            current.current?.ref == source.trackRef && current.pos == source.queuePosition &&
-                            current.context == source.context && current.durationMs == source.durationMs && source.durationMs > 0
-                        if (matches && epoch != null) {
-                            player.seekTimeline(ms, source.trackRef, current.pos, source.context, source.durationMs, epoch)
-                        }
-                        matches
-                    },
-                )
-                PlayerControls(
-                    shuffle = state.shuffle && room == null,
-                    room = room,
-                    repeat = state.repeat,
-                    isPlaying = state.isPlaying,
-                    onShuffle = { player.setShuffle(!state.shuffle) },
-                    onPrevious = player::previous,
-                    onToggle = togglePlayback,
-                    onNext = player::next,
-                    onRepeat = { player.setRepeat(state.repeat.next) },
-                )
-                PlayerBottomRow(
-                    lyricsOpen = lyricsOpen,
-                    blendOn = !blendOff && BlendScreensLogic.isOn(blendPrefs.enabled, partyTitle, state.context),
-                    rate = room?.room?.rate ?: SoundSheetLogic.shownRate(sound, rateDrag = null, heard = heardRate),
-                    roomSpeed = room?.speedLabel(),
-                    ratingWaiting = blendRating.waiting,
-                    onLyrics = { lyrics.set(!lyricsOpen) },
-                    onSound = { quickPanel = PlayerQuickPanel.openSound() },
-                    onSpeed = { quickPanel = PlayerQuickPanel.Speed },
-                )
+            val height = with(density) {
+                (constraints.maxHeight - safe.getTop(this) - safe.getBottom(this)).toDp()
             }
-            Spacer(Modifier.height(BottomGap))
-        }
+            val split = splitPlayer(width.value, height.value)
+            val backdrop = playerBackdrop(split, grid, lyricsOpen)
+            if (backdrop == PlayerBackdropKind.Artwork) PlayerLargeBackdrop(track.coverUrl, Modifier.fillMaxSize())
+            ProvidePlayerBackdrop(backdrop) {
+                val short = height < 520.dp || density.fontScale >= 1.35f
+                val compactArt = (height * 0.36f).coerceIn(148.dp, 300.dp)
+                val artwork: @Composable (Modifier) -> Unit = { size ->
+                    if (lyricsOpen) lyricsContent(size) else {
+                        val coverEpoch = state.timelineEpoch
+                        PlayerCover(
+                            ref = track.ref,
+                            coverUrl = track.coverUrl,
+                            canGo = { CoverSwipe.hasNeighbor(it, state) },
+                            onSwipe = { direction ->
+                                when (direction) {
+                                    SwipeDirection.Left -> player.next()
+                                    SwipeDirection.Right -> player.jumpTo(state.pos - 1)
+                                }
+                            },
+                            playbackEpoch = coverEpoch,
+                            playing = state.isPlaying,
+                            onToggle = player::toggleIfCurrent,
+                            isCurrent = {
+                                val live = player.state.value
+                                live.current?.ref == track.ref && live.timelineEpoch == coverEpoch
+                            },
+                            modifier = size.padding(top = CoverTopGap),
+                            showCard = split || grid,
+                        )
+                    }
+                }
+                val transport: @Composable () -> Unit = {
+                    if (!lyricsOpen) {
+                        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = SideInset, vertical = Sp.s3)) {
+                            PlayerTitleBlock(
+                                track = track,
+                                liked = track.ref in liked,
+                                onToggleLike = player::toggleLike,
+                                titleSize = if (grid) TypeGrid.titleSize(maxWidth.value, density.fontScale) else TitleFit.MAX_SP,
+                            )
+                        }
+                    }
+                    Column(Modifier.padding(horizontal = SideInset)) {
+                        PlayerSlider(
+                            position = position,
+                            source = PlayerTimelineSource(
+                                track.ref, state.durationMs, epoch = state.timelineEpoch, queuePosition = state.pos, context = state.context,
+                            ),
+                            enabled = !state.isLoading && room?.canSeek != false,
+                            timelineCenter = if (room?.pauseNote != null) ({
+                                Text(room.pauseNote.orEmpty(), color = Theme.textSecondary, style = TypeScale.small.style())
+                            }) else if (upNext == null) null else ({
+                                PlayerQueueFooter(upNext, onOpenQueue = { showQueue = true })
+                            }),
+                            onSeek = { source, ms ->
+                                val current = player.state.value
+                                val epoch = source.epoch
+                                val matches = epoch != null && current.timelineEpoch == epoch && !current.isLoading &&
+                                    current.current?.ref == source.trackRef && current.pos == source.queuePosition &&
+                                    current.context == source.context && current.durationMs == source.durationMs && source.durationMs > 0
+                                if (matches && epoch != null) {
+                                    player.seekTimeline(ms, source.trackRef, current.pos, source.context, source.durationMs, epoch)
+                                }
+                                matches
+                            },
+                        )
+                        PlayerControls(
+                            shuffle = state.shuffle && room == null,
+                            room = room,
+                            repeat = state.repeat,
+                            isPlaying = state.isPlaying,
+                            onShuffle = { player.setShuffle(!state.shuffle) },
+                            onPrevious = player::previous,
+                            onToggle = togglePlayback,
+                            onNext = player::next,
+                            onRepeat = { player.setRepeat(state.repeat.next) },
+                        )
+                        PlayerBottomRow(
+                            lyricsOpen = lyricsOpen,
+                            blendOn = !blendOff && BlendScreensLogic.isOn(blendPrefs.enabled, partyTitle, state.context),
+                            rate = room?.room?.rate ?: SoundSheetLogic.shownRate(sound, rateDrag = null, heard = heardRate),
+                            roomSpeed = room?.speedLabel(),
+                            ratingWaiting = blendRating.waiting,
+                            onLyrics = { lyrics.set(!lyricsOpen) },
+                            onSound = { quickPanel = PlayerQuickPanel.openSound() },
+                            onSpeed = { quickPanel = PlayerQuickPanel.Speed },
+                        )
+                    }
+                    Spacer(Modifier.height(BottomGap))
+                }
+                Column(Modifier.fillMaxSize().windowInsetsPadding(safe)) {
+                    if (lyricsOpen) {
+                        PlayerLyricsTopBar(
+                            track = track,
+                            onClose = onClose,
+                            onBackToCover = { lyrics.set(false) },
+                            onMenu = openMenu,
+                            modifier = Modifier.padding(horizontal = HeaderInset, vertical = Sp.s1),
+                        )
+                    } else {
+                        PlayerTopBar(
+                            contextLabel = PlayerContext.label(state.contextLabel, t("Очередь")),
+                            contextIcon = PlayerContext.icon(state.context, likedLabel = t("Любимые"), mixLabel = t("Sonar Mix")),
+                            hasTrack = true,
+                            onClose = onClose,
+                            onQueue = { showQueue = true },
+                            onMenu = openMenu,
+                            modifier = Modifier.padding(horizontal = HeaderInset, vertical = Sp.s1),
+                        )
+                    }
+                    if (split) {
+                        Row(Modifier.fillMaxWidth().weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                            artwork(Modifier.weight(1f).fillMaxHeight())
+                            Column(Modifier.weight(1.1f).verticalScroll(rememberScrollState())) { transport() }
+                        }
+                    } else if (grid && !lyricsOpen && short) {
+                        // На коротком экране сохраняем место для обложки и даём прокрутить до нижних кнопок.
+                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                            artwork(Modifier.fillMaxWidth().height(compactArt))
+                            transport()
+                        }
+                    } else {
+                        artwork(Modifier.weight(1f).fillMaxWidth())
+                        transport()
+                    }
+                }
+            }
         }
     }
 

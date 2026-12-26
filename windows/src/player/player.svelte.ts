@@ -15,7 +15,8 @@ import { DeckChain } from './blend/deck-chain'
 import type { BlendAnalysis } from './blend/analysis'
 import { BlendController, type BlendVocalSnapshot } from './blend/controller.svelte'
 import { createBlendHost, type PlayerDeck } from './blend/player-host'
-import type { FixedTempoTarget } from './blend/fixed-tempo'
+import { fixedTempoRate, makeFixedTempoTarget, pitchAtUserRate, type FixedTempoTarget } from './blend/fixed-tempo'
+import { partyNext } from './blend/party-next'
 import { isPartyContext } from './blend/party-core'
 import { Effects } from './effects'
 import { HeadphoneStage } from './headphones'
@@ -36,8 +37,9 @@ import { remoteFlags } from '../lib/remote-flags.svelte'
 import { isLocalRef } from '../lib/services'
 import { Clock } from '../lyrics/core/clock'
 import { account } from '../lib/account.svelte'
+import { privateSession } from '../lib/private-session.svelte'
 import { accountChange, accountKeyOf, buildSnapshot, orderOf, pickSnapshot, restorableQueue, SnapshotWriter, SNAPSHOT_INTERVAL_MS, useLegacyRestore, type SnapshotBody } from './snapshot'
-import { countsAsPlay, dropUpcoming, enqueue, enqueueAt, fallbackSkipPos, makeOrder, nextPos, nextRepeat, prevPos, queueExtra, restoreQueue, QUEUE_EXTRA_KEY, type QueueExtra } from './queue'
+import { countsAsPlay, dropUpcoming, insertBatch, upcomingIndex, fallbackSkipPos, makeOrder, nextPos, nextRepeat, prevPos, queueExtra, restoreQueue, uniqueAutoIndices } from './queue'
 import { toast } from '../lib/toast.svelte'
 import { trackBackfill } from '../lib/track-backfill-run'
 import { mergeMissing } from '../lib/track-backfill'
@@ -103,6 +105,8 @@ export interface QueueSnapshot {
   positionMs: number
   context: string | null
   contextTitle: string | null
+  autoIndices: Set<number>
+  manualIndices: Set<number>
   autoRefs: Set<string>
 }
 
@@ -170,9 +174,17 @@ class Player {
   current = $derived<Track | null>(this.tracks[this.order[this.pos]] ?? null)
   /** Треки, которые дописал автоплей похожих (`autoplay.svelte.ts`), — в «Далее» они идут
    *  отдельным блоком под тумблером, свои «В очередь» встают перед ними. Новая очередь — пусто. */
-  autoRefs = $state(new Set<string>())
+  autoIndices = $state(new Set<number>())
+  manualIndices = $state(new Set<number>())
+  /** Обратная совместимость и подбор похожих. Не исключать ручные повторы из числа исходных треков. */
+  autoRefs = $derived.by(() => {
+    const refs = new Set<string>()
+    for (const i of this.autoIndices) if (this.tracks[i]) refs.add(this.tracks[i].ref)
+    if (refs.size) this.tracks.forEach((t, i) => { if (!this.autoIndices.has(i)) refs.delete(t.ref) })
+    return refs
+  })
   /** Сейчас играет трек автоплея, а не твоей очереди — плейлист доиграл. */
-  inAuto = $derived(!!this.current && this.autoRefs.has(this.current.ref))
+  inAuto = $derived(!!this.current && this.autoIndices.has(this.order[this.pos]))
 
   /** «Далее» — треки после текущего в порядке воспроизведения. */
   upNext = $derived(this.order.slice(this.pos + 1).map((i) => this.tracks[i]))
@@ -213,23 +225,29 @@ class Player {
   private explicitPreview = false
   private listenedMs = 0
   private startedAt = 0
+  private playPrivacy = privateSession.mark()
   private lastTick = 0
   private heartbeat: ReturnType<typeof setInterval> | null = null
   /** Снимок очереди для восстановления после аварии (`snapshot.ts`): запись по таймеру, на смене состояния и в фон. */
   private snapTimer: ReturnType<typeof setInterval> | null = null
   /** Аккаунт, которому принадлежит очередь в памяти (id или 'local'); null — ещё не известен. */
   private snapAccount: string | null = null
+  private snapScope: string | undefined
+  private sameSession(account: string, scope: string | undefined): boolean {
+    return account === this.snapAccount && scope === this.snapScope && scope === settings.verifiedProfileStamp()
+  }
   private keyWaiters: Array<(key: string) => void> = []
   /** Очередь только что поднята из снимка и пользователь её ещё не трогал: серверу состояние не шлём (`saveState`) —
    *  иначе восстановленное старое состояние перезатрёт то, что успело записать другое устройство. Локальный снимок пишем. */
   private restoredUntouched = false
   private readonly snap = new SnapshotWriter({
     save: async (acc, seq, body) => {
-      const ok = await api.playerSnapshotSave(acc, seq, body)
-      markLegacyDone() // снимки пошли — старый путь больше не нужен
+      const scope = this.snapScope
+      if (!scope || !this.sameSession(acc, scope)) return false
+      const ok = await api.playerSnapshotSave(acc, seq, body, scope)
+      if (ok && this.sameSession(acc, scope)) markLegacyDone() // снимки пошли — старый путь больше не нужен
       return ok
     },
-    clear: (acc) => api.playerSnapshotClear(acc),
     account: () => this.snapAccount,
     build: (acc, seq) => this.snapshotBody(acc, seq),
     warn: (message, error) => console.warn(message, error),
@@ -243,11 +261,19 @@ class Player {
   private offOffline: (() => void) | null = null
   private offBackfill: (() => void) | null = null
   private ctx: AudioContext | null = null
+  private mix: GainNode | null = null
+
+  get previewBus() {
+    if (!this.ctx || !this.audio?.paused || this.audio.muted || this.playing || this.loading || this.sharedSessionProtected) return null
+    return this.mix
+  }
+
   /** Нормализация громкости (`audio.normalize`). */
   leveler: Leveler | null = null
   private effects: Effects | null = null
   /** Кто слушает конец трека (своя волна): трек, сколько прослушано, пропущен ли вручную. */
   private endHooks = new Set<TrackEndHook>()
+  private durationHooks = new Set<(ms: number) => void>()
   /** Очередь доиграла до конца: вернуть true, если кто-то продолжил (похожие после очереди). */
   onQueueEnd: ((last: Track) => boolean) | null = null
   /** Спектр звука для волны на странице плеера (Web Audio). */
@@ -281,7 +307,7 @@ class Player {
     chain: (el) => this.chains.get(el),
     analysis: (ref) => this.blendAnalysisOf(ref),
     vocals: (ref) => this.blendVocalsOf(ref),
-    promote: (el, hls, s, track, listenedMs, savedSound) => this.adoptDeck(el, hls, s, track, listenedMs, savedSound),
+    promote: (el, hls, s, track, listenedMs, savedSound, privacy) => this.adoptDeck(el, hls, s, track, listenedMs, savedSound, privacy),
     targetRate: (el) => this.audio === el ? this.speedPlan.rate : undefined,
     hold: (on) => {
       this.blendHeld = on
@@ -351,6 +377,10 @@ class Player {
   }
 
   private startupProfile: Promise<boolean> | undefined
+  private initialQueue: Promise<void> | null = null
+
+  /** На холодном запуске комната не должна опередить личный снимок или выбор «Ничего». */
+  get pendingQueueRestore() { return this.initialQueue }
 
   init(profileReady?: Promise<boolean>) {
     if (this.audio) return
@@ -480,7 +510,7 @@ class Player {
     this.offBackfill = trackBackfill.subscribe((fresh) => this.applyBackfill(fresh))
     document.addEventListener('visibilitychange', this.onVisibility)
     window.addEventListener('pagehide', this.onPageHide)
-    void this.restore()
+    this.initialQueue = this.restore().finally(() => { this.initialQueue = null })
     void eq.load()
     // нормализация громкости — включается и выключается сразу, без перезапуска трека
     $effect.root(() => {
@@ -491,7 +521,19 @@ class Player {
       // другой аккаунт или выход: очередь прошлого не остаётся следующему
       $effect(() => {
         const key = this.accountKey()
-        untrack(() => this.onAccountKey(key))
+        const scope = settings.verifiedProfileStamp()
+        untrack(() => this.onAccountKey(key, scope))
+      })
+      // При переключении сразу убрать карточку из интеграций. На системное
+      // управление и локальное воспроизведение приватность не влияет.
+      let hiddenFor: string | undefined
+      $effect(() => {
+        const hide = privateSession.active
+        untrack(() => {
+          this.updateMedia()
+          if (!hide && hiddenFor && hiddenFor === this.snapScope && hiddenFor === settings.verifiedProfileStamp()) this.saveState()
+          hiddenFor = hide ? this.snapScope : undefined
+        })
       })
       // меню скорости: любое изменение — сразу в звук
       $effect(() => {
@@ -561,6 +603,7 @@ class Player {
       analyser.connect(ctx.destination)
       this.leveler = leveler
       this.ctx = ctx
+      this.mix = mix
       this.analyser = analyser
     } catch {
       this.analyser = null
@@ -570,6 +613,12 @@ class Player {
   onTrackEnd(cb: TrackEndHook): () => void {
     this.endHooks.add(cb)
     return () => this.endHooks.delete(cb)
+  }
+
+  /** Счётчик времени сета работает локально даже без истории прослушиваний. */
+  onPlayedDuration(cb: (ms: number) => void): () => void {
+    this.durationHooks.add(cb)
+    return () => this.durationHooks.delete(cb)
   }
 
   // ——— очередь ———
@@ -587,7 +636,7 @@ class Player {
         this.saveState()
         const snap = this.snapshotQueue()
         this.beforeRoom = snap && snap.context !== RECAP_CONTEXT ? {
-          snap, session: account.sessionGeneration, shuffle: this.shuffle, repeat: this.repeat, fixed: this.fixedTempo,
+          snap, session: account.sessionGeneration, untouched: this.restoredUntouched, shuffle: this.shuffle, repeat: this.repeat, fixed: this.fixedTempo,
         } : null
       }
       this.finishPlay()
@@ -605,7 +654,8 @@ class Player {
     if (!prepared && this.fixedTempo?.scope !== context) this.fixedTempo = null
     this.context = context
     this.contextTitle = title
-    this.autoRefs = new Set()
+    this.autoIndices = new Set()
+    this.manualIndices = new Set()
     this.order = makeOrder(tracks.length, index, this.shuffle)
     this.pos = this.shuffle ? 0 : index
     void api.cacheTracks(tracks).catch(() => {})
@@ -616,6 +666,7 @@ class Player {
   private beforeRoom: {
     snap: QueueSnapshot
     session: number
+    untouched: boolean
     shuffle: boolean
     repeat: Repeat
     fixed: { scope: string; target?: FixedTempoTarget } | null
@@ -637,6 +688,7 @@ class Player {
     this.shuffle = personal.shuffle
     this.repeat = personal.repeat
     this.fixedTempo = personal.fixed
+    this.restoredUntouched = personal.untouched
     void this.restoreQueue(personal.snap, false)
   }
 
@@ -710,7 +762,9 @@ class Player {
     this.pos = 0
     this.context = scope
     this.contextTitle = title
-    this.autoRefs = new Set()
+    this.autoIndices = new Set()
+    this.manualIndices = new Set()
+    this.applySpeed(true)
     this.saveState()
   }
 
@@ -730,23 +784,67 @@ class Player {
     if (!this.current) return this.playList(tracks, 0, 'queue')
     this.touch(!auto && !atTail)
     void api.cacheTracks(tracks).catch(() => {})
-    let order = this.order
+    const order = this.order
     const pos = this.pos
     const list = this.tracks.slice()
     const ids = this.syncedIds()
+    if (next && !auto && !atTail && isPartyContext(this.context)) {
+      const hold = this.protectPartyNext
+      const edit = partyNext(list, order, pos, this.manualIndices, this.autoIndices, tracks, hold)
+      this.manualIndices = edit.marked
+      if (edit.added.length) this.tracks = [...list, ...edit.added]
+      this.entryIds = [...ids, ...this.freshIds(edit.added.length)]
+      this.order = edit.order
+      this.saveState()
+      return
+    }
     // первое ещё не игравшее похожее автоплея — свои треки встают перед ним
     // Mix и режим темпа считают стык по хвосту очереди, включая восстановленные отметки автоплея.
-    const firstAuto = next || auto || atTail ? -1 : order.findIndex((i, k) => k > pos && this.autoRefs.has(list[i]?.ref))
-    let at = firstAuto
-    for (const t of next ? [...tracks].reverse() : tracks) {
+    const firstAuto = next || auto || atTail ? -1 : order.findIndex((i, k) => k > pos && this.autoIndices.has(i))
+    const first = list.length
+    const at = next ? pos + 1 : firstAuto >= 0 ? firstAuto : order.length
+    const marked = new Set(auto ? this.autoIndices : this.manualIndices)
+    for (const t of tracks) {
+      if (auto || !atTail) marked.add(list.length)
       list.push(t)
       ids.push(++this.lastEntryId)
-      if (at >= 0) order = enqueueAt(order, at++, list.length - 1)
-      else order = enqueue(order, pos, list.length - 1, next)
     }
-    if (auto) this.autoRefs = new Set([...this.autoRefs, ...tracks.map((t) => t.ref)])
+    if (auto) this.autoIndices = marked
+    else if (!atTail) this.manualIndices = marked
     this.tracks = list
     this.entryIds = ids
+    this.order = insertBatch(order, at, first, tracks.length)
+    this.saveState()
+  }
+
+  /** Принимаем B до конца передачи дек. В promoting она уже текущая. */
+  private get protectPartyNext() {
+    return isPartyContext(this.context) && (this.blend.phase === 'prerolling' || this.blend.phase === 'running')
+  }
+
+  partyEntryHeld(at: number, id?: number) {
+    if (!this.protectPartyNext) return false
+    const head = this.order[this.pos + 1]
+    return head !== undefined && (id === undefined ? at === 0 : id === this.entryIds[head])
+  }
+
+  /** В меню очереди уже есть точное место. Вне сета сохраняем прежнее добавление. */
+  playNextFromMenu(track: Track, id?: number) {
+    if (id === undefined) return this.addToQueue([track], true)
+    const i = upcomingIndex(this.order, this.pos, this.entryIds, id)
+    if (i === undefined || this.tracks[i].ref !== track.ref || this.partyEntryHeld(0, id)) return
+    if (!isPartyContext(this.context)) return this.addToQueue([track], true)
+    if (!offline.allows(this.tracks[i])) return
+    const at = this.pos + (this.protectPartyNext ? 2 : 1)
+    const order = this.order.filter(index => index !== i)
+    order.splice(at, 0, i)
+    this.touch()
+    if (this.autoIndices.has(i)) {
+      const auto = new Set(this.autoIndices)
+      auto.delete(i)
+      this.autoIndices = auto
+    }
+    this.manualIndices = new Set(this.manualIndices).add(i)
     this.order = order
     this.saveState()
   }
@@ -756,13 +854,14 @@ class Player {
     const index = this.entryIds.indexOf(id)
     if (index < 0) return
     const at = this.order.indexOf(index, this.pos + 1)
-    if (at > this.pos) this.removeUpcoming(at - this.pos - 1)
+    if (at > this.pos) this.removeUpcoming(at - this.pos - 1, id)
   }
 
-  /** Убрать трек из «Далее» по текущему номеру в upNext. */
-  removeUpcoming(upNextIndex: number) {
-    const at = this.pos + 1 + upNextIndex
-    const idx = this.order[at]
+  /** Убрать трек из «Далее» (номер в upNext) — меню трека в очереди. */
+  removeUpcoming(upNextIndex: number, id?: number) {
+    if (this.partyEntryHeld(upNextIndex, id)) return
+    const idx = id === undefined ? this.order[this.pos + 1 + upNextIndex]
+      : upcomingIndex(this.order, this.pos, this.entryIds, id)
     if (idx === undefined) return
     this.touch()
     this.dropEntries((_, i) => i === idx)
@@ -771,11 +870,11 @@ class Player {
 
   /** Убрать из «Далее» похожие автоплея (тумблер выключили). Текущий и сыгранные остаются. */
   dropAuto() {
-    const auto = this.autoRefs
+    const auto = this.autoIndices
     if (!auto.size) return
+    // dropEntries уже перенёс метки оставшихся строк. История и текущая не меняют происхождение.
+    if (!this.dropEntries((_, i) => auto.has(i)).length) return
     this.touch()
-    this.dropEntries((t) => auto.has(t.ref))
-    this.autoRefs = new Set()
     this.saveState()
   }
 
@@ -788,7 +887,7 @@ class Player {
   /** `byUser` — действие пользователя: снимает «не слать серверу после восстановления». Автоматическая чистка
    *  (уход в офлайн) флаг не трогает. */
   private dropUpNextImpl(keep: number, drop: (t: Track, index: number) => boolean, byUser: boolean): Track[] {
-    const dropped = this.dropEntries(drop, keep)
+    const dropped = this.dropEntries(drop, byUser && this.protectPartyNext ? Math.max(keep, 1) : keep)
     if (dropped.length) {
       if (byUser) this.touch()
       this.saveState()
@@ -824,6 +923,10 @@ class Player {
     const rows = this.tracks.map((tr, i) => ({ tr, i, id: ids[i] }))
     const out = dropUpcoming(rows, this.order, this.pos, (x) => drop(x.tr, x.i), keep)
     if (!out.dropped.length) return []
+    const remap = (indices: ReadonlySet<number>) => indices.size
+      ? new Set(out.tracks.flatMap((x, i) => indices.has(x.i) ? [i] : [])) : new Set<number>()
+    this.autoIndices = remap(this.autoIndices)
+    this.manualIndices = remap(this.manualIndices)
     this.tracks = out.tracks.map((x) => x.tr)
     this.entryIds = out.tracks.map((x) => x.id)
     this.order = out.order
@@ -1072,6 +1175,8 @@ class Player {
       positionMs: this.positionMs,
       context: this.context,
       contextTitle: this.contextTitle,
+      autoIndices: new Set(this.autoIndices),
+      manualIndices: new Set(this.manualIndices),
       autoRefs: new Set(this.autoRefs),
     }
   }
@@ -1093,7 +1198,8 @@ class Player {
       if (this.fixedTempo?.scope !== snap.context) this.fixedTempo = null
       this.context = snap.context
       this.contextTitle = snap.contextTitle
-      this.autoRefs = new Set(snap.autoRefs)
+      this.autoIndices = new Set(snap.autoIndices)
+      this.manualIndices = new Set(snap.manualIndices)
       await this.load(false, snap.positionMs)
     } finally {
       this.setRecapFade(1)
@@ -1185,6 +1291,7 @@ class Player {
   /** Короткая память последних треков (docs/COMMUNITY.md Э8, `recent_cache.rs`): сообщить Rust очередь, позицию и
    *  сыгранные — он держит на диске текущий, 2 сыгранных до него и 2 следующих, остальное удаляет. */
   private keepRecent(ref: string) {
+    if (privateSession.active) return
     if (this.played[this.played.length - 1] !== ref) this.played = [...this.played, ref].slice(-RECENT_HISTORY)
     // окно вокруг текущего, а не вся очередь: правилу кольца больше не нужно (`recent-window.ts`)
     const win = recentWindow(this.order.map((i) => this.tracks[i]?.ref ?? ''), this.pos, this.played)
@@ -1288,6 +1395,7 @@ class Player {
       this.place(intent.startMs)
     }
     this.listenedMs = 0
+    this.playPrivacy = privateSession.mark()
     this.startedAt = Date.now()
     this.lastTick = 0
     if (intent.startMs !== startMs) a.currentTime = intent.startMs / 1000
@@ -1511,7 +1619,7 @@ class Player {
 
   /** Сведение довело B до «текущего» (§6.5): плеер принимает уже играющий дек без `load()` — без щелчка,
    *  без сброса позиции. Возвращает hls.js прежнего дека — его освободит контроллер вместе с деком. */
-  private adoptDeck(el: HTMLAudioElement, hls: Hls | null, s: StreamUrl, track: Track, listenedMs: number, savedSound?: TrackSound | null): Hls | null {
+  private adoptDeck(el: HTMLAudioElement, hls: Hls | null, s: StreamUrl, track: Track, listenedMs: number, savedSound?: TrackSound | null, privacy: number | null = null): Hls | null {
     this.finishPlay(false)
     const oldHls = this.hls
     this.audio = el
@@ -1531,6 +1639,7 @@ class Player {
     this.durationMs = Number.isFinite(el.duration) && el.duration > 0 ? el.duration * 1000 : track.duration_ms
     this.announce(s, track.ref)
     this.listenedMs = listenedMs
+    this.playPrivacy = privacy
     this.startedAt = Date.now() - listenedMs
     this.lastTick = el.currentTime * 1000
     this.place(this.lastTick)
@@ -1649,6 +1758,11 @@ class Player {
     const t = this.current
     if (!t || !this.startedAt) return
     const listened = Math.round(this.listenedMs)
+    for (const cb of this.durationHooks) cb(listened)
+    if (!privateSession.publicSince(this.playPrivacy)) {
+      this.startedAt = this.listenedMs = 0
+      return
+    }
     // Конец отрывка и Next после ошибки не выражают предпочтение. История прослушивания остаётся отдельной.
     const a = this.audio
     const technical = this.error !== null || (this.pendingLoad !== null && this.fallbackTried === this.loadToken)
@@ -1656,9 +1770,10 @@ class Player {
       || (!!a?.ended && isCutShort(t.duration_ms, a.currentTime > 0 ? a.currentTime * 1000 : this.positionMs))
     for (const cb of this.endHooks) cb(t, listened, skipped, technical)
     // прослушивание трека итогов в статистику не пишем — иначе итоги накручивают сами себя
-    if (this.context !== RECAP_CONTEXT && countsAsPlay(listened, t.duration_ms)) {
+    if (this.context !== RECAP_CONTEXT && countsAsPlay(listened, t.duration_ms) &&
+      this.snapAccount && this.snapScope && this.sameSession(this.snapAccount, this.snapScope)) {
       void api
-        .recordPlay({ ref: t.ref, artist: t.artist, context: this.context, played_at: this.startedAt, listened_ms: listened })
+        .recordPlay({ ref: t.ref, artist: t.artist, context: this.context, played_at: this.startedAt, listened_ms: listened }, this.snapAccount, this.snapScope)
         .catch(() => {})
     }
     this.startedAt = 0
@@ -1682,18 +1797,21 @@ class Player {
   }
 
   private saveState() {
+    if (privateSession.active) return
     // очередь итогов не сохраняем: закрыли приложение посреди итогов — вернётся то, что играло до них
     if (this.provisionalRef || !this.current || this.context === RECAP_CONTEXT || isRoomContext(this.context)) return
     this.snap.schedule()
     if (this.restoredUntouched) return // восстановленное состояние на сервер не шлём, пока пользователь ничего не сделал
-    // длительность плеера — для «сейчас играет», если в кэше трека 0
-    void api.savePlayerState(this.state(), this.durationMs).catch(() => {})
-    // порядок и отметки автоплея — локально, отдельной настройкой (на сервер не уходит); пишем, только если изменились
-    const extra = JSON.stringify(queueExtra(this.order, this.autoRefs))
-    if (extra !== this.lastExtra) {
-      this.lastExtra = extra
-      void api.setSetting(QUEUE_EXTRA_KEY, JSON.parse(extra)).catch(() => {})
-    }
+    const owner = this.snapAccount, scope = this.snapScope
+    if (!owner || !scope || !this.sameSession(owner, scope)) return
+    // Один IPC сохраняет позицию и связанный с ней порядок под одним поколением.
+    const order = queueExtra(this.order, this.autoRefs, this.tracks, this.autoIndices, this.manualIndices)
+    const extra = JSON.stringify(order)
+    const changed = extra !== this.lastExtra
+    this.lastExtra = extra
+    void api.savePlayerState(this.state(), this.durationMs, owner, scope, changed ? order : undefined).catch(() => {
+      if (changed && this.sameSession(owner, scope) && this.lastExtra === extra) this.lastExtra = ''
+    })
   }
 
   private lastExtra = ''
@@ -1746,6 +1864,7 @@ class Player {
               rate: this.audio?.playbackRate ?? 1,
             }
           : { active: false, playing: false },
+        privateSession.active,
       )
       .catch(() => {})
   }
@@ -1759,6 +1878,7 @@ class Player {
 
   /** Тело снимка из текущего состояния; итоги и пустой плеер не пишем (как `saveState`). */
   private snapshotBody(acc: string, seq: number): SnapshotBody | null {
+    if (privateSession.active) return null
     if (settings.get('general.restore') === 'none') return null // «При запуске: ничего» — снимков не ведём
     if (isRoomContext(this.context)) {
       // Отложенная запись может начаться уже после смены контекста. Общий трек не подменяет личный снимок.
@@ -1780,6 +1900,8 @@ class Player {
       context: this.context,
       contextTitle: this.contextTitle,
       autoRefs: this.autoRefs,
+      autoIndices: this.autoIndices,
+      manualIndices: this.manualIndices,
     })
   }
 
@@ -1794,49 +1916,48 @@ class Player {
     return new Promise((resolve) => this.keyWaiters.push(resolve))
   }
 
-  private onAccountKey(key: string | null) {
+  private onAccountKey(key: string | null, scope: string | undefined) {
+    if (scope !== this.snapScope) {
+      void this.snap.stop()
+      this.snapScope = scope
+      this.lastExtra = ''
+    } else if (key === this.snapAccount) return
     if (!key) return
     const waiters = this.keyWaiters
     this.keyWaiters = []
     for (const resolve of waiters) resolve(key)
     const change = accountChange(this.snapAccount, key)
-    if (key === null || change === 'none' || change === 'adopt') return
-    if (change === 'keep') this.keepAcrossAccount(key)
-    else this.leaveAccount(key)
+    if (change === 'adopt' && this.initialQueue) return
+    if (change === 'reset') this.leaveAccount(key)
+    else {
+      // Вход из локальной очереди сохраняет музыку. При новой сессии того же id
+      // нужна новая последовательность номеров, старое чтение не подтверждаем.
+      void this.snap.stop()
+      this.snapAccount = key
+      if (scope) void this.resumeWriter(key, scope)
+    }
   }
 
-  /** `local → пользователь` (вошли с играющей очередью): музыка не прерывается, очередь остаётся, пишем уже под новым id. */
-  private keepAcrossAccount(next: string) {
-    const prev = this.snapAccount
-    void this.snap.stop()
-    this.snapAccount = next
-    void this.resumeWriter(next, prev)
-  }
-
-  /** `cur_seq` аккаунта из хранилища. `load` растит счётчик попыток восстановления, а это не восстановление — сбрасываем. */
-  private async storedSeq(acc: string): Promise<number | null> {
-    const load = await api.playerSnapshotLoad(acc)
-    await api.playerSnapshotRestored(acc)
+  private async storedSeq(acc: string, scope: string): Promise<number | null> {
+    const load = await api.playerSnapshotLoad(acc, scope)
+    if (this.sameSession(acc, scope)) await api.playerSnapshotRestored(acc, scope)
     return load?.cur_seq ?? null
   }
 
-  /** Открыть запись снимков под аккаунтом `acc` с номером, не меньшим уже лежащего (иначе при часах, ушедших назад,
-   *  записи молча отбрасывались бы как запоздалые). `clearPrev` — снимок прежнего ключа (его очередь переехала). */
-  private async resumeWriter(acc: string, clearPrev?: string | null) {
+  private async resumeWriter(acc: string, scope: string) {
     let seq: number | null = null
     try {
-      if (clearPrev) await api.playerSnapshotClear(clearPrev)
-      seq = await this.storedSeq(acc)
+      seq = await this.storedSeq(acc, scope)
     } catch (e) {
-      console.warn('номер снимка не прочитан', e)
+      if (this.sameSession(acc, scope)) console.warn('номер снимка не прочитан', e)
     }
-    if (this.snapAccount !== acc) return // аккаунт успел смениться ещё раз
+    if (!this.sameSession(acc, scope)) return
     this.snap.start(seq)
     this.snap.schedule()
   }
 
   /** Вышли или вошёл другой пользователь: стоп, очередь из памяти — прочь, под новым аккаунтом ничего не пишем.
-   *  Снимки прошлого стирает Rust на выходе; запись, что уже ушла, `snap` стирает сам, когда она вернётся. */
+   *  Rust очищает снимки под той же блокировкой, под которой проверяет поколение при записи. */
   private leaveAccount(next: string) {
     void this.snap.stop()
     if (this.snapTimer) clearInterval(this.snapTimer)
@@ -1844,7 +1965,7 @@ class Player {
     this.snapAccount = next
     this.beforeRoom = null
     this.resetQueueAudio()
-    void this.resumeWriter(next)
+    if (this.snapScope) void this.resumeWriter(next, this.snapScope)
   }
 
   private resetQueueAudio() {
@@ -1869,7 +1990,8 @@ class Player {
     this.order = []
     this.entryIds = []
     this.pos = 0
-    this.autoRefs = new Set()
+    this.autoIndices = new Set()
+    this.manualIndices = new Set()
     this.context = null
     this.contextTitle = null
     this.lastExtra = ''
@@ -1887,6 +2009,7 @@ class Player {
    *  снимка аккаунта (`snapshot.ts`); старое `player_state` — только при первом запуске после обновления. */
   private async restore() {
     let key: string | null = null
+    let scope: string | undefined
     let startedEarly = false
     let lastSeq: number | null = null
     try {
@@ -1915,36 +2038,39 @@ class Player {
       const { mode, clearSnapshot } = profileRestoreMode(baseMode, settings.hasProfileOverride('general.restore')
         ? settings.get('general.restore') : undefined, proved)
       this.snapAccount = key
+      scope = this.snapScope = settings.verifiedProfileStamp()
+      if (!scope) return
       // что-то уже запустили, пока ждали аккаунт — не перебиваем
       startedEarly = !!this.current
       if (mode === 'none') {
-        if (clearSnapshot) await api.playerSnapshotClear(key) // только обычное подтверждённое «Ничего», не локальный импорт
+        if (clearSnapshot) await api.playerSnapshotClear(key, scope) // только обычное подтверждённое «Ничего», не локальный импорт
         return
       }
       if (startedEarly) {
-        lastSeq = await this.storedSeq(key)
+        lastSeq = await this.storedSeq(key, scope)
         return
       }
-      const load = await api.playerSnapshotLoad(key)
+      const load = await api.playerSnapshotLoad(key, scope)
+      if (!this.sameSession(key, scope)) return
       lastSeq = load?.cur_seq ?? null
       const picked = pickSnapshot(load, key)
       if (picked.clear) {
         lastSeq = null
-        if (proved) await api.playerSnapshotClear(key)
+        if (proved) await api.playerSnapshotClear(key, scope)
         return
       }
-      if (this.snapAccount !== key) return
+      if (!this.sameSession(key, scope)) return
       // пользователь успел запустить своё, пока читали, — не перебиваем, но попытка всё равно дошла до конца
       if (!this.current) {
         if (picked.snapshot) await this.applySnapshot(picked.snapshot, mode)
         else if (useLegacyRestore(load, legacyDone())) await this.applyLegacy(mode, key)
       }
-      if (load && this.snapAccount === key) await api.playerSnapshotRestored(key)
+      if (load && this.sameSession(key, scope)) await api.playerSnapshotRestored(key, scope)
     } catch {
       // вне приложения (npm run dev) — просто пустой плеер; сбой посреди восстановления счётчик попыток не сбрасывает
     } finally {
-      markLegacyDone() // после первой же попытки восстановления (любой исход) старый путь закрыт
-      if (key !== null && this.snapAccount === key) {
+      if (key !== null && scope && this.sameSession(key, scope)) {
+        markLegacyDone()
         this.snap.start(lastSeq)
         if (startedEarly) this.snap.schedule()
       }
@@ -1953,9 +2079,10 @@ class Player {
 
   /** Поднять очередь из снимка на паузе: недоступный текущий — ближайший доступный, остальная очередь цела. */
   private async applySnapshot(body: SnapshotBody, mode: RestoreMode | null | undefined) {
+    const scope = this.snapScope
     // в офлайне играет только то, что есть на диске (зеркало `offline` ещё может не прогрузиться)
     const offRefs = (await api.offlineState()) ? new Set(await api.offlineRefs()) : null
-    if (this.current || this.snapAccount !== body.account) return
+    if (this.current || !this.sameSession(body.account, scope)) return
     const { order, pos } = orderOf(body)
     const playable = (t: Track) => (offRefs ? offRefs.has(t.ref) : t.available !== false)
     const q = restorableQueue(body.tracks, order, pos, !!offRefs, playable)
@@ -1970,8 +2097,16 @@ class Player {
     this.contextTitle = body.context_title
     this.repeat = body.repeat
     this.shuffle = body.shuffle
-    this.autoRefs = only ? new Set() : new Set(body.auto ?? [])
-    this.lastExtra = JSON.stringify(queueExtra(this.order, this.autoRefs))
+    // parseSnapshot создаёт отдельный объект для каждого вхождения. В офлайне часть строк отфильтрована.
+    const saved = body.auto_indices ?? [...uniqueAutoIndices(body.tracks.map(t => t.ref), body.auto ?? [])]
+    const restoreMarks = (indices: number[]) => {
+      if (only || !indices.length) return new Set<number>()
+      const marked = new Set(indices.map(i => body.tracks[i]))
+      return new Set(q.tracks.flatMap((t, i) => marked.has(t) ? [i] : []))
+    }
+    this.autoIndices = restoreMarks(saved)
+    this.manualIndices = restoreMarks(body.manual_indices ?? [])
+    this.lastExtra = JSON.stringify(queueExtra(this.order, this.autoRefs, this.tracks, this.autoIndices, this.manualIndices))
     this.durationMs = this.tracks[this.order[this.pos]]?.duration_ms ?? 0
     this.place(q.moved ? 0 : body.position_ms)
     this.restoredUntouched = true
@@ -1981,12 +2116,14 @@ class Player {
 
   /** Первый запуск после обновления (снимков ещё не было): прежний путь через `player_state` и `queue_extra`. */
   private async applyLegacy(mode: RestoreMode | null | undefined, account: string) {
-    const [saved, extra] = await Promise.all([api.loadPlayerState(), api.getSetting<QueueExtra>(QUEUE_EXTRA_KEY)])
-    if (!saved || !saved.tracks.length || this.current || this.snapAccount !== account) return
+    const scope = this.snapScope
+    const saved = await api.loadPlayerState(account, scope)
+    const extra = saved?.extra ?? null
+    if (!saved || !saved.tracks.length || this.current || !this.sameSession(account, scope)) return
     const { state } = saved
     const offRefs = (await api.offlineState()) ? new Set(await api.offlineRefs()) : null
     // Пользователь мог выбрать трек или сменить аккаунт, пока читали офлайн-кэш.
-    if (this.current || this.snapAccount !== account) return
+    if (this.current || !this.sameSession(account, scope)) return
     let tracks = offRefs ? saved.tracks.filter((t) => offRefs.has(t.ref)) : saved.tracks
     if (mode === 'track') tracks = tracks.filter((t) => t.ref === state.ref).slice(0, 1)
     if (!tracks.length) return
@@ -2000,8 +2137,9 @@ class Player {
     const q = restoreQueue(tracks, state.queue, state.queue_index, state.shuffle, mode === 'track' ? null : extra)
     this.order = q.order
     this.pos = q.pos
-    this.autoRefs = q.autoRefs
-    this.lastExtra = JSON.stringify(queueExtra(this.order, this.autoRefs))
+    this.autoIndices = q.autoIndices
+    this.manualIndices = q.manualIndices
+    this.lastExtra = JSON.stringify(queueExtra(this.order, this.autoRefs, this.tracks, this.autoIndices, this.manualIndices))
     this.durationMs = tracks[index].duration_ms
     this.place(found >= 0 ? state.position_ms : 0)
     this.restoredUntouched = true

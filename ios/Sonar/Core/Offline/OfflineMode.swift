@@ -11,6 +11,8 @@ final class OfflineMode {
     static let shared = OfflineMode()
 
     private(set) var isOn: Bool
+    /// Отличает возврат сети от прежнего сеанса даже при двух сменах режима до перерисовки.
+    private(set) var revision: UInt64 = 0
     /// Плашка «Сеть пропала · Включить офлайн-режим» (`general.offline_suggest`).
     private(set) var suggesting = false
 
@@ -35,6 +37,7 @@ final class OfflineMode {
     func set(_ on: Bool) {
         guard on != isOn else { return }
         Journal.shared.action(on ? .offline : .online)
+        revision &+= 1
         isOn = on
         suggesting = false
         OfflineFlag.set(on)
@@ -68,13 +71,15 @@ final class OfflineMode {
 
     /// Трек играет без сети: скачан или лежит в кэше волны.
     func isAvailable(_ ref: String) -> Bool {
-        DownloadStore.shared.isDownloaded(ref) || WaveCache.shared.has(ref)
+        DownloadStore.shared.localURL(ref) != nil || WaveCache.shared.localURL(ref) != nil
     }
 
     /// Всё, что играет без сети: скачанное, затем кэш волны (без повторов).
     var availableTracks: [Track] {
         var seen = Set<String>()
-        return (DownloadStore.shared.downloaded + WaveCache.shared.tracks).filter { seen.insert($0.ref).inserted }
+        return (DownloadStore.shared.downloaded + WaveCache.shared.tracks).filter {
+            seen.insert($0.ref).inserted && isAvailable($0.ref)
+        }
     }
 
     /// Фильтр для экранов: в офлайне — только доступное, иначе — всё.

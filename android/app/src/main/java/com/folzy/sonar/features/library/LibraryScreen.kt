@@ -4,6 +4,7 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -27,7 +28,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -57,9 +57,13 @@ import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
 
-// Вкладка «Медиатека» — порт `LibraryView` iPhone (`ios/Sonar/Features/Library/LibraryView.swift`): сетка в две колонки —
+// Вкладка «Медиатека» — порт `LibraryView` iPhone (`ios/Sonar/Features/Library/LibraryView.swift`): сетка обложек —
 // Любимые, «Скачанное», свои плейлисты, умные плейлисты, сохранённые альбомы и исполнители. Что в сетке — `LibraryLogic`.
 // Плейлисты сервисов и перенос — слот [servicePlaylists].
+
+/** На широком экране добавляем колонки, на узкой створке не сжимаем обложки до значков. */
+internal fun libraryColumns(availableDp: Float): Int =
+    if (availableDp < 260f) 1 else ((availableDp + GRID_GAP) / 180f).toInt().coerceIn(2, 6)
 
 private const val GRID_GAP = 14
 private const val ROW_GAP = 22
@@ -104,9 +108,9 @@ fun LibraryScreen(
     var source by rememberSaveable { mutableStateOf(SourceFilter.All) }
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
-    var creating by remember { mutableStateOf(false) }
-    var importing by remember { mutableStateOf(false) }
-    var smartDraft by remember { mutableStateOf<SmartDraft?>(null) }
+    var creating by rememberSaveable { mutableStateOf(false) }
+    var importing by rememberSaveable { mutableStateOf(false) }
+    var smartDraft by rememberSaveable(stateSaver = SmartDraft.saver) { mutableStateOf<SmartDraft?>(null) }
 
     val likedTitle = t("Любимые")
     val filter = LibraryFilter(LibraryLogic.shelfFor(shelf, offline), sort, source, if (searching) query else "", offline)
@@ -116,51 +120,55 @@ fun LibraryScreen(
     val content = remember(filter, liked, own, saved, followed, likedTitle, downloaded, downloadedTitle, smart) {
         LibraryLogic.content(filter, liked, own, saved, followed, likedTitle, downloaded.size, downloadedTitle, offlineFilter, smart)
     }
-    val rows = remember(content) { content.tiles.chunked(2) }
-    val side = (LocalConfiguration.current.screenWidthDp.dp - Sp.gutter * 2 - GRID_GAP.dp) / 2
     val listState = rememberLazyListState()
     PageScrollEffects(listState, env)
 
-    LazyColumn(
-        state = listState,
-        modifier = env.modifier,
-        contentPadding = PaddingValues(top = env.padding.calculateTopPadding(), bottom = env.padding.calculateBottomPadding()),
-    ) {
-        item(key = "bar") {
-            Column(Modifier.padding(horizontal = Sp.gutter).padding(top = TopBarTop)) {
-                LibraryTopBar(
-                    filter = filter,
-                    searching = searching,
-                    onSort = { sort = it },
-                    onSource = { source = it },
-                    onToggleSearch = {
-                        searching = !searching
-                        if (!searching) query = ""
-                    },
-                    onCreate = { creating = true },
-                    onCreateSmart = { smartDraft = SmartDraft.blank },
-                    onImportFromServices = if (importSheet != null && !offline) ({ importing = true }) else null,
-                    onImportByLink = if (onImportByLink != null && !offline) onImportByLink else null,
-                )
-                if (searching) LibrarySearchField(query, { query = it }, Modifier.padding(top = Sp.s3))
-            }
-        }
-        item(key = "tabs") {
-            ShelfTabs(LibraryLogic.shelves(offline), filter.shelf, { shelf = it }, Modifier.padding(top = TabsTop))
-        }
-        items(rows.size, key = { rows[it].first().key }) { index ->
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = Sp.gutter).padding(top = if (index == 0) GridTop else ROW_GAP.dp),
-                horizontalArrangement = Arrangement.spacedBy(GRID_GAP.dp),
-            ) {
-                for (tile in rows[index]) {
-                    TileFor(tile, side, TileData(liked, downloaded, offline, offlineFilter), onOpenLiked, onOpenDownloaded, onOpenPlaylist, onOpenSmart, onOpenAlbum, onOpenArtist)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val available = (maxWidth - Sp.gutter * 2).coerceAtLeast(1.dp)
+        val columns = libraryColumns(available.value)
+        val rows = remember(content, columns) { content.tiles.chunked(columns) }
+        val side = (available - GRID_GAP.dp * (columns - 1)) / columns
+        LazyColumn(
+            state = listState,
+            modifier = env.modifier,
+            contentPadding = PaddingValues(top = env.padding.calculateTopPadding(), bottom = env.padding.calculateBottomPadding()),
+        ) {
+            item(key = "bar") {
+                Column(Modifier.padding(horizontal = Sp.gutter).padding(top = TopBarTop)) {
+                    LibraryTopBar(
+                        filter = filter,
+                        searching = searching,
+                        onSort = { sort = it },
+                        onSource = { source = it },
+                        onToggleSearch = {
+                            searching = !searching
+                            if (!searching) query = ""
+                        },
+                        onCreate = { creating = true },
+                        onCreateSmart = { smartDraft = SmartDraft.blank },
+                        onImportFromServices = if (importSheet != null && !offline) ({ importing = true }) else null,
+                        onImportByLink = if (onImportByLink != null && !offline) onImportByLink else null,
+                    )
+                    if (searching) LibrarySearchField(query, { query = it }, Modifier.padding(top = Sp.s3))
                 }
             }
-        }
-        content.empty?.let { kind -> item(key = "empty") { EmptyLibrary(kind, Modifier.padding(horizontal = Sp.gutter)) } }
-        if (servicePlaylists != null && !offline && (filter.shelf == Shelf.All || filter.shelf == Shelf.Playlists)) {
-            item(key = "service-playlists") { servicePlaylists(filter.shelf, filter.query) }
+            item(key = "tabs") {
+                ShelfTabs(LibraryLogic.shelves(offline), filter.shelf, { shelf = it }, Modifier.padding(top = TabsTop))
+            }
+            items(rows.size, key = { rows[it].first().key }) { index ->
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = Sp.gutter).padding(top = if (index == 0) GridTop else ROW_GAP.dp),
+                    horizontalArrangement = Arrangement.spacedBy(GRID_GAP.dp),
+                ) {
+                    for (tile in rows[index]) {
+                        TileFor(tile, side, TileData(liked, downloaded, offline, offlineFilter), onOpenLiked, onOpenDownloaded, onOpenPlaylist, onOpenSmart, onOpenAlbum, onOpenArtist)
+                    }
+                }
+            }
+            content.empty?.let { kind -> item(key = "empty") { EmptyLibrary(kind, Modifier.padding(horizontal = Sp.gutter)) } }
+            if (servicePlaylists != null && !offline && (filter.shelf == Shelf.All || filter.shelf == Shelf.Playlists)) {
+                item(key = "service-playlists") { servicePlaylists(filter.shelf, filter.query) }
+            }
         }
     }
 

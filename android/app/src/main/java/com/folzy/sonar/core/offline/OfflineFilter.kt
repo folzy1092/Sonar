@@ -2,6 +2,7 @@ package com.folzy.sonar.core.offline
 
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.search.SearchMatch
 import com.folzy.sonar.ui.format.tracksCount
 
 // Порт `ios/Sonar/Core/Offline/OfflineFilter.swift` (там же `OfflineQueue`, `OfflineSuggest`, `OfflineSearch`) — чистые
@@ -59,17 +60,14 @@ object OfflineSuggest {
     }
 }
 
-/**
- * Поиск в офлайне (§6): только среди того, что есть на телефоне, по названию, артисту и альбому — каждое слово запроса
- * должно найтись. Порядок — как в списке (скачанное сверху).
- */
+/** Только доступные файлы. При одинаковых совпадениях выше скачанное. */
 object OfflineSearch {
-    fun match(list: List<Track>, query: String): List<Track> {
-        val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
-        if (words.isEmpty()) return emptyList()
-        return list.filter { track ->
-            val text = listOf(track.title, track.artist, track.album?.title.orEmpty()).joinToString(" ").lowercase()
-            words.all { text.contains(it) }
-        }
-    }
+    fun match(
+        list: List<Track>,
+        query: String,
+        limit: Int = Int.MAX_VALUE,
+        available: (String) -> Boolean = { true },
+        checkActive: () -> Unit = {},
+    ): List<Track> = if (query.isBlank() || limit <= 0) emptyList()
+    else SearchMatch(query).tracks(list, local = true, limit, available, checkActive)
 }

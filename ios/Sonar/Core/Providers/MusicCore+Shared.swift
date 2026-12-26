@@ -18,7 +18,11 @@ extension DownloadStore {
     /// Только Wi‑Fi (`storage.download_wifi_only`) — по сотовой очередь ждёт; текст песни — рядом с треком.
     static let shared: DownloadStore = {
         let store = DownloadStore(fetcher: CoreDownloadFetcher()) {
-            !SettingsStore.shared.bool(wifiOnlyKey) || NetworkStatus.shared.isUnmetered
+            NetworkStatus.shared.isOnline && (!SettingsStore.shared.bool(wifiOnlyKey) || NetworkStatus.shared.isUnmetered)
+        }
+        store.scheduling = {
+            let player = PlaybackEngine.shared
+            return (!NetworkStatus.shared.isUnmetered || player.isLoading, player.nextTrackPreview?.ref)
         }
         store.onSaved = { track in Task { await LyricsStore.shared.pin(track) } }
         store.onRemoved = { ref in LyricsStore.shared.unpin(ref) }
@@ -30,6 +34,9 @@ extension DownloadStore {
 
 /// Загрузки через `MusicCore` (ссылка) и `FileDownloader` (файл с прогрессом).
 struct CoreDownloadFetcher: DownloadFetcher {
+    /// У фонового анализа бюджет один на все куски. У явной загрузки пользователя его нет.
+    var maxBytes: Int64? = nil
+
     func source(for track: Track) async throws -> DownloadSource {
         try await MusicCore.shared.downloadSource(track.ref)
     }
@@ -45,10 +52,11 @@ struct CoreDownloadFetcher: DownloadFetcher {
     func fetch(_ url: URL, to destination: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
         // YouTube Music: без диапазона googlevideo режет скорость — кусками (`GVideo`)
         if GVideo.isGVideo(url), let total = GVideo.contentLength(url) {
+            if let maxBytes, total > maxBytes { throw URLError(.dataLengthExceedsMaximum) }
             try await fetchInChunks(url, total: total, to: destination, progress: progress)
             return
         }
-        try await FileDownloader.shared.download(Self.request(url), to: destination, progress: progress)
+        try await FileDownloader.shared.download(Self.request(url), to: destination, maxBytes: maxBytes, progress: progress)
     }
 
     private static func request(_ url: URL, range: ClosedRange<Int64>? = nil) -> URLRequest {
@@ -72,9 +80,11 @@ struct CoreDownloadFetcher: DownloadFetcher {
             let out = try FileHandle(forWritingTo: destination)
             defer { try? out.close() }
             for span in GVideo.spans(total: total) {
+                try Task.checkCancellation()
                 let done = Double(span.lowerBound)
                 let size = Double(GVideo.length(span))
-                try await FileDownloader.segments.download(Self.request(url, range: span), to: part) { p in
+                try await FileDownloader.segments.download(Self.request(url, range: span), to: part,
+                                                            maxBytes: maxBytes == nil ? nil : GVideo.length(span)) { p in
                     progress((done + p * size) / Double(total))
                 }
                 let data = try Data(contentsOf: part)
@@ -117,11 +127,16 @@ struct CoreDownloadFetcher: DownloadFetcher {
         do {
             let out = try FileHandle(forWritingTo: destination)
             defer { try? out.close() }
+            var remaining = maxBytes
             for (index, segment) in parts.enumerated() {
-                try await FileDownloader.segments.download(Self.request(segment), to: part) { p in
+                try Task.checkCancellation()
+                try await FileDownloader.segments.download(Self.request(segment), to: part, maxBytes: remaining) { p in
                     progress((Double(index) + p) / Double(parts.count))
                 }
-                try out.write(contentsOf: try Data(contentsOf: part))
+                try Task.checkCancellation()
+                let bytes = try Data(contentsOf: part)
+                if let left = remaining { remaining = left - Int64(bytes.count) }
+                try out.write(contentsOf: bytes)
                 try? files.removeItem(at: part)
             }
         } catch {

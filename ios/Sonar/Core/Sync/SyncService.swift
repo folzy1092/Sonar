@@ -130,14 +130,14 @@ final class SyncService {
 
     /// Входы в сервисы с сервером (`CredentialSync`). Не прошёл — синк данных всё равно удался; 401 — выход.
     private func syncCredentials(_ client: APIClient) async {
-        let session = account.buildAccessSessionEpoch
+        let session = account.sessionStamp
         do {
             if try await CredentialSyncer.shared.run(client: client, vault: account.vault),
-               session == account.buildAccessSessionEpoch, !Task.isCancelled {
+               session == account.sessionStamp, !Task.isCancelled {
                 NotificationCenter.default.post(name: .servicesChanged, object: nil)
             }
         } catch let error as APIError where error.endsSession {
-            guard session == account.buildAccessSessionEpoch, !Task.isCancelled else { return }
+            guard session == account.sessionStamp, !Task.isCancelled else { return }
             account.sessionEnded(error)
         } catch {
             CrashLog.warn("обмен входами в сервисы не прошёл: \(error.localizedDescription)")
@@ -162,8 +162,9 @@ final class SyncService {
         guard !Task.isCancelled, !syncing, let engine, let tag = target.tag else { return true }
         engine.use(target: tag)
         let generation = engine.exchangeGeneration
+        let session = account.sessionStamp
         func current() -> Bool {
-            self.engine === engine && engine.exchangeGeneration == generation && !Task.isCancelled
+            self.engine === engine && engine.exchangeGeneration == generation && account.sessionStamp == session && !Task.isCancelled
         }
         syncing = true
         // остаток считаем до снятия `syncing`: иначе карточка на миг покажет «готово» при ещё не ушедших правках
@@ -234,6 +235,7 @@ final class SyncService {
         soon?.cancel()
         engine.use(target: tag)
         let generation = engine.exchangeGeneration
+        let session = account.sessionStamp
         syncing = true
         defer {
             if self.engine === engine, engine.exchangeGeneration == generation {
@@ -249,12 +251,14 @@ final class SyncService {
             case .send: report = try await engine.sendAll(transport)
             case .take: report = SyncReport(pulled: try await engine.takeAll(transport))
             }
-            guard self.engine === engine, engine.exchangeGeneration == generation, !Task.isCancelled else { return false }
+            guard self.engine === engine, engine.exchangeGeneration == generation,
+                  account.sessionStamp == session, !Task.isCancelled else { return false }
             lastReport = report
             lastSyncAt = Date()
             lastError = nil
             return true
-        } catch where self.engine !== engine || engine.exchangeGeneration != generation || Task.isCancelled {
+        } catch where self.engine !== engine || engine.exchangeGeneration != generation ||
+            account.sessionStamp != session || Task.isCancelled {
             return false
         } catch let error as APIError where error.endsSession {
             account.sessionEnded(error)
@@ -347,6 +351,10 @@ final class SyncService {
         return SyncEngine(deviceId: account.vault.deviceId, adapters: adapters,
                           file: base.appendingPathComponent("Sonar/sync.json"),
                           plays: { since in PlayUpload.from(PlayLog.shared.rows, since: since, now: Date()) },
+                          session: { [account] in
+                              let owner = account === AccountStore.shared ? ListeningOwner.current : .unverified
+                              return ListeningSession(owner: owner, stamp: account.sessionStamp)
+                          },
                           now: now)
     }
 }

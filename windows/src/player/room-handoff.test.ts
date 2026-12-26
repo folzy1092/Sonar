@@ -183,3 +183,78 @@ it('при переключении источника на паузе загр�
     player.loading = false
   }
 })
+
+it('Q07 при перезапуске комната дожидается личной очереди и возвращает её один раз', async () => {
+  const personal = player.snapshotQueue()!
+  player['resetQueueAudio']()
+  let release!: () => void
+  player['initialQueue'] = new Promise<void>(done => { release = done })
+  try {
+    follower.follow(room())
+    await flush()
+    expect(player.current).toBeFalsy()
+    await player.restoreQueue(personal, false)
+    player['restoredUntouched'] = true
+    release()
+    await flush()
+    expect(player.context).toBe('room:winter')
+    load.mockClear()
+    follower.follow(room({ closed: true, rev: 2 }))
+    follower.stop()
+    await flush()
+    expect(player.snapshotQueue()).toEqual(personal)
+    expect(player['restoredUntouched']).toBe(true)
+    expect(load).toHaveBeenCalledExactlyOnceWith(false, personal.positionMs)
+  } finally {
+    release()
+    player['initialQueue'] = null
+    player['restoredUntouched'] = false
+  }
+})
+
+it('Q07 личный запуск между запросом входа и первым ответом важнее комнаты', async () => {
+  const intent = player.recommendationIntentGeneration
+  await player.playList([tr('sc:98')], 0, 'search')
+  follower.follow(room(), intent)
+  await flush()
+  expect(player.context).toBe('search')
+  follower.resyncNow()
+  await flush()
+  expect(player.context).toBe('room:winter')
+  follower.stop()
+  expect(player.current?.ref).toBe('sc:98')
+})
+
+it('Q07 дублированный выход старого слушателя не останавливает новую комнату', async () => {
+  follower.follow(room())
+  await flush()
+  follower.stop()
+  const newer = new RoomPlayback({ resolve, serverNow: () => 1000 })
+  try {
+    newer.follow(room({ id: 'summer' }))
+    await flush()
+    follower.stop()
+    expect(player.context).toBe('room:summer')
+  } finally {
+    newer.stop()
+  }
+})
+
+it('Q07 повторный вход в аккаунт во время ожидания личного снимка отменяет захват', async () => {
+  let release!: () => void
+  player['initialQueue'] = new Promise<void>(done => { release = done })
+  try {
+    follower.follow(room())
+    await flush()
+    account.sessionGeneration += 2
+    await player.playList([tr('sc:99')], 0, 'search')
+    release()
+    await flush()
+    follower.stop()
+    expect(player.current?.ref).toBe('sc:99')
+    expect(load).toHaveBeenCalledTimes(1)
+  } finally {
+    release()
+    player['initialQueue'] = null
+  }
+})

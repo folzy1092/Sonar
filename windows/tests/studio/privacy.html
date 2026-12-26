@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sonar · Приватность</title>
+<main></main>
+<script type="module">
+import '../../src/app.css'
+import '../../src/components/settings/settings-row.css'
+import { mockIPC } from '@tauri-apps/api/mocks'
+import { mount, tick } from 'svelte'
+const writes = []
+mockIPC(async (cmd, args) => {
+  if (cmd === 'all_settings') return { 'general.language': 'ru', 'appearance.mode': 'dark', 'appearance.animations': false }
+  if (cmd === 'set_setting') writes.push(args.key)
+  return null
+}, { shouldMockEvents: true })
+const { settings } = await import('../../src/lib/settings.svelte')
+const { theme } = await import('../../src/theme/theme.svelte')
+const { accountScopeChanged } = await import('../../src/lib/library-scope')
+const { privateSession } = await import('../../src/lib/private-session.svelte')
+const { default: Privacy } = await import('../../src/pages/settings/Privacy.svelte')
+await settings.load()
+theme.init()
+mount(Privacy,{target:document.querySelector('main')})
+window.check = {
+  active: () => privateSession.active,
+  change: accountScopeChanged,
+  writes,
+  language: async (language, size) => {
+    document.documentElement.lang = language
+    settings.set('general.language',language)
+    settings.set('appearance.font_size',size)
+    await tick()
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    writes.length = 0
+  },
+}
+</script>
+<style>
+body {overflow:auto}
+main {max-width:780px;margin:auto;box-sizing:border-box;color:var(--text);background:var(--surface-1);padding:16px}
+</style>
+</html>

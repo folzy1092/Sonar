@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sonar · Проба перехода</title>
+<main></main>
+<script type="module">
+import '../../src/app.css'
+import { mount } from 'svelte'
+import { mockIPC } from '@tauri-apps/api/mocks'
+import { settings } from '../../src/lib/settings.svelte'
+import { theme } from '../../src/theme/theme.svelte'
+import BlendLanes from '../../src/player/BlendLanes.svelte'
+import { renderPreview, RATE } from '../../src/player/blend/preview'
+mockIPC(cmd => cmd === 'all_settings' ? {'general.language':'ru','appearance.mode':'dark'} : null, {shouldMockEvents:true})
+await settings.load()
+settings.set('general.language','ru')
+theme.init()
+const original = {
+  bpmA:120,bpmB:120,
+  plan:{kind:'bass',bars:8,tempoA:120,tempoB:120,beatRatio:1,outMs:84000,endAMs:100000,
+    cutOutMs:0,inAtBar:0,inMs:0,sync:true,gainDb:0},
+  sourceA:{stable:true,durationMs:120000,timing:{confidence:1,spans:[
+    {startMs:85000,endMs:89000,role:'main'},{startMs:90000,endMs:92100,role:'adlib'}
+  ]}},
+  sourceB:{stable:true,durationMs:120000,timing:{confidence:1,spans:[
+    {startMs:8800,endMs:10800,role:'main'},{startMs:11200,endMs:14500,role:'main'}
+  ]}},
+}
+window.audit = {
+  original, settings,
+  async render(){
+    const file = new AudioBuffer({length:RATE*120, numberOfChannels:1, sampleRate:RATE})
+    const values = file.getChannelData(0)
+    for(let i=0; i<values.length; i+=RATE/2) values[i]=0.08
+    const clip = await renderPreview(window.audit.next,file,file)
+    return [clip.duration,clip.numberOfChannels,clip.getChannelData(0).every(Number.isFinite)]
+  },
+}
+mount(BlendLanes,{target:document.querySelector('main'), props:{original,
+  binding:{address:{owner:'studio',refs:['local:a','local:b'],indices:[0,1],entries:[10,11],context:'set'},
+    current:()=>true, read: async ref=>new TextEncoder().encode(ref + (audit.replaced || '')).buffer},
+  onchange(next,invalid){window.audit.next=next;window.audit.invalid=invalid}
+}})
+</script>
+<style>body{overflow:auto}main{max-width:390px;margin:auto;background:var(--surface-1);color:var(--text);padding:16px;box-sizing:border-box;min-height:100%}</style>
+</html>

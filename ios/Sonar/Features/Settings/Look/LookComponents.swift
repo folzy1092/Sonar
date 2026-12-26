@@ -183,7 +183,7 @@ struct LookTile: View {
                 if let subtitle {
                     Text(subtitle)
                         .sonarFont(.meta)
-                        .foregroundStyle(Theme.textTertiary)
+                        .foregroundStyle(Theme.textSecondary)
                         .multilineTextAlignment(.center)
                         .lineLimit(2)
                 }

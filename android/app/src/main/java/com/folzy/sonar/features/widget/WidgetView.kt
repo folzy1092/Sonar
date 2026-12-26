@@ -15,10 +15,19 @@ data class WidgetView(
     val artist: String = "",
     val coverUrl: String? = null,
     val isPlaying: Boolean = false,
+    val timelineEpoch: Long = 0,
+    val queueLayoutEpoch: Long = 0,
+    val accountGeneration: Long = 0,
 ) {
+    // Никаких ref, URL или имён в Intent. После перезапуска счётчики могут повториться.
+    internal val actionKey: String
+        get() = "$session/$accountGeneration/$timelineEpoch/$queueLayoutEpoch/$isPlaying"
+
     val hasControls: Boolean get() = title != null
 
     companion object {
+        private val session = java.util.UUID.randomUUID().toString()
+
         /** Кнопки быстрого запуска — те же цели, что у ярлыков значка: Любимые, Sonar Mix, Капсула дня. */
         val launchButtons: List<PlayTarget> = listOf(PlayTarget.Liked, PlayTarget.Wave, PlayTarget.Capsule)
 
@@ -31,6 +40,9 @@ data class WidgetView(
                 artist = track.artist,
                 coverUrl = track.coverUrl?.takeIf { it.isNotBlank() },
                 isPlaying = state.isPlaying,
+                timelineEpoch = state.timelineEpoch,
+                queueLayoutEpoch = state.queueLayoutEpoch,
+                accountGeneration = state.accountGeneration,
             )
         }
     }

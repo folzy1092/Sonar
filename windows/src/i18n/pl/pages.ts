@@ -3,6 +3,8 @@ export default {
   'источник|источника|источников': 'źródło|źródła|źródeł',
   'Показать ещё': 'Pokaż więcej',
   'Больше результатов нет': 'Brak dalszych wyników',
+  'Добавлено вручную': 'Dodano ręcznie',
+  'Из списка': 'Z listy',
   '{n} подп.': '{n} obs.',
   '{service} не подключена': '{service} nie jest połączony',
   '{service} не подключён': '{service} nie jest połączony',

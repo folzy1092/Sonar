@@ -4,6 +4,8 @@
   // Строки появляются каскадом и оживают по мере поиска (событие `import:progress`), сверху —
   // «Нашлось N из M»; ненайденные — отдельным списком с «Искать вручную»; внизу — «Создать плейлист».
   // Состояние — lib/import.svelte: из поиска «назад» возвращает к тому же импорту.
+  import ImportChoice from './ImportChoice.svelte'
+  import { offline } from '../lib/offline.svelte'
   import Cover from '../components/Cover.svelte'
   import EmptyState from '../components/EmptyState.svelte'
   import Icon from '../components/Icon.svelte'
@@ -14,7 +16,7 @@
   import { pop } from '../lib/motion'
   import { importScopeEpoch } from '../lib/import-scope'
   import { importJob } from '../lib/import.svelte'
-  import { APPLE_MUSIC, importSummary, importTracks, manualQuery, progressShare, unreadCount, type ImportService, type ImportStep } from '../lib/import'
+  import { APPLE_MUSIC, IMPORT_PAGE, importPage, importReport, importSelection, importStep, manualQuery, progressShare, unreadCount, type ImportService, type ImportStep } from '../lib/import'
   import { library } from '../lib/library.svelte'
   import { toast } from '../lib/toast.svelte'
   import { tracksText } from '../lib/format'
@@ -28,12 +30,27 @@
 
   const job = importJob
   const head = $derived(job.state.head)
-  const summary = $derived(importSummary(job.state))
+  const summary = $derived(job.summary)
   const unread = $derived(unreadCount(job.state))
-  const uniqueCount = $derived(job.running ? null : importTracks(job.state).length)
-  const missingTracks = $derived(summary.missing.map((i) => ({ index: i, track: job.state.tracks[i] })))
+  const selection = $derived(job.running ? null : importSelection(job.state))
+  const uniqueCount = $derived(selection?.tracks.length ?? null)
+  let sourceOffset = $state(0)
+  let missingOffset = $state(0)
+  const sourcePage = $derived(importPage(summary.total, sourceOffset))
+  const errorsPage = $derived(importPage(summary.missing.length, missingOffset))
+  const missingTracks = $derived(summary.missing.slice(errorsPage.start, errorsPage.end).map(i => ({ index: i, track: job.state.tracks[i] })))
+  let editing = $state<{ index: number; inErrors: boolean; revision: number }>()
+  function exportReport() {
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(new Blob([importReport(job.state)], { type: 'text/csv;charset=utf-8' }))
+    a.download = 'sonar-import.csv'
+    a.click()
+    setTimeout(() => URL.revokeObjectURL(a.href), 30000)
+  }
   let name = $state('')
-  let saving = $state(false)
+  let refreshing = $state(false)
+  const saving = $derived(job.saving || refreshing)
+  const editable = $derived(!job.running && !job.saved && !saving)
 
   const serviceName = (s: ImportService) => (s === APPLE_MUSIC ? 'Apple Music' : t(byId(s as ServiceId)?.name ?? ''))
   const foundText = (n: number, total: number) =>
@@ -49,7 +66,7 @@
     if (job.saved) return router.go('playlist', job.saved.id)
     const epoch = job.revision
     const scope = importScopeEpoch()
-    saving = true
+    refreshing = true
     try {
       const p = await job.create(name.trim() || head.title)
       if (!p || job.revision !== epoch) return // предел бесплатного или черновик уже сменился
@@ -59,7 +76,7 @@
     } catch (e) {
       if (job.revision === epoch) toast.show(errorText(e))
     } finally {
-      saving = false
+      refreshing = false
     }
   }
 
@@ -69,9 +86,38 @@
   }
 </script>
 
+{#snippet pages(page: ReturnType<typeof importPage>, change: (n: number) => void)}
+  {#if page.total > IMPORT_PAGE}
+    <div class="sum-top paging">
+      <button class="btn ghost press" disabled={!page.start} onclick={() => { editing = undefined; change(page.start - IMPORT_PAGE) }}>{t('Назад')}</button>
+      <small aria-live="polite">{t('{first}–{last} из {total}', { first:page.start + 1, last:page.end, total:page.total })}</small>
+      <button class="btn ghost press" disabled={page.end >= page.total} onclick={() => { editing = undefined; change(page.end) }}>{t('Дальше')}</button>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet edit(i: number, inErrors: boolean)}
+  {#if editable && job.state.steps[i] && job.state.steps[i]?.status !== 'kept'}
+    {#if job.state.manual?.[i]}
+      <button class="btn ghost press" onclick={() => { editing = undefined; job.choose(i, null, job.revision) }}>{t('Вернуть автовыбор')}</button>
+    {/if}
+    {#if !offline.on}
+      <button class="btn small press" aria-expanded={editing?.index === i && editing.inErrors === inErrors}
+        onclick={() => editing = editing?.index === i && editing.inErrors === inErrors ? undefined : { index:i, inErrors, revision:job.revision }}>{t('Выбрать версию')}</button>
+    {/if}
+  {/if}
+{/snippet}
+
+{#snippet choices(i: number, inErrors: boolean)}
+  {#if editable && !offline.on && editing?.index === i && editing.inErrors === inErrors && editing.revision === job.revision}
+    <ImportChoice source={job.state.tracks[i]} automatic={job.state.steps[i]?.track ?? null}
+      close={() => editing = undefined} pick={track => { if (editing?.index === i) job.choose(i, track, editing.revision); editing = undefined }} />
+  {/if}
+{/snippet}
+
 {#if job.error}
   <EmptyState icon="link" title={t('Не открылось')} text={job.error} />
-  <div class="retry"><button class="btn press" onclick={() => importJob.start(link, true)}><Icon name="refresh" size={16} /> {t('Повторить')}</button></div>
+  <div class="retry"><button class="btn press" onclick={() => job.state.head && !summary.done ? job.resume() : importJob.start(link, true)}><Icon name="refresh" size={16} /> {t('Повторить')}</button></div>
 {:else if !head}
   <div class="card skel-card" aria-label={t('Читаю список треков…')}>
     <div class="skel cov"></div>
@@ -103,10 +149,21 @@
       <p class="hint">{t('Удалось прочитать {read} из {total} ({service}).', { read: summary.total, total: head.total, service: serviceName(head.service) })}</p>
     {/if}
     {#if !job.running && !summary.done}
+      {#if editable && !offline.on}<button class="btn ghost press" onclick={() => { editing = undefined; void job.resume() }}>{t('Продолжить')}</button>{/if}
       <p class="hint">{t('Поиск остановлен. Проверено {checked} из {total}.', { checked: summary.checked, total: summary.total })}</p>
     {/if}
     {#if uniqueCount !== null && uniqueCount < summary.matched}
       <p class="hint">{t('Уникальных треков — {n}.', { n: uniqueCount })}</p>
+    {/if}
+    {#if job.retryError}<p role="status" class="hint">{job.retryError}</p>{/if}
+    {#if !job.running && summary.total}
+      {#if editable && offline.on}<p class="hint">{t('Выйди из офлайна, чтобы продолжить поиск.')}</p>{/if}
+      <div class="sum-top paging">
+        {#if editable && !offline.on && summary.missing.length}
+          <button class="btn ghost press" onclick={() => { editing = undefined; void job.retryMissing() }}>{t('Повторить для ненайденных')}</button>
+        {/if}
+        <button class="btn ghost press" onclick={exportReport}>{t('Отчёт без личных данных (CSV)')}</button>
+      </div>
     {/if}
   </section>
 
@@ -124,16 +181,20 @@
   {#if missingTracks.length && !job.running}
     <section class="block" in:pop={{ y: 8 }}>
       <h2>{t('Не нашлись')}</h2>
-      <div class="list" use:cascade={summary.missing.length}>
+      {@render pages(errorsPage, n => missingOffset = n)}
+      <div class="list" use:cascade={errorsPage.start}>
         {#each missingTracks as m (m.index)}
           <div class="row">
+            <span class="num">{m.index + 1}</span>
             <Cover url={m.track.cover_url} size={40} />
             <div class="names">
               <span class="title selectable">{m.track.title}</span>
               <span class="artist selectable">{m.track.artist}</span>
             </div>
-            <button class="btn small press" onclick={() => manual(m.track)}><Icon name="search" size={14} /> {t('Искать вручную')}</button>
+            {@render edit(m.index, true)}
+            <button class="btn ghost press" onclick={() => manual(m.track)}><Icon name="search" size={14} /> {t('Искать вручную')}</button>
           </div>
+          {@render choices(m.index, true)}
         {/each}
       </div>
     </section>
@@ -141,9 +202,12 @@
 
   <section class="block">
     <h2>{head.album ? t('Треки альбома') : t('Треки плейлиста')}</h2>
+    {@render pages(sourcePage, n => sourceOffset = n)}
     <div class="list" use:cascade={head.source}>
-      {#each job.state.tracks as tr, i (i)}
-        {@const step = job.state.steps[i]}
+      {#each job.state.tracks.slice(sourcePage.start,sourcePage.end) as tr, offset (sourcePage.start + offset)}
+        {@const i = sourcePage.start + offset}
+        {@const step = importStep(job.state,i)}
+        {@const repeat = selection?.repeats.get(i)}
         {@const pair = pairOf(step, tr)}
         <div class="row" class:miss={step?.status === 'missing'}>
           <span class="num">{i + 1}</span>
@@ -151,6 +215,8 @@
           <div class="names">
             <span class="title">{tr.title}</span>
             <span class="artist">{tr.artist}</span>
+            {#if job.state.manual?.[i]}<small>{t('Выбрано вручную')}</small>{/if}
+            {#if repeat !== undefined}<small>{t('Повтор строки {n}', { n:repeat + 1 })}</small>{/if}
           </div>
           <span class="state">
             {#key step?.status ?? 'wait'}
@@ -173,7 +239,9 @@
               </span>
             {/key}
           </span>
+          {@render edit(i, false)}
         </div>
+        {@render choices(i, false)}
       {/each}
     </div>
   </section>
@@ -361,14 +429,20 @@
       background var(--fast) var(--ease),
       opacity var(--normal) var(--ease);
   }
+  .row,.save { flex-wrap:wrap }
+  .row .names { flex:1 1 160px }
+  .row .btn,.paging .btn,.save .btn { white-space:normal; height:auto; min-height:36px; max-width:100%; padding-block:6px }
+  .save input { flex:1 1 170px }
+  .paging { gap:6px; margin-block:8px }
+  .row .state { flex:1 1 150px }
   .row:hover {
     background: var(--hover);
   }
-  .row.miss {
-    opacity: 0.6;
+  .row.miss .state {
+    color: var(--text-2);
   }
   .num {
-    width: 24px;
+    min-width: 3.2em;
     text-align: right;
     color: var(--text-3);
     font-size: calc(12px * var(--fs, 1));

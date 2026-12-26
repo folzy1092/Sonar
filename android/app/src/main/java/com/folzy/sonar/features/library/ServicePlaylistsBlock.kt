@@ -10,6 +10,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -30,7 +32,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -176,24 +177,27 @@ private fun BlockContent(
 
 @Composable
 private fun LoadingTiles(modifier: Modifier) {
-    val side = gridSide()
-    SkeletonHost(modifier) {
-        Row(horizontalArrangement = Arrangement.spacedBy(GRID_GAP.dp)) {
-            repeat(2) { SkeletonBlock(Modifier.size(side), radius = TILE_RADIUS.dp) }
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val count = libraryColumns(maxWidth.value)
+        val side = (maxWidth - GRID_GAP.dp * (count - 1)) / count
+        SkeletonHost {
+            Row(horizontalArrangement = Arrangement.spacedBy(GRID_GAP.dp)) {
+                repeat(count) { SkeletonBlock(Modifier.size(side), radius = TILE_RADIUS.dp) }
+            }
         }
     }
 }
 
 @Composable
-private fun gridSide(): Dp = (LocalConfiguration.current.screenWidthDp.dp - Sp.gutter * 2 - GRID_GAP.dp) / 2
-
-@Composable
 private fun TilesGrid(list: List<ServicePlaylist>, service: ServiceInfo, onOpen: (ServicePlaylist) -> Unit) {
-    val side = gridSide()
-    Column(Modifier.padding(horizontal = Sp.gutter), verticalArrangement = Arrangement.spacedBy(ROW_GAP.dp)) {
-        for (row in list.chunked(2)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(GRID_GAP.dp)) {
-                for (playlist in row) ServiceTile(playlist, service, side) { onOpen(playlist) }
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = Sp.gutter)) {
+        val count = libraryColumns(maxWidth.value)
+        val side = (maxWidth - GRID_GAP.dp * (count - 1)) / count
+        Column(verticalArrangement = Arrangement.spacedBy(ROW_GAP.dp)) {
+            for (row in list.chunked(count)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(GRID_GAP.dp)) {
+                    for (playlist in row) ServiceTile(playlist, service, side) { onOpen(playlist) }
+                }
             }
         }
     }

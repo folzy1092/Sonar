@@ -14,6 +14,7 @@ import {
   type BlendVocalSnapshot,
   type MediaLike,
   startBar,
+  expectedB,
   plannedWallMs,
 } from './controller.svelte'
 import { curvesFor } from './curves'
@@ -124,6 +125,8 @@ interface Track {
 }
 
 interface Setup {
+  feedback?: () => Promise<import('./pair-feedback').PairBinding | undefined>
+  feedbackRevision?: () => string
   settings?: Partial<BlendSettings>
   tempoTarget?: FixedTempoTarget
   rateA?: number
@@ -187,6 +190,8 @@ function setup(over: Setup = {}) {
   const ctl = new BlendController<Track, Deck>({
     now: clock,
     nyquist: NYQUIST,
+    feedback: over.feedback,
+    feedbackRevision: over.feedbackRevision,
     settings: () => ({ ...BLEND_DEFAULTS, type: 'bass', ...over.settings }),
     analysis: (ref) => analyses.get(ref) ?? null,
     vocals: (ref) => ref === 'a' ? vocal : undefined,
@@ -289,6 +294,7 @@ function setup(over: Setup = {}) {
     setEnabled: (v: boolean) => (enabled = v),
     /** Как `remoteFlags.off('blend')` у хоста плеера. */
     setRemotelyOff: (v: boolean) => (remotelyOff = v),
+    upgrade: (ref: string) => { const a = analyses.get(ref)!; analyses.set(ref, { ...a, version: a.version + 1 }) },
     setNext: (ref: string) => (nextRef = ref),
     setVocal: (v: BlendVocalSnapshot | undefined) => { vocal = v },
   }
@@ -892,6 +898,63 @@ describe('BlendController', () => {
 })
 
 describe('musical timing inputs', () => {
+  it('пробы двух вариантов не меняют план, позицию, загрузку и передачу', async () => {
+    const s = setup()
+    await s.advance(STEP)
+    const before = s.ctl.next
+    const pos = s.deckA.el.currentTime
+    expect(s.ctl.rankedPlans()).toHaveLength(3)
+    for (let i = 0; i < 12; i++) {
+      const choices = s.ctl.previewChoices()
+      expect(choices).toHaveLength(2)
+      expect(choices[0].plan).toBe(before!.plan)
+      expect(choices[1].plan).not.toBe(before!.plan)
+    }
+    expect(s.ctl.next).toBe(before)
+    expect(s.deckA.el.currentTime).toBe(pos)
+    expect(s.log.loads).toBe(0)
+    expect(s.log.promoted).toHaveLength(0)
+    await s.toPreroll()
+    expect(s.ctl.previewChoices()).toEqual([])
+  })
+
+  it('переход на новую карту влияет на план только до подготовки второй деки', async () => {
+    const s = setup()
+    await s.advance(STEP)
+    const old = s.ctl.next
+    expect(old).not.toBeNull()
+    s.upgrade('a')
+    await s.advance(STEP)
+    expect(s.ctl.next).not.toBe(old)
+    await s.toPreroll()
+    const planned = s.ctl.next
+    s.upgrade('b')
+    await s.advance(STEP)
+    expect(s.ctl.next).toBe(planned)
+    expect(s.log.loads).toBe(1)
+  })
+
+  it('не снимает уже подготовленную B после поздней строки и оценки', async () => {
+    const settings: Partial<BlendSettings> = { type: 'smooth', timing: { mode: 'auto' } }
+    const s = setup({ settings })
+    await s.toPreroll()
+    const planned = s.ctl.next
+    s.setVocal({ revision: 2, timing: { confidence: 0.95, spans: [{ startMs: 91_000, endMs: 94_000, role: 'main' }] } })
+    settings.ratings = { smooth: -1 }
+    await s.advance(STEP)
+    expect(s.ctl.next).toBe(planned)
+    await s.until(() => s.ctl.started(), 15)
+    expect(s.log.loads).toBe(1)
+  })
+
+  it('без синхронизации 100 → 71 за четверть такта A проходит 600 мс B', async () => {
+    const s = setup({ bpmA: 100, bpmB: 71, settings: { type: 'filter', tempoTolPct: 0 } })
+    await s.advance(STEP)
+    const plan = s.ctl.next!.plan
+    expect(plan.sync).toBe(false)
+    expect(expectedB(plan, track('b', 71), plan.inAtBar + 0.25) - plan.inMs).toBeCloseTo(600, 4)
+  })
+
   it('updates the plan when synchronized evidence improves but does not touch a running transition', async () => {
     const s = setup({ settings: { type: 'smooth', timing: { mode: 'auto' }, cutSec: 30, lengthSec: 6 } })
     await s.advance(STEP)
@@ -1146,6 +1209,66 @@ describe('Windows handoff waits for the incoming media clock after the final see
       s.setEnabled(false)
       await s.advance(0.4)
       expect(s.log.released).toEqual([b])
+    }
+  })
+})
+
+describe('F07 • уточнения по паре', () => {
+  it('Авто меняет вход, очистка возвращает прежний стык, ручной выбор сохраняется', async () => {
+    let reason: 'entry' | undefined
+    const s = setup({ settings: { type: 'auto', timing: { mode: 'auto' } },
+      feedbackRevision: () => reason ?? '',
+      feedback: async () => ({ key: 'pair', current: () => true, note: reason && { reason, outMs: 108750, inMs: 0 } }),
+    })
+    await s.advance(STEP)
+    const initial = s.ctl.next!.plan
+    expect(initial.inMs).toBe(0)
+    reason = 'entry'
+    await s.advance(STEP)
+    expect(s.ctl.next!.plan.inMs).toBeGreaterThan(0)
+    expect(s.ctl.next!.feedback?.baseline).toEqual(initial)
+    reason = undefined
+    await s.advance(STEP)
+    expect(s.ctl.next!.plan).toEqual(initial)
+    expect(s.ctl.another()).toBe(true)
+    const chosen = s.ctl.next!.plan
+    reason = 'entry'
+    await s.advance(STEP)
+    expect(s.ctl.next!.plan).toEqual(chosen)
+    expect(s.ctl.next!.feedback?.manual).toBe(true)
+  })
+
+  it('переход уже готовится во втором деке, новая оценка его не перезапускает', async () => {
+    let revision = '1'
+    const s = setup({ settings: { type: 'auto' }, feedbackRevision: () => revision })
+    await s.toPreroll()
+    const planned = s.ctl.next
+    revision = '2'
+    await s.advance(STEP)
+    expect(s.ctl.next).toBe(planned)
+    expect(s.log.loads).toBe(1)
+  })
+
+  it('в карточку оценки попадает только доведённая пара, в статистику не попадают уточнения', async () => {
+    const binding = { key: 'pair', current: () => true, note: { reason: 'entry' as const, outMs: 108750, inMs: 0 } }
+    const s = setup({ settings: { type: 'auto' }, feedback: async () => binding })
+    await s.toPreroll()
+    const prepared = s.ctl.next!.feedback
+    expect(prepared?.binding).toBe(binding)
+    expect(s.ctl.done).toBeNull()
+    await s.until(() => s.log.promoted.length > 0)
+    expect(s.ctl.done?.feedback).toBe(prepared)
+    expect(s.ctl.done?.stat).not.toHaveProperty('feedback')
+    expect(JSON.stringify(s.ctl.done?.stat)).not.toContain('entry')
+  })
+
+  it('для явно заданного вида и момента уточнение не переставляет план', async () => {
+    const binding = { key: 'pair', current: () => true, note: { reason: 'entry' as const, outMs: 108750, inMs: 0 } }
+    for (const settings of [{ type: 'bass' }, { type: 'auto', timing: { mode: 'startBefore', seconds: 10 } }] as const) {
+      const s = setup({ settings, feedback: async () => binding })
+      await s.advance(STEP)
+      expect(s.ctl.next?.feedback?.manual).toBe(true)
+      expect(s.ctl.next?.plan).toBe(s.ctl.next?.feedback?.baseline)
     }
   })
 })

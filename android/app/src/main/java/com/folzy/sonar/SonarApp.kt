@@ -133,6 +133,7 @@ import com.folzy.sonar.features.player.blend.BlendDeepLock
 import com.folzy.sonar.features.widget.WidgetUpdater
 import com.folzy.sonar.playback.PlaybackService
 import com.folzy.sonar.playback.PlaybackSnapshotStore
+import com.folzy.sonar.playback.RestoreMode
 import com.folzy.sonar.playback.PlayerController
 import com.folzy.sonar.playback.ServiceRoomPlayer
 import com.folzy.sonar.playback.PlaybackState
@@ -386,11 +387,20 @@ class SonarApp : Application() {
      * только по запросу. Своего файла нет — анализ берёт скачанный / кэшированный файл трека (`downloads`, `waveCache`).
      */
     val blendHub: BlendAnalysisHub by lazy {
+        val power = getSystemService(android.os.PowerManager::class.java)
+        val smallHeap = Runtime.getRuntime().maxMemory() < 256L * 1024 * 1024
         BlendAnalysisHub.create(
             filesDir, cacheDir, musicCore,
             localFile = { ref -> downloads.localFile(ref) ?: waveCache.localFile(ref) },
             mayDownload = { !downloadSettings.wifiOnly || networkStatus.isUnmetered },
+            limited = { smallHeap || power?.isPowerSaveMode == true },
         ).also { hub ->
+            getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
+                .registerOnSharedPreferenceChangeListener(blendNetworkListener)
+            downloadScope.launch {
+                combine(networkStatus.state, OfflineFlag.state) { network, offline -> network to offline }
+                    .collect { hub.networkChanged() }
+            }
             // трек для анализа: очередь плеера (снимок сервиса), потом пул «Свести в сет» и сет-билдер; сервис не держим
             hub.trackOf = BlendAnalysisHub.lookup(
                 queue = { PlaybackService.queueSnapshot },
@@ -398,6 +408,11 @@ class SonarApp : Application() {
                 sets = { ref -> blendSets.track(ref) },
             )
         }
+    }
+
+    // SharedPreferences хранит слабую ссылку. Слушатель живёт вместе с хабом приложения.
+    private val blendNetworkListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == DownloadSettings.WIFI_ONLY_KEY || key == null) blendHub.networkChanged()
     }
 
     /** Оценки переходов 👍/👎 (`filesDir/blend/ratings.json`): баланс видов для планировщика, вопрос после перехода. */
@@ -1079,16 +1094,21 @@ class SonarApp : Application() {
         PlaybackService.commands.pause()
     }
 
-    /** Вход из «без аккаунта»: очередь остаётся; снимок `local` стираем (сервис — по порядку со своими записями, здесь — если он не поднят). */
+    /** Если сервис уже закрыт, перенос идёт за его последней записью и до следующего чтения. */
     private fun adoptPlayback() {
-        PlaybackService.commands.adoptAccount()
-        appScope.launch(Dispatchers.IO) { playbackSnapshots.clear(PlaybackService.LOCAL_ACCOUNT) }
+        val id = accountStore.user?.id
+        PlaybackService.commands.adoptAccount {
+            playbackSnapshots.enqueue {
+                if (id != null && PlaybackService.restoreMode(this) != RestoreMode.NONE) {
+                    playbackSnapshots.adoptLocal(id)
+                } else playbackSnapshots.clear(PlaybackService.LOCAL_ACCOUNT)
+            }
+        }
     }
 
-    /** Выход из аккаунта: очередь сервиса и все снимки очереди на диске — прочь (сервис после своих записей чистит ещё раз). */
+    /** Не запускаем вторую очистку параллельно с записью очереди следующего слушателя. */
     private fun forgetPlayback() {
-        PlaybackService.commands.forgetQueue()
-        appScope.launch(Dispatchers.IO) { playbackSnapshots.clearAll() }
+        PlaybackService.commands.forgetQueue { playbackSnapshots.enqueue { playbackSnapshots.clearAll() } }
     }
 
     /**

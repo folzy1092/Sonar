@@ -38,7 +38,7 @@ class BlendAnalysisFilesTest {
         version = BLEND_ANALYSIS_VERSION, ref = ref, durationMs = 180_000.0, startMs = 120.0, endMs = 179_500.0,
         bpm = 124.0, bpmConf = 0.8, beatMs = 60_000.0 / 124, firstBeatMs = 120.0, downbeat = 0, gridStable = true,
         key = 9, keyConf = 0.6, loudness = -9.5,
-        bars = BlendBars(listOf(0.2, 0.9), listOf(0.1, 0.8), listOf(0.3, 0.5), listOf(0.4, 0.7)),
+        bars = BlendBars(listOf(0.2, 0.9), listOf(0.1, 0.8), listOf(0.3, 0.5), listOf(0.4, 0.7), listOf(0, 65535)),
         phrases = listOf(BlendPhrase(0, PhraseKind.INTRO), BlendPhrase(16, PhraseKind.DROP)),
     )
 

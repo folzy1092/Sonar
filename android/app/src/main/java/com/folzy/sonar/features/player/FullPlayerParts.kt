@@ -42,6 +42,7 @@ import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.ui.components.CoverImage
 import com.folzy.sonar.ui.components.pressable
 import com.folzy.sonar.ui.theme.Ctl
+import com.folzy.sonar.ui.theme.LocalTypeGrid
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
@@ -80,7 +81,7 @@ internal fun PlayerIconButton(
 ) {
     Box(
         modifier
-            .size(IconBoxSide)
+            .size(if (LocalTypeGrid.current.enabled) Ctl.l else IconBoxSide)
             .clip(CircleShape)
             .then(if (active) Modifier.background(activeFill, CircleShape) else Modifier)
             .pressable(scale = 0.88f, enabled = enabled, onClick = onClick)
@@ -122,7 +123,7 @@ private fun ContextChip(label: String, icon: ContextIcon, onClick: () -> Unit) {
     val shape = RoundedCornerShape(ChipRadius)
     Row(
         Modifier
-            .height(Ctl.s)
+            .heightIn(min = if (LocalTypeGrid.current.enabled) Ctl.l else Ctl.s)
             .clip(shape)
             .playerSurface(PlayerSurfaceRole.Context, shape)
             .pressable(onClick = onClick)
@@ -206,8 +207,15 @@ internal fun PlayerLyricsTopBar(
 
 /** Название 22 bold до двух строк (не влезло — 18, потом многоточие), артист 16 под ним, справа ♥ 40. */
 @Composable
-internal fun PlayerTitleBlock(track: Track, liked: Boolean, onToggleLike: () -> Unit, modifier: Modifier = Modifier) {
-    var titleSp by remember(track.ref, track.title) { mutableFloatStateOf(TitleFit.MAX_SP) }
+internal fun PlayerTitleBlock(
+    track: Track,
+    liked: Boolean,
+    onToggleLike: () -> Unit,
+    modifier: Modifier = Modifier,
+    titleSize: Float = TitleFit.MAX_SP,
+) {
+    val grid = titleSize > TitleFit.MAX_SP
+    var titleSp by remember(track.ref, track.title, titleSize) { mutableFloatStateOf(titleSize) }
     Row(
         modifier.fillMaxWidth().heightIn(min = TitleBlockMinHeight),
         horizontalArrangement = Arrangement.spacedBy(Sp.s3),
@@ -216,11 +224,14 @@ internal fun PlayerTitleBlock(track: Track, liked: Boolean, onToggleLike: () -> 
         Column(Modifier.weight(1f)) {
             Text(
                 text = track.title,
-                style = TypeScale.h2.style(FontWeight.Bold).copy(fontSize = titleSp.sp, lineHeight = (titleSp * TITLE_LINE_HEIGHT).sp),
+                style = TypeScale.h2.style(if (grid) FontWeight.ExtraBold else FontWeight.Bold)
+                    .copy(fontSize = titleSp.sp, lineHeight = (titleSp * TITLE_LINE_HEIGHT).sp),
                 color = Theme.text,
                 maxLines = TitleFit.MAX_LINES,
                 overflow = TextOverflow.Ellipsis,
-                onTextLayout = { layout -> if (layout.hasVisualOverflow) titleSp = TitleFit.next(titleSp, overflow = true) },
+                onTextLayout = { layout ->
+                    if (layout.hasVisualOverflow) titleSp = if (grid) TypeScale.h2.size else TitleFit.next(titleSp, overflow = true)
+                },
             )
             Text(
                 text = track.artist,
@@ -234,7 +245,7 @@ internal fun PlayerTitleBlock(track: Track, liked: Boolean, onToggleLike: () -> 
         val description = if (liked) t("Убрать из Любимых") else t("В Любимые")
         Box(
             Modifier
-                .size(HeartSide)
+                .size(if (grid) Ctl.l else HeartSide)
                 .clip(CircleShape)
                 .playerSurface(PlayerSurfaceRole.Controls, CircleShape)
                 .pressable(scale = 0.88f, onClick = onToggleLike)
@@ -284,8 +295,9 @@ internal fun PlayerBottomRow(
         }
         val rateText = roomSpeed ?: SoundSheetLogic.rateLabel(rate).replace(".0×", "×")
         val speedDescription = "${t("Скорость")}, $rateText"
+        val target = if (LocalTypeGrid.current.enabled) Ctl.l else IconBoxSide
         Box(
-            Modifier.widthIn(min = IconBoxSide).heightIn(min = IconBoxSide)
+            Modifier.widthIn(min = target).heightIn(min = target)
                 .clip(CircleShape).pressable(scale = 0.88f, onClick = onSpeed)
                 .semantics { contentDescription = speedDescription }.padding(horizontal = Sp.s1),
             contentAlignment = Alignment.Center,

@@ -66,7 +66,8 @@ private class FakeDeck(val name: String) : DeckPlayer {
     val volumes = ArrayList<Float>()
 
     override val positionMs: Long get() = (timeSec * 1000).toLong()
-    override val isPlaying: Boolean get() = !isPaused
+    var suppressed = false
+    override val isPlaying: Boolean get() = !isPaused && !suppressed
 
     override fun play() {
         isPaused = false
@@ -139,7 +140,7 @@ private class FakeDeck(val name: String) : DeckPlayer {
     }
 
     fun step(dt: Double) {
-        if (!isPaused && !frozen) timeSec += dt * rate
+        if (isPlaying && !frozen) timeSec += dt * rate
     }
 }
 
@@ -1004,6 +1005,37 @@ class ServiceDecksBlendTest {
         assertEquals(BlendPhase.RUNNING, r.decks.blend.phase)
         assertTrue(r.standby.isPlaying)
         assertEquals(0f, r.standby.outputVolume, "a valid PCM probe must not override external mute")
+    }
+
+    @Test
+    fun standbyWaitsForAudiblePrimaryAfterFocusLossAndManualPause() {
+        val r = rig()
+        loadedForBlend(r)
+        var steps = 0
+        while (r.decks.blend.phase != BlendPhase.RUNNING && steps++ < 250) r.run(0.05)
+        assertEquals(BlendPhase.RUNNING, r.decks.blend.phase)
+        assertTrue(r.standby.isPlaying)
+        // При временной потере фокуса Media3 сохраняет playWhenReady = true.
+        r.main.suppressed = true
+        r.decks.onPause()
+        assertTrue(r.standby.isPaused)
+        val pausedAt = r.standby.positionMs
+        r.decks.onResume()
+        assertTrue(r.standby.isPaused, "У второго дека нет собственного аудиофокуса")
+        r.main.pause()
+        r.decks.onPause()
+        r.main.suppressed = false
+        r.decks.onResume()
+        r.host.advance(2.0) { r.standby.step(STEP) }
+        assertTrue(r.standby.isPaused, "Возврат фокуса не отменяет ручную паузу")
+        assertEquals(pausedAt, r.standby.positionMs)
+        assertTrue(r.host.promotions.isEmpty())
+        r.main.play()
+        r.decks.onResume()
+        assertTrue(r.standby.isPlaying)
+        assertEquals(0f, r.standby.outputVolume)
+        r.run(0.35)
+        assertTrue(r.standby.outputVolume > 0f)
     }
 
     @Test

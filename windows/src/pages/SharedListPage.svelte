@@ -19,8 +19,9 @@
   import { router } from '../app/router.svelte'
   import { player } from '../player/player.svelte'
   import { community } from '../lib/community.svelte'
-  import { importScopeEpoch } from '../lib/import-scope'
-  import { saveToMine } from '../lib/save-mine.svelte'
+  import { onDestroy } from 'svelte'
+  import { importScopeEpoch, onImportScopeChange } from '../lib/import-scope'
+  import { importStamp, saveToMine } from '../lib/save-mine.svelte'
   import { friends } from '../lib/friends.svelte'
   import { confirm } from '../lib/confirm.svelte'
 
@@ -42,7 +43,16 @@
   /** Показано меньше, чем в плейлисте: снимок держит первые 200, а `truncated` сервер ставит только за 1000. */
   const cut = $derived(!!snap?.total && snap.total > tracks.length)
 
+  let scopeToken = '', revision = 0
+  onDestroy(onImportScopeChange(() => {
+    revision++
+    snap = null
+    tracks = []
+    status = 'error'
+  }))
   async function load() {
+    const ticket = ++revision, stamp = importStamp()
+    const valid = () => ticket === revision && stamp === importStamp()
     if (offline.on) {
       status = 'offline'
       return
@@ -50,6 +60,7 @@
     try {
       const data = fromProfile ? await profilePlaylist(fromProfile[0], fromProfile[1] ?? '') : await account.sharedList(code)
       // у ссылки без треков снимка нет (`parseSnapshot` → null), а пустой плейлист друга — обычный плейлист без треков
+      if (!valid()) { if (ticket === revision) status = 'error'; return }
       const got = parseSnapshot(data) ?? (fromProfile ? emptyProfileList(data) : null)
       if (!got) {
         status = 'missing'
@@ -59,11 +70,14 @@
       // треки, что уже есть у нас, — полными: снимок не знает исполнителей по отдельности и альбом,
       // а «Сохранить к себе» иначе затёр бы их в кэше
       const known = await api.cachedTracks(raw.map((x) => x.ref)).catch(() => [] as Track[])
+      if (!valid()) { if (ticket === revision) status = 'error'; return }
+      scopeToken = stamp
       const byRef = new Map(known.map((x) => [x.ref, x]))
       snap = got
       tracks = raw.map((x) => byRef.get(x.ref) ?? x)
       status = 'ready'
     } catch (e) {
+      if (ticket !== revision) return
       status = String(e) === 'not_found' || String(e) === 'bad_code' ? 'missing' : 'error'
     }
   }
@@ -86,7 +100,7 @@
 
   async function save() {
     if (!snap || saving) return
-    const epoch = importScopeEpoch()
+    const epoch = importScopeEpoch(), snapshot = snap, owner = scopeToken
     // плейлист друга показан не весь: копия будет короче оригинала — сначала спрашиваем
     if (fromProfile && cut) {
       const ok = await confirm.ask({
@@ -96,13 +110,13 @@
         no: t('Отмена'),
       })
       if (!ok || !snap) return
-      if (epoch !== importScopeEpoch()) return
+      if (snap !== snapshot || epoch !== importScopeEpoch()) return
     }
     saving = true
     try {
       // уже сохраняли — тост «Уже в твоих плейлистах» с «Открыть» / «Ещё копия» (COMMUNITY Э10)
       const source = fromProfile ? `sonar:u/${code.slice(1)}` : listSource(code)
-      const copy = await saveToMine({ name: snap.name, tracks: $state.snapshot(tracks) as Track[], source })
+      const copy = await saveToMine({ name: snap.name, tracks: $state.snapshot(tracks) as Track[], source, scopeToken: owner })
       if (copy && !fromProfile) community.markSaved(code) // счётчик «сохранили» для популярных плейлистов «Сообщество»
     } finally {
       saving = false

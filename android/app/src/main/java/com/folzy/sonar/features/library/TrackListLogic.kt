@@ -1,6 +1,7 @@
 package com.folzy.sonar.features.library
 
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.search.SearchMatch
 import com.folzy.sonar.core.storage.LibraryStore
 import com.folzy.sonar.core.storage.PlaylistDuration
 import com.folzy.sonar.core.storage.PlaylistSpot
@@ -54,14 +55,26 @@ object TrackListLogic {
         }
     }
 
-    /** Номера треков, что видны при поиске по названию и исполнителю и фильтре по сервису; без условий — все по порядку. */
-    fun view(tracks: List<Track>, query: String, source: SourceFilter): List<Int> {
-        val q = query.trim()
-        if (q.isEmpty() && source == SourceFilter.All) return tracks.indices.toList()
-        return tracks.indices.filter { i ->
-            val track = tracks[i]
-            source.keeps(track.ref) && (q.isEmpty() || track.title.contains(q, ignoreCase = true) || track.artist.contains(q, ignoreCase = true))
+    /** Исходные позиции даже при одинаковых ref. Фильтр сервиса применяется до ранжирования. */
+    fun view(
+        tracks: List<Track>,
+        query: String,
+        source: SourceFilter,
+        checkActive: () -> Unit = {},
+    ): List<Int> {
+        if (query.isBlank()) return if (source == SourceFilter.All) tracks.indices.toList()
+            else tracks.indices.filter { source.keeps(tracks[it].ref) }
+        val match = SearchMatch(query)
+        val groups = Array(SearchMatch.RANKS) { mutableListOf<Int>() }
+        tracks.forEachIndexed { index, track ->
+            if (index % 64 == 0) checkActive()
+            if (source.keeps(track.ref)) {
+                val rank = match.rank(track)
+                if (rank != SearchMatch.NO_MATCH) groups[rank].add(index)
+            }
         }
+        checkActive()
+        return groups.flatMap { it }
     }
 
     /** Пустая коллекция и непустая без доступных на устройстве треков требуют разных подсказок. */

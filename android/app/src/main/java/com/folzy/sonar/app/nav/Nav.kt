@@ -3,7 +3,10 @@ package com.folzy.sonar.app.nav
 import com.folzy.sonar.Action
 import com.folzy.sonar.Actions
 
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.SeekableTransitionState
+import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -39,12 +42,15 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
@@ -63,6 +69,8 @@ import com.folzy.sonar.ui.theme.Ctl
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -312,6 +320,10 @@ class NavController(initial: NavStacks = NavStacks()) {
         stacks = stacks.finishRoom(threadExists)
     }
 
+    /** Предпросмотр мог закончиться после перехода по ссылке. Новый экран жестом со старого не закрываем. */
+    internal fun popIfCurrent(tab: Tab, expectedId: Int): Boolean =
+        stacks.top(tab).id == expectedId && pop(tab)
+
     fun popToRoot(tab: Tab): Boolean {
         if (!stacks.isNested(tab)) return false
         stacks = stacks.popToRoot(tab)
@@ -351,6 +363,8 @@ fun NavHost(
     tab: Tab,
     stacks: NavStacks,
     onBack: () -> Unit,
+    backEnabled: Boolean,
+    onPop: (Int) -> Boolean,
     modifier: Modifier = Modifier,
     content: @Composable (entry: NavEntry, topPadding: Dp) -> Unit,
 ) {
@@ -364,12 +378,29 @@ fun NavHost(
     }
     val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val top = Page(tab, stacks.top(tab))
-    AnimatedContent(
-        targetState = top,
+    val seek = remember { SeekableTransitionState(top) }
+    val pages = rememberTransition(seek, label = "nav")
+    val currentTop by rememberUpdatedState(top)
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(top) { seek.animateTo(top) }
+    PredictiveBackHandler(enabled = backEnabled && stacks.isNested(tab)) { events ->
+        val leaving = top
+        val previous = Page(tab, stacks.pop(tab).top(tab))
+        try {
+            events.collect { event ->
+                if (leaving == currentTop) seek.seekTo(event.progress.coerceIn(0f, 1f), previous)
+            }
+            if (leaving != currentTop || !onPop(leaving.entry.id)) seek.animateTo(currentTop)
+        } catch (cancelled: CancellationException) {
+            // Обратная анимация переживает отмену корутины системного жеста.
+            scope.launch { seek.animateTo(currentTop) }
+            throw cancelled
+        }
+    }
+    pages.AnimatedContent(
         modifier = modifier.fillMaxSize(),
         transitionSpec = { pageTransition(initialState, targetState) },
         contentKey = { it.key },
-        label = "nav",
     ) { page ->
         holder.SaveableStateProvider(page.key) {
             val nested = page.entry.id != NavStacks.rootEntry(page.tab).id
@@ -380,7 +411,8 @@ fun NavHost(
                 Modifier
                     .fillMaxSize()
                     .background(Theme.background)
-                    .then(if (animating) Modifier.swallowTouches() else Modifier),
+                    .then(if (page != top) Modifier.clearAndSetSemantics { } else Modifier)
+                    .then(if (animating || page != top) Modifier.swallowTouches() else Modifier),
             ) {
                 val header = nested && !page.entry.route.isFullScreen
                 val glow = listGlowFor(page.entry.route)

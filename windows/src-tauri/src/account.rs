@@ -169,14 +169,14 @@ pub fn device_name(build: u32, computer: &str) -> String {
   if pc.is_empty() { os.to_owned() } else { format!("{os} ({pc})") }
 }
 
-/// `device` из API.md §1. id — постоянный id установки (`sync_state.device_id`, он же в `op_id` синка).
+/// `device` из API.md §1. id — постоянный id установки из исходной базы.
 pub fn device(db: &Mutex<Store>) -> Value {
   #[cfg(windows)]
   let build = windows_version::OsVersion::current().build;
   #[cfg(not(windows))]
   let build = 0; // клиент только под Windows; так крейт собирается для тестов на других системах
   let computer = std::env::var("COMPUTERNAME").unwrap_or_default();
-  let id = db.lock().unwrap().device_id().unwrap_or_else(|_| "pc".into());
+  let id = db.lock().unwrap().installation_id().unwrap_or_else(|_| "pc".into());
   let version = env!("CARGO_PKG_VERSION");
   json!({
     "id": id,
@@ -512,10 +512,36 @@ fn remember_profile_owner(namespace:&str, token:&str, user:&Value)->ProfileOwner
   ProfileOwner::Account { namespace:binding.namespace,id:binding.id }
 }
 
+fn library_tag(owner: &ProfileOwner) -> Option<String> {
+  crate::sync::owner_tag(owner.store_key().ok().as_deref())
+}
+
+fn local_owner(namespace: &str, local: &Local) -> ProfileOwner {
+  let binding = if matches!(local, Local::Present(_)) { crate::secrets::load(PROFILE_OWNER) } else { None };
+  resolve_profile_owner(namespace, local, binding)
+}
+
+/// До выдачи настроек, кэша и очереди WebView. Имя пользователя из кэша не доказывает вход.
+pub(crate) fn startup_library(store: Store) -> anyhow::Result<Store> {
+  let db = Mutex::new(store);
+  let owner = local_owner(&base(&db), &local_session());
+  let mut store = db.into_inner().unwrap();
+  store.select_library(library_tag(&owner).as_deref())?;
+  Ok(store)
+}
+
+const LIBRARY_ERROR: &str = "Не удалось открыть медиатеку этого аккаунта";
+
 fn signed_in(db:&Mutex<Store>, stamp:&ProfileAuthStamp, session:&str, user:&Value)->Res<()> {
   PROFILE_REVIEWS.session_update(||{
     if !stamp.current(db) { return (None,Err("Сессия сменилась — повтори".into())) }
-    if let Err(e)=crate::secrets::save(SESSION,&session.to_owned()) { return (None,Err(e.to_string())) }
+    let Some(binding)=profile_owner_binding(&stamp.namespace,session,user) else { return (None,Err(LIBRARY_ERROR.into())) };
+    let next=ProfileOwner::Account { namespace:binding.namespace, id:binding.id };
+    let Some(tag)=library_tag(&next) else { return (None,Err(LIBRARY_ERROR.into())) };
+    let installed=db.lock().unwrap().install_library(&tag, || {
+      crate::secrets::save(SESSION,&session.to_owned()).map_err(|e| anyhow::anyhow!("{e}"))
+    });
+    if installed.is_err() { return (None,Err(LIBRARY_ERROR.into())) }
     if crate::secrets::load::<Value>(USER).as_ref().and_then(|v|v.get("id")) != user.get("id") {
       crate::actions::clear();
       crate::crashlog::dismiss();
@@ -533,6 +559,11 @@ fn accept_profile_user(db:&Mutex<Store>,stamp:&ProfileAuthStamp,user:Value)->Res
   PROFILE_REVIEWS.observe(||{
     if !stamp.current(db) { return (None,Err("Сессия сменилась — повтори".into())) }
     let Local::Present(token)=local_session() else { return (None,Err("Сессия сменилась — повтори".into())) };
+    let Some(binding)=profile_owner_binding(&stamp.namespace,&token,&user) else { return (None,Err(LIBRARY_ERROR.into())) };
+    let next=ProfileOwner::Account { namespace:binding.namespace, id:binding.id };
+    if db.lock().unwrap().select_or_isolate(library_tag(&next).as_deref()).is_err() {
+      return (Some(ProfileOwner::Unknown),Err(LIBRARY_ERROR.into()))
+    }
     let owner=remember_profile_owner(&stamp.namespace,&token,&user);
     let _=crate::secrets::save(USER,&user);
     (Some(owner),Ok(user))
@@ -555,6 +586,13 @@ fn after_forget(db: &Mutex<Store>) {
   }
   if let Err(e) = db.lock().unwrap_or_else(|e| e.into_inner()).forget_wave_choices() {
     log::warn!("аккаунт: настройки Sonar Mix при выходе не стёрлись: {e}");
+  }
+  {
+    let mut store=db.lock().unwrap_or_else(|e| e.into_inner());
+    let _=store.clear_app_opens();
+    if let Err(e)=store.select_or_isolate(None) {
+      log::warn!("выход: гостевая медиатека недоступна: {e}");
+    }
   }
   crate::actions::clear();
   crate::crashlog::dismiss();
@@ -650,6 +688,23 @@ async fn profile_request(
   request_at(core,db,method,path,body,auth,TIMEOUT,Some(stamp)).await.map_err(CallError::into_front)
 }
 
+/// Адрес и поколение авторизации относятся к тому же входу, с которым начат обмен.
+/// Штатный request_at проверяет их повторно после чтения локального входа.
+pub(crate) async fn credential_request(
+  core: &Core, db: &Mutex<Store>, method: reqwest::Method, body: Option<Value>, expected: &str,
+) -> Res<Value> {
+  scoped_request(core,db,method,"services/credentials",body,expected).await
+}
+
+pub(crate) async fn scoped_request(
+  core: &Core, db: &Mutex<Store>, method: reqwest::Method, path: &str, body: Option<Value>, expected: &str,
+) -> Res<Value> {
+  let stamp = PROFILE_REVIEWS.with_expected_owner(expected, |_| {
+    Ok(ProfileAuthStamp { namespace: base(db), generation: SESSION_CACHE.state().generation })
+  }).map_err(|_| "Сессия сменилась — повтори".to_owned())?;
+  profile_request(core, db, method, path, body, true, &stamp).await
+}
+
 async fn request_at(
   core:&Core,db:&Mutex<Store>,method:reqwest::Method,path:&str,body:Option<Value>,auth:bool,timeout:Duration,
   stamp:Option<&ProfileAuthStamp>,
@@ -737,8 +792,10 @@ pub fn account_status(db: State<'_, Db>) -> AccountStatus {
     let local=local_session();
     let signed=counts_as_signed_in(&local);
     let server=base(&db.0);
-    let binding=if matches!(local,Local::Present(_)) {crate::secrets::load(PROFILE_OWNER)}else{None};
-    let owner=resolve_profile_owner(&server,&local,binding);
+    let owner=local_owner(&server,&local);
+    if db.0.lock().unwrap().select_or_isolate(library_tag(&owner).as_deref()).is_err() {
+      return (Some(ProfileOwner::Unknown),AccountStatus {server,signed_in:signed,user:None})
+    }
     let cached=if signed {crate::secrets::load(USER)}else{None};
     let (owner,user)=matching_profile_user(owner,cached);
     (Some(owner),AccountStatus {server,signed_in:signed,user})
@@ -906,7 +963,6 @@ pub async fn account_logout(core: State<'_, std::sync::Arc<Core>>, db: State<'_,
   let stamp=profile_auth_begin(&db.0);
   let _=profile_request(&core,&db.0,reqwest::Method::POST,"auth/logout",None,true,&stamp).await;
   forget(&db.0,&stamp);
-  let _ = db.0.lock().unwrap().clear_app_opens(); // открытия этого аккаунта не уйдут от имени следующего
   Ok(())
 }
 
@@ -991,7 +1047,10 @@ pub async fn account_api(
     "DELETE" => reqwest::Method::DELETE,
     _ => return Err("bad_method".into()),
   };
-  call(&core, &db.0, m, &path, body, true).await
+  let stamp = profile_auth_begin(&db.0);
+  let result = profile_request(&core, &db.0, m, &path, body, true, &stamp).await?;
+  if !stamp.current(&db.0) { return Err("Сессия сменилась — повтори".into()); }
+  Ok(result)
 }
 
 /// Короткая ссылка «Поделиться» (docs/PACK_1.md §2, API.md «Ссылки»): код у сервера; ошибка — фронт делает длинную.

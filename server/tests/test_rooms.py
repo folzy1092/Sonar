@@ -1246,3 +1246,45 @@ def test_entry_rechecks_invite_and_transport_and_clears_data_on_close(client, to
     assert len(rooms.load(con, rid)["members"]) == 2
     ok(rooms.apply(con, rid, uid(con, "mira"), {"type": "close"}))
     assert not con.execute("SELECT 1 FROM room_access WHERE room_id=?", (rid,)).fetchone()
+
+
+def test_guest_proposal_vote_ready_and_queue_revocation_over_live(client, tok):
+    rid = make_room(client, tok, ["kostya", "lev"])["id"]
+    host, editor, guest = (open_ws(client, tok, name) for name in ("mira", "kostya", "lev"))
+    peers = (host, editor, guest)
+    for ws in peers:
+        state = join(ws, rid)["room"]
+    host.receive_json(), host.receive_json(), editor.receive_json()
+
+    def publish(sender, kind, **fields):
+        nonlocal state
+        sender.send_json({"type": "room.op", "room": rid, "client_rev": state["rev"], "op": {"type": kind, **fields}})
+        updated = host.receive_json()
+        assert updated["type"] == "room.state" and updated["room"]["rev"] == state["rev"] + 1
+        for peer in (editor, guest):
+            assert peer.receive_json() == updated
+        state = updated["room"]
+
+    publish(host, "queue.editor.set", username="kostya", on=True)
+    publish(editor, "queue.add", ref="sc:1")
+    guest.send_json({"type": "room.suggest", "room": rid, "ref": "sc:2"})
+    suggestion = {"type": "room.suggested", "room": rid, "by": "lev", "ref": "sc:2"}
+    assert host.receive_json() == editor.receive_json() == suggestion
+    publish(editor, "queue.add", ref="sc:2")
+    entry = state["queue"][1]["entry_id"]
+    publish(guest, "queue.vote", entry_id=entry, on=True, username="mira")
+    publish(guest, "queue.ready", entry_id=entry, ready=False, path="private", service="private")
+    listener = next(m for m in state["members"] if m["username"] == "lev")
+    assert listener["next_ready"] is False and listener["vote_entry"] == entry
+    assert "private" not in str(state)
+    publish(host, "queue.editor.set", username="kostya", on=False)
+    editor.send_json({"type": "room.op", "room": rid, "client_rev": state["rev"] - 1,
+                      "op": {"type": "queue.add", "ref": "sc:3"}})
+    assert editor.receive_json()["code"] == "forbidden"
+    # Если рассылка отзыва не дошла, старая кнопка получает актуальные права. Не ждём на пустом сокете.
+    editor.send_json({"type": "ping", "t0": 411})
+    assert editor.receive_json() == {"type": "room.state", "room": state}
+    assert editor.receive_json()["type"] == "pong"
+    guest.send_json({"type": "room.suggest", "room": rid, "ref": "sc:2"})
+    assert host.receive_json() == suggestion
+    quiet(editor)

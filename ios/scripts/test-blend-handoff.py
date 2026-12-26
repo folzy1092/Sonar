@@ -5,7 +5,23 @@ Pass another checkout as argv[1] for before/after. Not an AVFoundation or acoust
 from pathlib import Path
 import tempfile, subprocess, os, sys
 root = Path(__file__).resolve().parents[2]
-# Supply an extracted ios-build-2118 tree to replay the same chain before the fix.
+# --compare читает только файлы Playback из Git, не меняет ветки и не запускает старые сборки.
+if sys.argv[1:] == ["--compare"]:
+    for label, commit in (("1533", "e5bbf310c7c15fc6f9818ffa60bed62024cd7590"),
+                          ("2118", "7a46444183faa7a0af089c2ed13d1d3c848af704")):
+        print(f"=== {label} {commit} ===", flush=True)
+        with tempfile.TemporaryDirectory() as d:
+            directory = Path(d)/"ios/Sonar/Playback"
+            directory.mkdir(parents=True)
+            files = ["PlaybackEngine.swift"]
+            if label == "2118":
+                files.append("PlaybackStagedRetire.swift")
+            for name in files:
+                (directory/name).write_bytes(subprocess.check_output(
+                    ["git", "show", f"{commit}:ios/Sonar/Playback/{name}"], cwd=root))
+            subprocess.run([sys.executable, __file__, d], check=True)
+    print("=== working tree ===", flush=True)
+    sys.argv = sys.argv[:1]
 baseline = len(sys.argv)>1
 playback = (Path(sys.argv[1]).resolve() if baseline else root) / "ios/Sonar/Playback"
 src = (playback / "PlaybackEngine.swift").read_text()
@@ -14,17 +30,30 @@ def member(needle):
     return src[start:src.index("\n    }",start)+6]
 methods=[member(s) for s in ("func promote(_ deck:","func release(_ deck:")]
 helper=playback/"PlaybackStagedRetire.swift"
+staged = baseline and helper.exists()
 if baseline:
-    methods += [member(s) for s in ("private func stageOldDeckIfOwned(","private func closeStagedRetire(")]
     load=member("func load(_ ref:")
     install=load[load.index("let standby = self.standby"):load.index("self.preloaded = Preloaded")]
     methods.append("func installBlendStandby(_ item: AVPlayerItem,gain:Double)->AVQueuePlayer {\n"
                    + install + load.split("deck.baseGain = Loudness.gain",1)[1].split("\n",1)[1]
-                   .split("Journal.shared.trace",1)[0].replace("deck.baseGain","gain")+"return standby\n}")
+                   .split("Journal.shared.trace",1)[0].split("done(deck)",1)[0].replace("deck.baseGain","gain")+"return standby\n}")
+    if not staged:
+        # В 1533 нет обратного вызова принятия. Определяем его по смене текущего item.
+        methods.append("""func promote(_ d:any BlendDeckControl,listenedMs:Double,accepted:()->Void) {
+            let before=currentItem
+            promote(d,listenedMs:listenedMs)
+            if currentItem !== before { accepted() }
+        }""")
+if staged:
+    methods += [member(s) for s in ("private func stageOldDeckIfOwned(","private func closeStagedRetire(",
+                                   "private func preloadTargetMatches(")]
     methods.append("""let stagedRetire = PlaybackStagedRetire<BlendPlayerDeck>()
 var stagedPair:(old:AVPlayerItem,live:AVPlayerItem,generation:Int)?""")
-else:
-    methods += [member("private func blendOwner("), member("private func installBlendStandby(")]
+elif not baseline:
+    methods += [member("private func blendOwner("), member("private func installBlendStandby("),
+                member("private func preloadTargetMatches("), member("private func failedBlendPeer(")]
+    assert src.count("if self?.failedBlendPeer(id) == true") == 2
+    assert "_ = self?.failedBlendPeer(ObjectIdentifier(item))" in src
 swift=r"""
 import Foundation
 @MainActor protocol BlendTimer: AnyObject {func cancel()}
@@ -72,7 +101,13 @@ enum Phase {case retiring}
 typealias BlendRatings=Ratings;typealias TelemetryLive=Ratings
 final class RateReturn{var current:PlayerRateDeck?;func promoted(_ d:PlayerRateDeck,heard:Float){current=d}}
 struct Preload {var forBlend=true,onStandby=true,pos=1,ref="test";let item:AVPlayerItem;var blendOwner:PlaybackLegacyOwnership.Handoff?}
+@MainActor final class Blend {
+ var done:Int?=nil,traceActive=false,generation=1
+ var failures=[ObjectIdentifier]()
+ func onDeckError(_ deck:BlendPlayerDeck)->Bool{failures.append(ObjectIdentifier(deck.item));return true}
+}
 @MainActor final class Host {
+ func sendFailure(_ id:ObjectIdentifier)->Bool{failedBlendPeer(id)}
  func promoteRender(_ d:any BlendDeckControl,listened:Double,accepted:()->Void)->Bool{false}
  func releaseRender(_ d:any BlendDeckControl)->Bool{false}
  var decks=[AVQueuePlayer(),AVQueuePlayer()]
@@ -82,6 +117,9 @@ struct Preload {var forBlend=true,onStandby=true,pos=1,ref="test";let item:AVPla
  var legacySelection:PlaybackLegacyOwnership.Selection? {
    .init(generation:loadToken,slot:active,queue:queue,trackIndex:order[pos],ref:"test")
  }
+ struct Track { let ref = "test" }
+ let tracks = Array(repeating: Track(), count: 4)
+ var loopMode = RepeatMode.off
  var pos=0,queue=12,order=[0,1,2,3],holdsOfflineStop=false
  struct Sleep {var isEndOfTrack=true}
  var sleep:Sleep?
@@ -90,13 +128,13 @@ struct Preload {var forBlend=true,onStandby=true,pos=1,ref="test";let item:AVPla
  var currentItem:AVPlayerItem?,flightOldItem:AVPlayerItem?,flightNextItem:AVPlayerItem?
  var preloaded:Preload?, preloadStatus:Int?=nil, flightOldHLS=false,isHLS=false,inRoom=false,flightOldOp=0
  var loadIntent=(autoplay:true,id:1),currentTrace:Attempt?=Attempt(id:1,generation:1),blendPromoted=false
- var rateReturn=RateReturn(),listenedMs=0.0,isPlaying=true,blend=(done:nil as Int?,traceActive:false,generation:1)
+ var rateReturn=RateReturn(),listenedMs=0.0,isPlaying=true,blend=Blend()
  var traceDeckA=0, traceReleased=[false,false],jobs=[Job]()
  var blendDecks=[ObjectIdentifier:BlendPlayerDeck]()
  func after(_ sec:Double,_ f:@escaping @MainActor ()->Void)->BlendTimer{let j=Job(sec,f);jobs.append(j);return j}
  func now()->Double{0}
  func advance(to next:Preload){pos=next.pos;isHLS=false;currentItem=next.item;loadToken+=1;currentTrace=Attempt(id:loadToken,generation:loadToken)}
- func refreshHeldDeckRate(){};func updateFades(){};func preloadTargetMatches(_ p:Int,ref:String)->Bool{true}
+ func refreshHeldDeckRate(){};func updateFades(){}
  func finishPlay(skipped:Bool){};func outputSnapshot(_ s:StaticString){};func blendEvent(_ s:String,_ info:String){}
  func recordFlight(_ trace:Attempt,_ phase:Phase,item:AVPlayerItem,deck:BlendPlayerDeck,hls:Bool,oldOp:Int){}
  func seed(_ index:Int,hls:Bool)->BlendPlayerDeck{
@@ -108,7 +146,7 @@ struct Preload {var forBlend=true,onStandby=true,pos=1,ref="test";let item:AVPla
  }
  func cue(_ gain:Double=1)->BlendPlayerDeck{
    let item=AVPlayerItem(),p=installBlendStandby(item,gain:gain)
-   var row=Preload(pos:pos+1,item:item)
+   var row=Preload(pos:QueueMath.nextPos(pos,length:order.count,repeat:loopMode,manual:false)!,item:item)
    // OWNER
    preloaded=row
    let b=BlendPlayerDeck(item,p)
@@ -117,19 +155,42 @@ struct Preload {var forBlend=true,onStandby=true,pos=1,ref="test";let item:AVPla
    return b
  }
 """
-if baseline: swift=swift.replace('var row=Preload(', 'let row=Preload(')
+if baseline:
+    swift=swift.replace('var row=Preload(', 'let row=Preload(')
+    methods.append('func failedBlendPeer(_ id:ObjectIdentifier?)->Bool{false}')
 else: swift=swift.replace('// OWNER','row.blendOwner=blendOwner(at:row.pos)')
 swift+='\n'.join(methods)+'\n}\n'
 swift+=r"""
 @main enum Test {
  @MainActor static func main(){
  let baseline=CommandLine.arguments.contains("--baseline")
+ let staged=CommandLine.arguments.contains("--staged")
  var n=0
  func ok(_ test:Bool,_ msg:String){n+=1;precondition(test,msg)}
  func transfer(_ e:Host,_ b:BlendPlayerDeck){
    var accepted=false
    e.promote(b,listenedMs:9504){accepted=true}
    ok(accepted && e.currentItem===b.item && e.player===b.player,"take over exactly this rolling B")
+ }
+ if !baseline {
+   for slot in 0...1 {
+     for emptied in [false,true] {
+       let e=Host(), a=e.seed(slot,hls:false), b=e.cue()
+       let id=ObjectIdentifier(b.item)
+       if emptied { e.standby.currentItem=nil }
+       ok(!e.sendFailure(ObjectIdentifier(a.item)), "EOF of A is handled by queue")
+       ok(e.sendFailure(id) && e.blend.failures==[id], "only staged B reaches controller")
+       e.standby.currentItem=AVPlayerItem()
+       ok(!e.sendFailure(id) && e.blend.failures==[id], "reused standby slot is not B")
+       e.standby.currentItem=b.item
+       e.preloaded?.forBlend=false
+       ok(!e.sendFailure(id), "ordinary preload is not a Blend error")
+       e.preloaded?.forBlend=true
+       e.currentItem=b.item
+       ok(!e.sendFailure(id), "accepted peer belongs to current-item recovery")
+       ok(a.player.rate==1 && a.player.pauses==0, "A remains live")
+     }
+   }
  }
  for slot in 0...1 {
    for hls in [true,false] {
@@ -151,27 +212,44 @@ swift+=r"""
      transfer(e,third)
      ok(e.pos==2 && e.active==slot && e.loadToken==4,"second handoff in same queue and slots")
      e.release(second) // controller's release after the natural curve / tail
-     if baseline {
+     // TRIAL01. Запускаем таймеры, которые поставил сам хост, к отметкам после передачи.
+     let parked=second.player.writes
+     if staged {
        ok(e.jobs.map(\.at)==[0.75,2] && second.player.rate==1 && second.player.volume==0,"2118 park before timers")
-       e.jobs[0].f();ok(second.player.rate==0 && second.player.removes==0,"2118 pause")
-       e.jobs[1].f()
+
      } else {
        ok(e.jobs.isEmpty && second.player.writes==["pause","stop","detach"],"retire after fade in one pass")
      }
+     var timeline = ["421=\(parked)"]
+     for ms in [1174,2427,23135] {
+       let before=second.player.writes.count
+       for job in e.jobs where !job.cancelled && 421+Int(job.at*1000)<=ms {job.cancel();job.f()}
+       let delta=Array(second.player.writes.dropFirst(before))
+       let want = !staged || ms==23135 ? [] : (ms==1174 ? ["pause"] : ["stop","detach"])
+       ok(delta==want && third.player.writes.isEmpty,"unexpected command at \(ms) ms")
+       timeline.append("\(ms)=\(delta)")
+     }
      ok(second.player.removes==1 && second.stops==1,"one teardown")
-     e.release(first);e.release(second);e.release(third)
+     if !baseline || staged {e.release(first);e.release(second)}
+     // Сравнить реакцию на отложенный release уже принятой деки. 1533 сбрасывал её DSP.
+     e.release(third)
+     if baseline && !staged {
+       ok(third.stops==1 && third.player.writes==["stop"],"1533 release resets the live DSP")
+     } else {
      ok(e.player.currentItem===third.item && third.player.rate==1 && third.player.volume==1 && third.player.writes.isEmpty,
         "stale and duplicate releases leave B alone")
      ok(third.item.position.seconds==9.504 && third.stops==0 && e.blendDecks[ObjectIdentifier(third.item)]===third,"no implicit seek or live DSP reset")
-     print("slot \(slot), HLS=\(hls), reused=\(third.player===first.player), insertGain=\(third.player.insertedAt!), A=\(second.player.writes), B=\(third.player.writes)")
+     }
+     print("slot \(slot), HLS=\(hls), reused=\(third.player===first.player), insertGain=\(third.player.insertedAt!), old(ms)=\(timeline), lateReleaseLive=\(third.player.writes)")
    }
  }
- if !baseline {
-   for change in ["plan","generation","queue","sameRef","logical","native","interruption","sleep","offline","pause","wrapper","slot"] {
+ for change in ["plan","generation","queue","sameRef","logical","native","interruption","sleep","offline","pause","wrapper","slot"] {
      let e=Host(),a=e.seed(0,hls:false),b=e.cue()
      let alias=BlendPlayerDeck(b.item,b.player)
-     e.release(alias)
-     ok(e.preloaded?.item===b.item && alias.stops==0,"stale wrapper cannot clear B")
+     if !baseline {
+       e.release(alias)
+       ok(e.preloaded?.item===b.item && alias.stops==0,"stale wrapper cannot clear B")
+     }
      switch change {
      case "plan":e.blend.generation+=1
      case "generation":e.loadToken+=1
@@ -188,8 +266,40 @@ swift+=r"""
      }
      var accepted=false
      e.promote(change=="wrapper" ? alias:b,listenedMs:1){accepted=true}
-     ok(!accepted && e.pos==0 && a.player.pauses==0 && b.player.writes.isEmpty,"reject stale \(change)")
+     let expected = baseline && (!staged || !["pause","wrapper","slot"].contains(change))
+     ok(accepted==expected && e.pos==(expected ? 1:0) && a.player.pauses==0 && b.player.writes.isEmpty,"stale \(change)")
+     print("promote: \(change) -> \(accepted ? "accepted" : "skipped")")
    }
+ if !baseline {
+   for slot in 0...1 {
+     for edit in ["move", "remove", "replace", "one", "all", "wrap", "unrelated", "manual"] {
+       let e=Host()
+       if edit=="wrap" { e.pos=3; e.loopMode = .all }
+       let a=e.seed(slot,hls:false), b=e.cue()
+       let before=e.pos, target=e.preloaded!.pos, next=e.order[target]
+       switch edit {
+       case "move": e.order=QueueMath.moveUpcoming(order:e.order,pos:e.pos,offset:1,toEnd:false)
+       case "remove": e.order=QueueMath.removeUpcoming(order:e.order,pos:e.pos,offset:0)
+       case "replace": e.queue+=1
+       case "one": e.loopMode = .one
+       case "all": e.loopMode = .all
+       case "unrelated": e.order=QueueMath.removeUpcoming(order:e.order,pos:e.pos,offset:2)
+       case "manual": e.loadToken+=1
+       default: break
+       }
+       let valid=["wrap","all","unrelated"].contains(edit)
+       var accepted=false
+       e.promote(b,listenedMs:0){accepted=true}
+       ok(accepted == valid && e.pos == (valid ? target : before), "queue edit: \(edit)")
+       if valid {
+         ok(e.order[e.pos]==next && e.player.currentItem===b.item,"same occurrence kept")
+       } else {
+         e.release(b)
+         ok(e.player.currentItem===a.item && a.player.rate==1 && a.player.pauses==0,"old occurrence rejected")
+       }
+     }
+   }
+   print("queue: 8 changes × 2 slots, identical refs")
    let e=Host(),a=e.seed(1,hls:false),b=e.cue()
    a.player.currentItem=nil
    transfer(e,b);e.release(a)
@@ -211,8 +321,8 @@ swift+=r"""
 with tempfile.TemporaryDirectory() as d:
     p=Path(d)/'main.swift';p.write_text(swift)
     command=[os.environ.get("SWIFTC","swiftc"),"-swift-version","6","-parse-as-library",str(p)]
-    command.extend(str(root/"ios/Sonar/Playback"/f) for f in ("PlaybackLegacyOwnership.swift","PlaybackSessionActivation.swift"))
-    if baseline: command.append(str(helper))
+    command.extend(str(root/"ios/Sonar/Playback"/f) for f in ("PlaybackLegacyOwnership.swift","PlaybackSessionActivation.swift","Queue.swift"))
+    if staged: command.append(str(helper))
     exe=str(Path(d)/'run')
     subprocess.run(command+['-o',exe],check=True)
-    subprocess.run([exe]+(["--baseline"] if baseline else []),check=True,timeout=30)
+    subprocess.run([exe]+(["--baseline"] if baseline else [])+(["--staged"] if staged else []),check=True,timeout=30)

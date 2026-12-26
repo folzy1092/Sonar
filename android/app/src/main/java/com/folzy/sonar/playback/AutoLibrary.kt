@@ -30,6 +30,21 @@ import kotlinx.coroutines.withTimeoutOrNull
 // — наш id пункта); очередь строит сервис, а не ExoPlayer: тот же `startQueue`, что у обычного «играть» (`PlaybackCommands.play`).
 // Сам `setMediaItems` сессии до ExoPlayer не доходит — глушит `QueuePlayer`; `onAddMediaItems` не переопределён — сессия отказывает.
 
+/** До чтения списка на диске фиксируем выбор на главном потоке. За время чтения могли уже
+ * нажать паузу, отключить гарнитуру, выбрать другой список или сменить владельца очереди.
+ */
+internal class AutoPlaySelection {
+    private val owner = PlaybackCommands.roomGeneration
+    private val intent = PlaybackCommands.run {
+        userActed()
+        intentGeneration
+    }
+
+    fun start(request: AutoPlay?, launch: (AutoPlay) -> Boolean): Boolean =
+        request != null && owner == PlaybackCommands.roomGeneration &&
+            intent == PlaybackCommands.intentGeneration && launch(request)
+}
+
 /** Списки приложения для машины: Любимые, свои плейлисты, «Недавнее»; офлайн — только доступное без сети. */
 internal object AppAutoSource : AutoSource {
     override val liked get() = SonarApp.library.liked.value
@@ -112,11 +127,12 @@ internal class AutoLibraryCallback(
     ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
         val picked = mediaItems.getOrNull(if (startIndex in mediaItems.indices) startIndex else 0)
         val result = SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+        val selection = AutoPlaySelection()
         val job = scope.launch {
             try {
                 // списки читают диск — не с главного потока; очередь и волну запускаем уже на нём, до того как сессия зовёт `prepare()` / `play()`
                 val request = picked?.let { withContext(Dispatchers.IO) { tree.playRequest(it.mediaId) } }
-                if (request != null && startFromCar(request)) {
+                if (!result.isCancelled && selection.start(request, ::startFromCar)) {
                     result.set(MediaSession.MediaItemsWithStartPosition(mediaItems, startIndex, startPositionMs))
                 } else {
                     result.setException(UnsupportedOperationException())

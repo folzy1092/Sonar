@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Перенос плейлиста по ссылке — экран «Нашлось N из M» (ПК: `pages/ImportPage.svelte`, `lib/import.svelte.ts`;
 /// ядро — `Core/Import/PlaylistImport.swift`). Вход: Медиатека → «+» → «Перенести по ссылке» (спрашивает ссылку) и
@@ -10,7 +11,16 @@ import SwiftUI
 @Observable
 final class ImportModel {
     private(set) var accountEpoch = UUID()
+    private(set) var runID = UUID()
     private(set) var state = ImportState.empty
+    private(set) var report = ImportReport(.empty)
+    private var checked = 0
+    private var matched = 0
+    var summary: ImportSummary {
+        guard running else { return report.summary }
+        return ImportSummary(checked: checked, matched: matched, total: state.tracks.count, missing: [],
+                             done: state.head != nil && checked == state.tracks.count)
+    }
     private(set) var error: String?
     private(set) var running = false
     /// Сохранённый плейлист — кнопка становится «Открыть плейлист».
@@ -41,12 +51,8 @@ final class ImportModel {
     func start(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed == link, hasLiveImport { return }
-        stop()
+        reset()
         link = trimmed
-        state = .empty
-        error = nil
-        savedID = nil
-        capped = nil
         let soundCloud: Bool
         switch PlaylistImport.target(link) {
         case .soundCloud: soundCloud = true
@@ -55,35 +61,59 @@ final class ImportModel {
         }
         guard let scope = RemoteLibraryScope.capture(soundCloud: soundCloud) else { return }
         sourceScope = scope
+        consume(PlaylistImport.events(link, backend: backend), scope: scope)
+    }
+
+    func retry(_ mode: ImportRetry, run: UUID) {
+        guard run == runID, !running, hasLiveImport, !OfflineFlag.isOn, let scope = sourceScope,
+              let events = PlaylistImport.retry(mode, state: state, backend: backend) else { return }
+        runID = UUID()
+        consume(events, scope: scope)
+    }
+
+    private func consume(_ events: AsyncStream<ImportEvent>, scope: RemoteLibraryScope) {
+        let run = runID
+        checked = report.summary.checked
+        matched = report.summary.matched
         running = true
-        let events = PlaylistImport.events(link, backend: backend)
         task = Task { [weak self] in
             for await event in events {
-                guard !Task.isCancelled, let self else { return }
+                guard !Task.isCancelled, let self, run == self.runID else { return }
                 guard scope.isCurrent() else {
                     self.reset()
                     return
                 }
                 self.apply(event)
             }
-            guard !Task.isCancelled else { return }
-            self?.running = false
+            guard !Task.isCancelled, let self, run == self.runID else { return }
+            self.finish()
         }
     }
 
     /// «Остановить»: поток закрывается, остальные треки не ищутся (закрытие экрана импорт не останавливает).
-    func stop() {
+    func stop(run: UUID) {
+        guard run == runID, running else { return }
+        guard state.head != nil else { reset(); return }
         task?.cancel()
+        finish()
+    }
+
+    private func finish() {
         task = nil
+        report = ImportReport(state)
         running = false
     }
 
     /// Назад к вводу ссылки: импорт останавливается, найденное забывается.
     func reset() {
-        stop()
+        task?.cancel()
+        task = nil
+        running = false
+        runID = UUID()
         sourceScope = nil
         link = ""
         state = .empty
+        report = ImportReport(.empty)
         error = nil
         savedID = nil
         capped = nil
@@ -94,32 +124,49 @@ final class ImportModel {
         reset()
     }
 
+    /// Отложенное нажатие из предыдущего импорта не меняет новую строку с тем же номером.
+    func chooseVersion(_ ref: String?, at index: Int, run: UUID) {
+        guard run == runID, !running, hasLiveImport else { return }
+        state = state.choosing(ref, at: index)
+        report = ImportReport(state)
+    }
+
     private func apply(_ event: ImportEvent) {
-        state = state.applying(event)
         switch event {
         case let .failed(message):
             error = message
-            running = false
-        case .finished:
-            running = false
-        case .head, .step:
+        case let .step(step):
+            guard state.steps.indices.contains(step.index), state.manual[step.index] == nil else { return }
+            if let old = state.steps[step.index] {
+                guard old.status == .missing else { return }
+            } else {
+                checked += 1
+            }
+            if step.status != .missing { matched += 1 }
+        case .head, .finished:
             break
         }
+        state.apply(event)
     }
 
     /// Сохранить найденное смешанным плейлистом (источник — `sourceRef`, как на ПК). Нечего сохранять — nil.
     @discardableResult
     func create(name: String, in store: PlaylistStore = .shared) -> String? {
-        guard sourceScope?.isCurrent() == true else { return nil }
+        guard let scope = sourceScope, scope.isCurrent() else { return nil }
+        let epoch = accountEpoch
         if let savedID { return savedID }
-        guard let head = state.head else { return nil }
-        let all = PlaylistImport.importTracks(state)
+        guard !running, let head = state.head else { return nil }
+        let all = report.tracks
         guard !all.isEmpty else { return nil }
         let sub = SonarDeep.mine()
         let tracks = Array(all.prefix(SonarDeep.importCap(all.count, sub, quotas: SonarDeep.myQuotasOn)))
         let typed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = typed.isEmpty ? head.title : typed
-        savedID = store.create(name: title.isEmpty ? t("Плейлист") : title, tracks: tracks, sourceRef: head.source)
+        let id = store.create(name: title.isEmpty ? t("Плейлист") : title, tracks: tracks, sourceRef: head.source) {
+            epoch == accountEpoch && scope == sourceScope && scope.isCurrent()
+        }
+        guard epoch == accountEpoch, scope == sourceScope, scope.isCurrent() else { return nil }
+        savedID = id
         if savedID != nil, tracks.count < all.count {
             let text = t("Перенесено {n} из {total}: без Sonar Deep — до {n} треков за раз",
                          ["n": String(tracks.count), "total": String(all.count)])
@@ -166,9 +213,13 @@ struct ImportScreen: View {
     private let model = ImportModel.shared
     @State private var input = ""
     @State private var name = ""
+    @State private var sourceOffset = 0
+    @State private var missingOffset = 0
+    @State private var exporting = false
+    @State private var document: ImportCSV?
     @FocusState private var inputFocused: Bool
 
-    private var summary: ImportSummary { PlaylistImport.summary(model.state) }
+    private var summary: ImportSummary { model.summary }
 
     var body: some View {
         ScrollView {
@@ -182,6 +233,7 @@ struct ImportScreen: View {
                     header(head)
                     summaryBlock
                     saveForm(head)
+                    if !model.running, summary.total > 0 { reportActions }
                     if !summary.missing.isEmpty, !model.running { missingBlock }
                     tracksBlock(head)
                 } else {
@@ -198,6 +250,15 @@ struct ImportScreen: View {
         .statusBarBackdrop()
         .animation(Motion.spring, value: model.state.head == nil)
         .animation(Motion.spring, value: model.running)
+        .onChange(of: model.link) { _, _ in
+            sourceOffset = 0
+            missingOffset = 0
+        }
+        .fileExporter(isPresented: $exporting, document: document, contentType: .commaSeparatedText,
+                      defaultFilename: "sonar-import") { result in
+            document = nil
+            if case .failure = result { router.say(t("Не удалось сохранить файл")) }
+        }
         .task {
             guard accountEpoch == model.accountEpoch else { return }
             if let link {
@@ -334,7 +395,8 @@ struct ImportScreen: View {
                     .foregroundStyle(Theme.text)
                 Spacer(minLength: 0)
                 if model.running {
-                    Button(t("Остановить")) { model.stop() }
+                    let run = model.runID
+                    Button(t("Остановить")) { model.stop(run: run) }
                         .sonarFont(.small, weight: .semibold)
                         .foregroundStyle(Theme.textSecondary)
                         .buttonStyle(PressableStyle())
@@ -350,10 +412,15 @@ struct ImportScreen: View {
                     .sonarFont(.small)
                     .foregroundStyle(Theme.textSecondary)
             }
+            if !model.running, model.report.tracks.count < summary.matched {
+                Text(t("Уникальных треков — {n}.", ["n": String(model.report.tracks.count)]))
+                    .sonarFont(.small)
+                    .foregroundStyle(Theme.textSecondary)
+            }
             progressBar
         }
         .padding(.top, Sp.s5)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 
     private var progressBar: some View {
@@ -410,29 +477,96 @@ struct ImportScreen: View {
 
     // MARK: - Списки
 
+    private var reportActions: some View {
+        let run = model.runID
+        return VStack(alignment: .leading, spacing: Sp.s2) {
+            if model.savedID == nil, !summary.done || !summary.missing.isEmpty {
+                if !summary.done {
+                    Text(t("Поиск остановлен. Проверено {checked} из {total}.",
+                           ["checked": String(summary.checked), "total": String(summary.total)]))
+                        .sonarFont(.small)
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                if OfflineMode.shared.isOn {
+                    Text(t("Выйди из офлайна, чтобы продолжить поиск."))
+                        .sonarFont(.small)
+                        .foregroundStyle(Theme.textSecondary)
+                } else {
+                    if !summary.done {
+                        SecondaryButton(title: t("Продолжить")) { model.retry(.unchecked, run: run) }
+                    }
+                    if !summary.missing.isEmpty {
+                        SecondaryButton(title: t("Повторить для ненайденных")) { model.retry(.missing, run: run) }
+                    }
+                }
+            }
+            Button {
+                guard model.runID == run, !model.running, model.accountEpoch == accountEpoch else { return }
+                document = ImportCSV(ImportReport.csv(model.state))
+                exporting = true
+            } label: {
+                Text(t("Отчёт без личных данных (CSV)"))
+                    .sonarFont(.small, weight: .medium)
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(maxWidth: .infinity, minHeight: Ctl.l)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableStyle())
+        }
+        .padding(.top, Sp.s2)
+    }
+
+    @ViewBuilder
+    private func pager(_ page: Range<Int>, total: Int, offset: Binding<Int>) -> some View {
+        if total > ImportReport.pageSize {
+            HStack(spacing: Sp.s3) {
+                CircleButton(icon: .arrowLeft, size: Ctl.l, label: t("Назад")) {
+                    offset.wrappedValue = max(0, page.lowerBound - ImportReport.pageSize)
+                }
+                .disabled(page.lowerBound == 0)
+                .opacity(page.lowerBound == 0 ? 0.4 : 1)
+                Text(t("{first}–{last} из {total}", ["first": String(page.lowerBound + 1),
+                                                    "last": String(page.upperBound), "total": String(total)]))
+                    .sonarFont(.small, mono: true)
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(maxWidth: .infinity)
+                CircleButton(icon: .arrowRight, size: Ctl.l, label: t("Дальше")) {
+                    offset.wrappedValue = page.upperBound
+                }
+                .disabled(page.upperBound == total)
+                .opacity(page.upperBound == total ? 0.4 : 1)
+            }
+        }
+    }
+
+    private func number(_ index: Int) -> some View {
+        Text(String(index + 1))
+            .sonarFont(.meta, mono: true)
+            .foregroundStyle(Theme.textSecondary)
+            .fixedSize()
+    }
+
     private var missingBlock: some View {
-        VStack(alignment: .leading, spacing: Sp.s2) {
+        let missing = summary.missing
+        let page = ImportReport.page(total: missing.count, offset: missingOffset)
+        return LazyVStack(alignment: .leading, spacing: Sp.s2) {
             Text(t("Не нашлись"))
                 .sonarFont(.sub, weight: .semibold)
                 .foregroundStyle(Theme.text)
-            ForEach(summary.missing, id: \.self) { index in
+            pager(page, total: missing.count, offset: $missingOffset)
+            ForEach(missing[page], id: \.self) { index in
                 let track = model.state.tracks[index]
                 HStack(spacing: Sp.s3) {
+                    number(index)
                     CoverImage(url: track.coverURL, cornerRadius: 8).frame(width: 40, height: 40)
                     names(track)
-                    Button { searchManually(track) } label: {
-                        HStack(spacing: 6) {
-                            SonarIcon(.search, size: 14)
-                            Text(t("Искать вручную")).lineLimit(1)
+                    if !OfflineMode.shared.isOn {
+                        CircleButton(icon: .search, size: Ctl.l, label: t("Искать вручную")) {
+                            searchManually(track)
                         }
-                        .sonarFont(.meta, weight: .semibold)
-                        .foregroundStyle(Theme.text)
-                        .padding(.horizontal, Sp.s3)
-                        .frame(height: Ctl.s)
-                        .background(Theme.raised, in: Capsule())
                     }
-                    .buttonStyle(PressableStyle())
                 }
+                versionChoice(index)
             }
         }
         .padding(.top, Sp.s6)
@@ -440,7 +574,8 @@ struct ImportScreen: View {
 
     /// «Искать вручную»: запрос «исполнитель название» — в поиск, лист закрывается.
     private func searchManually(_ track: Track) {
-        router.searchSeed = PlaylistImport.manualQuery(track)
+        guard model.hasLiveImport, !OfflineMode.shared.isOn else { return }
+        router.requestSearch(PlaylistImport.manualQuery(track))
         dismiss()
         chrome.select(.search)
     }
@@ -454,30 +589,54 @@ struct ImportScreen: View {
     }
 
     private func tracksBlock(_ head: ImportHead) -> some View {
-        LazyVStack(alignment: .leading, spacing: Sp.s2) {
+        let total = model.state.tracks.count
+        let page = ImportReport.page(total: total, offset: sourceOffset)
+        return LazyVStack(alignment: .leading, spacing: Sp.s2) {
             Text(head.album ? t("Треки альбома") : t("Треки плейлиста"))
                 .sonarFont(.sub, weight: .semibold)
                 .foregroundStyle(Theme.text)
-            ForEach(Array(model.state.tracks.enumerated()), id: \.offset) { index, track in
-                row(index, track)
+            pager(page, total: total, offset: $sourceOffset)
+            ForEach(page, id: \.self) { index in
+                row(index, model.state.tracks[index])
             }
         }
         .padding(.top, Sp.s6)
     }
 
     private func row(_ index: Int, _ track: Track) -> some View {
-        let step = model.state.steps.indices.contains(index) ? model.state.steps[index] : nil
-        return HStack(spacing: Sp.s3) {
-            CoverImage(url: track.coverURL, cornerRadius: 8).frame(width: 40, height: 40)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(track.title).sonarFont(.small).foregroundStyle(Theme.text).lineLimit(1)
-                Text(track.artist).sonarFont(.meta).foregroundStyle(Theme.textSecondary).lineLimit(1)
-                status(step, track)
+        let step = model.state.resolvedStep(at: index)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: Sp.s3) {
+                number(index)
+                CoverImage(url: track.coverURL, cornerRadius: 8).frame(width: 40, height: 40)
+                VStack(alignment: .leading, spacing: 2) {
+                    names(track)
+                    status(step, track)
+                    if model.state.manual[index] != nil {
+                        Text(t("Выбрано вручную")).sonarFont(.meta, weight: .semibold).foregroundStyle(Theme.text)
+                    }
+                    if !model.running, let first = model.report.repeats[index] {
+                        Text(t("Повтор строки {n}", ["n": String(first + 1)]))
+                            .sonarFont(.meta).foregroundStyle(Theme.textSecondary)
+                    }
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .opacity(step?.status == .missing ? 0.6 : 1)
+            .accessibilityElement(children: .combine)
+            versionChoice(index)
         }
-        .opacity(step?.status == .missing ? 0.6 : 1)
-        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func versionChoice(_ index: Int) -> some View {
+        if !model.running, model.savedID == nil, model.state.steps.indices.contains(index),
+           let step = model.state.steps[index], !step.alternatives.isEmpty {
+            let run = model.runID
+            ImportVersionChoice(step: step, manual: model.state.manual[index]) { ref in
+                model.chooseVersion(ref, at: index, run: run)
+            }
+            .id("\(run)-\(index)")
+        }
     }
 
     @ViewBuilder
@@ -493,10 +652,13 @@ struct ImportScreen: View {
             } else if let pair = PlaylistImport.pair(step, for: track) {
                 HStack(spacing: 4) {
                     if let id = ServiceRegistry.service(of: pair.ref) { ServiceBadge(id: id, size: 16) }
-                    Text("\(pair.artist) — \(pair.title)").lineLimit(1)
+                    Text("\(pair.artist) — \(pair.title)").lineLimit(2)
                 }
                 .sonarFont(.meta)
                 .foregroundStyle(Theme.textSecondary)
+                if pair.explicit {
+                    Text(t("Нецензурная лексика")).sonarFont(.meta).foregroundStyle(Theme.textSecondary)
+                }
             } else {
                 HStack(spacing: 4) {
                     SonarIcon(.check, size: 12)
@@ -508,11 +670,108 @@ struct ImportScreen: View {
         } else {
             HStack(spacing: 6) {
                 if model.running { ProgressView().controlSize(.mini).tint(Theme.textTertiary) }
-                Text(t("Ищу…"))
+                Text(model.running ? t("Ищу…") : t("Не проверено"))
             }
             .sonarFont(.meta)
             .foregroundStyle(Theme.textTertiary)
             .opacity(model.running ? 1 : 0.4)
         }
+    }
+}
+
+private struct ImportCSV: FileDocument {
+    static var readableContentTypes: [UTType] { [.commaSeparatedText] }
+    let bytes: Data
+    init(_ text: String) { bytes = Data(text.utf8) }
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+        bytes = data
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: bytes) }
+}
+
+/// Один возможный вариант показываем сразу. Для нескольких раскрываем только уже полученную выдачу.
+private struct ImportVersionChoice: View {
+    let step: ImportStep
+    let manual: Track?
+    let choose: @MainActor (String?) -> Void
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if step.track == nil, step.alternatives.count == 1, let only = step.alternatives.first {
+                if manual == nil {
+                    option(only, caption: t("Выбрать версию"), selected: false)
+                } else {
+                    undoMissing
+                }
+            } else {
+                Button { expanded.toggle() } label: {
+                    HStack(spacing: Sp.s2) {
+                        Text(t("Выбрать версию")).sonarFont(.small, weight: .medium)
+                        SonarIcon(.chevronDown, size: 14).rotationEffect(.degrees(expanded ? 180 : 0))
+                    }
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(minHeight: Ctl.l)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle())
+                if expanded {
+                    if let automatic = step.track {
+                        option(automatic, caption: manual == nil ? t("Автовыбор") : t("Вернуть автовыбор"),
+                               selected: manual == nil)
+                    } else if manual != nil {
+                        undoMissing
+                    }
+                    ForEach(step.alternatives) { track in
+                        option(track, caption: nil, selected: track.ref == manual?.ref)
+                    }
+                }
+            }
+        }
+        .padding(.leading, 40 + Sp.s3)
+    }
+
+    private var undoMissing: some View {
+        Button {
+            expanded = false
+            choose(nil)
+        } label: {
+            Text(t("Вернуть автовыбор") + " · " + t("Не нашёлся"))
+                .sonarFont(.small, weight: .medium)
+                .foregroundStyle(Theme.textSecondary)
+                .multilineTextAlignment(.leading)
+                .frame(minHeight: Ctl.l)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle())
+    }
+
+    private func option(_ track: Track, caption: String?, selected: Bool) -> some View {
+        Button {
+            expanded = false
+            choose(track.ref == step.track?.ref ? nil : track.ref)
+        } label: {
+            HStack(spacing: Sp.s2) {
+                if let id = ServiceRegistry.service(of: track.ref) { ServiceBadge(id: id, size: 18) }
+                VStack(alignment: .leading, spacing: 2) {
+                    if let caption { Text(caption).sonarFont(.meta, weight: .semibold).foregroundStyle(Theme.textSecondary) }
+                    Text(track.title).sonarFont(.small, weight: .medium).foregroundStyle(Theme.text)
+                    Text(track.artist).sonarFont(.meta).foregroundStyle(Theme.textSecondary)
+                    if track.explicit {
+                        Text(t("Нецензурная лексика")).sonarFont(.meta).foregroundStyle(Theme.textSecondary)
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                DurationPill(ms: track.durationMs)
+                if selected { SonarIcon(.check, size: 16).foregroundStyle(Theme.text) }
+            }
+            .padding(.vertical, Sp.s2)
+            .frame(minHeight: Ctl.l)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

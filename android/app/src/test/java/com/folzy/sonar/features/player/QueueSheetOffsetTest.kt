@@ -2,6 +2,7 @@ package com.folzy.sonar.features.player
 
 import com.folzy.sonar.playback.QueueModel
 import com.folzy.sonar.playback.UpcomingRowTarget
+import com.folzy.sonar.playback.QueueOrigins
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import org.junit.Test
@@ -14,6 +15,15 @@ class QueueSheetOffsetTest {
         val offset = requireNotNull(target.offset(queue.pos, 17, queue.order.size))
         assertEquals(1, offset)
         assertEquals(listOf(0, 1, 2, 4, 3), queue.moveUpcoming(offset, true).order)
+    }
+
+    @Test
+    fun reasonsFollowGroupsEvenWhenReferencesMatch() {
+        val groups = QueueOrigins(manual = setOf(1, 2), automatic = setOf(3, 4))
+        assertEquals(listOf(1, 3, 5), (0..5).filter(groups::startsGroup))
+        assertEquals("Добавлено вручную", groups.labelAt(2))
+        assertEquals("Похожее", groups.labelAt(3))
+        assertEquals("Из списка", groups.labelAt(5))
     }
 
     @Test

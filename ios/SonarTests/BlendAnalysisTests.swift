@@ -215,6 +215,10 @@ final class BlendAnalysisTests: XCTestCase {
     func testResultShapeAndJsonRoundTrip() throws {
         let a = BlendAnalyzer.analyze(Synth.clicks(seconds: 20, bpm: 128), ref: "ym:42")
         XCTAssertEqual(a.version, blendAnalysisVersion)
+        XCTAssertEqual(a.version, 2)
+        XCTAssertTrue(a.usable(for: "ym:42"))
+        XCTAssertEqual(a.bars.kicks?.count, a.bars.low.count)
+        XCTAssertEqual(a.sections?.map(\.bar), a.phrases.map(\.bar))
         XCTAssertEqual(a.ref, "ym:42")
         XCTAssertEqual(a.durationMs, 20000)
         XCTAssertEqual(a.beatMs, 60000 / a.bpm, accuracy: 0.05)
@@ -228,7 +232,8 @@ final class BlendAnalysisTests: XCTestCase {
             XCTAssertNotNil(object[name], "нет ключа \(name)")
         }
         let bars = try XCTUnwrap(object["bars"] as? [String: Any])
-        XCTAssertEqual(Set(bars.keys), ["energy", "low", "mid", "onsets"])
+        XCTAssertEqual(Set(bars.keys), ["energy", "low", "mid", "onsets", "kicks", "pulse", "accents",
+                                        "localKey", "localKeyConf"])
     }
 
     func testDecodesPcJson() throws {
@@ -243,12 +248,31 @@ final class BlendAnalysisTests: XCTestCase {
         XCTAssertEqual(a.downbeat, 2)
         XCTAssertEqual(a.phrases, [BlendPhrase(bar: 0, kind: .intro), BlendPhrase(bar: 8, kind: .drop)])
         XCTAssertEqual(a.bars.onsets, [0.25])
+        XCTAssertNil(a.bars.kicks)
     }
 
     func testStereoIsAveragedToMono() {
         XCTAssertEqual(BlendAnalyzer.toMono([[1, 0], [0, 1]]), [0.5, 0.5])
         XCTAssertEqual(BlendAnalyzer.toMono([[0.25, 1]]), [0.25, 1])
         XCTAssertEqual(BlendAnalyzer.toMono([]), [])
+    }
+
+    func testCancelledWorkStopsInsideSpectrogramTempoAndLoudness() {
+        let x = [Float](repeating: 0, count: 2 * BlendAnalyzer.sampleRate)
+        var checks = 0
+        func stop() throws {
+            checks += 1
+            if checks == 3 { throw CancellationError() }
+        }
+        XCTAssertThrowsError(try BlendAnalyzer.analyze(x, ref: "a", check: stop)) { XCTAssertTrue($0 is CancellationError) }
+        XCTAssertEqual(checks, 3)
+        checks = 0
+        let frames = BlendFeatures.frames(of: x)
+        XCTAssertThrowsError(try BlendTempo.grid(frames, startMs: 0, endMs: 2000, check: stop))
+        XCTAssertEqual(checks, 3)
+        checks = 0
+        XCTAssertThrowsError(try BlendLoudness.loudness(of: x, check: stop))
+        XCTAssertEqual(checks, 3)
     }
 
     func testJsRoundMatchesMathRound() {

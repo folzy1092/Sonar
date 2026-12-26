@@ -76,6 +76,9 @@ enum BlendCamelot {
         }
     }
 
+    // Совместимые интервалы не меняются от пары к паре и не зависят от скорости.
+    private static let targets = (0..<24).map(compatibleTargets)
+
     /// Ближайший к 0 представитель x по модулю 12: −6…+6.
     private static func nearest(_ x: Double) -> Double {
         BlendMath.mod(x + 6, 12) - 6
@@ -91,7 +94,8 @@ enum BlendCamelot {
         // где сейчас тоника B относительно тоники A, с дробью от скоростей
         let actual = Double(BlendMath.mod(b, 12)) + driftB - (Double(BlendMath.mod(a, 12)) + driftA)
         var best = CamelotMatch(score: 0, shift: 0, clash: true)
-        for t in compatibleTargets(a) where t.minorB == minorB {
+        let candidates = targets.indices.contains(a) ? targets[a] : compatibleTargets(a)
+        for t in candidates where t.minorB == minorB {
             let need = nearest(Double(t.interval) - actual)
             let isInTune = abs(need) <= inTune
             if !isInTune && (!allowShift || abs(need) > maxShift) { continue }

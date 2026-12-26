@@ -7,7 +7,7 @@ object BlendFixtures {
     /** Анализ с нужной «энергией» для вечеринки: громкость и темп. */
     fun an(ref: String, loudness: Double, bpm: Double = 124.0): BlendAnalysis =
         BlendAnalysis(
-            version = 1,
+            version = BLEND_ANALYSIS_VERSION,
             ref = ref,
             durationMs = 200_000.0,
             startMs = 0.0,
@@ -21,7 +21,7 @@ object BlendFixtures {
             key = null,
             keyConf = 0.0,
             loudness = loudness,
-            bars = BlendBars(emptyList(), emptyList(), emptyList(), emptyList()),
+            bars = BlendBars(emptyList(), emptyList(), emptyList(), emptyList(), kicks = emptyList()),
             phrases = emptyList(),
         )
 

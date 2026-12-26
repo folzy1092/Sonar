@@ -9,6 +9,8 @@ import { invoke } from '@tauri-apps/api/core'
 import { getVersion } from '@tauri-apps/api/app'
 import { api } from './api'
 import { settings } from './settings.svelte'
+import { privateSession } from './private-session.svelte'
+import { onLibraryScopeChange } from './library-scope'
 import { account } from './account.svelte'
 import { offline } from './offline.svelte'
 import { isTauri } from './tauri'
@@ -43,13 +45,21 @@ class Telemetry {
 
   /** Копить можно: настройки прочитаны, настройка включена, вошли в аккаунт Sonar. */
   get collecting(): boolean {
-    return settings.loaded && !settings.loadFailed && settings.get('privacy.improve_mix') && account.signedIn
+    return !privateSession.active && settings.loaded && !settings.loadFailed && settings.get('privacy.improve_mix') && account.signedIn
   }
 
   /** `done` — последний доведённый переход (`player.blend.done`), как у `blendRatings.init`. */
   init(done: () => { stat: TransitionStat } | null) {
     if (this.started) return
     this.started = true
+    onLibraryScopeChange(changed => {
+      if (!changed) return
+      if (this.saveTimer) clearTimeout(this.saveTimer)
+      this.saveTimer = null
+      this.generation = Symbol()
+      this.store = null
+      this.entries = new WeakMap()
+    })
     $effect.root(() => {
       // булевы в `$derived`: эффекты ниже не просыпаются от смены посторонних настроек
       const loaded = $derived(settings.loaded && !settings.loadFailed)

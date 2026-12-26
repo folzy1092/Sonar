@@ -48,7 +48,7 @@ import com.folzy.sonar.ui.theme.Theme
 /** Existing readable foreground inks; backgrounds now follow selected artwork material. */
 internal val PlayerMatteInk: Color @Composable @ReadOnlyComposable get() = Theme.text
 internal val PlayerMatteSecondary: Color @Composable @ReadOnlyComposable
-    get() = if (Theme.tokens.light) Color(0xFF353535) else Color(0xFFCECECE)
+    get() = Color(PlayerSurfacePolicy.secondaryInk(Theme.tokens.light).argb)
 
 internal val QueueFooterTouchHeight = 48.dp
 private val QueueFooterWidth = 188.dp
@@ -60,7 +60,7 @@ internal val QueueFooterMinInlineWidth = QueueFooterWidth + QueueFooterSideGap *
 internal fun PlayerQueueFooter(next: Track, onOpenQueue: () -> Unit, modifier: Modifier = Modifier) {
     val label = (t("Далее") + ": " + next.title).trimEnd()
     val spoken = if (next.artist.isBlank()) label else "$label, " + next.artist
-    val animateText = rememberQueueMotionAllowed()
+    val animateText = rememberPlayerMotionAllowed()
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Box(
             modifier
@@ -105,7 +105,7 @@ internal fun PlayerQueueFooter(next: Track, onOpenQueue: () -> Unit, modifier: M
 
 /** basicMarquee only moves overflowing text; when reduced motion changes it must leave the tree. */
 @Composable
-private fun rememberQueueMotionAllowed(): Boolean {
+internal fun rememberPlayerMotionAllowed(): Boolean {
     val resolver = LocalContext.current.contentResolver
     fun allowed(): Boolean = ValueAnimator.areAnimatorsEnabled() &&
         Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f

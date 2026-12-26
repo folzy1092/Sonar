@@ -29,11 +29,13 @@ pub struct Wanted {
   pub duration_ms: u64,
   /// Слова «версий» в исходном названии — у найденного должны быть те же.
   versions: HashSet<&'static str>,
+  // Для ручного воспроизведения часть сервисов не отдаёт признак.
+  import_explicit: Option<bool>,
 }
 
 static VERSION_WORDS: &[&str] = &[
   "remix", "rmx", "live", "acoustic", "sped", "speed", "slowed", "reverb", "nightcore", "instrumental", "karaoke",
-  "cover", "edit", "mix", "version", "demo", "remaster", "remastered",
+  "clean", "explicit", "cover", "edit", "mix", "version", "demo", "remaster", "remastered",
   "ремастер", "концерт", "ремикс", "лайв", "акустика", "акустическая",
 ];
 static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}]+").unwrap());
@@ -47,12 +49,14 @@ static BARE_REMASTER: LazyLock<Regex> =
 fn versions(s: &str) -> HashSet<&'static str> {
   let lower = s.to_lowercase();
   let lower = BARE_REMASTER.replace_all(&lower, " ");
-  let words: HashSet<&str> = WORD.find_iter(&lower).map(|m| match m.as_str() {
-    "spedup" => "sped",
-    "speedup" => "speed",
-    word => word,
-  }).collect();
-  VERSION_WORDS.iter().copied().filter(|v| words.contains(v)).collect()
+  let words: Vec<_> = WORD.find_iter(&lower).map(|w| w.as_str()).collect();
+  let mut tags: HashSet<_> = VERSION_WORDS.iter().copied().filter(|v| words.contains(v)).collect();
+  if words.contains(&"spedup") { tags.insert("sped"); }
+  if words.contains(&"speedup") { tags.insert("speed"); }
+  if words.contains(&"radioedit") || words.windows(2).any(|w| w == ["radio", "edit"]) {
+    tags.extend(["radioedit", "edit"]);
+  }
+  tags
 }
 
 // Очистка для поиска текста может целиком снять пометку «2016 Remaster» или «Live Official Audio».
@@ -98,7 +102,7 @@ impl Wanted {
       }
     }
     names.extend(feats);
-    Self { artists: names, titles, duration_ms, versions }
+    Self { artists: names, titles, duration_ms, versions, import_explicit: None }
   }
 
   /// `uploader` — ник залившего на SoundCloud, `meta_artist` — `publisher_metadata.artist`.
@@ -110,6 +114,10 @@ impl Wanted {
   pub fn from_track(t: &Track) -> Self {
     let names = std::iter::once(t.artist.as_str()).chain(t.artists.iter().map(|a| a.name.as_str()));
     Self::new(names, &t.title, t.duration_ms)
+  }
+
+  pub fn for_import(t: &Track) -> Self {
+    Self { import_explicit: Some(t.explicit), ..Self::from_track(t) }
   }
 
   /// Запросы к поиску сервиса по порядку (не больше двух).
@@ -150,13 +158,20 @@ impl Wanted {
     if theirs.is_disjoint(&wanted) || versions(&c.title) != self.versions {
       return None;
     }
+    if self.import_explicit.is_some_and(|flag| flag != c.explicit) {
+      return None;
+    }
     let found = norm(&recording_title(&c.title));
     if found.is_empty() {
       return None;
     }
-    // Год концерта или номер сессии может отличаться всего одной цифрой.
+    // У двух ремиксов может отличаться всего пара букв в имени автора.
+    // Если очистка сняла весь блок с пометкой ремикса, одного названия оригинала недостаточно.
+    let strict = ["remix", "rmx", "ремикс", "live", "лайв"];
+    let mut named = strict.into_iter().filter(|v| self.versions.contains(v));
     if !self.versions.is_empty() {
-      return self.titles.iter().any(|t| norm(t) == found).then_some(1.0);
+      let exact = named.all(|v| found.contains(v)) && self.titles.iter().any(|t| norm(t) == found);
+      return exact.then_some(1.0);
     }
     let score = self.titles.iter().map(|t| similarity(&norm(t), &found)).fold(0.0, f64::max);
     (score >= MIN_TITLE).then_some(score)
@@ -202,6 +217,38 @@ mod tests {
       available: true,
       plays: None,
       tags: None,
+    }
+  }
+
+  #[test]
+  fn import_requires_the_same_edition_even_when_titles_score_high() {
+    let track = |title: &str| ym("1", "Collector", title, 180000);
+    for (source, candidate) in [
+      ("Colours (Clean)", "Colours"),
+      ("Colours (Clean)", "Colours (Explicit)"),
+      ("Colours", "Colours (Explicit)"),
+      ("Live", ""),
+      ("Everything We Shared Underneath The Northern Lights (Лайв 2025)", "Everything We Shared Underneath The Northern Lights (Лайв 2026)"),
+      ("Everything We Shared Underneath The Northern Lights (Radio Edit)", "Everything We Shared Underneath The Northern Lights (Edit)"),
+      ("Everything We Shared Underneath The Northern Lights (Live at Oslo)", "Everything We Shared Underneath The Northern Lights (Live at Oslu)"),
+      ("Everything We Shared Underneath The Northern Lights (Alan Remix)", "Everything We Shared Underneath The Northern Lights (Alex Remix)"),
+    ] {
+      let wanted = Wanted::for_import(&track(source));
+      assert!(wanted.best(&[track(candidate)]).is_none(), "{source} vs {candidate}");
+      assert!(wanted.best(&[track(&source.to_lowercase())]).is_some(), "{source}");
+    }
+    let source = track("Colours");
+    let mut explicit = source.clone();
+    explicit.explicit = true;
+    assert!(Wanted::from_track(&source).score(&explicit).is_some());
+    assert!(Wanted::for_import(&source).score(&explicit).is_none());
+    for (a, b) in [
+      ("Live", "LIVE"), ("Colours (Clean)", "Colours [CLEAN]"),
+      ("Everything We Shared Underneath The Northern Lights [RadioEdit]", "Everything We Shared Underneath The Northern Lights (Radio Edit)"),
+      ("Colours (Live at Oslo)", "COLOURS [LIVE AT OSLO]"),
+      ("Colours (Alan Remix)", "COLOURS [ALAN REMIX]"),
+    ] {
+      assert!(Wanted::for_import(&track(a)).score(&track(b)).is_some(), "{a} vs {b}");
     }
   }
 

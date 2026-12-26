@@ -2,6 +2,12 @@
 import type { Dict } from '.'
 
 const pl: Dict = {
+  "Два тестовых сигнала": "Dwa dźwięki testowe",
+  "Послушать переход": "Odtwórz przejście",
+  "Остановить пример": "Zatrzymaj przykład",
+  "Длина перехода": "Czas przejścia",
+  "{n} с": "{n} s",
+  "Звук недоступен. Попробуй ещё раз.": "Brak dźwięku. Spróbuj ponownie.",
   "Тестовое пополнение": "Doładowanie testowe",
   "Сумма зачисления, ₽": "Kwota doładowania, ₽",
   "Реальный платеж через СБП: от 10 до 1000 ₽, целыми рублями. На баланс зачисляется сумма счета. Если есть комиссия покупателя, касса добавит ее при оплате.": "Rzeczywista płatność przez SBP: od 10 do 1000 ₽ w pełnych rublach. Na saldo trafia kwota z rachunku. Ewentualna prowizja kupującego zostanie doliczona przy płatności.",

@@ -27,6 +27,14 @@ object PlayerTime {
 
 }
 
+/** Ширина уже без выреза и навигационной панели. В узкой половине окна оставляем портретную раскладку. */
+internal fun splitPlayer(widthDp: Float, heightDp: Float): Boolean =
+    widthDp >= 720f || (widthDp >= 560f && widthDp > heightDp)
+
+/** На широком экране обложка уже есть слева. Светлое пятно на второй копии может скрыть текст справа. */
+internal fun playerBackdrop(split: Boolean, separateCover: Boolean, lyricsOpen: Boolean): PlayerBackdropKind =
+    if (split || separateCover || lyricsOpen) PlayerBackdropKind.Gradient else PlayerBackdropKind.Artwork
+
 internal enum class PlayerFooterLayout { Inline, SeparateFooter, StackedTimes }
 
 /** Leave both marks their full measured width before assigning the center slot. */
@@ -110,8 +118,10 @@ enum class QueueAction { PlayNext, ToEnd, Remove }
 
 object QueueLogic {
     /** Действия строки «Далее» с номером [offset] из [count]: «следующим» — не для ближайшего, «в конец» — не для последнего. */
-    fun actions(offset: Int, count: Int): List<QueueAction> = buildList {
-        if (offset > 0) add(QueueAction.PlayNext)
+    fun actions(offset: Int, count: Int, keepNext: Boolean = false): List<QueueAction> = buildList {
+        val firstFree = if (keepNext) 1 else 0
+        if (offset < firstFree) return@buildList
+        if (offset > firstFree) add(QueueAction.PlayNext)
         if (offset < count - 1) add(QueueAction.ToEnd)
         add(QueueAction.Remove)
     }

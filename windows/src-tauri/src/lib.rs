@@ -126,7 +126,7 @@ pub fn run() {
       // Локальная база: %APPDATA%/com.folzy.sonar/sonar.db
       let dir = app.path().app_data_dir()?;
       std::fs::create_dir_all(&dir)?;
-      let db = store::Store::open(&dir.join("sonar.db"))?;
+      let db = account::startup_library(store::Store::open(&dir.join("sonar.db"))?)?;
       // офлайн-режим — первым, до любой сетевой задачи (docs/OFFLINE.md §4.1)
       offline::set_on(offline::from_setting(db.setting(offline::KEY)));
 
@@ -344,6 +344,7 @@ pub fn run() {
       account::eq_headphones,
       account::eq_headphone,
       blend::blend_source,
+      blend::blend_cancel,
       blend::blend_release,
       blend::blend_get,
       blend::blend_put,
@@ -383,6 +384,7 @@ pub fn run() {
       commands::check_services,
       commands::services_list,
       commands::sync_now,
+      commands::sync_status,
       commands::artist_tracks,
       commands::artist_reposts,
       commands::artist_similar,
@@ -426,6 +428,8 @@ pub fn run() {
       commands::set_setting,
       commands::offline_state,
       commands::offline_refs,
+      store::set_files::offline_set_files,
+      store::set_files::offline_set_candidates,
       commands::offline_tracks,
       commands::offline_blocked,
       commands::offline_mix_signals,
@@ -440,6 +444,7 @@ pub fn run() {
       commands::import_playlist,
       import_link::import_link,
       import_link::import_cancel,
+      import_link::import_retry,
       import_link::import_create,
       recommendation_copy::recommendation_state,
       recommendation_copy::save_recommendation,

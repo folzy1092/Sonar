@@ -78,13 +78,14 @@ pub fn body(state: &PlayerState, track: Option<&Track>, player_duration_ms: Opti
 }
 
 /// Отправить в фоне. Не вошли в аккаунт или офлайн — молча ничего; сбой сети — только в журнал, без значений.
-pub fn spawn(app: AppHandle, state: PlayerState, player_duration_ms: Option<u64>) {
+pub fn spawn(app: AppHandle, state: PlayerState, player_duration_ms: Option<u64>, session: String) {
   if crate::offline::is_on() || crate::sync::configured(&app.state::<Db>().0).is_none() {
     return;
   }
   tauri::async_runtime::spawn(async move {
     let _turn = SENDING.lock().await;
     let db = &app.state::<Db>().0;
+    if crate::sync::matching_session(db).as_ref() != Some(&session) { return; }
     let core = app.state::<Arc<Core>>().inner().clone();
     let track = state.ref_.as_ref().and_then(|r| db.lock().unwrap().tracks(std::slice::from_ref(r)).ok()?.into_iter().next());
     let mut body = body(&state, track.as_ref(), player_duration_ms);
@@ -96,7 +97,7 @@ pub fn spawn(app: AppHandle, state: PlayerState, player_duration_ms: Option<u64>
         body["played"] = p;
       }
     }
-    if let Err(e) = crate::account::call(&core, db, reqwest::Method::PUT, "player/state", Some(body), true).await {
+    if let Err(e) = crate::account::scoped_request(&core, db, reqwest::Method::PUT, "player/state", Some(body), &session).await {
       log::debug!("«сейчас играет» на сервер не ушло: {e}");
       crate::account::notify_ended(&app, &e);
     }

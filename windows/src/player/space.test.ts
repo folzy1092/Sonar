@@ -41,7 +41,7 @@ describe('таблица пространства', () => {
 })
 
 /** Процессор из строки — с заглушками AudioWorklet. */
-function makeProcessor(sr = 48000) {
+function makeProcessor(sr = 48000, initial = 0) {
   let Cls: any = null
   class Base {
     port: { onmessage: ((e: { data: unknown }) => void) | null } = { onmessage: null }
@@ -51,7 +51,7 @@ function makeProcessor(sr = 48000) {
     (_: string, c: unknown) => (Cls = c),
     sr,
   )
-  const p = new Cls()
+  const p = new Cls(initial ? {processorOptions:{on:true, p:spaceParams(initial)}} : undefined)
   return {
     send: (on: boolean, d: number) => p.port.onmessage({ data: { on, p: spaceParams(d) } }),
     run(l: Float32Array, r: Float32Array) {
@@ -69,6 +69,15 @@ const tone = (n: number, f: number, sr = 48000, phase = 0) => Float32Array.from(
 const rms = (a: Float32Array) => Math.sqrt(a.reduce((s, x) => s + x * x, 0) / a.length)
 
 describe('процессор пространства', () => {
+  it('первая установка до рендера даёт тот же сигнал, что сообщение порта до первого блока', () => {
+    const byPort = makeProcessor()
+    byPort.send(true, 5)
+    const signal = tone(8192, 64)
+    const [expected] = byPort.run(signal, signal)
+    const [received] = makeProcessor(48000, 5).run(signal, signal)
+    expect(expected.some((x,i) => x !== signal[i])).toBe(true)
+    expect(expected.every((x,i) => x === received[i])).toBe(true)
+  })
   it('выключено — сигнал как есть, байт в байт', () => {
     const p = makeProcessor()
     const l = tone(1024, 440)

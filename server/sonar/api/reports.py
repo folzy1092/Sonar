@@ -16,6 +16,7 @@ from fastapi import APIRouter, Request
 
 from .. import log_codes
 from ..db import now_ms
+from ..report_fields import error_kind, private_field, report_text
 from ..sessions import by_token
 from .body_limit import REPORT_BODY_MAX as BODY_MAX, REPORT_LOG_MAX as LOG_MAX
 from .deps import Limiter, bearer, client_ip
@@ -43,7 +44,9 @@ def _too_many() -> ApiError:
 
 def _name(raw) -> str:
     """Имя файла: только безопасные знаки, всегда `.log`."""
-    base = "".join(c for c in str(raw or "") if c.isalnum() or c in "-_.")[:NAME_MAX].strip(".")
+    if not isinstance(raw, str) or "/" in raw or "\\" in raw or private_field(raw):
+        return "sonar.log"
+    base = "".join(c for c in raw if c.isalnum() or c in "-_.")[:NAME_MAX].strip(".")
     return base if base.endswith(".log") and len(base) > 4 else "sonar.log"
 
 
@@ -62,9 +65,10 @@ async def _body(request: Request) -> bytes:
 def _clean(raw, limit: int) -> str | None:
     """Необязательное поле от приложения: только печатные знаки (переводов строк в подпись не пропускаем),
     не длиннее `limit`; не строка или пусто — None."""
-    if not isinstance(raw, str):
+    if not isinstance(raw, str) or private_field(raw):
         return None
-    return "".join(c for c in raw if c.isprintable())[:limit].strip() or None
+    clean = "".join(c for c in raw if c.isprintable())[:limit].strip()
+    return clean if clean and not private_field(clean) else None
 
 
 def _who(request: Request):
@@ -86,7 +90,8 @@ def _caption(code: str, user, device: str | None, platform: str | None, version:
     if app:
         head.append(app)
     head_text = "\n".join(head)
-    return f"{head_text}\n{str(raw or '')}"[:CAPTION_MAX].rstrip()
+    details = report_text(raw) if isinstance(raw, str) else ""
+    return f"{head_text}\n{details}"[:CAPTION_MAX].rstrip()
 
 
 @router.post("/reports")
@@ -101,8 +106,7 @@ async def post_report(request: Request):
     text = body.get("log") if isinstance(body, dict) else None
     if not isinstance(text, str) or not text.strip():
         raise ApiError(400, "bad_log", "Нужно поле log — текст журнала")
-    data = text.encode("utf-8", "replace")
-    if len(data) > LOG_MAX:
+    if len(text.encode("utf-8", "replace")) > LOG_MAX:
         raise ApiError(413, "too_large", "Превышен размер отчёта (до 2 МиБ текста)")
     send = getattr(request.app.state, "on_report", None)
     if send is None:
@@ -116,6 +120,7 @@ async def post_report(request: Request):
     if _limit.blocked(ip) or not _total.take("all"):
         raise _too_many()
     _limit.take(ip)
+    data = report_text(text).encode("utf-8", "replace")
     con = request.app.state.con
     now = now_ms()
     code = log_codes.issue(con, user["id"] if user else None, device, platform, version, now)
@@ -127,7 +132,7 @@ async def post_report(request: Request):
         if not isinstance(e, Exception):
             raise                           # отмена запроса (клиент ушёл) — не глотаем
         # Telegram не принял или молчит: клиент отправит другим путём
-        log.warning("отчёт не переслан: %s", e or type(e).__name__)
+        log.warning("отчёт не переслан: %s", error_kind(e))
         raise ApiError(502, "not_sent", "Не получилось переслать отчёт") from None
     if isinstance(sent, tuple) and len(sent) == 2 and all(isinstance(x, int) for x in sent):
         log_codes.attach_message(con, code, sent[0], sent[1])

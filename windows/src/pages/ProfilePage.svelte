@@ -1,103 +1,41 @@
 <script lang="ts">
-  // «Как видят мой профиль» (Аккаунт → Профиль): предпросмотр публичной страницы прямо в Sonar.
-  // Сверху — плашка предпросмотра (ссылка, «Копировать ссылку на профиль», «Изменить профиль»),
-  // ниже — сама страница `ProfileView`, как её нарисует сайт. Профиль собирается здесь из
-  // настроек, Любимых, плейлистов и статистики (`buildPublicProfile`) с учётом Аккаунт → Приватность.
   import CopyProfileLink from '../components/CopyProfileLink.svelte'
+  import EmptyState from '../components/EmptyState.svelte'
   import Icon from '../components/Icon.svelte'
   import ProfileView from './profile/ProfileView.svelte'
-  import { api, type ListTrack, type Playlist, type Stats } from '../lib/api'
   import { t } from '../lib/i18n.svelte'
-  import { audienceOf, buildPublicProfile, profileUrl, type Viewer } from '../lib/public-profile'
+  import { profileUrl } from '../lib/public-profile'
   import { indicator } from '../lib/indicator'
-  import { settings } from '../lib/settings.svelte'
   import { account } from '../lib/account.svelte'
-  import { player } from '../player/player.svelte'
+  import { friends } from '../lib/friends.svelte'
+  import { offline } from '../lib/offline.svelte'
   import { settingsPanel } from './settings-section.svelte'
-  import { colorHex, readLinks, readShowcase, visibleShowcase } from '../lib/profile-look'
-  import { demoFriendTaste, tasteMatch, type TasteArtist } from '../lib/taste-match'
-  import type { TasteBlock } from './profile/TasteMatch.svelte'
-  import type { ProfileLook } from './profile/ProfileView.svelte'
 
-  let favorites = $state<ListTrack[] | null>(null)
-  let playlists = $state<Playlist[] | null>(null)
-  let stats = $state<Stats | null>(null)
-  let loading = $state(true)
-  /** Чьими глазами смотреть: гость по ссылке или друг. */
-  let viewer = $state<Viewer>('guest')
-
-  const username = $derived(settings.get('profile.username'))
+  const modes = [['guest', 'Гость'], ['friend', 'Друг'], ['blocked', 'В блокировке']] as const
+  type Mode = (typeof modes)[number][0]
+  let viewer = $state<Mode>('guest')
+  let retry = $state(0)
+  const username = $derived(account.user?.username ?? '')
   const url = $derived(profileUrl(username))
-  const profile = $derived(
-    buildPublicProfile({
-      name: settings.get('profile.name'),
-      username,
-      avatar: settings.get('profile.avatar') || account.user?.avatar_url || '',
-      favorites,
-      playlists,
-      stats,
-      current: player.current,
-      playing: player.playing,
-      privacy: {
-        now_playing: audienceOf(settings.get('privacy.now_playing')),
-        stats: audienceOf(settings.get('privacy.stats')),
-        likes: audienceOf(settings.get('privacy.likes')),
-        playlists: audienceOf(settings.get('privacy.playlists')),
-        hidden_playlists: settings.get('privacy.hidden_playlists') ?? [],
-      },
-      viewer,
-    }),
-  )
+  // Пересоздание блока убирает старые данные сразу, в том числе при A → B → A.
+  const scope = $derived(JSON.stringify([account.server, account.user?.id, account.sessionGeneration, viewer, retry]))
 
-  // Вид профиля (Аккаунт → Профиль): раскладка, баннер, ник, ссылки, витрина — гость и друг видят его
-  // так же, как превью в настройках (раньше здесь всегда была шапка по умолчанию)
-  const look = $derived<ProfileLook>({
-    banner: settings.get('profile.banner'),
-    background: settings.get('profile.background'),
-    color: colorHex(settings.get('profile.color')),
-    status: settings.get('profile.status'),
-    bio: settings.get('profile.bio'),
-    links: readLinks(settings.get('profile.links')),
-    layout: settings.get('profile.layout'),
-    nickFont: settings.get('profile.nick_font'),
-    nickEffect: settings.get('profile.nick_effect'),
-    nickColor2: colorHex(settings.get('profile.nick_color2')),
-    showcase: visibleShowcase(readShowcase(settings.get('profile.showcase')), settings.get('privacy.hidden_playlists') ?? []),
-  })
-
-  // «Схожесть» видна только другу; в предпросмотре «Друг» настоящего друга нет —
-  // демо-друг из части моих же исполнителей и лайков
-  const taste = $derived.by<TasteBlock | null>(() => {
-    if (viewer !== 'friend' || !stats) return null
-    const artists: TasteArtist[] = [stats.top_artist, ...stats.more_artists]
-      .filter((a): a is NonNullable<typeof a> => !!a)
-      .map((a) => ({ name: a.name, ref: a.ref, avatar_url: a.avatar_url, plays: a.plays }))
-    const me = { artists, likes: favorites ?? [] }
-    const match = tasteMatch(me, demoFriendTaste(me))
-    if (!match) return null
-    return {
-      match,
-      owner: { name: profile.display_name || profile.username || 'Sonar', avatar_url: profile.avatar_url },
-      viewer: { name: t('Друг'), avatar_url: null },
-    }
-  })
-
-  const valueOf = <T,>(r: PromiseSettledResult<T>): T | null => (r.status === 'fulfilled' ? r.value : null)
-
-  void Promise.allSettled([api.favorites(), api.playlists(), api.stats('all')]).then(([f, p, s]) => {
-    // не загрузилось (вне приложения, нет базы) — раздел просто пустой, как у гостя
-    favorites = valueOf(f)
-    playlists = valueOf(p)
-    stats = valueOf(s)
-    loading = false
-  })
+  function navigate(event: KeyboardEvent, index: number) {
+    const n = modes.length
+    const next = { ArrowRight: (index + 1) % n, ArrowLeft: (index + n - 1) % n, Home: 0, End: n - 1 }[event.key]
+    if (next === undefined) return
+    event.preventDefault()
+    viewer = modes[next][0]
+    const group = (event.currentTarget as HTMLElement).parentElement
+    group?.querySelectorAll<HTMLButtonElement>('button')[next]?.focus()
+  }
 </script>
 
 <div class="preview">
   <div class="bar">
     <span class="badge"><Icon name="eye" size={18} /></span>
     <span class="text">
-      <b>{viewer === 'friend' ? t('Так твой профиль увидят друзья') : t('Так твой профиль увидят по ссылке')}</b>
+      <b>{viewer === 'blocked' ? t('Если ты заблокировал человека') : viewer === 'friend' ? t('Так твой профиль увидят друзья') : t('Так твой профиль увидят по ссылке')}</b>
       <small>{url ?? t('Задай @username в Аккаунт → Профиль — тогда появится ссылка')}</small>
     </span>
     <span class="actions">
@@ -109,22 +47,56 @@
   </div>
 
   <div class="chips" role="radiogroup" aria-label={t('Чьими глазами')} use:indicator={{ key: viewer, kind: 'pill' }}>
-    {#each [['guest', 'Гость'], ['friend', 'Друг']] as const as [id, label] (id)}
-      <button class="chip" class:on={viewer === id} role="radio" aria-checked={viewer === id} onclick={() => (viewer = id)}>{t(label)}</button>
+    {#each modes as [id, label], i (id)}
+      <button class="chip" class:on={viewer === id} role="radio" aria-checked={viewer === id} tabindex={viewer === id ? 0 : -1}
+        onkeydown={(e) => navigate(e, i)} onclick={() => (viewer = id)}>{t(label)}</button>
     {/each}
   </div>
 
-  <ProfileView {profile} {loading} {look} {taste} own />
+  {#if !account.signedIn || !account.user?.id}
+    <EmptyState icon="eye" title={t('Войди в аккаунт Sonar, чтобы открыть профиль')} />
+  {:else if offline.on}
+    <EmptyState icon="eye" title={t('Офлайн-режим')} text={t('Для предпросмотра нужен интернет')} />
+  {:else}
+    {#key scope}
+      {#await friends.preview(viewer)}
+        <div class="status" role="status">{t('Загрузка…')}</div>
+      {:then profile}
+        {#if profile && viewer !== 'blocked'}
+          <ProfileView {profile} loading={false} look={profile.look} own preview={viewer} />
+        {:else}
+          <EmptyState icon="lock" title={t('Профиль не виден из заблокированного аккаунта')} text={t('По открытой ссылке без входа видны те же разделы, что и гостю.')} />
+        {/if}
+      {:catch}
+        <div class="status" role="status">
+          {t('Не удалось получить профиль с сервера')}
+          <button class="edit press" onclick={() => retry++}>{t('Повторить')}</button>
+        </div>
+      {/await}
+    {/key}
+  {/if}
 </div>
 
 <style>
+  .preview :global(.empty > *) {
+    max-inline-size: 100%;
+  }
+  .status {
+    display: grid;
+    justify-items: center;
+    gap: 8px;
+    padding-block: 32px;
+    color: var(--text-2);
+  }
   .chips {
+    flex-wrap: wrap;
     display: flex;
     gap: 8px;
     margin-bottom: -12px;
   }
   .chip {
-    height: 34px;
+    min-height: 34px;
+    overflow-wrap: anywhere;
     padding: 0 16px;
     border-radius: 999px;
     background: var(--plate);
@@ -149,6 +121,7 @@
     background: var(--accent);
   }
   .preview {
+    overflow-wrap: anywhere;
     display: flex;
     flex-direction: column;
     gap: 28px;
@@ -156,6 +129,7 @@
     padding-top: 34px;
   }
   .bar {
+    flex-wrap: wrap;
     display: flex;
     align-items: center;
     gap: 14px;
@@ -179,7 +153,8 @@
     flex-direction: column;
     gap: 1px;
     min-width: 0;
-    flex: 1;
+    flex: 1 1 200px;
+    overflow-wrap: anywhere;
   }
   .text b {
     font-size: calc(14px * var(--fs, 1));
@@ -192,7 +167,16 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .actions :global(.copy) {
+    max-width: 100%;
+    white-space: normal;
+    min-height: 36px;
+    height: auto;
+    padding-block: 6px;
+  }
   .actions {
+    min-width: 0;
+    overflow-wrap: anywhere;
     display: flex;
     flex-wrap: wrap;
     justify-content: flex-end;
@@ -202,8 +186,8 @@
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    height: 36px;
-    padding: 0 16px;
+    min-height: 36px;
+    padding: 6px 16px;
     border-radius: 10px;
     font-size: calc(13px * var(--fs, 1));
     font-weight: 600;

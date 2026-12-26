@@ -25,6 +25,7 @@ vi.mock('./api', () => ({
     },
   },
 }))
+vi.mock('./settings.svelte', () => ({ settings: { verifiedProfileStamp: () => 'guest' } }))
 vi.mock('./library.svelte', () => ({
   library: {
     get playlists() {
@@ -57,8 +58,8 @@ beforeEach(() => {
 
 describe('saveToMine', () => {
   it('источник сохраняется один раз, второй — тост с «Открыть» и «Ещё копия»', async () => {
-    await saveToMine({ name: 'Ночь', tracks, source: 'scpl:1' })
-    await saveToMine({ name: 'Ночь', tracks, source: 'scpl:1' })
+    await saveToMine({ name: 'Ночь', tracks, source: 'scpl:1', scopeToken: 'guest' })
+    await saveToMine({ name: 'Ночь', tracks, source: 'scpl:1', scopeToken: 'guest' })
     expect(h.created).toEqual([{ name: 'Ночь (копия)', source: 'scpl:1' }])
     expect(h.toasts.at(-1)).toEqual({ text: 'Уже в твоих плейлистах', action: 'Открыть', second: 'Ещё копия' })
   })
@@ -73,7 +74,7 @@ describe('saveToMine', () => {
   it('нет места под плейлист (предел Free или тест Free) — копия не создаётся ни с источником, ни без', async () => {
     h.room = false
     expect(await saveToMine({ name: 'Ночь', tracks })).toBeNull()
-    expect(await saveToMine({ name: 'Ночь', tracks, source: 'scpl:1' })).toBeNull()
+    expect(await saveToMine({ name: 'Ночь', tracks, source: 'scpl:1', scopeToken: 'guest' })).toBeNull()
     expect(h.created).toEqual([])
   })
 })

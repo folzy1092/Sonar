@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import { importScopeEpoch } from './import-scope'
+import { importScopeEpoch, acceptLibraryStamp } from './import-scope'
 import { publishProfileV2Overlay, type ProfileV2ManualAcceptance, type ProfileV2Overlay, type ProfileV2RuntimeValue } from './settings-profile-v2-live'
 // Настройки (docs/SETTINGS.md) одним хранилищем: читаются один раз при запуске (`all_settings`),
 // меняются сразу в интерфейсе и пишутся в локальную базу. Значения по умолчанию — из каталога.
@@ -137,6 +137,7 @@ export const DEFAULTS = {
   'appearance.style': 'classic' as string,
   /** Формулы фона, поверхностей, границ, теней и бликов (palette.ts SURFACES). */
   'appearance.surface': 'classic' as Surface,
+  'appearance.studio_layout': false,
   /** Шрифт заголовков (Sonar Mix, названия страниц и разделов). */
   'appearance.font_display': 'Manrope Variable' as string,
   'appearance.title_style': 'plain' as TitleStyle,
@@ -402,7 +403,7 @@ class Settings {
   private profileOverrides = $state<Record<string, ProfileV2RuntimeValue>>({})
   private profileListDrafts = $state<Record<string, ProfileV2RuntimeValue[]>>({})
   private previewChoices = $state<Record<string, unknown>>({})
-  private profileScopeToken: string | undefined
+  private profileScopeToken = $state<string | undefined>(undefined)
   private readonly profileKeyRevisions = new Map<string, number>()
   private profileEditTail: Promise<void> = Promise.resolve()
   private queuedProfileEdits = new Map<string, { token: string }>()
@@ -410,6 +411,7 @@ class Settings {
   /** База не отдала настройки: значения — по умолчанию. Кто хранит в настройках память (новинки), писать её не должен. */
   loadFailed = false
   private loading: Promise<void> | null = null
+  private readRevision = 0
   readonly #wavePickRevision = new WavePickRevision()
   waveOptionsRevision = $state(0)
 
@@ -421,18 +423,22 @@ class Settings {
   private early: Record<string, unknown> = {}
 
   load(): Promise<void> {
-    this.loading ??= api
+    if (this.loading) return this.loading
+    const revision = ++this.readRevision
+    this.loading = api
       .allSettings()
       .then((all) => {
+        if (revision !== this.readRevision) return
+        this.loadFailed = false
         this.values = { ...migrateSettings(all), ...this.early }
         this.early = {}
         this.observeWaveSettings()
         mirrorSplashSound(this.get('audio.splash_sound'))
       })
       .catch(() => {
-        this.loadFailed = true
+        if (revision === this.readRevision) this.loadFailed = true
       })
-      .finally(() => (this.loaded = true))
+      .finally(() => { if (revision === this.readRevision) this.loaded = true })
     return this.loading
   }
 
@@ -440,6 +446,7 @@ class Settings {
   replaceProfileOverrides(profile: ProfileV2Overlay) {
     if (this.profileScopeToken !== profile.scopeToken) this.previewChoices = {}
     this.profileScopeToken = profile.scopeToken
+    acceptLibraryStamp(profile.scopeToken)
     const next = Object.fromEntries(profile.values)
     // A reset may clear this list without changing the native session token.
     for (const key of Object.keys(this.profileListDrafts)) {
@@ -589,6 +596,18 @@ class Settings {
   mirror<K extends SettingKey>(key: K, value: Value<K>) {
     this.values = { ...this.values, [key]: value }
     if (key === 'wave.mode' || key === 'wave.discovery' || key === 'wave.track_language' || key === 'wave.genre') this.observeWaveSettings()
+  }
+
+  /** Нативная смена медиатеки произошла до события. Не переносим черновики старого владельца в новую. */
+  changeLibrary(): Promise<void> {
+    this.loaded = false
+    this.loadFailed = false
+    this.values = {}
+    this.early = {}
+    this.profileListDrafts = {}
+    this.previewChoices = {}
+    this.queuedProfileEdits.clear()
+    return this.reload()
   }
 
   /** После «Сбросить настройки». */

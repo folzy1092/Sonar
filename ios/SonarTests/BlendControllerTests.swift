@@ -242,7 +242,7 @@ private final class Rig: BlendHost {
     }
 
     let setup: Setup
-    let analyses: [String: BlendAnalysis]
+    var analyses: [String: BlendAnalysis]
     let deckA = FakeDeck()
     private(set) var loaded: [FakeDeck] = []
     private(set) var held: [Bool] = []
@@ -271,6 +271,7 @@ private final class Rig: BlendHost {
     var editSettings: ((inout BlendSettings) -> Void)?
     /// Вокал трека по тексту (`BlendHost.vocals`) и сколько раз его спросили.
     var vocalSnapshot: BlendVocalSnapshot?
+    var vocalB: BlendVocalSnapshot?
     private(set) var vocalQueries: [(ref: String, durationMs: Double)] = []
     /// Сколько раз контроллер брал анализ A — столько раз собирал план.
     private(set) var analysisOfA = 0
@@ -316,6 +317,15 @@ private final class Rig: BlendHost {
         return s
     }
 
+    func analysisVersion(_ ref: String) -> Int? { analyses[ref]?.version }
+
+    func upgrade(_ ref: String) {
+        guard var a = analyses[ref] else { return }
+        a.version = 2
+        a.bars.kicks = a.bars.low.map { _ in 0x1111 }
+        analyses[ref] = a
+    }
+
     func analysis(_ ref: String) -> BlendAnalysis? {
         if ref == "a" { analysisOfA += 1 }
         return analyses[ref]
@@ -323,7 +333,7 @@ private final class Rig: BlendHost {
 
     func vocals(_ ref: String, durationMs: Double) -> BlendVocalSnapshot? {
         vocalQueries.append((ref, durationMs))
-        return vocalSnapshot
+        return ref == "b" ? vocalB : vocalSnapshot
     }
     func sound(_ ref: String) -> BlendSound { .none }
 
@@ -518,8 +528,8 @@ final class BlendControllerTests: XCTestCase {
         XCTAssertTrue(rig.consider())
         XCTAssertTrue(rig.consider())
         let planned = rig.analysisOfA
-        XCTAssertEqual(rig.vocalQueries.last?.ref, "a")
-        XCTAssertEqual(rig.vocalQueries.last?.durationMs, rig.durMs)
+        XCTAssertEqual(rig.vocalQueries.map(\.ref), ["a", "b", "a", "b"])
+        XCTAssertEqual(rig.vocalQueries.first?.durationMs, rig.durMs)
         rig.vocalSnapshot = BlendVocalSnapshot(revision: 1, timing: .init(confidence: 0.88, spans: [
             .init(startMs: 100_000, endMs: 104_000, role: .main),
         ]))
@@ -1665,6 +1675,10 @@ final class BlendControllerTests: XCTestCase {
         }
     }
 
+    func testEarlyEndAndFailureOfAudiblePeerHaveSingleOwner() throws {
+        for (name, ok) in try BlendTailChecks.run() { XCTAssertTrue(ok, name) }
+    }
+
     /// «Эхо»: `promoteBar < endBar`, хвост эха A ещё звучит — A не отпускается через 300 мс после промоута, его
     /// отпускает `wrapUp` (после рампы громкости).
     func testEchoKeepsDeckAUntilWrapUp() throws {
@@ -1916,5 +1930,104 @@ final class BlendControllerTests: XCTestCase {
         XCTAssertEqual(BlendController.seekLookahead(latencyEst: 0.3), BlendController.seekLookaheadSec)
         XCTAssertEqual(BlendController.seekLookahead(latencyEst: 1.5), BlendController.dipSec + 3, accuracy: 1e-9)
         XCTAssertGreaterThan(BlendController.seekLookahead(latencyEst: 0.6), BlendController.seekLookaheadSec)
+    }
+}
+
+@MainActor
+enum BlendTailChecks {
+    static func run() throws -> [(String, Bool)] {
+        var checks: [(String, Bool)] = []
+        let auto = Rig.Setup(type: .auto, timing: .auto, bpmA: 100, bpmB: 71)
+        let maps = Rig(.init(type: .auto, timing: .auto))
+        maps.deckA.currentTime = 60
+        maps.consider()
+        maps.upgrade("a")
+        maps.consider()
+        maps.upgrade("b")
+        maps.consider()
+        maps.consider()
+        checks.append(("каждая новая карта меняет план ровно один раз до преролла",
+                       maps.analysisOfA == 3 && maps.ctl.next != nil))
+        let frozen = Rig(.init(type: .auto, timing: .auto))
+        try frozen.toPreroll()
+        let saved = frozen.ctl.current?.plan
+        frozen.upgrade("a")
+        frozen.upgrade("b")
+        frozen.consider()
+        checks.append(("обе новые карты не заменяют уже готовящийся переход",
+                       saved != nil && frozen.ctl.current?.plan == saved && frozen.loads == 1 &&
+                       frozen.analysisOfA == 1 && frozen.released.isEmpty))
+        let firstWord = BlendVocalSnapshot(revision: 1, timing: .init(confidence: 0.9, spans: [
+            .init(startMs: 100, endMs: 2600, role: .main),
+        ]))
+        let before = Rig(auto)
+        before.deckA.currentTime = 60
+        before.consider()
+        before.vocalB = firstWord
+        before.consider()
+        before.consider()
+        checks.append(("100→71, поздний текст B учитывается один раз", before.analysisOfA == 2 &&
+            (before.ctl.next?.plan.inMs ?? .infinity) <= 100 && before.vocalQueries.last?.durationMs == before.analyses["b"]?.durationMs))
+        before.vocalB = nil
+        before.consider()
+        checks.append(("снятие разметки B меняет план", before.analysisOfA == 3))
+
+        let missing = Rig(auto)
+        missing.deckA.currentTime = missing.durMs / 1000 - 1
+        missing.consider()
+        missing.deckA.currentTime = 60
+        missing.consider()
+        let skipped = missing.analysisOfA == 1 && missing.ctl.next == nil
+        missing.vocalB = firstWord
+        missing.consider()
+        checks.append(("поздний B снимает прежний отказ", skipped && missing.analysisOfA == 2 && missing.ctl.next != nil))
+
+        let locked = Rig(auto)
+        try locked.toPreroll()
+        let original = locked.ctl.current?.plan
+        let queries = locked.vocalQueries.count
+        locked.vocalB = firstWord
+        locked.vocalSnapshot = firstWord
+        locked.editSettings = { $0.ratings = [.filter: -1] }
+        locked.consider()
+        checks.append(("после преролла голос и оценка не меняют дек", original != nil && locked.ctl.current?.plan == original &&
+            locked.ctl.phase == .prerolling && locked.loads == 1 && locked.released.isEmpty &&
+            locked.analysisOfA == 1 && locked.vocalQueries.count == queries))
+        locked.enabled = false
+        locked.consider()
+        checks.append(("явное выключение отменяет преролл", locked.ctl.current == nil && locked.released.count == 1))
+        for kind in [BlendType.echo, .filter] {
+            for event in ["end", "error", "refused"] {
+                let s = Rig(.init(type: kind))
+                try s.toPreroll()
+                guard let b = s.deckB else { throw Timeout() }
+                try s.until { s.deckA.nonemptyPrograms == 1 && b.outputConfirmed() }
+                let name = "\(kind), \(event)"
+                checks.append((name + " — до передачи обе деки на месте", s.released.isEmpty && s.promoted.isEmpty))
+                switch event {
+                case "error":
+                    let handled = s.ctl.onDeckError(b)
+                    s.advance(1, player: false)
+                    checks.append((name + " — остаётся A", handled && s.released.count == 1 &&
+                        s.released.first === b && b.isPaused && s.promoted.isEmpty && !s.deckA.isPaused &&
+                        abs(s.deckA.gain - 1) < 1e-6))
+                case "refused":
+                    s.refusePromotion = true
+                    let first = s.ctl.finishNow(naturalEnd: true)
+                    let second = s.ctl.finishNow(naturalEnd: true)
+                    s.advance(1, player: false)
+                    checks.append((name + " — один запасной переход", !first && !second && s.promoted.isEmpty &&
+                        s.released.isEmpty && s.plainNext.count == 1 && s.plainNext.first === b && b.isPaused))
+                default:
+                    let first = s.ctl.finishNow(naturalEnd: true)
+                    let second = s.ctl.finishNow(naturalEnd: true)
+                    s.advance(1, player: false)
+                    checks.append((name + " — остаётся B", first && !second && s.promoted.count == 1 &&
+                        s.promoted.first?.deck === b && !b.isPaused && s.released.count == 1 &&
+                        s.released.first === s.deckA && s.deckA.isPaused))
+                }
+            }
+        }
+        return checks
     }
 }

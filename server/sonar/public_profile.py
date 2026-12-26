@@ -103,6 +103,11 @@ def player(con: sqlite3.Connection, user_id: str, now: int) -> tuple[dict | None
     """(сейчас слушает, последнее): играет — трек с позицией на момент снимка (`updated_at`, досчитывает сайт, как
     `/oauth/now`); не играет — последний трек плеера и когда о нём слышали."""
     r = con.execute("SELECT state_json, heartbeat_at FROM player_state WHERE user_id = ?", (user_id,)).fetchone()
+    return player_card(r, now)
+
+
+def player_card(r: sqlite3.Row | None, now: int) -> tuple[dict | None, dict | None]:
+    """Общий формат для профиля и уже прочитанных состояний друзей."""
     if r is None or not r["state_json"]:
         return None, None
     try:
@@ -320,10 +325,12 @@ PAGE_MAX = 50
 PLAYLIST_TRACKS_MAX = 1000
 
 
-def likes_page(con: sqlite3.Connection, uid: str, viewer_id: str | None, after: int, limit: int) -> dict | None:
+def likes_page(con: sqlite3.Connection, uid: str, viewer_id: str | None, after: int, limit: int,
+               *, preview_friend: bool | None = None) -> dict | None:
     """Любимые целиком, страницами («и ещё N» в профиле, FIXES Э5в §1): `after` — сколько уже показано. Раздел
     закрыт для смотрящего — None (тот же ответ, что «такого нет»)."""
-    settings = for_viewer(con, uid, viewer_id, _settings(con, uid))
+    settings = (for_viewer(con, uid, viewer_id, _settings(con, uid)) if preview_friend is None
+                else _preview_settings(con, uid, preview_friend))
     if not _open(settings, "likes"):
         return None
     liked = [(_int(v.get("added_at")), ref, v.get("track")) for ref, v in _rows(con, uid, "like")
@@ -412,9 +419,40 @@ def friends_block(con: sqlite3.Connection, uid: str, viewer_id: str | None = Non
 
 def build(con: sqlite3.Connection, user: sqlite3.Row, now: int, viewer_id: str | None = None) -> dict:
     """`viewer_id` — кто смотрит (сессия на сайте или в приложении), None — гость. Друг видит разделы «только друзья»."""
+    settings = for_viewer(con, user["id"], viewer_id, _settings(con, user["id"]))
+    return _project(con, user, now, viewer_id, settings)
+
+
+def _preview_settings(con: sqlite3.Connection, uid: str, friend: bool) -> dict:
+    from .friends import visible_to_other
+    settings = _settings(con, uid)
+    for section in (*SECTIONS, "friends"):
+        key = "privacy." + section
+        settings[key] = "everyone" if visible_to_other(settings.get(key), lambda: friend) else "nobody"
+    return settings
+
+
+def preview(con: sqlite3.Connection, user: sqlite3.Row, now: int, *, friend: bool) -> dict:
+    """Условный друг без личных полей конкретного зрителя, например общих друзей."""
+    settings = _preview_settings(con, user["id"], friend)
+    result = _project(con, user, now, None, settings)
+    fields = {
+        "now_playing": ("now_playing", "last_played"),
+        "stats": ("stats", "top_artists", "listening_rhythm", "top_tracks"),
+        "likes": ("likes",),
+        "playlists": ("playlists", "playlist_count"),
+        "friends": ("friends",),
+    }
+    result.pop("mutual")
+    for section in result.pop("private"):
+        for field in fields[section]:
+            result.pop(field)
+    return result
+
+
+def _project(con: sqlite3.Connection, user: sqlite3.Row, now: int, viewer_id: str | None, settings: dict) -> dict:
     from . import friends, subs
     uid = user["id"]
-    settings = for_viewer(con, uid, viewer_id, _settings(con, uid))
     private = [s for s in SECTIONS if not _open(settings, s)]
     friends_open = _open(settings, "friends")
     if not friends_open:

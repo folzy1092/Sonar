@@ -15,7 +15,7 @@ pub(crate) enum Owner {
 }
 
 impl Owner {
-  fn store_key(&self) -> Result<String,ProfileError> {
+  pub(crate) fn store_key(&self) -> Result<String,ProfileError> {
     match self {
       Self::Unknown => Err(ProfileError::Unavailable),
       Self::Guest => Ok("guest".into()),
@@ -139,6 +139,18 @@ impl Reviews {
   /// Keep the reviewed generation and the actual commit under the same lock.
   pub(crate) fn with_expected_owner<T>(&self, expected: &str, run: impl FnOnce(&str)->Result<T,ProfileError>) -> Result<T,ProfileError> {
     self.with_scoped_owner(|scope,current| if expected == current {run(scope)} else {Err(ProfileError::Stale)})
+  }
+
+  /// Очередь принадлежит конкретному входу. Совпадения id после A → B → A недостаточно.
+  pub(crate) fn with_player<T>(&self, expected: &str, account: &str, run: impl FnOnce() -> T) -> Result<T,ProfileError> {
+    let guard=self.lock()?;
+    let matches=match &guard.owner {
+      Owner::Account { id, .. } => account==id,
+      Owner::Guest => account=="local",
+      Owner::Unknown => false,
+    };
+    if !matches || guard.stamp()!=expected { return Err(ProfileError::Stale) }
+    Ok(run())
   }
 
   pub(crate) fn prepare<T>(
@@ -281,5 +293,38 @@ mod tests {
       Err::<(),_>(ProfileError::Unavailable)
     }),Err(ProfileError::Unavailable));
     assert_eq!(reviews.confirm("two",|_,_,_|Ok(())),Err(ProfileError::Stale));
+  }
+}
+
+
+#[cfg(test)]
+mod player_boundary {
+  use super::*;
+  use crate::store::Store;
+
+  #[test]
+  fn previous_player_request_cannot_delete_fresh_state_after_relogin() {
+    let sessions = Reviews::default();
+    let db = Store::memory().unwrap();
+    let account = |id: &str| Owner::Account { namespace: "test".into(), id: id.to_owned() };
+    let stamp = || sessions.with_runtime_owner(|_, token| Ok(token.to_owned())).unwrap();
+    assert!(sessions.with_player(&stamp(), "local", || ()).is_err());
+    sessions.change(account("a")).unwrap();
+    let old = stamp();
+    sessions.with_player(&old, "a", || db.snapshot_save("a", 1, "first")).unwrap().unwrap();
+    sessions.change(account("b")).unwrap();
+    assert!(sessions.with_player(&stamp(), "a", || panic!()).is_err());
+    assert!(sessions.with_player(&old, "b", || panic!()).is_err());
+    sessions.change(account("a")).unwrap();
+    sessions.with_player(&stamp(), "a", || db.snapshot_save("a", 2, "second")).unwrap().unwrap();
+    assert!(sessions.with_player(&old, "a", || db.snapshot_clear(Some("a"))).is_err());
+    assert!(sessions.with_player(&old, "a", || db.snapshot_load("a")).is_err());
+    assert!(sessions.with_player(&old, "a", || db.snapshot_save("a", 3, "late")).is_err());
+    let cur = db.snapshot_load("a").unwrap();
+    assert_eq!(cur.attempts, 0);
+    assert_eq!(cur.cur.as_deref(), Some("second"));
+    sessions.change(Owner::Guest).unwrap();
+    sessions.with_player(&stamp(), "local", || ()).unwrap();
+    assert!(sessions.with_player(&stamp(), "a", || panic!()).is_err());
   }
 }

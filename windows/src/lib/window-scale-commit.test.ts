@@ -28,9 +28,15 @@ describe('scale is owned by setting commit', () => {
   it('native ordinary and scoped writes apply only after their successful commits', () => {
     const commands=readFileSync(new URL('../../src-tauri/src/commands.rs',import.meta.url),'utf8')
     const body=commands.slice(commands.indexOf('pub fn set_setting('),commands.indexOf('pub fn offline_state('))
-    expect(body.indexOf('store.set_setting(&key, &value).map_err(err)?;')).toBeGreaterThan(-1)
-    expect(body.indexOf('crate::zoom::set(&window, "window", percent)')).toBeGreaterThan(body.indexOf('store.set_setting(&key, &value).map_err(err)?;'))
+    const commit = body.indexOf('store.set_device_option(&key, &value).map_err(err)?;')
+    expect(commit).toBeGreaterThan(-1)
+    expect(body.indexOf('crate::zoom::set(&window, "window", percent)')).toBeGreaterThan(commit)
+    const store = readFileSync(new URL('../../src-tauri/src/store/mod.rs', import.meta.url), 'utf8')
+    const option = store.split('fn set_device_option(')[1].split('pub fn set_setting(')[0]
+    expect(option).toContain('self.set_setting(key, value)')
+    expect(option).not.toContain('appearance.scale_window')
     const scoped=readFileSync(new URL('../../src-tauri/src/settings_profile.rs',import.meta.url),'utf8').split('pub fn set_profile_v2_preference(')[1].split('pub async fn save_settings_profile_v2(')[0]
+    expect(scoped).toContain('if current_token!=scope_token')
     expect(scoped.indexOf('if current_token!=scope_token')).toBeLessThan(scoped.indexOf('overlay::manual_setting'))
     expect(scoped.indexOf('crate::commands::apply_profile_runtime')).toBeGreaterThan(scoped.indexOf('overlay::manual_setting'))
   })

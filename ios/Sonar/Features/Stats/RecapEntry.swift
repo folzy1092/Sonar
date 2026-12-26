@@ -3,12 +3,12 @@ import SwiftUI
 // Зеркало — Android `features/stats/RecapEntry.kt`: менять в обоих местах.
 
 /// Периоды с прослушиваниями — пересчёт вне главного потока на каждую запись журнала.
-@MainActor
-private func loadPeriods() async -> RecapPeriods {
-    let rows = PlayLog.shared.rows
-    return await Task.detached(priority: .utility) {
-        RecapEngine.periods(rows: rows, now: Date())
-    }.value
+private extension PlayLog.Read {
+    @MainActor func loadPeriods() async -> RecapPeriods? {
+        await compute(from: .shared, priority: .utility) { rows, _ in
+            RecapEngine.periods(rows: rows, now: Date())
+        }
+    }
 }
 
 /// Приглашение на Главной (как ПК `RecapInvite.svelte`): первая неделя месяца — итоги прошлого месяца,
@@ -18,6 +18,7 @@ struct RecapInvite: View {
     @Environment(SettingsStore.self) private var settings
     @State private var log = PlayLog.shared
     @State private var periods = RecapPeriods()
+    @State private var loaded: ListeningSession?
     @State private var opened: RecapRef?
 
     private var invite: RecapRef? {
@@ -26,16 +27,22 @@ struct RecapInvite: View {
     }
 
     var body: some View {
+        let request = log.read
         // Обёртка остаётся, когда приглашение скрыто, — иначе пропал бы и открытый экран итогов.
         VStack(spacing: 0) {
-            if let ref = invite {
+            if loaded == request.session, let ref = invite {
                 card(ref)
                     .padding(.top, 22)
                     .transition(.opacity.combined(with: .scale(scale: 0.97)))
             }
         }
         .animation(Motion.spring, value: invite)
-        .task(id: log.revision) { periods = await loadPeriods() }
+        .task(id: request) {
+            if loaded != request.session { opened = nil }
+            guard let next = await request.loadPeriods() else { return }
+            loaded = request.session
+            periods = next
+        }
         .fullScreenCover(item: $opened) { RecapView(ref: $0) }
     }
 
@@ -82,14 +89,16 @@ struct RecapInvite: View {
 struct RecapSection: View {
     @State private var log = PlayLog.shared
     @State private var periods = RecapPeriods()
+    @State private var loaded: ListeningSession?
     @State private var opened: RecapRef?
 
     /// Месяцев — не больше года назад: старее открываются через итоги года.
     private static let maxMonths = 12
 
     var body: some View {
+        let request = log.read
         VStack(alignment: .leading, spacing: 12) {
-            if !periods.isEmpty {
+            if loaded == request.session, !periods.isEmpty {
                 Text(t("Итоги"))
                     .font(.system(size: 22, weight: .heavy))
                     .foregroundStyle(Theme.text)
@@ -97,7 +106,12 @@ struct RecapSection: View {
             }
         }
         .animation(Motion.spring, value: periods)
-        .task(id: log.revision) { periods = await loadPeriods() }
+        .task(id: request) {
+            if loaded != request.session { opened = nil }
+            guard let next = await request.loadPeriods() else { return }
+            loaded = request.session
+            periods = next
+        }
         .fullScreenCover(item: $opened) { RecapView(ref: $0) }
     }
 

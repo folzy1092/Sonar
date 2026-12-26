@@ -6,6 +6,11 @@
   import { boundsFor, watchMenuAnchor } from './anchored-menu'
   import Icon from '../components/Icon.svelte'
   import BlendRate from './BlendRate.svelte'
+  import PairFeedback from './blend/PairFeedback.svelte'
+  import { pairNotes } from './blend/pair-notes.svelte'
+  import { confirm } from '../lib/confirm.svelte'
+  import BlendLanes from './BlendLanes.svelte'
+  import type { LaneChoice } from './blend/lanes'
   import Ruler from '../components/Ruler.svelte'
   import Switch from '../components/settings/Switch.svelte'
   import SonarSelect from '../components/SonarSelect.svelte'
@@ -14,7 +19,14 @@
   import { pop, scale, slide } from '../lib/motion'
   import { settings } from '../lib/settings.svelte'
   import { remoteFlags } from '../lib/remote-flags.svelte'
-  import { blendAnalysis } from './blend/analyze.svelte'
+  import { account } from '../lib/account.svelte'
+  import { api } from '../lib/api'
+  import { accountKeyOf } from './snapshot'
+  import { isRoomContext } from '../lib/rooms/room-context'
+  import type { PreviewBinding, PreviewAddress } from './blend/saved-preview'
+  import { blendAnalysis, localBytes } from './blend/analyze.svelte'
+  import { ListeningSession } from './blend/listen.svelte'
+  import { offline } from '../lib/offline.svelte'
   import { blendRatings } from './blend/ratings.svelte'
   import { party } from './blend/party.svelte'
   import { BLEND_LENGTHS, BLEND_TYPES, blendSettings, CUT_MAX_SEC, CUT_RECOMMENDED_SEC, START_BEFORE_DEFAULT_SEC } from './blend/settings'
@@ -24,6 +36,16 @@
   import { deepReason, mySubscription, testFreeOn } from '../lib/my-subscription.svelte'
   import { deepLocked } from '../lib/subscription'
   import { toast } from '../lib/toast.svelte'
+
+  async function clearNotes() {
+    const shelf = pairNotes.active
+    if (!shelf || !await confirm.ask({
+      title: t('Очистить уточнения переходов?'),
+      text: t('Удалятся уточнения для всех пар этого аккаунта на этом ПК. Оценки видов останутся.'),
+      yes: t('Очистить'), no: t('Отмена'), danger: true,
+    })) return
+    if (shelf.current() && !pairNotes.clear(shelf)) toast.show(t('Не удалось записать уточнение на этом ПК.'))
+  }
 
   const uid = $props.id()
   let open = $state(false)
@@ -37,6 +59,9 @@
   const offNote = $derived(t('Сведение временно отключено. Ваша настройка сохранится.'))
   $effect(() => {
     if (blendOff) open = false
+  })
+  $effect(() => {
+    if (open) void pairNotes.open()
   })
   const on = $derived(player.blendOn)
   const opts = $derived(
@@ -96,6 +121,53 @@
   const startSec = $derived(opts.timing?.mode === 'startBefore' ? opts.timing.seconds : START_BEFORE_DEFAULT_SEC)
   let timingOpen = $state(false)
   let more = $state(false)
+  const listen = new ListeningSession()
+  const available = $derived(open && more && on ? player.blend.previewChoices() : [])
+  const address = $derived.by<PreviewAddress | null>(() => {
+    if (!available.length || !a || !b || isRoomContext(player.context)) return null
+    const owner = accountKeyOf(account)
+    const i = player.order[player.pos], j = player.order[player.pos+1]
+    if (!owner || !Number.isInteger(player.entryIds[i]) || !Number.isInteger(player.entryIds[j])) return null
+    return {owner, context:player.context, refs:[a.ref,b.ref], indices:[i,j], entries:[player.entryIds[i],player.entryIds[j]]}
+  })
+  function bindPair(snapshot: PreviewAddress | null, base: LaneChoice): PreviewBinding | undefined {
+    if (!snapshot) return
+    return {
+      address:snapshot,
+      current:() => address === snapshot && available[0] === base && !previewHint && player.blend.phase === 'planned',
+      read:async (ref,signal) => localBytes(ref,await api.blendSource(ref),signal),
+    }
+  }
+  let draft = $state.raw<{ address: PreviewAddress | null; base: LaneChoice; choice: LaneChoice | null; invalid: boolean }>()
+  const editing = $derived(draft && draft.address === address && draft.base === available[0] ? draft : undefined)
+  let bassBase = $state.raw<LaneChoice>()
+  const comparingBass = $derived(!!bassBase && bassBase === available[0] && !editing)
+  const versions = $derived(comparingBass ? [available[0], {...available[0], balanceBass:true}]
+    : editing?.choice ? [editing.base, editing.choice] : editing?.invalid ? [editing.base] : available)
+  function toggleBass() {
+    listen.stop()
+    bassBase = comparingBass ? undefined : available[0]
+  }
+  function changePreview(choice: LaneChoice | null, invalid: boolean) {
+    listen.stop()
+    bassBase = undefined
+    draft = choice || invalid ? {address, base: available[0], choice, invalid} : undefined
+  }
+  const previewHint = $derived.by(() => {
+    if (!a || !b || ![a, b].every(track => track.ref.startsWith('local:') && track.available &&
+      offline.allows(track) && track.duration_ms > 0 && track.duration_ms <= 600_000))
+      return t('Для сравнения нужны два локальных файла до 10 минут каждый.')
+    if (player.playing || player.loading) return t('Поставь плеер на паузу для сравнения.')
+    if (!versions.length || !player.previewBus || player.blend.next?.from.ref !== a.ref || player.blend.next?.to.ref !== b.ref)
+      return t('Сравнение сейчас недоступно.')
+    return ''
+  })
+  $effect(() => {
+    if (!open || !more || !on || previewHint || !versions.length) return
+    void address
+    // Смена пары, закрытие меню, возобновление плеера или уход с экрана.
+    return listen.stop
+  })
   // полные названия в списке, на строке — коротко и с числом
   const timingOptions = $derived<{ id: TimingMode; label: string; hint: string }[]>([
     { id: 'auto', label: t('Авто'), hint: t('Сам находит момент после вокала или до затухания') },
@@ -135,6 +207,7 @@
   function closeKey(e: KeyboardEvent) {
     // Первый Escape обрабатывает вложенный SonarSelect и возвращает фокус на строку.
     if (!open || timingOpen || e.key !== 'Escape' || e.defaultPrevented) return
+    if (root?.querySelector('[data-select="blend-feedback"][aria-expanded="true"]')) return
     e.preventDefault()
     e.stopImmediatePropagation()
     open = false
@@ -148,6 +221,16 @@
     if (!v && party.active) party.end()
     settings.set('audio.blend', v)
   }
+
+  const setHint = $derived.by(() => {
+    if (party.active) return t('«Следующим» ставит твой трек первым. Дальше снова выбирает Sonar.')
+    if (deepLocked(mySubscription())) return deepReason()
+    if (player.shuffle) return t('Для сета выключи перемешивание.')
+    if (player.repeat === 'one') return t('Повтор трека: сведение не работает')
+    return party.eligible
+      ? t('Sonar подберёт следующий трек из очереди. Текущий доиграет.')
+      : t('Запусти плейлист хотя бы с двумя доступными треками.')
+  })
 
   function toTransition() {
     const ms = player.blend.previewAtMs()
@@ -282,6 +365,9 @@
                   <div class="track"><span class="title">{a?.title}</span><span class="time">{formatTime(card.outMs)}–{formatTime(card.endAMs)}</span></div>
                   <div class="track"><span class="title">{b?.title}</span><span class="time">{t('с {time}', { time: formatTime(card.inMs) })}</span></div>
                 </div>
+                {#if player.blend.next?.feedback}
+                  <PairFeedback next feedback={player.blend.next.feedback} />
+                {/if}
                 <button class="more" aria-expanded={more} aria-controls="{uid}-more" onclick={() => (more = !more)}>
                   {t('Подробнее')}<Icon name="chevronDown" size={14} />
                 </button>
@@ -306,6 +392,34 @@
                         <div><dt>{t('Сдвиг тона второго трека')}</dt><dd>{t('{n} пт', { n: card.shift.toLocaleString(lang(), { signDisplay: 'always' }) })}</dd></div>
                       {/if}
                     </dl>
+                    <p id="{uid}-preview" role="status">{previewHint || (listen.failed
+                      ? t('Не удалось подготовить фрагменты. Проверь длину и доступность файлов.')
+                      : listen.loading ? t('считается…') : t('12 с до перехода и 15 с после. Без коррекции высоты тона.'))}</p>
+                    {#if !previewHint}
+                      {#key address ?? available[0]}
+                        <BlendLanes original={available[0]} playing={versions[listen.index]} onchange={changePreview}
+                          binding={bindPair(address,available[0])} />
+                      {/key}
+                      {#if !editing}
+                        <button class="btn ghost press" aria-pressed={comparingBass} onclick={toggleBass}>
+                          {comparingBass ? t('Вернуться к переходам') : t('Сравнить бас')}
+                        </button>
+                        {#if comparingBass}
+                          <p role="status">{t('Один переход. Коррекция баса звучит только в пробе B.')}</p>
+                        {/if}
+                      {/if}
+                      <div class="acts">
+                        {#each versions as version, index (index)}
+                          <button class="act press" aria-pressed={listen.index === index} aria-describedby="{uid}-preview"
+                            onclick={() => listen.select(index, versions)}>
+                            <Icon name={listen.index === index ? 'pause' : 'play'} size={14} />
+                            <span>{index ? 'B' : 'A'} · {listen.index === index ? t('Остановить')
+                                : comparingBass ? (index ? t('С коррекцией') : t('Как сейчас')) : t(KIND_TEXT[version.plan.kind].name)}
+                              <br />{formatTime(version.plan.outMs)} → {formatTime(version.plan.inMs)}</span>
+                          </button>
+                        {/each}
+                      </div>
+                    {/if}
                   </div>
                 {/if}
               {:else}
@@ -322,6 +436,18 @@
             </button>
           </div>
         </div>
+      {/if}
+      {#if !isRoomContext(player.context) && (party.active || (a && !player.sharedSessionProtected))}
+        <button class="act press party-action" disabled={!party.active && !party.eligible}
+          aria-describedby="{uid}-party"
+          onclick={() => party.active ? party.end() : party.start()}>
+          <Icon name="waveform" size={16} />
+          {party.active ? t('Закончить сет') : t('Свести в сет')}
+        </button>
+        <p id="{uid}-party" class="about">{setHint}</p>
+      {/if}
+      {#if pairNotes.count}
+        <button class="more press" onclick={clearNotes}>{t('Очистить уточнения переходов')}</button>
       {/if}
     </div>
   {/if}
@@ -668,6 +794,14 @@
     transition:
       background var(--fast) var(--ease),
       opacity var(--normal) var(--ease);
+  }
+  .party-action { width: 100%; margin-top: var(--sp-3); overflow-wrap: anywhere; }
+  .details .act {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .details .act:only-child {
+    grid-column: 1 / -1;
   }
   .act:hover:not(:disabled) {
     background: var(--hover);

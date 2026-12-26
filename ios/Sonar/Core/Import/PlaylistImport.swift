@@ -46,6 +46,8 @@ struct ImportStep: Sendable, Equatable {
     var status: ImportStatus
     /// Что попадёт в плейлист: сам трек (`kept`) или найденная пара (`found`).
     var track: Track?
+    /// Другие доступные треки из уже полученной выдачи. Выбор пользователя не меняет этот шаг.
+    var alternatives: [Track] = []
 }
 
 /// События потока прогресса (`import:progress` на ПК).
@@ -63,23 +65,56 @@ struct ImportState: Sendable, Equatable {
     var head: ImportHead?
     var tracks: [Track] = []
     var steps: [ImportStep?] = []
+    /// Две строки с одинаковым ref могут требовать разных версий. Новая шапка сбрасывает решения.
+    private(set) var manual: [Int: Track] = [:]
 
     static let empty = ImportState()
 
+    nonisolated func choosing(_ ref: String?, at index: Int) -> ImportState {
+        guard steps.indices.contains(index), let step = steps[index], step.status != .kept else { return self }
+        var next = self
+        if let ref {
+            guard let choice = step.alternatives.first(where: { $0.ref == ref && $0.available }) else { return self }
+            next.manual[index] = choice
+        } else {
+            next.manual[index] = nil
+        }
+        return next
+    }
+
+    /// Строка, сводка и сохранение применяют одно и то же решение.
+    nonisolated func resolvedStep(at index: Int) -> ImportStep? {
+        guard steps.indices.contains(index), var step = steps[index] else { return nil }
+        if let choice = manual[index] {
+            step.status = .found
+            step.track = choice
+        }
+        return step
+    }
+
     /// Новое состояние после события (`applyProgress`).
     nonisolated func applying(_ event: ImportEvent) -> ImportState {
+        var next = self
+        next.apply(event)
+        return next
+    }
+
+    /// В потоке меняем только полученную позицию, без копирования всего списка на каждом шаге.
+    nonisolated mutating func apply(_ event: ImportEvent) {
         switch event {
         case let .head(head, tracks):
-            return ImportState(head: head, tracks: tracks, steps: Array(repeating: nil, count: tracks.count))
+            self = ImportState(head: head, tracks: tracks, steps: Array(repeating: nil, count: tracks.count))
         case let .step(step):
-            guard steps.indices.contains(step.index) else { return self }
-            var next = self
-            next.steps[step.index] = step
-            return next
+            guard steps.indices.contains(step.index) else { return }
+            steps[step.index] = step
         case .failed, .finished:
-            return self
+            break
         }
     }
+}
+
+enum ImportRetry: Sendable {
+    case missing, unchecked
 }
 
 /// Сводка для верха экрана (`ImportSummary`).
@@ -93,6 +128,58 @@ struct ImportSummary: Sendable, Equatable {
     /// Номера ненайденных треков по порядку.
     var missing: [Int]
     var done: Bool
+}
+
+/// Один проход после остановки, завершения или ручного выбора. В каждой группе повторов
+/// запоминаем номер первого вхождения. Для плейлиста берём его же.
+struct ImportReport: Sendable {
+    let summary: ImportSummary
+    let tracks: [Track]
+    let repeats: [Int: Int]
+
+    init(_ state: ImportState) {
+        var checked = 0
+        var missing: [Int] = []
+        var tracks: [Track] = []
+        var repeats: [Int: Int] = [:]
+        var first: [String: Int] = [:]
+        for i in state.steps.indices {
+            guard let step = state.resolvedStep(at: i) else { continue }
+            checked += 1
+            if step.status == .missing { missing.append(i) }
+            guard let track = step.track else { continue }
+            if let earlier = first[track.ref] {
+                repeats[i] = earlier
+            } else {
+                first[track.ref] = i
+                tracks.append(track)
+            }
+        }
+        self.tracks = tracks
+        self.repeats = repeats
+        summary = ImportSummary(checked: checked, matched: checked - missing.count, total: state.tracks.count,
+                                missing: missing, done: state.head != nil && checked == state.tracks.count)
+    }
+
+    static let pageSize = 50
+
+    static func page(total: Int, offset: Int) -> Range<Int> {
+        guard total > 0 else { return 0..<0 }
+        let first = min(max(0, offset), total - 1) / pageSize * pageSize
+        return first..<(first + min(pageSize, total - first))
+    }
+
+    /// Тот же CSV, что на ПК. Только номера строк, фиксированные статусы и признак ручного выбора.
+    static func csv(_ state: ImportState) -> String {
+        let repeats = ImportReport(state).repeats
+        var output = "row,automatic,manual,repeat_of\r\n"
+        for i in state.tracks.indices {
+            let code = state.steps.indices.contains(i) ? state.steps[i]?.status.rawValue : nil
+            let repeatOf = repeats[i].map { String($0 + 1) } ?? ""
+            output += "\(i + 1),\(code ?? "unchecked"),\(state.manual[i] == nil ? 0 : 1),\(repeatOf)\r\n"
+        }
+        return output
+    }
 }
 
 /// Где искать пары и откуда читать источник. В приложении — `CoreImportBackend` (MusicCore), в тестах — заглушка.
@@ -197,14 +284,44 @@ enum PlaylistImport {
     /// Читает источник, потом ищет пары (по `parallel` сразу) и сообщает о каждом шаге. Закрыли поток или отменили
     /// читающую задачу — остальные треки не ищутся (`cancel` на ПК).
     nonisolated static func events(_ raw: String, backend: any ImportBackend, parallel: Int = PlaylistImport.parallel) -> AsyncStream<ImportEvent> {
+        events(.link(raw), backend: backend, parallel: parallel)
+    }
+
+    /// Повтор не перечитывает меняющийся плейлист. Отправляем только номера строк его первого снимка.
+    nonisolated static func retry(_ mode: ImportRetry, state: ImportState, backend: any ImportBackend) -> AsyncStream<ImportEvent>? {
+        let indices = state.steps.indices.filter { index in
+            guard state.manual[index] == nil else { return false }
+            return mode == .missing ? state.steps[index]?.status == .missing : state.steps[index] == nil
+        }
+        guard !indices.isEmpty else { return nil }
+        return events(.rows(state.tracks, indices), backend: backend, parallel: parallel)
+    }
+
+    private enum Work: Sendable {
+        case link(String)
+        case rows([Track], [Int])
+    }
+
+    private nonisolated static func events(_ work: Work, backend: any ImportBackend, parallel: Int) -> AsyncStream<ImportEvent> {
         AsyncStream { continuation in
             let task = Task {
                 do {
-                    let source = try await Self.source(raw, backend: backend)
+                    let tracks: [Track]
+                    let indices: [Int]?
+                    switch work {
+                    case let .link(raw):
+                        let source = try await Self.source(raw, backend: backend)
+                        guard !Task.isCancelled else { return continuation.finish() }
+                        continuation.yield(.head(source.head, source.tracks))
+                        tracks = source.tracks
+                        indices = nil
+                    case let .rows(snapshot, selected):
+                        tracks = snapshot
+                        indices = selected
+                    }
                     guard !Task.isCancelled else { return continuation.finish() }
-                    continuation.yield(.head(source.head, source.tracks))
                     let order = await backend.order()
-                    await Self.matchAll(source.tracks, order: order, backend: backend, parallel: parallel) { step in
+                    await Self.matchAll(tracks, order: order, backend: backend, parallel: parallel, indices: indices) { step in
                         continuation.yield(.step(step))
                     }
                     if !Task.isCancelled { continuation.yield(.finished) }
@@ -221,19 +338,23 @@ enum PlaylistImport {
     /// не ищет: готовые шаги уже отданы.
     /// `isolation` — изоляция вызывающего: группа и `onStep` живут в ней, поэтому `onStep` не обязан быть `@Sendable`.
     static func matchAll(_ tracks: [Track], order: [ServiceID], backend: any ImportBackend, parallel: Int,
-                                     isolation: isolated (any Actor)? = #isolation,
-                                     onStep: (ImportStep) -> Void) async {
+                         indices: [Int]? = nil, isolation: isolated (any Actor)? = #isolation,
+                         onStep: (ImportStep) -> Void) async {
         await withTaskGroup(of: ImportStep?.self) { group in
+            let count = indices?.count ?? tracks.count
             var next = 0
-            while next < min(max(parallel, 1), tracks.count) {
-                let (index, track) = (next, tracks[next])
+            while next < min(max(parallel, 1), count), !Task.isCancelled {
+                let index = indices?[next] ?? next
+                let track = tracks[index]
                 group.addTask { await ImportMatcher.match(track, index: index, order: order, backend: backend) }
                 next += 1
             }
             while let done = await group.next() {
+                guard !Task.isCancelled else { group.cancelAll(); return }
                 if let done { onStep(done) }
-                guard next < tracks.count, !Task.isCancelled else { continue }
-                let (index, track) = (next, tracks[next])
+                guard next < count else { continue }
+                let index = indices?[next] ?? next
+                let track = tracks[index]
                 group.addTask { await ImportMatcher.match(track, index: index, order: order, backend: backend) }
                 next += 1
             }
@@ -243,16 +364,12 @@ enum PlaylistImport {
     // MARK: - Сводка и результат (`lib/import.ts`)
 
     nonisolated static func summary(_ state: ImportState) -> ImportSummary {
-        let steps = state.steps.compactMap { $0 }
-        let missing = steps.filter { $0.status == .missing }.map(\.index).sorted()
-        return ImportSummary(checked: steps.count, matched: steps.count - missing.count, total: state.tracks.count,
-                             missing: missing, done: state.head != nil && steps.count == state.tracks.count)
+        ImportReport(state).summary
     }
 
     /// Треки нового плейлиста: по порядку источника, без повторов (две строки могли найти один трек).
     nonisolated static func importTracks(_ state: ImportState) -> [Track] {
-        var seen = Set<String>()
-        return state.steps.compactMap { $0?.track }.filter { seen.insert($0.ref).inserted }
+        ImportReport(state).tracks
     }
 
     /// Источник отдал не все треки: сколько не прочиталось (на iPhone источники отдают всё — обычно 0).

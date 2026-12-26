@@ -6,6 +6,7 @@ import { trackEnergy } from './party-core'
 const fixture = JSON.parse(readFileSync(new URL('./set-builder.fixture.json', import.meta.url), 'utf8')) as {
   input: SetInput[]
   expected: Record<string, { order: string[]; jumps: number }>
+  chain: Record<string, { order: string[]; jumps: number }>
 }
 
 const tr = (ref: string, bpm: number, key: number | null, loudness: number): SetInput => ({ ref, bpm, key, loudness })
@@ -47,9 +48,23 @@ describe('сет-билдер: части', () => {
 describe('сет-билдер: порядок', () => {
   it('общий пример ПК и iPhone — тот же порядок', () => {
     for (const c of SET_CURVES) {
+      const previous = buildSet(fixture.input, c, 'twoStep')
+      expect(previous.rows.map((x) => x.ref), c).toEqual(fixture.expected[c].order)
+      expect(previous.jumps, c).toBe(fixture.expected[c].jumps)
       const r = buildSet(fixture.input, c)
-      expect(r.rows.map((x) => x.ref), c).toEqual(fixture.expected[c].order)
-      expect(r.jumps, c).toBe(fixture.expected[c].jumps)
+      expect(r.rows.map((x) => x.ref), c).toEqual(fixture.chain[c].order)
+      expect(r.jumps, c).toBe(fixture.chain[c].jumps)
+      expect(r.jumps, c).toBeLessThanOrEqual(previous.jumps)
+      expect(r.rows[0], c).toEqual(previous.rows[0])
+    }
+  })
+  it('при равной стоимости сохраняет входной порядок и хвост без анализа', () => {
+    const tracks = Array.from({ length: 96 }, (_, i) => tr('sc:' + i, 128, 0, -10))
+    const input = [none('x'), tracks[0], ...tracks, none('y'), none('x')]
+    for (const mode of ['greedy', 'twoStep', 'chain'] as const) {
+      const r = buildSet(input, 'wave', mode)
+      expect(r.rows.map(x => x.ref)).toEqual([...tracks.map(x => x.ref), 'x', 'y'])
+      expect(r.jumps).toBe(0)
     }
   })
   it('без анализа — в конец в своём порядке, с пометкой', () => {

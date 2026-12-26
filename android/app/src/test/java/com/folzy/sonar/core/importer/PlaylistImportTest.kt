@@ -14,11 +14,13 @@ import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.Executor
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
@@ -360,7 +362,7 @@ class PlaylistImportTest {
         val store = store()
         val backend = FakeImportBackend(playlists = mapOf(ymPlaylist to listOf(yandex(1), soundCloud(2))))
 
-        val saved = PlaylistImport.transfer(ServicePlaylist(ymPlaylist, "Дорога", "Ян"), backend, store)
+        val saved = PlaylistImport.transfer(ServicePlaylist(ymPlaylist, "Дорога", "Ян"), backend, store) { it() }
 
         assertIs<ImportSaved.Created>(saved)
         assertEquals(listOf("ym:1", "sc:2"), store.playlist(saved.id)!!.tracks.map { it.ref })
@@ -374,7 +376,7 @@ class PlaylistImportTest {
         val backend = FakeImportBackend(playlists = mapOf(ymPlaylist to emptyList()))
 
         val error = assertFailsWith<ServiceError> {
-            PlaylistImport.transfer(ServicePlaylist(ymPlaylist, "Дорога", "Ян"), backend, store)
+            PlaylistImport.transfer(ServicePlaylist(ymPlaylist, "Дорога", "Ян"), backend, store) { it() }
         }
 
         assertEquals("Плейлист пуст", error.message)
@@ -385,9 +387,9 @@ class PlaylistImportTest {
     fun transferTwiceMakesTwoPlaylists() = runBlocking {
         val store = store()
         val list = ServicePlaylist(ymPlaylist, "Дорога", "Ян")
-        val first = PlaylistImport.transfer(list, FakeImportBackend(playlists = mapOf(ymPlaylist to listOf(yandex(1)))), store)
+        val first = PlaylistImport.transfer(list, FakeImportBackend(playlists = mapOf(ymPlaylist to listOf(yandex(1)))), store) { it() }
 
-        val second = PlaylistImport.transfer(list, FakeImportBackend(playlists = mapOf(ymPlaylist to listOf(yandex(1), yandex(2)))), store)
+        val second = PlaylistImport.transfer(list, FakeImportBackend(playlists = mapOf(ymPlaylist to listOf(yandex(1), yandex(2)))), store) { it() }
 
         assertNotEquals(first.id, second.id)
         assertEquals(2, store.playlists.value.size)
@@ -421,6 +423,74 @@ class PlaylistImportTest {
         // повторный вызов того же переноса — тот же результат, а не второй плейлист
         assertEquals(saved, importer.save(store))
         assertEquals(1, store.playlists.value.size)
+    }
+
+    @Test
+    fun manualChoicesFollowOccurrencesWithoutRewritingTheAutomaticMatch() = runBlocking {
+        val source = spotify(1)
+        val automatic = yandex(1)
+        val alternate = yandex(2, source.artist, "${source.title} (Clean)")
+        val skipped = spotify(3)
+        val backend = FakeImportBackend(
+            playlists = mapOf("sppl:x" to listOf(source, source, skipped)),
+            onSearch = { _, _ -> listOf(automatic, alternate, alternate, automatic.copy(available = false), skipped) },
+        )
+        val importer = PlaylistImporter(backend, this)
+        importer.start("sppl:x")
+        val done = importer.untilDone()
+        assertEquals(listOf(2), done.summary.missing)
+        val target = requireNotNull(importer.selection(1))
+        assertEquals(listOf(automatic, alternate), importer.alternatives(target, "найти издание"))
+        assertFalse(importer.choose(target, skipped))
+        assertFalse(importer.choose(target, alternate.copy(available = false)))
+        assertTrue(importer.choose(target, alternate))
+        val amended = importer.progress.value.state
+        assertEquals(done.state.steps, amended.steps)
+        assertEquals(automatic, amended.selectedStep(0)?.track)
+        assertEquals(alternate, amended.selectedStep(1)?.track)
+        assertEquals(listOf(automatic, alternate), PlaylistImport.importTracks(amended))
+        assertTrue(importer.choose(target, null))
+        assertEquals(done, importer.progress.value)
+
+        val missing = requireNotNull(importer.selection(2))
+        assertTrue(importer.choose(missing, alternate))
+        assertEquals(3, importer.progress.value.summary.matched)
+        assertTrue(importer.progress.value.summary.missing.isEmpty())
+        assertEquals(ImportStatus.Missing, importer.progress.value.state.steps[2]?.status)
+        val store = store()
+        val created = assertIs<ImportSaved.Created>(importer.save(store))
+        assertEquals(listOf(automatic.ref, alternate.ref), store.playlist(created.id)!!.tracks.map { it.ref })
+        assertFalse(importer.choose(missing, null))
+        assertNull(importer.selection(2))
+    }
+
+    @Test
+    fun aLateVersionSearchAndOldRowNeverReachAnotherLinkOrOwner() = runBlocking {
+        val source = spotify(1)
+        val result = yandex(10)
+        var active = true
+        val provider = FakeImportBackend(
+            playlists = mapOf("sppl:x" to listOf(source), "sppl:y" to listOf(source)),
+            onSearch = { query, _ ->
+                if (query == "переключить") active = false
+                listOf(result)
+            },
+        )
+        val importer = PlaylistImporter(provider, this, isCurrent = { active })
+        importer.start("sppl:x")
+        importer.untilDone()
+        val old = requireNotNull(importer.selection(0))
+        assertTrue(importer.choose(old, result))
+        importer.start("sppl:y")
+        assertTrue(importer.untilDone().state.choices.isEmpty())
+        assertFalse(importer.choose(old, result))
+        assertTrue(importer.alternatives(old, "старый запрос").isEmpty())
+        val current = requireNotNull(importer.selection(0))
+        assertFailsWith<CancellationException> { importer.alternatives(current, "переключить") }
+        assertFalse(importer.choose(current, result))
+        assertTrue(importer.progress.value.state.choices.isEmpty())
+        assertNull(importer.save(store()))
+        assertEquals(1, provider.queries.count { it.second == "переключить" })
     }
 
     @Test

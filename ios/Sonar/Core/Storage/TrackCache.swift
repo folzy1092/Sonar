@@ -13,6 +13,28 @@ struct TrackCacheUsage: Equatable, Sendable {
     var bytes: Int64 = 0
 }
 
+/// Сумма логических размеров по физическим файлам. Ссылки на один inode в соседних
+/// разделах не прибавляют байты повторно. Символьные ссылки не обходим.
+struct StorageFileMap {
+    private var seen = Set<AudioFileStamp.ID>()
+
+    mutating func file(_ url: URL) -> Int64 {
+        guard let stamp = AudioFileStamp(path: url.path), seen.insert(stamp.id).inserted else { return 0 }
+        return stamp.bytes
+    }
+
+    mutating func folder(_ url: URL) -> TrackCacheUsage {
+        var usage = TrackCacheUsage()
+        guard let items = FileManager.default.enumerator(at: url, includingPropertiesForKeys: nil) else { return usage }
+        for case let file as URL in items {
+            guard let stamp = AudioFileStamp(path: file.path), seen.insert(stamp.id).inserted else { continue }
+            usage.bytes += stamp.bytes
+            usage.count += 1
+        }
+        return usage
+    }
+}
+
 /// Чистые правила кэша прослушанных треков (`storage.cache_tracks`). **Менять в обоих местах** с ПК
 /// `windows/src-tauri/src/track_cache.rs` (`evict_in`, `configure`): лимит по размеру, вытесняются давно не игравшие
 /// (время изменения файла обновляется при чтении), «Скачанное» лежит в другой папке и не вытесняется.
@@ -74,11 +96,56 @@ enum TrackCachePlan {
 final class TrackCacheIndex: @unchecked Sendable {
     private let lock = NSLock()
     private var names: [String: String] = [:]
+    private var generation: UInt64 = 0
+    private var lastUse: [String: UInt64] = [:]
+    private var pendingTouch: Set<String> = []
+    private var reserved: Set<String> = []
 
     func get(_ key: String) -> String? {
         lock.lock()
         defer { lock.unlock() }
-        return names[key]
+        return reserved.contains(key) ? nil : names[key]
+    }
+
+    var checkpoint: UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation
+    }
+
+    /// Плеер и очистка решают, кому достался путь, за одну короткую операцию.
+    /// Дисковых вызовов под блокировкой нет, даже когда удаляется целый альбом.
+    func use(_ key: String) -> (name: String, revision: UInt64)? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !reserved.contains(key), let name = names[key] else { return nil }
+        generation &+= 1
+        lastUse[key] = generation
+        pendingTouch.insert(key)
+        return (name, generation)
+    }
+
+    func finishTouch(_ key: String, revision: UInt64) {
+        lock.lock()
+        defer { lock.unlock() }
+        if lastUse[key] == revision { pendingTouch.remove(key) }
+    }
+
+    /// Все имена одного файла резервируем вместе. Если после планирования плеер
+    /// выбрал хотя бы одно, оставляем всю группу на месте до следующей оценки.
+    func reserve(_ keys: Set<String>, through revision: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard keys.isDisjoint(with: pendingTouch), keys.isDisjoint(with: reserved),
+              keys.allSatisfy({ (lastUse[$0] ?? 0) <= revision }) else { return false }
+        reserved.formUnion(keys)
+        return true
+    }
+
+    func release(_ keys: Set<String>) {
+        lock.lock()
+        defer { lock.unlock() }
+        reserved.subtract(keys)
     }
 
     func set(_ key: String, _ name: String) {
@@ -87,10 +154,13 @@ final class TrackCacheIndex: @unchecked Sendable {
         names[key] = name
     }
 
-    func remove(_ key: String) {
+    func remove(_ key: String, matching name: String? = nil) {
         lock.lock()
         defer { lock.unlock() }
+        if let name, names[key] != name { return }
         names[key] = nil
+        lastUse[key] = nil
+        pendingTouch.remove(key)
     }
 
     func replace(_ all: [String: String]) {
@@ -113,25 +183,34 @@ actor TrackCache {
     static let shared: TrackCache = {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        return TrackCache(directory: base.appendingPathComponent("Sonar/TrackCache", isDirectory: true), fetcher: CoreDownloadFetcher())
+        return TrackCache(directory: base.appendingPathComponent("Sonar/TrackCache", isDirectory: true),
+                          fetcher: CoreDownloadFetcher(), protectedKeys: { PlaybackEngine.shared.protectedCacheKeys })
     }()
 
     nonisolated let directory: URL
     private let fetcher: DownloadFetcher
+    private let protectedKeys: @MainActor @Sendable () -> Set<String>
+    private let erase: @Sendable (TrackCache, URL) throws -> Void
     nonisolated private let index = TrackCacheIndex()
     /// Что пишется сейчас — не качать дважды.
     private var busy: Set<String> = []
 
-    init(directory: URL, fetcher: DownloadFetcher) {
+    init(directory: URL, fetcher: DownloadFetcher,
+         protectedKeys: @escaping @MainActor @Sendable () -> Set<String> = { [] },
+         erase: @escaping @Sendable (TrackCache, URL) throws -> Void = { _, url in
+             try FileManager.default.removeItem(at: url)
+         }) {
         self.directory = directory
         self.fetcher = fetcher
+        self.protectedKeys = protectedKeys
+        self.erase = erase
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var names: [String: String] = [:]
         for entry in Self.scan(directory) {
-            if entry.url.pathExtension == "part" {
+            if entry.partial {
                 // недописанное прошлого запуска
                 try? FileManager.default.removeItem(at: entry.url)
-            } else {
+            } else if entry.stamp.bytes > 0 {
                 names[entry.file.key] = entry.url.lastPathComponent
             }
         }
@@ -144,14 +223,19 @@ actor TrackCache {
     nonisolated func localURL(_ ref: String) -> URL? {
         guard let name = index.get(TrackCachePlan.key(ref)) else { return nil }
         let url = directory.appendingPathComponent(name)
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        return StoredAudio.readable(url) ? url : nil
     }
 
     /// Трек в кэше для воспроизведения: файл и плашка качества; освежает время использования (LRU).
     nonisolated func use(_ ref: String) -> (url: URL, quality: String)? {
-        guard let url = localURL(ref) else { return nil }
         let key = TrackCachePlan.key(ref)
-        Task { await self.touch(key) }
+        guard let entry = index.use(key) else { return nil }
+        let url = directory.appendingPathComponent(entry.name)
+        guard StoredAudio.readable(url) else {
+            index.finishTouch(key, revision: entry.revision)
+            return nil
+        }
+        Task { await self.touch(key, revision: entry.revision) }
         return (url, Self.quality(url))
     }
 
@@ -202,7 +286,7 @@ actor TrackCache {
             let sniffed = await DownloadStore.sniffExtension(head)
             let name = key + "." + (sniffed ?? fallback)
             let target = directory.appendingPathComponent(name)
-            try? files.removeItem(at: target)
+            try Task.checkCancellation()
             try files.moveItem(at: part, to: target)
             Self.excludeFromBackup(target)
             index.set(key, name)
@@ -210,32 +294,81 @@ actor TrackCache {
             try? files.removeItem(at: part)
             return false
         }
-        evict(limitBytes: limitBytes, downloaded: downloaded, keep: [key])
+        await evict(limitBytes: limitBytes, downloaded: downloaded, keep: [key])
         return true
     }
 
     // MARK: - Вытеснение и очистка
 
     /// Вытеснить давно не игравшие, пока кэш больше лимита (и копии скачанного).
-    func evict(limitBytes: Int64, downloaded: Set<String> = [], keep: Set<String> = []) {
-        let entries = Self.scan(directory).filter { $0.url.pathExtension != "part" }
-        let doomed = TrackCachePlan.victims(files: entries.map(\.file), limit: limitBytes, downloaded: downloaded, keep: keep)
-        for entry in entries where doomed.contains(entry.file.key) {
-            try? FileManager.default.removeItem(at: entry.url)
-            index.remove(entry.file.key)
-        }
+    func evict(limitBytes: Int64, downloaded: Set<String> = [], keep: Set<String> = []) async {
+        let revision = index.checkpoint
+        let protected = await protectedKeys().union(keep).union(busy)
+        let entries = Self.scan(directory).filter { !$0.partial }
+        let doomed = Set(TrackCachePlan.victims(files: entries.map(\.file), limit: limitBytes,
+                                                downloaded: downloaded, keep: protected))
+        for entry in entries where doomed.contains(entry.file.key) { _ = removeFiles([entry], through: revision) }
     }
 
     /// Сколько треков и байт в кэше.
     func usage() -> TrackCacheUsage {
-        let entries = Self.scan(directory).filter { $0.url.pathExtension != "part" }
-        return TrackCacheUsage(count: entries.count, bytes: entries.reduce(0) { $0 + $1.file.bytes })
+        var seen = Set<AudioFileStamp.ID>()
+        var usage = TrackCacheUsage()
+        for item in Self.scan(directory) where !item.partial && seen.insert(item.stamp.id).inserted {
+            usage.count += 1
+            usage.bytes += item.stamp.bytes
+        }
+        return usage
     }
 
-    /// Очистить кэш. «Скачанное» лежит в другой папке и остаётся.
-    func clear() {
-        for entry in Self.scan(directory) { try? FileManager.default.removeItem(at: entry.url) }
-        index.replace([:])
+    struct Cleanup: Sendable {
+        fileprivate let groups: [[DiskEntry]]
+        fileprivate let revision: UInt64
+        var bytes: Int64 { groups.reduce(0) { $0 + ($1.first?.stamp.bytes ?? 0) } }
+    }
+
+    /// В план попадает только группа, которую можно удалить целиком. Ссылка вне этого
+    /// каталога (например, в «Скачанном») означает, что место не освободится.
+    func preview() async -> Cleanup {
+        let revision = index.checkpoint
+        let entries = Self.scan(directory).filter { !$0.partial }
+        let keep = await protectedKeys().union(busy)
+        let groups = Dictionary(grouping: entries, by: { $0.stamp.id }).values.filter { group in
+            group.first?.stamp.links == group.count && group.allSatisfy { !keep.contains($0.file.key) }
+        }
+        return Cleanup(groups: groups, revision: revision)
+    }
+
+    /// После подтверждения не трогаем новые, заменённые, уже используемые или недавно прочитанные файлы.
+    @discardableResult
+    func clear(_ preview: Cleanup? = nil) async -> Int64 {
+        let plan: Cleanup
+        if let preview { plan = preview } else { plan = await self.preview() }
+        let keep = await protectedKeys().union(busy)
+        var removed: Int64 = 0
+        for group in plan.groups {
+            guard let first = group.first, group.allSatisfy({
+                $0.url.deletingLastPathComponent().standardizedFileURL.path == directory.standardizedFileURL.path &&
+                    !keep.contains($0.file.key) && AudioFileStamp(path: $0.url.path) == $0.stamp
+            }) else { continue }
+            if removeFiles(group, through: plan.revision) { removed += first.stamp.bytes }
+        }
+        return removed
+    }
+
+    private func removeFiles(_ entries: [DiskEntry], through revision: UInt64) -> Bool {
+        let keys = Set(entries.map(\.file.key))
+        guard index.reserve(keys, through: revision) else { return false }
+        defer { index.release(keys) }
+        for entry in entries {
+            do {
+                try erase(self, entry.url)
+                index.remove(entry.file.key, matching: entry.url.lastPathComponent)
+            } catch {
+                return false
+            }
+        }
+        return true
     }
 
     /// Убрать копию одного трека (например, «Играть из» сменили — там звук прежнего сервиса).
@@ -245,22 +378,28 @@ actor TrackCache {
         index.remove(key)
     }
 
-    private func touch(_ key: String) {
+    private func touch(_ key: String, revision: UInt64) {
+        defer { index.finishTouch(key, revision: revision) }
         guard let name = index.get(key) else { return }
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: directory.appendingPathComponent(name).path)
     }
 
     // MARK: - Диск
 
-    nonisolated private static func scan(_ directory: URL) -> [(url: URL, file: TrackCacheFile)] {
-        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]
-        guard let urls = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys) else { return [] }
+    fileprivate struct DiskEntry: Sendable {
+        let url: URL
+        let file: TrackCacheFile
+        let stamp: AudioFileStamp
+        var partial: Bool { url.pathExtension == "part" || url.lastPathComponent.hasSuffix(".part.seg") }
+    }
+
+    nonisolated private static func scan(_ directory: URL) -> [DiskEntry] {
+        guard let urls = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else { return [] }
         return urls.compactMap { url in
-            guard let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true else { return nil }
+            guard let stamp = AudioFileStamp(path: url.path) else { return nil }
             let file = TrackCacheFile(key: url.deletingPathExtension().lastPathComponent,
-                                      bytes: Int64(values.fileSize ?? 0),
-                                      accessed: values.contentModificationDate ?? .distantPast)
-            return (url, file)
+                                      bytes: stamp.bytes, accessed: stamp.modified)
+            return DiskEntry(url: url, file: file, stamp: stamp)
         }
     }
 

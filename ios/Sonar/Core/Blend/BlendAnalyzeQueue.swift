@@ -7,19 +7,31 @@ import Foundation
 // Чистая логика: загрузка, расчёт и сохранение приходят снаружи (`Playback/BlendAnalysisStore.swift`, тесты);
 // ответы — колбэками на главном потоке, чтобы тесты шли без ожиданий.
 
-enum BlendAnalyzePriority: Sendable {
-    /// Играет или следующий.
-    case now
-    /// Пул «Свести в сет».
-    case party
+enum BlendAnalysisOwner: Hashable, Sendable {
+    case playback, editor, builder, party, tempo(UUID)
+
+    var urgent: Bool { self == .playback || self == .editor }
+}
+
+/// Один слот остаётся занят до ответа задачи, даже если она ещё закрывает временный файл.
+@MainActor
+final class BlendAnalysisWork {
+    var task: Task<Void, Never>?
+    private(set) var cancelled = false
+
+    func cancel() {
+        cancelled = true
+        task?.cancel()
+    }
 }
 
 struct BlendAnalyzeDeps {
     /// Готовые анализы из хранилища — любой версии, отбор здесь.
-    var load: @MainActor (_ refs: [String], _ done: @escaping @MainActor ([String: BlendAnalysis]) -> Void) -> Void
+    var load: @MainActor ([String], BlendAnalysisWork, _ done: @escaping @MainActor ([String: BlendAnalysis]) -> Void) -> Void
     /// Скачать, декодировать и посчитать.
-    var compute: @MainActor (_ ref: String, _ done: @escaping @MainActor (Result<BlendAnalysis, Error>) -> Void) -> Void
-    var save: @MainActor (BlendAnalysis) -> Void
+    var compute: @MainActor (String, BlendAnalysisWork, _ done: @escaping @MainActor (Result<BlendAnalysis, Error>) -> Void) -> Void
+    var save: @MainActor (BlendAnalysis, BlendAnalysisWork, _ done: @escaping @MainActor () -> Void) -> Void
+    var limited: @MainActor () -> Bool = { false }
 }
 
 /// `ready` — есть, `pending` — считается, `failed` — не вышло (будет обычный кроссфейд), `none` — не просили.
@@ -39,16 +51,18 @@ final class BlendAnalyzeQueue {
         var computed: Int
     }
 
+    @MainActor
     private final class Job {
         let ref: String
-        var priority: BlendAnalyzePriority
-        var waiters: [@MainActor (BlendAnalysis?) -> Void] = []
+        let work = BlendAnalysisWork()
+        var owners: Set<BlendAnalysisOwner> = []
+        var urgent: Bool { owners.contains { $0.urgent } }
+        var waiters: [(owner: BlendAnalysisOwner, done: @MainActor (BlendAnalysis?) -> Void)] = []
 
-        init(ref: String, priority: BlendAnalyzePriority) {
-            self.ref = ref
-            self.priority = priority
-        }
+        init(ref: String) { self.ref = ref }
     }
+
+    private enum InvalidAnalysis: Error { case incomplete }
 
     private let deps: BlendAnalyzeDeps
     private let onChange: @MainActor () -> Void
@@ -57,13 +71,20 @@ final class BlendAnalyzeQueue {
     private var failed: [String: String] = [:]
     private var waiting: [Job] = []
     private var running: [String: Job] = [:]
+    private var prefetch: String?
+    private var playback: Set<String> = []
+    var activeRefs: Set<String> {
+        var refs = Set(running.keys)
+        if let prefetch { refs.insert(prefetch) }
+        return refs
+    }
     /// Растёт на `reset`: задачи старого поколения результат не записывают.
     private var generation = 0
     private var computed = 0
 
     init(deps: BlendAnalyzeDeps, concurrency: Int = BlendAnalyzeQueue.concurrency, onChange: @escaping @MainActor () -> Void = {}) {
         self.deps = deps
-        self.limit = max(1, concurrency)
+        self.limit = min(Self.concurrency, max(1, concurrency))
         self.onChange = onChange
     }
 
@@ -91,32 +112,56 @@ final class BlendAnalyzeQueue {
         Stats(ready: ready.count, waiting: waiting.count, running: running.count, failed: failed.count, computed: computed)
     }
 
-    /// Анализ трека: из памяти, хранилища или посчитать. nil — не вышло (причина — `failure`).
-    func request(_ ref: String, priority: BlendAnalyzePriority = .now, done: (@MainActor (BlendAnalysis?) -> Void)? = nil) {
-        if let hit = ready[ref] {
+    /// На время обновления через peek доступен старый анализ. При ошибке вернём его и в done.
+    func request(_ ref: String, from owner: BlendAnalysisOwner = .editor,
+                 done: (@MainActor (BlendAnalysis?) -> Void)? = nil) {
+        if let hit = ready[ref], hit.version == blendAnalysisVersion {
             done?(hit)
             return
         }
         if failed[ref] != nil {
-            done?(nil)
+            done?(ready[ref])
             return
         }
-        if let live = running[ref] {
-            if let done { live.waiters.append(done) }
-            return
-        }
-        if let queued = waiting.first(where: { $0.ref == ref }) {
-            if let done { queued.waiters.append(done) }
-            if priority == .now && queued.priority == .party { promote(queued) }
-            return
-        }
-        let job = Job(ref: ref, priority: priority)
-        if let done { job.waiters.append(done) }
-        if priority == .now {
-            waiting.insert(job, at: firstParty())
+        let job: Job
+        if let live = running[ref], !live.work.cancelled {
+            job = live
+        } else if let queued = waiting.first(where: { $0.ref == ref }) {
+            job = queued
         } else {
+            job = Job(ref: ref)
             waiting.append(job)
         }
+        job.owners.insert(owner)
+        if let done { job.waiters.append((owner, done)) }
+        pump()
+    }
+
+    /// Новые запросы появляются только на тике воспроизведения. При изменении очереди
+    /// или на паузе можно сразу отозвать лишние, не запуская загрузку в фоне.
+    func follow(_ current: String?, next: String?, requestNew: Bool = true) {
+        let refs = [current, next].compactMap { $0 }
+        let dropped = playback.subtracting(refs)
+        if !dropped.isEmpty {
+            playback.subtract(dropped)
+            cancel(dropped, from: .playback)
+        }
+        guard requestNew else { return }
+        playback.formUnion(refs)
+        for ref in refs { request(ref, from: .playback) }
+    }
+
+    /// Если карта уже была, склейка HLS нужна только для воспроизведения.
+    /// Делит тот же бюджет, а при экономии энергии не запускается.
+    func beginPrefetch(_ ref: String) -> Bool {
+        guard prefetch == nil, running.count < limit, waiting.isEmpty, !deps.limited(),
+              running[ref] == nil else { return false }
+        prefetch = ref
+        return true
+    }
+
+    func endPrefetch() {
+        prefetch = nil
         pump()
     }
 
@@ -128,10 +173,11 @@ final class BlendAnalyzeQueue {
             return
         }
         let gen = generation
-        deps.load(missing) { [weak self] rows in
+        deps.load(missing, BlendAnalysisWork()) { [weak self] rows in
             guard let self, gen == self.generation else { return }
             var changed = false
-            for (ref, a) in rows where a.version == blendAnalysisVersion {
+            for ref in missing where self.ready[ref] == nil {
+                guard let a = rows[ref], a.usable(for: ref) else { continue }
                 self.ready[ref] = a
                 changed = true
             }
@@ -147,39 +193,39 @@ final class BlendAnalyzeQueue {
         onChange()
     }
 
-    /// Снять ещё не начатые фоновые (`party`) задачи по этим трекам — закрыли сет-билдер: не качать сотни треков зря
-    /// (трафик и батарея). Идущие доработают, поднятые до `now` остаются. Снятые получают nil. Как ПК `cancel`.
-    func cancel(_ refs: Set<String>) {
-        let dropped = waiting.filter { $0.priority == .party && refs.contains($0.ref) }
-        guard !dropped.isEmpty else { return }
-        waiting.removeAll { job in dropped.contains { $0 === job } }
-        for job in dropped { job.waiters.forEach { $0(nil) } }
+    /// Закрытие сета не отзывает запрос плеера и наоборот.
+    func cancel(_ refs: Set<String>, from owner: BlendAnalysisOwner) {
+        var cancelled: [@MainActor (BlendAnalysis?) -> Void] = []
+        for job in waiting + running.values where refs.contains(job.ref) && job.owners.remove(owner) != nil {
+            cancelled.append(contentsOf: job.waiters.filter { $0.owner == owner }.map(\.done))
+            job.waiters.removeAll { $0.owner == owner }
+            if job.owners.isEmpty { job.work.cancel() }
+        }
+        waiting.removeAll { $0.work.cancelled }
+        cancelled.forEach { $0(nil) }
     }
 
-    /// Хранилище очищено: память тоже. Идущие задачи доработают, но ничего не запишут.
+    /// Хранилище очищено. Отозванная задача больше не примет подписчиков той же записи.
     func reset() {
         generation += 1
         ready = [:]
         failed = [:]
+        playback = []
+        for job in running.values { job.work.cancel() }
         let dropped = waiting
         waiting = []
-        for job in dropped { job.waiters.forEach { $0(nil) } }
+        for job in dropped { job.waiters.forEach { $0.done(nil) } }
         onChange()
     }
 
-    private func firstParty() -> Int {
-        waiting.firstIndex { $0.priority == .party } ?? waiting.count
-    }
-
-    private func promote(_ job: Job) {
-        waiting.removeAll { $0 === job }
-        job.priority = .now
-        waiting.insert(job, at: firstParty())
-    }
-
     private func pump() {
-        while running.count < limit, !waiting.isEmpty {
-            let job = waiting.removeFirst()
+        guard !waiting.isEmpty, running.count < limit else { return }
+        let capacity = (deps.limited() ? 1 : limit) - (prefetch == nil ? 0 : 1)
+        while running.count < capacity, !waiting.isEmpty {
+            // A → B → A. Новый A не наследует старый результат, но ждёт закрытия его файла.
+            guard let at = waiting.firstIndex(where: { $0.urgent && running[$0.ref] == nil && $0.ref != prefetch }) ??
+                           waiting.firstIndex(where: { running[$0.ref] == nil && $0.ref != prefetch }) else { return }
+            let job = waiting.remove(at: at)
             running[job.ref] = job
             run(job)
         }
@@ -187,17 +233,43 @@ final class BlendAnalyzeQueue {
 
     private func run(_ job: Job) {
         let gen = generation
-        deps.load([job.ref]) { [weak self] rows in
-            guard let self else { return }
-            if let stored = rows[job.ref], stored.version == blendAnalysisVersion {
-                self.finish(job, gen: gen, .success(stored))
+        deps.load([job.ref], job.work) { [weak self] rows in
+            guard let self, self.running[job.ref] === job else { return }
+            guard gen == self.generation, !job.work.cancelled else {
+                self.finish(job, gen: gen, .failure(CancellationError()))
                 return
             }
-            self.deps.compute(job.ref) { [weak self] result in
-                guard let self else { return }
-                if case let .success(a) = result {
-                    self.computed += 1
-                    if gen == self.generation { self.deps.save(a) }
+            if let stored = rows[job.ref], stored.usable(for: job.ref) {
+                if stored.version == blendAnalysisVersion {
+                    self.finish(job, gen: gen, .success(stored))
+                    return
+                }
+                if self.ready[job.ref] == nil {
+                    self.ready[job.ref] = stored
+                    self.onChange()
+                }
+            }
+            if let fresh = self.ready[job.ref], fresh.version == blendAnalysisVersion {
+                self.finish(job, gen: gen, .success(fresh))
+                return
+            }
+            guard !job.work.cancelled else {
+                self.finish(job, gen: gen, .failure(CancellationError()))
+                return
+            }
+            self.deps.compute(job.ref, job.work) { [weak self] result in
+                guard let self, self.running[job.ref] === job else { return }
+                if case let .success(a) = result, gen == self.generation, !job.work.cancelled {
+                    guard a.version == blendAnalysisVersion, a.usable(for: job.ref) else {
+                        self.finish(job, gen: gen, .failure(InvalidAnalysis.incomplete))
+                        return
+                    }
+                    self.deps.save(a, job.work) { [weak self] in
+                        guard let self, self.running[job.ref] === job else { return }
+                        if gen == self.generation, !job.work.cancelled { self.computed += 1 }
+                        self.finish(job, gen: gen, result)
+                    }
+                    return
                 }
                 self.finish(job, gen: gen, result)
             }
@@ -206,7 +278,8 @@ final class BlendAnalyzeQueue {
 
     private func finish(_ job: Job, gen: Int, _ result: Result<BlendAnalysis, Error>) {
         running[job.ref] = nil
-        let current = gen == generation
+        job.work.task = nil
+        let current = gen == generation && !job.work.cancelled
         var out: BlendAnalysis?
         switch result {
         case let .success(a) where current:
@@ -214,10 +287,11 @@ final class BlendAnalyzeQueue {
             out = a
         case let .failure(error) where current:
             failed[job.ref] = String(describing: error)
+            out = ready[job.ref]
         default:
             break
         }
-        job.waiters.forEach { $0(out) }
+        job.waiters.forEach { $0.done(out) }
         onChange()
         pump()
     }

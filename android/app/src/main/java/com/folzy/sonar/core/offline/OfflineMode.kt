@@ -65,10 +65,10 @@ class OfflineAvailability(
     fun isAvailableOffline(ref: String): Boolean = isDownloaded(ref) || sources.any { it.has(ref) }
 
     /** Всё, что играет без сети: скачанное, затем остальные источники (без повторов). */
-    fun availableTracks(): List<Track> {
-        val seen = HashSet<String>()
-        return (downloaded() + sources.flatMap { it.tracks() }).filter { seen.add(it.ref) }
-    }
+    fun availableTracks(): List<Track> = searchPool().distinctBy { it.ref }
+
+    /** Название у скачанного файла и в кэше может отличаться. При поиске выбираем версию после сравнения. */
+    internal fun searchPool(): List<Track> = downloaded() + sources.flatMap { it.tracks() }
 }
 
 class OfflineMode(
@@ -138,6 +138,12 @@ class OfflineMode(
 
     /** Всё, что играет без сети: скачанное, затем кэш волны (без повторов). */
     val availableTracks: List<Track> get() = availability.availableTracks()
+
+    internal fun search(
+        query: String,
+        hasAudio: (String) -> Boolean = availability::isAvailableOffline,
+        checkActive: () -> Unit,
+    ): List<Track> = OfflineSearch.match(availability.searchPool(), query, limit = 100, hasAudio, checkActive)
 
     /** Фильтр для экранов: в офлайне — только доступное, иначе — всё. */
     val filter: OfflineFilter get() = if (isOn) OfflineFilter(::isAvailable) else OfflineFilter.all

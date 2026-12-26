@@ -15,7 +15,13 @@ struct StatsView: View {
     @Environment(ChromeState.self) private var chrome
     @State private var log = PlayLog.shared
     @State private var stats: ListeningStats?
+    @State private var statsSession: ListeningSession?
     @State private var selectedBucket: Date?
+
+    private struct Request: Equatable {
+        let read: PlayLog.Read
+        let period: StatsPeriod
+    }
 
     private var period: StatsPeriod {
         StatsPeriod(rawValue: settings.string("stats.period")) ?? .month
@@ -26,11 +32,12 @@ struct StatsView: View {
     }
 
     var body: some View {
+        let request = Request(read: log.read, period: period)
         SystemScreen(title: t("Статистика")) {
             SystemSegments(options: StatsPeriod.allCases.map { SystemSegments<StatsPeriod>.Option(id: $0, title: Self.title($0)) }, selection: periodBinding)
                 .cascade(0)
 
-            if let stats {
+            if let stats, statsSession == request.read.session {
                 if stats.isEmpty {
                     empty
                         .transition(.opacity.combined(with: .scale(scale: 0.98)))
@@ -46,14 +53,14 @@ struct StatsView: View {
             RecapSection()
         }
         .animation(Motion.spring, value: stats)
-        .task(id: "\(period.rawValue)-\(log.revision)") {
-            let rows = log.rows
-            let tracks = log.tracks
-            let chosen = period
-            let next = await Task.detached(priority: .userInitiated) {
+        .task(id: request) {
+            let chosen = request.period
+            let next = await request.read.compute(from: log, priority: .userInitiated) { rows, tracks in
                 StatsEngine.compute(rows: rows, tracks: tracks, period: chosen, now: Date())
-            }.value
+            }
+            guard let next, chosen == period else { return }
             selectedBucket = nil
+            statsSession = request.read.session
             stats = next
         }
     }

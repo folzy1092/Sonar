@@ -19,10 +19,21 @@ final class RenderVoice: @unchecked Sendable {
     private var boundary = SIMD2<Float>(repeating: 0)
     private var boundaryFrames = 0
     private var streamIdentity: ObjectIdentifier?
+    private var lastRatePath: RenderStream.RatePath?
     let faded = Atomic(false)
     func finishFadeIn() { envelope.store(Int.max, ordering: .releasing) }
     func fadeIn(frames: Int) { envelope.store(max(1, frames), ordering: .releasing) }
     func fadeOut(frames: Int) { envelope.store(-max(1, frames), ordering: .releasing) }
+
+    /// Меняет цель только с управляющего потока. Повтор команды не пишет в
+    /// атомик и не берёт блокировку монитора DSP, в том числе для 1 → 1.
+    @MainActor
+    func requestRate(_ target: Double) -> Bool {
+        guard (0.25...4).contains(target), target != rate.load(ordering: .acquiring) else { return false }
+        rate.store(target, ordering: .releasing)
+        dsp.setSpeed(target)
+        return true
+    }
 
     private let context: TapContext
     private let scratch: AVAudioPCMBuffer
@@ -41,10 +52,12 @@ final class RenderVoice: @unchecked Sendable {
         guard playing.load(ordering: .acquiring), !stream.failed.load(ordering: .acquiring) else { return }
         let planes = scratch.floatChannelData!
         let start = Int64(stream.position.load(ordering: .relaxed))
+        let continued = stream.continueRate(lastRatePath)
         let n = stream.render(planes[0], planes[1], count: count, target: rate.load(ordering: .relaxed),
                               preserve: preserve.load(ordering: .relaxed))
         if n < count { stream.lastBlock.store(0, ordering: .releasing) }
         guard n > 0 else { return }
+        lastRatePath = stream.ratePath
         let mediaLength = Int64(stream.position.load(ordering: .relaxed)) - start
         let range = CMTimeRange(start: CMTime(value: start, timescale: 48_000),
                                 duration: CMTime(value: mediaLength, timescale: 48_000))
@@ -59,7 +72,7 @@ final class RenderVoice: @unchecked Sendable {
             elapsed = 0
             length = requested
         }
-        if streamIdentity != ObjectIdentifier(stream) {
+        if continued || streamIdentity != ObjectIdentifier(stream) {
             if streamIdentity != nil {
                 boundary = previousSample
                 boundaryFrames = 240

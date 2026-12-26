@@ -20,6 +20,8 @@ import com.folzy.sonar.core.providers.playlist
 import com.folzy.sonar.core.storage.PlaylistStore
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.coroutines.coroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -30,8 +32,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 
 // Перенос плейлиста или альбома в свой плейлист — зеркало iOS `Core/Import/PlaylistImport.swift`; на ПК —
 // `services/import.rs` (чтение источника, шаги сверки, отмена) и `lib/import.ts` (сводка «Нашлось N из M», треки нового
@@ -95,7 +95,12 @@ data class ImportState(
     val head: ImportHead? = null,
     val tracks: List<Track> = emptyList(),
     val steps: List<ImportStep?> = emptyList(),
+    /** Отдельно от оценки автомата, по вхождению в источнике до склейки повторов. */
+    val choices: Map<Int, Track> = emptyMap(),
 ) {
+    fun selectedStep(index: Int): ImportStep? =
+        choices[index]?.let { ImportStep(index, ImportStatus.Found, it) } ?: steps.getOrNull(index)
+
     /** Новое состояние после события (`applyProgress`). */
     fun applying(event: ImportEvent): ImportState = when (event) {
         is ImportEvent.Head -> ImportState(event.head, event.tracks, List(event.tracks.size) { null })
@@ -268,12 +273,46 @@ object PlaylistImport {
         journal: Journal = Journal.None,
         onStep: suspend (ImportStep) -> Unit,
     ) = coroutineScope {
-        val gate = Semaphore(maxOf(parallel, 1))
-        tracks.forEachIndexed { index, track ->
+        // На большом источнике держим только работающие корутины, без очереди из 10 000 ожиданий.
+        val next = AtomicInteger()
+        repeat(minOf(tracks.size, parallel.coerceAtLeast(1))) {
             launch {
-                val step = gate.withPermit { ImportMatcher.match(track, index, order, backend, journal) }
-                onStep(step)
+                while (true) {
+                    coroutineContext.ensureActive()
+                    val index = next.getAndIncrement()
+                    val track = tracks.getOrNull(index) ?: break
+                    onStep(ImportMatcher.match(track, index, order, backend, journal))
+                }
             }
+        }
+    }
+
+    /** Повтор не читает плейлист заново. Номера относятся к прежней выдаче, включая повторы треков. */
+    internal fun retry(
+        state: ImportState,
+        indices: List<Int>,
+        backend: ImportBackend,
+        parallel: Int,
+        journal: Journal,
+    ): Flow<ImportEvent> = channelFlow {
+        val replies = AtomicInteger()
+        val source = object : ImportBackend by backend {
+            override suspend fun search(query: String, service: ServiceID): List<Track> =
+                backend.search(query, service).also { replies.incrementAndGet() }
+        }
+        try {
+            val tracks = indices.map { state.tracks[it] }
+            val needsSearch = tracks.any { !ImportMatcher.keepsOwn(it.ref) }
+            val order = if (needsSearch) source.order() else emptyList()
+            matchAll(tracks, order, source, parallel, journal) { step ->
+                send(ImportEvent.Step(step.copy(index = indices[step.index])))
+            }
+            if (needsSearch && replies.get() == 0) send(ImportEvent.Failed(t("Сервисы не ответили. Проверь подключение.")))
+            else send(ImportEvent.Finished)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            send(ImportEvent.Failed(t("Сервисы не ответили. Проверь подключение.")))
         }
     }
 
@@ -282,7 +321,7 @@ object PlaylistImport {
     // region Сводка и результат (`lib/import.ts`)
 
     fun summary(state: ImportState): ImportSummary {
-        val steps = state.steps.filterNotNull()
+        val steps = state.steps.indices.mapNotNull(state::selectedStep)
         val missing = steps.filter { it.status == ImportStatus.Missing }.map { it.index }.sorted()
         return ImportSummary(
             checked = steps.size,
@@ -294,10 +333,7 @@ object PlaylistImport {
     }
 
     /** Треки нового плейлиста: по порядку источника, без повторов (две строки могли найти один трек). */
-    fun importTracks(state: ImportState): List<Track> {
-        val seen = HashSet<String>()
-        return state.steps.mapNotNull { it?.track }.filter { seen.add(it.ref) }
-    }
+    fun importTracks(state: ImportState): List<Track> = state.rows().tracks
 
     /** Источник отдал не все треки: сколько не прочиталось (источники отдают всё — обычно 0). */
     fun unreadCount(state: ImportState): Int = state.head?.let { maxOf(0, it.total - state.tracks.size) } ?: 0
@@ -337,9 +373,17 @@ object PlaylistImport {
      * «Перенести» у плейлиста сервиса в Медиатеке (`ServicePlaylistsBlock.transfer` на iPhone): треки как есть, без поиска
      * пар. Пустой плейлист — ошибка «Плейлист пуст».
      */
-    suspend fun transfer(playlist: ServicePlaylist, backend: ImportBackend, store: PlaylistStore): ImportSaved {
+    suspend fun transfer(
+        playlist: ServicePlaylist, backend: ImportBackend, store: PlaylistStore,
+        commit: (() -> ImportSaved) -> ImportSaved?,
+    ): ImportSaved {
         val tracks = backend.playlist(playlist.ref).tracks
-        return save(store, playlist.ref, playlist.title, tracks) ?: throw ServiceError(EMPTY_PLAYLIST)
+        coroutineContext.ensureActive()
+        // Ответ провайдера уже получен. Владелец проверяется под блокировкой аккаунта
+        // на всё создание списка. Смена сеанса — отмена, а не ошибка пустого плейлиста.
+        return commit {
+            save(store, playlist.ref, playlist.title, tracks) ?: throw ServiceError(EMPTY_PLAYLIST)
+        } ?: throw CancellationException("Import superseded")
     }
 
     // endregion
@@ -351,9 +395,19 @@ data class ImportProgress(
     val running: Boolean = false,
     val error: String? = null,
     val saved: ImportSaved? = null,
+    val retryError: String? = null,
+    internal val activeRun: Int? = null,
 ) {
     val summary: ImportSummary get() = PlaylistImport.summary(state)
 }
+
+/** Номер строки сам по себе не идентифицирует перенос после смены ссылки или аккаунта. */
+internal class ImportSelection(
+    val index: Int,
+    val source: Track,
+    internal val owner: PlaylistImporter,
+    internal val run: Int,
+)
 
 /**
  * Один перенос по ссылке для экрана: [start] читает источник и ищет пары, [progress] отдаёт состояние, [cancel] останавливает,
@@ -371,6 +425,7 @@ class PlaylistImporter(
     private var job: Job? = null
 
     val progress: StateFlow<ImportProgress> = flow.asStateFlow()
+    internal val revision: Int get() = runs.get()
 
     /** A non-cooperative provider may return after sign-out or link replacement. Do not start the next provider call
      * (e.g. resolving A's link into a playlist/search under B's account), even before the navigation UI recomposes. */
@@ -392,38 +447,147 @@ class PlaylistImporter(
 
     /** Новый перенос; прежний останавливается. */
     fun start(raw: String) {
-        if (!isCurrent()) return
-        val run = runs.incrementAndGet()
-        job?.cancel()
-        flow.value = ImportProgress(running = true)
+        if (isCurrent()) run(ImportProgress(), retry = false) { PlaylistImport.events(raw, it, parallel, journal) }
+    }
+
+    fun retryMissing() = retry(unchecked = false)
+
+    /** Продолжение остановленного переноса не повторяет уже законченный поиск, даже неудачный. */
+    fun resumeUnchecked() = retry(unchecked = true)
+
+    private fun retry(unchecked: Boolean) {
+        val previous = flow.value
+        val state = previous.state
+        if (!isCurrent() || previous.running || previous.saved != null || state.head == null) return
+        val indices = if (unchecked) {
+            state.steps.indices.filter { state.steps[it] == null && it !in state.choices }
+        } else previous.summary.missing
+        if (indices.isEmpty()) return
+        run(previous, retry = true) { PlaylistImport.retry(state, indices, it, parallel, journal) }
+    }
+
+    // На больших списках публикуем состояния порциями, без копии всех строк на каждый ответ.
+    // Первая строка, редкие ответы и явная остановка видны сразу.
+    private val pending = mutableListOf<ImportStep>()
+    private var lastUpdate = 0L
+
+    private fun drain(current: ImportProgress): ImportProgress {
+        if (pending.isEmpty()) return current
+        val steps = current.state.steps.toMutableList()
+        for (step in pending) if (step.index in steps.indices) steps[step.index] = step
+        pending.clear()
+        return current.copy(state = current.state.copy(steps = steps))
+    }
+
+    private fun run(initial: ImportProgress, retry: Boolean, events: (ImportBackend) -> Flow<ImportEvent>) {
+        val run = synchronized(pending) {
+            val run = runs.incrementAndGet()
+            job?.cancel()
+            pending.clear()
+            lastUpdate = 0L
+            flow.value = initial.copy(running = true, retryError = null, activeRun = run)
+            run
+        }
         job = scope.launch {
-            if (!isCurrent()) return@launch
-            PlaylistImport.events(raw, backendFor(run), parallel, journal).collect { event ->
-                if (!isCurrent() || run != runs.get()) throw CancellationException("Import superseded")
-                flow.update { if (isCurrent() && run == runs.get()) apply(it, event) else it }
+            if (!isCurrent() || run != runs.get()) return@launch
+            events(backendFor(run)).collect { event ->
+                synchronized(pending) {
+                    if (!isCurrent() || run != runs.get()) throw CancellationException("Import superseded")
+                    val current = flow.value
+                    if (event is ImportEvent.Step && current.state.steps.size > ImportPage.SIZE) {
+                        pending += event.step
+                        val now = System.nanoTime()
+                        if (pending.size < ImportPage.SIZE && lastUpdate != 0L && now - lastUpdate < 100_000_000L) {
+                            return@synchronized
+                        }
+                        lastUpdate = now
+                        flow.value = drain(current)
+                    } else {
+                        val published = drain(current)
+                        flow.value = if (retry && event is ImportEvent.Failed) published.copy(retryError = event.message)
+                            else apply(published, event)
+                    }
+                }
             }
-            flow.update { if (isCurrent() && run == runs.get()) it.copy(running = false) else it }
+            flow.update { if (isCurrent() && run == runs.get()) it.copy(running = false, activeRun = null) else it }
         }
     }
 
-    /** Остановить: найденное остаётся, дальше не ищется. Шапка не пришла (и ошибки нет) — вернуться в исходное состояние. */
-    fun cancel() {
+    /** Остановка сохраняет и последние ответы, которые ещё не появились на экране. */
+    fun cancel(expectedRun: Int? = flow.value.activeRun) = synchronized(pending) {
+        if (expectedRun == null || expectedRun != runs.get()) return@synchronized
         runs.incrementAndGet()
         job?.cancel()
-        flow.update { if (it.state.head == null && it.error == null) ImportProgress() else it.copy(running = false) }
+        val current = drain(flow.value)
+        flow.value = if (current.state.head == null && current.error == null) ImportProgress() else current.copy(running = false, activeRun = null)
     }
 
-    /** Discard everything on an explicit new link or when the owning account changes. */
-    fun reset() {
+    /** При другой ссылке или смене аккаунта незавершённые ответы не нужны. */
+    fun reset() = synchronized(pending) {
         runs.incrementAndGet()
         job?.cancel()
         job = null
+        pending.clear()
         flow.value = ImportProgress()
+    }
+
+    /** Явный выбор доступен для проверенной строки, пока плейлист ещё не создан. */
+    internal fun selection(index: Int): ImportSelection? {
+        val run = runs.get()
+        val current = flow.value
+        val source = current.state.tracks.getOrNull(index) ?: return null
+        val step = current.state.steps.getOrNull(index) ?: return null
+        if (!isCurrent() || current.running || current.saved != null || step.status == ImportStatus.Kept) return null
+        return ImportSelection(index, source, this, run)
+    }
+
+    private fun accepts(target: ImportSelection, progress: ImportProgress): Boolean =
+        target.owner === this && target.run == runs.get() && isCurrent() && !progress.running &&
+            progress.saved == null && progress.state.tracks.getOrNull(target.index) == target.source
+
+    /** Повторный поиск по тем же подключённым источникам. Доступные варианты не фильтруем по версии:
+     * выбрать другое издание может сам человек, но результат автомата от этого не меняется.
+     */
+    internal suspend fun alternatives(target: ImportSelection, query: String): List<Track> {
+        val text = query.trim()
+        if (text.isEmpty() || !accepts(target, flow.value)) return emptyList()
+        val provider = backendFor(target.run)
+        val found = linkedMapOf<String, Track>()
+        var failure: Exception? = null
+        for (service in ImportMatcher.services(target.source, provider.order()).distinct()) {
+            coroutineContext.ensureActive()
+            if (!accepts(target, flow.value)) return emptyList()
+            try {
+                for (candidate in provider.search(text, service).take(PlaylistImport.SEARCH_LIMIT)) {
+                    if (candidate.available && ImportMatcher.keepsOwn(candidate.ref)) found.putIfAbsent(candidate.ref, candidate)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                failure = error
+            }
+        }
+        coroutineContext.ensureActive()
+        if (!accepts(target, flow.value)) return emptyList()
+        if (found.isEmpty() && failure != null) throw failure
+        return found.values.toList()
+    }
+
+    /** null возвращает исходный автовыбор, включая «Не нашёлся». */
+    internal fun choose(target: ImportSelection, track: Track?): Boolean {
+        if (track != null && (!track.available || !ImportMatcher.keepsOwn(track.ref))) return false
+        while (true) {
+            val progress = flow.value
+            if (!accepts(target, progress)) return false
+            val choices = progress.state.choices
+            val next = if (track == null) choices - target.index else choices + (target.index to track)
+            if (flow.compareAndSet(progress, progress.copy(state = progress.state.copy(choices = next)))) return true
+        }
     }
 
     /** Сохранить найденное; нечего сохранять — null. [cap] — сколько треков взять из найденных (Sonar Deep, `DeepAccess.importCap`). */
     fun save(store: PlaylistStore, name: String = "", cap: (Int) -> Int = { it }): ImportSaved? {
-        if (!isCurrent()) return null
+        if (!isCurrent() || flow.value.running) return null
         flow.value.saved?.let { return it }
         val state = flow.value.state
         val head = state.head ?: return null

@@ -60,6 +60,81 @@ final class PlayerLayerTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testTypePreviewUsesLocalDefaultsAndKeepsWideTargets() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let optIn = AppStorage(wrappedValue: false, LookKey.largeTypePreview, store: defaults)
+        XCTAssertFalse(optIn.wrappedValue)
+        optIn.wrappedValue = true
+        XCTAssertTrue(defaults.bool(forKey: LookKey.largeTypePreview))
+        let tiles = HomeTiles(largeType: true)
+        XCTAssertLessThan(tiles.side + tiles.gap, HomeTiles().side + HomeTiles().gap)
+        XCTAssertGreaterThan(HomeTiles(largeType: true, textSize: .accessibility3).side, tiles.side)
+        let track = makeTrack("sc:301", "Северный берег", title: "Длинное название вечернего рейса")
+        for width: CGFloat in [280, 350, 390] {
+            for withCover in [false, true] {
+                let row = QueueTrackRow(track: track, extended: withCover, current: false, running: false, largeType: true)
+                let ordinary = UIHostingController(rootView: row.dynamicTypeSize(.large))
+                let enlarged = UIHostingController(rootView: row.dynamicTypeSize(.accessibility3))
+                let proposal = CGSize(width: width, height: 500)
+                let regular = ordinary.sizeThatFits(in: proposal)
+                let accessible = enlarged.sizeThatFits(in: proposal)
+                XCTAssertGreaterThanOrEqual(regular.height, Ctl.l)
+                XCTAssertGreaterThan(accessible.height, regular.height)
+                XCTAssertLessThanOrEqual(regular.width, width + 1)
+                XCTAssertLessThanOrEqual(accessible.width, width + 1)
+            }
+        }
+    }
+
+    @MainActor
+    func testTypePreviewRendersNativeHomePlayerAndQueue() throws {
+        let song = makeTrack("sc:302", "Северный берег", title: "Вечерний рейс")
+        let next = makeTrack("sc:303", "Полдень", title: "Цвет холодного неба")
+        for largeType in [false, true] {
+            let tiles = HomeTiles(largeType: largeType)
+            let stack = VStack(alignment: .leading, spacing: Sp.s5) {
+                HStack(alignment: .top, spacing: tiles.gap) {
+                    MosaicCard(title: "Для вас", subtitle: song.artist, tracks: [], tiles: tiles) {}
+                    MosaicCard(title: "Капсула дня", subtitle: next.artist, tracks: [], tiles: tiles) {}
+                }
+                PlayerTrackTitle(title: song.title, align: .leading, color: Theme.text, largeType: largeType, compact: false)
+                VStack(spacing: 0) {
+                    QueueTrackRow(track: song, extended: true, current: true, running: false, largeType: largeType)
+                    QueueTrackRow(track: next, extended: true, current: false, running: false, largeType: largeType)
+                }
+                LookCard {
+                    LookToggle(title: t("Крупный шрифт и плотная сетка"),
+                               value: t("Предпросмотр на Главной, в плеере и очереди"), isOn: .constant(largeType))
+                        .padding(.vertical, Sp.s2)
+                }
+            }
+            .padding(Sp.gutter)
+            .frame(width: 393, alignment: .leading)
+            .background(Theme.background)
+            .dynamicTypeSize(.large)
+            let host = UIHostingController(rootView: stack)
+            let size = host.sizeThatFits(in: CGSize(width: 393, height: 900))
+            XCTAssertEqual(size.width, 393, accuracy: 1)
+            XCTAssertLessThan(size.height, 850)
+            let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+            window.rootViewController = host
+            window.isHidden = false
+            defer { window.isHidden = true }
+            window.layoutIfNeeded()
+            host.view.layoutIfNeeded()
+            let bitmap = UIGraphicsImageRenderer(size: size).image { _ in
+                host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+            }
+            let attachment = XCTAttachment(image: bitmap)
+            attachment.name = largeType ? "H02-type" : "H02-classic"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+    }
+
     private func pixel(_ image: CGImage, y: Int) throws -> [UInt8] {
         let crop = try XCTUnwrap(image.cropping(to: CGRect(x: 40, y: CGFloat(y), width: 1, height: 1)))
         let context = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,

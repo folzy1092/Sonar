@@ -236,7 +236,9 @@ final class AccountTests: XCTestCase {
         XCTAssertEqual(expired, .expired)
         XCTAssertEqual(api.count("GET /auth/link/x/poll"), 0)
         api.on("GET /auth/link/y/poll", 200, #"{"status":"rejected"}"#)
-        let rejected = try await store.waitForLink(AuthLink(code: "y", url: "", botURL: nil, expiresAt: .max))
+        api.on("POST /auth/link", 200, #"{"code":"y","url":"https://fixture.example/auth/y","expires_at":9999999999999}"#)
+        let fresh = try await store.createLoginLink()
+        let rejected = try await store.waitForLink(fresh)
         XCTAssertEqual(rejected, .rejected)
         XCTAssertFalse(store.signedIn)
     }
@@ -397,5 +399,106 @@ final class AccountTests: XCTestCase {
         XCTAssertNil(refreshed.buildChannels)
         XCTAssertNil(BuildChannelsCache.load(defaults))
         XCTAssertEqual(UpdateFeed.allowedChannels(refreshed.buildChannels), ["release"])
+    }
+}
+
+/// Запрос уже дошёл до тестового транспорта, ответ разрешаем после следующего входа.
+private actor LateAccountReply {
+    var started = false
+    private var returned = false
+    func suspend() async throws {
+        started = true
+        while !returned { try await Task.sleep(for: .milliseconds(2)) }
+    }
+    func finish() { returned = true }
+}
+
+extension AccountTests {
+    private func delayed(_ route: String, status: Int = 200, body: String,
+                         perform: @escaping @MainActor (AccountStore) async throws -> Void) async throws -> AccountStore {
+        let api = FakeAPI()
+        let latch = LateAccountReply()
+        let secrets = MemorySecrets([SessionVault.tokenAccount: "old-fixture", SessionVault.userAccount: userJSON])
+        let fetch: APIClient.Fetch = { request in
+            if FakeAPI.route(request) == route {
+                try await latch.suspend()
+                return (Data(body.utf8), status)
+            }
+            return try await api.fetch(request)
+        }
+        let store = AccountStore(settings: settings(enabled:true), secrets: secrets,
+                                 plistURL: "https://fixture.example/api", fetch: fetch)
+        api.on("POST /auth/login", 200, #"{"session":"new-fixture","user":\#(userJSON)}"#)
+        api.on("POST /auth/link", 200, #"{"code":"abc","url":"https://fixture.example/auth/abc","expires_at":9999999999999}"#)
+        let pending = Task { try await perform(store) }
+        defer { pending.cancel() }
+        for _ in 0..<1000 {
+            if await latch.started { break }
+            try await Task.sleep(for:.milliseconds(2))
+        }
+        guard await latch.started else { XCTFail("не было запроса \(route)"); return store }
+        try await store.login("fixture", password:"fixture-password")
+        await latch.finish()
+        do {
+            try await pending.value
+            if route != "POST /auth/logout" { XCTFail("старому запросу нужна отмена") }
+        } catch is CancellationError {}
+        XCTAssertTrue(store.signedIn, route)
+        XCTAssertEqual(store.sessionToken, "new-fixture", route)
+        return store
+    }
+
+    func testLateAccountResponsesCannotEndNewSession() async throws {
+        _ = try await delayed("GET /me", status:401, body:"") { try await $0.refreshMe() }
+        _ = try await delayed("POST /auth/logout", body:"{}") { await $0.logout() }
+    }
+
+    func testLateDevicesCannotPopulateNewSession() async throws {
+        let store = try await delayed("GET /me/devices", body:
+          #"[{"id":"old","name":"Previous","platform":"ios","created_at":1,"last_seen_at":5}]"#) {
+            try await $0.loadDevices()
+        }
+        XCTAssertTrue(store.devices.isEmpty)
+    }
+
+    func testLateLinkApprovalCannotReplaceNewSession() async throws {
+        _ = try await delayed("GET /auth/link/abc/poll", body:
+          #"{"status":"approved","session":"late-fixture","user":\#(userJSON)}"#) { store in
+            let link = try await store.createLoginLink()
+            _ = try await store.waitForLink(link)
+        }
+    }
+
+    func testLinkCreatedBeforeSwitchCannotEvenStartPolling() async throws {
+        for kind in ["login", "server", "enabled", "decoded"] {
+            let api = FakeAPI()
+            api.on("POST /auth/link", 200, #"{"code":"abc","url":"https://fixture.example/auth/abc","expires_at":9999999999999}"#)
+            api.on("GET /auth/link/abc/poll", 200, #"{"status":"approved","session":"late-fixture","user":\#(userJSON)}"#)
+            api.on("POST /auth/login", 200, #"{"session":"new-fixture","user":\#(userJSON)}"#)
+            let config = settings(enabled: true)
+            let store = AccountStore(settings: config, secrets: MemorySecrets(),
+                                     plistURL: "https://fixture.example/api", fetch: api.fetch)
+            let link = try await store.createLoginLink()
+            let body = try JSONEncoder().encode(link)
+            XCTAssertFalse(String(decoding: body, as: UTF8.self).contains("localAttempt"))
+            switch kind {
+            case "login":
+                try await store.login("fixture", password:"fixture-password")
+            case "decoded": break
+            case "server":
+                config.set(AccountStore.urlKey, .string("https://other.example/api"))
+                config.remove(AccountStore.urlKey)
+            default:
+                config.set(AccountStore.enabledKey, false)
+                config.set(AccountStore.enabledKey, true)
+            }
+            do {
+                let input = kind == "decoded" ? try JSONDecoder().decode(AuthLink.self, from: body) : link
+                _ = try await store.waitForLink(input)
+                XCTFail("устаревшая ссылка после \(kind)")
+            } catch is CancellationError {}
+            XCTAssertEqual(api.count("GET /auth/link/abc/poll"), 0, kind)
+            XCTAssertEqual(store.sessionToken, kind == "login" ? "new-fixture" : nil)
+        }
     }
 }

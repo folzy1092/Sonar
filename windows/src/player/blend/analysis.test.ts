@@ -187,7 +187,15 @@ describe('края и результат', () => {
     expect(a.durationMs).toBe(20000)
     expect(a.beatMs).toBeCloseTo(60000 / a.bpm, 1)
     expect(JSON.parse(JSON.stringify(a))).toEqual(a)
-    for (const arr of Object.values(a.bars)) for (const v of arr) expect(v).toBeGreaterThanOrEqual(0)
+    for (const [name, values] of Object.entries(a.bars)) {
+      expect(values).toHaveLength(a.bars.energy.length)
+      const max: Record<string, number> = { kicks:65535, pulse:100, accents:15, localKey:23, localKeyConf:100 }
+      for (const v of values) {
+        expect(v).toBeGreaterThanOrEqual(name === 'localKey' || name === 'pulse' ? -1 : 0)
+        expect(v).toBeLessThanOrEqual(max[name] ?? 1)
+        if (name in max) expect(Number.isInteger(v)).toBe(true)
+      }
+    }
   })
 
   it('стерео сводится в моно средним', () => {

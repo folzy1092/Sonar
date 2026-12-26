@@ -1,6 +1,8 @@
 // История поиска (локально, store/search.rs): запросы и открытые из поиска результаты. Показывается
 // под строкой поиска, когда поле пустое; чистится там же и в «Хранилище».
 import { account } from './account.svelte'
+import { onImportScopeChange } from './import-scope'
+import { settings } from './settings.svelte'
 import { api } from './api'
 
 export interface SearchEntry {
@@ -19,6 +21,14 @@ class SearchHistory {
   private generation = 0
   private session = -1
 
+  constructor() {
+    onImportScopeChange(() => {
+      this.generation++
+      this.loaded = false
+      this.items = []
+    })
+  }
+
   syncSession() {
     if (this.session === account.sessionGeneration) return
     this.session = account.sessionGeneration
@@ -33,7 +43,7 @@ class SearchHistory {
     const request = ++this.generation
     this.loaded = true
     try {
-      const rows = await api.searchHistory(20)
+      const rows = await api.searchHistory(20, settings.verifiedProfileStamp())
       if (request === this.generation && this.session === account.sessionGeneration) this.items = rows
     } catch {
       if (request === this.generation) this.loaded = false
@@ -47,13 +57,13 @@ class SearchHistory {
     this.generation++
     const same = (x: SearchEntry) => (e.kind === 'query' ? x.kind === 'query' && x.query.toLowerCase() === e.query.trim().toLowerCase() : x.kind === e.kind && x.ref === e.ref)
     this.items = [{ ...e, query: e.query.trim() }, ...this.items.filter((x) => !same(x))].slice(0, 20)
-    void api.addSearchHistory(e).catch(() => {})
+    void api.addSearchHistory(e, settings.verifiedProfileStamp()).catch(() => {})
   }
 
   async clear() {
     this.generation++
     this.items = []
-    await api.clearSearchHistory().catch(() => {})
+    await api.clearSearchHistory(settings.verifiedProfileStamp()).catch(() => {})
   }
 }
 

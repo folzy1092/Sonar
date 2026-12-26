@@ -86,6 +86,8 @@ data class PlanOpts(
     val ratings: Map<BlendKind, Double> = emptyMap(),
     val timing: BlendTiming? = null,
     val vocalsA: BlendVocalTiming? = null,
+    val vocalsB: BlendVocalTiming? = null,
+    val heldTempo: Boolean = false,
 )
 
 data class TransitionPlan(
@@ -118,6 +120,8 @@ data class TransitionPlan(
     val score: Double,
     val parts: Map<ScorePart, Double>,
     val timingReason: BlendTimingReason? = null,
+    val bassSwapBar: Double? = null,
+    val vocalPickup: Boolean? = null,
 )
 
 object BlendPlanner {
@@ -210,21 +214,9 @@ object BlendPlanner {
             max(cutMs, a.endMs - wanted + longest * barMs(a))
         }
         val anchors = anchorsOf(a, anchorCutMs)
-        val entries = entriesOf(b, cutMs)
-        val seen = HashSet<PlanId>()
-        val out = ArrayList<RankedPlan>()
-        for (kind in kinds) {
-            for (anchor in anchors) {
-                for (entry in entries) {
-                    val t = evaluate(p, kind, anchor, entry) ?: continue
-                    // `+ 0.0` склеивает −0 и 0, как `==` в Swift
-                    if (!seen.add(PlanId(t.kind, t.outMs + 0.0, t.inMs + 0.0))) continue
-                    val rank = rankTiming?.invoke(t, entry)
-                    out.add(RankedPlan(if (rank?.reason == null) t else t.copy(timingReason = rank.reason), rank))
-                }
-            }
-        }
-        return out.sortedWith { x, y ->
+        val entries = if (p.vocalPickup) listOf(0) else entriesOf(b, cutMs)
+        val adaptive = opts.type == BlendType.AUTO && opts.timing == BlendTiming.Auto && a.version >= 2 && b.version >= 2
+        val byRank = Comparator<RankedPlan> { x, y ->
             val left = x.rank
             val right = y.rank
             when {
@@ -232,7 +224,44 @@ object BlendPlanner {
                 (left != null) != (right != null) -> if (left != null) -1 else 1
                 else -> compare(x.plan, y.plan)
             }
-        }.take(TOP_PLANS).map { it.plan }
+        }
+        val choices = LinkedHashMap<PlanId, RankedPlan>()
+        for (kind in kinds) {
+            // Эхо и дроп сохраняют собственную форму. Огибающим баса и фильтра нужны минимум два такта.
+            val lengths = if (adaptive && kind in overlapKinds) buildSet<Int?> {
+                add(shapeOf(kind, p.base).bars)
+                if (kind == BlendKind.SMOOTH) add(1)
+                addAll(listOf(2, 4, 8, 16))
+            } else setOf(null)
+            for (length in lengths) for (anchor in anchors) {
+                for (entry in entries) {
+                    val t = evaluate(p, kind, anchor, entry, length) ?: continue
+                    val late = length != null && kind == BlendKind.FILTER && t.inAtBar > 0
+                    // У позднего фильтра подготовка разной длины даёт одинаковое звучание. «+ 0» объединяет ±0.
+                    val id = PlanId(kind, (if (late) t.endAMs else t.outMs) + 0.0, t.inMs + 0.0, late)
+                    val rank = rankTiming?.invoke(t, entry)
+                    val choice = RankedPlan(if (rank?.reason == null) t else t.copy(timingReason = rank.reason), rank)
+                    val prior = choices[id]
+                    if (prior == null || (if (late) t.bars < prior.plan.bars else byRank.compare(choice, prior) < 0)) {
+                        choices[id] = choice
+                    }
+                }
+            }
+        }
+        val out = choices.values.sortedWith(byRank)
+        if (!adaptive || out.size <= TOP_PLANS) return out.take(TOP_PLANS).map { it.plan }
+
+        // В «Другом моменте» три лучших всегда на месте, затем по варианту каждой доступной длины.
+        val selected = sortedSetOf(0, 1, 2)
+        for (length in listOf(1, 2, 4, 8, 16)) {
+            val index = out.indexOfFirst { it.plan.bars == length && it.plan.inAtBar == 0 }
+            if (index >= 0) selected.add(index)
+        }
+        for (i in out.indices) {
+            if (selected.size >= TOP_PLANS) break
+            selected.add(i)
+        }
+        return selected.map { out[it].plan }
     }
 
     /** `reason` пуст — план ранжирован по выбранному моменту, но не попал ни в один из них. */
@@ -296,7 +325,7 @@ object BlendPlanner {
         }
     }
 
-    private data class PlanId(val kind: BlendKind, val outMs: Double, val inMs: Double)
+    private data class PlanId(val kind: BlendKind, val atMs: Double, val inMs: Double, val late: Boolean)
 
     /** Такты A, где он может замолкнуть: от `endMs − cut` до конца файла (или такт за концом музыки). */
     private fun anchorsOf(a: BlendAnalysis, cutMs: Double): List<Int> {
@@ -341,6 +370,14 @@ object BlendPlanner {
 
 /** Всё, что считается один раз на пару треков. */
 class BlendPair(val a: BlendAnalysis, val b: BlendAnalysis, val opts: PlanOpts) {
+    internal val voice = BlendArrangement.VoiceContext(
+        BlendArrangement.reliableSpans(opts.vocalsA, a.durationMs),
+        BlendArrangement.reliableSpans(opts.vocalsB, b.durationMs),
+    )
+    val lastWordEnd = voice.a.filter { it.role == BlendVocalTiming.Role.MAIN }.maxOfOrNull { it.endMs } ?: 0.0
+    val firstWord = voice.b.firstOrNull { it.role == BlendVocalTiming.Role.MAIN }?.startMs
+    // Затакт раньше первой сильной доли. Оставляем до слова минимум 250 мс, если они есть, без привязки к ритму.
+    val vocalPickup = opts.type == BlendType.AUTO && firstWord != null && firstWord - BlendPlanner.barTime(b, 0) < 250.0 * opts.rateB
     val tempoA: Double = a.bpm * opts.rateA
     val tempoB: Double = b.bpm * opts.rateB
     val beatRatio: Double = BlendPlanner.beatRatioOf(tempoB / tempoA)
@@ -352,6 +389,7 @@ class BlendPair(val a: BlendAnalysis, val b: BlendAnalysis, val opts: PlanOpts) 
     val keySync: CamelotMatch
     val keyFree: CamelotMatch
     val keyFixed: CamelotMatch
+    val hasLocalKeys = a.bars.localKey != null || b.bars.localKey != null
     val phrasesA: Map<Int, PhraseKind> = a.phrases.associate { it.bar to it.kind }
     val phrasesB: Map<Int, PhraseKind> = b.phrases.associate { it.bar to it.kind }
     val gainDb: Double
@@ -372,6 +410,15 @@ class BlendPair(val a: BlendAnalysis, val b: BlendAnalysis, val opts: PlanOpts) 
         val silent = a.loudness <= BlendPlanner.SILENT_LUFS || b.loudness <= BlendPlanner.SILENT_LUFS
         val maxGain = BlendPlanner.MAX_GAIN_DB
         gainDb = if (silent) 0.0 else BlendMath.round(BlendMath.clamp(a.loudness - b.loudness, -maxGain, maxGain), 1)
+    }
+
+    /** Сдвиг допустим только при согласии локальных и глобальных оценок на обеих деках. */
+    internal fun localMatch(keyA: Int?, keyB: Int?, sync: Boolean): CamelotMatch {
+        val rateB = if (sync) tempoA * beatRatio / b.bpm else opts.rateB
+        return BlendCamelot.keyMatch(
+            keyA, keyB, driftA = drift(opts.linkedA, opts.rateA), driftB = drift(opts.linkedB, rateB),
+            allowShift = opts.keyShift && a.key == keyA && b.key == keyB,
+        )
     }
 
     private fun drift(linked: Boolean, rate: Double): Double =

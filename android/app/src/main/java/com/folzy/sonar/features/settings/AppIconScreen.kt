@@ -51,8 +51,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 // Профиль → настройки → «Значок приложения» (iPhone: Интерфейс → Вид → `AppIconSettingsView.swift`, ПК: `AppIconPicker.svelte`):
-// отдельный экран, сетка образцов по три в ряд, нажатие меняет значок в лаунчере. Раздела «Вид» на Android пока нет, поэтому
-// строка в корне настроек. Что выбрано — помнит сам Android (состояние `activity-alias`), список — `core/appicon/AppIcon.kt`.
+// отдельный экран, сетка образцов по три в ряд, нажатие меняет значок в лаунчере. Строка в разделе «Вид».
+// Что выбрано — помнит сам Android (состояние `activity-alias`), список — `core/appicon/AppIcon.kt`.
 
 private const val COLUMNS = 3
 private val PreviewSide = 72.dp

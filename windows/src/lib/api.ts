@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import clipReleaseEnabled from './clips/release-enabled.json'
 import { isTauri } from './tauri'
-import { importScopeEpoch } from './import-scope'
+import { importScopeEpoch, libraryStamp } from './import-scope'
 import { settings } from './settings.svelte'
 import { t } from './i18n.svelte'
 import { serviceErrorText, type ErrorSubject } from './service-error'
@@ -13,6 +13,7 @@ import type { SmartRules } from './smart'
 import type { ServiceId, ServiceKey, ServiceCaps, ServicePrefixes } from './services'
 import type { Via } from './fallback'
 import type { ImportHead, ImportProgress, ImportResult } from './import'
+import type { QueueExtra } from '../player/queue'
 import type { SnapshotLoad } from '../player/snapshot'
 
 /** Короткий id сервиса (lib/services): параметр `src` поиска, корень префикса ref. */
@@ -62,6 +63,9 @@ export interface ShareTwins {
   urls: Record<string, string>
   sc_full: boolean
 }
+
+export type SetFile = { file: number; bytes: number; stamp: string; identity: string; direct: boolean; duration_ms: number }
+export type SetCandidate = { track: Track; analysis: { version: number; data: string } | null }
 
 export interface Track {
   ref: string
@@ -458,8 +462,7 @@ function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
 }
 
 /** Поколение берём до отправки. Rust сверяет его непосредственно при записи в медиатеку. */
-async function persistImport(command: 'import_playlist' | 'import_create', args: Record<string, unknown>) {
-  const scopeToken = settings.verifiedProfileStamp()
+async function persistImport(command: 'import_playlist' | 'import_create', args: Record<string, unknown>, scopeToken = settings.verifiedProfileStamp()) {
   try {
     if (!scopeToken) throw 'profile_unavailable'
     return await call<Playlist>(command, { ...args, scopeToken })
@@ -532,14 +535,23 @@ export const api = {
   /** «Вставить ключ»: поля по сервису (sc: client_id, oauth_token; ym: token; yt: cookie). Значения в ошибках не возвращаются. */
   connectServiceKey: (service: ServiceId | ServiceKey, fields: Record<string, string>) =>
     call<ServiceStatus>('connect_service_key', { service, fields }),
-  resolveLink: (url: string) => call<LinkItem>('resolve_link', { url }),
+  resolveLink: (url: string, scopeToken?: string) => call<LinkItem>('resolve_link', { url, scopeToken }),
   reportPending: () => call<CrashReport | null>('report_pending'),
   reportSend: (context: { style: string; queue: number }) => call<ReportSent>('report_send', { context }),
   /** «Отправить журнал» в «О приложении»: код `SN-XXXXX` от сервера (менять в обоих местах: iPhone — `AboutSection.swift`). */
   reportSendNow: () => call<string>('report_send_now'),
   reportDismiss: () => call<void>('report_dismiss'),
   logFrontend: (level: 'error' | 'warn' | 'info', message: string) => call<void>('log_frontend', { level, message }),
-  syncNow: () => call<{ pushed: number; pulled: number; plays: number }>('sync_now'),
+  syncStatus: () => call<{
+    state: 'ready' | 'other_owner' | 'unavailable'
+    lastSuccessMs: number | null
+    library: number
+    plays: number
+    images: number
+    session: string
+  }>('sync_status'),
+  syncNow: (only?: 'library' | 'plays' | 'images', session?: string) =>
+    call<{ pushed: number; pulled: number; plays: number; remaining?: number; more?: boolean; unconfirmed?: number }>('sync_now', { only, session }),
   connectSoundcloud: (clientId: string, oauthToken: string | null) =>
     call<ServiceStatus>('connect_soundcloud', { clientId, oauthToken }),
   connectYandex: (token: string) => call<ServiceStatus>('connect_yandex', { token }),
@@ -557,7 +569,7 @@ export const api = {
   disconnectService: (service: Service) => call<void>('disconnect_service', { service }),
 
   searchPage: (q: string, src: PagedSource, kind: SearchKind, cursor: number) => call<SearchPage>('search_page', { q, src, kind, cursor }),
-  search: (q: string, src: Source, limit = 30) => call<Track[]>('search', { q, src, limit }),
+  search: (q: string, src: Source, limit = 30, scopeToken?: string) => call<Track[]>('search', { q, src, limit, scopeToken }),
   /** `track` — трек из интерфейса: по нему ищется замена, если свой сервис его не отдаёт. */
   streamUrl: (trackRef: string, track?: Track) => call<StreamUrl>('stream_url', { trackRef, track: track ?? null }),
   /** Свой поток открылся, но не играет — тот же трек из резервного сервиса (или ошибка). */
@@ -591,23 +603,24 @@ export const api = {
   saveImage: (name: string, title: string, pngBase64: string) =>
     call<string | null>('save_image', { name, title, pngBase64 }),
   /** `durationMs` — длительность, которую знает плеер: уходит в «сейчас играет», если в кэше трека 0. */
-  savePlayerState: (state: PlayerState, durationMs?: number) =>
-    call<void>('save_player_state', { state, durationMs: durationMs && durationMs > 0 ? Math.round(durationMs) : null }),
+  savePlayerState: (state: PlayerState, durationMs: number, account: string, scopeToken: string, extra?: QueueExtra) =>
+    call<void>('save_player_state', { state, account, scopeToken, extra, durationMs: durationMs && durationMs > 0 ? Math.round(durationMs) : null }),
   /** Обложка и длительность по ref (`sc:` / `ym:`), найденное — сразу в кэш (commands.rs `fill_tracks`).
    *  `failed` — не спросились (сеть, ключи), их можно спросить снова. */
   fillTracks: (refs: string[]) => call<{ tracks: Track[]; failed: string[] }>('fill_tracks', { refs }),
-  loadPlayerState: () => call<{ state: PlayerState; tracks: Track[] } | null>('load_player_state'),
+  loadPlayerState: (account: string, scopeToken: string | undefined) =>
+    call<{ state: PlayerState; tracks: Track[]; extra?: QueueExtra | null } | null>('load_player_state', { account, scopeToken }),
   /** Локальный снимок очереди для восстановления после аварии (player/snapshot.ts, Rust `player_snapshot_*`).
    *  `false` — запоздалая запись (номер не больше сохранённого), ничего не записано. */
-  playerSnapshotSave: (account: string, seq: number, body: string) =>
-    call<boolean>('player_snapshot_save', { account, seq, body }),
+  playerSnapshotSave: (account: string, seq: number, body: string, scopeToken: string) =>
+    call<boolean>('player_snapshot_save', { account, seq, body, scopeToken }),
   /** Ячейки с битой контрольной суммой — null; `attempts` — счётчик до увеличения (команда сама +1). */
-  playerSnapshotLoad: (account: string) => call<SnapshotLoad | null>('player_snapshot_load', { account }),
+  playerSnapshotLoad: (account: string, scopeToken: string) => call<SnapshotLoad | null>('player_snapshot_load', { account, scopeToken }),
   /** Восстановление дошло до конца — счётчик попыток в 0. */
-  playerSnapshotRestored: (account: string) => call<void>('player_snapshot_restored', { account }),
-  playerSnapshotClear: (account?: string) => call<void>('player_snapshot_clear', { account: account ?? null }),
-  recordPlay: (play: { ref: string; artist: string; context: string | null; played_at: number; listened_ms: number }) =>
-    call<void>('record_play', { play }),
+  playerSnapshotRestored: (account: string, scopeToken: string) => call<void>('player_snapshot_restored', { account, scopeToken }),
+  playerSnapshotClear: (account: string, scopeToken: string) => call<void>('player_snapshot_clear', { account, scopeToken }),
+  recordPlay: (play: { ref: string; artist: string; context: string | null; played_at: number; listened_ms: number }, account: string, scopeToken: string) =>
+    call<void>('record_play', { play, account, scopeToken }),
 
   searchMore: (q: string, src: Source, limit = 12) => call<SearchMore>('search_more', { q, src, limit }),
   artistPage: (artistRef: string) => call<{ artist: Artist; top: Track[]; albums: Album[] }>('artist_page', { artistRef }),
@@ -622,15 +635,17 @@ export const api = {
   artistSimilar: (artistRef: string) => call<Artist[]>('artist_similar', { artistRef }),
   albumPage: (albumRef: string) => call<{ album: Album; tracks: Track[] }>('album_page', { albumRef }),
   servicePlaylists: (service: Service) => call<ServicePlaylist[]>('service_playlists', { service }),
-  servicePlaylist: (plRef: string) => call<{ playlist: ServicePlaylist; tracks: Track[] }>('service_playlist', { plRef }),
+  servicePlaylist: (plRef: string, scopeToken: string) => call<{ playlist: ServicePlaylist; tracks: Track[] }>('service_playlist', { plRef, scopeToken }),
   importPlaylist: (plRef: string, name?: string) => persistImport('import_playlist', { plRef, name }),
   /** Импорт по ссылке (этап 5): прочитать источник и подобрать пары; шаги — `onImportProgress`. */
-  importLink: (link: string, job: string) => call<ImportResult>('import_link', { link, job }),
+  importLink: (link: string, job: string, scopeToken: string) => call<ImportResult>('import_link', { link, job, scopeToken }),
+  importRetry: (job: string, scopeToken: string, rows: [number, Track][]) =>
+    call<ImportResult['steps']>('import_retry', { job, scopeToken, rows }),
   importCancel: (job: string) => call<void>('import_cancel', { job }),
   /** Сохранить найденное смешанным плейлистом; тот же `source` второй раз дописывает прежний. */
-  importCreate: async (name: string, source: string, tracks: Track[]) => {
+  importCreate: async (name: string, source: string, tracks: Track[], scopeToken?: string) => {
     const epoch = importScopeEpoch()
-    const p = await persistImport('import_create', { name, source, tracks })
+    const p = await persistImport('import_create', { name, source, tracks }, scopeToken)
     if (epoch === importScopeEpoch()) playlistEdited(p.id)
     return p
   },
@@ -656,7 +671,7 @@ export const api = {
   likedCatalog: <T>(kind: 'album' | 'artist') => call<T[]>('liked_catalog', { kind }),
   playlists: () => call<Playlist[]>('playlists'),
   playlist: (id: string) => call<Playlist>('playlist', { id }),
-  createPlaylist: (name: string, tracks?: Track[]) => call<Playlist>('create_playlist', { name, tracks }),
+  createPlaylist: (name: string, tracks?: Track[], scopeToken?: string) => call<Playlist>('create_playlist', { name, tracks, scopeToken }),
   updatePlaylist: (id: string, patch: { name?: string; hidden?: boolean }) =>
     call<void>('update_playlist', { id, ...patch }).then((r) => (patch.name !== undefined && playlistEdited(id), r)),
   deletePlaylist: (id: string) => call<void>('delete_playlist', { id }).then((r) => (playlistEdited(id, true), r)),
@@ -709,7 +724,7 @@ export const api = {
   trackSoundRefs: () => call<string[]>('track_sound_refs'),
   trackSources: (trackRef: string, track?: Track) => call<TrackSources>('track_sources', { trackRef, track: track ?? null }),
   /** Версии чужих треков в приоритетном сервисе поиска: ref исходного → трек сервиса (офлайн и закреплённые — пусто). */
-  preferredTwins: (tracks: Track[], service: ServiceId) => call<Record<string, Track>>('preferred_twins', { tracks, service }),
+  preferredTwins: (tracks: Track[], service: ServiceId, scopeToken?: string) => call<Record<string, Track>>('preferred_twins', { tracks, service, scopeToken }),
   setTrackSource: (trackRef: string, service: ServiceId | null) => call<void>('set_track_source', { trackRef, service }),
   /** Свои теги настроения трека (`lib/track-moods.ts`); запись возвращает нормализованный список. */
   trackMoods: (trackRef: string) => call<string[]>('track_moods', { trackRef }),
@@ -738,18 +753,18 @@ export const api = {
     /** Сессия волны — выданные треки пишутся в журнал `wave_events` под этим id. */
     session_id?: string
   }) =>
-    call<Track[]>('wave_portion', { req }),
+    call<Track[]>('wave_portion', { req, scopeToken: libraryStamp() }),
   /** `end` — исход трека волны для журнала: `sessionId` и `reward` (`reward.ts`), `playedMs` — прослушано. */
   waveFeedback: (
     event: 'dislike' | 'undislike' | 'skip' | 'end',
     track: Track,
     playedMs?: number,
     extra?: { sessionId?: string; reward?: number },
-  ) => call<void>('wave_feedback', { event, track, playedMs, sessionId: extra?.sessionId, reward: extra?.reward }),
+  ) => call<void>('wave_feedback', { event, track, playedMs, scopeToken: libraryStamp(), sessionId: extra?.sessionId, reward: extra?.reward }),
   /** Сводка по журналу волны за `days` дней: по режимам и по источникам кандидатов. Экрана пока нет. */
   waveStats: (days = 30) => call<WaveStats>('wave_stats', { days }),
   dislikedRefs: () => call<string[]>('disliked_refs'),
-  similarTracks: (trackRef: string, limit = 20) => call<Track[]>('similar_tracks', { trackRef, limit }),
+  similarTracks: (trackRef: string, limit = 20) => call<Track[]>('similar_tracks', { trackRef, limit, scopeToken: libraryStamp() }),
   cachedTracks: (refs: string[]) => call<Track[]>('cached_tracks', { refs }),
   recentTracks: (limit = 20) => call<Track[]>('recent_tracks', { limit }),
   homeReleases: (days: string[]) => call<Album[]>('home_releases', { days }),
@@ -770,7 +785,8 @@ export const api = {
   storageUsage: () => call<StorageUsage>('storage_usage'),
   clearStorage: (kind: 'covers' | 'tracks' | 'lyrics' | 'track_prefs' | 'blend' | 'all') => call<void>('clear_storage', { kind }),
   /** Сведение (`blend.rs`): файл трека для анализа, сохранённые анализы, оценки переходов. */
-  blendSource: (trackRef: string) => call<BlendSource>('blend_source', { trackRef }),
+  blendSource: (trackRef: string, ticket?: string) => call<BlendSource>('blend_source', { trackRef, ticket }),
+  blendCancel: (ticket: string) => call<void>('blend_cancel', { ticket }),
   blendRelease: (trackRef: string) => call<void>('blend_release', { trackRef }),
   /** Коррекция наушников AutoEq (сервер, без входа; PACK_2 §2): поиск модели и её фильтры. */
   eqHeadphones: (query: string) => call<{ items: import('../player/headphones').HeadphoneHit[] }>('eq_headphones', { query }),
@@ -780,10 +796,10 @@ export const api = {
   blendRate: (from: string, to: string, kind: string, score: 1 | -1) => call<void>('blend_rate', { from, to, kind, score }),
   /** Перевес оценок по видам перехода с `sinceMs`: −1…1. */
   blendBalance: (sinceMs: number) => call<Record<string, number>>('blend_balance', { sinceMs }),
-  addSearchHistory: (entry: import('./search-history.svelte').SearchEntry) => call<void>('add_search_history', { entry }),
-  searchHistory: (limit = 20) => call<import('./search-history.svelte').SearchEntry[]>('search_history', { limit }),
+  addSearchHistory: (entry: import('./search-history.svelte').SearchEntry, scopeToken?: string) => call<void>('add_search_history', { entry, scopeToken }),
+  searchHistory: (limit = 20, scopeToken?: string) => call<import('./search-history.svelte').SearchEntry[]>('search_history', { limit, scopeToken }),
   searchHistoryCount: () => call<number>('search_history_count'),
-  clearSearchHistory: () => call<void>('clear_search_history'),
+  clearSearchHistory: (scopeToken?: string) => call<void>('clear_search_history', { scopeToken }),
   /** Кэш треков на диске (Хранилище): включить и лимит, МБ (track_cache.rs). */
   setTrackCache: (on: boolean, limitMb: number, admissionMb: number | null) => call<void>('set_track_cache', { on, limitMb, admissionMb }),
   openUrl: (url: string) => call<void>('open_url', { url }),
@@ -807,6 +823,10 @@ export const api = {
   /** Офлайн-режим (`docs/OFFLINE.md`): включён ли, что играет без сети, треки из кэша для офлайн-списков. */
   offlineState: () => call<boolean>('offline_state'),
   offlineRefs: () => call<string[]>('offline_refs'),
+  offlineSetFiles: (refs: string[], scopeToken: string) =>
+    call<(SetFile | null)[]>('offline_set_files', { refs, scopeToken }),
+  offlineSetCandidates: (durationMs: number, excluded: string[], offset: number, scopeToken: string) =>
+    call<{ rows: SetCandidate[]; next: number | null }>('offline_set_candidates', { durationMs, excluded, offset, scopeToken }),
   offlineTracks: () => call<Track[]>('offline_tracks'),
   /** Сколько запросов в сеть отрезано с включения офлайн-режима (`offline.rs` `blocked`). */
   offlineBlocked: () => call<number>('offline_blocked'),
@@ -825,7 +845,7 @@ export const api = {
   downloadsReveal: () => call<void>('downloads_reveal'),
   diskFree: () => call<number | null>('disk_free'),
 
-  mediaUpdate: (info: MediaInfo) => (isTauri ? invoke<void>('media_update', { info }) : Promise.resolve()),
+  mediaUpdate: (info: MediaInfo, hideActivity = false) => (isTauri ? invoke<void>('media_update', { info, hideActivity }) : Promise.resolve()),
 }
 
 /** Что Sonar знает о треке для «Sonar Mix офлайн»: прослушивания, последний раз (мс), пропуски, теги. */

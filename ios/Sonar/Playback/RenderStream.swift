@@ -19,7 +19,14 @@ final class RenderStream: @unchecked Sendable {
     private var cursor: Double
     private var rate: Double = 1
     private var destination: Double = 1
+    // Две секунды на выходных часах 48 кГц. Наклон выражен на всю длительность кривой.
+    private static let rampFrames = 96_000
     private var remaining = 0
+    private var rampOrigin = 0.0
+    private var rampRate = 1.0
+    private var tangent = 0.0
+    private var rampTangent = 0.0
+    private var inheritedRate = false
     private var hop = 0
     private var grain = 0
     private var previous = 0
@@ -118,14 +125,81 @@ final class RenderStream: @unchecked Sendable {
         return best
     }
 
+    /// До установки кольца публикуем для интерфейса последнюю фактическую скорость.
+    /// Между двумя перемотками на паузе декодер ещё не сдвинулся от origin.
+    @MainActor
+    func inheritRate(beforeInstall old: RenderStream) {
+        guard old.inheritedRate || old.position.load(ordering: .acquiring) > Double(old.origin) else { return }
+        let actual = old.actualRate.load(ordering: .acquiring)
+        guard (0.25...4).contains(actual) else { return }
+        inheritedRate = true
+        rate = actual
+        destination = actual
+        actualRate.store(actual, ordering: .releasing)
+    }
+
+    /// Состояние огибающей переносится только на потоке микшера, в том же голосе.
+    /// Позиция и буферы WSOLA остаются у своего декодера.
+    struct RatePath {
+        fileprivate let rate, destination, rampRate, tangent, rampTangent, distance: Double
+        fileprivate let remaining: Int
+    }
+
+    var ratePath: RatePath {
+        RatePath(rate: rate, destination: destination, rampRate: rampRate, tangent: tangent,
+                 rampTangent: rampTangent, distance: cursor - rampOrigin, remaining: remaining)
+    }
+
+    func continueRate(_ path: RatePath?) -> Bool {
+        guard inheritedRate, cursor == Double(origin), let path else { return false }
+        rate = path.rate
+        destination = path.destination
+        remaining = path.remaining
+        rampRate = path.rampRate
+        tangent = path.tangent
+        rampTangent = path.rampTangent
+        // Новый отсчёт позиции — от места перемотки, ход возврата остаётся прежним.
+        rampOrigin = cursor - path.distance
+        return true
+    }
+
+    /// Кубическая кривая Эрмита. При смене цели продолжаем из реальной точки
+    /// и с тем же наклоном. В конце производная равна нулю. Позиция берётся
+    /// из точного интеграла, без накопления ошибки между блоками разной длины.
+    @inline(__always)
+    private func advance() {
+        guard remaining > 0 else {
+            cursor = min(Double(end), cursor + rate)
+            return
+        }
+        remaining -= 1
+        let elapsed = Double(Self.rampFrames - remaining)
+        let x = elapsed / Double(Self.rampFrames)
+        let delta = destination - rampRate
+        let a = 3 * delta - 2 * rampTangent
+        let b = rampTangent - 2 * delta
+        let average = rampRate + x * (rampTangent / 2 + x * (a / 3 + x * b / 4))
+        cursor = min(Double(end), rampOrigin + elapsed * average)
+        rate = remaining == 0 ? destination : rampRate + x * (rampTangent + x * (a + x * b))
+        tangent = remaining == 0 ? 0 : rampTangent + x * (2 * a + 3 * x * b)
+    }
+
     /// Только render thread. Фаза и ramp останавливаются вместе с потоком.
     func render(_ left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>,
                 count: Int, target: Double, preserve: Bool) -> Int {
         let limit = tail.load(ordering: .acquiring)
         if target != destination {
             destination = target
-            remaining = cursor == Double(origin) ? 0 : 96_000
-            if remaining == 0 { rate = target }
+            if cursor == Double(origin), !inheritedRate {
+                rate = target
+                remaining = 0
+            } else {
+                rampOrigin = cursor
+                rampRate = rate
+                // Вторая контрольная точка Безье остаётся в допустимом диапазоне скоростей.
+                rampTangent = min(3 * (4 - rate), max(3 * (0.25 - rate), tangent))
+                remaining = Self.rampFrames
+            }
         }
         var n = 0
         while n < count, cursor < Double(end) {
@@ -159,10 +233,7 @@ final class RenderStream: @unchecked Sendable {
             }
             left[n] = value.x
             right[n] = value.y
-            let next = remaining == 0 ? destination : rate + (destination - rate) / Double(remaining)
-            if remaining > 0 { remaining -= 1 }
-            cursor = min(Double(end), cursor + (rate + next) * 0.5)
-            rate = next
+            advance()
             n += 1
         }
         head.store(max(origin, Int(cursor) - 4096), ordering: .releasing)

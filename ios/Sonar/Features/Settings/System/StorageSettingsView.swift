@@ -12,26 +12,10 @@ struct StorageUsage: Equatable, Sendable {
     /// Кэш прослушанных треков (`TrackCache`) — отдельно от «Скачанных».
     var trackCache = 0
     var trackCacheBytes: Int64 = 0
+    var temporaryBytes: Int64 = 0
+    var blendBytes: Int64 = 0
 
-    var total: Int64 { downloadsBytes + coversBytes + lyricsBytes + historyBytes + trackCacheBytes }
-
-    /// Файлы в папке: сколько и сколько весят.
-    static func folder(_ url: URL) -> (count: Int, bytes: Int64) {
-        guard let items = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]) else { return (0, 0) }
-        var count = 0
-        var bytes: Int64 = 0
-        for case let file as URL in items {
-            let values = try? file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
-            guard values?.isRegularFile == true else { continue }
-            count += 1
-            bytes += Int64(values?.fileSize ?? 0)
-        }
-        return (count, bytes)
-    }
-
-    static func file(_ url: URL) -> Int64 {
-        ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? 0
-    }
+    var total: Int64 { downloadsBytes + coversBytes + lyricsBytes + historyBytes + trackCacheBytes + temporaryBytes + blendBytes }
 
     /// Потолок кэша обложек на диске (`storage.covers_limit_mb`) — AsyncImage берёт обложки через
     /// `URLCache.shared`. Звать при запуске и при смене настройки.
@@ -67,18 +51,14 @@ struct StorageSettingsView: View {
     @State private var log = PlayLog.shared
     @State private var usage: StorageUsage?
     @State private var confirm: Danger?
+    @State private var historyConfirmation: ListeningSession?
+    @State private var cachePreview: TrackCache.Cleanup?
+    @State private var checkingCache = false
     @State private var likedBatch: DownloadPlan.Batch?
-    @State private var packing = false
-    @AppStorage("search.history") private var searchHistory = ""
+    @State private var packing: Task<Void, Never>?
+    @State private var trip: TravelRequest?
 
     private var lyricsDirectory: URL { LyricsCache().directory }
-    private var historyFiles: [URL] {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        return [base.appendingPathComponent("Sonar/history.json"), base.appendingPathComponent("Sonar/plays.json")]
-    }
-
-    private var searchCount: Int { searchHistory.split(separator: "\n").count }
 
     private var coverLimit: Binding<Int> {
         Binding(get: {
@@ -146,6 +126,9 @@ struct StorageSettingsView: View {
     }
 
     var body: some View {
+        let owner = RemoteLibraryScope.ownerKey
+        let session = ListeningSession.current
+        let searchCount = SearchHistory.shared.items(owner: owner).count
         SystemScreen(title: t("Хранилище")) {
             summary
                 .cascade(0)
@@ -203,10 +186,17 @@ struct StorageSettingsView: View {
             SystemSection(title: t("Очистка кеша")) {
                 cacheRow(icon: .storage, title: t("Кеширование треков"),
                          detail: "\(usage?.trackCache ?? 0) \(tn(usage?.trackCache ?? 0, "трек", "трека", "треков")), \(bytesText(usage?.trackCacheBytes ?? 0))",
-                         tint: Self.trackCacheTint, enabled: (usage?.trackCache ?? 0) > 0) {
+                         tint: Self.trackCacheTint, enabled: !checkingCache && (usage?.trackCache ?? 0) > 0) {
+                    checkingCache = true
                     Task {
-                        await TrackCache.shared.clear()
-                        done(t("Кэш треков очищен"))
+                        defer { checkingCache = false }
+                        let preview = await TrackCache.shared.preview()
+                        guard preview.bytes > 0 else {
+                            router.say(t("Все файлы сейчас используются"))
+                            await refresh()
+                            return
+                        }
+                        cachePreview = preview
                     }
                 }
                 RowDivider()
@@ -237,18 +227,36 @@ struct StorageSettingsView: View {
                 SystemButtonRow(icon: .history, title: t("История прослушиваний"),
                                 subtitle: "\(log.rows.count) \(tn(log.rows.count, "запись", "записи", "записей")) · \(t("Недавнее, статистика и вкус волны"))",
                                 value: bytesText(usage?.historyBytes ?? 0), tint: nil,
-                                enabled: !log.rows.isEmpty || !PlayHistory.shared.recent.isEmpty) { confirm = .history }
+                                enabled: !log.rows.isEmpty || !PlayHistory.shared.recent.isEmpty) {
+                    guard session == .current else { return }
+                    historyConfirmation = session
+                    confirm = .history
+                }
                 RowDivider()
                 SystemButtonRow(icon: .search, title: t("История поиска"),
                                 subtitle: "\(searchCount) \(tn(searchCount, "запись", "записи", "записей"))",
                                 value: searchCount > 0 ? t("Очистить") : nil, enabled: searchCount > 0) {
-                    searchHistory = ""
+                    guard RemoteLibraryScope.ownerKey == owner else { return }
+                    SearchHistory.shared.clear(owner: owner)
                     done(t("История поиска очищена"))
                 }
             }
             .cascade(3)
         }
-        .task { await refresh() }
+        .task(id: session) {
+            usage = nil
+            if confirm == .history { confirm = nil }
+            historyConfirmation = nil
+            await refresh()
+        }
+        .onDisappear { packing?.cancel() }
+        .sheet(item: $trip) { request in
+            TravelPlaylistSheet(request: request)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(30)
+                .presentationBackground(Theme.background)
+        }
         .confirmationDialog(confirm == .downloads ? t("Удалить все скачанные треки? Их можно будет скачать снова.")
                                 : t("Очистить историю прослушиваний? Пропадут Недавнее, статистика и то, что волна узнала о твоём вкусе."),
                             isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
@@ -259,11 +267,27 @@ struct StorageSettingsView: View {
                     downloads.removeAll()
                     done(t("Скачанные удалены"))
                 case .history:
+                    guard historyConfirmation == ListeningSession.current else { return }
                     PlayHistory.shared.clear()
                     done(t("История очищена"))
                 }
             }
             Button(t("Отмена"), role: .cancel) {}
+        }
+        .alert(t("Кеширование треков"),
+               isPresented: Binding(get: { cachePreview != nil }, set: { if !$0 { cachePreview = nil } }),
+               presenting: cachePreview) { plan in
+            Button(t("Очистить"), role: .destructive) {
+                checkingCache = true
+                Task {
+                    defer { checkingCache = false }
+                    let removed = await TrackCache.shared.clear(plan)
+                    done(t("Освобождено {size}", ["size": bytesText(removed)]))
+                }
+            }
+            Button(t("Отмена"), role: .cancel) {}
+        } message: { plan in
+            Text(t("Освободится до {size}", ["size": bytesText(plan.bytes)]))
         }
         .alert(t("Скачивать Любимые?"), isPresented: Binding(get: { likedBatch != nil }, set: { if !$0 { likedBatch = nil } }),
                presenting: likedBatch) { _ in
@@ -286,11 +310,14 @@ struct StorageSettingsView: View {
         let parts: [(String, Int64, Color)] = [
             (t("Скачанные"), u.downloadsBytes, Self.downloadsTint),
             (t("Кеширование треков"), u.trackCacheBytes, Self.trackCacheTint),
+            (t("Временный кэш"), u.temporaryBytes, Theme.textSecondary),
+            (t("Сведение"), u.blendBytes, Theme.tint),
             (t("Обложки"), u.coversBytes, Self.coversTint),
             (t("Тексты"), u.lyricsBytes, Self.lyricsTint),
             (t("История"), u.historyBytes, Self.historyTint),
         ]
         let total = max(1, u.total)
+        let occupied = parts.filter { $0.1 > 0 }
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(bytesText(u.total))
@@ -302,13 +329,13 @@ struct StorageSettingsView: View {
                     .foregroundStyle(Theme.textSecondary)
             }
             GeometryReader { proxy in
+                let width = max(0, proxy.size.width - 3 * CGFloat(max(0, occupied.count - 1)))
                 HStack(spacing: 3) {
-                    ForEach(parts, id: \.0) { part in
+                    ForEach(occupied, id: \.0) { part in
                         Capsule()
                             .fill(part.2)
-                            .frame(width: part.1 > 0 ? max(6, (proxy.size.width - 9) * CGFloat(part.1) / CGFloat(total)) : 0)
+                            .frame(width: width * CGFloat(part.1) / CGFloat(total))
                     }
-                    Spacer(minLength: 0)
                 }
             }
             .frame(height: 12)
@@ -363,13 +390,13 @@ struct StorageSettingsView: View {
                 .padding(.bottom, -12)
             HStack(spacing: 8) {
                 ForEach(TravelSet.hours, id: \.self) { hours in
-                    let enabled = !packing && !OfflineFlag.isOn
+                    let enabled = packing == nil && !OfflineMode.shared.isOn
                     Button { pack(hours) } label: {
                         Text(t("{n} ч", ["n": String(hours)]))
                             .sonarFont(.small, weight: .semibold)
                             .foregroundStyle(enabled ? Theme.text : Theme.textTertiary)
                             .frame(maxWidth: .infinity)
-                            .frame(height: 34)
+                            .frame(minHeight: 44)
                             .background(Theme.raised.opacity(0.8), in: Capsule())
                     }
                     .buttonStyle(PressableStyle(scale: 0.94))
@@ -377,35 +404,38 @@ struct StorageSettingsView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 12)
+            SystemButtonRow(icon: .music, title: t("Выбрать плейлисты"),
+                            subtitle: t("Оценка загрузки"), enabled: packing == nil, chevron: true) {
+                guard let owner = RemoteLibraryScope.capture(soundCloud: true) else { return }
+                trip = TravelRequest(owner: owner, mix: nil)
+            }
         }
     }
 
     private func pack(_ hours: Int) {
-        packing = true
-        Task {
-            defer { packing = false }
-            let wave = await travelWave(TravelSet.waveWanted(hours))
+        guard packing == nil, !OfflineFlag.isOn, let owner = RemoteLibraryScope.capture(soundCloud: true) else { return }
+        packing = Task {
+            defer { packing = nil }
+            let wave = await travelWave(TravelSet.waveWanted(hours), owner: owner)
+            guard !Task.isCancelled, owner.isCurrent(), !OfflineFlag.isOn else { return }
             let liked = LibraryStore.shared.liked
             guard !wave.isEmpty || !liked.isEmpty else {
                 return router.say(t("Собрать нечего: Sonar Mix не ответил, Любимых нет"))
             }
-            let have = Set(downloads.downloaded.map(\.ref))
+            let have = Set(downloads.downloaded.map(\.ref)).union(downloads.progress.keys)
             let list = TravelSet.pick(wave: wave, liked: liked, hours: Double(hours), have: have)
             guard !list.isEmpty else { return router.say(t("Всё подходящее уже скачано")) }
-            for track in list { downloads.download(track) }
-            Haptics.success()
-            router.say(t("Качаю {n}, примерно {h} ч музыки",
-                         ["n": tracksCount(list.count), "h": TravelSet.hoursText(TravelSet.hoursOf(list))]))
+            trip = TravelRequest(owner: owner, mix: list)
         }
     }
 
     /// Порции отдельной волны (плеер не трогаем), пока не наберётся `wanted` или волна не иссякнет.
-    private func travelWave(_ wanted: Int) async -> [Track] {
+    private func travelWave(_ wanted: Int, owner: RemoteLibraryScope) async -> [Track] {
         let wave = MyWave(source: MusicCore.shared, library: .shared, history: .shared, log: nil) // подбор впрок — не выдача, в журнал волны не пишем
         let mode = WaveMode.stored(settings.string("wave.mode"))
         guard var out = try? await wave.start(seed: nil, mode: mode) else { return [] }
-        while out.count < wanted, let more = try? await wave.more(), !more.isEmpty {
+        while out.count < wanted, !Task.isCancelled, !OfflineFlag.isOn, owner.isCurrent(),
+              let more = try? await wave.more(), !more.isEmpty {
             out += more
         }
         return out
@@ -423,23 +453,30 @@ struct StorageSettingsView: View {
 
     private func refresh() async {
         let lyricsDir = lyricsDirectory
-        let files = historyFiles
+        let session = ListeningSession.current
+        let files = session.owner.historyFiles
         let downloadsDir = downloads.directory
         let downloadCount = downloads.downloaded.count
-        let cached = await TrackCache.shared.usage()
+        let cacheDir = TrackCache.shared.directory
         let measured = await Task.detached(priority: .utility) { () -> StorageUsage in
             var u = StorageUsage()
-            let d = StorageUsage.folder(downloadsDir)
-            u.downloadsBytes = d.bytes
+            var map = StorageFileMap()
+            u.downloadsBytes = map.folder(downloadsDir).bytes
             u.downloads = downloadCount
+            u.temporaryBytes = map.folder(WaveCache.storageDirectory).bytes
+            u.temporaryBytes += map.folder(RecentCache.storageDirectory).bytes
+            u.blendBytes = map.folder(BlendStitchCache.shared.directory).bytes
+            u.blendBytes += map.folder(BlendAnalysisFiles.directory).bytes
+            let cached = map.folder(cacheDir)
             u.trackCache = cached.count
             u.trackCacheBytes = cached.bytes
-            let l = StorageUsage.folder(lyricsDir)
+            let l = map.folder(lyricsDir)
             u.lyrics = l.count
             u.lyricsBytes = l.bytes
-            u.historyBytes = files.reduce(0) { $0 + StorageUsage.file($1) }
+            for file in files { u.historyBytes += map.file(file) }
             return u
         }.value
+        guard !Task.isCancelled, session == .current else { return }
         var next = measured
         next.coversBytes = Int64(URLCache.shared.currentDiskUsage)
         withAnimation(Motion.spring) { usage = next }

@@ -12,10 +12,12 @@ final class SetBuilderTests: XCTestCase {
         }
         let input: [SetInput]
         let expected: [String: Expected]
+        let chain: [String: Expected]
     }
 
     private func fixture() throws -> Fixture {
-        let url = URL(fileURLWithPath: #filePath)
+        let url = Bundle(for: Self.self).url(forResource: "set-builder.fixture", withExtension: "json")
+            ?? URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("windows/src/player/blend/set-builder.fixture.json")
         try XCTSkipUnless(FileManager.default.fileExists(atPath: url.path), "нет общего примера рядом с тестами")
@@ -59,10 +61,26 @@ final class SetBuilderTests: XCTestCase {
     func testFixtureSameOrderAsPC() throws {
         let f = try fixture()
         for curve in SetCurve.allCases {
+            let previous = SetBuilder.build(f.input, curve: curve, ranking: .twoStep)
+            let old = try XCTUnwrap(f.expected[curve.rawValue], curve.rawValue)
+            XCTAssertEqual(previous.rows.map(\.ref), old.order, curve.rawValue)
+            XCTAssertEqual(previous.jumps, old.jumps, curve.rawValue)
             let r = SetBuilder.build(f.input, curve: curve)
-            let want = try XCTUnwrap(f.expected[curve.rawValue], curve.rawValue)
+            let want = try XCTUnwrap(f.chain[curve.rawValue], curve.rawValue)
             XCTAssertEqual(r.rows.map(\.ref), want.order, curve.rawValue)
             XCTAssertEqual(r.jumps, want.jumps, curve.rawValue)
+            XCTAssertLessThanOrEqual(r.jumps, previous.jumps)
+            XCTAssertEqual(r.rows.first, previous.rows.first)
+        }
+    }
+
+    func testEqualCostsDoNotMoveTracksOrUnknownTail() {
+        let tracks = (0..<96).map { tr("sc:\($0)", 128, 0, -10) }
+        let input = [none("x"), tracks[0]] + tracks + [none("y"), none("x")]
+        for mode in [SetBuilder.Ranking.greedy, .twoStep, .chain] {
+            let r = SetBuilder.build(input, curve: .wave, ranking: mode)
+            XCTAssertEqual(r.rows.map(\.ref), tracks.map(\.ref) + ["x", "y"])
+            XCTAssertEqual(r.jumps, 0)
         }
     }
 

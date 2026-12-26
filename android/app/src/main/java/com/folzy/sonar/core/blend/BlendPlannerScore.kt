@@ -2,6 +2,7 @@ package com.folzy.sonar.core.blend
 
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.log2
 import kotlin.math.max
 import kotlin.math.min
 
@@ -97,35 +98,54 @@ fun BlendPlanner.kindFit(kind: BlendKind, f: BlendFacts): Double {
 
 class KeyTerm(val term: Double, val match: CamelotMatch)
 
-fun BlendPlanner.keyFor(p: BlendPair, kind: BlendKind, sync: Boolean): KeyTerm {
+fun BlendPlanner.keyFor(p: BlendPair, kind: BlendKind, sync: Boolean, out: Int, entry: Int, bars: Int): KeyTerm {
     if (kind !in overlapKinds) {
         // наложения нет или оно — хвост эха: тон не сдвигаем, а несовместимость почти не слышна
         return KeyTerm(max(0.5, p.keyFixed.score), p.keyFixed.copy(shift = 0.0))
     }
-    val match = if (sync) p.keySync else p.keyFree
+    val match = if (p.hasLocalKeys) {
+        val ratio = if (sync) p.beatRatio else p.tempoB / p.tempoA
+        val barsB = max(1, ceil(bars * ratio).toInt())
+        val keyA = BlendLocalKey.overlapKey(p.a.bars, out, bars)
+        val keyB = BlendLocalKey.overlapKey(p.b.bars, entry, barsB)
+        p.localMatch(keyA, keyB, sync)
+    } else if (sync) p.keySync else p.keyFree
     return KeyTerm(match.score, match)
 }
 
-fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int): TransitionPlan? {
+fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int, length: Int? = null): TransitionPlan? {
     val a = p.a
     val b = p.b
-    val shape = shapeOf(kind, p.base)
+    var shape = if (length == null) shapeOf(kind, p.base) else PlanShape(length, length, 0)
     val outBar = anchor - shape.lead
     val outMs = barTime(a, outBar)
     if (outBar < 0 || outMs < a.startMs) return null
     // где A замолкает на самом деле: у «Эха» сухой A ещё гаснет полтакта после «раз»
     val silentMs = barTime(a, anchor) + (if (kind == BlendKind.ECHO) ECHO_DRY_FADE_BARS * barMs(a) else 0.0)
     if (silentMs > a.durationMs - END_SAFE_MS) return null
-    val sync = if (kind == BlendKind.ECHO) false else p.syncOk
+    if (p.vocalPickup && kind != BlendKind.FILTER) return null
+    val syncOk = !p.vocalPickup && p.syncOk && BlendPulse.localSync(a.bars, b.bars, outBar, entry, shape.bars, p.beatRatio)
+    if (!syncOk && p.opts.type == BlendType.AUTO && (kind == BlendKind.BASS || kind == BlendKind.DROP)) return null
+    val sync = kind != BlendKind.ECHO && syncOk
     val nA = a.bars.energy.size
     val overlapB = max(1, BlendMath.jsRound(shape.bars.toDouble() * p.beatRatio).toInt())
     val energyA = mean(a.bars.energy, anchor - EDGE_BARS, anchor)
     val energyB = mean(b.bars.energy, entry, entry + EDGE_BARS)
     val midA = mean(a.bars.mid, outBar, anchor)
     val midB = mean(b.bars.mid, entry, entry + overlapB)
-    val key = keyFor(p, kind, sync)
     val endAMs = barTime(a, anchor)
-    val inMs = barTime(b, entry)
+    val inMs = if (p.vocalPickup) max(0.0, min(b.startMs, (p.firstWord ?: 0.0) - 250.0 * p.opts.rateB)) else barTime(b, entry)
+    val auto = p.opts.type == BlendType.AUTO && p.opts.timing == BlendTiming.Auto
+    // При позднем возврате к CutLimit первое слово всё ещё нельзя срезать.
+    if (p.opts.type == BlendType.AUTO && p.firstWord != null && inMs > p.firstWord) return null
+    val tight = p.vocalPickup || (auto && !sync && BlendArrangement.denseAt(a, anchor - 2) && BlendArrangement.denseAt(b, entry))
+    if (tight && kind == BlendKind.FILTER) shape = shape.copy(inAtBar = shape.bars - 1)
+    val together = shape.bars - shape.inAtBar
+    val ratio = if (sync) p.beatRatio else p.tempoB / p.tempoA
+    // После дропа B должен выдержать ещё два такта хвоста A.
+    val usedB = (if (kind == BlendKind.DROP) 2 else together) * ratio * barMs(b)
+    if (inMs + usedB > b.durationMs - END_SAFE_MS) return null
+    val key = keyFor(p, kind, sync, outBar + shape.inAtBar, entry, together)
     val cutOutMs = max(0.0, a.endMs - endAMs)
     val cutInMs = max(0.0, inMs - b.startMs)
     val cutMs = maxOf(0.0, p.opts.cutSec.takeIf(Double::isFinite) ?: 0.0) * 1000
@@ -146,8 +166,8 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
     }
     val lowGap = abs(mean(a.bars.low, outBar, anchor) - mean(b.bars.low, entry, entry + overlapB))
     val facts = BlendFacts(
-        syncOk = p.syncOk,
-        clash = p.keySync.clash,
+        syncOk = syncOk,
+        clash = if (p.hasLocalKeys) key.match.clash else p.keySync.clash,
         calm = energyA < CALM && energyB < CALM,
         loud = energyA > LOUD,
         outroA = phraseAt(a, outBar) == PhraseKind.OUTRO,
@@ -156,8 +176,8 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
         spectrumGap = lowGap > SPECTRUM_GAP,
     )
     val rating = BlendMath.clamp(p.opts.ratings[kind] ?: 0.0, -1.0, 1.0)
-    val parts = mapOf(
-        ScorePart.TEMPO to p.tempoScore,
+    val parts = mutableMapOf(
+        ScorePart.TEMPO to if (p.syncOk && !syncOk) 0.0 else p.tempoScore,
         ScorePart.KEY to key.term,
         ScorePart.ENERGY to 1 - abs(energyA - energyB),
         ScorePart.PHRASES to (phraseA + inPhrase) / 2,
@@ -167,9 +187,33 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
         ScorePart.FIT to kindFit(kind, facts),
         ScorePart.RATING to 1 + min(0.0, rating),
     )
-    var total = 0.0
-    for (part in ScorePart.entries) total += part.weight * (parts[part] ?: 0.0)
-    return TransitionPlan(
+    if (auto) {
+        parts[ScorePart.CUT] = if (p.lastWordEnd > endAMs) 0.0
+            else parts.getValue(ScorePart.CUT) * BlendSections.cutFactor(a.sections, anchor, nA)
+    }
+    if (length != null) {
+        val closes = anchor in p.phrasesA || anchor == nA
+        val boundaryB = entry + shape.bars * p.beatRatio
+        if (sync && closes && outBar in p.phrasesA && entry in p.phrasesB &&
+            boundaryB % 1.0 == 0.0 && boundaryB.toInt() in p.phrasesB) parts[ScorePart.PHRASES] = 1.0
+        val speech = p.lastWordEnd > outMs && p.firstWord != null && p.firstWord < inMs + usedB
+        val scale = when {
+            p.opts.lengthSec <= 6 -> 0.5
+            p.opts.lengthSec >= 16 -> 2.0
+            else -> 1.0
+        }
+        val target = when {
+            speech -> 2 * scale
+            facts.calm -> 8 * scale
+            else -> p.base.toDouble()
+        }
+        val fit = 1 / (1 + abs(log2(shape.bars / target)))
+        val baseFit = parts.getValue(ScorePart.FIT) * (if (facts.calm && kind == BlendKind.BASS) 0.6 else 1.0)
+        parts[ScorePart.FIT] = baseFit * 0.45 + fit * 0.55
+    }
+    if (tight && kind == BlendKind.FILTER) parts[ScorePart.FIT] = 1.0
+    if (tight && kind == BlendKind.SMOOTH) parts[ScorePart.FIT] = 0.0
+    val result = TransitionPlan(
         kind = kind,
         sync = sync,
         bars = shape.bars,
@@ -184,7 +228,17 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
         gainDb = p.gainDb,
         cutOutMs = BlendMath.jsRound(cutOutMs),
         cutInMs = BlendMath.jsRound(cutInMs),
-        score = BlendMath.round(total / weightSum, 4),
+        score = 0.0,
         parts = parts,
+        vocalPickup = if (p.vocalPickup) true else null,
+        bassSwapBar = if (auto && sync && kind == BlendKind.BASS) {
+            BlendArrangement.bassTransfer(a, b, outBar, entry, shape.bars, p.beatRatio)
+        } else null,
     )
+    if (auto && p.voice.a.isNotEmpty() && p.voice.b.isNotEmpty()) {
+        val conflict = BlendArrangement.vocalOverlap(result, p.voice, barMs(a), barMs(b), p.opts.heldTempo)
+        parts[ScorePart.VOCAL] = 1 / (1 + 2 * conflict)
+    }
+    val total = ScorePart.entries.sumOf { it.weight * parts.getValue(it) }
+    return result.copy(score = BlendMath.round(total / weightSum, 4))
 }

@@ -7,6 +7,12 @@
 // «Якорь» — такт A, на котором A замолкает: для бас-свапа, фильтра и плавного — конец наложения, для эха —
 // «раз» после последней доли фразы (сухой A гаснет, хвост эха идёт дальше), для «На дроп» — вход дропа B.
 
+import { cutFactor } from './sections'
+import { overlapKey } from './local-key'
+import { localSync } from './pulse'
+import { bassTransfer, denseAt, reliableSpans, vocalOverlap, voiceContext } from './arrangement'
+import { ECHO_DRY_FADE_BARS } from './curves'
+export { ECHO_DRY_FADE_BARS } from './curves'
 import type { BlendAnalysis } from './analysis'
 import { BEATS_PER_BAR, type PhraseKind } from './structure'
 import { SILENT_LUFS } from './loudness'
@@ -30,8 +36,6 @@ const EVEN_FROM = 3.5
 const SMOOTH_FACTOR = 2
 /** «Эхо»: сколько тактов эхо набирается до «раз» (при длине от 6 тактов — 2). */
 const ECHO_LEAD_LONG_FROM = 6
-/** Сухой A после «раз» у «Эха» гаснет за полтакта, а не обрывается (такты). Зеркало в curves.ts. */
-export const ECHO_DRY_FADE_BARS = 0.5
 /** A должен доиграть до конца своей части перехода с запасом: иначе `ended` оборвёт переход. */
 const END_SAFE_MS = 300
 const MAX_GAIN_DB = 9
@@ -57,6 +61,8 @@ export interface PlanOpts {
   /** Old callers keep the same results. Source-specific vocal cues are not part of the audio cache. */
   timing?: BlendTiming
   vocalsA?: VocalTiming
+  vocalsB?: VocalTiming
+  heldTempo?: boolean
   /** `audio.blend_type`. */
   type: BlendType
   /** `audio.blend_length`, с. */
@@ -106,6 +112,9 @@ export interface TransitionPlan {
   score: number
   parts: Record<ScorePart, number>
   timingReason?: BlendTimingReason
+  bassSwapBar?: number
+  /** Укороченная атака B, чтобы было слышно затакт. */
+  vocalPickup?: boolean
 }
 
 export interface Shape {
@@ -119,6 +128,10 @@ interface Pair {
   a: BlendAnalysis
   b: BlendAnalysis
   opts: PlanOpts
+  voice: ReturnType<typeof voiceContext>
+  lastWordEnd: number
+  firstWord?: number
+  vocalPickup: boolean
   tempoA: number
   tempoB: number
   beatRatio: number
@@ -134,6 +147,7 @@ interface Pair {
 }
 
 interface Candidate {
+  length?: number
   kind: BlendKind
   anchor: number
   entry: number
@@ -167,6 +181,8 @@ function beatRatioOf(ratio: number): number {
 const drift = (linked: boolean, rate: number) => (linked && rate > 0 ? 12 * Math.log2(rate) : 0)
 
 function pairOf(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Pair {
+  const voicesA = reliableSpans(opts.vocalsA, a.durationMs)
+  const voicesB = reliableSpans(opts.vocalsB, b.durationMs)
   const tempoA = a.bpm * opts.rateA
   const tempoB = b.bpm * opts.rateB
   const beatRatio = beatRatioOf(tempoB / tempoA)
@@ -178,11 +194,17 @@ function pairOf(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Pair {
   // в синке B играет со скоростью, при которой его доли совпадают с долями A
   const syncRateB = (tempoA * beatRatio) / b.bpm
   const keyOpts = (rateB: number, allowShift: boolean) => ({ driftA, driftB: drift(opts.linkedB, rateB), allowShift })
+  const firstWord = voicesB.find(s => s.role === 'main')?.startMs
   const silent = a.loudness <= SILENT_LUFS || b.loudness <= SILENT_LUFS
   return {
     a,
     b,
     opts,
+    voice: voiceContext(voicesA, voicesB),
+    lastWordEnd: voicesA.reduce((end,s) => s.role === 'main' ? Math.max(end, s.endMs) : end, 0),
+    firstWord,
+    // Затакт раньше первой сильной доли. Оставляем до слова минимум 250 мс, если они есть, без привязки к ритму.
+    vocalPickup: opts.type === 'auto' && firstWord !== undefined && firstWord - barTime(b, 0) < 250 * opts.rateB,
     tempoA,
     tempoB,
     beatRatio,
@@ -293,10 +315,21 @@ function kindFit(kind: BlendKind, f: Facts): number {
   return OVERLAP_KINDS.has(kind) && f.clash ? fit * CLASH_FIT : fit
 }
 
-function keyFor(p: Pair, kind: BlendKind, sync: boolean): { term: number; match: KeyMatch } {
+function keyFor(p: Pair, kind: BlendKind, sync: boolean, out: number, entry: number, nA: number, nB: number): { term: number; match: KeyMatch } {
   if (!OVERLAP_KINDS.has(kind)) {
     // наложения нет или оно — хвост эха: тон не сдвигаем, а несовместимость почти не слышна
     return { term: Math.max(0.5, p.keyFixed.score), match: { ...p.keyFixed, shift: 0 } }
+  }
+  const { a, b, opts } = p
+  if (a.bars.localKey || b.bars.localKey) {
+    const keyA = overlapKey(a.bars, out, nA)
+    const keyB = overlapKey(b.bars, entry, nB)
+    const rateB = sync ? p.tempoA * p.beatRatio / b.bpm : opts.rateB
+    const match = keyMatch(keyA, keyB, {
+      driftA: drift(opts.linkedA, opts.rateA), driftB: drift(opts.linkedB, rateB),
+      allowShift: opts.keyShift && a.key === keyA && b.key === keyB,
+    })
+    return { term: match.score, match }
   }
   const match = sync ? p.keySync : p.keyFree
   return { term: match.score, match }
@@ -304,23 +337,37 @@ function keyFor(p: Pair, kind: BlendKind, sync: boolean): { term: number; match:
 
 function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
   const { a, b, opts } = p
-  const shape = shapeOf(c.kind, p.base)
+  const shape = c.length === undefined ? shapeOf(c.kind, p.base) : { bars:c.length, lead:c.length, inAtBar:0 }
   const outBar = c.anchor - shape.lead
   const outMs = barTime(a, outBar)
   if (outBar < 0 || outMs < a.startMs) return null
   // где A замолкает на самом деле: у «Эха» сухой A ещё гаснет полтакта после «раз»
   const silentMs = barTime(a, c.anchor) + (c.kind === 'echo' ? ECHO_DRY_FADE_BARS * barMs(a) : 0)
   if (silentMs > a.durationMs - END_SAFE_MS) return null
-  const sync = c.kind === 'echo' ? false : p.syncOk
+  if (p.vocalPickup && c.kind !== 'filter') return null
+  const syncOk = !p.vocalPickup && p.syncOk && localSync(a.bars, b.bars, outBar, c.entry, shape.bars, p.beatRatio)
+  if (!syncOk && opts.type === 'auto' && (c.kind === 'bass' || c.kind === 'drop')) return null
+  const sync = c.kind !== 'echo' && syncOk
   const nA = a.bars.energy.length
   const overlapB = Math.max(1, Math.round(shape.bars * p.beatRatio))
   const energyA = mean(a.bars.energy, c.anchor - EDGE_BARS, c.anchor)
   const energyB = mean(b.bars.energy, c.entry, c.entry + EDGE_BARS)
   const midA = mean(a.bars.mid, outBar, c.anchor)
   const midB = mean(b.bars.mid, c.entry, c.entry + overlapB)
-  const key = keyFor(p, c.kind, sync)
   const endAMs = barTime(a, c.anchor)
-  const inMs = barTime(b, c.entry)
+  const inMs = p.vocalPickup ? Math.max(0, Math.min(b.startMs, (p.firstWord ?? 0) - 250 * opts.rateB)) : barTime(b, c.entry)
+  const auto = opts.type === 'auto' && opts.timing?.mode === 'auto'
+  if (opts.type === 'auto' && p.firstWord !== undefined && inMs > p.firstWord) return null
+  const tight = p.vocalPickup || (auto && !sync && denseAt(a, c.anchor - 2) && denseAt(b, c.entry))
+  if (tight && c.kind === 'filter') shape.inAtBar = shape.bars - 1
+  const together = shape.bars - shape.inAtBar
+  // Время B в файле. При синхронизации обе деки движутся по общим долям.
+  // После дропа у B остаётся ещё два такта, пока звучит хвост первой деки.
+  const ratio = sync ? p.beatRatio : p.tempoB / p.tempoA
+  const usedB = (c.kind === 'drop' ? 2 : together) * ratio * barMs(b)
+  if (inMs + usedB > b.durationMs - END_SAFE_MS) return null
+  const keyBarsB = Math.max(1, Math.ceil(together * ratio))
+  const key = keyFor(p, c.kind, sync, outBar + shape.inAtBar, c.entry, together, keyBarsB)
   const cutOutMs = Math.max(0, a.endMs - endAMs)
   const cutInMs = Math.max(0, inMs - b.startMs)
   const cutMs = Math.max(0, Number.isFinite(opts.cutSec) ? opts.cutSec : 0) * 1000
@@ -338,8 +385,8 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
       ? (startScore(p.phrasesA, outBar) + endScore(p.phrasesA, nA, c.anchor)) / 2
       : endScore(p.phrasesA, nA, c.anchor)
   const facts: Facts = {
-    syncOk: p.syncOk,
-    clash: p.keySync.clash,
+    syncOk,
+    clash: (a.bars.localKey || b.bars.localKey) ? key.match.clash : p.keySync.clash,
     calm: energyA < CALM && energyB < CALM,
     loud: energyA > LOUD,
     outroA: phraseAt(a, outBar) === 'outro',
@@ -348,7 +395,7 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
     spectrumGap: Math.abs(mean(a.bars.low, outBar, c.anchor) - mean(b.bars.low, c.entry, c.entry + overlapB)) > SPECTRUM_GAP,
   }
   const parts: Record<ScorePart, number> = {
-    tempo: p.tempoScore,
+    tempo: p.syncOk && !syncOk ? 0 : p.tempoScore,
     key: key.term,
     energy: 1 - Math.abs(energyA - energyB),
     phrases: (phraseA + inPhrase) / 2,
@@ -358,8 +405,26 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
     fit: kindFit(c.kind, facts),
     rating: 1 + Math.min(0, clamp(opts.ratings?.[c.kind] ?? 0, -1, 1)),
   }
-  const total = (Object.keys(WEIGHTS) as ScorePart[]).reduce((s, k) => s + WEIGHTS[k] * parts[k], 0)
-  return {
+  if (auto) {
+    parts.cut *= cutFactor(a.sections, c.anchor, nA)
+    if (p.lastWordEnd > endAMs) parts.cut = 0
+  }
+  if (c.length !== undefined) {
+    // Привязка начала и конца одной фразы проверяется на общей шкале.
+    const closes = p.phrasesA.has(c.anchor) || c.anchor === nA
+    if (sync && closes && p.phrasesA.has(outBar) && p.phrasesB.has(c.entry) &&
+        p.phrasesB.has(c.entry + shape.bars * p.beatRatio)) parts.phrases = 1
+    const speech = p.lastWordEnd > outMs && p.firstWord !== undefined && p.firstWord < inMs + usedB
+    // Три варианта длины в настройках сохраняют порядок. Более плотный участок
+    // требует меньше времени, спокойная пара позволяет длинное раскрытие.
+    const scale = opts.lengthSec <= 6 ? .5 : opts.lengthSec >= 16 ? 2 : 1
+    const target = speech ? 2 * scale : facts.calm ? 8 * scale : p.base
+    const fit = 1 / (1 + Math.abs(Math.log2(shape.bars / target)))
+    const kind = facts.calm && c.kind === 'bass' ? parts.fit * .6 : parts.fit
+    parts.fit = kind * .45 + fit * .55
+  }
+  if (tight) parts.fit = c.kind === 'filter' ? 1 : c.kind === 'smooth' ? 0 : parts.fit
+  const result: TransitionPlan = {
     kind: c.kind,
     sync,
     bars: shape.bars,
@@ -374,9 +439,21 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
     gainDb: p.gainDb,
     cutOutMs: Math.round(cutOutMs),
     cutInMs: Math.round(cutInMs),
-    score: round(total / WEIGHT_SUM, 4),
+    score: 0,
     parts,
   }
+  if (p.vocalPickup) result.vocalPickup = true
+  if (auto && sync && c.kind === 'bass') {
+    const swap = bassTransfer(a, b, outBar, c.entry, shape.bars, p.beatRatio)
+    if (swap !== undefined) result.bassSwapBar = swap
+  }
+  if (auto && p.voice.a.length && p.voice.b.length) {
+    const conflict = vocalOverlap(result, p.voice, barMs(a), barMs(b), opts.heldTempo)
+    parts.vocal = 1 / (1 + 2 * conflict)
+  }
+  const total = (Object.keys(WEIGHTS) as ScorePart[]).reduce((s, k) => s + WEIGHTS[k] * parts[k], 0)
+  result.score = round(total / WEIGHT_SUM, 4)
+  return result
 }
 
 const KIND_ORDER = new Map(BLEND_KINDS.map((k, i) => [k, i]))
@@ -405,26 +482,52 @@ export function plan(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Transi
   const anchorCutMs = wanted === undefined ? cutMs
     : Math.max(cutMs, a.endMs - wanted + Math.max(...kinds.map((k) => shapeOf(k, p.base).bars)) * barMs(a))
   const anchors = anchorsOf(a, anchorCutMs)
-  const entries = entriesOf(b, cutMs)
-  const seen = new Set<string>()
-  const out: { plan: TransitionPlan; rank?: TimingRank }[] = []
-  for (const kind of kinds) {
-    for (const anchor of anchors) {
-      for (const entry of entries) {
-        const t = evaluate(p, { kind, anchor, entry })
-        const id = t && `${t.kind}:${t.outMs}:${t.inMs}`
-        if (!t || !id || seen.has(id)) continue
-        seen.add(id)
-        const rank = rankTiming?.(t, entry)
-        out.push({ plan: rank?.reason ? { ...t, timingReason: rank.reason } : t, rank })
-      }
-    }
-  }
-  return out.sort((x, y) => {
+  const entries = p.vocalPickup ? [0] : entriesOf(b, cutMs)
+  const adaptive = opts.type === 'auto' && opts.timing?.mode === 'auto' && a.version >= 2 && b.version >= 2
+  type Ranked = { plan: TransitionPlan; rank?: TimingRank }
+  const byRank = (x: Ranked, y: Ranked) => {
     if (x.rank && y.rank) return x.rank.distance - y.rank.distance || byScore(x.plan, y.plan)
     if (x.rank || y.rank) return x.rank ? -1 : 1
     return byScore(x.plan, y.plan)
-  }).slice(0, TOP_PLANS).map((x) => x.plan)
+  }
+  const choices = new Map<string, Ranked>()
+  for (const kind of kinds) {
+    const nominal = shapeOf(kind, p.base).bars
+    // У фильтра и баса есть огибающие за два такта до конца. На одном такте
+    // оставляем только плавный переход. Эхо и дроп со своей формой и хвостом.
+    const lengths: (number | undefined)[] = adaptive && OVERLAP_KINDS.has(kind)
+      ? [...new Set([nominal, ...(kind === 'smooth' ? [1] : []), 2, 4, 8, 16])] : [undefined]
+    for (const length of lengths) for (const anchor of anchors) {
+      for (const entry of entries) {
+        const t = evaluate(p, { kind, anchor, entry, length })
+        if (!t) continue
+        // Поздний фильтр звучит с последних 1¼ такта. Разная длина ожидания
+        // перед тем же стыком не должна занимать несколько мест в сравнении.
+        const late = length !== undefined && kind === 'filter' && t.inAtBar > 0
+        const id = late ? `filter:late:${t.endAMs}:${t.inMs}` : `${t.kind}:${t.outMs}:${t.inMs}`
+        const rank = rankTiming?.(t, entry)
+        const option = { plan: rank?.reason ? { ...t, timingReason:rank.reason } : t, rank }
+        const prior = choices.get(id)
+        if (!prior || (late ? t.bars < prior.plan.bars : byRank(option,prior) < 0)) choices.set(id,option)
+      }
+    }
+  }
+  const out = [...choices.values()].sort(byRank)
+  if (adaptive && out.length > TOP_PLANS) {
+    // В «Другом моменте» оставляем по одному лучшему для доступных длин,
+    // затем заполняем оставшиеся места по исходной оценке без повторов.
+    const selected = new Set(out.slice(0, 3))
+    for (const length of [1,2,4,8,16]) {
+      const item = out.find(x => x.plan.bars === length && x.plan.inAtBar === 0)
+      if (item) selected.add(item)
+    }
+    for (const item of out) {
+      if (selected.size === TOP_PLANS) break
+      selected.add(item)
+    }
+    return out.filter(item => selected.has(item)).map(x => x.plan)
+  }
+  return out.slice(0, TOP_PLANS).map(x => x.plan)
 }
 
 /** `reason` пуст — план ранжирован по выбранному моменту, но не попал ни в один из них. */

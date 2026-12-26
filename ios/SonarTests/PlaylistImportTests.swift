@@ -10,6 +10,7 @@ final class PlaylistImportTests: XCTestCase {
         private let lock = NSLock()
         var searchOrder: [ServiceID] = []
         var beforeRead: (@Sendable (String) async -> Void)?
+        var beforeSearch: (@Sendable () async -> Void)?
         var playlists: [String: (head: ServicePlaylist, tracks: [Track])] = [:]
         var albums: [String: (album: Album, tracks: [Track])] = [:]
         var resolved: LinkItem?
@@ -42,6 +43,7 @@ final class PlaylistImportTests: XCTestCase {
 
         func search(_ query: String, in service: ServiceID) async throws -> [Track] {
             lock.withLock { searched.append(service) }
+            await beforeSearch?()
             if failing.contains(service) { throw URLError(.notConnectedToInternet) }
             return results[service] ?? []
         }
@@ -241,6 +243,75 @@ final class PlaylistImportTests: XCTestCase {
         XCTAssertEqual(near?.track?.ref, "sc:4")
     }
 
+    func testImportVersionsBeforeTitleCleanup() async {
+        let long = "Everything We Shared Underneath The Northern Lights"
+        let different = [
+            ("Colours (Clean)", "Colours"), ("Colours (Clean)", "Colours (Explicit)"),
+            ("Colours", "Colours (Explicit)"), ("Live", ""),
+            ("\(long) (Radio Edit)", "\(long) (Edit)"),
+            ("\(long) (Live at Oslo)", "\(long) (Live at Oslu)"),
+            ("\(long) (Лайв 2025)", "\(long) (Лайв 2026)"),
+            ("\(long) (Alan Remix)", "\(long) (Alex Remix)"),
+        ]
+        let same = [
+            ("Live", "LIVE"), ("Colours (Clean)", "Colours [CLEAN]"),
+            ("\(long) [RadioEdit]", "\(long) (Radio Edit)"),
+            ("\(long) (Live at Oslo)", "\(long) [LIVE AT OSLO]"),
+            ("\(long) (Alan Remix)", "\(long) [ALAN REMIX]"),
+        ]
+        let stub = Stub()
+        for (left, right) in different + same {
+            let original = makeTrack(spotifyRef, "A", title: left, durationMs: 180_000)
+            let alternative = makeTrack("ym:1", "A", title: right, durationMs: 180_000)
+            let matches = same.contains { $0 == (left, right) }
+            stub.results[.ym] = [alternative]
+            let step = await ImportMatcher.match(original, index: 0, order: [.ym], backend: stub)
+            XCTAssertEqual(step?.status, matches ? .found : .missing, "\(left) / \(right)")
+            XCTAssertEqual(TrackMatch.sameTrack(original, alternative), matches, "\(left) / \(right)")
+        }
+    }
+
+    func testExplicitMismatchFallsThroughAndManualChoiceIsPerOccurrence() async throws {
+        let stub = Stub()
+        let original = makeTrack(spotifyRef, "A", title: "Colours", durationMs: 180_000)
+        let plain = makeTrack("ym:2", "A", title: "Colours", durationMs: 180_000)
+        var explicit = makeTrack("sc:1", "A", title: "Colours", durationMs: 180_000)
+        explicit.explicit = true
+        var hidden = explicit
+        hidden.ref = "sc:3"
+        hidden.available = false
+        stub.results[.sc] = [hidden, explicit, explicit]
+        stub.results[.ym] = [plain]
+        let first = await ImportMatcher.match(original, index: 0, order: [.sc, .ym], backend: stub)
+        let second = await ImportMatcher.match(original, index: 1, order: [.sc], backend: stub)
+        XCTAssertEqual(first?.track, plain)
+        XCTAssertEqual(first?.alternatives, [explicit])
+        XCTAssertEqual(second?.status, .missing)
+        XCTAssertEqual(TrackMatch.from(original).best([explicit]), explicit, "резерв отдельно от импорта")
+
+        let base = ImportState.empty.applying(.head(importHead, [original, original]))
+            .applying(.step(try XCTUnwrap(first))).applying(.step(try XCTUnwrap(second)))
+        XCTAssertEqual(PlaylistImport.summary(base).missing, [1])
+        XCTAssertEqual(base.choosing(hidden.ref, at: 0), base)
+        XCTAssertEqual(base.choosing(explicit.ref, at: 42), base)
+        let selected = base.choosing(explicit.ref, at: 1)
+        XCTAssertEqual(selected.steps, base.steps)
+        XCTAssertEqual(selected.manual, [1: explicit])
+        XCTAssertEqual(PlaylistImport.importTracks(selected), [plain, explicit])
+        XCTAssertTrue(PlaylistImport.summary(selected).missing.isEmpty)
+        XCTAssertEqual(selected.choosing(nil, at: 1), base)
+        XCTAssertEqual(base.choosing(explicit.ref, at: 0).resolvedStep(at: 0)?.track, explicit)
+        XCTAssertTrue(selected.applying(.head(importHead, [original])).manual.isEmpty)
+    }
+
+    func testManualAlternativesAreBoundedAndDoNotRequestAnotherPage() async {
+        let stub = Stub()
+        stub.results[.ym] = (0..<40).map { makeTrack("ym:\($0)", "Artist", title: "Song (Remix)") }
+        let step = await ImportMatcher.match(wanted(), index: 0, order: [.ym], backend: stub)
+        XCTAssertEqual(step?.alternatives.count, PlaylistImport.searchLimit)
+        XCTAssertEqual(stub.searches, [.ym])
+    }
+
     func testMatchAllReportsEveryTrackWithinLimit() async {
         let stub = Stub()
         stub.results[.ym] = [makeTrack("ym:9", "Artist", title: "Song")]
@@ -324,6 +395,159 @@ final class PlaylistImportTests: XCTestCase {
 
     // MARK: - Итог
 
+    private actor SearchGate {
+        private var opened = false
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        var count: Int { waiting.count }
+
+        func enter() async {
+            if !opened { await withCheckedContinuation { waiting.append($0) } }
+        }
+
+        func release() {
+            opened = true
+            for job in waiting { job.resume() }
+            waiting.removeAll()
+        }
+    }
+
+    private func waitUntil(_ test: () async -> Bool) async throws {
+        for _ in 0..<1000 {
+            if await test() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        throw URLError(.timedOut)
+    }
+
+    func testStopOnlyOneRunWithAllSlotsBusyAndResumeOnlyUnchecked() async throws {
+        let gate = SearchGate()
+        let stub = Stub()
+        let link = "sppl:abc"
+        stub.searchOrder = [.ym]
+        stub.results[.ym] = [makeTrack("ym:9", "Artist", title: "Song")]
+        stub.beforeSearch = { await gate.enter() }
+        let tracks = [makeTrack("sc:1", "A")] + Array(repeating: wanted(), count: 12)
+        stub.playlists[link] = (servicePlaylist(link, tracks: tracks.count), tracks)
+        let first = ImportModel(backend: stub)
+        let second = ImportModel(backend: stub)
+        first.start(link)
+        let old = first.runID
+        try await waitUntil { await gate.count == PlaylistImport.parallel && first.summary.checked == 1 }
+        second.start(link)
+        try await waitUntil { await gate.count == 2 * PlaylistImport.parallel }
+        XCTAssertNotEqual(old, second.runID)
+        second.stop(run: old)
+        XCTAssertTrue(second.running)
+        first.stop(run: old)
+        XCTAssertEqual(first.summary.checked, 1)
+        XCTAssertFalse(first.running)
+        XCTAssertTrue(ImportReport.csv(first.state).contains("2,unchecked,0,\r\n"))
+        first.retry(.unchecked, run: old)
+        XCTAssertNotEqual(first.runID, old)
+        first.stop(run: old)
+        XCTAssertTrue(first.running)
+        await gate.release()
+        try await waitUntil { !first.running && !second.running }
+        XCTAssertEqual(first.summary.matched, tracks.count)
+        XCTAssertEqual(first.state, second.state)
+        XCTAssertEqual(stub.searches.count, PlaylistImport.parallel + 2 * 12)
+    }
+
+    func testRetryOnlyMissingExcludesManualAndCompletedOccurrences() async throws {
+        let link = "sppl:abc"
+        let stub = Stub()
+        let model = ImportModel(backend: stub)
+        let manual = makeTrack("ym:2", "Artist", title: "Song (Live)")
+        let ready = makeTrack("sc:9", "Artist", title: "Own")
+        let found = makeTrack("ym:7", "Artist", title: "Song")
+        stub.playlists[link] = (servicePlaylist(link, tracks: 3), [wanted(), wanted(), ready])
+        stub.searchOrder = [.ym]
+        stub.results[.ym] = [manual]
+        model.start(link)
+        try await waitUntil { !model.running }
+        model.chooseVersion(manual.ref, at: 0, run: model.runID)
+        XCTAssertEqual(model.summary.missing, [1])
+        let prior = model.runID
+        stub.playlists.removeAll() // повтор обращается только к сохранённым строкам
+        stub.results[.ym] = [found]
+        model.retry(.missing, run: prior)
+        try await waitUntil { !model.running }
+        XCTAssertEqual(stub.searches.count, 3)
+        XCTAssertEqual(model.report.tracks, [manual, found, ready])
+        XCTAssertEqual(model.summary.matched, 3)
+        XCTAssertEqual(ImportReport.csv(model.state), "row,automatic,manual,repeat_of\r\n1,missing,1,\r\n2,found,0,\r\n3,kept,0,\r\n")
+        model.chooseVersion(nil, at: 0, run: prior)
+        XCTAssertEqual(model.state.manual[0], manual)
+        model.retry(.missing, run: model.runID)
+        XCTAssertFalse(model.running)
+    }
+
+    func testTenThousandRowsAndAnonymousPages() async throws {
+        let stub = Stub()
+        let link = "sppl:private-source"
+        let first = makeTrack("sc:12345", "private-artist", title: "=private-title")
+        let missing = makeTrack("sp:12345", "private-artist", title: "private,\nrow")
+        let tracks = (0..<10_000).map { $0.isMultiple(of: 2) ? first : missing }
+        stub.playlists[link] = (servicePlaylist(link, tracks: tracks.count), tracks)
+        let model = ImportModel(backend: stub)
+        let start = ContinuousClock.now
+        model.start(link)
+        try await waitUntil { !model.running }
+        XCTAssertEqual(model.summary.checked, 10_000)
+        XCTAssertEqual(model.summary.missing.count, 5000)
+        XCTAssertEqual(model.report.tracks, [first])
+        XCTAssertEqual(model.report.repeats.count, 4999)
+        let exported = ImportReport.csv(model.state)
+        print("M08 rows=10000 missing=5000 bytes=\(exported.utf8.count) elapsed=\(ContinuousClock.now - start)")
+        XCTAssertFalse(exported.contains("private"))
+        XCTAssertFalse(exported.contains("sc:"))
+        XCTAssertFalse(exported.contains("sp:"))
+        let lines = exported.components(separatedBy: "\r\n")
+        XCTAssertEqual(lines.count, 10_002)
+        XCTAssertEqual(lines.first, "row,automatic,manual,repeat_of")
+        XCTAssertEqual(lines[9999], "9999,kept,0,1")
+        XCTAssertEqual(lines[10_000], "10000,missing,0,")
+        let errors = model.summary.missing
+        let pages = stride(from: 0, to: errors.count, by: ImportReport.pageSize)
+        let shown = pages.flatMap { errors[ImportReport.page(total: errors.count, offset: $0)] }
+        XCTAssertEqual(shown, Array(stride(from: 1, to: 10_000, by: 2)))
+        XCTAssertEqual(ImportReport.page(total: 49, offset: 100), 0..<49)
+        XCTAssertEqual(ImportReport.page(total: 51, offset: 100), 50..<51)
+        XCTAssertEqual(ImportReport.page(total: 0, offset: 20), 0..<0)
+    }
+
+    func testManualVersionIsBoundToRunAndSavedOnce() async throws {
+        let stub = Stub()
+        let automatic = makeTrack("ym:9", "Artist", title: "Song")
+        let edited = makeTrack("ym:7", "Artist", title: "Song (Radio Edit)")
+        stub.searchOrder = [.ym]
+        stub.results[.ym] = [edited, automatic]
+        stub.playlists["sppl:abc"] = (servicePlaylist("sppl:abc", tracks: 1), [wanted()])
+        let model = ImportModel(backend: stub)
+        model.start("sppl:abc")
+        while model.running { try await Task.sleep(for: .milliseconds(5)) }
+        let oldRun = model.runID
+        model.chooseVersion(edited.ref, at: 0, run: oldRun)
+        model.start("sppl:abc")
+        XCTAssertEqual(model.state.manual[0], edited, "повторный вход возвращает выбор")
+        model.accountChanged()
+        model.start("sppl:abc")
+        while model.running { try await Task.sleep(for: .milliseconds(5)) }
+        model.chooseVersion(edited.ref, at: 0, run: oldRun)
+        XCTAssertTrue(model.state.manual.isEmpty, "кнопка предыдущей сессии не подходит")
+        XCTAssertEqual(PlaylistImport.importTracks(model.state), [automatic])
+        model.chooseVersion(edited.ref, at: 0, run: model.runID)
+        XCTAssertEqual(model.state.steps.compactMap { $0?.track }, [automatic])
+        let directory = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("collections.json")
+        let store = PlaylistStore(file: file)
+        let id = try XCTUnwrap(model.create(name: "", in: store))
+        model.chooseVersion(nil, at: 0, run: model.runID)
+        XCTAssertEqual(model.state.manual[0], edited, "готовый плейлист уже не меняем")
+        XCTAssertEqual(PlaylistStore(file: file).playlist(id)?.tracks, [edited])
+    }
+
     func testModelSavesFoundTracksAsNewPlaylist() async {
         let stub = Stub()
         stub.searchOrder = [.ym]
@@ -359,7 +583,7 @@ final class PlaylistImportTests: XCTestCase {
         XCTAssertNil(model.create(name: "x", in: store), "ни один трек не нашёлся — плейлиста нет")
         XCTAssertTrue(store.playlists.isEmpty)
         model.start("ympl:1:2")
-        model.stop()
+        model.stop(run: model.runID)
         XCTAssertFalse(model.running)
     }
 
@@ -406,7 +630,7 @@ final class PlaylistImportTests: XCTestCase {
         model.start("scpl:1")
         XCTAssertNil(model.savedID, "после сохранения та же ссылка — новый импорт")
         XCTAssertTrue(model.running)
-        model.stop()
+        model.stop(run: model.runID)
     }
 
     func testResetReturnsToLinkInput() async {
@@ -424,6 +648,37 @@ final class PlaylistImportTests: XCTestCase {
         XCTAssertNil(model.capped)
         XCTAssertFalse(model.running)
         XCTAssertFalse(model.hasLiveImport)
+    }
+
+    func testAccountChangeAtCommitSkipsDiskAndSyncThenAllowsNewImport() async throws {
+        let stub = Stub(), model = ImportModel(backend: stub)
+        stub.playlists["scpl:1"] = (servicePlaylist("scpl:1", tracks: 1), [makeTrack("sc:1", "Old")])
+        stub.playlists["scpl:2"] = (servicePlaylist("scpl:2", tracks: 1), [makeTrack("sc:2", "New")])
+        let file = tempDirectory().appendingPathComponent("collections.json")
+        let store = PlaylistStore(file: file)
+        let keptID = try XCTUnwrap(store.create(name: "До импорта"))
+        let before = try Data(contentsOf: file)
+        var changes = 0
+        store.onChange = { changes += 1 }
+        model.start("scpl:1")
+        while model.running { await Task.yield() }
+        XCTAssertEqual(model.state.tracks.map(\.ref), ["sc:1"])
+        // Ответ уже принят. Подмена часов — синхронная смена сессии внутри создания плейлиста.
+        store.now = { model.accountChanged(); return 1 }
+        XCTAssertNil(model.create(name: "Старый", in: store))
+        XCTAssertNil(model.savedID)
+        XCTAssertNil(model.state.head)
+        XCTAssertEqual(store.playlists.map(\.id), [keptID])
+        XCTAssertEqual(try Data(contentsOf: file), before)
+        XCTAssertEqual(changes, 0)
+        store.now = { 2 }
+        model.start("scpl:2")
+        while model.running { await Task.yield() }
+        let created = try XCTUnwrap(model.create(name: "Новый", in: store))
+        let restored = PlaylistStore(file: file)
+        XCTAssertEqual(restored.playlists.map(\.id), [created, keptID])
+        XCTAssertEqual(restored.playlist(created)?.tracks.map(\.ref), ["sc:2"])
+        XCTAssertEqual(changes, 1)
     }
 
     func testAccountChangeForgetsDraftAndIgnoresDelayedReadAfterRelogin() async throws {

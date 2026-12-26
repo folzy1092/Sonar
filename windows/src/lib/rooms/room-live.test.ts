@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { privateSession } from '../private-session.svelte'
 
 const h = vi.hoisted(() => ({
   handlers: {} as Record<string, (e: { payload: unknown }) => void>,
@@ -7,11 +8,13 @@ const h = vi.hoisted(() => ({
   go: vi.fn(),
   finishRoom: vi.fn(),
   follow: vi.fn(),
+  intent: 0,
   stop: vi.fn(),
   resyncNow: vi.fn(),
   /** Карточки треков, которые «знает» кэш (ref → длительность). */
   cards: {} as Record<string, number>,
-  session: { signedIn: true, sessionGeneration: 0, user: { username: 'me' } },
+  scope: { loaded: true, stamp: 'scope-a', visibility: 'friends' },
+  session: { signedIn: true, checked: true, reachable: true, sessionGeneration: 0, user: { username: 'me' } },
   offline: { on: false },
 }))
 
@@ -24,18 +27,22 @@ vi.mock('@tauri-apps/api/event', () => ({
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...a: unknown[]) => h.invoke(...a) }))
 vi.mock('../tauri', () => ({ isTauri: true }))
 vi.mock('../account.svelte', () => ({ account: h.session }))
+vi.mock('../settings.svelte', () => ({ settings: {
+  get loaded() { return h.scope.loaded }, loadFailed: false, get: () => h.scope.visibility, verifiedProfileStamp: () => h.scope.stamp,
+} }))
 vi.mock('../offline.svelte', () => ({ offline: h.offline }))
 vi.mock('../toast.svelte', () => ({ toast: { show: (...a: unknown[]) => h.toast(...a) } }))
 vi.mock('../i18n.svelte', () => ({ t: (s: string, p?: Record<string, string>) => (p ? s.replace(/\{(\w+)\}/g, (_, k) => p[k]) : s) }))
 vi.mock('../api', () => ({
   api: {
-    cachedTracks: async (refs: string[]) => refs.filter((r) => r in h.cards).map((ref) => ({ ref, title: ref, artist: 'a', duration_ms: h.cards[ref] })),
+    cachedTracks: async (refs: string[]) => refs.filter((r) => r in h.cards).map((ref) => ({ ref, title: ref, artist: 'a', duration_ms: Math.abs(h.cards[ref]), available: h.cards[ref] > 0 })),
     fillTracks: async () => ({ tracks: [], failed: [] }),
   },
 }))
 vi.mock('../../app/router.svelte', () => ({ router: { finishRoom: h.finishRoom, go: (...a: unknown[]) => h.go(...a) } }))
 vi.mock('./room-playback.svelte', () => ({
   RoomPlayback: class {
+    get intentVersion() { return h.intent }
     follow = h.follow
     stop = h.stop
     resyncNow = h.resyncNow
@@ -44,6 +51,7 @@ vi.mock('./room-playback.svelte', () => ({
 
 import { failText, JOIN_TTL_MS, POLL_MS, PREDICT_TTL_MS, roomCapacity, roomErrorText, roomLive } from './room-live.svelte'
 import type { Room } from './room-core'
+import { roomSelection } from './room-selection.svelte'
 import { prepareSeed } from './room-seed'
 
 const room = (over: Partial<Room> = {}): Room => ({
@@ -78,6 +86,10 @@ beforeEach(async () => {
   h.toast.mockReset()
   h.go.mockReset()
   h.finishRoom.mockReset()
+  privateSession.set(false)
+  h.scope = { loaded: true, stamp: 'scope-a', visibility: 'friends' }
+  h.session.checked = h.session.reachable = true
+  h.intent = 0
   h.follow.mockReset()
   h.stop.mockReset()
   h.resyncNow.mockReset()
@@ -106,7 +118,7 @@ describe('вход в комнату', () => {
     live({ type: 'room.state', room: room() })
 
     expect(roomLive.room?.id).toBe('r1')
-    expect(h.follow).toHaveBeenCalledWith(expect.objectContaining({ id: 'r1' }))
+    expect(h.follow).toHaveBeenCalledWith(expect.objectContaining({ id: 'r1' }), 0)
   })
 
   it('чужие комнаты и мусор вместо снимка игнорируются', async () => {
@@ -1115,5 +1127,184 @@ describe('пароль комнаты', () => {
     expect(h.invoke).toHaveBeenCalledWith('room_api', { method: 'POST', path: 'rooms/r1/access', body: { version: 2, password: 'synthetic' } })
     h.invoke.mockResolvedValueOnce({ version: 4, paused: false })
     expect(await roomLive.access('r1')).toBeNull()
+  })
+})
+
+it('Q03 смена ведущего ждёт сервера, повтор после reconnect не возвращает пульт', async () => {
+  const start = room({ members: [...room().members, { username: 'mira', display_name: null, avatar_url: null }] })
+  await roomLive.accept('r1')
+  live({ type: 'room.state', room: start })
+  roomLive.op({ type: 'leader.set', username: 'mira' })
+  expect(sent().at(-1)).toMatchObject({ type: 'room.op', client_rev: 1 })
+  expect(roomLive.room?.leader).toBe('me')
+  const handed = { ...start, leader: 'mira', rev: 2 }
+  live({ type: 'room.state', room: handed })
+  const restored = { ...start, rev: 3 }
+  live({ type: 'room.state', room: restored })
+  const followed = h.follow.mock.calls.length
+  live({ type: 'room.state', room: handed })
+  live({ type: 'room.state', room: restored })
+  expect(roomLive.room?.leader).toBe('me')
+  expect(h.follow).toHaveBeenCalledTimes(followed)
+})
+
+it('Q06 выдача прав не опережает подтверждение', async () => {
+  const start = room({ members: [...room().members, { username: 'mira', display_name: null, avatar_url: null }] })
+  await roomLive.accept('r1')
+  live({ type: 'room.state', room: start })
+  roomLive.op({ type: 'dj.set', username: 'mira', on: true })
+  expect(roomLive.room?.djs).toEqual([])
+  live({ type: 'room.state', room: { ...start, rev: 2, djs: ['mira'] } })
+  expect(roomLive.room?.djs).toEqual(['mira'])
+})
+
+it('Q06 после отзыва гость не может править очередь, в том числе со старой кнопки', async () => {
+  const guest = room({ host: 'mira', leader: 'mira', djs: ['me'],
+    members: [...room().members, { username: 'mira', display_name: null, avatar_url: null }] })
+  await roomLive.accept('r1')
+  live({ type: 'room.state', room: guest })
+  const edit = () => roomLive.op({ type: 'queue.add', ref: 'sc:9' })
+  edit()
+  expect(sent().at(-1)).toMatchObject({ type: 'room.op', client_rev: 1 })
+  live({ type: 'room.state', room: { ...guest, djs: [], rev: 2 } })
+  live({ type: 'room.state', room: guest })
+  edit()
+  expect(sent().filter(s => s.type === 'room.op')).toHaveLength(1)
+  expect(roomLive.room?.queue).toHaveLength(2)
+})
+
+it('Q07 намерение фиксируется до запроса входа и сохраняется после повтора ответа', async () => {
+  h.intent = 5
+  await roomLive.accept('r1')
+  h.intent = 6
+  live({ type: 'room.state', room: room() })
+  live({ type: 'room.state', room: room({ rev: 2 }) })
+  expect(h.follow.mock.calls.map(([, intent]) => intent)).toEqual([5, 5])
+})
+
+it('Q04–06 изменения вступают в силу после подтверждения, отзыв немедленно убирает предложения и возможность добавить трек', async () => {
+  const guest = room({ host: 'mira', leader: 'mira',
+    members: [{ ...room().members[0], queue_editor: true },
+      { username: 'mira', display_name: null, avatar_url: null, queue_editor: false }],
+    queue: room().queue.map((item, i) => ({ ...item, entry_id: 'q' + i })) })
+  await roomLive.accept('r1')
+  live({ type: 'room.state', room: guest })
+  const vote = { type: 'queue.vote', entry_id: 'q1', on: true } as const
+  roomLive.op(vote)
+  expect(sent().at(-1)).toEqual({ type: 'room.op', room: 'r1', op: vote, client_rev: 1 })
+  expect(roomLive.room?.rev).toBe(1)
+  const voted = { ...guest, members: [{ ...guest.members[0], vote_entry: 'q1' }, guest.members[1]], rev: 2 }
+  live({ type: 'room.state', room: voted })
+  const ready = { type: 'queue.ready', entry_id: 'q1', ready: false } as const
+  roomLive.op(ready)
+  expect(sent().at(-1)).toEqual({ type: 'room.op', room: 'r1', op: ready, client_rev: 2 })
+  expect(roomLive.room?.rev).toBe(2)
+  const suggested = { type: 'room.suggested', room: 'r1', by: 'mira', ref: 'sc:9' }
+  live(suggested)
+  expect(roomLive.suggestions).toHaveLength(1)
+  const revoked = { ...voted, members: [{ ...voted.members[0], queue_editor: false }, guest.members[1]], rev: 3 }
+  live({ type: 'room.state', room: revoked })
+  expect(roomLive.suggestions).toHaveLength(0)
+  live(suggested)
+  live({ type: 'room.state', room: guest })
+  expect(roomLive.suggestions).toHaveLength(0)
+  roomLive.op({ type: 'queue.add', ref: 'sc:9' })
+  expect(sent().filter(message => message.type === 'room.op')).toHaveLength(2)
+})
+
+it('Q06 пропущенный отзыв восстанавливается из ответа forbidden и текущего снимка', async () => {
+  const start = room({ host: 'mira', leader: 'mira',
+    members: [{ ...room().members[0], queue_editor: true },
+      { username: 'mira', display_name: null, avatar_url: null, queue_editor: false }] })
+  await roomLive.accept('r1')
+  live({ type: 'room.state', room: start })
+  const add = () => roomLive.op({ type: 'queue.add', ref: 'sc:99' })
+  add()
+  expect(roomLive.room?.queue).toHaveLength(3)
+  live({ type: 'room.error', code: 'forbidden', room: 'r1' })
+  const members = start.members.map(m => ({ ...m, queue_editor: false }))
+  live({ type: 'room.state', room: { ...start, members, rev: 2 } })
+  expect(roomLive.room?.queue).toHaveLength(2)
+  add()
+  expect(sent().filter(s => s.type === 'room.op')).toHaveLength(1)
+})
+
+it('Q03 повтор входа в активную комнату не разрешает старому ответу вернуть пульт', async () => {
+  const first = room({ members: [...room().members, { username: 'mira', display_name: null, avatar_url: null }] })
+  await roomLive.accept('r1')
+  live({ type: 'room.state', room: first })
+  live({ type: 'room.state', room: { ...first, leader: 'mira', rev: 2 } })
+  await roomLive.accept('r1')
+  live({ type: 'room.state', room: first })
+  expect(roomLive.room?.leader).toBe('mira')
+  expect(roomLive.room?.rev).toBe(2)
+})
+
+it('Q07 двойной клик по приглашению не обновляет момент личного намерения', async () => {
+  h.intent = 7
+  await roomLive.accept('r1')
+  h.intent = 8
+  await roomLive.accept('r1')
+  live({ type: 'room.state', room: room() })
+  expect(h.follow).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'r1' }), 7)
+})
+
+describe('Q08 подборка из общей очереди', () => {
+  const start = () => room({
+    host: 'mira', leader: 'mira', members: [...room().members, { username: 'mira', display_name: null, avatar_url: null }],
+    queue: ['sc:1', 'sc:2', 'sc:1', 'sc:3', 'local:personal'].map((ref, i) => ({ ref, added_by: 'mira', entry_id: 'r' + i })),
+  })
+  async function enter() {
+    h.cards = { 'sc:1': 100, 'sc:2': -10, 'sc:3': 200, 'local:personal': 100, 'sc:4': 20 }
+    await roomLive.accept('r1')
+    live({ type: 'room.state', room: start() })
+    await vi.waitFor(() => expect(roomLive.tracks.has('sc:1')).toBe(true))
+  }
+  function left() {
+    const { members, queue } = start()
+    live({ type: 'room.state', room: { ...start(), rev: 2, members: members.slice(1),
+      queue: [...queue.slice(0, 3), { ref: 'sc:4', entry_id: 'r6', added_by: 'mira' }] } })
+  }
+
+  it('только после подтверждённого выхода, без чужих имён, удалённых строк и новых добавлений', async () => {
+    await enter()
+    roomLive.op({ type: 'leave' })
+    expect(roomSelection.current).toBeNull()
+    left()
+    expect(roomSelection.current?.tracks.map(t => t.ref)).toEqual(['sc:1'])
+    expect(JSON.stringify(roomSelection.current)).not.toContain('mira')
+    expect(JSON.stringify(roomSelection.current)).not.toContain('scope-a')
+    await roomLive.accept('next')
+    expect(roomSelection.current).toBeNull()
+    left()
+    expect(roomSelection.current).toBeNull()
+  })
+
+  it('закрытие хостом при действующем участии оставляет только доступные треки', async () => {
+    await enter()
+    live({ type: 'room.state', room: { ...start(), rev: 2, closed: true } })
+    expect(roomSelection.current?.tracks.map(t => t.ref)).toEqual(['sc:1', 'sc:3'])
+    h.session.sessionGeneration += 2
+    expect(roomSelection.current).toBeNull()
+  })
+
+  it('исключение без явного выхода не открывает подборку', async () => {
+    await enter()
+    left()
+    expect(roomSelection.current).toBeNull()
+  })
+
+  it.each(['private', 'returned', 'hidden', 'unknown', 'offline', 'expired', 'revoked', 'unverified'])('при ограничении %s подборки нет', async issue => {
+    await enter()
+    if (issue === 'private' || issue === 'returned') privateSession.set(true)
+    if (issue === 'returned') privateSession.set(false)
+    if (issue === 'hidden') h.scope.visibility = 'nobody'
+    if (issue === 'unknown') h.scope.visibility = 'unknown'
+    if (issue === 'expired') h.scope.stamp = 'scope-b'
+    if (issue === 'unverified') h.scope.loaded = false
+    if (issue === 'offline') { h.offline.on = true; roomLive.syncUsable() }
+    if (issue === 'revoked') live({ type: 'room.error', code: 'not_member', room: 'r1' })
+    live({ type: 'room.state', room: { ...start(), rev: 2, closed: true } })
+    expect(roomSelection.current).toBeNull()
   })
 })

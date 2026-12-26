@@ -52,8 +52,10 @@ private class Manual(var stored: Map<String, BlendAnalysis> = emptyMap()) {
     }
 }
 
-private fun result(ref: String, version: Int = BLEND_ANALYSIS_VERSION): BlendAnalysis =
-    BlendFixtures.an(ref, -10.0).copy(version = version)
+private fun result(ref: String, version: Int = BLEND_ANALYSIS_VERSION): BlendAnalysis {
+    val a = BlendFixtures.an(ref, -10.0)
+    return if (version == BLEND_ANALYSIS_VERSION) a else a.copy(version = version, bars = a.bars.copy(kicks = null))
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 private fun TestScope.queue(
@@ -62,6 +64,7 @@ private fun TestScope.queue(
     onChange: () -> Unit = {},
 ): BlendAnalyzeQueue = BlendAnalyzeQueue(m.deps, backgroundScope, concurrency, onChange)
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class BlendAnalyzeQueueTest {
     @Test
     fun twoAtOnceAndNowBeforeParty() = runTest {
@@ -110,6 +113,8 @@ class BlendAnalyzeQueueTest {
         assertTrue(m.started.isEmpty())
         val fresh = async { q.request("old") }
         runCurrent()
+        assertEquals(result("old", 1), q.peek("old"))
+        assertTrue(q.pending("old"))
         m.ok("old")
         runCurrent()
         assertEquals(BLEND_ANALYSIS_VERSION, fresh.await()?.version)
@@ -160,13 +165,22 @@ class BlendAnalyzeQueueTest {
     }
 
     @Test
-    fun warmLoadsOnlyCurrentVersion() = runTest {
-        val m = Manual(mapOf("a" to result("a"), "old" to result("old", BLEND_ANALYSIS_VERSION - 1)))
+    fun warmLoadsSupportedVersionsAndNextRequestUpdatesOnlyPreviousMap() = runTest {
+        val m = Manual(mapOf("a" to result("a"), "old" to result("old", 1), "unknown" to result("unknown", 0)))
         val q = queue(m)
-        q.warm(listOf("a", "old", "none"))
+        q.warm(listOf("a", "old", "unknown", "none"))
         assertNotNull(q.peek("a"))
-        assertNull(q.peek("old"))
+        assertEquals(result("old", 1), q.peek("old"))
+        assertNull(q.peek("unknown"))
         assertTrue(m.started.isEmpty())
+        val first = q.enqueue("old")
+        val second = q.enqueue("old")
+        runCurrent()
+        assertEquals(listOf("old"), m.started)
+        m.ok("old")
+        assertEquals(result("old"), first.await())
+        assertEquals(result("old"), second.await())
+        assertEquals(result("old"), q.peek("old"))
     }
 
     @Test

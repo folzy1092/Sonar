@@ -3,8 +3,11 @@
   // анализа, порядок с темпом и тональностью у каждой строки, «гладкий / есть скачки» и действия.
   // Закрывается кликом мимо, Esc или «Отмена» — как окно подтверждения.
   import { fade } from 'svelte/transition'
+  import SetEnergyEditor from './SetEnergyEditor.svelte'
   import Cover from '../components/Cover.svelte'
   import Icon from '../components/Icon.svelte'
+  import { offline } from '../lib/offline.svelte'
+  import { bytesText } from '../lib/downloads-core'
   import { t, tn } from '../lib/i18n.svelte'
   import { indicator } from '../lib/indicator'
   import { cascade } from '../lib/cascade'
@@ -14,14 +17,28 @@
   import { deepLocked } from '../lib/subscription'
   import { camelotName } from '../player/blend/camelot'
   import { SET_CURVES } from '../player/blend/set-builder'
+  import { SET_LENGTHS } from '../player/blend/set-builder-time'
+  import { formatTime, player } from '../player/player.svelte'
+  import { tracksText } from '../lib/format'
   import { CURVE_TEXT, SET_MAX, setBuilder } from '../player/blend/set-builder.svelte'
 
   const open = $derived(setBuilder.open)
   const result = $derived(setBuilder.result)
+  const timed = $derived(setBuilder.timed)
+  const locked = $derived(setBuilder.validating || setBuilder.busy)
+  const enabled = $derived(!!result?.rows.length && !locked && !setBuilder.checking)
+  const report = $derived(setBuilder.report)
+  const missing = $derived(report?.missing[0])
+  const unavailable = $derived(offline.on && (!report || report.ready < report.total))
+  const offlineBytes = $derived(!report?.bytes ? t('{n} МБ', { n: 0 }) : bytesText(report.bytes))
+  const over = $derived(timed?.nextMs ? timed.nextMs - setBuilder.minutes * 60_000 : null)
+  const clock = (ms: number) => formatTime(Math.round(Math.abs(ms) / 1000) * 1000)
+  const signed = (ms: number) => (ms < 0 ? '−' : '+') + clock(ms)
   /** Сведение отключено дистанционно (lib/remote-flags.svelte.ts): «Играть со сведением» неактивна. */
   const blendOff = $derived(remoteFlags.off('blend'))
   const blendLocked = $derived(deepLocked(mySubscription()))
   const blendNote = $props.id()
+  const offlineNote = blendNote + '-offline'
   const pct = $derived(setBuilder.total ? (setBuilder.done / setBuilder.total) * 100 : 0)
 
   const summary = $derived.by(() => {
@@ -31,6 +48,18 @@
     const n = result.jumps
     return t('Есть скачки: {n} {word}', { n, word: tn(n, ['переход', 'перехода', 'переходов']) })
   })
+
+  function movePin(e: KeyboardEvent & { currentTarget: HTMLButtonElement }) {
+    const { currentTarget: button, key } = e
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key)) return
+    const buttons = Array.from(button.closest('ol')!.querySelectorAll<HTMLButtonElement>('.pin'))
+    const pos = buttons.indexOf(button)
+    const index = key === 'Home' ? 0 : key === 'End' ? buttons.length - 1 : pos + (key === 'ArrowUp' ? -1 : 1)
+    e.preventDefault()
+    e.stopPropagation()
+    buttons[index]?.focus({ preventScroll: true })
+    buttons[index]?.closest('li')?.scrollIntoView({ block: 'nearest' })
+  }
 
   function onKey(e: KeyboardEvent) {
     if (open && e.key === 'Escape') {
@@ -54,11 +83,43 @@
       {#if setBuilder.cut > 0}
         <p class="cut">{t('В сет берутся первые {max} треков, ещё {count} не вошли', { max: SET_MAX, count: setBuilder.cut })}</p>
       {/if}
-      <span class="label">{t('Кривая энергии')}</span>
-      <div class="pills" use:indicator={{ key: setBuilder.curve, kind: 'pill' }}>
-        {#each SET_CURVES as c (c)}
-          <button class:on={setBuilder.curve === c} onclick={() => (setBuilder.curve = c)}>{t(CURVE_TEXT[c])}</button>
-        {/each}
+      {#if setBuilder.excluded}
+        <p class="cut">{t('За лимитом этого плейлиста')} · {setBuilder.excluded}</p>
+      {/if}
+      <div class="control">
+        <span class="label">{t('Длина сета')}</span>
+        <div class="pills" role="group" aria-label={t('Длина сета')} use:indicator={{ key: setBuilder.minutes, kind: 'pill' }}>
+          {#each SET_LENGTHS as m (m)}
+            <button disabled={setBuilder.validating} class:on={setBuilder.minutes === m} aria-pressed={setBuilder.minutes === m}
+              onclick={() => setBuilder.select(m)}>{m ? t('{m} мин', { m }) : t('Весь список')}</button>
+          {/each}
+        </div>
+      </div>
+      <div class="control energy" class:editing={setBuilder.editingEnergy}>
+        <div class="energy-title">
+          <span class="label">{t('Кривая энергии')}</span>
+          {#if result?.analyzed || setBuilder.editingEnergy || setBuilder.energy}
+            <button class="btn ghost energy-mode" disabled={setBuilder.validating}
+              aria-expanded={setBuilder.editingEnergy} onclick={() => setBuilder.editingEnergy = !setBuilder.editingEnergy}>
+              {#if setBuilder.editingEnergy}
+                {t('Пресеты')}
+              {:else}
+                <Icon name="pencil" size={14} />{setBuilder.energy ? t('Вручную') : t('Изменить')}
+              {/if}
+            </button>
+          {/if}
+        </div>
+        {#if setBuilder.editingEnergy}
+          <SetEnergyEditor />
+        {:else}
+          <div class="pills" role="group" aria-label={t('Кривая энергии')} use:indicator={{ key: setBuilder.energy ?? setBuilder.curve, kind: 'pill' }}>
+            {#each SET_CURVES as c (c)}
+              {@const selected = !setBuilder.energy && setBuilder.curve === c}
+              <button disabled={setBuilder.validating} class:on={selected} aria-pressed={selected}
+                onclick={() => setBuilder.preset(c)}>{t(CURVE_TEXT[c])}</button>
+            {/each}
+          </div>
+        {/if}
       </div>
 
       {#if setBuilder.analyzing}
@@ -67,18 +128,94 @@
           <div class="bar"><i style:width="{pct}%"></i></div>
           <small>{t('Темп, тональность и энергия считаются один раз и запоминаются')}</small>
         </div>
+      {:else if setBuilder.failed}
+        <p class="summary" role="status">{t('Не удалось узнать скорость треков. Выбери длительность ещё раз.')}</p>
+      {:else if timed && !timed.rows.length}
+        <p class="summary" role="status">{timed.nextMs
+          ? t('Самый короткий трек длится {time}. Выбери сет подлиннее.', { time: clock(timed.nextMs) })
+          : t('Нет доступных треков с известной длительностью.')}</p>
       {:else if result}
-        {#key setBuilder.curve}
-          <p class="summary" class:rough={result.jumps > 0} in:fade={{ duration: 160 }}>{summary}</p>
-        {/key}
+        {#if setBuilder.busy}
+          <p class="summary" role="status">{t('Считаю длительность…')}</p>
+        {:else if timed}
+          <div class="time" role="status">
+            <b>≈ {clock(timed.durationMs)} · {tracksText(timed.rows.length)} ·
+              {t('Осталось {time}', { time: clock(timed.remainingMs) })}</b>
+            <small>{t('Внахлёст {time}', { time: clock(timed.overlapMs) })} ·
+              {t('Срезы {time}', { time: clock(timed.skippedMs) })}
+              {#if Math.abs(timed.tempoMs) >= 500}
+                · {t('Темп {time}', { time: signed(timed.tempoMs) })}
+              {/if}
+              · {t('Без переходов {time}', { time: clock(timed.dryMs) + ' (' + signed(timed.dryMs - timed.durationMs) + ')' })}</small>
+            {#if over !== null && over > 0 && timed.nextMs}
+              <small>{t('Ещё один трек даст {time}, на {extra} дольше цели.', { time: clock(timed.nextMs), extra: clock(over) })}</small>
+            {/if}
+            {#if timed.fallbacks}<small>{t('Запасных переходов: {n}', { n: timed.fallbacks })}</small>{/if}
+            {#if timed.unknown}<small>{t('Пропущено без длительности: {n}', { n: timed.unknown })}</small>{/if}
+            {#if player.shuffle || player.repeat !== 'off'}<small>{t('Расчёт для одного прохода по порядку. Проверь перемешивание и повтор.')}</small>{/if}
+          </div>
+        {/if}
+        <div class="build">
+          <span class="summary" class:rough={result.jumps > 0}>
+            {summary}{#if setBuilder.pins.size} · {t('Закреплено {n}', { n: setBuilder.pins.size })}{/if}
+          </span>
+          <button class="btn ghost check-files" disabled={!enabled} aria-busy={setBuilder.checking}
+            onclick={() => void setBuilder.checkFiles(true)}>
+            <Icon name={report && !missing ? 'check' : 'cloudDown'} size={15} />
+            {t('Проверить офлайн')}
+          </button>
+          {#if setBuilder.canRebuild}
+            <button class="btn ghost rebuild" disabled={locked} onclick={() => setBuilder.rebuild()}>
+              <Icon name="refresh" size={15} />{t('Пересобрать')}
+            </button>
+          {/if}
+        </div>
+
+        {#if setBuilder.checking || report || setBuilder.swap || unavailable}
+          <div id={offlineNote} class="availability" role="status">
+            <div class="status-lines">
+              {#if setBuilder.checking}
+                <span>{t('Проверяю…')}</span>
+              {:else if report}
+                <span>{t('Офлайн: {ready} из {total} · {size}', { ready: report.ready, total: report.total, size: offlineBytes })}
+                  · {t('С анализом: {count} из {total}', { count: report.analyzed, total: report.total })}</span>
+                {#if missing}
+                  <span>{t('Нет на устройстве: {title}', { title: missing.track.title })}</span>
+                  {#if report.offer}
+                    <b>{t('Вместо него: {title}', { title: report.offer.track.title })}</b>
+                  {:else if report.missing.length === 1 && !setBuilder.swap}
+                    <span>{setBuilder.pins.has(missing.slot) ? t('Сначала открепи этот трек.') : t('На устройстве нет подходящей замены.')}</span>
+                  {/if}
+                {/if}
+              {:else if unavailable}
+                <span>{t('Недоступно в офлайне')}</span>
+              {/if}
+              {#if setBuilder.swap}
+                <b>{t('Вместо него: {title}', { title: setBuilder.swap.track.title })}</b>
+                {#if setBuilder.pins.has(setBuilder.swap.slot)}<span>{t('Сначала открепи этот трек.')}</span>{/if}
+              {/if}
+            </div>
+            {#if setBuilder.swap}
+              <button class="btn ghost undo-change" disabled={!enabled || setBuilder.pins.has(setBuilder.swap.slot)}
+                onclick={() => void setBuilder.changeFile(true)}>{t('Вернуть')}</button>
+            {:else if report?.offer}
+              <button class="btn ghost replace" disabled={!enabled} onclick={() => void setBuilder.changeFile()}>{t('Заменить')}</button>
+            {/if}
+          </div>
+        {/if}
+        {#if setBuilder.notice}<p class="summary" role="status">{setBuilder.notice}</p>{/if}
         <ol class="rows" use:cascade={setBuilder.curve}>
-          {#each setBuilder.rows as row, i (row.track.ref)}
-            <li class:jump={row.jump} class:dim={!row.analyzed}>
+          {#each setBuilder.rows as row, i (row.slot)}
+            {@const pinned = setBuilder.pins.has(row.slot)}
+            {@const label = pinned
+              ? t('Открепить «{title}» с места {n}', { title: row.track.title, n: i + 1 })
+              : t('Закрепить «{title}» на месте {n}', { title: row.track.title, n: i + 1 })}
+            <li class:pinned class:jump={row.jump} class:dim={!row.analyzed}>
               <span class="n">{i + 1}</span>
               <Cover url={row.track.cover_url} size={40} />
               <span class="meta">
-                <b>{row.track.title}</b>
-                <small>{row.track.artist}</small>
+                <b title={row.track.title}>{row.track.title}</b>
+                <small title={row.track.artist}>{row.track.artist}</small>
               </span>
               {#if row.analyzed}
                 <span class="tag" title={t('Темп')}>{Math.round(row.bpm ?? 0)}</span>
@@ -87,23 +224,31 @@
                 <span class="tag none">{t('без анализа')}</span>
               {/if}
               {#if row.jump}<span class="warn" title={t('Скачок по темпу или тональности')} aria-label={t('Скачок по темпу или тональности')}></span>{/if}
+              <button class="pin" title={label} aria-label={label} aria-pressed={pinned}
+                disabled={locked} onkeydown={movePin} onclick={() => setBuilder.toggle(row.slot)}>
+                <Icon name="pin" size={18} filled={pinned} />
+              </button>
             </li>
           {/each}
         </ol>
+      {:else}
+        <p class="summary" role="status">{t('Считаю длительность…')}</p>
       {/if}
 
       {#if blendOff}
         <p id={blendNote} class="cut">{t('Сведение временно отключено. Ваша настройка сохранится.')}</p>
       {:else if blendLocked}
         <p id={blendNote} class="cut lock"><Icon name="lock" size={14} />{deepReason()}</p>
+      {:else if setBuilder.shuffled}
+        <p id={blendNote} class="summary" role="status">{t('Чтобы сохранить места, выключи перемешивание.')}</p>
       {/if}
       <footer>
         <button class="btn ghost" onclick={() => setBuilder.close()}>{t('Отмена')}</button>
-        <button class="btn ghost" disabled={!result} onclick={() => void setBuilder.save()}>
+        <button class="btn ghost" disabled={!enabled} onclick={() => void setBuilder.save()}>
           <Icon name="addCircle" size={16} />{t('В мои плейлисты')}
         </button>
-        <button class="btn main" disabled={!result || blendOff || blendLocked}
-          aria-describedby={blendOff || blendLocked ? blendNote : undefined} onclick={() => void setBuilder.play()}>
+        <button class="btn main" disabled={!enabled || blendOff || blendLocked || setBuilder.shuffled || unavailable}
+          aria-describedby={blendOff || blendLocked || setBuilder.shuffled ? blendNote : unavailable ? offlineNote : undefined} onclick={() => void setBuilder.play()}>
           <Icon name="vinyl" size={16} />{t('Играть со сведением')}
         </button>
       </footer>
@@ -112,6 +257,43 @@
 {/if}
 
 <style>
+  .build {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+  .availability {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    color: var(--text-2);
+    font-size: calc(var(--fs-2) * var(--fs, 1));
+    font-variant-numeric: tabular-nums;
+  }
+  .status-lines { display: grid; gap: var(--sp-1); min-width: 0; flex: 1 1 285px; overflow-wrap: anywhere; }
+  .status-lines b, .status-lines span:first-child { color: var(--text); }
+  .build .check-files { margin-inline-start: auto; }
+  .build .rebuild, .build .check-files, .availability .btn {
+    height: var(--ctl-s);
+    padding-inline: var(--sp-3);
+    font-size: calc(var(--fs-2) * var(--fs, 1));
+  }
+  .pin {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: var(--ctl-s);
+    height: var(--ctl-s);
+    border-radius: 50%;
+    color: var(--text-2);
+    transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
+  }
+  .pin[aria-pressed=false]:hover:not(:disabled), li.pinned { background: var(--hover); }
+  .pin[aria-pressed=true] { background: var(--accent); color: var(--accent-ink); }
   .back {
     position: fixed;
     inset: 0;
@@ -174,6 +356,38 @@
     font-size: var(--fs-meta);
     color: var(--text-3);
   }
+  .control {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+  .energy-title {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--sp-1);
+    flex: 1 0 auto;
+  }
+  .editing .energy-title { flex-grow: 0; }
+  .energy .energy-mode {
+    height: var(--ctl-s);
+    font-size: calc(var(--fs-meta) * var(--fs, 1));
+    padding-inline: var(--sp-3);
+  }
+  .control > .label {
+    flex: 1 0 auto;
+  }
+  .time {
+    display: grid;
+    gap: var(--sp-1);
+    font-size: calc(var(--fs-2) * var(--fs, 1));
+    font-variant-numeric: tabular-nums;
+  }
+  .time small {
+    color: var(--text-2);
+    font-size: calc(var(--fs-meta) * var(--fs, 1));
+  }
   .label {
     font-size: calc(var(--fs-meta) * var(--fs, 1));
     color: var(--text-3);
@@ -182,6 +396,7 @@
     position: relative;
     display: flex;
     gap: var(--sp-1);
+    flex-wrap: wrap;
     padding: var(--sp-1);
     border-radius: 999px;
     background: var(--plate);
@@ -198,7 +413,7 @@
     transition: color var(--fast) var(--ease);
   }
   .pills button.on {
-    color: var(--text);
+    color: var(--accent-ink);
   }
   .progress {
     display: grid;
@@ -251,9 +466,7 @@
   li:hover {
     background: var(--hover);
   }
-  li.dim {
-    opacity: 0.6;
-  }
+  li.dim .meta { opacity: 0.75; }
   .n {
     width: 2ch;
     text-align: right;
@@ -307,6 +520,7 @@
   .lock { display: flex; align-items: center; gap: var(--sp-2); }
   footer {
     display: flex;
+    flex-wrap: wrap;
     justify-content: flex-end;
     gap: var(--sp-2);
     padding-top: var(--sp-2);
@@ -341,6 +555,54 @@
   .main {
     background: var(--text);
     color: var(--bg, #000);
+  }
+  @media (max-width: 600px), (max-height: 620px) {
+    .sheet {
+      width: calc(100vw - 24px);
+      max-width: 560px;
+      max-height: calc(100vh - 24px);
+      overflow-y: auto;
+      padding: var(--sp-3);
+    }
+    .sheet > :not(.rows) { flex-shrink: 0; }
+    .pills button { padding-inline: var(--sp-2); }
+  }
+  @media (max-width: 520px) {
+    .build .check-files { margin-inline-start: 0; }
+    .build:has(.check-files) .summary { flex-basis: 100%; }
+    .energy .energy-title { width: 100%; flex-direction: row; align-items: center; justify-content: space-between; }
+    .pills {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      width: 100%;
+      border-radius: var(--radius-l);
+    }
+    .meta b,
+    .meta small {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    li { gap: var(--sp-2); padding-inline: var(--sp-1); }
+    .tag { min-width: 0; padding-inline: var(--sp-1); }
+    footer .btn { padding-inline: var(--sp-2); }
+    .rows { min-height: 96px; }
+  }
+  @media (max-width: 520px) {
+    .sheet:has(.editing) { gap: var(--sp-2); }
+    .sheet:has(.editing) .rows { min-height: 64px; }
+  }
+  @media (max-width: 380px), (max-width: 520px) and (max-height: 730px) {
+    .sheet:has(.editing) .rows { overflow: visible; flex-shrink: 0; }
+  }
+  @media (max-width: 520px), (max-height: 740px) {
+    .sheet:has(.availability) { gap: var(--sp-2); max-height: calc(100vh - 24px); overflow-y: auto; }
+    .sheet:has(.availability) > :not(.rows) { flex-shrink: 0; }
+  }
+  @media (max-width: 520px) and (max-height: 790px), (max-height: 680px) {
+    .sheet:has(.availability) .rows { overflow: visible; flex-shrink: 0; }
+  }
+  @media (max-height: 620px) {
+    .rows { overflow: visible; flex-shrink: 0; }
   }
   @media (prefers-reduced-motion: reduce) {
     .bar i {

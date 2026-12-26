@@ -118,8 +118,11 @@ struct PlaybackSnapshotStore: Sendable {
     // MARK: стирание
 
     /// Снимки и счётчик одного аккаунта.
-    func clear(account: String) {
-        Self.lock.withLock { try? FileManager.default.removeItem(at: directory(account)) }
+    func clear(account: String, ifSeq: Int64? = nil) {
+        Self.lock.withLock {
+            if let ifSeq, readCell(curURL(account)).cell?.seq != ifSeq { return }
+            try? FileManager.default.removeItem(at: directory(account))
+        }
     }
 
     /// Всё: выход из аккаунта. Старый файл тоже — чужая очередь не должна достаться следующему пользователю.

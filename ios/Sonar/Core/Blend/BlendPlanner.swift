@@ -70,6 +70,9 @@ struct PlanOpts: Hashable, Sendable {
     var ratings: [BlendKind: Double] = [:]
     var timing: BlendTiming? = nil
     var vocalsA: BlendVocalTiming? = nil
+    var vocalsB: BlendVocalTiming? = nil
+    /// Реальный плеер телефона держит темп A. Общие векторы по умолчанию сравнивают ход темпа ПК.
+    var heldTempo = false
 }
 
 struct TransitionPlan: Codable, Hashable, Sendable {
@@ -102,6 +105,9 @@ struct TransitionPlan: Codable, Hashable, Sendable {
     var score: Double
     var parts: [ScorePart: Double]
     var timingReason: BlendTimingReason? = nil
+    var bassSwapBar: Double? = nil
+    /// Перед главным вокалом не хватает четверти секунды. B входит короткой огибающей.
+    var vocalPickup: Bool? = nil
 }
 
 enum BlendPlanner {
@@ -180,27 +186,69 @@ enum BlendPlanner {
             anchorCutMs = max(cutMs, a.endMs - wanted + Double(longest) * barMs(a))
         }
         let anchors = anchorsOf(a, cutMs: anchorCutMs)
-        let entries = entriesOf(b, cutMs: cutMs)
-        var seen = Set<PlanID>()
-        var out: [(plan: TransitionPlan, rank: TimingRank?)] = []
+        let entries = p.vocalPickup ? [0] : entriesOf(b, cutMs: cutMs)
+        let adaptive = opts.type == .auto && opts.timing == .auto && a.version >= 2 && b.version >= 2
+        var indices = [PlanID: Int]()
+        var choices = [Ranked]()
+        var voiceCurves = [VocalShape: BlendCurves]()
         for kind in kinds {
-            for anchor in anchors {
-                for entry in entries {
-                    guard var t = evaluate(p, kind: kind, anchor: anchor, entry: entry) else { continue }
-                    let id = PlanID(kind: t.kind, outMs: t.outMs, inMs: t.inMs)
-                    if seen.contains(id) { continue }
-                    seen.insert(id)
-                    let rank = rankTiming?(t, entry)
-                    t.timingReason = rank?.reason
-                    out.append((t, rank))
+            for length in lengths(for: kind, base: p.base, adaptive: adaptive) {
+                for anchor in anchors {
+                    for entry in entries {
+                        guard var t = evaluate(p, kind: kind, anchor: anchor, entry: entry, length: length,
+                                               voiceCurves: &voiceCurves) else { continue }
+                        // Поздний фильтр звучит одинаково независимо от числа пустых тактов до входа.
+                        let late = length != nil && t.kind == .filter && t.inAtBar > 0
+                        let id: PlanID = late ? .lateFilter(t.endAMs, t.inMs) : .moment(t.kind, t.outMs, t.inMs)
+                        let rank = rankTiming?(t, entry)
+                        t.timingReason = rank?.reason
+                        let option = Ranked(plan: t, rank: rank)
+                        if let i = indices[id] {
+                            if late ? t.bars < choices[i].plan.bars : byRank(option, choices[i]) {
+                                choices[i] = option
+                            }
+                        } else {
+                            indices[id] = choices.count
+                            choices.append(option)
+                        }
+                    }
                 }
             }
         }
-        return out.sorted { x, y in
-            if let a = x.rank, let b = y.rank, a.distance != b.distance { return a.distance < b.distance }
-            if (x.rank != nil) != (y.rank != nil) { return x.rank != nil }
-            return isBetter(x.plan, y.plan)
-        }.prefix(topPlans).map { $0.plan }
+        choices.sort(by: byRank)
+        guard adaptive, choices.count > topPlans else { return choices.prefix(topPlans).map(\.plan) }
+        // После трёх лучших сохраняем в «Другом моменте» доступные длины и заполняем остаток по оценке.
+        var selected = Set(0..<3)
+        for length in standardLengths {
+            if let i = choices.firstIndex(where: { $0.plan.bars == length && $0.plan.inAtBar == 0 }) {
+                selected.insert(i)
+            }
+        }
+        for i in choices.indices {
+            guard selected.count < topPlans else { break }
+            selected.insert(i)
+        }
+        return selected.sorted().map { choices[$0].plan }
+    }
+
+    private static let standardLengths = [1, 2, 4, 8, 16]
+
+    private static func lengths(for kind: BlendKind, base: Int, adaptive: Bool) -> [Int?] {
+        guard adaptive, overlapKinds.contains(kind) else { return [nil] }
+        let nominal = shapeOf(kind, base: base).bars
+        // Басу и фильтру нужны минимум два такта, чтобы не было отрицательного времени в огибающих.
+        return [nominal] + standardLengths.filter { $0 != nominal && ($0 > 1 || kind == .smooth) }
+    }
+
+    private struct Ranked {
+        var plan: TransitionPlan
+        var rank: TimingRank?
+    }
+
+    private static func byRank(_ x: Ranked, _ y: Ranked) -> Bool {
+        if let a = x.rank, let b = y.rank, a.distance != b.distance { return a.distance < b.distance }
+        if (x.rank != nil) != (y.rank != nil) { return x.rank != nil }
+        return isBetter(x.plan, y.plan)
     }
 
     /// `reason` пуст — план ранжирован по выбранному моменту, но не попал ни в один из них.
@@ -262,10 +310,9 @@ enum BlendPlanner {
         }
     }
 
-    private struct PlanID: Hashable {
-        var kind: BlendKind
-        var outMs: Double
-        var inMs: Double
+    private enum PlanID: Hashable {
+        case moment(BlendKind, Double, Double)
+        case lateFilter(Double, Double)
     }
 
     /// Такты A, где он может замолкнуть: от `endMs − cut` до конца файла (или такт за концом музыки).
@@ -310,6 +357,11 @@ struct BlendPair {
     let a: BlendAnalysis
     let b: BlendAnalysis
     let opts: PlanOpts
+    let voiceA: BlendPlanner.SpanIndex
+    let lastWordEnd: Double
+    let voiceB: BlendPlanner.SpanIndex
+    let firstWord: Double?
+    let vocalPickup: Bool
     let tempoA: Double
     let tempoB: Double
     let beatRatio: Double
@@ -328,6 +380,13 @@ struct BlendPair {
         self.a = a
         self.b = b
         self.opts = opts
+        voiceA = .init(BlendPlanner.reliableSpans(opts.vocalsA, duration: a.durationMs))
+        lastWordEnd = voiceA.spans.reduce(0) { end, span in span.role == .main ? max(end, span.endMs) : end }
+        voiceB = .init(BlendPlanner.reliableSpans(opts.vocalsB, duration: b.durationMs))
+        let first = voiceB.spans.first { $0.role == .main }?.startMs
+        firstWord = first
+        // До первого слова нужно 250 мс на часах. При ускорении B запас в файле больше.
+        vocalPickup = opts.type == .auto && (first.map { $0 - BlendPlanner.barTime(b, 0) < 250 * opts.rateB } ?? false)
         tempoA = a.bpm * opts.rateA
         tempoB = b.bpm * opts.rateB
         beatRatio = BlendPlanner.beatRatioOf(tempoB / tempoA)
@@ -352,7 +411,7 @@ struct BlendPair {
         gainDb = silent ? 0 : BlendMath.round(BlendMath.clamp(a.loudness - b.loudness, -maxGain, maxGain), 1)
     }
 
-    private static func drift(_ linked: Bool, _ rate: Double) -> Double {
+    static func drift(_ linked: Bool, _ rate: Double) -> Double {
         linked && rate > 0 ? 12 * log2(rate) : 0
     }
 }

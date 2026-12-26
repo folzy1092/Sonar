@@ -20,6 +20,7 @@ from aiogram.types import User as TgUser
 
 from .db import kv_get, kv_set
 from .premium import premiumize
+from .report_fields import error_kind
 
 log = logging.getLogger("sonar.logs")
 
@@ -79,7 +80,7 @@ class LogGroup:
                 await self.bot.edit_forum_topic(chat_id=self.chat_id, message_thread_id=thread, icon_custom_emoji_id=icon)
             kv_set(self.con, key, f"{thread}:{icon}")
         except Exception as e:  # noqa: BLE001
-            log.warning("иконка темы %s не поставлена: %s", name, e)
+            log.warning("иконка темы %s не поставлена: %s", name, error_kind(e))
             kv_set(self.con, key, f"{thread}:fail")
 
     async def thread(self, name: str) -> int | None:
@@ -94,7 +95,7 @@ class LogGroup:
                 topic = await self.bot.create_forum_topic(chat_id=self.chat_id, name=name)
             except Exception as e:  # noqa: BLE001
                 self._blocked[key] = time.monotonic() + RETRY_S
-                log.warning("тема %s не создана: %s", name, e)
+                log.warning("тема %s не создана: %s", name, error_kind(e))
                 return None
             kv_set(self.con, key, str(topic.message_thread_id))
         await self._icon(name, topic.message_thread_id)
@@ -141,7 +142,7 @@ class LogGroup:
                              text=card(icon, title, user, lines, self.owner_id),
                              parse_mode="HTML", link_preview_options={"is_disabled": True})
         except Exception as e:  # noqa: BLE001
-            log.warning("лог не отправлен: %s", e)
+            log.warning("лог не отправлен: %s", error_kind(e))
 
     async def startup_notice(self, text: str) -> None:
         """Sanitized startup report, same event topic as the normal startup message."""
@@ -203,10 +204,10 @@ class LogGroup:
             await self._send(ADMIN_TOPIC, self.bot.send_message, text=text[:4096],
                              parse_mode="HTML", link_preview_options={"is_disabled": True})
         except Exception as e:  # noqa: BLE001
-            log.warning("тревога админки не отправлена: %s", e)
+            log.warning("тревога админки не отправлена: %s", error_kind(e))
 
     async def error(self, title: str, err: BaseException | str, user: TgUser | None = None) -> None:
-        text = f"{type(err).__name__}: {err}" if isinstance(err, BaseException) else str(err)
+        text = error_kind(err)
         await self.event("❌", title, user, [f"<code>{escape(text[:3000])}</code>"], error=True)
 
     async def start_icons(self) -> None:

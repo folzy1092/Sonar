@@ -86,7 +86,7 @@ class WaveDriverTest {
         override val size = 1
         override val position = 0
 
-        override fun replace(tracks: List<Track>, context: String?) {
+        override fun replace(tracks: List<Track>, context: String?, firstSuggestion: Int) {
             replaced += 1
             contexts += context
         }
@@ -258,6 +258,21 @@ class WaveDriverTest {
         assertEquals("старый старт молчит", 1, host.replaced)
         assertEquals(false, WaveStore.state.value.loading)
         assertEquals(WaveMode.Calm, WaveStore.state.value.mode)
+    }
+
+    @Test
+    fun pauseBeforeMixReplyDoesNotRestartPlaybackFromLateNetworkResult() {
+        val host = FakeHost(accepts = true)
+        val driver = startedDriver(host)
+        lateinit var reply: Continuation<Unit>
+        source.onFirstCall = { suspendCoroutine { reply = it } }
+        driver.start(makeTrack("sc:pending", "Other"), WaveMode.Own)
+        assertTrue(WaveStore.state.value.loading)
+        driver.cancelPendingStart()
+        reply.resume(Unit)
+        assertEquals(1, host.replaced)
+        assertEquals(false, WaveStore.state.value.loading)
+        assertEquals(null, driver.notice)
     }
 
     @Test

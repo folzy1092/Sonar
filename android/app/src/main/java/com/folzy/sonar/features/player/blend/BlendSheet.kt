@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.RemoteGraph
+import com.folzy.sonar.core.rooms.RoomContext
 import com.folzy.sonar.core.account.SonarDeep
 import com.folzy.sonar.core.blend.BlendAnalysisState
 import com.folzy.sonar.core.blend.BlendTiming
@@ -59,7 +60,6 @@ import com.folzy.sonar.ui.theme.TypeScale
 // потоки HLS (признака `isHLS` у плеера нет).
 
 private const val CUT_RULER_HEIGHT_DP = 50
-private const val TYPE_COLUMNS = 3
 private const val RATE_BUTTON_DP = 40
 private const val RATE_ICON_DP = 18
 private const val RATE_ALPHA = 0.08f
@@ -241,24 +241,10 @@ private fun OptionsCard(prefs: BlendPrefsSnapshot, editor: BlendPrefsEditor) {
     var cutDrag by remember { mutableStateOf<Double?>(null) }
     BlendCard {
         BlendLabel(t("Сведение::Вид"))
-        for (row in BlendPrefs.types.chunked(TYPE_COLUMNS)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
-                for (type in row) {
-                    BlendPill(BlendScreensLogic.kindName(type), selected = current.type == type, modifier = Modifier.weight(1f)) {
-                        editor.setType(type.raw)
-                    }
-                }
-            }
-        }
+        BlendChoices(BlendPrefs.types, BlendScreensLogic::kindName, { it == current.type }) { editor.setType(it.raw) }
         Text(BlendScreensLogic.kindAbout(current.type), style = TypeScale.small.style(), color = Theme.textSecondary)
         BlendLabel(t("Длина"))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
-            for (sec in BlendPrefs.lengths) {
-                BlendPill(BlendScreensLogic.lengthName(sec), selected = current.lengthSec == sec, modifier = Modifier.weight(1f)) {
-                    editor.setLength(sec.toInt())
-                }
-            }
-        }
+        BlendChoices(BlendPrefs.lengths, BlendScreensLogic::lengthName, { it == current.lengthSec }) { editor.setLength(it.toInt()) }
         BlendLabel(t("Момент перехода"))
         val timing = current.timing
         val mode = when (timing) {
@@ -266,13 +252,10 @@ private fun OptionsCard(prefs: BlendPrefsSnapshot, editor: BlendPrefsEditor) {
             BlendTiming.CutLimit -> "cutLimit"
             is BlendTiming.StartBefore -> "startBefore"
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
-            for ((id, title) in listOf("auto" to "Авто", "startBefore" to "Начать за…", "cutLimit" to "Пропустить до…")) {
-                BlendPill(t(title), selected = mode == id, modifier = Modifier.weight(1f)) {
-                    cutDrag = null
-                    editor.setTiming(id)
-                }
-            }
+        val modes = listOf("auto" to "Авто", "startBefore" to "Начать за…", "cutLimit" to "Пропустить до…")
+        BlendChoices(modes, { t(it.second) }, { it.first == mode }) {
+            cutDrag = null
+            editor.setTiming(it.first)
         }
         if (timing is BlendTiming.StartBefore) {
             CutRuler(timing.seconds, cutDrag ?: timing.seconds, { cutDrag = it }, { editor.setStart(it.toInt()) }, manual = true)
@@ -323,7 +306,8 @@ private fun CutRuler(stored: Double, shown: Double, onPreview: (Double?) -> Unit
 
 @Composable
 private fun PartyButton(player: PlayerController, active: Boolean, remote: Boolean) {
-    val playback by player.state.collectAsState()
+    val playback = player.state.collectAsState().value
+    if (RoomContext.isRoom(playback.context) || playback.isRecap) return
     val button = BlendScreensLogic.partyButton(active, playback.queue.size, playback.context)
     val enabled = button.enabled && !remote
     Row(
@@ -332,7 +316,7 @@ private fun PartyButton(player: PlayerController, active: Boolean, remote: Boole
             .heightIn(min = 48.dp)
             .alpha(if (enabled) 1f else DISABLED_ALPHA)
             .pressable(scale = 0.96f, enabled = enabled, onClick = {
-                if (button.active) player.endBlendParty() else player.startBlendParty(playback.queue, button.startName)
+                if (button.active) player.endBlendParty() else player.startBlendParty(playback, button.startName)
             })
             .background(if (button.active) Theme.text else Theme.text.copy(alpha = RATE_ALPHA), CircleShape),
         horizontalArrangement = Arrangement.spacedBy(Sp.s2, Alignment.CenterHorizontally),

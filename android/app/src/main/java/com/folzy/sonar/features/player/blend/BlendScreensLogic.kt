@@ -18,7 +18,10 @@ import com.folzy.sonar.core.blend.SetResult
 import com.folzy.sonar.core.blend.TransitionMode
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.playback.blend.TimedSet
 import com.folzy.sonar.ui.format.tn
+import com.folzy.sonar.ui.format.tracksCount
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 // Что показывают листы сведения, без Compose — чтобы гонять в JVM-тесте. Порт логики `BlendSheet.swift`,
@@ -165,6 +168,35 @@ object BlendScreensLogic {
     fun endsPartyWhenOff(on: Boolean, partyActive: Boolean): Boolean = !on && partyActive
 
     // MARK: - Лист сета
+
+    /** Время одного прохода. Сравнение с суммой без переходов показывает возможное расхождение. */
+    fun forecastLines(forecast: TimedSet, minutes: Int, warnOrder: Boolean): List<String> = buildList {
+        fun clock(ms: Double) = time(abs(ms) + 500)
+        fun label(key: String, ms: Double) = t(key, mapOf("time" to clock(ms)))
+        fun signed(ms: Double) = (if (ms < 0) "−" else "+") + clock(ms)
+        val next = forecast.nextMs
+        if (forecast.result.rows.isEmpty()) {
+            add(if (next != null) label("Самый короткий трек длится {time}. Выбери сет подлиннее.", next)
+                else t("Нет доступных треков с известной длительностью."))
+        } else {
+            val left = label("Осталось {time}", forecast.remainingMs)
+            add("≈ ${clock(forecast.durationMs)} · ${tracksCount(forecast.result.rows.size)} · $left")
+            add(buildList {
+                add(label("Внахлёст {time}", forecast.overlapMs))
+                add(label("Срезы {time}", forecast.skippedMs))
+                if (abs(forecast.tempoMs) >= 500) add(t("Темп {time}", mapOf("time" to signed(forecast.tempoMs))))
+            }.joinToString(" · "))
+            val delta = forecast.dryMs - forecast.durationMs
+            add(label("Без переходов {time}", forecast.dryMs) + " (${signed(delta)})")
+            if (next != null) {
+                add(t("Ещё один трек даст {time}, на {extra} дольше цели.",
+                    mapOf("time" to clock(next), "extra" to clock(next - minutes * 60_000))))
+            }
+            if (forecast.fallbacks > 0) add(t("Запасных переходов: {n}", mapOf("n" to forecast.fallbacks.toString())))
+            if (warnOrder) add(t("Расчёт для одного прохода по порядку. Проверь перемешивание и повтор."))
+        }
+        if (forecast.unknown > 0) add(t("Пропущено без длительности: {n}", mapOf("n" to forecast.unknown.toString())))
+    }
 
     /** Строка под кривой: что с анализом и порядком; `null` — пока ничего (анализ идёт, строка прогресса — [analyzingText]). */
     fun setSummary(result: SetResult?): String? {

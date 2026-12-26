@@ -162,6 +162,16 @@ CREATE TABLE IF NOT EXISTS room_members (
   PRIMARY KEY (room_id, user_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS room_members_user ON room_members(user_id);
+-- Один голос и один ответ на участника, независимо от числа его подключений.
+CREATE TABLE IF NOT EXISTS room_participation (
+  room_id       TEXT NOT NULL,
+  user_id       TEXT NOT NULL,
+  queue_editor  INTEGER NOT NULL DEFAULT 0,
+  vote_entry    TEXT,
+  next_ready    INTEGER,
+  PRIMARY KEY (room_id, user_id),
+  FOREIGN KEY (room_id, user_id) REFERENCES room_members(room_id, user_id) ON DELETE CASCADE
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS room_queue (
   room_id       TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
   idx           INTEGER NOT NULL,
@@ -224,6 +234,10 @@ CREATE TABLE IF NOT EXISTS dm_messages (
 );
 CREATE INDEX IF NOT EXISTS dm_messages_thread ON dm_messages(thread_id, sent_at);
 CREATE INDEX IF NOT EXISTS dm_messages_time ON dm_messages(sent_at);
+CREATE TABLE IF NOT EXISTS dm_receipts (
+  message_id TEXT PRIMARY KEY REFERENCES dm_messages(id) ON DELETE CASCADE,
+  payload_digest BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS dm_attachments (
   message_id    TEXT NOT NULL REFERENCES dm_messages(id) ON DELETE CASCADE,
   idx           INTEGER NOT NULL,
@@ -851,21 +865,27 @@ def tx(con: sqlite3.Connection, *, immediate: bool = True) -> Iterator[sqlite3.C
     con.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
     try:
         yield con
+        con.execute("COMMIT")
     except BaseException:
-        con.execute("ROLLBACK")
+        # Отложенная проверка может сорвать сам COMMIT. INSERT OR ROLLBACK уже мог снять транзакцию.
+        if con.in_transaction:
+            con.execute("ROLLBACK")
         raise
-    con.execute("COMMIT")
 
 
 def connect(path: Path | str) -> sqlite3.Connection:
     con = sqlite3.connect(str(path), isolation_level=None, check_same_thread=False)
-    con.row_factory = sqlite3.Row
-    con.execute("PRAGMA foreign_keys = ON")
-    if str(path) != ":memory:":
-        con.execute("PRAGMA journal_mode = WAL")
-    con.executescript(SCHEMA)
-    _migrate(con)
-    return con
+    try:
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA foreign_keys = ON")
+        if str(path) != ":memory:":
+            con.execute("PRAGMA journal_mode = WAL")
+        con.executescript(SCHEMA)
+        _migrate(con)
+        return con
+    except BaseException:
+        con.close()
+        raise
 
 
 # Колонки, добавленные после первого запуска: CREATE TABLE IF NOT EXISTS их в старую базу не добавит.

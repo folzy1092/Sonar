@@ -5,11 +5,12 @@
 import { SAMPLE_RATE, frameFeatures, silenceBounds } from './features'
 import { downbeatOf, tempoGrid } from './tempo'
 import { type Bars, type Phrase, barFeatures, barStarts, phrasesOf, BEATS_PER_BAR } from './structure'
+import { sectionsOf, type Section } from './sections'
 import { keyOf } from './key'
 import { loudnessOf } from './loudness'
 
 /** Поменяли алгоритм — поднять: старые результаты пересчитаются при следующем проигрывании. */
-export const ANALYSIS_VERSION = 1
+export const ANALYSIS_VERSION = 2
 
 export interface BlendAnalysis {
   version: number
@@ -35,6 +36,7 @@ export interface BlendAnalysis {
   /** По тактам, 0…1. */
   bars: Bars
   phrases: Phrase[]
+  sections?: Section[]
 }
 
 /** Каналы → моно (среднее). */
@@ -56,6 +58,7 @@ export function analyze(mono: Float32Array, ref: string): BlendAnalysis {
   const downbeat = downbeatOf(frames, grid, endMs)
   const starts = barStarts(grid, downbeat, endMs)
   const { bars, chroma } = barFeatures(frames, starts, BEATS_PER_BAR * grid.beatMs)
+  const phrases = phrasesOf(bars, chroma)
   const { key, keyConf } = keyOf(frames, startMs, endMs)
   return {
     version: ANALYSIS_VERSION,
@@ -73,6 +76,7 @@ export function analyze(mono: Float32Array, ref: string): BlendAnalysis {
     keyConf,
     loudness: loudnessOf(mono),
     bars,
-    phrases: phrasesOf(bars, chroma),
+    phrases,
+    sections: sectionsOf(bars, chroma, phrases),
   }
 }

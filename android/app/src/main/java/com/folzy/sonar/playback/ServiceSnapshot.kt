@@ -2,8 +2,6 @@ package com.folzy.sonar.playback
 
 import android.util.Log
 import com.folzy.sonar.core.model.Track
-import java.util.concurrent.Executors
-import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -28,12 +26,14 @@ internal object RestoreGate {
 /** Что `ServiceSnapshot` берёт у сервиса. */
 internal interface SnapshotHost {
     val tracks: List<Track>
+    val origins: QueueOrigins get() = QueueOrigins()
     val order: List<Int>
     val pos: Int
     val shuffle: Boolean
     val ownRepeat: RepeatMode
     val context: String?
     val snapshotAllowed: Boolean
+    val snapshotOwner: String? get() = null
     val wantsToPlay: Boolean
 
     fun snapshotPositionMs(): Long
@@ -55,11 +55,11 @@ internal class ServiceSnapshot(
     private val isLocal: (String) -> Boolean,
     private val offline: () -> Boolean,
     private val now: () -> Long = System::currentTimeMillis,
+    private val warn: (String) -> Unit = { Log.w(TAG, it) },
 ) {
     private class Pending(
         val generation: Int,
         val account: String,
-        val seq: Long,
         val savedAt: Long,
         val tracks: List<Track>,
         val order: List<Int>,
@@ -68,10 +68,11 @@ internal class ServiceSnapshot(
         val shuffle: Boolean,
         val repeat: RepeatMode,
         val context: String?,
+        val origins: QueueOrigins,
     )
 
     private val pacer = SnapshotPacer()
-    private val io = Executors.newSingleThreadExecutor { task -> Thread(task, "sonar-snapshot").apply { isDaemon = true } }
+    @Volatile private var closed = false
     private val latest = AtomicReference<Pending?>(null)
 
     /** Растёт при выходе из аккаунта: записи прежнего аккаунта, ещё не дошедшие до диска, отбрасываются. */
@@ -96,23 +97,27 @@ internal class ServiceSnapshot(
         if (!pacer.due(key, playing, at, force)) return
         submit(
             Pending(
-                generation, account(), pacer.nextSeq(at), at, tracks, order, host.pos, host.snapshotPositionMs(),
-                host.shuffle, host.ownRepeat, host.context,
+                generation, host.snapshotOwner ?: account(), at, tracks, order, host.pos, host.snapshotPositionMs(),
+                host.shuffle, host.ownRepeat, host.context, host.origins,
             ),
         )
     }
 
     private fun submit(job: Pending) {
         latest.set(job)
+        val owner = job.generation
         onIo {
-            val pending = latest.getAndSet(null) ?: return@onIo
-            if (pending.generation != generation) return@onIo
+            // Старый вызов не должен забрать заявку нового аккаунта до чтения его текущего номера.
+            val pending = latest.get() ?: return@onIo
+            if (owner != generation || owner != pending.generation || !latest.compareAndSet(pending, null)) return@onIo
+            val seq = pacer.nextSeq(pending.savedAt)
             val snapshot = PlaybackSnapshot.build(
-                pending.account, pending.seq, pending.savedAt, pending.tracks, pending.order, pending.pos,
-                pending.positionMs, pending.shuffle, pending.repeat, pending.context,
+                pending.account, seq, pending.savedAt, pending.tracks, pending.order, pending.pos,
+                pending.positionMs, pending.shuffle, pending.repeat, pending.context, origins = pending.origins,
             ) ?: return@onIo
             val body = PlaybackSnapshot.encode(snapshot)
-            if (!store.save(pending.account, pending.seq, body)) {
+            if (owner != generation) return@onIo
+            if (!store.save(pending.account, seq, body)) {
                 // номер запоздал (часы откатились или записал другой запуск): следующий — больше лежащего
                 store.currentSeq(pending.account)?.let(pacer::seed)
             }
@@ -120,20 +125,17 @@ internal class ServiceSnapshot(
     }
 
     /** Поставить задачу на поток записи; `false` — поток закрыт (сервис закрывается). */
-    private fun onIo(task: () -> Unit): Boolean =
-        try {
-            io.execute {
-                try {
-                    task()
-                } catch (e: Exception) {
-                    Log.w(TAG, "снимок очереди: ${e.javaClass.simpleName}")
-                }
+    private fun onIo(task: () -> Unit): Boolean {
+        if (closed) return false
+        store.enqueue {
+            try {
+                task()
+            } catch (e: Exception) {
+                warn("снимок очереди: ${e.javaClass.simpleName}")
             }
-            true
-        } catch (_: RejectedExecutionException) {
-            // сервис закрывается — писать уже некому
-            false
         }
+        return true
+    }
 
     /**
      * Запуск сервиса: поднять очередь из снимка (`general.restore`). Диск читает фоновый поток, очередь ставится на главном.
@@ -145,27 +147,36 @@ internal class ServiceSnapshot(
     fun restoreAtStart(onDone: () -> Unit = {}) {
         val restoreMode = mode()
         val startGeneration = generation
+        // Пока очередь читается с диска, сервис ещё не подключён к командам выхода.
+        val owner = PlaybackCommands.accountGeneration
+        fun current() = !closed && owner == PlaybackCommands.accountGeneration && startGeneration == generation
         val queued = onIo {
             var id: String? = null
             var snapshot: PlaybackSnapshot? = null
             try {
-                id = account()
-                snapshot = readForRestore(id, restoreMode)
+                // Чтение само меняет счётчик или стирает снимок в режиме «Ничего».
+                // Смена входа возможна и пока задача ждёт диск, и во время чтения id.
+                if (current()) {
+                    id = account()
+                    if (current()) snapshot = readForRestore(id, restoreMode)
+                }
             } catch (e: Exception) {
                 // аккаунт не определился (хранилище сессии) или диск не прочитался — очереди нет, но команды ждать не должны
-                Log.w(TAG, "снимок очереди: чтение не удалось (${e.javaClass.simpleName})")
+                warn("снимок очереди: чтение не удалось (${e.javaClass.simpleName})")
             } finally {
                 val readFor = id
                 val picked = snapshot
                 main.launch {
                     try {
-                        if (picked != null && RestoreGate.canApply(readFor, safeAccount(), startGeneration, generation, host.isIdleAndEmpty)) {
+                        if (picked != null && current() &&
+                            RestoreGate.canApply(readFor, safeAccount(), startGeneration, generation, host.isIdleAndEmpty) && current()
+                        ) {
                             apply(picked, restoreMode)
                         }
                     } finally {
                         onDone()
                     }
-                    if (picked != null && readFor != null) onIo { store.restored(readFor) }
+                    if (picked != null && readFor != null) onIo { if (current()) store.restored(readFor) }
                 }
             }
         }
@@ -178,7 +189,7 @@ internal class ServiceSnapshot(
         try {
             account()
         } catch (e: Exception) {
-            Log.w(TAG, "снимок очереди: аккаунт не определился (${e.javaClass.simpleName})")
+            warn("снимок очереди: аккаунт не определился (${e.javaClass.simpleName})")
             null
         }
 
@@ -191,6 +202,7 @@ internal class ServiceSnapshot(
         val load = store.load(id)
         load.curSeq?.let(pacer::seed)
         val picked = PlaybackSnapshot.pick(load, id)
+        picked.snapshot?.seq?.let(pacer::seed)
         if (picked.clear) store.clear(id)
         if (picked.snapshot == null) store.restored(id)
         return picked.snapshot
@@ -216,10 +228,16 @@ internal class ServiceSnapshot(
      */
     fun adoptFrom(previous: String) {
         val id = safeAccount() ?: return
+        if (id == previous) return
+        generation += 1
+        latest.set(null)
+        pacer.forget()
+        val transfer = mode() != RestoreMode.NONE && previous == PlaybackService.LOCAL_ACCOUNT
         onIo {
-            store.clear(previous)
+            if (transfer) store.adoptLocal(id) else store.clear(previous)
             store.currentSeq(id)?.let(pacer::seed)
         }
+        // Захватываем состояние на главном потоке. Номер выдаст поток записи после seed.
         flush()
     }
 
@@ -235,7 +253,7 @@ internal class ServiceSnapshot(
 
     /** Сервис закрывается: поставленные записи дойдут до диска, новых не будет. */
     fun close() {
-        io.shutdown()
+        closed = true
     }
 
     private companion object {

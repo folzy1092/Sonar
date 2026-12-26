@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
-import { ownSound } from './player-host'
+import { describe, expect, it, vi } from 'vitest'
+import { ownSound, createBlendHost } from './player-host'
+import { pairNotes } from './pair-notes.svelte'
 
 const cur = { rate: 0.85, pitch: -2, linked: false }
 
@@ -16,4 +17,18 @@ describe('ownSound — свой звук B так, как его примени�
   it('с «Запомнить» — общий звук переходит на B', () => {
     expect(ownSound(null, true, cur)).toEqual(cur)
   })
+})
+
+it('F07 • задержка отпечатка не блокирует обычный план', async () => {
+  vi.useFakeTimers()
+  const bind = vi.spyOn(pairNotes, 'bind').mockReturnValue(new Promise(() => {}))
+  try {
+    const host = createBlendHost({} as never)
+    const task = host.feedback!({} as never, {} as never)
+    await vi.advanceTimersByTimeAsync(100)
+    await expect(task).resolves.toBeUndefined()
+  } finally {
+    bind.mockRestore()
+    vi.useRealTimers()
+  }
 })

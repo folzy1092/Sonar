@@ -48,10 +48,10 @@ class ArtistTaste {
   dropArtists(keys: readonly string[]) {
     const set = new Set(keys)
     if (!set.size) return
-    const auto = (tr: Track) => player.context === WAVE_CONTEXT || player.autoRefs.has(tr.ref)
-    const hit = (tr: Track) => auto(tr) && trackKeys(tr).some((k) => set.has(k))
+    const auto = (i: number) => (player.context === WAVE_CONTEXT && !player.manualIndices.has(i)) || player.autoIndices.has(i)
+    const hit = (tr: Track, i: number) => auto(i) && trackKeys(tr).some((k) => set.has(k))
     player.dropUpNext(0, hit)
-    if (player.current && hit(player.current)) void player.next()
+    if (player.current && hit(player.current, player.order[player.pos])) void player.next()
   }
 }
 

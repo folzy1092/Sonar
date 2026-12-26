@@ -30,6 +30,37 @@ class PlaybackSnapshotTest {
     // --- сборка и разбор
 
     @Test
+    fun remapsRepeatedEntriesWhenSavingWindowAndRestoringSingleTrack() {
+        val x = track("sc:x")
+        val tracks = List(PlaybackSnapshot.MAX_TRACKS + 5) { x }
+        val order = tracks.indices.reversed().toList()
+        val raw = PlaybackSnapshot.build(
+            "a", 43, 20, tracks, order, order.lastIndex, 55L, true, RepeatMode.All, "Тест",
+            origins = QueueOrigins(manual = setOf(0, tracks.lastIndex), automatic = setOf(1)),
+        )!!
+        val restored = roundTrip(raw)!!
+        assertNull(roundTrip(raw, account = "b"))
+        assertEquals(QueueOrigins(setOf(0), setOf(1)), restored.origins)
+        val full = QueueRestore.plan(restored, RestoreMode.QUEUE) { true }!!
+        assertEquals(QueueOrigins(setOf(full.pos), setOf(full.pos - 1)), full.origins.inOrder(full.order))
+        val current = QueueRestore.plan(restored, RestoreMode.TRACK) { true }!!
+        assertEquals(QueueOrigins(manual = setOf(0)), current.origins)
+    }
+
+    @Test
+    fun missingOrStaleOriginFieldsDoNotGuessByRefOrLoseTracks() {
+        val snapshot = build(listOf(track("sc:x"), track("sc:x")))!!
+        val legacy = PlaybackSnapshot.encode(snapshot)
+            .replace(",\"manual_indices\":[]", "").replace(",\"auto_indices\":[]", "")
+        assertFalse("indices" in legacy)
+        assertEquals(QueueOrigins(), PlaybackSnapshot.parse(legacy, snapshot.account)!!.origins)
+        val stale = snapshot.copy(manualIndices = setOf(1, 5), autoIndices = setOf(-1, 0, 1))
+        val clean = roundTrip(stale)!!
+        assertEquals(snapshot.order, clean.order)
+        assertEquals(QueueOrigins(setOf(1), setOf(0)), clean.origins)
+    }
+
+    @Test
     fun keepsDuplicatesAndShuffledOrder() {
         val a = track("sc:1")
         val tracks = listOf(a, track("sc:2"), a, track("sc:3"))

@@ -100,6 +100,14 @@ final class SyncEngine {
     private let now: () -> Int64
     /// Прослушивания после метки (мс), по возрастанию `played_at`.
     private let playsSource: ((Int64) -> [PlayUpload])?
+    private let session: (@MainActor () -> ListeningSession)?
+
+    private struct Exchange: Equatable {
+        let generation: Int
+        let session: ListeningSession?
+    }
+
+    private var exchange: Exchange { Exchange(generation: exchangeGeneration, session: session?()) }
 
     /// Куда копятся недокачанные куски картинок (`<sha>.part`), чтобы обрыв не начинал заново.
     private let blobDir: URL
@@ -111,6 +119,7 @@ final class SyncEngine {
 
     init(deviceId: String, adapters: [SyncAdapter], file: URL? = nil, blobDir: URL? = nil,
          plays: ((Int64) -> [PlayUpload])? = nil,
+         session: (@MainActor () -> ListeningSession)? = nil,
          now: @escaping () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) }) {
         self.deviceId = deviceId
         self.adapters = adapters
@@ -119,6 +128,7 @@ final class SyncEngine {
             ?? URL(fileURLWithPath: NSTemporaryDirectory())).appendingPathComponent("sync-blobs")
         self.now = now
         playsSource = plays
+        self.session = session
         if let file, let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode(SyncJournal.self, from: data) {
             journal = saved
         } else {
@@ -195,12 +205,12 @@ final class SyncEngine {
         blobTask = nil
     }
 
-    private func checkedReply<T: Sendable>(for generation: Int, _ request: @MainActor () async throws -> T) async throws -> T {
-        guard generation == exchangeGeneration, !Task.isCancelled else { throw CancellationError() }
+    private func checkedReply<T: Sendable>(for start: Exchange, _ request: @MainActor () async throws -> T) async throws -> T {
+        guard start == exchange, !Task.isCancelled else { throw CancellationError() }
         let result: Result<T, Error>
         do { result = .success(try await request()) }
         catch { result = .failure(error) }
-        guard generation == exchangeGeneration, !Task.isCancelled else { throw CancellationError() }
+        guard start == exchange, !Task.isCancelled else { throw CancellationError() }
         return try result.get()
     }
 
@@ -211,9 +221,9 @@ final class SyncEngine {
     /// `POST /sync/replace`: тот стёр бы всё чужое и берёт до 500 строк одним телом. Дальше — обычный обмен пачками.
     func sendAll(_ transport: SyncTransport) async throws -> SyncReport {
         try Task.checkCancellation()
-        let generation = exchangeGeneration
+        let start = exchange
         scan(allowMassDelete: true)
-        let remote = try await checkedReply(for: generation) { try await transport.snapshot() }
+        let remote = try await checkedReply(for: start) { try await transport.snapshot() }
         var gone: [SyncKey] = []
         for change in remote.changes where !change.value.isNull {
             let key = SyncKey(change.type, change.key)
@@ -224,7 +234,7 @@ final class SyncEngine {
         }
         journal.republish(types: Set(adapters.flatMap(\.types)), deleting: gone, now: now())
         save()
-        return try await syncOnce(transport, allowMassDelete: true)
+        return try await syncOnce(transport, allowMassDelete: true, start: start)
     }
 
     /// «Получить с сервера» (SPEC §3.10): правда — сервер. Своё неотправленное отбрасывается, всё живое с сервера
@@ -232,8 +242,8 @@ final class SyncEngine {
     @discardableResult
     func takeAll(_ transport: SyncTransport) async throws -> Int {
         // первая страница — до сброса своего неотправленного: не дошла — ничего не потеряно
-        let generation = exchangeGeneration
-        var page = try await checkedReply(for: generation) { try await transport.snapshotPage(after: 0) }
+        let start = exchange
+        var page = try await checkedReply(for: start) { try await transport.snapshotPage(after: 0) }
         scan()
         let keptPushed = journal.pushedRev
         let keptPulled = journal.pulledRev
@@ -252,10 +262,10 @@ final class SyncEngine {
                 guard page.more else { break }
                 guard page.next > after else { throw SyncError.badPaging }
                 after = page.next
-                page = try await checkedReply(for: generation) { try await transport.snapshotPage(after: after) }
+                page = try await checkedReply(for: start) { try await transport.snapshotPage(after: after) }
             }
         } catch {
-            guard generation == exchangeGeneration else { throw CancellationError() }
+            guard start.generation == exchangeGeneration else { throw CancellationError() }
             takingFrom = nil
             // оборвалось на странице 2+: неотправленное снова неотправлено, курсор pull — как был. Уже применённые
             // страницы остаются (по их ключам своё неотправленное заменено серверным), удаление «чего нет на сервере»
@@ -313,11 +323,12 @@ final class SyncEngine {
     /// Докачка заглушек после обмена: не держит `syncOnce`, одна за раз.
     func startBlobFetch(_ transport: SyncTransport) {
         guard !journal.blobs.isEmpty, blobTask == nil else { return }
-        let generation = exchangeGeneration
+        let start = exchange
         blobTask = Task { [weak self] in
-            guard self?.exchangeGeneration == generation else { return }
-            await self?.fetchBlobs(transport)
-            if self?.exchangeGeneration == generation { self?.blobTask = nil }
+            guard let self, self.exchangeGeneration == start.generation else { return }
+            defer { if self.exchangeGeneration == start.generation { self.blobTask = nil } }
+            guard self.exchange == start else { return }
+            await self.fetchBlobs(transport)
         }
     }
 
@@ -325,14 +336,14 @@ final class SyncEngine {
     /// до следующего обмена; 404 — убираются (на сервере их уже нет). Вернёт, сколько применено.
     @discardableResult
     func fetchBlobs(_ transport: SyncTransport) async -> Int {
-        let generation = exchangeGeneration
+        let start = exchange
         pruneParts()
         var done = 0
         for (key, ref) in journal.blobs.sorted(by: { $0.key < $1.key }) {
             let part = blobDir.appendingPathComponent("\(ref.sha).part")
             do {
                 let data = try await fetchBlob(transport, ref, part: part)
-                guard generation == exchangeGeneration, !Task.isCancelled else { return done }
+                guard start == exchange, !Task.isCancelled else { return done }
                 guard journal.blobs[key] == ref else { // пока качали, пришла новая версия
                     try? FileManager.default.removeItem(at: part)
                     continue
@@ -356,7 +367,7 @@ final class SyncEngine {
                 done += 1
             } catch {
                 // сеть — остаётся до следующего раза, переходим к следующей; 404 — на сервере её уже нет
-                guard generation == exchangeGeneration, !Task.isCancelled else { return done }
+                guard start == exchange, !Task.isCancelled else { return done }
                 guard (error as? APIError)?.status == 404 else { continue }
                 try? FileManager.default.removeItem(at: part)
                 if journal.blobs[key] == ref {
@@ -484,8 +495,11 @@ final class SyncEngine {
     /// и сверка с хранилищем, и `push` идут с флагом. Окно читается на каждой пачке отправки, как на ПК: открытое
     /// посреди многопачечной отправки действует сразу.
     func syncOnce(_ transport: SyncTransport, allowMassDelete explicit: Bool = false) async throws -> SyncReport {
-        try Task.checkCancellation()
-        let generation = exchangeGeneration
+        try await syncOnce(transport, allowMassDelete: explicit, start: exchange)
+    }
+
+    private func syncOnce(_ transport: SyncTransport, allowMassDelete explicit: Bool, start: Exchange) async throws -> SyncReport {
+        guard start == exchange, !Task.isCancelled else { throw CancellationError() }
         var report = SyncReport()
         scan(allowMassDelete: explicit)
         while true {
@@ -497,7 +511,7 @@ final class SyncEngine {
             // тело ≤ 16 КБ: пачка режется по размеру, курсор сдвигается по каждой отправленной части
             let parts = Self.chunks(plan.ops)
             for (index, part) in parts.enumerated() {
-                let reply = try await checkedReply(for: generation) {
+                let reply = try await checkedReply(for: start) {
                     try await transport.push(part, allowMassDelete: explicit || massDeleteWindowIsOpen)
                 }
                 let applied = Set(reply.applied)
@@ -514,9 +528,13 @@ final class SyncEngine {
             }
             if plan.ops.count < Self.pushBatch { break }
         }
-        if let playsSource, transport.sendsPlays {
+        let owner = start.session?.owner.accountKey
+        // Гостевые прослушивания и строки до подтверждения профиля серверу не принадлежат.
+        // В автономном движке без сессий прежний источник и курсор сохраняют свой контракт.
+        if let playsSource, transport.sendsPlays, start.session == nil || owner != nil {
             while true {
-                let all = playsSource(journal.playsUploadedAt)
+                guard start == exchange, !Task.isCancelled else { throw CancellationError() }
+                let all = playsSource(journal.playsCursor(owner))
                 let candidates = Array(all.prefix(Self.playsBatch))
                 guard var batch = Self.chunks(candidates).first else { break }
                 // курсор — `playedAt` последнего, источник отдаёт строго позже: резать можно только между разными
@@ -527,14 +545,14 @@ final class SyncEngine {
                     if cut > 0 { batch = Array(batch.prefix(cut)) } // иначе вся пачка с одной меткой — шлём как есть
                 }
                 guard let last = batch.last?.playedAt else { break }
-                _ = try await checkedReply(for: generation) { try await transport.plays(batch) }
+                _ = try await checkedReply(for: start) { try await transport.plays(batch) }
                 report.plays += batch.count
-                journal.playsUploadedAt = max(journal.playsUploadedAt, last)
+                journal.confirmPlays(owner, through: last)
                 save()
                 if batch.count == all.count { break }
             }
         }
-        let reply = try await checkedReply(for: generation) { try await transport.pull(since: journal.pulledRev) }
+        let reply = try await checkedReply(for: start) { try await transport.pull(since: journal.pulledRev) }
         report.pulled = apply(reply.changes)
         if reply.rev > journal.pulledRev {
             journal.pulledRev = reply.rev

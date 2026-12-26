@@ -25,7 +25,7 @@ vi.mock('./subscription-signature', () => ({
   verifiedSubscription: (_id: string, sub: ServerSubscription | null | undefined) =>
     sub && sub.sig === 'ok' ? sub : { deep: false, plan: null, until: null, via: null, limits: true },
 }))
-vi.mock('./settings.svelte', () => ({ settings: { get: () => 'ru', set: vi.fn() } }))
+vi.mock('./settings.svelte', () => ({ settings: { verifiedProfileStamp: () => 'guest', get: () => 'ru', set: vi.fn() } }))
 vi.mock('./account.svelte', () => ({ account: deps.account }))
 vi.mock('./api', () => ({
   api: deps.api,

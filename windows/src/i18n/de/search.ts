@@ -1,5 +1,10 @@
 // Немецкий словарь (search): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Приватный сеанс': 'Private Sitzung',
+  'Только на этом ПК, до выключения режима или выхода из аккаунта. При закрытии приложения режим выключится.': 'Nur auf diesem PC. Endet beim Ausschalten, Abmelden oder Beenden der App.',
+  'Скрывать прослушивание': 'Höraktivität verbergen',
+  'Sonar не считает прослушивания и не сохраняет очередь. Новые треки не видны в профиле, Discord, OBS и на пульте. В профиле может остаться прошлый трек.': 'Sonar zählt keine Wiedergaben und speichert die Warteschlange nicht. Neue Titel bleiben im Profil, in Discord, OBS und auf der Fernbedienung verborgen. Der letzte Titel kann im Profil sichtbar bleiben.',
+  'Комнаты, лайки, музыкальные сервисы и системный плеер работают как обычно. После выключения текущий трек и очередь снова видны.': 'Räume, Likes, Musikdienste und der Systemplayer funktionieren wie gewohnt. Nach dem Ausschalten sind der aktuelle Titel und die Warteschlange wieder sichtbar.',
   'поиск::Все': 'Alle',
   'Все сервисы сразу': 'Alle Dienste auf einmal',
   'подключённых сервисах': 'verbundenen Diensten',

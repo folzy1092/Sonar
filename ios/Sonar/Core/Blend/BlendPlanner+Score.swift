@@ -90,37 +90,68 @@ extension BlendPlanner {
         return overlapKinds.contains(kind) && f.clash ? fit * clashFit : fit
     }
 
-    static func keyFor(_ p: BlendPair, _ kind: BlendKind, sync: Bool) -> (term: Double, match: CamelotMatch) {
+    static func keyFor(_ p: BlendPair, _ kind: BlendKind, sync: Bool, out: Int, entry: Int,
+                       barsA: Int, barsB: Int) -> (term: Double, match: CamelotMatch) {
         if !overlapKinds.contains(kind) {
             // наложения нет или оно — хвост эха: тон не сдвигаем, а несовместимость почти не слышна
             var fixed = p.keyFixed
             fixed.shift = 0
             return (max(0.5, p.keyFixed.score), fixed)
         }
+        if p.a.bars.localKey != nil || p.b.bars.localKey != nil {
+            let keyA = BlendKey.overlapKey(p.a.bars, first: out, count: barsA)
+            let keyB = BlendKey.overlapKey(p.b.bars, first: entry, count: barsB)
+            let rateB = sync ? p.tempoA * p.beatRatio / p.b.bpm : p.opts.rateB
+            let match = BlendCamelot.keyMatch(
+                keyA, keyB,
+                driftA: BlendPair.drift(p.opts.linkedA, p.opts.rateA),
+                driftB: BlendPair.drift(p.opts.linkedB, rateB),
+                allowShift: p.opts.keyShift && p.a.key == keyA && p.b.key == keyB
+            )
+            return (match.score, match)
+        }
         let match = sync ? p.keySync : p.keyFree
         return (match.score, match)
     }
 
-    static func evaluate(_ p: BlendPair, kind: BlendKind, anchor: Int, entry: Int) -> TransitionPlan? {
+    static func evaluate(_ p: BlendPair, kind: BlendKind, anchor: Int, entry: Int,
+                         length: Int?, voiceCurves: inout [VocalShape: BlendCurves]) -> TransitionPlan? {
         let a = p.a
         let b = p.b
-        let shape = shapeOf(kind, base: p.base)
+        var shape = length.map { PlanShape(bars: $0, lead: $0, inAtBar: 0) } ?? shapeOf(kind, base: p.base)
         let outBar = anchor - shape.lead
         let outMs = barTime(a, outBar)
         if outBar < 0 || outMs < a.startMs { return nil }
         // где A замолкает на самом деле: у «Эха» сухой A ещё гаснет полтакта после «раз»
         let silentMs = barTime(a, anchor) + (kind == .echo ? echoDryFadeBars * barMs(a) : 0)
         if silentMs > a.durationMs - endSafeMs { return nil }
-        let sync = kind == .echo ? false : p.syncOk
+        if p.vocalPickup && kind != .filter { return nil }
+        let syncOk = !p.vocalPickup && p.syncOk && BlendPulse.localSync(a.bars, b.bars, out: outBar, entry: entry,
+                                                     bars: shape.bars, ratio: p.beatRatio)
+        if !syncOk, p.opts.type == .auto, kind == .bass || kind == .drop { return nil }
+        let sync = kind != .echo && syncOk
         let nA = a.bars.energy.count
         let overlapB = max(1, Int(BlendMath.jsRound(Double(shape.bars) * p.beatRatio)))
         let energyA = mean(a.bars.energy, anchor - edgeBars, anchor)
         let energyB = mean(b.bars.energy, entry, entry + edgeBars)
         let midA = mean(a.bars.mid, outBar, anchor)
         let midB = mean(b.bars.mid, entry, entry + overlapB)
-        let key = keyFor(p, kind, sync: sync)
         let endAMs = barTime(a, anchor)
-        let inMs = barTime(b, entry)
+        let inMs = p.vocalPickup ? max(0, min(b.startMs, (p.firstWord ?? 0) - 250 * p.opts.rateB)) : barTime(b, entry)
+        let automatic = p.opts.type == .auto && p.opts.timing == .auto
+        if p.opts.type == .auto, let first = p.firstWord, inMs > first { return nil }
+        let tight = p.vocalPickup || (automatic && !sync && denseAt(a, anchor - 2) && denseAt(b, entry))
+        if tight && kind == .filter { shape.inAtBar = shape.bars - 1 }
+        // Для плотного фильтра B звучит лишь с последнего такта. Проверяем только слышимое наложение.
+        let keyBarsA = shape.bars - shape.inAtBar
+        // При синхронизации B движется по общим долям. У дропа два такта B звучат поверх хвоста A.
+        let ratio = sync ? p.beatRatio : p.tempoB / p.tempoA
+        let usedB = Double(kind == .drop ? 2 : keyBarsA) * ratio * barMs(b)
+        guard inMs + usedB <= b.durationMs - endSafeMs else { return nil }
+        let spanB = ceil(Double(keyBarsA) * ratio)
+        guard let keyBarsB = Int(exactly: max(1, spanB)) else { return nil }
+        let key = keyFor(p, kind, sync: sync, out: outBar + shape.inAtBar, entry: entry,
+                         barsA: keyBarsA, barsB: keyBarsB)
         let cutOutMs = max(0, a.endMs - endAMs)
         let cutInMs = max(0, inMs - b.startMs)
         let cutMs = max(0, p.opts.cutSec.isFinite ? p.opts.cutSec : 0) * 1000
@@ -137,8 +168,8 @@ extension BlendPlanner {
             : endScore(p.phrasesA, nBars: nA, anchor)
         let lowGap = abs(mean(a.bars.low, outBar, anchor) - mean(b.bars.low, entry, entry + overlapB))
         let facts = Facts(
-            syncOk: p.syncOk,
-            clash: p.keySync.clash,
+            syncOk: syncOk,
+            clash: a.bars.localKey != nil || b.bars.localKey != nil ? key.match.clash : p.keySync.clash,
             calm: energyA < calm && energyB < calm,
             loud: energyA > loud,
             outroA: phraseAt(a, outBar) == .outro,
@@ -147,8 +178,8 @@ extension BlendPlanner {
             spectrumGap: lowGap > spectrumGap
         )
         let rating = BlendMath.clamp(p.opts.ratings[kind] ?? 0, -1, 1)
-        let parts: [ScorePart: Double] = [
-            .tempo: p.tempoScore,
+        var parts: [ScorePart: Double] = [
+            .tempo: p.syncOk && !syncOk ? 0 : p.tempoScore,
             .key: key.term,
             .energy: 1 - abs(energyA - energyB),
             .phrases: (phraseA + inPhrase) / 2,
@@ -158,8 +189,27 @@ extension BlendPlanner {
             .fit: kindFit(kind, facts),
             .rating: 1 + min(0, rating),
         ]
-        let total = ScorePart.allCases.reduce(0.0) { $0 + $1.weight * (parts[$1] ?? 0) }
-        return TransitionPlan(
+        if automatic {
+            let factor = BlendSections.cutFactor(a.sections, anchor: anchor, end: nA)
+            parts[.cut] = p.lastWordEnd > endAMs ? 0 : (parts[.cut] ?? 0) * factor
+        }
+        if length != nil {
+            // Обе границы фразы должны совпасть на общей сетке, включая половинный темп.
+            if sync, p.phrasesA[anchor] != nil || anchor == nA, p.phrasesA[outBar] != nil,
+               p.phrasesB[entry] != nil, let end = Int(exactly: Double(entry) + Double(shape.bars) * p.beatRatio),
+               p.phrasesB[end] != nil {
+                parts[.phrases] = 1
+            }
+            let speech = p.lastWordEnd > outMs && (p.firstWord.map { $0 < inMs + usedB } ?? false)
+            let scale = p.opts.lengthSec <= 6 ? 0.5 : p.opts.lengthSec >= 16 ? 2.0 : 1.0
+            let target = speech ? 2 * scale : facts.calm ? 8 * scale : Double(p.base)
+            let fit = 1 / (1 + abs(log2(Double(shape.bars) / target)))
+            let kindFit = (parts[.fit] ?? 0) * (facts.calm && kind == .bass ? 0.6 : 1)
+            parts[.fit] = kindFit * 0.45 + fit * 0.55
+        }
+        if tight && kind == .filter { parts[.fit] = 1 }
+        if tight && kind == .smooth { parts[.fit] = 0 }
+        var result = TransitionPlan(
             kind: kind,
             sync: sync,
             bars: shape.bars,
@@ -174,8 +224,166 @@ extension BlendPlanner {
             gainDb: p.gainDb,
             cutOutMs: BlendMath.jsRound(cutOutMs),
             cutInMs: BlendMath.jsRound(cutInMs),
-            score: BlendMath.round(total / weightSum, 4),
-            parts: parts
+            score: 0, parts: parts
         )
+        if automatic && sync && kind == .bass {
+            result.bassSwapBar = bassTransfer(a, b, out: outBar, entry: entry, bars: shape.bars, ratio: p.beatRatio)
+        }
+        if p.vocalPickup { result.vocalPickup = true }
+        if automatic && !p.voiceA.spans.isEmpty && !p.voiceB.spans.isEmpty {
+            let conflict = vocalOverlap(result, p, cache: &voiceCurves)
+            result.parts[.vocal] = 1 / (1 + 2 * conflict)
+        }
+        let total = ScorePart.allCases.reduce(0.0) { $0 + $1.weight * (result.parts[$1] ?? 0) }
+        result.score = BlendMath.round(total / weightSum, 4)
+        return result
+    }
+}
+
+// Зеркало windows/src/player/blend/arrangement.ts. Для карты v1 доступны только целые такты.
+extension BlendPlanner {
+    static func reliableSpans(_ cues: BlendVocalTiming?, duration: Double) -> [BlendVocalTiming.Span] {
+        guard let cues, (0.75...1).contains(cues.confidence) else { return [] }
+        return cues.spans.filter { $0.startMs >= 0 && $0.startMs < $0.endMs && $0.endMs <= duration }
+            .sorted { $0.startMs < $1.startMs }
+    }
+
+    /// Начала реплик отсортированы, но короткий бэк может закончиться раньше длинного основного голоса.
+    struct SpanIndex {
+        let spans: [BlendVocalTiming.Span]
+        private let ends: [Double]
+
+        init(_ spans: [BlendVocalTiming.Span]) {
+            self.spans = spans
+            var latest = 0.0
+            ends = spans.map {
+                latest = max(latest, $0.endMs)
+                return latest
+            }
+        }
+
+        func firstUnfinished(at ms: Double) -> Int {
+            var lo = 0
+            var hi = ends.count
+            while lo < hi {
+                let mid = (lo + hi) / 2
+                if ends[mid] <= ms { lo = mid + 1 }
+                else { hi = mid }
+            }
+            return lo
+        }
+    }
+
+    /// Только для перебора одной пары, у которой темп A и частота дискретизации постоянны.
+    struct VocalShape: Hashable {
+        let kind: BlendKind
+        let bars: Int
+        let join: Int
+        let swap: Double?
+        let vocalPickup: Bool
+    }
+
+    static func vocalOverlap(_ plan: TransitionPlan, _ pair: BlendPair) -> Double {
+        var cache = [VocalShape: BlendCurves]()
+        return vocalOverlap(plan, pair, cache: &cache)
+    }
+
+    /// Секунды наложения с весом реальных кривых громкости, включая поправку уровня между треками.
+    private static func vocalOverlap(_ plan: TransitionPlan, _ pair: BlendPair,
+                                     cache: inout [VocalShape: BlendCurves]) -> Double {
+        let join = Double(plan.inAtBar)
+        let until = plan.kind == .echo ? join + echoDryFadeBars : Double(plan.bars)
+        guard join < until, plan.tempoA > 0, plan.tempoB > 0 else { return 0 }
+        let barA = barMs(pair.a)
+        let ratio = plan.sync ? plan.beatRatio : plan.tempoB / plan.tempoA
+        let spanB = ratio * barMs(pair.b)
+        func timeB(_ bar: Double) -> Double { plan.inMs + (bar - join) * spanB }
+        let a = pair.voiceA.spans
+        let b = pair.voiceB.spans
+        let ai = pair.voiceA.firstUnfinished(at: plan.outMs + join * barA)
+        var first = pair.voiceB.firstUnfinished(at: plan.inMs)
+        guard ai < a.count, first < b.count, a[ai].startMs < plan.outMs + until * barA,
+              b[first].startMs < timeB(until) else { return 0 }
+        let id = VocalShape(kind: plan.kind, bars: plan.bars, join: plan.inAtBar,
+                            swap: plan.bassSwapBar, vocalPickup: plan.vocalPickup == true)
+        let curves: BlendCurves
+        if let previous = cache[id] {
+            curves = previous
+        } else {
+            curves = BlendMix.curvesFor(plan, nyquist: 24_000)
+            cache[id] = curves
+        }
+        // Пересечение начинается не раньше нулевого такта. Берём обе кривые громкости один раз
+        // и применяем тот же trim, что в BlendTimeline.deckValue, без поиска ручки на каждом шаге.
+        let gain = pow(10, plan.gainDb / 20)
+        let aGain = curves.a[.gain], bGain = curves.b[.gain]
+        func level(_ keys: [BlendCurveKey]?, _ side: BlendSide, _ bar: Double) -> Double {
+            let value = BlendMix.valueAt(keys, rest: curves.rest.gain, bar: bar)
+            return value * BlendTimeline.trim(curves, side: side, bar: bar, gainMul: gain)
+        }
+        var seconds = 0.0
+        for left in a[ai...] {
+            let start = max(join, (left.startMs - plan.outMs) / barA)
+            if start >= until { break }
+            let end = min(until, (left.endMs - plan.outMs) / barA)
+            guard start < end else { continue }
+            let fromB = timeB(start), toB = timeB(end)
+            while first < b.count && b[first].endMs <= fromB { first += 1 }
+            for right in b[first...] {
+                if right.startMs >= toB { break }
+                if right.endMs <= fromB { continue }
+                var from = max(start, join + (right.startMs - plan.inMs) / spanB)
+                let hi = min(end, join + (right.endMs - plan.inMs) / spanB)
+                let weight = (left.role == .main ? 1.0 : 0.25) * (right.role == .main ? 1.0 : 0.25)
+                while from < hi {
+                    let width = min(0.125, hi - from)
+                    let at = from + width / 2
+                    let levelA = level(aGain, .a, at)
+                    let levelB = level(bGain, .b, at)
+                    let tempo = pair.opts.heldTempo ? plan.tempoA : (BlendMix.tempoAt(plan, bar: at) ?? plan.tempoA)
+                    seconds += width * 240 / tempo * (levelA * levelB) * weight
+                    from += 0.125
+                }
+            }
+        }
+        return seconds
+    }
+
+    private static func denseAt(_ track: BlendAnalysis, _ index: Int) -> Bool {
+        let bars = track.bars
+        func strong(_ i: Int) -> Bool {
+            bars.low.indices.contains(i) && bars.onsets.indices.contains(i) && bars.energy.indices.contains(i) &&
+            bars.low[i] >= 0.6 && bars.onsets[i] >= 0.6 && bars.energy[i] >= 0.6
+        }
+        return track.gridStable && strong(index) && strong(index + 1)
+    }
+
+    /// Два устойчивых такта B заменяют точные позиции только на время пересчёта старых карт.
+    static func bassTransfer(_ a: BlendAnalysis, _ b: BlendAnalysis, out: Int, entry: Int,
+                             bars: Int, ratio: Double) -> Double? {
+        guard a.gridStable, b.gridStable, ratio > 0, ratio.isFinite else { return nil }
+        if a.bars.kicks != nil, b.bars.kicks != nil {
+            return BlendGroove.guidedSwap(a.bars, b.bars, out: out, entry: entry, bars: bars, ratio: ratio)
+        }
+        let middle = Double(bars) / 2
+        func bass(_ i: Int) -> Bool {
+            b.bars.low.indices.contains(i) && b.bars.onsets.indices.contains(i) &&
+            b.bars.low[i] >= 0.4 && b.bars.onsets[i] >= 0.35
+        }
+        guard let first = b.bars.low.indices.first(where: { $0 >= entry && bass($0) && bass($0 + 1) }) else { return nil }
+        let attack = Double(first - entry) / ratio
+        let middleIndex = out + Int(middle)
+        if attack > middle, a.bars.low.indices.contains(middleIndex), a.bars.low[middleIndex] >= 0.4 {
+            return min(Double(bars) - 0.25, attack)
+        }
+        let lo = max(1, Int(ceil(middle - 1)), Int(ceil(attack)))
+        let hi = min(bars - 1, Int(middle + 1))
+        guard lo <= hi else { return nil }
+        for i in lo...hi {
+            let j = entry + Int(Double(i) * ratio)
+            if a.bars.low.indices.contains(out + i), b.bars.low.indices.contains(j),
+               a.bars.low[out + i - 1] - a.bars.low[out + i] > 0.3, b.bars.low[j] >= 0.4 { return Double(i) }
+        }
+        return nil
     }
 }

@@ -99,7 +99,11 @@ final class RecentCache {
     private var renderPins: Set<String> = []
     private var lastRetention: (queue: [String], pos: Int)?
 
-    init(directory: URL = FileManager.default.temporaryDirectory.appendingPathComponent("recent", isDirectory: true),
+    nonisolated static var storageDirectory: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("recent", isDirectory: true)
+    }
+
+    init(directory: URL = RecentCache.storageDirectory,
          fetcher: DownloadFetcher = CoreDownloadFetcher()) {
         // прошлая сессия ушла — её треки не нужны
         try? FileManager.default.removeItem(at: directory)

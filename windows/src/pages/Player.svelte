@@ -61,7 +61,7 @@
   // ниже тумблер «Авто похожие» и похожие автоплея. Ключ строки — стабильный id элемента очереди:
   // при «вперёд / назад» строки переезжают (animate:glide), а не появляются заново
   const queue = $derived(
-    queueView({ tracks: player.tracks, order: player.order, pos: player.pos, ids: player.entryIds, autoRefs: player.autoRefs }),
+    queueView({ tracks: player.tracks, order: player.order, pos: player.pos, ids: player.entryIds, autoRefs: player.autoRefs, autoIndices: player.autoIndices, manualIndices: player.manualIndices }),
   )
   // окно очереди: сразу — {QUEUE_WINDOW} треков после текущего, дальше догружаются при прокрутке (nearEnd);
   // новая очередь (другой источник) — окно снова маленькое
@@ -252,8 +252,13 @@
         {:else if row.kind === 'track'}
           {@const entry = row.entry}
           <div class="dim" class:on={row.section === 'earlier'}>
-            <TrackRow track={entry.track} variant="queue" queueId={entry.id}
-              removable={row.section === 'next' || row.section === 'auto'} onplay={() => player.playPos(entry.pos, entry.id)} />
+          {#if row.section === 'earlier'}
+            <TrackRow track={entry.track} variant="queue" queueEntry={entry} onplay={() => player.playPos(entry.pos, entry.id)} />
+          {:else if row.section === 'now'}
+            <TrackRow track={entry.track} variant="queue" queueEntry={entry} onplay={() => void player.command('toggle')} />
+          {:else}
+            <TrackRow track={entry.track} variant="queue" queueEntry={entry} queueAt={entry.pos - player.pos - 1} onplay={() => player.playPos(entry.pos, entry.id)} />
+          {/if}
           </div>
         {:else if row.kind === 'switch'}
           <!-- как «Autoplay related tracks» в SoundCloud: после очереди — похожие, они ниже тумблера -->

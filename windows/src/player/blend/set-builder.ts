@@ -1,5 +1,5 @@
 // Сет-билдер (docs/PACK_2.md §1): порядок выбранных треков для DJ-сета по темпу, тональности и энергии.
-// Жадный поиск с просмотром на 2 шага: стоимость перехода = расстояние Camelot + разница темпа в % (с учётом
+// Сравнение двух цепочек с локальными перестановками: стоимость перехода = расстояние Camelot + разница темпа в % (с учётом
 // ×2 / ×0,5) + отклонение энергии от выбранной кривой. Треки без анализа — в конец, как были.
 // Порт на iPhone — `ios/Sonar/Core/Blend/SetBuilder.swift`: алгоритм и веса менять в обоих местах,
 // общий пример — `set-builder.fixture.json` (одинаковый порядок на обеих сторонах).
@@ -113,13 +113,90 @@ function stepCost(a: Item, b: Item, target: number): number {
   return W_KEY * keyCost(a, b) + W_BPM * bpmDiffPct(a.bpm, b.bpm) + W_ENERGY * Math.abs(b.energy - target)
 }
 
-function isJump(a: Item, b: Item): boolean {
+type TempoKey = Pick<Item, 'bpm' | 'key'>
+export function isJump(a: TempoKey, b: TempoKey): boolean {
   const d = camelotDistance(a.key, b.key)
   return (d !== null && d >= JUMP_KEY) || bpmDiffPct(a.bpm, b.bpm) > JUMP_BPM_PCT
 }
 
+export type SetRanking = 'greedy' | 'twoStep' | 'chain'
+
+interface Cost {
+  worst: number
+  sum: number
+  jumps: number
+}
+const cost = (): Cost => ({ worst: 0, sum: 0, jumps: 0 })
+function add(c: Cost, a: Item, b: Item, target: number) {
+  const step = stepCost(a, b, target)
+  c.worst = Math.max(c.worst, step)
+  c.sum += step
+  if (isJump(a, b)) c.jumps++
+}
+
+function noWorse(a: Cost, b: Cost) {
+  return a.worst <= b.worst + EPS && a.sum <= b.sum + EPS && a.jumps <= b.jumps
+}
+
+function preferred(a: Cost, b: Cost) {
+  if (Math.abs(a.worst - b.worst) > EPS) return a.worst < b.worst
+  if (a.jumps !== b.jumps) return a.jumps < b.jumps
+  return a.sum < b.sum - EPS
+}
+
+function totalCost(order: readonly Item[], targets: readonly number[]): Cost {
+  const value = cost()
+  for (let i = 1; i < order.length; i++) add(value, order[i - 1], order[i], targets[i])
+  return value
+}
+
+/** Два прохода в пределах восьми позиций. Старт и хвост без анализа остаются на своих местах.
+ * У двух строк меняются только переходы к соседям. Общую границу считаем один раз. */
+function refine(seed: readonly Item[], targets: readonly number[]): Item[] {
+  const order = seed.slice()
+  const n = order.length
+  for (let pass = 0; pass < 2; pass++) {
+    let changed = false
+    for (let i = 1; i < n - 1; i++) {
+      for (let j = i + 1; j <= Math.min(n - 1, i + LOOKAHEAD_WIDTH); j++) {
+        const before = cost(), after = cost()
+        const swapped = (k: number) => order[k === i ? j : k === j ? i : k]
+        const edge = (k: number) => {
+          add(before, order[k - 1], order[k], targets[k])
+          add(after, swapped(k - 1), swapped(k), targets[k])
+        }
+        edge(i)
+        edge(i + 1)
+        if (j > i + 1) edge(j)
+        if (j + 1 < n) edge(j + 1)
+        if (noWorse(after, before) && preferred(after, before)) {
+          const tmp = order[i]
+          order[i] = order[j]
+          order[j] = tmp
+          changed = true
+        }
+      }
+    }
+    if (!changed) break
+  }
+  return order
+}
+
+/** Не ухудшаем прежнюю цепочку ни по одному критерию. По возможности соблюдаем и границы жадного порядка. */
+function rank(initial: Item[], greedy: Item[], targets: number[]): Item[] {
+  const baseline = totalCost(initial, targets)
+  const current = refine(initial, targets)
+  const left = totalCost(current, targets)
+  const candidate = refine(greedy, targets)
+  const right = totalCost(candidate, targets)
+  if (noWorse(right, baseline) && (preferred(right, left) || !noWorse(left, totalCost(greedy, targets)))) {
+    return candidate
+  }
+  return noWorse(left, baseline) ? current : initial
+}
+
 /** Порядок сета. Вход — в порядке списка на экране; одинаковые ref — один раз. */
-export function buildSet(input: readonly SetInput[], curve: SetCurve): SetResult {
+export function buildSet(input: readonly SetInput[], curve: SetCurve, ranking: SetRanking = 'chain', energy?: (index: number) => number): SetResult {
   const seen = new Set<string>()
   const items: Item[] = []
   const without: SetRow[] = []
@@ -144,38 +221,58 @@ export function buildSet(input: readonly SetInput[], curve: SetCurve): SetResult
     sum += it.energy
   }
   const mean = sum / n
-  const target = (i: number) => curveTarget(curve, i, n, lo, hi, mean)
+  const target = energy ?? ((i: number) => curveTarget(curve, i, n, lo, hi, mean))
 
   // старт — ближе всех к кривой в начале
   let first = items[0]
   for (const it of items) {
     if (Math.abs(it.energy - target(0)) < Math.abs(first.energy - target(0)) - EPS) first = it
   }
-  const order: Item[] = [first]
-  let rest = items.filter((it) => it !== first)
+  let order: Item[] = [first]
+  if (ranking !== 'greedy') {
+    let rest = items.filter((it) => it !== first)
 
-  for (let j = 1; j < n; j++) {
-    const cur = order[order.length - 1]
-    const scored = rest
-      .map((c) => ({ c, s: stepCost(cur, c, target(j)) }))
-      .sort((x, y) => x.s - y.s || x.c.index - y.c.index)
-      .slice(0, LOOKAHEAD_WIDTH)
-    let best = scored[0].c
-    let bestTotal = Infinity
-    for (const { c, s } of scored) {
-      let ahead = 0
-      if (rest.length > 1) {
-        ahead = Infinity
-        for (const d of rest) if (d !== c) ahead = Math.min(ahead, stepCost(c, d, target(j + 1)))
+    for (let j = 1; j < n; j++) {
+      const cur = order[order.length - 1]
+      const scored = rest
+        .map((c) => ({ c, s: stepCost(cur, c, target(j)) }))
+        .sort((x, y) => x.s - y.s || x.c.index - y.c.index)
+        .slice(0, LOOKAHEAD_WIDTH)
+      let best = scored[0].c
+      let bestTotal = Infinity
+      for (const { c, s } of scored) {
+        let ahead = 0
+        if (rest.length > 1) {
+          ahead = Infinity
+          for (const d of rest) if (d !== c) ahead = Math.min(ahead, stepCost(c, d, target(j + 1)))
+        }
+        const total = s + ahead
+        if (total < bestTotal - EPS) {
+          best = c
+          bestTotal = total
+        }
       }
-      const total = s + ahead
-      if (total < bestTotal - EPS) {
-        best = c
-        bestTotal = total
-      }
+      order.push(best)
+      rest = rest.filter((it) => it !== best)
     }
-    order.push(best)
-    rest = rest.filter((it) => it !== best)
+  }
+  if (ranking !== 'twoStep') {
+    const greedy = [first]
+    const pool = items.filter((it) => it !== first)
+    for (let j = 1; j < n; j++) {
+      const cur = greedy[j - 1]
+      let best = 0
+      let price = Infinity
+      for (let i = 0; i < pool.length; i++) {
+        const candidate = stepCost(cur, pool[i], target(j))
+        if (candidate < price) {
+          price = candidate
+          best = i
+        }
+      }
+      greedy.push(pool.splice(best, 1)[0])
+    }
+    order = ranking === 'greedy' ? greedy : rank(order, greedy, items.map((_, i) => target(i)))
   }
 
   let jumps = 0

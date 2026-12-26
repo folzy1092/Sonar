@@ -136,10 +136,15 @@ final class PartyOrder {
         return ready.dropFirst().reduce(firstReady) { best, c in score(c.analysis) > score(best.analysis) ? c : best }.ref
     }
 
+    /// Удаление не засчитывается как прослушивание. ref может ещё ждать вне восьмёрки.
+    func exclude(_ ref: String) {
+        pool.removeAll { $0 == ref }
+        rest.removeAll { $0 == ref }
+    }
+
     /// Трек заиграл: убрать из пула и сдвинуть дугу. energy — nil, если анализа нет.
     func commit(_ ref: String, energy: Double?, elapsedMs: Double) {
-        pool = pool.filter { $0 != ref }
-        rest = rest.filter { $0 != ref }
+        exclude(ref)
         let hold = elapsedMs >= BlendParty.warmupMs
         guard let energy else {
             if hold { sinceDip += 1 }

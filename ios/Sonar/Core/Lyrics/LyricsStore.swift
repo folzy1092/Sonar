@@ -69,9 +69,9 @@ final class LyricsStore {
     @ObservationIgnored private let settings: SettingsStore
     /// ref → текст (nil — «не найдено»), новые в конце.
     @ObservationIgnored private var memory: [String: Lyrics?] = [:]
-    /// Последний снимок вокала для сведения (`blendVocals`) и счётчик его версий.
-    @ObservationIgnored private var vocalSnapshot: (ref: String, lyrics: Lyrics, offset: Double, durationMs: Double,
-                                                    result: BlendVocalSnapshot?)?
+    /// Два снимка для пары. Запрос B при подготовке не сбрасывает ревизию уже выбранной A.
+    @ObservationIgnored private var vocalSnapshots: [(ref: String, lyrics: Lyrics, offset: Double, durationMs: Double,
+                                                      result: BlendVocalSnapshot?)] = []
     @ObservationIgnored private var vocalRevision = 0
     @ObservationIgnored private var memoryOrder: [String] = []
     @ObservationIgnored private var inflight: [String: Task<Lyrics?, Error>] = [:]
@@ -356,21 +356,29 @@ final class LyricsStore {
 
     // MARK: вокал для сведения (docs/BLEND.md, «После вокала»)
 
+    /// Сборщику сета нужна копия уже загруженных строк, без вытеснения двух снимков активной пары.
+    func loadedVocals(_ ref: String) -> (lyrics: Lyrics, offset: Double)? {
+        let loaded = trackRef == ref ? lyrics : (memory[ref] ?? nil)
+        guard let loaded, loaded.synced else { return nil }
+        return (loaded, offset(for: ref))
+    }
+
     /// Где поют в треке `ref` — по уже загруженному синхронному тексту (сеть не трогает: нет текста — нет
     /// подсказки, сведение работает по звуку). Тот же текст, сдвиг и длина — тот же снимок и та же версия.
     func blendVocals(_ ref: String, durationMs: Double) -> BlendVocalSnapshot? {
-        let loaded = trackRef == ref ? lyrics : (memory[ref] ?? nil)
-        guard let loaded, loaded.synced else { return nil }
-        let offset = offset(for: ref)
-        if let saved = vocalSnapshot, saved.ref == ref, saved.lyrics == loaded, saved.offset == offset,
-           saved.durationMs == durationMs {
-            return saved.result
+        guard let (loaded, offset) = loadedVocals(ref) else { return nil }
+        if let index = vocalSnapshots.firstIndex(where: {
+            $0.ref == ref && $0.offset == offset && $0.durationMs == durationMs && $0.lyrics == loaded
+        }) {
+            if index != 0 { vocalSnapshots.swapAt(0, index) }
+            return vocalSnapshots[0].result
         }
         let result = BlendVocalCues.timing(loaded, offsetSec: offset, durationMs: durationMs).map { timing in
             vocalRevision += 1
             return BlendVocalSnapshot(revision: vocalRevision, timing: timing)
         }
-        vocalSnapshot = (ref, loaded, offset, durationMs, result)
+        if vocalSnapshots.count == 2 { vocalSnapshots.removeLast() }
+        vocalSnapshots.insert((ref, loaded, offset, durationMs, result), at: 0)
         return result
     }
 

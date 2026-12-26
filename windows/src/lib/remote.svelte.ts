@@ -6,8 +6,10 @@ import { untrack } from 'svelte'
 import { api, errorText, onRemoteChanged, onRemoteCommand, onRemotePaired, onSyncApplied, type RemoteStatus, type Track } from './api'
 import { isTauri } from './tauri'
 import { settings } from './settings.svelte'
+import { privateSession } from './private-session.svelte'
 import { remotePairLimit } from './access'
 import { mySubscription } from './my-subscription.svelte'
+import { captureLibraryScope, onLibraryScopeChange } from './library-scope'
 import { library } from './library.svelte'
 import { toast } from './toast.svelte'
 import { t } from './i18n.svelte'
@@ -31,23 +33,30 @@ class Remote {
   private timer: ReturnType<typeof setInterval> | null = null
   /** Команды по очереди: «играть» и следом 49 «в очередь» с телефона не должны обгонять друг друга. */
   private chain: Promise<void> = Promise.resolve()
+  private read = 0
+  private policyRevision = $state(0)
   private pairPolicy: Promise<void> = Promise.resolve()
 
   init() {
     if (this.started || !isTauri) return
     this.started = true
+    onLibraryScopeChange(changed => {
+      // Команды нового владельца не должны ждать старый запрос карточек.
+      this.chain = Promise.resolve()
+      this.sent = null
+      if (changed) this.status = null
+      if (this.timer) clearInterval(this.timer)
+      this.timer = null
+      this.policyRevision++
+    })
     onRemoteCommand((raw) => {
       const cmd = parseCommand(raw)
-      if (!cmd) return
-      // Пока ждём предыдущую команду, ПК может отправить следующий снимок.
+      if (!cmd || privateSession.active) return
       const entries = this.sentEntries
+      const current = captureCommand()
       this.chain = this.chain
-        .then(async () => {
-          await this.run(cmd, entries)
-        })
-        .catch((e) => {
-          toast.show(errorText(e))
-        })
+        .then(async () => { if (current()) await this.run(cmd, entries) })
+        .catch(e => { if (current()) toast.show(errorText(e)) })
     })
     onRemoteChanged(() => void this.refresh())
     // телефон прислал лайки / плейлисты / настройки и ПК их применил — перечитать, что видно на экране
@@ -59,14 +68,24 @@ class Remote {
     $effect.root(() => {
       $effect(() => {
         if (!settings.loaded) return
+        void this.policyRevision
+        const current = captureLibraryScope()
         const on = !this.buildBlocked && settings.get('remote.enabled')
-        untrack(() => { this.enablePolicy = this.enablePolicy.then(() => this.apply(on && !this.buildBlocked)) })
+        untrack(() => {
+          this.enablePolicy = this.enablePolicy.then(async () => {
+            if (current()) await this.apply(on && !this.buildBlocked)
+          })
+        })
       })
       // Смена прав может застать уже открытый код. Ограничение действует в нативном обработчике,
       // независимо от того, открыт ли экран настроек. Последняя политика не обгоняет предыдущую.
       $effect(() => {
+        void this.policyRevision
+        const current = captureLibraryScope()
         const limit = remotePairLimit(mySubscription())
-        this.pairPolicy = this.pairPolicy.then(() => api.remoteSetPairLimit(limit)).catch(() => {})
+        this.pairPolicy = this.pairPolicy.then(async () => {
+          if (current()) await api.remoteSetPairLimit(limit)
+        }).catch(() => {})
       })
       // изменилось что-то, кроме позиции, — шлём сразу
       $effect(() => {
@@ -77,39 +96,47 @@ class Remote {
   }
 
   private async apply(on: boolean) {
+    const current = captureLibraryScope()
     try {
       await api.remoteSetEnabled(on)
     } catch (e) {
-      toast.show(errorText(e))
+      if (current()) toast.show(errorText(e))
     }
+    if (!current()) return
     this.sent = null
     this.sentEntries = []
     if (this.timer) clearInterval(this.timer)
     this.timer = on ? setInterval(() => this.push(this.snapshot()), TICK_MS) : null
     await this.refresh()
-    if (on) this.push(this.snapshot())
+    if (current() && on) this.push(this.snapshot())
   }
 
   private async reloadSynced() {
+    const current = captureLibraryScope()
     try {
       await library.load(true)
-      await library.refreshPlaylists()
+      if (!current()) return
+      await library.refreshPlaylists(current)
+      if (!current()) return
       await settings.reload()
     } catch (e) {
-      toast.show(errorText(e))
+      if (current()) toast.show(errorText(e))
     }
-    await this.refresh()
+    if (current()) await this.refresh()
   }
 
   async refresh() {
-    try {
-      this.status = await api.remoteStatus()
-    } catch {
-      this.status = null
-    }
+    const current = captureLibraryScope()
+    const read = ++this.read
+    const status = await api.remoteStatus().catch(() => null)
+    if (current() && read === this.read) this.status = status
   }
 
   private snapshot(): RemoteState {
+    if (privateSession.active) return buildState({
+      current: null, positionMs: 0, durationMs: 0, playing: false, volume: 0, repeat: 'off',
+      shuffle: false, liked: false, upNext: [], contextTitle: null,
+    }, Date.now())
     return buildState(
       {
         current: player.current,
@@ -144,7 +171,8 @@ class Remote {
   }
 
   async run(cmd: RemoteCommand, entries = this.sentEntries) {
-    if (this.buildBlocked) return
+    if (this.buildBlocked || privateSession.active) return
+    const current = captureCommand()
     switch (cmd.type) {
       case 'toggle':
         return void (await player.command('toggle'))
@@ -161,19 +189,19 @@ class Remote {
         return player.setVolume(cmd.value)
       case 'like': {
         const target = cmd.ref ? await this.resolve(cmd.ref) : player.current
-        if (!this.buildBlocked && target && likeNeedsToggle(library.isLiked(target.ref), cmd.value)) await library.toggleLike(target)
+        if (current() && !this.buildBlocked && target && likeNeedsToggle(library.isLiked(target.ref), cmd.value)) await library.toggleLike(target)
         return
       }
       case 'play': {
-        if (cmd.wave) return void (await wave.start())
+        if (cmd.wave) return void (await wave.startFromRemote(current))
         const track = await this.resolve(cmd.ref, cmd.track)
-        if (this.buildBlocked) return
+        if (!current() || this.buildBlocked) return
         if (!track) return toast.show(t('Пульт: трек не найден'))
         return void (await player.playList([track], 0, 'remote'))
       }
       case 'queue_add': {
         const track = await this.resolve(cmd.ref, cmd.track)
-        if (this.buildBlocked) return
+        if (!current() || this.buildBlocked) return
         if (!track) return toast.show(t('Пульт: трек не найден'))
         return void (await player.addToQueue([track], cmd.next))
       }
@@ -186,6 +214,12 @@ class Remote {
       }
     }
   }
+}
+
+function captureCommand() {
+  const account = captureLibraryScope()
+  const privacy = privateSession.mark()
+  return () => account() && privateSession.publicSince(privacy)
 }
 
 export const remote = new Remote()

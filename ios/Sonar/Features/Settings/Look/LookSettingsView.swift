@@ -13,6 +13,7 @@ struct LookSettingsView: View {
     }
 
     @Environment(SettingsStore.self) private var settings
+    @AppStorage(LookKey.largeTypePreview) private var largeType = false
     @State private var sheet: Sheet?
     @State private var showPhotos = false
     @State private var photo: PhotosPickerItem?
@@ -112,6 +113,14 @@ struct LookSettingsView: View {
                     LookRowLabel(title: "Мини-плеер", value: MiniStyle.current(settings).preset.title, icon: .capsule)
                 }
                 .buttonStyle(PressableStyle(scale: 0.99))
+            }
+            .cascade(7)
+
+            LookCard {
+                LookToggle(title: t("Крупный шрифт и плотная сетка"),
+                           value: t("Предпросмотр на Главной, в плеере и очереди"),
+                           isOn: $largeType)
+                    .padding(.vertical, Sp.s2)
             }
             .cascade(7)
 

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { accountScopeChanged } from '../../lib/library-scope'
+
 const api = {
   blendRate: vi.fn(async () => {}),
   blendBalance: vi.fn(async () => ({ echo: -0.5 })),
@@ -75,5 +77,45 @@ describe('оценки переходов', () => {
   it('без вопроса оценка не пишется', async () => {
     await blendRatings.rate(1)
     expect(api.blendRate).not.toHaveBeenCalled()
+  })
+})
+
+describe('оценки при смене слушателя', () => {
+  it('запоздалый баланс не подменяет ответ после повторного входа A → B → A', async () => {
+    api.blendBalance.mockResolvedValueOnce({ echo: -1 }).mockResolvedValueOnce({ echo: 1 })
+    const old = blendRatings.load()
+    accountScopeChanged(true)
+    accountScopeChanged(true)
+    expect(blendRatings.balance).toEqual({})
+    await old
+    expect(blendRatings.balance).toEqual({})
+    await blendRatings.load()
+    expect(blendRatings.balance).toEqual({ echo: 1 })
+  })
+
+  it('карточка завершённого стыка прежнего владельца не открывается повторно', () => {
+    const feedback = { binding: { current: () => false } }
+    blendRatings.open({ ...done, feedback: feedback as never })
+    expect(blendRatings.ask).toBeNull()
+  })
+
+  it('отмена старого окна не закрывает новое, прошлый ответ не уходит в сводку', async () => {
+    const rated = vi.fn()
+    blendRatings.onRated = rated
+    try {
+      blendRatings.open(done)
+      const old = blendRatings.rate(1)
+      accountScopeChanged(true)
+      expect(blendRatings.ask).toBeNull()
+      const next = { ...done, kind: 'bass' as const }
+      blendRatings.open(next)
+      await old
+      expect(blendRatings.ask).toBe(next)
+      expect(blendRatings.answer).toBeNull()
+      expect(rated).not.toHaveBeenCalled()
+    } finally {
+      blendRatings.close()
+      blendRatings.onRated = null
+    }
   })
 })

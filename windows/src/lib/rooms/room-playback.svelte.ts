@@ -34,12 +34,17 @@ export class RoomPlayback {
 
   constructor(private deps: PlaybackDeps) {}
 
-  follow(room: Room) {
+  get intentVersion() { return player.recommendationIntentGeneration }
+
+  follow(room: Room, intent = this.intentVersion) {
+    if (room.closed) {
+      if (this.room?.id === room.id) this.stop()
+      return
+    }
     if (this.room && room.id !== this.room.id) this.stop()
-    if (room.closed) return this.stop()
     if (!this.room) {
       this.session = account.sessionGeneration
-      this.intent = player.recommendationIntentGeneration
+      this.intent = intent
       this.claimed = player.context === roomContext(room.id)
     }
     if (this.session !== account.sessionGeneration) return
@@ -69,11 +74,13 @@ export class RoomPlayback {
     if (this.missing && player.context === roomContext(this.room.id)) player.resetRoom(player.context, false)
     this.missing = false
     this.forceSeek = true
+    this.timer ??= setInterval(() => void this.run(), TICK_MS)
     void this.run()
   }
 
   stop() {
-    const context = this.room ? roomContext(this.room.id) : player.context
+    // При первом запуске очищаем осиротевшую деку. Повторный stop уже ничем не владеет.
+    const context = this.room ? roomContext(this.room.id) : this.generation === 0 ? player.context : null
     this.generation++
     this.room = null
     this.missing = this.forceSeek = this.claimed = this.again = false
@@ -134,6 +141,11 @@ export class RoomPlayback {
         this.missing = true
         this.forceSeek = false
         return
+      }
+      const restoring = player.pendingQueueRestore
+      if (restoring) {
+        await restoring
+        if (!this.owns(generation) || !this.room) return
       }
       // За время поиска сервер мог прислать другой якорь того же вхождения.
       const loading = player.playList([track], 0, context, null, anchorPosition(this.room, this.deps.serverNow()))

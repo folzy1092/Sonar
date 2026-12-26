@@ -54,6 +54,42 @@ enum BlendKey {
         return (keyConf < keyConfMin ? nil : ranked[0].key, BlendMath.jsRound(keyConf * 1000) / 1000)
     }
 
+    /// Зеркало windows/src/player/blend/local-key.ts. Хрому берём из расчёта фраз.
+    /// Для пустого такта не переносим тональность соседей.
+    static func tonalWindows(_ chroma: [[Float]]) -> (localKey: [Int], localKeyConf: [Int]) {
+        var keys = [Int]()
+        var confidence = [Int]()
+        for i in chroma.indices {
+            var sum = [Double](repeating: 0, count: 12)
+            if chroma[i].contains(where: { $0 > 0 }) {
+                for j in max(0, i - 2)..<min(chroma.count, i + 2) {
+                    for k in 0..<12 { sum[k] += Double(chroma[j][k]) }
+                }
+            }
+            let local = key(ofChroma: sum)
+            keys.append(local.key ?? -1)
+            confidence.append(BlendMath.jsRoundInt(local.keyConf * 100))
+        }
+        return (keys, confidence)
+    }
+
+    /// Две трети наложения подтверждают один ключ. Любая уверенная смена его отменяет.
+    static func overlapKey(_ bars: BlendBars, first: Int, count: Int) -> Int? {
+        guard let keys = bars.localKey, let confidence = bars.localKeyConf,
+              count >= 2, first >= 0, first < keys.count, keys.count == confidence.count else { return nil }
+        let required = count - count / 3
+        guard required <= keys.count - first else { return nil }
+        var result: Int?
+        var known = 0
+        for i in first..<(first + min(count, keys.count - first)) {
+            guard keys[i] >= 0, Double(confidence[i]) >= 100 * keyConfMin else { continue }
+            if let result, keys[i] != result { return nil }
+            result = keys[i]
+            known += 1
+        }
+        return known >= required ? result : nil
+    }
+
     /// Тональность отрезка [startMs, endMs) трека.
     static func key(_ f: BlendFrames, startMs: Double, endMs: Double) -> (key: Int?, keyConf: Double) {
         var chroma = [Double](repeating: 0, count: 12)

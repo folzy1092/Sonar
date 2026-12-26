@@ -136,6 +136,21 @@ class DownloadStoreTest {
     }
 
     @Test
+    fun offlineSetCannotCountAFileThatWasTruncatedAfterIndexing() {
+        val source = store(FakeFetcher())
+        source.download(track("sc:1"))
+        poll { source.isDownloaded("sc:1") }
+        val file = assertNotNull(source.localFile("sc:1"))
+        file.writeText("ID")
+        assertNull(source.localFile("sc:1"))
+        file.writeBytes(byteArrayOf())
+        assertNull(source.localFile("sc:1"))
+        file.delete()
+        file.mkdir()
+        assertNull(source.localFile("sc:1"))
+    }
+
+    @Test
     fun missingFileDropsTrackOnReload() {
         val first = store(FakeFetcher())
         first.download(track("sc:1"))

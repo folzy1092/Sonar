@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sonar · Слепое сравнение</title>
+<style>
+*{box-sizing:border-box}body{color-scheme:dark;margin:0;background:#121315;color:#f5f6f7;font:16px/1.5 system-ui}
+main{max-width:38rem;margin:auto;padding:5vh clamp(16px,5vw,32px) 48px}
+h1,h2{letter-spacing:-.04em;line-height:1.13;margin:.65em 0}h1{font-size:clamp(28px,6vw,40px)}
+h2{font-size:23px}p{margin:.65em 0 1em;color:#c0c3c9}small,footer{color:#c0c3c9;font-size:14px}small{font-variant-numeric:tabular-nums}
+header{display:flex;justify-content:space-between;align-items:center}header small,strong{color:#b9f4dc}
+progress{width:100%;height:6px;accent-color:#b9f4dc;display:block;margin:.8em 0 1.5em}
+button,.file-name{font:inherit;font-weight:570;cursor:pointer;background:#292c31;color:inherit;border:0;padding:13px 10px;min-height:48px;border-radius:12px}
+button{width:100%;margin-bottom:8px}button:disabled{opacity:.52;cursor:default}
+button.main:not(:disabled),button[aria-pressed=true]{background:#b9f4dc;color:#101211}
+label{display:block;padding:7px 0}input{font:inherit;accent-color:#b9f4dc}
+label:has(input[type=file]){position:relative;cursor:pointer}
+input[type=file]{position:absolute;inset:0;opacity:0;cursor:pointer;width:100%;height:100%}
+.file-name{display:block;text-align:left;font-size:15px;margin:5px 0;overflow-wrap:anywhere;color:#b9f4dc}
+input:focus-visible+.file-name{outline:3px solid #95e4cf;outline-offset:3px}
+input[type=checkbox]{width:19px;height:19px;vertical-align:middle;margin:0 8px 0 0}
+details,fieldset{margin:10px 0 18px;padding:0;border:0}summary{cursor:pointer;padding:10px 0;color:#b9f4dc}
+footer,section{margin:18px 0;padding-top:16px;border-top:1px solid #3a3d41}footer{overflow-wrap:anywhere}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+a{color:#b9f4dc}#status{min-height:1.5em;color:#f2f4f3}#error{color:#ffb99f}
+:focus-visible{outline:3px solid #95e4cf;outline-offset:3px}pre{font:inherit;white-space:pre-wrap}
+</style>
+</head><body><main>
+<header><strong>Sonar</strong><small id="count">0 из 12</small></header>
+<progress id="meter" value="0" max="12" aria-label="Оценено пар"></progress>
+<h1>Слепое сравнение</h1>
+<p id="intro">Сравни переходы 1.1.1 и dev на своих файлах. Порядок A и B каждый раз случайный. Результат откроется после 12 оценок.</p>
+<h2 id="group"></h2>
+<p id="status" role="status"></p>
+<div id="choose">
+<fieldset id="inputs">
+<label>Исходящий трек<input type="file" id="left" accept="audio/*"><span class="file-name" aria-hidden="true">Выбрать аудио</span></label>
+<label>Следующий трек<input type="file" id="right" accept="audio/*"><span class="file-name" aria-hidden="true">Выбрать аудио</span></label>
+<details id="cues"><summary>Время вокальных партий</summary>
+<p>По желанию выбери JSON для каждого трека. Нужны только интервалы в миллисекундах. Пример для основной партии</p>
+<pre>[{"startMs":900, "endMs":2500}]</pre>
+<label>Исходящий трек<input type="file" id="a-cues" accept=".json"><span class="file-name" aria-hidden="true">Выбрать интервалы</span></label>
+<label>Следующий трек<input type="file" id="b-cues" accept=".json"><span class="file-name" aria-hidden="true">Выбрать интервалы</span></label>
+</details>
+<button class="main" type="button" id="prepare" disabled>Подготовить пару</button>
+<small>Локальные файлы до 48 МиБ и 10 минут каждый. Ничего не отправляется в сеть. Если закрыть страницу, оценки пропадут.</small>
+</fieldset>
+</div>
+<p role="alert" id="error"></p>
+<div id="trial" hidden>
+<div class="pair">
+<button id="p0" aria-pressed="false">Слушать A</button>
+<button id="p1" aria-pressed="false">Слушать B</button>
+</div>
+<button id="stop" disabled>Остановить</button>
+<p id="heard" aria-live="polite"></p>
+<section><h2>Что помешало</h2>
+<div id="issues"></div></section>
+<h2>Какой стык лучше</h2>
+<div class="pair"><button id="v0" disabled>Вариант A</button><button id="v1" disabled>Вариант B</button></div>
+<button id="same" disabled>Одинаково</button>
+<button id="replace">Заменить пару</button>
+</div>
+<div id="result" hidden>
+<h2>Твои оценки</h2><p id="tally"></p>
+<ol id="rows"></ol><button id="save" class="main">Скачать оценки без названий</button>
+</div>
+<footer>Авто · 1× · 24 кГц · без коррекции высоты тона. Оба варианта проходят через один тракт Web Audio. Уровни выровнены по приближённой оценке громкости. Используются анализ, планировщик и кривые Windows. Это не сравнение устройств.<br>1.1.1+430 · 71d0dec9<br>dev · <span id="sha">BUILD_SHA</span></footer>
+</main><script>/* bundle */</script></body></html>

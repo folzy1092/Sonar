@@ -16,6 +16,7 @@
   import { autocompleteSource } from './autocomplete-source.svelte'
   import { canSuggest, decideKey, suggest, type FieldState } from '../lib/autocomplete'
   import { reducedMotion, fly } from '../lib/motion'
+  import { captureLibraryScope } from '../lib/library-scope'
   import { offline } from '../lib/offline.svelte'
 
   // недавнее под пустым полем: открывается кликом по полю, закрывается кликом мимо (или выбором)
@@ -66,11 +67,17 @@
 
   function onKeydown(e: KeyboardEvent) {
     if (e.isComposing) return
+    if (e.key === 'ArrowDown' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      const first = document.querySelector<HTMLElement>('[data-search-key]')
+      if (first) { e.preventDefault(); open = false; first.focus() }
+      return
+    }
     const d = decideKey(e.key, fieldState, hint, { shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey })
     if (d.kind === 'accept') {
       e.preventDefault()
       void accept(d.value)
     } else if (d.kind === 'search') {
+      search.submit()
       open = false
       if (d.value.trim() && router.page !== 'search') router.go('search')
     } else if (d.kind === 'dismiss') {
@@ -95,12 +102,16 @@
     window.addEventListener('mousedown', outside, true)
     document.addEventListener('selectionchange', selection)
     return () => {
+      pickRevision++
       window.removeEventListener('mousedown', outside, true)
       document.removeEventListener('selectionchange', selection)
     }
   })
 
+  let pickRevision = 0
   async function pick(e: SearchEntry) {
+    const my = ++pickRevision
+    const current = captureLibraryScope()
     open = false
     if (e.kind === 'query') {
       search.query = e.query
@@ -112,6 +123,7 @@
       // трек из истории: сначала из кэша треков (полные данные), иначе — по сохранённому
       const stub = { ref: e.ref, title: e.title ?? '', artist: e.subtitle ?? '', artists: [], album: null, duration_ms: 0, cover_url: e.cover_url ?? null, url: null, explicit: false, available: true } as unknown as Track
       const [full] = await api.cachedTracks([e.ref]).catch(() => [] as Track[])
+      if (my !== pickRevision || !current() || search.query || router.page !== 'search') return
       void playStation(full ?? stub)
     } else openRef(e.ref)
   }
@@ -124,6 +136,7 @@
   }))
 
   function onInput() {
+    pickRevision++
     syncCaret()
     // Esc убрал подсказку только к тому тексту; любая правка (и Backspace) — снова считаем
     dismissedFor = null
@@ -150,8 +163,9 @@
         placeholder={t('Что включить?')}
         spellcheck="false"
         autocomplete="off"
+        data-music-query
         aria-autocomplete="inline"
-        bind:value={search.query}
+        bind:value={() => search.query, (value) => search.edit(value)}
         oninput={onInput}
         onkeydown={onKeydown}
         onkeyup={syncCaret}
@@ -213,22 +227,22 @@
     <div class="sources" role="radiogroup" aria-label={t('Источник поиска')}>
       <button
         class="src all"
-        class:on={search.source === 'all'}
+        class:on={!search.localOnly && search.source === 'all'}
         role="radio"
-        aria-checked={search.source === 'all'}
+        aria-checked={!search.localOnly && search.source === 'all'}
         title={t('Все сервисы сразу')}
-        onclick={() => (search.source = 'all')}
+        onclick={() => search.submit('all')}
       >
         {t('поиск::Все')}
       </button>
       {#each sources as s (s.id)}
         <button
           class="src"
-          class:on={search.source === s.id}
+          class:on={!search.localOnly && search.source === s.id}
           role="radio"
-          aria-checked={search.source === s.id}
+          aria-checked={!search.localOnly && search.source === s.id}
           title={t(s.title)}
-          onclick={() => (search.source = s.id)}
+          onclick={() => search.submit(s.id)}
         >
           <SourceIcon service={s.id} size={16} plain />
         </button>

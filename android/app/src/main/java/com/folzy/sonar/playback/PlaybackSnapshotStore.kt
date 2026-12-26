@@ -1,9 +1,11 @@
 package com.folzy.sonar.playback
 
+import com.folzy.sonar.core.account.AccountSwitch
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.concurrent.Executors
 
 // Файлы снимка очереди (docs/RELIABILITY_7.md п.7): `<root>/<sha256(аккаунт)>/` — две ячейки `cur.json` (последний) и `prev.json`
 // (предыдущий) и счётчик попыток восстановления `attempts`. Ячейка — три части: `<sha256>\n<seq>\n<тело>`, сумма считается по
@@ -29,7 +31,9 @@ class PlaybackSnapshotStore(
         val dir = dirOf(account)
         val cur = File(dir, CUR)
         val curSlot = readSlot(cur)
-        if (curSlot != null && seq <= curSlot.seq) return false
+        // Если процесс умер после cur → prev, именно prev задаёт нижнюю границу номера.
+        val last = curSlot ?: readSlot(File(dir, PREV))
+        if (last != null && seq <= last.seq) return false
         try {
             if (!dir.isDirectory && !dir.mkdirs()) throw IOException("нет каталога ${dir.name}")
             val tmp = File(dir, "$CUR.tmp")
@@ -37,6 +41,8 @@ class PlaybackSnapshotStore(
             // битый `cur` в `prev` не кладём: прежний валидный `prev` дороже
             if (curSlot != null) rename(cur, File(dir, PREV))
             rename(tmp, cur)
+            val staged = File(dir, FROM_LOCAL)
+            if (staged.isDirectory && !staged.deleteRecursively()) onError("снимок очереди: не удалён остаток переноса")
             true
         } catch (e: IOException) {
             onError("снимок очереди: запись не удалась (${e.javaClass.simpleName})")
@@ -48,13 +54,72 @@ class PlaybackSnapshotStore(
     fun hasSnapshot(account: String): Boolean = synchronized(lock) {
         checkAccount(account)
         val dir = dirOf(account)
-        File(dir, CUR).isFile || File(dir, PREV).isFile
+        File(dir, CUR).isFile || File(dir, PREV).isFile || File(dir, FROM_LOCAL).isDirectory
     }
 
-    /** Номер лежащего `cur` (битый или пустой — null): после отказа записи сервис берёт отсюда номер, с которого писать дальше. */
+    /** Номер последней целой ячейки, в том числе после прерванного переименования. */
     fun currentSeq(account: String): Long? = synchronized(lock) {
         checkAccount(account)
-        readSlot(File(dirOf(account), CUR))?.seq
+        val dir = dirOf(account)
+        (readSlot(File(dir, CUR)) ?: readSlot(File(dir, PREV)))?.seq
+    }
+
+    /**
+     * Гость вошёл в аккаунт. Сначала одним переименованием отдаём обе ячейки конкретному
+     * слушателю. После аварии между переименованием и записью их поднимет только он.
+     */
+    internal fun adoptLocal(account: String) = synchronized(lock) {
+        checkAccount(account)
+        if (account == AccountSwitch.LOCAL) return@synchronized
+        val source = dirOf(AccountSwitch.LOCAL)
+        val dir = dirOf(account)
+        if (source.isDirectory) {
+            // При повторном входе у этого же слушателя мог остаться незавершённый перенос.
+            // Сначала доводим его до конца, иначе rename оставит новую очередь в local.
+            finishAdoption(account, dir)
+            if ((!dir.isDirectory && !dir.mkdirs()) || !source.renameTo(File(dir, FROM_LOCAL))) {
+                onError("снимок очереди: гостевая очередь не перенесена")
+                return@synchronized
+            }
+        }
+        finishAdoption(account, dir)
+    }
+
+    private fun finishAdoption(account: String, dir: File) {
+        val staged = File(dir, FROM_LOCAL)
+        if (!staged.isDirectory || account == AccountSwitch.LOCAL) return
+        val cur = readSlot(File(staged, CUR))
+        val prev = readSlot(File(staged, PREV))
+        val load = SnapshotLoad(cur?.body, prev?.body, cur?.seq, readAttempts(staged))
+        val guest = PlaybackSnapshot.pick(load, AccountSwitch.LOCAL).snapshot
+        if (guest == null) {
+            if (!staged.deleteRecursively()) onError("снимок очереди: не удалены пустые ячейки")
+            return
+        }
+        val installed = readSlot(File(dir, CUR)) ?: readSlot(File(dir, PREV))
+        val target = File(staged, TARGET_SEQ)
+        try {
+            val expected = if (target.isFile) target.readText().toLongOrNull()?.takeIf { it > 0 } else null
+            // Между установкой новой cur и удалением from-local процесс мог завершиться.
+            // Не ротируем ячейки повторно и не перезаписываем более позднюю очередь.
+            // Для старых переносов без отметки сверяем полное содержимое, включая порядок и строку.
+            val committed = when {
+                installed == null -> false
+                expected != null -> installed.seq >= expected
+                installed.seq <= guest.seq -> false
+                else -> PlaybackSnapshot.parse(installed.body, account) == guest.copy(account = account, seq = installed.seq)
+            }
+            if (committed) {
+                if (!staged.deleteRecursively()) onError("снимок очереди: не удалён остаток переноса")
+                return
+            }
+            val seq = maxOf(installed?.seq ?: 0L, cur?.seq ?: 0L, guest.seq) + 1L
+            val snapshot = guest.copy(account = account, seq = seq)
+            writeAtomic(target, seq.toString())
+            if (save(account, seq, PlaybackSnapshot.encode(snapshot))) restored(account)
+        } catch (e: IOException) {
+            onError("снимок очереди: перенос отложен (${e.javaClass.simpleName})")
+        }
     }
 
     /**
@@ -65,6 +130,7 @@ class PlaybackSnapshotStore(
         checkAccount(account)
         val dir = dirOf(account)
         if (!dir.isDirectory) return SnapshotLoad(null, null, null, 0)
+        finishAdoption(account, dir)
         val cur = readSlot(File(dir, CUR))
         val prev = readSlot(File(dir, PREV))
         val attempts = readAttempts(dir)
@@ -92,6 +158,17 @@ class PlaybackSnapshotStore(
     /** Снимки всех аккаунтов (выход из аккаунта: очередь не должна достаться следующему). */
     fun clearAll() = synchronized(lock) {
         if (root.exists() && !root.deleteRecursively()) onError("снимок очереди: каталог не очищен")
+    }
+
+    /** Один порядок записи, переноса и выхода даже при перезапуске сервиса в том же процессе. */
+    internal fun enqueue(task: () -> Unit) {
+        io.execute {
+            try {
+                task()
+            } catch (error: Exception) {
+                onError("снимок очереди: ${error.javaClass.simpleName}")
+            }
+        }
     }
 
     private fun dirOf(account: String) = File(root, sha256(account.toByteArray(Charsets.UTF_8)))
@@ -159,6 +236,11 @@ class PlaybackSnapshotStore(
         /** Больше тело снимка не принимаем. */
         const val MAX_BODY_BYTES = 4 * 1024 * 1024
         const val MAX_ACCOUNT_LEN = 128
+        private val io = Executors.newSingleThreadExecutor { task ->
+            Thread(task, "sonar-snapshot").apply { isDaemon = true }
+        }
+        private const val FROM_LOCAL = "from-local"
+        private const val TARGET_SEQ = "target-seq"
         private const val CUR = "cur.json"
         private const val PREV = "prev.json"
         private const val ATTEMPTS = "attempts"

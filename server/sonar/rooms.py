@@ -54,8 +54,9 @@ OPS_WINDOW_S = 1.0             # лишнее — молча (иначе оди�
 HITS_PRUNE_AT = 1000           # столько ключей учёта частоты — вычистить давно молчавших
 _last_prune = 0.0
 
+PARTICIPATION_OPS = ("queue.editor.set", "queue.vote", "queue.ready")
 OPS = ("play", "pause", "speed.set", "seek", "next", "prev", "jump", "queue.add", "queue.remove", "queue.move", "queue.clear",
-       "leader.set", "dj.set", "close", "leave", "suggest")
+       "leader.set", "dj.set", "close", "leave", "suggest", *PARTICIPATION_OPS)
 
 Room = dict
 Result = tuple[Room | None, str | None]    # (новая комната, None) | (None, код ошибки)
@@ -91,8 +92,8 @@ def can_control(room: Room, username: str) -> bool:
 
 
 def can_edit_queue(room: Room, username: str) -> bool:
-    return _is_member(room, username) and (room["host"] == username or room["leader"] == username
-                                           or username in room["djs"])
+    return any(m["username"] == username and (m.get("queue_editor") is True or username in room["djs"]
+               or username in (room["host"], room["leader"])) for m in room["members"])
 
 
 def can_manage_roles(room: Room, username: str) -> bool:
@@ -105,7 +106,7 @@ def can(room: Room, username: str, op: str) -> bool:
         return not room["closed"]
     if not _is_member(room, username):
         return False
-    if op in ("leave", "suggest"):
+    if op in ("leave", "suggest", "queue.ready", "queue.vote"):
         return True
     if op in ("play", "pause"):
         return username == room["host"]
@@ -115,7 +116,7 @@ def can(room: Room, username: str, op: str) -> bool:
         return can_control(room, username)
     if op in ("queue.add", "queue.remove", "queue.move"):
         return can_edit_queue(room, username)
-    if op in ("leader.set", "dj.set"):
+    if op in ("leader.set", "dj.set", "queue.editor.set"):
         return can_manage_roles(room, username)
     return op in ("close", "queue.clear") and room["host"] == username
 
@@ -140,8 +141,26 @@ def moved_pos(pos: int, src: int, dst: int) -> int:
     return pos
 
 
+def _fresh_member(member: dict) -> dict:
+    return {**member, "queue_editor": False, "vote_entry": None, "next_ready": None}
+
+
+def _next_entry(room: Room) -> str | None:
+    index = room["pos"] + 1
+    return room["queue"][index].get("entry_id") if index < len(room["queue"]) else None
+
+
 def _ok(room: Room, **patch) -> Result:
-    return {**room, **patch, "rev": room["rev"] + 1}, None
+    new = {**room, **patch, "rev": room["rev"] + 1}
+    if new["closed"]:
+        new["members"] = [_fresh_member(m) for m in new["members"]]
+    elif "queue" in patch or "pos" in patch:
+        # Одинаковые песни в разных местах очереди могут иметь разные голоса и готовность.
+        future = {q.get("entry_id") for q in new["queue"][new["pos"] + 1:]}
+        same_next = _next_entry(new) == _next_entry(room)
+        new["members"] = [{**m, "vote_entry": m.get("vote_entry") if m.get("vote_entry") in future else None,
+                           "next_ready": m.get("next_ready") if same_next else None} for m in new["members"]]
+    return new, None
 
 
 def _fail(code: str) -> Result:
@@ -246,6 +265,31 @@ def _op_queue_move(room: Room, by: str, op: dict, now: int) -> Result:
     return _ok(room, queue=queue, pos=moved_pos(room["pos"], src, dst))
 
 
+def _op_participation(room: Room, by: str, op: dict, now: int) -> Result:
+    target = op["username"] if op["type"] == "queue.editor.set" else by
+    member = next((m for m in room["members"] if m["username"] == target), None)
+    if member is None:
+        return _fail("no_user")
+    if op["type"] == "queue.editor.set":
+        if target == room["host"]:
+            return _fail("forbidden")
+        field, value = "queue_editor", op["on"]
+    elif op["type"] == "queue.ready":
+        if op["entry_id"] != _next_entry(room):
+            return _fail("bad_index")
+        field, value = "next_ready", op["ready"]
+    else:
+        entry = op["entry_id"]
+        if not any(q.get("entry_id") == entry for q in room["queue"][room["pos"] + 1:]):
+            return _fail("bad_index")
+        if not op["on"] and member.get("vote_entry") != entry:
+            return _fail("noop")
+        field, value = "vote_entry", entry if op["on"] else None
+    if member.get(field) == value:
+        return _fail("noop")
+    return _ok(room, members=[{**m, field: value} if m is member else m for m in room["members"]])
+
+
 def _op_leader_set(room: Room, by: str, op: dict, now: int) -> Result:
     if not _is_member(room, op["username"]):
         return _fail("no_user")
@@ -287,6 +331,7 @@ def _op_leave(room: Room, by: str, op: dict, now: int) -> Result:
 _OP_HANDLERS: dict[str, Callable[[Room, str, dict, int], Result]] = {
     "speed.set": _op_speed, "play": _op_play, "pause": _op_pause, "seek": _op_seek, "next": _op_next, "prev": _op_prev, "jump": _op_jump,
     "queue.clear": _op_queue_clear, "queue.add": _op_queue_add, "queue.remove": _op_queue_remove, "queue.move": _op_queue_move,
+    **dict.fromkeys(PARTICIPATION_OPS, _op_participation),
     "leader.set": _op_leader_set, "dj.set": _op_dj_set, "close": _op_close, "leave": _op_leave, "suggest": _op_suggest,
 }
 
@@ -304,7 +349,7 @@ def apply_op(room: Room, by: str, op: dict, server_now: int, max_members: int = 
             return _fail("noop")
         if len(room["members"]) >= max_members:
             return _fail("full")
-        return _ok(room, members=[*room["members"], member])
+        return _ok(room, members=[*room["members"], _fresh_member(member)])
     if not _is_member(room, by):
         return _fail("not_member")
     if not can(room, by, op["type"]):
@@ -314,7 +359,7 @@ def apply_op(room: Room, by: str, op: dict, server_now: int, max_members: int = 
 
 def new_room(room_id: str, host: dict, server_now: int) -> Room:
     """Пустая комната хоста: он же лидер и единственный участник; открывается на паузе."""
-    return {"id": room_id, "host": host["username"], "leader": host["username"], "djs": [], "members": [host],
+    return {"id": room_id, "host": host["username"], "leader": host["username"], "djs": [], "members": [_fresh_member(host)],
             "queue": [], "pos": 0, "playing": False, "speed": 1, "anchor": {"server_ts_ms": server_now, "position_ms": 0},
             "rev": 1, "closed": False}
 
@@ -375,7 +420,15 @@ def parse_op(raw) -> dict | None:
     if t == "leader.set":
         name = _name(raw.get("username"))
         return None if name is None else {"type": t, "username": name}
-    if t == "dj.set":
+    if t in ("queue.vote", "queue.ready"):
+        entry = raw.get("entry_id")
+        if not isinstance(entry, str) or not re.fullmatch(r"[rql][0-9]{1,20}", entry):
+            return None
+        field = "on" if t == "queue.vote" else "ready"
+        if field not in raw or not (isinstance(raw[field], bool) or (field == "ready" and raw[field] is None)):
+            return None
+        return {"type": t, "entry_id": entry, field: raw[field]}
+    if t in ("dj.set", "queue.editor.set"):
         name = _name(raw.get("username"))
         return None if name is None or not isinstance(raw.get("on"), bool) else {"type": t, "username": name, "on": raw["on"]}
     return {"type": t}
@@ -397,12 +450,16 @@ def load(con: sqlite3.Connection, room_id: str) -> Room | None:
                         (room_id,)).fetchone()
         if r is None:
             return None
-        rows = con.execute("SELECT u.id, u.username, u.display_name, m.dj FROM room_members m JOIN users u ON u.id = m.user_id"
+        rows = con.execute("SELECT u.id, u.username, u.display_name, m.dj, p.queue_editor, p.vote_entry, p.next_ready"
+                           " FROM room_members m JOIN users u ON u.id = m.user_id"
+                           " LEFT JOIN room_participation p ON p.room_id=m.room_id AND p.user_id=m.user_id"
                            " WHERE m.room_id = ? ORDER BY m.joined_at, u.username", (room_id,)).fetchall()
         queue = con.execute("SELECT q.ref, q.entry_id, q.idx, COALESCE(u.username, '') AS added_by FROM room_queue q"
                             " LEFT JOIN users u ON u.id = q.added_by WHERE q.room_id = ? ORDER BY q.idx", (room_id,)).fetchall()
         return {"id": r["id"], "host": r["host"], "leader": r["leader"], "djs": [m["username"] for m in rows if m["dj"]],
-                "members": [F.member(con, m) for m in rows],
+                "members": [{**card, "queue_editor": bool(row["queue_editor"]), "vote_entry": row["vote_entry"],
+                             "next_ready": None if row["next_ready"] is None else bool(row["next_ready"])}
+                            for card, row in zip(F.members(con, rows), rows)],
                 "queue": [{"ref": q["ref"], "added_by": q["added_by"],
                            "entry_id": q["entry_id"] or f'l{q["idx"]}'} for q in queue],
                 "pos": r["pos"], "playing": bool(r["playing"]), "speed": r["speed_hundredths"] / 100,
@@ -442,6 +499,19 @@ def _commit(con: sqlite3.Connection, old: Room, new: Room, now: int) -> None:
             for name in after:
                 con.execute("UPDATE room_members SET dj = ? WHERE room_id = ? AND user_id = ?",
                             (int(name in new["djs"]), new["id"], ids[name]))
+        if old["members"] != new["members"]:
+            previous = {m["username"]: m for m in old["members"]}
+            for member in new["members"]:
+                name = member["username"]
+                if member == previous.get(name):
+                    continue
+                key = (new["id"], ids[name])
+                if member["queue_editor"] or member["vote_entry"] or member["next_ready"] is not None:
+                    con.execute("INSERT OR REPLACE INTO room_participation"
+                                " (room_id, user_id, queue_editor, vote_entry, next_ready) VALUES (?,?,?,?,?)",
+                                (*key, member["queue_editor"], member["vote_entry"], member["next_ready"]))
+                elif name in previous:
+                    con.execute("DELETE FROM room_participation WHERE room_id=? AND user_id=?", key)
         if old["queue"] != new["queue"]:
             con.execute("DELETE FROM room_queue WHERE room_id = ?", (new["id"],))
             con.executemany("INSERT INTO room_queue (room_id, idx, ref, added_by, entry_id) VALUES (?,?,?,?,?)",
@@ -469,10 +539,11 @@ def apply(con: sqlite3.Connection, room_id: str, user_id: str, op: dict, now: in
         # Версия и право сверяются с тем же состоянием, в которое пишем. Старые пульты присылают 0.
         kind = op["type"]
         if not room["closed"] and can(room, me["username"], kind):
-            required = kind in ("queue.clear", "queue.remove", "queue.move", "speed.set")
-            transport = kind in ("play", "pause", "next", "prev", "jump", "seek")
+            required = kind in ("queue.clear", "queue.remove", "queue.move", "speed.set", *PARTICIPATION_OPS)
             legacy = client_rev is None or (type(client_rev) is int and client_rev == 0)
-            if required or (transport and not legacy):
+            # Роли, закрытие и правки очереди тоже относятся к показанному снимку.
+            # Старый пульт без версии по-прежнему может управлять комнатой.
+            if required or (kind != "leave" and not legacy):
                 if type(client_rev) is not int or client_rev != room["rev"]:
                     return _fail("stale")
             if kind == "speed.set" and op.get("speed") != 1 and not speed_supported:
@@ -789,12 +860,16 @@ async def _on_op(conn: Conn, con: sqlite3.Connection, hub: Hub, room_id: str, op
         peers = hub.channels.get(channel(room_id), ())
         compatible = conn in peers and all(peer.room_transport.get(channel(room_id), 1) >= 2 for peer in peers)
     room, err = apply(con, room_id, conn.user_id, op, client_rev=client_rev, speed_supported=compatible)
-    if err in ("stale", "incompatible"):
+    # При пропущенной рассылке об отзыве прав старый пульт всё ещё показывает редактирование.
+    check_rights = (err == "forbidden" and op["type"] in ("queue.add", "queue.remove", "queue.move")
+                    and type(client_rev) is int and client_rev > 0)
+    if err in ("stale", "incompatible") or check_rights:
+        await conn.send(_error(room_id, err))
         snapshot = load(con, room_id)
         me = F.user_row(con, conn.user_id)
-        await conn.send(_error(room_id, err))
         if snapshot and me and _is_member(snapshot, me["username"]):
-            await conn.send(_state(snapshot))
+            if not check_rights or client_rev < snapshot["rev"]:
+                await conn.send(_state(snapshot))
         return
     if room is None:
         if err != "noop":    # «ничего не поменялось» — молча
@@ -811,8 +886,7 @@ async def _on_suggest(conn: Conn, con: sqlite3.Connection, hub: Hub, room_id: st
     if room["closed"]:
         await conn.send(_error(room_id, "closed"))
         return
-    # решают очередь лидер, диджеи и хост
-    to = {room["host"], room["leader"], *room["djs"]} - {me["username"]}
+    to = {m["username"] for m in room["members"] if can_edit_queue(room, m["username"])} - {me["username"]}
     await hub.to_users(_ids(con, to).values(), {"type": "room.suggested", "room": room_id, "by": me["username"], "ref": ref})
 
 

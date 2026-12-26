@@ -5,13 +5,13 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ensureActive
 
 // Очередь анализа сведения (docs/BLEND.md §4.1, §4.5) — порт `ios/Sonar/Core/Blend/BlendAnalyzeQueue.swift`
 // ↔ `windows/src/player/blend/analyze-queue.ts`; менять во всех местах. Не больше двух треков одновременно,
@@ -36,6 +36,15 @@ enum class BlendAnalyzePriority {
 /** `READY` — есть, `PENDING` — считается, `FAILED` — не вышло (будет обычный кроссфейд), `NONE` — не просили. */
 enum class BlendAnalysisState { READY, PENDING, FAILED, NONE }
 
+/** Один расчёт может одновременно понадобиться плееру, редактору, сету и нескольким рекомендациям. */
+internal sealed class BlendAnalysisOwner {
+    data object Editor : BlendAnalysisOwner()
+    data object Playback : BlendAnalysisOwner()
+    data object Builder : BlendAnalysisOwner()
+    data object Party : BlendAnalysisOwner()
+    class Tempo : BlendAnalysisOwner()
+}
+
 class BlendAnalyzeDeps(
     /** Готовые анализы из хранилища — любой версии, отбор здесь. */
     val load: suspend (refs: List<String>) -> Map<String, BlendAnalysis>,
@@ -55,14 +64,18 @@ class BlendAnalyzeQueue(
     parent: CoroutineScope,
     concurrency: Int = DEFAULT_CONCURRENCY,
     private val onChange: () -> Unit = {},
+    private val limited: () -> Boolean = { false },
 ) {
     private class Entry(val ref: String, var priority: BlendAnalyzePriority) {
-        val result = CompletableDeferred<BlendAnalysis?>()
+        val waiters = HashMap<BlendAnalysisOwner, CompletableDeferred<BlendAnalysis?>>()
+        fun response(owner: BlendAnalysisOwner) = waiters.getOrPut(owner) { CompletableDeferred() }
+        var task: Job? = null
         var generation = 0
     }
 
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[Job]))
-    private val limit = maxOf(1, concurrency)
+    private val limit = concurrency.coerceIn(1, DEFAULT_CONCURRENCY)
+    private var prefetch: String? = null
     private val lock = Any()
     private val ready = HashMap<String, BlendAnalysis>()
     private val failed = HashMap<String, String>()
@@ -78,7 +91,7 @@ class BlendAnalyzeQueue(
     fun peek(ref: String): BlendAnalysis? = synchronized(lock) { ready[ref] }
 
     /** Почему анализа нет (null — не падал). */
-    fun failure(ref: String): String? = synchronized(lock) { failed[ref] }
+    fun failure(ref: String): String? = synchronized(lock) { failed[ref]?.takeUnless { ready.containsKey(ref) } }
 
     fun pending(ref: String): Boolean = synchronized(lock) { isPending(ref) }
 
@@ -92,7 +105,7 @@ class BlendAnalyzeQueue(
     }
 
     fun stats(): BlendAnalyzeStats = synchronized(lock) {
-        BlendAnalyzeStats(ready.size, waiting.size, running.size, failed.size, computed)
+        BlendAnalyzeStats(ready.size, waiting.size, running.size, failed.keys.count { it !in ready }, computed)
     }
 
     /** Анализ трека: из памяти, хранилища или посчитать. null — не вышло (причина — [failure]). */
@@ -100,26 +113,48 @@ class BlendAnalyzeQueue(
         enqueue(ref, priority).await()
 
     /** То же без ожидания: результат — в возвращённом `Deferred`. */
-    fun enqueue(ref: String, priority: BlendAnalyzePriority = BlendAnalyzePriority.NOW): Deferred<BlendAnalysis?> {
-        var answer: Deferred<BlendAnalysis?>? = null
-        var started: List<Entry> = emptyList()
-        synchronized(lock) {
-            answer = lookup(ref, priority) ?: addJob(ref, priority).also { started = takeRunnable() }.result
+    fun enqueue(ref: String, priority: BlendAnalyzePriority = BlendAnalyzePriority.NOW): Deferred<BlendAnalysis?> =
+        submit(ref, priority, BlendAnalysisOwner.Editor)
+
+    internal fun submit(
+        ref: String, priority: BlendAnalyzePriority, owner: BlendAnalysisOwner,
+    ): Deferred<BlendAnalysis?> {
+        val answer = synchronized(lock) {
+            lookup(ref, priority, owner)?.let { return it }
+            addJob(ref, priority).response(owner)
         }
-        launchAll(started)
-        return answer!!
+        pump()
+        return answer
+    }
+
+    /** Склейка делит лимит с анализом. Пока она идёт, другой запрос того же трека ждёт. */
+    internal fun beginPrefetch(ref: String): Boolean {
+        if (limited()) return false
+        return synchronized(lock) {
+            if (closed || running.size >= limit || prefetch != null || isPending(ref) || waiting.isNotEmpty()) false
+            else {
+                prefetch = ref
+                true
+            }
+        }
+    }
+
+    internal fun endPrefetch() {
+        synchronized(lock) { prefetch = null }
+        pump()
     }
 
     /** Поднять в память всё, что уже есть в хранилище (сет: план без ожидания каждого трека). */
     suspend fun warm(refs: List<String>) {
         val (missing, gen) = synchronized(lock) { refs.filter { !ready.containsKey(it) } to generation }
         if (missing.isEmpty()) return
-        val rows = deps.load(missing)
+        val requested = missing.toSet()
+        val rows = deps.load(missing).filter { (ref, a) -> ref in requested && a.validFor(ref) }
         val changed = synchronized(lock) {
-            if (gen != generation) return
+            if (closed || gen != generation) return
             var any = false
             for ((ref, a) in rows) {
-                if (a.version != BLEND_ANALYSIS_VERSION) continue
+                if (ready.containsKey(ref)) continue
                 ready[ref] = a
                 any = true
             }
@@ -129,10 +164,11 @@ class BlendAnalyzeQueue(
     }
 
     /** Сеть вернулась или файл появился — упавшие треки можно пробовать снова. */
-    fun forgetFailures() {
+    fun forgetFailures(reason: String? = null) {
         synchronized(lock) {
             if (failed.isEmpty()) return
-            failed.clear()
+            if (reason == null) failed.clear()
+            else if (!failed.entries.removeAll { it.value == reason }) return
         }
         onChange()
     }
@@ -147,19 +183,36 @@ class BlendAnalyzeQueue(
             waiting.removeAll(drop.toSet())
             drop
         }
-        dropped.forEach { it.result.complete(null) }
+        dropped.forEach { job -> job.waiters.values.forEach { it.complete(null) } }
     }
 
-    /** Хранилище очищено: память тоже. Идущие задачи доработают, но ничего не запишут. */
-    fun reset() {
-        val dropped = synchronized(lock) {
-            generation += 1
-            ready.clear()
-            failed.clear()
-            waiting.toList().also { waiting.clear() }
+    /** Забираем только запрос данного потребителя. Общая работа нужна, пока остался хотя бы один. */
+    internal fun detach(refs: Set<String>, owner: BlendAnalysisOwner) = removeRequests(refs, owner)
+
+    fun reset() = removeRequests(null, null)
+
+    private fun removeRequests(refs: Set<String>?, owner: BlendAnalysisOwner?) {
+        val dropped = ArrayList<CompletableDeferred<BlendAnalysis?>>()
+        val tasks = ArrayList<Job>()
+        synchronized(lock) {
+            if (owner == null) {
+                generation++
+                ready.clear()
+                failed.clear()
+            }
+            for (entry in waiting + running.values) {
+                if (refs != null && entry.ref !in refs) continue
+                if (owner == null) {
+                    dropped.addAll(entry.waiters.values)
+                    entry.waiters.clear()
+                } else dropped.add(entry.waiters.remove(owner) ?: continue)
+                if (entry.waiters.isEmpty()) entry.task?.let { tasks.add(it) }
+            }
+            waiting.removeAll { it.waiters.isEmpty() }
         }
-        dropped.forEach { it.result.complete(null) }
-        onChange()
+        tasks.forEach { it.cancel() }
+        dropped.forEach { it.complete(null) }
+        if (dropped.isNotEmpty() || owner == null) onChange()
     }
 
     /** Остановить очередь: идущие расчёты отменяются, все ждущие получают null, новые запросы — тоже null. */
@@ -173,13 +226,14 @@ class BlendAnalyzeQueue(
     private fun isPending(ref: String): Boolean = running.containsKey(ref) || waiting.any { it.ref == ref }
 
     /** Ответ без постановки в очередь, если он уже есть. Под замком. */
-    private fun lookup(ref: String, priority: BlendAnalyzePriority): Deferred<BlendAnalysis?>? {
-        ready[ref]?.let { return completed(it) }
-        if (closed || failed.containsKey(ref)) return completed(null)
-        running[ref]?.let { return it.result }
+    private fun lookup(ref: String, priority: BlendAnalyzePriority, owner: BlendAnalysisOwner): Deferred<BlendAnalysis?>? {
+        val stored = ready[ref]
+        if (closed) return completed(null)
+        if (stored?.version == BLEND_ANALYSIS_VERSION || failed.containsKey(ref)) return completed(stored)
+        running[ref]?.takeIf { it.waiters.isNotEmpty() }?.let { return it.response(owner) }
         val queued = waiting.firstOrNull { it.ref == ref } ?: return null
         if (priority == BlendAnalyzePriority.NOW && queued.priority == BlendAnalyzePriority.PARTY) promote(queued)
-        return queued.result
+        return queued.response(owner)
     }
 
     /** Не `CompletableDeferred(null)`: с null выбирается перегрузка «родитель», и ответ не придёт никогда. */
@@ -203,52 +257,72 @@ class BlendAnalyzeQueue(
         waiting.add(firstParty(), job)
     }
 
-    /** Берёт из ожидающих столько, сколько влезает в лимит. Под замком. */
-    private fun takeRunnable(): List<Entry> {
-        val out = ArrayList<Entry>()
-        while (!closed && running.size < limit && waiting.isNotEmpty()) {
-            val job = waiting.removeAt(0)
-            job.generation = generation
-            running[job.ref] = job
-            out.add(job)
+    /** Не освобождаем слот до выхода из декодера. Даже при A → B → A один ref не работает параллельно. */
+    private fun pump() {
+        val capacity = if (limited()) 1 else limit
+        val jobs = synchronized(lock) {
+            val out = ArrayList<Entry>()
+            val slots = capacity - if (prefetch != null) 1 else 0
+            while (!closed && running.size < slots) {
+                val job = waiting.firstOrNull { it.ref !in running && it.ref != prefetch } ?: break
+                waiting.remove(job)
+                job.generation = generation
+                running[job.ref] = job
+                out.add(job)
+            }
+            out
         }
-        return out
+        for (job in jobs) {
+            val task = scope.launch(start = CoroutineStart.LAZY) { run(job) }
+            task.invokeOnCompletion { if (it != null) abandon(job) }
+            val start = synchronized(lock) {
+                job.task = task
+                current(job)
+            }
+            if (start) task.start() else task.cancel()
+        }
     }
 
-    private fun launchAll(jobs: List<Entry>) {
-        for (job in jobs) scope.launch { run(job) }
-    }
+    private fun current(job: Entry) = !closed && job.generation == generation &&
+        running[job.ref] === job && job.waiters.isNotEmpty()
 
     private suspend fun run(job: Entry) {
         try {
             val stored = loadStored(job.ref)
-            if (stored != null) {
+            currentCoroutineContext().ensureActive()
+            if (stored?.version == BLEND_ANALYSIS_VERSION) {
                 finish(job, stored, null)
                 return
             }
+            // Плеер читает peek без ожидания. Не отнимаем у него карту v1, пока обновление в работе.
+            if (stored != null) {
+                val published = synchronized(lock) {
+                    current(job) && ready.putIfAbsent(job.ref, stored) == null
+                }
+                if (published) onChange()
+            }
+            currentCoroutineContext().ensureActive()
             val analysis = deps.compute(job.ref)
+            currentCoroutineContext().ensureActive()
+            check(analysis.version == BLEND_ANALYSIS_VERSION && analysis.validFor(job.ref)) { "decode" }
             val current = synchronized(lock) {
-                computed += 1
-                job.generation == generation
+                current(job).also { if (it) computed++ }
             }
             if (current) saveQuietly(analysis)
             finish(job, analysis, null)
         } catch (e: CancellationException) {
             // Отменили нас (очередь закрыта) — задачу снимаем. Отмена изнутри расчёта (таймаут) — обычный сбой.
-            if (!currentCoroutineContext().isActive) {
-                withContext(NonCancellable) { abandon(job) }
-                throw e
-            }
+            if (!currentCoroutineContext().isActive) throw e
             finish(job, null, e.message ?: e.toString())
         } catch (e: Exception) {
             finish(job, null, e.message ?: e.toString())
         }
     }
 
-    /** Готовый анализ той же версии из хранилища. Сбой чтения — как «нет в хранилище»: считаем заново. */
+    /** Целая текущая или предыдущая карта из хранилища. Сбой чтения — считаем заново. */
     private suspend fun loadStored(ref: String): BlendAnalysis? =
         try {
-            deps.load(listOf(ref))[ref]?.takeIf { it.version == BLEND_ANALYSIS_VERSION }
+            deps.load(listOf(ref))[ref]?.takeIf { it.validFor(ref) }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -267,11 +341,10 @@ class BlendAnalyzeQueue(
     }
 
     private fun finish(job: Entry, analysis: BlendAnalysis?, failure: String?) {
-        var started: List<Entry> = emptyList()
         val out = synchronized(lock) {
+            val current = current(job)
             running.remove(job.ref)
-            val current = job.generation == generation
-            var result: BlendAnalysis? = null
+            var result = if (current) ready[job.ref] else null
             if (current && analysis != null) {
                 ready[job.ref] = analysis
                 result = analysis
@@ -279,19 +352,18 @@ class BlendAnalyzeQueue(
                 // «нет трека» — временное: трека ещё не знают (сервис не запущен, сет не собран), не запоминаем
                 failed[job.ref] = failure
             }
-            started = takeRunnable()
             result
         }
-        job.result.complete(out)
+        job.waiters.values.forEach { it.complete(out) }
         onChange()
-        launchAll(started)
+        pump()
     }
 
     /** Расчёт прервали: задача не упала, а снята. Если остановлена вся очередь — снять и остальных. */
     private fun abandon(job: Entry) {
-        synchronized(lock) { running.remove(job.ref) }
-        job.result.complete(null)
-        if (!scope.isActive) releaseAll()
+        synchronized(lock) { running.remove(job.ref, job) }
+        job.waiters.values.forEach { it.complete(null) }
+        if (!scope.isActive) releaseAll() else pump()
         onChange()
     }
 
@@ -303,7 +375,7 @@ class BlendAnalyzeQueue(
             running.clear()
             jobs
         }
-        all.forEach { it.result.complete(null) }
+        all.forEach { job -> job.waiters.values.forEach { it.complete(null) } }
     }
 
     companion object {

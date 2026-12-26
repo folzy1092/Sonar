@@ -37,7 +37,7 @@ async def body(request: Request) -> dict:
 
 
 def _bad(err: sync.SyncError) -> ApiError:
-    return ApiError(400, "bad_request", str(err))
+    return ApiError(400, "bad_request", str(err), extra={"row": err.row} if err.row is not None else None)
 
 
 # Клиент может попросить порцию меньше: из России соединения с зарубежным хостингом рвутся после ~16 КБ (2026-12),
@@ -128,11 +128,16 @@ async def replace(request: Request, s: Session = Depends(session)):
 async def plays(request: Request, s: Session = Depends(session)):
     try:
         data = await body(request)
+        version = data.get("ack_version")
+        ack = sync.PlaysAck() if type(version) is int and version == 2 else None
         with session_write(request, s) as con:
-            n = sync.add_plays(con, s.user_id, data.get("plays"))
+            n = sync.add_plays(con, s.user_id, data.get("plays"), ack=ack)
     except sync.SyncError as err:
         raise _bad(err) from None
-    return {"accepted": n}
+    if ack is None:
+        return {"accepted": n}
+    return {"accepted": n, "ack": {"version": 2, "inserted": ack.inserted,
+                                    "duplicates": ack.duplicates, "rejected": ack.rejected}}
 
 
 # Выгрузка истории за годы — десятки МБ (100 тыс. прослушиваний ≈ 12 МБ); читаем потоком и пишем пачками.

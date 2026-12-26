@@ -5,7 +5,10 @@ import com.folzy.sonar.core.blend.BlendDone
 import com.folzy.sonar.core.blend.BlendKind
 import com.folzy.sonar.core.blend.BlendRatingView
 import com.folzy.sonar.core.blend.BlendView
+import com.folzy.sonar.core.blend.SetEnergy
 import com.folzy.sonar.core.blend.SetResult
+import com.folzy.sonar.core.blend.SetRow
+import com.folzy.sonar.playback.blend.TimedSet
 import com.folzy.sonar.core.blend.TransitionMode
 import com.folzy.sonar.core.model.Track
 import kotlin.test.assertEquals
@@ -15,6 +18,26 @@ import kotlin.test.assertTrue
 import org.junit.Test
 
 class BlendScreensLogicTest {
+    @Test fun energyEditsSnapToFiveAndChangeOnlyTheDraggedPoint() {
+        val curve = SetEnergy(15, 85, 30)
+        assertEquals(curve.copy(warmup = 100), EnergyPoint.WARMUP.at(curve, -4f, 64f, 10f))
+        assertEquals(curve.copy(peak = 50), EnergyPoint.PEAK.at(curve, 32f, 64f, 10f))
+        assertEquals(curve.copy(finish = 0), EnergyPoint.FINISH.at(curve, 82f, 64f, 10f))
+        assertEquals(curve.copy(finish = 35), EnergyPoint.FINISH.at(curve, 39f, 64f, 10f))
+        assertEquals(curve.copy(peak = 90), EnergyPoint.PEAK.withPercent(curve, 88f))
+        assertEquals(curve, EnergyPoint.PEAK.withPercent(curve, Float.NaN))
+    }
+
+    @Test
+    fun blendChoicesKeepWholeRowsInsideSheetAndAtDoubleFont() {
+        assertEquals(3, blendColumns(288f, 1f, 6))
+        assertEquals(2, blendColumns(252f, 1f, 6))
+        assertEquals(2, blendColumns(288f, 1f, 4))
+        assertEquals(1, blendColumns(288f, 2f, 6))
+        assertEquals(1, blendColumns(288f, 2f, 3))
+        assertEquals(4, blendColumns(480f, 1f, 4))
+    }
+
     private val plan = BlendView.PlanCard(
         kind = BlendKind.BASS, sync = true, sec = 8.0, rank = 1, total = 3, outMs = 185_000.0, inMs = 4_000.0,
         tempoA = 128, tempoB = 126, keyA = "8A", keyB = "9A", endAMs = 193_000.0, overlapMs = 6_000.0, reason = null,
@@ -152,5 +175,21 @@ class BlendScreensLogicTest {
         // волна «В темпе трека» — не сведение Deep: замок её не трогает
         assertFalse(BlendScreensLogic.blendLocked(deepLocked = true, fixedTempo = true))
         assertFalse(BlendScreensLogic.shownOn(on = false, locked = false))
+    }
+
+    @Test fun timedSetShowsTheClosestOverrunAndSeparateOverlapAndTrims() {
+        val rows = List(7) { SetRow("sc:$it", 120.0, 0, true, false) }
+        val preview = TimedSet(
+            result = SetResult(rows, 0, 7), durationMs = 1_140_000.0, dryMs = 1_260_000.0,
+            overlapMs = 96_000.0, skippedMs = 24_000.0, remainingMs = 60_000.0, nextMs = 1_300_000.0,
+        )
+        val lines = BlendScreensLogic.forecastLines(preview, 20, false)
+        assertEquals("≈ 19:00 · 7 треков · Осталось 1:00", lines.first())
+        assertEquals("Внахлёст 1:36 · Срезы 0:24", lines[1])
+        assertEquals("Без переходов 21:00 (+2:00)", lines[2])
+        assertEquals("Ещё один трек даст 21:40, на 1:40 дольше цели.", lines[3])
+        val none = preview.copy(result = SetResult(emptyList(), 0, 0), nextMs = null)
+        assertEquals(listOf("Нет доступных треков с известной длительностью."), BlendScreensLogic.forecastLines(none, 20, false))
+        assertTrue(BlendScreensLogic.forecastLines(preview, 20, true).last().contains("перемешивание"))
     }
 }

@@ -16,6 +16,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -110,7 +111,7 @@ fun SmartPlaylistScreen(
     val state by produceState<SmartState?>(null, id) { smartStates(store, id).collect { value = it } }
     val playing by currentRef.collectAsState(initial = null)
     val own by playlists.playlists.collectAsState()
-    var editor by remember { mutableStateOf<SmartDraft?>(null) }
+    var editor by rememberSaveable(stateSaver = SmartDraft.saver) { mutableStateOf<SmartDraft?>(null) }
     var deleting by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
 

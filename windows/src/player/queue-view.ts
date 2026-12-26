@@ -16,6 +16,7 @@ export interface QueueEntry {
   pos: number
   /** Трек дописал автоплей похожих, а не ты (источник очереди — не его). */
   auto: boolean
+  manual?: boolean
 }
 
 export interface QueueView {
@@ -34,16 +35,18 @@ export interface QueueSource {
   /** id элементов очереди, параллельно `tracks`; длина не совпала — id по индексу трека. */
   ids: number[]
   autoRefs: Set<string>
+  autoIndices?: ReadonlySet<number>
+  manualIndices?: ReadonlySet<number>
   earlierSize?: number
 }
 
-/** Разложить очередь по разделам. Похожие автоплея начинаются с первого такого трека после текущего. */
-export function queueView({ tracks, order, pos, ids, autoRefs, earlierSize = EARLIER_SIZE }: QueueSource): QueueView {
+/** Разложить очередь по разделам. В старом формате похожие начинаются с первого такого трека после текущего. */
+export function queueView({ tracks, order, pos, ids, autoRefs, autoIndices, manualIndices, earlierSize = EARLIER_SIZE }: QueueSource): QueueView {
   const idOf = (i: number) => (ids.length === tracks.length ? ids[i] : i)
   const entry = (p: number): QueueEntry | null => {
     const i = order[p]
     const track = i === undefined ? undefined : tracks[i]
-    return track ? { id: idOf(i), track, pos: p, auto: autoRefs.has(track.ref) } : null
+    return track ? { id: idOf(i), track, pos: p, auto: autoIndices?.has(i) ?? autoRefs.has(track.ref), manual: manualIndices?.has(i) } : null
   }
   const range = (from: number, to: number) => {
     const out: QueueEntry[] = []
@@ -54,7 +57,13 @@ export function queueView({ tracks, order, pos, ids, autoRefs, earlierSize = EAR
     return out
   }
   const next = range(pos + 1, order.length)
-  const autoAt = next.findIndex((e) => autoRefs.has(e.track.ref))
+  // При shuffle рекомендации могут перемежаться с ручными вставками.
+  // Под тумблер попадает только непрерывный хвост автоплея.
+  let autoAt = next.findIndex((e) => e.auto)
+  if (autoIndices && autoAt >= 0) {
+    autoAt = next.length
+    while (autoAt > 0 && next[autoAt - 1].auto) autoAt--
+  }
   return {
     earlier: earlierSize > 0 ? range(pos - earlierSize, pos) : [],
     current: entry(pos),
@@ -87,7 +96,7 @@ export interface ItemsOptions {
   autoOn: boolean
   /** Сколько треков после текущего показать (своя очередь + похожие); нет — все. */
   limit?: number
-  /** Сет (контекст `party:`): следующий подбирается по ходу, похожих нет. */
+  /** Сет (контекст `party:`): следующий подбирается по ходу, новые похожие не добавляются. */
   party?: boolean
 }
 
@@ -99,8 +108,9 @@ export function queueItems(view: QueueView, { autoSection, autoOn, limit = Infin
   const out: QueueItem[] = []
   // где в сыгранном кончилась твоя очередь и начались похожие (только если до них что-то твоё видно)
   const played = view.current ? [...view.earlier, view.current] : view.earlier
-  const firstAuto = autoSection ? played.findIndex((e) => e.auto) : -1
-  const boundary = firstAuto > 0 ? played[firstAuto].id : null
+  let firstAuto = played.length
+  if (autoSection) while (firstAuto && played[firstAuto - 1].auto) firstAuto--
+  const boundary = firstAuto > 0 && firstAuto < played.length ? played[firstAuto].id : null
   if (view.earlier.length) {
     out.push({ kind: 'head', key: 'h-earlier', section: 'earlier' })
     for (const item of trackItems(view.earlier, 'earlier')) {
@@ -116,7 +126,14 @@ export function queueItems(view: QueueView, { autoSection, autoOn, limit = Infin
   out.push({ kind: 'head', key: 'h-next', section: 'next' })
   out.push(...trackItems(view.own.slice(0, limit), 'next'))
   if (view.own.length > limit) return [...out, { kind: 'more', key: 'more' }]
-  if (party) return [...out, { kind: 'party', key: 'party' }]
+  if (party) {
+    // Похожие, которые уже стояли в конце до включения сета, по-прежнему
+    // могут заиграть. Они видны с прежними метками, новый подбор выключен.
+    const room = limit - view.own.length
+    out.push(...trackItems(view.auto.slice(0, room), 'auto'))
+    if (view.auto.length > room) return [...out, { kind: 'more', key: 'more' }]
+    return [...out, { kind: 'party', key: 'party' }]
+  }
   if (!view.own.length && !view.auto.length && !autoOn) out.push({ kind: 'empty', key: 'empty' })
   if (autoSection) {
     const room = limit - view.own.length

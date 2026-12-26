@@ -34,6 +34,7 @@ struct CoverImage: View {
         let shown = (loadedSource == source ? image : nil)
             ?? source.flatMap { ImageLoader.shared.cached($0, px: px > 0 ? px : Self.rowPx) }
         let reload = source != loadedSource || px > loadedPx + loadedPx / 5
+        let cacheOnly = source?.isFileURL == false && OfflineMode.shared.isOn
         // размер задаёт подложка, а не картинка: не квадратная обложка не раздувает блок (иначе замер ↔ ключ по кругу)
         (shown == nil ? Theme.raised : Color.clear)
             .overlay {
@@ -45,8 +46,8 @@ struct CoverImage: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .onGeometryChange(for: CGFloat.self) { max($0.size.width, $0.size.height) } action: { side = $0 }
-            .task(id: "\(source?.absoluteString ?? "")|\(reload ? px : loadedPx)") {
-                guard px > 0, reload, let source else { return }
+            .task(id: "\(source?.absoluteString ?? "")|\(reload ? px : loadedPx)|\(cacheOnly)") {
+                guard px > 0, reload || image == nil, let source else { return }
                 if let hit = ImageLoader.shared.cached(source, px: px) {
                     image = hit
                     loadedSource = source

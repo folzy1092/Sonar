@@ -1,0 +1,152 @@
+name: Studio checks
+on:
+  push:
+    branches: [dev]
+    paths:
+      - '.github/workflows/dev-studio.yml'
+      - 'windows/tests/studio/**'
+      - 'site/tests/transition_smoke.py'
+      - 'shared/studio/**'
+      - 'android/qa/studio_*'
+permissions:
+  contents: read
+concurrency:
+  group: studio-dev-checks
+  cancel-in-progress: true
+jobs:
+  screens:
+    if: github.ref == 'refs/heads/dev' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          # Для сравнения планировщиков нужен закреплённый коммит Windows 1.1.1+430.
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Изолированный браузер
+        run: |
+          python -m pip install playwright==1.66.1
+          python -m playwright install --with-deps chromium
+          mkdir -p evidence
+          git rev-parse HEAD > evidence/commit.txt
+          npm ci --prefix windows --no-audit --no-fund
+      - name: Передача дек на двух синтетических сигналах
+        working-directory: windows
+        run: |
+          node --test ../shared/studio/library.test.mjs
+          node tests/studio/build.mjs ../evidence/compare.html
+          python tests/studio/check.py ../evidence/compare.html
+          node tests/studio/listen.mjs ../evidence/listen.html
+          python -u tests/studio/listen.py ../evidence/listen.html
+      - name: Девять кадров и переключение композиции
+        working-directory: windows
+        run: |
+          ./node_modules/.bin/vite --host 127.0.0.1 --port 5274 --strictPort &
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          curl --retry 15 --retry-connrefused --retry-delay 1 -fsS -o /dev/null http://127.0.0.1:5274/tests/studio/screens.html
+          python tests/studio/screens.py ../evidence/screens
+          node tests/studio/album.mjs ../evidence/screens
+          python -u tests/studio/queue_actions.py
+          python -u tests/studio/adjust.py ../evidence/transition
+          python -u tests/studio/feedback.py ../evidence/feedback
+          python -u tests/studio/preview.py ../evidence/preview --export
+          python -u tests/studio/low.py ../evidence/low
+          python -u tests/studio/set_time.py ../evidence/set_time
+          python -u tests/studio/set_pins.py ../evidence/set_pins
+          python -u tests/studio/party.py ../evidence/party
+          python -u tests/studio/party_menu.py ../evidence/party
+          python -u tests/studio/search_edges.py ../evidence/search_edges
+          python -u tests/studio/search.py ../evidence/search
+          python -u tests/studio/import_page.py ../evidence/import
+          python -u tests/studio/layout.py ../evidence/layout
+          python -u tests/studio/sync.py ../evidence/sync
+          python -u tests/studio/scrub.py ../evidence/scrub
+          python -u tests/studio/privacy.py ../evidence/privacy
+      - name: Проверки ссылок на тестовых данных
+        if: ${{ !cancelled() }}
+        working-directory: site
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+          result=0
+          for scenario in track_handoff list_network track_lyrics_keyboard track_embed support_reply_race; do
+            python -u "tests/${scenario}_smoke.py" || result=1
+          done
+          python -u tests/transition_smoke.py ../evidence/site || result=1
+          exit "$result"
+      - uses: actions/upload-artifact@v5
+        if: ${{ !cancelled() }}
+        with:
+          name: studio-screens-${{ github.run_number }}
+          path: evidence
+          retention-days: 14
+          if-no-files-found: error
+  phone:
+    if: github.ref == 'refs/heads/dev' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 26
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-37.2 build-tools;36.0.0 emulator system-images;android-34;google_apis;x86_64'
+      - name: Проверка KVM и инструментов стенда
+        run: |
+          test -c /dev/kvm
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends acl ffmpeg imagemagick
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+          mkdir -p "$RUNNER_TEMP/bin"
+          if ! command -v magick; then
+            ln -s "$(command -v convert)" "$RUNNER_TEMP/bin/magick"
+          fi
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Проверочный APK
+        working-directory: android
+        run: bash gradlew assembleDebug --no-daemon --max-workers=2
+      - name: Чистый телефон, локальная медиатека, плеер и возврат
+        env:
+          ANDROID_SERIAL: emulator-5582
+        run: |
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/studio-avd"
+          mkdir -p "$ANDROID_AVD_HOME" evidence-phone
+          git rev-parse HEAD > evidence-phone/commit.txt
+          echo no | avdmanager create avd --name SonarStudioCI --device pixel_5 --package 'system-images;android-34;google_apis;x86_64'
+          "$ANDROID_HOME/emulator/emulator" @SonarStudioCI -port 5582 -no-snapshot -no-boot-anim -no-window -no-audio -gpu swiftshader_indirect -cores 2 -memory 2560 -dns-server 127.0.0.1 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          timeout 180 adb wait-for-device
+          timeout 240 bash -c 'until [[ $(adb shell getprop sys.boot_completed | tr -d "\r") == 1 ]]; do sleep 2; done'
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb shell wm size 720x1560
+          adb shell wm density 320
+          adb shell settings put system show_touches 1
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb install -g android/app/build/outputs/apk/debug/app-debug.apk
+          python3 android/qa/studio_fixture.py "$ANDROID_SERIAL"
+          python3 -u android/qa/studio_phone.py evidence-phone
+      - uses: actions/upload-artifact@v5
+        if: ${{ !cancelled() }}
+        with:
+          name: studio-phone-${{ github.run_number }}
+          path: evidence-phone
+          retention-days: 14
+          if-no-files-found: warn
