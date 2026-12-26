@@ -14,6 +14,7 @@ import com.folzy.sonar.core.blend.SetCurve
 import com.folzy.sonar.core.blend.SetInput
 import com.folzy.sonar.core.blend.SetResult
 import com.folzy.sonar.core.blend.SetRow
+import com.folzy.sonar.core.blend.SetSlots
 
 /** Прогноз одного прохода по порядку. Все интервалы — миллисекунды на часах слушателя. */
 data class TimedSet(
@@ -48,15 +49,17 @@ internal object BlendSetTime {
         minutes: Int,
         settings: BlendSettings,
         crossfadeSec: Double,
+        order: List<Int>? = null,
+        preserveOccurrences: Boolean = false,
         checkActive: () -> Unit = {},
     ): TimedSet {
         require(minutes > 0 && minutes in lengths)
         val target = minutes * 60_000.0
-        val pool = linkedMapOf<String, TimedTrack>()
+        val pool = linkedMapOf<Int, TimedTrack>()
         val seen = hashSetOf<String>()
-        for (track in input) {
+        for ((slot, track) in input.withIndex()) {
             checkActive()
-            if (!seen.add(track.ref)) continue
+            if (!preserveOccurrences && !seen.add(track.ref)) continue
             // Короткий отрывок вместо полной записи не доказывает её длину (как streamExtent на ПК).
             val analysis = track.analysis?.takeIf {
                 it.validFor(track.ref) && it.durationMs > 0 &&
@@ -64,11 +67,14 @@ internal object BlendSetTime {
             }
             val duration = analysis?.durationMs ?: track.durationMs
             if (duration <= 0 || !duration.isFinite() || track.rate !in 0.5..2.0) continue
-            pool[track.ref] = track.copy(durationMs = duration, analysis = analysis)
+            pool[slot] = track.copy(durationMs = duration, analysis = analysis)
         }
-        val ranked = SetBuilder.build(pool.values.map {
-            SetInput(it.ref, it.analysis?.bpm, it.analysis?.key, it.analysis?.loudness)
-        }, curve)
+        val candidates = input.mapIndexed { slot, track ->
+            val a = pool[slot]?.analysis
+            SetInput(track.ref, a?.bpm, a?.key, a?.loudness)
+        }
+        val slots = order?.filter { it in pool } ?: SetSlots.order(candidates, pool.keys.toList(), emptySet(), curve, false)
+        val ranked = SetSlots.rank(candidates, slots)
         val rows = mutableListOf<SetRow>()
         var previous: TimedTrack? = null
         var cursor = 0.0
@@ -81,7 +87,7 @@ internal object BlendSetTime {
         val fadeSec = CrossfadeMath.overlapSec(crossfadeSec, blendOn = true)
         for (row in ranked.rows) {
             checkActive()
-            val b = pool.getValue(row.ref)
+            val b = pool.getValue(requireNotNull(row.slot))
             val a = previous
             val dryMs = b.durationMs / b.rate
             val blend = a?.let { transition(it, b, cursor, settings) }
@@ -115,7 +121,8 @@ internal object BlendSetTime {
         return TimedSet(
             result = SetResult(rows, rows.count { it.jump }, rows.count { it.analyzed }),
             durationMs = duration, remainingMs = target - duration, overlapMs = overlap, skippedMs = skipped,
-            dryMs = dry, nextMs = next, fallbacks = fallbacks, unknown = seen.size - pool.size,
+            dryMs = dry, nextMs = next, fallbacks = fallbacks,
+            unknown = (if (preserveOccurrences) input.size else seen.size) - pool.size,
         )
     }
 

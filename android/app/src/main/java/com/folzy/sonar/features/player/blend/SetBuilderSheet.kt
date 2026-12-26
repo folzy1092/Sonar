@@ -192,7 +192,7 @@ private fun SetBuilderContent(onDismiss: () -> Unit) {
         Column(verticalArrangement = Arrangement.spacedBy(Sp.s3)) {
             LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth()) {
                 item(key = "builder-controls") { Box(Modifier.padding(bottom = Sp.s3)) { header() } }
-                itemsIndexed(rows, key = { _, item -> item.track.ref }) { index, item -> SetRow(index, item) }
+                itemsIndexed(rows, key = { _, item -> requireNotNull(item.row.slot) }) { index, item -> SetRow(index, item) }
                 if (inline) item(key = "builder-actions") { Box(Modifier.padding(top = Sp.s3)) { footer() } }
             }
             if (!inline) footer()

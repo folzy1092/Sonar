@@ -331,4 +331,109 @@ class BlendSetStoreTest {
         assertNull(player.played)
         assertEquals(2, store.state.value.total)
     }
+
+    @Test fun oneAnalysisPerRefButPinsAndActionsUseIndividualOccurrences() {
+        for (save in listOf(false, true)) {
+            val access = FakeAccess()
+            var writes = 0
+            val store = BlendSetStore(access) { writes++ }
+            val player = Player()
+            val list = tracks(12) + tracks(1).single().copy(title = "Вторая запись")
+            store.start(list, "Север")
+            access.answer("sc:0")
+            access.answer("sc:0")
+            assertEquals(1, store.state.value.done)
+            access.answers.keys.drop(1).forEach { access.answer(it) }
+            val pins = setOf(0, 4, 8, 12)
+            for (slot in pins) store.toggle(slot)
+            store.toggle(14)
+            assertEquals(pins, store.state.value.pins)
+            assertTrue(store.canRebuild())
+            store.rebuild()
+            store.setCurve(SetCurve.RISE)
+            val preview = requireNotNull(store.result())
+            val items = store.rows(preview)
+            assertEquals(listOf(0, 2, 3, 1, 4, 6, 7, 5, 8, 10, 11, 9, 12), items.map { it.row.slot })
+            assertEquals(list.last(), items.last().track)
+            assertEquals(list, store.state.value.tracks)
+            assertEquals(12, access.answers.size)
+            assertTrue(access.cancelled.isEmpty())
+            assertNull(player.played)
+            assertEquals(0, writes)
+            if (save) {
+                assertEquals(items.map { it.track }, store.take()?.tracks)
+                assertEquals(0, writes)
+            } else {
+                store.play(player)
+                assertEquals(items.map { it.track }, player.played?.first)
+                assertEquals(1, writes)
+            }
+            assertTrue(store.state.value.pins.isEmpty())
+        }
+    }
+
+    @Test fun shorteningThatWouldOmitAPinRestoresTheLastConfirmedPreview() = runBlocking {
+        val access = FakeAccess()
+        val store = BlendSetStore(access) { error("preview changed settings") }
+        store.start(tracks(13).map { it.copy(durationMs = 180_000) }, "Север")
+        access.answers.keys.toList().forEach { access.answer(it, bpm = null) }
+        store.toggle(11)
+        assertFalse(store.canRebuild())
+        val before = store.result()
+        store.setMinutes(20)
+        val stale = store.state.value
+        store.setCurve(SetCurve.FLAT)
+        store.forecast(stale, BlendSettings.defaults, 6.0, false) { _, _ -> null }
+        assertNull(store.result())
+        store.forecast(store.state.value, BlendSettings.defaults, 6.0, false) { _, _ -> null }
+        assertEquals(0, store.state.value.minutes)
+        assertEquals(SetCurve.WAVE, store.state.value.curve)
+        assertTrue(store.state.value.pinsDoNotFit)
+        assertEquals(before, store.result())
+        assertEquals(setOf(11), store.state.value.pins)
+        store.toggle(11)
+        assertFalse(store.state.value.pinsDoNotFit)
+        store.setMinutes(20)
+        store.forecast(store.state.value, BlendSettings.defaults, 6.0, false) { _, _ -> null }
+        assertEquals(6, store.result()?.rows?.size)
+        assertTrue(store.state.value.pins.isEmpty())
+    }
+
+    @Test fun timedRebuildKeepsHiddenTailAfterTheVisibleOrderAndPinsSurviveASecondCalculation() = runBlocking {
+        val access = FakeAccess()
+        val store = BlendSetStore(access) { error("preview changed settings") }
+        store.start(tracks(13), "Север")
+        access.answers.keys.toList().forEach { access.answer(it) }
+        store.setMinutes(20)
+        suspend fun preview() {
+            store.forecast(store.state.value, BlendSettings.defaults, 6.0, false) { _, _ -> null }
+        }
+        preview()
+        val before = requireNotNull(store.result()).rows
+        assertTrue(before.size in 5..10)
+        store.toggle(0)
+        store.toggle(4)
+        store.rebuild()
+        store.toggle(5)
+        assertEquals(setOf(0, 4), store.state.value.pins)
+        preview()
+        val after = requireNotNull(store.result()).rows
+        assertEquals(listOf(0, 2, 3, 1, 4), after.take(5).map { it.slot })
+        store.setMinutes(45)
+        preview()
+        val longer = requireNotNull(store.result()).rows
+        assertEquals(after, longer.take(after.size))
+        assertEquals(13, longer.size)
+        store.setMinutes(20)
+        preview()
+        assertEquals(after, store.result()?.rows)
+        store.setMinutes(45)
+        store.forecast(store.state.value, BlendSettings.defaults, 6.0, false) { _, _ -> error("failed") }
+        assertEquals(20, store.state.value.minutes)
+        assertEquals(after, store.result()?.rows)
+        assertTrue(store.state.value.timeFailed)
+        store.close()
+        assertTrue(store.state.value.pins.isEmpty())
+        assertTrue(access.partyCalls.isEmpty())
+    }
 }

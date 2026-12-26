@@ -8,6 +8,7 @@ import com.folzy.sonar.core.blend.SetCurve
 import com.folzy.sonar.core.blend.SetInput
 import com.folzy.sonar.core.blend.SetResult
 import com.folzy.sonar.core.blend.SetRow
+import com.folzy.sonar.core.blend.SetSlots
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
 import java.util.UUID
@@ -49,8 +50,14 @@ data class BlendSetState(
     val timed: TimedSet? = null,
     val timeFailed: Boolean = false,
     val revision: Long = 0,
+    /** Индексы в исходном списке, а не позиции в отсортированном предпросмотре. */
+    val pins: Set<Int> = emptySet(),
+    /** Видимый порядок после пересборки и в конце кандидаты за границей выбранного времени. */
+    val order: List<Int>? = null,
+    val pinsDoNotFit: Boolean = false,
 ) {
-    val total: Int get() = tracks.size
+    /** Для повторных вхождений достаточно одного анализа файла. */
+    val total: Int = tracks.mapTo(HashSet()) { it.ref }.size
     val analyzing: Boolean get() = tracks.isNotEmpty() && done < total
 }
 
@@ -75,6 +82,8 @@ class BlendSetStore(
     private val lock = Any()
     private val stateFlow = MutableStateFlow(BlendSetState())
     private var seq = 0
+    /** Последний подтверждённый порядок, пока проверяем, вместятся ли его закрепления. */
+    private var previous: BlendSetState? = null
 
     /** Порядок под текущую кривую, посчитанный для этого состояния. */
     private var cached: Pair<BlendSetState, SetResult>? = null
@@ -84,18 +93,55 @@ class BlendSetStore(
     /** Трек сета по ref — для загрузки файла анализа (`BlendAnalysisHub.trackOf`). */
     fun track(ref: String): Track? = stateFlow.value.tracks.firstOrNull { it.ref == ref }
 
+    internal fun toggle(slot: Int) = synchronized(lock) {
+        val state = stateFlow.value
+        val result = resultOf(state) ?: return@synchronized
+        if (result.rows.none { it.slot == slot }) return@synchronized
+        val pins = if (slot in state.pins) state.pins - slot else state.pins + slot
+        val next = state.copy(pins = pins, pinsDoNotFit = false, timeFailed = false)
+        cached = next to result
+        stateFlow.value = next
+    }
+
+    internal fun canRebuild(): Boolean = synchronized(lock) {
+        val state = stateFlow.value
+        SetSlots.canRebuild(resultOf(state)?.rows.orEmpty(), state.pins)
+    }
+
+    internal fun rebuild() = synchronized(lock) {
+        if (canRebuild()) select(stateFlow.value, rebuild = true)
+    }
+
     fun setCurve(curve: SetCurve) = synchronized(lock) {
         val state = stateFlow.value
-        if (state.curve != curve) {
-            stateFlow.value = state.copy(curve = curve, revision = state.revision + 1, timed = null, timeFailed = false)
-        }
+        if (state.curve != curve) select(state, curve = curve)
     }
 
     internal fun setMinutes(minutes: Int) = synchronized(lock) {
         val state = stateFlow.value
         if (minutes in BlendSetTime.lengths && (state.minutes != minutes || state.timeFailed)) {
-            stateFlow.value = state.copy(minutes = minutes, revision = state.revision + 1, timed = null, timeFailed = false)
+            select(state, minutes = minutes)
         }
+    }
+
+    private fun select(
+        state: BlendSetState, minutes: Int = state.minutes, curve: SetCurve = state.curve, rebuild: Boolean = false,
+    ) {
+        val confirmed = previous ?: state
+        val order = if (rebuild || state.pins.isNotEmpty()) {
+            val input = confirmed.inputs()
+            val before = resultOf(confirmed)?.rows.orEmpty().map { requireNotNull(it.slot) }
+            val visible = if (rebuild || curve != confirmed.curve) {
+                SetSlots.order(input, before, confirmed.pins, curve, rebuild)
+            } else before
+            val rest = input.indices.filterNot { it in before }
+            visible + SetSlots.order(input, rest, emptySet(), curve, false)
+        } else null
+        previous = confirmed.takeIf { state.pins.isNotEmpty() && minutes > 0 }
+        stateFlow.value = state.copy(
+            minutes = minutes, curve = curve, order = order, revision = state.revision + 1,
+            timed = null, timeFailed = false, pinsDoNotFit = false,
+        )
     }
 
     /** Считаем только в открытом листе и по готовым картам. Смена цели, кривой или сессии отменяет ответ. */
@@ -126,7 +172,10 @@ class BlendSetStore(
                         vocals = a?.let { vocals(track.ref, it.durationMs) },
                     )
                 }
-                BlendSetTime.build(rows, snapshot.curve, snapshot.minutes, settings, crossfadeSec, ::current)
+                BlendSetTime.build(
+                    rows, snapshot.curve, snapshot.minutes, settings, crossfadeSec,
+                    order = snapshot.order, preserveOccurrences = true, checkActive = ::current,
+                )
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -134,48 +183,64 @@ class BlendSetStore(
             null
         }
         synchronized(lock) {
-            if (snapshot === stateFlow.value) stateFlow.value = snapshot.copy(timed = answer, timeFailed = answer == null)
+            if (snapshot !== stateFlow.value) return
+            val before = previous
+            previous = null
+            if (before != null) {
+                val slots = resultOf(before)?.rows.orEmpty().map { requireNotNull(it.slot) }
+                val after = answer?.result?.rows.orEmpty().map { requireNotNull(it.slot) }
+                if (!SetSlots.fits(slots, after, before.pins)) {
+                    stateFlow.value = before.copy(
+                        revision = snapshot.revision + 1, pinsDoNotFit = answer != null, timeFailed = answer == null,
+                    )
+                    return
+                }
+            }
+            stateFlow.value = snapshot.copy(timed = answer, timeFailed = answer == null)
         }
     }
 
     /** Порядок сета; null — треков нет или анализ ещё идёт. */
-    fun result(): SetResult? {
-        val snapshot = stateFlow.value
+    fun result(): SetResult? = synchronized(lock) { resultOf(stateFlow.value) }
+
+    private fun BlendSetState.inputs() = tracks.map { track ->
+        val a = found[track.ref]
+        SetInput(track.ref, a?.bpm, a?.key, a?.loudness)
+    }
+
+    private fun resultOf(snapshot: BlendSetState): SetResult? {
         if (snapshot.tracks.isEmpty() || snapshot.analyzing) return null
         if (snapshot.minutes != 0) return snapshot.timed?.result?.takeIf { it.rows.isNotEmpty() }
-        synchronized(lock) {
-            cached?.let { (state, result) -> if (state === snapshot) return result }
-            val input = snapshot.tracks.map { track ->
-                val a = snapshot.found[track.ref] ?: return@map SetInput(track.ref, null, null, null)
-                SetInput(track.ref, a.bpm, a.key, a.loudness)
-            }
-            return SetBuilder.build(input, snapshot.curve).also { cached = snapshot to it }
-        }
+        cached?.let { (state, result) -> if (state === snapshot) return result }
+        val input = snapshot.inputs()
+        val slots = snapshot.order ?: SetSlots.order(input, input.indices.toList(), emptySet(), snapshot.curve, false)
+        return SetSlots.rank(input, slots).also { cached = snapshot to it }
     }
 
     /** Строки сета с треками, в порядке сета. */
     fun rows(result: SetResult): List<BlendSetItem> {
-        val byRef = HashMap<String, Track>()
-        for (track in stateFlow.value.tracks) byRef.putIfAbsent(track.ref, track)
-        return result.rows.mapNotNull { row -> byRef[row.ref]?.let { BlendSetItem(it, row) } }
+        val tracks = stateFlow.value.tracks
+        return result.rows.mapNotNull { row ->
+            val track = tracks.getOrNull(row.slot ?: return@mapNotNull null)
+            track?.takeIf { it.ref == row.ref }?.let { BlendSetItem(it, row) }
+        }
     }
 
     fun start(list: List<Track>, name: String) {
-        val all = list.distinctBy { it.ref }
-        if (all.isEmpty()) return
+        if (list.isEmpty()) return
         close()
         // анализ качает каждый трек — сет не больше `MAX_TRACKS` (Любимые на 2000 — часы трафика)
-        val unique = all.take(SetBuilder.MAX_TRACKS)
+        val selected = list.take(SetBuilder.MAX_TRACKS)
         val mine = synchronized(lock) {
             seq += 1
             stateFlow.value = BlendSetState(
-                name = name, tracks = unique, curve = stateFlow.value.curve, cut = all.size - unique.size,
+                name = name, tracks = selected, curve = stateFlow.value.curve, cut = list.size - selected.size,
                 session = UUID.randomUUID().toString(),
             )
             cached = null
             seq
         }
-        for (track in unique) {
+        for (track in selected.distinctBy { it.ref }) {
             val ref = track.ref
             hub.requestLow(ref) { analysis -> answered(mine, ref, analysis) }
         }
@@ -185,6 +250,7 @@ class BlendSetStore(
         synchronized(lock) {
             if (mine != seq) return
             val now = stateFlow.value
+            if (ref in now.found) return
             stateFlow.value = now.copy(found = now.found + (ref to analysis), done = now.done + 1)
         }
     }
@@ -193,7 +259,8 @@ class BlendSetStore(
         val refs = synchronized(lock) {
             if (session != null && session != stateFlow.value.session) return
             seq += 1
-            val old = stateFlow.value.tracks.map { it.ref }
+            val old = stateFlow.value.tracks.map { it.ref }.distinct()
+            previous = null
             stateFlow.value = BlendSetState(curve = stateFlow.value.curve)
             cached = null
             old

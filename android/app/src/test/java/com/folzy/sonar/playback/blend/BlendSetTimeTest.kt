@@ -130,4 +130,22 @@ class BlendSetTimeTest {
         assertEquals(3_000.0, result.overlapMs)
         assertEquals(60_000.0, result.durationMs)
     }
+
+    @Test fun timedSetHonorsRequestedOccurrencesIncludingTheirRate() {
+        val rows = List(13) { row(it, rate = if (it == 6) 2.0 else 1.0) }
+        val order = listOf(6, 9, 0, 2, 3, 4, 7, 11)
+        val result = BlendSetTime.build(rows, SetCurve.WAVE, 20, settings, 6.0, order = order)
+        assertEquals(order.take(7), result.result.rows.map { it.slot })
+        assertEquals(1_134_000.0, result.durationMs)
+    }
+
+    @Test fun repeatedRefStillUsesRealAnalysisForEachOccurrence() {
+        val track = row(3, bpm = 120.0)
+        val result = BlendSetTime.build(listOf(track, track), SetCurve.WAVE, 20, settings, 6.0, preserveOccurrences = true)
+        assertEquals(listOf(0, 1), result.result.rows.map { it.slot })
+        assertEquals(listOf("sc:3", "sc:3"), result.result.rows.map { it.ref })
+        assertEquals(2, result.result.analyzed)
+        assertEquals(0, result.fallbacks)
+        assertEquals(0, result.unknown)
+    }
 }
