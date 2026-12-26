@@ -1173,3 +1173,23 @@ it('Q06 пропущенный отзыв восстанавливается и�
   add()
   expect(sent().filter(s => s.type === 'room.op')).toHaveLength(1)
 })
+
+it('Q03 повтор входа в активную комнату не разрешает старому ответу вернуть пульт', async () => {
+  const first = room({ members: [...room().members, { username: 'mira', display_name: null, avatar_url: null }] })
+  await roomLive.accept('r1')
+  live({ type: 'room.state', room: first })
+  live({ type: 'room.state', room: { ...first, leader: 'mira', rev: 2 } })
+  await roomLive.accept('r1')
+  live({ type: 'room.state', room: first })
+  expect(roomLive.room?.leader).toBe('mira')
+  expect(roomLive.room?.rev).toBe(2)
+})
+
+it('Q07 двойной клик по приглашению не обновляет момент личного намерения', async () => {
+  h.intent = 7
+  await roomLive.accept('r1')
+  h.intent = 8
+  await roomLive.accept('r1')
+  live({ type: 'room.state', room: room() })
+  expect(h.follow).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'r1' }), 7)
+})

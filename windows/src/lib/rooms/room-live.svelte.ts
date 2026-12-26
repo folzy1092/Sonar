@@ -693,7 +693,10 @@ class RoomLive {
 
   /** Войти в комнату, куда позвали. Свою открытую (я хост) не бросаем — закрыть её надо явно. */
   async accept(roomId: string) {
-    if (!this.usable || this.busy) return
+    if (!this.usable) return
+    this.resetIfOtherAccount()
+    // Повтор приглашения не сбрасывает принятую ревизию и момент первого запроса.
+    if (this.busy || this.roomId === roomId) return
     const cur = this.room
     if (cur && !cur.closed && cur.id !== roomId) {
       if (cur.host === this.me) return void toast.show(t('Сначала закрой свою комнату'))
