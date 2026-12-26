@@ -73,6 +73,8 @@ let package = Package(name: "SonarRenderHost", platforms: [.macOS(.v15)],
                + between(original, '    func testTwoLocalFiles', '    func testLegacyCorrection')
                + original[original.index('    func testPrivateRouteLoss'):])
     (tests / 'RenderOutputTests.swift').write_text(fixture)
+    for script in ('test-render-voice', 'test-apple-time-domain', 'test-render-output-voice'):
+        shutil.copyfile(ios / f'scripts/{script}.swift', tests / f'{script}.swift')
 
 
 def build_snapshots(files, tests):

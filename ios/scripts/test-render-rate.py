@@ -18,5 +18,6 @@ with tempfile.TemporaryDirectory() as work:
     exe = Path(work) / 'render-rate'
     apple = ['-D', 'APPLE_COMPARISON', str(root / 'scripts/test-apple-time-domain.swift')] if '--apple' in sys.argv[1:] else []
     subprocess.run(['swiftc', '-swift-version', '6', '-O', '-parse-as-library', str(program),
-                    *apple, str(root / 'scripts/test-render-rate.swift'), '-o', str(exe)], check=True)
+                    *apple, str(root / 'scripts/test-render-voice.swift'), str(root / 'scripts/test-render-rate.swift'),
+                    '-o', str(exe)], check=True)
     subprocess.run([str(exe)], timeout=60, check=True)

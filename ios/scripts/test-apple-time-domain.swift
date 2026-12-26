@@ -4,7 +4,7 @@ import AVFoundation
 import Foundation
 
 enum AppleTimeDomain {
-    static func render(rate: Double, sample: (Int) -> SIMD2<Float>) throws -> (left: [Float], right: [Float]) {
+    static func render(rate: Double, sample: @Sendable (Int) -> SIMD2<Float>) async throws -> (left: [Float], right: [Float]) {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
         defer { try? FileManager.default.removeItem(at: url) }
         let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
@@ -21,7 +21,7 @@ enum AppleTimeDomain {
         let composition = AVMutableComposition()
         let track = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)!
         let range = CMTimeRange(start: .zero, duration: CMTime(value: 144_000, timescale: 48_000))
-        guard let source = asset.tracks(withMediaType: .audio).first else { throw CocoaError(.fileReadCorruptFile) }
+        guard let source = try await asset.loadTracks(withMediaType: .audio).first else { throw CocoaError(.fileReadCorruptFile) }
         try track.insertTimeRange(range, of: source, at: .zero)
         track.scaleTimeRange(range, toDuration: CMTime(seconds: 3 / rate, preferredTimescale: 48_000))
         let reader = try AVAssetReader(asset: composition)
