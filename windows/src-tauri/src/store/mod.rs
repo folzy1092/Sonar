@@ -260,6 +260,11 @@ CREATE TABLE playlist_versions (
   kind TEXT NOT NULL, created_at INTEGER NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, body TEXT NOT NULL
 );
 CREATE INDEX playlist_version_history ON playlist_versions(playlist_id, created_at DESC);
+"#, r#"
+CREATE TABLE listening_edits (
+  play_id INTEGER PRIMARY KEY REFERENCES plays(id) ON DELETE CASCADE,
+  listened_ms INTEGER CHECK (listened_ms>=0), excluded INTEGER NOT NULL DEFAULT 0
+);
 "#];
 
 pub fn now_ms() -> i64 {
