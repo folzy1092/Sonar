@@ -7,6 +7,7 @@
 // «Якорь» — такт A, на котором A замолкает: для бас-свапа, фильтра и плавного — конец наложения, для эха —
 // «раз» после последней доли фразы (сухой A гаснет, хвост эха идёт дальше), для «На дроп» — вход дропа B.
 
+import { overlapKey } from './local-key'
 import { localSync } from './pulse'
 import { bassTransfer, denseAt, reliableSpans, vocalOverlap } from './arrangement'
 import { ECHO_DRY_FADE_BARS } from './curves'
@@ -305,10 +306,21 @@ function kindFit(kind: BlendKind, f: Facts): number {
   return OVERLAP_KINDS.has(kind) && f.clash ? fit * CLASH_FIT : fit
 }
 
-function keyFor(p: Pair, kind: BlendKind, sync: boolean): { term: number; match: KeyMatch } {
+function keyFor(p: Pair, kind: BlendKind, sync: boolean, out: number, entry: number, nA: number, nB: number): { term: number; match: KeyMatch } {
   if (!OVERLAP_KINDS.has(kind)) {
     // наложения нет или оно — хвост эха: тон не сдвигаем, а несовместимость почти не слышна
     return { term: Math.max(0.5, p.keyFixed.score), match: { ...p.keyFixed, shift: 0 } }
+  }
+  const { a, b, opts } = p
+  if (a.bars.localKey || b.bars.localKey) {
+    const keyA = overlapKey(a.bars, out, nA)
+    const keyB = overlapKey(b.bars, entry, nB)
+    const rateB = sync ? p.tempoA * p.beatRatio / b.bpm : opts.rateB
+    const match = keyMatch(keyA, keyB, {
+      driftA: drift(opts.linkedA, opts.rateA), driftB: drift(opts.linkedB, rateB),
+      allowShift: opts.keyShift && a.key === keyA && b.key === keyB,
+    })
+    return { term: match.score, match }
   }
   const match = sync ? p.keySync : p.keyFree
   return { term: match.score, match }
@@ -332,7 +344,8 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
   const energyB = mean(b.bars.energy, c.entry, c.entry + EDGE_BARS)
   const midA = mean(a.bars.mid, outBar, c.anchor)
   const midB = mean(b.bars.mid, c.entry, c.entry + overlapB)
-  const key = keyFor(p, c.kind, sync)
+  const keyBarsB = Math.max(1, Math.ceil(shape.bars * (sync ? p.beatRatio : p.tempoB / p.tempoA)))
+  const key = keyFor(p, c.kind, sync, outBar, c.entry, shape.bars, keyBarsB)
   const endAMs = barTime(a, c.anchor)
   const inMs = barTime(b, c.entry)
   const auto = opts.type === 'auto' && opts.timing?.mode === 'auto'
@@ -357,7 +370,7 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
       : endScore(p.phrasesA, nA, c.anchor)
   const facts: Facts = {
     syncOk,
-    clash: p.keySync.clash,
+    clash: (a.bars.localKey || b.bars.localKey) ? key.match.clash : p.keySync.clash,
     calm: energyA < CALM && energyB < CALM,
     loud: energyA > LOUD,
     outroA: phraseAt(a, outBar) === 'outro',

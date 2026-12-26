@@ -448,3 +448,38 @@ describe('Локальная надёжность и двойной темп', (
     }
   })
 })
+
+describe('Сдвиг тона в самом стыке', () => {
+  const keyed = (ref: string, key: number) => {
+    const a = track(ref, { key })
+    a.bars.localKey = a.bars.energy.map(() => key)
+    a.bars.localKeyConf = a.bars.energy.map(() => 68)
+    return a
+  }
+  const bass = (a: BlendAnalysis, b: BlendAnalysis) => plan(a, b, { ...OPTS, type: 'bass', cutSec: 0 })[0]
+
+  it('локальная тональность на выходе важнее глобальной, прежний сдвиг больше не нужен', () => {
+    const a = keyed('a', 0), b = keyed('b', 1)
+    expect(bass(a,b).shift).toBe(-1)
+    a.bars.localKey!.fill(1, 52)
+    expect(bass(a,b).shift).toBe(0)
+    expect(bass(a,b).parts.key).toBeCloseTo(1)
+  })
+
+  it('не транспонирует при слабых данных, смене ключа на стыке и сомнительном входе', () => {
+    const a = keyed('a', 0), b = keyed('b', 1)
+    b.bars.localKeyConf!.fill(6)
+    expect(bass(a,b).shift).toBe(0)
+    b.bars.localKeyConf!.fill(70)
+    b.bars.localKey!.fill(2, 0, 16)
+    expect(bass(a,b).shift).toBe(0)
+    b.bars.localKey!.fill(1)
+    for (let i = 0; i < 64; i += 2) b.bars.localKey![i] = 3
+    expect(bass(a,b).shift).toBe(0)
+  })
+
+  it('не переносит уверенность второй версии на пару со старой картой', () => {
+    expect(bass(keyed('a',0), track('b', {key:1})).shift).toBe(0)
+    expect(bass(track('a',{key:0}), track('b',{key:1})).shift).toBe(-1)
+  })
+})

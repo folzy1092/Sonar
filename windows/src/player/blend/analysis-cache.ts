@@ -26,6 +26,10 @@ export function validAnalysis(a: BlendAnalysis, ref: string, version: number): b
     if (!Array.isArray(bars.pulse) || bars.pulse.length !== n || !bars.pulse.every(v => v === -1 || index(v, 100)) ||
       !Array.isArray(bars.accents) || bars.accents.length !== n || !bars.accents.every(v => index(v, 15))) return false
   }
+  if (version === 2 && (bars.localKey !== undefined || bars.localKeyConf !== undefined)) {
+    if (!Array.isArray(bars.localKey) || bars.localKey.length !== n || !bars.localKey.every(v => v === -1 || index(v, 23)) ||
+      !Array.isArray(bars.localKeyConf) || bars.localKeyConf.length !== n || !bars.localKeyConf.every(v => index(v, 100))) return false
+  }
   return Array.isArray(a.phrases) && (n === 0 ? a.phrases.length === 0 : a.phrases[0]?.bar === 0) &&
     a.phrases.every((p, i) => p && kinds.has(p.kind) && index(p.bar, n - 1) &&
       (i === 0 || p.bar > a.phrases[i - 1].bar))
@@ -40,6 +44,8 @@ export function decodeAnalysis(ref: string, version: number, data: string): Blen
       delete a.bars.kicks
       delete a.bars.pulse
       delete a.bars.accents
+      delete a.bars.localKey
+      delete a.bars.localKeyConf
     }
     return a
   } catch {

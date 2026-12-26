@@ -22,6 +22,12 @@ describe('Формат карты трека', () => {
       { pulse: pulse!.map(() => -2), accents }, { pulse, accents: accents!.map(() => 16) }])
       expect(load({...current,bars:{...bars,...partial}})).toBeUndefined()
   })
+  it('не принимает неполный локальный ключ', () => {
+    const {localKey, localKeyConf, ...bars} = current.bars
+    for (const partial of [{ localKey }, { localKeyConf }, { localKey, localKeyConf: [] },
+      { localKey: localKey!.map(() => 24), localKeyConf }, { localKey, localKeyConf: localKeyConf!.map(() => 101) }])
+      expect(load({...current,bars:{...bars,...partial}})).toBeUndefined()
+  })
   it('не восстанавливает оборванную карту и не принимает выход за пределы такта', () => {
     const masks = current.bars.kicks!
     expect(masks.length).toBeGreaterThan(0)
