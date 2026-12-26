@@ -59,3 +59,12 @@
   border-radius: 10px;
   font-size: calc(12px * var(--fs, 1));
 }
+
+dialog.playlist-dialog {
+    padding: 0; width: min(680px, 100vw - 24px); max-height: min(90vh, 860px);
+    color: var(--text); background: var(--surface-1); border: 1px solid var(--card-line);
+    border-radius: var(--radius-l); box-shadow: 0 24px 60px rgb(0 0 0 / 45%);
+    font-size: calc(14px * var(--fs, 1)); overflow-wrap: anywhere;
+  }
+dialog.playlist-dialog[open] { display: flex; flex-direction: column; overflow: hidden }
+dialog.playlist-dialog::backdrop { background: rgb(0 0 0 / 54%) }

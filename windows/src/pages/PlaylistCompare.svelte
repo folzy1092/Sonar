@@ -142,7 +142,7 @@
   })
 </script>
 
-<dialog bind:this={dialog} aria-labelledby={uid}
+<dialog class="playlist-dialog" bind:this={dialog} aria-labelledby={uid}
   oncancel={event => { event.preventDefault(); if (!saving) onclose() }}
   onkeydown={event => { event.stopPropagation() }}>
   <header>
@@ -217,14 +217,6 @@
 </dialog>
 
 <style>
-  dialog {
-    padding: 0; width: min(680px, 100vw - 24px); max-height: min(90vh, 860px);
-    color: var(--text); background: var(--surface-1); border: 1px solid var(--card-line);
-    border-radius: var(--radius-l); box-shadow: 0 24px 60px rgb(0 0 0 / 45%);
-    font-size: calc(14px * var(--fs, 1)); overflow-wrap: anywhere;
-  }
-  dialog[open] { display: flex; flex-direction: column; overflow: hidden }
-  dialog::backdrop { background: rgb(0 0 0 / 54%) }
   header, .source, .paging, form, li { display: flex; align-items: center; gap: 10px; justify-content: space-between }
   header { padding: 14px 20px 8px }
   h2 { margin: 0; font-size: calc(19px * var(--fs, 1)) }

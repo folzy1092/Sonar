@@ -91,13 +91,19 @@ pub fn import_cancel(job: String) {
 /// Сохранить найденное смешанным плейлистом. `source` — `head.source` (ref или адрес страницы):
 /// тот же источник второй раз не создаёт копию, а дописывает в прежний плейлист новые треки.
 #[tauri::command]
-pub fn import_create(db: State<'_, Db>, name: String, source: String, tracks: Vec<Track>, scope_token: String) -> Result<Playlist, String> {
+pub fn import_create(db: State<'_, Db>, name: String, source: String, tracks: Vec<Track>, scope_token: String, stamp: Option<String>) -> Result<Playlist, String> {
   let name: String = name.trim().chars().take(MAX_NAME_CHARS).collect();
   if name.is_empty() {
     return Err("Назови плейлист".into());
   }
   if tracks.is_empty() {
     return Err("Переносить нечего: ни один трек не нашёлся".into());
+  }
+  if let Some(stamp) = stamp {
+    return scoped_db(&db,&scope_token,|store,owner,current| {
+      let id = store.import_reviewed(&scope_token,current,Some(&source),&name,&tracks,Some((owner,&stamp)))?;
+      store.playlist(&id)?.ok_or_else(||anyhow::anyhow!("import_changed"))
+    });
   }
   commit_import(&PROFILE_REVIEWS, &db, &scope_token, Some(&source), &name, &tracks)
 }
@@ -277,4 +283,32 @@ pub async fn import_refresh(core: State<'_, Arc<Core>>, link: String, scope_toke
     .map_err(|e| e.to_string())?;
   check_scope(&scope_token)?;
   Ok((source.head,source.tracks))
+}
+
+fn scoped_db<T>(db:&Db, token:&str, run:impl FnOnce(&mut crate::store::Store,&str,&str)->anyhow::Result<T>) -> Result<T,String> {
+  PROFILE_REVIEWS.with_scoped_owner(|owner,current| {
+    let mut store = db.0.lock().map_err(|_| crate::settings_profile_v2_codec::ProfileError::Unavailable)?;
+    if token!=current { return Ok(Err(STALE_IMPORT.to_owned())) }
+    Ok(run(&mut store,owner,current).map_err(|e| if e.to_string()=="import_changed" {
+      "Источник изменился. Проверь список перед импортом.".to_owned()
+    } else { "Не удалось выполнить операцию".to_owned() }))
+  }).map_err(|_| STALE_IMPORT.to_owned())?
+}
+
+#[tauri::command]
+pub fn import_preview(db:State<'_,Db>, scope_token:String, source:String, tracks:Vec<Track>)
+    -> Result<crate::store::import_history::ImportPreview,String> {
+  scoped_db(&db,&scope_token,|store,_,_|store.preview_import(&source,&tracks))
+}
+
+#[tauri::command]
+pub fn import_batches(db:State<'_,Db>, scope_token:String, id:String)
+    -> Result<Vec<crate::store::import_history::Batch>,String> {
+  scoped_db(&db,&scope_token,|store,owner,_|store.import_batches(owner,&id))
+}
+
+#[tauri::command]
+pub fn import_undo(db:State<'_,Db>, scope_token:String, id:String, batch:String)
+    -> Result<crate::store::import_history::Undone,String> {
+  scoped_db(&db,&scope_token,|store,owner,_|store.undo_import(owner,&id,&batch))
 }

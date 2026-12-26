@@ -1,5 +1,17 @@
 // Испанский словарь (import): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'На другие устройства': 'A otros dispositivos',
+  'Сохранится для других устройств': 'Se guardará para otros dispositivos',
+  'История импорта': 'Historial de importaciones',
+  'Импортов пока нет': 'Aún no hay importaciones',
+  'Не удалось выполнить операцию': 'No se pudo completar la acción',
+  'Проверить список': 'Revisar lista',
+  'Будет добавлено треков — {n}': 'Canciones que se añadirán — {n}',
+  'Уже в плейлисте': 'Ya está en la lista',
+  'Новых треков нет': 'No hay canciones nuevas',
+  'Добавить в этот плейлист': 'Añadir a esta lista',
+  'Новые треки': 'Canciones nuevas',
+  'Вне лимита переноса': 'Supera el límite de importación',
   'Продолжить импорт': 'Continuar la importación',
   'Источник изменился. Проверь список перед импортом.': 'El origen cambió. Revisa la lista antes de importar.',
   'Отменить импорт': 'Deshacer importación',

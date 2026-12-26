@@ -18,6 +18,7 @@ mod dupes;
 mod hub;
 pub(crate) mod import;
 pub(crate) mod import_draft;
+pub(crate) mod import_history;
 mod local_files;
 pub mod offline;
 mod recap;
@@ -235,6 +236,16 @@ CREATE TABLE import_drafts (
 CREATE TABLE import_draft_steps (
   draft_id TEXT NOT NULL REFERENCES import_drafts(draft_id) ON DELETE CASCADE,
   idx INTEGER NOT NULL, step TEXT NOT NULL, manual TEXT, PRIMARY KEY(draft_id,idx)
+);
+"#, r#"
+CREATE TABLE import_batches (
+  id TEXT PRIMARY KEY, owner TEXT NOT NULL, playlist_id TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+  rev INTEGER NOT NULL, created_at INTEGER NOT NULL, created INTEGER NOT NULL
+);
+CREATE INDEX import_batch_owner ON import_batches(owner, playlist_id, rev);
+CREATE TABLE import_entries (
+  batch_id TEXT NOT NULL REFERENCES import_batches(id) ON DELETE CASCADE,
+  item_id TEXT NOT NULL, ref TEXT NOT NULL, PRIMARY KEY(batch_id,item_id)
 );
 "#];
 

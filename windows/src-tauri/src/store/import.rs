@@ -12,8 +12,19 @@ impl Store {
   pub(crate) fn import_tracks(
     &mut self, expected: &str, current: &str, source: Option<&str>, name: &str, tracks: &[Track],
   ) -> Result<String> {
+    self.import_reviewed(expected,current,source,name,tracks,None)
+  }
+
+  pub(crate) fn import_reviewed(
+    &mut self, expected: &str, current: &str, source: Option<&str>, name: &str, tracks: &[Track],
+    review: Option<(&str, &str)>,
+  ) -> Result<String> {
     let tx = self.db.transaction()?;
     ensure!(!expected.is_empty() && expected == current, STALE_IMPORT);
+    if let Some((_,stamp)) = review {
+      let plan = super::import_history::preview(&tx,source.unwrap_or_default(),tracks)?;
+      ensure!(plan.stamp == stamp, "import_changed");
+    }
     Self::upsert_tracks_on(&tx, tracks)?;
     let existing: Option<String> = tx.query_row(
       "SELECT id FROM playlists WHERE user_id=?1 AND source_ref=?2 AND deleted=0",
@@ -41,6 +52,11 @@ impl Store {
         tx.execute("INSERT INTO playlists (id,user_id,name,source_ref,created_at,updated_at,rev) VALUES (?1,?2,?3,?4,?5,?5,?6)",
           params![id,LOCAL_USER,name.trim(),source,now,rev])?;
       }
+      let batch = new_id("im");
+      if let Some((owner,_)) = review {
+        tx.execute("INSERT INTO import_batches(id,owner,playlist_id,rev,created_at,created) VALUES (?1,?2,?3,?4,?5,?6)",
+          params![batch,owner,id,rev,now,existing.is_none()])?;
+      }
       let first = position.map_or(0.0, |p| p + 1.0);
       let mut insert = tx.prepare("INSERT INTO playlist_items (id,playlist_id,ref,position,added_at,rev) VALUES (?1,?2,?3,?4,?5,?6)")?;
       let mut occurrences = std::collections::HashMap::new();
@@ -48,6 +64,9 @@ impl Store {
         // Копия сета создаётся сразу целиком. Повтор в ней имеет общий для клиентов ключ.
         let key = if source.is_none() { super::initial_item_id(&id, &track.ref_, &mut occurrences) } else { new_id("pi") };
         insert.execute(params![key,id,track.ref_,first + i as f64,now,rev])?;
+        if review.is_some() {
+          tx.execute("INSERT INTO import_entries(batch_id,item_id,ref) VALUES(?1,?2,?3)",params![batch,key,track.ref_])?;
+        }
       }
     }
     tx.commit()?;

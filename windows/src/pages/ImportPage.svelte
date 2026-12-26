@@ -5,6 +5,7 @@
   // «Нашлось N из M»; ненайденные — отдельным списком с «Искать вручную»; внизу — «Создать плейлист».
   // Состояние — lib/import.svelte: из поиска «назад» возвращает к тому же импорту.
   import './playlist-actions.css'
+  import ImportHistory from './ImportHistory.svelte'
   import ImportChoice from './ImportChoice.svelte'
   import { offline } from '../lib/offline.svelte'
   import Cover from '../components/Cover.svelte'
@@ -50,6 +51,7 @@
   }
   let name = $state('')
   let refreshing = $state(false)
+  let history = $state('')
   const saving = $derived(job.saving || refreshing)
   const editable = $derived(!job.running && !job.saved && !saving)
 
@@ -69,6 +71,12 @@
     const scope = importScopeEpoch()
     refreshing = true
     try {
+      if (!job.review) {
+        await job.preview()
+        sourceOffset = 0
+        return
+      }
+      if (!job.review.added.length) return
       const p = await job.create(name.trim() || head.title)
       if (!p || job.revision !== epoch) return // предел бесплатного или черновик уже сменился
       await library.refreshPlaylists(() => scope === importScopeEpoch())
@@ -180,16 +188,31 @@
     {/if}
   </section>
 
+  {#if job.review && !job.saved}
+    <p role="status">{job.review.added.length ? t('Будет добавлено треков — {n}', {n:job.review.added.length}) : t('Новых треков нет')}</p>
+  {/if}
   <form class="save" onsubmit={(e) => (e.preventDefault(), create())}>
+    {#if !job.review?.playlist}
     <input class="playlist-name" placeholder={head.title} bind:value={name} spellcheck="false" aria-label={t('Название')} disabled={!!job.saved} />
-    <button type="submit" class="btn playlist-btn primary press" class:done={!!job.saved} disabled={saving || job.running || (!summary.matched && !job.saved)}>
+    {/if}
+    <button type="submit" class="btn playlist-btn primary press" class:done={!!job.saved} disabled={saving || job.running || ((!summary.matched || job.review?.added.length === 0) && !job.saved)}>
       {#key !!job.saved}
         <span class="lbl" in:pop={{ y: 4 }}>
-          {#if job.saved}<Icon name="check" size={16} /> {t('Открыть плейлист')}{:else}<Icon name="playlistAdd" size={16} /> {t('Создать плейлист')}{/if}
+          {#if job.saved}<Icon name="check" size={16} /> {t('Открыть плейлист')}{:else if !job.review}{t('Проверить список')}{:else}<Icon name="playlistAdd" size={16} /> {job.review.playlist ? t('Добавить в этот плейлист') : t('Создать плейлист')}{/if}
         </span>
       {/key}
     </button>
+    {#if job.saved}
+      <button type="button" class="btn playlist-btn ghost press" onclick={() => history = job.saved?.id ?? ''}>{t('История импорта')}</button>
+    {/if}
   </form>
+  {#if history}
+    <ImportHistory id={history} onclose={() => history = ''} onundo={() => {
+      history = ''
+      job.saved = null
+      job.review = null
+    }} />
+  {/if}
 
   {#if missingTracks.length && !job.running}
     <section class="block" in:pop={{ y: 8 }}>
@@ -229,6 +252,9 @@
             <span class="title">{tr.title}</span>
             <span class="artist">{tr.artist}</span>
             {#if job.state.manual?.[i]}<small>{t('Выбрано вручную')}</small>{/if}
+            {#if job.review && !job.saved && step?.track && repeat === undefined}
+              <small>{job.review.additions.has(step.track.ref) ? t('Новые треки') : job.review.included.has(step.track.ref) ? t('Уже в плейлисте') : t('Вне лимита переноса')}</small>
+            {/if}
             {#if repeat !== undefined}<small>{t('Повтор строки {n}', { n:repeat + 1 })}</small>{/if}
           </div>
           <span class="state">

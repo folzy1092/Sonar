@@ -15,6 +15,21 @@ const head = {source:'sppl:demo',service:'sp',owner:'PRIVATE',title:'Far Hills �
 window.audit = { attempts:0 }
 mockIPC((cmd, args)=>{
   if(cmd==='all_settings') return {'general.language':'ru','appearance.mode':'dark'}
+  if (cmd==='import_preview') {
+    audit.plan = {stamp:'verified-1',playlist:'pl',added:args.tracks.slice(1).map((_,i)=>i+1)}
+    return audit.plan
+  }
+  if (cmd==='import_create') {
+    if (args.stamp!==audit.plan.stamp || audit.race) throw new Error('Источник изменился. Проверь список перед импортом.')
+    audit.created = args.tracks.map(t=>t.ref)
+    return {id:'pl',source_ref:head.source,name:'Demo',track_count:args.tracks.length,covers:[],collaborators:[]}
+  }
+  if (cmd==='playlists') return []
+  if (cmd==='import_batches') return [{id:'last',at:1710000000000,count:4},{id:'prev',at:1700000000000,count:3}]
+  if (cmd==='import_undo') {
+    audit.undone = args.batch
+    return {deleted:false,removed:2,conflicts:['Edited manually']}
+  }
   if(cmd==='import_checkpoint') {
     const { op } = args
     if (op.kind==='read') return audit.saved ?? null

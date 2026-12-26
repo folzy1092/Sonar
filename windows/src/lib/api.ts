@@ -151,6 +151,9 @@ export interface ListTrack extends Track {
 }
 
 /** Участник совместного плейлиста (docs/API.md §4 «Совместные плейлисты»). */
+export interface ImportPreview { stamp: string; playlist: string | null; added: number[] }
+export interface ImportBatch { id: string; at: number; count: number }
+
 export interface PlaylistMember {
   username: string
   display_name: string | null
@@ -647,9 +650,19 @@ export const api = {
     call<ImportResult['steps']>('import_retry', { job, scopeToken, rows }),
   importCancel: (job: string) => call<void>('import_cancel', { job }),
   /** Сохранить найденное смешанным плейлистом; тот же `source` второй раз дописывает прежний. */
-  importCreate: async (name: string, source: string, tracks: Track[], scopeToken?: string) => {
+  importPreview: (source: string, tracks: Track[], scopeToken: string) =>
+    call<ImportPreview>('import_preview', { source, tracks, scopeToken }),
+  importBatches: (id: string, scopeToken: string) =>
+    call<ImportBatch[]>('import_batches', { id, scopeToken }),
+  importUndo: async (id: string, batch: string, scopeToken: string) => {
     const epoch = importScopeEpoch()
-    const p = await persistImport('import_create', { name, source, tracks }, scopeToken)
+    const result = await call<{ removed: number; conflicts: string[]; deleted: boolean }>('import_undo', {id,batch,scopeToken})
+    if (epoch === importScopeEpoch()) playlistEdited(id,result.deleted)
+    return result
+  },
+  importCreate: async (name: string, source: string, tracks: Track[], scopeToken?: string, stamp?: string) => {
+    const epoch = importScopeEpoch()
+    const p = await persistImport('import_create', { name, source, tracks, ...(stamp ? {stamp} : {}) }, scopeToken)
     if (epoch === importScopeEpoch()) playlistEdited(p.id)
     return p
   },

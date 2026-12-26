@@ -1,7 +1,7 @@
 // Текущий импорт по ссылке (экран pages/ImportPage). Живёт вне страницы: «Искать вручную» уводит в
 // поиск, а «назад» возвращает к тому же импорту — с найденным, без нового чтения источника.
 // Новый импорт останавливает прежний (оставшиеся треки прежнего не ищутся).
-import { api, errorText, onImportProgress, type Playlist, type Track } from './api'
+import { api, errorText, onImportProgress, type Playlist, type Track, type ImportPreview } from './api'
 import { restoreImport, type Draft, type Checkpoint, type SavedRow } from './import-checkpoint'
 import { settings } from './settings.svelte'
 import { bindImportScope } from './import-scope'
@@ -25,6 +25,23 @@ class ImportJob {
   retryError = $state<string | null>(null)
   recovered = $state.raw<Draft | null>(null)
   changed = $state(false)
+  review = $state.raw<(ImportPreview & { included: Set<string>; additions: Set<string> }) | null>(null)
+  async preview() {
+    if (!this.canEdit() || !this.state.head) return
+    const epoch = this.revision
+    const all = importTracks(this.state)
+    const tracks = all.slice(0,importCap(all.length,mySubscription(),myQuotasOn()))
+    if (!tracks.length) return
+    this.savingEpoch = epoch
+    try {
+      const plan = await api.importPreview(this.state.head.source,tracks,this.owner)
+      if (epoch !== this.revision) return
+      this.review = { ...plan, included:new Set(tracks.map(tr => tr.ref)),
+        additions:new Set(plan.added.map(i => tracks[i].ref)) }
+    } finally {
+      if (this.savingEpoch === epoch) this.savingEpoch = null
+    }
+  }
   checkpointError = $state(false)
   private draftId = ''
   private dirty = new Set<number>()
@@ -117,6 +134,7 @@ class ImportJob {
     this.saved = null
     this.capped = null
     this.recovered = null
+    this.review = null
     this.changed = this.checkpointError = false
     this.draftId = ''
     if (!force && api.importCheckpoint && this.owner) {
@@ -152,6 +170,7 @@ class ImportJob {
     if (track === null) delete manual[index]
     else if (track.available && track.ref) manual[index] = track
     else return
+    this.review = null
     this.state = { ...this.state, manual }
     if (this.draftId) { this.dirty.add(index); this.flushDraft() }
   }
@@ -162,6 +181,7 @@ class ImportJob {
   }
 
   private async run(link: string, resume: boolean, missing = false) {
+    this.review = null
     this.retryError = null
     const { checked, matched } = importSummary(this.state)
     this.checked = checked
@@ -204,8 +224,8 @@ class ImportJob {
         if (this.job === job) {
           this.state = fromResult(result)
           if (!this.draftId) this.beginDraft()
-          if (this.draftId) for (const step of result.steps) {
-            if (!this.dirty.has(step.index) && this.checked !== result.steps.length) this.dirty.add(step.index)
+          if (this.draftId && this.checked !== result.steps.length) {
+            for (const step of result.steps) this.dirty.add(step.index)
           }
         }
       } else {
@@ -237,6 +257,7 @@ class ImportJob {
     this.owner = ''
     this.draftId = ''
     this.recovered = null
+    this.review = null
     this.changed = this.checkpointError = false
     this.link = null
     this.state = EMPTY_IMPORT
@@ -257,16 +278,19 @@ class ImportJob {
     const head = this.state.head
     if (!head) throw new Error('Переносить нечего: ни один трек не нашёлся')
     // Страница могла открыться заново, пока прежний экземпляр сохраняет тот же черновик.
-    if (this.running || this.saved || this.savingEpoch === this.draftEpoch || !library.roomForPlaylist()) return null
+    if (this.running || this.saved || this.savingEpoch === this.draftEpoch || (!this.review?.playlist && !library.roomForPlaylist())) return null
     const all = importTracks(this.state)
     const cap = importCap(all.length, mySubscription(), myQuotasOn())
     const epoch = this.draftEpoch
     let p: Playlist
     this.savingEpoch = epoch
     try {
-      p = await api.importCreate(name, head.source, all.slice(0, cap), this.owner)
+      p = this.review
+        ? await api.importCreate(name, head.source, all.slice(0, cap), this.owner, this.review.stamp)
+        : await api.importCreate(name, head.source, all.slice(0, cap), this.owner)
     } catch (e) {
       if (epoch !== this.draftEpoch) return null
+      this.review = null
       throw e
     } finally {
       if (this.savingEpoch === epoch) this.savingEpoch = null

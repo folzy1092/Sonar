@@ -1,6 +1,18 @@
 // Импорт плейлиста по ссылке (этап 5 NEXT_PROMPT): pages/ImportPage, всплывашка в Медиатеке, ссылка в
 // поиске; ошибки Rust services/import.rs, import_link.rs, providers/apple.rs.
 export default {
+  'На другие устройства': 'To other devices',
+  'Сохранится для других устройств': 'Saved for other devices',
+  'История импорта': 'Import history',
+  'Импортов пока нет': 'No imports yet',
+  'Не удалось выполнить операцию': 'Could not complete the action',
+  'Проверить список': 'Review list',
+  'Будет добавлено треков — {n}': 'Tracks to add — {n}',
+  'Уже в плейлисте': 'Already in the playlist',
+  'Новых треков нет': 'No new tracks',
+  'Добавить в этот плейлист': 'Add to this playlist',
+  'Новые треки': 'New tracks',
+  'Вне лимита переноса': 'Over the import limit',
   'Продолжить импорт': 'Resume import',
   'Источник изменился. Проверь список перед импортом.': 'The source changed. Review the list before importing.',
   'Отменить импорт': 'Undo import',

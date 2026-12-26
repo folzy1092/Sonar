@@ -67,7 +67,8 @@ jobs:
           python -u tests/studio/search_edges.py ../evidence/search_edges
           python -u tests/studio/search.py ../evidence/search
           python -u tests/studio/import_page.py ../evidence/import
-          python -u tests/studio/compare_lists.py ../evidence/compare_lists
+          SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/compare_lists.py ../evidence/compare_lists
+          SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/smart_history.py ../evidence/smart_history
           python -u tests/studio/layout.py ../evidence/layout
           python -u tests/studio/sync.py ../evidence/sync
           python -u tests/studio/scrub.py ../evidence/scrub

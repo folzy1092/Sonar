@@ -1,5 +1,17 @@
 // Польский словарь (import): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'На другие устройства': 'Na inne urządzenia',
+  'Сохранится для других устройств': 'Zostanie zachowane dla innych urządzeń',
+  'История импорта': 'Historia importu',
+  'Импортов пока нет': 'Brak importów',
+  'Не удалось выполнить операцию': 'Nie udało się wykonać operacji',
+  'Проверить список': 'Sprawdź listę',
+  'Будет добавлено треков — {n}': 'Utwory do dodania — {n}',
+  'Уже в плейлисте': 'Już na playliście',
+  'Новых треков нет': 'Brak nowych utworów',
+  'Добавить в этот плейлист': 'Dodaj do tej playlisty',
+  'Новые треки': 'Nowe utwory',
+  'Вне лимита переноса': 'Poza limitem importu',
   'Продолжить импорт': 'Wznów import',
   'Источник изменился. Проверь список перед импортом.': 'Źródło się zmieniło. Sprawdź listę przed importem.',
   'Отменить импорт': 'Cofnij import',
