@@ -31,11 +31,14 @@ struct SonarPlaylist: Codable, Hashable, Sendable, Identifiable {
         }
     }
     var removedSlots: [RemovedSlots]?
+    /// ID вхождений из журнала или выбранной версии. Не входят в обмен плейлистом.
+    var versionKeys: [String]?
 
     enum CodingKeys: String, CodingKey {
         case id, name, tracks, hidden, owner, collaborators
         case sourceRef = "source_ref"
         case removedSlots = "removed_slots"
+        case versionKeys = "version_keys"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
     }
@@ -162,12 +165,14 @@ final class PlaylistStore {
     private(set) var artists: [FollowedArtist] = []
 
     private var imports: [String: ImportReceipt] = [:]
+    private var history: [PlaylistVersion] = []
 
     private struct Snapshot: Codable {
         var playlists: [SonarPlaylist]
         var albums: [SavedAlbum]?
         var artists: [FollowedArtist]?
         var imports: [String: ImportReceipt]?
+        var versions: [PlaylistVersion]?
     }
 
     @ObservationIgnored private let file: URL
@@ -183,6 +188,7 @@ final class PlaylistStore {
             albums = snapshot.albums ?? []
             artists = snapshot.artists ?? []
             imports = snapshot.imports ?? [:]
+            history = snapshot.versions ?? []
         } else if FileManager.default.fileExists(atPath: self.file.path) {
             // файл есть, а прочитать не вышло: пустые списки — не правда, синк не должен слать из них удаления
             degraded = true
@@ -275,6 +281,7 @@ final class PlaylistStore {
             next.remove(at: index)
         } else {
             next[index].tracks = plan.retained
+            next[index].versionKeys = PlaylistVersion.editing(plan.playlist, tracks: next[index].tracks, removing: nil, order: nil)
             next[index].removedSlots = nil
             next[index].updatedAt = now()
             next[index].sourceRef = nil
@@ -286,7 +293,7 @@ final class PlaylistStore {
 
     private func commitImport(_ next: [SonarPlaylist], _ receipts: [String: ImportReceipt],
                               canCommit: @MainActor () -> Bool) -> Bool {
-        let snapshot = Snapshot(playlists: next, albums: albums, artists: artists, imports: receipts)
+        let snapshot = Snapshot(playlists: next, albums: albums, artists: artists, imports: receipts, versions: history)
         guard !degraded, canCommit(), write(snapshot) else { return false }
         imports = receipts
         playlists = next
@@ -344,7 +351,7 @@ final class PlaylistStore {
     func restore(_ spots: [PlaylistSpot], to id: String) -> Int {
         guard !spots.isEmpty, let current = playlist(id) else { return 0 }
         let list = PlaylistMath.restoring(spots, into: current.tracks)
-        edit(id) { playlist in
+        edit(id, restoring: Set(spots.map(\.index))) { playlist in
             playlist.tracks = list
             // Отмена последнего удаления не отменяет выбор более ранних копий.
             if var steps = current.removedSlots, let last = steps.last, last.order == nil,
@@ -369,7 +376,7 @@ final class PlaylistStore {
         guard let current = playlist(id), plan.indexes.count + plan.removedCount == current.tracks.count,
               Set(plan.indexes + plan.removedIndices) == Set(current.tracks.indices) else { return }
         let list = plan.indexes.map { current.tracks[$0] }
-        guard list != current.tracks else { return }
+        guard !plan.indexes.elementsEqual(current.tracks.indices) else { return }
         let order = plan.indexes == plan.indexes.sorted() ? nil : plan.indexes
         edit(id, removing: plan.removedIndices, order: order) { $0.tracks = list }
     }
@@ -381,13 +388,13 @@ final class PlaylistStore {
 
     /// `live: false` — правка, которой нет в снимке «Поделиться» (скрытие в Медиатеке): живая ссылка не переотправляется.
     private func edit(_ id: String, live: Bool = true, removing: [Int]? = nil, order: [Int]? = nil,
-                      _ change: (inout SonarPlaylist) -> Void) {
+                      restoring: Set<Int> = [], _ change: (inout SonarPlaylist) -> Void) {
         guard let index = playlists.firstIndex(where: { $0.id == id }) else { return }
         let original = playlists[index]
         let before = original.tracks
         let previous = playlists[index].removedSlots
         change(&playlists[index])
-        if before != playlists[index].tracks, playlists[index].removedSlots == previous {
+        if before != playlists[index].tracks || order != nil, playlists[index].removedSlots == previous {
             if let indices = removing, !playlists[index].tracks.isEmpty,
                playlists[index].removedSlots != nil || Set(before.map(\.ref)).count < before.count {
                 let step = SonarPlaylist.RemovedSlots(beforeCount: before.count, indices: indices, order: order)
@@ -396,10 +403,97 @@ final class PlaylistStore {
                 playlists[index].removedSlots = nil
             }
         }
+        if before != playlists[index].tracks || order != nil {
+            playlists[index].versionKeys = PlaylistVersion.editing(original, tracks: playlists[index].tracks,
+                                                                   removing: removing, order: order, restoring: restoring)
+        }
         imports[id]?.observe(original, playlists[index])
         playlists[index].updatedAt = now()
         save()
         if live { ListShareLive.shared.edited(id) }
+    }
+
+    // MARK: - Локальные версии
+
+    func versions(of id: String) -> [PlaylistVersion] {
+        guard let list = playlist(id), let owner = ImportReceipt.currentOwner else { return [] }
+        return history.filter { $0.belongs(to: list, owner: owner) }
+    }
+
+    private func addingVersions(_ versions: [PlaylistVersion]) -> [PlaylistVersion] {
+        var out = history
+        for item in versions {
+            if let first = out.first(where: { $0.belongs(to: item.list, owner: item.owner) }),
+               item.kind == first.kind, PlaylistVersion.same(item.list, first.list) { continue }
+            out.insert(item, at: 0)
+        }
+        // Ограничение объёма применяется независимо для каждого владельца.
+        var rows: [String: Int] = [:]
+        var counts: [String: Int] = [:]
+        return out.filter { version in
+            let key = version.owner + ":" + version.list.id
+            let total = rows[version.owner, default: 0]
+            guard counts[key, default: 0] < 20,
+                  total == 0 || total + version.list.tracks.count <= 64_000 else { return false }
+            rows[version.owner] = total + max(1, version.list.tracks.count)
+            counts[key, default: 0] += 1
+            return true
+        }
+    }
+
+    func saveVersion(_ id: String, session: ListeningSession) -> Bool {
+        guard session == .current, !degraded, let list = playlist(id), list.owner == nil, !list.isCollab,
+              let owner = ImportReceipt.currentOwner else { return false }
+        let item = PlaylistVersion(list, owner: owner, kind: .manual, savedAt: now())
+        guard session == .current, playlist(id) == list else { return false }
+        return saveLocalVersions([item])
+    }
+
+    /// Эта запись не меняет очередь синка. При отказе остаются прежняя
+    /// библиотека, подтверждённая версия и все локальные правки.
+    func saveLocalVersions(_ versions: [PlaylistVersion]) -> Bool {
+        guard !versions.isEmpty else { return true }
+        guard !degraded else { return false }
+        let next = addingVersions(versions)
+        guard next != history else { return true }
+        guard write(Snapshot(playlists: playlists, albums: albums, artists: artists, imports: imports, versions: next)) else {
+            return false
+        }
+        history = next
+        return true
+    }
+
+    func restoreVersion(_ plan: PlaylistRestore) -> Bool {
+        let previous = plan.current
+        let target = plan.target.list
+        guard !degraded, !plan.exceedsLimit, plan.session == .current, let owner = ImportReceipt.currentOwner,
+              previous.owner == nil, !previous.isCollab, target.owner == nil, !target.isCollab,
+              plan.target.belongs(to: previous, owner: owner), history.contains(plan.target),
+              let index = playlists.firstIndex(where: { $0.id == previous.id }), playlists[index] == previous,
+              !PlaylistVersion.same(previous, target) else { return false }
+        let stamp = now()
+        guard plan.session == .current, playlist(previous.id) == previous else { return false }
+        var restored = previous
+        restored.name = target.name
+        restored.hidden = target.hidden
+        restored.tracks = target.tracks
+        restored.versionKeys = PlaylistVersion.keys(target)
+        restored.removedSlots = nil
+        restored.updatedAt = stamp
+        var next = playlists
+        next[index] = restored
+        var receipts = imports
+        receipts[previous.id]?.observe(previous, restored)
+        let backup = PlaylistVersion(previous, owner: owner, kind: .beforeRestore, savedAt: stamp)
+        let versions = addingVersions([backup])
+        let snapshot = Snapshot(playlists: next, albums: albums, artists: artists, imports: receipts, versions: versions)
+        guard write(snapshot) else { return false }
+        history = versions
+        imports = receipts
+        playlists = next
+        onChange?()
+        ListShareLive.shared.edited(previous.id)
+        return true
     }
 
     // MARK: - Альбомы и исполнители
@@ -446,7 +540,7 @@ final class PlaylistStore {
             CrashLog.warn("плейлисты: файл collections.json не разобран, запись пропущена, синк плейлистов отключён")
             return
         }
-        let snapshot = Snapshot(playlists: playlists, albums: albums, artists: artists, imports: imports)
+        let snapshot = Snapshot(playlists: playlists, albums: albums, artists: artists, imports: imports, versions: history)
         if write(snapshot) { onChange?() }
     }
 
@@ -469,18 +563,34 @@ final class PlaylistStore {
 
     /// Пришло с другого устройства: заменить плейлисты `upsert` целиком (новые встают по `createdAt`, новые
     /// сверху), убрать `remove`. Одна запись файла на всю пачку — 400 треков с ПК не пишутся 400 раз.
-    func applySynced(upsert: [SonarPlaylist], remove: Set<String> = []) {
-        guard !upsert.isEmpty || !remove.isEmpty else { return }
-        for id in remove { imports[id] = nil }
+    @discardableResult
+    func applySynced(upsert: [SonarPlaylist], remove: Set<String> = [], conflicts: [SonarPlaylist] = []) -> Bool {
+        guard !upsert.isEmpty || !remove.isEmpty || !conflicts.isEmpty else { return true }
+        guard !degraded else { return false }
+        let session = ListeningSession.current
+        var backups: [PlaylistVersion] = []
+        var receipts = imports
+        let owner = ImportReceipt.currentOwner
+        let stamp = now()
+        for id in remove {
+            receipts[id] = nil
+            if let owner, let current = playlist(id), current.owner == nil, !current.isCollab {
+                backups.append(.init(current, owner: owner, kind: .beforeSync, savedAt: stamp))
+            }
+        }
         var list = playlists.filter { !remove.contains($0.id) }
         for var playlist in upsert {
             playlist.removedSlots = nil
             if let index = list.firstIndex(where: { $0.id == playlist.id }) {
+                let old = list[index]
+                if let owner, old.owner == nil, !old.isCollab, !PlaylistVersion.same(old, playlist) {
+                    backups.append(.init(old, owner: owner, kind: .beforeSync, savedAt: stamp))
+                }
                 if playlist.isCollab || playlist.owner != nil || playlist.sourceRef != list[index].sourceRef ||
                     playlist.createdAt != list[index].createdAt {
-                    imports[playlist.id] = nil
+                    receipts[playlist.id] = nil
                 } else {
-                    imports[playlist.id]?.observe(list[index], playlist)
+                    receipts[playlist.id]?.observe(list[index], playlist)
                 }
                 list[index] = playlist
             } else {
@@ -488,17 +598,32 @@ final class PlaylistStore {
                 list.insert(playlist, at: at)
             }
         }
-        guard list != playlists else {
-            ListShareLive.shared.flushPending()
-            return
+        for remote in conflicts {
+            guard let owner, let current = playlist(remote.id), current.owner == nil, !current.isCollab,
+                  remote.owner == nil, !remote.isCollab, remote.createdAt == current.createdAt,
+                  !PlaylistVersion.same(current, remote) else { continue }
+            backups.append(.init(remote, owner: owner, kind: .conflict, savedAt: stamp))
         }
-        playlists = list
-        save()
+        let versions = addingVersions(backups)
+        guard session == .current else { return false }
+        guard list != playlists || versions != history || receipts != imports else {
+            ListShareLive.shared.flushPending()
+            return true
+        }
+        let snapshot = Snapshot(playlists: list, albums: albums, artists: artists, imports: receipts, versions: versions)
+        guard write(snapshot) else { return false }
+        history = versions
+        imports = receipts
+        if list != playlists {
+            playlists = list
+            onChange?()
+        }
         // правка с другого устройства обновляет живую ссылку (для нерасшаренных `edited` ничего не делает);
         // синк пришёл — значит, сеть вернулась: пропущенное раньше уходит
         for id in remove { ListShareLive.shared.forget(id) }
         for playlist in upsert { ListShareLive.shared.edited(playlist.id) }
         ListShareLive.shared.flushPending()
+        return true
     }
 
     /// Пришло с другого устройства (`like` с `kind` album / artist): вставить или обновить, убрать по ключу.

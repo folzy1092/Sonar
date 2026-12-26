@@ -57,6 +57,7 @@ struct PlaylistScreen: View {
     @State private var confirmClearDownloads = false
     @State private var renaming = false
     @State private var nameDraft = ""
+    @State private var versions: PlaylistVersionsSheet.Request?
     @State private var confirmDelete = false
     private struct RecoAction: Equatable {
         let origin: String
@@ -358,6 +359,13 @@ struct PlaylistScreen: View {
             .presentationDragIndicator(.visible)
             .presentationCornerRadius(30)
             .presentationBackground(Theme.background)
+        }
+        .sheet(item: $versions) { request in
+            PlaylistVersionsSheet(request: request)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(30)
+                .presentationBackground(Theme.background)
         }
         .sheet(isPresented: $addAllToPlaylist) {
             let scope = loadedRemoteScope
@@ -1071,6 +1079,13 @@ struct PlaylistScreen: View {
             rows.append(.init(icon: .listCheck, title: t("Добавить в плейлист"), subtitle: t("Все треки списка")) {
                 if case .service = source, remoteScope?.isCurrent() != true { return }
                 addAllToPlaylist = true
+            })
+        }
+        if case let .sonar(id) = source, let own, own.owner == nil, !own.isCollab {
+            let session = ListeningSession.current
+            rows.append(.init(icon: .history, title: t("Версии плейлиста"), subtitle: t("Сохранить версию")) {
+                guard session == .current else { return }
+                versions = .init(id: id, session: session)
             })
         }
         // У проверки сета должны остаться исходные места даже без сети.

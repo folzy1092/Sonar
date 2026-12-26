@@ -92,6 +92,18 @@ final class PlaylistSyncAdapter: SyncAdapter {
     /// Файл плейлистов не разобрался — пустой список не правда, снимок не снимаем.
     var canScan: Bool { !store.degraded }
     private var dirty: Set<String> = []
+    private var competing: [SyncKey: JSONValue] = [:]
+    private var conflictIDs: Set<String> = []
+    private(set) var failedApply = false
+
+    func conflicting(_ change: SyncChange, journal: SyncJournal) {
+        let key = SyncKey(change.type, change.key)
+        let id = change.type == "playlist" ? change.key :
+            (change.value["playlist_id"].string ?? journal.value(key)?["playlist_id"].string)
+        guard let id, store.playlist(id) != nil else { return }
+        conflictIDs.insert(id)
+        competing[key] = change.value
+    }
     /// Карточки треков в формате синка: снимок снимается на каждую правку, а кодировать 400 треков каждый раз дорого.
     private var cards: [Track: JSONValue] = [:]
 
@@ -122,6 +134,14 @@ final class PlaylistSyncAdapter: SyncAdapter {
             repeated = key.hasPrefix(prefix) && !number.isEmpty && number.first != 48
                 && !(number.count == 1 && number.first == 49) && number.allSatisfy { (48...57).contains($0) }
         }
+    }
+
+    /// До первого обмена пользователь мог поменять местами две одинаковые
+    /// карточки или удалить любую из них. Сохраняем присвоенные редактором ID.
+    private static func newOrRemoved(_ key: String, track: Track, list: String, journal: SyncJournal) -> Bool {
+        if let value = journal.value("playlist_item", key) { return value.isNull }
+        let item = Item(key: key, value: .null, foreign: false, ref: track.ref, playlist: list)
+        return item.original || item.repeated
     }
 
     /// Произвольные дубли с ПК по-прежнему не присваиваем. У намеренных повторов
@@ -175,6 +195,13 @@ final class PlaylistSyncAdapter: SyncAdapter {
 
     private func previous(_ playlist: SonarPlaylist, in known: [Item]) -> [Item?] {
         let tracks = playlist.tracks
+        if let keys = playlist.versionKeys, keys.count == tracks.count, Set(keys).count == keys.count {
+            let byID = Dictionary(uniqueKeysWithValues: known.map { ($0.key, $0) })
+            return tracks.indices.map { i in
+                guard let item = byID[keys[i]], item.ref == tracks[i].ref else { return nil }
+                return item
+            }
+        }
         // Удаление из A, Б, A первого A должно оставить Б и вторую A. У соседних
         // повторов могут различаться подписи, поэтому сравниваем ещё и карточки.
         if tracks.count <= known.count && !known.contains(where: { $0.foreign }) {
@@ -235,6 +262,10 @@ final class PlaylistSyncAdapter: SyncAdapter {
                 var number = nextNumber[track.ref] ?? 1
                 if let prev {
                     id = prev.key
+                } else if let keys = playlist.versionKeys, keys.count == playlist.tracks.count,
+                          Self.newOrRemoved(keys[index], track: track, list: playlist.id, journal: journal) {
+                    // При восстановлении копии оживляем именно её прежний ключ.
+                    id = keys[index]
                 } else {
                     let base = PlaylistOrder.itemId(playlist: playlist.id, ref: track.ref)
                     if number == 1 {
@@ -285,13 +316,35 @@ final class PlaylistSyncAdapter: SyncAdapter {
     }
 
     func finishApply(journal: SyncJournal) -> Set<SyncKey> {
-        guard !dirty.isEmpty else { return [] }
-        defer { dirty = [] }
+        failedApply = false
+        guard !dirty.isEmpty || !competing.isEmpty else { return [] }
+        defer {
+            dirty.removeAll()
+            competing.removeAll()
+            conflictIDs.removeAll()
+        }
+        var conflicts: [SonarPlaylist] = []
+        if !competing.isEmpty {
+            var other = journal
+            for (key, value) in competing { other.store(key, value: value, foreign: false, now: now()) }
+            conflicts = materialize(conflictIDs, journal: other).upsert
+        }
+        let changes = materialize(dirty, journal: journal)
+        guard store.applySynced(upsert: changes.upsert, remove: changes.remove, conflicts: conflicts) else {
+            failedApply = true
+            return []
+        }
+        return changes.adopted
+    }
+
+    private func materialize(_ ids: Set<String>, journal: SyncJournal)
+        -> (upsert: [SonarPlaylist], remove: Set<String>, adopted: Set<SyncKey>) {
+        guard !ids.isEmpty else { return ([], [], []) }
         let items = Self.items(journal)
         var upsert: [SonarPlaylist] = []
         var remove: Set<String> = []
         var adopted: Set<SyncKey> = []
-        for id in dirty.sorted() {
+        for id in ids.sorted() {
             let key = SyncKey("playlist", id)
             guard let value = journal.value(key) else {
                 // элементы есть, а самого плейлиста ещё нет — ждём его, элементы остаются «чужими»
@@ -305,6 +358,7 @@ final class PlaylistSyncAdapter: SyncAdapter {
             let existing = store.playlist(id)
             let known = Dictionary((existing?.tracks ?? []).map { ($0.ref, $0) }, uniquingKeysWith: { a, _ in a })
             var tracks: [Track] = []
+            var itemKeys: [String] = []
             var cards: [String: Track] = [:]
             let usable = (items[id] ?? []).filter { item in
                 if let card = item.value["track"].decode(Track.self), card.ref == item.ref {
@@ -317,6 +371,7 @@ final class PlaylistSyncAdapter: SyncAdapter {
             for item in Self.visible(usable) {
                 guard let track = cards[item.key] else { continue }
                 tracks.append(track)
+                itemKeys.append(item.key)
                 adopted.insert(SyncKey("playlist_item", item.key))
             }
             let stamp = Int(now())
@@ -329,13 +384,13 @@ final class PlaylistSyncAdapter: SyncAdapter {
                 createdAt: value["created_at"].int ?? existing?.createdAt ?? stamp,
                 updatedAt: value["updated_at"].int ?? existing?.updatedAt ?? stamp,
                 owner: value["owner"]["username"].string,
-                collaborators: value["collaborators"].array?.compactMap { $0["username"].string }))
+                collaborators: value["collaborators"].array?.compactMap { $0["username"].string },
+                versionKeys: itemKeys))
         }
         // удалённые элементы — тоже приняты (их уже нет в пересобранном списке)
         for (key, row) in journal.rows where key.type == "playlist_item" && row.value.isNull && row.foreign {
             adopted.insert(key)
         }
-        store.applySynced(upsert: upsert, remove: remove)
-        return adopted
+        return (upsert, remove, adopted)
     }
 }
