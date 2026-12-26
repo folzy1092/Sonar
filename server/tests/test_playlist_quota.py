@@ -468,3 +468,23 @@ def test_separate_deletes_share_only_their_playlist_ceiling(
         assert "new" in ids and f"p-{order[1]}" not in ids
     else:
         assert ids == tuple(f"p-{i}" for i in range(1, count + 1))
+
+
+@pytest.mark.parametrize("count", [501, 2000])
+def test_expiry_between_delete_and_undo(library, tmp_path, monkeypatch, count):
+    seed(library, count)
+    pc, phone = device(library, tmp_path, "pc"), device(library, tmp_path, "phone")
+    clock = 1_900_000_000_000
+    monkeypatch.setattr(subs, "now_ms", lambda: clock)
+    monkeypatch.setattr(playlist_quota, "ENABLED", True)
+    subs.grant(library, "u", "ping", 1, now=clock)
+    initial = playlist_quota.access(library, "u", "p")
+    assert initial.limit == 2000
+    assert push(pc, dict(item("p-499", 499), value=None, op_id="delete"))["applied"] == ["delete"]
+    clock += subs.DAY_MS
+    assert push(phone, item("extra", 0))["rejected"][0]["limit"] == 500
+    assert push(phone, item("p-499", 499, op_id="undo"))["applied"] == ["undo"]
+    restored = playlist_quota.access(library, "u", "p")
+    assert restored.ordered_ids == initial.ordered_ids
+    assert restored.playable_ids == initial.ordered_ids[:500]
+    assert restored.remaining == 0

@@ -230,7 +230,8 @@ def partition(
         # списка и для последующих удалений на границе 500 и ниже.
         scope = _scope(pid)
         size = max(counts[pid], ceilings.get(scope, 0))
-        if size > limit:
+        # Между удалением и отменой может закончиться Deep.
+        if size > FREE_CAPACITY:
             raw = con.execute("SELECT value_json FROM sync_rows WHERE user_id=? AND type='playlist_item' AND key=?",
                               (user_id, key)).fetchone()[0]
             if digest := _fingerprint(json.loads(raw)):
