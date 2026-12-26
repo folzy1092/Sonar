@@ -128,6 +128,21 @@ class PlaylistStoreTest {
     // region PlaylistStore
 
     @Test
+    fun setCopyKeepsEachOccurrenceAndReusesPlaylistChecks() {
+        val store = store()
+        val list = listOf(track(1), track(2), track(1).copy(title = "Повтор"))
+        assertNull(store.createSetCopy("   ", list))
+        val id = assertNotNull(store.createSetCopy("  Сет  ", list))
+        val saved = assertNotNull(store().playlist(id))
+        assertEquals("Сет", saved.name)
+        assertEquals(list, saved.tracks)
+        assertNull(saved.sourceRef)
+        store.roomFor = { count -> count < 1 }
+        assertNull(store.createSetCopy("Ещё", list))
+        assertEquals(1, store.playlists.value.size)
+    }
+
+    @Test
     fun createAddRemoveAndPersist() {
         val store = store()
         val id = assertNotNull(store.create("  Дорога  ", listOf(track(1), track(1), track(2))))

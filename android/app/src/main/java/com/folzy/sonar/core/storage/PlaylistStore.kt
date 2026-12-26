@@ -236,14 +236,21 @@ class PlaylistStore(
     /** Есть ли место ещё под один свой плейлист (Sonar Deep, `FreeTestMode.roomForPlaylist`); тесты — всегда. */
     @Volatile var roomFor: (count: Int) -> Boolean = { true }
 
+    /** Копия предпросмотра сохраняет места всех вхождений, в том числе закреплённых повторов. */
+    internal fun createSetCopy(name: String, tracks: List<Track>): String? =
+        createPlaylist(name, tracks, sourceRef = null, keepOccurrences = true)
+
     /** Новый плейлист; пустое название или нет места (предел без Sonar Deep) — null. Возвращает id. */
-    fun create(name: String, tracks: List<Track> = emptyList(), sourceRef: String? = null): String? {
+    fun create(name: String, tracks: List<Track> = emptyList(), sourceRef: String? = null): String? =
+        createPlaylist(name, tracks, sourceRef, keepOccurrences = false)
+
+    private fun createPlaylist(name: String, tracks: List<Track>, sourceRef: String?, keepOccurrences: Boolean): String? {
         val clean = PlaylistMath.cleanName(name) ?: return null
         if (!roomFor(playlistsFlow.value.size)) return null
         val id = "pl_" + UUID.randomUUID().toString().replace("-", "").take(ID_LENGTH).lowercase()
         synchronized(lock) {
             val stamp = now()
-            val list = PlaylistMath.add(tracks, emptyList(), atStart = false).list
+            val list = if (keepOccurrences) tracks.toList() else PlaylistMath.add(tracks, emptyList(), atStart = false).list
             val created = SonarPlaylist(id, clean, list, hidden = false, sourceRef = sourceRef, createdAt = stamp, updatedAt = stamp)
             playlistsFlow.value = listOf(created) + playlistsFlow.value
             save()

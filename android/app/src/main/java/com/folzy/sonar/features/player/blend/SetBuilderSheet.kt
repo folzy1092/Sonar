@@ -179,7 +179,7 @@ private fun SetBuilderContent(onDismiss: () -> Unit) {
                         store.take()?.let { set ->
                             val playlists = SonarApp.playlists
                             val name = PlaylistCopy.copyName(set.name, playlists.playlists.value.map { it.name }, copyWord)
-                            if (playlists.create(name, set.tracks) != null) Toast.makeText(context, savedText, Toast.LENGTH_SHORT).show()
+                            if (playlists.createSetCopy(name, set.tracks) != null) Toast.makeText(context, savedText, Toast.LENGTH_SHORT).show()
                         }
                         onDismiss()
                     },
