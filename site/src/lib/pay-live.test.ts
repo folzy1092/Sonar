@@ -1,12 +1,16 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
 import { PAYMENTS_OFF, POLL_TRIES, orderBody, orderFromQuery, pickUsername, pollOrder, readOrder, readPayments } from './pay-live'
 
+const order = 'p_abcdefghijklmnopqrstuv'
+const now = Date.UTC(2026, 11, 25)
+const receipt = { id: order, status: 'paid', username: 'bob', deep_until: now + 1 }
+
 describe('pollOrder', () => {
   afterEach(() => vi.useRealTimers())
 
   test('keeps waiting after a network failure and returns a later payment', async () => {
     vi.useFakeTimers()
-    const paid = readOrder({ status: 'paid', username: 'bob' })
+    const paid = readOrder(receipt, order, now)
     const read = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(paid)
     const result = pollOrder(read)
     await vi.runAllTimersAsync()
@@ -16,7 +20,7 @@ describe('pollOrder', () => {
 
   test('returns the last pending result even when the final request fails', async () => {
     vi.useFakeTimers()
-    const pending = readOrder({ status: 'pending' })
+    const pending = readOrder({ id: order, status: 'pending' }, order)
     let calls = 0
     const read = async () => {
       if (++calls === POLL_TRIES) throw new Error('offline')
@@ -78,16 +82,28 @@ describe('pay-live', () => {
     expect(live).toEqual({ enabled: true, methods: [{ id: 2, key: 'sbp' }, { id: 7, key: 'crypto' }] })
   })
 
-  test('статус заказа сводится к трём состояниям', () => {
-    expect(readOrder({ status: 'paid', username: 'bob', deep_until: 5 })).toEqual({ state: 'paid', username: 'bob', until: 5 })
-    expect(readOrder({ status: 'canceled' })?.state).toBe('failed')
-    expect(readOrder({ status: 'pending' })?.state).toBe('pending')
-    expect(readOrder({ status: 'disputed' })?.state).toBe('paid')
-    expect(readOrder({ status: 'refunded' })?.state).toBe('returned')
-    expect(readOrder({ status: 'chargeback' })?.state).toBe('returned')
-    expect(readOrder({ status: 'mismatch' })?.state).toBe('support')
-    expect(readOrder({ status: 'weird' })?.state).toBe('pending')
-    expect(readOrder({})).toBeNull()
+  test('результат относится только к заказу из ссылки', () => {
+    expect(readOrder(receipt, order, now)).toEqual({ state: 'paid', username: 'bob', until: now + 1 })
+    for (const id of [undefined, 'p_anotherorder12345']) {
+      expect(readOrder({ ...receipt, id }, order, now)).toEqual({ state: 'unknown' })
+    }
+  })
+
+  test('квитанция без действующего срока и получателя не подтверждает активный Deep', () => {
+    for (const deep_until of [null, undefined, now, now - 1, Infinity, 9e15, String(now + 1)]) {
+      expect(readOrder({ ...receipt, deep_until }, order, now)).toEqual({ state: 'receipt' })
+    }
+    expect(readOrder({ ...receipt, username: null }, order, now)).toEqual({ state: 'receipt' })
+  })
+
+  test('спор, возврат и ошибки не подтверждают право на Deep даже с датой', () => {
+    for (const [status, state] of Object.entries({
+      created: 'pending', pending: 'pending', canceled: 'failed', failed: 'failed', disputed: 'disputed',
+      refunded: 'returned', chargeback: 'returned', mismatch: 'support', weird: 'pending', constructor: 'pending',
+    })) {
+      expect(readOrder({ ...receipt, status }, order, now)).toEqual({ state })
+    }
+    expect(readOrder({}, order)).toBeNull()
   })
 
   test('номер заказа — только похожий на серверный', () => {
