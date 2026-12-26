@@ -45,6 +45,21 @@ class StudioSetTest(unittest.TestCase):
                 self.assertEqual(entry['bytes'], (downloads / entry['file']).stat().st_size)
                 self.assertTrue((downloads / 'covers' / entry['cover']).is_file())
 
+    def test_pins_duplicate_is_limited_to_the_playlist(self):
+        def emit(args, **kwargs):
+            Path(args[-1]).write_bytes(b'signal')
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(studio_set.subprocess, 'run', side_effect=emit):
+            root = Path(temp)
+            studio_set.make_set(root, pins=True)
+            playlist = json.loads((root / 'files/collections.json').read_text())['playlists'][0]['tracks']
+            likes = json.loads(ElementTree.parse(root / 'shared_prefs/likes.xml').findtext('string'))
+            downloads = json.loads((root / 'files/Downloads/downloads.json').read_text())
+            tracks = [d['track'] for d in downloads]
+            self.assertEqual(48, len({t['ref'] for t in tracks}))
+            self.assertEqual(tracks, [like['track'] for like in likes])
+            self.assertEqual(tracks[:5] + tracks[:1] + tracks[6:], playlist)
+
     def test_custom_install_names_the_playlist_and_checks_empty_twice(self):
         def prepare(root):
             for directory in ['files', 'shared_prefs']:
@@ -100,3 +115,34 @@ class StudioSetTest(unittest.TestCase):
                 file.write_text(document.replace(item, 'x', 1), encoding='utf-8')
                 with self.assertRaises(ValueError, msg=item):
                     studio_set.check_view(file, case)
+
+    def test_checked_state_and_position_distinguish_identical_titles(self):
+        def button(label, checked):
+            return (f'<node package="com.folzy.sonar" class="android.widget.Button" '
+                    f'content-desc="{label}" checked="{checked}"/>')
+
+        xml = ('<hierarchy>' + button('Открепить «Первый снег» с места 1', 'true') +
+               button('Закрепить «Первый снег» на месте 2', 'false') + '</hierarchy>')
+        with tempfile.TemporaryDirectory() as temp:
+            file = Path(temp) / 'pins.xml'
+            file.write_text(xml)
+            studio_set.check_slots(file, [1, 1], {1})
+            for old, new in (('места 1', 'места 2'), ('true', 'false'), ('Первый снег', 'Залив'),
+                             ('com.folzy.sonar', 'other')):
+                file.write_text(xml.replace(old, new, 1))
+                with self.assertRaises(ValueError):
+                    studio_set.check_slots(file, [1, 1], {1})
+
+    def test_saved_copy_cannot_collapse_repeats_or_change_original(self):
+        def row(order):
+            return {'tracks': [{'ref': f'sc:set{i}'} for i in order]}
+
+        with tempfile.TemporaryDirectory() as temp:
+            file = Path(temp) / 'saved.json'
+            original, copy = [1, 2, 1], [1, 1, 2]
+            file.write_text(json.dumps({'playlists': [row(copy), row(original)]}))
+            studio_set.check_copy(file, original, copy)
+            for playlists in ([row(copy)], [row([1, 2]), row(original)], [row(copy), row(copy)]):
+                file.write_text(json.dumps({'playlists': playlists}))
+                with self.assertRaises(ValueError):
+                    studio_set.check_copy(file, original, copy)

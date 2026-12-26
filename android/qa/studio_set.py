@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""G01, K06. Отдельный сценарий SonarStudio с общей тестовой картой сета, без сети и учётной записи."""
+"""G01, G03, K06. Отдельный сценарий SonarStudio с общей тестовой картой сета, без сети и учётной записи."""
 import argparse
 import html
 import json
@@ -30,7 +30,7 @@ def profile(ref):
                     ('intro', 'body', 'build', 'drop', 'body', 'outro'))])
 
 
-def make_set(root):
+def make_set(root, *, pins=False):
     downloads = root / 'files/Downloads'
     maps = root / 'files/blend/analysis'
     prefs = root / 'shared_prefs'
@@ -61,7 +61,11 @@ def make_set(root):
         write_json(maps / (ref.replace(':', '_3a') + '.json'), profile(ref))
     write_json(downloads / 'downloads.json', entries)
     tracks = [row['track'] for row in entries]
-    playlist = dict(id='studio-set', name=PLAYLIST, tracks=tracks, created_at=STAMP, updated_at=STAMP)
+    order = tracks.copy()
+    if pins:
+        # Только свой плейлист содержит повтор. У Любимых и файлов остаются уникальные ref.
+        order[5] = order[0]
+    playlist = dict(id='studio-set', name=PLAYLIST, tracks=order, created_at=STAMP, updated_at=STAMP)
     write_json(root / 'files/collections.json', dict(playlists=[playlist]))
     likes = [dict(track=t, at=STAMP-i) for i, t in enumerate(tracks)]
     (prefs / 'likes.xml').write_text('<map><string name="tracks">' + html.escape(json.dumps(likes, ensure_ascii=False)) +
@@ -108,6 +112,52 @@ def check_view(file, case):
     return summary
 
 
+def check_slots(file, order, pins):
+    # Сверяются подписи и состояние настоящих кнопок TalkBack. Заголовки и имена артистов могут совпадать.
+    actual = [(n.get('content-desc'), n.get('checked')) for n in app_nodes(file)
+              if n.get('class') == 'android.widget.Button'
+              and n.get('content-desc', '').startswith(('Закрепить «', 'Открепить «'))]
+    expected = []
+    for position, number in enumerate(order, 1):
+        title = TITLES[number - 1]
+        if position in pins:
+            expected.append((f'Открепить «{title}» с места {position}', 'true'))
+        else:
+            expected.append((f'Закрепить «{title}» на месте {position}', 'false'))
+    if actual[:len(order)] != expected:
+        raise ValueError(f'{file.name}: неверное место, название или состояние закрепления')
+
+
+def check_copy(file, original, copy):
+    lists = json.loads(file.read_text(encoding='utf-8'))['playlists']
+    if len(lists) != 2:
+        raise ValueError(f'{file.name}: ожидались исходный список и его копия')
+    for row, order in zip(lists, (copy, original)):
+        if [t['ref'] for t in row['tracks']] != [f'sc:set{i}' for i in order]:
+            raise ValueError(f'{file.name}: потеряно вхождение или изменён порядок')
+
+
+def check_pins(folder):
+    original = [1, 2, 3, 4, 5, 1, *range(7, 49)]
+    copy = [1, 3, 2, 4, 1, 5, *range(7, 17)]
+    check_slots(folder / 'before.xml', original[:7], set())
+    check_slots(folder / 'after.xml', copy[:7], {1, 4, 7})
+    check_slots(folder / 'retained.xml', copy[:9], {1, 4, 7, 9})
+    rollback = folder / 'rollback.xml'
+    case = next(c for c in json.loads(CASES.read_text(encoding='utf-8'))['cases'] if c['minutes'] == 45)
+    check_view(rollback, case)
+    lines = {n.get('text') for n in app_nodes(rollback)}
+    if not {'Закреплено 4', 'Закреплённые места не помещаются. Оставили прежний порядок.'} <= lines:
+        raise ValueError('Нет пояснения или неверное число закреплений при возврате к 45 минутам')
+    for name in ('saved', 'restart'):
+        check_copy(folder / f'{name}.json', original, copy)
+    # В начале очереди видны текущая запись и как минимум шесть следующих.
+    labels = [n.get('text') for n in app_nodes(folder / 'queue.xml') if n.get('text')]
+    titles = [labels[i - 2] for i, line in enumerate(labels) if i >= 2 and line == '3:00']
+    if 'Сейчас играет' not in labels or 'Далее' not in labels or titles[:7] != [TITLES[i - 1] for i in copy[:7]]:
+        raise ValueError('Не совпадает начало очереди с двумя вхождениями одной записи')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     action = parser.add_mutually_exclusive_group(required=True)
@@ -115,9 +165,16 @@ if __name__ == '__main__':
     action.add_argument('--dry-run', action='store_true', help='Создать и проверить профиль без ADB')
     action.add_argument('--verify', type=Path, metavar='DIR', help='Проверить сохранённые деревья 20.xml, 45.xml, 90.xml')
     action.add_argument('--verify-search', type=Path, metavar='DIR', help='Проверить пять деревьев выдачи поиска')
+    action.add_argument('--verify-pins', type=Path, metavar='DIR', help='Проверить копию с дублями, откат и очередь')
+    parser.add_argument('--pins', action='store_true', help='G03, повтор первого трека на шестом месте в плейлисте')
     args = parser.parse_args()
+    if args.pins and not (args.install or args.dry_run):
+        parser.error('--pins только с --install или --dry-run')
     if args.install:
-        install(args.install, prepare=make_set)
+        install(args.install, prepare=lambda root: make_set(root, pins=args.pins))
+    elif args.verify_pins:
+        check_pins(args.verify_pins)
+        print('Закрепления 1, 4, 7 и 9, возврат к 45 минутам, копия 16/16, исходник 48/48, начало очереди')
     elif args.verify_search:
         for query in QUERIES:
             print(query, check_search(args.verify_search / (query + '.xml'), query))
@@ -127,7 +184,7 @@ if __name__ == '__main__':
     else:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            make_set(root)
+            make_set(root, pins=args.pins)
             seconds = subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries', 'format=duration',
                                                '-of', 'csv=p=0', str(root / 'files/Downloads/sc_set1.m4a')])
             if abs(float(seconds) - 180) > .05 or len(list((root / 'files/blend/analysis').glob('*.json'))) != 48:
