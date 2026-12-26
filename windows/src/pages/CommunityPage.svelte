@@ -1,4 +1,5 @@
 <script lang="ts">
+  import RoomSelectionView from '../lib/rooms/RoomSelectionView.svelte'
   import { shownSonarFailure } from '../lib/sonar-route.svelte'
   // «Сообщество» (глобус, COMMUNITY Э3): кто из друзей играет сейчас, чаты, таблица «Слушатели» (сколько часов музыки за
   // неделю / месяц / всё время — среди друзей или во всём Sonar, своя строка всегда внизу), чарты Sonar и популярные
@@ -101,6 +102,11 @@
     <EmptyState icon="wifiOff" title={t('Сообщество')} text={account.connectionIssue} />
     <button class="link more" disabled={account.pinging} onclick={() => account.ping(true)}>{t('Повторить')}</button>
   {:else}
+    <RoomSelectionView>
+      {#snippet action(save, busy, label)}
+        <button class="link press" disabled={busy} onclick={save}>{label}</button>
+      {/snippet}
+    </RoomSelectionView>
     <div class="grid">
       <div class="side">
         <section class="panel">

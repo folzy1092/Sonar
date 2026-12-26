@@ -1,4 +1,5 @@
 <script lang="ts">
+  import RoomSelectionView from '../lib/rooms/RoomSelectionView.svelte'
   import { shownSonarFailure } from '../lib/sonar-route.svelte'
   import { tick, untrack } from 'svelte'
   // «Сообщество» — комнаты совместного прослушивания и личные сообщения (docs/ROOMS.md, docs/DM.md).
@@ -158,6 +159,11 @@
     </div>
   </div>
 
+  <RoomSelectionView>
+    {#snippet action(save, busy, label)}
+      <button class="primary press" disabled={busy} onclick={save}>{label}</button>
+    {/snippet}
+  </RoomSelectionView>
   {#if !roomLive.usable}
     <EmptyState
       icon="group"

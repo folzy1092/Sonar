@@ -12,7 +12,8 @@ const h = vi.hoisted(() => ({
   resyncNow: vi.fn(),
   /** Карточки треков, которые «знает» кэш (ref → длительность). */
   cards: {} as Record<string, number>,
-  session: { signedIn: true, sessionGeneration: 0, user: { username: 'me' } },
+  scope: { loaded: true, stamp: 'scope-a', visibility: 'friends', private: false },
+  session: { signedIn: true, checked: true, reachable: true, sessionGeneration: 0, user: { username: 'me' } },
   offline: { on: false },
 }))
 
@@ -25,12 +26,16 @@ vi.mock('@tauri-apps/api/event', () => ({
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...a: unknown[]) => h.invoke(...a) }))
 vi.mock('../tauri', () => ({ isTauri: true }))
 vi.mock('../account.svelte', () => ({ account: h.session }))
+vi.mock('../settings.svelte', () => ({ settings: {
+  get loaded() { return h.scope.loaded }, loadFailed: false, get: () => h.scope.visibility, verifiedProfileStamp: () => h.scope.stamp,
+} }))
+vi.mock('../private-session.svelte', () => ({ privateSession: { get active() { return h.scope.private } } }))
 vi.mock('../offline.svelte', () => ({ offline: h.offline }))
 vi.mock('../toast.svelte', () => ({ toast: { show: (...a: unknown[]) => h.toast(...a) } }))
 vi.mock('../i18n.svelte', () => ({ t: (s: string, p?: Record<string, string>) => (p ? s.replace(/\{(\w+)\}/g, (_, k) => p[k]) : s) }))
 vi.mock('../api', () => ({
   api: {
-    cachedTracks: async (refs: string[]) => refs.filter((r) => r in h.cards).map((ref) => ({ ref, title: ref, artist: 'a', duration_ms: h.cards[ref] })),
+    cachedTracks: async (refs: string[]) => refs.filter((r) => r in h.cards).map((ref) => ({ ref, title: ref, artist: 'a', duration_ms: Math.abs(h.cards[ref]), available: h.cards[ref] > 0 })),
     fillTracks: async () => ({ tracks: [], failed: [] }),
   },
 }))
@@ -46,6 +51,7 @@ vi.mock('./room-playback.svelte', () => ({
 
 import { failText, JOIN_TTL_MS, POLL_MS, PREDICT_TTL_MS, roomCapacity, roomErrorText, roomLive } from './room-live.svelte'
 import type { Room } from './room-core'
+import { roomSelection } from './room-selection.svelte'
 import { prepareSeed } from './room-seed'
 
 const room = (over: Partial<Room> = {}): Room => ({
@@ -80,6 +86,8 @@ beforeEach(async () => {
   h.toast.mockReset()
   h.go.mockReset()
   h.finishRoom.mockReset()
+  h.scope = { loaded: true, stamp: 'scope-a', visibility: 'friends', private: false }
+  h.session.checked = h.session.reachable = true
   h.intent = 0
   h.follow.mockReset()
   h.stop.mockReset()
@@ -1192,4 +1200,63 @@ it('Q07 двойной клик по приглашению не обновля�
   await roomLive.accept('r1')
   live({ type: 'room.state', room: room() })
   expect(h.follow).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'r1' }), 7)
+})
+
+describe('Q08 подборка из общей очереди', () => {
+  const start = () => room({
+    host: 'mira', leader: 'mira', members: [...room().members, { username: 'mira', display_name: null, avatar_url: null }],
+    queue: ['sc:1', 'sc:2', 'sc:1', 'sc:3', 'local:personal'].map((ref, i) => ({ ref, added_by: 'mira', entry_id: 'r' + i })),
+  })
+  async function enter() {
+    h.cards = { 'sc:1': 100, 'sc:2': -10, 'sc:3': 200, 'local:personal': 100, 'sc:4': 20 }
+    await roomLive.accept('r1')
+    live({ type: 'room.state', room: start() })
+    await vi.waitFor(() => expect(roomLive.tracks.has('sc:1')).toBe(true))
+  }
+  function left() {
+    const { members, queue } = start()
+    live({ type: 'room.state', room: { ...start(), rev: 2, members: members.slice(1),
+      queue: [...queue.slice(0, 3), { ref: 'sc:4', entry_id: 'r6', added_by: 'mira' }] } })
+  }
+
+  it('только после подтверждённого выхода, без чужих имён, удалённых строк и новых добавлений', async () => {
+    await enter()
+    roomLive.op({ type: 'leave' })
+    expect(roomSelection.current).toBeNull()
+    left()
+    expect(roomSelection.current?.tracks.map(t => t.ref)).toEqual(['sc:1'])
+    expect(JSON.stringify(roomSelection.current)).not.toContain('mira')
+    expect(JSON.stringify(roomSelection.current)).not.toContain('scope-a')
+    await roomLive.accept('next')
+    expect(roomSelection.current).toBeNull()
+    left()
+    expect(roomSelection.current).toBeNull()
+  })
+
+  it('закрытие хостом при действующем участии оставляет только доступные треки', async () => {
+    await enter()
+    live({ type: 'room.state', room: { ...start(), rev: 2, closed: true } })
+    expect(roomSelection.current?.tracks.map(t => t.ref)).toEqual(['sc:1', 'sc:3'])
+    h.session.sessionGeneration += 2
+    expect(roomSelection.current).toBeNull()
+  })
+
+  it('исключение без явного выхода не открывает подборку', async () => {
+    await enter()
+    left()
+    expect(roomSelection.current).toBeNull()
+  })
+
+  it.each(['private', 'hidden', 'unknown', 'offline', 'expired', 'revoked', 'unverified'])('при ограничении %s подборки нет', async issue => {
+    await enter()
+    if (issue === 'private') h.scope.private = true
+    if (issue === 'hidden') h.scope.visibility = 'nobody'
+    if (issue === 'unknown') h.scope.visibility = 'unknown'
+    if (issue === 'expired') h.scope.stamp = 'scope-b'
+    if (issue === 'unverified') h.scope.loaded = false
+    if (issue === 'offline') { h.offline.on = true; roomLive.syncUsable() }
+    if (issue === 'revoked') live({ type: 'room.error', code: 'not_member', room: 'r1' })
+    live({ type: 'room.state', room: { ...start(), rev: 2, closed: true } })
+    expect(roomSelection.current).toBeNull()
+  })
 })

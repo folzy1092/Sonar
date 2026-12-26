@@ -1,5 +1,9 @@
 // Испанский словарь (rooms).
 export default {
+  'Треки из комнаты': 'Canciones de la sala',
+  'Сохранить подборку': 'Guardar selección',
+  'Доступные тебе треки из общей очереди. Подборку можно сохранить в новый плейлист.': 'Canciones de la cola compartida que puedes escuchar. Guárdalas en una lista nueva.',
+  'Состав изменился. Проверь список перед сохранением.': 'La selección ha cambiado. Revisa la lista antes de guardarla.',
   'Готов слушать': 'Puedo escuchar',
   'Не могу слушать': 'No puedo escuchar',
   'Твой ответ видят участники. Если кто-то не может слушать, остальные продолжают.': 'Los demás ven tu respuesta. Si alguien no puede escuchar, la música sigue para el resto.',

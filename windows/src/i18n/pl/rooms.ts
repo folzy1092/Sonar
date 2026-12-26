@@ -1,5 +1,9 @@
 // Польский словарь (rooms).
 export default {
+  'Треки из комнаты': 'Utwory z pokoju',
+  'Сохранить подборку': 'Zapisz wybór',
+  'Доступные тебе треки из общей очереди. Подборку можно сохранить в новый плейлист.': 'Dostępne dla Ciebie utwory ze wspólnej kolejki. Możesz je zapisać na nowej playliście.',
+  'Состав изменился. Проверь список перед сохранением.': 'Wybór się zmienił. Sprawdź listę przed zapisaniem.',
   'Готов слушать': 'Mogę słuchać',
   'Не могу слушать': 'Nie mogę słuchać',
   'Твой ответ видят участники. Если кто-то не может слушать, остальные продолжают.': 'Uczestnicy widzą Twoją odpowiedź. Jeśli ktoś nie może słuchać, pozostali słuchają dalej.',

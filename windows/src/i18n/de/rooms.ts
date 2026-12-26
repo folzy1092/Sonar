@@ -1,5 +1,9 @@
 // Немецкий словарь (rooms).
 export default {
+  'Треки из комнаты': 'Titel aus dem Raum',
+  'Сохранить подборку': 'Auswahl speichern',
+  'Доступные тебе треки из общей очереди. Подборку можно сохранить в новый плейлист.': 'Diese Titel aus der gemeinsamen Warteschlange kannst du hören und in einer neuen Playlist speichern.',
+  'Состав изменился. Проверь список перед сохранением.': 'Die Auswahl hat sich geändert. Prüfe die Liste vor dem Speichern.',
   'Готов слушать': 'Bereit zum Hören',
   'Не могу слушать': 'Kann nicht zuhören',
   'Твой ответ видят участники. Если кто-то не может слушать, остальные продолжают.': 'Alle im Raum sehen deine Antwort. Kann jemand nicht zuhören, läuft die Musik für die anderen weiter.',

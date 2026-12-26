@@ -1,5 +1,9 @@
 // Английский словарь (rooms).
 export default {
+  'Треки из комнаты': 'Tracks from the room',
+  'Сохранить подборку': 'Save selection',
+  'Доступные тебе треки из общей очереди. Подборку можно сохранить в новый плейлист.': 'Tracks you can play from the shared queue. Save them to a new playlist.',
+  'Состав изменился. Проверь список перед сохранением.': 'The selection changed. Review the list before saving.',
   'Готов слушать': 'Ready to listen',
   'Не могу слушать': 'Can’t listen',
   'Твой ответ видят участники. Если кто-то не может слушать, остальные продолжают.': 'Everyone in the room can see your answer. If someone can’t listen, playback continues for the others.',

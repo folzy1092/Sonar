@@ -35,6 +35,7 @@ export { shareableTrack } from './room-seed'
 import { router } from '../../app/router.svelte'
 import type { PlayerCommand } from '../../player/player.svelte'
 import { roomContext } from './room-context'
+import { roomSelection } from './room-selection.svelte'
 import { anchorPosition, applyOp, canEditQueue, roomSpeed, validSpeed, type Room, type RoomOp } from './room-core'
 import { CLOCK_SAMPLES, clockOffset, serverTime, type ClockEstimate, type ClockSample } from './room-sync'
 import { RoomPlayback } from './room-playback.svelte'
@@ -234,15 +235,17 @@ class RoomLive {
     this.closing = null
   }
 
-  private finishRoom() {
+  private finishRoom(ending?: Room) {
     ++this.listRequest
-    this.clear()
+    this.clear(ending)
     const thread = dmLive.threads.find(th => th.id === dmLive.active)
     router.finishRoom(thread?.id ?? '', account.sessionGeneration)
   }
 
   /** Освободить плеер при выходе, закрытии или смене аккаунта. */
-  private clear() {
+  private clear(ending?: Room) {
+    if (ending) roomSelection.finish(this.confirmed, ending, this.tracks, this.closing !== null)
+    else roomSelection.clear()
     this.cancelClose()
     ++this.roomEpoch
     this.asking = new Set()
@@ -289,6 +292,9 @@ class RoomLive {
     ]
     // вышли из аккаунта или включили офлайн — комнаты у нас больше нет, плеер отпускаем
     this.stopWatch ??= $effect.root(() => {
+      $effect(() => {
+        if (!roomSelection.allowed) untrack(() => roomSelection.clear())
+      })
       $effect(() => {
         const usable = this.usable, me = this.me, session = account.sessionGeneration
         untrack(() => {
@@ -401,7 +407,7 @@ class RoomLive {
     if (base && (snapshot.rev < base.rev || (snapshot.rev === base.rev && !checked))) return
     if (snapshot.closed || !snapshot.members.some(m => m.username === this.me)) {
       toast.show(roomErrorText(snapshot.closed ? 'closed' : 'not_member'))
-      return this.finishRoom()
+      return this.finishRoom(snapshot)
     }
     this.confirmed = snapshot
     const index = this.pending.findLastIndex(op => op.type === 'pause')
@@ -583,6 +589,7 @@ class RoomLive {
   private open(room: Room, intent: number) {
     this.clear()
     this.joinIntent = intent
+    roomSelection.enter(room.id)
     this.forgetInvite(room.id)
     this.roomId = room.id
     this.confirmed = room
@@ -710,6 +717,7 @@ class RoomLive {
     ++this.roomEpoch
     const current = this.currentRoom()
     this.roomId = roomId
+    roomSelection.enter(roomId)
     this.joinIntent = this.playback.intentVersion
     this.confirmed = null
     this.pendingPause = null
