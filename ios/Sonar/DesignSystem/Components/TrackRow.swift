@@ -103,11 +103,11 @@ struct EqualizerBars: View {
 }
 
 /// Строка трека, компактный вид (IOS_COMPACT Э3, макет `design/ios-compact/`): обычная высота 56, обложка 44, название `body`
-/// medium, исполнитель `small`, длительность `meta` простым текстом, «⋯» 44×44. Играющий — название акцентом, вместо
+/// medium, исполнитель `small`, длительность цифрами одной ширины, «⋯» 44×44. Играющий — название акцентом, вместо
 /// длительности — столбики. «⋯» и долгое нажатие — лист трека, свайп вбок — действие из «Жестов» (`gestures.library.*`).
 struct TrackRow: View {
     /// Сторона обложки строки (под неё же подгрузка заранее, `coverPrefetch`).
-    static let coverSide: CGFloat = 44
+    static let coverSide = TrackLine.cover
     let track: Track
     var playing = false
     /// Убрать из списка, где показан (Любимые, плейлист) — пункт «Удалить из плейлиста» в листе.
@@ -122,62 +122,74 @@ struct TrackRow: View {
     @Environment(PlaybackEngine.self) private var engine
     @Environment(Router.self) private var router
     @Environment(\.libraryDensity) private var density
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    private var stacked: Bool { textSize.isAccessibilitySize }
+    private var customSound: Bool { LibraryStore.shared.sound(for: track.ref) != nil }
 
     var body: some View {
-        HStack(spacing: Sp.s3) {
+        HStack(alignment: stacked ? .top : .center, spacing: TrackLine.gap(dense: stacked || customSound)) {
             Button(action: action) {
-                HStack(spacing: Sp.s3) {
-                    CoverImage(url: track.coverURL, cornerRadius: 6)
-                        .frame(width: Self.coverSide, height: Self.coverSide)
-                    VStack(alignment: .leading, spacing: 1) {
-                        TrackTitle(track: track, playing: playing)
-                        if !note.isEmpty {
-                            Text(note)
-                                .sonarFont(.meta)
-                                .foregroundStyle(Theme.textTertiary)
-                                .lineLimit(1)
-                        }
-                        // трек Spotify играет из другого сервиса: «играет с SoundCloud» (источник ещё не найден — строки нет)
-                        if playing, let from = engine.playsFrom(for: track) {
-                            Text(from)
-                                .sonarFont(.meta)
-                                .foregroundStyle(Theme.textTertiary)
-                                .lineLimit(1)
-                                .transition(.opacity)
-                        }
+                let layout = stacked
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: Sp.s1))
+                    : AnyLayout(HStackLayout(spacing: TrackLine.gap(dense: false)))
+                layout {
+                    HStack(spacing: Sp.s2) {
+                        CoverImage(url: track.coverURL, cornerRadius: TrackLine.coverRadius)
+                            .frame(width: Self.coverSide, height: Self.coverSide)
+                        if stacked { metadata }
                     }
-                    Spacer(minLength: Sp.s1)
+                    labels.frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(minHeight: 44)
+                .frame(minHeight: TrackLine.touch)
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle(scale: 0.98, haptic: false))
             .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in open() })
 
-            if LibraryStore.shared.sound(for: track.ref) != nil {
-                // свой звук трека («Для этого трека»): скорость, тон, реверб или эквалайзер только у него
-                SonarIcon(.sliders, size: 14)
-                    .foregroundStyle(Theme.accent.opacity(0.85))
-                    .transition(.scale(scale: 0.6).combined(with: .opacity))
-                    .accessibilityLabel(t("Свой звук трека"))
-            }
-
-            DurationPill(ms: track.durationMs, playing: playing, isPlaying: engine.isPlaying)
+            if !stacked { metadata }
 
             Button(action: open) {
-                SonarIcon(.more, size: 20)
+                SonarIcon(.more, size: TrackLine.actionIcon)
                     .foregroundStyle(Theme.textSecondary)
-                    .frame(width: 44, height: 44)
+                    .frame(width: TrackLine.touch, height: TrackLine.touch)
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle(scale: 0.85))
             .accessibilityLabel(t("Меню трека"))
         }
+        .padding(.vertical, stacked ? Sp.s2 : 0)
         .frame(minHeight: density.minHeight)
         // свайпы из Профиль → Жесты → Медиатека (по умолчанию — «Играть следующим»)
         .modifier(OptionalTrackSwipe(on: swipes, track: track, remove: remove))
         .opacity(track.available ? 1 : 0.4)
-        .animation(Motion.spring, value: LibraryStore.shared.sound(for: track.ref) != nil)
+        .animation(Motion.spring, value: customSound)
+    }
+
+    private var labels: some View {
+        let lines = TrackLine.lines(for: textSize)
+        return VStack(alignment: .leading, spacing: 1) {
+            TrackTitle(track: track, playing: playing, lines: lines)
+            if !note.isEmpty { detail(note, lines: lines) }
+            if playing, let from = engine.playsFrom(for: track) {
+                detail(from, lines: lines).transition(.opacity)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func detail(_ text: String, lines: Int?) -> some View {
+        Text(text).sonarFont(.meta).foregroundStyle(Theme.textTertiary).lineLimit(lines)
+    }
+
+    @ViewBuilder private var metadata: some View {
+        if customSound {
+            SonarIcon(.sliders, size: TrackLine.statusIcon)
+                .foregroundStyle(Theme.accent.opacity(0.85))
+                .transition(.scale(scale: 0.6).combined(with: .opacity))
+                .accessibilityLabel(t("Свой звук трека"))
+        }
+        DurationPill(ms: track.durationMs, playing: playing, isPlaying: engine.isPlaying)
     }
 
     private func open() {
@@ -194,28 +206,29 @@ struct TrackRow: View {
 struct TrackTitle: View {
     let track: Track
     var playing = false
+    var lines: Int? = 1
     private var downloads: DownloadStore { DownloadStore.shared }
     private var removed: Bool { RemovedTracks.shared.refs.contains(track.ref) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            HStack(spacing: Sp.s1 + 2) {
+            HStack(alignment: .firstTextBaseline, spacing: Sp.s1 + 2) {
                 if removed {
-                    SonarIcon(.close, size: 14)
+                    SonarIcon(.close, size: TrackLine.statusIcon)
                         .foregroundStyle(Theme.danger)
                         .accessibilityLabel(t("Трек удалён с SoundCloud — возможно, по жалобе правообладателя. Это не ошибка Sonar"))
                 }
                 if downloads.isDownloaded(track.ref) {
-                    SonarIcon(.download, size: 14)
+                    SonarIcon(.download, size: TrackLine.statusIcon)
                         .foregroundStyle(Theme.textTertiary)
                         .transition(.scale.combined(with: .opacity))
                 }
                 Text(track.title)
                     .sonarFont(.body, weight: .medium)
                     .foregroundStyle(playing ? Theme.accent : Theme.text)
-                    .lineLimit(1)
+                    .lineLimit(lines)
             }
-            HStack(spacing: 5) {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
                 if track.explicit {
                     Text(verbatim: "E")
                         .font(Font.system(size: 9, weight: .bold))
@@ -227,7 +240,7 @@ struct TrackTitle: View {
                 Text(track.artist)
                     .sonarFont(.small)
                     .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
+                    .lineLimit(lines)
             }
         }
         .animation(Motion.spring, value: downloads.isDownloaded(track.ref))
@@ -247,7 +260,8 @@ struct DurationPill: View {
                     .transition(.scale(scale: 0.6).combined(with: .opacity))
             } else {
                 Text(TrackRow.time(ms))
-                    .sonarFont(.meta, mono: true)
+                    .font(TrackLine.time)
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(Theme.textTertiary)
                     .transition(.opacity)
             }

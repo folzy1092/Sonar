@@ -1219,7 +1219,7 @@ struct FullPlayerView: View {
                 }
             }
         }
-        .font(.caption.monospacedDigit())
+        .font(TrackLine.time)
         .foregroundStyle(onArt ? Color(PlayerMetrics.Bottom.timeColor) : Theme.textSecondary)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { timeRowHeight = $0 }
     }
@@ -1919,7 +1919,7 @@ struct QueueSheet: View {
     }
 
     private var trackInsets: EdgeInsets? {
-        largeType ? EdgeInsets(top: 0, leading: Sp.gutter, bottom: 0, trailing: Sp.gutter) : nil
+        largeType ? TrackLine.insets : nil
     }
 
     private func row(_ track: Track, playing: Bool = false, automatic: Bool = false,
@@ -1984,20 +1984,22 @@ struct QueueTrackRow: View {
     }
 
     var body: some View {
-        HStack(spacing: largeType ? Sp.s2 : Sp.s3) {
+        let readable = largeType || textSize > .xLarge
+        let cover = largeType ? TrackLine.cover : 42
+        HStack(alignment: textSize.isAccessibilitySize ? .top : .center, spacing: TrackLine.gap(dense: largeType)) {
             if extended {
-                CoverImage(url: track.coverURL, cornerRadius: 6).frame(width: 42, height: 42)
+                CoverImage(url: track.coverURL, cornerRadius: TrackLine.coverRadius).frame(width: cover, height: cover)
                     .opacity(history.coverOpacity)
                     .transition(.scale(scale: 0.6).combined(with: .opacity))
             } else if current {
                 EqualizerBars(playing: running, color: Theme.accent)
-                    .frame(width: 20)
+                    .frame(width: TrackLine.actionIcon)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(track.title)
-                    .font(largeType ? .headline : .system(size: 15, weight: .medium))
+                    .font(readable ? .headline : .system(size: 15, weight: .medium))
                     .foregroundStyle(titleColor)
-                    .lineLimit(largeType && textSize.isAccessibilitySize ? 2 : 1)
+                    .lineLimit(TrackLine.lines(for: textSize))
                 // Перемешивание и «Следующим» могут разорвать хвост рекомендаций.
                 // Для таких строк и истории показываем причину прямо в строке.
                 if automatic {
@@ -2006,15 +2008,16 @@ struct QueueTrackRow: View {
                         .foregroundStyle(textAccent ?? Theme.accent)
                 }
                 Text(track.artist)
-                    .font(largeType ? .subheadline : .system(size: 13))
+                    .font(readable ? .subheadline : .system(size: 13))
                     .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
+                    .lineLimit(TrackLine.lines(for: textSize))
             }
+            .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: largeType ? 0 : nil)
         }
         .padding(.vertical, extended || largeType ? 0 : 2)
-        .frame(minHeight: largeType ? Ctl.l : nil)
-        .listRowBackground(Color.clear)
+        .frame(minHeight: largeType ? Ctl.l : TrackLine.touch)
+        .listRowBackground(TrackLine.surface)
         .contentShape(Rectangle())
         .animation(Motion.spring, value: extended)
     }

@@ -86,6 +86,25 @@ extension View {
     }
 }
 
+/// Общие роли строки медиатеки, «Недавнего» и очереди. Строка не рисует
+/// второе стекло поверх фона страницы или материала PlayerSurfaceRole.queue.
+enum TrackLine {
+    static let touch: CGFloat = 44
+    static let cover: CGFloat = 44
+    static let coverRadius: CGFloat = 6
+    static let actionIcon: CGFloat = 20
+    static let statusIcon: CGFloat = 14
+    static let insets = EdgeInsets(top: 0, leading: Sp.gutter, bottom: 0, trailing: Sp.gutter)
+    static let surface = Color.clear
+    static let time = Font.caption.monospacedDigit()
+
+    static func gap(dense: Bool) -> CGFloat { dense ? Sp.s2 : Sp.s3 }
+    static func lines(for size: DynamicTypeSize) -> Int? {
+        if size.isAccessibilitySize { return nil }
+        return size > .xLarge ? 2 : 1
+    }
+}
+
 /// Заголовок раздела: `sub`, сверху 24, снизу 8.
 struct SectionTitle: View {
     let text: String
