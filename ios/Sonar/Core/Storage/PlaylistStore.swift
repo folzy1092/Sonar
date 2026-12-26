@@ -270,8 +270,10 @@ final class PlaylistStore {
     }
 
     func remove(_ refs: Set<String>, from id: String) {
-        guard !refs.isEmpty, let current = playlist(id), current.tracks.contains(where: { refs.contains($0.ref) }) else { return }
-        edit(id) { playlist in playlist.tracks.removeAll { track in refs.contains(track.ref) } }
+        guard !refs.isEmpty, let current = playlist(id) else { return }
+        let indices = current.tracks.indices.filter { refs.contains(current.tracks[$0].ref) }
+        guard !indices.isEmpty else { return }
+        edit(id, removing: indices) { playlist in playlist.tracks.removeAll { track in refs.contains(track.ref) } }
     }
 
     /// Убрать треки по местам (`PlaylistMath.removing`): остальные копии того же ref остаются. Возвращает убранное —
@@ -314,7 +316,7 @@ final class PlaylistStore {
         let before = playlists[index].tracks
         change(&playlists[index])
         if before != playlists[index].tracks {
-            if let indices = removing,
+            if let indices = removing, !playlists[index].tracks.isEmpty,
                playlists[index].removedSlots != nil || Set(before.map(\.ref)).count < before.count {
                 let step = SonarPlaylist.RemovedSlots(beforeCount: before.count, indices: indices)
                 playlists[index].removedSlots = (playlists[index].removedSlots ?? []) + [step]
@@ -388,7 +390,8 @@ final class PlaylistStore {
     func applySynced(upsert: [SonarPlaylist], remove: Set<String> = []) {
         guard !upsert.isEmpty || !remove.isEmpty else { return }
         var list = playlists.filter { !remove.contains($0.id) }
-        for playlist in upsert {
+        for var playlist in upsert {
+            playlist.removedSlots = nil
             if let index = list.firstIndex(where: { $0.id == playlist.id }) {
                 list[index] = playlist
             } else {
