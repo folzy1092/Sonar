@@ -26,6 +26,9 @@ internal class BlendPlayerBridge(
     override val current: Track? get() = state.current
     override val nextRef: String? get() = state.let { it.queue.getOrNull(it.pos + 1)?.ref }
     override val ownerGeneration: Long get() = PlaybackCommands.accountGeneration
+    override val personalGeneration: Long get() = PlaybackCommands.roomGeneration.personal
+    override fun startFirst(track: Track, title: String): Boolean =
+        PlaybackCommands.startNow(listOf(track), 0, title)
     // Автоматический выбор занимает ровно одно место. Любой хвост держим в порядке пользователя.
     override val manualAhead: Boolean get() = state.let { now ->
         now.pos + 1 in now.queueOrigins.manual || now.pos + 2 < now.queue.size

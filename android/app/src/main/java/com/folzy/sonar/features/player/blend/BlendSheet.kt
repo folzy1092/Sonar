@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.RemoteGraph
+import com.folzy.sonar.core.rooms.RoomContext
 import com.folzy.sonar.core.account.SonarDeep
 import com.folzy.sonar.core.blend.BlendAnalysisState
 import com.folzy.sonar.core.blend.BlendTiming
@@ -305,7 +306,8 @@ private fun CutRuler(stored: Double, shown: Double, onPreview: (Double?) -> Unit
 
 @Composable
 private fun PartyButton(player: PlayerController, active: Boolean, remote: Boolean) {
-    val playback by player.state.collectAsState()
+    val playback = player.state.collectAsState().value
+    if (RoomContext.isRoom(playback.context) || playback.isRecap) return
     val button = BlendScreensLogic.partyButton(active, playback.queue.size, playback.context)
     val enabled = button.enabled && !remote
     Row(
@@ -314,7 +316,7 @@ private fun PartyButton(player: PlayerController, active: Boolean, remote: Boole
             .heightIn(min = 48.dp)
             .alpha(if (enabled) 1f else DISABLED_ALPHA)
             .pressable(scale = 0.96f, enabled = enabled, onClick = {
-                if (button.active) player.endBlendParty() else player.startBlendParty(playback.queue, button.startName)
+                if (button.active) player.endBlendParty() else player.startBlendParty(playback, button.startName)
             })
             .background(if (button.active) Theme.text else Theme.text.copy(alpha = RATE_ALPHA), CircleShape),
         horizontalArrangement = Arrangement.spacedBy(Sp.s2, Alignment.CenterHorizontally),

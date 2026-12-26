@@ -18,7 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 // «Свести в сет» (docs/BLEND.md §9): из очереди — по одному треку вперёд, следующий выбирается по плану перехода и
 // дуге энергии (`PartyOrder`). Порт `ios/Sonar/Playback/BlendPartyStore.swift` ↔ `windows/src/player/blend/party.svelte.ts`;
 // менять во всех местах. В очереди плеера — только играющий и следующий, остальное ждёт в пуле. Сет идёт, пока контекст
-// плеера — его название; сменили очередь — он кончился. Ничего не пишет на диск (как на iPhone).
+// плеера и поколение личной очереди прежние. Комната временно приостанавливает подбор. Ничего не пишет на диск (как на iPhone).
 // Изоляция: всё зовётся с главного потока (тик плеера, кнопка) — как `@MainActor` на iPhone; наружу — только [title]
 // как `StateFlow`. Плеер подключается через [BlendPartyEngine], сам плеер в этом шаге не трогается.
 
@@ -31,6 +31,9 @@ interface BlendPartyEngine : BlendSetPlayer {
     /** Ближайший в очереди «Далее» (ref) или null. */
     val nextRef: String?
     val ownerGeneration: Long
+    val personalGeneration: Long
+    /** Первый трек запускается в той же операции, в которой подтвердили снимок очереди. */
+    fun startFirst(track: Track, title: String): Boolean
     val manualAhead: Boolean
     val positionSec: Double
     val durationSec: Double
@@ -67,6 +70,7 @@ class BlendPartyStore(
     internal var queued: String? = null
         private set
     private var owner: Long = 0
+    private var personal: Long = 0
     private var elapsedMs = 0.0
     private var last: Pair<String, Double>? = null
     private val scores = HashMap<String, Double>()
@@ -75,7 +79,8 @@ class BlendPartyStore(
     /** Название сета — контекст плеера, пока он идёт. */
     val title: StateFlow<String?> = titleFlow.asStateFlow()
 
-    val isActive: Boolean get() = titleFlow.value != null && engine.contextTitle == titleFlow.value && owner == engine.ownerGeneration
+    val isActive: Boolean get() = titleFlow.value != null && engine.contextTitle == titleFlow.value &&
+        owner == engine.ownerGeneration && personal == engine.personalGeneration
 
     internal fun allowed(track: Track): Boolean = track.available && (!isOffline() || availableOffline(track.ref))
 
@@ -84,17 +89,19 @@ class BlendPartyStore(
 
     /** [list] — текущая очередь, [name] — её название. */
     fun start(list: List<Track>, name: String) {
+        if (RoomContext.isRoom(engine.contextTitle)) return
         val usable = list.filter(::allowed)
         if (usable.isEmpty()) return
         val order = PartyOrder(usable.map { it.ref }, random)
         val first = usable.firstOrNull { it.ref == order.first } ?: return
-        end()
         val title = t("Сет: {name}", mapOf("name" to name))
+        if (!engine.startFirst(first, title)) return
+        end()
         this.order = order
         owner = engine.ownerGeneration
+        personal = engine.personalGeneration
         titleFlow.value = title
         tracks = usable.associateBy { it.ref }
-        engine.play(listOf(first), 0, title)
         hub.party(order.pool)
     }
 
@@ -130,7 +137,7 @@ class BlendPartyStore(
     /** Тик плеера: отметить играющий и, если надо, поставить следующим лучший из пула. */
     fun step() {
         if (titleFlow.value == null) return
-        if (owner != engine.ownerGeneration) return end()
+        if (owner != engine.ownerGeneration || personal != engine.personalGeneration) return end()
         // ServiceRoom восстановит личную очередь и её источники только тому же владельцу.
         if (RoomContext.isRoom(engine.contextTitle)) return
         val order = this.order

@@ -185,11 +185,12 @@ object PlaybackCommands {
     /**
      * Играть сразу, а не через очередь главного потока: только если мы на нём и сервис поднят; `false` — не вышло, ничего
      * не сделано. Нужно комнате: ей надо знать, взял ли плеер трек, прямо сейчас (`ServiceRoomPlayer.open`).
-     * Пульт ПК не спрашиваем — так открывают только комнату.
+     * Автосет также вызывается на главном потоке после сверки очереди. Пульт получает обычные команды отдельно.
      */
     internal fun startNow(tracks: List<Track>, index: Int, context: String?): Boolean {
         val target = service ?: return false
-        if (!onMain() || !SonarApp.buildPlaybackAllowed()) return false
+        if (!onMain() || !SonarApp.buildPlaybackAllowed() || index !in tracks.indices) return false
+        if (!RoomContext.isRoom(context) && (target.inRoom || forwarder?.isActive == true)) return false
         target.startQueue(tracks, index, context)
         return true
     }
@@ -402,7 +403,16 @@ object PlaybackCommands {
     fun blendRate(score: Int) = postBlend { SonarApp.blendRatings.rate(score) }
 
     /** «Свести в сет» из очереди: [list] — что в пуле, [name] — название очереди. */
-    fun blendStartParty(list: List<Track>, name: String) = postBlend { SonarApp.blendParty.start(list, name) }
+    fun blendStartParty(shown: PlaybackState, name: String) {
+        val revision = tempoQueueRevision()
+        postBlend { service ->
+            val live = PlaybackService.state.value
+            if (service.inRoom || forwarder?.isActive == true || revision != tempoQueueRevision() ||
+                !QueueRowSelection.acceptsParty(shown, live, accountGeneration)) return@postBlend
+            manualQueueEdits.incrementAndGet()
+            SonarApp.blendParty.start(live.queue, name)
+        }
+    }
 
     /** «Закончить сет»: очередь остаётся как есть, сет больше не подбирает следующих. */
     fun blendEndParty() = postBlend { SonarApp.blendParty.end() }

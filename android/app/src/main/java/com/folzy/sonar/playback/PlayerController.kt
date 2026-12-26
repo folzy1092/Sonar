@@ -224,7 +224,7 @@ class PlayerController internal constructor(
     fun rateBlend(score: Int) = PlaybackService.commands.blendRate(score)
 
     /** «Свести в сет» из очереди плеера / «Закончить сет». */
-    fun startBlendParty(list: List<Track>, name: String) = PlaybackService.commands.blendStartParty(list, name)
+    fun startBlendParty(shown: PlaybackState, name: String) = PlaybackService.commands.blendStartParty(shown, name)
 
     fun endBlendParty() = PlaybackService.commands.blendEndParty()
 

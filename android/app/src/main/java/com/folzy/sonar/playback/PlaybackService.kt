@@ -500,6 +500,7 @@ class PlaybackService : MediaLibraryService() {
         if (!RoomContext.isRoom(newContext)) {
             // Прямые запуски (в том числе Android Auto) могут миновать очередь команд телефона.
             PlaybackCommands.personalQueueChosen()
+            SonarApp.blendParty.end()
             room.forget()
             personalTempo = null
         } else if (!inRoom) {
@@ -853,12 +854,20 @@ class PlaybackService : MediaLibraryService() {
         if (tracks.isNotEmpty()) appendQueueEdit { it.append(tracks) }
     }
 
+    /** При принятом B новая команда меняет только продолжение после стыка. */
+    private val keepPartyHead: Boolean get() {
+        if (!SonarApp.blendParty.isActive || !(decks.blend.isActive || decks.blend.phase == BlendPhase.PREROLLING)) return false
+        val pair = decks.blend.next ?: return false
+        val head = order.getOrNull(pos + 1) ?: return false
+        return pair.from == currentTrack?.ref && pair.to == tracks[head].ref
+    }
+
     private fun addManualToParty(tracks: List<Track>, next: Boolean) {
         val party = SonarApp.blendParty
         val allowed = tracks.filter(party::allowed)
         if (allowed.isEmpty() || inRoom) return
         val queued = party.queued
-        appendQueueEdit { it.partyManual(allowed, next, queued) }
+        appendQueueEdit { it.partyManual(allowed, next, queued, keepPartyHead) }
         if (queued != null && allowed.any { it.ref == queued }) party.picked(queued)
     }
 
@@ -935,6 +944,7 @@ class PlaybackService : MediaLibraryService() {
 
     internal fun removeUpcoming(offset: Int) {
         if (inRoom || offset !in 0 until order.size - pos - 1) return
+        if (offset == 0 && keepPartyHead) return
         val ref = tracks[order[pos + 1 + offset]].ref
         touched()
         editQueue { it.removeUpcoming(offset) }
@@ -943,11 +953,13 @@ class PlaybackService : MediaLibraryService() {
 
     internal fun moveUpcoming(offset: Int, toEnd: Boolean) {
         if (inRoom || offset !in 0 until order.size - pos - 1) return
+        val keep = keepPartyHead
+        if (offset == 0 && keep) return
         val index = order[pos + 1 + offset]
         touched()
         val party = SonarApp.blendParty
         editQueue {
-            val moved = it.moveUpcoming(offset, toEnd)
+            val moved = it.moveUpcoming(offset, toEnd, keep)
             if (!party.isActive) moved else {
                 party.picked(tracks[index].ref)
                 moved.copy(origins = moved.origins.copy(manual = moved.origins.manual + index))

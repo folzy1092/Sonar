@@ -16,6 +16,12 @@ import kotlin.test.assertTrue
 private class FakeEngine : BlendPartyEngine {
     override var contextTitle: String? = null
     override var ownerGeneration = 1L
+    override var personalGeneration = 3L
+    override fun startFirst(track: Track, title: String): Boolean {
+        if (!accepting) return false
+        play(listOf(track), 0, title)
+        return true
+    }
     override var manualAhead = false
     var accepting = true
     override var current: Track? = null
@@ -42,6 +48,7 @@ private class FakeEngine : BlendPartyEngine {
     }
 
     override fun play(list: List<Track>, at: Int, context: String) {
+        personalGeneration++
         contextTitle = context
         current = list[at]
         queue.clear()
@@ -272,6 +279,54 @@ class BlendPartyStoreTest {
         engine.accepting = true
         party.step()
         assertEquals(listOf(tracks[2]), engine.queue)
+    }
+
+    @Test fun failedStartCannotInstallASetOverAnotherQueue() {
+        val party = store()
+        engine.accepting = false
+        engine.contextTitle = "Сет: Вечер"
+        engine.current = list(5).last()
+        party.start(list(3), "Вечер")
+        assertNull(party.title.value)
+        assertFalse(party.isActive)
+        assertEquals(list(5).last(), engine.current)
+        assertTrue(hub.partyCalls.isEmpty())
+    }
+
+    @Test fun anotherQueueWithTheSameTitleAndRecordingDoesNotInheritThePool() {
+        val party = store()
+        val tracks = list(4)
+        party.start(tracks, "Вечер")
+        party.step()
+        assertEquals(listOf(tracks[1]), engine.queue)
+        val name = requireNotNull(engine.contextTitle)
+        engine.play(listOf(tracks.first()), 0, name)
+        party.step()
+        assertFalse(party.isActive)
+        assertNull(party.title.value)
+        assertTrue(engine.queue.isEmpty())
+        assertNull(party.track(tracks[1].ref))
+    }
+
+    @Test fun roomCannotStartOrReplaceAPersonalParty() {
+        val party = store()
+        val tracks = list(4)
+        engine.contextTitle = "room:1"
+        engine.current = tracks[3]
+        party.start(tracks, "Комната")
+        assertNull(party.title.value)
+        assertEquals("room:1", engine.contextTitle)
+        assertEquals(tracks[3], engine.current)
+        engine.contextTitle = null
+        party.start(tracks, "Север")
+        val personal = engine.contextTitle
+        engine.contextTitle = "room:2"
+        party.start(tracks, "Комната")
+        assertEquals(personal, party.title.value)
+        assertEquals("room:2", engine.contextTitle)
+        engine.contextTitle = personal
+        party.step()
+        assertEquals(listOf(tracks[1]), engine.queue)
     }
 
     @Test

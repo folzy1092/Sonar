@@ -1,6 +1,7 @@
 package com.folzy.sonar.playback
 
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.rooms.RoomContext
 
 // Правки очереди без побочных эффектов: «Следующим», «В очередь», убрать, переставить, перейти. Поверх `QueueMath` (те же
 // правила, что `PlaybackEngine.enqueue / removeUpcoming / moveUpcoming / jump(toUpcoming:)` на iPhone). Сервис держит
@@ -68,8 +69,10 @@ data class QueueModel<T>(
     }
 
     /** Переставить трек «Далее» со смещением [offset] сразу за текущий ([toEnd] — в конец). */
-    fun moveUpcoming(offset: Int, toEnd: Boolean): QueueModel<T> {
-        val after = QueueMath.moveUpcoming(order, pos, offset, toEnd)
+    fun moveUpcoming(offset: Int, toEnd: Boolean, keepNext: Boolean = false): QueueModel<T> {
+        val held = if (keepNext) 1 else 0
+        if (offset < held) return this
+        val after = QueueMath.moveUpcoming(order, pos + held, offset - held, toEnd)
         return if (after == order) this else copy(order = after)
     }
 
@@ -92,21 +95,37 @@ internal fun QueueModel<Track>.partyNext(track: Track, replacing: String?): Queu
 }
 
 /** Снимаем лишь автокопию того же ref. Остальные ручные повторы остаются в исходных местах. */
-internal fun QueueModel<Track>.partyManual(batch: List<Track>, next: Boolean, queued: String?): QueueModel<Track> {
+internal fun QueueModel<Track>.partyManual(
+    batch: List<Track>, next: Boolean, queued: String?, keepNext: Boolean = false,
+): QueueModel<Track> {
     if (batch.isEmpty()) return this
     val replace = if (queued == null || batch.none { it.ref == queued }) null else {
         (pos + 1..order.lastIndex).firstOrNull { index ->
             order[index] !in origins.manual && items[order[index]].ref == queued
         }
     }
+    // Дек B уже принят. При выборе той же записи передаём пользователю именно это место.
+    if (keepNext && replace == pos + 1) {
+        val existing = order[pos + 1]
+        val claimed = copy(origins = origins.copy(manual = origins.manual + existing))
+        val first = batch.indexOfFirst { it.ref == queued }
+        return claimed.append(batch.filterIndexed { i, _ -> i != first })
+    }
     val base = if (replace == null) this else removeUpcoming(replace - pos - 1)
-    return if (next) base.enqueue(batch.single(), next = true) else base.append(batch)
+    if (!next) return base.append(batch)
+    if (!keepNext || pos + 1 !in base.order.indices) return base.enqueue(batch.single(), next = true)
+    // Новый «Следующий» встаёт сразу за звучащей парой. Позиция A и сам B не меняются.
+    return base.copy(pos = pos + 1).enqueue(batch.single(), next = true).copy(pos = pos)
 }
 
 /** A queued tap must never reinterpret the row's old ordinal against a different queue. */
 internal object QueueRowSelection {
     fun sameUpcoming(shown: PlaybackState, live: PlaybackState): Boolean =
         shown.accountGeneration == live.accountGeneration && shown.queueLayoutEpoch == live.queueLayoutEpoch && shown.pos == live.pos
+
+    fun acceptsParty(shown: PlaybackState, live: PlaybackState, owner: Long): Boolean =
+        sameUpcoming(shown, live) && live.accountGeneration == owner && shown.context == live.context &&
+            !RoomContext.isRoom(live.context) && !live.isRecap && live.current != null && live.queue.size >= 2
 
     fun accepts(target: Int, expectedEpoch: Long, liveEpoch: Long, size: Int): Boolean =
         expectedEpoch == liveEpoch && target in 0 until size
