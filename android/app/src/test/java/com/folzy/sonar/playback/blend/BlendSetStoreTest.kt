@@ -508,7 +508,7 @@ class BlendSetStoreTest {
     private val levels = listOf(65, 10, 80, 35, 50, 25, 90, 0, 60, 15, 95, 40, 55, 20, 100, 5, 70, 30)
 
     private fun energyStore(
-        size: Int = levels.size, loudness: (Int) -> Double = { -18.0 + 12 * levels[it] / 100 },
+        size: Int = levels.size, loudness: (Int) -> Double = { -18.0 + 12.0 * levels[it] / 100 },
         bars: (Int) -> Int = { 90 },
     ): BlendSetStore {
         val access = FakeAccess()
@@ -580,9 +580,12 @@ class BlendSetStoreTest {
             val actual = rows.map { levels[requireNotNull(it.slot)] }
             assertEquals(count, rows.size)
             assertEquals(slot, rows.first().slot)
-            assertEquals(0, actual.first())
-            assertTrue(actual.subList((count - 1) / 2, count / 2 + 1).max() >= 90, actual.toString())
-            assertTrue(actual.last() <= 15, actual.toString())
+            // Те же уровни, что в android/qa/studio_set.py --energy, включая дробные дБ.
+            assertEquals(
+                if (minutes == 20) listOf(0, 35, 65, 100, 70, 40, 5)
+                else listOf(0, 15, 25, 40, 55, 65, 80, 100, 95, 90, 70, 60, 50, 35, 30, 5),
+                actual,
+            )
             assertEquals(setOf(slot), store.state.value.pins)
         }
         store.setEnergy(SetEnergy(100, 0, 100))
