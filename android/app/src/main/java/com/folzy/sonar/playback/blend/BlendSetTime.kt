@@ -107,7 +107,8 @@ internal object BlendSetTime {
             overlap += blend?.overlapMs ?: fade
             skipped += blend?.skippedMs ?: 0.0
             duration = length
-            cursor = blend?.cursor ?: 0.0
+            // ServiceDecks не готовит следующий стык, пока уходящий дек занят затуханием.
+            cursor = blend?.cursor ?: (fade * b.rate)
             previous = b
             if (target - duration < 1) break
         }

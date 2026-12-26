@@ -121,4 +121,13 @@ class BlendSetTimeTest {
         assertEquals(1, preview.fallbacks)
         assertEquals(listOf(0, 20, 45, 90), BlendSetTime.lengths)
     }
+
+    @Test fun secondCrossfadeWaitsForTheOutgoingDeckOfTheFirst() {
+        // B длится 3 с на скорости 2×, первые 2 с звучат вместе с A.
+        // Второй дек освободится только для оставшейся секунды B.
+        val result = build(listOf(row(1, 30_000.0), row(2, 6_000.0, rate = 2.0), row(3, 30_000.0)))
+        assertEquals(63_000.0, result.dryMs)
+        assertEquals(3_000.0, result.overlapMs)
+        assertEquals(60_000.0, result.durationMs)
+    }
 }
