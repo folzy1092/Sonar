@@ -124,7 +124,7 @@ fun SearchScreen(
                 onFocus = { focused = it },
                 modifier = Modifier.weight(1f),
             )
-            CircleButton(
+            if (!state.offline) CircleButton(
                 icon = serviceIcon(state.service),
                 contentDescription = t("Искать в: {service}", mapOf("service" to t(state.service.info.name))),
                 onClick = controller::cycleService,
@@ -137,7 +137,7 @@ fun SearchScreen(
                 focus.clearFocus()
             })
         }
-        KindChips(state.kind, controller::setKind, Modifier.padding(top = 14.dp))
+        if (!state.offline) KindChips(state.kind, controller::setKind, Modifier.padding(top = 14.dp))
         LazyColumn(
             state = listState,
             modifier = env.modifier.fillMaxSize(),
@@ -284,7 +284,9 @@ private fun LazyListScope.body(
         SearchBody.Idle -> idle(state, controller, onOpenServices, dismissKeyboard)
         SearchBody.Loading -> item(key = "loading") { TrackRowsSkeleton(SideGutter) }
         is SearchBody.Failed -> item(key = "failed") { HintCard(R.drawable.ic_info, body.message, SideGutter.padding(top = Sp.s2)) }
-        SearchBody.Empty -> item(key = "empty") { NothingFound() }
+        SearchBody.Empty -> item(key = "empty") {
+            if (state.offline) OfflineHint() else NothingFound()
+        }
         SearchBody.Results -> results(
             state, onPlay = { list, index ->
                 controller.openResult(state) {
@@ -296,6 +298,11 @@ private fun LazyListScope.body(
             onOpenAlbum = { album -> controller.openResult(state) { onOpenAlbum(album) } },
         )
     }
+}
+
+@Composable
+private fun OfflineHint() {
+    HintCard(R.drawable.ic_search, t("В офлайне ищем только среди скачанного и локального."), SideGutter.padding(top = 6.dp))
 }
 
 @Composable
@@ -314,7 +321,7 @@ private fun NothingFound() {
 // region Недавнее
 
 private fun LazyListScope.idle(state: SearchState, controller: SearchController, onOpenServices: () -> Unit, dismissKeyboard: () -> Unit) {
-    val needsConnect = state.available.isEmpty()
+    val needsConnect = !state.offline && state.available.isEmpty()
     if (needsConnect) {
         item(key = "connect") {
             HintCard(
@@ -329,7 +336,8 @@ private fun LazyListScope.idle(state: SearchState, controller: SearchController,
     if (state.history.isEmpty()) {
         if (!needsConnect) {
             item(key = "hint") {
-                HintCard(R.drawable.ic_search, t("Ищи треки, альбомы и артистов SoundCloud и Яндекс Музыки"), SideGutter.padding(top = 6.dp))
+                if (state.offline) OfflineHint()
+                else HintCard(R.drawable.ic_search, t("Ищи треки, альбомы и артистов SoundCloud и Яндекс Музыки"), SideGutter.padding(top = 6.dp))
             }
         }
         return

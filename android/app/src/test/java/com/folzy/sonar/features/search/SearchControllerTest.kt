@@ -9,6 +9,8 @@ import com.folzy.sonar.core.providers.MusicCore
 import com.folzy.sonar.core.providers.ServiceAccount
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -29,11 +31,13 @@ class SearchControllerTest {
         var moreFailure: Exception? = null
         var gate: CompletableDeferred<Unit>? = null
         var duplicates = false
+        var response: List<Track>? = null
 
         override suspend fun tracks(query: String, service: Service): List<Track> {
             calls += "tracks:$query:${service.name}"
             gate?.await()
             failure?.let { throw it }
+            response?.let { return it }
             val track = Track(ref = "sct:$query", title = query, artist = "A")
             return if (duplicates) listOf(track, track) else listOf(track)
         }
@@ -319,5 +323,114 @@ class SearchControllerTest {
 
         assertEquals("Radiohead", search.suggestion("radio")?.full)
         assertNull(search.suggestion("zzz"))
+    }
+
+    @Test
+    fun correctionStaysLocalUntilTappedAndAStaleChipDoesNothing() = runTest {
+        val backend = FakeBackend()
+        val search = controller(TestScope(testScheduler), backend, MemoryStore(listOf("Аврора")))
+        search.setQuery("авроар")
+        val chip = checkNotNull(search.suggestion("авроар"))
+        advanceUntilIdle()
+        assertEquals(listOf("tracks:авроар:Soundcloud", "more:авроар:Soundcloud"), backend.calls)
+        assertEquals("авроар", search.state.value.query)
+        search.setQuery("Зима")
+        search.accept(chip)
+        assertEquals("Зима", search.state.value.query)
+        search.setQuery("авроар")
+        search.accept(chip)
+        runCurrent()
+        assertEquals("Аврора", search.state.value.query)
+        assertEquals(listOf("tracks:Аврора:Soundcloud", "more:Аврора:Soundcloud"), backend.calls.drop(2))
+    }
+
+    @Test
+    fun exactTitleWinsBeforeDedupAndUnmatchedProviderResultsKeepTheirOrder() = runTest {
+        val backend = FakeBackend().apply {
+            response = listOf(
+                Track("1", "Океан (live)", "Х"), Track("2", "Зима", "Х"), Track("3", "Снег", "Океан"),
+                Track("4", "Север", "Х"), Track("1", "Океан", "Х"),
+            )
+        }
+        val search = controller(TestScope(testScheduler), backend)
+        search.setQuery("Океан", immediately = true)
+        advanceUntilIdle()
+        assertEquals(listOf("Океан", "Снег", "Зима", "Север"), search.state.value.tracks.map { it.title })
+    }
+
+    @Test
+    fun offlineQueryNeverReachesTheProviderOnReconnectOrServiceChange() = runTest {
+        val backend = FakeBackend()
+        val status = MutableStateFlow(both)
+        val offline = MutableStateFlow(true)
+        val queries = mutableListOf<String>()
+        val search = SearchController(
+            backgroundScope, backend, MemoryStore(listOf("Аврора")), status, offline = offline,
+            local = { text -> queries.add(text); listOf(Track("1", "Аврора", "Х")) },
+        )
+        search.setQuery("авроар", immediately = true)
+        runCurrent()
+        val shown = search.state.value
+        assertEquals(SearchBody.Results, shown.body)
+        assertEquals(SearchKind.Tracks, shown.kind)
+        assertNull(search.suggestion("авроар"))
+        search.cycleService()
+        search.setKind(SearchKind.Artists)
+        status.value = MusicCore.Status(yandex = ServiceAccount("b"))
+        runCurrent()
+        assertEquals(listOf("авроар"), queries)
+        offline.value = false
+        search.openResult(shown) { error("stale local card") }
+        runCurrent()
+        assertEquals(SearchBody.Idle, search.state.value.body)
+        assertTrue(backend.calls.isEmpty())
+        search.setQuery("Новый", immediately = true)
+        runCurrent()
+        assertEquals(listOf("tracks:Новый:Yandex", "more:Новый:Yandex"), backend.calls)
+    }
+
+    @Test
+    fun offlineSwitchCancelsPendingProviderAndLateLocalResultCannotOverwriteTheLatestOne() = runTest {
+        val backend = FakeBackend()
+        val delayed = CompletableDeferred<Unit>()
+        val offline = MutableStateFlow(false)
+        val search = SearchController(
+            backgroundScope, backend, MemoryStore(), MutableStateFlow(sc), offline = offline,
+            local = { text ->
+                if (text == "Старый") withContext(NonCancellable) { delayed.await() }
+                listOf(Track("1", text, "Х"))
+            },
+        )
+        search.setQuery("Старый")
+        runCurrent()
+        offline.value = true
+        runCurrent()
+        search.setQuery("Новый", immediately = true)
+        runCurrent()
+        delayed.complete(Unit)
+        runCurrent()
+        assertEquals("Новый", search.state.value.tracks.single().title)
+        assertTrue(backend.calls.isEmpty())
+    }
+
+    @Test
+    fun lateLocalAnswerCannotBePublishedAfterOwnerChangedAndReturned() = runTest {
+        val offline = MutableStateFlow(true)
+        val delayed = CompletableDeferred<Unit>()
+        var generation = 1L
+        val search = SearchController(
+            backgroundScope, FakeBackend(), MemoryStore(listOf("Север")), MutableStateFlow(sc), offline = offline,
+            local = { text -> delayed.await(); listOf(Track("1", text, "Х")) },
+            withOwner = { if (generation == 1L) it() },
+        )
+        search.setQuery("Старый", immediately = true)
+        runCurrent()
+        generation += 2
+        delayed.complete(Unit)
+        runCurrent()
+        assertTrue(search.state.value.tracks.isEmpty())
+        offline.value = false
+        runCurrent()
+        assertNull(search.suggestion("Сев"))
     }
 }

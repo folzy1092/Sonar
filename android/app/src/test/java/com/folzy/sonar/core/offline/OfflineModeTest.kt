@@ -126,4 +126,14 @@ class OfflineModeTest {
         OfflineFlag.set(false)
         assertEquals(0, OfflineFlag.blocked)
     }
+
+    @Test fun offlineSearchRanksBeforeMergingDownloadedAndWaveMetadata() {
+        val old = Track("1", "Океан (Live)", "Х")
+        val exact = old.copy(title = "Океан")
+        val sources = OfflineAvailability({ true }, { listOf(old) })
+        sources.addSource({ true }) { listOf(exact) }
+        val mode = OfflineMode(FakeStore(true), sources)
+        assertEquals(listOf(old), mode.availableTracks)
+        assertEquals(listOf(exact), mode.search("Океан") {})
+    }
 }

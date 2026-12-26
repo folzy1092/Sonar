@@ -63,6 +63,7 @@ data class SearchState(
     val loading: Boolean = false,
     val error: String? = null,
     val history: List<String> = emptyList(),
+    val offline: Boolean = false,
 ) {
     /** Сколько позиций есть в выбранной выдаче. */
     fun count(kind: SearchKind = this.kind): Int = when (kind) {

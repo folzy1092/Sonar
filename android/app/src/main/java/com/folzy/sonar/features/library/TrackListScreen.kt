@@ -50,13 +50,19 @@ import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.ui.components.CircleButton
 import com.folzy.sonar.ui.components.HintCard
 import com.folzy.sonar.ui.components.ListenCapsule
+import com.folzy.sonar.ui.components.SkeletonHost
+import com.folzy.sonar.ui.components.TrackRowsSkeleton
 import com.folzy.sonar.ui.components.TrackRow
 import com.folzy.sonar.ui.components.pressable
 import com.folzy.sonar.ui.theme.Ctl
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
 // Страница списка треков: Любимые и свой плейлист. Порт `PlaylistScreen` iPhone (`ios/Sonar/Features/Library/PlaylistScreen.swift`):
 // крупная обложка, название, «N треков, время», ряд «Слушать» + «Перемешать», строки треков. Трек убирается свайпом влево
@@ -119,7 +125,18 @@ fun TrackListScreen(
     var query by rememberSaveable { mutableStateOf("") }
     var source by rememberSaveable { mutableStateOf(SourceFilter.All) }
     // что видно при поиске и фильтре сервиса: номера в полном списке (убирать и «Отменить» работают по ним)
-    val view = remember(tracks, query, source, searching) { TrackListLogic.view(tracks, if (searching) query else "", source) }
+    val needle = if (searching) query.trim() else ""
+    val background = needle.isNotEmpty() && tracks.size >= 256
+    var found by remember(tracks, needle, source) {
+        mutableStateOf(if (background) null else TrackListLogic.view(tracks, needle, source))
+    }
+    if (background) LaunchedEffect(tracks, needle, source) {
+        found = withContext(Dispatchers.Default) {
+            val task = currentCoroutineContext()
+            TrackListLogic.view(tracks, needle, source) { task.ensureActive() }
+        }
+    }
+    val view = found.orEmpty()
     val shown = remember(view, tracks) { view.map { tracks[it] } }
     val filtering = view.size != tracks.size
     val keys = remember(shown) { TrackListLogic.keys(shown) }
@@ -169,6 +186,8 @@ fun TrackListScreen(
                     item(key = "placeholder") { placeholder() }
                 } else if (empty != null) {
                     item(key = "empty") { EmptyList(empty, Modifier.padding(horizontal = PageGutter)) }
+                } else if (found == null) {
+                    item(key = "finding") { SkeletonHost { TrackRowsSkeleton(Modifier.padding(horizontal = PageGutter), rows = 3) } }
                 } else if (filtering && shown.isEmpty()) {
                     item(key = "nothing") {
                         Text(

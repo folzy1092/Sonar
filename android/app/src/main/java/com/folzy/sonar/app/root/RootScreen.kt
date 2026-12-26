@@ -144,6 +144,10 @@ import com.folzy.sonar.playback.collectMiniState
 import com.folzy.sonar.ui.theme.SonarTheme
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -878,16 +882,27 @@ private fun rememberSearch(owner: Long, profile: String): SearchController {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     var savedQuery by rememberSaveable { mutableStateOf("") }
+    var savedOffline by rememberSaveable { mutableStateOf(SonarApp.offline.isOn) }
     val controller = remember {
         SearchController(
             scope, MusicSearchBackend(SonarApp.music), PrefsSearchStore(context, profile), SonarApp.music.status,
+            offline = SonarApp.offline.state,
+            local = { query ->
+                withContext(Dispatchers.Default) {
+                    val task = currentCoroutineContext()
+                    SonarApp.offline.search(query) { task.ensureActive() }
+                }
+            },
             withOwner = { edit -> SonarApp.account.withCurrentOwner(owner, edit) },
         ).also {
-            if (savedQuery.isNotEmpty()) it.setQuery(savedQuery, immediately = true)
+            if (savedOffline == it.state.value.offline && savedQuery.isNotEmpty()) it.setQuery(savedQuery, immediately = true)
         }
     }
-    val query = controller.state.collectAsState().value.query
-    LaunchedEffect(query) { savedQuery = query }
+    val state = controller.state.collectAsState().value
+    LaunchedEffect(state.query, state.offline) {
+        savedOffline = state.offline
+        savedQuery = state.query
+    }
     return controller
 }
 
