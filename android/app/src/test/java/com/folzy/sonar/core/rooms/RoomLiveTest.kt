@@ -401,6 +401,104 @@ class RoomLiveTest {
         assertEquals(1, rig.follower.resyncs)
     }
 
+    @Test
+    fun guestRemainsUntilConfirmedAndCanRetryAfterRefusal() = runTest {
+        val source = room(host = "ann", members = listOf("host"), playing = true)
+        val rig = joined(source)
+        rig.live.op(RoomOp.Leave)
+        rig.live.op(RoomOp.Leave)
+        settle()
+        assertEquals(source, rig.live.room.value)
+        assertEquals(1, rig.sentTypes.count { it == "room.leave" })
+        rig.live.receive("""{"type":"room.error","room":"r1","code":"forbidden"}""")
+        assertEquals(source, rig.live.room.value)
+        rig.live.op(RoomOp.Leave)
+        settle()
+        assertEquals(2, rig.sentTypes.count { it == "room.leave" })
+        rig.live.receive(state(source.copy(members = source.members.take(1), rev = 2)))
+        assertNull(rig.live.room.value)
+    }
+
+    @Test
+    fun hostCloseWaitsForServerBeforeStoppingPlayback() = runTest {
+        val source = room(playing = true)
+        val rig = joined(source)
+        val stops = rig.follower.stops
+        rig.live.op(RoomOp.Close)
+        settle()
+        assertEquals(source, rig.live.room.value)
+        assertEquals(stops, rig.follower.stops)
+        rig.live.receive(state(source.copy(closed = true, playing = false, rev = 2)))
+        assertNull(rig.live.room.value)
+        assertEquals(stops + 1, rig.follower.stops)
+    }
+
+    @Test
+    fun guestTimeoutKeepsPersonalPauseAndRetryUntilValidSnapshot() = runTest {
+        val source = room(host = "ann", members = listOf("host"), playing = true)
+        val rig = joined(source)
+        var returns = 0
+        rig.live.finishHook = { returns++ }
+        rig.live.transport("r1", RoomCommand.Toggle, RoomControl.Player)
+        rig.live.op(RoomOp.Leave)
+        settle()
+        rig.live.receive(state(source.copy(members = emptyList(), rev = 3)))
+        rig.fire(RoomLive.PREDICT_TTL_MS)
+        settle()
+        assertTrue(rig.live.localPaused.value)
+        assertFalse(rig.live.closing.value)
+        assertEquals(0, returns)
+        rig.live.op(RoomOp.Leave)
+        settle()
+        rig.live.receive(state(source.copy(rev = 2, closed = true)))
+        rig.live.receive(state(source.copy(rev = 3)))
+        assertEquals(1, returns)
+        assertNull(rig.live.room.value)
+    }
+
+    @Test
+    fun reconnectOnlyEndsConfirmedRoomAfterSuccessfulList() = runTest {
+        val rig = joined()
+        var returns = 0
+        rig.live.finishHook = { returns++ }
+        rig.rooms = emptyList()
+        rig.listError = IOException()
+        rig.live.load()
+        assertEquals(0, returns)
+        assertNotNull(rig.live.room.value)
+        rig.listError = null
+        rig.live.load()
+        assertEquals(1, returns)
+        assertNull(rig.live.room.value)
+    }
+
+    @Test
+    fun rapidQueueChangesUseTheRevisionOfTheVisibleRows() = runTest {
+        val rig = joined(room(queue = listOf("a", "b", "c", "d", "e"), rev = 9))
+        val first = assertNotNull(rig.live.room.value)
+        rig.live.queueRowOp(first, RoomOp.QueueRemove(1))
+        rig.live.queueRowOp(first, RoomOp.QueueRemove(1)) // старый кадр
+        rig.live.queueRowOp(assertNotNull(rig.live.room.value), RoomOp.QueueRemove(1))
+        rig.live.queueRowOp(assertNotNull(rig.live.room.value), RoomOp.QueueMove(2, 1))
+        settle()
+        assertEquals(listOf(9, 10, 11), rig.sent.drop(1).map { obj(it)["client_rev"]!!.jsonPrimitive.int })
+        assertEquals(listOf("a", "e", "d"), rig.live.room.value?.queue?.map { it.ref })
+    }
+
+    @Test
+    fun emptyListStartedBeforeSocketConfirmationCannotEvictGuest() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.live.load()
+        rig.live.accept("r1")
+        val joined = room(host = "ann", members = listOf("host"))
+        rig.onList = { rig.live.receive(state(joined)) }
+        rig.live.load()
+        assertEquals(joined, rig.live.room.value)
+        rig.onList = { rig.live.receive(state(joined.copy(rev = 2))) }
+        rig.live.load()
+        assertEquals(2, rig.live.room.value?.rev)
+    }
+
     // --- not_member, закрытие, выход из аккаунта
 
     @Test
@@ -414,15 +512,13 @@ class RoomLiveTest {
     }
 
     @Test
-    fun closedSnapshotStaysOnScreenAndStopsPlayerUntilDismissed() = runTest {
+    fun closedSnapshotRemovesRoomAndStopsPlayer() = runTest {
         val rig = joined()
         val closed = assertNotNull(rig.live.room.value).copy(closed = true, rev = 2)
         val stops = rig.follower.stops
         rig.live.receive(state(closed))
-        assertEquals(true, rig.live.room.value?.closed)
-        assertTrue(rig.follower.stops > stops)
-        rig.live.dismissClosed()
         assertNull(rig.live.room.value)
+        assertTrue(rig.follower.stops > stops)
     }
 
     @Test
@@ -821,10 +917,10 @@ class RoomLiveTest {
     }
 
     @Test
-    fun createRoomWrapperDismissesClosedRoomBeforeCreating() = runTest {
+    fun newRoomCanBeCreatedAfterConfirmedClose() = runTest {
         val rig = joined()
         rig.live.receive(state(room(rev = 2).copy(closed = true)))
-        assertEquals(true, rig.live.room.value?.closed)
+        assertNull(rig.live.room.value)
         rig.created = room(rev = 5)
         rig.live.createRoom()
         settle()
@@ -853,7 +949,7 @@ class RoomLiveTest {
         val rig = joined()
         assertEquals(true, rig.keep.last())
         rig.live.receive(state(room(rev = 2).copy(closed = true)))
-        assertEquals(true, rig.live.room.value?.closed) // закрытая комната остаётся на экране
+        assertNull(rig.live.room.value)
         assertEquals(false, rig.keep.last()) // но сокет ей больше не нужен
     }
 

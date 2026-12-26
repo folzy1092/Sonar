@@ -250,6 +250,27 @@ data class NavStacks(
         return NavStacks(stacks + (tab.name to listOf(rootEntry(tab))), nextId)
     }
 
+    /** Удалить комнату из истории каждой вкладки. У сохранённых диалогов остаются те же id и черновики. */
+    fun finishRoom(threadExists: (String) -> Boolean): NavStacks {
+        var result = this
+        for (tab in Tab.entries) {
+            val original = stack(tab)
+            if (original.none { it.route == Route.Rooms }) continue
+            val kept = original.filterNot { it.route == Route.Rooms }.toMutableList()
+            if (original.last().route == Route.Rooms) {
+                val previous = kept.last().route
+                if (previous is Route.Thread && !threadExists(previous.id)) kept.removeAt(kept.lastIndex)
+                val target = kept.last().route
+                if (target !is Route.Group && target !is Route.Thread && target != Route.Community) {
+                    kept.add(NavEntry(result.nextId, Route.Community))
+                    result = result.copy(nextId = result.nextId + 1)
+                }
+            }
+            result = result.copy(stacks = result.stacks + (tab.name to kept))
+        }
+        return result
+    }
+
     /** Все живые записи — чтобы убрать то, что держат закрытые экраны (кэш страниц). */
     fun liveIds(): Set<Int> = Tab.entries.flatMapTo(HashSet()) { tab -> stack(tab).map { it.id } }
 
@@ -285,6 +306,10 @@ class NavController(initial: NavStacks = NavStacks()) {
         if (!stacks.isNested(tab)) return false
         stacks = stacks.pop(tab)
         return true
+    }
+
+    fun finishRoom(threadExists: (String) -> Boolean) {
+        stacks = stacks.finishRoom(threadExists)
     }
 
     fun popToRoot(tab: Tab): Boolean {

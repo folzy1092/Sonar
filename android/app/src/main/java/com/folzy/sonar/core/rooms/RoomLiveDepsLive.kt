@@ -33,10 +33,12 @@ data class RoomToast(val text: String, val actions: List<RoomToastAction>, val i
 /** Разбор ответов сервера комнат без сети — чистые функции (`RoomLiveDepsLiveTest`). */
 object RoomRest {
     /** Битый элемент теряем, остальные оставляем (`Lossy` на iPhone); нет списков — пусто. */
-    fun parseList(body: JsonObject): RoomList = RoomList(
-        rooms = lossy(body["rooms"], Room.serializer()),
-        invites = lossy(body["invites"], RoomInvite.serializer()),
-    )
+    fun parseList(body: JsonObject): RoomList {
+        val raw = body["rooms"] as? JsonArray
+        val rooms = lossy(raw, Room.serializer())
+        // Если часть списка не разобралась, отсутствие комнаты не доказывает выход.
+        return RoomList(rooms, lossy(body["invites"], RoomInvite.serializer()), complete = raw?.size == rooms.size)
+    }
 
     private fun <T> lossy(element: JsonElement?, item: KSerializer<T>): List<T> {
         val array = element as? JsonArray ?: return emptyList()

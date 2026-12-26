@@ -101,6 +101,7 @@ class RoomLiveDepsLiveTest {
     @Test
     fun `list drops a broken room and keeps the rest`() {
         val list = RoomRest.parseList(obj("""{"rooms":[$ROOM,{"id":5},{"nonsense":true}],"invites":[{"room_id":"r_2","from":"ann"},{"from":"x"}]}"""))
+        assertTrue(!list.complete)
         assertEquals(listOf("r_1"), list.rooms.map { it.id })
         assertEquals(listOf(RoomInvite("r_2", "ann")), list.invites)
     }
@@ -108,6 +109,8 @@ class RoomLiveDepsLiveTest {
     @Test
     fun `list without rooms and invites is empty`() {
         val list = RoomRest.parseList(obj("{}"))
+        assertTrue(!list.complete)
+        assertTrue(RoomRest.parseList(obj("""{"rooms":[]}""")).complete)
         assertTrue(list.rooms.isEmpty())
         assertTrue(list.invites.isEmpty())
     }

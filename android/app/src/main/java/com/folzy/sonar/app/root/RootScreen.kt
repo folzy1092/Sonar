@@ -406,6 +406,18 @@ private fun RootContent(
         onDispose { SonarApp.clearRoomOpenHook(hook) }
     }
 
+    // Не создаём RoomLive на старте приложения. Слушаем завершение и при уходе в поиск.
+    if (Tab.entries.any { current -> nav.stacks.stack(current).any { it.route == Route.Rooms } }) {
+        DisposableEffect(nav) {
+            val rooms = SonarApp.rooms
+            val finish: () -> Unit = {
+                nav.finishRoom { id -> SonarApp.dm.state.value.threads.any { it.id == id } }
+            }
+            rooms.finishHook = finish
+            onDispose { if (rooms.finishHook === finish) rooms.finishHook = null }
+        }
+    }
+
     val pages = rememberPages()
     val serviceLists = rememberServiceLists()
     val importOwner = SonarApp.account.ownerGeneration.collectAsState().value
@@ -653,7 +665,7 @@ private fun RootContent(
                         threadId = route.id,
                         player = player,
                         onOpenShared = { nav.push(tab, Route.SharedList(it)) },
-                        onOpenRooms = openRooms,
+                        onOpenRooms = { nav.push(tab, Route.Rooms) },
                         modifier = env.modifier,
                     )
                     Route.Community -> CommunityScreen(
@@ -671,7 +683,7 @@ private fun RootContent(
                         chat = GroupId.safe(route.raw),
                         player = player,
                         onOpenShared = { nav.push(tab, Route.SharedList(it)) },
-                        onOpenRooms = openRooms,
+                        onOpenRooms = { nav.push(tab, Route.Rooms) },
                         modifier = env.modifier,
                     )
                     Route.Rooms -> RoomsScreen(env = env, modifier = env.modifier)

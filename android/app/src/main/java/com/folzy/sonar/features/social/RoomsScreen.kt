@@ -111,7 +111,6 @@ fun RoomsScreen(env: PageEnv, modifier: Modifier = Modifier) {
                 }
                 item("queue") { QueueCard(current, suggestions, tracks, playingRef, live) }
             }
-            RoomsLogic.Content.Closed -> item("closed") { ClosedRoomCard(live) }
             RoomsLogic.Content.Loading -> item("loading") { LoadingNote(failed = loadFailed) }
             RoomsLogic.Content.NoRoom -> item("none") { NoRoomCard(live) }
             RoomsLogic.Content.Unavailable -> Unit
