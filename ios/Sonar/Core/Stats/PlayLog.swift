@@ -19,7 +19,7 @@ struct PlayRow: Codable, Equatable, Sendable {
 }
 
 /// Журнал прослушиваний для «Статистики» (аналог `plays` в Windows-клиенте, до SQLite и сервера —
-/// JSON в Application Support/Sonar/plays.json). Строки — компактно, треки — отдельно по ref (обложка,
+/// JSON в Application Support/Sonar/listening/<область>/plays.json). Строки — компактно, треки — отдельно по ref (обложка,
 /// название, артисты с аватарами), чтобы топ можно было показать и включить. Пишет `PlayHistory`:
 /// `record` → `started`, `ended` → `ended`.
 @MainActor
@@ -30,51 +30,55 @@ final class PlayLog {
     /// Строк не больше — старые уходят (≈ 3–4 МБ JSON).
     static let rowLimit = 50_000
 
-    private(set) var rows: [PlayRow] = []
-    @ObservationIgnored private(set) var tracks: [String: Track] = [:]
-    /// Меняется на каждую запись — экран статистики пересчитывает.
-    private(set) var revision = 0
-
-    private struct Snapshot: Codable {
-        var rows: [PlayRow]
-        var tracks: [String: Track]
+    var rows: [PlayRow] { snapshot?.rows ?? [] }
+    var tracks: [String: Track] { snapshot?.tracks ?? [:] }
+    /// При смене области экраны статистики должны пересчитаться даже между двумя пустыми журналами.
+    var revision: Int {
+        _ = snapshot
+        return edits &+ archive.generation
     }
 
-    @ObservationIgnored private let file: URL
-    @ObservationIgnored private(set) var existed: Bool
+    private final class Snapshot: Codable {
+        var rows: [PlayRow] = []
+        var tracks: [String: Track] = [:]
+    }
 
-    init(file: URL? = nil) {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        self.file = file ?? base.appendingPathComponent("Sonar/plays.json")
-        existed = FileManager.default.fileExists(atPath: self.file.path)
-        if let data = try? Data(contentsOf: self.file), let snapshot = try? Self.decoder.decode(Snapshot.self, from: data) {
-            rows = snapshot.rows
-            tracks = snapshot.tracks
-        }
+    private var edits = 0
+    @ObservationIgnored private let archive: ListeningArchive<Snapshot>
+    private var snapshot: Snapshot? {
+        _ = edits
+        return archive.snapshot
+    }
+
+    init(file: URL? = nil, owner: (@MainActor () -> ListeningOwner)? = nil) {
+        archive = ListeningArchive(file: file, name: "plays.json", owner: owner, decoder: Self.decoder, empty: Snapshot.init)
     }
 
     /// Прослушивание засчитано (порог min(30 с, половины трека)).
     func started(_ track: Track, at date: Date, listenedMs: Int) {
-        rows.append(PlayRow(ref: track.ref, artist: Self.mainArtist(track), at: date, ms: max(0, listenedMs)))
-        tracks[track.ref] = track
-        if rows.count > Self.rowLimit { trim() }
-        changed()
+        guard let value = snapshot else { return }
+        value.rows.append(PlayRow(ref: track.ref, artist: Self.mainArtist(track), at: date, ms: max(0, listenedMs)))
+        value.tracks[track.ref] = track
+        if value.rows.count > Self.rowLimit {
+            value.rows.removeFirst(value.rows.count - Self.rowLimit)
+            let alive = Set(value.rows.map(\.ref))
+            value.tracks = value.tracks.filter { alive.contains($0.key) }
+        }
+        changed(value)
     }
 
     /// Трек сменился: итоговое время у последней записи этого трека (если она засчитана недавно).
     func ended(_ track: Track, listenedMs: Int, now: Date) {
-        guard let i = rows.lastIndex(where: { $0.ref == track.ref }),
-              now.timeIntervalSince(rows[i].at) < 6 * 3600, listenedMs > rows[i].ms else { return }
-        rows[i].ms = listenedMs
-        changed()
+        guard let value = snapshot, let i = value.rows.lastIndex(where: { $0.ref == track.ref }),
+              now.timeIntervalSince(value.rows[i].at) < 6 * 3600, listenedMs > value.rows[i].ms else { return }
+        value.rows[i].ms = listenedMs
+        changed(value)
     }
 
     /// Перенос старой истории (`PlayHistory`: сигналы `play` / `finish` и «Недавнее») — один раз, когда
     /// журнала ещё нет. Время прослушивания — оценка: дослушанный — длительность, иначе порог.
     func backfill(signals: [PlaySignal], recent: [Track]) {
-        guard !existed, rows.isEmpty else { return }
-        existed = true
+        guard let value = snapshot, !archive.existed, value.rows.isEmpty else { return }
         let known = Dictionary(recent.map { ($0.ref, $0) }, uniquingKeysWith: { first, _ in first })
         let finished = Set(signals.filter { $0.kind == .finish }.map { "\($0.ref)@\(Int($0.at.timeIntervalSince1970 / 3600))" })
         for signal in signals where signal.kind == .play {
@@ -84,22 +88,23 @@ final class PlayLog {
             let done = finished.contains("\(signal.ref)@\(hour)") || finished.contains("\(signal.ref)@\(hour + 1)")
             let ms = duration > 0 ? (done ? duration : min(30_000, duration / 2)) : 30_000
             let artist = track.map(Self.mainArtist) ?? signal.artists.first ?? ""
-            rows.append(PlayRow(ref: signal.ref, artist: artist, at: signal.at, ms: ms))
-            if let track { tracks[track.ref] = track }
+            value.rows.append(PlayRow(ref: signal.ref, artist: artist, at: signal.at, ms: ms))
+            if let track { value.tracks[track.ref] = track }
         }
-        rows.sort { $0.at < $1.at }
-        changed()
+        value.rows.sort { $0.at < $1.at }
+        changed(value)
     }
 
     func clear() {
-        rows = []
-        tracks = [:]
-        changed()
+        guard let value = snapshot else { return }
+        value.rows = []
+        value.tracks = [:]
+        changed(value)
     }
 
     /// Размер файла журнала — для «Хранилища».
     var fileBytes: Int64 {
-        ((try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? NSNumber)?.int64Value ?? 0
+        archive.bytes
     }
 
     static func mainArtist(_ track: Track) -> String {
@@ -107,22 +112,9 @@ final class PlayLog {
         return name.isEmpty ? track.artist : name
     }
 
-    private func trim() {
-        rows.removeFirst(rows.count - Self.rowLimit)
-        let alive = Set(rows.map(\.ref))
-        tracks = tracks.filter { alive.contains($0.key) }
-    }
-
-    private func changed() {
-        revision &+= 1
-        save()
-    }
-
-    private func save() {
-        guard let data = try? Self.encoder.encode(Snapshot(rows: rows, tracks: tracks)) else { return }
-        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: file, options: .atomic)
-        existed = true
+    private func changed(_ value: Snapshot) {
+        archive.save(value, encoder: Self.encoder)
+        edits &+= 1
     }
 
     private static let encoder: JSONEncoder = {

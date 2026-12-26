@@ -26,6 +26,19 @@ struct SyncJournal: Codable, Equatable, Sendable {
     var pulledRev = 0
     /// Прослушивания до этого момента (мс) уже ушли в `POST /plays`.
     var playsUploadedAt: Int64 = 0
+    /// Старый курсор не указывает на владельца. Для раздельной истории начинаем с нуля
+    /// и помним подтверждения каждой области даже при выходе из аккаунта.
+    private var playsByOwner: [String: Int64] = [:]
+
+    func playsCursor(_ owner: String?) -> Int64 {
+        guard let owner else { return playsUploadedAt }
+        return playsByOwner[owner] ?? 0
+    }
+
+    mutating func confirmPlays(_ owner: String?, through date: Int64) {
+        if let owner { playsByOwner[owner] = max(playsCursor(owner), date) }
+        else { playsUploadedAt = max(playsUploadedAt, date) }
+    }
     /// С кем идёт обмен (`SyncTarget.tag`: сервер или ПК по Wi‑Fi). `nil` — журнал до синка по Wi‑Fi, был только сервер.
     private(set) var target: String?
     /// Картинки профиля, которые сервер прислал заглушкой `{"$blob"…}`: ждут докачки (`SyncEngine.fetchBlobs`).
@@ -39,7 +52,7 @@ struct SyncJournal: Codable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case rows, rev, pushedRev, pulledRev, playsUploadedAt, target, blobs
+        case rows, rev, pushedRev, pulledRev, playsUploadedAt, playsByOwner, target, blobs
     }
 
     private struct StoredBlob: Codable {
@@ -72,6 +85,7 @@ struct SyncJournal: Codable, Equatable, Sendable {
         pushedRev = try c.decodeIfPresent(Int.self, forKey: .pushedRev) ?? 0
         pulledRev = try c.decodeIfPresent(Int.self, forKey: .pulledRev) ?? 0
         playsUploadedAt = try c.decodeIfPresent(Int64.self, forKey: .playsUploadedAt) ?? 0
+        playsByOwner = try c.decodeIfPresent([String: Int64].self, forKey: .playsByOwner) ?? [:]
         target = try c.decodeIfPresent(String.self, forKey: .target)
         let stored = try c.decodeIfPresent([StoredBlob].self, forKey: .blobs) ?? []
         blobs = Dictionary(stored.map { (SyncKey($0.t, $0.k), $0.ref) }, uniquingKeysWith: { _, b in b })
@@ -84,6 +98,7 @@ struct SyncJournal: Codable, Equatable, Sendable {
         try c.encode(pushedRev, forKey: .pushedRev)
         try c.encode(pulledRev, forKey: .pulledRev)
         try c.encode(playsUploadedAt, forKey: .playsUploadedAt)
+        if !playsByOwner.isEmpty { try c.encode(playsByOwner, forKey: .playsByOwner) }
         try c.encodeIfPresent(target, forKey: .target)
         if !blobs.isEmpty {
             try c.encode(blobs.sorted { $0.key < $1.key }.map { StoredBlob(t: $0.key.type, k: $0.key.key, ref: $0.value) }, forKey: .blobs)
@@ -270,6 +285,8 @@ struct SyncJournal: Codable, Equatable, Sendable {
 
     /// Выход из аккаунта: другой аккаунт начнёт с чистого слияния. Данные на телефоне не трогаются.
     mutating func reset() {
+        let confirmed = playsByOwner
         self = SyncJournal()
+        playsByOwner = confirmed
     }
 }

@@ -764,6 +764,8 @@ final class PlaybackEngine {
     @ObservationIgnored private var walkMoreLoading = false
     /// Сколько реально прослушано у текущего трека (мс) — для истории и сигналов волны.
     @ObservationIgnored private var listenedMs: Double = 0
+    // Незавершённое прослушивание не переходит в другой профиль даже при сохранённой очереди.
+    @ObservationIgnored private var listeningSession = AccountStore.shared.sessionStamp
     @ObservationIgnored private var lastTick: Double?
     /// Текущий трек уже записан в историю.
     @ObservationIgnored private var counted = false
@@ -2935,6 +2937,7 @@ final class PlaybackEngine {
     // MARK: - История и сигналы
 
     private func resetListening() {
+        listeningSession = AccountStore.shared.sessionStamp
         failedListening = false
         listenedMs = 0
         lastTick = nil
@@ -2952,7 +2955,9 @@ final class PlaybackEngine {
         if !counted, let track = current,
            QueueMath.countsAsPlay(listenedMs: Int(listenedMs), durationMs: track.durationMs > 0 ? track.durationMs : Int(duration * 1000)) {
             counted = true
-            if !isRecapQueue { PlayHistory.shared.record(track) }
+            if !isRecapQueue, listeningSession == AccountStore.shared.sessionStamp {
+                PlayHistory.shared.record(track)
+            }
         }
         // короткая память последних треков: отыгравший 12 с — на телефон (пролистанные не качаются)
         if let track = current { RecentCache.shared.listened(track, seconds: listenedMs / 1000) }
@@ -2961,7 +2966,7 @@ final class PlaybackEngine {
     /// Трек сменился: дослушан / пропущен — в историю, исход — волне. Вызывать до смены позиции.
     private func finishPlay(skipped: Bool, toWave: Bool = true) {
         guard let track = current, listenedMs > 0 else { return }
-        if failedListening || currentItem?.status == .failed {
+        if failedListening || currentItem?.status == .failed || listeningSession != AccountStore.shared.sessionStamp {
             resetListening()
             return
         }

@@ -100,9 +100,7 @@ struct Taste: Sendable, Equatable {
 final class PlayHistory {
     static let shared: PlayHistory = {
         let history = PlayHistory()
-        // журнал «Статистики»: один раз переносит старую историю
         history.log = .shared
-        PlayLog.shared.backfill(signals: history.signals, recent: history.recent)
         return history
     }()
 
@@ -110,50 +108,60 @@ final class PlayHistory {
     static let signalLimit = 5000
 
     /// Недавно игравшие, новые первыми.
-    private(set) var recent: [Track] = []
-    @ObservationIgnored private(set) var signals: [PlaySignal] = []
+    var recent: [Track] { snapshot?.recent ?? [] }
+    var signals: [PlaySignal] { snapshot?.signals ?? [] }
 
-    private struct Snapshot: Codable {
-        var recent: [Track]
-        var signals: [PlaySignal]
+    private final class Snapshot: Codable {
+        var recent: [Track] = []
+        var signals: [PlaySignal] = []
     }
 
-    @ObservationIgnored private let file: URL
+    @ObservationIgnored private let archive: ListeningArchive<Snapshot>
+    @ObservationIgnored private var prepared = 0
+    private var revision = 0
     @ObservationIgnored private let now: () -> Date
     /// Журнал для «Статистики» (`PlayLog`): у `shared` — общий, в тестах — свой или нет.
     @ObservationIgnored var log: PlayLog?
 
-    init(file: URL? = nil, now: @escaping () -> Date = Date.init) {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        self.file = file ?? base.appendingPathComponent("Sonar/history.json")
+    init(file: URL? = nil, owner: (@MainActor () -> ListeningOwner)? = nil, now: @escaping () -> Date = Date.init) {
+        archive = ListeningArchive(file: file, name: "history.json", owner: owner, empty: Snapshot.init)
         self.now = now
-        if let data = try? Data(contentsOf: self.file), let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data) {
-            recent = snapshot.recent
-            signals = snapshot.signals
+    }
+
+    private var snapshot: Snapshot? {
+        _ = revision
+        guard let value = archive.snapshot else { return nil }
+        if prepared != archive.generation {
+            prepared = archive.generation
+            // Восстановление журнала только из истории той же области до первой новой записи.
+            if !value.signals.isEmpty { log?.backfill(signals: value.signals, recent: value.recent) }
         }
+        return value
     }
 
     // MARK: - Запись
 
     /// Трек засчитан как прослушанный: наверх «Недавнего» и сигнал `play`.
     func record(_ track: Track) {
-        recent.removeAll { $0.ref == track.ref }
-        recent.insert(track, at: 0)
-        if recent.count > Self.recentLimit { recent.removeLast(recent.count - Self.recentLimit) }
-        append(PlaySignal(ref: track.ref, artists: track.artistKeys, kind: .play, weight: 1, at: now()))
-        log?.started(track, at: now(), listenedMs: min(30_000, track.durationMs > 0 ? track.durationMs / 2 : 30_000))
+        guard let value = snapshot else { return }
+        value.recent.removeAll { $0.ref == track.ref }
+        value.recent.insert(track, at: 0)
+        if value.recent.count > Self.recentLimit { value.recent.removeLast(value.recent.count - Self.recentLimit) }
+        let date = now()
+        log?.started(track, at: date, listenedMs: min(30_000, track.durationMs > 0 ? track.durationMs / 2 : 30_000))
+        append(PlaySignal(ref: track.ref, artists: track.artistKeys, kind: .play, weight: 1, at: date), to: value)
     }
 
     /// Дослушан (f ≥ 0.8).
     func finished(_ track: Track) {
-        append(PlaySignal(ref: track.ref, artists: track.artistKeys, kind: .finish, weight: 1, at: now()))
+        guard let value = snapshot else { return }
+        append(PlaySignal(ref: track.ref, artists: track.artistKeys, kind: .finish, weight: 1, at: now()), to: value)
     }
 
     /// Пропущен вручную с минусом. reward — оценка исхода (−1 ранний, −0.4 мягкий).
     func skipped(_ track: Track, reward: Double = -1) {
-        guard reward < 0 else { return }
-        append(PlaySignal(ref: track.ref, artists: track.artistKeys, kind: .skip, weight: min(2, -reward), at: now()))
+        guard reward < 0, let value = snapshot else { return }
+        append(PlaySignal(ref: track.ref, artists: track.artistKeys, kind: .skip, weight: min(2, -reward), at: now()), to: value)
     }
 
     /// Трек сменился: записать дослушанный или пропуск по оценке исхода. Вернёт полную оценку (с лайком
@@ -172,31 +180,31 @@ final class PlayHistory {
 
     /// Убрать из «Недавнего» (меню трека) — сигналы вкуса остаются.
     func removeRecent(_ ref: String) {
-        recent.removeAll { $0.ref == ref }
-        save()
+        guard let value = snapshot else { return }
+        value.recent.removeAll { $0.ref == ref }
+        save(value)
     }
 
     /// Очистить историю целиком (Хранилище).
     func clear() {
-        recent = []
-        signals = []
         log?.clear()
-        save()
+        guard let value = snapshot else { return }
+        value.recent = []
+        value.signals = []
+        save(value)
     }
 
-    private func append(_ signal: PlaySignal) {
-        signals.append(signal)
+    private func append(_ signal: PlaySignal, to value: Snapshot) {
+        value.signals.append(signal)
         let cutoff = now().addingTimeInterval(-Taste.windowDays * 86_400)
-        if let first = signals.first, first.at < cutoff { signals.removeAll { $0.at < cutoff } }
-        if signals.count > Self.signalLimit { signals.removeFirst(signals.count - Self.signalLimit) }
-        save()
+        if let first = value.signals.first, first.at < cutoff { value.signals.removeAll { $0.at < cutoff } }
+        if value.signals.count > Self.signalLimit { value.signals.removeFirst(value.signals.count - Self.signalLimit) }
+        save(value)
     }
 
-    private func save() {
-        let snapshot = Snapshot(recent: recent, signals: signals)
-        guard let data = try? JSONEncoder().encode(snapshot) else { return }
-        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: file, options: .atomic)
+    private func save(_ value: Snapshot) {
+        archive.save(value, encoder: JSONEncoder())
+        revision &+= 1
         onChange?()
     }
 
