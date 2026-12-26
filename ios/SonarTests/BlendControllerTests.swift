@@ -271,6 +271,7 @@ private final class Rig: BlendHost {
     var editSettings: ((inout BlendSettings) -> Void)?
     /// Вокал трека по тексту (`BlendHost.vocals`) и сколько раз его спросили.
     var vocalSnapshot: BlendVocalSnapshot?
+    var vocalB: BlendVocalSnapshot?
     private(set) var vocalQueries: [(ref: String, durationMs: Double)] = []
     /// Сколько раз контроллер брал анализ A — столько раз собирал план.
     private(set) var analysisOfA = 0
@@ -323,7 +324,7 @@ private final class Rig: BlendHost {
 
     func vocals(_ ref: String, durationMs: Double) -> BlendVocalSnapshot? {
         vocalQueries.append((ref, durationMs))
-        return vocalSnapshot
+        return ref == "b" ? vocalB : vocalSnapshot
     }
     func sound(_ ref: String) -> BlendSound { .none }
 
@@ -518,8 +519,8 @@ final class BlendControllerTests: XCTestCase {
         XCTAssertTrue(rig.consider())
         XCTAssertTrue(rig.consider())
         let planned = rig.analysisOfA
-        XCTAssertEqual(rig.vocalQueries.last?.ref, "a")
-        XCTAssertEqual(rig.vocalQueries.last?.durationMs, rig.durMs)
+        XCTAssertEqual(rig.vocalQueries.map(\.ref), ["a", "b", "a", "b"])
+        XCTAssertEqual(rig.vocalQueries.first?.durationMs, rig.durMs)
         rig.vocalSnapshot = BlendVocalSnapshot(revision: 1, timing: .init(confidence: 0.88, spans: [
             .init(startMs: 100_000, endMs: 104_000, role: .main),
         ]))
@@ -1927,6 +1928,46 @@ final class BlendControllerTests: XCTestCase {
 enum BlendTailChecks {
     static func run() throws -> [(String, Bool)] {
         var checks: [(String, Bool)] = []
+        let auto = Rig.Setup(type: .auto, timing: .auto, bpmA: 100, bpmB: 71)
+        let firstWord = BlendVocalSnapshot(revision: 1, timing: .init(confidence: 0.9, spans: [
+            .init(startMs: 100, endMs: 2600, role: .main),
+        ]))
+        let before = Rig(auto)
+        before.deckA.currentTime = 60
+        before.consider()
+        before.vocalB = firstWord
+        before.consider()
+        before.consider()
+        checks.append(("100→71, поздний текст B учитывается один раз", before.analysisOfA == 2 &&
+            (before.ctl.next?.plan.inMs ?? .infinity) <= 100 && before.vocalQueries.last?.durationMs == before.analyses["b"]?.durationMs))
+        before.vocalB = nil
+        before.consider()
+        checks.append(("снятие разметки B меняет план", before.analysisOfA == 3))
+
+        let missing = Rig(auto)
+        missing.deckA.currentTime = missing.durMs / 1000 - 1
+        missing.consider()
+        missing.deckA.currentTime = 60
+        missing.consider()
+        let skipped = missing.analysisOfA == 1 && missing.ctl.next == nil
+        missing.vocalB = firstWord
+        missing.consider()
+        checks.append(("поздний B снимает прежний отказ", skipped && missing.analysisOfA == 2 && missing.ctl.next != nil))
+
+        let locked = Rig(auto)
+        try locked.toPreroll()
+        let original = locked.ctl.current?.plan
+        let queries = locked.vocalQueries.count
+        locked.vocalB = firstWord
+        locked.vocalSnapshot = firstWord
+        locked.editSettings = { $0.ratings = [.filter: -1] }
+        locked.consider()
+        checks.append(("после преролла голос и оценка не меняют дек", original != nil && locked.ctl.current?.plan == original &&
+            locked.ctl.phase == .prerolling && locked.loads == 1 && locked.released.isEmpty &&
+            locked.analysisOfA == 1 && locked.vocalQueries.count == queries))
+        locked.enabled = false
+        locked.consider()
+        checks.append(("явное выключение отменяет преролл", locked.ctl.current == nil && locked.released.count == 1))
         for kind in [BlendType.echo, .filter] {
             for event in ["end", "error", "refused"] {
                 let s = Rig(.init(type: kind))
