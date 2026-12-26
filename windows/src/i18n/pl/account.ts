@@ -1,5 +1,11 @@
 // Польский словарь (account): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  "В блокировке": "Zablokowany",
+  "Если ты заблокировал человека": "Po zablokowaniu osoby",
+  "Профиль не виден из заблокированного аккаунта": "Zablokowane konta nie widzą Twojego profilu",
+  "По открытой ссылке без входа видны те же разделы, что и гостю.": "Po otwarciu publicznego linku bez logowania widać te same sekcje co w widoku gościa.",
+  "Для предпросмотра нужен интернет": "Podgląd wymaga połączenia z internetem",
+  "Не удалось получить профиль с сервера": "Nie udało się pobrać profilu z serwera",
   'Друзья': 'Znajomi',
   'Кто может добавить в друзья': 'Kto może dodać mnie do znajomych',
   'Остальные не смогут отправить заявку': 'Pozostali nie wyślą zaproszenia',

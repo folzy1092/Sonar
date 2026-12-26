@@ -1,5 +1,11 @@
 // Испанский словарь (account): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  "В блокировке": "Bloqueado",
+  "Если ты заблокировал человека": "Cuando bloqueas a alguien",
+  "Профиль не виден из заблокированного аккаунта": "Las cuentas bloqueadas no ven tu perfil",
+  "По открытой ссылке без входа видны те же разделы, что и гостю.": "Si se abre el enlace público sin iniciar sesión, se ve el perfil de invitado.",
+  "Для предпросмотра нужен интернет": "Conéctate a internet para ver la vista previa",
+  "Не удалось получить профиль с сервера": "No se pudo cargar tu perfil desde el servidor",
   'Друзья': 'Amigos',
   'Кто может добавить в друзья': 'Quién puede añadirme como amigo',
   'Остальные не смогут отправить заявку': 'Los demás no podrán enviar solicitud',

@@ -44,20 +44,23 @@
     look = null,
     taste = null,
     own = false,
-  }: { profile: PublicProfile; loading: boolean; look?: ProfileLook | null; taste?: TasteBlock | null; own?: boolean } = $props()
+    preview,
+  }: { profile: PublicProfile; loading: boolean; look?: ProfileLook | null; taste?: TasteBlock | null; own?: boolean; preview?: 'guest' | 'friend' } = $props()
 
   const initial = $derived(profileInitial(profile))
   // значок «Dev» (справа от строки @ника): свой — флаг аккаунта с сервера, чужой — по нику (`subscriptionOf`)
   const dev = $derived(own ? amDev() : subscriptionOf({ username: profile.username }).tier === 'dev')
   // значок подписки Sonar Deep у имени: свой профиль — по своей подписке, чужой — по `deep` с сервера (lib/profile-badges.ts)
-  const deep = $derived(own ? deepBadgeText(myPaidSubscription()) : deepBadgeText(null, profile.deep === true))
+  const deep = $derived(own && !preview ? deepBadgeText(myPaidSubscription()) : deepBadgeText(null, profile.deep === true))
   const since = $derived(profile.created_at ? dateLong(new Date(profile.created_at).toISOString().slice(0, 10)) : null)
   // Любимые: первые с профилем, остальные — «и ещё N» страницами (`GET /public/users/{ник}/likes`)
   // другой друг — список и «идёт загрузка» сбрасываются, запоздавший ответ прошлого профиля отбрасывается
   const pager = new LikesPager()
   $effect(() => {
     void profile.username
+    void preview
     pager.reset()
+    return () => pager.reset()
   })
   const liked = $derived([...(profile.likes?.tracks ?? []).map(publicTrack), ...pager.extra])
   const likesCount = $derived(profile.likes?.count ?? 0)
@@ -70,7 +73,7 @@
   async function loadMore() {
     if (!profile.username) return
     try {
-      await pager.more(profile.username, () => liked, (name, after) => friends.likes(name, after))
+      await pager.more(profile.username, () => liked, (name, after) => preview ? friends.previewLikes(preview, after) : friends.likes(name, after))
     } catch (e) {
       toast.show(errorText(e))
     }

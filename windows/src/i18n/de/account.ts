@@ -1,5 +1,11 @@
 // Немецкий словарь (account): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  "В блокировке": "Blockiert",
+  "Если ты заблокировал человека": "Wenn du jemanden blockierst",
+  "Профиль не виден из заблокированного аккаунта": "Blockierte Konten sehen dein Profil nicht",
+  "По открытой ссылке без входа видны те же разделы, что и гостю.": "Wer den öffentlichen Link ohne Anmeldung öffnet, sieht die Gastansicht.",
+  "Для предпросмотра нужен интернет": "Für die Vorschau brauchst du eine Internetverbindung",
+  "Не удалось получить профиль с сервера": "Profil konnte nicht vom Server geladen werden",
   'Друзья': 'Freunde',
   'Кто может добавить в друзья': 'Wer mich als Freund hinzufügen darf',
   'Остальные не смогут отправить заявку': 'Alle anderen können keine Anfrage senden',

@@ -114,6 +114,17 @@ class Friends {
     return fromServerProfile(await serverApi<Record<string, unknown>>('GET', `public/users/${nick(username)}`))
   }
 
+  async preview(viewer: 'guest' | 'friend' | 'blocked') {
+    const raw = await serverApi<Record<string, unknown>>('GET', `friends/preview/${viewer}`)
+    if (viewer === 'blocked' && raw?.visible === false) return null
+    if (viewer === 'blocked' || !raw || typeof raw.display_name !== 'string') throw new Error('preview_unavailable')
+    return fromServerProfile(raw)
+  }
+
+  previewLikes(viewer: 'guest' | 'friend', after: number): Promise<{ count: number; tracks: PublicTrack[]; next: number | null }> {
+    return serverApi('GET', `friends/preview/${viewer}/likes?after=${Math.max(0, Math.floor(after))}`)
+  }
+
   /** Любимые профиля страницами («и ещё N», FIXES Э5в §1): `after` — сколько уже показано, `next` — следующий или null. */
   likes(username: string, after: number): Promise<{ count: number; tracks: PublicTrack[]; next: number | null }> {
     return serverApi('GET', `public/users/${nick(username)}/likes?after=${Math.max(0, Math.floor(after))}&limit=50`)

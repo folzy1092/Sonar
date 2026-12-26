@@ -1,6 +1,12 @@
 // Английский словарь (account): приватность с друзьями и подписка Sonar+.
 // Ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  "В блокировке": "Blocked",
+  "Если ты заблокировал человека": "After you block someone",
+  "Профиль не виден из заблокированного аккаунта": "Blocked accounts can’t see your profile",
+  "По открытой ссылке без входа видны те же разделы, что и гостю.": "Anyone who opens a public link while signed out sees the guest view.",
+  "Для предпросмотра нужен интернет": "Connect to the internet to preview your profile",
+  "Не удалось получить профиль с сервера": "Couldn’t load your profile from the server",
   'Друзья': 'Friends',
   'Кто может добавить в друзья': 'Who can add me as a friend',
   'Остальные не смогут отправить заявку': 'Others won’t be able to send a request',
