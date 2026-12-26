@@ -400,6 +400,24 @@ class MusicCoreTest {
     }
 
     @Test
+    fun oldRefusalCannotMarkNewLoginStaleWhileWaitingForWindow() = runBlocking<Unit> {
+        for (switchOnCheck in 1..2) {
+            seedSoundCloud(SoundCloudCreds(oldId, "old"))
+            handler = { hit -> if (hit.auth == "OAuth fresh") ok(me) else reply(401, "{}") }
+            val core = core(clients(publicId = { oldId }))
+            var checks = 0
+            core.setSoundCloudRelogin({ SoundCloudRepair.Silent.Same }, {
+                if (++checks == switchOnCheck) core.connectSoundCloud(SoundCloudCreds(newId, "fresh"))
+                true
+            })
+            assertFailsWith<CancellationException> { core.withSoundCloud { it.account() } }
+            assertEquals("fresh", core.soundCloudToken())
+            assertTrue(core.soundCloudSignedIn())
+            assertEquals("42", core.withSoundCloud { it.account() }.uid)
+        }
+    }
+
+    @Test
     fun parallel401sShareOneSilentLogin() = runBlocking<Unit> {
         seedSoundCloud(SoundCloudCreds(oldId, "tok"))
         handler = { hit -> if (hit.auth == "OAuth fresh") ok(if (hit.path == "/v2/me") me else collection(scTrack(1))) else reply(401, "{}") }
