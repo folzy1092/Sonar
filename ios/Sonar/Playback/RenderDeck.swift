@@ -166,9 +166,7 @@ final class RenderDeck: BlendDeckControl {
             }
             let installed: Bool
             if let next, !next.failed.load(ordering: .acquiring), !next.cancelled.load(ordering: .acquiring) {
-                if !rolling, self.stream.position.load(ordering: .acquiring) > Double(self.stream.origin) {
-                    next.inheritRate(beforeInstall: self.stream.actualRate.load(ordering: .acquiring))
-                }
+                if !rolling { next.inheritRate(beforeInstall: self.stream) }
                 self.stream.cancelled.store(true, ordering: .releasing)
                 self.epoch &+= 1
                 self.stream = next

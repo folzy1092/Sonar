@@ -125,15 +125,42 @@ final class RenderStream: @unchecked Sendable {
         return best
     }
 
-    /// Только до установки нового кольца в RenderBus. Явная перемотка переносит
-    /// фактическую скорость, но никогда не переносит позицию старого декодера.
+    /// До установки кольца публикуем для интерфейса последнюю фактическую скорость.
+    /// Между двумя перемотками на паузе декодер ещё не сдвинулся от origin.
     @MainActor
-    func inheritRate(beforeInstall actual: Double) {
+    func inheritRate(beforeInstall old: RenderStream) {
+        guard old.inheritedRate || old.position.load(ordering: .acquiring) > Double(old.origin) else { return }
+        let actual = old.actualRate.load(ordering: .acquiring)
         guard (0.25...4).contains(actual) else { return }
         inheritedRate = true
         rate = actual
         destination = actual
         actualRate.store(actual, ordering: .releasing)
+    }
+
+    /// Состояние огибающей переносится только на потоке микшера, в том же голосе.
+    /// Позиция и буферы WSOLA остаются у своего декодера.
+    struct RatePath {
+        fileprivate let rate, destination, rampRate, tangent, rampTangent, distance: Double
+        fileprivate let remaining: Int
+    }
+
+    var ratePath: RatePath {
+        RatePath(rate: rate, destination: destination, rampRate: rampRate, tangent: tangent,
+                 rampTangent: rampTangent, distance: cursor - rampOrigin, remaining: remaining)
+    }
+
+    func continueRate(_ path: RatePath?) -> Bool {
+        guard inheritedRate, cursor == Double(origin), let path else { return false }
+        rate = path.rate
+        destination = path.destination
+        remaining = path.remaining
+        rampRate = path.rampRate
+        tangent = path.tangent
+        rampTangent = path.rampTangent
+        // Новый отсчёт позиции — от места перемотки, ход возврата остаётся прежним.
+        rampOrigin = cursor - path.distance
+        return true
     }
 
     /// Кубическая кривая Эрмита. При смене цели продолжаем из реальной точки

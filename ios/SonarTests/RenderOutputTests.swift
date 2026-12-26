@@ -470,6 +470,67 @@ final class RenderOutputTests: XCTestCase {
         XCTAssertTrue(output.engine.isRunning)
     }
 
+    /// B06. На середине возврата остановили выход и перемотали дважды,
+    /// без единого выходного кадра между заменами декодера.
+    func testPausedSeeksKeepActualRateAndSlopeAcrossRouteRestart() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = try fixture(dir, frames: 60_000)
+        try start()
+        defer { output.stop() }
+        var maxRateError = 0.0
+        var maxFrameError = 0.0
+        for (initial, changed) in [(0.935, false), (1.083, true)] {
+            let stream = try await RenderStream.prepare(file, seconds: 0)
+            let deck = RenderDeck(output: output, slot: 0, file: file, stream: stream, quality: "PCM", leveler: false)
+            output.install(deck)
+            deck.preservesPitch = changed
+            deck.rate = initial
+            deck.play()
+            _ = try pull(480)
+            deck.rate = 1
+            for _ in 0 ..< 12 { _ = try pull(4000) }
+            let midpoint = (initial + 1) / 2
+            let slope = 1.5 * (1 - initial)
+            XCTAssertEqual(stream.actualRate.load(ordering: .acquiring), midpoint, accuracy: 1e-10)
+            output.pause()
+            deck.pause()
+            for seconds in [0.25, 0] {
+                let moved: Double? = await withCheckedContinuation { c in
+                    deck.position(seconds) { c.resume(returning: $0) }
+                }
+                XCTAssertNotNil(moved)
+                XCTAssertEqual(deck.currentTime, seconds, accuracy: 1 / 48_000)
+                XCTAssertEqual(deck.stream.actualRate.load(ordering: .acquiring), midpoint, accuracy: 1e-10)
+            }
+            if changed { deck.rate = 1.035 }
+            try output.start()
+            XCTAssertTrue(try pull(128).allSatisfy { $0 == .zero })
+            XCTAssertEqual(deck.currentTime, 0)
+            deck.play()
+            func speed(_ t: Double) -> Double {
+                if !changed { return initial + (1 - initial) * smooth(0.5 + t) }
+                return midpoint + (1.035 - midpoint) * smooth(t) + slope * t * (1 - t) * (1 - t)
+            }
+            for i in 1 ... 12 {
+                let block = try pull(4000)
+                XCTAssertGreaterThan(block.map { abs($0.x) }.max() ?? 0, 0.1)
+                XCTAssertGreaterThan(block.map { abs($0.y) }.max() ?? 0, 0.05)
+                let frames = Double(i * 4000)
+                let t = frames / 96_000
+                let expected = frames * (speed(0) + 4 * speed(t / 2) + speed(t)) / 6
+                maxRateError = max(maxRateError, abs(deck.stream.actualRate.load(ordering: .acquiring) - speed(t)))
+                maxFrameError = max(maxFrameError, abs(deck.currentTime * 48_000 - expected))
+            }
+            XCTAssertEqual(deck.stream.underruns.load(ordering: .acquiring), 0)
+            output.release(deck)
+        }
+        XCTAssertEqual(clips, 0)
+        XCTAssertLessThan(maxRateError, 1e-9)
+        XCTAssertLessThan(maxFrameError, 1e-5)
+        print("B06 seeks=4 frames=\(clock) maxFrameError=\(maxFrameError) maxRateError=\(maxRateError) clips=\(clips)")
+    }
+
     func testSlotPinsSameRefAndStaleReleaseAreExact() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -588,7 +649,7 @@ final class RenderOutputTests: XCTestCase {
         XCTAssertEqual(Double(deck.actualRate), after, accuracy: 1e-7)
         deck.play()
         _ = try pull(128)
-        XCTAssertEqual(Double(deck.actualRate), after, accuracy: 0.000001)
+        XCTAssertEqual(Double(deck.actualRate), 1 - 0.065 * smooth(1088 / 96_000), accuracy: 1e-7)
         XCTAssertGreaterThan(deck.currentTime, 1)
     }
 
