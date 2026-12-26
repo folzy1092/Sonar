@@ -11,6 +11,7 @@ extension MusicCore {
     struct Playable: Sendable {
         let source: StreamSource
         let via: FallbackVia?
+        var preview = false
     }
 
     /// Сколько пар держать в памяти, дальше — начать заново.
@@ -90,7 +91,7 @@ extension MusicCore {
                                                allowOriginFetch: !(failure is SoundCloudRepair.ResourceDenied) && !(failure is SoundCloudRepair.PublicAdmissionDenied)) { return played }
             }
         }
-        if let preview = Unplayable.preview(of: failure) { return Playable(source: preview, via: nil) }
+        if let preview = Unplayable.preview(of: failure) { return Playable(source: preview, via: nil, preview: true) }
         throw failure
     }
 

@@ -62,6 +62,8 @@ final class PlaybackEngine {
     /// Сервис, чей поток реально играет вместо своего (`FallbackVia.service`); nil — играет свой или поток ещё не найден.
     /// От него подпись «играет с SoundCloud» у трека из резерва (`playsFrom(for:)`).
     private(set) var servedBy: ServiceID?
+    private var playingPreview = false
+    @ObservationIgnored private var handoffPauseSequence = 0
     /// Замена текущего трека для «сейчас играет» (`NowPush.played`): за какой трек (`ref`) и что играет вместо него.
     /// Ставит `announce` вместе с `servedBy`; сбрасывается с новой загрузкой.
     @ObservationIgnored private var servedAlias: (ref: String, via: FallbackVia)?
@@ -277,6 +279,7 @@ final class PlaybackEngine {
         var hls: Bool
         /// Играет из резервного сервиса — тост при переходе.
         var via: FallbackVia?
+        var preview = false
         /// Второй дек сведения: сбрасывать — через контроллер.
         var forBlend = false
         // A failed/unsupported beatmix can keep its preload for natural end,
@@ -1068,6 +1071,7 @@ final class PlaybackEngine {
         let ref: String
         let playable: MusicCore.Playable
         let item: AVPlayerItem
+        var handoffTime: Double?
         var local: Bool {
             switch playable.source {
             case let .file(url, _), let .hls(url, _): return url.isFileURL
@@ -1386,6 +1390,7 @@ final class PlaybackEngine {
 
     /// Пауза; идёт кроссфейд — уходящий трек замолкает сразу.
     func pause() {
+        handoffPauseSequence &+= 1
         logMarkedAction("pause")
         BlendAnalysisHub.shared.stopFollowing()
         stopOutputWatch()
@@ -2250,6 +2255,12 @@ final class PlaybackEngine {
             do {
                 let incoming = prepared.flatMap { $0.ref == track.ref && (!OfflineFlag.isOn || $0.local) ? $0 : nil }
                 let playable: MusicCore.Playable
+                if prepared?.handoffTime != nil, incoming == nil {
+                    self.isLoading = false
+                    self.lastFailedRef = track.ref
+                    BackgroundHold.shared.end(&self.loadHold)
+                    return
+                }
                 if let incoming { playable = incoming.playable }
                 else { playable = try await Self.source(for: track, fresh: fresh, safe: safe, broken: broken, blend: self.blendOn, trace: trace) }
                 guard token == self.loadToken else {
@@ -2260,6 +2271,7 @@ final class PlaybackEngine {
                 Journal.shared.trace(trace, "resolve.ok", Self.traceSource(playable))
                 let source = playable.source
                 Journal.shared.action(Self.streamsHLS(source) ? .hls : .file, op: operation)
+                self.playingPreview = playable.preview
                 self.announce(playable.via, ref: track.ref)
                 let pendingAtResolve = self.pendingLegacySeek
                 let resolvedSelection = self.legacySelection
@@ -2280,7 +2292,7 @@ final class PlaybackEngine {
                 let deferred = latestSelection?.generation == token && latestSelection?.slot == selection?.slot &&
                     latestSelection?.ref == track.ref ? self.pendingLegacySeek?.target(for: latestSelection) : nil
                 if deferred != nil { self.pendingLegacySeek = nil }
-                let attachedStart = deferred ?? start
+                let attachedStart = deferred ?? incoming?.handoffTime ?? start
                 let item = incoming?.item ?? self.makeItem(source)
                 self.quality = Self.label(source)
                 self.isHLS = Self.streamsHLS(source)
@@ -2288,7 +2300,7 @@ final class PlaybackEngine {
                 self.attach(item)
                 self.player.insert(item, after: nil)
                 Journal.shared.trace(trace, "item.attached", Self.traceItem(item))
-                if deferred != nil || deferredBeforeLoad != nil || attachedStart > 1 {
+                if deferred != nil || deferredBeforeLoad != nil || attachedStart > 1 || incoming?.handoffTime != nil {
                     self.position = attachedStart
                     self.seekWatchingOutput(to: CMTime(seconds: attachedStart, preferredTimescale: 600),
                         item: item, generation: token, slot: self.active)
@@ -2643,7 +2655,7 @@ final class PlaybackEngine {
                 self.player.insert(item, after: currentItem)
             }
             let hls = Self.streamsHLS(source)
-            self.preloaded = Preloaded(pos: target, ref: track.ref, item: item, onStandby: overlap, quality: Self.label(source), hls: hls, via: playable.via)
+            self.preloaded = Preloaded(pos: target, ref: track.ref, item: item, onStandby: overlap, quality: Self.label(source), hls: hls, via: playable.via, preview: playable.preview)
             if !hls {
                 let leveler = track.loudness == nil
                 self.preloadStatus = item.publisher(for: \.status)
@@ -2720,6 +2732,7 @@ final class PlaybackEngine {
         let incomingTime = next.item.currentTime().seconds
         position = incomingTime.isFinite ? max(0, incomingTime) : 0
         quality = next.quality
+        playingPreview = next.preview
         if let ref = current?.ref { announce(next.via, ref: ref) }
         isHLS = next.hls
         if let track = current {
@@ -4154,7 +4167,7 @@ extension PlaybackEngine: BlendHost {
             let gain = Loudness.gain(lufs: track.loudness, enabled: self.normalize)
             let standby = self.installBlendStandby(item, gain: gain)
             self.preloaded = Preloaded(pos: target, ref: track.ref, item: item, onStandby: true, quality: Self.label(source), hls: hls,
-                                       via: playable.via, forBlend: !hls, withoutOverlap: hls, blendOwner: hls ? nil : owner)
+                                       via: playable.via, preview: playable.preview, forBlend: !hls, withoutOverlap: hls, blendOwner: hls ? nil : owner)
             // Native HLS has no AudioTap evidence. Do not start a parallel
             // beatmix with a guessed position; keep this item for natural end.
             if hls {
@@ -4921,6 +4934,7 @@ private extension PlaybackEngine {
         position = b.currentTime
         duration = b.duration
         quality = b.quality
+        playingPreview = false
         renderedRate = b.actualRate
         applyTrackSound(for: b.file.ref)
         if let current { nowPlaying.update(artworkFor: current) }
@@ -5072,5 +5086,144 @@ private extension PlaybackEngine {
             .init("underruns", rendered.stream.underruns.load(ordering: .relaxed)),
             .init("marker", soundMarker ?? 0), .init("heard", heard.map { $0 ? 1 : 0 } ?? -1)
         ])
+    }
+}
+
+// MARK: - Добровольная передача между своими устройствами
+
+extension DeviceHandoff {
+    static let shared = DeviceHandoff(makePlayer: { PlaybackEngine.Transfer() }) {
+        try await AccountStore.shared.handoff($0)
+    }
+}
+
+extension PlaybackEngine {
+    @MainActor final class Transfer: HandoffPlayer {
+        private let engine = PlaybackEngine.shared
+        private let session = ListeningSession.current
+        private let account = AccountStore.shared
+        private var generation = PlaybackEngine.shared.loadToken
+        private var selection = PlaybackEngine.shared.legacySelection
+        private var intent = PlaybackEngine.shared.intentGeneration
+        private var pauseSequence = PlaybackEngine.shared.handoffPauseSequence
+        private var prepared: (Track, SharedItem)?
+        private var previous: PlaybackSnapshot?
+        private var receiving = false
+        private var pausedSource = false
+        private var suspended = false
+
+        var sameSession: Bool { session == .current && account.signedIn && session.owner.accountKey != nil }
+
+        private var ownsSelection: Bool {
+            sameSession && generation == engine.loadToken && selection == engine.legacySelection &&
+                intent == engine.intentGeneration && pauseSequence == engine.handoffPauseSequence
+        }
+
+        var current: Bool {
+            ownsSelection && !engine.playbackBlocked && !OfflineFlag.isOn &&
+                !engine.sharedSessionProtected && !engine.sessionActivation.interrupted &&
+                !engine.blendHold && engine.renderTail == nil && !engine.holdsOfflineStop &&
+                SettingsStore.shared.string("privacy.now_playing") != "nobody"
+        }
+
+        private func card(_ track: Track) -> HandoffTrack {
+            .init(ref: track.ref, title: track.title, artist: track.artist,
+                  durationMs: track.durationMs, explicit: track.explicit)
+        }
+
+        var offer: (track: HandoffTrack, position: Int)? {
+            guard current, let track = engine.current, track.available, engine.servedBy == nil,
+                  !engine.playingPreview, !engine.isLoading, engine.provisionalItem == nil,
+                  engine.loadIntent.autoplay, !engine.queueEnded, engine.outputSeekPending == nil else { return nil }
+            let observed = engine.playbackPresentation
+            let value = card(track)
+            guard observed.canAdvance, value.accepts(value, measured: engine.duration),
+                  observed.elapsed >= 0, observed.elapsed * 1000 < Double(value.durationMs) else { return nil }
+            return (value, Int(observed.elapsed * 1000))
+        }
+
+        func release() -> Int? {
+            guard !pausedSource, let position = offer?.position else { return nil }
+            engine.pause()
+            pauseSequence = engine.handoffPauseSequence
+            pausedSource = true
+            return position
+        }
+
+        private var idleReceiver: Bool {
+            current && !engine.isPlaying && !engine.isLoading && !engine.loadIntent.autoplay &&
+                engine.provisionalItem == nil
+        }
+
+        /// Проверяем именно запрошенный поток, без поиска двойника, резервного
+        /// сервиса, отрывка или файла на устройстве отправителя.
+        func prepare(_ requested: HandoffTrack) async throws -> Int? {
+            guard idleReceiver, requested.valid,
+                  let track = await MusicCore.shared.track(ref: requested.ref), idleReceiver, track.available,
+                  requested.accepts(card(track), measured: Double(track.durationMs) / 1000) else { return nil }
+            let source = try await MusicCore.shared.stream(requested.ref, fresh: true)
+            guard idleReceiver else { return nil }
+            let item = engine.makeItem(source)
+            let (playable, duration) = try await item.asset.load(.isPlayable, .duration)
+            guard idleReceiver, playable, requested.accepts(card(track), measured: duration.seconds) else { return nil }
+            prepared = (track, SharedItem(ref: track.ref, playable: .init(source: source, via: nil), item: item))
+            return Int((duration.seconds * 1000).rounded())
+        }
+
+        func start(position: Int, deadline: ContinuousClock.Instant) async -> Bool {
+            guard idleReceiver, let (track, item) = prepared, (0..<track.durationMs).contains(position),
+                  ContinuousClock.now < deadline else { return false }
+            previous = engine.currentSnapshot()
+            engine.provisionalItem = item.item
+            var exact = item
+            exact.handoffTime = Double(position) / 1000
+            engine.play([track], at: 0, context: t("Устройства"), tapped: true, prepared: exact)
+            generation = engine.loadToken
+            selection = engine.legacySelection
+            intent = engine.intentGeneration
+            pauseSequence = engine.handoffPauseSequence
+            receiving = true
+            while current, ContinuousClock.now < deadline, !Task.isCancelled {
+                guard engine.current?.ref == track.ref, engine.lastFailedRef != track.ref else { return false }
+                if engine.currentItem === item.item, engine.player.currentItem === item.item,
+                   item.item.status == .readyToPlay, engine.outputSeekPending == nil {
+                    let sample = engine.playbackPresentation
+                    if sample.canAdvance, sample.elapsed >= Double(position) / 1000 - 0.25,
+                       sample.elapsed < Double(position) / 1000 + 2 { return true }
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            suspendUnconfirmed()
+            return false
+        }
+
+        func suspendUnconfirmed() {
+            guard receiving, !suspended, ownsSelection else { return }
+            engine.pause()
+            pauseSequence = engine.handoffPauseSequence
+            suspended = true
+        }
+
+        /// При потере ответа не включаем источник вслепую. Только отмена
+        /// сервером возвращает звук, и лишь пока это наша автоматическая пауза.
+        func finish(accepted: Bool?) {
+            defer { prepared = nil; previous = nil }
+            guard ownsSelection else {
+                if receiving, engine.provisionalItem === prepared?.1.item { engine.provisionalItem = nil }
+                return
+            }
+            if pausedSource, accepted == false, current, !engine.loadIntent.autoplay { engine.resume() }
+            guard receiving, engine.provisionalItem === prepared?.1.item else { return }
+            if accepted == true, current {
+                engine.provisionalItem = nil
+                if suspended { engine.resume() }
+                engine.saveSnapshot(force: true)
+                return
+            }
+            suspendUnconfirmed()
+            engine.provisionalItem = nil
+            engine.dropQueueInMemory()
+            if let previous { engine.apply(previous, mode: .queue) }
+        }
     }
 }

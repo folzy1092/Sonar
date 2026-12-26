@@ -493,6 +493,12 @@ final class AccountStore {
 
     // MARK: устройства
 
+    func handoff(_ request: HandoffRequest) async throws -> HandoffReply {
+        try await guarded {
+            try await api().client.send("POST", "player/handoff", body: request, as: HandoffReply.self)
+        }
+    }
+
     func loadDevices() async throws {
         devices = DeviceRules.sorted(try await guarded { try await api().devices() })
     }
