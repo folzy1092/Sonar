@@ -125,6 +125,7 @@ private fun SetBuilderContent(source: () -> List<Track>, onDismiss: () -> Unit) 
         }
     }
     val result = if (state.analyzing) null else store.result()
+    val visible = result ?: state.pending?.result
     val issue = state.issue(result, source(), shuffled) { !offline || SonarApp.offline.isAvailable(it) }
     val ready = result != null && issue != SetIssue.ORDER
     fun valid(play: Boolean): Boolean {
@@ -174,7 +175,12 @@ private fun SetBuilderContent(source: () -> List<Track>, onDismiss: () -> Unit) 
                     val forecast = state.timed
                     when {
                         forecast == null && state.timeFailed -> Unit
-                        forecast == null -> Text(t("Считаю длительность…"), style = TypeScale.small.style(), color = Theme.textSecondary)
+                        forecast == null -> Text(
+                            t("Считаю длительность…"), style = TypeScale.small.style(), color = Theme.textSecondary,
+                            minLines = state.pending?.let {
+                                BlendScreensLogic.forecastLines(it, state.minutes, SonarApp.blendBridge.shuffledOrRepeated).size
+                            } ?: 1,
+                        )
                         else -> {
                             val lines = BlendScreensLogic.forecastLines(forecast, state.minutes, SonarApp.blendBridge.shuffledOrRepeated)
                             Column(verticalArrangement = Arrangement.spacedBy(Sp.s1)) {
@@ -184,22 +190,22 @@ private fun SetBuilderContent(source: () -> List<Track>, onDismiss: () -> Unit) 
                         }
                     }
                 }
-                if (result != null) {
+                if (visible != null) {
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = ACTION_HEIGHT_DP.dp),
                         horizontalArrangement = Arrangement.spacedBy(Sp.s2),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
-                            BlendScreensLogic.setSummary(result)?.let {
-                                Text(it, style = TypeScale.small.style(), color = if (result.jumps > 0) Theme.text else Theme.textSecondary)
+                            BlendScreensLogic.setSummary(visible)?.let {
+                                Text(it, style = TypeScale.small.style(), color = if (visible.jumps > 0) Theme.text else Theme.textSecondary)
                             }
                             if (state.pins.isNotEmpty()) {
                                 Text(t("Закреплено {n}", mapOf("n" to state.pins.size.toString())),
                                     style = TypeScale.meta.style(), color = Theme.textSecondary)
                             }
                         }
-                        if (result.analyzed >= 2) {
+                        if (visible.analyzed >= 2) {
                             BlendPill(
                                 t("Пересобрать"), selected = false, enabled = store.canRebuild(),
                                 modifier = Modifier.widthIn(max = rebuildMaxWidth).heightIn(min = ACTION_HEIGHT_DP.dp),
@@ -254,14 +260,14 @@ private fun SetBuilderContent(source: () -> List<Track>, onDismiss: () -> Unit) 
         val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
         val inline = maxHeight < (340 * scale).dp
         val stackTags = maxWidth < (312 * scale).dp
-        val rows = remember(result, state.session) { result?.let { store.rows(it) }.orEmpty() }
+        val rows = remember(visible, state.session) { visible?.let { store.rows(it) }.orEmpty() }
         Column(verticalArrangement = Arrangement.spacedBy(Sp.s3)) {
             // Высота листа не меняется, пока вместо списка идёт расчёт длительности.
             LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                 item(key = "builder-controls") { Box(Modifier.padding(bottom = Sp.s3)) { header() } }
                 itemsIndexed(rows, key = { _, item -> requireNotNull(item.row.slot) }) { index, item ->
                     val slot = requireNotNull(item.row.slot)
-                    SetRow(index, item, pinned = slot in state.pins, stackTags = stackTags) {
+                    SetRow(index, item, pinned = slot in state.pins, stackTags = stackTags, enabled = result != null) {
                         if (state === store.state.value) store.toggle(slot)
                     }
                 }
@@ -292,7 +298,7 @@ private fun Analyzing(done: Int, total: Int) {
 }
 
 @Composable
-private fun SetRow(index: Int, item: BlendSetItem, pinned: Boolean, stackTags: Boolean, toggle: () -> Unit) {
+private fun SetRow(index: Int, item: BlendSetItem, pinned: Boolean, stackTags: Boolean, enabled: Boolean, toggle: () -> Unit) {
     val row = item.row
     val track = item.track
     val description = t(
@@ -300,7 +306,7 @@ private fun SetRow(index: Int, item: BlendSetItem, pinned: Boolean, stackTags: B
         mapOf("title" to track.title, "n" to (index + 1).toString()),
     )
     Row(
-        Modifier.fillMaxWidth().padding(vertical = Sp.s1),
+        Modifier.fillMaxWidth().padding(vertical = Sp.s1).alpha(if (enabled) 1f else DISABLED_ALPHA),
         horizontalArrangement = Arrangement.spacedBy(Sp.s2),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -330,7 +336,7 @@ private fun SetRow(index: Int, item: BlendSetItem, pinned: Boolean, stackTags: B
         }
         CircleButton(
             icon = if (pinned) R.drawable.ic_pin_fill else R.drawable.ic_pin,
-            contentDescription = description, onClick = toggle,
+            contentDescription = description, onClick = toggle, enabled = enabled,
             modifier = Modifier.semantics { selected = pinned }, size = ACTION_HEIGHT_DP.dp,
         )
     }

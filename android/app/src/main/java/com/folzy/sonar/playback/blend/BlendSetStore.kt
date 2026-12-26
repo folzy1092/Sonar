@@ -49,6 +49,8 @@ data class BlendSetState(
     /** 0 — без ограничения, исходный режим сборщика. */
     val minutes: Int = 0,
     val timed: TimedSet? = null,
+    /** Пока пересчитывается та же цель, оставляем прежние строки на экране, без действий. */
+    val pending: TimedSet? = null,
     val timeFailed: Boolean = false,
     val revision: Long = 0,
     /** Индексы в исходном списке, а не позиции в отсортированном предпросмотре. */
@@ -167,6 +169,7 @@ class BlendSetStore(
         previous = confirmed.takeIf { state.pins.isNotEmpty() && minutes > 0 }
         stateFlow.value = state.copy(
             minutes = minutes, curve = curve, order = order, revision = state.revision + 1,
+            pending = (state.timed ?: state.pending).takeIf { state.minutes == minutes },
             timed = null, timeFailed = false, pinsDoNotFit = false,
         )
     }
@@ -223,7 +226,7 @@ class BlendSetStore(
                     return
                 }
             }
-            stateFlow.value = snapshot.copy(timed = answer, timeFailed = answer == null)
+            stateFlow.value = snapshot.copy(timed = answer, pending = null, timeFailed = answer == null)
         }
     }
 
