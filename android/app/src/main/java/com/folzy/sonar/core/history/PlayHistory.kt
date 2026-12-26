@@ -130,7 +130,7 @@ data class Taste(
 class PlayHistory(
     file: File,
     /** Часы, мс Unix — тесты подставляют свои. */
-    private val now: () -> Long = System::currentTimeMillis,
+    internal val now: () -> Long = System::currentTimeMillis,
     writer: Executor = SnapshotFile.defaultWriter,
     @Volatile var log: PlayLog? = null,
 ) {
@@ -162,13 +162,13 @@ class PlayHistory(
     // region Запись
 
     /** Трек засчитан как прослушанный: наверх «Недавнего» и сигнал `play`. */
-    fun record(track: Track) {
+    fun record(track: Track, spans: List<PlaySpan> = emptyList()) {
         val at = now()
         synchronized(lock) {
             recentFlow.value = (listOf(track) + recentFlow.value.filter { it.ref != track.ref }).take(RECENT_LIMIT)
             appendLocked(signal(track, PlaySignal.Kind.Play, 1.0, at))
         }
-        log?.started(track, at, min(COUNT_MS, if (track.durationMs > 0) track.durationMs / 2 else COUNT_MS))
+        log?.started(track, at, min(COUNT_MS, if (track.durationMs > 0) track.durationMs / 2 else COUNT_MS), spans)
         onChange?.invoke()
     }
 
@@ -189,8 +189,11 @@ class PlayHistory(
      * Трек сменился: записать дослушанный или пропуск по оценке исхода. Вернёт полную оценку (с лайком и 👎) — её берёт
      * волна. Само прослушивание пишет [record], не это.
      */
-    fun ended(track: Track, listenedMs: Int, manualSkip: Boolean, liked: Boolean = false, disliked: Boolean = false): Double {
-        log?.ended(track, listenedMs, now())
+    fun ended(
+        track: Track, listenedMs: Int, manualSkip: Boolean, liked: Boolean = false, disliked: Boolean = false,
+        spans: List<PlaySpan>? = emptyList(),
+    ): Double {
+        if (spans != null) log?.ended(track, listenedMs, now(), spans)
         val plain = Outcome.reward(listenedMs, track.durationMs, manualSkip)
         if (plain >= 1) {
             finished(track)

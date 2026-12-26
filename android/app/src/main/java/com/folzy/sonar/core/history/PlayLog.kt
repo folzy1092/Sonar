@@ -15,6 +15,10 @@ import kotlinx.serialization.Serializable
 // iPhone. Переноса старой истории (`backfill`) нет: на Android её не было. Выгрузка журнала на сервер (`PlayUpload`)
 // не перенесена.
 
+/** Интервал слышимого звука по часам устройства, правая граница не входит. */
+@Serializable
+data class PlaySpan(@SerialName("s") val start: Long, @SerialName("e") val end: Long)
+
 /** Одно засчитанное прослушивание — как строка `plays` в docs/DB.md (ref, артист, когда, сколько слушал). */
 @Serializable
 data class PlayRow(
@@ -28,6 +32,8 @@ data class PlayRow(
      * ([PlayLog.ended]).
      */
     @SerialName("m") val ms: Int,
+    /** Для старых записей известна только длительность. */
+    @SerialName("w") val spans: List<PlaySpan> = emptyList(),
 )
 
 /**
@@ -40,9 +46,21 @@ class PlayLog(
     writer: Executor = SnapshotFile.defaultWriter,
     /** Предел строк — тесты ставят свой, чтобы не писать 50 тысяч. */
     private val rowLimit: Int = ROW_LIMIT,
+    private val owner: () -> String? = { null },
 ) {
     @Serializable
-    private data class Snapshot(val rows: List<PlayRow> = emptyList(), val tracks: Map<String, Track> = emptyMap())
+    private data class Profile(val rows: List<PlayRow> = emptyList(), val tracks: Map<String, Track> = emptyMap())
+
+    // Старые записи без владельца остаются в локальном журнале устройства.
+    @Serializable
+    private data class Snapshot(
+        val rows: List<PlayRow> = emptyList(), val tracks: Map<String, Track> = emptyMap(),
+        val profiles: Map<String, Profile> = emptyMap(),
+    )
+
+    private var activeOwner: String? = null
+    private var local = Profile()
+    private val profiles = mutableMapOf<String, Profile>()
 
     private val storage = SnapshotFile(file, Snapshot.serializer(), writer)
     private val lock = Any()
@@ -54,10 +72,15 @@ class PlayLog(
     val revision: StateFlow<Int> = revisionFlow.asStateFlow()
 
     /** Строки по времени, старые первыми (снимок). */
-    val rows: List<PlayRow> get() = synchronized(lock) { rowList.toList() }
+    val rows: List<PlayRow> get() = synchronized(lock) { selectOwner(); rowList.toList() }
 
     /** Треки журнала по ref (снимок). */
-    val tracks: Map<String, Track> get() = synchronized(lock) { trackMap.toMap() }
+    val tracks: Map<String, Track> get() = synchronized(lock) { selectOwner(); trackMap.toMap() }
+
+    internal fun snapshot(): Pair<List<PlayRow>, Map<String, Track>> = synchronized(lock) {
+        selectOwner()
+        rowList.toList() to trackMap.toMap()
+    }
 
     /** Размер файла журнала — для «Хранилища». */
     val fileBytes: Long get() = storage.bytes
@@ -66,13 +89,33 @@ class PlayLog(
         storage.read()?.let {
             rowList.addAll(it.rows)
             trackMap.putAll(it.tracks)
+            profiles.putAll(it.profiles)
         }
     }
 
+    private fun selectOwner() {
+        val next = owner()
+        if (activeOwner == next) return
+        storeProfile()
+        activeOwner = next
+        val selected = if (next == null) local else profiles[next] ?: Profile()
+        rowList.clear()
+        rowList.addAll(selected.rows)
+        trackMap.clear()
+        trackMap.putAll(selected.tracks)
+    }
+
+    private fun storeProfile() {
+        val id = activeOwner
+        val data = Profile(rowList.toList(), trackMap.toMap())
+        if (id == null) local = data else profiles[id] = data
+    }
+
     /** Прослушивание засчитано (порог min(30 с, половины трека)). [at] — миллисекунды Unix. */
-    fun started(track: Track, at: Long, listenedMs: Int) {
+    fun started(track: Track, at: Long, listenedMs: Int, spans: List<PlaySpan> = emptyList()) {
         synchronized(lock) {
-            rowList.add(PlayRow(track.ref, mainArtist(track), at, maxOf(0, listenedMs)))
+            selectOwner()
+            rowList.add(PlayRow(track.ref, mainArtist(track), at, maxOf(0, listenedMs), spans.toList()))
             trackMap[track.ref] = track
             if (rowList.size > rowLimit) trimLocked()
             changedLocked()
@@ -80,19 +123,21 @@ class PlayLog(
     }
 
     /** Трек сменился: итоговое время у последней записи этого трека (если она засчитана недавно). [now] — мс Unix. */
-    fun ended(track: Track, listenedMs: Int, now: Long) {
+    fun ended(track: Track, listenedMs: Int, now: Long, spans: List<PlaySpan> = emptyList()) {
         synchronized(lock) {
+            selectOwner()
             val i = rowList.indexOfLast { it.ref == track.ref }
             if (i < 0) return
             val row = rowList[i]
             if (now - row.at >= FRESH_MS || listenedMs <= row.ms) return
-            rowList[i] = row.copy(ms = listenedMs)
+            rowList[i] = row.copy(ms = listenedMs, spans = spans.ifEmpty { row.spans }.toList())
             changedLocked()
         }
     }
 
     fun clear() {
         synchronized(lock) {
+            selectOwner()
             rowList.clear()
             trackMap.clear()
             changedLocked()
@@ -107,7 +152,8 @@ class PlayLog(
 
     private fun changedLocked() {
         revisionFlow.value += 1
-        storage.write(Snapshot(rowList.toList(), trackMap.toMap()))
+        storeProfile()
+        storage.write(Snapshot(local.rows, local.tracks, profiles.toMap()))
     }
 
     companion object {

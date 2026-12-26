@@ -1542,9 +1542,12 @@ class PlaybackService : MediaLibraryService() {
     }
 
     // сбой диска или истории не должен ронять плеер
-    private inline fun <T> guardHistory(action: () -> T): T? =
+    private fun <T> guardHistory(action: () -> T): T? =
         try {
-            action()
+            val account = SonarApp.account
+            account.withCurrentOwner(account.ownerGeneration.value) {
+                if (playbackOwner != PlaybackCommands.accountGeneration || playbackAccount != accountKey()) null else action()
+            }
         } catch (e: Exception) {
             Log.w(TAG, "история прослушиваний: ${e.javaClass.simpleName}")
             null
@@ -1712,6 +1715,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** Вход из «без аккаунта» (`SessionHooks.adoptPlayback`): снимок `local` — прочь, очередь пишется под новым id. */
     internal fun adoptAccount() {
+        listening.discardFailure()
         playbackOwner = PlaybackCommands.accountGeneration
         playbackAccount = accountKey()
         snapshots.adoptFrom(LOCAL_ACCOUNT)
@@ -1720,6 +1724,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** Выход из аккаунта (`SessionHooks.resetPlayback`). */
     internal fun forgetForSignOut() {
+        listening.discardFailure()
         playbackOwner = PlaybackCommands.accountGeneration
         playbackAccount = accountKey()
         snapshots.forgetForSignOut()

@@ -268,13 +268,19 @@ class PlaylistStore(
     internal fun createImported(name: String, tracks: List<Track>, sourceRef: String?): String? =
         createPlaylist(name, tracks, sourceRef, keepOccurrences = false, imported = true)
 
+    /** Записать приватность до того, как новый список увидят наблюдатели и синхронизация. */
+    internal fun createPrivate(name: String, tracks: List<Track>, hide: (String) -> Boolean): String? =
+        if (tracks.isEmpty()) null else createPlaylist(name, tracks, null, keepOccurrences = false, beforeInsert = hide)
+
     private fun createPlaylist(
         name: String, tracks: List<Track>, sourceRef: String?, keepOccurrences: Boolean, imported: Boolean = false,
+        beforeInsert: ((String) -> Boolean)? = null,
     ): String? {
         val profile = if (imported || keepOccurrences) importProfile() else null
         val clean = PlaylistMath.cleanName(name) ?: return null
         if (!roomFor(playlistsFlow.value.size)) return null
         val id = "pl_" + UUID.randomUUID().toString().replace("-", "").take(ID_LENGTH).lowercase()
+        if (beforeInsert != null && !beforeInsert(id)) return null
         synchronized(lock) {
             val stamp = now()
             val list = if (keepOccurrences) tracks.toList() else PlaylistMath.add(tracks, emptyList(), atStart = false).list

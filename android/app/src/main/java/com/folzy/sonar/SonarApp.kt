@@ -558,7 +558,9 @@ class SonarApp : Application() {
      * Журнал прослушиваний для «Статистики» (`plays.json`) и история с сигналами вкуса (`history.json`) — A6. Файлы читает
      * первое обращение: `connectPlayer` греет их на IO. Пишет плеер (`PlaybackService`, `ListeningRecorder`).
      */
-    val playLog: PlayLog by lazy { PlayLog(File(filesDir, PlayLog.FILE_NAME)) }
+    val playLog: PlayLog by lazy {
+        PlayLog(File(filesDir, PlayLog.FILE_NAME), owner = { (accountStore.state.value as? AccountState.SignedIn)?.user?.id })
+    }
     val playHistory: PlayHistory by lazy { PlayHistory(File(filesDir, PlayHistory.FILE_NAME), log = playLog) }
 
     /** Уровни артистов «Чаще / Реже / Никогда» (`wave.artist_prefs`); синка настроек на Android пока нет — только локально. */
