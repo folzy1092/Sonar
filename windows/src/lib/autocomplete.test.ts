@@ -140,3 +140,10 @@ describe('клавиши', () => {
     expect(decideKey('ArrowRight', { ...f, selectionStart: 1, selectionEnd: 1 }, s)).toEqual({ kind: 'pass' })
   })
 })
+
+it('сначала точное имя во всех раскладках, затем начало более длинного названия', () => {
+  const variants = ['Аврора feat. Север', 'Аврора']
+  expect(suggest(variants,'fdhjhf')).toEqual({ full:'Аврора', tail:'', relayout:true })
+  expect(suggest(variants,'Аврора')).toBeNull()
+  expect(suggest(['Привыт live','Привіт'],'ghbdsn')?.full).toBe('Привіт')
+})

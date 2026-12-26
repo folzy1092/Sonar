@@ -93,8 +93,12 @@ export function suggest(candidates: readonly string[], typed: string): Suggestio
   if (candidates.some(c => c.toLowerCase() === typed.toLowerCase())) return null
   const direct = firstStartingWith(candidates, typed)
   if (direct) return { full: direct, tail: direct.slice(typed.length), relayout: false }
-  for (const alt of [cyrToEn(typed), enToRu(typed), enToUk(typed)]) {
-    if (alt === typed.toLowerCase()) continue
+  const layouts = [cyrToEn(typed), enToRu(typed), enToUk(typed)].filter(alt => alt !== typed.toLowerCase())
+  for (const alt of layouts) {
+    const exact = candidates.find(c => c.toLowerCase() === alt)
+    if (exact) return { full: exact, tail: '', relayout: true }
+  }
+  for (const alt of layouts) {
     const hit = firstStartingWith(candidates, alt)
     if (hit) return { full: hit, tail: '', relayout: true }
   }
