@@ -14,27 +14,73 @@ internal object BlendArrangement {
 
     private fun weight(span: BlendVocalTiming.Span) = if (span.role == BlendVocalTiming.Role.MAIN) 1.0 else 0.25
 
+    /** Начала упорядочены, но короткая подпевка может закончиться раньше основной строки. */
+    class SpanIndex(spans: List<BlendVocalTiming.Span>) {
+        private val ends = DoubleArray(spans.size)
+
+        init {
+            var last = 0.0
+            for (i in spans.indices) {
+                last = maxOf(last, spans[i].endMs)
+                ends[i] = last
+            }
+        }
+
+        fun first(ms: Double): Int {
+            var lo = 0
+            var hi = ends.size
+            while (lo < hi) {
+                val mid = (lo + hi) ushr 1
+                if (ends[mid] <= ms) lo = mid + 1 else hi = mid
+            }
+            return lo
+        }
+    }
+
+    class VoiceContext(val a: List<BlendVocalTiming.Span>, val b: List<BlendVocalTiming.Span>) {
+        private data class Shape(val kind: BlendKind, val bars: Int, val entry: Int, val swap: Double?)
+        private val curves = HashMap<Shape, BlendCurves>()
+        val startA = SpanIndex(a)
+        val startB = SpanIndex(b)
+
+        /** У одной пары одинаковы исходный темп и громкость. Варианты отличаются формой огибающих. */
+        fun curves(plan: TransitionPlan) = curves.getOrPut(Shape(plan.kind, plan.bars, plan.inAtBar, plan.bassSwapBar)) {
+            BlendMix.curvesFor(plan, 24_000.0)
+        }
+    }
+
     /** Слышимое пересечение в секундах. Начало шкалы B — фактический вход, темп соответствует движку. */
     fun vocalOverlap(
-        plan: TransitionPlan, a: List<BlendVocalTiming.Span>, b: List<BlendVocalTiming.Span>,
+        plan: TransitionPlan, voice: VoiceContext,
         barA: Double, barB: Double, held: Boolean,
     ): Double {
+        val a = voice.a
+        val b = voice.b
         val join = plan.inAtBar.toDouble()
         val until = if (plan.kind == BlendKind.ECHO) join + BlendPlanner.ECHO_DRY_FADE_BARS else plan.bars.toDouble()
         if (a.isEmpty() || b.isEmpty() || join >= until) return 0.0
         val ratio = BlendTimeline.barsOfBPerBarOfA(plan)
         fun startB(bar: Double) = plan.inMs + (bar - join) * ratio * barB
-        val curves = BlendMix.curvesFor(plan, 24_000.0)
+        val ai = voice.startA.first(plan.outMs + join * barA)
+        var first = voice.startB.first(plan.inMs)
+        if (ai >= a.size || first >= b.size || a[ai].startMs >= plan.outMs + until * barA ||
+            b[first].startMs >= startB(until)) return 0.0
+        val curves = voice.curves(plan)
         val gain = 10.0.pow(plan.gainDb / 20)
         var seconds = 0.0
-        for (left in a) {
+        for (i in ai until a.size) {
+            val left = a[i]
             val start = maxOf(join, (left.startMs - plan.outMs) / barA)
             if (start >= until) break
             val end = minOf(until, (left.endMs - plan.outMs) / barA)
             if (start >= end) continue
-            for (right in b) {
-                if (right.startMs >= startB(end)) break
-                if (right.endMs <= startB(start)) continue
+            val fromB = startB(start)
+            val toB = startB(end)
+            while (first < b.size && b[first].endMs <= fromB) first++
+            for (j in first until b.size) {
+                val right = b[j]
+                if (right.startMs >= toB) break
+                if (right.endMs <= fromB) continue
                 var from = maxOf(start, join + (right.startMs - plan.inMs) / (ratio * barB))
                 val hi = minOf(end, join + (right.endMs - plan.inMs) / (ratio * barB))
                 val weight = weight(left) * weight(right)

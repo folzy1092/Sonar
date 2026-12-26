@@ -2,6 +2,7 @@ package com.folzy.sonar.core.blend
 
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.log2
 import kotlin.math.max
 import kotlin.math.min
 
@@ -112,10 +113,10 @@ fun BlendPlanner.keyFor(p: BlendPair, kind: BlendKind, sync: Boolean, out: Int, 
     return KeyTerm(match.score, match)
 }
 
-fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int): TransitionPlan? {
+fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int, length: Int? = null): TransitionPlan? {
     val a = p.a
     val b = p.b
-    var shape = shapeOf(kind, p.base)
+    var shape = if (length == null) shapeOf(kind, p.base) else PlanShape(length, length, 0)
     val outBar = anchor - shape.lead
     val outMs = barTime(a, outBar)
     if (outBar < 0 || outMs < a.startMs) return null
@@ -138,7 +139,12 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
     if (p.opts.type == BlendType.AUTO && p.firstWord != null && inMs > p.firstWord) return null
     val tight = auto && !sync && BlendArrangement.denseAt(a, anchor - 2) && BlendArrangement.denseAt(b, entry)
     if (tight && kind == BlendKind.FILTER) shape = shape.copy(inAtBar = shape.bars - 1)
-    val key = keyFor(p, kind, sync, outBar + shape.inAtBar, entry, shape.bars - shape.inAtBar)
+    val together = shape.bars - shape.inAtBar
+    val ratio = if (sync) p.beatRatio else p.tempoB / p.tempoA
+    // После дропа B должен выдержать ещё два такта хвоста A.
+    val usedB = (if (kind == BlendKind.DROP) 2 else together) * ratio * barMs(b)
+    if (inMs + usedB > b.durationMs - END_SAFE_MS) return null
+    val key = keyFor(p, kind, sync, outBar + shape.inAtBar, entry, together)
     val cutOutMs = max(0.0, a.endMs - endAMs)
     val cutInMs = max(0.0, inMs - b.startMs)
     val cutMs = maxOf(0.0, p.opts.cutSec.takeIf(Double::isFinite) ?: 0.0) * 1000
@@ -177,17 +183,35 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
         // за пределом «Можно срезать» A бывает только при «Начать за N с»: там срез не штрафуется ниже нуля
         ScorePart.CUT to (if (cutMs > 0) max(0.0, 1 - (cutOutMs + cutInMs) / (2 * cutMs)) else 1.0),
         ScorePart.VOCAL to (if (kind in overlapKinds) 1 - BlendMath.clamp((min(midA, midB) - VOCAL_FROM) * 2, 0.0, 1.0) else 1.0),
-        ScorePart.FIT to when {
-            tight && kind == BlendKind.FILTER -> 1.0
-            tight && kind == BlendKind.SMOOTH -> 0.0
-            else -> kindFit(kind, facts)
-        },
+        ScorePart.FIT to kindFit(kind, facts),
         ScorePart.RATING to 1 + min(0.0, rating),
     )
     if (auto) {
         parts[ScorePart.CUT] = if (p.lastWordEnd > endAMs) 0.0
             else parts.getValue(ScorePart.CUT) * BlendSections.cutFactor(a.sections, anchor, nA)
     }
+    if (length != null) {
+        val closes = anchor in p.phrasesA || anchor == nA
+        val boundaryB = entry + shape.bars * p.beatRatio
+        if (sync && closes && outBar in p.phrasesA && entry in p.phrasesB &&
+            boundaryB % 1.0 == 0.0 && boundaryB.toInt() in p.phrasesB) parts[ScorePart.PHRASES] = 1.0
+        val speech = p.lastWordEnd > outMs && p.firstWord != null && p.firstWord < inMs + usedB
+        val scale = when {
+            p.opts.lengthSec <= 6 -> 0.5
+            p.opts.lengthSec >= 16 -> 2.0
+            else -> 1.0
+        }
+        val target = when {
+            speech -> 2 * scale
+            facts.calm -> 8 * scale
+            else -> p.base.toDouble()
+        }
+        val fit = 1 / (1 + abs(log2(shape.bars / target)))
+        val baseFit = parts.getValue(ScorePart.FIT) * (if (facts.calm && kind == BlendKind.BASS) 0.6 else 1.0)
+        parts[ScorePart.FIT] = baseFit * 0.45 + fit * 0.55
+    }
+    if (tight && kind == BlendKind.FILTER) parts[ScorePart.FIT] = 1.0
+    if (tight && kind == BlendKind.SMOOTH) parts[ScorePart.FIT] = 0.0
     val result = TransitionPlan(
         kind = kind,
         sync = sync,
@@ -209,8 +233,8 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
             BlendArrangement.bassTransfer(a, b, outBar, entry, shape.bars, p.beatRatio)
         } else null,
     )
-    if (auto && p.voicesA.isNotEmpty() && p.voicesB.isNotEmpty()) {
-        val conflict = BlendArrangement.vocalOverlap(result, p.voicesA, p.voicesB, barMs(a), barMs(b), p.opts.heldTempo)
+    if (auto && p.voice.a.isNotEmpty() && p.voice.b.isNotEmpty()) {
+        val conflict = BlendArrangement.vocalOverlap(result, p.voice, barMs(a), barMs(b), p.opts.heldTempo)
         parts[ScorePart.VOCAL] = 1 / (1 + 2 * conflict)
     }
     val total = ScorePart.entries.sumOf { it.weight * parts.getValue(it) }

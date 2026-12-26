@@ -7,6 +7,20 @@ import kotlin.test.assertTrue
 
 // Зеркало windows/src/player/blend/planner.test.ts. Здесь же проверяем огибающие реального дека.
 class BlendArrangementTest {
+    @Test
+    fun firstUnfinishedSpanIncludesOverlappingLinesAndExcludesExactEnd() {
+        val spans = listOf(1 to 5, 4 to 10, 6 to 7, 8 to 9, 12 to 50, 15 to 25, 40 to 60, 60 to 61).map { (a, b) ->
+            BlendVocalTiming.Span(a.toDouble(), b.toDouble(), BlendVocalTiming.Role.MAIN)
+        }
+        val index = BlendArrangement.SpanIndex(spans)
+        for (step in 0..130) {
+            val ms = step * 0.5
+            val first = spans.indexOfFirst { it.endMs > ms }
+            assertEquals(if (first < 0) spans.size else first, index.first(ms))
+        }
+        assertEquals(0, BlendArrangement.SpanIndex(emptyList()).first(1.0))
+    }
+
     private val opts = BlendFixtures.opts.copy(timing = BlendTiming.Auto, lengthSec = 10.0)
 
     private fun dense(ref: String, bpm: Double): BlendAnalysis {
@@ -62,7 +76,9 @@ class BlendArrangementTest {
         val a = BlendVocalTiming.Span(plan.outMs + 7 * 1875, plan.outMs + 8 * 1875, BlendVocalTiming.Role.MAIN)
         val b = BlendVocalTiming.Span(1000.0, 2800.0, BlendVocalTiming.Role.MAIN)
         fun overlap(cue: BlendVocalTiming.Span, held: Boolean = true, gain: Double = 0.0) =
-            BlendArrangement.vocalOverlap(plan.copy(gainDb = gain), listOf(a), listOf(cue), 1875.0, 240000.0 / 124, held)
+            BlendArrangement.vocalOverlap(
+                plan.copy(gainDb = gain), BlendArrangement.VoiceContext(listOf(a), listOf(cue)), 1875.0, 240000.0 / 124, held,
+            )
         val main = overlap(b)
         assertTrue(main > 0)
         assertEquals(0.0, overlap(b.copy(startMs = 300.0, endMs = 990.0)))
