@@ -19,6 +19,8 @@ import kotlin.math.sqrt
 data class Rgb(val r: Double, val g: Double, val b: Double) {
     constructor(r: Int, g: Int, b: Int) : this(r.toDouble(), g.toDouble(), b.toDouble())
 
+    internal val valid: Boolean get() = r in 0.0..255.0 && g in 0.0..255.0 && b in 0.0..255.0
+
     /** ARGB для `Color(...)`: непрозрачный. */
     val argb: Int get() = (0xFF shl 24) or (channel(r) shl 16) or (channel(g) shl 8) or channel(b)
 
@@ -144,11 +146,34 @@ object CoverAccent {
 
     private fun dist(p: Rgb, c: Rgb): Double = (p.r - c.r).pow(2) + (p.g - c.g).pow(2) + (p.b - c.b).pow(2)
 
+    // Как в palette.ts, считаем площадь до кластеризации. Логотип на серой обложке
+    // занимает не больше 8% видимых пикселей. В тёмном поле учитываем и относительную цветность.
+    private fun hasColorField(points: List<Rgb>): Boolean {
+        var colored = 0
+        var field = 0
+        for (p in points) {
+            val x = Oklch.of(p)
+            if (x.l < 0.15) continue
+            if (x.c >= 0.025 && ++colored > points.size * 0.08) return true
+            val cutoff = if (x.l >= 0.45) 0.04 else (x.l * 0.08).coerceIn(0.015, 0.03)
+            if (x.c > cutoff && ++field * 2 > points.size) return true
+        }
+        return false
+    }
+
     private fun kmeans(pixels: IntArray): List<Cluster> {
         val pts = pixels.filter { (it ushr 24) > ALPHA_MIN }.map { Rgb.ofPixel(it) }
-        if (pts.isEmpty()) return emptyList()
+        if (!hasColorField(pts)) return emptyList()
         val step = max(1, pts.size / K)
-        val centers = (0 until min(K, pts.size)).map { pts[min(pts.size - 1, it * step)] }.toMutableList()
+        val centers = (0 until min(K, pts.size)).map { pts[it * step] }.distinct().toMutableList()
+        // На обложке с разделителями равномерный шаг может попасть только в серый.
+        // Взамен дубликата берём самый далёкий от ближайшего центра реальный пиксель.
+        while (centers.size < K) {
+            val next = pts.maxBy { point -> centers.minOf { dist(point, it) } }
+            if (next in centers) break
+            centers.add(next)
+        }
+        if (centers.size == 1) return listOf(Cluster(centers.single(), 1.0))
         val assign = IntArray(pts.size)
         repeat(ITERATIONS) {
             for ((n, p) in pts.withIndex()) {
@@ -217,7 +242,7 @@ data class RecapColors(val bg: Rgb, val bg2: Rgb, val accent: Rgb, val accentInk
 
         /** Как ПК `recapColors`: тёмный фон оттенка обложки, светлый акцент, белый текст. */
         fun from(cover: Rgb?): RecapColors {
-            val src = cover?.let { Oklch.of(it) }?.takeIf { it.c > GREY }
+            val src = cover?.takeIf { it.valid }?.let { Oklch.of(it) }?.takeIf { it.c > GREY }
             val h = src?.h ?: NEUTRAL_H
             val c = src?.c ?: NEUTRAL_C
             val bgC = min(c, MAX_BG_CHROMA)

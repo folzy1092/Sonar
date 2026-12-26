@@ -6,6 +6,9 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.os.Build
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -36,11 +39,11 @@ import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.toBitmap
 import com.folzy.sonar.SonarApp
+import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.stats.CoverAccent
 import com.folzy.sonar.core.stats.Rgb
 import com.folzy.sonar.ui.components.CoverLoader
 import com.folzy.sonar.ui.theme.Theme
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -83,8 +86,14 @@ internal object PlayerSurfacePreferences {
 }
 
 private data class ArtworkLayer(val accent: Rgb?, val image: ImageBitmap?)
-private data class SurfaceScope(val spec: PlayerSurfaceSpec, val artwork: ArtworkLayer?, val light: Boolean) {
-    fun tint(role: PlayerSurfaceRole) = Color(PlayerSurfacePolicy.tint(artwork?.accent, role, light).argb)
+private data class SurfaceScope(
+    val spec: PlayerSurfaceSpec,
+    val palette: PlayerCoverPalette,
+    val light: Boolean,
+    val image: ImageBitmap? = null,
+    val imageAlpha: Float = 1f,
+) {
+    fun tint(role: PlayerSurfaceRole) = Color(palette[role].argb)
 }
 
 private val LocalPlayerBackdrop = compositionLocalOf { PlayerBackdropKind.Unknown }
@@ -95,7 +104,22 @@ internal fun ProvidePlayerBackdrop(backdrop: PlayerBackdropKind, content: @Compo
 }
 
 private val LocalPlayerSurface = compositionLocalOf {
-    SurfaceScope(PlayerSurfaceSpec.read(null, null), null, false)
+    SurfaceScope(PlayerSurfaceSpec.read(null, null), PlayerCoverPalette.from(null, false), false)
+}
+
+@Composable
+private fun playerPalette(accent: Rgb?, light: Boolean, animateColors: Boolean): PlayerCoverPalette {
+    val target = remember(accent, light) { PlayerCoverPalette.from(accent, light) }
+    if (!animateColors) return target
+    var displayed by remember(light) { mutableStateOf(target) }
+    LaunchedEffect(target) {
+        // При следующем переключении продолжим с видимого кадра, без очереди анимаций.
+        val start = displayed
+        if (start != target) animate(0f, 1f, animationSpec = tween(PlayerBackdropSpec.FADE_MS)) { progress, _ ->
+            displayed = start.towards(target, progress)
+        }
+    }
+    return displayed
 }
 
 /**
@@ -113,13 +137,16 @@ internal fun ProvidePlayerSurfaces(coverUrl: String?, content: @Composable () ->
     val local = remember(coverUrl, coverVersion, inspecting) {
         if (inspecting || coverUrl.isNullOrBlank()) null else SonarApp.downloads.knownCover(coverUrl)
     }
-    var layer by remember(coverUrl, local, light, inspecting) { mutableStateOf<ArtworkLayer?>(null) }
-    LaunchedEffect(coverUrl, local, light, inspecting) {
-        if (inspecting || coverUrl.isNullOrBlank()) return@LaunchedEffect
-        layer = try {
-            val request = ImageRequest.Builder(context).data(local ?: coverUrl)
-                .size(PlayerSurfacePolicy.SIDE).allowHardware(false).build()
-            val result = CoverLoader.get(context).execute(request) as? SuccessResult ?: return@LaunchedEffect
+    val offline by OfflineFlag.state.collectAsState()
+    val request = remember(coverUrl, local, offline, light, inspecting) {
+        PlayerCoverRequest(coverUrl.takeUnless { inspecting }, local, offline)
+    }
+    val samples = remember { PlayerCoverSamples<ArtworkLayer>() }
+    LaunchedEffect(request) {
+        samples.update(request) { source, network ->
+            val imageRequest = ImageRequest.Builder(context).data(source)
+                .networkCachePolicy(network).size(PlayerSurfacePolicy.SIDE).allowHardware(false).build()
+            val result = CoverLoader.get(context).execute(imageRequest) as? SuccessResult ?: return@update null
             withContext(Dispatchers.Default) {
                 val bitmap = result.image.toBitmap()
                 val side = PlayerSurfacePolicy.SIDE
@@ -133,13 +160,17 @@ internal fun ProvidePlayerSurfaces(coverUrl: String?, content: @Composable () ->
                 } else null
                 ArtworkLayer(accent, image)
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
         }
     }
-    CompositionLocalProvider(LocalPlayerSurface provides SurfaceScope(spec, layer, light), content = content)
+    val layer = samples.current(request)
+    val motion = !inspecting && rememberPlayerMotionAllowed()
+    val palette = playerPalette(layer?.accent, light, motion)
+    val alpha = if (motion && spec.showsOpacity && layer?.image != null) {
+        val fade = remember(request) { Animatable(0f) }
+        LaunchedEffect(fade) { fade.animateTo(1f, tween(PlayerBackdropSpec.FADE_MS)) }
+        fade.value
+    } else 1f
+    CompositionLocalProvider(LocalPlayerSurface provides SurfaceScope(spec, palette, light, layer?.image, alpha), content = content)
 }
 
 @Composable
@@ -155,7 +186,7 @@ internal fun playerSurfaceTint(role: PlayerSurfaceRole): Color = LocalPlayerSurf
 internal fun Modifier.playerSurface(role: PlayerSurfaceRole, shape: Shape): Modifier {
     val scope = LocalPlayerSurface.current
     val tint = scope.tint(role)
-    val image = scope.artwork?.image
+    val image = scope.image
     val backdrop = if (role == PlayerSurfaceRole.Mini) PlayerBackdropKind.Dynamic else LocalPlayerBackdrop.current
     val renderer = scope.spec.renderer(Build.VERSION.SDK_INT, image != null, backdrop)
     if (renderer == PlayerSurfaceRender.Solid) {
@@ -193,7 +224,7 @@ internal fun Modifier.playerSurface(role: PlayerSurfaceRole, shape: Shape): Modi
             val side = maxOf(width, height)
             // Center-cropped like PlayerLargeBackdrop; all pills sample the same blurred image coordinates.
             drawImage(image, dstOffset = IntOffset((width - side) / 2 - position.x, (height - side) / 2 - position.y),
-                dstSize = IntSize(side, side))
+                dstSize = IntSize(side, side), alpha = scope.imageAlpha)
             drawRect(overlay)
         }
     }

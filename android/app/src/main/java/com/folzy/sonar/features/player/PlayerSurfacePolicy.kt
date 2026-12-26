@@ -86,7 +86,7 @@ internal object PlayerSurfacePolicy {
 
     /** Same accent extractor/OKLCH gamut handling as existing cover palette. No neutral gray fallback. */
     fun tint(accent: Rgb?, role: PlayerSurfaceRole, light: Boolean): Rgb {
-        val lch = accent?.let(Oklch::of)
+        val lch = accent?.takeIf { it.valid }?.let(Oklch::of)
         val hue = lch?.takeIf { it.c >= MONO_CHROMA }?.h ?: 255.0
         val chroma = (lch?.takeIf { it.c >= MONO_CHROMA }?.c ?: 0.070).coerceIn(0.055, 0.12)
         return Oklch.rgb(Lch(if (light) role.lightL else role.darkL, chroma, hue))
@@ -101,7 +101,7 @@ internal object PlayerSurfacePolicy {
     fun blurredArtwork(pixels: IntArray, accent: Rgb?, light: Boolean): IntArray {
         require(pixels.size == SIDE * SIDE)
         val fallback = tint(accent, PlayerSurfaceRole.Context, light)
-        var a = IntArray(pixels.size) { i -> if (pixels[i] ushr 24 >= 128) pixels[i] else fallback.argb }
+        var a = IntArray(pixels.size) { i -> if (pixels[i] ushr 24 > 128) pixels[i] else fallback.argb }
         var b = IntArray(a.size)
         fun channel(pixel: Int, shift: Int) = (pixel ushr shift) and 255
         fun color(r: Int, g: Int, blue: Int) = -0x1000000 or (r shl 16) or (g shl 8) or blue
