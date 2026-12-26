@@ -30,9 +30,25 @@
   tempo.keep = !q.has('once')
   const names = ['Медленный свет','Точка на карте','Долина','Северный берег','Шаг за шагом','Мост','Вечерний трамвай','Первая звезда']
   const tracks = Array.from({length:Number(q.get('n') || 48)}, (_,i) => ({
-    ref:'sc:'+(i+1), title:names[i%names.length]+' · '+(i+1), artist:'Синтетика', artists:[],
+    ref:'sc:'+(q.has('dupes') && [3,8].includes(i) ? 1 : i+1), item_id:'item-'+(i+1), title:names[i%names.length]+' · '+(i+1), artist:'Синтетика', artists:[],
     duration_ms:q.has('unknown') ? 0 : q.has('huge') ? 1270000 : 180000, available:true, album:null, cover_url:null, url:null, explicit:false,
   }))
+  if (q.has('queue')) {
+    player.tracks = [tracks[1], tracks[3], tracks[2], tracks[0]]
+    player.order = [2,1,3,0]
+    player.entryIds = [31,32,33,34]
+    player.pos = 0
+    player.manualIndices = new Set([3,0])
+    player.playing = true
+    player.blend.current = {from:tracks[2], to:tracks[3], plan:{type:'smooth'}}
+  }
+  if (q.has('shuffle')) player.shuffle = true
+  const snapshot = () => ({
+    order: player.order.slice(), entries: player.entryIds.slice(), manual: [...player.manualIndices],
+    pos: player.pos, playing: player.playing, generation: player.intentGeneration, shuffle: player.shuffle,
+    pair: [player.blend.current?.from.item_id, player.blend.current?.to.item_id],
+    tracks: player.tracks.map(track => track.item_id),
+  })
   function profile(ref) {
     const n = 90
     const fill = v => Array(n).fill(v)
@@ -41,7 +57,7 @@
       bars:{energy:fill(.5),low:fill(.5),mid:fill(.3),onsets:fill(.5),kicks:fill(0x1111)},
       phrases:['intro','body','build','drop','body','outro'].map((kind,i)=>({bar:i*16,kind}))}
   }
-  const calls = { requests:0, reads:0, plays:[], saved:[], writes:[] }
+  const calls = { requests:0, reads:0, plays:[], saved:[], writes:[], savedSlots:[], playedSlots:[] }
   const held = []
   const hold = value => new Promise(resolve => held.push(() => resolve(value)))
   blendAnalysis.request = async ref => {
@@ -56,19 +72,24 @@
   }
   api.trackSound = async () => {
     calls.reads++
-    const sound = {rate:2, pitch:0, linked:false, reverb:0, eq:null}
+    const sound = {rate:q.has('dupes') ? 1 : 2, pitch:0, linked:false, reverb:0, eq:null}
     return q.has('delay') ? hold(sound) : sound
   }
   settings.set = (key,value) => calls.writes.push([key,value])
   library.load = library.refreshPlaylists = async () => {}
-  player.playList = async rows => { calls.plays.push(rows.map(row=>row.ref)) }
+  if (q.has('blocked')) library.roomForPlaylist = () => false
+  player.playList = async rows => {
+    calls.plays.push(rows.map(row=>row.ref))
+    calls.playedSlots.push(rows.map(row=>row.item_id))
+  }
   api.createPlaylist = async (name, rows) => {
     calls.saved.push(rows.map(row=>row.ref))
+    calls.savedSlots.push(rows.map(row=>row.item_id))
     return {id:'fixture',name}
   }
   const noop = () => {}
   window.audit = {
-    calls, setBuilder, tracks,
+    calls, setBuilder, tracks, snapshot,
     release: () => held.splice(0).forEach(f=>f()),
     account: () => accountScopeChanged(true),
   }

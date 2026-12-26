@@ -10,11 +10,12 @@ import { offline } from '../../lib/offline.svelte'
 import { tempo } from '../tempo.svelte'
 import { currentBlendSettings, ownSound } from './player-host'
 import { pairNotes } from './pair-notes.svelte'
+import { admittedSlots, anchorFits, gapOrder, rankInOrder } from './set-builder-slots'
 import { timeSet, type SetLength, type TimedSet } from './set-builder-time'
 import { t } from '../../lib/i18n.svelte'
 import { saveToMine } from '../../lib/save-mine.svelte'
 import { remoteFlags } from '../../lib/remote-flags.svelte'
-import { deepReason, mySubscription } from '../../lib/my-subscription.svelte'
+import { deepReason, myQuotasOn, mySubscription } from '../../lib/my-subscription.svelte'
 import { deepLocked } from '../../lib/subscription'
 import { toast } from '../../lib/toast.svelte'
 import { settings } from '../../lib/settings.svelte'
@@ -32,6 +33,7 @@ export const CURVE_TEXT: Record<SetCurve, string> = {
 
 /** Строка сета для экрана: трек и что о нём знает анализ. */
 export interface SetView {
+  slot: string
   track: Track
   bpm: number | null
   key: number | null
@@ -42,12 +44,20 @@ export interface SetView {
 /** Больше стольких треков сет не собирает: анализ качает каждый трек (Любимые на 2000 — часы трафика). */
 export const SET_MAX = 100
 
-const inputOf = (track: Track, a: BlendAnalysis | null): SetInput =>
-  a ? { ref: track.ref, bpm: a.bpm, key: a.key, loudness: a.loudness } : { ref: track.ref, bpm: null, key: null, loudness: null }
+interface Preview {
+  result: SetResult
+  timed: TimedSet | null
+  minutes: SetLength
+  curve: SetCurve
+}
+
+const inputOf = (ref: string, a?: BlendAnalysis | null): SetInput => ({
+  ref, bpm: a?.bpm ?? null, key: a?.key ?? null, loudness: a?.loudness ?? null,
+})
 
 class SetBuilderStore {
   /** Открытая шторка: имя источника (плейлист, «Выбранное») и треки в порядке экрана. */
-  open = $state<{ name: string; tracks: Track[] } | null>(null)
+  open = $state<{ name: string; tracks: Track[]; playlist?: string } | null>(null)
   /** Сколько треков не вошло (больше `SET_MAX`) — шторка говорит об этом. */
   cut = $state(0)
   curve = $state<SetCurve>('wave')
@@ -58,8 +68,13 @@ class SetBuilderStore {
   #revision = 0
   #profiles: Promise<Map<string, TrackSound | null>> | null = null
   minutes = $state<SetLength>(0)
-  timed = $state.raw<TimedSet | null>(null)
+  #preview = $state.raw<Preview | null>(null)
+  pins = $state.raw<ReadonlySet<string>>(new Set())
+  busy = $state(false)
+  validating = $state(false)
   failed = $state(false)
+  notice = $state('')
+  excluded = $state(0)
 
   constructor() {
     onLibraryScopeChange(() => this.close())
@@ -68,63 +83,123 @@ class SetBuilderStore {
 
   readonly total = $derived(this.open?.tracks.length ?? 0)
   readonly analyzing = $derived(!!this.open && this.done < this.total)
-  readonly result = $derived.by<SetResult | null>(() => {
-    if (!this.open || this.analyzing) return null
-    if (this.minutes) return this.timed
-    const found = this.#found
-    return buildSet(
-      this.open.tracks.map((tr) => inputOf(tr, found.get(tr.ref) ?? null)),
-      this.curve,
-    )
-  })
+  readonly result = $derived(this.failed ? null : this.#preview?.result ?? null)
   readonly rows = $derived.by<SetView[]>(() => {
-    const r = this.result
     const open = this.open
-    if (!r || !open) return []
-    const byRef = new Map(open.tracks.map((tr) => [tr.ref, tr]))
-    return r.rows.flatMap((row) => {
-      const track = byRef.get(row.ref)
-      return track ? [{ track, bpm: row.bpm, key: row.key, analyzed: row.analyzed, jump: row.jump }] : []
-    })
+    if (!open || !this.result) return []
+    return this.result.rows.map(({ ref: slot, ...row }) => ({ ...row, slot, track: open.tracks[Number(slot)] }))
   })
+  readonly timed = $derived.by<TimedSet | null>(() => {
+    const timed = this.#preview?.timed
+    const open = this.open
+    if (!open || this.busy || !this.result || !timed) return null
+    return { ...timed, rows: timed.rows.map(row => ({ ...row, ref: open.tracks[Number(row.ref)].ref })) }
+  })
+  readonly canRebuild = $derived.by(() => {
+    let free = 0
+    for (const row of this.rows) {
+      if (this.pins.has(row.slot)) free = 0
+      else if (row.analyzed && ++free > 1) return true
+    }
+    return false
+  })
+  readonly shuffled = $derived(this.pins.size > 0 && player.shuffle)
 
-  /** Открыть по трекам; один трек ref — один раз. Анализ идёт за играющим и следующим (они важнее). */
-  start(tracks: Track[], name: string) {
-    const all = [...new Map(tracks.map((tr) => [tr.ref, tr])).values()]
-    if (!all.length) return
+  toggle(slot: string) {
+    if (this.busy || this.validating || !this.rows.some(row => row.slot === slot)) return
+    const pins = new Set(this.pins)
+    if (pins.has(slot)) pins.delete(slot)
+    else pins.add(slot)
+    this.notice = ''
+    this.pins = pins
+  }
+
+  rebuild() {
+    if (!this.busy && this.canRebuild) this.select(this.minutes, this.curve, true)
+  }
+
+  async #admitted(tracks: Track[], playlist: string) {
+    const saved = await api.playlist(playlist)
+    if (saved.id !== playlist) return []
+    return admittedSlots(tracks, saved.tracks ?? [])
+  }
+
+  /** Нумеруем вхождения после допуска и до первой сортировки. Анализ общий для одного ref. */
+  async start(tracks: Track[], name: string, playlist?: string) {
+    if (!tracks.length) return
     this.close()
-    const unique = all.slice(0, SET_MAX)
-    this.cut = all.length - unique.length
     const seq = ++this.#seq
-    this.open = { name, tracks: unique }
+    let admitted = tracks
+    if (playlist && myQuotasOn()) {
+      try {
+        admitted = await this.#admitted(tracks, playlist)
+      } catch {
+        if (seq === this.#seq) toast.show(t('Не удалось проверить порядок плейлиста. Открой его заново.'))
+        return
+      }
+      if (seq !== this.#seq) return
+      if (!admitted.length) return toast.show(t('За лимитом этого плейлиста'))
+    }
+    const selected = admitted.slice(0, SET_MAX)
+    this.excluded = tracks.length - admitted.length
+    this.cut = admitted.length - selected.length
+    this.open = { name, tracks: selected, playlist }
     this.done = 0
-    this.#found = new Map()
-    for (const tr of unique) {
-      void blendAnalysis.request(tr.ref, 'party').catch(() => null).then((a) => {
+    const counts = new Map<string, number>()
+    for (const tr of selected) counts.set(tr.ref, (counts.get(tr.ref) ?? 0) + 1)
+    for (const [ref, count] of counts) {
+      void blendAnalysis.request(ref, 'party').catch(() => null).then((a) => {
         if (seq !== this.#seq) return
-        this.#found = new Map(this.#found).set(tr.ref, a)
-        this.done++
-        if (this.done === this.total && this.minutes) this.select(this.minutes)
+        this.#found = new Map(this.#found).set(ref, a)
+        this.done += count
+        if (this.done === this.total) this.select(this.minutes)
       })
     }
   }
 
-  select(minutes: SetLength, curve = this.curve) {
+  select(minutes: SetLength, curve = this.curve, rebuild = false) {
+    if (this.validating || !this.open) return
     const revision = ++this.#revision
     this.curve = curve
     this.minutes = minutes
+    this.notice = ''
     this.failed = false
-    this.timed = null
-    if (!minutes || !this.open || this.analyzing) return
+    if (this.analyzing) return
     const { tracks } = this.open
     const current = () => revision === this.#revision
+    const previous = this.#preview
+    const before = previous?.result.rows.map(row => row.ref) ?? []
+    const input = tracks.map((tr, i) => inputOf(String(i), this.#found.get(tr.ref)))
+    const requested = rebuild || this.pins.size > 0
+    // Скрытые за пределом длительности строки могут заполнить только хвост.
+    const rest = requested ? input.filter(row => !before.includes(row.ref)) : []
+    const order = requested ? [
+      ...(rebuild || curve !== previous?.curve ? gapOrder(input, before, this.pins, curve, rebuild) : before),
+      ...buildSet(rest, curve).rows.map(row => row.ref),
+    ] : undefined
+    const accept = (result: SetResult, timed: TimedSet | null) => {
+      if (!current()) return
+      this.busy = false
+      if (previous && !anchorFits(before, result.rows.map(row => row.ref), this.pins)) {
+        this.minutes = previous.minutes
+        this.curve = previous.curve
+        this.notice = t('Закреплённые места не помещаются. Оставили прежний порядок.')
+        return
+      }
+      this.#preview = { result, timed, minutes, curve }
+    }
+    if (!minutes) {
+      accept(order ? rankInOrder(input, order) : buildSet(input, curve), null)
+      return
+    }
+    this.busy = true
     const profiles = this.#profiles ??= this.#loadProfiles(tracks, this.#seq)
     void profiles.then(async sounds => {
       if (!current()) return
-      const playable = playableQueue(tracks, 0, offline.allows).tracks
+      const playable = new Set(playableQueue(tracks, 0, offline.allows).tracks)
       const prefs = currentBlendSettings()
       const cf = Number(settings.get('audio.crossfade'))
-      const rows = playable.map(track => {
+      const rows = tracks.map((track, i) => {
         const saved = sounds.get(track.ref) ?? null
         const sound = ownSound(saved, tempo.keep, tempo.nextSound)
         // tempo.trackChanged оставляет разовую скорость только при первом запуске
@@ -132,20 +207,25 @@ class SetBuilderStore {
         const first = player.current?.ref === track.ref || (!player.current && !saved && !tempo.keep)
           ? { rate: tempo.rate, linked: tempo.linked } : undefined
         return {
-          ref: track.ref, durationMs: track.duration_ms, rate: sound.rate, linked: sound.linked, first,
+          ref: String(i), durationMs: track.duration_ms, rate: sound.rate, linked: sound.linked, first,
           analysis: this.#found.get(track.ref) ?? null, vocals: player.blendVocalsOf(track.ref)?.timing,
         }
-      })
+      }).filter((_, i) => playable.has(tracks[i]))
       const timed = await timeSet(rows, curve, minutes, {
-        settings: prefs, current,
+        settings: prefs, current, order,
         crossfadeMs: Number.isFinite(cf) && cf > 0 ? cf * 1000 : 6000,
         feedback: (a, b) => pairNotes.bind(a, b).catch(() => undefined),
       })
-      if (current()) this.timed = timed
+      accept(timed, timed)
     }).catch(() => {
       if (current()) {
         this.#profiles = null
-        this.failed = true
+        this.busy = false
+        if (previous && this.pins.size) {
+          this.minutes = previous.minutes
+          this.curve = previous.curve
+          this.notice = t('Не удалось узнать скорость треков. Выбери длительность ещё раз.')
+        } else this.failed = true
       }
     })
   }
@@ -153,10 +233,10 @@ class SetBuilderStore {
   // Сначала читаем общий индекс. Профили нужны только у треков со своим звуком.
   async #loadProfiles(tracks: Track[], seq: number) {
     const refs = new Set(await api.trackSoundRefs())
-    const own = tracks.filter(t => refs.has(t.ref))
+    const own = [...new Set(tracks.map(t => t.ref))].filter(ref => refs.has(ref))
     const profiles = new Map<string, TrackSound | null>()
     for (let i = 0; i < own.length && seq === this.#seq; i += 4) {
-      await Promise.all(own.slice(i, i + 4).map(async t => profiles.set(t.ref, await api.trackSound(t.ref))))
+      await Promise.all(own.slice(i, i + 4).map(async ref => profiles.set(ref, await api.trackSound(ref))))
     }
     return profiles
   }
@@ -166,8 +246,11 @@ class SetBuilderStore {
     this.#revision++
     this.minutes = 0
     this.#profiles = null
-    this.timed = null
-    this.failed = false
+    this.#found = new Map()
+    this.#preview = null
+    this.pins = new Set()
+    this.busy = this.validating = this.failed = false
+    this.notice = ''
     // ещё не начатые анализы этого сета больше не нужны — снять из очереди (идущие доработают)
     if (this.open) blendAnalysis.cancel(this.open.tracks.map((tr) => tr.ref))
     this.open = null
@@ -178,26 +261,50 @@ class SetBuilderStore {
     return this.rows.map((r) => r.track)
   }
 
-  async play() {
+  /** Перепроверяем именно выбранные вхождения. За время анализа могла поменяться
+   * квота, позиция в своём плейлисте, владелец или сам открытый сет. */
+  async #checked(play: boolean) {
     const open = this.open
     const list = this.ordered()
-    if (!open || !list.length) return
-    // отключено дистанционно (lib/remote-flags.svelte.ts): настройку не пишем и сет не запускаем
-    if (remoteFlags.off('blend')) return
-    if (deepLocked(mySubscription())) return toast.show(deepReason()) // сет — сведение, Sonar Deep: настройку не пишем
-    // Сведение — то же, что кнопка у плеера (Sonar Deep): включаем, выключить можно там же
-    settings.set('audio.blend', true)
-    this.close()
-    await player.playList(list, 0, null, t('Сет · {name}', { name: open.name }))
+    if (!open || !list.length || this.busy || this.validating) return
+    const seq = this.#seq
+    const intent = player.intentGeneration
+    this.validating = true
+    try {
+      if (open.playlist && myQuotasOn()) {
+        const admitted = await this.#admitted(list, open.playlist).catch(() => null)
+        if (seq !== this.#seq) return
+        if (!admitted) {
+          this.notice = t('Не удалось проверить порядок плейлиста. Открой его заново.')
+          return
+        }
+        if (admitted.length !== list.length) {
+          this.notice = t('Порядок плейлиста изменился. Собери сет заново.')
+          return
+        }
+      }
+      if (!play) {
+        const saved = await saveToMine({ name: t('Сет · {name}', { name: open.name }), tracks: list })
+        if (saved && seq === this.#seq) this.close()
+        return
+      }
+      // Пока читался плейлист, пользователь мог вручную сменить очередь или поставить паузу.
+      if (intent !== player.intentGeneration || remoteFlags.off('blend') || this.shuffled) return
+      if (deepLocked(mySubscription())) return toast.show(deepReason())
+      if (this.pins.size && playableQueue(list, 0, offline.allows).tracks.length !== list.length) {
+        this.notice = t('Не все треки доступны. Собери сет заново.')
+        return
+      }
+      settings.set('audio.blend', true)
+      this.close()
+      await player.playList(list, 0, null, t('Сет · {name}', { name: open.name }))
+    } finally {
+      if (seq === this.#seq) this.validating = false
+    }
   }
 
-  async save() {
-    const open = this.open
-    const list = this.ordered()
-    if (!open || !list.length) return
-    this.close()
-    await saveToMine({ name: t('Сет · {name}', { name: open.name }), tracks: list })
-  }
+  play() { return this.#checked(true) }
+  save() { return this.#checked(false) }
 }
 
 export const setBuilder = new SetBuilderStore()

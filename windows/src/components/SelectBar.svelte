@@ -117,7 +117,7 @@
   <button class="tool plain" aria-label={t('Следующими')} title={t('Следующими')} disabled={!n} onclick={() => queue(true)}><Icon name="playNext" size={16} /></button>
   <button class="tool plain" aria-label={t('В очередь')} title={t('В очередь')} disabled={!n} onclick={() => queue(false)}><Icon name="queue" size={16} /></button>
 
-  <button class="tool plain" aria-label={t('Собрать сет')} title={t('Собрать сет')} disabled={n < 2} onclick={() => setBuilder.start(tracks, title)}><Icon name="waveform" size={16} /></button>
+  <button class="tool plain" aria-label={t('Собрать сет')} title={t('Собрать сет')} disabled={n < 2} onclick={() => setBuilder.start(tracks, title, fromPlaylist)}><Icon name="waveform" size={16} /></button>
 
   <span class="sep" aria-hidden="true"></span>
 

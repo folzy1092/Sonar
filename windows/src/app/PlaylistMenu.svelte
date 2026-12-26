@@ -398,7 +398,7 @@
       <div in:rise={{ y: 6, duration: 220 }}>
         {@render item('play', t('Слушать'), () => withOwn((list, pl) => player.playList(list, 0, ctx, pl.name)))}
         {@render item('shuffle', t('Слушать вперемешку'), () => withOwn((list, pl) => player.playShuffled(list, ctx, pl.name)))}
-        {@render item('waveform', t('Собрать сет'), () => withOwn((list, pl) => setBuilder.start(list, pl.name)))}
+        {@render item('waveform', t('Собрать сет'), () => withOwn((list, pl) => setBuilder.start(list, pl.name, pl.id)))}
         <hr />
         {@render item('playNext', t('Следующими'), () => withOwn((list) => player.addToQueue(list, true), t('Треки будут играть следующими')))}
         {@render item('queue', t('В очередь'), () => withOwn((list) => player.addToQueue(list, false), t('Треки добавлены в очередь')))}

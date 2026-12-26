@@ -22,7 +22,8 @@
   const open = $derived(setBuilder.open)
   const result = $derived(setBuilder.result)
   const timed = $derived(setBuilder.timed)
-  const enabled = $derived(!!result?.rows.length)
+  const locked = $derived(setBuilder.validating || setBuilder.busy)
+  const enabled = $derived(!!result?.rows.length && !locked)
   const over = $derived(timed?.nextMs ? timed.nextMs - setBuilder.minutes * 60_000 : null)
   const clock = (ms: number) => formatTime(Math.round(Math.abs(ms) / 1000) * 1000)
   const signed = (ms: number) => (ms < 0 ? '−' : '+') + clock(ms)
@@ -39,6 +40,18 @@
     const n = result.jumps
     return t('Есть скачки: {n} {word}', { n, word: tn(n, ['переход', 'перехода', 'переходов']) })
   })
+
+  function movePin(e: KeyboardEvent & { currentTarget: HTMLButtonElement }) {
+    const { currentTarget: button, key } = e
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(key)) return
+    const buttons = Array.from(button.closest('ol')!.querySelectorAll<HTMLButtonElement>('.pin'))
+    const pos = buttons.indexOf(button)
+    const index = key === 'Home' ? 0 : key === 'End' ? buttons.length - 1 : pos + (key === 'ArrowUp' ? -1 : 1)
+    e.preventDefault()
+    e.stopPropagation()
+    buttons[index]?.focus({ preventScroll: true })
+    buttons[index]?.closest('li')?.scrollIntoView({ block: 'nearest' })
+  }
 
   function onKey(e: KeyboardEvent) {
     if (open && e.key === 'Escape') {
@@ -62,11 +75,14 @@
       {#if setBuilder.cut > 0}
         <p class="cut">{t('В сет берутся первые {max} треков, ещё {count} не вошли', { max: SET_MAX, count: setBuilder.cut })}</p>
       {/if}
+      {#if setBuilder.excluded}
+        <p class="cut">{t('За лимитом этого плейлиста')} · {setBuilder.excluded}</p>
+      {/if}
       <div class="control">
         <span class="label">{t('Длина сета')}</span>
         <div class="pills" role="group" aria-label={t('Длина сета')} use:indicator={{ key: setBuilder.minutes, kind: 'pill' }}>
           {#each SET_LENGTHS as m (m)}
-            <button class:on={setBuilder.minutes === m} aria-pressed={setBuilder.minutes === m}
+            <button disabled={setBuilder.validating} class:on={setBuilder.minutes === m} aria-pressed={setBuilder.minutes === m}
               onclick={() => setBuilder.select(m)}>{m ? t('{m} мин', { m }) : t('Весь список')}</button>
           {/each}
         </div>
@@ -75,7 +91,7 @@
         <span class="label">{t('Кривая энергии')}</span>
         <div class="pills" role="group" aria-label={t('Кривая энергии')} use:indicator={{ key: setBuilder.curve, kind: 'pill' }}>
           {#each SET_CURVES as c (c)}
-            <button class:on={setBuilder.curve === c} aria-pressed={setBuilder.curve === c}
+            <button disabled={setBuilder.validating} class:on={setBuilder.curve === c} aria-pressed={setBuilder.curve === c}
               onclick={() => setBuilder.select(setBuilder.minutes, c)}>{t(CURVE_TEXT[c])}</button>
           {/each}
         </div>
@@ -89,12 +105,14 @@
         </div>
       {:else if setBuilder.failed}
         <p class="summary" role="status">{t('Не удалось узнать скорость треков. Выбери длительность ещё раз.')}</p>
-      {:else if timed && !enabled}
+      {:else if timed && !timed.rows.length}
         <p class="summary" role="status">{timed.nextMs
           ? t('Самый короткий трек длится {time}. Выбери сет подлиннее.', { time: clock(timed.nextMs) })
           : t('Нет доступных треков с известной длительностью.')}</p>
       {:else if result}
-        {#if timed}
+        {#if setBuilder.busy}
+          <p class="summary" role="status">{t('Считаю длительность…')}</p>
+        {:else if timed}
           <div class="time" role="status">
             <b>≈ {clock(timed.durationMs)} · {tracksText(timed.rows.length)} ·
               {t('Осталось {time}', { time: clock(timed.remainingMs) })}</b>
@@ -112,12 +130,25 @@
             {#if player.shuffle || player.repeat !== 'off'}<small>{t('Расчёт для одного прохода по порядку. Проверь перемешивание и повтор.')}</small>{/if}
           </div>
         {/if}
-        {#key setBuilder.curve}
-          <p class="summary" class:rough={result.jumps > 0} in:fade={{ duration: 160 }}>{summary}</p>
-        {/key}
+        <div class="build">
+          <span class="summary" class:rough={result.jumps > 0}>
+            {summary}{#if setBuilder.pins.size} · {t('Закреплено {n}', { n: setBuilder.pins.size })}{/if}
+          </span>
+          {#if setBuilder.canRebuild}
+            <button class="btn ghost rebuild" disabled={locked} onclick={() => setBuilder.rebuild()}>
+              <Icon name="refresh" size={15} />{t('Пересобрать')}
+            </button>
+          {/if}
+        </div>
+
+        {#if setBuilder.notice}<p class="summary" role="status">{setBuilder.notice}</p>{/if}
         <ol class="rows" use:cascade={setBuilder.curve}>
-          {#each setBuilder.rows as row, i (row.track.ref)}
-            <li class:jump={row.jump} class:dim={!row.analyzed}>
+          {#each setBuilder.rows as row, i (row.slot)}
+            {@const pinned = setBuilder.pins.has(row.slot)}
+            {@const label = pinned
+              ? t('Открепить «{title}» с места {n}', { title: row.track.title, n: i + 1 })
+              : t('Закрепить «{title}» на месте {n}', { title: row.track.title, n: i + 1 })}
+            <li class:pinned class:jump={row.jump} class:dim={!row.analyzed}>
               <span class="n">{i + 1}</span>
               <Cover url={row.track.cover_url} size={40} />
               <span class="meta">
@@ -131,6 +162,10 @@
                 <span class="tag none">{t('без анализа')}</span>
               {/if}
               {#if row.jump}<span class="warn" title={t('Скачок по темпу или тональности')} aria-label={t('Скачок по темпу или тональности')}></span>{/if}
+              <button class="pin" title={label} aria-label={label} aria-pressed={pinned}
+                disabled={locked} onkeydown={movePin} onclick={() => setBuilder.toggle(row.slot)}>
+                <Icon name="pin" size={18} filled={pinned} />
+              </button>
             </li>
           {/each}
         </ol>
@@ -142,14 +177,16 @@
         <p id={blendNote} class="cut">{t('Сведение временно отключено. Ваша настройка сохранится.')}</p>
       {:else if blendLocked}
         <p id={blendNote} class="cut lock"><Icon name="lock" size={14} />{deepReason()}</p>
+      {:else if setBuilder.shuffled}
+        <p id={blendNote} class="summary" role="status">{t('Чтобы сохранить места, выключи перемешивание.')}</p>
       {/if}
       <footer>
         <button class="btn ghost" onclick={() => setBuilder.close()}>{t('Отмена')}</button>
         <button class="btn ghost" disabled={!enabled} onclick={() => void setBuilder.save()}>
           <Icon name="addCircle" size={16} />{t('В мои плейлисты')}
         </button>
-        <button class="btn main" disabled={!enabled || blendOff || blendLocked}
-          aria-describedby={blendOff || blendLocked ? blendNote : undefined} onclick={() => void setBuilder.play()}>
+        <button class="btn main" disabled={!enabled || blendOff || blendLocked || setBuilder.shuffled}
+          aria-describedby={blendOff || blendLocked || setBuilder.shuffled ? blendNote : undefined} onclick={() => void setBuilder.play()}>
           <Icon name="vinyl" size={16} />{t('Играть со сведением')}
         </button>
       </footer>
@@ -158,6 +195,30 @@
 {/if}
 
 <style>
+  .build {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+  .build .rebuild {
+    height: var(--ctl-s);
+    padding-inline: var(--sp-3);
+    font-size: calc(var(--fs-2) * var(--fs, 1));
+  }
+  .pin {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: var(--ctl-s);
+    height: var(--ctl-s);
+    border-radius: 50%;
+    color: var(--text-2);
+    transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
+  }
+  .pin[aria-pressed=false]:hover:not(:disabled), li.pinned { background: var(--hover); }
+  .pin[aria-pressed=true] { background: var(--accent); color: var(--accent-ink); }
   .back {
     position: fixed;
     inset: 0;
@@ -317,9 +378,7 @@
   li:hover {
     background: var(--hover);
   }
-  li.dim {
-    opacity: 0.6;
-  }
+  li.dim .meta { opacity: 0.75; }
   .n {
     width: 2ch;
     text-align: right;
@@ -432,7 +491,10 @@
       white-space: normal;
       overflow-wrap: anywhere;
     }
-    .rows { min-height: 72px; }
+    li { gap: var(--sp-2); padding-inline: var(--sp-1); }
+    .tag { min-width: 0; padding-inline: var(--sp-1); }
+    footer .btn { padding-inline: var(--sp-2); }
+    .rows { min-height: 96px; }
   }
   @media (max-height: 620px) {
     .rows { overflow: visible; flex-shrink: 0; }

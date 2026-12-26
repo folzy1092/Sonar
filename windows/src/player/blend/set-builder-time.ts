@@ -7,6 +7,7 @@ import { preferForPair, type PairBinding } from './pair-feedback'
 import { barMs, plan, type TransitionPlan } from './planner'
 import { buildSet, isJump, type SetCurve, type SetResult } from './set-builder'
 import type { VocalTiming } from './tail'
+import { rankInOrder } from './set-builder-slots'
 import { streamExtent } from '../truncated'
 
 export const SET_LENGTHS = [0, 20, 45, 90] as const
@@ -34,6 +35,7 @@ export interface TimedSet extends SetResult {
 }
 interface Options {
   settings: BlendSettings
+  order?: readonly string[]
   crossfadeMs: number
   feedback?: (a: BlendAnalysis, b: BlendAnalysis) => Promise<PairBinding | undefined>
   current?: () => boolean
@@ -92,9 +94,10 @@ export async function timeSet(
     if (!(durationMs > 0 && Number.isFinite(durationMs) && track.rate >= .5 && track.rate <= 2)) continue
     pool.set(track.ref, { ...track, analysis, durationMs })
   }
-  const ranked = buildSet([...pool.values()].map(({ ref, analysis: a }) => ({
+  const input = [...pool.values()].map(({ ref, analysis: a }) => ({
     ref, bpm: a?.bpm ?? null, key: a?.key ?? null, loudness: a?.loudness ?? null,
-  })), curve)
+  }))
+  const ranked = opts.order ? rankInOrder(input, opts.order) : buildSet(input, curve)
   const result: TimedSet = {
     rows: [], jumps: 0, analyzed: 0, unknown: seen.size - pool.size,
     durationMs: 0, remainingMs: target, overlapMs: 0, dryMs: 0, fallbacks: 0,
