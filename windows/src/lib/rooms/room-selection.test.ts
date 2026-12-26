@@ -1,12 +1,12 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import type { Track } from '../api'
 import { invalidateImportScope } from '../import-scope'
+import { privateSession } from '../private-session.svelte'
 import { newRoom } from './room-core'
 import { roomSelection } from './room-selection.svelte'
 
 const h = vi.hoisted(() => ({
   account: { signedIn: true, checked: true, reachable: true, user: { username: 'me' }, sessionGeneration: 1 },
-  privateSession: { active: false },
   visibility: { 'privacy.room_visible': 'friends', 'privacy.now_playing': 'everyone' },
   cachedTracks: vi.fn(),
   save: vi.fn(),
@@ -16,7 +16,6 @@ vi.mock('../account.svelte', () => ({ account: h.account }))
 vi.mock('../settings.svelte', () => ({ settings: {
   loaded: true, get loadFailed() { return h.failed }, verifiedProfileStamp: () => h.stamp, get: (key: keyof typeof h.visibility) => h.visibility[key],
 } }))
-vi.mock('../private-session.svelte', () => ({ privateSession: h.privateSession }))
 vi.mock('../offline.svelte', () => ({ offline: { on: false } }))
 vi.mock('../api', () => ({ api: { cachedTracks: h.cachedTracks } }))
 
@@ -37,7 +36,7 @@ beforeEach(() => {
   roomSelection.clear()
   h.account.sessionGeneration = 1
   h.account.checked = h.account.reachable = true
-  h.privateSession.active = false
+  privateSession.set(false)
   h.visibility['privacy.room_visible'] = 'friends'
   h.visibility['privacy.now_playing'] = 'everyone'
   h.stamp = 'active'
@@ -68,13 +67,14 @@ it('пропавший трек требует нового подтвержде
   expect(h.save).toHaveBeenCalledExactlyOnceWith({ name: 'Треки', tracks: [track('sc:2')], scopeToken: 'active' })
 })
 
-it.each(['private', 'hidden', 'now', 'session', 'account', 'epoch', 'unknown', 'offline', 'join', 'load failure'])(
+it.each(['private', 'returned', 'hidden', 'now', 'session', 'account', 'epoch', 'unknown', 'offline', 'join', 'load failure'])(
   'смена доступа до завершения сверки блокирует запись · %s', async reason => {
     const shown = leave()
     let resolve!: (tracks: Track[]) => void
     h.cachedTracks.mockImplementationOnce(() => new Promise<Track[]>(done => { resolve = done }))
     const result = roomSelection.save(shown, 'Треки', h.save)
-    if (reason === 'private') h.privateSession.active = true
+    if (reason === 'private' || reason === 'returned') privateSession.set(true)
+    if (reason === 'returned') privateSession.set(false)
     if (reason === 'hidden') h.visibility['privacy.room_visible'] = 'nobody'
     if (reason === 'now') h.visibility['privacy.now_playing'] = 'nobody'
     if (reason === 'session') h.account.sessionGeneration += 2

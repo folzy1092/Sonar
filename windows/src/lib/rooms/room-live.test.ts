@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { privateSession } from '../private-session.svelte'
 
 const h = vi.hoisted(() => ({
   handlers: {} as Record<string, (e: { payload: unknown }) => void>,
@@ -12,7 +13,7 @@ const h = vi.hoisted(() => ({
   resyncNow: vi.fn(),
   /** Карточки треков, которые «знает» кэш (ref → длительность). */
   cards: {} as Record<string, number>,
-  scope: { loaded: true, stamp: 'scope-a', visibility: 'friends', private: false },
+  scope: { loaded: true, stamp: 'scope-a', visibility: 'friends' },
   session: { signedIn: true, checked: true, reachable: true, sessionGeneration: 0, user: { username: 'me' } },
   offline: { on: false },
 }))
@@ -29,7 +30,6 @@ vi.mock('../account.svelte', () => ({ account: h.session }))
 vi.mock('../settings.svelte', () => ({ settings: {
   get loaded() { return h.scope.loaded }, loadFailed: false, get: () => h.scope.visibility, verifiedProfileStamp: () => h.scope.stamp,
 } }))
-vi.mock('../private-session.svelte', () => ({ privateSession: { get active() { return h.scope.private } } }))
 vi.mock('../offline.svelte', () => ({ offline: h.offline }))
 vi.mock('../toast.svelte', () => ({ toast: { show: (...a: unknown[]) => h.toast(...a) } }))
 vi.mock('../i18n.svelte', () => ({ t: (s: string, p?: Record<string, string>) => (p ? s.replace(/\{(\w+)\}/g, (_, k) => p[k]) : s) }))
@@ -86,7 +86,8 @@ beforeEach(async () => {
   h.toast.mockReset()
   h.go.mockReset()
   h.finishRoom.mockReset()
-  h.scope = { loaded: true, stamp: 'scope-a', visibility: 'friends', private: false }
+  privateSession.set(false)
+  h.scope = { loaded: true, stamp: 'scope-a', visibility: 'friends' }
   h.session.checked = h.session.reachable = true
   h.intent = 0
   h.follow.mockReset()
@@ -1247,9 +1248,10 @@ describe('Q08 подборка из общей очереди', () => {
     expect(roomSelection.current).toBeNull()
   })
 
-  it.each(['private', 'hidden', 'unknown', 'offline', 'expired', 'revoked', 'unverified'])('при ограничении %s подборки нет', async issue => {
+  it.each(['private', 'returned', 'hidden', 'unknown', 'offline', 'expired', 'revoked', 'unverified'])('при ограничении %s подборки нет', async issue => {
     await enter()
-    if (issue === 'private') h.scope.private = true
+    if (issue === 'private' || issue === 'returned') privateSession.set(true)
+    if (issue === 'returned') privateSession.set(false)
     if (issue === 'hidden') h.scope.visibility = 'nobody'
     if (issue === 'unknown') h.scope.visibility = 'unknown'
     if (issue === 'expired') h.scope.stamp = 'scope-b'

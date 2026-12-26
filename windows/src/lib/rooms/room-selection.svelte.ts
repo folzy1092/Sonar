@@ -10,15 +10,16 @@ import { shareableTrack } from './room-seed'
 
 type Song = Pick<Track, 'ref' | 'title' | 'artist'>
 type Selection = { tracks: readonly Song[]; changed: boolean }
-type Scope = { session: number; epoch: number; token: string; username: string }
+type Scope = { session: number; epoch: number; token: string; username: string; privacy: number }
 
 function access(): Scope | null {
-  if (privateSession.active !== false || account.signedIn !== true || account.checked !== true || account.reachable !== true ||
+  const privacy = privateSession.mark()
+  if (privacy === null || account.signedIn !== true || account.checked !== true || account.reachable !== true ||
       offline.on !== false || settings.loaded !== true || settings.loadFailed !== false || !account.user?.username) return null
   const token = settings.verifiedProfileStamp()
   const visible = (value: string) => value === 'everyone' || value === 'friends'
   if (!token || !visible(settings.get('privacy.room_visible')) || !visible(settings.get('privacy.now_playing'))) return null
-  return { session: account.sessionGeneration, epoch: importScopeEpoch(), token, username: account.user.username }
+  return { session: account.sessionGeneration, epoch: importScopeEpoch(), token, username: account.user.username, privacy }
 }
 
 function eligible(track?: Track): track is Track {
@@ -36,7 +37,9 @@ class RoomSelection {
   get allowed(): boolean {
     if (!this.scope) return true
     const owner = access()
+    // Переключение туда и обратно между двумя ответами не возвращает старое разрешение.
     return owner?.session === this.scope.session && owner.epoch === this.scope.epoch &&
+      privateSession.publicSince(this.scope.privacy) &&
       owner.token === this.scope.token && owner.username === this.scope.username
   }
 
