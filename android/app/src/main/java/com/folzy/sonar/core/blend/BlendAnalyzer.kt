@@ -26,11 +26,13 @@ object BlendAnalyzer {
     private fun round(x: Double, digits: Int): Double = BlendMath.round(x, digits)
 
     /** Анализ моно-сигнала, уже приведённого к 11 025 Гц. */
-    fun analyze(mono: FloatArray, ref: String): BlendAnalysis {
+    fun analyze(mono: FloatArray, ref: String, checkActive: () -> Unit = {}): BlendAnalysis {
+        checkActive()
         val durationMs = BlendMath.jsRound(mono.size.toDouble() / SAMPLE_RATE * 1000)
-        val frames = BlendFeatures.frames(mono)
+        val frames = BlendFeatures.frames(mono, checkActive)
         val silence = BlendFeatures.silenceBounds(frames, durationMs)
-        val grid = BlendTempo.grid(frames, silence.startMs, silence.endMs)
+        val grid = BlendTempo.grid(frames, silence.startMs, silence.endMs, checkActive)
+        checkActive()
         val downbeat = BlendTempo.downbeat(frames, grid, silence.endMs)
         val starts = BlendStructure.barStarts(grid, downbeat, silence.endMs)
         val barData = BlendStructure.barFeatures(frames, starts, BEATS_PER_BAR.toDouble() * grid.beatMs)
@@ -49,7 +51,7 @@ object BlendAnalyzer {
             gridStable = grid.gridStable,
             key = tonality.key,
             keyConf = tonality.keyConf,
-            loudness = BlendLoudness.loudness(mono),
+            loudness = BlendLoudness.loudness(mono, checkActive),
             bars = barData.bars,
             phrases = BlendStructure.phrases(barData.bars, barData.chroma),
         )

@@ -11,6 +11,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -24,6 +25,7 @@ private class FakeBackend : BlendAnalysisBackend {
     val computing = HashMap<String, CompletableDeferred<BlendAnalysis>>()
     val stored = HashMap<String, BlendAnalysis>()
     val saved = ArrayList<String>()
+    val cancelled = ArrayList<String>()
     val prefetched = ArrayList<String>()
     val files = HashSet<String>()
     var cleared = 0
@@ -31,7 +33,14 @@ private class FakeBackend : BlendAnalysisBackend {
 
     override val deps = BlendAnalyzeDeps(
         load = { refs -> stored.filterKeys { it in refs } },
-        compute = { ref -> computing.getOrPut(ref) { CompletableDeferred() }.await() },
+        compute = { ref ->
+            try {
+                computing.getOrPut(ref) { CompletableDeferred() }.await()
+            } catch (e: CancellationException) {
+                cancelled.add(ref)
+                throw e
+            }
+        },
         save = { saved.add(it.ref) },
     )
 
@@ -70,6 +79,48 @@ class BlendAnalysisHubTest {
     )
 
     private fun track(ref: String, durationMs: Int = 200_000) = Track(ref = ref, title = ref, artist = "a", durationMs = durationMs)
+
+    @Test fun hundredRapidChangesKeepOnlyTheFinalPairAndRunningEditor() = runTest {
+        val backend = FakeBackend()
+        val hub = hub(backend)
+        hub.follow("a", "b")
+        val editor = hub.request("b")
+        runCurrent()
+        repeat(100) { hub.follow("a$it", "b$it") }
+        runCurrent()
+        assertEquals(listOf("a"), backend.cancelled)
+        assertEquals(setOf("a", "b", "a99"), backend.computing.keys)
+        backend.finish("b")
+        runCurrent()
+        assertEquals("b", editor.await()?.ref)
+        assertTrue("b99" in backend.computing)
+        hub.follow(null, null)
+        runCurrent()
+        assertEquals(0, hub.stats().running)
+        assertEquals(0, hub.stats().waiting)
+        assertEquals(listOf("b"), backend.saved)
+        assertNull(hub.failure("a"))
+    }
+
+    @Test fun endingPartyAndBuilderStopsOnlyTheirOwnComputations() = runTest {
+        val backend = FakeBackend()
+        val hub = hub(backend)
+        val replies = ArrayList<String?>()
+        hub.party(listOf("held", "extra"))
+        hub.requestLow("held") { replies.add(it?.ref) }
+        hub.follow("held", "next")
+        runCurrent()
+        hub.endParty(setOf("held", "extra"))
+        hub.cancel(listOf("held"))
+        runCurrent()
+        assertEquals(listOf("extra"), backend.cancelled)
+        assertEquals(listOf<String?>(null), replies.toList())
+        assertTrue("next" in backend.computing)
+        backend.finish("held")
+        runCurrent()
+        assertEquals("held", hub.peek("held")?.ref)
+        assertEquals(1, replies.size)
+    }
 
     @Test
     fun oldMapRemainsUsableOnDeckAndRetriesAfterNetworkReturns() = runTest {

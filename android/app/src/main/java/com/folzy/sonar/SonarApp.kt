@@ -387,10 +387,13 @@ class SonarApp : Application() {
      * только по запросу. Своего файла нет — анализ берёт скачанный / кэшированный файл трека (`downloads`, `waveCache`).
      */
     val blendHub: BlendAnalysisHub by lazy {
+        val power = getSystemService(android.os.PowerManager::class.java)
+        val smallHeap = Runtime.getRuntime().maxMemory() < 256L * 1024 * 1024
         BlendAnalysisHub.create(
             filesDir, cacheDir, musicCore,
             localFile = { ref -> downloads.localFile(ref) ?: waveCache.localFile(ref) },
             mayDownload = { !downloadSettings.wifiOnly || networkStatus.isUnmetered },
+            limited = { smallHeap || power?.isPowerSaveMode == true },
         ).also { hub ->
             getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
                 .registerOnSharedPreferenceChangeListener(blendNetworkListener)

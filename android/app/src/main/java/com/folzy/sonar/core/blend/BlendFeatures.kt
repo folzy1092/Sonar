@@ -83,7 +83,7 @@ object BlendFeatures {
     }
 
     /** Признаки всех кадров моно-сигнала 11 025 Гц. */
-    fun frames(x: FloatArray): BlendFrames {
+    fun frames(x: FloatArray, checkActive: () -> Unit = {}): BlendFrames {
         val count = frameCount(x.size)
         val rms = FloatArray(count)
         val low = FloatArray(count)
@@ -109,6 +109,7 @@ object BlendFeatures {
         val highLo = ceil(FLUX_HIGH_HZ / BIN_HZ).toInt()
 
         for (f in 0 until count) {
+            if (f % 32 == 0) checkActive()
             val start = f * HOP
             var sq = 0.0
             for (i in 0 until FRAME) {

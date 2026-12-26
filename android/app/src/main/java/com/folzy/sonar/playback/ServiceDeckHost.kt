@@ -89,11 +89,19 @@ internal class ServiceDeckHost(
     override fun vocals(ref: String, durationMs: Double): BlendVocalSnapshot? =
         SonarApp.lyrics.blendVocals(ref, durationMs)
 
+    private var following = false
+
+    override fun keepAnalysis(current: String?, next: String?) {
+        if (!following) return
+        SonarApp.blend.follow(current, next, requestNew = false)
+        following = current != null
+    }
+
     override fun warmUp(current: Track, next: Track?) {
         val hub = SonarApp.blend
-        hub.forPlayback(current.ref)
+        following = true
+        hub.follow(current.ref, next?.ref)
         if (next == null) return
-        hub.forPlayback(next.ref)
         // анализ следующего уже был, а склеенного файла нет — склеить, чтобы дек играл файл, а не HLS
         hub.prefetchStitch(next)
     }

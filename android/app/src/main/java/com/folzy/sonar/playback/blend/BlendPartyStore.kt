@@ -93,6 +93,7 @@ class BlendPartyStore(
     }
 
     fun end() {
+        if (tracks.isNotEmpty()) hub.endParty(tracks.keys)
         titleFlow.value = null
         order = null
         tracks = emptyMap()

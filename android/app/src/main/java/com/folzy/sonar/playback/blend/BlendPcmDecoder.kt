@@ -90,6 +90,10 @@ class MediaCodecBlendDecoder(private val io: CoroutineDispatcher = Dispatchers.I
         pcm.update(format)
         var resampler = PcmResampler(pcm.rate, BlendAnalyzer.SAMPLE_RATE)
         val out = FloatAccumulator()
+        val runtime = Runtime.getRuntime()
+        val available = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())
+        // В пике живут растущий буфер, его точная копия и временные массивы анализа.
+        val budget = minOf(MAX_SAMPLES.toLong(), available / (3 * Float.SIZE_BYTES))
         val info = MediaCodec.BufferInfo()
         var inputDone = false
         var idle = 0
@@ -107,8 +111,9 @@ class MediaCodecBlendDecoder(private val io: CoroutineDispatcher = Dispatchers.I
                     progressed = true
                     if (info.size > 0) {
                         val chunk = monoChunk(codec.getOutputBuffer(index), info, pcm)
-                        out.add(resampler.feed(chunk))
-                        if (out.size > MAX_SAMPLES) throw BlendAnalysisException(BlendAnalysisError.TOO_LONG)
+                        val samples = resampler.feed(chunk)
+                        if (out.size.toLong() + samples.size > budget) throw BlendAnalysisException(BlendAnalysisError.TOO_LONG)
+                        out.add(samples)
                     }
                     codec.releaseOutputBuffer(index, false)
                     if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return out.toArray()

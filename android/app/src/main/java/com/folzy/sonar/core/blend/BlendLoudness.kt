@@ -57,13 +57,13 @@ object BlendLoudness {
     }
 
     /** Биквад по отсчётам. Как на ПК: выход хранится во `Float`, а состояние `y1`/`y2` — в `Double`. */
-    private fun filter(x: FloatArray, q: Biquad): FloatArray {
-        val y = FloatArray(x.size)
+    private fun filter(x: FloatArray, q: Biquad, y: FloatArray, checkActive: () -> Unit) {
         var x1 = 0.0
         var x2 = 0.0
         var y1 = 0.0
         var y2 = 0.0
         for (i in x.indices) {
+            if (i % 65536 == 0) checkActive()
             val xi = x[i].toDouble()
             val v = q.b0 * xi + q.b1 * x1 + q.b2 * x2 - q.a1 * y1 - q.a2 * y2
             x2 = x1
@@ -72,19 +72,22 @@ object BlendLoudness {
             y1 = v
             y[i] = v.toFloat()
         }
-        return y
     }
 
     private fun lufs(meanSquare: Double): Double = -0.691 + 10 * log10(meanSquare)
 
     /** Интегральная громкость моно 11 025 Гц, ~LUFS с точностью 0.1. */
-    fun loudness(mono: FloatArray): Double {
-        val k = filter(filter(mono, highShelf(SHELF_HZ, SHELF_DB, SHELF_Q)), highPass(HPF_HZ, HPF_Q))
+    fun loudness(mono: FloatArray, checkActive: () -> Unit = {}): Double {
+        // Биквад хранит предыдущее состояние отдельно, второй проход может писать в тот же буфер.
+        val k = FloatArray(mono.size)
+        filter(mono, highShelf(SHELF_HZ, SHELF_DB, SHELF_Q), k, checkActive)
+        filter(k, highPass(HPF_HZ, HPF_Q), k, checkActive)
         val block = BlendMath.jsRoundInt((BLOCK_MS / 1000) * SR)
         val step = BlendMath.jsRoundInt((STEP_MS / 1000) * SR)
         val blocks = ArrayList<Double>()
         var start = 0
         while (start + block <= k.size) {
+            checkActive()
             var s = 0.0
             for (i in start until start + block) s += k[i].toDouble() * k[i].toDouble()
             val ms = s / block

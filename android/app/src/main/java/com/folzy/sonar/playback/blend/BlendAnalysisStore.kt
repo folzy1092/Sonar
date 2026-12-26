@@ -20,6 +20,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 // Хранилище и расчёт анализа сведения на Android (docs/BLEND.md §4.1, §13) — порт `BlendAnalysisStore`
@@ -70,7 +72,7 @@ class BlendAnalysisStore(
     private val sources: BlendAnalysisSources,
     private val trackOf: (ref: String) -> Track?,
     private val decoder: BlendDecoder = MediaCodecBlendDecoder(),
-    private val analyzer: (mono: FloatArray, ref: String) -> BlendAnalysis = BlendAnalyzer::analyze,
+    private val analyzer: ((mono: FloatArray, ref: String) -> BlendAnalysis)? = null,
     private val isOffline: () -> Boolean = { OfflineFlag.isOn },
     private val mayDownload: () -> Boolean = { true },
     private val io: CoroutineDispatcher = Dispatchers.IO,
@@ -225,11 +227,17 @@ class BlendAnalysisStore(
         return File(tempDirectory, "blend-${UUID.randomUUID()}.$extension")
     }
 
-    /** Файл → моно 11 025 Гц → анализ. */
-    suspend fun analyze(file: File, ref: String): BlendAnalysis {
+    /** Загрузки могут перекрываться, но только один трек занимает декодер и буферы PCM. */
+    private val decoderSlot = Semaphore(1)
+
+    suspend fun analyze(file: File, ref: String): BlendAnalysis = decoderSlot.withPermit {
         val mono = decoder.decodeMono(file)
         if (mono.isEmpty()) throw BlendAnalysisException(BlendAnalysisError.DECODE)
-        return withContext(cpu) { analyzer(mono, ref) }
+        withContext(cpu) {
+            val context = currentCoroutineContext()
+            context.ensureActive()
+            analyzer?.invoke(mono, ref) ?: BlendAnalyzer.analyze(mono, ref) { context.ensureActive() }
+        }
     }
 
     private companion object {

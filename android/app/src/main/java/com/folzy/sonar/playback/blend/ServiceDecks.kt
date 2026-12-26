@@ -114,6 +114,8 @@ internal interface DecksHost {
     /** Каждый тик со сведением: анализ текущего и следующего заранее, склейка следующего. */
     fun warmUp(current: Track, next: Track?)
 
+    fun keepAnalysis(current: String?, next: String?) {}
+
     fun nowSec(): Double
 
     fun after(sec: Double, run: () -> Unit): BlendTimer
@@ -276,7 +278,10 @@ internal class ServiceDecks(
         syncMode()
         val track = host.currentTrack
         val durationMs = main.durationMs.takeIf { it > 0 } ?: track?.durationMs?.toLong() ?: 0
-        if (host.isLoading || track == null || durationMs <= 0) return false
+        if (host.isLoading || track == null || durationMs <= 0) {
+            retainAnalysis()
+            return false
+        }
         val positionMs = main.positionMs
         val managed = considerBlend(track, positionMs, durationMs, rate, linked)
         // The controller trace only runs during a live transition. A planned/missed moment must
@@ -302,10 +307,10 @@ internal class ServiceDecks(
     }
 
     private fun considerBlend(track: Track, positionMs: Long, durationMs: Long, rate: Double, linked: Boolean): Boolean {
-        if (host.repeatOne) return false
-        val on = host.blendOn
+        val on = host.blendOn && !host.repeatOne && !host.endOfTrack
         val next = host.upcoming
-        if (on) host.warmUp(track, next)
+        if (on) host.warmUp(track, next) else host.keepAnalysis(null, null)
+        if (host.repeatOne) return false
         return blend.consider(
             BlendConsider(
                 a = track.ref, b = next?.ref, deckA = main,
@@ -534,6 +539,7 @@ internal class ServiceDecks(
 
     /** Новый трек загружается обычным путём (выбрали сами, ушло по ошибке): всё второе — в покой. */
     fun onLoadCurrent() {
+        retainAnalysis()
         failedFade = null
         blend.clearOutputFallback()
         blend.abort()
@@ -545,17 +551,25 @@ internal class ServiceDecks(
 
     /** Таймер «до конца трека» включили: следующий не начинается, уходящий замолкает. */
     fun onSleepEndOfTrack() {
+        host.keepAnalysis(null, null)
         dropPrepared()
         stopOutgoing()
     }
 
     /** Очередь или повтор поменялись: подгруженное во второй дек не то, что играет следом, — выкинуть. */
     fun onQueueChanged() {
+        retainAnalysis()
         val expected = prepared?.ref ?: preparingRef
         if (expected != null && (host.upcoming?.ref != expected || host.repeatOne)) dropPrepared()
         // PLANNED has no prepared B yet; a paused player won't get a tick to invalidate this pair.
         if (blend.phase == BlendPhase.PLANNED && !planMatchesQueue()) blend.cancel("очередь_изменена")
         publish()
+    }
+
+    private fun retainAnalysis() {
+        val current = host.currentTrack?.ref
+        if (current == null || !host.blendOn || host.repeatOne || host.endOfTrack) host.keepAnalysis(null, null)
+        else host.keepAnalysis(current, host.upcoming?.ref)
     }
 
     /** Ошибка плеера [deck]. true — сведение или перекрытие обработали её сами. */
@@ -584,6 +598,7 @@ internal class ServiceDecks(
     fun previewAtMs(): Double? = if (planMatchesQueue()) blend.previewAtMs() else null
 
     fun release() {
+        host.keepAnalysis(null, null)
         if (fadeProbe != null) dropPrepared() else clearFadeProbe()
         fadeTimer?.cancel()
         fadeTimer = null
