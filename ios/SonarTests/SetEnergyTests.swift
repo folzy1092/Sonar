@@ -71,7 +71,7 @@ final class SetEnergyTests: XCTestCase {
         }
         let order = Array(tracks.indices)
         let standard = try XCTUnwrap(SetBuilderTime.build(tracks, curve: .rise, length: .twenty, settings: .defaults,
-                                                         crossfadeMs: 6000, order: order, preserveOccurrences: true))
+                                                         crossfadeMs: 6000, order: order, preserveOccurrences: true, pins: [0]))
         let k = standard.result.rows.count
         XCTAssertTrue((6...8).contains(k))
         XCTAssertFalse(standard.result.rows.contains { $0.slot == 14 })
@@ -126,5 +126,16 @@ final class SetEnergyTests: XCTestCase {
         _ = try choose(SetEnergy(95, 10, 40))
         XCTAssertEqual(try choose(SetEnergy(.wave)), pinned)
         XCTAssertTrue(SetSlots.fits(before: classic.rows.compactMap(\.slot), after: pinned.rows.compactMap(\.slot), pins: pins))
+    }
+
+    func testChangingLengthDoesNotRebasePinsOnPreviousManualResult() throws {
+        var draft = SetDraft()
+        let input = (0..<13).map { SetInput(ref: "sc:\($0)", bpm: 120, key: 0, loudness: Double($0) - 18) }
+        _ = draft.select(input, curve: .rise, length: .all)
+        draft.toggle(0)
+        _ = draft.select(input, curve: .rise, length: .all, energy: SetEnergy(.fall))
+        XCTAssertNotEqual(draft.result?.rows.compactMap(\.slot), Array(input.indices))
+        let next = try XCTUnwrap(draft.select(input, curve: .rise, length: .twenty, energy: SetEnergy(.wave)))
+        XCTAssertEqual(next.order, Array(input.indices))
     }
 }

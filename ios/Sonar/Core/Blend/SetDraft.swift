@@ -53,10 +53,15 @@ struct SetDraft: Sendable {
         pinsDoNotFit = false
         guard let input else { return nil }
         var order: [Int]?
-        if let preview, !rebuild, energy != nil, preview.energy != nil, curve == preview.curve,
-           length == preview.length, preview.pins == pins {
-            // Повторная правка точек начинается с той же базы. Расчёт не зависит от пути ползунка.
-            order = preview.order
+        if let preview, !rebuild, energy != nil, preview.energy != nil, curve == preview.curve {
+            // Правка точек и длины начинается с той же базы. Расчёт не зависит от пути ползунка.
+            if preview.pins == pins {
+                order = preview.order
+            } else if !pins.isEmpty {
+                let shown = preview.result.rows.compactMap(\.slot)
+                let used = Set(shown)
+                order = shown + input.indices.filter { !used.contains($0) }
+            }
         } else if let preview, rebuild || !pins.isEmpty {
             let before = preview.result.rows.compactMap(\.slot)
             let shown = rebuild || curve != preview.curve || (energy == nil && preview.energy != nil)

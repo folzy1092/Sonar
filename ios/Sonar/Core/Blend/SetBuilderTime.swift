@@ -36,6 +36,7 @@ struct TimedSet: Sendable {
         let crossfadeMs: Double
         let tracks: [SetTimeTrack]
         let slots: [Int]
+        let pins: Set<Int>
     }
 
     let result: SetResult
@@ -125,7 +126,7 @@ enum SetBuilderTime {
         }
         func basis(_ count: Int) -> TimedSet.Baseline {
             .init(count: count, curve: curve, length: length, settings: settings, crossfadeMs: crossfadeMs,
-                  tracks: tracks, slots: slots)
+                  tracks: tracks, slots: slots, pins: pins)
         }
         guard let energy else {
             guard var result = duration(slots) else { return nil }
@@ -134,7 +135,7 @@ enum SetBuilderTime {
         }
         let baseline: TimedSet.Baseline
         if let previous, previous.curve == curve, previous.length == length, previous.settings == settings,
-           previous.crossfadeMs == crossfadeMs, previous.slots == slots, previous.tracks == tracks {
+           previous.crossfadeMs == crossfadeMs, previous.slots == slots, previous.pins == pins, previous.tracks == tracks {
             baseline = previous
         } else {
             guard let standard = duration(slots) else { return nil }
