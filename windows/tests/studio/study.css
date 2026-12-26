@@ -1,0 +1,48 @@
+/* Подключается только на стенде. Управление и раскладка вкладок остаются за Sonar. */
+html[data-study="type"] .page .hero { min-height: 0; padding-block: 14px; margin-bottom: 16px }
+html[data-study="type"] .page .hero h1 { font-size: clamp(40px, 5.3vw, 88px); letter-spacing: -.055em; font-weight: 800 }
+html[data-study="type"] .page .block { --card-w: clamp(118px, 12vw, 198px); margin-bottom: 18px }
+html[data-study="type"] .page .block h2 { font-size: clamp(22px, 2.1vw,38px); letter-spacing: -.025em }
+html[data-study="type"] .page .shelf .row { gap: 12px }
+html[data-study="type"] .pane .row-slot .row { min-height: 48px; padding-block: 3px }
+html[data-study="type"] .pane .row-slot .row .name { font-weight: 670 }
+html[data-study="type"] .pane .q-tools { justify-content: flex-start }
+@media (min-width: 960px) {
+ html[data-study="type"] .fs .body:not(.text) .col { display:grid; width:min(1140px,90vw); grid-template-columns:minmax(0,1.1fr) minmax(0,1fr); grid-template-rows:1fr auto auto 1fr; column-gap:5vw; justify-items:start; align-items:center }
+ html[data-study="type"] .fs .body:not(.text) .art { grid-column:1; grid-row:1 / 5; width:min(66vh, 42vw); height:auto; aspect-ratio:1; max-width:100%; align-self:center }
+ html[data-study="type"] .fs .body:not(.text) .cover-credits { grid-column:2; grid-row:2; text-align:left; align-items:start }
+ html[data-study="type"] .fs .body:not(.text) .cover-credits h1 { font-size:clamp(40px,5vw,80px); letter-spacing:-.045em; line-height:1.04 }
+ html[data-study="type"] .fs .body:not(.text) .seek { grid-column:2; grid-row:3; width:100%; margin-top:18px }
+}
+html[data-study="color"] .shell, html[data-study="color"] .fs,html[data-study="color"] .pane {
+ background-image:linear-gradient(105deg, rgb(11 12 16/.88),rgb(12 14 18/.60)),var(--study-art);
+ background-size:cover; background-position:center; background-repeat:no-repeat
+}
+html[data-study="color"] .page .hero { padding:clamp(22px,3.4vw,66px); background: none; border:none; box-shadow:none }
+html[data-study="color"] .page .hero h1 { max-width: 15em; font-weight: 540; letter-spacing:-.026em }
+html[data-study="color"] .page .hero-field { opacity:.18 }
+html[data-study="color"] .page .block { --card-w:clamp(138px,15vw,216px); padding-inline:clamp(6px,2vw,32px) }
+html[data-study="color"] .pane .rows { padding-inline:10px }
+html[data-study="color"] .pane .row-slot .row { padding-block:8px }
+html[data-study="color"] .fs .col .art { width:min(48vh,48vw); height:min(48vh,48vw); margin-inline:auto }
+html[data-study="color"] .fs .cover-credits h1 { font-weight:520; letter-spacing:-.02em }
+
+html[data-study="type"] .page .hero-field { height:clamp(126px,16vh,188px) }
+html[data-study="type"] .page .hero { align-items:center; margin-bottom:0; padding-block:0 }
+html[data-study="type"] .page .hero-text .mix-entry { margin-top:14px }
+html[data-study="type"] .page .hero-text .actions { margin-top:6px }
+html[data-study="type"] .page .hero h1 { font-size:min(5.3vw,13cqi,76px); min-block-size:0 }
+html[data-study="type"] .page .block { margin-top:18px; margin-bottom:0 }
+html[data-study="type"] .page .block h2 { font-size:clamp(20px,1.67vw,30px); margin-bottom:10px }
+html[data-study="type"] .page .shelf .row > .mix { width:clamp(125px,12vw,210px) }
+html[data-study="type"] .page .shelf .row > .tile { width:clamp(115px,11vw,192px) }
+html[data-study="color"] .shell > .card { background:rgb(14 10 18/.29); }
+html[data-study="color"] .shell .card .pane { background:rgb(18 14 20/.72); }
+html[data-study="color"] .page .hero { padding-block:18px; }
+html[data-study="color"] .page .hero .hero-field { height:clamp(138px,18vh,208px);opacity:.55 }
+html[data-study="color"] .page .hero .mix-entry { margin-top:12px }
+html[data-study="color"] .page .hero h1 { min-block-size:0 }
+html[data-study="color"] .page .pins { margin-top:14px }
+html[data-study="color"] .page .block { margin-top:22px }
+html[data-study="color"] .page .shelf .row>.mix { width:clamp(120px,13vw,202px) }
+html[data-study="color"] .page .pins li { background:rgb(18 14 20/.4); border-radius:var(--radius-s) }
