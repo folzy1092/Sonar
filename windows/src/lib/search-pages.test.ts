@@ -1,8 +1,12 @@
 import { expect, it, vi } from 'vitest'
 import { appendUnique, emptyItems, readPage, requests, withTimeout } from './search-pages'
 
-it('SC имеет отдельные курсоры, остальные сервисы сохраняют два исходных запроса', () => {
-  expect(requests(['sc', 'ym']).map(r => r.kind)).toEqual(['tracks', 'artists', 'albums', 'playlists', 'tracks', 'more'])
+it('SC, Яндекс и Spotify имеют отдельные курсоры, остальные сервисы сохраняют два исходных запроса', () => {
+  const jobs = requests(['sc', 'ym', 'sp', 'yt'])
+  for (const src of ['sc', 'ym', 'sp']) {
+    expect(jobs.filter(r => r.src === src).map(r => r.kind)).toEqual(['tracks', 'artists', 'albums', 'playlists'])
+  }
+  expect(jobs.filter(r => r.src === 'yt').map(r => r.kind)).toEqual(['tracks', 'more'])
 })
 
 it('проходит пустую страницу и останавливается при повторе курсора', async () => {

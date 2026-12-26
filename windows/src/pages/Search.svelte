@@ -17,7 +17,7 @@
   import { search } from '../app/search.svelte'
   import { router } from '../app/router.svelte'
   import { settingsPanel } from './settings-section.svelte'
-  import { api, errorText, looksLikeLink, rawError, type SearchItems, type SearchKind, type Track } from '../lib/api'
+  import { api, errorText, looksLikeLink, rawError, type SearchItems, type Track } from '../lib/api'
   import SearchLink from './SearchLink.svelte'
   import { listShareCode } from '../lib/list-share'
   import { player } from '../player/player.svelte'
@@ -29,7 +29,7 @@
   import SonarSelect from '../components/SonarSelect.svelte'
   import { recordingGroups, searchOrder, upgradeCandidates } from '../lib/unified-search'
   import { account } from '../lib/account.svelte'
-  import { requests, appendUnique, readPage, emptyItems, withTimeout, type SearchRequest } from '../lib/search-pages'
+  import { paged, requests, appendUnique, readPage, emptyItems, withTimeout, type SearchRequest } from '../lib/search-pages'
   import { offline } from '../lib/offline.svelte'
   import { searchOffline } from '../lib/offline-core'
 
@@ -64,7 +64,8 @@
   let jobs = $state<SearchRequest[]>([])
   const visible = $derived(jobs.filter(job => !kind || job.kind === kind || (kind !== 'tracks' && job.kind === 'more')))
   const failed = $derived(visible.filter(job => job.error && (!job.disconnected || search.source !== 'all' || visible.every(j => j.disconnected))))
-  const next = $derived(visible.find(job => job.src === 'sc' && job.cursor !== null && !job.error))
+  const next = $derived(visible.filter(job => paged(job.src) && job.cursor !== null && !job.error))
+  const labels = { tracks: 'Треки', artists: 'Артисты', albums: 'Альбомы', playlists: 'Плейлисты' }
   const empty = $derived(!results.length && !localHits.length && !more.artists.length && !more.albums.length && !more.playlists.length)
   let loading = $state(false)
   let seq = 0
@@ -169,10 +170,10 @@
     try {
       let incoming: SearchItems
       let cursorAfter: number | null = null
-      if (src === 'sc' && kind !== 'more') {
+      if (paged(src) && kind !== 'more') {
         const page = await readPage(kind, cursor, offset => {
           if (!current()) throw new Error('cancelled')
-          return withTimeout(api.searchPage(q, kind, offset))
+          return withTimeout(api.searchPage(q, src, kind, offset))
         })
         cursorAfter = page.nextCursor
         incoming = page.items
@@ -208,7 +209,8 @@
 
   function nearEnd(node: HTMLElement) {
     const observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting && next && !loading && kind && more[kind].length) void fetchPage(next)
+      if (!entry.isIntersecting || !kind || !more[kind].length) return
+      for (const job of next) if (job.cursor !== 0) void fetchPage(job)
     })
     observer.observe(node)
     return { destroy: () => observer.disconnect() }
@@ -244,7 +246,7 @@
 
 {#each failed as job}
   <p class="degraded" role="status">
-    {byId(job.src)?.name} · {job.kind === 'more' ? t('Артисты') + ', ' + t('Альбомы') + ', ' + t('Плейлисты') : t(tabs[['tracks', 'artists', 'albums', 'playlists'].indexOf(job.kind) + 1])}
+    {byId(job.src)?.name} · {job.kind === 'more' ? t('Артисты') + ', ' + t('Альбомы') + ', ' + t('Плейлисты') : t(labels[job.kind])}
     · {job.error}
     {#if job.disconnected}<button class="chip" onclick={openServices}>{t('Открыть «Сервисы»')}</button>
     {:else}<button class="chip" onclick={() => fetchPage(job)}>{t('Повторить')}</button>{/if}
@@ -265,7 +267,7 @@
   <div class="skeleton" aria-label={t('Ищу…')}>
     {#each { length: 6 } as _, i (i)}<div class="sk"></div>{/each}
   </div>
-{:else if empty && !failed.length && !next}
+{:else if empty && !failed.length && !next.length}
   <EmptyState icon="search" title={t('Ничего не нашлось')} text={t('По запросу «{query}» в {source} пусто.', { query: search.query.trim(), source: sourceName })} />
 {:else}
   {@const all = view === 'Все'}
@@ -299,14 +301,18 @@
     <h2>{t('Плейлисты')} {#if all}<button class="more" onclick={() => (tab = 'Плейлисты')}>{t('Показать все')}</button>{/if}</h2>
     {@render rowOrGrid(all, playlistsTiles)}
   {/if}
-  {#if !all && !failed.length && !next && !loading && ((view === 'Треки' && !results.length && !localHits.length) || (view === 'Артисты' && !more.artists.length) || (view === 'Альбомы' && !more.albums.length) || (view === 'Плейлисты' && !more.playlists.length))}
+  {#if !all && !failed.length && !next.length && !loading && ((view === 'Треки' && !results.length && !localHits.length) || (view === 'Артисты' && !more.artists.length) || (view === 'Альбомы' && !more.albums.length) || (view === 'Плейлисты' && !more.playlists.length))}
     <EmptyState icon="search" title={t('Ничего не нашлось')} text={t('{what} по запросу «{query}» не нашлись.', { what: t(view), query: search.query.trim() })} />
   {/if}
-  {#if !offline.on && !loading && next && (!all || empty || !more[next.kind as SearchKind].length)}
+  {#if !offline.on && next.length && (!all || empty || next.some(job => job.kind !== 'more' && !more[job.kind].length))}
     <div class="degraded" use:nearEnd>
-      <button class="chip" disabled={next.busy} onclick={() => next && fetchPage(next)}>
-        {next.busy ? t('Ищу…') : t('Показать ещё')}
-      </button>
+      {#each next as job (job.src + job.kind)}
+        {#if job.kind !== 'more' && (!all || !more[job.kind].length) && (job.cursor !== 0 || !loading)}
+          <button class="chip" disabled={job.busy} onclick={() => fetchPage(job)}>
+            {[job.busy ? t('Ищу…') : t('Показать ещё'), search.source === 'all' && byId(job.src)?.name, all && t(labels[job.kind])].filter(Boolean).join(' · ')}
+          </button>
+        {/if}
+      {/each}
     </div>
   {:else if !all && !offline.on && !loading && !failed.length && kind && more[kind].length}
     <p class="degraded" role="status">{t('Больше результатов нет')}</p>

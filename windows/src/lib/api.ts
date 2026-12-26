@@ -207,6 +207,7 @@ export interface SmartPreview {
   error: 'invalid' | 'source_missing' | null
 }
 
+export type PagedSource = 'sc' | 'ym' | 'sp'
 export type SearchItems = SearchMore & { tracks: Track[] }
 export type SearchKind = keyof SearchItems
 export interface SearchPage {
@@ -555,7 +556,7 @@ export const api = {
   cancelLogin: () => call<void>('cancel_login'),
   disconnectService: (service: Service) => call<void>('disconnect_service', { service }),
 
-  searchPage: (q: string, kind: SearchKind, cursor: number) => call<SearchPage>('search_page', { q, src: 'sc', kind, cursor }),
+  searchPage: (q: string, src: PagedSource, kind: SearchKind, cursor: number) => call<SearchPage>('search_page', { q, src, kind, cursor }),
   search: (q: string, src: Source, limit = 30) => call<Track[]>('search', { q, src, limit }),
   /** `track` — трек из интерфейса: по нему ищется замена, если свой сервис его не отдаёт. */
   streamUrl: (trackRef: string, track?: Track) => call<StreamUrl>('stream_url', { trackRef, track: track ?? null }),

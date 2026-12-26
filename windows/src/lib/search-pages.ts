@@ -1,4 +1,4 @@
-import type { SearchItems, SearchKind, SearchPage } from './api'
+import type { PagedSource, SearchItems, SearchKind, SearchPage } from './api'
 import type { ServiceId } from './services'
 
 export const kinds = ['tracks', 'artists', 'albums', 'playlists'] as const
@@ -12,9 +12,13 @@ export interface SearchRequest {
   disconnected: boolean
 }
 
+export function paged(src: ServiceId): src is PagedSource {
+  return src === 'sc' || src === 'ym' || src === 'sp'
+}
+
 export function requests(order: ServiceId[]): SearchRequest[] {
   return order.flatMap(src => {
-    const groups: readonly RequestKind[] = src === 'sc' ? kinds : ['tracks', 'more']
+    const groups: readonly RequestKind[] = paged(src) ? kinds : ['tracks', 'more']
     return groups.map(kind => ({ src, kind, cursor: 0, busy: false, error: '', disconnected: false }))
   })
 }

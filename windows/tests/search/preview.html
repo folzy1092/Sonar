@@ -22,22 +22,22 @@ api.localSearch = async () => []
 offline.pool = async () => []
 const track = (q, i) => ({ref:'sc:'+i,title:q+' '+i,artist:'Artist',artists:[],duration_ms:145000,available:true,cover_url:null})
 api.preferredTwins = async () => ({})
-api.search = async (q, src) => {
-  calls.push([q, src])
-  if (q === 'cachalot' && ['ym','sp'].includes(src)) return [{...track(q,1),ref:src+':1'}]
-  return []
-}
-api.searchMore = async (q, src) => { calls.push([q, src]); return {artists:[],albums:[],playlists:[]} }
+api.search = async (q, src) => { calls.push([q,src,'legacy-tracks']); return [] }
+api.searchMore = async (q, src) => { calls.push([q,src,'legacy-more']); return {artists:[],albums:[],playlists:[]} }
 let fail = true
-api.searchPage = async (q, kind, cursor) => {
-  calls.push([q,kind,cursor])
+api.searchPage = async (q, src, kind, cursor) => {
+  calls.push([q,kind,cursor,src])
   const items = {tracks:[],artists:[],albums:[],playlists:[]}
   if (kind === 'tracks' && q === 'ошибка' && fail) { fail = false; throw Error('timeout') }
   if (kind === 'tracks' && q === 'старый') await new Promise(resolve => window.release = resolve)
+  if (src !== 'sc' && q === 'cachalot') {
+    if (kind === 'tracks') items.tracks = [{...track(q,1), ref:src+':1'}]
+    return {items, nextCursor:null, exhausted:true}
+  }
   const total = kind === 'tracks' ? 120 : kind === 'artists' ? 35 : 0
   const stop = Math.min(total, cursor + (kind === 'tracks' ? 30 : 12))
   for (let i=cursor+1; i<=stop; i++) {
-    items[kind].push(kind === 'tracks' ? track(q,i) : {ref:'sca:'+i,name:i<=2?'onda andar':'Artist '+i})
+    items[kind].push(kind === 'tracks' ? {...track(q,i),ref:src+':'+i} : {ref:src+'a:'+i,name:i<=2?'onda andar':'Artist '+i})
   }
   if (q === 'cachalot' && kind === 'tracks' && !cursor) items.tracks[1].title = 'cachalot #2016'
   return {items, nextCursor:stop<total ? stop : null, exhausted:stop===total}
