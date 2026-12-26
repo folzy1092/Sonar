@@ -57,20 +57,44 @@ export function inkFor(c: RGB): RGB {
   return contrast(c, [10, 10, 11]) >= contrast(c, [255, 255, 255]) ? [10, 10, 11] : [255, 255, 255]
 }
 
-/** k-means по пикселям RGBA; возвращает центры и доли. Детерминирован (центры — по равным шагам). */
+function distanceSquared(p: RGB, c: RGB): number {
+  return (p[0] - c[0]) ** 2 + (p[1] - c[1]) ** 2 + (p[2] - c[2]) ** 2
+}
+
+/** k-means по пикселям RGBA; возвращает центры и доли. */
 export function kmeans(px: Uint8ClampedArray | number[], k = 5, iters = 8): { color: RGB; share: number }[] {
   const pts: RGB[] = []
   for (let i = 0; i + 3 < px.length; i += 4) if (px[i + 3] > 128) pts.push([px[i], px[i + 1], px[i + 2]])
   if (!pts.length) return []
   const step = Math.max(1, Math.floor(pts.length / k))
-  let centers: RGB[] = Array.from({ length: Math.min(k, pts.length) }, (_, i) => [...pts[Math.min(pts.length - 1, i * step)]] as RGB)
+  let centers: RGB[] = []
+  for (let i = 0; i < Math.min(k, pts.length); i++) {
+    const seed = pts[i * step]
+    if (!centers.some(c => distanceSquared(seed, c) === 0)) centers.push(seed)
+  }
+  // Равномерная сетка может целиком попасть на одноцветные полосы. Вместо дублей
+  // берём пиксели, наиболее удалённые от ближайшего выбранного центра.
+  while (centers.length < k) {
+    let farthest: RGB | null = null
+    let maxDistance = 0
+    for (const p of pts) {
+      let nearest = Infinity
+      for (const c of centers) nearest = Math.min(nearest, distanceSquared(p, c))
+      if (nearest > maxDistance) {
+        farthest = p
+        maxDistance = nearest
+      }
+    }
+    if (!farthest) break
+    centers.push(farthest)
+  }
   let assign = new Array<number>(pts.length).fill(0)
   for (let it = 0; it < iters; it++) {
     assign = pts.map((p) => {
       let best = 0
       let bd = Infinity
       centers.forEach((c, j) => {
-        const d = (p[0] - c[0]) ** 2 + (p[1] - c[1]) ** 2 + (p[2] - c[2]) ** 2
+        const d = distanceSquared(p, c)
         if (d < bd) {
           bd = d
           best = j
@@ -498,6 +522,11 @@ export interface TintOptions {
   tone?: RGB | null
 }
 
+function validRgb(rgb: RGB | null | undefined): rgb is RGB {
+  const validChannel = (v: number) => Number.isFinite(v) && v >= 0 && v <= 255
+  return Array.isArray(rgb) && rgb.length === 3 && validChannel(rgb[0]) && validChannel(rgb[1]) && validChannel(rgb[2])
+}
+
 export function themeFrom(
   src: RGB | null,
   surface: Surface = 'echo',
@@ -505,7 +534,12 @@ export function themeFrom(
   cover: CoverShift | null = null,
   opts: TintOptions = {},
 ): ThemeTokens {
-  const paint: Paint = { tint: opts.tint ?? 'full', tone: opts.tint === 'duo' ? (opts.tone ?? null) : null, confirmedColor: cover?.confirmedColor === true }
+  if (!validRgb(src)) src = null
+  const paint: Paint = {
+    tint: opts.tint ?? 'full',
+    tone: opts.tint === 'duo' && validRgb(opts.tone) ? opts.tone : null,
+    confirmedColor: cover?.confirmedColor === true,
+  }
   if (!cover) return build(src, surface, light, NO_SHADE, paint)
   const k = COVER_STRENGTH[cover.strength] ?? COVER_STRENGTH.medium
   const base = build(src, surface, light, { f: 0, chroma: k.chroma, hue: k.hue }, paint)

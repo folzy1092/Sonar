@@ -38,6 +38,7 @@ export async function proxied(url: string): Promise<string> {
 export type { CoverInfo } from './palette'
 
 const cache = new Map<string, CoverInfo>()
+const latestSample = new Map<string, Promise<CoverInfo | null>>()
 const CACHE_MAX = 300
 const SAMPLE = 64
 
@@ -79,6 +80,23 @@ function sample(src: string): Promise<CoverInfo | undefined> {
 /** Акцент и светлота картинки (кэш в памяти); не загрузилась ни так, ни через `/cover` — null. */
 export async function coverInfo(url: string): Promise<CoverInfo | null> {
   if (cache.has(url)) return cache.get(url)!
+  // При возврате к тому же URL старая загрузка может завершиться последней.
+  const request = readCover(url)
+  latestSample.set(url, request)
+  try {
+    const info = await request
+    if (latestSample.get(url) !== request) return cache.get(url) ?? info
+    // Ошибку не запоминаем: при следующем обращении сеть или локальный кэш могут появиться.
+    if (!info) return null
+    if (cache.size >= CACHE_MAX) cache.clear()
+    cache.set(url, info)
+    return info
+  } finally {
+    if (latestSample.get(url) === request) latestSample.delete(url)
+  }
+}
+
+async function readCover(url: string): Promise<CoverInfo | null> {
   const proxy = isTauri ? await proxied(url).catch(() => undefined) : undefined
   const shown = offline.src(url)
   let info: CoverInfo | null = null
@@ -95,10 +113,6 @@ export async function coverInfo(url: string): Promise<CoverInfo | null> {
     const warm = new Image()
     warm.src = proxy
   }
-  // Ошибку загрузки не запоминаем: при следующем обращении сеть или локальный кэш могут появиться.
-  if (!info) return null
-  if (cache.size >= CACHE_MAX) cache.clear()
-  cache.set(url, info)
   return info
 }
 
