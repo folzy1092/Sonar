@@ -105,6 +105,7 @@ internal fun PlayerTopBar(
     hasTrack: Boolean,
     onClose: () -> Unit,
     onQueue: () -> Unit,
+    onExpandCover: () -> Unit,
     onMenu: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -113,6 +114,10 @@ internal fun PlayerTopBar(
         Box(Modifier.weight(1f).padding(horizontal = Sp.s2), contentAlignment = Alignment.Center) {
             ContextChip(contextLabel, contextIcon, onQueue)
         }
+        PlayerIconButton(
+            R.drawable.ic_fullscreen, t("Крупная обложка"), onExpandCover,
+            modifier = Modifier.size(Ctl.l), iconSide = 22.dp, enabled = hasTrack,
+        )
         PlayerIconButton(R.drawable.ic_more, t("Меню трека"), onMenu, enabled = hasTrack)
     }
 }

@@ -143,7 +143,7 @@ private fun ControlButton(
 
 /** ⏯: белый круг 72 с чёрным значком (на светлой теме — серая подложка и тёмный значок), как на iPhone. */
 @Composable
-private fun PlayButton(isPlaying: Boolean, side: Dp, onClick: () -> Unit, room: RoomControls?) {
+internal fun PlayButton(isPlaying: Boolean, side: Dp, onClick: () -> Unit, room: RoomControls?) {
     val light = Theme.tokens.light
     val description = room?.toggleLabel ?: if (isPlaying) t("Пауза") else t("Играть")
     val enabled = room?.canToggle ?: true

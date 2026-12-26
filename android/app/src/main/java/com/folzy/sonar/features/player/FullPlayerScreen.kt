@@ -134,6 +134,15 @@ private fun LocalFullPlayerScreen(
     LaunchedEffect(track == null) { if (track == null) onClose() }
     if (track == null) return
 
+    val togglePlayback = remember(player) { player::toggle }
+    var focusArtwork by rememberSaveable { mutableStateOf(false) }
+    val transportScroll = rememberScrollState()
+    // Только один обработчик Back. Из крупной обложки возвращаемся к управлению этого же плеера.
+    if (focusArtwork) {
+        PlayerArtworkFocus(track, state.isPlaying, room, togglePlayback, onReturn = { focusArtwork = false }, modifier = modifier)
+        return
+    }
+
     val lyricsOpen = lyrics.open
     val grid = LocalTypeGrid.current.enabled
     val gradientTop = if (lyricsOpen) Theme.tint else playerSurfaceTint(PlayerSurfaceRole.Queue)
@@ -141,7 +150,6 @@ private fun LocalFullPlayerScreen(
     val headerZone = with(density) { WindowInsets.statusBars.getTop(density) + HEADER_ZONE_DP.dp.toPx() }
     val closeDrag = rememberCloseDrag(if (lyricsOpen) headerZone else Float.MAX_VALUE, onClose)
     val openMenu: () -> Unit = { trackMenu?.openPlayer(track) }
-    val togglePlayback = remember(player) { player::toggle }
     val upNext = state.nextTrackPreview
 
     PlayerPullSurface(
@@ -268,6 +276,7 @@ private fun LocalFullPlayerScreen(
                             hasTrack = true,
                             onClose = onClose,
                             onQueue = { showQueue = true },
+                            onExpandCover = { focusArtwork = true },
                             onMenu = openMenu,
                             modifier = Modifier.padding(horizontal = HeaderInset, vertical = Sp.s1),
                         )
@@ -275,11 +284,11 @@ private fun LocalFullPlayerScreen(
                     if (split) {
                         Row(Modifier.fillMaxWidth().weight(1f), verticalAlignment = Alignment.CenterVertically) {
                             artwork(Modifier.weight(1f).fillMaxHeight())
-                            Column(Modifier.weight(1.1f).verticalScroll(rememberScrollState())) { transport() }
+                            Column(Modifier.weight(1.1f).verticalScroll(transportScroll)) { transport() }
                         }
                     } else if (grid && !lyricsOpen && short) {
                         // На коротком экране сохраняем место для обложки и даём прокрутить до нижних кнопок.
-                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                        Column(Modifier.weight(1f).verticalScroll(transportScroll)) {
                             artwork(Modifier.fillMaxWidth().height(compactArt))
                             transport()
                         }
