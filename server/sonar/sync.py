@@ -22,6 +22,8 @@ log = logging.getLogger("sonar.sync")
 
 TYPES = frozenset({"like", "playlist", "playlist_item", "setting", "player_state", "track_pref", "dislike", "wave_event"})
 PUSH_MAX = 500
+# Мобильный журнал соединяет ID устройства (64), тип (13), ключ (200) и ревизию (до 20).
+OP_ID_MAX = 64 + 13 + 200 + 20 + 3
 VALUE_MAX = 64 * 1024        # одна строка; карточка трека с артистами — ~1 КБ
 PULL_BUDGET = 1024 * 1024    # байт изменений за один pull, дальше — `more`
 CHANGE_OVERHEAD = 64
@@ -73,14 +75,14 @@ def parse_ops(raw) -> list[Op]:
         if not isinstance(o, dict):
             raise SyncError("Операция — объект")
         op_id, kind, key, ts = o.get("op_id"), o.get("type"), o.get("key"), o.get("client_ts")
-        if not isinstance(op_id, str) or not 1 <= len(op_id) <= 200:
-            raise SyncError("op_id — строка до 200 символов")
-        if kind not in TYPES:
+        if not isinstance(op_id, str) or not 1 <= len(op_id) <= OP_ID_MAX:
+            raise SyncError(f"op_id — строка до {OP_ID_MAX} символов")
+        if not isinstance(kind, str) or kind not in TYPES:
             raise SyncError(f"Неизвестный type: {str(kind)[:40]}")
         if not isinstance(key, str) or not 1 <= len(key) <= 200:
             raise SyncError("key — строка до 200 символов")
-        if not isinstance(ts, int) or isinstance(ts, bool):
-            raise SyncError("client_ts — целое (мс)")
+        if not isinstance(ts, int) or isinstance(ts, bool) or not -(2**63) <= ts < 2**63:
+            raise SyncError("client_ts — целое в диапазоне Int64 (мс)")
         value = o.get("value")
         limit = value_max(kind, key)
         if value is not None and len(json.dumps(value, ensure_ascii=False)) > limit:
