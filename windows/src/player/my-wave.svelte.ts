@@ -13,6 +13,7 @@ import { untrack } from 'svelte'
 import { api, errorText, type Track } from '../lib/api'
 import { firstArtists } from '../lib/first-artists.svelte'
 import { account } from '../lib/account.svelte'
+import { captureLibraryScope, onLibraryScopeChange } from '../lib/library-scope'
 import { toast } from '../lib/toast.svelte'
 import { player } from './player.svelte'
 import { settings } from '../lib/settings.svelte'
@@ -28,7 +29,7 @@ import { dayKey } from '../lib/telemetry'
 import { telemetry } from '../lib/telemetry.svelte'
 import { privateSession } from '../lib/private-session.svelte'
 import { WAVE_FILTER_EMPTY, WAVE_PROVIDER_UNAVAILABLE, waveChoices, waveShortageFromError, waveShortageFromTracks, type WaveShortage } from '../lib/wave-controls'
-import { recommendationStartPending, startRecommendation } from './recommendation-start'
+import { cancelRecommendationStart, recommendationStartPending, startRecommendation } from './recommendation-start'
 
 export const WAVE_CONTEXT = 'wave'
 
@@ -92,6 +93,7 @@ class Wave {
   seed = $state<Track | null>(null)
   /** 👎 — чтобы кнопка показывала состояние. */
   disliked = $state<Set<string>>(new Set())
+  private dislikeEdits = new Map<string, symbol>()
 
   active = $derived(player.context === WAVE_CONTEXT)
 
@@ -164,17 +166,31 @@ class Wave {
       this.preview = []
       this.previewFilter = ''
     })
+    onLibraryScopeChange(changed => {
+      // Даже повторный вход в тот же аккаунт отменяет старые запросы.
+      this.epoch++
+      cancelRecommendationStart('mix')
+      this.finishLoad(++this.loadId)
+      this.moreRun = null
+      this.dislikeEdits.clear()
+      if (changed) {
+        this.ownerRevision++
+        this.resetSession('', null)
+        this.preview = []
+        this.covers = []
+        this.previewSid = this.previewFilter = this.offlineKey = ''
+        this.previewAt = this.retries = 0
+        this.error = this.shortage = null
+        this.disliked = new Set()
+      }
+      void this.loadDisliked()
+    })
     account.onSignedOut(() => {
-      this.ownerRevision++
-      for (const id of this.generatedEntries.keys()) this.generatedEntries.set(id, null)
       settings.mirror('wave.discovery', 'medium')
       settings.mirror('wave.track_language', 'any')
       settings.mirror('wave.genre', 'any')
     })
-    void api
-      .dislikedRefs()
-      .then((r) => (this.disliked = new Set(r)))
-      .catch(() => {})
+    void this.loadDisliked()
     player.onTrackEnd((t, listened, skipped, technical) => {
       if (!technical) this.onEnd(t, listened, skipped)
     })
@@ -354,6 +370,16 @@ class Wave {
     const before = player.entryIds
     const installing = player.playList(list, 0, WAVE_CONTEXT, seed ? t('Sonar Mix по «{title}»', { title: seed.title }) : t('Sonar Mix'))
     if (before === player.entryIds || player.context !== WAVE_CONTEXT) return installing
+    this.resetSession(sid, seed ?? null)
+    for (const t of list) this.serve(t)
+    this.noteFresh(list)
+    // обложки — только если их ещё нет: клик по обложке выбирает стиль, сами обложки остаются
+    if (!this.covers.length) this.covers = list.slice(0, 3)
+    this.tagGeneratedEntries(before)
+    await installing
+  }
+
+  private resetSession(sid: string, seed: Track | null) {
     this.sid = sid
     this.served = new Set()
     this.generatedEntries.clear()
@@ -364,14 +390,8 @@ class Wave {
     this.skipped = new Set()
     this.servedArtists.clear()
     this.series.reset()
-    this.seed = seed ?? null
+    this.seed = seed
     this.freshNoted = false
-    for (const t of list) this.serve(t)
-    this.noteFresh(list)
-    // обложки — только если их ещё нет: клик по обложке выбирает стиль, сами обложки остаются
-    if (!this.covers.length) this.covers = list.slice(0, 3)
-    this.tagGeneratedEntries(before)
-    await installing
   }
 
   /** A separate Wave session can verify playable candidates without changing this Wave or the current queue. */
@@ -532,8 +552,22 @@ class Wave {
 
   private async refill() {
     // запрос, что шёл до пересборки, закончится и выбросит свою порцию — ждём его и просим заново
+    const current = captureLibraryScope()
     await this.moreRun
-    if (player.context === WAVE_CONTEXT) await this.more()
+    if (current() && player.context === WAVE_CONTEXT) await this.more()
+  }
+
+  private async loadDisliked() {
+    const current = captureLibraryScope()
+    const refs = await api.dislikedRefs().catch(() => null)
+    if (!refs || !current()) return
+    const next = new Set(refs)
+    // Если кнопка нажата после начала чтения, это решение новее ответа базы.
+    for (const ref of this.dislikeEdits.keys()) {
+      if (this.disliked.has(ref)) next.add(ref)
+      else next.delete(ref)
+    }
+    this.disliked = next
   }
 
   isDisliked(ref: string | null | undefined) {
@@ -542,6 +576,10 @@ class Wave {
 
   /** 👎: больше не ставить; если это текущий трек — сразу следующий. Повторно — отменить. */
   async dislike(track: Track) {
+    const scope = captureLibraryScope()
+    const edit = Symbol()
+    this.dislikeEdits.set(track.ref, edit)
+    const current = () => scope() && this.dislikeEdits.get(track.ref) === edit
     const on = !this.disliked.has(track.ref)
     const next = new Set(this.disliked)
     if (on) next.add(track.ref)
@@ -550,9 +588,15 @@ class Wave {
     try {
       await api.waveFeedback(on ? 'dislike' : 'undislike', track)
     } catch (e) {
+      if (!current()) return
+      const restored = new Set(this.disliked)
+      if (on) restored.delete(track.ref)
+      else restored.add(track.ref)
+      this.disliked = restored
       toast.show(errorText(e))
       return
     }
+    if (!current()) return
     if (!on) {
       toast.show(t('Трек снова может попасть в Sonar Mix'))
       return
@@ -629,8 +673,8 @@ class Wave {
     // два ранних пропуска подряд — пересобрать «Далее». Хук зовётся до смены трека (`next`, `jumpTo`),
     // поэтому очередь трогаем после: микрозадача идёт, когда плеер уже переключил позицию.
     if (this.series.push(r, skipped, Date.now())) {
-      const session = this.sid
-      queueMicrotask(() => { if (this.sid === session) this.rebuild() })
+      const session = this.sid, current = captureLibraryScope()
+      queueMicrotask(() => { if (current() && this.sid === session) this.rebuild() })
     }
   }
 }
