@@ -4424,8 +4424,18 @@ private extension PlaybackEngine {
             WaveCache.shared.retainsRenderAuthorization(file) || RecentCache.shared.retainsRenderAuthorization(file)
     }
 
+    var localRenderPair: PlaybackRenderAccess.LocalPair? {
+        .init(queue: queueId, order: order, position: pos, trackCount: tracks.count,
+              naturalNext: QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false),
+              overlap: overlapSec, recap: isRecapQueue, sleepAtEnd: sleep?.isEndOfTrack == true)
+    }
+
     var localRenderQueue: Bool {
-        let refs = Set(order.map { tracks[$0].ref })
+        var refs = Set<String>()
+        for index in order {
+            guard tracks.indices.contains(index) else { return false }
+            refs.insert(tracks[index].ref)
+        }
         var rest = refs.subtracting(DownloadStore.shared.downloaded.map(\.ref))
         if !rest.isEmpty { rest.subtract(WaveCache.shared.renderRefs) }
         if !rest.isEmpty { rest.subtract(RecentCache.shared.renderRefs) }
@@ -4486,10 +4496,10 @@ private extension PlaybackEngine {
         // До акустической проверки — штатная очередь владельца. Комната, HLS,
         // неподтверждённые файлы и смешанные пары сохраняют прежний транспорт.
         let admission = renderAccess
-        guard let account = admission.accountID, admission.permits(account: account), !isRecapQueue, overlapSec > 0,
+        guard let account = admission.accountID, admission.permits(account: account), let pair = localRenderPair,
               case let .file(url, label) = source, url.isFileURL,
               let file = Self.renderFile(track.ref), file.url == url,
-              let next = upNext.first, Self.renderFile(next.ref) != nil, localRenderQueue else { return false }
+              let peer = Self.renderFile(tracks[pair.next].ref), localRenderQueue else { return false }
         let prepared = try? await RenderStream.prepare(file, seconds: start)
         guard token == loadToken, current?.ref == track.ref else {
             prepared?.cancelled.store(true, ordering: .releasing); return true
@@ -4529,6 +4539,14 @@ private extension PlaybackEngine {
             parkRenderAdmission(track, at: start)
             message = ServiceErrorText.text(NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoSuchFileError))
             return true
+        }
+        // Пока готовилась A, могли выключить перекрытие, заменить только B на одноимённую
+        // запись, удалить её файл или дописать поток в конец очереди. A всё ещё может
+        // законно стартовать на обычном транспорте, но не в экспериментальном графе.
+        guard revision == renderRevision, localRenderPair == pair, tracks[pair.next].ref == peer.ref,
+              Self.renderAuthorizationCurrent(peer), localRenderQueue else {
+            stream.cancelled.store(true, ordering: .releasing)
+            return false
         }
         for p in decks { p.pause(); p.removeAllItems() }
         guard decks.allSatisfy({ $0.currentItem == nil && $0.rate == 0 }) else {
@@ -4679,8 +4697,9 @@ private extension PlaybackEngine {
               let graph = output, let owner = rendered, let file = Self.renderFile(ref),
               let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false),
               preloadTargetMatches(target, ref: ref) else { done(nil); return nil }
-        let track = tracks[order[target]]
-        let request = renderRequest, token = loadToken, revision = renderRevision
+        let nextIndex = order[target]
+        let track = tracks[nextIndex]
+        let request = renderRequest, token = loadToken, revision = renderRevision, requestedQueue = queueId
         renderPreload = Task { [weak self, weak graph, weak owner] in
             let playable = try? await Self.source(for: track, fresh: false, blend: self?.blendOn == true)
             guard let self, request == self.renderRequest else { return }
@@ -4696,7 +4715,8 @@ private extension PlaybackEngine {
             guard let owner, let graph, self.output === graph, self.rendered === owner, token == self.loadToken,
                   self.renderRevision == revision, self.renderAccess.permits(account: account),
                   !self.sessionActivation.interrupted, !self.playbackBlocked,
-                  self.preloadTargetMatches(target, ref: ref), self.sleep?.isEndOfTrack != true,
+                  self.queueId == requestedQueue, self.preloadTargetMatches(target, ref: ref),
+                  self.order[target] == nextIndex, self.sleep?.isEndOfTrack != true,
                   Self.renderAuthorizationCurrent(file) else { stream.cancelled.store(true, ordering: .releasing); done(nil); return }
             let deck = RenderDeck(output: graph, slot: 1 - owner.slot, file: file, stream: stream,
                                   quality: label, leveler: track.loudness == nil,

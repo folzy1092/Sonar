@@ -16,6 +16,15 @@ peer = section(e, "func loadRenderPeer(", "func cancelPlain()")
 pause = section(e, "func pause()", "func suspendForRemoteControl()")
 access = section(e, "var renderAccess:", "func openRender(")
 checks = {
+    "оба разрешения и вся локальная пара перепроверяются после подготовки, до остановки старых дек":
+        "let pair = localRenderPair" in start and "let peer = Self.renderFile(tracks[pair.next].ref)" in start and
+        start.index("let pair = localRenderPair") < start.index("await RenderStream.prepare") <
+        start.index("activateSession()") < start.index("localRenderPair == pair") <
+        start.index("Self.renderAuthorizationCurrent(peer)") < start.rindex("localRenderQueue") <
+        start.index("for p in decks") and start.count("guard Self.renderAuthorizationCurrent(file)") == 2,
+    "дубликат следующего трека не принимает результат для предыдущего вхождения":
+        "let nextIndex = order[target]" in peer and
+        "self.queueId == requestedQueue" in peer and "self.order[target] == nextIndex" in peer,
     "actual signed account and current server Dev facts": "AccountStore.shared.signedIn" in access and
         "verifiedDev: SonarDeep.amDev" in access and "remoteActive: RemoteControl.shared.isActive" in access,
     "initial admission and post-await same account checks, even on failed prepare":
