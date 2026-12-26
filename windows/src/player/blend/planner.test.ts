@@ -358,7 +358,18 @@ describe('Автоматическое сведение по общей шкал
     const afterSilence = plan(a, padded, { ...settings, vocalsB: { confidence: .9, spans: [
       { startMs: 5160, endMs: 7450, role: 'main' as const },
     ] } })
-    expect(afterSilence[0].inMs).toBe(4910)
+    expect(afterSilence[0].inMs).toBe(4915)
+    for (const startMs of [0, 369, 370, 371]) {
+      const early = plan(a, { ...b, firstBeatMs:370 }, {
+        ...settings, cutSec:0, vocalsB:{confidence:.95, spans:[{startMs,endMs:2400,role:'main'}]},
+      })[0]
+      expect(early.vocalPickup).toBe(true)
+      const curves = curvesFor(early,24000), cue = early.inAtBar
+      expect(paramsAt(curves,cue).a.gain).toBeCloseTo(.18)
+      expect(paramsAt(curves,cue).b.gain).toBe(0)
+      expect(paramsAt(curves,cue+.25).a.gain).toBe(0)
+      expect(paramsAt(curves,cue+.015*early.tempoA/240).b.gain).toBe(1)
+    }
     const manual = { ...settings, type:'filter' as const, cutSec:8 }
     expect(plan(a, pickup, manual)).toEqual(plan(a, pickup, {...manual, vocalsB:undefined}))
 

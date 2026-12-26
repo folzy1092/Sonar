@@ -64,6 +64,16 @@ class BlendArrangementTest {
         val late = BlendPlanner.plan(a, b, options.copy(timing = BlendTiming.CutLimit))
         assertTrue(late.isNotEmpty() && late.all { it.inMs <= 100 })
         assertTrue(plans.any { it.parts.getValue(ScorePart.VOCAL) < 1 })
+        for (start in listOf(0.0, 369.0, 370.0, 371.0)) {
+            val early = BlendPlanner.plan(a, b.copy(firstBeatMs = 370.0),
+                options.copy(vocalsB = voice(start, 2400.0), cutSec = 0.0)).first()
+            assertTrue(early.vocalPickup == true)
+            val curves = BlendMix.curvesFor(early, 24000.0)
+            val cue = early.inAtBar.toDouble()
+            assertEquals(0.18, BlendTimeline.deckValue(curves, BlendSide.A, DeckParam.GAIN, cue), 1e-8)
+            assertEquals(0.0, BlendTimeline.deckValue(curves, BlendSide.A, DeckParam.GAIN, cue + 0.25))
+            assertEquals(1.0, BlendTimeline.deckValue(curves, BlendSide.B, DeckParam.GAIN, cue + 0.015 * early.tempoA / 240.0))
+        }
         val pickup = b.copy(firstBeatMs = 370.0, downbeat = 1)
         for (cut in listOf(0.0, 8.0)) {
             val early = BlendPlanner.plan(a, pickup, options.copy(cutSec = cut))

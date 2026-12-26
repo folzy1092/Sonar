@@ -53,6 +53,14 @@ internal fun BlendMix.filter(plan: TransitionPlan, nyquist: Double): Pair<BlendD
     if (plan.inAtBar > 0) {
         // Два несовместимых плотных ритма: A освобождает бас до начала B.
         val cue = plan.inAtBar.toDouble()
+        if (plan.vocalPickup == true) {
+            // Открываем B за 15 мс по часам A. У вокала может не быть вступления.
+            val a: BlendDeckCurves = mapOf(
+                DeckParam.GAIN to listOf(key(cue - BEAT, 1.0), key(cue, 0.18), key(cue + BEAT, 0.0)),
+                DeckParam.HP_HZ to listOf(key(cue - BEAT, HP_FROM), key(cue, FILTER_BASS_HANDOFF_HZ, Shape.EXP), key(n, FILTER_HP_TO, Shape.EXP)),
+            )
+            return a to mapOf(DeckParam.GAIN to listOf(key(cue, 0.0), key(cue + 0.015 * plan.tempoA / 240.0, 1.0, Shape.EQ)))
+        }
         val a: BlendDeckCurves = mapOf(
             DeckParam.GAIN to listOf(key(cue, 1.0), key(cue + BEAT, 0.18), key(n, 0.0)),
             DeckParam.HP_HZ to listOf(key(cue - BEAT, HP_FROM), key(cue, FILTER_BASS_HANDOFF_HZ, Shape.EXP), key(n, FILTER_HP_TO, Shape.EXP)),

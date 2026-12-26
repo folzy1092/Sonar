@@ -49,7 +49,7 @@ export async function edition(binding: PreviewBinding, choice: LaneChoice, signa
   // Привязка к исходному плану. Новое решение Авто нельзя сдвинуть относительно старых точек.
   const value = await digest(JSON.stringify([first, second, choice.bpmA, choice.bpmB,
     p.kind, p.outMs, p.endAMs, p.inMs, p.inAtBar, p.bars, p.tempoA, p.tempoB, p.sync,
-    p.beatRatio, p.shift, p.gainDb, p.bassSwapBar]))
+    p.beatRatio, p.shift, p.gainDb, p.bassSwapBar, ...(p.vocalPickup ? ['vocalPickup'] : [])]))
   signal.throwIfAborted()
   if (!binding.current()) throw new Error('stale')
   return salt ? digest(JSON.stringify(['sonar-blend-1',salt,value])) : value

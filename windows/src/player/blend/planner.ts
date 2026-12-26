@@ -113,6 +113,8 @@ export interface TransitionPlan {
   parts: Record<ScorePart, number>
   timingReason?: BlendTimingReason
   bassSwapBar?: number
+  /** Укороченная атака B, чтобы было слышно затакт. */
+  vocalPickup?: boolean
 }
 
 export interface Shape {
@@ -202,7 +204,7 @@ function pairOf(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Pair {
     lastWordEnd: voicesA.reduce((end,s) => s.role === 'main' ? Math.max(end, s.endMs) : end, 0),
     firstWord,
     // Затакт раньше первой сильной доли. Оставляем до слова минимум 250 мс, если они есть, без привязки к ритму.
-    vocalPickup: opts.type === 'auto' && firstWord !== undefined && firstWord < barTime(b, 0),
+    vocalPickup: opts.type === 'auto' && firstWord !== undefined && firstWord - barTime(b, 0) < 250 * opts.rateB,
     tempoA,
     tempoB,
     beatRatio,
@@ -353,7 +355,7 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
   const midA = mean(a.bars.mid, outBar, c.anchor)
   const midB = mean(b.bars.mid, c.entry, c.entry + overlapB)
   const endAMs = barTime(a, c.anchor)
-  const inMs = p.vocalPickup ? Math.max(0, Math.min(b.startMs, (p.firstWord ?? 0) - 250)) : barTime(b, c.entry)
+  const inMs = p.vocalPickup ? Math.max(0, Math.min(b.startMs, (p.firstWord ?? 0) - 250 * opts.rateB)) : barTime(b, c.entry)
   const auto = opts.type === 'auto' && opts.timing?.mode === 'auto'
   if (opts.type === 'auto' && p.firstWord !== undefined && inMs > p.firstWord) return null
   const tight = p.vocalPickup || (auto && !sync && denseAt(a, c.anchor - 2) && denseAt(b, c.entry))
@@ -440,6 +442,7 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
     score: 0,
     parts,
   }
+  if (p.vocalPickup) result.vocalPickup = true
   if (auto && sync && c.kind === 'bass') {
     const swap = bassTransfer(a, b, outBar, c.entry, shape.bars, p.beatRatio)
     if (swap !== undefined) result.bassSwapBar = swap

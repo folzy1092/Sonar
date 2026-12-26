@@ -121,6 +121,7 @@ data class TransitionPlan(
     val parts: Map<ScorePart, Double>,
     val timingReason: BlendTimingReason? = null,
     val bassSwapBar: Double? = null,
+    val vocalPickup: Boolean? = null,
 )
 
 object BlendPlanner {
@@ -376,7 +377,7 @@ class BlendPair(val a: BlendAnalysis, val b: BlendAnalysis, val opts: PlanOpts) 
     val lastWordEnd = voice.a.filter { it.role == BlendVocalTiming.Role.MAIN }.maxOfOrNull { it.endMs } ?: 0.0
     val firstWord = voice.b.firstOrNull { it.role == BlendVocalTiming.Role.MAIN }?.startMs
     // Затакт раньше первой сильной доли. Оставляем до слова минимум 250 мс, если они есть, без привязки к ритму.
-    val vocalPickup = opts.type == BlendType.AUTO && firstWord != null && firstWord < BlendPlanner.barTime(b, 0)
+    val vocalPickup = opts.type == BlendType.AUTO && firstWord != null && firstWord - BlendPlanner.barTime(b, 0) < 250.0 * opts.rateB
     val tempoA: Double = a.bpm * opts.rateA
     val tempoB: Double = b.bpm * opts.rateB
     val beatRatio: Double = BlendPlanner.beatRatioOf(tempoB / tempoA)

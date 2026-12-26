@@ -114,6 +114,17 @@ function filter(plan: TransitionPlan, nyquist: number): Pick<BlendCurves, 'a' | 
   if (plan.inAtBar > 0) {
     // Для двух плотных несовместимых ритмов A освобождает низ ещё до входа B.
     const cue = plan.inAtBar
+    if (plan.vocalPickup) {
+      // Первое слово может начаться с первого отсчёта. Открываем B за 15 мс
+      // по часам A, ослабляя A ещё до вступления голоса.
+      return {
+        a: {
+          gain: [k(cue - BEAT, 1), k(cue, 0.18), k(cue + BEAT, 0)],
+          hpHz: [k(cue - BEAT, HP_FROM), k(cue, FILTER_BASS_HANDOFF_HZ, 'exp'), k(n, FILTER_HP_TO, 'exp')],
+        },
+        b: { gain: [k(cue, 0), k(cue + 0.015 * plan.tempoA / 240, 1, 'eq')] },
+      }
+    }
     return {
       a: {
         gain: [k(cue, 1), k(cue + BEAT, 0.18), k(n, 0)],

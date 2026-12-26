@@ -134,7 +134,7 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
     val midA = mean(a.bars.mid, outBar, anchor)
     val midB = mean(b.bars.mid, entry, entry + overlapB)
     val endAMs = barTime(a, anchor)
-    val inMs = if (p.vocalPickup) max(0.0, min(b.startMs, (p.firstWord ?: 0.0) - 250.0)) else barTime(b, entry)
+    val inMs = if (p.vocalPickup) max(0.0, min(b.startMs, (p.firstWord ?: 0.0) - 250.0 * p.opts.rateB)) else barTime(b, entry)
     val auto = p.opts.type == BlendType.AUTO && p.opts.timing == BlendTiming.Auto
     // При позднем возврате к CutLimit первое слово всё ещё нельзя срезать.
     if (p.opts.type == BlendType.AUTO && p.firstWord != null && inMs > p.firstWord) return null
@@ -230,6 +230,7 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
         cutInMs = BlendMath.jsRound(cutInMs),
         score = 0.0,
         parts = parts,
+        vocalPickup = if (p.vocalPickup) true else null,
         bassSwapBar = if (auto && sync && kind == BlendKind.BASS) {
             BlendArrangement.bassTransfer(a, b, outBar, entry, shape.bars, p.beatRatio)
         } else null,
