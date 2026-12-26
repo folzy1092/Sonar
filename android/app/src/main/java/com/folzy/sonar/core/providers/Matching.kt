@@ -73,9 +73,10 @@ data class TrackMatch(
         if (foundTitles.isEmpty()) return null
         // У двух записей может отличаться всего пара букв в имени ремиксера или месте концерта.
         // Если очистка сняла весь блок с пометкой ремикса, одного названия оригинала недостаточно.
-        if (versions.any { it in namedVersions }) {
+        val strict = versions.intersect(namedVersions)
+        if (strict.isNotEmpty()) {
             val exact = foundTitles.any { found ->
-                namedVersions.any { it in found } && titles.any { TrackText.norm(it) == found }
+                strict.all { it in found } && titles.any { TrackText.norm(it) == found }
             }
             return if (exact) 1.0 else null
         }

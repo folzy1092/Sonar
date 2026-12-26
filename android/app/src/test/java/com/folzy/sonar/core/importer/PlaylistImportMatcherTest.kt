@@ -52,6 +52,7 @@ class PlaylistImportMatcherTest {
     fun distinctLiveVenuesAndRemixersAreNotTypos() {
         assertNull(picked("$longTitle (Live at Oslo)", "$longTitle (Live at Oslu)"))
         assertNull(picked("$longTitle (Alan Remix)", "$longTitle (Alex Remix)"))
+        assertNull(picked("Live (Official Alan Remix)", "Live (Official Alex Remix)"))
         assertNull(picked("Live", ""))
         assertEquals("ym:20", picked("Live", "LIVE")?.ref)
         assertEquals("ym:20", picked("Colours (Live at Oslo)", "COLOURS - LIVE AT OSLO")?.ref)
