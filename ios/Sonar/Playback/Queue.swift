@@ -47,6 +47,25 @@ struct QueueHistorySelection {
     }
 }
 
+/// Пока открыт свайп, анализ может сменить следующий трек. В пределах очереди
+/// индексы в tracks не переиспользуются, даже если два трека имеют одинаковый ref.
+struct QueueUpcomingSelection: Hashable {
+    let queue: Int
+    let trackIndex: Int
+
+    init?(queue: Int, order: [Int], pos: Int, offset: Int) {
+        guard order.indices.contains(pos), offset >= 0, offset < order.count - pos - 1 else { return nil }
+        self.queue = queue
+        trackIndex = order[pos + 1 + offset]
+    }
+
+    func offset(queue currentQueue: Int, order: [Int], pos: Int) -> Int? {
+        guard queue == currentQueue, order.indices.contains(pos),
+              let at = order[(pos + 1)...].firstIndex(of: trackIndex) else { return nil }
+        return at - pos - 1
+    }
+}
+
 /// Очередь без побочных эффектов — порт `windows/src/player/queue.ts` (с теми же тестами).
 /// Менять во всех местах: Windows (`queue.ts`), iOS (этот файл), Android (`playback/Queue.kt`).
 enum QueueMath {

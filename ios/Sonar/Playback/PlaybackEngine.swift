@@ -1500,6 +1500,16 @@ final class PlaybackEngine {
         load(autoplay: true, userSelection: true)
     }
 
+    func upcomingSelection(at offset: Int) -> QueueUpcomingSelection? {
+        QueueUpcomingSelection(queue: queueId, order: order, pos: pos, offset: offset)
+    }
+
+    func upcomingOffset(for selection: QueueUpcomingSelection?) -> Int? {
+        guard !inRoom, !playbackBlocked, let offset = selection?.offset(queue: queueId, order: order, pos: pos),
+              offset != 0 || !protectingPartyNext else { return nil }
+        return offset
+    }
+
     func jump(toUpcoming offset: Int) {
         let target = pos + 1 + offset
         guard order.indices.contains(target) else { return }

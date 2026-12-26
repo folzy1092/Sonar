@@ -92,6 +92,18 @@ final class PlayerSettingsTests: XCTestCase {
 
     // MARK: - Очередь
 
+    func testUpcomingActionCannotRemoveReplacementAtSameOffset() throws {
+        let shown = try XCTUnwrap(QueueUpcomingSelection(queue: 5, order: [0, 1, 2], pos: 0, offset: 0))
+        XCTAssertEqual(shown.offset(queue: 5, order: [0, 1, 2], pos: 0), 0)
+        XCTAssertEqual(shown.offset(queue: 5, order: [0, 3, 1, 2], pos: 0), 1)
+        XCTAssertNil(shown.offset(queue: 5, order: [0, 4, 2], pos: 0))
+        XCTAssertNil(shown.offset(queue: 6, order: [0, 1, 2], pos: 0))
+        XCTAssertNil(shown.offset(queue: 5, order: [0, 1, 2], pos: 1))
+        XCTAssertNil(QueueUpcomingSelection(queue: 5, order: [0, 1], pos: 0, offset: -1))
+        XCTAssertNil(QueueUpcomingSelection(queue: 5, order: [0, 1], pos: 0, offset: .max))
+        XCTAssertNil(QueueUpcomingSelection(queue: 5, order: [], pos: 0, offset: 0))
+    }
+
     func testHistoryReplayKeepsExactOccurrenceAndTail() throws {
         // Current B is a different occurrence of the same ref as history B.
         let tracks = ["A", "B", "B", "C", "D"]

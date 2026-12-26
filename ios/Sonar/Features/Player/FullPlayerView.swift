@@ -1824,10 +1824,19 @@ struct QueueSheet: View {
     }
 
     private func upcomingRow(_ track: Track, offset: Int, automatic: Bool = false) -> some View {
-        Button { engine.jump(toUpcoming: offset) } label: { row(track, automatic: automatic) }
-            .buttonStyle(.plain)
-            .trackSwipe(.queue, track: track, handle: { action in swiped(action, track: track, offset: offset) })
-            .listRowInsets(trackInsets)
+        let selection = engine.upcomingSelection(at: offset)
+        return Button {
+            guard let live = engine.upcomingOffset(for: selection) else { return }
+            engine.jump(toUpcoming: live)
+        } label: { row(track, automatic: automatic) }
+        .buttonStyle(.plain)
+        .trackSwipe(.queue, track: track, handle: { action in
+            guard let live = engine.upcomingOffset(for: selection) else { return }
+            swiped(action, track: track, offset: live)
+        })
+        .disabled(engine.inRoom || engine.playbackBlocked || (offset == 0 && engine.protectingPartyNext))
+        .id(selection)
+        .listRowInsets(trackInsets)
     }
 
     /// Жест по строке «Далее»: в очереди «следующим» и «в конец» переставляют трек, «удалить» — убирает.
