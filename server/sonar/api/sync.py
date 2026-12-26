@@ -103,8 +103,9 @@ async def push(request: Request, s: Session = Depends(session)):
     liked: list = []
     # «Отправить на сервер» целиком, нажатое человеком, — единственный путь обойти защиту от массового удаления лайков
     with _session_write(request, s) as con:
-        ops, rejected = playlist_quota.partition(con, s.user_id, ops)
+        ops, rejected, deleted = playlist_quota.partition(con, s.user_id, ops)
         rev, applied = sync.push(con, s.user_id, ops, liked, allow_mass_delete=data.get("allow_mass_delete") is True)
+        playlist_quota.save_undo(con, s.user_id, deleted)
     for card in liked:
         request.app.state.webhooks.emit(s.user_id, "track.liked", card)
     result = {"rev": rev, "applied": applied}
@@ -131,6 +132,7 @@ async def replace(request: Request, s: Session = Depends(session)):
     except sync.SyncError as err:
         raise _bad(err) from None
     with _session_write(request, s) as con:
+        playlist_quota.clear_undo(con, s.user_id)
         return {"rev": sync.replace(con, s.user_id, ops)}
 
 

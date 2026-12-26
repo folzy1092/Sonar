@@ -352,3 +352,88 @@ def test_full_lists_keep_cycle_when_another_transfer_exceeds_limit(
     for i, pid in enumerate(ids):
         assert playlist_quota.access(library, "u", pid).ordered_ids == (
             f"{ids[i - 1]}-1", *(f"{pid}-{j}" for j in range(2, 501)))
+
+
+def test_t07_undo_after_expiry_in_another_request(library, tmp_path, monkeypatch):
+    seed(library, 2000)
+    seed(library, 500, "other")
+    pc = device(library, tmp_path, "pc")
+    phone = device(library, tmp_path, "phone")
+    clock = 1_900_000_000_000
+    monkeypatch.setattr(subs, "now_ms", lambda: clock)
+    monkeypatch.setattr(playlist_quota, "ENABLED", True)
+    subs.grant(library, "u", "ping", 1, now=clock)
+    original = playlist_quota.access(library, "u", "p").ordered_ids
+    clock += subs.DAY_MS
+    deletes = [dict(item(f"p-{i}", i), value=None, op_id=f"del-{i}") for i in range(1, 11)]
+    push(pc, *deletes)
+    assert playlist_quota.access(library, "u", "p").playable_ids == original[10:510]
+    undo = [item(f"p-{i}", i, op_id=f"undo-{i}") for i in range(10, 0, -1)]
+    for field, value in (("playlist_id", "other"), ("ref", "sc:2"), ("position", 0), ("added_at", 2)):
+        changed = dict(undo[0], value={**undo[0]["value"], field: value})
+        assert push(phone, changed)["rejected"][0]["key"] == "p-10"
+    result = push(phone, item("extra", 0), *undo)
+    assert result["applied"] == [op["op_id"] for op in undo]
+    assert [e["key"] for e in result["rejected"]] == ["extra"]
+    assert push(phone, *undo)["rev"] == result["rev"]
+    restored = playlist_quota.access(library, "u", "p")
+    assert restored.ordered_ids == original and restored.playable_ids == original[:500]
+    assert pc.get("/api/sync/snapshot").json() == phone.get("/api/sync/snapshot").json()
+
+
+@pytest.mark.parametrize("reset", ["replace", "user", "expired", "repeat", "rollback"])
+def test_undo_receipt_lifetime(library, tmp_path, monkeypatch, reset):
+    seed(library, 502)
+    client = device(library, tmp_path, "pc")
+    delete = dict(item("p-1", 1), value=None, op_id="delete")
+    push(client, dict(delete, key="p-2", op_id="off"))
+    assert not library.execute("SELECT 1 FROM sqlite_master WHERE name='playlist_undo'").fetchone()
+    monkeypatch.setattr(playlist_quota, "ENABLED", True)
+    push(client, delete)
+    receipt = "SELECT fingerprint,size,at FROM playlist_undo"
+    digest, size, at = library.execute(receipt).fetchone()
+    assert len(digest) == 32 and size == 501
+    undo = item("p-1", 1.0, op_id="restore")
+    if reset == "replace":
+        assert client.post("/api/sync/replace", json={"ops": []}).is_success
+    elif reset == "user":
+        library.execute("DELETE FROM users WHERE id='u'")
+    elif reset == "expired":
+        monkeypatch.setattr(playlist_quota, "now_ms", lambda: at + sync.OPS_TTL_MS + 1)
+        assert push(client, undo)["rejected"]
+    elif reset == "repeat":
+        push(client, dict(delete, op_id="again"))
+        assert tuple(library.execute(receipt).fetchone()) == (digest, size, at)
+        assert push(client, undo)["applied"] == ["restore"]
+    else:
+        monkeypatch.setattr(playlist_quota, "ENABLED", False)
+        push(client, dict(undo, op_id="off-restore"), dict(delete, op_id="off-remove"))
+        monkeypatch.setattr(playlist_quota, "ENABLED", True)
+        assert push(client, undo)["rejected"]
+    assert not library.execute(receipt).fetchall()
+
+
+def test_undo_never_grows_past_previous_size(library, tmp_path, monkeypatch):
+    seed(library, 501)
+    client = device(library, tmp_path, "pc")
+    monkeypatch.setattr(playlist_quota, "ENABLED", True)
+    push(client, *(dict(item(f"p-{i}", i), value=None) for i in (1, 2)))
+    assert push(client, item("new", 1))["applied"]
+    result = push(client, *(item(f"p-{i}", i, op_id=f"undo-{i}") for i in (1, 2)))
+    assert len(result["applied"]) == len(result["rejected"]) == 1
+    assert len(playlist_quota.access(library, "u", "p").ordered_ids) == 501
+
+
+def test_undo_retry_after_transaction_rollback(library, tmp_path, monkeypatch):
+    seed(library, 501)
+    client = device(library, tmp_path, "pc")
+    monkeypatch.setattr(playlist_quota, "ENABLED", True)
+    push(client, dict(item("p-1", 1), value=None, op_id="delete"))
+    undo = item("p-1", 1, op_id="undo")
+    with pytest.raises(RuntimeError, match="rollback"):
+        with db.tx(library):
+            assert push(client, undo)["applied"] == ["undo"]
+            raise RuntimeError("rollback")
+    assert len(playlist_quota.access(library, "u", "p").ordered_ids) == 500
+    assert push(client, undo)["applied"] == ["undo"]
+    assert len(playlist_quota.access(library, "u", "p").ordered_ids) == 501
