@@ -145,6 +145,12 @@ def effective(con: sqlite3.Connection, user_id: str, now: int | None = None) -> 
     own = active(con, user_id, now)
     if own is not None:
         return Deep(own.plan, own.ends_at, "own")
+    return effective_seat(con, user_id, now)
+
+
+def effective_seat(con: sqlite3.Connection, user_id: str, now: int | None = None) -> Deep | None:
+    """Место друга независимо от того, есть ли у получателя ещё и свой тариф."""
+    now = now or now_ms()
     row = con.execute("SELECT owner_id FROM sub_seats WHERE member_id = ?", (user_id,)).fetchone()
     if row is None:
         return None
