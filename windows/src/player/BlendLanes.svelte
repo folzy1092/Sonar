@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte'
+  import { onDestroy, tick } from 'svelte'
   import { onImportScopeChange } from '../lib/import-scope'
   import { previewKey, savedPreview, type PreviewBinding } from './blend/saved-preview'
+  import { openRecipe, shareRecipe, MAX_CODE } from './blend/recipe'
   import Ruler from '../components/Ruler.svelte'
   import Switch from '../components/settings/Switch.svelte'
   import { t, lang } from '../lib/i18n.svelte'
@@ -31,7 +32,15 @@
     pending = false
     message = ''
   }
-  const unbind = onImportScopeChange(cancel)
+  let sharing = $state(false)
+  let text = $state('')
+  let field = $state<HTMLInputElement>()
+  function closeRecipe() {
+    cancel()
+    sharing = false
+    text = ''
+  }
+  const unbind = onImportScopeChange(closeRecipe)
   onDestroy(() => { unbind(); cancel() })
   $effect(() => {
     const pair = binding
@@ -56,10 +65,53 @@
       else {
         snap = Object.values(result).every(Number.isInteger)
         request = undefined
-        change(result)
+        // Старые пробы записывались линейкой с округлением до четырёх знаков.
+        change({ start: exact(result.start), end: exact(result.end), swap: exact(result.swap) })
       }
     } catch {
       if (!op.signal.aborted) message = t('Не удалось открыть пробу.')
+    } finally {
+      if (request === op) { pending = false; request = undefined }
+    }
+  }
+  async function recipe(copy: boolean) {
+    const pair = binding
+    if (!pair || pending || !coordinates || (copy && !!draft && !proposed)) return
+    const op = new AbortController()
+    const fresh = () => !op.signal.aborted && pair.current()
+    request = op
+    pending = true
+    message = ''
+    try {
+      if (copy) {
+        const code = await shareRecipe(pair, original, coordinates, op.signal)
+        if (!fresh()) return
+        try {
+          await navigator.clipboard.writeText(code)
+          if (fresh()) message = t('Скопировано')
+        } catch {
+          if (!fresh()) return
+          text = code
+          pending = false
+          message = t('Скопируй выделенный рецепт вручную.')
+          await tick()
+          if (fresh()) { field?.focus(); field?.select() }
+        }
+      } else {
+        const markers = await openRecipe(text, pair, original, op.signal)
+        if (!fresh()) return
+        snap = Object.values(markers).every(Number.isInteger)
+        change(markers)
+        text = ''
+        message = t('Рецепт применён к пробе B.')
+      }
+    } catch (error) {
+      if (!op.signal.aborted) {
+        const reason = error instanceof Error ? error.message : ''
+        message = reason === 'missing' ? t('Для рецепта нужны обе записи на этом устройстве.')
+          : reason === 'pair' || reason === 'stale' ? t('Запись или переход изменились.')
+          : t('Проверь версию рецепта и границы перехода.')
+      }
     } finally {
       if (request === op) { pending = false; request = undefined }
     }
@@ -77,10 +129,12 @@
     draft = next
     onchange(proposed, !!draft && !proposed)
   }
+  // Шаг линейки 1/64, четыре десятичных знака не сохраняют его точно.
+  const exact = (value: number) => Math.round(value * 64) / 64
   function update(key: Marker, value: number) {
     if (!coordinates || !limits) return
     const [lo,hi] = limits[key]
-    change({ ...coordinates, [key]: Math.max(lo, Math.min(hi,value)) })
+    change({ ...coordinates, [key]: Math.max(lo, Math.min(hi,exact(value))) })
   }
   function toggleSnap(enabled: boolean) {
     snap = enabled
@@ -119,7 +173,7 @@
         <span>{row.timed ? t('Вокал') + ' · ' + row.spans.length : t('Без разметки вокала')}</span></div>
     {/each}
     {#if tools && coordinates && limits}
-      <button class="btn ghost press" aria-expanded={expanded} onclick={() => expanded = !expanded}>{t('Настроить пробу')}</button>
+      <button class="btn ghost press" aria-expanded={expanded} onclick={() => { expanded = !expanded; if (!expanded) closeRecipe() }}>{t('Настроить пробу')}</button>
       {#if draft && !proposed}<small role="status">{t('Для этих границ не хватает записи.')}</small>{/if}
       {#if expanded}
         <small>{t('Меняется только вариант B. Очередь и настройки сохраняются.')}</small>
@@ -137,6 +191,21 @@
             {#if stored}<button class="btn ghost press" disabled={pending} onclick={()=>transfer(false)}>{t('Открыть пробу')}</button>{/if}
             {#if proposed}<button class="btn ghost press" disabled={pending} onclick={()=>transfer(true)}>{t('Сохранить пробу')}</button>{/if}
           </div>
+          <button class="btn ghost press" aria-expanded={sharing} onclick={() => sharing ? closeRecipe() : sharing = true}>{t('Рецепт перехода')}</button>
+          {#if sharing}
+            <small>{t('Нужны те же файлы в том же порядке. В рецепте нет музыки, ссылок и имён.')}</small>
+            <div class="line">
+              <button class="btn ghost press" disabled={pending || (!!draft && !proposed)} onclick={() => recipe(true)}>{t('Копировать рецепт')}</button>
+            </div>
+            <label class="code">
+              <small>{t('Вставь рецепт')}</small>
+              <input bind:this={field} type="text" autocomplete="off" spellcheck="false" value={text} disabled={pending}
+                oninput={e => { text = e.currentTarget.value; message = '' }}
+                onkeydown={e => { if (e.key === 'Enter' && text.trim() && text.length <= MAX_CODE) void recipe(false) }} />
+            </label>
+            {#if text.length > MAX_CODE}<small role="status">{t('Проверь версию рецепта и границы перехода.')}</small>{/if}
+            <button class="btn ghost press" disabled={pending || !text.trim() || text.length > MAX_CODE} onclick={() => recipe(false)}>{t('Применить к пробе B')}</button>
+          {/if}
           <small role="status">{pending ? t('считается…') : message}</small>
         {/if}
         <div class="line">
@@ -152,6 +221,12 @@
   .lanes {display:grid;gap:6px;margin-block:8px;min-width:0}
   .line {display:flex;justify-content:space-between;gap:4px 8px;flex-wrap:wrap}
   .line,small {color:var(--text-2);font-size:calc(12px * var(--fs,1));line-height:1.4;font-variant-numeric:tabular-nums}
+  .code {display:grid;gap:4px;min-width:0}
+  .code input {
+    min-width:0;width:100%;height:36px;padding:0 12px;border-radius:var(--radius-m);
+    border:1px solid var(--border);background:var(--surface-1);color:var(--text);font:inherit;
+  }
+  .code input:focus {border-color:var(--accent)}
   .plot {display:flex;align-items:stretch;gap:8px}
   .plot div {display:flex;flex-direction:column;justify-content:space-around;color:var(--text-2)}
   svg {display:block;background:var(--surface-2);min-width:0;width:100%;height:88px;border-radius:var(--radius-s)}

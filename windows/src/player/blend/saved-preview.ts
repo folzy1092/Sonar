@@ -32,12 +32,13 @@ export async function previewKey({owner, context, refs, indices}: PreviewAddress
   return 'sonar:preview:1:' + await digest(JSON.stringify([owner, context, refs, indices]))
 }
 
-async function edition(binding: PreviewBinding, choice: LaneChoice, signal: AbortSignal) {
+export async function edition(binding: PreviewBinding, choice: LaneChoice, signal: AbortSignal, salt?: string) {
   const { address, read } = binding
   const one = async (ref: string) => {
     signal.throwIfAborted()
     if (!binding.current()) throw new Error('stale')
-    const bytes = await read(ref,signal)
+    const bytes = await read(ref,signal).catch(() => { throw new Error('missing') })
+    if (!bytes?.byteLength) throw new Error('missing')
     signal.throwIfAborted()
     return digest(bytes)
   }
@@ -51,7 +52,7 @@ async function edition(binding: PreviewBinding, choice: LaneChoice, signal: Abor
     p.beatRatio, p.shift, p.gainDb, p.bassSwapBar]))
   signal.throwIfAborted()
   if (!binding.current()) throw new Error('stale')
-  return value
+  return salt ? digest(JSON.stringify(['sonar-blend-1',salt,value])) : value
 }
 
 /** Восстанавливаем только позиции. Кривые, длительности и отступы пересчитывает редактор. */

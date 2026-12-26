@@ -1,6 +1,15 @@
 // Английский словарь (account): приватность с друзьями и подписка Sonar+.
 // Ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  "Рецепт перехода": "Transition recipe",
+  "Копировать рецепт": "Copy recipe",
+  "Вставь рецепт": "Paste a recipe",
+  "Применить к пробе B": "Apply to preview B",
+  "Нужны те же файлы в том же порядке. В рецепте нет музыки, ссылок и имён.": "Use the same files in the same order. The recipe contains no audio, links or names.",
+  "Для рецепта нужны обе записи на этом устройстве.": "Both tracks must be on this device.",
+  "Проверь версию рецепта и границы перехода.": "Check the recipe version and transition boundaries.",
+  "Рецепт применён к пробе B.": "Recipe applied to preview B.",
+  "Скопируй выделенный рецепт вручную.": "Copy the selected recipe manually.",
   "Последний трек в профиле": "Last track on this profile",
   "Прослушивания по дням": "Listening by day",
   "В блокировке": "Blocked",

@@ -1,5 +1,14 @@
 // Испанский словарь (account): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  "Рецепт перехода": "Receta de transición",
+  "Копировать рецепт": "Copiar receta",
+  "Вставь рецепт": "Pega una receta",
+  "Применить к пробе B": "Aplicar a la prueba B",
+  "Нужны те же файлы в том же порядке. В рецепте нет музыки, ссылок и имён.": "Usa los mismos archivos en el mismo orden. La receta no contiene música, enlaces ni nombres.",
+  "Для рецепта нужны обе записи на этом устройстве.": "Necesitas ambas pistas en este dispositivo.",
+  "Проверь версию рецепта и границы перехода.": "Comprueba la versión de la receta y los límites de la transición.",
+  "Рецепт применён к пробе B.": "Receta aplicada a la prueba B.",
+  "Скопируй выделенный рецепт вручную.": "Copia la receta seleccionada manualmente.",
   "Последний трек в профиле": "Última canción del perfil",
   "Прослушивания по дням": "Escuchas por día",
   "В блокировке": "Bloqueado",

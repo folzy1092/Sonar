@@ -1,4 +1,5 @@
 """Проверка компонента редактора с реальным рендером синтетических импульсов."""
+import json
 import os
 import sys
 from pathlib import Path
@@ -11,6 +12,12 @@ with sync_playwright() as pw:
     browser = pw.chromium.launch(executable_path=os.environ.get("SONAR_CHROMIUM"), args=["--mute-audio"])
     page = browser.new_page(viewport={"width":360,"height":800},reduced_motion="reduce")
     page.set_default_timeout(45000)
+    # Вызов браузерного API перехватывается до доступа к системному буферу.
+    page.add_init_script('''window.localClip = null
+    Object.defineProperty(navigator,'clipboard',{value:{async writeText(text) {
+        if (window.blockCopy) throw new Error('denied')
+        window.localClip = text
+    }}})''')
     errors = []
     page.on('pageerror',lambda e: (errors.append(str(e)), print('pageerror',e)))
     page.route('**/*',lambda r:r.continue_() if r.request.url.startswith((base+'/','data:','blob:')) else r.abort())
@@ -32,6 +39,11 @@ with sync_playwright() as pw:
     page.screenshot(path=out/'edit.png', animations='disabled')
     seconds,channels,finite=page.evaluate('audit.render()')
     assert abs(seconds-42)<0.001 and channels==2 and finite
+    page.get_by_role('button',name='Рецепт перехода').click()
+    page.get_by_role('button',name='Копировать рецепт').click()
+    page.get_by_text('Скопировано', exact=True).wait_for()
+    recipe = page.evaluate('localClip')
+    assert json.loads(recipe)['start'] == 1 and not any(x in recipe for x in ['studio','local:', 'https', 'owner'])
     page.get_by_role('button',name='Сохранить пробу').click()
     page.get_by_text('Проба сохранена на этом устройстве.').wait_for()
     page.get_by_role('button',name='Отмена').click()
@@ -47,6 +59,29 @@ with sync_playwright() as pw:
     page.get_by_role('button',name='Открыть пробу').click()
     page.get_by_text('Запись или переход изменились.').wait_for()
     assert page.evaluate('!audit.next')
+    page.get_by_role('button',name='Рецепт перехода').click()
+    field = page.get_by_role('textbox',name='Вставь рецепт')
+    field.fill(recipe)
+    field.press('Enter')
+    page.get_by_text('Запись или переход изменились.').wait_for()
+    assert page.evaluate('!audit.next')
+    page.evaluate('audit.replaced = false')
+    field.fill(recipe.replace('"version":1','"version":2'))
+    field.press('Enter')
+    page.get_by_text('Проверь версию рецепта и границы перехода.').wait_for()
+    assert page.evaluate('!audit.next')
+    before = page.evaluate('JSON.stringify(localStorage)')
+    field.fill(recipe)
+    field.press('Enter')
+    page.get_by_text('Рецепт применён к пробе B.').wait_for()
+    assert page.evaluate('audit.next.plan.bassSwapBar === 4 + 1/256 && audit.next.plan.outMs === 84500')
+    assert page.evaluate('JSON.stringify(localStorage)') == before
+    assert page.evaluate('audit.render()') == [seconds,channels,finite]
+    page.evaluate('window.blockCopy = true')
+    page.get_by_role('button',name='Копировать рецепт').click()
+    page.get_by_text('Скопируй выделенный рецепт вручную.').wait_for()
+    assert field.evaluate('el=>document.activeElement===el && el.selectionStart===0 && el.selectionEnd===el.value.length')
+    page.screenshot(path=out/'recipe.png',animations='disabled',full_page=True)
     for lang in ('de','pl','uk','es','en'):
         page.evaluate("l => audit.settings.set('general.language',l)",lang)
         assert page.evaluate("document.body.scrollWidth <= innerWidth && [...document.querySelectorAll('button')].every(b=>b.scrollWidth<=b.clientWidth+1)")

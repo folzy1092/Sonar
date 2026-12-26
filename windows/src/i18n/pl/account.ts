@@ -1,5 +1,14 @@
 // Польский словарь (account): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  "Рецепт перехода": "Przepis na przejście",
+  "Копировать рецепт": "Kopiuj przepis",
+  "Вставь рецепт": "Wklej przepis",
+  "Применить к пробе B": "Zastosuj do próby B",
+  "Нужны те же файлы в том же порядке. В рецепте нет музыки, ссылок и имён.": "Użyj tych samych plików w tej samej kolejności. Przepis nie zawiera muzyki, linków ani nazw.",
+  "Для рецепта нужны обе записи на этом устройстве.": "Oba utwory muszą być na tym urządzeniu.",
+  "Проверь версию рецепта и границы перехода.": "Sprawdź wersję przepisu i granice przejścia.",
+  "Рецепт применён к пробе B.": "Przepis zastosowano do próby B.",
+  "Скопируй выделенный рецепт вручную.": "Skopiuj zaznaczony przepis ręcznie.",
   "Последний трек в профиле": "Ostatni utwór w profilu",
   "Прослушивания по дням": "Słuchanie według dni",
   "В блокировке": "Zablokowany",
