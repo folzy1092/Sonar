@@ -158,12 +158,18 @@ final class CoverShiftTests: XCTestCase {
         }
     }
 
-    func testUntouchedPairDoesNotDisableShift() {
-        // зелёная обложка, светлая «Грань»: акцент / ink ниже 4.5 и без сдвига — поверхности всё равно идут за обложкой
-        let green = RGB(40, 180, 90)
-        XCTAssertFalse(Palette.readable(Palette.theme(from: green, surface: .edge, light: true)))
-        let t = Palette.theme(from: green, surface: .edge, light: true, cover: CoverShift(strength: .medium, lightness: darkCover))
-        XCTAssertLessThan(t.shift, 0)
+    func testLightGreenAccentKeepsItsContrastAndSurfaceShift() {
+        for surface in Surface.allCases {
+            for green in [RGB(40, 180, 90), RGB(0, 255, 0), RGB(0, 200, 120)] {
+                let base = Palette.theme(from: green, surface: surface, light: true)
+                XCTAssertGreaterThanOrEqual(Palette.contrast(base.accent, base.ink), 4.5)
+                let t = Palette.theme(from: green, surface: surface, light: true,
+                                      cover: CoverShift(strength: .medium, lightness: darkCover))
+                XCTAssertEqual(t.accent, base.accent)
+                XCTAssertGreaterThanOrEqual(Palette.contrast(t.accent, t.ink), 4.5)
+                if surface == .edge { XCTAssertLessThan(t.shift, 0) }
+            }
+        }
     }
 
     // MARK: Настройки

@@ -175,16 +175,36 @@ enum Palette {
             if px[i + 3] > 128 { pts.append(RGB(Double(px[i]), Double(px[i + 1]), Double(px[i + 2]))) }
             i += 4
         }
-        guard !pts.isEmpty else { return [] }
+        guard !pts.isEmpty, k > 0 else { return [] }
+        func distance(_ p: RGB, _ c: RGB) -> Double {
+            (p.r - c.r) * (p.r - c.r) + (p.g - c.g) * (p.g - c.g) + (p.b - c.b) * (p.b - c.b)
+        }
         let step = max(1, pts.count / k)
-        var centers = (0 ..< min(k, pts.count)).map { pts[min(pts.count - 1, $0 * step)] }
+        var centers: [RGB] = []
+        for i in 0 ..< min(k, pts.count) {
+            let seed = pts[i * step]
+            if !centers.contains(seed) { centers.append(seed) }
+        }
+        // Как на ПК: если все стартовые точки попали на одноцветные полосы, вместо повторов
+        // берём пиксели, наиболее удалённые от ближайшего уже выбранного центра.
+        while centers.count < k {
+            var farthest: RGB?
+            var largest = 0.0
+            for p in pts {
+                var nearest = Double.infinity
+                for c in centers { nearest = min(nearest, distance(p, c)) }
+                if nearest > largest { largest = nearest; farthest = p }
+            }
+            guard let farthest else { break }
+            centers.append(farthest)
+        }
         var assign = [Int](repeating: 0, count: pts.count)
         for _ in 0 ..< iterations {
             for (n, p) in pts.enumerated() {
                 var best = 0
                 var bestD = Double.infinity
                 for (j, c) in centers.enumerated() {
-                    let d = (p.r - c.r) * (p.r - c.r) + (p.g - c.g) * (p.g - c.g) + (p.b - c.b) * (p.b - c.b)
+                    let d = distance(p, c)
                     if d < bestD {
                         bestD = d
                         best = j
@@ -213,37 +233,28 @@ enum Palette {
             .filter { $0.1 > 0 }
     }
 
-    /// Акцент обложки или nil (картинка почти серая / чёрно-белая).
-    static func pickAccent(_ px: [UInt8]) -> RGB? {
-        var best: RGB?
-        var bestScore = 0.0
+    /// Обе роли за одну кластеризацию: выразительный акцент и преобладающий цвет «Двух цветов».
+    static func coverColors(_ px: [UInt8]) -> (accent: RGB?, base: RGB?) {
+        var accent: RGB?, base: RGB?
+        var bestScore = 0.0, bestShare = 0.0
         for (color, share) in kmeans(px) {
             let (_, s, l) = hsl(color)
+            if l >= 0.06, l <= 0.94, s >= 0.12, share > bestShare {
+                bestShare = share
+                base = color
+            }
             if l < 0.1 || l > 0.92 || s < 0.15 { continue }
             let score = s * share.squareRoot()
             if score > bestScore {
                 bestScore = score
-                best = color
+                accent = color
             }
         }
-        return best
+        return (accent, base)
     }
 
-    /// Основной цвет обложки для «Два цвета» (ПК `pickBase`): самый большой кластер, кроме почти чёрного,
-    /// белого и серого; nil — картинка серая.
-    static func pickBase(_ px: [UInt8]) -> RGB? {
-        var best: RGB?
-        var bestShare = 0.0
-        for (color, share) in kmeans(px) {
-            let (_, s, l) = hsl(color)
-            if l < 0.06 || l > 0.94 || s < 0.12 { continue }
-            if share > bestShare {
-                bestShare = share
-                best = color
-            }
-        }
-        return best
-    }
+    static func pickAccent(_ px: [UInt8]) -> RGB? { coverColors(px).accent }
+    static func pickBase(_ px: [UInt8]) -> RGB? { coverColors(px).base }
 
     // ---- OKLCH ----
 
@@ -412,7 +423,7 @@ enum Palette {
         let tk = full ? 1.8 : 1
         let plain = mono || !full || gray
         let t3 = okS(k.t3L, gray ? 0 : ccS(0.08 * tk, 0.018 * tk))
-        let accent = mono ? ok(light ? 0.22 : 0.95, 0) : ok(k.accL, min(c, k.accMax))
+        var accent = mono ? ok(light ? 0.22 : 0.95, 0) : ok(k.accL, min(c, k.accMax))
         let ink: RGB
         if light {
             ink = ok(0.985, mono || gray ? 0 : cc(0.03, 0.008))
@@ -422,6 +433,13 @@ enum Palette {
             ink = ok(0.12, 0)
         } else {
             ink = ok(0.18, cc(0.35, 0.05))
+        }
+        // Как в palette.ts: на светлой теме зелёная кнопка бывает слишком светлой для надписи.
+        if light, !mono {
+            for step in 1 ... 4 {
+                guard contrast(accent, ink) < 4.60 else { break }
+                accent = ok(k.accL - Double(step) * 0.005, min(c, k.accMax))
+            }
         }
         return ThemeTokens(
             bg: surf(k.bgL, k.bgC, k.bgMax),

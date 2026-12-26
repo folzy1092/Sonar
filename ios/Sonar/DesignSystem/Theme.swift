@@ -25,8 +25,8 @@ enum Theme {
     }
     static var placeholderInk: Color { Color(tokens.phInk) }
     static var text: Color { Color(tokens.text) }
-    static var textSecondary: Color { Color(tokens.t2).opacity(0.85) }
-    static var textTertiary: Color { Color(tokens.t3).opacity(0.75) }
+    static var textSecondary: Color { Color(tokens.t2).opacity(ThemeStore.shared.labels.secondary) }
+    static var textTertiary: Color { Color(tokens.t3).opacity(ThemeStore.shared.labels.tertiary) }
     static var line: Color { Color(tokens.text).opacity(0.08) }
     static var border: Color { Color(tokens.border) }
     static var accent: Color { Color(tokens.accent) }
@@ -61,7 +61,9 @@ extension Color {
 final class ThemeStore {
     static let shared = ThemeStore()
 
-    private(set) var tokens = LookTheme.tokens(LookInputs(), coverAccent: nil, systemDark: true)
+    private static let initial = LookTheme.tokens(LookInputs(), coverAccent: nil, systemDark: true)
+    private(set) var tokens = ThemeStore.initial
+    private(set) var labels = Palette.labelOpacity(ThemeStore.initial)
     /// Монохромная тема (ничего не играет / серая обложка) — акцент белый.
     var isMono: Bool { tokens.mono }
     /// Цвет текущей обложки (образец «Под трек» в настройках); nil — нет или серая.
@@ -75,32 +77,11 @@ final class ThemeStore {
 
     @ObservationIgnored private var inputs = LookInputs()
     @ObservationIgnored private var systemDark = true
-    @ObservationIgnored private var coverURL: String?
-    @ObservationIgnored private var cache: [String: CoverSample?] = [:]
-    @ObservationIgnored private var task: Task<Void, Never>?
+    private let loader = CoverPaletteLoader()
 
     /// Новая обложка (или nil — ничего не играет).
-    func follow(cover url: String?) {
-        guard url != coverURL else { return }
-        coverURL = url
-        task?.cancel()
-        guard let url, let link = URL(string: url) else {
-            setCover(nil)
-            return
-        }
-        if let known = cache[url] {
-            setCover(known)
-            return
-        }
-        // цвет новой обложки ещё считается — сразу нейтральная, а не цвет прошлого трека (PACK_1 §7а, как ПК)
-        setCover(nil)
-        task = Task { [weak self] in
-            let sample = await Self.sample(of: link)
-            guard !Task.isCancelled, let self else { return }
-            self.cache[url] = sample
-            if self.cache.count > Self.cacheLimit { self.cache.removeAll() }
-            if self.coverURL == url { self.setCover(sample) }
-        }
+    func follow(cover source: URL?) {
+        loader.follow(source, sample: { await Self.sample(of: $0) }) { [weak self] in self?.setCover($0) }
     }
 
     /// Настройки Вида поменялись (или системная тема — при «Как в системе»).
@@ -117,8 +98,6 @@ final class ThemeStore {
         recompute()
     }
 
-    private static let cacheLimit = 300
-
     private func setCover(_ sample: CoverSample?) {
         coverAccent = sample?.accent
         coverLightness = sample?.lightness
@@ -130,14 +109,18 @@ final class ThemeStore {
         let next = LookTheme.tokens(inputs, coverAccent: coverAccent, coverLightness: coverLightness, coverBase: coverBase,
                                     systemDark: systemDark)
         guard next != tokens else { return }
-        withAnimation(Motion.settle) { tokens = next }
+        let opacity = Palette.labelOpacity(next)
+        withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : Motion.settle) {
+            tokens = next
+            labels = opacity
+        }
     }
 
     /// Пиксели уменьшенной обложки → акцент и светлота. Сеть и разбор — вне главного потока. Ещё — цвета
     /// итогов (`RecapModel`).
     nonisolated static func sample(of url: URL) async -> CoverSample? {
-        guard let (data, _) = try? await URLSession.shared.data(from: url),
-              let image = UIImage(data: data)?.cgImage else { return nil }
+        guard !Task.isCancelled, let image = await ImageLoader.shared.image(url, px: 48)?.cgImage,
+              !Task.isCancelled else { return nil }
         return sample(cgImage: image)
     }
 
@@ -147,12 +130,12 @@ final class ThemeStore {
         var px = [UInt8](repeating: 0, count: side * side * 4)
         let drawn: Bool = px.withUnsafeMutableBytes { buffer in
             guard let context = CGContext(data: buffer.baseAddress, width: side, height: side, bitsPerComponent: 8,
-                                          bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
-                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+                                          bytesPerRow: side * 4, space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
             context.interpolationQuality = .medium
             context.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
             return true
         }
-        return drawn ? Palette.sample(px) : nil
+        return drawn ? Palette.samplePremultipliedRGBA(px) : nil
     }
 }

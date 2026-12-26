@@ -48,7 +48,28 @@ struct CoverSample: Equatable, Sendable {
 extension Palette {
     /// Пиксели уменьшенной обложки (RGBA) → акцент и светлота.
     static func sample(_ px: [UInt8]) -> CoverSample {
-        CoverSample(accent: pickAccent(px), lightness: coverLightness(px), base: pickBase(px))
+        let colors = coverColors(px)
+        return CoverSample(accent: colors.accent, lightness: coverLightness(px), base: colors.base)
+    }
+
+    /// CGContext отдаёт каналы, уже умноженные на альфу. Светлота и тон нужны до смешивания с фоном.
+    static func samplePremultipliedRGBA(_ bytes: [UInt8]) -> CoverSample? {
+        var pixels = bytes
+        var visible = false
+        var offset = 0
+        while offset + 3 < pixels.count {
+            let alpha = Int(pixels[offset + 3])
+            if alpha > 128 {
+                visible = true
+                if alpha < 255 {
+                    for channel in offset ... offset + 2 {
+                        pixels[channel] = UInt8(clamping: (Int(pixels[channel]) * 255 + alpha / 2) / alpha)
+                    }
+                }
+            }
+            offset += 4
+        }
+        return visible ? sample(pixels) : nil
     }
 
     /// Сдвиг светлоты не больше 20 % — и ниже порога контраста не опускаемся.
@@ -71,7 +92,7 @@ extension Palette {
         var n = 0
         var i = 0
         while i + 3 < px.count {
-            if px[i + 3] >= 128 {
+            if px[i + 3] > 128 {
                 sum += oklch(RGB(Double(px[i]), Double(px[i + 1]), Double(px[i + 2]))).l
                 n += 1
             }
@@ -107,6 +128,30 @@ extension Palette {
     static func contrast(_ a: RGB, _ b: RGB) -> Double {
         let la = luminance(a), lb = luminance(b)
         return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+    }
+
+    /// В SwiftUI у подписей есть дополнительная прозрачность. Сохраняем её, если текст читаем,
+    /// иначе находим минимальную достаточную непрозрачность. Считаем один раз при смене палитры.
+    static func labelOpacity(_ t: ThemeTokens) -> (secondary: Double, tertiary: Double) {
+        func adjusted(_ ink: RGB, on surfaces: [RGB], startingAt initial: Double) -> Double {
+            func readable(_ opacity: Double) -> Bool {
+                surfaces.allSatisfy { background in
+                    // Округляем в сторону фона: проходят и дробный результат, и его 8-битная запись.
+                    func blend(_ f: Double, _ b: Double) -> Double { b + ((f - b) * opacity).rounded(.towardZero) }
+                    let actual = RGB(blend(ink.r, background.r), blend(ink.g, background.g), blend(ink.b, background.b))
+                    return contrast(actual, background) >= 4.5
+                }
+            }
+            if readable(initial) { return initial }
+            var lo = Int((initial * 255).rounded(.down)), hi = 255
+            while hi - lo > 1 {
+                let mid = (lo + hi) / 2
+                if readable(Double(mid) / 255) { hi = mid } else { lo = mid }
+            }
+            return Double(hi) / 255
+        }
+        return (adjusted(t.t2, on: [t.bg, t.s0, t.s1, t.s2, t.s3], startingAt: 0.85),
+                adjusted(t.t3, on: [t.bg, t.s0, t.s1], startingAt: 0.75))
     }
 
     /// Порог контраста WCAG для каждой пары из `contrasts` (как `CONTRAST_PAIRS` в `palette.ts`).

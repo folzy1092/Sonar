@@ -269,8 +269,8 @@ struct RootView: View {
     /// Обложка → тема, сообщения плеера, реакций и загрузок → тост.
     private func appEvents(_ content: some View) -> some View {
         content
-        .onChange(of: engine.current?.coverURL, initial: true) { _, url in
-            ThemeStore.shared.follow(cover: url)
+        .onChange(of: CoverImage.source(engine.current?.coverURL), initial: true) { _, source in
+            ThemeStore.shared.follow(cover: source)
         }
         .onChange(of: engine.message) { _, message in
             // в полном плеере сообщение показывает он сам

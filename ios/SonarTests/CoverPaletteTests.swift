@@ -1,0 +1,136 @@
+import XCTest
+#if canImport(UIKit)
+import UIKit
+#endif
+@testable import Sonar
+
+final class CoverPaletteTests: XCTestCase {
+    #if canImport(UIKit)
+    @MainActor
+    func testLocalCoverThroughImageLoaderAndCoreGraphics() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let bounds = CGRect(x: 0, y: 0, width: 12, height: 12)
+        let data = UIGraphicsImageRenderer(bounds: bounds).pngData { context in
+            UIColor(red: 1, green: 0, blue: 0, alpha: 0.6).setFill()
+            context.fill(bounds)
+        }
+        try data.write(to: file)
+        let sampled = await ThemeStore.sample(of: file)
+        let accent = try XCTUnwrap(sampled?.accent)
+        XCTAssertEqual(accent.r, 255, accuracy: 2)
+        XCTAssertEqual(accent.g, 0, accuracy: 2)
+        XCTAssertEqual(accent.b, 0, accuracy: 2)
+    }
+    #endif
+
+    func testPremultipliedPixelsAndMonochromeFallbacks() throws {
+        XCTAssertNil(Palette.samplePremultipliedRGBA([]))
+        XCTAssertNil(Palette.samplePremultipliedRGBA([0, 0, 0, 0, 128, 0, 0, 128]))
+        let red = try XCTUnwrap(Palette.samplePremultipliedRGBA([0, 0, 0, 0, 153, 15, 30, 153]))
+        XCTAssertEqual(red, Palette.sample([255, 25, 50, 255]))
+        for white in [false, true] {
+            let v: UInt8 = white ? 153 : 0
+            let sample = try XCTUnwrap(Palette.samplePremultipliedRGBA([v, v, v, 153, 128, 0, 0, 128]))
+            XCTAssertNil(sample.accent)
+            XCTAssertNil(sample.base)
+            XCTAssertEqual(sample.lightness, white ? 1 : 0, accuracy: 1e-6)
+            let theme = Palette.theme(from: sample.accent, surface: .classic,
+                                      cover: CoverShift(strength: .medium, lightness: sample.lightness))
+            XCTAssertTrue(theme.mono)
+            XCTAssertTrue(white ? theme.shift > 0 : theme.shift < 0)
+        }
+    }
+
+    @MainActor
+    func testTenSkipsAndLateReturnToTheSameURL() async {
+        let loader = CoverPaletteLoader()
+        var requests: [CheckedContinuation<CoverSample?, Never>] = []
+        var tasks: [Task<Void, Never>] = []
+        var displayed: [CoverSample?] = []
+        let latest = Palette.sample([0, 80, 255, 255])
+        let old = Palette.sample([255, 30, 20, 255])
+        let first = URL(fileURLWithPath: "/fixture/0")
+        // A → B → … → A. Каждый запрос успел начаться, общая загрузка не прерывается при отмене.
+        for index in 0 ... 10 {
+            let source = URL(fileURLWithPath: "/fixture/\(index % 10)")
+            await withCheckedContinuation { (started: CheckedContinuation<Void, Never>) in
+                let task = loader.follow(source, sample: { _ in
+                    await withCheckedContinuation { reply in
+                        requests.append(reply)
+                        started.resume()
+                    }
+                }, apply: { displayed.append($0) })
+                if let task { tasks.append(task) } else { started.resume() }
+            }
+        }
+        XCTAssertEqual(requests.count, 11)
+        XCTAssertEqual(displayed, Array(repeating: nil, count: 11))
+        for index in requests.indices.reversed() {
+            requests[index].resume(returning: index == 10 ? latest : old)
+            await tasks[index].value
+        }
+        XCTAssertEqual(displayed.compactMap { $0 }, [latest])
+        loader.follow(nil, sample: { _ in old }, apply: { displayed.append($0) })
+        XCTAssertNil(displayed.last ?? nil)
+        // Поздний ответ не испортил и кеш той же ссылки.
+        let hit = loader.follow(first, sample: { _ in old }, apply: { displayed.append($0) })
+        XCTAssertNil(hit)
+        XCTAssertEqual(displayed.last ?? nil, latest)
+    }
+
+    // Те же разделители, что в windows/src/theme/cover-neutral.test.ts. Начальные точки k-means
+    // лежат на серых полосах, а две равные по площади половины в среднем тоже дают серый.
+    func testGrayStripesDoNotEraseTheTwoColoredFields() {
+        let warm: [UInt8] = [72, 20, 23, 255], cold: [UInt8] = [20, 72, 69, 255], gray: [UInt8] = [46, 46, 46, 255]
+        let pixels = (0 ..< 4096).map { i -> [UInt8] in
+            let x = i % 64
+            return x == 0 || x == 63 || x % 13 == 12 ? gray : i < 2048 ? warm : cold
+        }
+        for order in [pixels, Array(pixels.reversed())] {
+            let sample = Palette.sample(order.flatMap { $0 })
+            XCTAssertTrue(sample.accent == RGB(72, 20, 23) || sample.accent == RGB(20, 72, 69))
+            XCTAssertNotNil(sample.base)
+        }
+    }
+
+    // Контраст нужен видимому тексту — после наложения с прозрачностью на поверхность.
+    func testRenderedContrastAcrossCoversAndSurfaces() {
+        let covers: [[UInt8]] = [
+            [0, 0, 0, 255], [255, 255, 255, 255], [255, 0, 0, 0],
+            [255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255],
+            [0, 255, 255, 255], [255, 0, 255, 255], [255, 255, 0, 255],
+            [245, 140, 160, 255], [14, 233, 178, 255], [19, 92, 212, 255],
+        ]
+        func contrast(_ foreground: RGB, _ background: RGB, _ opacity: Double) -> Double {
+            func channel(_ f: Double, _ b: Double) -> Double { b + (f - b) * opacity }
+            let visible = RGB(channel(foreground.r, background.r), channel(foreground.g, background.g),
+                              channel(foreground.b, background.b))
+            let rounded = RGB(visible.r.rounded(), visible.g.rounded(), visible.b.rounded())
+            return min(Palette.contrast(visible, background), Palette.contrast(rounded, background))
+        }
+        for surface in Surface.allCases {
+            var secondary = 21.0, tertiary = 21.0, ink = 21.0
+            for sample in covers.map(Palette.sample) {
+                for strength in CoverStrength.allCases {
+                    for light in [true, false] {
+                        for tint in Tint.allCases {
+                            let shift = CoverShift(strength: strength, lightness: sample.lightness)
+                            let t = Palette.theme(from: sample.accent, surface: surface, light: light,
+                                                  cover: shift, tint: tint, tone: sample.base)
+                            let alpha = Palette.labelOpacity(t)
+                            secondary = min(secondary, contrast(t.t2, t.s3, alpha.secondary))
+                            tertiary = min(tertiary, contrast(t.t3, t.s1, alpha.tertiary))
+                            ink = min(ink, Palette.contrast(t.accent, t.ink))
+                            XCTAssertGreaterThanOrEqual(Palette.contrast(t.text, t.bg), 12)
+                            XCTAssertGreaterThanOrEqual(Palette.contrast(t.accent, t.s1), 3)
+                        }
+                    }
+                }
+            }
+            XCTAssertGreaterThanOrEqual(secondary, 4.5, "\(surface)")
+            XCTAssertGreaterThanOrEqual(tertiary, 4.5, "\(surface)")
+            XCTAssertGreaterThanOrEqual(ink, 4.5, "\(surface)")
+        }
+    }
+}
