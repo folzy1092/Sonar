@@ -116,7 +116,9 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
     // где A замолкает на самом деле: у «Эха» сухой A ещё гаснет полтакта после «раз»
     val silentMs = barTime(a, anchor) + (if (kind == BlendKind.ECHO) ECHO_DRY_FADE_BARS * barMs(a) else 0.0)
     if (silentMs > a.durationMs - END_SAFE_MS) return null
-    val sync = if (kind == BlendKind.ECHO) false else p.syncOk
+    val syncOk = p.syncOk && BlendPulse.localSync(a.bars, b.bars, outBar, entry, shape.bars, p.beatRatio)
+    if (!syncOk && p.opts.type == BlendType.AUTO && (kind == BlendKind.BASS || kind == BlendKind.DROP)) return null
+    val sync = kind != BlendKind.ECHO && syncOk
     val nA = a.bars.energy.size
     val overlapB = max(1, BlendMath.jsRound(shape.bars.toDouble() * p.beatRatio).toInt())
     val energyA = mean(a.bars.energy, anchor - EDGE_BARS, anchor)
@@ -151,7 +153,7 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
     }
     val lowGap = abs(mean(a.bars.low, outBar, anchor) - mean(b.bars.low, entry, entry + overlapB))
     val facts = BlendFacts(
-        syncOk = p.syncOk,
+        syncOk = syncOk,
         clash = p.keySync.clash,
         calm = energyA < CALM && energyB < CALM,
         loud = energyA > LOUD,
@@ -162,7 +164,7 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
     )
     val rating = BlendMath.clamp(p.opts.ratings[kind] ?: 0.0, -1.0, 1.0)
     val parts = mutableMapOf(
-        ScorePart.TEMPO to p.tempoScore,
+        ScorePart.TEMPO to if (p.syncOk && !syncOk) 0.0 else p.tempoScore,
         ScorePart.KEY to key.term,
         ScorePart.ENERGY to 1 - abs(energyA - energyB),
         ScorePart.PHRASES to (phraseA + inPhrase) / 2,

@@ -39,6 +39,10 @@ data class BlendBars(
     val onsets: List<Double>,
     /** 16 позиций такта, младший бит — «раз». У старой карты маски нет. */
     @EncodeDefault(EncodeDefault.Mode.NEVER) val kicks: List<Int>? = null,
+    /** Уверенность в долях такта, 0…100. −1 означает, что наблюдений не хватило. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val pulse: List<Int>? = null,
+    /** Маска сильных долей, младший бит — первая доля такта. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val accents: List<Int>? = null,
 )
 
 @OptIn(ExperimentalSerializationApi::class)
@@ -81,6 +85,12 @@ data class BlendAnalysis(
                 xs.size != count || xs.any { it !in 0.0..1.0 }
             } || phrases.any { it.bar < 0 }) return false
         val masks = bars.kicks
+        val pulse = bars.pulse
+        val accents = bars.accents
+        if (pulse != null || accents != null) {
+            if (version != BLEND_ANALYSIS_VERSION || pulse?.size != count || pulse.any { it !in -1..100 } ||
+                accents?.size != count || accents.any { it !in 0..15 }) return false
+        }
         return when (version) {
             1 -> masks == null
             BLEND_ANALYSIS_VERSION -> masks != null && masks.size == count && masks.all { it in 0..0xffff }
