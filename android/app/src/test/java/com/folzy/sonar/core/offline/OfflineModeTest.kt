@@ -136,4 +136,18 @@ class OfflineModeTest {
         assertEquals(listOf(old), mode.availableTracks)
         assertEquals(listOf(exact), mode.search("Океан") {})
     }
+
+    @Test fun searchSkipsMissingFilesBeforeApplyingTheLimit() {
+        val file = kotlin.io.path.createTempFile().toFile()
+        try {
+            val data = List(101) { Track("ref:$it", "Север", "А") }
+            val sources = OfflineAvailability({ ref -> ref != "ref:0" || file.isFile }, { data })
+            val mode = OfflineMode(FakeStore(true), sources)
+            assertEquals(data.take(100), mode.search("Север") {})
+            assertTrue(file.delete())
+            assertEquals(data.drop(1), mode.search("Север") {})
+        } finally {
+            file.delete()
+        }
+    }
 }

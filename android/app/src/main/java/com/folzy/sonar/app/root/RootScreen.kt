@@ -890,7 +890,9 @@ private fun rememberSearch(owner: Long, profile: String): SearchController {
             local = { query ->
                 withContext(Dispatchers.Default) {
                     val task = currentCoroutineContext()
-                    SonarApp.offline.search(query) { task.ensureActive() }
+                    SonarApp.offline.search(query, hasAudio = { ref ->
+                        SonarApp.downloads.localFile(ref)?.isFile == true || SonarApp.waveCache.localFile(ref)?.isFile == true
+                    }) { task.ensureActive() }
                 }
             },
             withOwner = { edit -> SonarApp.account.withCurrentOwner(owner, edit) },

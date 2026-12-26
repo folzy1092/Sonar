@@ -7,6 +7,7 @@ import com.folzy.sonar.core.model.Service
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.providers.MusicCore
 import com.folzy.sonar.core.providers.ServiceAccount
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -32,6 +33,7 @@ class SearchControllerTest {
         var gate: CompletableDeferred<Unit>? = null
         var duplicates = false
         var response: List<Track>? = null
+        var moreResponse: SearchResults? = null
 
         override suspend fun tracks(query: String, service: Service): List<Track> {
             calls += "tracks:$query:${service.name}"
@@ -45,6 +47,7 @@ class SearchControllerTest {
         override suspend fun more(query: String, service: Service): SearchResults {
             calls += "more:$query:${service.name}"
             moreFailure?.let { throw it }
+            moreResponse?.let { return it }
             if (duplicates) {
                 val artist = Artist("sca:1", query)
                 val album = Album("sca:2", query, "A")
@@ -432,5 +435,38 @@ class SearchControllerTest {
         offline.value = false
         runCurrent()
         assertNull(search.suggestion("Сев"))
+    }
+
+    @Test
+    fun exactArtistAndAlbumBeatVariantsOfTheSameRef() = runTest {
+        val backend = FakeBackend().apply {
+            moreResponse = SearchResults(
+                artists = listOf(Artist("1", "Север feat. X"), Artist("2", "Север live"), Artist("1", "Север")),
+                albums = listOf(Album("3", "Север (Live)", "А"), Album("4", "Апрель", "Север"), Album("3", "Север", "А")),
+            )
+        }
+        val search = controller(TestScope(testScheduler), backend)
+        search.setQuery("Север", immediately = true)
+        runCurrent()
+        assertEquals(listOf("Север", "Север live"), search.state.value.more.artists.map { it.name })
+        assertEquals(listOf("Север", "Апрель"), search.state.value.more.albums.map { it.title })
+    }
+
+    @Test
+    fun cancellationByActiveProviderOrLocalDiskDoesNotKeepTheSpinner() = runTest {
+        for (which in listOf("tracks", "more", "local")) {
+            val backend = FakeBackend().apply {
+                if (which == "tracks") failure = CancellationException("session changed")
+                if (which == "more") moreFailure = CancellationException("session changed")
+            }
+            val search = SearchController(
+                backgroundScope, backend, MemoryStore(), MutableStateFlow(sc),
+                offline = MutableStateFlow(which == "local"),
+                local = { throw CancellationException("session changed") },
+            )
+            search.setQuery("Север", immediately = true)
+            runCurrent()
+            assertEquals(SearchBody.Empty, search.state.value.body, which)
+        }
     }
 }

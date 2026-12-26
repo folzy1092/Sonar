@@ -73,6 +73,10 @@ internal class SearchMatch(query: String, private val whole: Boolean = false) {
         return true
     }
 
+    /** Полки сервиса малы. Равные совпадения и неизвестные имена сохраняют порядок провайдера. */
+    fun <T> order(items: List<T>, fields: (T) -> List<String>): List<T> =
+        items.map { it to rank(fields(it)) }.sortedBy { it.second }.map { it.first }
+
     /**
      * Лимит применяется после сравнения. В каждом ранге достаточно первых limit разных ref.
      * Совпадение в конце может вытеснить ранний дубль. При равном ранге сохраняем порядок.
@@ -81,6 +85,7 @@ internal class SearchMatch(query: String, private val whole: Boolean = false) {
         list: List<Track>,
         local: Boolean,
         limit: Int = Int.MAX_VALUE,
+        available: (String) -> Boolean = { true },
         checkActive: () -> Unit = {},
     ): List<Track> {
         if (limit <= 0) return emptyList()
@@ -90,7 +95,8 @@ internal class SearchMatch(query: String, private val whole: Boolean = false) {
             val score = rank(track)
             if (local && score == NO_MATCH) continue
             val group = groups[score.coerceAtMost(RANKS)]
-            if (group.size < limit) group.putIfAbsent(track.ref, track)
+            // Проверка файла нужна только для строки, способной попасть в выдачу.
+            if (group.size < limit && track.ref !in group && available(track.ref)) group[track.ref] = track
             if (score == 0 && group.size >= limit) break
         }
         checkActive()

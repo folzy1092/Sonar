@@ -66,7 +66,8 @@ object OfflineSearch {
         list: List<Track>,
         query: String,
         limit: Int = Int.MAX_VALUE,
+        available: (String) -> Boolean = { true },
         checkActive: () -> Unit = {},
     ): List<Track> = if (query.isBlank() || limit <= 0) emptyList()
-    else SearchMatch(query).tracks(list, local = true, limit, checkActive)
+    else SearchMatch(query).tracks(list, local = true, limit, available, checkActive)
 }

@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 
@@ -184,21 +185,26 @@ class SearchController(
             if (!active) return@launch
             try {
                 val (list, rest) = if (s.offline) {
-                    local(text) to null
+                    local(text) to SearchResults()
                 } else coroutineScope {
                     // Запускаем после проверки владельца в этом же обороте главного потока.
                     val found = async(start = CoroutineStart.UNDISPATCHED) { backend.tracks(text, service) }
                     val extra = async(start = CoroutineStart.UNDISPATCHED) { if (wantsMore) moreOrNull(text, service) else null }
                     val rows = found.await()
                     ensureActive()
-                    SearchMatch(text).tracks(rows, local = false) to extra.await()
+                    val match = SearchMatch(text)
+                    match.tracks(rows, local = false) to extra.await().ordered(match)
                 }
                 ensureActive()
                 withOwner {
                     if (!current()) return@withOwner
-                    mutable.update { it.copy(tracks = list, more = rest.orEmpty(), loading = false, error = null) }
+                    mutable.update { it.copy(tracks = list, more = rest, loading = false, error = null) }
                 }
             } catch (cancelled: CancellationException) {
+                // Сам источник может остановить активную операцию без смены текста.
+                if (isActive) withOwner {
+                    if (current()) mutable.update { it.copy(loading = false) }
+                }
                 throw cancelled
             } catch (error: Exception) {
                 ensureActive()
@@ -220,8 +226,11 @@ class SearchController(
         null
     }
 
-    private fun SearchResults?.orEmpty(): SearchResults =
-        this?.copy(artists = artists.distinctBy { it.ref }, albums = albums.distinctBy { it.ref }) ?: SearchResults()
+    private fun SearchResults?.ordered(match: SearchMatch): SearchResults = this?.copy(
+        artists = match.order(artists) { listOf(it.name) }.distinctBy { it.ref },
+        albums = match.order(albums) { listOf(it.title, it.artist) }.distinctBy { it.ref },
+        playlists = match.order(playlists) { listOf(it.title, it.owner) }.distinctBy { it.ref },
+    ) ?: SearchResults()
 
     // endregion
 
