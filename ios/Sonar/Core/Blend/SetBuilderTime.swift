@@ -1,0 +1,144 @@
+import Foundation
+
+/// Продолжительность одного прохода в порядке сета. Зеркало windows/src/player/blend/set-builder-time.ts.
+/// На телефоне темп A держится весь переход, запасное наложение ограничивает Fades.overlapSpan.
+enum SetLength: Int, CaseIterable, Sendable {
+    case all = 0, twenty = 20, fortyFive = 45, ninety = 90
+}
+
+struct SetTimeTrack: Sendable {
+    let ref: String
+    var durationMs: Double
+    var analysis: BlendAnalysis?
+    var rate: Double
+    var linked = false
+    var vocals: BlendVocalTiming?
+
+    /// Отрывок потока не заменяет длительность целой записи. Те же пороги, что в truncated.ts.
+    mutating func useFullAnalysis() {
+        guard let a = analysis, a.ref == ref, a.durationMs.isFinite, a.durationMs > 0,
+              durationMs < 60_000 || a.durationMs >= durationMs * 0.6 else {
+            analysis = nil
+            return
+        }
+        durationMs = a.durationMs
+    }
+}
+
+struct TimedSet: Sendable {
+    let result: SetResult
+    let durationMs: Double
+    let remainingMs: Double
+    let overlapMs: Double
+    let skippedMs: Double
+    let dryMs: Double
+    let nextMs: Double?
+    let fallbacks: Int
+    let unknown: Int
+    var tempoMs: Double { durationMs - dryMs + overlapMs + skippedMs }
+}
+
+enum SetBuilderTime {
+    private struct Transition {
+        let next: Double
+        let delta: Double
+        let overlap: Double
+        let skipped: Double
+    }
+
+    private static func transition(_ left: SetTimeTrack, _ right: SetTimeTrack, cursor: Double,
+                                   settings: BlendSettings) -> Transition? {
+        guard let a = left.analysis, let b = right.analysis, a.durationMs >= BlendController.minTrackMs else { return nil }
+        var opts = PlanOpts(type: settings.type, lengthSec: settings.lengthSec, cutSec: settings.cutSec,
+                            tempoTolPct: settings.tempoTolPct, keyShift: settings.keyShift,
+                            rateA: left.rate, rateB: right.rate, linkedA: left.linked, linkedB: right.linked,
+                            ratings: settings.ratings, timing: settings.timing,
+                            vocalsA: settings.timing == .cutLimit ? nil : left.vocals,
+                            vocalsB: settings.timing == .auto ? right.vocals : nil, heldTempo: true)
+        func firstPlan(_ options: PlanOpts) -> TransitionPlan? {
+            BlendPlanner.plan(a, b, opts: options).first {
+                BlendController.ahead($0, a, b, posMs: cursor, rateA: left.rate)
+            }
+        }
+        var chosen = firstPlan(opts)
+        if chosen == nil, settings.timing != .cutLimit, !Task.isCancelled {
+            opts.timing = .cutLimit
+            chosen = firstPlan(opts)
+        }
+        guard let plan = chosen, plan.outMs >= cursor else { return nil }
+        // Передача наступает в конце сухой A. Хвост эха и уже прозвучавшее вступление B
+        // не увеличивают время сета повторно.
+        let end = BlendMix.curvesFor(plan, nyquist: 24_000).promoteBar
+        let heard = BlendTimeline.plannedWallMs(plan, fromBar: 0, toBar: end, held: true)
+        let overlap = BlendTimeline.plannedWallMs(plan, fromBar: Double(plan.inAtBar), toBar: end, held: true)
+        let next = plan.sync ? BlendTimeline.expectedB(plan, b, bar: end) : plan.inMs + overlap * right.rate
+        guard next >= 0, next < b.durationMs else { return nil }
+        let skipped = max(0, a.durationMs - plan.outMs - end * BlendPlanner.barMs(a)) / left.rate + plan.inMs / right.rate
+        let delta = heard - (a.durationMs - plan.outMs) / left.rate + (b.durationMs - next) / right.rate
+        return Transition(next: next, delta: delta, overlap: overlap, skipped: skipped)
+    }
+
+    /// Сохраняем порядок G04, но не обрываем запись ради цели. После пропуска пересчитываем
+    /// следующий стык относительно последнего принятого трека.
+    static func build(_ tracks: [SetTimeTrack], curve: SetCurve, length: SetLength,
+                      settings: BlendSettings, crossfadeMs: Double) -> TimedSet? {
+        guard length != .all else { return nil }
+        let target = Double(length.rawValue) * 60_000
+        var seen = Set<String>()
+        var pool = [String: SetTimeTrack]()
+        var input = [SetInput]()
+        for var track in tracks {
+            guard seen.insert(track.ref).inserted else { continue }
+            track.useFullAnalysis()
+            guard track.durationMs.isFinite, track.durationMs > 0, (0.5...2).contains(track.rate) else { continue }
+            pool[track.ref] = track
+            let a = track.analysis
+            input.append(.init(ref: track.ref, bpm: a?.bpm, key: a?.key, loudness: a?.loudness))
+        }
+        guard !Task.isCancelled else { return nil }
+        let ranked = SetBuilder.build(input, curve: curve)
+        var rows = [SetRow]()
+        var previous: SetTimeTrack?
+        var cursor = 0.0, total = 0.0, dry = 0.0, overlap = 0.0, skipped = 0.0
+        var nextMs: Double?
+        var fallbacks = 0
+        for row in ranked.rows {
+            guard !Task.isCancelled else { return nil }
+            guard let track = pool[row.ref] else { continue }
+            let own = track.durationMs / track.rate
+            let blend = previous.flatMap { transition($0, track, cursor: cursor, settings: settings) }
+            var fallback = 0.0
+            if blend == nil, let previous {
+                let span = Fades.overlapSpan(seconds: crossfadeMs / 1000, outgoing: previous.durationMs / 1000,
+                                             incoming: track.durationMs / 1000)
+                fallback = min(span * 1000, (previous.durationMs - cursor) / previous.rate)
+            }
+            let delta = blend?.delta ?? own - fallback
+            guard delta.isFinite, delta > 0 else { continue }
+            if total + delta > target {
+                nextMs = min(nextMs ?? .infinity, total + delta)
+                continue
+            }
+            nextMs = nil
+            let jump: Bool
+            if let a = previous?.analysis, let b = track.analysis {
+                jump = SetBuilder.isJump(bpmA: a.bpm, keyA: a.key, bpmB: b.bpm, keyB: b.key)
+            } else {
+                jump = false
+            }
+            rows.append(.init(ref: row.ref, bpm: row.bpm, key: row.key, analyzed: row.analyzed, jump: jump))
+            if previous != nil && blend == nil { fallbacks += 1 }
+            total += delta
+            dry += own
+            overlap += blend?.overlap ?? fallback
+            skipped += blend?.skipped ?? 0
+            cursor = blend?.next ?? fallback * track.rate
+            previous = track
+            if target - total < 1 { break }
+        }
+        guard !Task.isCancelled else { return nil }
+        let result = SetResult(rows: rows, jumps: rows.filter(\.jump).count, analyzed: rows.filter(\.analyzed).count)
+        return TimedSet(result: result, durationMs: total, remainingMs: target - total, overlapMs: overlap,
+                        skippedMs: skipped, dryMs: dry, nextMs: nextMs, fallbacks: fallbacks, unknown: seen.count - pool.count)
+    }
+}

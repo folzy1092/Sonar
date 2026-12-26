@@ -116,8 +116,12 @@ enum SetBuilder {
     }
 
     private static func isJump(_ a: Item, _ b: Item) -> Bool {
-        if let d = camelotDistance(a.key, b.key), d >= jumpKey { return true }
-        return bpmDiffPct(a.bpm, b.bpm) > jumpBpmPct
+        isJump(bpmA: a.bpm, keyA: a.key, bpmB: b.bpm, keyB: b.key)
+    }
+
+    static func isJump(bpmA: Double, keyA: Int?, bpmB: Double, keyB: Int?) -> Bool {
+        if let d = camelotDistance(keyA, keyB), d >= jumpKey { return true }
+        return bpmDiffPct(bpmA, bpmB) > jumpBpmPct
     }
 
     enum Ranking { case greedy, twoStep, chain }

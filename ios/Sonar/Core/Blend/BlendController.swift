@@ -176,7 +176,7 @@ struct BlendDone: Hashable, Sendable {
 final class BlendController {
     static let tickSec = 0.05
     static let prerollSec = 8.0
-    static let minLeadSec = 1.5
+    nonisolated static let minLeadSec = 1.5
     /// Стартовая оценка задержки старта `play()` → первый рост времени (дальше — замер, `startLatencySec`).
     static let playLeadSec = 0.25
     /// Deadline to abandon an unconfirmed start. Never used as evidence.
@@ -184,7 +184,7 @@ final class BlendController {
     /// Ignore one missed observation; a sustained loss must restore A before handoff.
     static let outputLossGraceSec = 0.45
     static let rateStartupGuardSec = 0.45
-    static let minTrackMs = 60_000.0
+    nonisolated static let minTrackMs = 60_000.0
     static let phaseSeekMs = 120.0
     /// После перемотки B столько секунд фазу перемоткой не трогаем: в AVPlayer перемотка асинхронная и глушит звук,
     /// время B пока стоит, ошибка растёт — без паузы каждая следующая перемотка отменяла прошлую, и звук B шёл
@@ -688,7 +688,7 @@ final class BlendController {
     }
 
     /// Старт B ещё впереди хотя бы на полторы секунды.
-    static func ahead(_ plan: TransitionPlan, _ anA: BlendAnalysis, _ anB: BlendAnalysis, posMs: Double, rateA: Double) -> Bool {
+    nonisolated static func ahead(_ plan: TransitionPlan, _ anA: BlendAnalysis, _ anB: BlendAnalysis, posMs: Double, rateA: Double) -> Bool {
         plan.outMs + BlendTimeline.startBar(plan, anB) * BlendPlanner.barMs(anA) - posMs >= minLeadSec * 1000 * rateA
     }
 
