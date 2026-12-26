@@ -10,7 +10,7 @@ const seed = data('seed')
 const target = makeFixedTempoTarget(seed, 1)!
 const row = (ref: string) => ({ ref })
 
-it('keeps recommendations only after checking their real grid and anchored tempo', async () => {
+it('starts with the first verified partial result, skipping duplicates, blocked and half-time tracks', async () => {
   const sources = new Map([
     ['half', data('half', 75)],
     ['a', data('a', 145)],
@@ -24,8 +24,8 @@ it('keeps recommendations only after checking their real grid and anchored tempo
     target, seed, items: ['seed', 'half', 'a', 'a', 'blocked', 'unstable', 'wrong-ref', 'b', 'c'].map(row),
     seen: new Set(['seed']), canUse: (item) => item.ref !== 'blocked', analysis, currentRun: () => true,
   })
-  expect(out).toEqual(['a', 'b', 'c'].map(row))
-  expect(analysis.mock.calls.map(([r]) => r)).toEqual(['half', 'a', 'unstable', 'wrong-ref', 'b', 'c'])
+  expect(out).toEqual(['a', 'unstable'].map(row))
+  expect(analysis.mock.calls.map(([r]) => r)).toEqual(['half', 'a', 'unstable'])
 })
 
 it('stops issuing probes when the selection became stale and discards results already in flight', async () => {
@@ -51,4 +51,31 @@ it('does not silently fill or try the whole catalog when no verified candidate f
   expect(analysis).toHaveBeenCalledTimes(12)
   await pickFixedTempoTracks(request)
   expect(analysis.mock.calls.at(12)).toEqual(['12'])
+})
+
+it.each([0.1, 0.9])('keeps the seed character through ten transitions at energy %s', async energy => {
+  const sample = (ref: string, bpm: number, level: number) => ({
+    ...data(ref, bpm), bars: { energy: [level], low: [level], mid: [level], onsets: [level] },
+  }) as BlendAnalysis
+  const seed = sample('start', 145, energy)
+  const target = makeFixedTempoTarget(seed, 1)!
+  let current = sample('previous', 151, energy)
+  const seen = new Set<string>()
+  for (let i = 0; i < 10; ++i) {
+    const candidates = [sample('wrong' + i, 145, 1 - energy), sample('similar' + i, 155, energy), sample('half' + i, 75, energy)]
+    const out = await pickFixedTempoTracks({ seed, target, current, items: candidates, seen,
+      analysis: async ref => candidates.find(a => a.ref === ref)!, canUse: () => true, currentRun: () => true })
+    expect(out.map(track => track.ref)).toEqual(['similar' + i])
+    current = out[0]
+  }
+})
+
+it('prefers closer percussion over recommendation order and skips mismatched analysis', async () => {
+  const first = data('first')
+  first.bars.onsets = [0.05]
+  const candidates = [first, data('second'), data('third')]
+  const out = await pickFixedTempoTracks({ seed, target, items: candidates, seen: new Set(),
+    analysis: async ref => ref === 'third' ? data('wrong') : candidates.find(a => a.ref === ref)!,
+    canUse: () => true, currentRun: () => true })
+  expect(out.map(track => track.ref)).toEqual(['second', 'first'])
 })
