@@ -10,7 +10,7 @@
 import { cutFactor } from './sections'
 import { overlapKey } from './local-key'
 import { localSync } from './pulse'
-import { bassTransfer, denseAt, reliableSpans, vocalOverlap } from './arrangement'
+import { bassTransfer, denseAt, reliableSpans, vocalOverlap, voiceContext } from './arrangement'
 import { ECHO_DRY_FADE_BARS } from './curves'
 export { ECHO_DRY_FADE_BARS } from './curves'
 import type { BlendAnalysis } from './analysis'
@@ -126,9 +126,8 @@ interface Pair {
   a: BlendAnalysis
   b: BlendAnalysis
   opts: PlanOpts
-  voicesA: ReturnType<typeof reliableSpans>
+  voice: ReturnType<typeof voiceContext>
   lastWordEnd: number
-  voicesB: ReturnType<typeof reliableSpans>
   firstWord?: number
   tempoA: number
   tempoB: number
@@ -197,9 +196,8 @@ function pairOf(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Pair {
     a,
     b,
     opts,
-    voicesA,
+    voice: voiceContext(voicesA, voicesB),
     lastWordEnd: voicesA.reduce((end,s) => s.role === 'main' ? Math.max(end, s.endMs) : end, 0),
-    voicesB,
     firstWord: voicesB.find(s => s.role === 'main')?.startMs,
     tempoA,
     tempoB,
@@ -441,8 +439,8 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
     const swap = bassTransfer(a, b, outBar, c.entry, shape.bars, p.beatRatio)
     if (swap !== undefined) result.bassSwapBar = swap
   }
-  if (auto && p.voicesA.length && p.voicesB.length) {
-    const conflict = vocalOverlap(result, p.voicesA, p.voicesB, barMs(a), barMs(b), opts.heldTempo)
+  if (auto && p.voice.a.length && p.voice.b.length) {
+    const conflict = vocalOverlap(result, p.voice, barMs(a), barMs(b), opts.heldTempo)
     parts.vocal = 1 / (1 + 2 * conflict)
   }
   const total = (Object.keys(WEIGHTS) as ScorePart[]).reduce((s, k) => s + WEIGHTS[k] * parts[k], 0)

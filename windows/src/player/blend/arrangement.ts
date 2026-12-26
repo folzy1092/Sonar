@@ -3,7 +3,7 @@ import { guidedSwap } from './groove'
 // v1 знает только целые такты. Внутри такта точку удара не угадываем.
 import type { BlendAnalysis } from './analysis'
 import { deckValue } from './automation'
-import { curvesFor, tempoAt } from './curves'
+import { curvesFor, tempoAt, type BlendCurves } from './curves'
 import type { TransitionPlan } from './planner'
 import type { VocalTiming } from './tail'
 
@@ -15,26 +15,63 @@ export function reliableSpans(cues: VocalTiming | undefined, duration: number) {
 
 type Spans = ReturnType<typeof reliableSpans>
 
+// Вокальные строки могут лежать друг на друге. Префикс максимальных окончаний
+// монотонен даже для длинной реплики с короткими бэками внутри неё.
+export function spanIndex(spans: Spans) {
+  const ends = new Float64Array(spans.length)
+  for (let i = 0; i < spans.length; i++) ends[i] = Math.max(ends[i-1] ?? 0, spans[i].endMs)
+  return (ms: number) => {
+    let lo = 0, hi = ends.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (ends[mid] <= ms) lo = mid + 1
+      else hi = mid
+    }
+    return lo
+  }
+}
+
+/** Кэш ограничен одной парой. Темп, громкость и частота дискретизации здесь постоянны. */
+export function voiceContext(a: Spans, b: Spans) {
+  return { a, b, startA:spanIndex(a), startB:spanIndex(b), curves: new Map<string, BlendCurves>() }
+}
+
 /** Длительность слышимого пересечения с весом обеих огибающих, в секундах.
  *  Такты B отсчитываем от cue. В синке обе сетки идут по общему темпу. */
-export function vocalOverlap(plan: TransitionPlan, a: Spans, b: Spans, barA: number, barB: number, held = false): number {
+export function vocalOverlap(plan: TransitionPlan, ctx: ReturnType<typeof voiceContext>,
+  barA: number, barB: number, held = false): number {
+  const { a, b } = ctx
   const join = plan.inAtBar
   const until = plan.kind === 'echo' ? join + 0.5 : plan.bars
   if (!a.length || !b.length || join >= until) return 0
   const ratio = plan.sync ? plan.beatRatio : plan.tempoB / plan.tempoA
   const startB = (bar: number) => plan.inMs + (bar - join) * ratio * barB
-  const curves = curvesFor(plan, 24000)
+  const ai = ctx.startA(plan.outMs + join * barA)
+  const bi = ctx.startB(plan.inMs)
+  if (ai >= a.length || bi >= b.length || a[ai].startMs >= plan.outMs + until * barA ||
+      b[bi].startMs >= startB(until)) return 0
+  const id = `${plan.kind}:${plan.bars}:${join}:${plan.bassSwapBar ?? ''}`
+  let curves = ctx.curves.get(id)
+  if (!curves) {
+    curves = curvesFor(plan,24000)
+    ctx.curves.set(id, curves)
+  }
   const gain = 10 ** (plan.gainDb / 20)
   let seconds = 0
   // Небольшие окна с точным пересечением границ реплик, включая короткие слова.
-  for (const left of a) {
+  let first = bi
+  for (let i = ai; i < a.length; i++) {
+    const left = a[i]
     const start = Math.max(join, (left.startMs - plan.outMs) / barA)
     if (start >= until) break
     const end = Math.min(until, (left.endMs - plan.outMs) / barA)
     if (start >= end) continue
-    for (const right of b) {
-      if (right.startMs >= startB(end)) break
-      if (right.endMs <= startB(start)) continue
+    const fromB = startB(start), toB = startB(end)
+    while (first < b.length && b[first].endMs <= fromB) first++
+    for (let j = first; j < b.length; j++) {
+      const right = b[j]
+      if (right.startMs >= toB) break
+      if (right.endMs <= fromB) continue
       const lo = Math.max(start, join + (right.startMs - plan.inMs) / (ratio * barB))
       const hi = Math.min(end, join + (right.endMs - plan.inMs) / (ratio * barB))
       const weight = (left.role === 'main' ? 1 : 0.25) * (right.role === 'main' ? 1 : 0.25)
