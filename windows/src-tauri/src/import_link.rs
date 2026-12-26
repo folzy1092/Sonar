@@ -85,21 +85,16 @@ pub fn import_create(db: State<'_, Db>, name: String, source: String, tracks: Ve
 /// Треки — в кэш, плейлист с `source_ref = source`: новый или уже перенесённый (дописать недостающее).
 /// Общий путь «Перенести в Sonar» фантомного плейлиста и импорта по ссылке.
 pub fn save_import(store: &mut Store, source: &str, name: &str, tracks: &[Track]) -> anyhow::Result<String> {
-  store.upsert_tracks(tracks)?;
-  let refs = unique_refs(tracks);
-  match store.playlist_by_source(source)? {
-    Some(id) => {
-      let old = store.playlist(&id)?.and_then(|p| p.tracks).unwrap_or_default();
-      let have: std::collections::HashSet<&str> = old.iter().map(|t| t.track.ref_.as_str()).collect();
-      let new: Vec<String> = refs.into_iter().filter(|r| !have.contains(r.as_str())).collect();
-      // Пустая вставка тоже меняет updated_at и ревизию синхронизации.
-      if !new.is_empty() {
-        store.add_to_playlist(&id, &new, false)?;
-      }
-      Ok(id)
-    }
-    None => store.create_playlist(name, &refs, Some(source)),
+  let mut refs = unique_refs(tracks);
+  let existing = store.playlist_by_source(source)?;
+  if let Some(id) = &existing {
+    let old = store.playlist(id)?.and_then(|p| p.tracks).unwrap_or_default();
+    let have: std::collections::HashSet<&str> = old.iter().map(|t| t.track.ref_.as_str()).collect();
+    refs.retain(|r| !have.contains(r.as_str()));
+  } else {
+    anyhow::ensure!(!refs.is_empty(), "Переносить нечего: ни один трек не нашёлся");
   }
+  store.write_source_playlist(existing, name, &refs, source, tracks)
 }
 
 /// ref по порядку без повторов: две строки источника могут найти один и тот же трек.
