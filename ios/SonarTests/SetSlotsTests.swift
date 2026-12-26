@@ -83,4 +83,45 @@ final class SetSlotsTests: XCTestCase {
         XCTAssertEqual(after.unknown, 0)
         XCTAssertFalse(SetSlots.fits(before: order, after: after.result.rows.compactMap(\.slot), pins: [0]))
     }
+
+    func testDraftIgnoresOldResponseAndRestoresPositionsOnShorterTarget() throws {
+        var draft = SetDraft()
+        let tracks = input.map { SetTimeTrack(ref: $0.ref, durationMs: 180_000, analysis: nil, rate: 1) }
+        func build(_ job: SetDraft.Forecast) throws -> TimedSet {
+            try XCTUnwrap(SetBuilderTime.build(tracks, curve: job.curve, length: job.length, settings: .defaults,
+                                               crossfadeMs: 6000, order: job.order, preserveOccurrences: true))
+        }
+        XCTAssertNil(draft.select(nil, curve: .wave, length: .all))
+        XCTAssertNil(draft.select(input, curve: .wave, length: .all))
+        let previous = try XCTUnwrap(draft.result)
+        for slot in [0, 4, 8, 12] { draft.toggle(slot) }
+        let obsolete = try XCTUnwrap(draft.select(input, curve: .fall, length: .twenty))
+        let rejected = try XCTUnwrap(draft.select(input, curve: .rise, length: .twenty))
+        XCTAssertNil(draft.result)
+        XCTAssertFalse(draft.canRebuild)
+        draft.toggle(8)
+        XCTAssertEqual(draft.pins, [0, 4, 8, 12])
+        XCTAssertEqual(draft.visible, previous)
+        draft.accept(try build(obsolete), for: obsolete)
+        XCTAssertTrue(draft.calculating)
+        draft.accept(try build(rejected), for: rejected)
+        XCTAssertEqual(draft.result, previous)
+        XCTAssertEqual(draft.length, .all)
+        XCTAssertEqual(draft.curve, .wave)
+        XCTAssertTrue(draft.pinsDoNotFit)
+        draft.toggle(8)
+        draft.toggle(12)
+        XCTAssertFalse(draft.pinsDoNotFit)
+        let accepted = try XCTUnwrap(draft.select(input, curve: .wave, length: .twenty, rebuild: true))
+        draft.accept(try build(accepted), for: accepted)
+        let positions = try XCTUnwrap(draft.result).rows.compactMap(\.slot)
+        XCTAssertEqual(positions.count, 6)
+        XCTAssertTrue(SetSlots.fits(before: slots, after: positions, pins: draft.pins))
+        draft.toggle(12)
+        XCTAssertEqual(draft.pins, [0, 4])
+        XCTAssertNil(draft.select(input, curve: .rise, length: .all))
+        let restored = try XCTUnwrap(draft.result).rows.compactMap(\.slot)
+        XCTAssertEqual(restored.sorted(), slots)
+        XCTAssertTrue(SetSlots.fits(before: slots, after: restored, pins: draft.pins))
+    }
 }
