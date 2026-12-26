@@ -161,10 +161,13 @@ final class PlaylistStore {
     private(set) var albums: [SavedAlbum] = []
     private(set) var artists: [FollowedArtist] = []
 
+    private var imports: [String: ImportReceipt] = [:]
+
     private struct Snapshot: Codable {
         var playlists: [SonarPlaylist]
         var albums: [SavedAlbum]?
         var artists: [FollowedArtist]?
+        var imports: [String: ImportReceipt]?
     }
 
     @ObservationIgnored private let file: URL
@@ -179,6 +182,7 @@ final class PlaylistStore {
             playlists = snapshot.playlists
             albums = snapshot.albums ?? []
             artists = snapshot.artists ?? []
+            imports = snapshot.imports ?? [:]
         } else if FileManager.default.fileExists(atPath: self.file.path) {
             // файл есть, а прочитать не вышло: пустые списки — не правда, синк не должен слать из них удаления
             degraded = true
@@ -229,20 +233,65 @@ final class PlaylistStore {
     /// Новый плейлист; пустое название — nil. Возвращает id.
     @discardableResult
     func create(name: String, tracks: [Track] = [], sourceRef: String? = nil,
-                preserveOccurrences: Bool = false, canCommit: @MainActor () -> Bool = { true }) -> String? {
+                preserveOccurrences: Bool = false, importRun: UUID? = nil, canCommit: @MainActor () -> Bool = { true }) -> String? {
         guard let clean = PlaylistMath.cleanName(name) else { return nil }
         // Sonar Deep: без подписки при включённых пределах (и в тесте Free) — до 5 своих; имеющиеся не трогаем
         guard SonarDeep.roomForPlaylist(count: playlists.count) else { return nil }
         let stamp = now()
         let id = "pl_" + String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16)).lowercased()
         let list = preserveOccurrences ? tracks : PlaylistMath.add(tracks, to: [], atStart: false).list
+        let playlist = SonarPlaylist(id: id, name: clean, tracks: list, hidden: false, sourceRef: sourceRef,
+                                     createdAt: stamp, updatedAt: stamp)
+        if let importRun {
+            guard !degraded, let sourceRef, let owner = ImportReceipt.currentOwner else { return nil }
+            var receipts = imports
+            receipts[id] = ImportReceipt(run: importRun, owner: owner, source: sourceRef, playlist: playlist)
+            return commitImport([playlist] + playlists, receipts, canCommit: canCommit) ? id : nil
+        }
         // Последняя проверка владельца импорта непосредственно перед изменением списка.
         // Вставка, атомарная запись и уведомление синка синхронны на главном акторе.
         guard canCommit() else { return nil }
-        playlists.insert(SonarPlaylist(id: id, name: clean, tracks: list, hidden: false, sourceRef: sourceRef,
-                                       createdAt: stamp, updatedAt: stamp), at: 0)
+        playlists.insert(playlist, at: 0)
         save()
         return id
+    }
+
+    func importUndo(_ id: String) -> ImportUndo? {
+        guard !degraded, let receipt = imports[id], receipt.owner == ImportReceipt.currentOwner,
+              let list = playlist(id), list.owner == nil, !list.isCollab,
+              list.createdAt == receipt.created, list.sourceRef == receipt.source else { return nil }
+        return ImportUndo(receipt: receipt, playlist: list)
+    }
+
+    /// После подтверждения сверяем и сам запуск, и версию показанного списка.
+    func undoImport(_ plan: ImportUndo) -> Bool {
+        let id = plan.playlist.id
+        guard importUndo(id) == plan, let index = playlists.firstIndex(where: { $0.id == id }) else { return false }
+        var next = playlists
+        var receipts = imports
+        receipts[id] = nil
+        let delete = plan.deletePlaylist
+        if delete {
+            next.remove(at: index)
+        } else {
+            next[index].tracks = plan.retained
+            next[index].removedSlots = nil
+            next[index].updatedAt = now()
+            next[index].sourceRef = nil
+        }
+        guard commitImport(next, receipts, canCommit: { self.importUndo(id) == plan }) else { return false }
+        if delete { ListShareLive.shared.forget(id) } else { ListShareLive.shared.edited(id) }
+        return true
+    }
+
+    private func commitImport(_ next: [SonarPlaylist], _ receipts: [String: ImportReceipt],
+                              canCommit: @MainActor () -> Bool) -> Bool {
+        let snapshot = Snapshot(playlists: next, albums: albums, artists: artists, imports: receipts)
+        guard !degraded, canCommit(), write(snapshot) else { return false }
+        imports = receipts
+        playlists = next
+        onChange?()
+        return true
     }
 
     func rename(_ id: String, to name: String) {
@@ -256,6 +305,7 @@ final class PlaylistStore {
 
     func delete(_ id: String) {
         guard playlists.contains(where: { $0.id == id }) else { return }
+        imports[id] = nil
         playlists.removeAll { $0.id == id }
         save()
         ListShareLive.shared.forget(id)
@@ -333,7 +383,8 @@ final class PlaylistStore {
     private func edit(_ id: String, live: Bool = true, removing: [Int]? = nil, order: [Int]? = nil,
                       _ change: (inout SonarPlaylist) -> Void) {
         guard let index = playlists.firstIndex(where: { $0.id == id }) else { return }
-        let before = playlists[index].tracks
+        let original = playlists[index]
+        let before = original.tracks
         let previous = playlists[index].removedSlots
         change(&playlists[index])
         if before != playlists[index].tracks, playlists[index].removedSlots == previous {
@@ -345,6 +396,7 @@ final class PlaylistStore {
                 playlists[index].removedSlots = nil
             }
         }
+        imports[id]?.observe(original, playlists[index])
         playlists[index].updatedAt = now()
         save()
         if live { ListShareLive.shared.edited(id) }
@@ -394,11 +446,20 @@ final class PlaylistStore {
             CrashLog.warn("плейлисты: файл collections.json не разобран, запись пропущена, синк плейлистов отключён")
             return
         }
-        let snapshot = Snapshot(playlists: playlists, albums: albums, artists: artists)
-        guard let data = try? JSONEncoder().encode(snapshot) else { return }
-        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? data.write(to: file, options: .atomic)
-        onChange?()
+        let snapshot = Snapshot(playlists: playlists, albums: albums, artists: artists, imports: imports)
+        if write(snapshot) { onChange?() }
+    }
+
+    private func write(_ snapshot: Snapshot) -> Bool {
+        do {
+            let data = try JSONEncoder().encode(snapshot)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: file, options: .atomic)
+            return true
+        } catch {
+            CrashLog.warn("Не удалось записать плейлисты")
+            return false
+        }
     }
 
     // MARK: - Синк (`Core/Sync/PlaylistSync.swift`)
@@ -410,10 +471,17 @@ final class PlaylistStore {
     /// сверху), убрать `remove`. Одна запись файла на всю пачку — 400 треков с ПК не пишутся 400 раз.
     func applySynced(upsert: [SonarPlaylist], remove: Set<String> = []) {
         guard !upsert.isEmpty || !remove.isEmpty else { return }
+        for id in remove { imports[id] = nil }
         var list = playlists.filter { !remove.contains($0.id) }
         for var playlist in upsert {
             playlist.removedSlots = nil
             if let index = list.firstIndex(where: { $0.id == playlist.id }) {
+                if playlist.isCollab || playlist.owner != nil || playlist.sourceRef != list[index].sourceRef ||
+                    playlist.createdAt != list[index].createdAt {
+                    imports[playlist.id] = nil
+                } else {
+                    imports[playlist.id]?.observe(list[index], playlist)
+                }
                 list[index] = playlist
             } else {
                 let at = list.firstIndex { $0.createdAt < playlist.createdAt } ?? list.count

@@ -277,7 +277,7 @@ final class ImportModel {
         let tracks = Array(all.prefix(SonarDeep.importCap(all.count, sub, quotas: SonarDeep.myQuotasOn)))
         let typed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = typed.isEmpty ? head.title : typed
-        let id = store.create(name: title.isEmpty ? t("Плейлист") : title, tracks: tracks, sourceRef: head.source) {
+        let id = store.create(name: title.isEmpty ? t("Плейлист") : title, tracks: tracks, sourceRef: head.source, importRun: runID) {
             epoch == accountEpoch && scope == sourceScope && scope.isCurrent()
         }
         guard epoch == accountEpoch, scope == sourceScope, scope.isCurrent() else { return nil }
@@ -331,6 +331,7 @@ struct ImportScreen: View {
     @State private var name = ""
     @State private var sourceOffset = 0
     @State private var missingOffset = 0
+    @State private var undo: ImportUndo?
     @State private var exporting = false
     @State private var document: ImportCSV?
     @FocusState private var inputFocused: Bool
@@ -377,6 +378,9 @@ struct ImportScreen: View {
         .onChange(of: model.link) { _, _ in
             sourceOffset = 0
             missingOffset = 0
+        }
+        .confirmImportUndo($undo) { plan in
+            if model.savedID == plan.playlist.id, model.runID == plan.receipt.run { anotherLink() }
         }
         .fileExporter(isPresented: $exporting, document: document, contentType: .commaSeparatedText,
                       defaultFilename: "sonar-import") { result in
@@ -592,8 +596,11 @@ struct ImportScreen: View {
                 .frame(height: 48)
                 .background(Theme.raised.opacity(0.92), in: Capsule())
                 .accessibilityLabel(t("Название"))
-            if model.savedID != nil {
+            if let id = model.savedID {
                 AccentCapsuleButton(icon: .check, title: t("Открыть плейлист")) { openSaved() }
+                if let plan = PlaylistStore.shared.importUndo(id), plan.receipt.run == model.runID {
+                    SecondaryButton(title: t("Отменить импорт")) { undo = plan }
+                }
             } else {
                 AccentCapsuleButton(icon: .transfer, title: t("Создать плейлист")) { save() }
                     .disabled(model.running || summary.matched == 0)
@@ -606,7 +613,9 @@ struct ImportScreen: View {
     private func save() {
         guard model.create(name: name) != nil else {
             // отказ Sonar Deep (предел плейлистов) уже показан тостом `DeepAccess.notice`
-            if DeepAccess.shared.notice == nil { router.say(t("Переносить нечего: ни один трек не нашёлся")) }
+            if DeepAccess.shared.notice == nil {
+                router.say(summary.matched == 0 ? t("Переносить нечего: ни один трек не нашёлся") : t("Не удалось сохранить плейлист"))
+            }
             return
         }
         let title = name.trimmingCharacters(in: .whitespaces).isEmpty ? (model.state.head?.title ?? "") : name
@@ -918,5 +927,54 @@ private struct ImportVersionChoice: View {
         }
         .buttonStyle(PressableStyle())
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private struct ConfirmImportUndo: ViewModifier {
+    @Binding var plan: ImportUndo?
+    let applied: @MainActor (ImportUndo) -> Void
+    @Environment(Router.self) private var router
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: ImportModel.shared.accountEpoch) { _, _ in plan = nil }
+            .alert(t("Отменить импорт?"), isPresented: Binding(
+                get: { plan != nil }, set: { if !$0 { plan = nil } }
+            ), presenting: plan) { request in
+                Button(t("Отмена"), role: .cancel) {}
+                Button(t("Отменить импорт"), role: .destructive) {
+                    if PlaylistStore.shared.undoImport(request) {
+                        applied(request)
+                        router.say(request.conflicts.isEmpty ? t("Импорт отменён")
+                                   : t("Проверь изменённые песни. Мы оставили их в плейлисте."))
+                    } else {
+                        router.say(t("Не удалось отменить импорт"))
+                    }
+                }
+            } message: { request in
+                Text(verbatim: message(request))
+            }
+    }
+
+    private func message(_ request: ImportUndo) -> String {
+        var lines = [request.playlist.name]
+        if request.deletePlaylist {
+            lines.append(t("Треки останутся в Любимых и сервисах — удалится только список"))
+        } else {
+            lines.append(t("Из плейлиста исчезнут только песни из этого импорта."))
+            let conflicts = request.conflicts
+            if !conflicts.isEmpty {
+                lines.append(t("В плейлисте есть ручные правки"))
+                lines += conflicts.prefix(3).map { "«\($0.title)»" }
+                if conflicts.count > 3 { lines.append(t("и ещё {count}", ["count": String(conflicts.count - 3)])) }
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+extension View {
+    func confirmImportUndo(_ plan: Binding<ImportUndo?>, applied: @escaping @MainActor (ImportUndo) -> Void) -> some View {
+        modifier(ConfirmImportUndo(plan: plan, applied: applied))
     }
 }

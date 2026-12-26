@@ -62,6 +62,7 @@ struct LibraryView: View {
     @State private var showImport = false
     /// «Перенести по ссылке» — экран переноса со вставленной ссылкой (`ImportScreen`).
     @State private var importRequest: ImportRequest?
+    @State private var undoImport: ImportUndo?
     /// Долгое нажатие на свой плейлист → «Переименовать» (COMMUNITY Э10: копию переименовывают как любой свой).
     @State private var renameTarget: SonarPlaylist?
     @State private var nameDraft = ""
@@ -131,6 +132,7 @@ struct LibraryView: View {
                 if let id = renameTarget?.id { store.rename(id, to: nameDraft) }
             }
         }
+        .confirmImportUndo($undoImport) { _ in }
         .newPlaylistAlert(isPresented: $creating) { id in
             router.push(.sonarPlaylist(id: id), on: .library, chrome: chrome)
         }
@@ -336,6 +338,9 @@ struct LibraryView: View {
                 nameDraft = playlist.name
                 renameTarget = playlist
             }
+        }
+        if let plan = store.importUndo(playlist.id) {
+            Button(t("Отменить импорт"), role: .destructive) { undoImport = plan }
         }
         if !playlist.tracks.isEmpty {
             Button(t("Сделать копию")) {
