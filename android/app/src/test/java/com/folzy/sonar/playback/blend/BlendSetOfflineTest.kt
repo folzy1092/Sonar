@@ -5,6 +5,9 @@ import com.folzy.sonar.core.blend.BlendFixtures
 import com.folzy.sonar.core.blend.BlendSettings
 import com.folzy.sonar.core.blend.SetEnergy
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.playback.LocalAudio
+import com.folzy.sonar.playback.LocalSources
+import com.folzy.sonar.playback.localFirst
 import java.io.File
 import java.nio.file.Files
 import kotlin.test.assertEquals
@@ -25,7 +28,8 @@ class BlendSetOfflineTest {
     private val maps = mutableMapOf<String, BlendAnalysis>()
     private val offline = BlendSetOffline(files::get, { cards }, maps::get)
     private val access = FakeAccess()
-    private val store = BlendSetStore(access) { error("changed live settings") }
+    private var allowPlay = false
+    private val store = BlendSetStore(access) { require(allowPlay) { "changed live settings" } }
     private fun track(n: Int, seconds: Int = 180) = Track("sc:$n", "T$n", "Artist", durationMs = seconds * 1000)
     private fun local(n: Int, seconds: Int = 180, size: Int = 5, analyzed: Boolean = false): Track {
         val track = track(n, seconds)
@@ -124,6 +128,37 @@ class BlendSetOfflineTest {
         store.ownerChanged(requireNotNull(stale.session), 5)
         assertEquals(SetSwap.STALE, replace(1, option, stale))
         assertFalse(store.save { error("stale save") })
+    }
+
+    @Test fun explicitAliasReplacementOpensTheCheckedFileAndPrefersDownloadOverWave() = runBlocking {
+        val original = track(3)
+        val alias = original.copy(ref = "ym:77")
+        val second = local(2, size = 10)
+        val file = File(directory, "ym-77.mp3").apply { writeBytes(ByteArray(25)) }
+        val wave = File(directory, "wave-77.mp3").apply { writeBytes(ByteArray(80)) }
+        files[alias.ref] = file
+        cards.add(alias)
+        val sources = object : LocalSources {
+            override fun downloaded(ref: String) = files[ref]?.let { LocalAudio(it, "download") }
+            override fun waveCached(ref: String) = if (ref == alias.ref) LocalAudio(wave, "wave") else null
+        }
+        open(listOf(original, second))
+        val before = check()
+        assertEquals(listOf(0), before.missing)
+        assertEquals(10L, before.bytes)
+        assertEquals(alias, assertNotNull(before.alternative).track)
+        assertEquals(SetSwap.APPLIED, replace(0, before.alternative))
+        assertEquals(35L, check().bytes)
+        val player = object : BlendSetPlayer {
+            var queue = emptyList<Track>()
+            override fun play(list: List<Track>, at: Int, context: String) { queue = list }
+        }
+        allowPlay = true
+        store.play(player)
+        assertEquals(listOf(alias, second), player.queue)
+        val resolve = localFirst({ _, _, _, _ -> error("network") }, sources, isOffline = { true })
+        val loaded = player.queue.map { resolve(it, false, false, false).url }
+        assertEquals(listOf(file, files.getValue(second.ref)).map { it.toURI().toString() }, loaded)
     }
 
     @Test fun timedSwapRecalculatesOnlyTheShownOrderAndKeepsPins() = runBlocking {
