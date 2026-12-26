@@ -383,6 +383,16 @@ class Player {
     this.initRest()
   }
 
+  private updateDuration(a: HTMLAudioElement) {
+    // Пока ждём новый поток, длительность прежнего не должна ограничивать перемотку.
+    if (this.speedDeck !== a) return
+    if (Number.isFinite(a.duration) && a.duration > 0) this.durationMs = a.duration * 1000
+    // Длительность может уточниться уже после подготовки B.
+    if (streamExtent(this.current?.duration_ms ?? 0, a.duration * 1000, this.explicitPreview) !== 'full') {
+      this.blend.abort()
+    }
+  }
+
   /** События дека — только от активного: затухающий после кроссфейда не трогает плеер. */
   private listen(a: HTMLAudioElement) {
     const own =
@@ -415,15 +425,7 @@ class Player {
     addEventListener('loadedmetadata', () => {
       if (this.loadProgress !== null && this.loadProgress >= 0) this.stage(0.7)
     })
-    addEventListener('durationchange', () => {
-      // Пока ждём новый поток, длительность прежнего не должна ограничивать перемотку.
-      if (this.speedDeck !== a) return
-      if (Number.isFinite(a.duration) && a.duration > 0) this.durationMs = a.duration * 1000
-      // Длительность может уточниться уже после подготовки B.
-      if (streamExtent(this.current?.duration_ms ?? 0, a.duration * 1000, this.explicitPreview) !== 'full') {
-        this.blend.abort()
-      }
-    })
+    addEventListener('durationchange', () => this.updateDuration(a))
     // The logical queue entry changes before the reused native element is mounted to its new source.
     // An event from A must not latch A's position into B's monotonic clock, even for equal refs.
     // HLS may already be attached while currentTime is still 0 before metadata; preserve place().
@@ -1279,6 +1281,8 @@ class Player {
     this.applySpeed()
     if (a === this.audio) {
       this.rateSource = { el: a, ref }
+      // MSE может сообщить длительность ещё внутри mountStream, пока источник не принят.
+      if (a.readyState > 0 && Number.isFinite(a.duration) && a.duration > 0) this.updateDuration(a)
       // A new source owns the timeline now. Invalidate the previous source's monotonic floor;
       // keep the current intent (including an explicit seek during loading).
       this.place(intent.startMs)

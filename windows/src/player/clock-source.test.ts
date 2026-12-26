@@ -1,6 +1,12 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import type { Track } from '../lib/api'
+import { mountFile } from './mse/mse-stream'
+import type { StreamUrl, Track } from '../lib/api'
 import { player } from './player.svelte'
+
+vi.mock('./mse/mse-stream', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./mse/mse-stream')>(),
+  mountFile: vi.fn(),
+}))
 
 const track = (ref: string): Track => ({ ref, title: ref, artist: '', artists: [], album: null, duration_ms: 92_000,
   cover_url: null, url: null, explicit: false, available: true })
@@ -92,4 +98,31 @@ it.each(['sc:old', 'sc:new'])('поздняя длительность стар�
   media.duration = 94
   media.dispatchEvent(new Event('durationchange'))
   expect(player.durationMs).toBe(94_000)
+})
+
+it.each([[1, 94_000], [0, 92_000]])('при подключении MSE учитывает только готовые метаданные (readyState %i)', async (readyState, expected) => {
+  vi.stubGlobal('HTMLMediaElement', { HAVE_NOTHING: 0 })
+  const media = Object.assign(new EventTarget(), { readyState, duration: 0, currentTime: 0, playbackRate: 1 })
+  const audio = media as unknown as HTMLAudioElement
+  player['audio'] = audio
+  player['listen'](audio)
+  player.tracks = [track('sc:mounted')]
+  player.order = [0]
+  player.pos = 0
+  player.durationMs = 92_000
+  const intent = { autoplay: false, startMs: 4000, issued: false, done: Promise.resolve(), finish() {} }
+  player['pendingLoad'] = intent
+  vi.mocked(mountFile).mockImplementationOnce(async () => {
+    media.duration = 94
+    media.dispatchEvent(new Event('durationchange'))
+    expect(player.durationMs).toBe(92_000)
+  })
+  try {
+    await player['attach']({ kind: 'file', url: 'fixture', quality: 'mp3' } as StreamUrl,
+      'sc:mounted', player['loadToken'], intent)
+    expect(player.durationMs).toBe(expected)
+    expect(player.positionMs).toBe(4000)
+  } finally {
+    player['pendingLoad'] = null
+  }
 })
