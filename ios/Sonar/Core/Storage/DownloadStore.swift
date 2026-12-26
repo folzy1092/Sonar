@@ -245,8 +245,8 @@ final class DownloadStore {
         failed.contains(ref)
     }
 
-    /// Снимок для оценки поездки. Проверка файлов идёт вне главного потока.
-    struct TravelFiles: Sendable {
+    /// Снимок для поездки и переноса с ПК. Проверка файлов идёт вне главного потока.
+    struct FileSnapshot: Sendable {
         let directory: URL
         let entries: [String: Entry]
         let queued: Set<String>
@@ -257,8 +257,8 @@ final class DownloadStore {
         }
     }
 
-    var travelFiles: TravelFiles {
-        TravelFiles(directory: directory, entries: entries, queued: Set(progress.keys))
+    var fileSnapshot: FileSnapshot {
+        FileSnapshot(directory: directory, entries: entries, queued: Set(progress.keys))
     }
 
     /// Файл скачанного трека, если он на месте.
@@ -422,7 +422,7 @@ final class DownloadStore {
     /// файл просто убираем (два писателя в один файл не пускаем).
     func adopt(_ track: Track, part: URL, mime: String, quality: String) async throws {
         let ref = track.ref
-        guard entries[ref] == nil, progress[ref] == nil else {
+        guard localURL(ref) == nil, progress[ref] == nil else {
             try? FileManager.default.removeItem(at: part)
             return
         }

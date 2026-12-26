@@ -99,6 +99,11 @@ final class PCFileTransfer {
             total = todo.count
             for file in todo {
                 guard !isOffline() else { throw RemoteSyncError.refused("offline") }
+                try Task.checkCancellation()
+                guard !store.isQueued(file.ref), store.localURL(file.ref) == nil else {
+                    total -= 1
+                    continue
+                }
                 do {
                     try await fetch(file, from: source)
                     done += 1
@@ -123,11 +128,14 @@ final class PCFileTransfer {
             guard let next = page.next, next > from else { break }
             from = next
         }
-        var seen = Set<String>()
-        return all.filter {
-            (0...Self.maxFileBytes).contains($0.size) && seen.insert($0.ref).inserted
-                && !store.isDownloaded($0.ref) && !store.isQueued($0.ref)
-        }
+        let files = store.fileSnapshot
+        let limit = Self.maxFileBytes
+        return await Task.detached(priority: .utility) { [all] in
+            var seen = files.queued
+            return all.filter {
+                (0...limit).contains($0.size) && seen.insert($0.ref).inserted && !files.hasAudio($0.ref)
+            }
+        }.value
     }
 
     /// Один файл: дописываем `.part` с его размера и кладём в «Скачанное».

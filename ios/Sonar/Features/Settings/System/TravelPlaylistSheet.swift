@@ -111,7 +111,7 @@ struct TravelPlaylistSheet: View {
         preview = nil
         guard request.owner.isCurrent() else { dismiss(); return }
         guard request.mix != nil || !selected.isEmpty else { return }
-        let files = DownloadStore.shared.travelFiles
+        let files = DownloadStore.shared.fileSnapshot
         let scan = Task.detached(priority: .utility) {
             let cache = LyricsCache()
             let pinned = LyricsCache(directory: files.directory.appendingPathComponent("lyrics", isDirectory: true))
@@ -132,7 +132,7 @@ struct TravelPlaylistSheet: View {
         checking = Task {
             defer { checking = nil }
             let downloads = DownloadStore.shared
-            let files = downloads.travelFiles
+            let files = downloads.fileSnapshot
             let pending = await Task.detached(priority: .utility) {
                 plan.confirmed(source: current.source, quality: current.quality, files: files)
             }.value

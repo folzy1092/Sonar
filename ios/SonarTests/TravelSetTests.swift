@@ -46,7 +46,7 @@ final class TravelSetTests: XCTestCase {
         try Data([1]).write(to: cover)
         let saved = track("ym:saved")
         try Data([1]).write(to: dir.appendingPathComponent("saved.mp3"))
-        let files = DownloadStore.TravelFiles(directory: dir, entries: [
+        let files = DownloadStore.FileSnapshot(directory: dir, entries: [
             saved.ref: .init(track: saved, file: "saved.mp3", quality: "MP3", bytes: 1)
         ], queued: ["yt:queued"])
         func list(_ id: String, _ tracks: [Track]) -> SonarPlaylist {
@@ -75,7 +75,7 @@ final class TravelSetTests: XCTestCase {
         // Между расчётом и подтверждением один файл пропал, другой трек уже поставили в очередь.
         try Data().write(to: cover)
         try FileManager.default.removeItem(at: dir.appendingPathComponent("saved.mp3"))
-        let changed = DownloadStore.TravelFiles(directory: dir, entries: files.entries, queued: ["yt:queued", a.ref])
+        let changed = DownloadStore.FileSnapshot(directory: dir, entries: files.entries, queued: ["yt:queued", a.ref])
         XCTAssertEqual(plan.confirmed(source: source, quality: "high", files: changed), [b, c])
         let next = try TravelPlan.estimate(source: source, files: changed, quality: "high") { _ in false }
         XCTAssertEqual(next.batch.tracks, [b, saved, c])
@@ -85,7 +85,7 @@ final class TravelSetTests: XCTestCase {
     func testEmptySelectionDoesNotInspectLyricsOrInsertMix() throws {
         let dir = tempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let files = DownloadStore.TravelFiles(directory: dir, entries: [:], queued: [])
+        let files = DownloadStore.FileSnapshot(directory: dir, entries: [:], queued: [])
         let list = SonarPlaylist(id: "x", name: "", tracks: [track("ym:x")], hidden: false, createdAt: 0, updatedAt: 0)
         let plan = try TravelPlan.estimate(source: .select([list], ids: []), files: files, quality: "medium") { _ in
             XCTFail("Ничего не выбрано")
