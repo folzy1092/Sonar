@@ -56,6 +56,17 @@ final class SearchMatchTests: XCTestCase {
         }
     }
 
+    func testProviderDuplicateRefKeepsExactNameThenStableOrder() {
+        let rows = [row("1", "Океан (Live)"), row("2", "Зима"), row("3", "Снег", "Океан"),
+                    row("4", "Север"), row("1", "Океан")]
+        let artists = rows.map { Artist(ref: $0.ref, name: $0.title) }
+        let albums = rows.map { makeAlbum($0.ref, $0.artist, title: $0.title) }
+        let results = SearchMatch("Океан").ordered(.init(tracks: rows, artists: artists, albums: albums))
+        XCTAssertEqual(results.tracks.map(\.title), ["Океан", "Снег", "Зима", "Север"])
+        XCTAssertEqual(results.artists.map(\.name), ["Океан", "Зима", "Снег", "Север"])
+        XCTAssertEqual(results.albums.map(\.title), ["Океан", "Снег", "Зима", "Север"])
+    }
+
     func testSingleLetterAndPunctuation() {
         let rows = [row("1", "Ёж"), row("2", "Фонарь", "ё"), row("3", "…Е!"), row("4", "🕯е"), row("5", "Это", "Тьма")]
         XCTAssertEqual(OfflineSearch.match(rows, query: "е").map(\.ref), ["sc:3", "sc:4", "sc:2", "sc:1"])

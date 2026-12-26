@@ -128,16 +128,19 @@ struct SearchMatch: Sendable {
         return Self.noMatch
     }
 
-    /// На равных местах сохраняем порядок провайдера, в том числе для остальных результатов.
-    private func ordered<T>(_ list: [T], rank: (T) -> Int) -> [T] {
-        list.map { ($0, rank($0)) }.sorted { $0.1 < $1.1 }.map(\.0)
+    /// На равных местах сохраняем порядок провайдера. Из версий одного ref оставляем лучшую
+    /// после оценки, чтобы у каждой строки выдачи был собственный идентификатор.
+    private func ordered<T>(_ list: [T], ref: KeyPath<T, String>, rank: (T) -> Int) -> [T] {
+        var seen = Set<String>()
+        return list.map { ($0, rank($0)) }.sorted { $0.1 < $1.1 }.map(\.0)
+            .filter { seen.insert($0[keyPath: ref]).inserted }
     }
 
     func ordered(_ found: SearchResults) -> SearchResults {
-        SearchResults(tracks: ordered(found.tracks, rank: rank),
-                      artists: ordered(found.artists) { rank([$0.name]) },
-                      albums: ordered(found.albums) { rank([$0.title, $0.artist]) },
-                      playlists: ordered(found.playlists) { rank([$0.title, $0.owner]) })
+        SearchResults(tracks: ordered(found.tracks, ref: \.ref, rank: rank),
+                      artists: ordered(found.artists, ref: \.ref) { rank([$0.name]) },
+                      albums: ordered(found.albums, ref: \.ref) { rank([$0.title, $0.artist]) },
+                      playlists: ordered(found.playlists, ref: \.ref) { rank([$0.title, $0.owner]) })
     }
 }
 
