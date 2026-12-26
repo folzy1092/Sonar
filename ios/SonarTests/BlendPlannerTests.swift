@@ -235,6 +235,17 @@ enum BlendArrangementChecks {
         voice.vocalsB = .init(confidence: 0.9, spans: [.init(startMs: 100, endMs: 2600, role: .main)])
         let vocalPlans = BlendPlanner.plan(left, right, opts: voice)
         check("сохранено первое слово B", !vocalPlans.isEmpty && vocalPlans.allSatisfy { $0.inMs <= 100 })
+        var pickup = right
+        pickup.firstBeatMs = 370
+        pickup.downbeat = 1
+        var early = voice
+        for cut in [0.0, 8.0] {
+            early.cutSec = cut
+            let plans = BlendPlanner.plan(left, pickup, opts: early)
+            check("слово раньше первой сильной доли", !plans.isEmpty && plans.allSatisfy {
+                $0.inMs == 0 && !$0.sync && $0.kind == .filter && $0.inAtBar == $0.bars - 1
+            })
+        }
         check("штраф за наложение голосов", vocalPlans.contains { ($0.parts[.vocal] ?? 1) < 1 })
         if let candidate = vocalPlans.first(where: { ($0.parts[.vocal] ?? 1) < 1 }) {
             voice.heldTempo = true

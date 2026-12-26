@@ -348,6 +348,20 @@ describe('Автоматическое сведение по общей шкал
     expect(late.length).toBeGreaterThan(0)
     expect(late.every(p => p.inMs <= 100)).toBe(true)
     expect(plans.some(p => p.parts.vocal < 1)).toBe(true)
+    const pickup = { ...b, firstBeatMs: 370, downbeat: 1 as const }
+    for (const cutSec of [0, 8]) {
+      const early = plan(a, pickup, { ...settings, cutSec })
+      expect(early.length).toBeGreaterThan(0)
+      expect(early.every(x => x.inMs === 0 && !x.sync && x.kind === 'filter' && x.inAtBar === x.bars - 1)).toBe(true)
+    }
+    const padded = { ...pickup, firstBeatMs: 5370, startMs: 5000 }
+    const afterSilence = plan(a, padded, { ...settings, vocalsB: { confidence: .9, spans: [
+      { startMs: 5160, endMs: 7450, role: 'main' as const },
+    ] } })
+    expect(afterSilence[0].inMs).toBe(4910)
+    const manual = { ...settings, type:'filter' as const, cutSec:8 }
+    expect(plan(a, pickup, manual)).toEqual(plan(a, pickup, {...manual, vocalsB:undefined}))
+
     expect(plan(a, b, { ...settings, vocalsB: { ...vocalsB, confidence: 0.2 } }))
       .toEqual(plan(a, b, { ...settings, vocalsB: undefined }))
   })

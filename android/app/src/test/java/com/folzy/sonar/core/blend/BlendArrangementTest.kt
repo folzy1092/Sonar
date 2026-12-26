@@ -64,6 +64,13 @@ class BlendArrangementTest {
         val late = BlendPlanner.plan(a, b, options.copy(timing = BlendTiming.CutLimit))
         assertTrue(late.isNotEmpty() && late.all { it.inMs <= 100 })
         assertTrue(plans.any { it.parts.getValue(ScorePart.VOCAL) < 1 })
+        val pickup = b.copy(firstBeatMs = 370.0, downbeat = 1)
+        for (cut in listOf(0.0, 8.0)) {
+            val early = BlendPlanner.plan(a, pickup, options.copy(cutSec = cut))
+            assertTrue(early.isNotEmpty() && early.all {
+                it.inMs == 0.0 && !it.sync && it.kind == BlendKind.FILTER && it.inAtBar == it.bars - 1
+            })
+        }
         assertEquals(
             BlendPlanner.plan(a, b, options.copy(vocalsB = null)),
             BlendPlanner.plan(a, b, options.copy(vocalsB = vocalsB.copy(confidence = 0.2))),

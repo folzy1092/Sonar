@@ -129,6 +129,7 @@ interface Pair {
   voice: ReturnType<typeof voiceContext>
   lastWordEnd: number
   firstWord?: number
+  vocalPickup: boolean
   tempoA: number
   tempoB: number
   beatRatio: number
@@ -191,6 +192,7 @@ function pairOf(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Pair {
   // в синке B играет со скоростью, при которой его доли совпадают с долями A
   const syncRateB = (tempoA * beatRatio) / b.bpm
   const keyOpts = (rateB: number, allowShift: boolean) => ({ driftA, driftB: drift(opts.linkedB, rateB), allowShift })
+  const firstWord = voicesB.find(s => s.role === 'main')?.startMs
   const silent = a.loudness <= SILENT_LUFS || b.loudness <= SILENT_LUFS
   return {
     a,
@@ -198,7 +200,9 @@ function pairOf(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Pair {
     opts,
     voice: voiceContext(voicesA, voicesB),
     lastWordEnd: voicesA.reduce((end,s) => s.role === 'main' ? Math.max(end, s.endMs) : end, 0),
-    firstWord: voicesB.find(s => s.role === 'main')?.startMs,
+    firstWord,
+    // Затакт раньше первой сильной доли. Оставляем до слова минимум 250 мс, если они есть, без привязки к ритму.
+    vocalPickup: opts.type === 'auto' && firstWord !== undefined && firstWord < barTime(b, 0),
     tempoA,
     tempoB,
     beatRatio,
@@ -338,7 +342,8 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
   // где A замолкает на самом деле: у «Эха» сухой A ещё гаснет полтакта после «раз»
   const silentMs = barTime(a, c.anchor) + (c.kind === 'echo' ? ECHO_DRY_FADE_BARS * barMs(a) : 0)
   if (silentMs > a.durationMs - END_SAFE_MS) return null
-  const syncOk = p.syncOk && localSync(a.bars, b.bars, outBar, c.entry, shape.bars, p.beatRatio)
+  if (p.vocalPickup && c.kind !== 'filter') return null
+  const syncOk = !p.vocalPickup && p.syncOk && localSync(a.bars, b.bars, outBar, c.entry, shape.bars, p.beatRatio)
   if (!syncOk && opts.type === 'auto' && (c.kind === 'bass' || c.kind === 'drop')) return null
   const sync = c.kind !== 'echo' && syncOk
   const nA = a.bars.energy.length
@@ -348,10 +353,10 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
   const midA = mean(a.bars.mid, outBar, c.anchor)
   const midB = mean(b.bars.mid, c.entry, c.entry + overlapB)
   const endAMs = barTime(a, c.anchor)
-  const inMs = barTime(b, c.entry)
+  const inMs = p.vocalPickup ? Math.max(0, Math.min(b.startMs, (p.firstWord ?? 0) - 250)) : barTime(b, c.entry)
   const auto = opts.type === 'auto' && opts.timing?.mode === 'auto'
   if (opts.type === 'auto' && p.firstWord !== undefined && inMs > p.firstWord) return null
-  const tight = auto && !sync && denseAt(a, c.anchor - 2) && denseAt(b, c.entry)
+  const tight = p.vocalPickup || (auto && !sync && denseAt(a, c.anchor - 2) && denseAt(b, c.entry))
   if (tight && c.kind === 'filter') shape.inAtBar = shape.bars - 1
   const together = shape.bars - shape.inAtBar
   // Время B в файле. При синхронизации обе деки движутся по общим долям.
@@ -474,7 +479,7 @@ export function plan(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Transi
   const anchorCutMs = wanted === undefined ? cutMs
     : Math.max(cutMs, a.endMs - wanted + Math.max(...kinds.map((k) => shapeOf(k, p.base).bars)) * barMs(a))
   const anchors = anchorsOf(a, anchorCutMs)
-  const entries = entriesOf(b, cutMs)
+  const entries = p.vocalPickup ? [0] : entriesOf(b, cutMs)
   const adaptive = opts.type === 'auto' && opts.timing?.mode === 'auto' && a.version >= 2 && b.version >= 2
   type Ranked = { plan: TransitionPlan; rank?: TimingRank }
   const byRank = (x: Ranked, y: Ranked) => {

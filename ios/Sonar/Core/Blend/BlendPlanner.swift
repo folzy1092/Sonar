@@ -184,7 +184,7 @@ enum BlendPlanner {
             anchorCutMs = max(cutMs, a.endMs - wanted + Double(longest) * barMs(a))
         }
         let anchors = anchorsOf(a, cutMs: anchorCutMs)
-        let entries = entriesOf(b, cutMs: cutMs)
+        let entries = p.vocalPickup ? [0] : entriesOf(b, cutMs: cutMs)
         let adaptive = opts.type == .auto && opts.timing == .auto && a.version >= 2 && b.version >= 2
         var indices = [PlanID: Int]()
         var choices = [Ranked]()
@@ -359,6 +359,7 @@ struct BlendPair {
     let lastWordEnd: Double
     let voiceB: BlendPlanner.SpanIndex
     let firstWord: Double?
+    let vocalPickup: Bool
     let tempoA: Double
     let tempoB: Double
     let beatRatio: Double
@@ -380,7 +381,10 @@ struct BlendPair {
         voiceA = .init(BlendPlanner.reliableSpans(opts.vocalsA, duration: a.durationMs))
         lastWordEnd = voiceA.spans.reduce(0) { end, span in span.role == .main ? max(end, span.endMs) : end }
         voiceB = .init(BlendPlanner.reliableSpans(opts.vocalsB, duration: b.durationMs))
-        firstWord = voiceB.spans.first { $0.role == .main }?.startMs
+        let first = voiceB.spans.first { $0.role == .main }?.startMs
+        firstWord = first
+        // Затакт раньше первой сильной доли. Оставляем до слова минимум 250 мс, если они есть, без привязки к ритму.
+        vocalPickup = opts.type == .auto && (first.map { $0 < BlendPlanner.barTime(b, 0) } ?? false)
         tempoA = a.bpm * opts.rateA
         tempoB = b.bpm * opts.rateB
         beatRatio = BlendPlanner.beatRatioOf(tempoB / tempoA)

@@ -123,7 +123,8 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
     // где A замолкает на самом деле: у «Эха» сухой A ещё гаснет полтакта после «раз»
     val silentMs = barTime(a, anchor) + (if (kind == BlendKind.ECHO) ECHO_DRY_FADE_BARS * barMs(a) else 0.0)
     if (silentMs > a.durationMs - END_SAFE_MS) return null
-    val syncOk = p.syncOk && BlendPulse.localSync(a.bars, b.bars, outBar, entry, shape.bars, p.beatRatio)
+    if (p.vocalPickup && kind != BlendKind.FILTER) return null
+    val syncOk = !p.vocalPickup && p.syncOk && BlendPulse.localSync(a.bars, b.bars, outBar, entry, shape.bars, p.beatRatio)
     if (!syncOk && p.opts.type == BlendType.AUTO && (kind == BlendKind.BASS || kind == BlendKind.DROP)) return null
     val sync = kind != BlendKind.ECHO && syncOk
     val nA = a.bars.energy.size
@@ -133,11 +134,11 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
     val midA = mean(a.bars.mid, outBar, anchor)
     val midB = mean(b.bars.mid, entry, entry + overlapB)
     val endAMs = barTime(a, anchor)
-    val inMs = barTime(b, entry)
+    val inMs = if (p.vocalPickup) max(0.0, min(b.startMs, (p.firstWord ?: 0.0) - 250.0)) else barTime(b, entry)
     val auto = p.opts.type == BlendType.AUTO && p.opts.timing == BlendTiming.Auto
     // При позднем возврате к CutLimit первое слово всё ещё нельзя срезать.
     if (p.opts.type == BlendType.AUTO && p.firstWord != null && inMs > p.firstWord) return null
-    val tight = auto && !sync && BlendArrangement.denseAt(a, anchor - 2) && BlendArrangement.denseAt(b, entry)
+    val tight = p.vocalPickup || (auto && !sync && BlendArrangement.denseAt(a, anchor - 2) && BlendArrangement.denseAt(b, entry))
     if (tight && kind == BlendKind.FILTER) shape = shape.copy(inAtBar = shape.bars - 1)
     val together = shape.bars - shape.inAtBar
     val ratio = if (sync) p.beatRatio else p.tempoB / p.tempoA

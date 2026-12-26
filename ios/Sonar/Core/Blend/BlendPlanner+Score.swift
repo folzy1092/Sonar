@@ -125,7 +125,8 @@ extension BlendPlanner {
         // где A замолкает на самом деле: у «Эха» сухой A ещё гаснет полтакта после «раз»
         let silentMs = barTime(a, anchor) + (kind == .echo ? echoDryFadeBars * barMs(a) : 0)
         if silentMs > a.durationMs - endSafeMs { return nil }
-        let syncOk = p.syncOk && BlendPulse.localSync(a.bars, b.bars, out: outBar, entry: entry,
+        if p.vocalPickup && kind != .filter { return nil }
+        let syncOk = !p.vocalPickup && p.syncOk && BlendPulse.localSync(a.bars, b.bars, out: outBar, entry: entry,
                                                      bars: shape.bars, ratio: p.beatRatio)
         if !syncOk, p.opts.type == .auto, kind == .bass || kind == .drop { return nil }
         let sync = kind != .echo && syncOk
@@ -136,10 +137,10 @@ extension BlendPlanner {
         let midA = mean(a.bars.mid, outBar, anchor)
         let midB = mean(b.bars.mid, entry, entry + overlapB)
         let endAMs = barTime(a, anchor)
-        let inMs = barTime(b, entry)
+        let inMs = p.vocalPickup ? max(0, min(b.startMs, (p.firstWord ?? 0) - 250)) : barTime(b, entry)
         let automatic = p.opts.type == .auto && p.opts.timing == .auto
         if p.opts.type == .auto, let first = p.firstWord, inMs > first { return nil }
-        let tight = automatic && !sync && denseAt(a, anchor - 2) && denseAt(b, entry)
+        let tight = p.vocalPickup || (automatic && !sync && denseAt(a, anchor - 2) && denseAt(b, entry))
         if tight && kind == .filter { shape.inAtBar = shape.bars - 1 }
         // Для плотного фильтра B звучит лишь с последнего такта. Проверяем только слышимое наложение.
         let keyBarsA = shape.bars - shape.inAtBar
