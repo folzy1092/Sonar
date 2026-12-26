@@ -28,6 +28,13 @@ internal object SettingsFileV2 {
         "audio.blend_length" to 10, "audio.blend_cut" to 16, "audio.blend_start_before" to 16, "audio.blend_tempo" to 8,
     )
 
+    // JsonPrimitive.double допускает и записи, которых в JSON нет (например, +2).
+    private val number = Regex("""-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?""")
+    private fun JsonPrimitive.checkedNumber(): JsonPrimitive {
+        require(!isString && number.matches(content))
+        return this
+    }
+
     private fun native(key: String, el: JsonElement): Any {
         if (key == EqualizerUserPresets.KEY) {
             val seen = mutableSetOf<String>()
@@ -37,12 +44,13 @@ internal object SettingsFileV2 {
                 require(pair.size == 2 && pair[0].jsonPrimitive.isString)
                 val name = pair[0].jsonPrimitive.content
                 require(name.length in 1..EqualizerUserPresets.MAX_NAME && name == name.trim() && seen.add(name))
-                require(name.none { it.isISOControl() || it in "/\\:@[]{}" })
+                require(name.none { it.isISOControl() || it in "/\\:@" })
+                name.encodeToByteArray(throwOnInvalidSequence = true)
                 EqMath.Preset(name, EqMath.parse(native("audio.eq", pair[1]) as String))
             })
         }
         if (key == "audio.eq") {
-            val values = el.jsonArray.map { require(!it.jsonPrimitive.isString); it.jsonPrimitive.double }
+            val values = el.jsonArray.map { it.jsonPrimitive.checkedNumber().double }
             require(values.size == 12 && values.all { it in -12.0..12.0 } && EqMath.normalize(values) == values)
             return EqMath.encode(values)
         }
@@ -53,13 +61,13 @@ internal object SettingsFileV2 {
         }
         require(!v.isString && v !== JsonNull)
         if (key in ranges) {
-            val n = v.int
+            val n = v.checkedNumber().int
             require(n in ranges.getValue(key) && (key != "audio.blend_length" || n in listOf(6, 10, 16)))
             return n
         }
-        if (key == "player.pitch") return v.double.also { require(it in -12.0..12.0) }
+        if (key == "player.pitch") return v.checkedNumber().double.also { require(it in -12.0..12.0) }
         require(defaults[key] is Boolean)
-        return v.boolean
+        return v.content.toBooleanStrict()
     }
 
     fun parseValues(values: Map<String, String>): Map<String, Any> = values.mapValues { (key, raw) ->
@@ -98,13 +106,20 @@ internal object SettingsFileV2 {
 
     fun decode(raw: String): Map<String, Any>? = runCatching {
         require(raw.length <= LIMIT && raw.toByteArray().size <= LIMIT)
-        // Каталог не содержит строк со скобками. Ограничиваем вложенность до разбора.
+        // Ограничиваем вложенность до разбора. Скобки в названии пресета — часть строки.
         var depth = 0
-        for (c in raw) when (c) {
-            '{', '}' -> error("object")
-            '[' -> require(++depth <= 6)
-            ']' -> require(--depth >= 0)
+        var quoted = false
+        var escaped = false
+        for (c in raw) when {
+            escaped -> escaped = false
+            quoted && c == '\\' -> escaped = true
+            c == '"' -> quoted = !quoted
+            quoted -> require(c >= ' ')
+            c == '{' || c == '}' -> error("object")
+            c == '[' -> require(++depth <= 6)
+            c == ']' -> require(--depth >= 0)
         }
+        require(!quoted && depth == 0)
         val a = Json.parseToJsonElement(raw).jsonArray
         require(a.size == 4 && a[0] == JsonPrimitive("sonarprefs") && a[1] == JsonPrimitive(2) &&
             a[2] == JsonPrimitive("android") && a[3].jsonArray.isNotEmpty())

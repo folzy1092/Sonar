@@ -103,9 +103,27 @@ class SettingsProfileTest {
         assertTrue(disk.isEmpty())
     }
 
+    @Test fun punctuationInPresetNamesSurvivesFileAndCancelledPreview() {
+        val presets = com.folzy.sonar.features.player.EqualizerUserPresets.encode(
+            listOf("Вечер, ]", "Бас \"[, }\"").map { com.folzy.sonar.playback.fx.EqMath.Preset(it, List(12) { 2.0 }) })
+        val data = mapOf("audio.eq_presets" to presets, "player.surface_opacity" to 37)
+        val raw = SettingsFileV2.encode(data)
+        val file = requireNotNull(SettingsProfile.readFile(raw.byteInputStream()))
+        assertEquals(data, SettingsFileV2.parseValues(file))
+        for (bad in listOf("file:///name", "user@site", "\\uD800", "\\u0000", "x".repeat(25))) {
+            assertNull(SettingsProfile.readFile(raw.replace("Вечер, ]", bad).byteInputStream()))
+        }
+        assertNull(SettingsFileV2.decode("[".repeat(1000) + raw + "]".repeat(1000)))
+        assertTrue(SettingsProfileInbox.offer(SettingsProfileInbox.begin(), file))
+        val shown = requireNotNull(SettingsProfileInbox.preview.value)
+        assertTrue(SettingsProfileInbox.take(shown))
+        assertFalse(SettingsProfileInbox.take(shown) { fail("Отменённый профиль применён") })
+    }
+
     @Test fun invalidV2RejectsAllFields() {
         val prefix = """["sonarprefs",2,"android",[["player.surface_opacity",35],"""
         for (entry in listOf("""["account","x"]""", """["player.surface_opacity",65]""",
+            """["player.pitch",+2]""", """["player.pitch",01]""", """["audio.eq_enabled",TRUE]""",
             """["audio.eq",[1]]""", """["audio.eq_enabled","true"]""", """["player.pitch",13]""",
             """["player.surface_material",{}]""", """["audio.eq_enabled",1]""")) {
             assertNull(SettingsProfile.readFile((prefix + entry + "]]").byteInputStream()))
