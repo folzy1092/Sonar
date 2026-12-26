@@ -32,6 +32,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -124,16 +125,25 @@ fun StatsScreen(
         period = next
         prefs.edit().putString(StatsLogic.PERIOD_KEY, StatsLogic.raw(next)).apply()
     }
+    val owner by SonarApp.account.ownerGeneration.collectAsState()
+    var calendar by remember(owner) { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    if (calendar) {
+        key(owner) { ListeningCalendar(env, owner) { calendar = false } }
+        return
+    }
     val log = SonarApp.playLog
     val revision by log.revision.collectAsState()
-    val load by produceState<StatsLoad?>(null, period, revision) {
-        value = withContext(Dispatchers.Default) {
-            val rows = log.rows
-            StatsLoad(StatsEngine.compute(rows, log.tracks, period, System.currentTimeMillis()), rows.isNotEmpty())
+    val load by key(owner) {
+        produceState<StatsLoad?>(null, period, revision) {
+            value = withContext(Dispatchers.Default) {
+                val (rows, tracks) = log.snapshot()
+                if (owner != SonarApp.account.ownerGeneration.value) null
+                else StatsLoad(StatsEngine.compute(rows, tracks, period, System.currentTimeMillis()), rows.isNotEmpty())
+            }
         }
     }
     val playing by currentRef.collectAsState(initial = null)
-    val listState = rememberLazyListState()
     PageScrollEffects(listState, env)
 
     LazyColumn(
@@ -143,6 +153,7 @@ fun StatsScreen(
         verticalArrangement = Arrangement.spacedBy(Sp.s3),
     ) {
         item(key = "period") { PeriodSegments(period, ::choose, Modifier.padding(horizontal = Theme.gutter)) }
+        item(key = "history") { CalendarEntry { calendar = true } }
         val current = load
         when {
             current == null -> item(key = "skeleton") {
