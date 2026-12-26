@@ -2,10 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Track } from '../lib/api'
 
 const dependencies = vi.hoisted(() => ({
-  player: { context: 'favorites', fixedTempoActive: false, tracks: [] as Track[], order: [0], autoRefs: new Set<string>(), addToQueue: vi.fn() },
+  account: { sessionGeneration: 0 },
+  player: { context: 'favorites', entryIds: [1], repeat: 'off', fixedTempoActive: false, tracks: [] as Track[], order: [0], autoRefs: new Set<string>(), addToQueue: vi.fn() },
   offline: { on: false, pool: vi.fn() },
   api: { similarTracks: vi.fn() },
 }))
+vi.mock('../lib/account.svelte', () => ({ account: dependencies.account }))
 vi.mock('./player.svelte', () => ({ player: dependencies.player }))
 vi.mock('./my-wave.svelte', () => ({ wave: { isDisliked: () => false }, WAVE_CONTEXT: 'wave' }))
 vi.mock('../lib/api', () => ({ api: dependencies.api }))
@@ -105,6 +107,8 @@ describe('autoplaySeeds', () => {
 describe('граница обычного автоплея и режима темпа', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    dependencies.api.similarTracks.mockReset()
+    dependencies.offline.pool.mockReset()
     dependencies.player.context = 'favorites'
     dependencies.player.fixedTempoActive = false
     dependencies.player.tracks = [tr('sc:seed')]
@@ -147,6 +151,30 @@ describe('граница обычного автоплея и режима те�
     dependencies.player.fixedTempoActive = true
     finish([tr('sc:unverified')])
     await run
+    expect(dependencies.player.addToQueue).not.toHaveBeenCalled()
+  })
+
+  it.each([false,true])('новая сессия с тем же ref получает только свой подбор, офлайн=%s', async offline => {
+    dependencies.offline.on = offline
+    const source = offline ? dependencies.offline.pool : dependencies.api.similarTracks
+    let finish!: (tracks: Track[]) => void
+    source.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const first = autoplay['fill']()
+    dependencies.account.sessionGeneration += 2
+    source.mockResolvedValueOnce([tr('sc:new')])
+    await autoplay['fill']()
+    finish([tr('sc:old')])
+    await first
+    expect(dependencies.player.addToQueue.mock.calls).toEqual([[[tr('sc:new')], false, true]])
+  })
+
+  it('замена очереди с тем же последним ref отменяет старый ответ', async () => {
+    let finish!: (tracks: Track[]) => void
+    dependencies.api.similarTracks.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const pending = autoplay['fill']()
+    dependencies.player.entryIds = [2]
+    finish([tr('sc:old')])
+    await pending
     expect(dependencies.player.addToQueue).not.toHaveBeenCalled()
   })
 })

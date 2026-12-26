@@ -8,6 +8,7 @@
 // В офлайне похожих не ищем: дописываются случайные треки из скачанного и локального (`docs/OFFLINE.md`).
 import { untrack } from 'svelte'
 import { api, type Track } from '../lib/api'
+import { account } from '../lib/account.svelte'
 import { settings } from '../lib/settings.svelte'
 import { player } from './player.svelte'
 import { WAVE_CONTEXT, wave } from './my-wave.svelte'
@@ -125,12 +126,26 @@ class Autoplay {
   /** Очередь, на которой похожих не нашлось, — не долбить сервис, пока она не изменится. */
   private dead = ''
   private started = false
+  private pending: { key: string } | null = null
+
+  private key() {
+    const last = player.order.at(-1)
+    return JSON.stringify([account.sessionGeneration, offline.on, player.context, player.order.length,
+      last === undefined ? null : player.entryIds[last], last === undefined ? null : player.tracks[last]?.ref])
+  }
+
+  private eligible() {
+    return this.on && !player.fixedTempoActive && player.context !== WAVE_CONTEXT &&
+      player.context !== RECAP_CONTEXT && !isPartyContext(player.context) && !isRoomContext(player.context) &&
+      player.repeat !== 'one'
+  }
 
   get on() {
     return settings.get('general.similar_autoplay')
   }
 
   set(on: boolean) {
+    if (!on) this.clearPending()
     settings.set('general.similar_autoplay', on)
   }
 
@@ -142,11 +157,12 @@ class Autoplay {
         // повтор очереди не мешает: при включённом тумблере после очереди идут похожие, а не круг
         // заново (жалоба владельца 2026-11-16); не трогаем только повтор одного трека
         // в сете следующий подбирает сам сет (blend/party.svelte.ts), в комнате очередь общая и её ведёт сервер
-        if (!this.on || player.fixedTempoActive || player.context === WAVE_CONTEXT ||
-            player.context === RECAP_CONTEXT || isPartyContext(player.context) || isRoomContext(player.context)) return
-        if (player.repeat === 'one' || !player.current) return
-        const left = player.order.length - 1 - player.pos
-        if (left < LEFT) untrack(() => void this.fill())
+        if (!this.eligible() || !player.current || player.order.length - 1 - player.pos >= LEFT) {
+          this.clearPending()
+          return
+        }
+        const key = this.key()
+        untrack(() => void this.fill(key))
       })
       // выключили — ещё не игравшие похожие уходят из «Далее»
       $effect(() => {
@@ -155,45 +171,44 @@ class Autoplay {
     })
   }
 
-  private async fill() {
-    if (this.loading || player.fixedTempoActive) return
-    const queue = player.order.map((i) => player.tracks[i]).filter(Boolean)
-    const key = `${offline.on}|${player.context}|${queue.length}|${queue.at(-1)?.ref}`
-    if (key === this.dead) return
-    if (offline.on) return this.fillOffline(key)
-    const seeds = autoplaySeeds(queue, player.autoRefs)
-    if (!seeds.length) return
-    this.loading = true
-    try {
-      const lists = await Promise.all(seeds.map((s) => api.similarTracks(s.ref, PER_SEED).catch(() => [] as Track[])))
-      // пока грузилось, включили другую очередь или выключили тумблер
-      const now = player.order.map((i) => player.tracks[i])
-      if (!this.on || now.at(-1)?.ref !== queue.at(-1)?.ref || player.fixedTempoActive ||
-          player.context === WAVE_CONTEXT || player.context === RECAP_CONTEXT) return
-      const next = freshSimilar(lists, player.tracks, (r) => wave.isDisliked(r), BATCH, (t) => artistTaste.isNever(t))
-      if (next.length) await player.addToQueue(next, false, true)
-      else this.dead = key
-    } finally {
-      this.loading = false
-    }
+  private clearPending() {
+    this.pending = null
+    this.loading = false
+    this.dead = ''
   }
 
-  /** Офлайн: продолжение из того, что есть на диске. */
-  private async fillOffline(key: string) {
+  private async fill(key = this.key()) {
+    if (!this.eligible() || key === this.dead || key === this.pending?.key) return
+    const request = { key }
+    this.pending = request
     this.loading = true
+    const current = () => this.pending === request && this.eligible() && this.key() === key
     try {
-      const pool = await offline.pool()
-      if (!this.on || !offline.on || player.fixedTempoActive) return
-      const next = autoplayFromPool(
-        pool.filter((t) => !artistTaste.isNever(t)),
-        new Set(player.tracks.map((t) => t.ref)),
-        (r) => wave.isDisliked(r),
-        BATCH,
-      )
+      let next: Track[]
+      if (offline.on) {
+        const pool = await offline.pool()
+        if (!current()) return
+        next = autoplayFromPool(
+          pool.filter((t) => !artistTaste.isNever(t)),
+          new Set(player.tracks.map((t) => t.ref)),
+          (r) => wave.isDisliked(r),
+          BATCH,
+        )
+      } else {
+        const queue = player.order.map((i) => player.tracks[i]).filter(Boolean)
+        const seeds = autoplaySeeds(queue, player.autoRefs)
+        if (!seeds.length) return
+        const lists = await Promise.all(seeds.map((s) => api.similarTracks(s.ref, PER_SEED).catch(() => [] as Track[])))
+        if (!current()) return
+        next = freshSimilar(lists, player.tracks, (r) => wave.isDisliked(r), BATCH, (t) => artistTaste.isNever(t))
+      }
       if (next.length) await player.addToQueue(next, false, true)
       else this.dead = key
     } finally {
-      this.loading = false
+      if (this.pending === request) {
+        this.loading = false
+        this.pending = null
+      }
     }
   }
 }
