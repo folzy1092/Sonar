@@ -72,6 +72,14 @@
   $effect(() => { void router.key; scroller?.scrollTo({top:0}) })
   window.audit = {
     read, play, trackMenu,
+    // Для проверки больших библиотек. Виртуальные ответы без IPC и реальной сети.
+    useLibrary(tracks, metrics) {
+      offline.on = true
+      offline.refs = new Set(tracks.map(t => t.ref))
+      api.localTracks = async () => { metrics.local++; return [] }
+      api.offlineTracks = async () => { metrics.pool++; return tracks }
+    },
+    setQuery(q) { search.query = q },
     get queue() { return player.order.slice(1).map(i => player.tracks[i].ref) },
     release: () => held.splice(0).forEach(f => f()),
     account: () => accountScopeChanged(true),
