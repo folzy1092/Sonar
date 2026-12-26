@@ -1126,3 +1126,50 @@ it('Q07 намерение фиксируется до запроса входа
   live({ type: 'room.state', room: room({ rev: 2 }) })
   expect(h.follow.mock.calls.map(([, intent]) => intent)).toEqual([5, 5])
 })
+
+it('Q04–06 изменения ждут сервера, отзыв немедленно убирает предложения и возможность добавить трек', async () => {
+  const guest = room({ host: 'mira', leader: 'mira',
+    members: [{ ...room().members[0], queue_editor: true },
+      { username: 'mira', display_name: null, avatar_url: null, queue_editor: false }],
+    queue: room().queue.map((item, i) => ({ ...item, entry_id: 'q' + i })) })
+  await roomLive.accept('r1')
+  live({ type: 'room.state', room: guest })
+  const vote = { type: 'queue.vote', entry_id: 'q1', on: true } as const
+  roomLive.op(vote)
+  expect(sent().at(-1)).toEqual({ type: 'room.op', room: 'r1', op: vote, client_rev: 1 })
+  expect(roomLive.room?.rev).toBe(1)
+  const voted = { ...guest, members: [{ ...guest.members[0], vote_entry: 'q1' }, guest.members[1]], rev: 2 }
+  live({ type: 'room.state', room: voted })
+  const ready = { type: 'queue.ready', entry_id: 'q1', ready: false } as const
+  roomLive.op(ready)
+  expect(sent().at(-1)).toEqual({ type: 'room.op', room: 'r1', op: ready, client_rev: 2 })
+  expect(roomLive.room?.rev).toBe(2)
+  const suggested = { type: 'room.suggested', room: 'r1', by: 'mira', ref: 'sc:9' }
+  live(suggested)
+  expect(roomLive.suggestions).toHaveLength(1)
+  const revoked = { ...voted, members: [{ ...voted.members[0], queue_editor: false }, guest.members[1]], rev: 3 }
+  live({ type: 'room.state', room: revoked })
+  expect(roomLive.suggestions).toHaveLength(0)
+  live(suggested)
+  live({ type: 'room.state', room: guest })
+  expect(roomLive.suggestions).toHaveLength(0)
+  roomLive.op({ type: 'queue.add', ref: 'sc:9' })
+  expect(sent().filter(message => message.type === 'room.op')).toHaveLength(2)
+})
+
+it('Q06 пропущенный отзыв восстанавливается из ответа forbidden и текущего снимка', async () => {
+  const start = room({ host: 'mira', leader: 'mira',
+    members: [{ ...room().members[0], queue_editor: true },
+      { username: 'mira', display_name: null, avatar_url: null, queue_editor: false }] })
+  await roomLive.accept('r1')
+  live({ type: 'room.state', room: start })
+  const add = () => roomLive.op({ type: 'queue.add', ref: 'sc:99' })
+  add()
+  expect(roomLive.room?.queue).toHaveLength(3)
+  live({ type: 'room.error', code: 'forbidden', room: 'r1' })
+  const members = start.members.map(m => ({ ...m, queue_editor: false }))
+  live({ type: 'room.state', room: { ...start, members, rev: 2 } })
+  expect(roomLive.room?.queue).toHaveLength(2)
+  add()
+  expect(sent().filter(s => s.type === 'room.op')).toHaveLength(1)
+})

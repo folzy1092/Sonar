@@ -35,7 +35,7 @@ export { shareableTrack } from './room-seed'
 import { router } from '../../app/router.svelte'
 import type { PlayerCommand } from '../../player/player.svelte'
 import { roomContext } from './room-context'
-import { anchorPosition, applyOp, roomSpeed, validSpeed, type Room, type RoomOp } from './room-core'
+import { anchorPosition, applyOp, canEditQueue, roomSpeed, validSpeed, type Room, type RoomOp } from './room-core'
 import { CLOCK_SAMPLES, clockOffset, serverTime, type ClockEstimate, type ClockSample } from './room-sync'
 import { RoomPlayback } from './room-playback.svelte'
 
@@ -128,7 +128,10 @@ const isRoom = (v: unknown): v is Room => {
   if (!v || typeof v !== 'object') return false
   const r = v as Room
   return typeof r.id === 'string' && typeof r.closed === 'boolean' && Number.isSafeInteger(r.rev) &&
-    Array.isArray(r.members) && r.members.every(m => typeof m?.username === 'string' && m.username.length > 0) &&
+    Array.isArray(r.members) && r.members.every(m => typeof m?.username === 'string' && m.username.length > 0 &&
+      (m.queue_editor === undefined || typeof m.queue_editor === 'boolean') &&
+      (m.next_ready == null || typeof m.next_ready === 'boolean') &&
+      (m.vote_entry == null || typeof m.vote_entry === 'string')) &&
     (r.closed || r.members.some(m => m.username === r.host)) &&
     Array.isArray(r.queue) && (r.speed === undefined || validSpeed(r.speed))
 }
@@ -436,6 +439,7 @@ class RoomLive {
   /** Показать комнату (снимок сервера или предсказание), подтянуть карточки треков, плеер — под комнату. */
   private adopt(room: Room) {
     this.room = room
+    if (this.suggestions.length && !canEditQueue(room, this.me)) this.suggestions = []
     this.invited = this.invited.filter((name) => !room.members.some((m) => m.username === name))
     void this.fillTracks(room.queue.map((q) => q.ref))
     this.follow(room)
@@ -484,6 +488,7 @@ class RoomLive {
 
   private onSuggested(ev: Record<string, unknown>) {
     if (ev.room !== this.roomId || typeof ev.by !== 'string' || typeof ev.ref !== 'string') return
+    if (!this.room || !canEditQueue(this.room, this.me)) return
     const known = this.suggestions.some((s) => s.by === ev.by && s.ref === ev.ref)
     if (known) return
     this.suggestions = [...this.suggestions, { by: ev.by, ref: ev.ref }].slice(-SUGGESTIONS_MAX)
@@ -815,8 +820,9 @@ class RoomLive {
       return
     }
     if (op.type === 'suggest') return void this.suggest(op.ref)
-    const role = op.type === 'leader.set' || op.type === 'dj.set'
-    if ((role || op.type === 'queue.clear' || op.type === 'speed.set') && (this.pending.length || cur.rev !== this.confirmed?.rev)) {
+    const awaitServer = op.type === 'leader.set' || op.type === 'dj.set' || op.type === 'queue.editor.set' ||
+      op.type === 'queue.vote' || op.type === 'queue.ready'
+    if ((awaitServer || op.type === 'queue.clear' || op.type === 'speed.set') && (this.pending.length || cur.rev !== this.confirmed?.rev)) {
       return void toast.show(roomErrorText('stale'))
     }
     const res = applyOp(cur, this.me, op, this.now(), Number.MAX_SAFE_INTEGER)
@@ -824,9 +830,8 @@ class RoomLive {
       if (res.error !== 'noop') toast.show(roomErrorText(res.error))
       return
     }
-    // Смена полномочий влияет на действия других участников и таймер следующего трека.
-    // До подтверждения сервера показываем только действующие роли.
-    if (role) {
+    // Роли, голоса и готовность показываем только после подтверждения сервера.
+    if (awaitServer) {
       const current = this.currentRoom()
       void liveSend({ type: 'room.op', room: id, op, client_rev: cur.rev }).catch(e => {
         if (current() && this.confirmed?.rev === cur.rev) toast.show(failText(e))

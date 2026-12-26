@@ -7,6 +7,10 @@ export interface RoomMember {
   username: string
   display_name: string | null
   avatar_url: string | null
+  /** Прежний сервер не присылает поля совместного выбора. */
+  queue_editor?: boolean
+  vote_entry?: string | null
+  next_ready?: boolean | null
 }
 
 export interface RoomItem {
@@ -57,6 +61,9 @@ export type RoomOp =
   | { type: 'jump'; index: number }
   | { type: 'queue.add'; ref: string }
   | { type: 'queue.clear' }
+  | { type: 'queue.editor.set'; username: string; on: boolean }
+  | { type: 'queue.vote'; entry_id: string; on: boolean }
+  | { type: 'queue.ready'; entry_id: string; ready: boolean | null }
   | { type: 'queue.remove'; index: number }
   | { type: 'queue.move'; from: number; to: number }
   | { type: 'leader.set'; username: string }
@@ -98,9 +105,14 @@ export function canControl(room: Room, username: string): boolean {
   return isMember(room, username) && (room.host === username || room.leader === username)
 }
 
-/** Меняет очередь: хост, лидер и диджеи. */
+export function supportsRoomChoices(room: Room): boolean {
+  return room.members.length > 0 && room.members.every(m => typeof m.queue_editor === 'boolean')
+}
+
+/** Гостю можно выдать правку очереди без общей скорости и пульта. */
 export function canEditQueue(room: Room, username: string): boolean {
-  return isMember(room, username) && (room.host === username || room.leader === username || room.djs.includes(username))
+  return room.members.some(m => m.username === username &&
+    (m.queue_editor === true || room.host === username || room.leader === username || room.djs.includes(username)))
 }
 
 /** Только хост назначает ведущего и диджеев. */
@@ -136,6 +148,11 @@ export function can(room: Room, username: string, op: RoomOp['type']): boolean {
     case 'queue.remove':
     case 'queue.move':
       return canEditQueue(room, username)
+    case 'queue.vote':
+    case 'queue.ready':
+      return supportsRoomChoices(room)
+    case 'queue.editor.set':
+      return supportsRoomChoices(room) && canManageRoles(room, username)
     case 'leader.set':
     case 'dj.set':
       return canManageRoles(room, username)
@@ -175,7 +192,7 @@ export function applyOp(room: Room, by: string, op: RoomOp, serverNow: number, m
     if (op.member.username !== by) return fail('forbidden')
     if (isMember(room, by)) return fail('noop')
     if (room.members.length >= maxMembers) return fail('full')
-    return done(room, { members: [...room.members, op.member] })
+    return done(room, { members: [...room.members, freshMember(op.member)] })
   }
   if (!isMember(room, by)) return fail('not_member')
   if (!can(room, by, op.type)) return fail('forbidden')
@@ -228,6 +245,28 @@ export function applyOp(room: Room, by: string, op: RoomOp, serverNow: number, m
       queue.splice(op.to, 0, item)
       return done(room, { queue, pos: movedPos(room.pos, op.from, op.to) })
     }
+    case 'queue.editor.set':
+    case 'queue.vote':
+    case 'queue.ready': {
+      const target = op.type === 'queue.editor.set' ? op.username : by
+      const member = room.members.find(m => m.username === target)
+      if (!member) return fail('no_user')
+      const update = (patch: Partial<RoomMember>) =>
+        done(room, { members: room.members.map(m => m.username === target ? { ...m, ...patch } : m) })
+      if (op.type === 'queue.editor.set') {
+        if (target === room.host) return fail('forbidden')
+        if (op.on === member.queue_editor) return fail('noop')
+        return update({ queue_editor: op.on })
+      }
+      if (op.type === 'queue.ready') {
+        if (room.queue[room.pos + 1]?.entry_id !== op.entry_id) return fail('bad_index')
+        if (op.ready === (member.next_ready ?? null)) return fail('noop')
+        return update({ next_ready: op.ready })
+      }
+      if (!room.queue.some((item, i) => i > room.pos && item.entry_id === op.entry_id)) return fail('bad_index')
+      if (op.on === (member.vote_entry === op.entry_id)) return fail('noop')
+      return update({ vote_entry: op.on ? op.entry_id : null })
+    }
     case 'leader.set':
       if (!isMember(room, op.username)) return fail('no_user')
       if (room.leader === op.username) return fail('noop')
@@ -271,8 +310,25 @@ export function movedPos(pos: number, from: number, to: number): number {
   return pos
 }
 
+function freshMember(member: RoomMember): RoomMember {
+  return { ...member, queue_editor: false, vote_entry: null, next_ready: null }
+}
+
 function done(room: Room, patch: Partial<Room>): RoomResult {
-  return { ok: true, room: { ...room, ...patch, rev: room.rev + 1 } }
+  const next = { ...room, ...patch, rev: room.rev + 1 }
+  if (supportsRoomChoices(room)) {
+    if (next.closed) next.members = next.members.map(freshMember)
+    else if (patch.queue || patch.pos !== undefined) {
+      const future = new Set(next.queue.slice(next.pos + 1).map(item => item.entry_id))
+      const sameNext = room.queue[room.pos + 1]?.entry_id === next.queue[next.pos + 1]?.entry_id
+      next.members = next.members.map(m => ({
+        ...m,
+        vote_entry: m.vote_entry && future.has(m.vote_entry) ? m.vote_entry : null,
+        next_ready: sameNext ? m.next_ready : null,
+      }))
+    }
+  }
+  return { ok: true, room: next }
 }
 
 /** Принять снимок с сервера: только новее нашего. Старый или повтор — оставляем свой. */
@@ -288,7 +344,7 @@ export function newRoom(id: string, host: RoomMember, queue: string[], serverNow
     host: host.username,
     leader: host.username,
     djs: [],
-    members: [host],
+    members: [freshMember(host)],
     queue: queue.map((ref, i) => ({ ref, added_by: host.username, entry_id: 'q' + i })),
     pos: 0,
     // комната открывается на паузе: хост сам решает, когда начать

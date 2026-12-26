@@ -1,5 +1,12 @@
 // Английский словарь (rooms).
 export default {
+  'Готов слушать': 'Ready to listen',
+  'Не могу слушать': 'Can’t listen',
+  'Твой ответ видят участники. Если кто-то не может слушать, остальные продолжают.': 'Everyone in the room can see your answer. If someone can’t listen, playback continues for the others.',
+  'Правка очереди': 'Edit queue',
+  'Правка очереди для {name}': 'Allow {name} to edit the queue',
+  'Голос за следующий трек «{track}». Всего голосов {count}': 'Vote for “{track}” to play next. Total votes {count}',
+  'Поставить следующим': 'Play next',
   'Комнаты': 'Rooms',
   'Замер синхронизации комнат': 'Room sync check',
   'Включи трек на ПК, подключи этот iPhone пультом и нажми «Замерить»: минуту телефон играет то же и считает расхождение.': 'Play a track on the PC, connect this iPhone as a remote and tap “Measure”: for a minute the phone plays the same track and counts the drift.',

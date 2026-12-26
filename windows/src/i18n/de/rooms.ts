@@ -1,5 +1,12 @@
 // Немецкий словарь (rooms).
 export default {
+  'Готов слушать': 'Bereit zum Hören',
+  'Не могу слушать': 'Kann nicht zuhören',
+  'Твой ответ видят участники. Если кто-то не может слушать, остальные продолжают.': 'Alle im Raum sehen deine Antwort. Kann jemand nicht zuhören, läuft die Musik für die anderen weiter.',
+  'Правка очереди': 'Warteschlange bearbeiten',
+  'Правка очереди для {name}': '{name} darf die Warteschlange bearbeiten',
+  'Голос за следующий трек «{track}». Всего голосов {count}': 'Für „{track}“ als nächsten Titel stimmen. Stimmen insgesamt {count}',
+  'Поставить следующим': 'Als Nächstes einreihen',
   'Комнаты': 'Räume',
   'Замер синхронизации комнат': 'Raum-Sync messen',
   'Включи трек на ПК, подключи этот iPhone пультом и нажми «Замерить»: минуту телефон играет то же и считает расхождение.': 'Spiel einen Titel am PC, verbinde dieses iPhone als Fernbedienung und tippe auf „Messen“: Eine Minute spielt das Handy dasselbe und misst die Abweichung.',

@@ -1,5 +1,12 @@
 // Испанский словарь (rooms).
 export default {
+  'Готов слушать': 'Puedo escuchar',
+  'Не могу слушать': 'No puedo escuchar',
+  'Твой ответ видят участники. Если кто-то не может слушать, остальные продолжают.': 'Los demás ven tu respuesta. Si alguien no puede escuchar, la música sigue para el resto.',
+  'Правка очереди': 'Editar cola',
+  'Правка очереди для {name}': 'Permitir que {name} edite la cola',
+  'Голос за следующий трек «{track}». Всего голосов {count}': 'Votar por «{track}» como siguiente canción. Votos totales {count}',
+  'Поставить следующим': 'Poner a continuación',
   'Комнаты': 'Salas',
   'Замер синхронизации комнат': 'Medición de sincronía de salas',
   'Включи трек на ПК, подключи этот iPhone пультом и нажми «Замерить»: минуту телефон играет то же и считает расхождение.': 'Pon una pista en el PC, conecta este iPhone como mando y pulsa «Medir»: durante un minuto el móvil reproduce lo mismo y calcula el desfase.',

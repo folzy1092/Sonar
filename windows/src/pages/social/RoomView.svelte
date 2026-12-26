@@ -13,7 +13,7 @@
   import { player } from '../../player/player.svelte'
   import { offline } from '../../lib/offline.svelte'
   import type { Track } from '../../lib/api'
-  import { anchorPosition, canControl, canEditQueue, canManageRoles, mainRole, type Room, type RoomOp, type RoomRole } from '../../lib/rooms/room-core'
+  import { anchorPosition, canControl, canEditQueue, canManageRoles, mainRole, supportsRoomChoices, type Room, type RoomOp, type RoomRole } from '../../lib/rooms/room-core'
   import { roomContext } from '../../lib/rooms/room-context'
   import { canResync } from '../../lib/rooms/room-playback'
   import { shareableTrack, type RoomSuggestion } from '../../lib/rooms/room-live.svelte'
@@ -63,6 +63,20 @@
   const resync = $derived(canResync(room, viewer, player.context !== roomContext(room.id)))
   const editQueue = $derived(canEditQueue(room, viewer))
   const manage = $derived(canManageRoles(room, viewer))
+  const choices = $derived(supportsRoomChoices(room))
+  const self = $derived(room.members.find(m => m.username === viewer))
+  const next = $derived(choices ? room.queue[room.pos + 1] : undefined)
+  const votes = $derived.by(() => {
+    const counts = new Map<string, number>()
+    for (const { vote_entry: id } of room.members) if (id) counts.set(id, (counts.get(id) ?? 0) + 1)
+    return counts
+  })
+
+  function answer(ready: boolean) {
+    if (next?.entry_id) {
+      onop({ type: 'queue.ready', entry_id: next.entry_id, ready: self?.next_ready === ready ? null : ready })
+    }
+  }
   const nameOf = (u: string) => names.get(u) ?? u
 
   const ROLE: Record<RoomRole, string> = { host: 'Хост', leader: 'Лидер', dj: 'Диджей', listener: 'Слушатель' }
@@ -146,6 +160,17 @@
 
     <section class="members card">
       <h3>{t('Участники')} <span class="count">{room.members.length} / {capacity}</span></h3>
+      {#if next?.entry_id}
+        <div class="tt">
+          <small>{t('Следующий трек')}</small>
+          <b>{byRef.get(next.ref)?.title ?? '…'}</b>
+        </div>
+        <div class="answers">
+          <button class="pill press" aria-pressed={self?.next_ready === true} class:on={self?.next_ready === true} onclick={() => answer(true)}>{t('Готов слушать')}</button>
+          <button class="pill press" aria-pressed={self?.next_ready === false} class:on={self?.next_ready === false} onclick={() => answer(false)}>{t('Не могу слушать')}</button>
+        </div>
+        <p class="note">{t('Твой ответ видят участники. Если кто-то не может слушать, остальные продолжают.')}</p>
+      {/if}
       <ul use:cascade>
         {#each room.members as m (m.username)}
           {@const role = mainRole(room, m.username)}
@@ -159,6 +184,12 @@
                 {#if room.leader === m.username}<Icon name="crown" size={12} />{/if}
                 {role ? t(ROLE[role]) : ''}{#if room.host === m.username && room.leader !== m.username} · {t('пульт отдан')}{/if}
               </small>
+              {#if m.queue_editor && role === 'listener'}
+                <small class="role">{t('Правка очереди')}</small>
+              {/if}
+              {#if next?.entry_id && m.next_ready != null}
+                <small class="role role-ready">{m.next_ready ? t('Готов слушать') : t('Не могу слушать')}</small>
+              {/if}
             </span>
             {#if manage && (m.username !== room.leader || m.username !== room.host)}
               <span class="mact">
@@ -169,6 +200,13 @@
                   <button class="pill press" aria-pressed={room.djs.includes(m.username)} class:on={room.djs.includes(m.username)} onclick={() => onop({ type: 'dj.set', username: m.username, on: !room.djs.includes(m.username) })}>
                     {t('Диджей')}
                   </button>
+                  {#if choices && (role === 'listener' || m.queue_editor)}
+                    <button class="pill press" aria-pressed={m.queue_editor} class:on={m.queue_editor}
+                      aria-label={t('Правка очереди для {name}', { name: nameOf(m.username) })}
+                      onclick={() => onop({ type: 'queue.editor.set', username: m.username, on: !m.queue_editor })}>
+                      {t('Правка очереди')}
+                    </button>
+                  {/if}
                 {/if}
               </span>
             {/if}
@@ -247,6 +285,7 @@
       <ol use:cascade>
         {#each room.queue as item, i (item.entry_id ?? item.ref + ':' + i)}
           {@const tr = byRef.get(item.ref)}
+          {@const entry = item.entry_id}
           <li class:playing={i === room.pos} class:past={i < room.pos}>
             <button class="pick" disabled={!control || i === room.pos} onclick={() => onop({ type: 'jump', index: i })}>
               <span class="n">{#if i === room.pos}<Icon name="waveform" size={14} />{:else}{i + 1}{/if}</span>
@@ -257,6 +296,18 @@
               </span>
             </button>
             <small class="by" title={t('Кто добавил')}><Icon name="user" size={12} />{item.added_by === viewer ? t('Ты') : nameOf(item.added_by)}</small>
+            {#if choices && i > room.pos && entry}
+              {@const count = votes.get(entry) ?? 0}
+              {@const voted = self?.vote_entry === entry}
+              {@const label = t('Голос за следующий трек «{track}». Всего голосов {count}', { track: tr?.title ?? String(i + 1), count })}
+              <button class="pill press" aria-pressed={voted} class:on={voted} title={label} aria-label={label}
+                onclick={() => onop({ type: 'queue.vote', entry_id: entry, on: !voted })}>
+                <Icon name="like" size={14} filled={voted} />{count}
+              </button>
+              {#if editQueue && count > 0 && i > room.pos + 1}
+                <button class="pill press" onclick={() => onop({ type: 'queue.move', from: i, to: room.pos + 1 })}>{t('Поставить следующим')}</button>
+              {/if}
+            {/if}
             {#if editQueue && i !== room.pos}
               <button class="icon press" aria-label={t('Убрать')} title={t('Убрать')} onclick={() => onop({ type: 'queue.remove', index: i })}><Icon name="x" size={14} /></button>
             {/if}
@@ -442,6 +493,7 @@
   }
   .members li {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 10px;
     padding: 6px 8px;
@@ -473,7 +525,7 @@
     display: flex;
     flex-direction: column;
     min-width: 0;
-    flex: 1;
+    flex: 1 1 8em;
   }
   .who b {
     font-weight: 600;
@@ -488,16 +540,17 @@
     color: var(--text-3);
     font-size: calc(12px * var(--fs, 1));
   }
+  .role-ready,
   .role-leader,
   .role-host {
     color: var(--text-2);
   }
+  .answers,
   .mact {
     display: flex;
-    max-width: 65%;
+    max-width: 100%;
     flex-wrap: wrap;
     gap: 6px;
-    flex-shrink: 0;
   }
   .pill {
     display: inline-flex;
@@ -555,6 +608,7 @@
   }
   .queue li {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
     border-radius: var(--radius-m);
@@ -574,7 +628,7 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    flex: 1;
+    flex: 1 1 12em;
     min-width: 0;
     padding: 6px 8px;
     text-align: left;
@@ -613,8 +667,8 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    flex-shrink: 0;
-    white-space: nowrap;
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
   .icon {
     display: grid;
@@ -638,9 +692,8 @@
   }
   @container (width < 490px) {
     .now { flex-direction: column; align-items: stretch; }
-    .members li, .row { flex-wrap: wrap; }
+    .row { flex-wrap: wrap; }
     .qhead h3 { width: 100%; }
     .who { min-width: 7em; }
-    .mact { max-width: 100%; }
   }
 </style>

@@ -224,3 +224,63 @@ describe('общий пульт и скорость', () => {
     expect(err(room(), 'host', {type:'speed.set', speed})).toBe('bad_speed')
   })
 })
+
+describe('голоса, готовность и отдельная правка очереди', () => {
+  const enabled = (): Room => {
+    const r = room()
+    return { ...r, members: r.members.map(member => ({ ...member, vote_entry: null, next_ready: null, queue_editor: false })) }
+  }
+  const guest = (r: Room) => r.members.find(member => member.username === 'ann')!
+
+  it('Q04 один голос переходит к другому вхождению и уходит вместе с участником', () => {
+    const start = enabled()
+    const vote = { type: 'queue.vote', entry_id: 'q1', on: true } as const
+    expect(err(start, 'ann', { ...vote, entry_id: 'q0' })).toBe('bad_index')
+    const a = ok(applyOp(start, 'ann', vote, 1000))
+    expect(err(a, 'ann', vote)).toBe('noop')
+    const b = ok(applyOp(a, 'ann', { ...vote, entry_id: 'q2' }, 1000))
+    expect(b.queue).toEqual(start.queue)
+    expect(guest(b).vote_entry).toBe('q2')
+    expect(err(b, 'ann', { ...vote, on: false })).toBe('noop')
+    const left = ok(applyOp(b, 'ann', { type: 'leave' }, 1000))
+    const again = ok(applyOp(left, 'ann', { type: 'join', member: guest(b) }, 1000))
+    expect(guest(again).vote_entry).toBeNull()
+    const removed = ok(applyOp(b, 'dj', { type: 'queue.remove', index: 2 }, 1000))
+    expect(guest(removed).vote_entry).toBeNull()
+  })
+
+  it('Q05 отказ не ставит на паузу, смена следующей композиции сбрасывает ответ', () => {
+    const start = ok(applyOp(enabled(), 'host', { type: 'play' }, 1000))
+    const decline = { type: 'queue.ready', entry_id: 'q1', ready: false } as const
+    expect(err(start, 'ann', { ...decline, entry_id: 'q2' })).toBe('bad_index')
+    const declined = ok(applyOp(start, 'ann', decline, 1200))
+    expect(guest(declined).next_ready).toBe(false)
+    expect(declined.playing).toBe(true)
+    expect(declined.anchor).toEqual(start.anchor)
+    const vote = ok(applyOp(declined, 'ann', { type: 'queue.vote', entry_id: 'q2', on: true }, 1250))
+    const moved = ok(applyOp(vote, 'host', { type: 'queue.move', from: 2, to: 1 }, 1300))
+    expect(guest(moved).next_ready).toBeNull()
+    expect(guest(moved).vote_entry).toBe('q2')
+    expect(guest(ok(applyOp(moved, 'host', { type: 'next' }, 1400))).vote_entry).toBeNull()
+  })
+
+  it('Q06 редактор не получает пульт, скорость и доступ к общей очистке', () => {
+    const start = enabled()
+    const grant = { type: 'queue.editor.set', username: 'ann', on: true } as const
+    expect(err(start, 'dj', grant)).toBe('forbidden')
+    const edited = ok(applyOp(start, 'host', grant, 1000))
+    expect(can(edited, 'ann', 'queue.add')).toBe(true)
+    for (const kind of ['pause', 'next', 'speed.set', 'queue.clear', 'queue.editor.set'] as const) expect(can(edited, 'ann', kind)).toBe(false)
+    const revoked = ok(applyOp(edited, 'host', { ...grant, on: false }, 1500))
+    expect(can(revoked, 'ann', 'queue.move')).toBe(false)
+    expect(guest(start).queue_editor).toBe(false)
+  })
+
+  it('прежний снимок без новых полей допускает только прежние команды', () => {
+    const legacy = { ...room(), members: ['host', 'ann'].map(m) }
+    expect(can(legacy, 'host', 'queue.editor.set')).toBe(false)
+    expect(can(legacy, 'ann', 'queue.ready')).toBe(false)
+    expect(can(legacy, 'ann', 'queue.vote')).toBe(false)
+    expect(can(legacy, 'ann', 'suggest')).toBe(true)
+  })
+})
