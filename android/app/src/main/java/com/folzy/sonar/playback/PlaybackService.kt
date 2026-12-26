@@ -123,6 +123,7 @@ class PlaybackService : MediaLibraryService() {
     internal var order: List<Int> = emptyList()
     private var queueView: List<Track> = emptyList()
     private val queueLayoutEpoch = PlaybackTimelineEpoch()
+    private var playbackOwner = PlaybackCommands.accountGeneration
     internal var pos = 0
     /** Повтор, который выбрал человек (его видит экран); в комнате не действует — [repeat]. */
     internal var ownRepeat = RepeatMode.Off
@@ -268,7 +269,10 @@ class PlaybackService : MediaLibraryService() {
         scope.launch { SonarApp.offline.queuePrune.collect { offlineGuard.onOffline() } }
         // команды, ждавшие запуска сервиса, выполняются только после восстановления очереди: иначе первое действие человека
         // обгоняет снимок, и тот молча пропускается
-        snapshots.restoreAtStart { PlaybackCommands.attach(this) }
+        snapshots.restoreAtStart {
+            playbackOwner = PlaybackCommands.accountGeneration
+            PlaybackCommands.attach(this)
+        }
     }
 
     private fun buildPlayer(fx: SoundFx, http: DefaultDataSource.Factory, handlesFocus: Boolean): ExoPlayer =
@@ -766,7 +770,7 @@ class PlaybackService : MediaLibraryService() {
             // Следующий элемент еще не установлен: не перематываем старый дек.
             pendingLoad.seek(positionMs)
             publish()
-        } else if (exo.mediaItemCount == 0) {
+        } else if (exo.mediaItemCount == 0 || exo.playbackState == Player.STATE_IDLE) {
             // поднятая из снимка очередь ещё не открыта: двигаем секунду, с которой откроется
             restoredPositionMs = positionMs.coerceAtLeast(0)
             publish()
@@ -1043,6 +1047,7 @@ class PlaybackService : MediaLibraryService() {
         shared?.let { finishShared(it.result, false); return }
         loadGen += 1
         resolveJob?.cancel()
+        restoredPositionMs = if (loading) loadStartMs else exo.currentPosition.coerceAtLeast(0)
         loading = false
         pendingLoad.clear()
         exo.stop()
@@ -1140,7 +1145,7 @@ class PlaybackService : MediaLibraryService() {
 
     private inner class PlayerEvents : Player.Listener {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            if (loading) return
+            if (loading || mediaItem != exo.currentMediaItem) return
             // доиграл сам (в том числе круг повтора одного трека) — не пропуск
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
                 timelineEpoch.replace()
@@ -1157,7 +1162,7 @@ class PlaybackService : MediaLibraryService() {
             val expected = currentTrack?.ref
             if (mediaItem?.mediaId != expected) {
                 // ExoPlayer ушёл не туда, куда мы думали — берём трек по нашей очереди заново
-                loadCurrent(autoplay = true, newAttempt = Attempt.Plain, startMs = 0)
+                loadCurrent(autoplay = exo.playWhenReady, newAttempt = Attempt.Plain, startMs = 0)
                 return
             }
             if (exo.currentMediaItemIndex > 0) exo.removeMediaItems(0, exo.currentMediaItemIndex)
@@ -1167,6 +1172,7 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState != exo.playbackState) return
             if (shared != null && (playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED)) {
                 if (consumeSharedDecoder(playbackState == Player.STATE_READY)) return
             }
@@ -1178,6 +1184,8 @@ class PlaybackService : MediaLibraryService() {
                     maybePreload()
                 }
                 Player.STATE_ENDED -> {
+                    // Перемотка в конец на паузе или запоздалый конец A не запускают B.
+                    if (!exo.playWhenReady) return
                     // A доиграл посреди сведения — сразу на B
                     if (decks.onItemEnded()) return
                     endListening(manualSkip = false)
@@ -1223,14 +1231,25 @@ class PlaybackService : MediaLibraryService() {
             }
         }
 
+        override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+            // При звонке Media3 может оставить playWhenReady включённым. Только основной
+            // ExoPlayer владеет фокусом, поэтому второй дек останавливаем вместе с ним.
+            if (loading || playbackSuppressionReason != exo.playbackSuppressionReason) return
+            if (playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) decks.onPause()
+            else decks.onResume()
+        }
+
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (isPlaying != exo.isPlaying) return
             ticker?.cancel()
             if (!isPlaying) return
+            if (!loading) decks.onResume()
             failedListening = false
             startTicker()
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (playWhenReady != exo.playWhenReady) return
             if (playWhenReady && !SonarApp.buildPlaybackAllowed()) { pauseForBuildAccess(); return }
             if (playWhenReady && inRoom && !SonarApp.rooms.canPlay(context, currentTrack?.ref)) {
                 pauseForRoom()
@@ -1425,6 +1444,7 @@ class PlaybackService : MediaLibraryService() {
             fixedTempoTitle = scopedFixedTempo?.title,
             timelineEpoch = timelineEpoch.current,
             queueLayoutEpoch = queueLayoutEpoch.current,
+            accountGeneration = playbackOwner,
             audioQuality = actualAudioQuality(track),
             nextTrackPreview = QueueMath.nextPreviewPos(pos, queueView.size, repeat, sleep.isEndOfTrack)
                 ?.let(queueView::getOrNull),
@@ -1442,12 +1462,13 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun playbackDurationMs(track: Track?): Long =
-        exo.duration.takeIf { !loading && it != C.TIME_UNSET && it > 0 } ?: track?.durationMs?.toLong() ?: 0L
+        exo.duration.takeIf { !loading && exo.playbackState != Player.STATE_IDLE && it != C.TIME_UNSET && it > 0 }
+            ?: track?.durationMs?.toLong() ?: 0L
 
     /** Позиция текущего трека: открывается — с какой секунды, поднят из снимка и не открыт — сохранённая, иначе живая. */
     internal fun snapshotPositionMs(): Long = when {
         loading -> loadStartMs
-        exo.mediaItemCount == 0 -> restoredPositionMs
+        exo.mediaItemCount == 0 || exo.playbackState == Player.STATE_IDLE -> restoredPositionMs
         else -> exo.currentPosition.coerceAtLeast(0)
     }
 
@@ -1527,10 +1548,17 @@ class PlaybackService : MediaLibraryService() {
     internal fun flushSnapshot() = snapshots.flush()
 
     /** Вход из «без аккаунта» (`SessionHooks.adoptPlayback`): снимок `local` — прочь, очередь пишется под новым id. */
-    internal fun adoptAccount() = snapshots.adoptFrom(LOCAL_ACCOUNT)
+    internal fun adoptAccount() {
+        playbackOwner = PlaybackCommands.accountGeneration
+        snapshots.adoptFrom(LOCAL_ACCOUNT)
+        publish()
+    }
 
     /** Выход из аккаунта (`SessionHooks.resetPlayback`). */
-    internal fun forgetForSignOut() = snapshots.forgetForSignOut()
+    internal fun forgetForSignOut() {
+        playbackOwner = PlaybackCommands.accountGeneration
+        snapshots.forgetForSignOut()
+    }
 
     // ♥ в уведомлении
 
@@ -1558,7 +1586,9 @@ class PlaybackService : MediaLibraryService() {
 
         override fun previous() = userCommand(RoomCommand.Previous, RoomControl.MediaSession)
 
-        override fun roomCommand(command: RoomCommand) = userCommand(command, RoomControl.MediaSession)
+        override val positionMs: Long get() = snapshotPositionMs()
+
+        override fun transport(command: RoomCommand) = userCommand(command, RoomControl.MediaSession)
 
         override fun setWantPlay(play: Boolean) {
             pendingLoad.wantsPlay = play

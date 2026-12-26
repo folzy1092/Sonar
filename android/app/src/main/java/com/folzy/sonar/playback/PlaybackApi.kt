@@ -48,6 +48,8 @@ data class PlaybackState(
     val nextTrackPreview: Track? = null,
     /** Identity of the ordered queue, independent of automatic playback advancement. */
     val queueLayoutEpoch: Long = 0,
+    /** Владелец воспроизведения с момента построения очереди, без id аккаунта. */
+    val accountGeneration: Long = 0,
 ) {
     /** Подпись источника очереди для плашки: в комнате — «Комната», а не служебный `room:<id>` (`contextLabel` iPhone). */
     val contextLabel: String? get() = if (RoomContext.isRoom(context)) t("Комната")
@@ -72,7 +74,12 @@ object PlaybackCommands {
     internal var onMain: () -> Boolean = { Looper.myLooper() == Looper.getMainLooper() }
 
     /** Команда, ждущая сервис. [roomKey] (комната + ref) — только у play комнаты: он в очереди один (`playRoom`). */
-    private class Waiting(val roomKey: Pair<String, String>?, val run: (PlaybackService) -> Unit) {
+    private class Waiting(
+        val roomKey: Pair<String, String>?,
+        val owner: Long = accountGeneration,
+        val discard: () -> Unit = {},
+        val run: (PlaybackService) -> Unit,
+    ) {
         val generation = if (roomKey == null) null else roomGeneration
     }
 
@@ -119,7 +126,7 @@ object PlaybackCommands {
     internal suspend fun shared(track: Track, audio: SharedAudio, intent: Long): Boolean {
         val result = kotlinx.coroutines.CompletableDeferred<Boolean>()
         try {
-            post { service ->
+            post(discard = { result.complete(false) }) { service ->
                 if (!result.isActive) return@post
                 if (intent != intentGeneration || !audio.allowed(track.ref, SonarApp.account.user?.id,
                         com.folzy.sonar.core.net.OfflineFlag.isOn) || sessionProtected()) {
@@ -156,7 +163,7 @@ object PlaybackCommands {
         stillCurrent: () -> Boolean,
         done: (Boolean) -> Unit,
     ) {
-        post { done(ownsModeStart(ticket) && stillCurrent() && it.launchFixedTempo(seed, checkedCandidates, title, refill)) }
+        post(discard = { done(false) }) { done(ownsModeStart(ticket) && stillCurrent() && it.launchFixedTempo(seed, checkedCandidates, title, refill)) }
     }
 
     internal fun tempoSeedRate(ref: String): Double =
@@ -236,6 +243,18 @@ object PlaybackCommands {
 
     fun toggle(source: RoomControl = RoomControl.Player) = userCommand(RoomCommand.Toggle, source)
 
+    /** Только для текущего сервиса. Проверка кнопки и действие выполняются в одном проходе главного потока. */
+    internal fun widgetCommand(select: (PlaybackState) -> RoomCommand?): Boolean {
+        if (!onMain() || !SonarApp.buildPlaybackAllowed()) return false
+        val target = service ?: return false
+        val state = PlaybackService.state.value
+        if (state.accountGeneration != accountGeneration) return false
+        // «Назад» зависит от порога воспроизведения между двумя обновлениями виджета.
+        val command = select(state.copy(positionMs = target.snapshotPositionMs())) ?: return false
+        target.userCommand(command, RoomControl.Widget)
+        return true
+    }
+
     /** A cover tap only owns the playback instance visible on release; do not queue it for service startup. */
     internal fun toggleIfCurrent(ref: String, epoch: Long) {
         if (!SonarApp.buildPlaybackAllowed()) return
@@ -309,15 +328,16 @@ object PlaybackCommands {
      * (`WaveDriver.start`), как в iOS `startWave`.
      */
     fun startWave(seed: Track?, mode: WaveMode) {
+        val owner = accountGeneration
         val start: () -> Unit = wave@{
-            if (!SonarApp.buildPlaybackAllowed()) return@wave
+            if (owner != accountGeneration || !SonarApp.buildPlaybackAllowed()) return@wave
             // Регистрируем выбор сейчас, а не когда очередь команд доберётся до сервиса.
             val ticket = beginWave()
             if (seed == null && forwarder?.forwardWave() == true) {
                 finishModeStart(ticket)
                 return@wave
             }
-            post { if (ownsModeStart(ticket)) it.startWave(seed, mode, ticket) }
+            post(discard = { finishModeStart(ticket) }) { if (ownsModeStart(ticket)) it.startWave(seed, mode, ticket) }
         }
         if (onMain()) start() else poster(start)
     }
@@ -365,7 +385,7 @@ object PlaybackCommands {
 
     private fun postBlend(action: (PlaybackService) -> Unit) {
         if (forwarder?.isActive == true) return
-        post(action)
+        post(action = action)
     }
 
     /** Приложение ушло в фон: снимок очереди — на диск сейчас. Сервис не поднят — ничего (ждать его не нужно). */
@@ -373,18 +393,18 @@ object PlaybackCommands {
 
     /** Вход из «без аккаунта»: снимок `local` стереть, очередь дальше писать под новым id. Сервис не поднят — ничего. */
     fun adoptAccount() {
-        accountEpoch.incrementAndGet()
+        val boundary = accountEpoch.incrementAndGet()
         poster {
-            waiting.removeAll { it.roomKey != null }
+            discardOlderThan(boundary)
             service?.adoptAccount()
         }
     }
 
     /** Выход из аккаунта: очередь в памяти и ждущие записи снимка прежнего аккаунта — прочь. Сервис не поднят — ничего. */
     fun forgetQueue() {
-        accountEpoch.incrementAndGet()
+        val boundary = accountEpoch.incrementAndGet()
         poster {
-            waiting.removeAll { it.roomKey != null }
+            discardOlderThan(boundary)
             service?.forgetForSignOut()
         }
     }
@@ -399,26 +419,36 @@ object PlaybackCommands {
         if (!SonarApp.buildPlaybackAllowed()) return
         // Регистрируем ручную правку до того, как команда дождётся сервиса; автодогрузка и транспорт идут отдельно.
         manualQueueEdits.incrementAndGet()
-        post(action)
+        post(action = action)
     }
 
-    private fun post(action: (PlaybackService) -> Unit) {
-        if (!SonarApp.buildPlaybackAllowed()) return
+    // Выход может случиться и до доставки в главный поток, и пока команда ждёт сервиса.
+    // Отмену вызываем после удаления, чтобы обратный вызов мог поставить новую команду.
+    private fun discardOlderThan(boundary: Long) {
+        val stale = waiting.filter { it.owner < boundary }
+        waiting.removeAll { it.owner < boundary }
+        stale.forEach { it.discard() }
+    }
+
+    private fun post(discard: () -> Unit = {}, action: (PlaybackService) -> Unit) {
+        val owner = accountGeneration
+        if (!SonarApp.buildPlaybackAllowed()) return discard()
         poster {
-            if (!SonarApp.buildPlaybackAllowed()) return@poster
+            if (owner != accountGeneration || !SonarApp.buildPlaybackAllowed()) return@poster discard()
             val target = service
             if (target != null) {
                 action(target)
             } else {
-                enqueueWaiting(Waiting(null, action))
+                enqueueWaiting(Waiting(null, owner, discard, action))
             }
         }
     }
 
     // переполнение — выкидываем самую старую: свежая команда важнее
     private fun enqueueWaiting(command: Waiting) {
-        if (waiting.size >= MAX_WAITING) waiting.removeFirst()
+        val dropped = if (waiting.size >= MAX_WAITING) waiting.removeFirst() else null
         waiting.addLast(command)
+        dropped?.discard?.invoke()
     }
 
     /** Сколько команд ждёт запуска сервиса — только для тестов (сервис в юнит-тесте не поднять). */
@@ -429,8 +459,11 @@ object PlaybackCommands {
 
     internal fun attach(target: PlaybackService) {
         service = target
-        if (!SonarApp.buildPlaybackAllowed()) waiting.clear()
-        while (waiting.isNotEmpty()) waiting.removeFirst().run(target)
+        while (waiting.isNotEmpty()) {
+            val item = waiting.removeFirst()
+            if (item.owner == accountGeneration && SonarApp.buildPlaybackAllowed()) item.run(target)
+            else item.discard()
+        }
     }
 
     internal fun detach(target: PlaybackService) {

@@ -145,6 +145,8 @@ internal class ServiceSnapshot(
     fun restoreAtStart(onDone: () -> Unit = {}) {
         val restoreMode = mode()
         val startGeneration = generation
+        // Пока очередь читается с диска, сервис ещё не подключён к командам выхода.
+        val owner = PlaybackCommands.accountGeneration
         val queued = onIo {
             var id: String? = null
             var snapshot: PlaybackSnapshot? = null
@@ -159,7 +161,9 @@ internal class ServiceSnapshot(
                 val picked = snapshot
                 main.launch {
                     try {
-                        if (picked != null && RestoreGate.canApply(readFor, safeAccount(), startGeneration, generation, host.isIdleAndEmpty)) {
+                        if (picked != null && owner == PlaybackCommands.accountGeneration &&
+                            RestoreGate.canApply(readFor, safeAccount(), startGeneration, generation, host.isIdleAndEmpty)
+                        ) {
                             apply(picked, restoreMode)
                         }
                     } finally {

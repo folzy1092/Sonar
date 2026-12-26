@@ -132,6 +132,28 @@ class ServiceSnapshotTest {
     }
 
     @Test
+    fun signOutAndReturnToSameIdBeforeAttachDiscardsOldRestore() {
+        saveSnapshot()
+        val original = PlaybackCommands.poster
+        try {
+            PlaybackCommands.poster = { it() }
+            var first = true
+            restore(service(account = {
+                if (first) {
+                    first = false
+                    PlaybackCommands.forgetQueue()
+                    PlaybackCommands.adoptAccount()
+                }
+                "u1"
+            }))
+        } finally {
+            PlaybackCommands.poster = original
+        }
+        assertEquals(listOf("attach"), host.events)
+        assertTrue(host.order.isEmpty())
+    }
+
+    @Test
     fun adoptingFromLocalErasesLocalSnapshotAndWritesUnderNewAccount() {
         val tracks = listOf(Track(ref = "sc:1", title = "a", artist = "x", durationMs = 100_000))
         val local = PlaybackSnapshot.build("local", 1, 1, tracks, listOf(0), 0, 0, false, RepeatMode.Off, null)!!

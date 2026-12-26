@@ -191,7 +191,35 @@ class ServiceRoomTest {
         }
         player.open(a, "r1")
         PlaybackCommands.forgetQueue()
+        assertEquals(0, queued, "При выходе отзывается и отложенная перемотка личной очереди")
+    }
+
+    @Test
+    fun signOutDiscardsPersonalCommandsWaitingForServiceStartup() {
+        PlaybackCommands.play(listOf(a), context = "Любимые")
+        PlaybackCommands.next()
+        PlaybackCommands.seek(300)
+        assertEquals(3, queued)
+        PlaybackCommands.forgetQueue()
+        assertEquals(0, queued, "Команды старого аккаунта не должны дождаться нового сервиса")
+        PlaybackCommands.play(listOf(a), context = "Новый список")
         assertEquals(1, queued)
+    }
+
+    @Test
+    fun signOutDiscardsPostedButNotYetQueuedActionsEvenAfterRelogin() {
+        val posted = mutableListOf<() -> Unit>()
+        PlaybackCommands.poster = { posted += it }
+        PlaybackCommands.play(listOf(a), context = "Старый список")
+        PlaybackCommands.forgetQueue()
+        PlaybackCommands.adoptAccount()
+        PlaybackCommands.next()
+        // Выход и повторный вход обработались раньше старого запроса с фонового потока.
+        posted[1]()
+        posted[2]()
+        posted[0]()
+        posted[3]()
+        assertEquals(1, queued, "Должна остаться только новая команда")
     }
 
     @Test

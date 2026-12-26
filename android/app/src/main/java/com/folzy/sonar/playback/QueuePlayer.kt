@@ -13,7 +13,8 @@ import com.folzy.sonar.core.rooms.RoomCommand
 internal interface QueueHost {
     val inRoom: Boolean
     val canSeek: Boolean
-    fun roomCommand(command: RoomCommand)
+    val positionMs: Long
+    fun transport(command: RoomCommand)
 
     /** Есть куда «вперёд» по нашей очереди. */
     val hasNext: Boolean
@@ -81,39 +82,31 @@ internal class QueuePlayer(player: ExoPlayer, private val host: QueueHost) : For
     override fun setPlayWhenReady(playWhenReady: Boolean) {
         if (playWhenReady && !com.folzy.sonar.SonarApp.buildPlaybackAllowed()) return
         when {
-            host.inRoom -> host.roomCommand(RoomCommand.SetPlaying(playWhenReady))
+            host.inRoom -> host.transport(RoomCommand.SetPlaying(playWhenReady))
             host.isLoading -> host.setWantPlay(playWhenReady)
             host.isStopped && playWhenReady -> host.reloadCurrent()
             else -> super.setPlayWhenReady(playWhenReady)
         }
     }
 
+    // Пока сервис открывает следующую строку, текущий элемент ExoPlayer ещё старый.
+    // Восстановленная очередь и вовсе не открыта. В обоих случаях секунду хранит сервис.
     override fun seekTo(positionMs: Long) {
-        if (host.inRoom) host.roomCommand(RoomCommand.Seek(positionMs.coerceAtLeast(0)))
-        else super.seekTo(positionMs)
+        if (host.canSeek) host.transport(RoomCommand.Seek(positionMs.coerceAtLeast(0)))
     }
 
     override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
-        if (host.inRoom) {
-            if (mediaItemIndex == currentMediaItemIndex) seekTo(positionMs)
-        } else super.seekTo(mediaItemIndex, positionMs)
+        // Соседний индекс декодера — техническая подгрузка. Очередью управляют next/previous.
+        if (mediaItemIndex == currentMediaItemIndex) seekTo(positionMs)
     }
 
-    override fun seekForward() {
-        if (host.inRoom) seekTo(currentPosition + seekForwardIncrement) else super.seekForward()
-    }
+    override fun seekForward() = seekTo(host.positionMs + seekForwardIncrement)
 
-    override fun seekBack() {
-        if (host.inRoom) seekTo(currentPosition - seekBackIncrement) else super.seekBack()
-    }
+    override fun seekBack() = seekTo(host.positionMs - seekBackIncrement)
 
-    override fun seekToDefaultPosition() {
-        if (host.inRoom) seekTo(0) else super.seekToDefaultPosition()
-    }
+    override fun seekToDefaultPosition() = seekTo(0)
 
-    override fun seekToDefaultPosition(mediaItemIndex: Int) {
-        if (host.inRoom) seekTo(mediaItemIndex, 0) else super.seekToDefaultPosition(mediaItemIndex)
-    }
+    override fun seekToDefaultPosition(mediaItemIndex: Int) = seekTo(mediaItemIndex, 0)
 
     override fun setPlaybackSpeed(speed: Float) {
         if (!host.inRoom) super.setPlaybackSpeed(speed)
@@ -140,11 +133,9 @@ internal class QueuePlayer(player: ExoPlayer, private val host: QueueHost) : For
 
     override fun prepare() {
         if (!com.folzy.sonar.SonarApp.buildPlaybackAllowed()) return
-        when {
-            host.inRoom || host.isLoading -> Unit
-            host.isStopped -> host.reloadCurrent()
-            else -> super.prepare()
-        }
+        // prepare без play не запускает восстановленную очередь и не открывает старую ссылку.
+        // Из IDLE сервис сам начнёт загрузку по явной команде play().
+        if (!host.inRoom && !host.isLoading && !host.isStopped) super.prepare()
     }
 }
 

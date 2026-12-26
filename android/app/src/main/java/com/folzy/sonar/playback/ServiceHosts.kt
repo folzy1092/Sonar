@@ -9,7 +9,7 @@ import com.folzy.sonar.core.model.Track
 /** Музыка итогов: снимок очереди, возврат, громкость, пауза, закрытие прослушивания. */
 internal class ServiceRecapHost(private val service: PlaybackService) : RecapHost {
     override fun capture() = with(service) {
-        RecapSnapshot(tracks, order, pos, context, ownRepeat, shuffle, if (loading) loadStartMs else exo.currentPosition)
+        RecapSnapshot(tracks, order, pos, context, ownRepeat, shuffle, snapshotPositionMs())
     }
 
     override fun load(snapshot: RecapSnapshot, autoplay: Boolean) = with(service) {

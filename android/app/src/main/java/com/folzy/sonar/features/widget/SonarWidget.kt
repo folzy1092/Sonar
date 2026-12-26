@@ -7,6 +7,7 @@ import androidx.annotation.DrawableRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.unit.dp
@@ -18,6 +19,7 @@ import androidx.glance.GlanceModifier
 import androidx.glance.Image
 import androidx.glance.ImageProvider
 import androidx.glance.action.Action
+import androidx.glance.action.actionParametersOf
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.action.actionRunCallback
@@ -87,8 +89,12 @@ class SonarWidget : GlanceAppWidget() {
             val flow = remember { PlaybackService.state.map(WidgetView::from).distinctUntilChanged() }
             val view by flow.collectAsState(WidgetView.from(PlaybackService.state.value))
             val coverUrl = view.coverUrl
-            val cover by produceState<Bitmap?>(initialValue = null, coverUrl) {
-                value = withContext(Dispatchers.IO) { coverUrl?.let { loadCover(context, it) } }
+            // Смена ключа у одного produceState перезапускает загрузку, оставляя старое значение.
+            // Новый слот сразу рисует знак Sonar, пока другая обложка не готова.
+            val cover by key(view.accountGeneration, coverUrl) {
+                produceState<Bitmap?>(initialValue = null) {
+                    value = withContext(Dispatchers.IO) { coverUrl?.let { loadCover(context, it) } }
+                }
             }
             WidgetBody(context, view, cover)
         }
@@ -171,14 +177,15 @@ private fun NowPlaying(view: WidgetView, cover: Bitmap?, modifier: GlanceModifie
 
 @Composable
 private fun Controls(view: WidgetView) {
+    val ticket = actionParametersOf(widgetActionKey to view.actionKey)
     Row(verticalAlignment = Alignment.CenterVertically) {
-        ControlButton(R.drawable.ic_prev_fill, t("Назад"), actionRunCallback<PreviousAction>())
+        ControlButton(R.drawable.ic_prev_fill, t("Назад"), actionRunCallback<PreviousAction>(ticket))
         ControlButton(
             if (view.isPlaying) R.drawable.ic_pause_fill else R.drawable.ic_play_fill,
             if (view.isPlaying) t("Пауза") else t("Продолжить"),
-            actionRunCallback<ToggleAction>(),
+            actionRunCallback<ToggleAction>(ticket),
         )
-        ControlButton(R.drawable.ic_next_fill, t("Следующий трек"), actionRunCallback<NextAction>())
+        ControlButton(R.drawable.ic_next_fill, t("Следующий трек"), actionRunCallback<NextAction>(ticket))
     }
 }
 
