@@ -232,7 +232,7 @@ impl Core {
     if keeps_own(&t.ref_) {
       return ImportStep { index: 0, status: StepStatus::Kept, track: Some(t.clone()) };
     }
-    let wanted = Wanted::from_track(t);
+    let wanted = Wanted::for_import(t);
     let from = own_service(&t.ref_);
     let services = match from {
       Some(from) => candidates(order, from, &[]),
