@@ -11,33 +11,55 @@ def method(name):
     return source[a:source.index('\n    }',a)+6].replace('private func ', 'func ', 1)
 
 assert "SearchSession(owner: owner).id(owner)" in source
+assert "set: { enter($0) }" in source and ".onChange(of: offline.revision)" in source
 gate = next(line for line in source.splitlines() if 'var ownsSearch:' in line)
 swift = r'''
 import Foundation
 @MainActor enum RemoteLibraryScope { static var ownerKey = "A|1" }
-struct Track: Sendable { let ref:String }
-struct SearchResults: Sendable { var title = "" }
+enum IconName { case soundcloud, yandexMusic, youtubeMusic }
+func song(_ ref:String,_ title:String?=nil) -> Track {
+    Track(ref:ref,title:title ?? ref,artist:"Синтетика",artists:[],durationMs:10000,explicit:false,available:true)
+}
 enum LinkItem { case track(Track), album(Track), playlist(Track), artist(Track) }
-enum ServiceLink { static func looksLikeLink(_ text:String)->Bool { text.hasPrefix("link") } }
-enum OfflineSearch { static func match(_ tracks:[Track],query:String)->[Track]{tracks} }
-enum Motion { static let spring = 0 }
-@MainActor func withAnimation(_ n:Int,_ block:()->Void){block()}
+@MainActor final class OfflineMode {
+    var isOn=false, revision:UInt64=0
+    func set(_ on:Bool) { if on != isOn {revision += 1;isOn=on} }
+}
+struct Snapshot: Sendable {
+    let refs:Set<String>
+    func hasAudio(_ ref:String)->Bool { refs.contains(ref) }
+}
+struct DownloadStore {
+    static let shared=DownloadStore()
+    let downloaded=[song("expired","Аврора"),song("live","Аврора (Live)"),song("artist","Фонарь")]
+    let fileSnapshot=Snapshot(refs:["live","artist"])
+}
+struct WaveCache {
+    static let shared=WaveCache()
+    let tracks=[song("wave","Аврора"),song("live","Аврора (Live)")]
+    let fileSnapshot=Snapshot(refs:["wave","live"])
+}
 func t(_ s:String)->String{s}
 
 @MainActor final class MusicCore {
     static let shared=MusicCore()
-    var reply:CheckedContinuation<Track,Error>?
+    var replies=[CheckedContinuation<Track,Error>]()
+    var requests=[String]()
+    var epoch=UUID()
+    func soundCloudSessionEpoch()->UUID {epoch}
     var played=[String](), messages=[String]()
-    func read() async throws -> Track { try await withCheckedThrowingContinuation { reply=$0 } }
-    func ready() async { while reply==nil {await Task.yield()} }
-    func finish(_ ref:String?) {
-        let pending=reply!
-        reply=nil
-        if let ref { pending.resume(returning:Track(ref:ref)) } else {pending.resume(throwing:URLError(.timedOut))}
+    func read(_ query:String) async throws -> Track {
+        requests.append(query)
+        return try await withCheckedThrowingContinuation { replies.append($0) }
     }
-    func resolveLink(_ text:String) async throws -> LinkItem {.playlist(try await read())}
+    func ready(_ n:Int=1) async { while replies.count<n {await Task.yield()} }
+    func finish(_ ref:String?, index:Int=0) {
+        let pending=replies.remove(at:index)
+        if let ref { pending.resume(returning:song(ref)) } else {pending.resume(throwing:URLError(.timedOut))}
+    }
+    func resolveLink(_ text:String) async throws -> LinkItem {.playlist(try await read(text))}
     struct List {let tracks:[Track]}
-    func playlist(_ ref:String) async throws -> List {.init(tracks:[try await read()])}
+    func playlist(_ ref:String) async throws -> List {.init(tracks:[try await read(ref)])}
     func album(_ ref:String) async throws -> List {try await playlist(ref)}
     func artist(_ ref:String) async throws -> List {try await playlist(ref)}
     func play(_ tracks:[Track],at:Int,context:String){played += tracks.map(\.ref)}
@@ -52,8 +74,12 @@ func t(_ s:String)->String{s}
     let owner:String
     let engine=MusicCore.shared,router=MusicCore.shared
     enum Kind {case tracks,all}
-    let source="SC",kind=Kind.all
-    let offline=(isOn:false,availableTracks:[Track]())
+    enum Source {case soundcloud, yandex}
+    @State var source=Source.soundcloud
+    @State var kind=Kind.all
+    let offline=OfflineMode()
+    @State var onlineRevision:UInt64?=nil
+    var isLink:Bool {ServiceLink.looksLikeLink(query)}
     @State var query=""
     @State var tracks=[Track]()
     @State var more=SearchResults()
@@ -62,38 +88,46 @@ func t(_ s:String)->String{s}
     @State var link:LinkItem?=nil
     @State var task:Task<Void,Never>?=nil
     @State var linkPlay:Task<Void,Never>?=nil
-    static func findTracks(_ text:String,in service:String) async throws -> [Track] {[try await MusicCore.shared.read()]}
-    static func findMore(_ text:String,in service:String) async throws -> SearchResults { .init(title:text) }
-''' + gate + '\n' + method('play') + '\n' + method('search') + r'''
+    static func findTracks(_ text:String,in service:Source) async throws -> [Track] {
+        let track=try await MusicCore.shared.read(text)
+        return ["Аврора","fdhjhf"].contains(text)
+            ? [song("feat","Аврора feat. Север"),song("other"),song("title","Аврора")] : [track]
+    }
+    static func findMore(_ text:String,in service:Source) async throws -> SearchResults {
+        MusicCore.shared.requests.append("more:"+text)
+        return .init(artists:[.init(ref:text,name:text)])
+    }
+''' + gate + '\n' + method('play') + '\n' + method('enter') + '\n' + method('search') + r'''
 }
 @main struct Probe {
     @MainActor static func main() async {
         let core=MusicCore.shared
         for next in ["B|2","A|3"] {
-            for query in ["query","link","play"] {
+            for query in ["query","https://soundcloud.com/fixture/track","play"] {
                 for fail in [false,true] {
                     RemoteLibraryScope.ownerKey="A|1"
                     let old=Session(owner:"A|1")
-                    old.query=query
-                    if query=="play" {old.play(.playlist(.init(ref:"old")))} else {old.search(immediately:true)}
+                    if query=="play" {
+                        old.onlineRevision=old.offline.revision
+                        old.play(.playlist(song("old")))
+                    } else {old.enter(query,immediately:true)}
                     let pending=old.task ?? old.linkPlay!
                     await core.ready()
                     RemoteLibraryScope.ownerKey=next
                     core.finish(fail ? nil : "old")
                     await pending.value
-                    precondition(old.tracks.isEmpty && old.link==nil && old.more.title.isEmpty && old.error==nil)
+                    precondition(old.tracks.isEmpty && old.link==nil && old.more.artists.isEmpty && old.error==nil)
                     precondition(core.played.isEmpty && core.messages.isEmpty)
                 }
             }
         }
         let live=Session(owner:"A|3")
-        live.query="new"
-        live.search(immediately:true)
+        live.enter("new",immediately:true)
         await core.ready()
         core.finish("new")
         await live.task?.value
-        precondition(live.tracks.map(\.ref)==["new"] && live.more.title=="new" && !live.loading)
-        let item=LinkItem.playlist(Track(ref:"new"))
+        precondition(live.tracks.map(\.ref)==["new"] && live.more.artists.first?.name=="new" && !live.loading)
+        let item=LinkItem.playlist(song("new"))
         live.play(item);await core.ready();let late=live.linkPlay!
         live.search(immediately:true)
         core.finish("abandoned")
@@ -103,6 +137,57 @@ func t(_ s:String)->String{s}
         core.finish("played");await current.value
         precondition(core.played==["played"] && live.linkPlay==nil)
         print("PASS 12 delayed results, current query, cancelled and accepted link playback")
+
+        live.enter("old",immediately:true);await core.ready()
+        let first=live.task!
+        live.enter("middle",immediately:true);await core.ready(2)
+        let second=live.task!
+        live.enter("old",immediately:true);await core.ready(3)
+        precondition(live.tracks.isEmpty && live.more.artists.isEmpty)
+        core.finish("latest",index:2);await live.task?.value
+        core.finish("stale");core.finish(nil);await first.value;await second.value
+        precondition(live.tracks.map(\.ref)==["latest"] && live.error==nil && !live.loading)
+        live.enter("service",immediately:true);await core.ready()
+        live.source = .yandex
+        core.finish("wrong-source");await live.task?.value
+        precondition(live.tracks.isEmpty)
+        live.source = .soundcloud
+        live.enter("session",immediately:true);await core.ready()
+        core.epoch=UUID()
+        core.finish("wrong-epoch");await live.task?.value
+        precondition(live.tracks.isEmpty)
+        live.enter("abandoned",immediately:true);await core.ready()
+        live.offline.set(true);live.offline.set(false)
+        core.finish("crossed-offline");await live.task?.value
+        precondition(live.tracks.isEmpty)
+        print("PASS A→B→A, provider switch, provider session, two mode changes")
+
+        core.requests=[]
+        live.enter("debounced")
+        live.offline.set(true);live.offline.set(false)
+        await live.task?.value
+        precondition(core.requests.isEmpty)
+        live.offline.set(true)
+        live.enter("fdhjhf",immediately:true);await live.task?.value
+        precondition(live.tracks.map(\.ref)==["wave","live"])
+        live.offline.set(false);live.search(immediately:true);await live.task?.value
+        precondition(core.requests.isEmpty && live.tracks.map(\.ref)==["wave","live"])
+        live.enter(live.query,immediately:true);await core.ready();core.finish("online");await live.task?.value
+        precondition(live.tracks.map(\.ref)==["title","feat","other"])
+        precondition(core.requests.sorted()==["fdhjhf","more:fdhjhf"].sorted())
+        core.requests=[]
+        live.offline.set(true)
+        let url="https://soundcloud.com/fixture/offline"
+        live.enter(url,immediately:true);await live.task?.value
+        live.offline.set(false);live.search(immediately:true);await live.task?.value
+        precondition(core.requests.isEmpty && live.link==nil && live.query==url)
+        live.enter(url,immediately:true);await core.ready();core.finish("explicit");await live.task?.value
+        precondition(core.requests==[url] && live.link != nil)
+        core.requests=[]
+        live.enter("Аврора",immediately:true);await core.ready();core.finish("online");await live.task?.value
+        precondition(live.tracks.map(\.ref)==["title","feat","other"])
+        precondition(core.requests.sorted()==["Аврора","more:Аврора"].sorted())
+        print("PASS no replay of offline text or link, explicit submit, original query only, stable provider order")
     }
 }
 '''
@@ -110,5 +195,8 @@ with tempfile.TemporaryDirectory() as tmp:
     program = Path(tmp) / 'Probe.swift'
     program.write_text(swift)
     exe = Path(tmp) / 'probe'
-    subprocess.run([os.environ.get('SWIFTC','swiftc'),'-swift-version','6','-parse-as-library',str(program),'-o',str(exe)],check=True)
+    files = ['Models/Track', 'Models/ServiceRegistry', 'Providers/Links', 'Search/Autocomplete', 'Search/SearchMatch']
+    subprocess.run([os.environ.get('SWIFTC','swiftc'),'-swift-version','6','-parse-as-library',
+                    *[str(root / 'Sonar/Core' / (name+'.swift')) for name in files],
+                    str(program),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True,timeout=30)

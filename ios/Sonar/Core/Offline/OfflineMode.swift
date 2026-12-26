@@ -11,6 +11,8 @@ final class OfflineMode {
     static let shared = OfflineMode()
 
     private(set) var isOn: Bool
+    /// Отличает возврат сети от прежнего сеанса даже при двух сменах режима до перерисовки.
+    private(set) var revision: UInt64 = 0
     /// Плашка «Сеть пропала · Включить офлайн-режим» (`general.offline_suggest`).
     private(set) var suggesting = false
 
@@ -35,6 +37,7 @@ final class OfflineMode {
     func set(_ on: Bool) {
         guard on != isOn else { return }
         Journal.shared.action(on ? .offline : .online)
+        revision &+= 1
         isOn = on
         suggesting = false
         OfflineFlag.set(on)

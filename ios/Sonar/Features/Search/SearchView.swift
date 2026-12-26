@@ -61,6 +61,8 @@ private struct SearchSession: View {
     @AppStorage("search.source") private var sourceRaw = Service.soundcloud.rawValue
     @AppStorage("search.history") private var historyRaw = ""
     @State private var query = ""
+    /// Сеть разрешена только для явного ввода в текущем сеансе. Поднятие сети не отправляет старый текст.
+    @State private var onlineRevision: UInt64?
     @State private var kind: Kind = .all
     @State private var tracks: [Track] = []
     @State private var more = SearchResults()
@@ -75,12 +77,19 @@ private struct SearchSession: View {
     @FocusState private var focused: Bool
     /// Кандидаты подсказки (`Autocomplete`): собираются при смене Любимых, истории и недавнего, не на каждую букву.
     @State private var candidates: [String] = []
-    /// Текст только что принят из подсказки — `onChange(of: query)` ищет его сразу, без задержки набора.
-    @State private var acceptedQuery: String?
+    @State private var candidateRevision = 0
+    @State private var completion: (key: HintKey, value: Autocomplete.Suggestion?)?
+
+    private struct HintKey: Equatable, Sendable {
+        let query: String
+        let revision: Int
+    }
+
+    private var hintKey: HintKey { .init(query: focused ? query : "", revision: candidateRevision) }
 
     /// Подсказка-дописывание под полем — пока поле в фокусе и есть подходящий кандидат.
     private var suggestion: Autocomplete.Suggestion? {
-        focused ? Autocomplete.suggest(candidates, typed: query) : nil
+        completion?.key == hintKey ? completion?.value : nil
     }
 
     /// Что меняет список кандидатов: число и порядок Любимых, история поиска, последний сыгранный трек.
@@ -107,9 +116,11 @@ private struct SearchSession: View {
                 // офлайн: ни сервисов, ни ссылок — поиск только по телефону
                 if !offline.isOn {
                     CircleButton(icon: sourceIcon, label: "Искать в: \(source.title)") {
+                        let revision = offline.revision
                         Task {
                             let connected = await SpotifyCore.shared.account != nil
-                            guard ownsSearch else { return }
+                            guard ownsSearch, !offline.isOn, offline.revision == revision else { return }
+                            onlineRevision = revision
                             sourceRaw = source.next(spotifyConnected: connected).rawValue
                             router.say("Ищу в \(source.title)")
                         }
@@ -123,7 +134,7 @@ private struct SearchSession: View {
             suggestionChip
 
             // ссылка — одна карточка найденного, без чипов «Всё · Треки · Альбомы» (FIXES Э5б §2.4)
-            if !offline.isOn, !isLink {
+            if !offline.isOn, !isLink, query.isEmpty || onlineRevision == offline.revision {
                 chips
                     .padding(.top, 14)
                     .transition(.opacity)
@@ -139,7 +150,10 @@ private struct SearchSession: View {
                         HintCard(icon: .info, text: error).padding(.top, 10)
                     } else if let link {
                         LinkCard(item: link, open: { open(link) }, play: { play(link) },
-                                 transfer: { if ownsSearch { importRequest = ImportRequest(link: $0) } })
+                                 transfer: {
+                                     guard ownsSearch, !offline.isOn, onlineRevision == offline.revision else { return }
+                                     importRequest = ImportRequest(link: $0)
+                                 })
                             .padding(.top, 6)
                     } else {
                         results
@@ -156,28 +170,35 @@ private struct SearchSession: View {
             }
         }
         .pageBackground()
-        .onChange(of: query) {
-            search(immediately: query == acceptedQuery)
-            acceptedQuery = nil
-        }
         // «Искать вручную» из переноса по ссылке: запрос приходит снаружи, ищем сразу
         .onChange(of: router.searchSeed, initial: true) { _, seed in
             guard let seed, ownsSearch else { return }
             router.searchSeed = nil
-            acceptedQuery = seed
-            query = seed
+            enter(seed, immediately: true)
         }
         .importSheet($importRequest)
         .onChange(of: sourceRaw) { search(immediately: true) }
         .onChange(of: kind) { search(immediately: true) }
-        .onChange(of: offline.isOn) { _, on in
-            if on { kind = .all }
+        .onChange(of: offline.revision) {
+            if offline.isOn { kind = .all }
             search(immediately: true)
         }
         .animation(Motion.spring, value: offline.isOn)
         .task(id: candidatesKey) {
-            candidates = Autocomplete.candidates(liked: LibraryStore.shared.liked, history: history,
-                                                 recent: PlayHistory.shared.recent)
+            let liked = LibraryStore.shared.liked, previous = history, recent = PlayHistory.shared.recent
+            let names = await OfflineSearch.background {
+                Autocomplete.candidates(liked: liked, history: previous, recent: recent)
+            }
+            guard ownsSearch else { return }
+            candidates = names
+            candidateRevision &+= 1
+        }
+        .task(id: hintKey) {
+            let key = hintKey, names = candidates
+            guard key.query.count >= Autocomplete.minTyped else { return }
+            let answer = await OfflineSearch.background { Autocomplete.suggest(names, typed: key.query) }
+            guard ownsSearch, key == hintKey else { return }
+            completion = (key, answer)
         }
         .animation(Motion.quick, value: suggestion?.full)
         .animation(Motion.spring, value: loading)
@@ -190,7 +211,7 @@ private struct SearchSession: View {
     private var field: some View {
         HStack(spacing: 12) {
             SonarIcon(.search, size: 22).foregroundStyle(Theme.text)
-            TextField("Поиск", text: $query)
+            TextField("Поиск", text: Binding(get: { query }, set: { enter($0) }))
                 .sonarFont(.body)
                 .foregroundStyle(Theme.text)
                 .focused($focused)
@@ -199,11 +220,11 @@ private struct SearchSession: View {
                 .textInputAutocapitalization(.never)
                 .onSubmit {
                     remember(query)
-                    search(immediately: true)
+                    enter(query, immediately: true)
                 }
             if !query.isEmpty {
                 Button {
-                    query = ""
+                    enter("")
                     focused = true
                 } label: {
                     SonarIcon(.close, size: 18)
@@ -254,8 +275,7 @@ private struct SearchSession: View {
 
     /// Принять подсказку: в поле — кандидат целиком (при другой раскладке — вместо набранного), искать сразу.
     private func accept(_ suggestion: Autocomplete.Suggestion) {
-        acceptedQuery = suggestion.full
-        query = suggestion.full
+        enter(suggestion.full, immediately: true)
     }
 
     private var chips: some View {
@@ -301,7 +321,7 @@ private struct SearchSession: View {
                     .sonarFont(.small)
                     .foregroundStyle(Theme.textSecondary)
                 Spacer()
-                Button("Очистить") { historyRaw = "" }
+                Button("Очистить") { if ownsSearch { historyRaw = "" } }
                     .sonarFont(.small)
                     .foregroundStyle(Theme.textSecondary)
             }
@@ -329,7 +349,7 @@ private struct SearchSession: View {
                 .contentShape(Rectangle())
                 .onTapGesture {
                     Haptics.tap()
-                    query = item
+                    enter(item)
                     focused = false
                     remember(item)
                 }
@@ -348,6 +368,7 @@ private struct SearchSession: View {
     }
 
     private func forget(_ item: String) {
+        guard ownsSearch else { return }
         historyRaw = history.filter { $0 != item }.joined(separator: "\n")
     }
 
@@ -514,7 +535,7 @@ private struct SearchSession: View {
             router.say(t("Это не ссылка на трек, альбом, артиста или плейлист музыкального сервиса"))
             return
         }
-        query = text
+        enter(text, immediately: true)
         focused = false
     }
 
@@ -525,15 +546,18 @@ private struct SearchSession: View {
 
     /// «Играть» на карточке ссылки: трек — сразу, альбом, плейлист и исполнитель — их треки с первого.
     private func play(_ item: LinkItem) {
-        guard ownsSearch else { return }
+        let revision = offline.revision
+        guard ownsSearch, !offline.isOn, onlineRevision == revision else { return }
         if case let .track(track) = item {
             engine.play([track], at: 0, context: "Поиск")
             return
         }
         // большой плейлист грузится секунды: второй тап не запускает вторую загрузку, новый запрос — отменяет
         guard linkPlay == nil else { return }
+        let epoch = MusicCore.shared.soundCloudSessionEpoch()
         linkPlay = Task {
             defer { if ownsSearch { linkPlay = nil } }
+            guard ownsSearch, revision == offline.revision, epoch == MusicCore.shared.soundCloudSessionEpoch() else { return }
             do {
                 let list: [Track] = switch item {
                 case let .album(album): try await MusicCore.shared.album(album.ref).tracks
@@ -541,18 +565,18 @@ private struct SearchSession: View {
                 case let .artist(artist): try await MusicCore.shared.artist(artist.ref).tracks
                 case let .track(track): [track]
                 }
-                guard ownsSearch else { return }
+                guard ownsSearch, revision == offline.revision, epoch == MusicCore.shared.soundCloudSessionEpoch() else { return }
                 guard !list.isEmpty else { return router.say(t("Здесь нет треков")) }
                 engine.play(list, at: 0, context: "Поиск")
             } catch {
-                guard ownsSearch else { return }
+                guard ownsSearch, revision == offline.revision, epoch == MusicCore.shared.soundCloudSessionEpoch() else { return }
                 router.say(t(error.localizedDescription))
             }
         }
     }
 
     private func open(_ item: LinkItem) {
-        guard ownsSearch else { return }
+        guard ownsSearch, !offline.isOn, onlineRevision == offline.revision else { return }
         switch item {
         case let .track(track): engine.play([track], at: 0, context: "Поиск")
         case let .album(album): router.push(.album(ref: album.ref, title: album.title), on: .search, chrome: chrome)
@@ -561,61 +585,71 @@ private struct SearchSession: View {
         }
     }
 
-    /// С задержкой, пока печатают; ссылка — сразу разбирается.
+    /// Запоминаем режим в момент ввода, до следующей перерисовки и отложенной работы.
+    private func enter(_ text: String, immediately: Bool = false) {
+        guard ownsSearch, immediately || text != query else { return }
+        onlineRevision = offline.isOn ? nil : offline.revision
+        query = text
+        search(immediately: immediately)
+    }
+
+    /// Переключение вкладок и возврат сети не разрешают отправку запроса, введённого офлайн.
     private func search(immediately: Bool) {
         guard ownsSearch else { return }
         task?.cancel()
         linkPlay?.cancel()
         linkPlay = nil
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else {
-            tracks = []
-            more = SearchResults()
-            link = nil
-            error = nil
-            loading = false
-            return
-        }
-        if offline.isOn {
-            withAnimation(Motion.spring) {
-                tracks = OfflineSearch.match(offline.availableTracks, query: text)
-                more = SearchResults()
-                link = nil
-                error = nil
-                loading = false
-            }
-            return
-        }
+        tracks = []
+        more = SearchResults()
+        link = nil
+        error = nil
+        loading = !text.isEmpty
+        guard !text.isEmpty else { return }
+        let revision = offline.revision
+        let local = offline.isOn || onlineRevision != revision
         let service = source
-        let wantsMore = kind != .tracks
+        let category = kind
+        let wantsMore = category != .tracks
+        let epoch = !local && (service == .soundcloud || isLink) ? MusicCore.shared.soundCloudSessionEpoch() : nil
+        @MainActor func current() -> Bool {
+            ownsSearch && revision == offline.revision && service == source && category == kind &&
+            (epoch == nil || epoch == MusicCore.shared.soundCloudSessionEpoch())
+        }
         task = Task {
-            if !immediately { try? await Task.sleep(for: .milliseconds(350)) }
-            guard ownsSearch else { return }
-            loading = true
             defer { if ownsSearch { loading = false } }
+            if !immediately { try? await Task.sleep(for: .milliseconds(local ? 160 : 350)) }
+            guard current() else { return }
+            if local {
+                let downloads = DownloadStore.shared.downloaded, wave = WaveCache.shared.tracks
+                let files = DownloadStore.shared.fileSnapshot, cache = WaveCache.shared.fileSnapshot
+                let list = await OfflineSearch.background {
+                    OfflineSearch.match(downloads + wave, query: text) { files.hasAudio($0) || cache.hasAudio($0) }
+                }
+                guard current() else { return }
+                tracks = list
+                return
+            }
             do {
                 if ServiceLink.looksLikeLink(text) {
                     let item = try await MusicCore.shared.resolveLink(text)
-                    guard ownsSearch else { return }
+                    guard current() else { return }
                     link = item
-                    more = SearchResults()
                     if case let .track(track) = item { tracks = [track] } else { tracks = [] }
                 } else {
                     async let found = Self.findTracks(text, in: service)
                     async let extra: SearchResults? = wantsMore ? (try? await Self.findMore(text, in: service)) : nil
                     let list = try await found
                     let rest = await extra
-                    guard ownsSearch else { return }
-                    link = nil
-                    tracks = list
-                    more = rest ?? SearchResults()
+                    guard current() else { return }
+                    var answer = rest ?? SearchResults()
+                    answer.tracks = list
+                    let ordered = SearchMatch(text).ordered(answer)
+                    tracks = ordered.tracks
+                    more = ordered
                 }
-                error = nil
             } catch {
-                guard ownsSearch else { return }
-                tracks = []
-                more = SearchResults()
-                link = nil
+                guard current() else { return }
                 self.error = t(error.localizedDescription)
             }
         }

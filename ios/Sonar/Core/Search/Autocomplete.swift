@@ -31,6 +31,7 @@ enum Autocomplete {
     static func likedArtists(_ liked: [Track]) -> [String] {
         var counts: [String: (name: String, n: Int, first: Int)] = [:]
         for (index, track) in liked.enumerated() {
+            if Task.isCancelled { return [] }
             for raw in artistNames(track) {
                 let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 let key = name.lowercased()
@@ -51,6 +52,7 @@ enum Autocomplete {
         var seen = Set<String>()
         var out: [String] = []
         for raw in all {
+            if Task.isCancelled { return [] }
             let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             let key = text.lowercased()
             guard !text.isEmpty, text.count <= maxCandidate, !seen.contains(key) else { continue }
@@ -67,18 +69,39 @@ enum Autocomplete {
         return candidates.first { $0.count > typed.count && $0.lowercased().hasPrefix(query) }
     }
 
-    /// Подсказка к набранному: только по началу всей строки. Сначала прямо, потом в других раскладках.
+    /// Сначала начало всей строки, потом другая раскладка и явное предложение заменить запрос.
     static func suggest(_ candidates: [String], typed: String) -> Suggestion? {
-        guard typed.trimmingCharacters(in: .whitespacesAndNewlines).count >= minTyped else { return nil }
+        guard typed.trimmingCharacters(in: .whitespacesAndNewlines).count >= minTyped,
+              typed.count <= maxCandidate else { return nil }
+        let query = typed.lowercased()
+        guard !candidates.contains(where: { $0.lowercased() == query }) else { return nil }
         if let direct = firstStarting(candidates, with: typed) {
             return Suggestion(full: direct, tail: String(direct.dropFirst(typed.count)), relayout: false)
         }
-        for alt in [Layout.cyrToEn(typed), Layout.enToRu(typed), Layout.enToUk(typed)] where alt != typed.lowercased() {
+        let layouts = [Layout.cyrToEn(typed), Layout.enToRu(typed), Layout.enToUk(typed)].filter { $0 != query }
+        for alt in layouts {
+            if let exact = candidates.first(where: { $0.lowercased() == alt }) {
+                return Suggestion(full: exact, tail: "", relayout: true)
+            }
+        }
+        for alt in layouts {
             if let hit = firstStarting(candidates, with: alt) {
                 return Suggestion(full: hit, tail: "", relayout: true)
             }
         }
-        return nil
+        let matcher = SearchMatch(typed, whole: true)
+        var best = SearchMatch.noMatch
+        var result: Suggestion?
+        for candidate in candidates {
+            if Task.isCancelled { return nil }
+            let rank = matcher.rank([candidate])
+            if rank < 2 { return nil }
+            if rank < best {
+                best = rank
+                result = Suggestion(full: candidate, tail: "", relayout: true)
+            }
+        }
+        return result
     }
 
     // MARK: раскладка
