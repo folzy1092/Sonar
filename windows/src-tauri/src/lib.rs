@@ -97,6 +97,7 @@ pub fn run() {
         .build(),
     )
     .plugin(tauri_plugin_process::init())
+    .plugin(hotkeys::browser_keys())
     // горячие клавиши по всей системе (hotkeys.rs); сочетания ставит интерфейс через `set_hotkeys`
     .plugin(hotkeys::plugin())
     // окно «Сохранить как» для экспорта плейлистов (export.rs) и выбор папки для «Папок с музыкой»
