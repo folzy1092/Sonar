@@ -137,3 +137,24 @@ def test_windows_numeric_identity_does_not_match_another_product_version(client,
     for path in ("/windows/423", "/windows/424?tag=windows-v1.2.0%2B423", "/ios/751?tag=android-build-751",
                  "/ios/000751", "/other/123", "/ios/0", "/ios/9999999999"):
         assert client.get("/api/updates/access" + path).status_code == 400
+
+
+def test_beta_relogin_replaces_only_one_device_session(client, con, tmp_path, gh):
+    from sonar import sessions
+
+    old = login(con, "tester", "first", beta=1)
+    other = login(con, "tester", "second")
+    pub(con, tmp_path, gh, "ios-build-751", "beta")
+    assert get(client, who=old)["allowed"]
+    assert get(client, who=other)["allowed"]
+
+    device = sessions.DeviceInfo("dev-first", "ПК", "windows")
+    token = sessions.create(con, "u_tester", device)
+    current = {"Authorization": f"Bearer {token}"}
+    browser = sessions.create(con, "u_tester", sessions.DeviceInfo("web", "Сайт", sessions.WEB_PLATFORM))
+    for who in (old, {"Authorization": f"Bearer {browser}"}):
+        denied = get(client, who=who)
+        assert not denied["allowed"]
+        assert denied["valid_until_ms"] is denied["offline_until_ms"] is None
+    for who in (current, other):
+        assert get(client, who=who)["allowed"]
