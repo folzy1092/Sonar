@@ -1,4 +1,6 @@
 export default {
+  'Отменить применение профиля': 'Cofnij zastosowanie profilu',
+  'Эквалайзер, пресеты и анимации': 'Korektor, ustawienia wstępne i animacje',
   "Общие настройки могут измениться и на других устройствах, если включена синхронизация.": "Jeśli synchronizacja jest włączona, wspólne ustawienia mogą się zmienić również na innych urządzeniach.",
   "Применить": "Zastosuj",
   "Профиль настроек": "Profil ustawień",

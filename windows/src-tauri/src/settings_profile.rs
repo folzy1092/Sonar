@@ -1,3 +1,4 @@
+use crate::settings_portable as portable;
 use std::sync::Mutex;
 use tauri::{Emitter,Manager};
 use super::settings_profile_codec::parse;
@@ -184,6 +185,7 @@ fn prepare_apply(conn:&rusqlite::Connection, scope:&str, language:Option<&str>, 
 
 fn confirm_apply(conn:&mut rusqlite::Connection, scope:&str, language:Option<&str>, action:Action) -> Result<Pairs,ProfileError> {
   match action {
+    Action::Portable(plan) => portable::apply(conn,scope,LOCAL_USER,language,*plan),
     Action::Apply {values,before} => {
       let now=overlay::snapshot(conn,scope,LOCAL_USER,language)?;
       if before.iter().any(|(key,v)|now.get(key)!=Some(v)) { return Err(ProfileError::Stale) }
@@ -208,11 +210,39 @@ pub fn preview_settings_profile_v2(
   window:tauri::WebviewWindow,db:tauri::State<'_,crate::commands::Db>,bytes:Vec<u8>,scope_token:String,language_default:Option<String>,
 ) -> Result<ProfileV2Preview,String> {
   in_main(&window)?;
-  let requested=v2::parse(&bytes).map_err(ipc_error)?;
+  let requested=match v2::parse(&bytes) {
+    Ok(pairs)=>Ok(pairs),
+    Err(ProfileError::Invalid)=>Err(portable::decode(&bytes).map_err(ipc_error)?),
+    Err(e)=>return Err(ipc_error(e)),
+  };
   let token=ticket().map_err(ipc_error)?;
   PROFILE_REVIEWS.prepare(&scope_token,token.clone(),language_default.clone(),|scope|{
     let mut store=db.0.lock().map_err(|_|ProfileError::Unavailable)?;
-    prepare_apply(store.settings_profile_database()?,scope,language_default.as_deref(),&requested,token)
+    let conn=store.settings_profile_database()?;
+    match requested {
+      Ok(pairs)=>prepare_apply(conn,scope,language_default.as_deref(),&pairs,token),
+      Err(input)=>prepare_portable(conn,scope,language_default.as_deref(),Some(input),token),
+    }
+  }).map_err(ipc_error)
+}
+
+fn prepare_portable(conn:&rusqlite::Connection,scope:&str,lang:Option<&str>,input:Option<Pairs>,token:String)
+    ->Result<(Action,ProfileV2Preview),ProfileError> {
+  let plan=portable::prepare(conn,scope,LOCAL_USER,lang,input)?;
+  let rows=plan.rows.iter().map(|(k,from,to)|row(k,from.clone(),to.clone(),None)
+    .unwrap_or_else(||ProfileV2Row {key:k.clone(),label:"Сохранится для других устройств",group:"portable",
+      before:from.clone(),after:to.clone(),blocked:None})).collect();
+  Ok((Action::Portable(Box::new(plan)),ProfileV2Preview {token,rows,allow_partial:false}))
+}
+
+#[tauri::command]
+pub fn preview_portable_undo(window:tauri::WebviewWindow,db:tauri::State<'_,crate::commands::Db>,
+  scope_token:String,language_default:Option<String>)->Result<ProfileV2Preview,String>{
+  in_main(&window)?;
+  let token=ticket().map_err(ipc_error)?;
+  PROFILE_REVIEWS.prepare(&scope_token,token.clone(),language_default.clone(),|scope|{
+    let mut store=db.0.lock().map_err(|_|ProfileError::Unavailable)?;
+    prepare_portable(store.settings_profile_database()?,scope,language_default.as_deref(),None,token)
   }).map_err(ipc_error)
 }
 
@@ -322,13 +352,14 @@ pub fn set_profile_v2_preference(
 
 #[tauri::command]
 pub async fn save_settings_profile_v2(
-  window:tauri::WebviewWindow,db:tauri::State<'_,crate::commands::Db>,title:String,scope_token:String,language_default:Option<String>,
+  window:tauri::WebviewWindow,db:tauri::State<'_,crate::commands::Db>,title:String,scope_token:String,language_default:Option<String>,portable:Option<bool>,
 ) -> Result<Option<String>,String> {
   in_main(&window)?;
   let raw=PROFILE_REVIEWS.with_expected_owner(&scope_token,|scope|{
     let mut store=db.0.lock().map_err(|_|ProfileError::Unavailable)?;
     let current=overlay::snapshot(store.settings_profile_database()?,scope,LOCAL_USER,language_default.as_deref())?;
-    v2::encode(&current)
+    if portable==Some(true) { portable::export(store.settings_profile_database()?,scope,&current) }
+    else { v2::encode(&current) }
   }).map_err(ipc_error)?;
   crate::export::save_with_dialog(window,"Sonar Windows",crate::export::Format::SettingsProfile,&title,raw).await
 }

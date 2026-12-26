@@ -48,14 +48,20 @@ mockIPC((cmd,args) => {
     throw 'profile_stale'
   }
   if (cmd==='cancel_settings_profile_v2') { pending.delete(args.token); calls.push('cancel'); return null }
-  if (cmd==='save_settings_profile_v2') { calls.push('save'); return 'fixture.sonarprefs' }
+  if (cmd==='save_settings_profile_v2') { calls.push(args.portable?'portable':'save'); return 'fixture.sonarprefs' }
   if (cmd==='preview_settings_profile_v2') {
     calls.push('preview')
     const [format,version,platform,values]=JSON.parse(new TextDecoder().decode(new Uint8Array(args.bytes)))
+    if(format==='sonarprefs' && version===3) {
+      const review=prepare(values)
+      for(const row of review.rows) if(row.key.startsWith('x.') || row.key.startsWith('windows.')) row.group='portable'
+      return review
+    }
     if(format!=='sonarprefs' || version!==2) throw 'profile_invalid'
     if(platform!=='windows') throw 'profile_wrong_platform:'+platform
     return prepare(values)
   }
+  if (cmd==='preview_portable_undo') { calls.push('undo-preview'); return prepare([['appearance.animations',true]]) }
   if (cmd==='preview_reset_settings_profile_v2') { calls.push('reset-preview'); return prepare([],true) }
   if (cmd==='apply_settings_profile_v2') {
     calls.push('apply')

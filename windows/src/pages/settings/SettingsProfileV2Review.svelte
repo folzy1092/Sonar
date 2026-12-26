@@ -27,7 +27,7 @@
     return [...result]
   })
   const groupLabels: Record<string, string> = {
-    general: 'Общие', appearance: 'Интерфейс', interface: 'Интерфейс', layout: 'Раскладка', player: 'Плеер', windows: 'Windows',
+    portable: 'Сохранится для других устройств', general: 'Общие', appearance: 'Интерфейс', interface: 'Интерфейс', layout: 'Раскладка', player: 'Плеер', windows: 'Windows',
     mini: 'Мини-плеер', queue: 'Очередь', gestures: 'Жесты', controls: 'Управление',
     lyrics: 'Текст песни', audio: 'Звук', sound: 'Звук', playback: 'Воспроизведение', mix: 'Sonar Mix',
   }
@@ -77,7 +77,7 @@
           <h3>{t(groupLabels[group] ?? group)}</h3>
           <dl>
             {#each rows as row (row.key)}
-              <dt>{t(row.label ?? row.key)}</dt>
+              <dt>{group === 'portable' ? row.key : t(row.label ?? row.key)}</dt>
               <dd>
                 <span class="old">{display(row.before)}</span><span class="arrow" aria-hidden="true">→</span>
                 <span class="new">{display(row.after)}</span>

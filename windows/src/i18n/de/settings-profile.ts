@@ -1,4 +1,6 @@
 export default {
+  'Отменить применение профиля': 'Profiländerungen rückgängig machen',
+  'Эквалайзер, пресеты и анимации': 'Equalizer, Presets und Animationen',
   "Общие настройки могут измениться и на других устройствах, если включена синхронизация.": "Bei aktivierter Synchronisierung können sich die gemeinsamen Einstellungen auch auf anderen Geräten ändern.",
   "Применить": "Anwenden",
   "Профиль настроек": "Einstellungsprofil",

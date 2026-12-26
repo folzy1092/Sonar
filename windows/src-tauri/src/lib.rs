@@ -33,6 +33,7 @@ mod launch_marker;
 mod track_cache;
 mod mini;
 mod track_links;
+mod settings_portable;
 mod settings_profile;
 mod settings_profile_codec;
 mod settings_profile_v2_codec;
@@ -286,6 +287,7 @@ pub fn run() {
       settings_profile::settings_profile_v1_snapshot,
       settings_profile::preview_settings_profile_v2,
       settings_profile::preview_reset_settings_profile_v2,
+      settings_profile::preview_portable_undo,
       settings_profile::cancel_settings_profile_v2,
       settings_profile::apply_settings_profile_v2,
       settings_profile::settings_profile_v2_effective,
