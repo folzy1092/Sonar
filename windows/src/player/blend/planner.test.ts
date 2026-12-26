@@ -593,3 +593,20 @@ describe('Длина стыка по доступной записи и по г�
     }
   })
 })
+
+it('один поздний фильтр отображается раз, даже если подготовка начиналась раньше', () => {
+  const a = track('a',{bpm:100,energy:.9,tailMs:500})
+  const b = track('b',{bpm:71,energy:.9})
+  for (const t of [a,b]) {
+    t.version = 2
+    t.bars.low = t.bars.mid = t.bars.onsets = t.bars.energy
+  }
+  const voice = (startMs: number, endMs: number) => ({confidence:.95,spans:[{startMs,endMs,role:'main' as const}]})
+  const options: PlanOpts = {...OPTS,lengthSec:10,cutSec:0,timing:{mode:'auto'},
+    vocalsA:voice(a.endMs-20_000,a.endMs), vocalsB:voice(0,24_000)}
+  const choices = plan(a,b,options)
+  const filters = choices.filter(p => p.kind === 'filter')
+  expect(filters).toHaveLength(1)
+  expect(filters[0]).toMatchObject({bars:2, inAtBar:1, outMs:148800, endAMs:153600, inMs:0})
+  expect(plan(a,b,{...options,type:'filter'})[0].bars).toBe(4)
+})

@@ -493,11 +493,14 @@ export function plan(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Transi
       for (const entry of entries) {
         const t = evaluate(p, { kind, anchor, entry, length })
         if (!t) continue
-        const id = `${t.kind}:${t.outMs}:${t.inMs}`
+        // Поздний фильтр звучит с последних 1¼ такта. Разная длина ожидания
+        // перед тем же стыком не должна занимать несколько мест в сравнении.
+        const late = length !== undefined && kind === 'filter' && t.inAtBar > 0
+        const id = late ? `filter:late:${t.endAMs}:${t.inMs}` : `${t.kind}:${t.outMs}:${t.inMs}`
         const rank = rankTiming?.(t, entry)
         const option = { plan: rank?.reason ? { ...t, timingReason:rank.reason } : t, rank }
         const prior = choices.get(id)
-        if (!prior || byRank(option,prior) < 0) choices.set(id,option)
+        if (!prior || (late ? t.bars < prior.plan.bars : byRank(option,prior) < 0)) choices.set(id,option)
       }
     }
   }
