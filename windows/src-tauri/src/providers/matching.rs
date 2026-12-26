@@ -40,8 +40,13 @@ static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}]+").unw
 static ARTIST_SPLIT: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(r"(?i)\s*,\s*|\s+(?:&|feat\.?|ft\.?|x|\+|×|и|and|with|w/)\s+").unwrap());
 
+// Общая пометка без года не разделяет дубли. Уточнение версии сохраняем.
+static BARE_REMASTER: LazyLock<Regex> =
+  LazyLock::new(|| Regex::new(r"[(\[]\s*remaster(?:ed)?\s*[)\]]").unwrap());
+
 fn versions(s: &str) -> HashSet<&'static str> {
   let lower = s.to_lowercase();
+  let lower = BARE_REMASTER.replace_all(&lower, " ");
   let words: HashSet<&str> = WORD.find_iter(&lower).map(|m| match m.as_str() {
     "spedup" => "sped",
     "speedup" => "speed",
@@ -293,6 +298,7 @@ mod tests {
       ("DJ One Mix", "DJ Two Mix"),
       ("Radio Edit 1", "Radio Edit 2"),
       ("2016 Remaster", "2018 Remaster"),
+      ("Remastered 2016", "Remastered 2018"),
       ("Ремастер 2016", "Ремастер 2018"),
       ("Концерт 2021", "Концерт 2022"),
     ] {
@@ -303,6 +309,13 @@ mod tests {
       assert!(same_track(&first, &twin), "{one}");
       assert_eq!(Wanted::from_track(&first).best(&[other, twin]).unwrap().ref_, "ym:3");
     }
+  }
+
+  #[test]
+  fn distinguishes_dated_remaster_from_a_generic_label() {
+    let original = ym("1", "A", "Song", 200_000);
+    assert!(same_track(&original, &ym("2", "A", "Song (Remastered)", 201_500)));
+    assert!(!same_track(&original, &ym("3", "A", "Song (Remastered 2016)", 201_500)));
   }
 
   #[test]
