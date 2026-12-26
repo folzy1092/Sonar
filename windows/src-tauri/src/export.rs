@@ -136,6 +136,45 @@ fn write_export(path: &Path, contents: &[u8], replace: bool) -> std::io::Result<
   file.flush()
 }
 
+/// Для истории проверяем байты повторным чтением того же открытого файла.
+/// При ошибке данные файла и его полный путь не отправляются в интерфейс.
+fn write_listening(path: &Path, bytes: &[u8], replace: bool) -> std::io::Result<()> {
+  use std::io::{Read, Seek};
+  let mut file = std::fs::OpenOptions::new().read(true).write(true)
+    .create(replace).truncate(replace).create_new(!replace).open(path)?;
+  file.write_all(bytes)?;
+  file.flush()?;
+  file.rewind()?;
+  let mut readback = Vec::with_capacity(bytes.len());
+  file.take(bytes.len() as u64 + 1).read_to_end(&mut readback)?;
+  if readback != bytes || serde_json::from_slice::<serde_json::Value>(&readback).is_err() {
+    return Err(std::io::ErrorKind::InvalidData.into());
+  }
+  Ok(())
+}
+
+#[tauri::command]
+pub async fn save_listening_export(
+  window: tauri::WebviewWindow, title: String, contents: String, scope_token: String,
+) -> Result<Option<String>, String> {
+  crate::import_link::check_scope(&scope_token)?;
+  if contents.len() > MAX_CONTENTS_BYTES {
+    return Err("Не удалось сохранить файл".into());
+  }
+  let data: serde_json::Value = serde_json::from_str(&contents).map_err(|_| "Не удалось сохранить файл")?;
+  if data["schema"] != "sonar.listening.v1" || !data["rows"].is_array() {
+    return Err("Не удалось сохранить файл".into());
+  }
+  drop(data);
+  let Some((path, ext_added)) = choose_export(window, "Sonar", Format::Json, &title).await? else { return Ok(None) };
+  tokio::task::spawn_blocking(move || {
+    crate::settings_profile::PROFILE_REVIEWS.with_expected_owner(&scope_token, |_| {
+      let result = write_listening(&path, contents.as_bytes(), !ext_added);
+      Ok(export_result(&path, result))
+    }).map_err(|_| "Сессия сменилась — повтори".to_owned())?
+  }).await.map_err(|_| "Не удалось сохранить файл".to_owned())?
+}
+
 /// Спросить, куда сохранить, и записать готовый текст. `None` — пользователь закрыл окно,
 /// иначе — имя сохранённого файла (для всплывашки «Сохранено»).
 #[tauri::command]
@@ -279,6 +318,16 @@ pub(crate) async fn save_with_dialog(
   title: &str,
   bytes: Vec<u8>,
 ) -> Result<Option<String>, String> {
+  let Some((path, ext_added)) = choose_export(window, name, format, title).await? else { return Ok(None) };
+  let target = path.clone();
+  let written = tokio::task::spawn_blocking(move || write_export(&target, &bytes, !ext_added))
+    .await
+    .map_err(|_| "Не удалось сохранить файл")?;
+  export_result(&path, written)
+}
+
+async fn choose_export(window: tauri::WebviewWindow, name: &str, format: Format, title: &str)
+  -> Result<Option<(PathBuf, bool)>, String> {
   let title: String = title.chars().take(MAX_TITLE_CHARS).collect();
   let file_name = format!("{}.{}", sanitize_file_name(name), format.ext());
 
@@ -298,10 +347,10 @@ pub(crate) async fn save_with_dialog(
   };
   let path = picked.into_path().map_err(|_| "Не удалось сохранить файл")?;
   let (path, ext_added) = with_extension(path, format);
-  let target = path.clone();
-  let written = tokio::task::spawn_blocking(move || write_export(&target, &bytes, !ext_added))
-    .await
-    .map_err(|_| "Не удалось сохранить файл")?;
+  Ok(Some((path, ext_added)))
+}
+
+fn export_result(path: &Path, written: std::io::Result<()>) -> Result<Option<String>, String> {
   match written {
     Ok(()) => Ok(path.file_name().map(|n| n.to_string_lossy().into_owned())),
     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err("Файл с таким именем уже есть".into()),
@@ -433,6 +482,20 @@ mod tests {
     let fresh = dir.join("fresh.csv");
     write_export(&fresh, b"new", false).unwrap();
     assert_eq!(std::fs::read(&fresh).unwrap(), b"new");
+    std::fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[test]
+  fn listening_export_round_trip_and_no_implicit_replace() {
+    let dir = temp_dir("listening");
+    let path = dir.join("Sonar.json");
+    let valid = r#"{"schema":"sonar.listening.v1","rows":[{"title":"Новая строка 🎵","listened_ms":30000}]}"#;
+    write_listening(&path, valid.as_bytes(), false).unwrap();
+    assert_eq!(write_listening(&path, b"{}", false).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), valid);
+    write_listening(&path, b"{}", true).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+    assert_eq!(write_listening(&path, b"{", true).unwrap_err().kind(), std::io::ErrorKind::InvalidData);
     std::fs::remove_dir_all(&dir).unwrap();
   }
 

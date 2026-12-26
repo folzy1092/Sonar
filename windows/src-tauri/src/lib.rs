@@ -372,6 +372,7 @@ pub fn run() {
       remote::remote_unpair,
       remote::remote_state,
       export::export_playlist,
+      export::save_listening_export,
       export::save_image,
       export::save_cover,
       commands::prefetch_tracks,
