@@ -40,7 +40,10 @@ internal object SettingsProfile {
         if (link.startsWith(SCHEME) && link.length <= SCHEME.length + MAX_RAW) parse(link.substring(SCHEME.length)) else null
 
     /** Уже при чтении сохраняем старую границу v1. Для JSON допускается до 64 КиБ. */
-    fun readFile(input: InputStream): Map<String, String>? {
+    fun readFile(input: InputStream): Map<String, String>? =
+        readDocument(input)?.takeIf { it.portable == null }?.values
+
+    fun readDocument(input: InputStream): SettingsProfileInbox.Preview? {
         val bytes = ByteArray(SettingsFileV2.LIMIT + 1)
         var limit = MAX_RAW + 3
         var used = 0
@@ -53,8 +56,12 @@ internal object SettingsProfile {
         }
         if (used == limit) return null
         val text = runCatching { bytes.decodeToString(0, used, throwOnInvalidSequence = true) }.getOrNull() ?: return null
-        if (limit == bytes.size) return SettingsFileV2.decode(text)?.mapValues { it.value.toString() }
+        if (limit == bytes.size) {
+            val portable = SettingsFileV3.decode(text)
+            val values = portable?.applied ?: SettingsFileV2.decode(text) ?: return null
+            return SettingsProfileInbox.Preview(values.mapValues { it.value.toString() }, portable)
+        }
         val raw = if (text.endsWith("\r\n")) text.dropLast(2) else text.removeSuffix("\n")
-        return parse(raw)
+        return parse(raw)?.let { SettingsProfileInbox.Preview(it) }
     }
 }

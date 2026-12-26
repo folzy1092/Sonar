@@ -35,7 +35,7 @@ internal object SettingsFileV2 {
         return this
     }
 
-    private fun native(key: String, el: JsonElement): Any {
+    internal fun native(key: String, el: JsonElement): Any {
         if (key == EqualizerUserPresets.KEY) {
             val seen = mutableSetOf<String>()
             require(el.jsonArray.size <= 128)
@@ -80,9 +80,8 @@ internal object SettingsFileV2 {
         }
     }
 
-    fun encode(values: Map<String, Any>): String {
-        require(values.isNotEmpty())
-        val pairs = values.toSortedMap().map { (key, value) ->
+    internal fun rows(values: Map<String, Any>): List<JsonArray> =
+        values.toSortedMap().map { (key, value) ->
             val el = when (value) {
                 is Boolean -> JsonPrimitive(value)
                 is Number -> JsonPrimitive(value)
@@ -98,13 +97,16 @@ internal object SettingsFileV2 {
             require(native(key, el) == value)
             JsonArray(listOf(JsonPrimitive(key), el))
         }
-        return JsonArray(listOf(JsonPrimitive("sonarprefs"), JsonPrimitive(2), JsonPrimitive("android"), JsonArray(pairs)))
+
+    fun encode(values: Map<String, Any>): String {
+        require(values.isNotEmpty())
+        return JsonArray(listOf(JsonPrimitive("sonarprefs"), JsonPrimitive(2), JsonPrimitive("android"), JsonArray(rows(values))))
             .toString().also { require(it.toByteArray().size <= LIMIT) }
     }
 
     fun fileBytes(raw: String): ByteArray = raw.encodeToByteArray().also { require(it.size <= LIMIT) }
 
-    fun decode(raw: String): Map<String, Any>? = runCatching {
+    internal fun document(raw: String): JsonArray {
         require(raw.length <= LIMIT && raw.toByteArray().size <= LIMIT)
         // Ограничиваем вложенность до разбора. Скобки в названии пресета — часть строки.
         var depth = 0
@@ -120,7 +122,11 @@ internal object SettingsFileV2 {
             c == ']' -> require(--depth >= 0)
         }
         require(!quoted && depth == 0)
-        val a = Json.parseToJsonElement(raw).jsonArray
+        return Json.parseToJsonElement(raw).jsonArray
+    }
+
+    fun decode(raw: String): Map<String, Any>? = runCatching {
+        val a = document(raw)
         require(a.size == 4 && a[0] == JsonPrimitive("sonarprefs") && a[1] == JsonPrimitive(2) &&
             a[2] == JsonPrimitive("android") && a[3].jsonArray.isNotEmpty())
         val out = linkedMapOf<String, Any>()
@@ -139,9 +145,37 @@ internal object SettingsFileV2 {
 internal class ProfileLayer(private val read: (String) -> String?, private val write: (String, String?) -> Unit) {
     private var scope = ""
     val values = MutableStateFlow<Map<String, Any>>(emptyMap())
+    val preserved = MutableStateFlow<Map<String, JsonPrimitive>>(emptyMap())
+    private val portableKey get() = "portable.$scope"
     @Synchronized fun select(id: String?) {
         scope = id?.let { "account.$it" } ?: "guest"
         values.value = read(scope)?.let(SettingsFileV2::decode).orEmpty()
+        preserved.value = read(portableKey)?.let(SettingsFileV3::decode)?.preserved.orEmpty()
+    }
+
+    @Synchronized fun applyPortable(profile: PortableProfile) {
+        check(scope.isNotEmpty())
+        val extras = preserved.value + profile.preserved
+        val raw = if (extras.isEmpty()) null else SettingsFileV3.encode(emptyMap(), extras)
+        // Обе части должны пройти проверку до первой записи.
+        SettingsFileV3.encode(profile.applied, extras)
+        if (profile.applied.isNotEmpty()) replace(values.value + profile.applied)
+        write(portableKey, raw)
+        preserved.value = extras
+    }
+
+    @Synchronized fun exportPortable(current: Map<String, Any>): String {
+        check(scope.isNotEmpty())
+        val extras = preserved.value
+        val keys = SettingsFileV3.supported.sortedByDescending { it in values.value }
+            .take(SettingsFileV3.MAX_FIELDS - extras.size)
+        return SettingsFileV3.encode(current.filterKeys { it in keys }, extras)
+    }
+
+    @Synchronized fun clear() {
+        replace(emptyMap())
+        write(portableKey, null)
+        preserved.value = emptyMap()
     }
     @Synchronized fun replace(next: Map<String, Any>) {
         check(scope.isNotEmpty())

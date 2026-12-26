@@ -52,7 +52,7 @@ private fun snapshot(context: Context): String {
         "pitchLinked" to if (pitch) "on" else "off"))
 }
 
-private fun fullSnapshot(context: Context): String {
+private fun fullSnapshot(context: Context, portable: Boolean = false): String {
     val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     val sound = SoundPrefs.of(context).state.value
     val options = SonarApp.waveMixOptions.choices.value
@@ -75,10 +75,16 @@ private fun fullSnapshot(context: Context): String {
             }
         }
     }
-    return SettingsFileV2.encode(fields)
+    return if (portable) LocalSettings.layer.exportPortable(fields) else SettingsFileV2.encode(fields)
 }
 
-private fun applyConfirmed(context: Context, values: Map<String, String>) {
+private fun applyConfirmed(context: Context, preview: SettingsProfileInbox.Preview) {
+    val values = preview.values
+    if (preview.portable != null) {
+        LocalSettings.layer.applyPortable(preview.portable)
+        if (preview.portable.applied.isNotEmpty()) (context.applicationContext as SonarApp).refreshLocalSettings()
+        return
+    }
     if (values.keys.all { it in SettingsFileV2.defaults }) {
         LocalSettings.layer.replace(LocalSettings.values.value + SettingsFileV2.parseValues(values))
         (context.applicationContext as SonarApp).refreshLocalSettings()
@@ -126,11 +132,22 @@ internal fun SettingsProfileSection() {
         readTicket = null
         if (uri != null && SettingsProfileInbox.current(ticket)) scope.launch {
             val values = withContext(Dispatchers.IO) {
-                try { if (uri.scheme == "content") context.contentResolver.openInputStream(uri)?.use(SettingsProfile::readFile) else null }
+                try { if (uri.scheme == "content") context.contentResolver.openInputStream(uri)?.use(SettingsProfile::readDocument) else null }
                 catch (e: CancellationException) { throw e } catch (_: Exception) { null }
             }
-            if (SettingsProfileInbox.offer(ticket, values) && values == null) context.notice(INVALID)
+            if (SettingsProfileInbox.offerPreview(ticket, values) && values == null) context.notice(INVALID)
         }
+    }
+    fun saveFile(portable: Boolean) {
+        if (writeTicket != null) return
+        writeTicket = SettingsProfileInbox.begin()
+        output = runCatching { fullSnapshot(context, portable) }.getOrNull()
+        if (output == null) {
+            writeTicket = null
+            context.notice(SAVE_ERROR)
+            return
+        }
+        create.launch(if (portable) "Sonar.sonarprefs" else "Sonar-Android.sonarprefs")
     }
     SettingsSection(title = t("Профиль настроек"), footer = t("Профиль не содержит паролей, аккаунтов или музыки.")) {
         ActionRow(t("Скопировать ссылку на настройки"), onClick = {
@@ -138,19 +155,15 @@ internal fun SettingsProfileSection() {
                 ClipData.newPlainText(t("Профиль настроек"), SettingsProfile.SITE + snapshot(context)))
         })
         RowDivider()
-        ActionRow(t("Сохранить профиль в файл"), onClick = {
-            if (writeTicket == null) {
-                writeTicket = SettingsProfileInbox.begin()
-                output = runCatching { fullSnapshot(context) }.getOrNull()
-                if (output == null) { writeTicket = null; context.notice(SAVE_ERROR); return@ActionRow }
-                create.launch("Sonar-Android.sonarprefs")
-            }
-        })
+        ActionRow(t("Сохранить профиль в файл"), onClick = { saveFile(portable = false) })
+        RowDivider()
+        ActionRow(t("На другие устройства"), onClick = { saveFile(portable = true) })
         RowDivider()
         val local by LocalSettings.values.collectAsState()
-        if (local.isNotEmpty()) {
+        val preserved by LocalSettings.layer.preserved.collectAsState()
+        if (local.isNotEmpty() || preserved.isNotEmpty()) {
             ActionRow(t("Использовать настройки аккаунта"), onClick = {
-                LocalSettings.layer.replace(emptyMap())
+                LocalSettings.layer.clear()
                 (context.applicationContext as SonarApp).refreshLocalSettings()
             })
             RowDivider()
@@ -226,8 +239,25 @@ internal fun SettingsProfileHost() {
         onDismissRequest = { SettingsProfileInbox.take(shown) },
         title = { Text(t("Применить этот профиль?")) },
         text = { Column(Modifier.verticalScroll(rememberScrollState())) {
-            Text("Android")
+            Text(when (shown.portable?.platform) {
+                "windows" -> "Windows"
+                "ios" -> "iOS"
+                else -> "Android"
+            })
             for ((key, value) in shown.values) Text(describe(key, value))
+            val extras = shown.portable?.preserved.orEmpty()
+            if (extras.isNotEmpty()) {
+                Text(t("Сохранится для других устройств"))
+                for ((key, value) in extras) {
+                    val label = if (key == "appearance.animations") t("Анимация") else key
+                    val display = when (value.toString()) {
+                        "true" -> t("Включено")
+                        "false" -> t("Выключено")
+                        else -> value.content
+                    }
+                    Text("$label — $display")
+                }
+            }
             if (shown.values.keys.any { it == "language" || it == "genre" || it == "discovery" })
                 Text(t("Общие настройки могут измениться и на других устройствах, если включена синхронизация."))
             if ("pitchLinked" in shown.values) Text(t("Связь тона со скоростью может изменить высоту звука."))
@@ -237,8 +267,12 @@ internal fun SettingsProfileHost() {
         confirmButton = { TextButton(onClick = {
             // Не берём блокировку аккаунта внутри подтверждения. При смене сессии ticket уже отозван.
             if (shown.values["audio.blend"] == "true" && BlendDeepLock.refused(SonarApp.account.user)) return@TextButton
-            if (SettingsProfileInbox.take(shown) { applyConfirmed(context, shown.values) }) {
-                context.notice("Настройки применены")
+            try {
+                if (SettingsProfileInbox.take(shown) { applyConfirmed(context, shown) }) {
+                    context.notice("Настройки применены")
+                }
+            } catch (_: IllegalArgumentException) {
+                context.notice(SAVE_ERROR)
             }
         }) { Text(t("Применить")) } },
     )

@@ -1,0 +1,90 @@
+package com.folzy.sonar.core.share
+
+import java.io.File
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.serialization.json.JsonPrimitive
+import org.junit.Test
+
+class PortableProfileTest {
+    private val fixture = File("../../shared/studio/portable-profile.json").readText()
+    private val disk = mutableMapOf<String, String>()
+    private fun layer(id: String = "first") = ProfileLayer(disk::get) { key, value ->
+        if (value == null) disk.remove(key) else disk[key] = value
+    }.apply { select(id) }
+
+    @Test
+    fun windowsProfileSurvivesReviewRestartAndAndroidExportWithoutActivatingExtensions() {
+        val preview = assertNotNull(SettingsProfile.readDocument(fixture.byteInputStream()))
+        val source = assertNotNull(preview.portable)
+        assertEquals("windows", source.platform)
+        assertEquals(setOf("audio.eq", "audio.eq_enabled", "audio.eq_presets"), source.applied.keys)
+        assertEquals("quiet", source.preserved.getValue("x.future.mode").content)
+        assertEquals(JsonPrimitive(true), source.preserved["windows.visualizer"])
+        assertEquals(JsonPrimitive(false), source.preserved["appearance.animations"])
+        val profile = layer()
+        assertTrue(SettingsProfileInbox.offerPreview(SettingsProfileInbox.begin(), preview))
+        assertTrue(SettingsProfileInbox.take(preview))
+        assertFalse(SettingsProfileInbox.take(preview) { profile.applyPortable(source) })
+        assertTrue(disk.isEmpty())
+        val confirmed = assertNotNull(SettingsProfile.readDocument(fixture.byteInputStream()))
+        assertTrue(SettingsProfileInbox.offerPreview(SettingsProfileInbox.begin(), confirmed))
+        assertTrue(SettingsProfileInbox.take(confirmed) { profile.applyPortable(assertNotNull(confirmed.portable)) })
+        val restored = layer()
+        assertEquals(source.applied, restored.values.value)
+        assertEquals(source.preserved, restored.preserved.value)
+        assertTrue(layer("other").preserved.value.isEmpty())
+        val output = restored.exportPortable(SettingsFileV2.defaults + restored.values.value)
+        assertTrue("Ночь [L] (2)" in output)
+        assertEquals(source.copy(platform = "android"), SettingsFileV3.decode(output))
+        assertFalse("x.future.mode" in SettingsFileV2.encode(restored.values.value))
+        assertEquals(source.copy(platform = "ios"), SettingsFileV3.decode(output.replace("\"android\"", "\"ios\"")))
+        File("build/reports/portable-profile-android.sonarprefs").apply { parentFile.mkdirs() }.writeText(output)
+        restored.drop("audio.eq_enabled")
+        val edited = restored.exportPortable(SettingsFileV2.defaults + restored.values.value + ("audio.eq_enabled" to false))
+        assertEquals(false, SettingsFileV3.decode(edited)?.applied?.get("audio.eq_enabled"))
+        assertEquals(source.preserved, SettingsFileV3.decode(edited)?.preserved)
+        restored.clear()
+        assertTrue(disk.isEmpty())
+    }
+
+    private fun file(entries: String) = """["sonarprefs",3,"ios",[$entries]]"""
+
+    @Test
+    fun extensionOnlyFilesAreScopedAndBoundedIncludingTheSixtyFourthKey() {
+        val entries = (1..64).joinToString(",") { """["ios.field$it",$it]""" }
+        val profile = layer()
+        val all = assertNotNull(SettingsFileV3.decode(file(entries)))
+        profile.applyPortable(all)
+        assertTrue(layer().values.value.isEmpty())
+        assertEquals(all.preserved, SettingsFileV3.decode(layer().exportPortable(SettingsFileV2.defaults))?.preserved)
+        assertNull(SettingsFileV3.decode(file(entries + """,["ios.other",true]""")))
+        val raw = file("""["x.a",-1000000],["android.b",1000000]""")
+        assertNotNull(SettingsProfile.readDocument(raw.padEnd(65536).byteInputStream()))
+        assertNull(SettingsProfile.readDocument(raw.padEnd(65537).byteInputStream()))
+    }
+
+    @Test
+    fun malformedKeysAndValuesRejectTheEntireDocumentBeforePreview() {
+        for (key in listOf("token", "secret", "pass", "path", "auth", "email", "login", "user", "url", "key", "cookie")) {
+            assertNull(SettingsFileV3.decode(file("""["x.$key",true]""")))
+        }
+        for (row in listOf(
+            """["audio.eq_enabled",true]""", """["audio.eq",[0]]""", """["appearance.animations",1]""",
+            """["x.mode","file:///home"]""", """["x.other",{}]""", """["x.value",[0]]""",
+            """["x.value",1000001]""", """["x.value",1.0]""", """["x.value",null]""",
+            """["x.Value",true]""", """["service.open",false]""", """["windows.a","A"]""",
+            """["windows.a","123"]""", """["windows.a","abcdefghijklmnopqrstuvwxy"]""",
+        )) {
+            val json = file("""["audio.eq_enabled",false],""" + row)
+            assertNull(SettingsProfile.readDocument(json.byteInputStream()), row)
+        }
+        assertNull(SettingsFileV3.decode(file("")))
+        assertNull(SettingsFileV3.decode(fixture.replace("windows", "other")))
+        assertNull(SettingsFileV3.decode(fixture.replace("Ночь [L] (2)", "file:///home")))
+        assertNull(SettingsFileV2.decode(fixture))
+    }
+}
