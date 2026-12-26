@@ -214,17 +214,8 @@ pub async fn stream_url(
   track_ref: String,
   track: Option<Track>,
 ) -> Res<StreamUrl> {
-  // трек в кэше на диске — играет файлом оттуда (и HLS, уже склеенный)
-  if let Some((_, mime, _)) = cached_file(&db, &track_ref) {
-    let quality = match mime.as_str() {
-      "audio/flac" | "audio/x-flac" => "FLAC · кэш",
-      "audio/mp4" | "audio/aac" => "AAC · кэш",
-      "audio/webm" => "Opus · кэш",
-      _ => "MP3 · кэш",
-    };
-    let url = crate::stream::track_url(port.0, "file", &track_ref);
-    let source = db.0.lock().unwrap().track_source(&track_ref).unwrap_or(None);
-    return Ok(StreamUrl { preview: false, kind: "file", url, quality: quality.into(), via: None, source });
+  if let Some(stream) = cached_stream(&db, port.0, &track_ref, crate::offline::is_on()) {
+    return Ok(stream);
   }
   // офлайн: свои файлы с диска играют, всё прочее — только из кэша (выше)
   if crate::offline::is_on() && !crate::local::is_local_ref(&track_ref) {
@@ -236,20 +227,37 @@ pub async fn stream_url(
 /// Ошибка плеера в офлайне: трека нет на диске (не сетевая — `docs/OFFLINE.md` §6.6).
 const OFFLINE_MISSING: &str = "Нет в офлайне — скачай трек, пока есть сеть";
 
-/// Файл трека в кэше. В офлайне ещё и под ref замены из другого сервиса (`track_alias`): кэш хранит файл
-/// под исходным ref, но сыгранный когда-то резерв мог лечь под своим.
-fn cached_file(db: &Db, track_ref: &str) -> Option<(std::path::PathBuf, String, u64)> {
-  if let Some(hit) = crate::track_cache::lookup(track_ref) {
+pub(crate) fn cached_stream(db: &Db, port: u16, track_ref: &str, offline: bool) -> Option<StreamUrl> {
+  let (cached_ref, mime) = cached_file(db, track_ref, offline)?;
+  let quality = match mime.as_str() {
+    "audio/flac" | "audio/x-flac" => "FLAC · кэш",
+    "audio/mp4" | "audio/aac" => "AAC · кэш",
+    "audio/webm" => "Opus · кэш",
+    _ => "MP3 · кэш",
+  };
+  // /file читает кэш по одному ref без базы. Исходный ref остаётся в очереди и настройках.
+  let url = crate::stream::track_url(port, "file", &cached_ref);
+  let source = db.0.lock().unwrap().track_source(track_ref).unwrap_or(None);
+  Some(StreamUrl { preview: false, kind: "file", url, quality: quality.into(), via: None, source })
+}
+
+/// В офлайне проигранная ранее замена может лежать под собственным ref.
+fn cached_file(db: &Db, track_ref: &str, offline: bool) -> Option<(String, String)> {
+  if crate::local::is_local_ref(track_ref) {
+    return None;
+  }
+  let lookup = |r: &str| crate::track_cache::lookup(r).map(|(_, mime, _)| (r.to_owned(), mime));
+  if let Some(hit) = lookup(track_ref) {
     return Some(hit);
   }
-  if !crate::offline::is_on() {
+  if !offline {
     return None;
   }
   let aliases = db.0.lock().unwrap().track_aliases(track_ref).unwrap_or_else(|e| {
     log::warn!("[offline] track_alias {track_ref}: {e}");
     Vec::new()
   });
-  aliases.iter().filter_map(|a| a.alias_ref.as_deref()).find_map(crate::track_cache::lookup)
+  aliases.iter().filter_map(|a| a.alias_ref.as_deref()).filter(|r| !crate::local::is_local_ref(r)).find_map(lookup)
 }
 
 /// Свой поток открылся, но не играет (ошибка `<audio>` после повтора) — тот же трек из резервного
