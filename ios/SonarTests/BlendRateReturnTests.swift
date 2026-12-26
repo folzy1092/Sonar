@@ -567,6 +567,10 @@ final class BlendRateReturnTests: XCTestCase {
         XCTAssertEqual(p.notes.count, 3)
     }
 
+    func testTwentyABCChainsSeparateUserTrackAndSessionTargets() throws {
+        for (name, ok) in try BlendReturnChecks.run() { XCTAssertTrue(ok, name) }
+    }
+
     /// Своя скорость B 1.1 и связанный тон: B сводится на 1.05 (темп A), возвращается к 1.1; тон едет со скоростью.
     func testOwnSoundTargetAndLinkedPitch() throws {
         let p = Player(bpms: [128, 128 / 1.05], sounds: ["t1": BlendSound(rate: 1.1, pitch: 0, linked: true)])
@@ -817,5 +821,34 @@ final class BlendRateReturnTests: XCTestCase {
         s.advance(BlendRateReturn.delaySec + 1)
         XCTAssertTrue(s.deck.returnWrites.isEmpty)
         XCTAssertEqual(s.back.phase, .idle)
+    }
+}
+
+@MainActor
+enum BlendReturnChecks {
+    static func run() throws -> [(String, Bool)] {
+        var checks: [(String, Bool)] = []
+        let bpms = (0...60).map { [128.0, 125.0, 130.0][$0 % 3] }
+        guard let fixed = BlendFixedTempoTarget(BlendFixtures.track("t0", bpm: 128), effectiveRate: 1) else { throw RigTimeout() }
+        let own = Dictionary(uniqueKeysWithValues: bpms.indices.map { i in
+            ("t\(i)", BlendSound(rate: i % 3 == 1 ? 1.01 : 1, pitch: 0, linked: false))
+        })
+        for locked in [false, true] {
+            let player = Player(bpms: bpms, sounds: own, tempoTarget: locked ? fixed : nil)
+            for i in 1...60 {
+                try player.toPromote()
+                guard let stored = own[player.ref]?.rate else { throw RigTimeout() }
+                let expected = locked ? 128 / bpms[i] : stored
+                let correctTarget = player.pos == i && abs(Double(player.target) - expected) < 1e-5
+                try player.until(maxSec: 30) { player.holds.last?.on == false }
+                if !locked && i % 3 == 2 { player.setRate(0.99) }
+                player.advance(BlendRateReturn.delaySec + 1)
+                let effective = !locked && i % 3 == 2 ? 0.99 : expected
+                let settled = player.back.temporary == nil && abs(Double(player.heard) - effective) < 1e-5 &&
+                    abs(Double(player.deck.playingRate) - effective) < 0.001 && player.sounds[player.ref]?.rate == stored
+                checks.append(("Переход \(i), закреплённый темп \(locked)", correctTarget && settled))
+            }
+        }
+        return checks
     }
 }

@@ -1665,6 +1665,10 @@ final class BlendControllerTests: XCTestCase {
         }
     }
 
+    func testEarlyEndAndFailureOfAudiblePeerHaveSingleOwner() throws {
+        for (name, ok) in try BlendTailChecks.run() { XCTAssertTrue(ok, name) }
+    }
+
     /// «Эхо»: `promoteBar < endBar`, хвост эха A ещё звучит — A не отпускается через 300 мс после промоута, его
     /// отпускает `wrapUp` (после рампы громкости).
     func testEchoKeepsDeckAUntilWrapUp() throws {
@@ -1916,5 +1920,45 @@ final class BlendControllerTests: XCTestCase {
         XCTAssertEqual(BlendController.seekLookahead(latencyEst: 0.3), BlendController.seekLookaheadSec)
         XCTAssertEqual(BlendController.seekLookahead(latencyEst: 1.5), BlendController.dipSec + 3, accuracy: 1e-9)
         XCTAssertGreaterThan(BlendController.seekLookahead(latencyEst: 0.6), BlendController.seekLookaheadSec)
+    }
+}
+
+@MainActor
+enum BlendTailChecks {
+    static func run() throws -> [(String, Bool)] {
+        var checks: [(String, Bool)] = []
+        for kind in [BlendType.echo, .filter] {
+            for event in ["end", "error", "refused"] {
+                let s = Rig(.init(type: kind))
+                try s.toPreroll()
+                guard let b = s.deckB else { throw Timeout() }
+                try s.until { s.deckA.nonemptyPrograms == 1 && b.outputConfirmed() }
+                let name = "\(kind), \(event)"
+                checks.append((name + " — до передачи обе деки на месте", s.released.isEmpty && s.promoted.isEmpty))
+                switch event {
+                case "error":
+                    let handled = s.ctl.onDeckError(b)
+                    s.advance(1, player: false)
+                    checks.append((name + " — остаётся A", handled && s.released.count == 1 &&
+                        s.released.first === b && b.isPaused && s.promoted.isEmpty && !s.deckA.isPaused &&
+                        abs(s.deckA.gain - 1) < 1e-6))
+                case "refused":
+                    s.refusePromotion = true
+                    let first = s.ctl.finishNow(naturalEnd: true)
+                    let second = s.ctl.finishNow(naturalEnd: true)
+                    s.advance(1, player: false)
+                    checks.append((name + " — один запасной переход", !first && !second && s.promoted.isEmpty &&
+                        s.released.isEmpty && s.plainNext.count == 1 && s.plainNext.first === b && b.isPaused))
+                default:
+                    let first = s.ctl.finishNow(naturalEnd: true)
+                    let second = s.ctl.finishNow(naturalEnd: true)
+                    s.advance(1, player: false)
+                    checks.append((name + " — остаётся B", first && !second && s.promoted.count == 1 &&
+                        s.promoted.first?.deck === b && !b.isPaused && s.released.count == 1 &&
+                        s.released.first === s.deckA && s.deckA.isPaused))
+                }
+            }
+        }
+        return checks
     }
 }

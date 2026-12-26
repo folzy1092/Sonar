@@ -51,11 +51,20 @@ enum BlendTrace { static func newId() -> String { "synthetic-trace" } }
     fixture = declaration((tests / 'BlendFixtures.swift').read_text(), 'enum BlendFixtures {')
     arrangement = declaration((tests / 'BlendPlannerTests.swift').read_text(), 'enum BlendArrangementChecks {')
     (tmp / 'Arrangement.swift').write_text('import Foundation\n' + fixture + '\n' + arrangement)
+    # Те же стенды с ручными часами, что в XCTest. Ветка AVQueuePlayer проверяется отдельно.
+    for test, checks, end in [('BlendRateReturnTests', 'BlendReturnChecks', 'private final class Bench'),
+                              ('BlendControllerTests', 'BlendTailChecks', 'final class BlendControllerTests')]:
+        source = (tests / (test+'.swift')).read_text()
+        rig = source[source.index('private let step ='):source.index(end)].rsplit('@MainActor',1)[0]
+        body = declaration(source, 'enum ' + checks + ' {')
+        (tmp / (checks+'.swift')).write_text('import Foundation\n' + rig + '\n@MainActor\n' + body)
+    back = (src/'Playback/BlendRateReturn.swift').read_text().split('final class PlayerRateDeck:',1)[0].rsplit('@MainActor',1)[0]
+    (tmp/'Return.swift').write_text(back.replace('import AVFoundation',''))
     rate = declaration(deck, 'static func settledRollingRate(')
     (tmp / 'Runner.swift').write_text('''import Foundation
 struct RatePolicy { ''' + rate + ''' }
 @main struct Runner {
-  @MainActor static func main() {
+  @MainActor static func main() throws {
     var count = 0
     func check(_ result: Bool, _ name: String) { precondition(result, name); count += 1; print("PASS", name) }
     var c = BlendCurves(a: [:], b: [.gain: [
@@ -82,6 +91,11 @@ struct RatePolicy { ''' + rate + ''' }
     check(!RatePolicy.settledRollingRate(actual: 0.9675,target: 1), "in-flight return not reset")
     check(!RatePolicy.settledRollingRate(actual: .nan,target: 1), "unknown rate rejected")
     for (title, ok) in BlendArrangementChecks.run() { check(ok, title) }
+    for (title, ok) in try BlendTailChecks.run() { check(ok, title) }
+    let returns = try BlendReturnChecks.run()
+    for (title, ok) in returns { precondition(ok, title) }
+    count += returns.count
+    print("PASS 120 transitions, 20 A→B→C cycles in both modes")
     print("\\(count) actual Swift policy and arrangement checks passed; native renderer tests not run here")
   }
 }
@@ -92,5 +106,6 @@ struct RatePolicy { ''' + rate + ''' }
     subprocess.run(['swiftc','-swift-version','6','-module-cache-path',str(tmp/'modules'),
                     *map(str, (blend/(n+'.swift') for n in names)),
                     str(tmp/'Support.swift'), str(tmp/'BlendSettings.swift'), str(tmp/'Arrangement.swift'), str(tmp/'Runner.swift'),
+                    str(tmp/'Return.swift'), str(tmp/'BlendReturnChecks.swift'), str(tmp/'BlendTailChecks.swift'),
                     '-o',str(tmp/'check')], check=True)
     subprocess.run([str(tmp/'check')], check=True)
