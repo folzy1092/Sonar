@@ -54,6 +54,20 @@ def runtime_version():
     return None
 
 
+def native_window(app):
+    """Независимая диагностика окна при сбое подключения. Сохраняем исходную ошибку."""
+    if app.poll() is not None:
+        return
+    try:
+        result = subprocess.check_output(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-File",
+             str(Path(__file__).with_name("installed-window.ps1")), "-SonarId", str(app.pid),
+             "-OutputDirectory", str(OUT.resolve())], timeout=20, encoding="utf-8")
+        report["native_window"] = json.loads(result)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        report["native_window"] = {"error": type(exc).__name__}
+
+
 def attach(pw, port, app):
     deadline = time.monotonic() + 40
     last = "process stopped before connection"
@@ -268,7 +282,11 @@ def run():
                    WEBVIEW2_USER_DATA_FOLDER=str(root / "WebView2"))
         app = subprocess.Popen([exe], env=env)
         try:
-            page = connect(pw, port, app)
+            try:
+                page = connect(pw, port, app)
+            except Exception:
+                native_window(app)
+                raise
             try:
                 clips(page)
                 local_player(page, root / "Music")
