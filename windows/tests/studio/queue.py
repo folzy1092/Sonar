@@ -52,6 +52,16 @@ with sync_playwright() as pw:
     item.click()
     page.wait_for_function('id=>!fixture.player.entryIds.includes(id)',arg=saved[0])
     assert page.evaluate('id=>fixture.player.entryIds.includes(id)',saved[1])
+    previous, current, removed = page.evaluate("""async () => {
+        const p = fixture.player
+        const track = p.current
+        await p.addToQueue([track,track,track], false, true)
+        p.pos = p.order.length - 2
+        const [i,j] = p.order.slice(-3)
+        p.dropAuto()
+        return [p.autoIndices.has(i),p.inAuto,p.order.length===p.pos+1]
+    }""")
+    assert previous and current and removed
     assert not errors, errors
     print('Две одинаковые строки, одно выделение, сохранение ручной вставки и удаление по ID прошли')
     browser.close()

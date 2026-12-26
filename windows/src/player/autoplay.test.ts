@@ -178,3 +178,8 @@ describe('граница обычного автоплея и режима те�
     expect(dependencies.player.addToQueue).not.toHaveBeenCalled()
   })
 })
+
+it('сидом служит только ручное вхождение, даже когда позже пришёл такой же ref', () => {
+  const q = [tr('sc:x'),tr('sc:b'),tr('sc:x'),tr('sc:end')]
+  expect(autoplaySeeds(q, new Set(), () => 0.9, new Set([0]), [2,1,0,3])).toEqual([q[3],q[1]])
+})

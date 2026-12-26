@@ -797,9 +797,9 @@ class Player {
   dropAuto() {
     const auto = this.autoIndices
     if (!auto.size) return
+    // dropEntries уже перенёс метки оставшихся строк. История и текущая не меняют происхождение.
+    if (!this.dropEntries((_, i) => auto.has(i)).length) return
     this.touch()
-    this.dropEntries((_, i) => auto.has(i))
-    this.autoIndices = new Set()
     this.saveState()
   }
 

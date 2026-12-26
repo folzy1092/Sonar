@@ -112,11 +112,13 @@ export function freshSimilar(
 
 /** Сиды: последний трек очереди и случайный трек из твоей (не автоплейной) части. Файлы с
  *  компьютера (`local:…`) не годятся — похожих у них нет, берётся последний трек сервиса. */
-export function autoplaySeeds(queue: Track[], auto: Set<string>, rand = Math.random): Track[] {
-  const usable = queue.filter((t) => !isLocalRef(t.ref))
-  const last = usable.at(-1)
+export function autoplaySeeds(queue: Track[], auto: Set<string>, rand = Math.random,
+                              indices?: ReadonlySet<number>, order?: readonly number[]): Track[] {
+  const usable = queue.map((t,i) => ({ t, i })).filter(({ t }) => t && !isLocalRef(t.ref))
+  const last = usable.at(-1)?.t
   if (!last) return []
-  const own = usable.filter((t) => !auto.has(t.ref) && t.ref !== last.ref)
+  const own = usable.filter(({ t, i }) =>
+    t.ref !== last.ref && !(indices?.has(order?.[i] ?? i) ?? auto.has(t.ref))).map(({ t }) => t)
   const extra = own.length ? own[Math.floor(rand() * own.length)] : null
   return extra ? [last, extra] : [last]
 }
@@ -195,8 +197,8 @@ class Autoplay {
           BATCH,
         )
       } else {
-        const queue = player.order.map((i) => player.tracks[i]).filter(Boolean)
-        const seeds = autoplaySeeds(queue, player.autoRefs)
+        const queue = player.order.map((i) => player.tracks[i])
+        const seeds = autoplaySeeds(queue, player.autoRefs, Math.random, player.autoIndices, player.order)
         if (!seeds.length) return
         const lists = await Promise.all(seeds.map((s) => api.similarTracks(s.ref, PER_SEED).catch(() => [] as Track[])))
         if (!current()) return

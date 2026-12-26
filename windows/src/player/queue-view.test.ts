@@ -207,3 +207,11 @@ describe('черта «Пошли похожие»', () => {
     expect(queueView(src({ pos: 7, autoRefs: new Set(['h']) })).current?.auto).toBe(true)
   })
 })
+
+it('между двумя ручными вставками рекомендация не объявляется началом непрерывного хвоста', () => {
+  const opts = { autoSection:true, autoOn:true }
+  const view = (pos: number) => queueItems(queueView(src({pos,autoIndices:new Set([1,3,4])})),opts).map(row=>row.key)
+  expect(view(2)).not.toContain('d-auto')
+  const keys = view(4)
+  expect(keys[keys.indexOf('d-auto')+1]).toBe('e103')
+})

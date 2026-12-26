@@ -108,8 +108,9 @@ export function queueItems(view: QueueView, { autoSection, autoOn, limit = Infin
   const out: QueueItem[] = []
   // где в сыгранном кончилась твоя очередь и начались похожие (только если до них что-то твоё видно)
   const played = view.current ? [...view.earlier, view.current] : view.earlier
-  const firstAuto = autoSection ? played.findIndex((e) => e.auto) : -1
-  const boundary = firstAuto > 0 ? played[firstAuto].id : null
+  let firstAuto = played.length
+  if (autoSection) while (firstAuto && played[firstAuto - 1].auto) firstAuto--
+  const boundary = firstAuto > 0 && firstAuto < played.length ? played[firstAuto].id : null
   if (view.earlier.length) {
     out.push({ kind: 'head', key: 'h-earlier', section: 'earlier' })
     for (const item of trackItems(view.earlier, 'earlier')) {
