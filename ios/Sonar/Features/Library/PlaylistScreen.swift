@@ -133,10 +133,12 @@ struct PlaylistScreen: View {
         }
     }
 
-    private var shown: [Track] {
+    private var shown: PlaylistRows {
         let q = query.trimmingCharacters(in: .whitespaces)
-        return tracks.filter { track in
-            filter.keeps(track.ref) && (q.isEmpty || track.title.localizedCaseInsensitiveContains(q) || track.artist.localizedCaseInsensitiveContains(q))
+        let available = offline.filter
+        return PlaylistRows(allTracks) { track in
+            filter.keeps(track.ref) && available.isAvailable(track.ref)
+                && (q.isEmpty || track.title.localizedCaseInsensitiveContains(q) || track.artist.localizedCaseInsensitiveContains(q))
         }
     }
 
@@ -706,10 +708,13 @@ struct PlaylistScreen: View {
         } else if tracks.isEmpty {
             HintCard(icon: emptyIcon, text: emptyText)
         } else {
-            let list = shown
+            let rows = shown
+            let list = rows.visible.map(\.track)
+            let owner = ListeningSession.current
             LazyVStack(spacing: 4) {
-                ForEach(Array(list.enumerated()), id: \.element.ref) { index, track in
-                    TrackRow(track: track, playing: engine.current?.ref == track.ref, remove: removal(for: track),
+                ForEach(Array(rows.visible.enumerated()), id: \.element) { index, spot in
+                    let track = spot.track
+                    TrackRow(track: track, playing: engine.current?.ref == track.ref, remove: removal(for: spot, in: rows, owner: owner),
                              note: note(for: track)) {
                         engine.play(list, at: index, context: title, tapped: true, mix: isMixSource)
                     }
@@ -745,15 +750,32 @@ struct PlaylistScreen: View {
         }
     }
 
-    /// «Удалить из плейлиста» в листе трека — для Любимых и Скачанных.
-    private func removal(for track: Track) -> (@MainActor () -> Void)? {
+    /// В своём списке команда относится только к выбранной строке.
+    private func removal(for spot: PlaylistSpot, in rows: PlaylistRows, owner: ListeningSession) -> (@MainActor () -> Void)? {
+        let track = spot.track
         switch source {
         case .liked:
             return { withAnimation(Motion.spring) { library.removeLiked([track.ref]) } }
         case .downloaded:
             return { withAnimation(Motion.spring) { downloads.remove(track.ref) } }
         case let .sonar(id):
-            return { withAnimation(Motion.spring) { store.remove([track.ref], from: id) } }
+            return {
+                guard owner == .current else { return }
+                let undo = withAnimation(Motion.spring) {
+                    rows.remove(spot, from: id, in: store, stillCurrent: { owner == .current })
+                }
+                guard let undo else {
+                    router.say(t("Нечего убирать — список уже поменялся"))
+                    return
+                }
+                router.say(t("Убрано {tracks}", ["tracks": tracksCount(1)]), seconds: 8, actions: [
+                    Router.ToastAction(label: t("Отменить")) { [router] in
+                        guard owner == .current else { return }
+                        let back = withAnimation(Motion.spring) { undo() }
+                        router.say(back > 0 ? t("Вернул {tracks}", ["tracks": tracksCount(back)]) : t("Нечего возвращать"))
+                    },
+                ])
+            }
         default:
             return nil
         }
@@ -943,7 +965,7 @@ struct PlaylistScreen: View {
     // MARK: - Действия
 
     private func play(shuffle: Bool) {
-        let list = shown
+        let list = shown.visible.map(\.track)
         guard !list.isEmpty else { return }
         if shuffle != engine.shuffle { engine.toggleShuffle() }
         engine.play(list, at: shuffle ? Int.random(in: 0 ..< list.count) : 0, context: title, mix: isMixSource)
