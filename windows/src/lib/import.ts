@@ -101,10 +101,11 @@ export function applyProgress(state: ImportState, ev: ImportProgress): ImportSta
 
 /** Итог команды `import_link` — окончательное состояние (события могли не дойти). */
 export function fromResult(r: ImportResult): ImportState {
-  return r.steps.reduce<ImportState>(
-    (s, step) => applyProgress(s, { kind: 'step', job: '', step }),
-    applyProgress(EMPTY_IMPORT, { kind: 'head', job: '', head: r.head, tracks: r.tracks }),
-  )
+  const steps: (ImportStep | null)[] = r.tracks.map(() => null)
+  for (const step of r.steps) {
+    if (Number.isInteger(step.index) && step.index >= 0 && step.index < steps.length) steps[step.index] = step
+  }
+  return { head: r.head, tracks: r.tracks, steps }
 }
 
 export interface ImportSummary {

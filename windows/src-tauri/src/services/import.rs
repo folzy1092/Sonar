@@ -17,7 +17,9 @@ use crate::providers::{AlbumPage, Track};
 use anyhow::{anyhow, bail, Result};
 use futures_util::stream::{self, StreamExt};
 use serde::Serialize;
-use std::collections::HashSet;
+use std::collections::{HashMap, VecDeque};
+use std::time::{Duration, Instant};
+use tokio::sync::watch;
 use std::sync::{LazyLock, Mutex};
 
 /// Сколько треков ищется одновременно: быстрее, но без лишней нагрузки на поиск сервисов.
@@ -25,8 +27,52 @@ const PARALLEL: usize = 4;
 /// Сервис источника — для значка на экране импорта (Apple Music нет в реестре).
 const APPLE: &str = "am";
 
-/// Отменённые задачи импорта (id задачи придумывает интерфейс).
-static CANCELLED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+// Отмена синхронной командой может обогнать запуск асинхронной команды Tauri.
+// Очередь таких сигналов ограничена отдельно, активные запуски из неё не вытесняются.
+#[derive(Default)]
+struct Jobs {
+  active: HashMap<String, watch::Sender<bool>>,
+  early: VecDeque<(String, Instant)>,
+}
+
+impl Jobs {
+  fn expire(&mut self) {
+    while self.early.front().is_some_and(|(_, at)| at.elapsed() >= Duration::from_secs(60)) {
+      self.early.pop_front();
+    }
+  }
+}
+
+static JOBS: LazyLock<Mutex<Jobs>> = LazyLock::new(|| Mutex::new(Jobs::default()));
+
+pub(crate) struct ImportRun {
+  id: String,
+  stopped: watch::Receiver<bool>,
+}
+
+impl ImportRun {
+  pub(crate) fn begin(id: &str) -> Result<Self> {
+    let mut jobs = JOBS.lock().unwrap();
+    if id.is_empty() || id.len() > 128 || jobs.active.contains_key(id) { bail!("Некорректный номер импорта"); }
+    jobs.expire();
+    let early = jobs.early.iter().position(|(job, _)| job == id);
+    if let Some(i) = early { jobs.early.remove(i); }
+    let (tx, stopped) = watch::channel(early.is_some());
+    jobs.active.insert(id.to_owned(), tx);
+    Ok(Self { id: id.to_owned(), stopped })
+  }
+
+  pub(crate) fn cancelled(&self) -> bool { *self.stopped.borrow() }
+
+  pub(crate) async fn wait(&self) {
+    let mut rx = self.stopped.clone();
+    let _ = rx.wait_for(|stopped| *stopped).await;
+  }
+}
+
+impl Drop for ImportRun {
+  fn drop(&mut self) { JOBS.lock().unwrap().active.remove(&self.id); }
+}
 
 /// Откуда переносим: шапка экрана импорта.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -103,16 +149,16 @@ pub struct ImportStep {
 
 /// Остановить задачу: оставшиеся треки не ищутся.
 pub fn cancel(job: &str) {
-  CANCELLED.lock().unwrap().insert(job.to_owned());
-}
-
-fn cancelled(job: &str) -> bool {
-  CANCELLED.lock().unwrap().contains(job)
-}
-
-/// Забыть задачу: она кончилась (или не началась — источник не прочитался).
-pub fn forget_job(job: &str) {
-  CANCELLED.lock().unwrap().remove(job);
+  if job.is_empty() || job.len() > 128 { return; }
+  let mut jobs = JOBS.lock().unwrap();
+  if let Some(tx) = jobs.active.get(job) {
+    tx.send_replace(true);
+    return;
+  }
+  jobs.expire();
+  if jobs.early.iter().any(|(id, _)| id == job) { return; }
+  if jobs.early.len() >= 128 { jobs.early.pop_front(); }
+  jobs.early.push_back((job.to_owned(), Instant::now()));
 }
 
 /// Играет ли трек в Sonar сам (его сервис ищет и отдаёт поток) — тогда пару искать не нужно.
@@ -205,26 +251,28 @@ impl Core {
 
   /// Сверить все треки (по `PARALLEL` сразу), каждый шаг — в `on_step` по мере готовности.
   /// Отменённая задача (`cancel`) больше не ищет; вернутся только готовые шаги, по порядку треков.
-  pub async fn import_match_all(&self, job: &str, tracks: &[Track], on_step: impl Fn(&ImportStep)) -> Vec<ImportStep> {
-    let order = self.import_order().await;
+  pub(crate) async fn import_match_all(&self, run: &ImportRun, tracks: Vec<(usize, Track)>, on_step: impl Fn(&ImportStep)) -> Vec<ImportStep> {
+    let order = tokio::select! {
+      biased;
+      _ = run.wait() => return vec![],
+      order = self.import_order() => order,
+    };
     let order = &order;
-    // треки — копиями: ссылки в замыканиях потока не проходят проверку Send у команды Tauri
-    let mut pending = stream::iter(tracks.to_vec().into_iter().enumerate())
-      .map(|(index, t)| async move {
-        if cancelled(job) {
-          return None;
-        }
-        Some(ImportStep { index, ..self.import_match(&t, order).await })
-      })
-      .buffer_unordered(PARALLEL);
     let mut steps = Vec::with_capacity(tracks.len());
-    while let Some(next) = pending.next().await {
-      if let Some(step) = next {
-        on_step(&step);
-        steps.push(step);
-      }
+    let mut pending = stream::iter(tracks)
+      .map(|(index, t)| async move { ImportStep { index, ..self.import_match(&t, order).await } })
+      .buffer_unordered(PARALLEL);
+    loop {
+      let next = tokio::select! {
+        biased;
+        _ = run.wait() => break,
+        next = pending.next() => next,
+      };
+      let Some(step) = next else { break; };
+      if run.cancelled() { break; }
+      on_step(&step);
+      steps.push(step);
     }
-    forget_job(job);
     steps.sort_by_key(|s| s.index);
     steps
   }
@@ -298,7 +346,7 @@ mod tests {
     core.fallback.set_order(vec![]);
     let tracks = vec![track("sc:1", "A", "One"), track("sp:4uLU6hMCjMI75M1A2tKUQC", "B", "Two"), track("am:3", "C", "Three")];
     let seen = AtomicUsize::new(0);
-    let steps = core.import_match_all("t1", &tracks, |_| {
+    let steps = core.import_match_all(&ImportRun::begin("t1").unwrap(), tracks.into_iter().enumerate().collect(), |_| {
       seen.fetch_add(1, Ordering::Relaxed);
     })
     .await;
@@ -313,10 +361,36 @@ mod tests {
     let core = Core::new_empty();
     core.fallback.set_order(vec![]);
     cancel("t2");
-    let steps = core.import_match_all("t2", &[track("sc:1", "A", "One")], |_| {}).await;
+    let steps = core.import_match_all(&ImportRun::begin("t2").unwrap(), vec![(0, track("sc:1", "A", "One"))], |_| {}).await;
     assert!(steps.is_empty());
     // задача забыта — тот же id можно запустить снова
-    assert!(!cancelled("t2"));
+    assert!(!ImportRun::begin("t2").unwrap().cancelled());
+  }
+
+  #[tokio::test]
+  async fn stopping_one_full_batch_preserves_the_other_and_resumes_only_the_remainder() {
+    let core = Core::new_empty();
+    core.fallback.set_order(vec![]);
+    let a = ImportRun::begin("full-a").unwrap();
+    let b = ImportRun::begin("full-b").unwrap();
+    assert!(ImportRun::begin("full-a").is_err());
+    let rows: Vec<_> = (0..PARALLEL * 4).map(|i| (i, track("sc:1", "A", "One"))).collect();
+    let (first, second) = tokio::join!(
+      core.import_match_all(&a, rows.clone(), |_| cancel("full-a")),
+      core.import_match_all(&b, rows.clone(), |_| {}),
+    );
+    assert_eq!(first.len(), 1);
+    assert_eq!(second.len(), rows.len());
+    assert!(!b.cancelled());
+    let retry = ImportRun::begin("remainder").unwrap();
+    let left = rows.into_iter().filter(|(i, _)| *i != first[0].index).collect();
+    let rest = core.import_match_all(&retry, left, |_| {}).await;
+    let mut combined = first;
+    combined.extend(rest);
+    combined.sort_by_key(|step| step.index);
+    assert_eq!(combined, second);
+    drop(a);
+    assert!(!JOBS.lock().unwrap().active.contains_key("full-a"));
   }
 
   #[tokio::test]

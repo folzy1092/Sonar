@@ -71,7 +71,7 @@
 
 {#if job.error}
   <EmptyState icon="link" title={t('Не открылось')} text={job.error} />
-  <div class="retry"><button class="btn press" onclick={() => importJob.start(link, true)}><Icon name="refresh" size={16} /> {t('Повторить')}</button></div>
+  <div class="retry"><button class="btn press" onclick={() => job.state.head && !summary.done ? job.resume() : importJob.start(link, true)}><Icon name="refresh" size={16} /> {t('Повторить')}</button></div>
 {:else if !head}
   <div class="card skel-card" aria-label={t('Читаю список треков…')}>
     <div class="skel cov"></div>
@@ -103,6 +103,7 @@
       <p class="hint">{t('Удалось прочитать {read} из {total} ({service}).', { read: summary.total, total: head.total, service: serviceName(head.service) })}</p>
     {/if}
     {#if !job.running && !summary.done}
+      {#if !job.saved}<button class="btn ghost press" onclick={() => job.resume()}>{t('Продолжить')}</button>{/if}
       <p class="hint">{t('Поиск остановлен. Проверено {checked} из {total}.', { checked: summary.checked, total: summary.total })}</p>
     {/if}
     {#if uniqueCount !== null && uniqueCount < summary.matched}

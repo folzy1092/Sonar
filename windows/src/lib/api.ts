@@ -601,6 +601,8 @@ export const api = {
   importPlaylist: (plRef: string, scopeToken: string, name?: string) => call<Playlist>('import_playlist', { plRef, name, scopeToken }),
   /** Импорт по ссылке (этап 5): прочитать источник и подобрать пары; шаги — `onImportProgress`. */
   importLink: (link: string, job: string, scopeToken: string) => call<ImportResult>('import_link', { link, job, scopeToken }),
+  importRetry: (job: string, scopeToken: string, rows: [number, Track][]) =>
+    call<ImportResult['steps']>('import_retry', { job, scopeToken, rows }),
   importCancel: (job: string) => call<void>('import_cancel', { job }),
   /** Сохранить найденное смешанным плейлистом; тот же `source` второй раз дописывает прежний. */
   importCreate: async (name: string, source: string, tracks: Track[], scopeToken: string) => {

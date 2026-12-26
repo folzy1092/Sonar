@@ -2,10 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ImportProgress, ImportResult } from './import'
 
 // Real sign-in, session revocation and route history; only I/O and non-import services are mocked.
-const io = vi.hoisted(() => ({ stamp: 'entry-1', invoke: vi.fn(), listen: vi.fn(), read: vi.fn(), cancel: vi.fn(), save: vi.fn() }))
+const io = vi.hoisted(() => ({ stamp: 'entry-1', invoke: vi.fn(), listen: vi.fn(), read: vi.fn(), retry: vi.fn(), cancel: vi.fn(), save: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: io.invoke }))
 vi.mock('./api', () => ({ onImportProgress: io.listen, errorText: String,
-  api: { importLink: io.read, importCancel: io.cancel, importCreate: io.save } }))
+  api: { importLink: io.read, importRetry: io.retry, importCancel: io.cancel, importCreate: io.save } }))
 vi.mock('./actions', () => ({ action: () => {} }))
 vi.mock('./i18n.svelte', () => ({ t: (s: string) => s }))
 vi.mock('./library.svelte', () => ({ library: { roomForPlaylist: () => true } }))
@@ -89,6 +89,27 @@ describe('account boundary of a playlist import', () => {
     expect(importJob.saved).toBeNull()
     expect(importJob.capped).toBeNull()
     expect(importJob.link).toBeNull()
+  })
+
+  it('отмена и продолжение того же снимка не повторяют готовые строки, даже при равных ref', async () => {
+    const first = deferred<ImportResult>(), started = deferred<string>()
+    io.read.mockImplementationOnce((_: string, job: string) => { started.resolve(job); return first.promise })
+    const pending = importJob.start('same')
+    const job = await started.promise
+    const listener: (ev: ImportProgress) => void = io.listen.mock.calls[0][0]
+    const t = { ref: 'sc:3', title: 'A' } as ImportResult['tracks'][number]
+    const head = result('snapshot').head
+    listener({ kind: 'head', job, head, tracks: [t, t, t] })
+    listener({ kind: 'step', job, step: { index: 1, status: 'kept', track: t } })
+    importJob.stop()
+    expect(io.cancel).toHaveBeenCalledWith(job)
+    io.retry.mockResolvedValueOnce([2, 0].map(index => ({ index, status: 'kept', track: t })))
+    await importJob.resume()
+    first.resolve(result('late')); await pending
+    expect(io.read).toHaveBeenCalledOnce()
+    expect(io.retry).toHaveBeenCalledWith(expect.not.stringMatching(new RegExp('^' + job + '$')), 'entry-1', [[0, t], [2, t]])
+    expect(importJob.state.steps.map(x => x?.index)).toEqual([0, 1, 2])
+    expect(importJob.state.head?.title).toBe('snapshot')
   })
 
   it('clears only import routes from both back and forward history', async () => {

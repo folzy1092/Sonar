@@ -3,7 +3,7 @@
 
 use crate::commands::Db;
 use crate::providers::Track;
-use crate::services::import::{cancel, forget_job, ImportHead, ImportStep};
+use crate::services::import::{cancel, ImportRun, ImportHead, ImportStep};
 use crate::services::Core;
 use crate::store::{Playlist, import::STALE_IMPORT};
 use crate::settings_profile::PROFILE_REVIEWS;
@@ -42,34 +42,44 @@ pub struct ImportResult {
 pub async fn import_link(app: tauri::AppHandle, core: State<'_, Arc<Core>>, link: String, job: String, scope_token: String) -> Result<ImportResult, String> {
   crate::offline::guard()?;
   check_scope(&scope_token)?;
-  let read = tokio::time::timeout(READ_TIMEOUT, core.import_source(&link))
-    .await
-    .map_err(|_| "Сервис не ответил за минуту — попробуй ещё раз".to_string())
-    .and_then(|r| r.map_err(|e| e.to_string()));
-  let source = match read {
-    Ok(source) => source,
-    Err(e) => {
-      // отмена, пришедшая во время чтения, больше не нужна
-      forget_job(&job);
-      return Err(e);
-    }
+  let run = ImportRun::begin(&job).map_err(|e| e.to_string())?;
+  let source = tokio::select! {
+    biased;
+    _ = run.wait() => return Err("Поиск остановлен".into()),
+    result = tokio::time::timeout(READ_TIMEOUT, core.import_source(&link)) =>
+      result.map_err(|_| "Сервис не ответил за минуту — попробуй ещё раз".to_string())?
+        .map_err(|e| e.to_string())?,
   };
-  if let Err(error) = check_scope(&scope_token) {
-    forget_job(&job);
-    return Err(error);
-  }
+  check_scope(&scope_token)?;
   let _ = app.emit(PROGRESS_EVENT, Progress::Head { job: &job, head: &source.head, tracks: &source.tracks });
+  let rows = source.tracks.iter().cloned().enumerate().collect();
+  let steps = match_rows(&app, &core, &job, &scope_token, &run, rows).await?;
+  Ok(ImportResult { head: source.head, tracks: source.tracks, steps })
+}
+
+/// Дочитать незавершённые строки того же снимка с исходными номерами. Источник повторно не читаем.
+#[tauri::command]
+pub async fn import_retry(app: tauri::AppHandle, core: State<'_, Arc<Core>>, job: String, scope_token: String,
+  rows: Vec<(usize, Track)>) -> Result<Vec<ImportStep>, String> {
+  crate::offline::guard()?;
+  check_scope(&scope_token)?;
+  let run = ImportRun::begin(&job).map_err(|e| e.to_string())?;
+  match_rows(&app, &core, &job, &scope_token, &run, rows).await
+}
+
+async fn match_rows(app: &tauri::AppHandle, core: &Core, job: &str, scope_token: &str,
+  run: &ImportRun, rows: Vec<(usize, Track)>) -> Result<Vec<ImportStep>, String> {
   let steps = core
-    .import_match_all(&job, &source.tracks, |step| {
-      if check_scope(&scope_token).is_err() {
-        cancel(&job);
+    .import_match_all(run, rows, |step| {
+      if check_scope(scope_token).is_err() {
+        cancel(job);
         return;
       }
-      let _ = app.emit(PROGRESS_EVENT, Progress::Step { job: &job, step });
+      let _ = app.emit(PROGRESS_EVENT, Progress::Step { job, step });
     })
     .await;
-  check_scope(&scope_token)?;
-  Ok(ImportResult { head: source.head, tracks: source.tracks, steps })
+  check_scope(scope_token)?;
+  Ok(steps)
 }
 
 /// Остановить подбор пар («Остановить» на экране импорта или новый импорт).

@@ -36,24 +36,52 @@ class ImportJob {
     this.draftEpoch++
     // Поколение входа принадлежит черновику даже после остановки и ручной замены.
     this.owner = settings.verifiedProfileStamp() ?? ''
-    const job = newJobId()
-    this.job = job
     this.link = link
     this.state = EMPTY_IMPORT
     this.error = null
     this.saved = null
     this.capped = null
+    await this.run(link, false)
+  }
+
+  /** Продолжаем тот же снимок, не теряя готовые шаги и ручные замены. */
+  async resume() {
+    if (this.running || !this.link || !this.state.head || this.saved || !this.state.steps.includes(null)) return
+    this.error = null
+    await this.run(this.link, true)
+  }
+
+  private async run(link: string, resume: boolean) {
+    const job = newJobId()
+    this.job = job
     this.running = true
     const sub = onImportProgress((ev) => {
-      if (ev.job === job && this.job === job) this.state = applyProgress(this.state, ev)
+      if (ev.job !== job || this.job !== job || (resume && ev.kind === 'head')) return
+      if (ev.kind === 'step') {
+        // Svelte отслеживает отдельную позицию массива. Не копируем 10 000 элементов на каждый шаг.
+        const { index } = ev.step
+        if (Number.isInteger(index) && index >= 0 && index < this.state.steps.length && !this.state.steps[index])
+          (this.state.steps as (typeof ev.step | null)[])[index] = ev.step
+      } else this.state = applyProgress(this.state, ev)
     })
     this.off = sub.off
     try {
       await sub.ready
       if (this.job !== job || !this.running) return
       this.dispatched = true
-      const result = await api.importLink(link, job, this.owner)
-      if (this.job === job) this.state = fromResult(result)
+      if (!resume) {
+        const result = await api.importLink(link, job, this.owner)
+        if (this.job === job) this.state = fromResult(result)
+      } else {
+        const { tracks, steps } = this.state
+        const rows = tracks.flatMap((track, i) => steps[i] ? [] : [[i, track] as [number, typeof track]])
+        const found = await api.importRetry(job, this.owner, rows)
+        if (this.job !== job) return
+        const remaining = new Set(rows.map(([index]) => index))
+        const merged = Array.from(this.state.steps)
+        for (const step of found) if (remaining.has(step.index)) merged[step.index] = step
+        this.state = { ...this.state, steps: merged }
+      }
     } catch (e) {
       if (this.job === job) this.error = errorText(e)
     } finally {
