@@ -64,6 +64,8 @@
   $effect(() => {
     scopeEpoch
     if (offline.on || !settings.loaded) return
+    // Повторить чтение после подтверждения области, даже если экран уже открыт.
+    settings.verifiedProfileStamp()
     let mounted = true
     const current = captureLibraryScope()
     untrack(() => {

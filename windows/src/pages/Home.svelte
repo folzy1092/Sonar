@@ -66,6 +66,8 @@
   $effect(() => {
     home.revision
     if (offline.on || !settings.loaded) return
+    // Повторить чтение после подтверждения области, даже если экран уже открыт.
+    settings.verifiedProfileStamp()
     const current = captureLibraryScope()
     let mounted = true
     untrack(() => {
