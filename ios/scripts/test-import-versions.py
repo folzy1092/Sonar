@@ -57,6 +57,7 @@ struct RemoteLibraryScope: Equatable {
     static func capture(soundCloud: Bool) -> Self? { Self() }
     func isCurrent() -> Bool { true }
 }
+enum OfflineFlag { static let isOn = false }
 enum SonarDeep {
     static let testFreeOn = false, myQuotasOn = false, quotaTestNote = ""
     static func mine() -> Bool { false }

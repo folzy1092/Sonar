@@ -10,6 +10,7 @@ final class PlaylistImportTests: XCTestCase {
         private let lock = NSLock()
         var searchOrder: [ServiceID] = []
         var beforeRead: (@Sendable (String) async -> Void)?
+        var beforeSearch: (@Sendable () async -> Void)?
         var playlists: [String: (head: ServicePlaylist, tracks: [Track])] = [:]
         var albums: [String: (album: Album, tracks: [Track])] = [:]
         var resolved: LinkItem?
@@ -42,6 +43,7 @@ final class PlaylistImportTests: XCTestCase {
 
         func search(_ query: String, in service: ServiceID) async throws -> [Track] {
             lock.withLock { searched.append(service) }
+            await beforeSearch?()
             if failing.contains(service) { throw URLError(.notConnectedToInternet) }
             return results[service] ?? []
         }
@@ -393,6 +395,127 @@ final class PlaylistImportTests: XCTestCase {
 
     // MARK: - Итог
 
+    private actor SearchGate {
+        private var opened = false
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        var count: Int { waiting.count }
+
+        func enter() async {
+            if !opened { await withCheckedContinuation { waiting.append($0) } }
+        }
+
+        func release() {
+            opened = true
+            for job in waiting { job.resume() }
+            waiting.removeAll()
+        }
+    }
+
+    private func waitUntil(_ test: () async -> Bool) async throws {
+        for _ in 0..<1000 {
+            if await test() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        throw URLError(.timedOut)
+    }
+
+    func testStopOnlyOneRunWithAllSlotsBusyAndResumeOnlyUnchecked() async throws {
+        let gate = SearchGate()
+        let stub = Stub()
+        let link = "sppl:abc"
+        stub.searchOrder = [.ym]
+        stub.results[.ym] = [makeTrack("ym:9", "Artist", title: "Song")]
+        stub.beforeSearch = { await gate.enter() }
+        let tracks = [makeTrack("sc:1", "A")] + Array(repeating: wanted(), count: 12)
+        stub.playlists[link] = (servicePlaylist(link, tracks: tracks.count), tracks)
+        let first = ImportModel(backend: stub)
+        let second = ImportModel(backend: stub)
+        first.start(link)
+        let old = first.runID
+        try await waitUntil { await gate.count == PlaylistImport.parallel && first.summary.checked == 1 }
+        second.start(link)
+        try await waitUntil { await gate.count == 2 * PlaylistImport.parallel }
+        XCTAssertNotEqual(old, second.runID)
+        second.stop(run: old)
+        XCTAssertTrue(second.running)
+        first.stop(run: old)
+        XCTAssertEqual(first.summary.checked, 1)
+        XCTAssertFalse(first.running)
+        XCTAssertTrue(ImportReport.csv(first.state).contains("2,unchecked,0,\r\n"))
+        first.retry(.unchecked, run: old)
+        XCTAssertNotEqual(first.runID, old)
+        first.stop(run: old)
+        XCTAssertTrue(first.running)
+        await gate.release()
+        try await waitUntil { !first.running && !second.running }
+        XCTAssertEqual(first.summary.matched, tracks.count)
+        XCTAssertEqual(first.state, second.state)
+        XCTAssertEqual(stub.searches.count, PlaylistImport.parallel + 2 * 12)
+    }
+
+    func testRetryOnlyMissingExcludesManualAndCompletedOccurrences() async throws {
+        let link = "sppl:abc"
+        let stub = Stub()
+        let model = ImportModel(backend: stub)
+        let manual = makeTrack("ym:2", "Artist", title: "Song (Live)")
+        let ready = makeTrack("sc:9", "Artist", title: "Own")
+        let found = makeTrack("ym:7", "Artist", title: "Song")
+        stub.playlists[link] = (servicePlaylist(link, tracks: 3), [wanted(), wanted(), ready])
+        stub.searchOrder = [.ym]
+        stub.results[.ym] = [manual]
+        model.start(link)
+        try await waitUntil { !model.running }
+        model.chooseVersion(manual.ref, at: 0, run: model.runID)
+        XCTAssertEqual(model.summary.missing, [1])
+        let prior = model.runID
+        stub.playlists.removeAll() // повтор обращается только к сохранённым строкам
+        stub.results[.ym] = [found]
+        model.retry(.missing, run: prior)
+        try await waitUntil { !model.running }
+        XCTAssertEqual(stub.searches.count, 3)
+        XCTAssertEqual(model.report.tracks, [manual, found, ready])
+        XCTAssertEqual(model.summary.matched, 3)
+        XCTAssertEqual(ImportReport.csv(model.state), "row,automatic,manual,repeat_of\r\n1,missing,1,\r\n2,found,0,\r\n3,kept,0,\r\n")
+        model.chooseVersion(nil, at: 0, run: prior)
+        XCTAssertEqual(model.state.manual[0], manual)
+        model.retry(.missing, run: model.runID)
+        XCTAssertFalse(model.running)
+    }
+
+    func testTenThousandRowsAndAnonymousPages() async throws {
+        let stub = Stub()
+        let link = "sppl:private-source"
+        let first = makeTrack("sc:12345", "private-artist", title: "=private-title")
+        let missing = makeTrack("sp:12345", "private-artist", title: "private,\nrow")
+        let tracks = (0..<10_000).map { $0.isMultiple(of: 2) ? first : missing }
+        stub.playlists[link] = (servicePlaylist(link, tracks: tracks.count), tracks)
+        let model = ImportModel(backend: stub)
+        let start = ContinuousClock.now
+        model.start(link)
+        try await waitUntil { !model.running }
+        XCTAssertEqual(model.summary.checked, 10_000)
+        XCTAssertEqual(model.summary.missing.count, 5000)
+        XCTAssertEqual(model.report.tracks, [first])
+        XCTAssertEqual(model.report.repeats.count, 4999)
+        let exported = ImportReport.csv(model.state)
+        print("M08 rows=10000 missing=5000 bytes=\(exported.utf8.count) elapsed=\(ContinuousClock.now - start)")
+        XCTAssertFalse(exported.contains("private"))
+        XCTAssertFalse(exported.contains("sc:"))
+        XCTAssertFalse(exported.contains("sp:"))
+        let lines = exported.components(separatedBy: "\r\n")
+        XCTAssertEqual(lines.count, 10_002)
+        XCTAssertEqual(lines.first, "row,automatic,manual,repeat_of")
+        XCTAssertEqual(lines[9999], "9999,kept,0,1")
+        XCTAssertEqual(lines[10_000], "10000,missing,0,")
+        let errors = model.summary.missing
+        let pages = stride(from: 0, to: errors.count, by: ImportReport.pageSize)
+        let shown = pages.flatMap { errors[ImportReport.page(total: errors.count, offset: $0)] }
+        XCTAssertEqual(shown, Array(stride(from: 1, to: 10_000, by: 2)))
+        XCTAssertEqual(ImportReport.page(total: 49, offset: 100), 0..<49)
+        XCTAssertEqual(ImportReport.page(total: 51, offset: 100), 50..<51)
+        XCTAssertEqual(ImportReport.page(total: 0, offset: 20), 0..<0)
+    }
+
     func testManualVersionIsBoundToRunAndSavedOnce() async throws {
         let stub = Stub()
         let automatic = makeTrack("ym:9", "Artist", title: "Song")
@@ -460,7 +583,7 @@ final class PlaylistImportTests: XCTestCase {
         XCTAssertNil(model.create(name: "x", in: store), "ни один трек не нашёлся — плейлиста нет")
         XCTAssertTrue(store.playlists.isEmpty)
         model.start("ympl:1:2")
-        model.stop()
+        model.stop(run: model.runID)
         XCTAssertFalse(model.running)
     }
 
@@ -507,7 +630,7 @@ final class PlaylistImportTests: XCTestCase {
         model.start("scpl:1")
         XCTAssertNil(model.savedID, "после сохранения та же ссылка — новый импорт")
         XCTAssertTrue(model.running)
-        model.stop()
+        model.stop(run: model.runID)
     }
 
     func testResetReturnsToLinkInput() async {

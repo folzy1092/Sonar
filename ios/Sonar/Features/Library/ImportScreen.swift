@@ -12,6 +12,14 @@ final class ImportModel {
     private(set) var accountEpoch = UUID()
     private(set) var runID = UUID()
     private(set) var state = ImportState.empty
+    private(set) var report = ImportReport(.empty)
+    private var checked = 0
+    private var matched = 0
+    var summary: ImportSummary {
+        guard running else { return report.summary }
+        return ImportSummary(checked: checked, matched: matched, total: state.tracks.count, missing: [],
+                             done: state.head != nil && checked == state.tracks.count)
+    }
     private(set) var error: String?
     private(set) var running = false
     /// Сохранённый плейлист — кнопка становится «Открыть плейлист».
@@ -42,13 +50,8 @@ final class ImportModel {
     func start(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed == link, hasLiveImport { return }
-        stop()
-        runID = UUID()
+        reset()
         link = trimmed
-        state = .empty
-        error = nil
-        savedID = nil
-        capped = nil
         let soundCloud: Bool
         switch PlaylistImport.target(link) {
         case .soundCloud: soundCloud = true
@@ -57,36 +60,59 @@ final class ImportModel {
         }
         guard let scope = RemoteLibraryScope.capture(soundCloud: soundCloud) else { return }
         sourceScope = scope
+        consume(PlaylistImport.events(link, backend: backend), scope: scope)
+    }
+
+    func retry(_ mode: ImportRetry, run: UUID) {
+        guard run == runID, !running, hasLiveImport, !OfflineFlag.isOn, let scope = sourceScope,
+              let events = PlaylistImport.retry(mode, state: state, backend: backend) else { return }
+        runID = UUID()
+        consume(events, scope: scope)
+    }
+
+    private func consume(_ events: AsyncStream<ImportEvent>, scope: RemoteLibraryScope) {
+        let run = runID
+        checked = report.summary.checked
+        matched = report.summary.matched
         running = true
-        let events = PlaylistImport.events(link, backend: backend)
         task = Task { [weak self] in
             for await event in events {
-                guard !Task.isCancelled, let self else { return }
+                guard !Task.isCancelled, let self, run == self.runID else { return }
                 guard scope.isCurrent() else {
                     self.reset()
                     return
                 }
                 self.apply(event)
             }
-            guard !Task.isCancelled else { return }
-            self?.running = false
+            guard !Task.isCancelled, let self, run == self.runID else { return }
+            self.finish()
         }
     }
 
     /// «Остановить»: поток закрывается, остальные треки не ищутся (закрытие экрана импорт не останавливает).
-    func stop() {
+    func stop(run: UUID) {
+        guard run == runID, running else { return }
+        guard state.head != nil else { reset(); return }
         task?.cancel()
+        finish()
+    }
+
+    private func finish() {
         task = nil
+        report = ImportReport(state)
         running = false
     }
 
     /// Назад к вводу ссылки: импорт останавливается, найденное забывается.
     func reset() {
-        stop()
+        task?.cancel()
+        task = nil
+        running = false
         runID = UUID()
         sourceScope = nil
         link = ""
         state = .empty
+        report = ImportReport(.empty)
         error = nil
         savedID = nil
         capped = nil
@@ -101,19 +127,25 @@ final class ImportModel {
     func chooseVersion(_ ref: String?, at index: Int, run: UUID) {
         guard run == runID, !running, hasLiveImport else { return }
         state = state.choosing(ref, at: index)
+        report = ImportReport(state)
     }
 
     private func apply(_ event: ImportEvent) {
-        state = state.applying(event)
         switch event {
         case let .failed(message):
             error = message
-            running = false
-        case .finished:
-            running = false
-        case .head, .step:
+        case let .step(step):
+            guard state.steps.indices.contains(step.index), state.manual[step.index] == nil else { return }
+            if let old = state.steps[step.index] {
+                guard old.status == .missing else { return }
+            } else {
+                checked += 1
+            }
+            if step.status != .missing { matched += 1 }
+        case .head, .finished:
             break
         }
+        state.apply(event)
     }
 
     /// Сохранить найденное смешанным плейлистом (источник — `sourceRef`, как на ПК). Нечего сохранять — nil.
@@ -122,8 +154,8 @@ final class ImportModel {
         guard let scope = sourceScope, scope.isCurrent() else { return nil }
         let epoch = accountEpoch
         if let savedID { return savedID }
-        guard let head = state.head else { return nil }
-        let all = PlaylistImport.importTracks(state)
+        guard !running, let head = state.head else { return nil }
+        let all = report.tracks
         guard !all.isEmpty else { return nil }
         let sub = SonarDeep.mine()
         let tracks = Array(all.prefix(SonarDeep.importCap(all.count, sub, quotas: SonarDeep.myQuotasOn)))
@@ -182,7 +214,7 @@ struct ImportScreen: View {
     @State private var name = ""
     @FocusState private var inputFocused: Bool
 
-    private var summary: ImportSummary { PlaylistImport.summary(model.state) }
+    private var summary: ImportSummary { model.summary }
 
     var body: some View {
         ScrollView {
@@ -348,7 +380,8 @@ struct ImportScreen: View {
                     .foregroundStyle(Theme.text)
                 Spacer(minLength: 0)
                 if model.running {
-                    Button(t("Остановить")) { model.stop() }
+                    let run = model.runID
+                    Button(t("Остановить")) { model.stop(run: run) }
                         .sonarFont(.small, weight: .semibold)
                         .foregroundStyle(Theme.textSecondary)
                         .buttonStyle(PressableStyle())
