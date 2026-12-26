@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""B08 / TRIAL02 и J08 / Z03 на macOS. Реальные декодер, EQ, R128, DSP и AVAudioEngine.renderOffline.
+"""B08 / TRIAL02 / TRIAL08 и J08 / Z03 на macOS. Реальные декодер, EQ, R128, DSP и AVAudioEngine.renderOffline.
 Нет симулятора, сетевых сервисов или вывода на динамик. Используем те же XCTest, что в
 SonarTests, с синтетическими WAV. Здесь файловый допуск создаётся на месте, без каталога
-загрузок. Интеграцию каталога и владение декой проверяет полный таргет SonarTests.
+загрузок. Интеграция каталога, SwiftUI и основной AVQueuePlayer остаются в полном таргете SonarTests.
 """
 from pathlib import Path
 import shutil
@@ -41,13 +41,19 @@ let package = Package(name: "SonarRenderHost", platforms: [.macOS(.v15)],
     (files / 'HeadphoneEQ.swift').write_text(headphones[:headphones.index('struct HeadphoneClient:')])
     extras = (playback / 'PlayerExtras.swift').read_text()
     (files / 'Loudness.swift').write_text(extras[:extras.index('extension Fades {')])
-    # Слоты RenderDeck устанавливает контроллер iPhone. Эти тесты устанавливают голоса
-    # прямо в RenderBus, сохраняя настоящий аудиограф от источника до mainMixerNode.
-    output = (playback / 'RenderOutput.swift').read_text()
-    graph = (output[:output.index('    private(set) var slots:')]
-             + between(output, '    init() {\n        let format = AVAudioFormat', '    func install(_ deck: RenderDeck)')
-             + output[output.index('    func start() throws {'):])
-    (files / 'RenderOutput.swift').write_text(graph.replace('        for case let deck? in slots { release(deck) }',''))
+    for name in ('RenderDeck', 'RenderOutput', 'PlaybackPresentationSnapshot'):
+        shutil.copyfile(playback / f'{name}.swift', files / f'{name}.swift')
+    controller = (src / 'Core/Blend/BlendController.swift').read_text()
+    protocols = controller.split('@MainActor\nprotocol BlendHost:', 1)[0]
+    (files / 'BlendDeckControl.swift').write_text(protocols)
+    # Только чистые функции отображения скорости и тона, без запуска экранов.
+    engine = (playback / 'PlaybackEngine.swift').read_text()
+    sound = (src / 'Core/Library/TrackSound.swift').read_text()
+    display = between(engine, '    nonisolated static func displayRate(', '    /// Тон. Связан')
+    tone = between(sound, '    static func linkedSemitones(', '    static func pitchRatio(')
+    rounding = between(sound, '    private static func round(', '\n}')
+    (files / 'Display.swift').write_text('import Foundation\nenum PlaybackEngine {\n' + display +
+                                         '}\nenum TrackSound {\n' + tone + rounding + '\n}\n')
     store = (src / 'Core/Storage/DownloadStore.swift').read_text()
     auth = between(store, '    struct SingleOutputAuthorization:', '\n    }\n') + '\n    }\n'
     (files / 'DownloadStore.swift').write_text('import Foundation\nenum DownloadStore {\n' + auth + '''
@@ -61,7 +67,8 @@ let package = Package(name: "SonarRenderHost", platforms: [.macOS(.v15)],
                + '        let url = dir.appendingPathComponent("fixture.wav")\n'
                + between(original[original.index('    private func fixture('):], '        let fmt = ', '        let entry = ')
                + '        return try XCTUnwrap(DownloadStore.fixture(ref: ref, url: url, bytes: Int64(bytes)))\n    }\n\n'
-               + between(original, '    func testTwoLocalFiles', '    func testPauseSeekAndStaleRelease') + '}\n')
+               + between(original, '    func testTwoLocalFiles', '    func testLegacyCorrection')
+               + original[original.index('    func testPrivateRouteLoss'):])
     (tests / 'RenderOutputTests.swift').write_text(fixture)
 
     # Формат снимка и очередь — те же исходники. Свойство отображения сервиса и

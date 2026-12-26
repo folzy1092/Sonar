@@ -176,6 +176,107 @@ final class RenderOutputTests: XCTestCase {
         output.stop()
     }
 
+    /// TRIAL08. Меняем направление возврата точно на заданном выходном кадре.
+    /// Эталон интегрирует кубическую скорость по Симпсону независимо от RenderStream.
+    func testRetargetingAtFiveOffsetsThroughNativeStereoMixer() throws {
+        try start()
+        defer { output.stop() }
+        var runs = 0
+        var maxFrameError = 0.0
+        var maxRateError = 0.0
+        var maxDisplayError = 0.0
+        var maxToneError = 0.0
+        var maxStep: Float = 0
+        for preserve in [true, false] {
+            for (initial, target) in [(0.935, 0.962), (1.083, 1.035)] {
+                for offset in [0, 24_000, 48_000, 91_200, 96_000] {
+                    let stream = RenderStream(origin: 0, end: 300_000)
+                    let voice = RenderVoice(leveler: false, params: AudioTapParams())
+                    output.bus.install(.init(voice, stream), at: 0)
+                    voice.preserve.store(preserve, ordering: .releasing)
+                    voice.playing.store(true, ordering: .releasing)
+                    XCTAssertFalse(voice.requestRate(1), "1 → 1 не пишет rate")
+                    XCTAssertTrue(voice.requestRate(initial))
+                    var sent = 0
+                    func feed() {
+                        while stream.writable >= 8192 {
+                            let ok = stream.append(8192) { j in
+                                let t = Double(sent + j) * 2 * .pi / 48_000
+                                return SIMD2(Float(0.34 * sin(400 * t)), Float(0.19 * cos(600 * t)))
+                            }
+                            XCTAssertTrue(ok)
+                            if !ok { return }
+                            sent += 8192
+                        }
+                    }
+                    feed()
+                    var last = try XCTUnwrap(pull(2400).last)
+                    var priorRate = initial
+                    var cursor = 2400 * initial
+                    func leg(from start: Double, to goal: Double, slope: Double, frames: Int) throws -> Double {
+                        XCTAssertTrue(voice.requestRate(goal))
+                        XCTAssertFalse(voice.requestRate(goal))
+                        func speed(_ t: Double) -> Double {
+                            start + (goal - start) * t * t * (3 - 2 * t) + slope * t * (1 - t) * (1 - t)
+                        }
+                        var crossings = SIMD2<Int>(repeating: 0)
+                        var distance = 0.0
+                        for block in 0..<(frames / 480) {
+                            feed()
+                            for sample in try pull(480) {
+                                if last.x < 0 && sample.x >= 0 { crossings.x += 1 }
+                                if last.y < 0 && sample.y >= 0 { crossings.y += 1 }
+                                maxStep = max(maxStep, abs(sample.x - last.x), abs(sample.y - last.y))
+                                last = sample
+                            }
+                            let n = Double((block + 1) * 480)
+                            let t = n / 96_000
+                            distance = n * (start + 4 * speed(t / 2) + speed(t)) / 6
+                            let actual = stream.actualRate.load(ordering: .acquiring)
+                            let consumed = stream.position.load(ordering: .acquiring)
+                            maxFrameError = max(maxFrameError, abs(consumed - cursor - distance))
+                            maxRateError = max(maxRateError, abs(actual - speed(t)))
+                            XCTAssertLessThan(abs(actual - priorRate), 0.002)
+                            priorRate = actual
+                            if (block + 1) % 10 == 0 {
+                                // Те же наблюдаемые часы и округление, что у экрана блокировки и кнопки плеера.
+                                let ui = PlaybackPresentationSnapshot(transport: .playing, hasOwner: true, failed: false,
+                                    elapsed: consumed / 48_000, heardRate: Float(actual), targetRate: Float(goal))
+                                XCTAssertEqual(ui.displayPosition(fallback: 0), (cursor + distance) / 48_000, accuracy: 1e-6)
+                                XCTAssertEqual(ui.clockRate, speed(t), accuracy: 1e-6)
+                                let display = PlaybackEngine.displayRate(ui.heardRate)
+                                maxDisplayError = max(maxDisplayError, abs(Double(display) - speed(t)))
+                                let pitch = PlaybackEngine.displaySemitones(rate: ui.heardRate, pitch: 0, linked: !preserve)
+                                maxToneError = max(maxToneError, abs(pitch - (preserve ? 0 : 12 * log2(speed(t)))))
+                            }
+                        }
+                        let periods = preserve ? Double(frames) : distance
+                        XCTAssertEqual(Double(crossings.x), periods / 120, accuracy: 2)
+                        XCTAssertEqual(Double(crossings.y), periods / 80, accuracy: 2)
+                        cursor += distance
+                        return speed(Double(frames) / 96_000)
+                    }
+                    let changedAt = try leg(from: initial, to: 1, slope: 0, frames: offset)
+                    let x = Double(offset) / 96_000
+                    let slope = (1 - initial) * 6 * x * (1 - x)
+                    _ = try leg(from: changedAt, to: target, slope: slope, frames: 96_000)
+                    XCTAssertEqual(stream.actualRate.load(ordering: .acquiring), target)
+                    XCTAssertEqual(stream.underruns.load(ordering: .acquiring), 0)
+                    runs += 1
+                }
+            }
+        }
+        XCTAssertEqual(runs, 20)
+        XCTAssertLessThan(maxFrameError, 1e-5)
+        XCTAssertLessThan(maxRateError, 1e-9)
+        XCTAssertLessThan(maxDisplayError, 0.005001)
+        XCTAssertLessThan(maxToneError, 0.15)
+        XCTAssertLessThan(maxStep, 0.028)
+        XCTAssertLessThan(maxGap, 3)
+        XCTAssertEqual(clips, 0)
+        print("TRIAL08 runs=\(runs) frames=\(clock) maxFrameError=\(maxFrameError) maxRateError=\(maxRateError) maxDisplayError=\(maxDisplayError) maxToneError=\(maxToneError) maxStep=\(maxStep) maxGap=\(maxGap) clips=\(clips)")
+    }
+
     private func fixture(_ dir: URL, frames: Int = 144_000, ref: String = "sc:123") throws -> RenderStream.File {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let track = Track(ref: ref, title: ref, artist: "test", artists: [], album: nil, durationMs: frames / 48,

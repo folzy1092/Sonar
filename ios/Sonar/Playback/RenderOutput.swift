@@ -24,6 +24,16 @@ final class RenderVoice: @unchecked Sendable {
     func fadeIn(frames: Int) { envelope.store(max(1, frames), ordering: .releasing) }
     func fadeOut(frames: Int) { envelope.store(-max(1, frames), ordering: .releasing) }
 
+    /// Меняет цель только с управляющего потока. Повтор команды не пишет в
+    /// атомик и не берёт блокировку монитора DSP, в том числе для 1 → 1.
+    @MainActor
+    func requestRate(_ target: Double) -> Bool {
+        guard (0.25...4).contains(target), target != rate.load(ordering: .acquiring) else { return false }
+        rate.store(target, ordering: .releasing)
+        dsp.setSpeed(target)
+        return true
+    }
+
     private let context: TapContext
     private let scratch: AVAudioPCMBuffer
 
