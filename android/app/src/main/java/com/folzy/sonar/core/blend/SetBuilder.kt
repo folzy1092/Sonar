@@ -36,6 +36,8 @@ data class SetRow(
     val analyzed: Boolean,
     /** Переход в этот трек из предыдущего — скачок по тональности или темпу. */
     val jump: Boolean,
+    /** В редакторе сета индекс в исходном списке различает повторные вхождения. */
+    val slot: Int? = null,
 )
 
 data class SetResult(val rows: List<SetRow>, val jumps: Int, val analyzed: Int)
