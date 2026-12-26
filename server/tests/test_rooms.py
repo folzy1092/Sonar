@@ -1153,6 +1153,10 @@ def test_guest_proposal_vote_ready_and_queue_revocation_over_live(client, tok):
     editor.send_json({"type": "room.op", "room": rid, "client_rev": state["rev"] - 1,
                       "op": {"type": "queue.add", "ref": "sc:3"}})
     assert editor.receive_json()["code"] == "forbidden"
+    # Если рассылка отзыва не дошла, старая кнопка получает актуальные права. Не ждём на пустом сокете.
+    editor.send_json({"type": "ping", "t0": 411})
+    assert editor.receive_json() == {"type": "room.state", "room": state}
+    assert editor.receive_json()["type"] == "pong"
     guest.send_json({"type": "room.suggest", "room": rid, "ref": "sc:2"})
     assert host.receive_json() == suggestion
     quiet(editor)

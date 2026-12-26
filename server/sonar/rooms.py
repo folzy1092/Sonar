@@ -836,12 +836,16 @@ async def _on_op(conn: Conn, con: sqlite3.Connection, hub: Hub, room_id: str, op
         peers = hub.channels.get(channel(room_id), ())
         compatible = conn in peers and all(peer.room_transport.get(channel(room_id), 1) >= 2 for peer in peers)
     room, err = apply(con, room_id, conn.user_id, op, client_rev=client_rev, speed_supported=compatible)
-    if err in ("stale", "incompatible"):
+    # При пропущенной рассылке об отзыве прав старый пульт всё ещё показывает редактирование.
+    check_rights = (err == "forbidden" and op["type"] in ("queue.add", "queue.remove", "queue.move")
+                    and type(client_rev) is int and client_rev > 0)
+    if err in ("stale", "incompatible") or check_rights:
+        await conn.send(_error(room_id, err))
         snapshot = load(con, room_id)
         me = F.user_row(con, conn.user_id)
-        await conn.send(_error(room_id, err))
         if snapshot and me and _is_member(snapshot, me["username"]):
-            await conn.send(_state(snapshot))
+            if not check_rights or client_rev < snapshot["rev"]:
+                await conn.send(_state(snapshot))
         return
     if room is None:
         if err != "noop":    # «ничего не поменялось» — молча
