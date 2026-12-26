@@ -1,11 +1,11 @@
 import { expect, it } from 'vitest'
-import { energyAt, energyTargets, energySeed, type SetEnergy } from './set-builder-energy'
+import { energyAt, energyTargets, energySeed } from './set-builder-energy'
 import { gapOrder } from './set-builder-slots'
 import common from './set-builder-energy.fixture.json'
 import { trackEnergy } from './party-core'
 
 it.each(common.cases)('G02 · общая цель $name', ({ points, count, offset, lo, hi, expected }) => {
-  expected.forEach((value, i) => expect(energyAt(points as SetEnergy, offset + i, count, lo, hi)).toBeCloseTo(value, 9))
+  expected.forEach((value, i) => expect(energyAt([points[0], points[1], points[2]], offset + i, count, lo, hi)).toBeCloseTo(value, 9))
 })
 
 const input = (levels: number[]) => levels.map((level, i) => ({

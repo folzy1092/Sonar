@@ -38,6 +38,9 @@ interface Options {
   settings: BlendSettings
   order?: readonly string[]
   energy?: EnergyEdit
+  /** В рамках одной шторки исходные карты неизменны. Ключ включает режимы, скорости,
+   * текст, отметки пары, порядок и доступность до ручной правки. */
+  base?: { key: string; cache: Map<SetLength, { key: string; result: TimedSet }> }
   crossfadeMs: number
   feedback?: (a: BlendAnalysis, b: BlendAnalysis) => Promise<PairBinding | undefined>
   current?: () => boolean
@@ -100,7 +103,10 @@ export async function timeSet(
     ref, bpm: a?.bpm ?? null, key: a?.key ?? null, loudness: a?.loudness ?? null,
   }))
   const ranked = opts.order ? rankInOrder(input, opts.order) : buildSet(input, curve)
-  const baseline = await measure(ranked, pool, target, seen.size - pool.size, opts)
+  const cached = opts.base?.cache.get(minutes)
+  const baseline = cached && cached.key === opts.base?.key
+    ? cached.result : await measure(ranked, pool, target, seen.size - pool.size, opts)
+  if (opts.base && (!opts.current || opts.current())) opts.base.cache.set(minutes, { key: opts.base.key, result: baseline })
   if (!opts.energy || !baseline.rows.length || (opts.current && !opts.current())) return baseline
   const order = energyOrder(input, curve, opts.energy, baseline.rows.length)
   if (order.every((id, i) => ranked.rows[i]?.ref === id)) return baseline

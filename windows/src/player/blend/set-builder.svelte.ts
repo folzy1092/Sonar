@@ -10,7 +10,8 @@ import { offline } from '../../lib/offline.svelte'
 import { tempo } from '../tempo.svelte'
 import { currentBlendSettings, ownSound } from './player-host'
 import { pairNotes } from './pair-notes.svelte'
-import { admittedSlots, anchorFits, gapOrder, rankInOrder } from './set-builder-slots'
+import { admittedSlots, anchorFits, energyOrder, gapOrder, rankInOrder } from './set-builder-slots'
+import type { SetEnergy } from './set-builder-energy'
 import { timeSet, type SetLength, type TimedSet } from './set-builder-time'
 import { t } from '../../lib/i18n.svelte'
 import { importStamp, saveToMine } from '../../lib/save-mine.svelte'
@@ -49,6 +50,9 @@ interface Preview {
   timed: TimedSet | null
   minutes: SetLength
   curve: SetCurve
+  energy: SetEnergy | null
+  order?: string[]
+  pins: ReadonlySet<string>
 }
 
 const inputOf = (ref: string, a?: BlendAnalysis | null): SetInput => ({
@@ -61,6 +65,9 @@ class SetBuilderStore {
   /** Сколько треков не вошло (больше `SET_MAX`) — шторка говорит об этом. */
   cut = $state(0)
   curve = $state<SetCurve>('wave')
+  energy = $state.raw<SetEnergy | null>(null)
+  editingEnergy = $state(false)
+  #baselines = new Map<SetLength, { key: string; result: TimedSet }>()
   done = $state(0)
   /** Анализы по ref; null — не вышло. */
   #found = $state.raw<Map<string, BlendAnalysis | null>>(new Map())
@@ -159,10 +166,21 @@ class SetBuilderStore {
     }
   }
 
-  select(minutes: SetLength, curve = this.curve, rebuild = false) {
+  adjust(points: SetEnergy) {
+    if (points.some(p => !Number.isInteger(p) || p < 0 || p > 100 || p % 5)) return
+    if (this.energy && points.every((p, i) => p === this.energy![i])) return
+    this.select(this.minutes, this.curve, false, points)
+  }
+
+  preset(curve: SetCurve) {
+    this.select(this.minutes, curve, false, null)
+  }
+
+  select(minutes: SetLength, curve = this.curve, rebuild = false, energy = this.energy) {
     if (this.validating || !this.open) return
     const revision = ++this.#revision
     this.curve = curve
+    this.energy = energy
     this.minutes = minutes
     this.notice = ''
     this.failed = false
@@ -172,26 +190,36 @@ class SetBuilderStore {
     const previous = this.#preview
     const before = previous?.result.rows.map(row => row.ref) ?? []
     const input = tracks.map((tr, i) => inputOf(String(i), this.#found.get(tr.ref)))
-    const requested = rebuild || this.pins.size > 0
-    // Скрытые за пределом длительности строки могут заполнить только хвост.
-    const rest = requested ? input.filter(row => !before.includes(row.ref)) : []
-    const order = requested ? [
-      ...(rebuild || curve !== previous?.curve ? gapOrder(input, before, this.pins, curve, rebuild) : before),
-      ...buildSet(rest, curve).rows.map(row => row.ref),
-    ] : undefined
+    const pins = this.pins
+    let order: string[] | undefined
+    if (previous?.energy && energy && !rebuild && curve === previous.curve) {
+      // Перемещение узла не даёт предыдущей ручной кривой изменить базовую длину.
+      if (previous.pins === pins) order = previous.order
+      else if (pins.size) order = [...before, ...input.map(row => row.ref).filter(id => !before.includes(id))]
+    } else if (rebuild || pins.size) {
+      const rest = input.filter(row => !before.includes(row.ref))
+      const reorder = rebuild || curve !== previous?.curve || (previous?.energy && !energy)
+      order = [
+        ...(reorder ? gapOrder(input, before, pins, curve, rebuild && !energy) : before),
+        ...buildSet(rest, curve).rows.map(row => row.ref),
+      ]
+    }
+    const edit = energy ? { points: energy, pins, before: order ?? [], rebuild } : undefined
     const accept = (result: SetResult, timed: TimedSet | null) => {
       if (!current()) return
       this.busy = false
       if (previous && !anchorFits(before, result.rows.map(row => row.ref), this.pins)) {
         this.minutes = previous.minutes
         this.curve = previous.curve
+        this.energy = previous.energy
         this.notice = t('Закреплённые места не помещаются. Оставили прежний порядок.')
         return
       }
-      this.#preview = { result, timed, minutes, curve }
+      this.#preview = { result, timed, minutes, curve, energy, order, pins }
     }
     if (!minutes) {
-      accept(order ? rankInOrder(input, order) : buildSet(input, curve), null)
+      const selected = edit ? energyOrder(input, curve, edit, input.length) : order
+      accept(selected ? rankInOrder(input, selected) : buildSet(input, curve), null)
       return
     }
     this.busy = true
@@ -213,9 +241,11 @@ class SetBuilderStore {
           analysis: this.#found.get(track.ref) ?? null, vocals: player.blendVocalsOf(track.ref)?.timing,
         }
       }).filter((_, i) => playable.has(tracks[i]))
+      const crossfadeMs = Number.isFinite(cf) && cf > 0 ? cf * 1000 : 6000
+      const key = JSON.stringify([curve, order, prefs, crossfadeMs, pairNotes.version,
+        rows.map(({ ref, durationMs, rate, linked, first, vocals }) => [ref, durationMs, rate, linked, first, vocals])])
       const timed = await timeSet(rows, curve, minutes, {
-        settings: prefs, current, order,
-        crossfadeMs: Number.isFinite(cf) && cf > 0 ? cf * 1000 : 6000,
+        settings: prefs, current, order, crossfadeMs, energy: edit, base: { key, cache: this.#baselines },
         feedback: (a, b) => pairNotes.bind(a, b).catch(() => undefined),
       })
       accept(timed, timed)
@@ -223,9 +253,10 @@ class SetBuilderStore {
       if (current()) {
         this.#profiles = null
         this.busy = false
-        if (previous && this.pins.size) {
+        if (previous && (this.pins.size || energy || previous.energy)) {
           this.minutes = previous.minutes
           this.curve = previous.curve
+          this.energy = previous.energy
           this.notice = t('Не удалось узнать скорость треков. Выбери длительность ещё раз.')
         } else this.failed = true
       }
@@ -248,6 +279,9 @@ class SetBuilderStore {
     this.#owner = ''
     this.#revision++
     this.minutes = 0
+    this.energy = null
+    this.editingEnergy = false
+    this.#baselines.clear()
     this.#profiles = null
     this.#found = new Map()
     this.#preview = null

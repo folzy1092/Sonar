@@ -3,6 +3,7 @@
   // анализа, порядок с темпом и тональностью у каждой строки, «гладкий / есть скачки» и действия.
   // Закрывается кликом мимо, Esc или «Отмена» — как окно подтверждения.
   import { fade } from 'svelte/transition'
+  import SetEnergyEditor from './SetEnergyEditor.svelte'
   import Cover from '../components/Cover.svelte'
   import Icon from '../components/Icon.svelte'
   import { t, tn } from '../lib/i18n.svelte'
@@ -87,14 +88,31 @@
           {/each}
         </div>
       </div>
-      <div class="control">
-        <span class="label">{t('Кривая энергии')}</span>
-        <div class="pills" role="group" aria-label={t('Кривая энергии')} use:indicator={{ key: setBuilder.curve, kind: 'pill' }}>
-          {#each SET_CURVES as c (c)}
-            <button disabled={setBuilder.validating} class:on={setBuilder.curve === c} aria-pressed={setBuilder.curve === c}
-              onclick={() => setBuilder.select(setBuilder.minutes, c)}>{t(CURVE_TEXT[c])}</button>
-          {/each}
+      <div class="control energy" class:editing={setBuilder.editingEnergy}>
+        <div class="energy-title">
+          <span class="label">{t('Кривая энергии')}</span>
+          {#if result?.analyzed || setBuilder.editingEnergy || setBuilder.energy}
+            <button class="btn ghost energy-mode" disabled={setBuilder.validating}
+              aria-expanded={setBuilder.editingEnergy} onclick={() => setBuilder.editingEnergy = !setBuilder.editingEnergy}>
+              {#if setBuilder.editingEnergy}
+                {t('Пресеты')}
+              {:else}
+                <Icon name="pencil" size={14} />{setBuilder.energy ? t('Вручную') : t('Изменить')}
+              {/if}
+            </button>
+          {/if}
         </div>
+        {#if setBuilder.editingEnergy}
+          <SetEnergyEditor />
+        {:else}
+          <div class="pills" role="group" aria-label={t('Кривая энергии')} use:indicator={{ key: setBuilder.energy ?? setBuilder.curve, kind: 'pill' }}>
+            {#each SET_CURVES as c (c)}
+              {@const selected = !setBuilder.energy && setBuilder.curve === c}
+              <button disabled={setBuilder.validating} class:on={selected} aria-pressed={selected}
+                onclick={() => setBuilder.preset(c)}>{t(CURVE_TEXT[c])}</button>
+            {/each}
+          </div>
+        {/if}
       </div>
 
       {#if setBuilder.analyzing}
@@ -286,6 +304,19 @@
     align-items: center;
     flex-wrap: wrap;
     gap: var(--sp-2);
+  }
+  .energy-title {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--sp-1);
+    flex: 1 0 auto;
+  }
+  .editing .energy-title { flex-grow: 0; }
+  .energy .energy-mode {
+    height: var(--ctl-s);
+    font-size: calc(var(--fs-meta) * var(--fs, 1));
+    padding-inline: var(--sp-3);
   }
   .control > .label {
     flex: 1 0 auto;
@@ -480,6 +511,7 @@
     .pills button { padding-inline: var(--sp-2); }
   }
   @media (max-width: 520px) {
+    .energy .energy-title { width: 100%; flex-direction: row; align-items: center; justify-content: space-between; }
     .pills {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -495,6 +527,13 @@
     .tag { min-width: 0; padding-inline: var(--sp-1); }
     footer .btn { padding-inline: var(--sp-2); }
     .rows { min-height: 96px; }
+  }
+  @media (max-width: 520px) {
+    .sheet:has(.editing) { gap: var(--sp-2); }
+    .sheet:has(.editing) .rows { min-height: 64px; }
+  }
+  @media (max-width: 380px), (max-width: 520px) and (max-height: 730px) {
+    .sheet:has(.editing) .rows { overflow: visible; flex-shrink: 0; }
   }
   @media (max-height: 620px) {
     .rows { overflow: visible; flex-shrink: 0; }
