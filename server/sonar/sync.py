@@ -42,7 +42,9 @@ def value_max(kind: str, key: str) -> int:
 
 
 class SyncError(ValueError):
-    pass
+    def __init__(self, message: str, row: int | None = None):
+        self.row = row
+        super().__init__(f"Строка {row}. {message}" if row is not None else message)
 
 
 @dataclass
@@ -69,22 +71,33 @@ def parse_ops(raw) -> list[Op]:
     if len(ops) > PUSH_MAX:
         raise SyncError(f"Не больше {PUSH_MAX} операций за раз")
     out = []
-    for o in ops:
+    for row, o in enumerate(ops, start=1):
         if not isinstance(o, dict):
-            raise SyncError("Операция — объект")
+            raise SyncError("Операция — объект", row)
         op_id, kind, key, ts = o.get("op_id"), o.get("type"), o.get("key"), o.get("client_ts")
         if not isinstance(op_id, str) or not 1 <= len(op_id) <= 200:
-            raise SyncError("op_id — строка до 200 символов")
-        if kind not in TYPES:
-            raise SyncError(f"Неизвестный type: {str(kind)[:40]}")
+            raise SyncError("op_id — строка до 200 символов", row)
+        if not isinstance(kind, str) or kind not in TYPES:
+            raise SyncError("Неизвестный type", row)
         if not isinstance(key, str) or not 1 <= len(key) <= 200:
-            raise SyncError("key — строка до 200 символов")
-        if not isinstance(ts, int) or isinstance(ts, bool):
-            raise SyncError("client_ts — целое (мс)")
-        value = o.get("value")
+            raise SyncError("key — строка до 200 символов", row)
+        if not isinstance(ts, int) or isinstance(ts, bool) or not -(2**63) <= ts < 2**63:
+            raise SyncError("client_ts — целое число миллисекунд в диапазоне Int64", row)
+        # Клиенты помечают удаление явным null. Неполная запись не должна удалить строку
+        # или занять op_id до того, как пользователь исправит и повторит всю пачку.
+        if "value" not in o:
+            raise SyncError("Нет поля value", row)
+        value = o["value"]
         limit = value_max(kind, key)
-        if value is not None and len(json.dumps(value, ensure_ascii=False)) > limit:
-            raise SyncError(f"Значение {kind}:{key[:40]} больше {limit // 1024} КБ")
+        try:
+            op_id.encode("utf-8")
+            key.encode("utf-8")
+            raw_value = json.dumps(value, ensure_ascii=False, allow_nan=False)
+            raw_value.encode("utf-8")
+        except (TypeError, ValueError, RecursionError):
+            raise SyncError("Проверь формат JSON и кодировку UTF-8", row) from None
+        if len(raw_value) > limit:
+            raise SyncError(f"Значение {kind} больше {limit // 1024} КБ", row)
         out.append(Op(op_id, kind, key, value, ts))
     return out
 
@@ -225,7 +238,7 @@ def _change(r, blobs: bool) -> tuple[dict, int]:
         size = len(json.dumps(value))
     else:
         value = None if r["value_json"] is None else json.loads(r["value_json"])
-        size = len(r["value_json"] or "null")
+        size = len((r["value_json"] or "null").encode("utf-8"))
     return {"type": r["type"], "key": r["key"], "value": value, "rev": r["rev"]}, size + CHANGE_OVERHEAD
 
 

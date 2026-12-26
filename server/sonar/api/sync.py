@@ -49,7 +49,7 @@ def _session_write(request: Request, expected: Session):
 
 
 def _bad(err: sync.SyncError) -> ApiError:
-    return ApiError(400, "bad_request", str(err))
+    return ApiError(400, "bad_request", str(err), extra={"row": err.row} if err.row is not None else None)
 
 
 # Клиент может попросить порцию меньше: из России соединения с зарубежным хостингом рвутся после ~16 КБ (2026-12),
