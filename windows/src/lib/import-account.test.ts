@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ImportProgress, ImportResult } from './import'
 
 // Real sign-in, session revocation and route history; only I/O and non-import services are mocked.
-const io = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn(), read: vi.fn(), cancel: vi.fn(), save: vi.fn() }))
+const io = vi.hoisted(() => ({ stamp: 'entry-1', invoke: vi.fn(), listen: vi.fn(), read: vi.fn(), cancel: vi.fn(), save: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: io.invoke }))
 vi.mock('./api', () => ({ onImportProgress: io.listen, errorText: String,
   api: { importLink: io.read, importCancel: io.cancel, importCreate: io.save } }))
@@ -11,7 +11,7 @@ vi.mock('./i18n.svelte', () => ({ t: (s: string) => s }))
 vi.mock('./library.svelte', () => ({ library: { roomForPlaylist: () => true } }))
 vi.mock('./my-subscription.svelte', () => ({ myQuotasOn: () => false, mySubscription: () => ({ unlimited: true }) }))
 vi.mock('./free-test.svelte', () => ({ freeTest: { sync: () => {} } }))
-vi.mock('./settings.svelte', () => ({ settings: { get: () => [], set: () => {} } }))
+vi.mock('./settings.svelte', () => ({ settings: { verifiedProfileStamp: () => io.stamp, get: () => [], set: () => {} } }))
 vi.mock('./offline.svelte', () => ({ offline: { on: false } }))
 vi.mock('./share', () => ({ clearShareCodes: () => {} }))
 const { account } = await import('./account.svelte')
@@ -32,6 +32,7 @@ beforeEach(async () => {
   io.invoke.mockImplementation(async (cmd: string) => ['account_login','account_me'].includes(cmd) ? { id: uid, username: uid, display_name: uid } : undefined)
   io.cancel.mockResolvedValue(undefined)
   io.listen.mockReturnValue({ ready: Promise.resolve(), off: vi.fn() })
+  io.stamp = 'entry-1'
   await enter('A')
 })
 afterEach(() => { vi.clearAllMocks(); importJob.reset() })
@@ -138,9 +139,19 @@ describe('остановленный и повторный импорт', () => 
     const second = importJob.create('Список')
     save.resolve({ name: 'Список' })
     await Promise.all([first, second])
-    expect(io.save).toHaveBeenCalledWith('Список', draft.head.source, [track])
+    expect(io.save).toHaveBeenCalledWith('Список', draft.head.source, [track], 'entry-1')
     expect(io.save).toHaveBeenCalledTimes(1)
     expect(importJob.saved?.name).toBe('Список')
+  })
+
+  it('не заменяет поколение входа черновика при запоздалом обновлении профиля', async () => {
+    io.read.mockResolvedValueOnce(draft)
+    await importJob.start('source')
+    io.stamp = 'entry-2'
+    io.save.mockRejectedValueOnce(new Error('Смена аккаунта'))
+    await expect(importJob.create('Список')).rejects.toThrow('Смена аккаунта')
+    expect(io.save).toHaveBeenCalledWith('Список', draft.head.source, [track], 'entry-1')
+    expect(importJob.saved).toBeNull()
   })
 
   it('ошибка сохранения оставляет возможность повтора', async () => {

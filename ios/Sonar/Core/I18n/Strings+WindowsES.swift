@@ -213,6 +213,7 @@ extension I18n {
         "Адрес — до 500 символов": "Dirección — hasta 500 caracteres",
         "Аккаунт": "Cuenta",
         "Аккаунт Sonar": "Cuenta de Sonar",
+        "Аккаунт изменился. Начни перенос заново.": "La cuenta ha cambiado. Vuelve a iniciar la importación.",
         "Аккаунт изменился. Открой файл настроек снова.": "La cuenta ha cambiado. Vuelve a abrir el archivo de ajustes.",
         "Аккаунт хранит лайки, плейлисты и настройки и переносит их на телефон и другие компьютеры.": "Tu cuenta guarda los me gusta, listas y ajustes y los lleva a tu teléfono y otros ordenadores.",
         "Активность в Discord": "Actividad en Discord",

@@ -1,6 +1,7 @@
 // «В мои плейлисты» и «Сохранить очередь» (COMMUNITY Э10): копия своим плейлистом без подтверждения, тост с «Открыть».
 // Имена и что брать из очереди — чистые правила `playlist-copy.ts` (зеркало iPhone `PlaylistCopy.swift`).
 import { api, errorText, type Playlist, type Track } from './api'
+import { settings } from './settings.svelte'
 import { importScopeEpoch } from './import-scope'
 import { library } from './library.svelte'
 import { toast } from './toast.svelte'
@@ -21,24 +22,26 @@ function saved(p: Playlist, text = t('Сохранено в мои плейли�
   toast.show(text, TOAST_MS, open(p))
 }
 
-export interface SaveMine {
+export type SaveMine = {
   /** Название оригинала. */
   name: string
   tracks: Track[]
   /** Откуда (`scpl:…`, `sonar:p/<код>`): уже сохраняли — не плодим копию молча, а спрашиваем тостом. */
-  source?: string
-}
+} & ({ source: string; scopeToken: string } | { source?: undefined; scopeToken?: string })
+
+export const importStamp = () => settings.verifiedProfileStamp() ?? ''
 
 /** Одна кнопка ⊕ «В мои плейлисты». Свой плейлист, подборка, сет — всегда новая копия; сервис и ссылка — один раз,
  *  второй — тост «Уже в твоих плейлистах» с «Открыть» и «Ещё копия». → созданный плейлист (или null). */
 export async function saveToMine(o: SaveMine): Promise<Playlist | null> {
   const epoch = importScopeEpoch()
-  const current = () => epoch === importScopeEpoch()
+  const current = () => epoch === importScopeEpoch() && (o.scopeToken === undefined || o.scopeToken === importStamp())
+  if (!current()) return null
   const have = o.source && library.playlists.find((p) => p.source_ref === o.source)
   if (have) {
     toast.show(t('Уже в твоих плейлистах'), TOAST_MS, open(have), {
       label: t('Ещё копия'),
-      run: () => current() && saveToMine({ name: o.name, tracks: o.tracks }),
+      run: () => current() && saveToMine({ name: o.name, tracks: o.tracks, scopeToken: o.scopeToken }),
     })
     return null
   }
@@ -46,9 +49,9 @@ export async function saveToMine(o: SaveMine): Promise<Playlist | null> {
   try {
     const name = copyName(o.name, names(), t('копия'))
     // `import_create` помнит источник (`source_ref`): по нему второе нажатие и узнаёт, что уже сохраняли
-    const p = o.source
-      ? await api.importCreate(name, o.source, o.tracks)
-      : await api.createPlaylist(name, o.tracks)
+    const p = o.source !== undefined
+      ? await api.importCreate(name, o.source, o.tracks, o.scopeToken)
+      : await api.createPlaylist(name, o.tracks, o.scopeToken)
     if (!current()) return null
     await library.refreshPlaylists(current)
     if (!current()) return null

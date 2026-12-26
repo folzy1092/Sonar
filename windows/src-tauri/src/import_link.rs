@@ -5,7 +5,9 @@ use crate::commands::Db;
 use crate::providers::Track;
 use crate::services::import::{cancel, forget_job, ImportHead, ImportStep};
 use crate::services::Core;
-use crate::store::{Playlist, Store};
+use crate::store::{Playlist, import::STALE_IMPORT};
+use crate::settings_profile::PROFILE_REVIEWS;
+use crate::settings_profile_v2_scope::Reviews;
 use serde::Serialize;
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,8 +39,9 @@ pub struct ImportResult {
 /// Прочитать источник по ссылке (или ref) и подобрать пары. `job` — id задачи из интерфейса:
 /// по нему фильтруются события и работает `import_cancel`.
 #[tauri::command]
-pub async fn import_link(app: tauri::AppHandle, core: State<'_, Arc<Core>>, link: String, job: String) -> Result<ImportResult, String> {
+pub async fn import_link(app: tauri::AppHandle, core: State<'_, Arc<Core>>, link: String, job: String, scope_token: String) -> Result<ImportResult, String> {
   crate::offline::guard()?;
+  check_scope(&scope_token)?;
   let read = tokio::time::timeout(READ_TIMEOUT, core.import_source(&link))
     .await
     .map_err(|_| "Сервис не ответил за минуту — попробуй ещё раз".to_string())
@@ -51,12 +54,21 @@ pub async fn import_link(app: tauri::AppHandle, core: State<'_, Arc<Core>>, link
       return Err(e);
     }
   };
+  if let Err(error) = check_scope(&scope_token) {
+    forget_job(&job);
+    return Err(error);
+  }
   let _ = app.emit(PROGRESS_EVENT, Progress::Head { job: &job, head: &source.head, tracks: &source.tracks });
   let steps = core
     .import_match_all(&job, &source.tracks, |step| {
+      if check_scope(&scope_token).is_err() {
+        cancel(&job);
+        return;
+      }
       let _ = app.emit(PROGRESS_EVENT, Progress::Step { job: &job, step });
     })
     .await;
+  check_scope(&scope_token)?;
   Ok(ImportResult { head: source.head, tracks: source.tracks, steps })
 }
 
@@ -69,7 +81,7 @@ pub fn import_cancel(job: String) {
 /// Сохранить найденное смешанным плейлистом. `source` — `head.source` (ref или адрес страницы):
 /// тот же источник второй раз не создаёт копию, а дописывает в прежний плейлист новые треки.
 #[tauri::command]
-pub fn import_create(db: State<'_, Db>, name: String, source: String, tracks: Vec<Track>) -> Result<Playlist, String> {
+pub fn import_create(db: State<'_, Db>, name: String, source: String, tracks: Vec<Track>, scope_token: String) -> Result<Playlist, String> {
   let name: String = name.trim().chars().take(MAX_NAME_CHARS).collect();
   if name.is_empty() {
     return Err("Назови плейлист".into());
@@ -77,40 +89,34 @@ pub fn import_create(db: State<'_, Db>, name: String, source: String, tracks: Ve
   if tracks.is_empty() {
     return Err("Переносить нечего: ни один трек не нашёлся".into());
   }
-  let mut store = db.0.lock().unwrap();
-  let id = save_import(&mut store, &source, &name, &tracks).map_err(|e| e.to_string())?;
-  store.playlist(&id).map_err(|e| e.to_string())?.ok_or_else(|| "плейлист пропал".into())
+  commit_import(&PROFILE_REVIEWS, &db, &scope_token, Some(&source), &name, &tracks)
 }
 
-/// Треки — в кэш, плейлист с `source_ref = source`: новый или уже перенесённый (дописать недостающее).
-/// Общий путь «Перенести в Sonar» фантомного плейлиста и импорта по ссылке.
-pub fn save_import(store: &mut Store, source: &str, name: &str, tracks: &[Track]) -> anyhow::Result<String> {
-  store.upsert_tracks(tracks)?;
-  let refs = unique_refs(tracks);
-  match store.playlist_by_source(source)? {
-    Some(id) => {
-      let old = store.playlist(&id)?.and_then(|p| p.tracks).unwrap_or_default();
-      let have: std::collections::HashSet<&str> = old.iter().map(|t| t.track.ref_.as_str()).collect();
-      let new: Vec<String> = refs.into_iter().filter(|r| !have.contains(r.as_str())).collect();
-      // Пустая вставка тоже меняет updated_at и ревизию синхронизации.
-      if !new.is_empty() {
-        store.add_to_playlist(&id, &new, false)?;
-      }
-      Ok(id)
-    }
-    None => store.create_playlist(name, &refs, Some(source)),
-  }
+pub(crate) fn check_scope(token: &str) -> Result<(), String> {
+  PROFILE_REVIEWS.with_expected_owner(token, |_| Ok(())).map_err(|_| STALE_IMPORT.to_owned())
 }
 
-/// ref по порядку без повторов: две строки источника могут найти один и тот же трек.
-fn unique_refs(tracks: &[Track]) -> Vec<String> {
-  let mut seen = std::collections::HashSet::new();
-  tracks.iter().filter(|t| seen.insert(t.ref_.as_str())).map(|t| t.ref_.clone()).collect()
+/// Порядок блокировок совпадает со входом и выходом. Вызов провайдера остаётся вне обеих.
+pub(crate) fn commit_import(
+  owners: &Reviews, db: &Db, expected: &str, source: Option<&str>, name: &str, tracks: &[Track],
+) -> Result<Playlist, String> {
+  owners.with_scoped_owner(|_, current| {
+    let mut store = db.0.lock().map_err(|_| crate::settings_profile_v2_codec::ProfileError::Unavailable)?;
+    Ok(store.import_tracks(expected, current, source, name, tracks)
+      .and_then(|id| store.playlist(&id)?.ok_or_else(|| anyhow::anyhow!("плейлист пропал")))
+      .map_err(|e| e.to_string()))
+  }).map_err(|_| STALE_IMPORT.to_owned())?
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
+  use crate::settings_profile_v2_scope::Owner;
+  use crate::store::Store;
+
+  fn save_import(store: &mut Store, source: &str, name: &str, tracks: &[Track]) -> anyhow::Result<String> {
+    store.import_tracks("scope", "scope", Some(source), name, tracks)
+  }
 
   fn track(r: &str) -> Track {
     Track {
@@ -130,9 +136,27 @@ mod tests {
   }
 
   #[test]
-  fn unique_refs_keep_first_order() {
-    let refs = unique_refs(&[track("sc:1"), track("ym:2"), track("sc:1")]);
-    assert_eq!(refs, vec!["sc:1".to_string(), "ym:2".to_string()]);
+  fn late_provider_result_cannot_cross_accounts_or_relogin() {
+    let owners = Reviews::default();
+    let db = Db(std::sync::Mutex::new(Store::memory().unwrap()));
+    let account = |id: &str| Owner::Account { namespace: "test".into(), id: id.into() };
+    owners.change(account("A")).unwrap();
+    let token = owners.with_scoped_owner(|_, current| Ok(current.to_owned())).unwrap();
+    let result = [track("sc:1"), track("ym:2"), track("sc:1")];
+    for owner in [account("B"), account("A"), Owner::Unknown, Owner::Guest] {
+      owners.change(owner).unwrap();
+      assert_eq!(commit_import(&owners, &db, &token, Some("scpl:1"), "Тест", &result).unwrap_err(), STALE_IMPORT);
+      let store = db.0.lock().unwrap();
+      assert!(store.playlists().unwrap().is_empty());
+      assert!(store.tracks(&["sc:1".into(), "ym:2".into()]).unwrap().is_empty());
+      assert!(!store.has_unpushed().unwrap());
+    }
+    let fresh = owners.with_scoped_owner(|_, t| Ok(t.to_owned())).unwrap();
+    let p = commit_import(&owners, &db, &fresh, Some("scpl:1"), "Тест", &result).unwrap();
+    let copy = commit_import(&owners, &db, &fresh, None, "Копия", &result).unwrap();
+    assert_eq!(copy.track_count, 3);
+    assert!(copy.source_ref.is_none());
+    assert_eq!(p.tracks.unwrap().into_iter().map(|t| t.track.ref_).collect::<Vec<_>>(), ["sc:1", "ym:2"]);
   }
 
   #[test]

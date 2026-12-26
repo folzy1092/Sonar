@@ -11,7 +11,7 @@
   import { api, errorText, type LinkItem } from '../lib/api'
   import { library } from '../lib/library.svelte'
   import { importScopeEpoch } from '../lib/import-scope'
-  import { saveToMine } from '../lib/save-mine.svelte'
+  import { importStamp, saveToMine } from '../lib/save-mine.svelte'
   import { toast } from '../lib/toast.svelte'
   import { openRef } from '../app/router.svelte'
   import { player } from '../player/player.svelte'
@@ -101,16 +101,16 @@
   async function add() {
     if (!item || busy || item.kind === 'import') return
     const selected = item
-    const epoch = importScopeEpoch()
-    const current = () => selected === item && epoch === importScopeEpoch()
+    const epoch = importScopeEpoch(), scopeToken = importStamp()
+    const current = () => selected === item && epoch === importScopeEpoch() && scopeToken === importStamp()
     busy = true
     try {
       if (selected.kind === 'playlist') {
         // та же ⊕, что на странице плейлиста: копия с памятью источника, второй раз — «Уже в твоих плейлистах»
         const { ref, title } = selected.playlist
-        const page = await api.servicePlaylist(ref)
+        const page = await api.servicePlaylist(ref, scopeToken)
         if (!current()) return
-        const saved = await saveToMine({ name: title, tracks: page.tracks, source: ref })
+        const saved = await saveToMine({ name: title, tracks: page.tracks, source: ref, scopeToken })
         if (saved && current()) imported = true
       } else {
         const it = selected.kind === 'track' ? selected.track : selected.kind === 'album' ? selected.album : selected.artist

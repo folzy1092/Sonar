@@ -16,6 +16,7 @@ mod blend;
 pub mod covers;
 mod dupes;
 mod hub;
+pub(crate) mod import;
 mod local_files;
 pub mod offline;
 mod recap;

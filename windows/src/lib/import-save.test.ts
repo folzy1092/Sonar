@@ -5,8 +5,9 @@ import { library } from './library.svelte'
 import { playlistMenu, withOwn, withFav } from './playlist-menu.svelte'
 import { saveToMine } from './save-mine.svelte'
 
-const io = vi.hoisted(() => ({ invoke: vi.fn(), toast: vi.fn() }))
+const io = vi.hoisted(() => ({ stamp: 'first', invoke: vi.fn(), toast: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: io.invoke }))
+vi.mock('./settings.svelte', () => ({ settings: { verifiedProfileStamp: () => io.stamp } }))
 vi.mock('./tauri', () => ({ isTauri: true }))
 vi.mock('./toast.svelte', () => ({ toast: { show: io.toast } }))
 vi.mock('./downloads.svelte', () => ({ downloads: {} }))
@@ -15,12 +16,13 @@ vi.mock('./i18n.svelte', () => ({ t: (s: string) => s }))
 vi.mock('../app/router.svelte', () => ({ router: { go: vi.fn() } }))
 vi.mock('../player/player.svelte', () => ({ player: {} }))
 
-const draft = { name: 'Источник', source: 'scpl:1', tracks: [{ ref: 'sc:1' } as Track] }
+const draft = { scopeToken: 'first', name: 'Источник', source: 'scpl:1', tracks: [{ ref: 'sc:1' } as Track] }
 const old = { id: 'old', name: 'Ранее сохранённый', source_ref: draft.source } as Playlist
 const fresh = { id: 'fresh', name: 'Своё название', source_ref: 'scpl:2' } as Playlist
 const edited = vi.fn()
 let off: () => void
 beforeEach(() => {
+  io.stamp = 'first'
   library.playlists = []
   off = onPlaylistEdited(edited)
 })
@@ -59,6 +61,7 @@ it('ответ со старым списком после смены аккау
 it('в текущем аккаунте сохраняет и сообщает об изменении один раз', async () => {
   io.invoke.mockResolvedValueOnce(old).mockResolvedValueOnce([old])
   expect(await saveToMine(draft)).toEqual(old)
+  expect(io.invoke).toHaveBeenCalledWith('import_create', expect.objectContaining({ scopeToken: 'first' }))
   expect(edited).toHaveBeenCalledTimes(1)
   expect(library.playlists).toEqual([old])
   expect(io.toast).toHaveBeenCalledOnce()
@@ -76,6 +79,17 @@ it('«Ещё копия» из прошлого аккаунта не копир
   expect(library.playlists).toEqual([fresh])
 })
 
+it('запоздалый список и повторная копия не получают новое поколение поверх старого', async () => {
+  library.playlists = [old]
+  await saveToMine(draft)
+  const copy = io.toast.mock.calls[0][3]
+  io.stamp = 'next'
+  library.playlists = []
+  await copy.run()
+  await saveToMine(draft)
+  expect(io.invoke).not.toHaveBeenCalled()
+})
+
 it('ошибка старого переноса не показывается после выхода', async () => {
   io.invoke.mockRejectedValueOnce(new Error('Ошибка сохранения'))
   const pending = saveToMine(draft)
@@ -91,6 +105,7 @@ it('явная копия в текущем аккаунте не меняет �
   await saveToMine(draft)
   const copy = io.toast.mock.calls[0][3]
   expect(await copy.run()).toEqual(duplicate)
+  expect(io.invoke).toHaveBeenCalledWith('create_playlist', expect.objectContaining({ scopeToken: 'first' }))
   expect(io.invoke.mock.calls.map(([cmd]) => cmd)).toEqual(['create_playlist', 'playlists'])
   expect(library.playlists).toEqual([old, duplicate])
   expect(edited).not.toHaveBeenCalled()

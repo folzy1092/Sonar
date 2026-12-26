@@ -597,15 +597,15 @@ export const api = {
   artistSimilar: (artistRef: string) => call<Artist[]>('artist_similar', { artistRef }),
   albumPage: (albumRef: string) => call<{ album: Album; tracks: Track[] }>('album_page', { albumRef }),
   servicePlaylists: (service: Service) => call<ServicePlaylist[]>('service_playlists', { service }),
-  servicePlaylist: (plRef: string) => call<{ playlist: ServicePlaylist; tracks: Track[] }>('service_playlist', { plRef }),
-  importPlaylist: (plRef: string, name?: string) => call<Playlist>('import_playlist', { plRef, name }),
+  servicePlaylist: (plRef: string, scopeToken: string) => call<{ playlist: ServicePlaylist; tracks: Track[] }>('service_playlist', { plRef, scopeToken }),
+  importPlaylist: (plRef: string, scopeToken: string, name?: string) => call<Playlist>('import_playlist', { plRef, name, scopeToken }),
   /** Импорт по ссылке (этап 5): прочитать источник и подобрать пары; шаги — `onImportProgress`. */
-  importLink: (link: string, job: string) => call<ImportResult>('import_link', { link, job }),
+  importLink: (link: string, job: string, scopeToken: string) => call<ImportResult>('import_link', { link, job, scopeToken }),
   importCancel: (job: string) => call<void>('import_cancel', { job }),
   /** Сохранить найденное смешанным плейлистом; тот же `source` второй раз дописывает прежний. */
-  importCreate: async (name: string, source: string, tracks: Track[]) => {
+  importCreate: async (name: string, source: string, tracks: Track[], scopeToken: string) => {
     const epoch = importScopeEpoch()
-    const p = await call<Playlist>('import_create', { name, source, tracks })
+    const p = await call<Playlist>('import_create', { name, source, tracks, scopeToken })
     if (epoch === importScopeEpoch()) playlistEdited(p.id)
     return p
   },
@@ -631,7 +631,7 @@ export const api = {
   likedCatalog: <T>(kind: 'album' | 'artist') => call<T[]>('liked_catalog', { kind }),
   playlists: () => call<Playlist[]>('playlists'),
   playlist: (id: string) => call<Playlist>('playlist', { id }),
-  createPlaylist: (name: string, tracks?: Track[]) => call<Playlist>('create_playlist', { name, tracks }),
+  createPlaylist: (name: string, tracks?: Track[], scopeToken?: string) => call<Playlist>('create_playlist', { name, tracks, scopeToken }),
   updatePlaylist: (id: string, patch: { name?: string; hidden?: boolean }) =>
     call<void>('update_playlist', { id, ...patch }).then((r) => (patch.name !== undefined && playlistEdited(id), r)),
   deletePlaylist: (id: string) => call<void>('delete_playlist', { id }).then((r) => (playlistEdited(id, true), r)),

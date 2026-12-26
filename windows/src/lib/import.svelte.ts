@@ -2,6 +2,7 @@
 // поиск, а «назад» возвращает к тому же импорту — с найденным, без нового чтения источника.
 // Новый импорт останавливает прежний (оставшиеся треки прежнего не ищутся).
 import { api, errorText, onImportProgress, type Playlist } from './api'
+import { settings } from './settings.svelte'
 import { bindImportScope } from './import-scope'
 import { router } from '../app/router.svelte'
 import { EMPTY_IMPORT, applyProgress, fromResult, importTracks, newJobId, type ImportState } from './import'
@@ -20,6 +21,7 @@ class ImportJob {
   saved = $state<Playlist | null>(null)
   /** Сохранён не весь перенос (предел бесплатного): что сказать человеку; `null` — всё. */
   capped = $state<string | null>(null)
+  private owner = ''
   private draftEpoch = 0
   private savingEpoch: number | null = null
   get revision() { return this.draftEpoch }
@@ -32,6 +34,8 @@ class ImportJob {
     if (!force && link === this.link && !this.error) return
     this.stop()
     this.draftEpoch++
+    // Поколение входа принадлежит черновику даже после остановки и ручной замены.
+    this.owner = settings.verifiedProfileStamp() ?? ''
     const job = newJobId()
     this.job = job
     this.link = link
@@ -48,7 +52,7 @@ class ImportJob {
       await sub.ready
       if (this.job !== job || !this.running) return
       this.dispatched = true
-      const result = await api.importLink(link, job)
+      const result = await api.importLink(link, job, this.owner)
       if (this.job === job) this.state = fromResult(result)
     } catch (e) {
       if (this.job === job) this.error = errorText(e)
@@ -62,6 +66,7 @@ class ImportJob {
   reset() {
     this.draftEpoch++
     this.stop()
+    this.owner = ''
     this.link = null
     this.state = EMPTY_IMPORT
     this.error = null
@@ -88,7 +93,7 @@ class ImportJob {
     let p: Playlist
     this.savingEpoch = epoch
     try {
-      p = await api.importCreate(name, head.source, all.slice(0, cap))
+      p = await api.importCreate(name, head.source, all.slice(0, cap), this.owner)
     } catch (e) {
       if (epoch !== this.draftEpoch) return null
       throw e

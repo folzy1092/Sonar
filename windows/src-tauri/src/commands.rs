@@ -725,23 +725,26 @@ pub async fn service_playlists(core: State<'_, Arc<Core>>, service: String) -> R
 }
 
 #[tauri::command]
-pub async fn service_playlist(core: State<'_, Arc<Core>>, db: State<'_, Db>, pl_ref: String) -> Res<PlaylistPage> {
+pub async fn service_playlist(core: State<'_, Arc<Core>>, db: State<'_, Db>, pl_ref: String, scope_token: String) -> Res<PlaylistPage> {
   crate::offline::guard()?;
+  crate::import_link::check_scope(&scope_token)?;
   let page = core.service_playlist(&pl_ref).await.map_err(err)?;
-  db.0.lock().unwrap().upsert_tracks(&page.tracks).map_err(err)?;
+  crate::settings_profile::PROFILE_REVIEWS.with_expected_owner(&scope_token, |_| {
+    let mut store = db.0.lock().map_err(|_| crate::settings_profile_v2_codec::ProfileError::Unavailable)?;
+    Ok(store.upsert_tracks(&page.tracks).map_err(err))
+  }).map_err(|_| crate::store::import::STALE_IMPORT.to_owned())??;
   Ok(page)
 }
 
 /// Перенести плейлист сервиса в Sonar (`POST /services/{svc}/playlists/{id}/import`).
 /// Уже перенесённый — обновляется до текущего состава сервиса не создаётся второй раз.
 #[tauri::command]
-pub async fn import_playlist(core: State<'_, Arc<Core>>, db: State<'_, Db>, pl_ref: String, name: Option<String>) -> Res<Playlist> {
+pub async fn import_playlist(core: State<'_, Arc<Core>>, db: State<'_, Db>, pl_ref: String, name: Option<String>, scope_token: String) -> Res<Playlist> {
   crate::offline::guard()?;
+  crate::import_link::check_scope(&scope_token)?;
   let page = core.service_playlist(&pl_ref).await.map_err(err)?;
   let title = name.filter(|n| !n.trim().is_empty()).unwrap_or(page.playlist.title);
-  let mut store = db.0.lock().unwrap();
-  let id = crate::import_link::save_import(&mut store, &pl_ref, &title, &page.tracks).map_err(err)?;
-  store.playlist(&id).map_err(err)?.ok_or_else(|| "плейлист пропал".into())
+  crate::import_link::commit_import(&crate::settings_profile::PROFILE_REVIEWS, &db, &scope_token, Some(&pl_ref), &title, &page.tracks)
 }
 
 // ——— медиатека: лайки и плейлисты Sonar ———
@@ -808,12 +811,15 @@ pub fn playlist(db: State<'_, Db>, id: String) -> Res<Playlist> {
 }
 
 #[tauri::command]
-pub fn create_playlist(db: State<'_, Db>, name: String, tracks: Option<Vec<Track>>) -> Res<Playlist> {
+pub fn create_playlist(db: State<'_, Db>, name: String, tracks: Option<Vec<Track>>, scope_token: Option<String>) -> Res<Playlist> {
   let name = name.trim();
   if name.is_empty() {
     return Err("Дай плейлисту название".into());
   }
   let tracks = tracks.unwrap_or_default();
+  if let Some(token) = scope_token {
+    return crate::import_link::commit_import(&crate::settings_profile::PROFILE_REVIEWS, &db, &token, None, name, &tracks);
+  }
   let mut store = db.0.lock().unwrap();
   store.upsert_tracks(&tracks).map_err(err)?;
   let refs: Vec<String> = tracks.iter().map(|t| t.ref_.clone()).collect();

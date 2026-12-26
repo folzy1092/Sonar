@@ -24,6 +24,7 @@ export default {
   'Каждому треку — пара в подключённых сервисах': 'Una coincidencia para cada pista en tus servicios conectados',
   'Сервис не ответил за минуту — попробуй ещё раз': 'El servicio no respondió en un minuto — inténtalo de nuevo',
   'Назови плейлист': 'Ponle nombre a la playlist',
+  'Аккаунт изменился. Начни перенос заново.': 'La cuenta ha cambiado. Vuelve a iniciar la importación.',
   'Переносить нечего: ни один трек не нашёлся': 'Nada que importar: no se encontró ninguna pista',
   'Это не ссылка на плейлист или альбом': 'Esto no es un enlace a una playlist ni a un álbum',
   'Перенести можно только плейлист или альбом': 'Solo se puede importar una playlist o un álbum',

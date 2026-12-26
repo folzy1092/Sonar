@@ -25,6 +25,7 @@ export default {
   'Каждому треку — пара в подключённых сервисах': 'Match every track in your connected services',
   'Сервис не ответил за минуту — попробуй ещё раз': 'The service didn’t answer within a minute — try again',
   'Назови плейлист': 'Name the playlist',
+  'Аккаунт изменился. Начни перенос заново.': 'Your account changed. Start the import again.',
   'Переносить нечего: ни один трек не нашёлся': 'Nothing to import: no track was found',
   'Это не ссылка на плейлист или альбом': 'This isn’t a link to a playlist or album',
   'Перенести можно только плейлист или альбом': 'Only a playlist or album can be imported',
