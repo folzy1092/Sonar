@@ -87,7 +87,7 @@ beforeEach(async () => {
   await roomLive.listenGlobal()
   roomLive.leave()
   // выход из прошлого теста считаем подтверждённым — каждый тест начинает с чистого листа
-  for (const id of ['r1', 'new', 'mine']) live({ type: 'room.state', room: room({ id, members: [] }) })
+  for (const id of ['r1', 'new', 'mine']) live({ type: 'room.state', room: room({ id, members: [], closed: true }) })
   for (const i of [...roomLive.invites]) roomLive.decline(i.room_id)
   h.invoke.mockClear()
 })
@@ -248,7 +248,7 @@ describe('приглашение из личного чата', () => {
     expect(roomLive.openFromChat('r2', 'mira')).toBe(false)
     expect(roomLive.openFromChat('r1', 'mira')).toBe(true)
     expect(roomLive.openFromChat('r1', 'mira')).toBe(false)
-    live({ type: 'room.state', room: room({ host: 'mira' }) })
+    live({ type: 'room.state', room: room({ host: 'mira', members: [...room().members, mira] }) })
     live({ type: 'room.invite', room_id: 'r2', from: 'other' })
     expect(roomLive.openFromChat('r2', 'other')).toBe(false)
     expect(roomLive.openFromChat('r1', 'mira')).toBe(true)
@@ -264,6 +264,8 @@ describe('операции: предсказание и откат', () => {
   })
 
   it('неполный состав участников и старое закрытие не прерывают сеанс', () => {
+    live({ type: 'room.state', room: room({ rev: 2, members: [] }) })
+    live({ type: 'room.state', room: room({ rev: 2, members: [mira] }) })
     live({ type: 'room.state', room: { ...room({ rev: 2 }), members: [null] } })
     live({ type: 'room.state', room: { ...room({ rev: 2 }), members: [{}] } })
     live({ type: 'room.state', room: room({ rev: 1, closed: true }) })
@@ -837,7 +839,7 @@ describe('срок действия ответа комнаты', () => {
     h.invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
     const loading = roomLive.load()
     roomLive.leave()
-    live({ type: 'room.state', room: room({ members: [] }) })
+    live({ type: 'room.state', room: room({ members: [], closed: true }) })
     finish({ rooms: [room()], invites: [] })
     await loading
     expect(roomLive.room).toBeNull()

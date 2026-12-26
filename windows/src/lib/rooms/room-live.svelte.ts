@@ -129,6 +129,7 @@ const isRoom = (v: unknown): v is Room => {
   const r = v as Room
   return typeof r.id === 'string' && typeof r.closed === 'boolean' && Number.isSafeInteger(r.rev) &&
     Array.isArray(r.members) && r.members.every(m => typeof m?.username === 'string' && m.username.length > 0) &&
+    (r.closed || r.members.some(m => m.username === r.host)) &&
     Array.isArray(r.queue) && (r.speed === undefined || validSpeed(r.speed))
 }
 
