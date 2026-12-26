@@ -5,7 +5,7 @@ use crate::{commands::{Db, search_write}, local, providers::Track, services::Cor
 use anyhow::{Result, ensure};
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
-use std::{collections::HashMap, fs::File, io::{Read, Seek, SeekFrom}, path::{Path, PathBuf}, sync::Arc};
+use std::{collections::HashMap, hash::{BuildHasher, RandomState}, sync::LazyLock, time::UNIX_EPOCH, fs::File, io::{Read, Seek, SeekFrom}, path::{Path, PathBuf}, sync::Arc};
 use tauri::Manager;
 
 const MAX: usize = 100;
@@ -13,7 +13,14 @@ const PAGE: usize = 8;
 const RETRY: &str = "Проверь файлы ещё раз.";
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Ready { file: usize, bytes: u64 }
+pub struct Ready {
+  file: usize,
+  bytes: u64,
+  direct: bool,
+  duration_ms: u64,
+  // Временная метка конкретного файла для сравнения между проверками. Путь не передаётся.
+  stamp: String,
+}
 
 #[derive(Serialize)]
 pub struct Candidate { track: Track, analysis: Option<BlendRow> }
@@ -23,11 +30,11 @@ pub struct CandidatePage { rows: Vec<Candidate>, next: Option<usize> }
 
 struct Cached {
   track: String,
-  index: Option<(String, String, u64)>,
+  index: Option<(String, String, u64, u64)>,
 }
 
 enum Source {
-  Local(String, PathBuf, u64),
+  Local(String, PathBuf, u64, u64, i64),
   Service(Vec<Cached>),
   Missing,
 }
@@ -40,14 +47,17 @@ impl Store {
     // Разные ref могут дать одно имя файла кэша. Без однозначной привязки
     // обещать этот файл нельзя. У alias строка одна, для фактического ref.
     let mut metadata = self.db.prepare_cached(
-      "SELECT o.file, o.kind, o.bytes FROM offline_tracks o WHERE o.ref=?1 AND NOT EXISTS (
+      "SELECT o.file, o.kind, o.bytes, coalesce(CASE WHEN json_valid(o.meta_json)
+         THEN nullif(json_extract(o.meta_json, '$.duration_ms'),0) END, t.duration_ms, 0)
+       FROM offline_tracks o LEFT JOIN tracks t ON o.ref=t.ref
+       WHERE o.ref=?1 AND NOT EXISTS (
          SELECT 1 FROM offline_tracks x WHERE x.file=o.file AND x.kind=o.kind AND x.ref<>o.ref)")?;
     let mut result = Vec::with_capacity(refs.len());
     for r in refs {
       if local::is_local_ref(r) {
         let row = self.local_file(r)?.filter(|row| row.size > 0);
         result.push(match row {
-          Some(file) => Source::Local(r.clone(), file.path.into(), file.size as u64),
+          Some(file) => Source::Local(r.clone(), file.path.into(), file.size as u64, file.duration_ms.max(0) as u64, file.mtime),
           None => Source::Missing,
         });
         continue;
@@ -56,7 +66,7 @@ impl Store {
       versions.extend(self.track_aliases(r)?.into_iter().filter_map(|a| a.alias_ref).filter(|a| !local::is_local_ref(a)));
       let mut cached = Vec::new();
       for track in versions {
-        let index = metadata.query_row([&track], |row| Ok((row.get(0)?, row.get(1)?, row.get::<_,i64>(2)?.max(0) as u64))).optional()?;
+        let index = metadata.query_row([&track], |row| Ok((row.get(0)?, row.get(1)?, row.get::<_,i64>(2)?.max(0) as u64, row.get::<_,i64>(3).unwrap_or(0).max(0) as u64))).optional()?;
         cached.push(Cached { track, index });
       }
       result.push(Source::Service(cached));
@@ -104,7 +114,8 @@ impl Store {
   }
 }
 
-fn readable(path: &Path, size: u64) -> Option<same_file::Handle> {
+fn readable(path: &Path, size: u64, indexed_ms: i64) -> Option<(same_file::Handle, String)> {
+  static STAMPS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
   let meta = path.symlink_metadata().ok()?;
   if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("part")) { return None }
   if !meta.is_file() || size != meta.len() || size == 0 { return None }
@@ -113,34 +124,39 @@ fn readable(path: &Path, size: u64) -> Option<same_file::Handle> {
   file.read_exact(&mut byte).ok()?;
   file.seek(SeekFrom::Start(size - 1)).ok()?;
   file.read_exact(&mut byte).ok()?;
-  if file.metadata().ok()?.len() != size { return None }
-  same_file::Handle::from_file(file).ok()
+  let actual = file.metadata().ok()?;
+  if actual.len() != size { return None }
+  let changed = actual.modified().ok()?;
+  if indexed_ms > 0 && changed.duration_since(UNIX_EPOCH).ok()?.as_millis() != indexed_ms as u128 { return None }
+  let key = same_file::Handle::from_file(file).ok()?;
+  let stamp = format!("{:016x}", STAMPS.hash_one((&key, changed, size)));
+  Some((key, stamp))
 }
 
 impl Inventory {
   fn check(&self, local: &local::Index, peek: impl Fn(&str) -> Option<(PathBuf, &'static str)>) -> Vec<Option<Ready>> {
     let mut files = HashMap::new();
     self.0.iter().map(|source| {
-      let (path, bytes) = match source {
+      let (path, bytes, duration_ms, direct, mtime) = match source {
         Source::Missing => return None,
-        Source::Local(r, path, bytes) => {
+        Source::Local(r, path, bytes, duration, mtime) => {
           if local.get(r).as_ref() != Some(path) { return None }
-          (path.clone(), *bytes)
+          (path.clone(), *bytes, *duration, true, *mtime)
         }
         Source::Service(versions) => {
           // Плеер остановится на первом найденном файле, даже если запись о нём уже устарела.
           let (row, (path, kind)) = versions.iter().find_map(|row| peek(&row.track).map(|hit| (row, hit)))?;
-          let (file, recorded, bytes) = row.index.as_ref()?;
+          let (file, recorded, bytes, duration) = row.index.as_ref()?;
           if !matches!(kind, KIND_CACHE | KIND_PINNED) || kind != recorded ||
               path.file_name()?.to_str()? != file || *file != format!("{}.audio", track_cache::key(&row.track)) {
             return None;
           }
-          (path, *bytes)
+          (path, *bytes, *duration, row.track == versions.first()?.track, 0)
         }
       };
-      let key = readable(&path, bytes)?;
+      let (key, stamp) = readable(&path, bytes, mtime)?;
       let n = files.len();
-      Some(Ready { file: *files.entry(key).or_insert(n), bytes })
+      Some(Ready { file: *files.entry(key).or_insert(n), bytes, duration_ms, direct, stamp })
     }).collect()
   }
 }
@@ -203,8 +219,21 @@ mod tests {
     assert!(check().iter().all(Option::is_none));
     index.replace(&[row.clone()]);
     let ready = check();
-    let expected = Some(Ready { file: 0, bytes: row.size as u64 });
-    assert_eq!(ready, vec![expected.clone(), expected, None]);
+    let first = ready[0].as_ref().unwrap();
+    assert!(first.direct && first.file == 0 && first.duration_ms == 500 && first.bytes == row.size as u64);
+    assert_eq!(ready[0], ready[1]);
+    assert!(ready[2].is_none());
+    assert_eq!(ready, check());
+    // Другой файл того же размера и с прежним именем. Даже если время совпало,
+    // открыты разные физические объекты.
+    let old_path = folder.join("old.wav");
+    std::fs::rename(&path, &old_path).unwrap();
+    write_wav(&path, 500);
+    assert_ne!(first.stamp, check()[0].as_ref().unwrap().stamp);
+    let mut stale = row.clone();
+    stale.mtime = 1;
+    store.apply_local_scan(&[stale], &[]).unwrap();
+    assert!(store.set_sources(&[key.clone()]).unwrap().check(&index, |_| None)[0].is_none());
     for bytes in [1, 0] {
       std::fs::File::options().write(true).open(&path).unwrap().set_len(bytes).unwrap();
       assert!(store.offline_refs().unwrap().contains(&key));
@@ -228,7 +257,12 @@ mod tests {
     let index = local::Index::default();
     let inventory = store.set_sources(&["ym:1".into(), "sc:1".into()]).unwrap();
     let hit = |kind: &'static str| inventory.check(&index, |r| (r == "sc:1").then(|| (path.clone(), kind)));
-    assert_eq!(hit(KIND_PINNED), vec![Some(Ready { file: 0, bytes: 6 }); 2]);
+    let result = hit(KIND_PINNED);
+    let alias = result[0].as_ref().unwrap();
+    let direct = result[1].as_ref().unwrap();
+    assert!(direct.direct && !alias.direct && direct.bytes == 6);
+    assert_eq!(direct.file, alias.file);
+    assert_eq!(direct.stamp, alias.stamp);
     assert_eq!(hit(KIND_CACHE), vec![None, None]);
     assert_eq!(inventory.check(&index, |_| Some((path.clone(), KIND_PINNED)))[0], None);
     std::fs::write(&path, b"cut").unwrap();

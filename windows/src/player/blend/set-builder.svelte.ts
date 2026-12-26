@@ -3,7 +3,7 @@
 // (`set-builder.ts`) под выбранную кривую энергии. «Играть со сведением» — очередь в порядке сета и включённое
 // Сведение, ⊕ «В мои плейлисты» — свой плейлист «Сет · <имя> (копия)» (COMMUNITY Э10).
 
-import { api, type Track, type TrackSound } from '../../lib/api'
+import { api, type SetFile, type Track, type TrackSound } from '../../lib/api'
 import { onLibraryScopeChange } from '../../lib/library-scope'
 import { isMissingLocal, playableQueue } from '../../lib/local'
 import { offline } from '../../lib/offline.svelte'
@@ -11,7 +11,7 @@ import { tempo } from '../tempo.svelte'
 import { currentBlendSettings, ownSound } from './player-host'
 import { pairNotes } from './pair-notes.svelte'
 import { admittedSlots, anchorFits, energyOrder, gapOrder, rankInOrder } from './set-builder-slots'
-import { fileReport, replacement, type Replacement, type SetReport } from './set-builder-offline'
+import { fileReport, matches, replacement, type Replacement, type SetReport } from './set-builder-offline'
 import type { SetEnergy } from './set-builder-energy'
 import { timeSet, type SetLength, type TimedSet } from './set-builder-time'
 import { t } from '../../lib/i18n.svelte'
@@ -89,6 +89,7 @@ class SetBuilderStore {
   swap = $state.raw<Replacement | null>(null)
   #probe = 0
   #monitor = false
+  #original = new Set<string>()
 
   constructor() {
     onLibraryScopeChange(() => this.close())
@@ -161,6 +162,9 @@ class SetBuilderStore {
       if (seq !== this.#seq) return
       if (!admitted.length) return toast.show(t('За лимитом этого плейлиста'))
     }
+    // В резерв не должен попасть трек за сотой позицией или за квотой.
+    // На анализ и проверку диска по-прежнему отправляем только рабочий набор.
+    this.#original = new Set(tracks.map(t => t.ref))
     const selected = admitted.slice(0, SET_MAX)
     this.excluded = tracks.length - admitted.length
     this.cut = admitted.length - selected.length
@@ -194,6 +198,13 @@ class SetBuilderStore {
     this.checking = false
   }
 
+  #report(rows: readonly SetView[], files: readonly (SetFile | null)[]) {
+    const swap = this.swap
+    const verified = swap ? files.map((file, i) =>
+      rows[i]?.slot === swap.slot && !matches(swap, file) ? null : file) : files
+    return fileReport(rows, verified, this.#found)
+  }
+
   async checkFiles(explicit = false) {
     const open = this.open
     const rows = this.rows
@@ -209,10 +220,10 @@ class SetBuilderStore {
       if (!stamp || !current()) throw new Error('session')
       const files = await api.offlineSetFiles(rows.map(r => r.track.ref), stamp)
       if (!current()) return
-      const report = fileReport(rows, files, this.#found)
+      const report = this.#report(rows, files)
       const missing = report.missing[0]
       if (report.missing.length === 1 && !this.swap && !this.pins.has(missing.slot)) {
-        report.offer = await replacement(missing, open.tracks, stamp, current)
+        report.offer = await replacement(missing, open.tracks, this.#original, stamp, current)
       }
       if (current()) this.report = report
     } catch {
@@ -237,7 +248,7 @@ class SetBuilderStore {
         const files = await api.offlineSetFiles(refs, this.#owner)
         if (probe !== this.#probe) return
         const target = files.at(-1)
-        if (this.#owner !== importStamp() || files.length !== refs.length || !target || target.bytes <= 0 ||
+        if (this.#owner !== importStamp() || files.length !== refs.length || !target || !matches(change, target) ||
             files[Number(change.slot)] || files.slice(0, -1).some(f => f?.file === target.file)) {
           throw new Error('changed')
         }
@@ -343,7 +354,7 @@ class SetBuilderStore {
       const key = JSON.stringify([curve, order, prefs, crossfadeMs, pairNotes.version,
         rows.map(({ ref, durationMs, rate, linked, first, vocals }) => [ref, durationMs, rate, linked, first, vocals])])
       const timed = await timeSet(rows, curve, minutes, {
-        settings: prefs, current, order, crossfadeMs, energy: edit, base: changing ? undefined : { key, cache: this.#baselines },
+        settings: prefs, current, order, frozen: changing, crossfadeMs, energy: edit, base: changing ? undefined : { key, cache: this.#baselines },
         feedback: (a, b) => pairNotes.bind(a, b).catch(() => undefined),
       })
       accept(timed, timed)
@@ -376,6 +387,7 @@ class SetBuilderStore {
   close() {
     this.#resetReport()
     this.#monitor = false
+    this.#original.clear()
     this.swap = null
     this.#seq++
     this.#owner = ''
@@ -441,7 +453,7 @@ class SetBuilderStore {
           this.report = null
           return
         }
-        const checked = fileReport(this.rows, files, this.#found)
+        const checked = this.#report(this.rows, files)
         // Подключённый заново диск: карточка в открытом плейлисте ещё может быть серой.
         // Меняем только снимок для этой очереди и только после проверки текущего файла.
         list = list.map((track, i) => isMissingLocal(track) && files[i] ? { ...track, available: true } : track)

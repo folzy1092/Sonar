@@ -279,6 +279,7 @@ with sync_playwright() as pw:
     queue = page.evaluate('audit.snapshot()')
     choose(1)
     original = order()
+    assert page.evaluate('audit.setBuilder.timed.nextMs') == 1300000
     check = dialog.locator('.check-files')
     replace = dialog.locator('.replace')
     undo = dialog.locator('.undo-change')
@@ -297,6 +298,7 @@ with sync_playwright() as pw:
     shot('offline-before')
     replace.click()
     undo.wait_for()
+    assert page.evaluate('audit.setBuilder.timed.nextMs') == 1300000
     assert order() == original[:3] + ['item-18'] + original[4:]
     assert page.evaluate('audit.setBuilder.report.ready') == 7
     assert page.evaluate('audit.setBuilder.report.analyzed') == 7
@@ -306,6 +308,7 @@ with sync_playwright() as pw:
     undo.click()
     replace.wait_for()
     assert order() == original and page.evaluate('audit.setBuilder.report.ready') == 6
+    assert page.evaluate('audit.setBuilder.timed.nextMs') == 1300000
     assert page.evaluate('audit.snapshot()') == queue
     replace.click()
     undo.wait_for()

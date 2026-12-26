@@ -160,7 +160,7 @@ describe('G03 · проверка вхождений в сборщике', () =>
 describe('G05 · офлайн проверяет каждое вхождение', () => {
   const alt = { ...tracks[6], ref: 'ym:7' }
   const adjacent = [tracks[1], { ...tracks[2], ref: 'sc:3' }, tracks[3]]
-  const files = (refs: string[]) => refs.map(r => r === 'sc:3' ? null : { file: r === alt.ref ? 1 : 0, bytes: 1000 })
+  const files = (refs: string[]) => refs.map(r => r === 'sc:3' ? null : { file: r === alt.ref ? 1 : 0, bytes: 1000, direct: true, stamp: 'file-1', duration_ms: 180_000 })
   beforeEach(() => {
     fixture.files.mockImplementation(async (refs: string[]) => files(refs))
     fixture.candidates.mockResolvedValue({ rows: [{ track: alt, analysis: null }], next: null })
@@ -219,6 +219,35 @@ describe('G05 · офлайн проверяет каждое вхождение
     expect(fixture.write).not.toHaveBeenCalled()
     expect(setBuilder.ordered()).toEqual(adjacent)
   })
+
+  it('не берёт замену из хвоста за сотой записью и не анализирует его', async () => {
+    const long = [...adjacent, ...tracks.slice(4,101), alt]
+    await start(long)
+    await setBuilder.checkFiles(true)
+    expect(setBuilder.total).toBe(100)
+    expect(fixture.request).toHaveBeenCalledTimes(2)
+    expect(setBuilder.report?.offer).toBeUndefined()
+  })
+
+  it.each([{ bytes: 2000 }, { direct: false }, { stamp: 'file-2' }, { duration_ms: 400_000 }])(
+    'устаревшая замена %j отклоняется при применении и при старте даже с сетью', async diff => {
+      await start(adjacent)
+      await setBuilder.checkFiles(true)
+      const altered = async (refs: string[]) => files(refs).map((f,i) => refs[i] === alt.ref ? { ...f, ...diff } : f)
+      fixture.files.mockImplementationOnce(altered)
+      await setBuilder.changeFile()
+      expect(setBuilder.ordered()).toEqual(adjacent)
+      expect(setBuilder.notice).toContain('Проверь файлы')
+      await setBuilder.checkFiles(true)
+      await setBuilder.changeFile()
+      await vi.waitFor(() => expect(setBuilder.report?.ready).toBe(3))
+      fixture.files.mockImplementationOnce(altered)
+      await setBuilder.play()
+      expect(fixture.play).not.toHaveBeenCalled()
+      expect(setBuilder.notice).toContain('Проверь файлы')
+      expect(setBuilder.ordered()[1]).toEqual(alt)
+    },
+  )
 
   it('подключённый заново диск оживляет только проверенную копию в очереди', async () => {
     fixture.offline = true

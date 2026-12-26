@@ -94,7 +94,8 @@
     duration_ms:q.has('over') ? 960_000 : 180_000 }
   api.offlineSetFiles = async refs => {
     calls.probes++
-    return refs.map(ref => absent.has(ref) ? null : {file:Number(ref.slice(3)),bytes:550036})
+    return refs.map(ref => absent.has(ref) ? null : {file:Number(ref.slice(3)),bytes:550036,
+      direct:true, stamp:'source-'+ref, duration_ms: ref === backup.ref ? backup.duration_ms : 180000})
   }
   api.offlineSetCandidates = async (_ms, _refs, offset) => {
     calls.pages++

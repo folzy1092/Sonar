@@ -37,6 +37,8 @@ export interface TimedSet extends SetResult {
 interface Options {
   settings: BlendSettings
   order?: readonly string[]
+  /** После замены хвост измеряем только для прогноза, не добавляя соседей. */
+  frozen?: boolean
   energy?: EnergyEdit
   /** В рамках одной шторки исходные карты неизменны. Ключ включает режимы, скорости,
    * текст, отметки пары, порядок и доступность до ручной правки. */
@@ -102,15 +104,16 @@ export async function timeSet(
   const input = [...pool.values()].map(({ ref, analysis: a }) => ({
     ref, bpm: a?.bpm ?? null, key: a?.key ?? null, loudness: a?.loudness ?? null,
   }))
-  const ranked = opts.order ? rankInOrder(input, opts.order) : buildSet(input, curve)
+  const order = opts.frozen && opts.order ? [...opts.order, ...pool.keys()] : opts.order
+  const ranked = order ? rankInOrder(input, order) : buildSet(input, curve)
   const cached = opts.base?.cache.get(minutes)
   const baseline = cached && cached.key === opts.base?.key
     ? cached.result : await measure(ranked, pool, target, seen.size - pool.size, opts)
   if (opts.base && (!opts.current || opts.current())) opts.base.cache.set(minutes, { key: opts.base.key, result: baseline })
   if (!opts.energy || !baseline.rows.length || (opts.current && !opts.current())) return baseline
-  const order = energyOrder(input, curve, opts.energy, baseline.rows.length)
-  if (order.every((id, i) => ranked.rows[i]?.ref === id)) return baseline
-  return measure(rankInOrder(input, order), pool, target, baseline.unknown, opts)
+  const edited = energyOrder(input, curve, opts.energy, baseline.rows.length)
+  if (edited.every((id, i) => ranked.rows[i]?.ref === id)) return baseline
+  return measure(rankInOrder(input, edited), pool, target, baseline.unknown, opts)
 }
 
 async function measure(
@@ -145,6 +148,7 @@ async function measure(
       continue
     }
     result.nextMs = null
+    if (opts.frozen && opts.order && result.rows.length >= opts.order.length) break
     const jump = !!(previous?.analysis && track.analysis && isJump(previous.analysis, track.analysis))
     result.rows.push({ ...row, jump })
     if (jump) result.jumps++

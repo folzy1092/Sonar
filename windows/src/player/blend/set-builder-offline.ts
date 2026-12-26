@@ -5,7 +5,13 @@ import type { BlendAnalysis } from './analysis'
 import { decodeAnalysis } from './analysis-cache'
 
 export interface OfflineSlot { track: Track; slot: string }
-export interface Replacement extends OfflineSlot { analysis: BlendAnalysis | null }
+export interface Replacement extends OfflineSlot { analysis: BlendAnalysis | null; checked: SetFile }
+
+/** Номер файла меняется между проверками. Для замены нужен тот же прямой файл и снимок. */
+export function matches(change: Replacement, file?: SetFile | null) {
+  return !!file?.direct && !!file.stamp && file.stamp === change.checked.stamp &&
+    file.bytes === change.checked.bytes && file.duration_ms === change.track.duration_ms
+}
 export interface SetReport {
   ready: number
   total: number
@@ -41,7 +47,7 @@ export function fileReport(
 // Сначала проверенные карты, затем близкая длительность, затем ref. SQLite знает о
 // наличии записи, но только decodeAnalysis может подтвердить пригодность самой карты.
 export async function replacement(
-  missing: OfflineSlot, source: readonly Track[], stamp: string, current: () => boolean,
+  missing: OfflineSlot, source: readonly Track[], original: ReadonlySet<string>, stamp: string, current: () => boolean,
 ): Promise<Replacement | undefined> {
   const excluded = [...new Set(source.map(t => t.ref))]
   const duration = Math.max(0, Math.round(missing.track.duration_ms || 0))
@@ -63,13 +69,13 @@ export async function replacement(
     const used = new Set(files.slice(0, excluded.length).map(f => f?.file))
     for (const [i, { track, analysis }] of batch.entries()) {
       const f = files[i + excluded.length]
-      if (!track.available || !(track.duration_ms > 0) || excluded.includes(track.ref) ||
-          !f || f.bytes <= 0 || used.has(f.file)) continue
+      if (!track.available || !(track.duration_ms > 0) || original.has(track.ref) ||
+          !f?.direct || !f.stamp || f.bytes <= 0 || f.duration_ms !== track.duration_ms || used.has(f.file)) continue
       const a = analysis && decodeAnalysis(track.ref, analysis.version, analysis.data)
-      if (full(track, a)) return { slot: missing.slot, track, analysis: a ?? null }
+      if (full(track, a)) return { slot: missing.slot, track, checked: f, analysis: a ?? null }
       if (!fallback || distance(track) < distance(fallback.track) ||
           (distance(track) === distance(fallback.track) && track.ref < fallback.track.ref)) {
-        fallback = { slot: missing.slot, track, analysis: null }
+        fallback = { slot: missing.slot, track, checked: f, analysis: null }
       }
       if (!analysis) return fallback
     }

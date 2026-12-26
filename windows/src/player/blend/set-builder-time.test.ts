@@ -151,3 +151,19 @@ it('G02 · пику доступен хвост после последнего 
   expect(flipped.rows[0].ref).toBe(before[0])
   expect(levels[Number(flipped.rows.at(-1)!.ref.slice(3))]).toBeGreaterThanOrEqual(90)
 })
+
+it('G05 · замена считает превышение, не добавляя подходящий хвост к зафиксированным местам', async () => {
+  const tracks = Array.from({ length: 16 }, (_, i) => row(i, 180_000, 1, 120))
+  const initial = await timeSet(tracks, 'wave', 20, options)
+  expect(initial.nextMs).toBeGreaterThan(1_200_000)
+  const order = initial.rows.map(t => t.ref)
+  for (const ms of [180_000, 25_000, 180_000]) {
+    tracks[3] = row(3, ms, 1, 120)
+    const result = await timeSet(tracks, 'wave', 20, { ...options, order, frozen: true })
+    expect(result.rows.map(t => t.ref)).toEqual(order)
+    if (ms === 180_000) {
+      expect(result.durationMs).toBe(initial.durationMs)
+      expect(result.nextMs).toBe(initial.nextMs)
+    } else expect(result.nextMs).toBeNull()
+  }
+})
