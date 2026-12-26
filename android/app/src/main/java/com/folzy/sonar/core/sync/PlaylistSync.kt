@@ -154,8 +154,10 @@ class PlaylistSyncAdapter(
 
     /** Сохраняем прежние id в порядке позиций даже при пропусках номеров.
      * При удалении [А, Б, А] → [Б, А] нужна именно вторая А после Б. */
-    private fun previous(tracks: List<Track>, known: List<Item>): List<Item?> {
+    private fun previous(playlist: SonarPlaylist, known: List<Item>): List<Item?> {
+        val tracks = playlist.tracks
         if (tracks.size < known.size && known.none { it.foreign }) {
+            afterRemovals(playlist, known)?.let { return it }
             var cursor = 0
             val remaining = ArrayList<Item>(tracks.size)
             for (track in tracks) {
@@ -173,6 +175,30 @@ class PlaylistSyncAdapter(
         for (item in known) if (!item.foreign) byRef.getOrPut(item.ref) { ArrayDeque() }.addLast(item)
         for (item in known) if (item.foreign) byRef.getOrPut(item.ref) { ArrayDeque() }.addLast(item)
         return tracks.map { byRef[it.ref]?.removeFirstOrNull() }
+    }
+
+    /** Журнал мог уже учесть часть удалений. Берём только оставшиеся шаги и проверяем весь результат. */
+    private fun afterRemovals(playlist: SonarPlaylist, known: List<Item>): List<Item>? {
+        val steps = playlist.removedSlots ?: return null
+        val from = steps.indexOfFirst { it.beforeCount == known.size }
+        if (from < 0) return null
+        val remaining = known.toMutableList()
+        for (i in from until steps.size) {
+            val step = steps[i]
+            if (step.beforeCount != remaining.size || step.indices.isEmpty()) return null
+            var limit = remaining.size
+            for (index in step.indices.asReversed()) {
+                if (index !in 0 until limit) return null
+                remaining.removeAt(index)
+                limit = index
+            }
+        }
+        if (remaining.size != playlist.tracks.size) return null
+        for ((i, item) in remaining.withIndex()) {
+            val track = playlist.tracks[i]
+            if (item.ref != track.ref || item.value["track"] != cards.of(track)) return null
+        }
+        return remaining
     }
 
     /** Первый id по прежнему правилу. Повторы не занимают уже записанные в журнал номера, даже удалённые. */
@@ -211,7 +237,7 @@ class PlaylistSyncAdapter(
         val out = LinkedHashMap<SyncKey, JsonElement>()
         for (playlist in store.playlists.value) {
             out[SyncKey("playlist", playlist.id)] = playlistValue(playlist)
-            val previous = previous(playlist.tracks, visible(items[playlist.id].orEmpty()))
+            val previous = previous(playlist, visible(items[playlist.id].orEmpty()))
             val positions = PlaylistOrder.positions(previous.map { it?.position })
             val ids = ItemIds(playlist.id, journal)
             for ((index, track) in playlist.tracks.withIndex()) {

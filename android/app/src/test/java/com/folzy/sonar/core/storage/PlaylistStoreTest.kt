@@ -150,6 +150,32 @@ class PlaylistStoreTest {
     }
 
     @Test
+    fun removalPositionsAreLocalAndKeptOnlyForAnUnchangedSequenceWithDuplicates() {
+        val store = store()
+        val a = track(1)
+        val list = listOf(a, a, track(2))
+        val ordinary = store.create("Обычный", listOf(a, track(2)))!!
+        store.removeAt(listOf(PlaylistSpot(0, a)), ordinary)
+        assertFalse("removed_slots" in file.readText())
+        for (mode in listOf("restore", "append", "sort", "replace")) {
+            val id = store.createSetCopy("Сет", list)!!
+            val removed = store.removeAt(listOf(PlaylistSpot(0, a)), id)
+            store.rename(id, "Обновлённое имя")
+            store.setHidden(id, true)
+            val text = file.readText()
+            assertTrue(""""removed_slots":[{"before_count":3,"indices":[0]}]""" in text)
+            assertEquals(store.playlist(id), store().playlist(id))
+            when (mode) {
+                "restore" -> store.restore(removed, id)
+                "append" -> store.add(listOf(track(3)), id, atStart = false)
+                "sort" -> store.setOrder(listOf("sc:2", "sc:1"), id)
+                "replace" -> store.applySynced(listOf(SonarPlaylist(id, "Новая версия", listOf(a, track(2)))))
+            }
+            assertFalse("removed_slots" in file.readText(), mode)
+        }
+    }
+
+    @Test
     fun createAddRemoveAndPersist() {
         val store = store()
         val id = assertNotNull(store.create("  Дорога  ", listOf(track(1), track(1), track(2))))

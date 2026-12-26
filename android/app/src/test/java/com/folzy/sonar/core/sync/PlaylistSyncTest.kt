@@ -4,6 +4,7 @@ import com.folzy.sonar.core.model.SonarJson
 import com.folzy.sonar.core.model.get
 import com.folzy.sonar.core.model.number
 import com.folzy.sonar.core.storage.PlaylistSpot
+import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
@@ -320,6 +321,78 @@ class PlaylistSyncTest {
         assertEquals(listOf("sc:1", "sc:1", "sc:2"), b.refs(source))
         assertNull(server.value("playlist_item", first))
         assertNull(server.value("playlist_item", "${first}_r2"))
+    }
+
+    @Test fun removingTheFirstOfTwoIdenticalTracksSurvivesRestartBeforeScan() = runBlocking {
+        val dir = tempDir()
+        val original = StoreDevice("phone", dir)
+        val same = testTrack(1)
+        val id = original.playlists.createSetCopy("Сет", listOf(same, same, testTrack(2)))!!
+        val base = PlaylistOrder.itemId(id, same.ref)
+        original.sync(server)
+        val repeat = assertNotNull(server.value("playlist_item", "${base}_r2"))
+        original.playlists.removeAt(listOf(PlaylistSpot(0, same)), id)
+        original.playlists.rename(id, "Сет 2")
+        original.playlists.setHidden(id, true)
+        val restarted = StoreDevice("phone", dir)
+        restarted.sync(server)
+        b.sync(server)
+        assertEquals(JsonNull, server.value("playlist_item", base))
+        assertEquals(repeat, server.value("playlist_item", "${base}_r2"))
+        assertEquals(listOf("sc:1", "sc:2"), b.refs(id))
+        assertEquals("Сет 2", b.playlists.playlist(id)?.name)
+        assertEquals(true, b.playlists.playlist(id)?.hidden)
+        assertTrue("removed_slots" !in server.value("playlist", id).toString())
+        assertTrue("removed_slots" !in File(dir, "playlists.json").readText())
+        assertEquals(0, restarted.freshEngine().scan())
+        assertEquals(0, b.engine.scan())
+    }
+
+    @Test fun replayOnlyTheUnrecordedSuffixOfMultipleExactRemovals() {
+        for (scanBetween in listOf(false, true)) {
+            val same = testTrack(1)
+            val tracks = List(6) { same } + testTrack(2)
+            val id = a.playlists.createSetCopy("Сет", tracks)!!
+            val base = PlaylistOrder.itemId(id, same.ref)
+            both()
+            val saved = (2..6).associateWith { server.value("playlist_item", "${base}_r$it") }
+            a.playlists.removeAt(listOf(PlaylistSpot(0, same), PlaylistSpot(3, same)), id)
+            if (scanBetween) a.engine.scan()
+            a.playlists.removeAt(listOf(PlaylistSpot(1, same)), id)
+            both()
+            assertEquals(JsonNull, server.value("playlist_item", base))
+            for (n in 2..6) {
+                val expected = if (n == 3 || n == 4) JsonNull else saved.getValue(n)
+                assertEquals(expected, server.value("playlist_item", "${base}_r$n"), "$n, scanBetween=$scanBetween")
+            }
+            assertEquals(listOf("sc:1", "sc:1", "sc:1", "sc:2"), b.refs(id))
+            assertEquals(0, a.engine.scan())
+            assertEquals(0, b.engine.scan())
+        }
+    }
+
+    @Test fun badLocalIndicesOrMismatchedCardsCannotChooseTheWrongRepeat() = runBlocking {
+        for (indices in listOf("1", "3", "-1", "0,0", "1,0")) {
+            val dir = tempDir()
+            val deviceName = "phone-$indices"
+            val original = StoreDevice(deviceName, dir)
+            val tracks = listOf(testTrack(1), testTrack(1).copy(title = "Версия"), testTrack(2))
+            val id = original.playlists.createSetCopy("Сет", tracks)!!
+            val base = PlaylistOrder.itemId(id, tracks.first().ref)
+            original.sync(server)
+            val repeat = assertNotNull(server.value("playlist_item", "${base}_r2"))
+            original.playlists.removeAt(listOf(PlaylistSpot(0, tracks.first())), id)
+            val file = File(dir, "playlists.json")
+            val saved = file.readText()
+            val changed = saved.replace(""""indices":[0]""", """"indices":[$indices]""")
+            assertNotEquals(saved, changed)
+            file.writeText(changed)
+            val restarted = StoreDevice(deviceName, dir)
+            restarted.sync(server)
+            assertEquals(JsonNull, server.value("playlist_item", base))
+            assertEquals(repeat, server.value("playlist_item", "${base}_r2"))
+            assertEquals(0, restarted.engine.scan())
+        }
     }
 
     // --- PlaylistOrder
