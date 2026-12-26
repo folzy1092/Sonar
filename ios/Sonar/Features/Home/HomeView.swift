@@ -8,6 +8,9 @@ import UIKit
 struct HomeView: View {
     var active: Bool
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(LookKey.largeTypePreview) private var largeType = false
+    @Environment(\.dynamicTypeSize) private var textSize
+    private var tiles: HomeTiles { HomeTiles(largeType: largeType, textSize: textSize) }
     @State private var clockEpoch = 0
     @Environment(PlaybackEngine.self) private var engine
     @Environment(ChromeState.self) private var chrome
@@ -28,7 +31,7 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: 0) {
                 header
                 SonarField(active: active && !showModes, playing: myWavePlaying && !offline.isOn, color: Theme.accent)
-                    .frame(height: 290)
+                    .frame(height: largeType ? 184 : 290)
                     .padding(.horizontal, -Sp.gutter)
                     .padding(.top, 4)
                 if offline.isOn {
@@ -106,11 +109,11 @@ struct HomeView: View {
             HomeServerSection()
                 .padding(.top, 24)
             mixes
-                .padding(.top, 34)
+                .padding(.top, largeType ? Sp.s5 : 34)
             recent
-                .padding(.top, 34)
+                .padding(.top, largeType ? Sp.s5 : 34)
             releases
-                .padding(.top, 30)
+                .padding(.top, largeType ? Sp.s5 : 30)
         }
     }
 
@@ -157,17 +160,40 @@ struct HomeView: View {
     }
 
     private var waveTitle: some View {
-        HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(mixTitle)
+        VStack(alignment: .leading, spacing: largeType ? Sp.s2 : 0) {
+            if largeType {
+                greeting
                     .sonarFont(.display, weight: .black)
                     .foregroundStyle(Theme.text)
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.7)
-                greeting
-                    .sonarFont(.body)
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            waveActions
+        }
+    }
+
+    private var waveActions: some View {
+        let stacked = largeType && textSize.isAccessibilitySize
+        let layout = stacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Sp.s2))
+            : AnyLayout(HStackLayout(alignment: .center, spacing: Sp.s3))
+        return layout {
+            VStack(alignment: .leading, spacing: 6) {
+                if largeType {
+                    Text(mixTitle)
+                        .sonarFont(.sub, weight: .semibold)
+                        .foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    Text(mixTitle)
+                        .sonarFont(.display, weight: .black)
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.7)
+                    greeting
+                        .sonarFont(.body)
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineSpacing(2)
+                }
                 if engine.waveMode != .own {
                     Button { showModes = true } label: {
                         HStack(spacing: 6) {
@@ -177,7 +203,7 @@ struct HomeView: View {
                         }
                         .foregroundStyle(Theme.accent)
                         .padding(.horizontal, 12)
-                        .frame(height: 30)
+                        .frame(minHeight: largeType ? Ctl.l : 30)
                         .background(Theme.accentSoft, in: Capsule())
                     }
                     .buttonStyle(PressableStyle())
@@ -185,7 +211,13 @@ struct HomeView: View {
                     .transition(.scale(scale: 0.8, anchor: .leading).combined(with: .opacity))
                 }
             }
-            Spacer(minLength: 8)
+            if !stacked { Spacer(minLength: Sp.s2) }
+            waveButtons
+        }
+    }
+
+    private var waveButtons: some View {
+        HStack(spacing: Sp.s3) {
             // настроение Sonar Mix — отдельной шестерёнкой: долгое нажатие на поле никто не находил
             Button { showModes = true } label: {
                 SonarIcon(.settings, size: 24)
@@ -268,31 +300,33 @@ struct HomeView: View {
     private var mixes: some View {
         if capsule.tracks.isEmpty, feed.forYou.isEmpty, feed.discoveries.isEmpty {
             if feed.loading {
-                HStack(spacing: 16) {
-                    MosaicPlaceholder()
-                    MosaicPlaceholder()
+                HStack(spacing: tiles.gap) {
+                    MosaicPlaceholder(tiles: tiles)
+                    if !largeType || textSize <= .xLarge {
+                        MosaicPlaceholder(tiles: tiles)
+                    }
                 }
             } else {
                 HintCard(icon: .heart, text: "Лайкни пару треков, и здесь появятся подборки «Для вас» и «Открытия»")
             }
         } else {
             ScrollView(.horizontal) {
-                HStack(alignment: .top, spacing: 16) {
+                HStack(alignment: .top, spacing: tiles.gap) {
                     if !capsule.tracks.isEmpty {
-                        MosaicCard(title: t("Капсула дня"), subtitle: feed.subtitle(capsule.tracks), tracks: capsule.tracks) {
+                        MosaicCard(title: t("Капсула дня"), subtitle: feed.subtitle(capsule.tracks), tracks: capsule.tracks, tiles: tiles) {
                             router.push(.homeMix(.capsule), on: .home, chrome: chrome)
                         }
                         .cascade(0)
                     }
                     if !feed.forYou.isEmpty {
                         // как на ПК: карточка открывает подборку, «Слушать» — на её странице
-                        MosaicCard(title: "Для вас", subtitle: feed.subtitle(feed.forYou), tracks: feed.forYou) {
+                        MosaicCard(title: "Для вас", subtitle: feed.subtitle(feed.forYou), tracks: feed.forYou, tiles: tiles) {
                             router.push(.homeMix(.forYou), on: .home, chrome: chrome)
                         }
                         .cascade(1)
                     }
                     if !feed.discoveries.isEmpty {
-                        MosaicCard(title: "Открытия", subtitle: feed.subtitle(feed.discoveries), tracks: feed.discoveries) {
+                        MosaicCard(title: "Открытия", subtitle: feed.subtitle(feed.discoveries), tracks: feed.discoveries, tiles: tiles) {
                             router.push(.homeMix(.discoveries), on: .home, chrome: chrome)
                         }
                         .cascade(2)
@@ -312,7 +346,7 @@ struct HomeView: View {
     private var recent: some View {
         let tracks = Array(history.recent.prefix(16))
         if !tracks.isEmpty {
-            RecentPager(tracks: tracks) {
+            RecentPager(tracks: tracks, largeType: largeType) {
                 router.push(.recent, on: .home, chrome: chrome)
             }
         }
@@ -325,12 +359,12 @@ struct HomeView: View {
         if !feed.releases.isEmpty {
             VStack(alignment: .leading, spacing: 14) {
                 Text("Релизы")
-                    .sonarFont(.sub, weight: .semibold)
+                    .sonarFont(largeType ? .h2 : .sub, weight: largeType ? .bold : .semibold)
                     .foregroundStyle(Theme.text)
                 ScrollView(.horizontal) {
-                    HStack(alignment: .top, spacing: 16) {
+                    HStack(alignment: .top, spacing: tiles.gap) {
                         ForEach(Array(feed.releases.prefix(20).enumerated()), id: \.element.ref) { index, album in
-                            ReleaseCard(album: album) {
+                            ReleaseCard(album: album, tiles: tiles) {
                                 router.push(.album(ref: album.ref, title: album.title), on: .home, chrome: chrome)
                             }
                         }
@@ -345,11 +379,28 @@ struct HomeView: View {
     }
 }
 
+/// Одинаковые размеры у заглушки, подборки и релиза. При крупном системном
+/// шрифте отдаём тексту больше ширины даже в плотной сетке.
+@MainActor
+struct HomeTiles {
+    var largeType = false
+    var textSize: DynamicTypeSize = .large
+
+    var gap: CGFloat { largeType ? Sp.s3 : Sp.s4 }
+    var side: CGFloat {
+        guard largeType else { return MosaicCard.side }
+        if textSize.isAccessibilitySize { return MosaicCard.side + Sp.s8 }
+        return textSize > .xLarge ? MosaicCard.side : MosaicCard.side - Sp.s5
+    }
+    var titleLines: Int? { largeType ? (textSize.isAccessibilitySize ? nil : 2) : 1 }
+}
+
 /// Подборка: мозаика из четырёх обложек, название широким шрифтом, первые артисты.
 struct MosaicCard: View {
     let title: String
     let subtitle: String
     let tracks: [Track]
+    var tiles = HomeTiles()
     let action: @MainActor () -> Void
 
     static let side: CGFloat = 158
@@ -358,18 +409,18 @@ struct MosaicCard: View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 6) {
                 PlaylistCollage(covers: Covers.collage(tracks), cornerRadius: 18)
-                    .frame(width: Self.side, height: Self.side)
-                    .padding(.bottom, 8)
+                    .frame(width: tiles.side, height: tiles.side)
+                    .padding(.bottom, tiles.largeType ? Sp.s1 : 8)
                 Text(title)
                     .sonarFont(.sub, weight: .heavy)
                     .foregroundStyle(Theme.text)
-                    .lineLimit(1)
+                    .lineLimit(tiles.titleLines)
                 Text(subtitle)
                     .sonarFont(.small)
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
             }
-            .frame(width: Self.side, alignment: .leading)
+            .frame(width: tiles.side, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle(scale: 0.96))
@@ -378,13 +429,14 @@ struct MosaicCard: View {
 
 /// Заглушка подборки, пока грузится: мягко мерцает.
 struct MosaicPlaceholder: View {
+    var tiles = HomeTiles()
     @State private var dim = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .fill(Theme.raised)
-                .frame(width: MosaicCard.side, height: MosaicCard.side)
+                .frame(width: tiles.side, height: tiles.side)
             Capsule().fill(Theme.raised).frame(width: 90, height: 14)
             Capsule().fill(Theme.raised).frame(width: 130, height: 12)
         }
@@ -419,6 +471,7 @@ struct HintCard: View {
 /// «Недавнее ›» — страницы по четыре трека, листаются вбок, справа точки страниц.
 struct RecentPager: View {
     let tracks: [Track]
+    var largeType = false
     let openAll: @MainActor () -> Void
     @Environment(PlaybackEngine.self) private var engine
     @State private var page: Int? = 0
@@ -433,11 +486,13 @@ struct RecentPager: View {
                 Button(action: openAll) {
                     HStack(spacing: 8) {
                         Text("Недавнее")
-                            .sonarFont(.sub, weight: .semibold)
+                            .sonarFont(largeType ? .h2 : .sub, weight: largeType ? .bold : .semibold)
                         SonarIcon(.chevronRight, size: 22)
                             .foregroundStyle(Theme.textSecondary)
                     }
                     .foregroundStyle(Theme.text)
+                    .frame(minHeight: largeType ? Ctl.l : nil)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(PressableStyle())
                 Spacer()
@@ -492,24 +547,25 @@ struct PageDots: View {
 /// Релиз: обложка и название, под ней артист.
 struct ReleaseCard: View {
     let album: Album
+    var tiles = HomeTiles()
     let action: @MainActor () -> Void
 
     var body: some View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 4) {
                 CoverImage(url: album.coverURL, cornerRadius: 18)
-                    .frame(width: MosaicCard.side, height: MosaicCard.side)
+                    .frame(width: tiles.side, height: tiles.side)
                     .padding(.bottom, 6)
                 Text(album.title)
-                    .sonarFont(.body, weight: .semibold)
+                    .sonarFont(.body, weight: tiles.largeType ? .bold : .semibold)
                     .foregroundStyle(Theme.text)
-                    .lineLimit(1)
+                    .lineLimit(tiles.titleLines)
                 Text(album.artist)
                     .sonarFont(.small)
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
             }
-            .frame(width: MosaicCard.side, alignment: .leading)
+            .frame(width: tiles.side, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle(scale: 0.96))

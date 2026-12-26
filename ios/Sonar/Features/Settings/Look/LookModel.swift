@@ -4,6 +4,8 @@ import Foundation
 /// (docs/SETTINGS.md) и чистая логика темы — без SwiftUI, гоняется тестами. Эталон — Windows
 /// `pages/settings/Look.svelte`, `Style.svelte`, `TabsView.svelte`, `Profile.svelte`, `theme/*.ts`.
 enum LookKey {
+    /// Локально на устройстве. Не входит в синхронизацию или переносимый профиль.
+    static let largeTypePreview = "studio.largeTypePreview"
     static let mode = "appearance.mode"
     static let coverTheme = "appearance.cover_theme"
     static let coverStrength = "appearance.cover_strength"
