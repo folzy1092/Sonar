@@ -13,7 +13,9 @@ describe('recommendation toggle is wired to the exact snapshot', () => {
   it('prevents a second click before any awaited operation and releases the guard on failure', () => {
     expect(save).toContain('if (!items.length || saving || !saved) return')
     expect(save.indexOf('saving = true')).toBeLessThan(save.indexOf('await '))
-    expect(save).toContain('finally { saving = false }')
+    expect(save).toMatch(/finally\s*\{\s*if\s*\(currentScope\(\)\)\s*saving = false/)
+    expect(src).toMatch(/onLibraryScopeChange\(changed => \{[^}]*saving = false/)
+    expect(save).toContain('const currentScope = () => epoch === importScopeEpoch()')
     expect(src).toContain('disabled={saving || !items.length || !saved}')
   })
   it('removes only the selected copy after explicit confirmation and a current scope check', () => {

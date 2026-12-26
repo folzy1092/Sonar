@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sonar · Сохранение подборки</title>
+<main></main>
+<script type="module">
+import '../../src/app.css'
+import { mockIPC } from '@tauri-apps/api/mocks'
+import { mount, tick } from 'svelte'
+let owner = 'a'
+let saved = null
+const jobs = []
+mockIPC(async (cmd, args) => {
+  if (cmd === 'all_settings') return { 'general.language': 'ru', 'appearance.mode': 'dark', 'appearance.animations': false }
+  if (cmd === 'recommendation_state') return {scopeToken:owner,playlist:saved}
+  if (cmd === 'save_recommendation') return new Promise((ok, fail) => jobs.push({ok,fail,key:args.scopeToken}))
+  if (cmd === 'playlists') return saved ? [saved] : []
+  if (cmd === 'liked_refs') return []
+  return null
+}, { shouldMockEvents:true })
+const { settings } = await import('../../src/lib/settings.svelte')
+const { theme } = await import('../../src/theme/theme.svelte')
+const { home } = await import('../../src/pages/home-data.svelte')
+const { offline } = await import('../../src/lib/offline.svelte')
+const { accountScopeChanged } = await import('../../src/lib/library-scope')
+const { router } = await import('../../src/app/router.svelte')
+const { default: Mix } = await import('../../src/pages/MixPage.svelte')
+await settings.load()
+theme.init()
+offline.on = true
+const songs = () => [{ref:'sc:42',title:'Проба',artist:'Студия',artists:[],available:true,duration_ms:123000}]
+home.recent = songs()
+router.go('mix','recent')
+mount(Mix,{target:document.querySelector('main')})
+window.check = {
+  owners: () => jobs.map(j=>j.key),
+  change(name) {
+    owner = name
+    saved = null
+    accountScopeChanged(true)
+    home.recent = songs()
+  },
+  async finish(index, success=true) {
+    const job = jobs[index]
+    const playlist = {id:'playlist-'+index, name:'Проба'}
+    if (success && owner === job.key) saved = playlist
+    if (success) job.ok(playlist)
+    else job.fail(new Error('test'))
+    await tick()
+    await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))
+  },
+}
+</script>
+<style>
+body { overflow:auto }
+main { max-width:1040px; padding:16px; color:var(--text); margin:auto; box-sizing:border-box }
+</style>
+</html>
