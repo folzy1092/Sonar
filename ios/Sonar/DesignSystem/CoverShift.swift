@@ -43,6 +43,10 @@ struct CoverSample: Equatable, Sendable {
     var accent: RGB?
     var lightness: Double
     var base: RGB? = nil
+
+    /// У тёмного цветного поля бывает только основной цвет. Локальный акцент карточек
+    /// остаётся отдельным, а тема может использовать оба источника, как на ПК.
+    var themeAccent: RGB? { accent ?? base }
 }
 
 extension Palette {

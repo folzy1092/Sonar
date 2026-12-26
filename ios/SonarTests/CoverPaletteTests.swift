@@ -22,6 +22,11 @@ final class CoverPaletteTests: XCTestCase {
         let cover = CoverShift(strength: .medium, lightness: dark.lightness)
         XCTAssertFalse(Palette.theme(from: dark.accent, surface: .classic, cover: cover).mono)
         XCTAssertTrue(Palette.theme(from: dark.accent, surface: .classic).mono)
+        let cold = Palette.sample([15, 26, 34, 255])
+        XCTAssertNil(cold.accent)
+        XCTAssertEqual(cold.themeAccent, RGB(15, 26, 34))
+        XCTAssertFalse(Palette.theme(from: cold.themeAccent, surface: .classic,
+                                     cover: CoverShift(strength: .medium, lightness: cold.lightness)).mono)
     }
 
     #if canImport(UIKit)
@@ -165,7 +170,7 @@ final class CoverPaletteTests: XCTestCase {
                     for light in [true, false] {
                         for tint in Tint.allCases {
                             let shift = CoverShift(strength: strength, lightness: sample.lightness)
-                            let t = Palette.theme(from: sample.accent, surface: surface, light: light,
+                            let t = Palette.theme(from: sample.themeAccent, surface: surface, light: light,
                                                   cover: shift, tint: tint, tone: sample.base)
                             let alpha = Palette.labelOpacity(t)
                             secondary = min(secondary, contrast(t.t2, t.s3, alpha.secondary))

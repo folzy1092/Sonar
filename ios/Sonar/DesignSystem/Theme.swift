@@ -101,7 +101,7 @@ final class ThemeStore {
     }
 
     private func setCover(_ sample: CoverSample?) {
-        coverAccent = sample?.accent
+        coverAccent = sample?.themeAccent
         coverLightness = sample?.lightness
         coverBase = sample?.base
         if inputs.coverTheme { recompute() }
