@@ -237,3 +237,95 @@ def test_personal_import_uses_remaining_capacity_without_changing_other_collecti
     assert result["applied"] == ["import", "add-a", "like"]
     assert [e["key"] for e in result["rejected"]] == ["b"]
     assert playlist_quota.access(library, "u", "p").remaining == 0
+
+
+@pytest.mark.parametrize("extra_index", [0, 1, 2])
+def test_full_lists_can_exchange_entries_despite_unrelated_addition(library, tmp_path, monkeypatch, extra_index):
+    """Q9. Встречные переносы не требуют свободного места. Новая запись требует."""
+    seed(library, 500)
+    seed(library, 500, "dest")
+    client = device(library, tmp_path, "pc")
+    monkeypatch.setattr(playlist_quota, "ENABLED", True)
+    ops = [item("p-1", 500, "dest", op_id="out"), item("dest-500", 1, "p", op_id="in")]
+    ops.insert(extra_index, item("extra", 0))
+    result = push(client, *ops)
+    assert result["applied"] == ["out", "in"]
+    assert [e["key"] for e in result["rejected"]] == ["extra"]
+    assert push(client, *ops) == result
+    assert playlist_quota.access(library, "u", "p").playable_ids == (
+        "dest-500", *(f"p-{i}" for i in range(2, 501)))
+    assert playlist_quota.access(library, "u", "dest").playable_ids == (
+        *(f"dest-{i}" for i in range(1, 500)), "p-1")
+
+
+@pytest.mark.parametrize(("count", "removed"), [
+    (2000, (1,)), (2000, (500,)), (2000, (501,)), (2000, (15, 499, 780)),
+    (2000, tuple(range(1, 11))), (501, (40,)), (500, (40,)),
+])
+def test_t07_delete_after_expiry_and_restore_after_renewal(library, tmp_path, monkeypatch, count, removed):
+    seed(library, count)
+    client = device(library, tmp_path, "pc")
+    clock = 1_900_000_000_000
+    monkeypatch.setattr(subs, "now_ms", lambda: clock)
+    monkeypatch.setattr(playlist_quota, "ENABLED", True)
+    subs.grant(library, "u", "ping", 1, now=clock)
+    original = playlist_quota.access(library, "u", "p")
+    clock += subs.DAY_MS
+    deletes = [dict(item(f"p-{i}", i), value=None, op_id=f"delete-{i}") for i in removed]
+    result = push(client, *deletes)
+    assert result["applied"] == [op["op_id"] for op in deletes]
+    assert push(client, *deletes) == result
+    after = playlist_quota.access(library, "u", "p")
+    expected = tuple(f"p-{i}" for i in range(1, count + 1) if i not in removed)
+    assert after.ordered_ids == expected and after.playable_ids == expected[:500]
+    assert after.remaining == max(0, 500 - len(expected))
+    if not after.remaining:
+        assert push(client, item("extra", 0))["rejected"][0]["limit"] == 500
+        assert playlist_quota.access(library, "u", "p") == after
+
+    subs.grant(library, "u", "ping", 1, now=clock)
+    undo = [item(f"p-{i}", i, op_id=f"undo-{i}") for i in reversed(removed)]
+    assert push(client, *undo)["applied"] == [op["op_id"] for op in undo]
+    assert playlist_quota.access(library, "u", "p").ordered_ids == original.ordered_ids
+    clock += subs.DAY_MS
+    assert playlist_quota.access(library, "u", "p").playable_ids == original.ordered_ids[:500]
+
+
+def test_t13_resume_push_after_reordering_on_another_device(library, tmp_path, monkeypatch):
+    seed(library, 0)
+    pc = device(library, tmp_path, "pc")
+    phone = device(library, tmp_path, "phone")
+    clock = 1_900_000_000_000
+    monkeypatch.setattr(subs, "now_ms", lambda: clock)
+    monkeypatch.setattr(playlist_quota, "ENABLED", True)
+    subs.grant(library, "u", "ping", 1, now=clock)
+    for end in (500, 1000, 1500, 2000):
+        batch = [item(f"p-{i}", i) for i in range(end - 499, end + 1)]
+        applied = push(pc, *batch)["applied"]
+        assert applied == [op["op_id"] for op in batch]
+        if end < 2000:
+            # Клиент не получил ответ. Другой уже успел изменить последнюю строку.
+            move = item(f"p-{end}", -end, op_id=f"move-{end}")
+            revision = push(phone, move)["rev"]
+            assert push(pc, *batch) == {"rev": revision, "applied": applied}
+    clock += subs.DAY_MS
+    access = playlist_quota.access(library, "u", "p")
+    moved = (1500, 1000, 500)
+    expected = ("p-1500", "p-1000", "p-500", *(f"p-{i}" for i in range(1, 2001) if i not in moved))
+    assert access.ordered_ids == expected and access.playable_ids == expected[:500]
+    assert pc.get("/api/sync/snapshot").json() == phone.get("/api/sync/snapshot").json()
+
+
+def test_t07_undo_ten_deletions_in_same_free_batch(library, tmp_path, monkeypatch):
+    seed(library, 2000)
+    client = device(library, tmp_path, "pc")
+    monkeypatch.setattr(playlist_quota, "ENABLED", True)
+    original = playlist_quota.access(library, "u", "p")
+    deletes = [dict(item(f"p-{i}", i), value=None, op_id=f"delete-{i}") for i in range(1, 11)]
+    undo = [item(f"p-{i}", i, op_id=f"undo-{i}") for i in range(10, 0, -1)]
+    result = push(client, *deletes, item("extra", 0), *undo)
+    assert result["applied"] == [op["op_id"] for op in deletes + undo]
+    assert [e["key"] for e in result["rejected"]] == ["extra"]
+    restored = playlist_quota.access(library, "u", "p")
+    assert restored.ordered_ids == original.ordered_ids
+    assert restored.playable_ids == original.playable_ids and restored.remaining == 0

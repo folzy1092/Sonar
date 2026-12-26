@@ -130,17 +130,23 @@ def partition(con: sqlite3.Connection, user_id: str, ops: list[sync.Op]) -> tupl
 
     # Сначала учитываем все удаления, независимо от их места в пачке. Если перенос
     # отклонён, строка останется в исходном списке и там снова займёт одно место.
+    # Лишние новые записи отклоняем раньше переносов. Иначе добавление перед
+    # обменом двух полных списков отменит и обмен, хотя он не требует места.
+    # В каждой группе приоритет остаётся у первых операций пачки.
+    candidates = sorted(reversed(additions), key=lambda key: key in before)
     rejected = {}
     while True:
-        changed = False
-        for key, target in reversed(additions.items()):
+        for key in candidates:
+            target = additions[key]
             if key not in rejected and counts[target] > limit:
                 rejected[key] = target
                 counts[target] -= 1
                 if key in before:
                     counts[before[key]] += 1
-                changed = True
-        if not changed:
+                    if counts[before[key]] > limit:
+                        # В исходном списке снова сначала проверяем новые записи.
+                        break
+        else:
             break
     errors = [{"op_id": oid, "code": "playlist_capacity", "playlist_id": rejected[key],
                "key": key, "limit": limit} for oid, key in pending.items() if key in rejected]
