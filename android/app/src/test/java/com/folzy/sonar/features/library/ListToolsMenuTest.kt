@@ -17,14 +17,24 @@ class ListToolsMenuTest {
     @Test
     fun convertIsFirstItemForNonEmptyList() {
         assertEquals(listOf("Конвертировать", "Экспорт", "Плотность списка"), labels(listOf(track(1)), dupes = null))
-        assertEquals(listOf("Конвертировать", "Собрать сет", "Найти дубли", "Экспорт", "Плотность списка"), labels(listOf(track(1), track(2))))
+        assertEquals(listOf("Конвертировать", "Собрать сет", "Сравнить плейлисты", "Найти дубли", "Экспорт", "Плотность списка"), labels(listOf(track(1), track(2))))
+    }
+
+    @Test
+    fun compareCapturesSourceAndOwnerButDoesNotRestoreOldProfile() {
+        val state = ListToolsState()
+        val items = listToolsItems(state, "Список", emptyList(), DupesSource.Liked, ownerGeneration = 42)
+        items.single { it.label == "Сравнить плейлисты" }.onClick()
+        assertEquals(DupesSource.Liked to 42L, state.comparing)
+        val saved = with(ListToolsState.Saver) { SaverScope { true }.save(state) }
+        assertTrue(ListToolsState.Saver.restore(saved!!)!!.comparing == null)
     }
 
     @Test
     fun densityOpensOneChoiceWithoutStartingImportOrChangingTheList() {
         val state = ListToolsState()
         val tracks = listOf(track(1), track(2))
-        assertTrue(labels(emptyList()).isEmpty())
+        assertTrue(labels(emptyList(), dupes = null).isEmpty())
         listToolsItems(state, "Список", tracks, null).single { it.label == "Плотность списка" }.onClick()
         assertTrue(state.choosingDensity)
         assertFalse(state.exporting || state.finding || state.converting || state.building)
@@ -81,8 +91,8 @@ class ListToolsMenuTest {
     }
 
     @Test
-    fun emptyListHasNoItems() {
-        assertEquals(emptyList(), labels(emptyList()))
+    fun emptyOwnListCanStillBeCompared() {
+        assertEquals(listOf("Сравнить плейлисты"), labels(emptyList()))
     }
 
     @Test

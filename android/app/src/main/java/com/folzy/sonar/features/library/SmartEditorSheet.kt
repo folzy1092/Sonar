@@ -650,7 +650,7 @@ private fun Preview(problem: String?, outcome: SmartOutcome?, modifier: Modifier
 
 /** Капсула-выбор: текущее значение и стрелка; список открывается по нажатию. */
 @Composable
-private fun SmartChip(text: String, items: List<MenuItem>, modifier: Modifier = Modifier, wide: Boolean = false) {
+internal fun SmartChip(text: String, items: List<MenuItem>, modifier: Modifier = Modifier, wide: Boolean = false) {
     var open by remember { mutableStateOf(false) }
     Box(if (wide) modifier.fillMaxWidth() else modifier) {
         Row(
@@ -709,7 +709,7 @@ private fun NumberField(value: Int, label: String, onChange: (Int) -> Unit) {
 }
 
 @Composable
-private fun TextBox(value: String, placeholder: String, modifier: Modifier = Modifier, onChange: (String) -> Unit) {
+internal fun TextBox(value: String, placeholder: String, modifier: Modifier = Modifier, onChange: (String) -> Unit) {
     BasicTextField(
         value = value,
         onValueChange = onChange,
