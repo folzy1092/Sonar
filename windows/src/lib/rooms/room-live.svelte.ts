@@ -146,12 +146,30 @@ export function roomLabel(room: Room): string {
   return t('Комната') + ' · ' + (host?.display_name || room.host)
 }
 
+export interface RoomAccess { version: number; paused: boolean; password_required: boolean }
+type RoomAccessUpdate = { version: number; paused?: boolean; password?: string | null }
+
+function entryError(e: unknown): string {
+  // Не выводим тело запроса, даже если его вернёт нестандартный сервер.
+  switch (e) {
+    case 'room:too_many': return t('Слишком много попыток. Попробуй через минуту.')
+    case 'room:wrong_password': return t('Неверный пароль комнаты')
+    case 'room:stale': return t('Состояние комнаты изменилось. Попробуй ещё раз.')
+    case 'room:entry_paused': return t('Хост приостановил вход в комнату')
+    case 'room:closed':
+    case 'room:not_member':
+    case 'room:full': return failText(e)
+    default: return t('Не получилось: попробуй ещё раз')
+  }
+}
+
 class RoomLive {
   /** Что показываем: снимок сервера или наше предсказание поверх него. */
   room = $state<Room | null>(null)
   /** Действует только на этом устройстве и до выхода из этой комнаты. */
   localPaused = $state(false)
   invites = $state<RoomInvite[]>([])
+  entryId = $state<string | null>(null)
   /** Кого зовём из ЛС или списка друзей. При входе друга отметка больше не нужна. */
   inviting = $state<string[]>([])
   invited = $state<string[]>([])
@@ -239,6 +257,7 @@ class RoomLive {
 
   /** Освободить плеер при выходе, закрытии или смене аккаунта. */
   private clear() {
+    this.entryId = null
     this.cancelClose()
     ++this.roomEpoch
     this.asking = new Set()
@@ -451,6 +470,17 @@ class RoomLive {
     }
     if (roomId !== this.roomId) return
     this.cancelClose()
+    if (!this.confirmed && this.roomId && (code === 'password_required' || code === 'entry_paused')) {
+      this.cancelJoinTimer()
+      const id = this.roomId
+      this.roomId = null
+      if (code === 'password_required') this.entryId = id
+      else {
+        toast.show(entryError('room:entry_paused'))
+        void this.load(false)
+      }
+      return
+    }
     toast.show(code === 'stale' && !this.pending.some(op => op.type === 'queue.clear')
       ? t('Состояние комнаты изменилось. Попробуй ещё раз.') : roomErrorText(code))
     if (code === 'stale' && this.pendingPause) {
@@ -681,6 +711,50 @@ class RoomLive {
 
   // ——— вход, выход, операции ———
 
+  async access(id: string, patch?: RoomAccessUpdate): Promise<RoomAccess | null> {
+    if (!this.usable || this.room?.id !== id || this.room.closed || this.room.host !== this.me) return null
+    const current = this.currentRoom()
+    try {
+      const state = await roomApi<RoomAccess>(patch ? 'POST' : 'GET', `rooms/${encodeURIComponent(id)}/access`, patch)
+      if (!current() || !Number.isSafeInteger(state?.version) || state.version < 0 ||
+          typeof state.paused !== 'boolean' || typeof state.password_required !== 'boolean') return null
+      return { version: state.version, paused: state.paused, password_required: state.password_required }
+    } catch (e) {
+      if (current() && patch) toast.show(entryError(e))
+      return null
+    }
+  }
+
+  cancelEntry() {
+    if (!this.entryId || this.busy) return
+    this.entryId = null
+    void this.load(false)
+  }
+
+  async enterWithPassword(id: string, password: string) {
+    if (!this.usable || this.busy || this.roomId || this.entryId !== id || !password) return
+    const current = this.currentRoom()
+    const session = this.currentSession()
+    this.busy = true
+    try {
+      const joined = await roomApi<Room>('POST', `rooms/${encodeURIComponent(id)}/enter`, { password, transport_version: 2 })
+      if (!current() || this.entryId !== id) return
+      if (!isRoom(joined) || joined.id !== id || joined.closed || !joined.members.some(m => m.username === this.me)) {
+        throw 'room:not_member'
+      }
+      this.open(joined)
+    } catch (e) {
+      if (!current() || this.entryId !== id) return
+      toast.show(entryError(e))
+      if (e === 'room:closed' || e === 'room:not_member' || e === 'room:entry_paused') {
+        this.entryId = null
+        void this.load(false)
+      }
+    } finally {
+      if (session()) this.busy = false
+    }
+  }
+
   /** Войти в комнату, куда позвали. Свою открытую (я хост) не бросаем — закрыть её надо явно. */
   async accept(roomId: string) {
     if (!this.usable || this.busy) return
@@ -689,6 +763,7 @@ class RoomLive {
       if (cur.host === this.me) return void toast.show(t('Сначала закрой свою комнату'))
       this.leave()
     }
+    this.entryId = null
     this.forgetInvite(roomId)
     if (this.leaving === roomId) this.leaving = null // передумали выходить
     this.cancelRollback()
