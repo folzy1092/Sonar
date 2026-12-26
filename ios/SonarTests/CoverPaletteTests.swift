@@ -148,6 +148,35 @@ final class CoverPaletteTests: XCTestCase {
         }
     }
 
+    func testQueueAccentIsReadableAsTextOnMatteAndGlass() {
+        func rounded(_ c: RGB) -> RGB { RGB(c.r.rounded(), c.g.rounded(), c.b.rounded()) }
+        let backgrounds = [RGB(0, 0, 0), RGB(255, 255, 255)]
+        for source in [RGB(17, 75, 0), RGB(0, 143, 173), RGB(244, 121, 70), RGB(130, 130, 130)] {
+            let cover = CoverShift(strength: .strong, lightness: Palette.oklch(source).l)
+            for surface in Surface.allCases {
+                for light in [true, false] {
+                    let t = Palette.theme(from: source, surface: surface, light: light, cover: cover, tint: .full)
+                    let matte = PlayerSurfacePalette.matte(t, role: .queue)
+                    let secondaryAlpha = Palette.labelOpacity(t).secondary
+                    for alpha in [0.05, 0.35, 0.8, 1] {
+                        let accent = PlayerSurfacePalette.queueTextAccent(t, tintAlpha: alpha)
+                        let safety = PlayerSurfacePalette.scrimAlpha(t, role: .queue, tintAlpha: alpha)
+                        for base in backgrounds {
+                            let background = PlayerSurfacePalette.mix(base, backgrounds[light ? 1 : 0], by: safety)
+                            let actual = rounded(PlayerSurfacePalette.mix(background, matte, by: alpha))
+                            let secondary = rounded(PlayerSurfacePalette.mix(actual, t.t2, by: secondaryAlpha))
+                            XCTAssertGreaterThanOrEqual(Palette.contrast(actual, accent), 4.5)
+                            XCTAssertGreaterThanOrEqual(Palette.contrast(actual, secondary), 4.5)
+                        }
+                        if alpha == 1, Palette.contrast(t.accent, matte) >= 4.6 {
+                            XCTAssertEqual(accent, t.accent)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Контраст нужен видимому тексту — после наложения с прозрачностью на поверхность.
     func testRenderedContrastAcrossCoversAndSurfaces() {
         let covers: [[UInt8]] = [
@@ -180,7 +209,7 @@ final class CoverPaletteTests: XCTestCase {
                             XCTAssertGreaterThanOrEqual(Palette.contrast(t.text, t.bg), 12)
                             XCTAssertGreaterThanOrEqual(Palette.contrast(t.accent, t.s1), 3)
                             // «Ранее»: заголовок доступного трека, исполнитель и недоступный заголовок.
-                            let queue = PlayerSurfacePalette.matte(t, role: .theme)
+                            let queue = PlayerSurfacePalette.matte(t, role: .queue)
                             XCTAssertGreaterThanOrEqual(contrast(t.text, queue, QueueHistoryStyle.replayable.titleOpacity), 4.5)
                             XCTAssertGreaterThanOrEqual(contrast(t.t2, queue, alpha.secondary), 4.5)
                             XCTAssertGreaterThanOrEqual(contrast(t.t2, queue, alpha.secondary * QueueHistoryStyle.unavailable.titleOpacity), 4.5)

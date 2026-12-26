@@ -299,7 +299,7 @@ struct FullPlayerView: View {
         .sheet(isPresented: $showQueue) {
             QueueSheet()
                 .presentationDetents([.large])
-                .presentationBackground { PlayerSurfaceFill(shape: Rectangle(), role: .theme) }
+                .presentationBackground { PlayerSurfaceFill(shape: Rectangle(), role: .queue) }
         }
         .sheet(isPresented: $showSpeed) {
             SpeedSheet()
@@ -1683,6 +1683,8 @@ struct SpeedSheet: View {
 /// Вид строк — `queue.view` (обычный — без обложек), свайпы по «Далее» — Профиль → Жесты → Очередь.
 struct QueueSheet: View {
     @AppStorage(LookKey.largeTypePreview) private var largeType = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(PlaybackEngine.self) private var engine
     @Environment(SettingsStore.self) private var settings
     @Environment(Router.self) private var router
@@ -1690,6 +1692,14 @@ struct QueueSheet: View {
     @Environment(\.dismiss) private var dismiss
     /// Сохранённая из шторки очередь (COMMUNITY Э10): строка «Очередь сохранена · Открыть» сверху списка.
     @State private var savedQueue: String?
+
+    private var textAccent: Color {
+        let prefs = PlayerSurfacePreferences.current(settings)
+        let glass = prefs.effectiveMaterial(reduceTransparency: reduceTransparency,
+                                             increasedContrast: contrast == .increased) == .glass
+        return Color(PlayerSurfacePalette.queueTextAccent(ThemeStore.shared.tokens,
+                                                          tintAlpha: glass ? prefs.tintAlpha : 1))
+    }
 
     var body: some View {
         NavigationStack {
@@ -1771,6 +1781,7 @@ struct QueueSheet: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
+                .environment(\.queueTextAccent, textAccent)
                 .onAppear { proxy.scrollTo("current", anchor: .top) }
             }
             .navigationTitle(engine.contextLabel)
@@ -1881,6 +1892,11 @@ struct PlayerTrackTitle: View {
     }
 }
 
+// Одна поправка на весь список. Вне очереди используются штатные цвета.
+private extension EnvironmentValues {
+    @Entry var queueTextAccent: Color? = nil
+}
+
 struct QueueTrackRow: View {
     let track: Track
     let extended: Bool
@@ -1890,9 +1906,10 @@ struct QueueTrackRow: View {
     var automatic = false
     var history: QueueHistoryStyle = .none
     @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.queueTextAccent) private var textAccent
 
     private var titleColor: Color {
-        if current { return Theme.accent }
+        if current { return textAccent ?? Theme.accent }
         if history == .unavailable { return Theme.textSecondary }
         return Theme.text.opacity(history.titleOpacity)
     }
@@ -1917,7 +1934,7 @@ struct QueueTrackRow: View {
                 if automatic {
                     Text(t("Авто похожие"))
                         .sonarFont(.meta, weight: .semibold)
-                        .foregroundStyle(Theme.accent)
+                        .foregroundStyle(textAccent ?? Theme.accent)
                 }
                 Text(track.artist)
                     .font(largeType ? .subheadline : .system(size: 13))

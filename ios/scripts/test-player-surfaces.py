@@ -20,7 +20,8 @@ look = read("Features/Settings/Look/LookSettingsView.swift")
 look_components = read("Features/Settings/Look/LookComponents.swift")
 chrome = read("App/RootView.swift")
 sync_policy = read("Core/Sync/SyncModels.swift")
-assert all("role: ." + role in full for role in ["lyrics", "context", "controls", "theme"])
+assert all("role: ." + role in full for role in ["lyrics", "context", "controls", "queue"])
+assert "PlayerSurfacePalette.queueTextAccent(" in full and "tintAlpha: glass ? prefs.tintAlpha : 1" in full
 assert "role: .next" in footer and "PlayerSurfaceFill(shape: shape" in mini
 assert "style.background == .cover" in mini and "style.corners.radius(height: height)" in mini
 assert "PlayerMatteFill" not in full + footer
@@ -78,7 +79,7 @@ swift = """
         precondition(abs(explicit.chromeFadeAlpha(reduceTransparency:false,increasedContrast:false) - 0.138) < 1e-9)
         precondition(explicit.chromeFadeAlpha(reduceTransparency:true,increasedContrast:false) == 0.92)
         let sources: [RGB?] = [nil, RGB(30,95,235), RGB(245,100,25), RGB(154,30,145), RGB(225,209,94), RGB(120,120,120)]
-        let roles: [PlayerSurfaceRole] = [.context,.lyrics,.controls,.next,.theme,.miniPalette,.chrome,.chromePalette]
+        let roles: [PlayerSurfaceRole] = [.context,.lyrics,.controls,.next,.theme,.queue,.miniPalette,.chrome,.chromePalette]
         let backgrounds = [RGB(0,0,0),RGB(255,255,255)]
         var tested = 0
         for source in sources { for light in [false,true] { for surface in Surface.allCases { for tint in Tint.allCases {
