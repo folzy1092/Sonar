@@ -37,6 +37,27 @@ class ListToolsMenuTest {
     }
 
     @Test
+    fun rotationRestoresOnlyTheSameRunningSetAndReadsLegacyState() {
+        var active: String? = "set-1"
+        val saver = ListToolsState.sessionSaver { active }
+        val state = ListToolsState(exporting = true, finding = true, converting = true)
+        state.showSet(active)
+        val saved = with(saver) { SaverScope { true }.save(state) }!!
+        val rotated = saver.restore(saved)!!
+        assertTrue(rotated.building && rotated.exporting && rotated.finding && rotated.converting)
+        assertEquals("set-1", rotated.session)
+        active = null
+        assertFalse(saver.restore(saved)!!.building)
+        active = "set-2"
+        assertFalse(saver.restore(saved)!!.building)
+        for (legacy in listOf(listOf(true, false, true), listOf(true, false, true, true))) {
+            val restored = saver.restore(legacy)!!
+            assertTrue(restored.exporting && restored.converting)
+            assertFalse(restored.building || restored.finding)
+        }
+    }
+
+    @Test
     fun emptyListHasNoItems() {
         assertEquals(emptyList(), labels(emptyList()))
     }

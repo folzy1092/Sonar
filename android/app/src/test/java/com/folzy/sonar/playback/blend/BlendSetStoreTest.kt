@@ -63,6 +63,22 @@ class BlendSetStoreTest {
     }
 
     @Test
+    fun staleDismissCannotCloseAnotherSessionWithTheSameTracks() {
+        val store = BlendSetStore(FakeAccess()) {}
+        store.start(tracks(2), "Список")
+        val first = requireNotNull(store.state.value.session)
+        store.start(tracks(2), "Список")
+        val second = requireNotNull(store.state.value.session)
+        assertTrue(first != second)
+        store.close(first)
+        assertEquals(second, store.state.value.session)
+        assertEquals(2, store.state.value.total)
+        store.close(second)
+        assertNull(store.state.value.session)
+        assertTrue(store.state.value.tracks.isEmpty())
+    }
+
+    @Test
     fun startAsksEveryTrackOnceAndCountsProgress() {
         val access = FakeAccess()
         var blend = 0

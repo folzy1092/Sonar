@@ -8,6 +8,7 @@ import com.folzy.sonar.core.blend.SetResult
 import com.folzy.sonar.core.blend.SetRow
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
+import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -34,6 +35,8 @@ data class BlendSetState(
     val cut: Int = 0,
     /** Анализы по ref; значение null — не вышло. */
     val found: Map<String, BlendAnalysis?> = emptyMap(),
+    /** Один запуск сборщика. Не повторяется после пересоздания процесса. */
+    val session: String? = null,
 ) {
     val total: Int get() = tracks.size
     val analyzing: Boolean get() = tracks.isNotEmpty() && done < total
@@ -102,7 +105,10 @@ class BlendSetStore(
         val unique = all.take(SetBuilder.MAX_TRACKS)
         val mine = synchronized(lock) {
             seq += 1
-            stateFlow.value = BlendSetState(name = name, tracks = unique, curve = stateFlow.value.curve, cut = all.size - unique.size)
+            stateFlow.value = BlendSetState(
+                name = name, tracks = unique, curve = stateFlow.value.curve, cut = all.size - unique.size,
+                session = UUID.randomUUID().toString(),
+            )
             cached = null
             seq
         }
@@ -120,8 +126,9 @@ class BlendSetStore(
         }
     }
 
-    fun close() {
+    fun close(session: String? = null) {
         val refs = synchronized(lock) {
+            if (session != null && session != stateFlow.value.session) return
             seq += 1
             val old = stateFlow.value.tracks.map { it.ref }
             stateFlow.value = BlendSetState(curve = stateFlow.value.curve)

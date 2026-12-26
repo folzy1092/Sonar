@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,13 +43,29 @@ class ListToolsState(
     var finding by mutableStateOf(finding)
     var converting by mutableStateOf(converting)
 
-    /** Поворот сохраняет сет в памяти приложения. После выгрузки процесса проверяем наличие треков. */
+    /** Флаг без связи с живым сборщиком не восстанавливает пустой лист. */
     var building by mutableStateOf(building)
 
+    internal var session by mutableStateOf<String?>(null)
+        private set
+
+    internal fun showSet(active: String?) {
+        session = active
+        building = active != null
+    }
+
     companion object {
-        val Saver: Saver<ListToolsState, Any> = listSaver(
-            save = { listOf(it.exporting, it.finding, it.converting, it.building) },
-            restore = { ListToolsState(exporting = it[0], finding = it[1], converting = it[2], building = it.getOrNull(3) == true) },
+        val Saver = sessionSaver { SonarApp.blendSets.state.value.session }
+
+        internal fun sessionSaver(active: () -> String?): Saver<ListToolsState, Any> = listSaver(
+            save = { state ->
+                listOf(state.exporting, state.finding, state.converting, if (state.building) state.session.orEmpty() else "")
+            },
+            restore = { values ->
+                val ticket = (values.getOrNull(3) as? String)?.takeIf { it.isNotEmpty() && it == active() }
+                ListToolsState(exporting = values[0] == true, finding = values[1] == true, converting = values[2] == true)
+                    .apply { showSet(ticket) }
+            },
         )
     }
 }
@@ -67,7 +82,7 @@ fun listToolsItems(state: ListToolsState, name: String, tracks: List<Track>, dup
     if (tracks.size >= 2) {
         add(MenuItem(t("Собрать сет"), onClick = {
             SonarApp.blendSets.start(tracks, name)
-            state.building = true
+            state.showSet(SonarApp.blendSets.state.value.session)
         }))
     }
     if (dupes != null && tracks.size >= 2) add(MenuItem(t("Найти дубли"), onClick = { state.finding = true }))
@@ -85,9 +100,10 @@ fun ListToolsSheets(state: ListToolsState, name: String, tracks: List<Track>, du
     if (state.finding && dupes != null) DupesSheet(dupes, name, onRemoved = showUndo, onDismiss = { state.finding = false })
     if (state.exporting) ExportSheet(name, tracks, onDismiss = { state.exporting = false })
     if (state.converting) ConvertListSheet(name, tracks, onDismiss = { state.converting = false })
-    // сет собирается из списка по нажатию; без него (процесс пересоздан) лист не открываем — иначе он пустой
-    val setTracks by SonarApp.blendSets.state.collectAsState()
-    if (state.building && setTracks.tracks.isNotEmpty()) SetBuilderSheet(onDismiss = { state.building = false })
+    val session = state.session
+    if (state.building && session != null) {
+        SetBuilderSheet(session, onDismiss = { if (session == state.session) state.showSet(null) })
+    }
 }
 
 /** «Конвертировать» всего списка: ядро, Любимые и плеер — общие на приложение; тост — как у остальных листов списка. */

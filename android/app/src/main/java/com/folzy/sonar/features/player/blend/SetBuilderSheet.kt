@@ -69,11 +69,15 @@ private const val SECONDARY_HEIGHT_DP = 40
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SetBuilderSheet(onDismiss: () -> Unit) {
+fun SetBuilderSheet(session: String, onDismiss: () -> Unit) {
     val store = SonarApp.blendSets
+    val current by store.state.collectAsState()
+    if (current.session != session || current.tracks.isEmpty()) return
     val activity = LocalActivity.current
     // Поворот меняет только окно. Анализ, кривая и порядок остаются у того же стора.
-    DisposableEffect(activity) { onDispose { if (activity?.isChangingConfigurations != true) store.close() } }
+    DisposableEffect(activity, session) {
+        onDispose { if (activity?.isChangingConfigurations != true) store.close(session) }
+    }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetMaxWidth = 720.dp, containerColor = Theme.background) {
         SetBuilderContent(onDismiss)
     }
