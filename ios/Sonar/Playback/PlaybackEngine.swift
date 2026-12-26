@@ -182,7 +182,7 @@ final class PlaybackEngine {
     /// Для нижней капсулы плеера: именно естественный следующий слот,
     /// а не первый элемент списка при повторе одного или таймере до конца.
     var nextTrackPreview: Track? {
-        guard let next = PlayerNextFooterSelection.position(
+        guard lyricLoop == nil, let next = PlayerNextFooterSelection.position(
             pos, length: order.count, repeat: loopMode, sleepAtEnd: sleep?.isEndOfTrack == true
         ) else { return nil }
         return tracks[order[next]]
@@ -307,7 +307,9 @@ final class PlaybackEngine {
     }
     @ObservationIgnored private var offlineFadeTask: Task<Void, Never>?
     @ObservationIgnored private var naturalEndGate = PlaybackNaturalEndGate()
-    @ObservationIgnored private var loadToken = 0
+    @ObservationIgnored private var loadToken = 0 {
+        didSet { if oldValue != loadToken { stopLyricLoop() } }
+    }
     @ObservationIgnored private var traceIdentity = PlaybackTrace.Identity()
     @ObservationIgnored private var traceSequence = 0
     @ObservationIgnored private var currentTrace: PlaybackTrace.Attempt?
@@ -1532,7 +1534,61 @@ final class PlaybackEngine {
         load(autoplay: true, userSelection: true)
     }
 
+    private var lyricLoopOwner: PlaybackLegacyOwnership.Selection?
+    private(set) var lyricLoop: Range<Double>?
+
+    var canLoopLyrics: Bool {
+        guard !inRoom, !RemoteControl.shared.isActive, !isLoading, !playbackBlocked, !holdsOfflineStop,
+              !sessionActivation.interrupted, !blend.isActive, outgoing == nil, renderTail == nil,
+              duration.isFinite, duration > 0, sleep?.isEndOfTrack != true else { return false }
+        return rendered != nil || (currentItem != nil && player.currentItem === currentItem)
+    }
+
+    @discardableResult
+    func startLyricLoop(_ bounds: Range<Double>) -> Bool {
+        guard canLoopLyrics, let owner = legacySelection, bounds.lowerBound >= 0, bounds.upperBound <= duration,
+              bounds.upperBound - bounds.lowerBound >= 0.1 else { return false }
+        dropPreload()
+        guard owner == legacySelection, canLoopLyrics else { return false }
+        lyricLoopOwner = owner
+        lyricLoop = bounds
+        // На последней строке AVQueuePlayer должен оставить текущий item для возврата.
+        if rendered == nil { player.actionAtItemEnd = .pause }
+        seek(to: bounds.lowerBound)
+        if !isPlaying { resume() }
+        return lyricLoop != nil
+    }
+
+    func stopLyricLoop() {
+        guard let owner = lyricLoopOwner else { return }
+        decks[owner.slot].actionAtItemEnd = .advance
+        lyricLoopOwner = nil
+        lyricLoop = nil
+    }
+
+    /// Пока фрагмент активен, ни один тракт не подготавливает переход к следующей записи.
+    private func keepLyricLoop(at seconds: Double, ended: Bool = false) -> Bool {
+        guard let bounds = lyricLoop else { return false }
+        guard lyricLoopOwner == legacySelection, !inRoom, !holdsOfflineStop, sleep?.isEndOfTrack != true,
+              bounds.upperBound <= duration, !ended || seconds + 0.05 >= bounds.upperBound else {
+            stopLyricLoop()
+            return false
+        }
+        if (ended || seconds >= bounds.upperBound), loadIntent.autoplay, !sessionActivation.interrupted,
+           outputSeekPending == nil {
+            seek(to: bounds.lowerBound, internalLoop: true)
+            if ended, rendered == nil, currentItem != nil, player.currentItem === currentItem {
+                player.playImmediately(atRate: effectiveRate)
+            }
+        }
+        return true
+    }
+
     func seek(to seconds: Double) {
+        seek(to: seconds, internalLoop: false)
+    }
+
+    private func seek(to seconds: Double, internalLoop: Bool) {
         guard seconds.isFinite else { return }
         let intended = legacySelection
         let item = currentItem
@@ -1541,8 +1597,11 @@ final class PlaybackEngine {
         // A native gapless transition may have changed the item before its logical callback.
         // A seek of the previous row must not mutate the new native item or the old row's state.
         if rendered == nil, destination == .discard { return }
-        logMarkedAction("seek")
-        touch()
+        if let lyricLoop, !lyricLoop.contains(seconds) { stopLyricLoop() }
+        if !internalLoop {
+            logMarkedAction("seek")
+            touch()
+        }
         let target = max(0, min(seconds, duration))
         stopOutgoing()
         blend.cancel()
@@ -1586,7 +1645,7 @@ final class PlaybackEngine {
         updateFades()
         // «сейчас играет» на сервере — сразу с новой позицией, а не через 10 с (NOW_ACCURACY_PROMPT §1);
         // в комнате позицию ведут часы сервера, её подстройки снимок и «сейчас играет» не дёргают
-        if !inRoom { saveSnapshot(force: true) }
+        if !inRoom, !internalLoop { saveSnapshot(force: true) }
     }
 
     func toggleShuffle() {
@@ -2546,6 +2605,7 @@ final class PlaybackEngine {
         position = seconds
         // Не ставить B в AVQueuePlayer и не запускать новый переход, пока A должен остановиться.
         guard !holdsOfflineStop else { return }
+        if keepLyricLoop(at: seconds) { return }
         // AVPlayer насчитал длину вдвое больше — после настоящего конца тишина; штатный конец даёт
         // `forwardPlaybackEndTime`, а если не сработал (+1 с) — обрываем сами
         if let cap = endCap {
@@ -2599,7 +2659,7 @@ final class PlaybackEngine {
     /// выключено (и нет кроссфейда) — следующий грузится, когда текущий кончился, с короткой паузой.
     /// Таймер сна «конец трека» — следующий не подгружается.
     private func preloadNext() {
-        guard preloaded == nil, !preloadLease.isActive, outgoing == nil, loopMode != .one,
+        guard lyricLoop == nil, preloaded == nil, !preloadLease.isActive, outgoing == nil, loopMode != .one,
               Date() >= preloadRetryAt, sleep?.isEndOfTrack != true, let currentItem,
               player.currentItem === currentItem,
               let target = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false),
@@ -2818,6 +2878,7 @@ final class PlaybackEngine {
             finishOfflineStop()
             return
         }
+        if keepLyricLoop(at: currentItem.currentTime().seconds, ended: true) { return }
         let end = QueueMath.naturalEnd(pos: pos, length: order.count, repeat: loopMode, sleepAtEnd: sleep?.isEndOfTrack == true)
         // A доиграл посреди сведения — на B, если таймер не попросил остановиться.
         if sleep?.isEndOfTrack != true,
@@ -4786,6 +4847,7 @@ private extension PlaybackEngine {
             startPushPending = false
             saveSnapshot(force: true)
         } else { saveSnapshot() }
+        if keepLyricLoop(at: seconds, ended: deck.ended) { return }
         if deck.ended {
             if sleep?.isEndOfTrack != true, blend.isActive || blend.phase == .prerolling,
                blend.finishNow(naturalEnd: true) { return }

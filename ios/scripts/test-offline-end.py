@@ -21,6 +21,8 @@ names=['    private func seekWatchingOutput(', '    func offlineChanged()', '   
 render_access = r/'ios/Sonar/Playback/PlaybackRenderAccess.swift'
 if '    func suspendForRemoteControl()' in s:
     names.append('    func suspendForRemoteControl()')
+if 'private func keepLyricLoop(' in s:
+    names.append('    private func keepLyricLoop(')
 methods=[]
 for name in names:
     start=s.index(name); end=s.index('\n    }',start)+6; methods.append(s[start:end])
@@ -158,6 +160,9 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  var order=[0,1,2],tracks=[Track(ref:"A"),Track(ref:"B"),Track(ref:"C")],pos=0,loadToken=0,active=0
  var current:Track?{tracks[order[pos]]};let player=Deck();var decks:[Deck]{[player]};var currentItem:Item?;let blend=Blend()
  var legacySelection:PlaybackLegacyOwnership.Selection?{current.map{.init(generation:loadToken,slot:active,queue:0,trackIndex:order[pos],ref:$0.ref)}}
+ var lyricLoopOwner:PlaybackLegacyOwnership.Selection?, lyricLoop:Range<Double>?
+ func stopLyricLoop(){lyricLoopOwner=nil;lyricLoop=nil}
+ func seek(to:Double, internalLoop:Bool){seeks+=1;position=to}
  var readies=0
  var item:Item { currentItem! }
  var seekToken=1
@@ -239,6 +244,7 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
      test("a newly cached ref cannot waive offline stop for its open network item",e.offlineFadeTask != nil)
      e.offlineFadeTask?.cancel()
    }
+   LYRIC_CHECKS
    do {let e=stream(),a=e.currentItem!;try? await Task.sleep(for:.milliseconds(200));e.player.currentItem=nil;e.emitEnded(a);e.emitEnded(a);test("stream A ended during fade; no B, A stays paused", e.pos==0 && !e.isPlaying && e.loaded.isEmpty)}
    do {let e=stream();e.finalTick();test("no blend planning or preloading during forced stop", e.considers==0 && e.preloads==0)}
    do {let e=stream(),a=e.currentItem!;e.blend.isActive=true;e.emitEnded(a);test("late blend cannot finishNow",e.blend.finishes==0 && !e.isPlaying && e.pos==0)}
@@ -509,7 +515,29 @@ remote_tests = r'''
      test("system interruption end cannot reclaim remote-owned local output", !e.loadIntent.autoplay && e.player.starts==0)
      RemoteControl.shared.isActive=false }
 ''' if '    func suspendForRemoteControl()' in s else ''
-(o/'sim.swift').write_text(swift.replace(' ACTION',action).replace('REMOTE_TESTS',remote_tests).replace(' METHODS','\n'.join(methods)).replace('BEGIN_LOAD',beginLoad).replace('HANDOFF_SAMPLE',handoff)+'\n'+q)
+lyric_checks = r'''
+   do { OfflineFlag.isOn=false
+     let e=Engine()
+     e.lyricLoopOwner=e.legacySelection;e.lyricLoop=0.15..<0.8
+     e.queuedWake(actual:0.79)
+     test("lyrics block automatic preparation", e.seeks==0 && e.considers==0 && e.preloads==0)
+     e.finalTick()
+     test("lyrics wrap at upper bound without changing entry", e.seeks==1 && e.position==0.15 && e.pos==0 && e.considers==0)
+     e.loadIntent = .paused;e.finalTick()
+     test("pause blocks lyrics wrap", e.seeks==1 && e.player.starts==0)
+     e.loadIntent = .play;e.loadToken+=1;e.finalTick()
+     test("same ref after reload cannot inherit loop", e.lyricLoop==nil && e.seeks==1 && e.considers==1)
+   }
+   do { let e=Engine();e.lyricLoopOwner=e.legacySelection;e.lyricLoop=0.3..<1
+     e.item.seconds=1;e.emitEnded(e.item)
+     test("last line repeats on end without starting B", e.loaded.isEmpty && e.position==0.3 && e.player.starts==1)
+   }
+   do { let e=Engine();e.lyricLoopOwner=e.legacySelection;e.lyricLoop=0.3..<1
+     e.item.seconds=0.4;e.emitEnded(e.item)
+     test("real early end drops unreachable loop", e.lyricLoop==nil && e.seeks==0)
+   }
+''' if 'private func keepLyricLoop(' in s else ''
+(o/'sim.swift').write_text(swift.replace('LYRIC_CHECKS',lyric_checks).replace(' ACTION',action).replace('REMOTE_TESTS',remote_tests).replace(' METHODS','\n'.join(methods)).replace('BEGIN_LOAD',beginLoad).replace('HANDOFF_SAMPLE',handoff)+'\n'+q)
 subprocess.run([swiftc,'-swift-version','6','-module-cache-path',str(o/'module-cache'),'-parse-as-library',str(o/'sim.swift'),str(r/'ios/Sonar/Playback/Queue.swift'),str(r/'ios/Sonar/Playback/PreloadMiss.swift'),str(r/'ios/Sonar/Playback/PlaybackNaturalEndGate.swift'),str(r/'ios/Sonar/Playback/PlaybackSessionActivation.swift'),*([str(render_access)] if render_access.exists() else []),str(r/'ios/Sonar/Playback/PlaybackLegacyOwnership.swift'),'-o',str(o/'sim')],check=True)
 # The existing CI step also covers the pure seek/slot ownership policy and source integration.
 subprocess.run([swiftc,'-swift-version','6','-module-cache-path',str(o/'module-cache'),'-parse-as-library',

@@ -21,20 +21,21 @@ struct LyricsLook: Equatable {
 @MainActor
 @Observable
 final class SmoothClock {
-    private var base: Double = 0
+    private var base: Double?
     private var at = Date()
     private var running = false
     private var rate: Double = 1
 
-    func sync(position: Double, playing: Bool, rate: Float) {
+    func sync(position: Double, playing: Bool, rate: Float, at instant: Date = Date()) {
         base = position
-        at = Date()
+        at = instant
         running = playing
         self.rate = Double(rate)
     }
 
-    func time(at date: Date) -> Double {
-        running ? base + date.timeIntervalSince(at) * rate : base
+    func time(at date: Date, fallback: Double = 0) -> Double {
+        guard let base else { return fallback }
+        return running ? base + max(0, date.timeIntervalSince(at)) * rate : base
     }
 }
 
@@ -47,6 +48,7 @@ struct LyricsView: View {
     let offset: Double
     let look: LyricsLook
     let translation: [Int: String]
+    @Binding var tools: Bool
     /// Сверху и снизу — место под кнопки плеера, чтобы первая и последняя строки не прятались.
     var topInset: CGFloat = 120
     var bottomInset: CGFloat = 260
@@ -57,12 +59,125 @@ struct LyricsView: View {
     @Environment(PlaybackEngine.self) private var engine
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var clock = SmoothClock()
-    @State private var active: Int?
-    @State private var manualUntil = Date.distantPast
+    @State private var manual = false
+    @State private var reading = LyricsReading()
+    @State private var selecting = false
+    @State private var query = ""
+    @State private var scrollY: CGFloat = 0
+    @State private var returnY: CGFloat = 0
+    @State private var scroll = ScrollPosition(idType: Int.self)
+    @FocusState private var typing: Bool
+
+    private var browsing: Bool { tools || manual }
+    private var range: Range<Double>? { reading.interval(in: lyrics, offset: offset, duration: engine.duration) }
+
+    private func syncClock() {
+        clock.sync(position: engine.position, playing: engine.isPlaying, rate: engine.heardRate)
+    }
+
+    private func find() {
+        reading.search(query, in: lyrics, layers: [translation, LyricsStore.shared.shownTransliteration])
+        if let found = reading.found { scroll.scrollTo(id: found, anchor: .center) }
+    }
+
+    private func follow() {
+        typing = false
+        manual = false
+        selecting = false
+        query = ""
+        reading = LyricsReading()
+        if lyrics.synced {
+            let now = LyricsClock.activeLine(lyrics.lines, at: engine.position + offset) ?? 0
+            scroll.scrollTo(id: now, anchor: UnitPoint(x: 0.5, y: LyricsMotion.anchor))
+        } else {
+            scroll.scrollTo(y: returnY)
+        }
+    }
+
+    private func moveHit(_ step: Int) {
+        reading.move(step)
+        if let found = reading.found { scroll.scrollTo(id: found, anchor: .center) }
+    }
+
+    @ViewBuilder private var readingBar: some View {
+        if tools {
+            VStack(spacing: 4) {
+                if selecting {
+                    Text(reading.selection == nil ? t("Выбери строку или границы фрагмента") :
+                            range == nil || !engine.canLoopLyrics ? t("Фрагмент недоступен") : t("Повтор фрагмента"))
+                        .font(.subheadline).multilineTextAlignment(.center)
+                    HStack {
+                        Button(t("Найти в тексте")) {
+                            selecting = false
+                            reading = LyricsReading()
+                            typing = true
+                        }
+                        Spacer()
+                        Button(t("Повторять")) {
+                            if let range, engine.startLyricLoop(range) { tools = false }
+                        }
+                        .disabled(range == nil || !engine.canLoopLyrics)
+                    }.frame(minHeight: 44)
+                } else {
+                    HStack(spacing: 2) {
+                        TextField(t("Найти в тексте"), text: $query)
+                            .focused($typing).autocorrectionDisabled().submitLabel(.search)
+                            .onSubmit { moveHit(1) }
+                            .onChange(of: query) { _, _ in find() }
+                            .onChange(of: translation) { _, _ in find() }
+                            .onChange(of: LyricsStore.shared.shownTransliteration) { _, _ in find() }
+                        if !reading.matches.isEmpty {
+                            Text("\(reading.ordinal)/\(reading.matches.count)").font(.caption.monospacedDigit())
+                        }
+                        ForEach([-1, 1], id: \.self) { step in
+                            Button { moveHit(step) } label: {
+                                SonarIcon(.chevronDown, size: 20).rotationEffect(.degrees(step < 0 ? 180 : 0))
+                                    .frame(width: 44, height: 44).contentShape(Rectangle())
+                            }
+                            .accessibilityLabel(step < 0 ? t("Предыдущее совпадение") : t("Следующее совпадение"))
+                            .disabled(reading.matches.count < 2)
+                        }
+                    }
+                    if !query.isEmpty && reading.matches.isEmpty { Text(t("Не найдено")).font(.caption) }
+                    HStack {
+                        Button(lyrics.synced ? t("К текущей строке") : t("Вернуться к чтению")) { tools = false }
+                        if lyrics.synced, engine.canLoopLyrics || engine.lyricLoop != nil {
+                            Spacer()
+                            Button(engine.lyricLoop != nil ? t("Остановить повтор") : t("Повтор фрагмента")) {
+                                if engine.lyricLoop != nil { engine.stopLyricLoop() }
+                                else {
+                                    typing = false
+                                    selecting = true
+                                    query = ""
+                                    reading = LyricsReading()
+                                }
+                            }
+                        }
+                    }.frame(minHeight: 44)
+                }
+            }
+            .font(.subheadline.weight(.semibold))
+            .tint(.white)
+            .padding(.horizontal, 14).padding(.vertical, 6)
+            .background { PlayerSurfaceFill(shape: RoundedRectangle(cornerRadius: 22), role: .lyrics) }
+        } else if (manual && lyrics.synced) || engine.lyricLoop != nil {
+            HStack {
+                if manual && lyrics.synced {
+                    Button(t("К текущей строке"), action: follow)
+                }
+                if engine.lyricLoop != nil {
+                    Button(t("Остановить повтор")) { engine.stopLyricLoop() }
+                }
+            }
+            .font(.subheadline.weight(.semibold)).tint(.white)
+            .padding(.horizontal, 16).frame(minHeight: 44)
+            .background { PlayerSurfaceFill(shape: Capsule(), role: .lyrics) }
+        }
+    }
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1 / 30, paused: !engine.isPlaying)) { context in
-            let t = clock.time(at: context.date) + offset
+            let t = clock.time(at: context.date, fallback: engine.position) + offset
             let current = lyrics.synced ? LyricsClock.activeLine(lyrics.lines, at: t) : nil
             let gap = lyrics.synced && LyricsClock.isGap(lyrics.lines, at: t)
             let gapProgress = gap ? LyricsClock.gapProgress(lyrics.lines, at: t) : 0
@@ -82,22 +197,39 @@ struct LyricsView: View {
                                 .id(index)
                         }
                     }
+                    .scrollTargetLayout()
                     .padding(.horizontal, PlayerMetrics.LyricsField.sideInset)
                     .frame(width: width, alignment: .center)
-                    .padding(.top, topInset)
+                    .padding(.top, topInset + (tools ? 130 : 0))
                     .padding(.bottom, bottomInset)
                 }
                 .scrollIndicators(.hidden)
-                .simultaneousGesture(DragGesture(minimumDistance: 8).onChanged { _ in
-                    // листают сами — не дёргаем к текущей строке 3 с
-                    manualUntil = Date().addingTimeInterval(3)
-                    onTouch()
-                })
+                .scrollPosition($scroll)
+                .scrollDismissesKeyboard(.immediately)
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, y in
+                    if !lyrics.synced && !tools { scrollY = y }
+                }
+                .onScrollPhaseChange { _, phase in
+                    if phase == .interacting && !LyricPick.shared.on {
+                        if lyrics.synced { manual = true }
+                        onTouch()
+                    }
+                }
+                .overlay(alignment: .top) {
+                    if !LyricPick.shared.on {
+                        readingBar.foregroundStyle(.white).padding(.horizontal, 14).padding(.top, max(98, topInset))
+                    }
+                }
+                .onChange(of: tools) { _, open in
+                    if open {
+                        returnY = scrollY
+                        typing = true
+                    } else { follow() }
+                }
                 .onChange(of: current) { old, line in
-                    active = line
                     onLineChange(line)
                     // выбирают строки для карточки — список не уезжает из-под пальца
-                    guard let line, Date() > manualUntil, !LyricPick.shared.on else { return }
+                    guard let line, !browsing, !LyricPick.shared.on else { return }
                     let anchor = UnitPoint(x: 0.5, y: LyricsMotion.anchor)
                     // открыли плеер на середине трека или пришёл текст — сразу на строку, без пути с самого верха
                     guard LyricsClock.scrollsSmoothly(from: old, to: line) else {
@@ -116,13 +248,15 @@ struct LyricsView: View {
             }
             }
         }
-        .onAppear { clock.sync(position: engine.position, playing: engine.isPlaying, rate: engine.heardRate) }
-        .onChange(of: engine.position) { _, position in
-            clock.sync(position: position, playing: engine.isPlaying, rate: engine.heardRate)
+        .onAppear { syncClock() }
+        .onChange(of: engine.position) { syncClock() }
+        .onChange(of: engine.isPlaying) { syncClock() }
+        .onChange(of: engine.heardRate) { syncClock() }
+        .onChange(of: lyrics) {
+            reading = LyricsReading()
+            if tools && !selecting { find() }
         }
-        .onChange(of: engine.isPlaying) { _, playing in
-            clock.sync(position: engine.position, playing: playing, rate: engine.heardRate)
-        }
+        .onDisappear { engine.stopLyricLoop() }
     }
 
     @ViewBuilder
@@ -132,7 +266,8 @@ struct LyricsView: View {
                                       synced: lyrics.synced, reduced: reduceMotion)
         let isCurrent = delta == 0 && lyrics.synced
         let picking = LyricPick.shared.on
-        let picked = picking && LyricPick.shared.picked.contains(index)
+        let picked = picking ? LyricPick.shared.picked.contains(index) :
+            (selecting ? reading.selection?.contains(index) == true : reading.found == index)
         VStack(alignment: .center, spacing: 6) {
             Group {
                 if line.isPause, lyrics.synced {
@@ -145,7 +280,7 @@ struct LyricsView: View {
                     }
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(t("Проигрыш"))
-                } else if isCurrent, look.words {
+                } else if isCurrent, look.words, !browsing {
                     karaoke(line, t: time)
                 } else {
                     Text(line.text)
@@ -181,12 +316,12 @@ struct LyricsView: View {
                 .padding(.vertical, -6)
                 .animation(Motion.spring, value: picked)
         }
-        .opacity(picking ? (picked ? 1 : 0.4) : m.opacity)
-        .blur(radius: picking ? 0 : m.blur)
-        .scaleEffect(m.scale, anchor: .center)
-        .rotation3DEffect(.degrees(m.rotateX), axis: (x: 1, y: 0, z: 0), anchor: .center, perspective: 0.6)
-        .rotationEffect(.degrees(m.rotateZ), anchor: .center)
-        .offset(x: m.dx, y: m.dy)
+        .opacity(picking ? (picked ? 1 : 0.4) : browsing ? 1 : m.opacity)
+        .blur(radius: picking || browsing ? 0 : m.blur)
+        .scaleEffect(browsing ? 1 : m.scale, anchor: .center)
+        .rotation3DEffect(.degrees(browsing ? 0 : m.rotateX), axis: (x: 1, y: 0, z: 0), anchor: .center, perspective: 0.6)
+        .rotationEffect(.degrees(browsing ? 0 : m.rotateZ), anchor: .center)
+        .offset(x: browsing ? 0 : m.dx, y: browsing ? 0 : m.dy)
         .animation(m.bounce
             ? .spring(response: m.duration, dampingFraction: 0.62)
             : .timingCurve(0.22, 1, 0.36, 1, duration: max(0.2, m.duration)), value: delta)
@@ -198,6 +333,10 @@ struct LyricsView: View {
                 if !line.isPause, !line.text.trimmingCharacters(in: .whitespaces).isEmpty {
                     LyricPick.shared.toggle(index)
                 }
+                return
+            }
+            if selecting {
+                if !line.isPause { reading.pick(index) }
                 return
             }
             if lyrics.synced { onSeek(max(0, line.start - offset + 0.01)) }

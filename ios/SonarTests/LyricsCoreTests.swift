@@ -297,3 +297,56 @@ final class LyricsCoreTests: XCTestCase {
         XCTAssertNil(map[3])
     }
 }
+
+extension LyricsCoreTests {
+    func testSearchAcrossVisibleLayersAndRepeatedLines() {
+        let text = Lyrics(lines: [line(0, 0, "Ёж  идёт"), line(0, 0, ""), line(0, 0, "Été"), line(0, 0, "Ёж идёт")],
+                          synced: false, source: "test")
+        var r = LyricsReading()
+        r.search(" еж  идет ", in: text, layers: [[0: "еж идет", 1: "еж идет", 2: "Еж идет"]])
+        XCTAssertEqual(r.matches, [0, 2, 3])
+        r.move(-1)
+        XCTAssertEqual(r.found, 3)
+        r.move(1)
+        XCTAssertEqual(r.found, 0)
+        r.search("Été".decomposedStringWithCanonicalMapping, in: text, layers: [])
+        XCTAssertEqual(r.matches, [2])
+        r.search("   ", in: text, layers: [])
+        r.move(-1)
+        XCTAssertNil(r.found)
+        r.pick(0)
+        XCTAssertNil(r.interval(in: text, offset: 0, duration: 10))
+    }
+
+    func testSectionBoundariesAndOverlap() {
+        let text = Lyrics(lines: [line(1), line(2), line(2), line(5, 2, ""), line(7, 0)], synced: true, source: "test")
+        var r = LyricsReading()
+        r.pick(1)
+        XCTAssertEqual(r.interval(in: text, offset: 0.5, duration: 9), 1.5..<4.5)
+        r.pick(0)
+        XCTAssertEqual(r.selection, 0...1)
+        XCTAssertEqual(r.interval(in: text, offset: 1.5, duration: 9), 0..<3.5)
+        r.pick(4)
+        XCTAssertEqual(r.interval(in: text, offset: -0.5, duration: 9), 7.5..<9)
+        XCTAssertNil(r.interval(in: text, offset: 0, duration: 7.05))
+        XCTAssertNil(r.interval(in: text, offset: .nan, duration: 9))
+        r.pick(3)
+        XCTAssertNil(r.interval(in: text, offset: 0, duration: 9))
+    }
+
+    @MainActor
+    func testReadingClockFollowsHeardRateAndRollingHandoff() {
+        let clock = SmoothClock()
+        let now = Date(timeIntervalSinceReferenceDate: 1234)
+        let lines = [line(0), line(12), line(13), line(14)]
+        for rate: Float in [0.7, 1.3] {
+            clock.sync(position: 12, playing: true, rate: rate, at: now)
+            XCTAssertEqual(LyricsClock.activeLine(lines, at: clock.time(at: now)), 1)
+            XCTAssertEqual(clock.time(at: now.addingTimeInterval(1)), 12 + Double(rate), accuracy: 0.0001)
+            clock.sync(position: 13, playing: false, rate: rate, at: now)
+            XCTAssertEqual(clock.time(at: now.addingTimeInterval(8)), 13)
+            clock.sync(position: 0, playing: true, rate: rate, at: now)
+            XCTAssertEqual(clock.time(at: now), 0)
+        }
+    }
+}

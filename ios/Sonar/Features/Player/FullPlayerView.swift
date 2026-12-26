@@ -59,6 +59,7 @@ struct FullPlayerView: View {
     @State private var chromeHidden = false
     @State private var lastTouch = Date()
     @State private var showLyricsMenu = false
+    @State private var readingTools = false
     /// Карточка строк (PACK_2 §5): выбранные строки ушли в лист.
     @State private var cardItem: LyricCardRequest?
     /// Т зажата — кнопка чуть проседает, как остальные.
@@ -199,12 +200,14 @@ struct FullPlayerView: View {
             cancelCoverTaps()
             if !open {
                 chromeHidden = false
+                readingTools = false
                 LyricPick.shared.cancel()
             }
             lastTouch = Date()
         }
         // другой трек — выбранные строки уже не его
         .onChange(of: engine.current?.ref) { _, ref in
+            readingTools = false
             if ref == nil { coverOnly = false }
             LyricPick.shared.cancel()
         }
@@ -709,6 +712,7 @@ struct FullPlayerView: View {
                         offset: lyricsStore.offset(for: track.ref),
                         look: LyricsLook.current(),
                         translation: lyricsStore.translation,
+                        tools: $readingTools,
                         // слой начинается у верхней и кончается у нижней безопасной зоны (PLAYER_D4 §3.2)
                         topInset: PlayerMetrics.LyricsField.topInset,
                         bottomInset: lyricsPlaybackBottomInset,
@@ -783,6 +787,14 @@ struct FullPlayerView: View {
         return ZStack {
             lyricsHeaderCapsule
             HStack(spacing: 0) {
+                if lyricsStore.trackRef == engine.current?.ref, lyricsStore.lyrics?.lines.isEmpty == false, !LyricPick.shared.on {
+                    CircleButton(icon: readingTools ? .close : .search, size: 44,
+                                 label: readingTools ? t("Закрыть") : t("Найти в тексте")) {
+                        touched()
+                        readingTools.toggle()
+                    }
+                    .padding(.leading, more.moreEdge)
+                }
                 Spacer(minLength: 0)
                 // ⋮ — то же меню трека, что и без текста; меню текста (там же перевод) — зажать текст или кнопку текста
                 Button {
@@ -855,7 +867,7 @@ struct FullPlayerView: View {
 
     /// Простой в тексте: ~2,5 с без касаний, музыка играет, никаких листов и жестов — прячем всё, кроме текста.
     private func idleCheck() {
-        guard showLyrics, !chromeHidden, engine.isPlaying, !showLyricsMenu, trackMenu == nil, !showQueue,
+        guard showLyrics, !readingTools, !chromeHidden, engine.isPlaying, !showLyricsMenu, trackMenu == nil, !showQueue,
               !addToPlaylist, !showSpeed, !soundPanel.isPresented, !showDevices, dragDown == 0, scrubbing == nil,
               !LyricPick.shared.on, cardItem == nil else { return }
         if Date().timeIntervalSince(lastTouch) > 2.5 { chromeHidden = true }
@@ -865,6 +877,7 @@ struct FullPlayerView: View {
 
     /// Из меню текста: меню закрывается, кнопки возвращаются, тап по строке теперь её отмечает.
     private func startPick() {
+        readingTools = false
         showLyricsMenu = false
         chromeHidden = false
         lastTouch = Date()
