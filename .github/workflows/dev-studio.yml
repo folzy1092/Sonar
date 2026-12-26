@@ -53,7 +53,7 @@ jobs:
           python -u tests/studio/queue_actions.py
           python -u tests/studio/adjust.py ../evidence/transition
           python -u tests/studio/feedback.py ../evidence/feedback
-          python -u tests/studio/preview.py ../evidence/preview
+          python -u tests/studio/preview.py ../evidence/preview --export
           python -u tests/studio/low.py ../evidence/low
           python -u tests/studio/set_time.py ../evidence/set_time
           python -u tests/studio/set_pins.py ../evidence/set_pins

@@ -1,4 +1,5 @@
 """Живой редактор переходов, два синтетических файла на локальном транспорте."""
+import base64
 import io
 import math
 import os
@@ -63,10 +64,14 @@ with sync_playwright() as pw:
             else inside=Math.max(inside,d)
           }
         }
+        if(window.exportPair) window.lastPair=buffer
         window.renderDelta={side,inside,first,last,maxAt,pair,duration:buffer.duration}
         return buffer
       }
     }""")
+    export = "--export" in sys.argv[2:]
+    if export:
+        page.add_init_script("window.exportPair=true")
     page.route("**/*", respond)
     page.goto(base+"/tests/studio/preview.html?preview&issue=bass",wait_until="domcontentloaded")
     page.locator('html[data-ready="true"]').wait_for()
@@ -126,6 +131,43 @@ with sync_playwright() as pw:
     # При точном измерителе требуем точного совпадения вне перехода.
     assert control <= 1/32768
     assert delta["side"] <= (1/32768 if control else 0) and delta["inside"] > 0.01
+    if export:
+        # Вырезка из действующего стенда. Громкость выравнивается на полных версиях.
+        clip = page.evaluate("""async () => {
+          const {matchLevels,RATE}=await import('/src/player/blend/preview.ts')
+          const pair=window.lastPair, samples=7*RATE, gap=Math.round(.6*RATE)
+          if (pair.duration<27 || pair.sampleRate!==RATE) throw Error("неожиданный фрагмент")
+          const versions=[0,2].map(start=>({
+            numberOfChannels:2,length:pair.length,getChannelData:c=>pair.getChannelData(start+c)
+          }))
+          const gains=matchLevels(versions)
+          const pcm=new DataView(new ArrayBuffer((samples*2+gap)*4))
+          versions.forEach((version,k)=>{
+            for(let c=0;c<2;c++){
+              const data=version.getChannelData(c)
+              for(let i=0;i<samples;i++){
+                const fade=Math.min(1,i/(.01*RATE),(samples-1-i)/(.01*RATE))
+                const level=data[i+20*RATE]*gains[k]*fade
+                if (!(Math.abs(level)<=.901)) throw Error('перегрузка')
+                pcm.setInt16(((samples+gap)*k+i)*4+c*2,Math.round(level*32767),true)
+              }
+            }
+          })
+          const bytes=new Uint8Array(pcm.buffer)
+          let binary=""
+          for(let i=0;i<bytes.length;i+=8192)
+            binary+=String.fromCharCode(...bytes.subarray(i,i+8192))
+          return {rate:RATE,gains,content:btoa(binary)}
+        }""")
+        data = base64.b64decode(clip["content"],validate=True)
+        rate = clip["rate"]
+        assert len(data) == 4*round(rate*14.6)
+        assert data[:4*7*rate] != data[-4*7*rate:]
+        assert not any(data[4*7*rate:-4*7*rate])
+        print("full clip gains",clip["gains"])
+        with wave.open(str(out/"bass-ab.wav"),"wb") as fp:
+            fp.setparams((2,2,rate,0,"NONE",""))
+            fp.writeframes(data)
     assert buttons.first.get_attribute("aria-pressed") == "true"
     buttons.nth(1).click()
     page.wait_for_timeout(100)
