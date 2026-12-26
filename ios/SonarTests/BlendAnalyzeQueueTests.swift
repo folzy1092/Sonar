@@ -34,8 +34,8 @@ private final class Manual {
         )
     }
 
-    func ok(_ ref: String) {
-        pending.removeValue(forKey: ref)?(.success(result(ref)))
+    func ok(_ ref: String, _ map: BlendAnalysis? = nil) {
+        pending.removeValue(forKey: ref)?(.success(map ?? result(ref)))
     }
 
     func fail(_ ref: String, _ message: String) {
@@ -44,8 +44,9 @@ private final class Manual {
 }
 
 private func result(_ ref: String, version: Int = blendAnalysisVersion) -> BlendAnalysis {
-    var a = BlendFixtures.an(ref, -10)
+    var a = BlendFixtures.track(ref)
     a.version = version
+    if version == 2 { a.bars.kicks = a.bars.low.map { _ in 0x1111 } }
     return a
 }
 
@@ -91,6 +92,9 @@ final class BlendAnalyzeQueueTests: XCTestCase {
         XCTAssertTrue(m.started.isEmpty)
         var fresh: BlendAnalysis?
         q.request("old") { fresh = $0 }
+        XCTAssertEqual(q.peek("old")?.version, 1)
+        XCTAssertTrue(q.pending("old"))
+        XCTAssertNil(fresh)
         m.ok("old")
         XCTAssertEqual(fresh?.version, blendAnalysisVersion)
         XCTAssertEqual(m.saved, [result("old")])
@@ -118,15 +122,67 @@ final class BlendAnalyzeQueueTests: XCTestCase {
         XCTAssertGreaterThan(changes, 0)
     }
 
-    func testWarmLoadsOnlyCurrentVersion() {
+    func testWarmKeepsLegacyUntilRequestedUpgradeSucceeds() {
         let m = Manual(["a": result("a"), "old": result("old", version: blendAnalysisVersion - 1)])
         let q = BlendAnalyzeQueue(deps: m.deps)
         var warmed = false
         q.warm(["a", "old", "none"]) { warmed = true }
         XCTAssertTrue(warmed)
         XCTAssertNotNil(q.peek("a"))
-        XCTAssertNil(q.peek("old"))
+        XCTAssertEqual(q.peek("old")?.version, 1)
         XCTAssertTrue(m.started.isEmpty)
+        var results = [Int?]()
+        q.request("old", priority: .party) { results.append($0?.version) }
+        q.request("old") { results.append($0?.version) }
+        XCTAssertEqual(m.started, ["old"])
+        m.fail("old", "offline")
+        q.request("old") { results.append($0?.version) }
+        XCTAssertEqual(results, [1, 1, 1])
+        XCTAssertEqual(q.peek("old")?.version, 1)
+        XCTAssertEqual(m.started, ["old"])
+        q.forgetFailures()
+        q.request("old")
+        m.ok("old")
+        q.request("old")
+        XCTAssertEqual(q.peek("old")?.version, 2)
+        XCTAssertEqual(m.started, ["old", "old"])
+        XCTAssertEqual(m.saved, [result("old")])
+    }
+
+    func testMalformedOrForeignMapsNeverEnterMemoryOrReplaceLegacy() {
+        var broken = result("broken")
+        broken.bars.kicks = nil
+        let m = Manual(["x": result("other"), "broken": broken, "old": result("old", version: 1)])
+        let q = BlendAnalyzeQueue(deps: m.deps)
+        q.warm(["x", "broken"])
+        for ref in ["x", "broken"] {
+            q.request(ref)
+            XCTAssertNil(q.peek(ref))
+            m.ok(ref, m.stored[ref])
+            XCTAssertNil(q.peek(ref))
+            XCTAssertEqual(q.state(ref), .failed)
+        }
+        q.request("old")
+        m.ok("old", result("old", version: 1))
+        XCTAssertEqual(q.peek("old")?.version, 1)
+        XCTAssertTrue(m.saved.isEmpty)
+        XCTAssertEqual(q.stats().computed, 0)
+    }
+
+    func testLateWarmCannotOverwriteNewerComputation() {
+        let m = Manual()
+        var delayed: (@MainActor ([String: BlendAnalysis]) -> Void)?
+        var deps = m.deps
+        deps.load = { refs, done in
+            if refs.count > 1 { delayed = done } else { done([:]) }
+        }
+        let q = BlendAnalyzeQueue(deps: deps)
+        q.warm(["x", "y"])
+        q.request("x")
+        m.ok("x")
+        delayed?(["x": result("x", version: 1), "z": result("z")])
+        XCTAssertEqual(q.peek("x")?.version, 2)
+        XCTAssertNil(q.peek("z"))
     }
 
     func testResetDropsWaitersAndRunningWritesNothing() {

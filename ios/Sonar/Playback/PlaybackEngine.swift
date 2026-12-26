@@ -3826,8 +3826,9 @@ extension PlaybackEngine: BlendHost {
         if on {
             // анализ текущего и следующего — заранее, к моменту перехода он уже готов
             let hub = BlendAnalysisHub.shared
-            if hub.peek(track.ref) == nil { hub.request(track.ref) }
-            if let next, hub.peek(next) == nil { hub.request(next) }
+            // Очередь отличает готовую карту от предыдущей версии, доступной до обновления.
+            hub.request(track.ref)
+            if let next { hub.request(next) }
             // анализ следующего уже был, а склеенного файла нет — склеить, чтобы дек B играл файл, а не HLS
             if let upcoming = upNext.first { hub.prefetchStitch(upcoming) }
         }
@@ -4001,6 +4002,10 @@ extension PlaybackEngine: BlendHost {
         ))
         settings.ratings = BlendRatings.shared.balance
         return settings
+    }
+
+    func analysisVersion(_ ref: String) -> Int? {
+        BlendAnalysisHub.shared.peek(ref)?.version
     }
 
     func analysis(_ ref: String) -> BlendAnalysis? {

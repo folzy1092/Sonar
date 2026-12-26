@@ -91,6 +91,8 @@ protocol BlendHost: AnyObject {
     func settings() -> BlendSettings
     /// Готовый анализ или nil (тогда хозяин сам ставит трек в очередь анализа).
     func analysis(_ ref: String) -> BlendAnalysis?
+    /// Только уже загруженная карта. Не запрашивает на каждом тике анализ заново.
+    func analysisVersion(_ ref: String) -> Int?
     func sound(_ ref: String) -> BlendSound
     /// Загрузить трек во второй дек на паузе с позиции `startSec`; nil — не вышло.
     /// Пока done не пришел, отмена принадлежит только этой подготовке, не текущей деке.
@@ -122,6 +124,7 @@ protocol BlendHost: AnyObject {
 }
 
 extension BlendHost {
+    func analysisVersion(_ ref: String) -> Int? { nil }
     func preparePlainNext(_ deck: any BlendDeckControl) { release(deck) }
     func blendNote(_ text: String) { CrashLog.note(text) }
     func blendEvent(_ name: String, _ extra: String) {}
@@ -419,12 +422,13 @@ final class BlendController {
         // До преролла отслеживаем обе разметки в памяти. Длительность B берём из прошлой
         // попытки, чтобы даже при отказе не запускать анализ заново на каждом тике.
         let vocalsA = settings.timing == .cutLimit ? nil : host.vocals(c.a, durationMs: c.durMs)
+        let versions = "\(host.analysisVersion(c.a) ?? 0)|\(host.analysisVersion(b) ?? 0)"
         func readB(_ duration: Double) -> BlendVocalSnapshot? {
             guard settings.timing == .auto else { return nil }
             return b == c.a ? vocalsA : host.vocals(b, durationMs: duration)
         }
         func key(_ vocalsB: BlendVocalSnapshot?) -> String {
-            "\(intent)\(vocalsA?.revision ?? 0)|\(vocalsB?.revision ?? 0)"
+            "\(intent)\(versions)|\(vocalsA?.revision ?? 0)|\(vocalsB?.revision ?? 0)"
         }
         let durationB = pair?.b == b ? pair?.anB.durationMs : (noPlan?.pair == pairKey ? noPlan?.durationB : nil)
         let knownB = durationB.flatMap { readB($0) }

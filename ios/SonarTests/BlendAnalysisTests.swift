@@ -215,6 +215,9 @@ final class BlendAnalysisTests: XCTestCase {
     func testResultShapeAndJsonRoundTrip() throws {
         let a = BlendAnalyzer.analyze(Synth.clicks(seconds: 20, bpm: 128), ref: "ym:42")
         XCTAssertEqual(a.version, blendAnalysisVersion)
+        XCTAssertEqual(a.version, 2)
+        XCTAssertTrue(a.usable(for: "ym:42"))
+        XCTAssertEqual(a.bars.kicks?.count, a.bars.low.count)
         XCTAssertEqual(a.ref, "ym:42")
         XCTAssertEqual(a.durationMs, 20000)
         XCTAssertEqual(a.beatMs, 60000 / a.bpm, accuracy: 0.05)
@@ -228,7 +231,7 @@ final class BlendAnalysisTests: XCTestCase {
             XCTAssertNotNil(object[name], "нет ключа \(name)")
         }
         let bars = try XCTUnwrap(object["bars"] as? [String: Any])
-        XCTAssertEqual(Set(bars.keys), ["energy", "low", "mid", "onsets"])
+        XCTAssertEqual(Set(bars.keys), ["energy", "low", "mid", "onsets", "kicks"])
     }
 
     func testDecodesPcJson() throws {
@@ -243,6 +246,7 @@ final class BlendAnalysisTests: XCTestCase {
         XCTAssertEqual(a.downbeat, 2)
         XCTAssertEqual(a.phrases, [BlendPhrase(bar: 0, kind: .intro), BlendPhrase(bar: 8, kind: .drop)])
         XCTAssertEqual(a.bars.onsets, [0.25])
+        XCTAssertNil(a.bars.kicks)
     }
 
     func testStereoIsAveragedToMono() {

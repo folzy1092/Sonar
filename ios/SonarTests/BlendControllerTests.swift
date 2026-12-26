@@ -242,7 +242,7 @@ private final class Rig: BlendHost {
     }
 
     let setup: Setup
-    let analyses: [String: BlendAnalysis]
+    var analyses: [String: BlendAnalysis]
     let deckA = FakeDeck()
     private(set) var loaded: [FakeDeck] = []
     private(set) var held: [Bool] = []
@@ -315,6 +315,15 @@ private final class Rig: BlendHost {
         s.lengthSec = setup.lengthSec
         editSettings?(&s)
         return s
+    }
+
+    func analysisVersion(_ ref: String) -> Int? { analyses[ref]?.version }
+
+    func upgrade(_ ref: String) {
+        guard var a = analyses[ref] else { return }
+        a.version = 2
+        a.bars.kicks = a.bars.low.map { _ in 0x1111 }
+        analyses[ref] = a
     }
 
     func analysis(_ ref: String) -> BlendAnalysis? {
@@ -1929,6 +1938,25 @@ enum BlendTailChecks {
     static func run() throws -> [(String, Bool)] {
         var checks: [(String, Bool)] = []
         let auto = Rig.Setup(type: .auto, timing: .auto, bpmA: 100, bpmB: 71)
+        let maps = Rig(.init(type: .auto, timing: .auto))
+        maps.deckA.currentTime = 60
+        maps.consider()
+        maps.upgrade("a")
+        maps.consider()
+        maps.upgrade("b")
+        maps.consider()
+        maps.consider()
+        checks.append(("каждая новая карта меняет план ровно один раз до преролла",
+                       maps.analysisOfA == 3 && maps.ctl.next != nil))
+        let frozen = Rig(.init(type: .auto, timing: .auto))
+        try frozen.toPreroll()
+        let saved = frozen.ctl.current?.plan
+        frozen.upgrade("a")
+        frozen.upgrade("b")
+        frozen.consider()
+        checks.append(("обе новые карты не заменяют уже готовящийся переход",
+                       saved != nil && frozen.ctl.current?.plan == saved && frozen.loads == 1 &&
+                       frozen.analysisOfA == 1 && frozen.released.isEmpty))
         let firstWord = BlendVocalSnapshot(revision: 1, timing: .init(confidence: 0.9, spans: [
             .init(startMs: 100, endMs: 2600, role: .main),
         ]))

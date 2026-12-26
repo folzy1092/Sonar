@@ -50,6 +50,8 @@ final class BlendAnalyzeQueue {
         }
     }
 
+    private enum InvalidAnalysis: Error { case incomplete }
+
     private let deps: BlendAnalyzeDeps
     private let onChange: @MainActor () -> Void
     private let limit: Int
@@ -92,14 +94,14 @@ final class BlendAnalyzeQueue {
         Stats(ready: ready.count, waiting: waiting.count, running: running.count, failed: failed.count, computed: computed)
     }
 
-    /// Анализ трека: из памяти, хранилища или посчитать. nil — не вышло (причина — `failure`).
+    /// На время обновления через peek доступен старый анализ. При ошибке вернём его и в done.
     func request(_ ref: String, priority: BlendAnalyzePriority = .now, done: (@MainActor (BlendAnalysis?) -> Void)? = nil) {
-        if let hit = ready[ref] {
+        if let hit = ready[ref], hit.version == blendAnalysisVersion {
             done?(hit)
             return
         }
         if failed[ref] != nil {
-            done?(nil)
+            done?(ready[ref])
             return
         }
         if let live = running[ref] {
@@ -132,7 +134,8 @@ final class BlendAnalyzeQueue {
         deps.load(missing) { [weak self] rows in
             guard let self, gen == self.generation else { return }
             var changed = false
-            for (ref, a) in rows where a.version == blendAnalysisVersion {
+            for ref in missing where self.ready[ref] == nil {
+                guard let a = rows[ref], a.usable(for: ref) else { continue }
                 self.ready[ref] = a
                 changed = true
             }
@@ -190,13 +193,31 @@ final class BlendAnalyzeQueue {
         let gen = generation
         deps.load([job.ref]) { [weak self] rows in
             guard let self else { return }
-            if let stored = rows[job.ref], stored.version == blendAnalysisVersion {
-                self.finish(job, gen: gen, .success(stored))
+            guard gen == self.generation else {
+                self.finish(job, gen: gen, .failure(CancellationError()))
+                return
+            }
+            if let stored = rows[job.ref], stored.usable(for: job.ref) {
+                if stored.version == blendAnalysisVersion {
+                    self.finish(job, gen: gen, .success(stored))
+                    return
+                }
+                if self.ready[job.ref] == nil {
+                    self.ready[job.ref] = stored
+                    self.onChange()
+                }
+            }
+            if let fresh = self.ready[job.ref], fresh.version == blendAnalysisVersion {
+                self.finish(job, gen: gen, .success(fresh))
                 return
             }
             self.deps.compute(job.ref) { [weak self] result in
                 guard let self else { return }
                 if case let .success(a) = result {
+                    guard a.version == blendAnalysisVersion, a.usable(for: job.ref) else {
+                        self.finish(job, gen: gen, .failure(InvalidAnalysis.incomplete))
+                        return
+                    }
                     self.computed += 1
                     if gen == self.generation { self.deps.save(a) }
                 }
@@ -215,6 +236,7 @@ final class BlendAnalyzeQueue {
             out = a
         case let .failure(error) where current:
             failed[job.ref] = String(describing: error)
+            out = ready[job.ref]
         default:
             break
         }

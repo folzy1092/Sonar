@@ -6,7 +6,7 @@ import Foundation
 
 /// Поменяли алгоритм — поднять: старые результаты пересчитаются при следующем проигрывании.
 /// Совпадает с `ANALYSIS_VERSION` на ПК: алгоритм тот же.
-let blendAnalysisVersion = 1
+let blendAnalysisVersion = 2
 
 enum PhraseKind: String, Codable, Sendable, CaseIterable {
     case intro, body, build, drop, outro
@@ -17,12 +17,14 @@ struct BlendPhrase: Codable, Hashable, Sendable {
     var kind: PhraseKind
 }
 
-/// Признаки по тактам, 0…1.
+/// Энергия по тактам (0…1) и шестнадцатые с низкой атакой.
 struct BlendBars: Codable, Hashable, Sendable {
     var energy: [Double]
     var low: [Double]
     var mid: [Double]
     var onsets: [Double]
+    /// По маске на такт. Бит 0 — «раз». В анализах первой версии масок нет.
+    var kicks: [Int]? = nil
 }
 
 struct BlendAnalysis: Codable, Hashable, Sendable {
@@ -48,6 +50,21 @@ struct BlendAnalysis: Codable, Hashable, Sendable {
     var loudness: Double
     var bars: BlendBars
     var phrases: [BlendPhrase]
+
+    /// Из файла и из очереди принимаем только целую карту именно этого трека.
+    func usable(for expected: String) -> Bool {
+        let count = bars.low.count
+        guard !ref.isEmpty, ref == expected, durationMs.isFinite, startMs >= 0, startMs < endMs,
+              endMs <= durationMs, (60...200).contains(bpm), (300...1000).contains(beatMs),
+              firstBeatMs.isFinite, (0...3).contains(downbeat), (0...1).contains(bpmConf),
+              (0...1).contains(keyConf), loudness.isFinite, key.map({ (0...23).contains($0) }) ?? true,
+              [bars.energy, bars.low, bars.mid, bars.onsets].allSatisfy({ values in
+                  values.count == count && values.allSatisfy { (0...1).contains($0) }
+              }), phrases.allSatisfy({ bars.low.indices.contains($0.bar) }) else { return false }
+        if version == 1 { return bars.kicks == nil }
+        guard version == blendAnalysisVersion, let kicks = bars.kicks, kicks.count == count else { return false }
+        return kicks.allSatisfy { UInt16(exactly: $0) != nil }
+    }
 }
 
 let beatsPerBar = 4

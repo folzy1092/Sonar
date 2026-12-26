@@ -11,8 +11,8 @@ final class BlendAnalysisStoreTests: XCTestCase {
             version: blendAnalysisVersion, ref: ref, durationMs: 180_000, startMs: 120, endMs: 179_500,
             bpm: 124, bpmConf: 0.8, beatMs: 60000.0 / 124, firstBeatMs: 120, downbeat: 0, gridStable: true,
             key: 9, keyConf: 0.6, loudness: -9.5,
-            bars: BlendBars(energy: [0.2, 0.9], low: [0.1, 0.8], mid: [0.3, 0.5], onsets: [0.4, 0.7]),
-            phrases: [BlendPhrase(bar: 0, kind: .intro), BlendPhrase(bar: 16, kind: .drop)]
+            bars: BlendBars(energy: [0.2, 0.9], low: [0.1, 0.8], mid: [0.3, 0.5], onsets: [0.4, 0.7], kicks: [0, 65535]),
+            phrases: [BlendPhrase(bar: 0, kind: .intro), BlendPhrase(bar: 1, kind: .drop)]
         )
     }
 
@@ -48,6 +48,82 @@ final class BlendAnalysisStoreTests: XCTestCase {
         let data = try JSONEncoder().encode(sample("ym:9"))
         try data.write(to: dir.appendingPathComponent(BlendAnalysisFiles.name("sc:1")))
         XCTAssertTrue(BlendAnalysisFiles.read(["sc:1"], in: dir).isEmpty)
+    }
+
+    func testMapVersionsAndIncompleteFiles() throws {
+        let dir = tempDir()
+        defer { BlendAnalysisFiles.clear(in: dir) }
+        let ref = "sc:1"
+        let path = dir.appendingPathComponent(BlendAnalysisFiles.name(ref))
+        var old = sample(ref)
+        old.version = 1
+        old.bars.kicks = nil
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let bytes = try JSONEncoder().encode(old)
+        try bytes.write(to: path)
+        XCTAssertEqual(BlendAnalysisFiles.read([ref], in: dir)[ref], old)
+
+        var invalid = sample(ref)
+        invalid.bars.kicks = nil
+        XCTAssertFalse(BlendAnalysisFiles.write(invalid, in: dir))
+        XCTAssertEqual(try Data(contentsOf: path), bytes)
+        func reject(_ a: BlendAnalysis, line: UInt = #line) throws {
+            try JSONEncoder().encode(a).write(to: path)
+            XCTAssertTrue(BlendAnalysisFiles.read([ref], in: dir).isEmpty, line: line)
+        }
+        try reject(invalid)
+        for masks in [[0], [0, 1, 2], [0, 65536], [-1, 0]] {
+            invalid.bars.kicks = masks
+            try reject(invalid)
+        }
+        invalid = sample(ref)
+        invalid.bars.mid.removeLast()
+        try reject(invalid)
+        invalid = sample(ref)
+        invalid.version = 3
+        try reject(invalid)
+        invalid = sample(ref)
+        invalid.bpm = .greatestFiniteMagnitude
+        try reject(invalid)
+        var obj = try XCTUnwrap(JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        obj["version"] = 2
+        var bars = try XCTUnwrap(obj["bars"] as? [String: Any])
+        bars["kicks"] = [0.5, 1]
+        obj["bars"] = bars
+        try JSONSerialization.data(withJSONObject: obj).write(to: path)
+        XCTAssertTrue(BlendAnalysisFiles.read([ref], in: dir).isEmpty)
+        try bytes.dropLast().write(to: path)
+        XCTAssertTrue(BlendAnalysisFiles.read([ref], in: dir).isEmpty)
+    }
+
+    @MainActor
+    func testFileQueueKeepsLegacyUntilAtomicReplacement() throws {
+        let dir = tempDir()
+        defer { BlendAnalysisFiles.clear(in: dir) }
+        let ref = "sc:1"
+        let current = sample(ref)
+        var old = current
+        old.version = 1
+        old.bars.kicks = nil
+        XCTAssertTrue(BlendAnalysisFiles.write(old, in: dir))
+        var complete: (@MainActor (Result<BlendAnalysis, Error>) -> Void)?
+        let q = BlendAnalyzeQueue(deps: BlendAnalyzeDeps(
+            load: { refs, done in done(BlendAnalysisFiles.read(refs, in: dir)) },
+            compute: { _, done in complete = done },
+            save: { XCTAssertTrue(BlendAnalysisFiles.write($0, in: dir)) }
+        ))
+        q.request(ref)
+        XCTAssertEqual(q.peek(ref), old)
+        var incomplete = current
+        incomplete.bars.kicks = [1]
+        complete?(.success(incomplete))
+        XCTAssertEqual(BlendAnalysisFiles.read([ref], in: dir)[ref], old)
+        XCTAssertEqual(q.peek(ref), old)
+        q.forgetFailures()
+        q.request(ref)
+        complete?(.success(current))
+        XCTAssertEqual(q.peek(ref), current)
+        XCTAssertEqual(BlendAnalysisFiles.read([ref], in: dir)[ref], current)
     }
 
     func testDeinterleaveDropsUnpairedTail() {

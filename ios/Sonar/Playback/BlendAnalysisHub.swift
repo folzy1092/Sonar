@@ -60,8 +60,8 @@ final class BlendAnalysisHub {
 
     /// The recommendation is visible to the analyst only until its current request finishes.
     func prepareTempo(_ track: Track) async -> BlendAnalysis? {
-        if let hit = peek(track.ref) { return hit }
-        guard canPrepareTempo, !Task.isCancelled else { return nil }
+        let hit = peek(track.ref)
+        if hit?.version == blendAnalysisVersion || !canPrepareTempo || Task.isCancelled { return hit }
         let ref = track.ref
         candidates[ref] = (track, (candidates[ref]?.count ?? 0) + 1)
         return await withCheckedContinuation { result in
@@ -98,7 +98,8 @@ final class BlendAnalysisHub {
         let ref = track.ref
         // по сотовой с «Только по Wi‑Fi» или в офлайне — не отмечаем: попробуем снова, когда сеть сменится
         let mayDownload = !SettingsStore.shared.bool(DownloadStore.wifiOnlyKey) || NetworkStatus.shared.isUnmetered
-        guard mayDownload, !OfflineFlag.isOn, !stitchTried.contains(ref), queue.peek(ref) != nil else { return }
+        guard mayDownload, !OfflineFlag.isOn, !stitchTried.contains(ref), queue.peek(ref) != nil,
+              !queue.pending(ref) else { return }
         stitchTried.insert(ref)
         let hasFile = DownloadStore.shared.localURL(ref) != nil || WaveCache.shared.localURL(ref) != nil
             || BlendStitchCache.shared.localURL(ref) != nil

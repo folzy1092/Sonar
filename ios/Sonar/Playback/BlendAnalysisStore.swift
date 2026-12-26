@@ -68,7 +68,7 @@ enum BlendAnalysisFiles {
             let url = dir.appendingPathComponent(name(ref))
             guard let data = try? Data(contentsOf: url),
                   let analysis = try? decoder.decode(BlendAnalysis.self, from: data),
-                  analysis.ref == ref
+                  analysis.usable(for: ref)
             else { continue }
             found[ref] = analysis
         }
@@ -77,6 +77,7 @@ enum BlendAnalysisFiles {
 
     @discardableResult
     static func write(_ analysis: BlendAnalysis, in dir: URL) -> Bool {
+        guard analysis.usable(for: analysis.ref) else { return false }
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let data = try JSONEncoder().encode(analysis)

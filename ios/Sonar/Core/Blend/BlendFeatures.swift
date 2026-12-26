@@ -48,6 +48,10 @@ enum BlendFeatures {
         (((ms - onsetShiftMs) / 1000) * Double(sampleRate) - Double(frame / 2)) / Double(hop)
     }
 
+    static func frameTimeMs(_ i: Int) -> Double {
+        Double(i * hop + frame / 2) / Double(sampleRate) * 1000 + onsetShiftMs
+    }
+
     static func frameCount(_ samples: Int) -> Int {
         max(1, (samples + hop - 1) / hop)
     }

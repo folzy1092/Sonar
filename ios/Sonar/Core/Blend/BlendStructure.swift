@@ -67,7 +67,8 @@ enum BlendStructure {
             chroma.append(c)
         }
         let bars = BlendBars(
-            energy: normalized(energy), low: normalized(low), mid: normalized(mid), onsets: normalized(onsets)
+            energy: normalized(energy), low: normalized(low), mid: normalized(mid), onsets: normalized(onsets),
+            kicks: BlendGroove.kickMasks(f, starts: starts, barMs: barMs)
         )
         return (bars, chroma)
     }

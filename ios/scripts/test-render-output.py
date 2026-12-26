@@ -37,7 +37,7 @@ let package = Package(name: "SonarRenderHost", platforms: [.macOS(.v15)],
         shutil.copyfile(playback / f'{name}.swift', files / f'{name}.swift')
     for name in ('BlendAnalysis BlendCamelot BlendCurves+Kinds BlendCurves BlendDeckAutomation '
                  'BlendFixedTempo BlendLoudness BlendPlanner+Score BlendPlanner BlendTempo BlendTimeline '
-                 'BlendTailAnalysis BlendFFT BlendFeatures BlendSettings').split():
+                 'BlendTailAnalysis BlendFFT BlendFeatures BlendGroove BlendSettings').split():
         shutil.copyfile(src / f'Core/Blend/{name}.swift', files / f'{name}.swift')
     shutil.copyfile(src / 'Core/Models/JSONValue.swift', files / 'JSONValue.swift')
     headphones = (playback / 'HeadphoneEQ.swift').read_text()

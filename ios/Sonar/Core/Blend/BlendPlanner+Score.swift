@@ -248,10 +248,13 @@ extension BlendPlanner {
         return track.gridStable && strong(index) && strong(index + 1)
     }
 
-    /// Два устойчивых такта B, затем ближайший спад баса A. Один всплеск ничего не меняет.
-    private static func bassTransfer(_ a: BlendAnalysis, _ b: BlendAnalysis, out: Int, entry: Int,
-                                     bars: Int, ratio: Double) -> Double? {
-        guard a.gridStable, b.gridStable else { return nil }
+    /// Два устойчивых такта B заменяют точные позиции только на время пересчёта старых карт.
+    static func bassTransfer(_ a: BlendAnalysis, _ b: BlendAnalysis, out: Int, entry: Int,
+                             bars: Int, ratio: Double) -> Double? {
+        guard a.gridStable, b.gridStable, ratio > 0, ratio.isFinite else { return nil }
+        if a.bars.kicks != nil, b.bars.kicks != nil {
+            return BlendGroove.guidedSwap(a.bars, b.bars, out: out, entry: entry, bars: bars, ratio: ratio)
+        }
         let middle = Double(bars) / 2
         func bass(_ i: Int) -> Bool {
             b.bars.low.indices.contains(i) && b.bars.onsets.indices.contains(i) &&
