@@ -17,7 +17,7 @@ o = Path(scratch.name)
 s=(r/'ios/Sonar/Playback/PlaybackEngine.swift').read_text()
 q=(r/'ios/Sonar/Core/Offline/OfflineFilter.swift').read_text().split('enum OfflineQueue {',1)[1].split('/// Предложить',1)[0]
 q='enum OfflineQueue {'+q
-names=['    func offlineChanged()', '    private func tick(', '    private func itemEnded(', '    func next()', '    func resume()', '    private func interrupted(']
+names=['    private func seekWatchingOutput(', '    func offlineChanged()', '    private func tick(', '    private func itemEnded(', '    func next()', '    func resume()', '    private func interrupted(']
 render_access = r/'ios/Sonar/Playback/PlaybackRenderAccess.swift'
 if '    func suspendForRemoteControl()' in s:
     names.append('    func suspendForRemoteControl()')
@@ -63,12 +63,20 @@ enum APIClient {static func reason(of:Error)->String {""}}
 struct ServiceError:Error {var message=""}
 struct APIError:Error {var detail:String?;var message=""}
 enum CrashLog {static func warn(_ s:String){}}
-struct CMTime {let seconds:Double}
+struct CMTime {let seconds:Double;static let zero=Self(seconds:0)}
+typealias AVPlayerItem = Item
 struct Sleep {var isEndOfTrack=false;func isDue(now:Date)->Bool {false}}
 struct Track {let ref:String;var durationMs=1000}
 enum Phase {case idle,prerolling}
 enum Status {case readyToPlay, failed}
-@MainActor final class Item {var status=Status.readyToPlay;var error:Error?;var seconds=0.0;func currentTime()->CMTime{.init(seconds:seconds)}}
+@MainActor final class Item {
+ var requests=[Double](), callbacks=[@Sendable (Bool)->Void]()
+ func seek(to time:CMTime,toleranceBefore:CMTime,toleranceAfter:CMTime,completionHandler:@escaping @Sendable (Bool)->Void){
+    precondition(toleranceBefore.seconds==0 && toleranceAfter.seconds==0)
+    requests.append(time.seconds)
+    callbacks.append(completionHandler)
+ }
+ var status=Status.readyToPlay;var error:Error?;var seconds=0.0;func currentTime()->CMTime{.init(seconds:seconds)}}
 @MainActor final class Deck {var rate=1.0;var volume=Float(1);var currentItem:Item?=Item();var starts=0,pauses=0,defaultRate:Float=1;var timeControlStatus=Control.playing,reasonForWaitingToPlay:Reason?;func removeAllItems(){currentItem=nil};func pause(){pauses+=1;timeControlStatus = .paused};func playImmediately(atRate:Float){starts+=1};func advanceToNextItem(){}}
 @MainActor final class Blend {
     var isActive=false,phase=Phase.idle,finishes=0
@@ -99,6 +107,13 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  var current:Track?{tracks[order[pos]]};let player=Deck();var decks:[Deck]{[player]};var currentItem:Item?;let blend=Blend()
  var legacySelection:PlaybackLegacyOwnership.Selection?{current.map{.init(generation:loadToken,slot:active,queue:0,trackIndex:order[pos],ref:$0.ref)}}
  var tracedSeconds:Double?
+ var outputSeekSequence=0, outputSeekPending:Int?
+ func requestSeek(_ t:Double) {
+    if seekWatchingOutput(to:.init(seconds:t),item:currentItem!,generation:loadToken,slot:active) {
+       naturalEndGate.didSeek(generation:loadToken,autoplay:loadIntent.autoplay)
+       position=t
+    }
+ }
  func traceProgress(_ time:CMTime,on deck:Int){tracedSeconds=time.seconds}
  var offlineFadeTask:Task<Void,Never>?,endCap:Double?,endCapHit=false
  var isLoading=false,isPlaying=true,loadIntent=PlaybackLoadIntent.play,loopMode=RepeatMode.off,sleep:Sleep?,queueEnded=false
@@ -267,6 +282,36 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
      test("late primary tick during a call cannot prime the standby slot",e.considers==0 && e.preloads==0)
      e.endInterruption(allow:true);e.finalTick()
      test("authorized resumption enables planning again",e.considers==1 && e.preloads==1) }
+   do {
+     let e=Engine(), a=e.currentItem!
+     e.duration=40;e.endCap=40
+     e.requestSeek(39.85);e.requestSeek(0)
+     e.queuedWake(actual:39.95)
+     test("pending exact zero supersedes the last 150 ms, including stale pre-seek clock",e.position==0 && e.snapshotCount==0 && e.considers==0 && a.requests==[39.85,0])
+     a.callbacks[0](false)
+     await Task.yield()
+     e.queuedWake(actual:41.2)
+     test("cancelled completion cannot rearm the old end cap",e.outputSeekPending==2 && e.position==0 && e.loaded.isEmpty && !e.endCapHit)
+     a.callbacks[1](true)
+     for _ in 0..<50 where e.outputSeekPending != nil { await Task.yield() }
+     e.queuedWake(actual:0.08)
+     test("latest completion unblocks the current clock",e.outputSeekPending==nil && e.position==0.08 && e.considers==1)
+   }
+   do {
+     let e=Engine(), a=e.currentItem!
+     e.requestSeek(0)
+     e.next()
+     let b=e.currentItem!
+     e.requestSeek(0.85)
+     a.callbacks[0](true)
+     await Task.yield()
+     e.queuedWake(actual:0.01)
+     test("a completion on A cannot expose the pre-seek clock of B", e.outputSeekPending==2 && e.position==0.85 && e.currentItem===b && b.requests==[0.85])
+     b.callbacks[0](true)
+     for _ in 0..<50 where e.outputSeekPending != nil { await Task.yield() }
+     e.queuedWake(actual:0.91)
+     test("a seek in the last 200 ms accepts B's own completion", e.position==0.91 && e.considers==1)
+   }
    REMOTE_TESTS
    do { let e=Engine();e.handoffToRollingB();e.endCap=0.5
      // A's queued periodic callback now carries no time; model B's actual frame near its start.

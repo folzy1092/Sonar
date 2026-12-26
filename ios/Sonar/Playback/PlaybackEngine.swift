@@ -2407,7 +2407,9 @@ final class PlaybackEngine {
             if decks[deck].rate != 0 { suspendForBuildAccess() }
             return
         }
-        guard deck == active, let item = currentItem, player.currentItem === item else { return }
+        // Пока последняя точная перемотка не завершена, item ещё может отдавать старое время.
+        // Нельзя вернуть его в историю или запустить переход по прежней границе endCap.
+        guard outputSeekPending == nil, deck == active, let item = currentItem, player.currentItem === item else { return }
         let generation = loadToken, time = item.currentTime()
         guard let seconds = PlaybackLegacyOwnership.tick(logical: currentItem.map(ObjectIdentifier.init),
             native: player.currentItem.map(ObjectIdentifier.init), observed: ObjectIdentifier(item),
