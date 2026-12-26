@@ -917,3 +917,37 @@ def test_order_over_provider_limit_is_refused(monkeypatch):
     with pytest.raises(payments.PayError) as err:
         payments.create(sqlite3.connect(":memory:"), "u1", "fleet", "12m", 2, ())
     assert err.value.code == "too_expensive"
+
+
+@pytest.mark.parametrize("event", ["FAILED", "EXPIRED", "REFUNDED", "CHARGEBACKED", "PARTIALLY_REFUNDED",
+                                   "DISPUTED", "CONFIRMED"])
+def test_no_fee_reversal_before_first_payment_blocks_replay(client, app, con, event):
+    uid = add_user(con, "bob")
+    oid = order(client).json()["order_id"]
+    assert payments.quote_for(con, oid) is None
+    receipt = app.state.platega.states["tx-1"]
+    if event == "CONFIRMED":
+        receipt["refundStatus"] = "succeeded"
+    for _ in range(2):
+        assert hook(client, app, event, payload=oid).is_success
+    receipt.pop("refundStatus", None)
+    assert hook(client, app, "CONFIRMED", payload=oid).is_success
+    assert payments.get(con, oid).status == "mismatch"
+    assert not subs.effective(con, uid)
+
+
+def test_no_fee_refund_on_poll_once(client, app, con):
+    import asyncio
+    from sonar.api.pay import check_order
+
+    ref = add_user(con, "alice")
+    uid, oid = _paid_order(client, app, con, referred_by=ref)
+    paid = payments.get(con, oid)
+    receipt = app.state.platega.states["tx-1"]
+    receipt["refundStatus"] = "declined"
+    assert asyncio.run(check_order(app.state, paid)) == "noop"
+    receipt["refundStatus"] = "succeeded"
+    assert asyncio.run(check_order(app.state, paid)) == "refunded"
+    assert asyncio.run(check_order(app.state, paid)) == "noop"
+    assert not subs.effective(con, uid) and payments.balance(con, ref) == 0
+    assert con.execute("SELECT count(*) FROM balance_ledger WHERE payment_id=?", (oid,)).fetchone()[0] == 2

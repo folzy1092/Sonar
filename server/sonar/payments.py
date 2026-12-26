@@ -333,11 +333,16 @@ def apply(con: sqlite3.Connection, order_id: str, status: str, amount, currency,
             return promo_settlement.apply(con, o, r, status, promo_receipt, now or now_ms(),
                                          promo_authenticated_event, _apply_regular)
         quote = quote_for(con, order_id)
-        if quote and quote["buyer_percent"]:
+        split = quote is not None and quote["buyer_percent"] == 1
+        has_receipt = verified_provider and isinstance(promo_receipt, dict)
+        if split and not has_receipt:
+            return "noop"
+        if has_receipt:
             o = get(con, order_id)
-            if (not verified_provider or not o or not o.provider_id or not isinstance(promo_receipt, dict)
-                    or promo_receipt.get("id") != o.provider_id or promo_receipt.get("payload") != o.id):
+            if (not o or not o.provider_id or promo_receipt.get("id") != o.provider_id
+                    or promo_receipt.get("payload") != o.id):
                 return "noop"
+        if split:
             if quote["quoted_provider_id"] is None:
                 # A concurrent GET saw the transaction leave PENDING before the preflight could
                 # seal its older PENDING snapshot. Invalidate the link, never grant without a quote.
@@ -349,12 +354,6 @@ def apply(con: sqlite3.Connection, order_id: str, status: str, amount, currency,
                 return "noop"
             if quote["quoted_provider_id"] != o.provider_id:
                 return "noop"
-            # После подтверждённого отказа или истечения срока поздний ответ
-            # требует сверки оператором. Уже оплаченный заказ не изменяем.
-            if (o.status in ("pending", "canceled") and status.upper() in ("FAILED", "EXPIRED")
-                    and str(promo_receipt.get("status", "")).upper() == status.upper()):
-                _set(con, o.id, "mismatch", now or now_ms())
-                return "mismatch"
             if status.upper() == "CONFIRMED":
                 if not sbp_receipt(o, promo_receipt, o.provider_id) or promo_receipt.get("status") != "CONFIRMED":
                     return "method_unverified"
@@ -371,9 +370,19 @@ def apply(con: sqlite3.Connection, order_id: str, status: str, amount, currency,
                                                                       quote["charge_minor"])
                     # Verified gross is the evidence; only the agreed principal is grantable.
                     amount, currency = (o.amount, "RUB") if good else (None, None)
+        # У старых заказов нет снимка комиссии. Отказ и возврат всё равно
+        # учитываем по ответу кассы, даже если подтверждение придёт позже.
+        if has_receipt:
+            status = (status or "").upper()
+            actual = str(promo_receipt.get("status", "")).upper()
+            if o.status in ("pending", "canceled") and status in ("FAILED", "EXPIRED") and actual == status:
+                _set(con, o.id, "mismatch", now or now_ms())
+                return "mismatch"
+            if status == actual == "CONFIRMED" and str(promo_receipt.get("refundStatus", "")).lower() == "succeeded":
+                status = "PARTIALLY_REFUNDED"
             # A reversal can arrive before the first confirmation. Do not grant on a delayed CONFIRMED.
             if (o.plan != TEST_TOPUP_PLAN and o.status in ("pending", "canceled") and
-                    status.upper() in ("PARTIALLY_REFUNDED", "REFUNDED", "CHARGEBACKED", "DISPUTED")):
+                    status in ("PARTIALLY_REFUNDED", "REFUNDED", "CHARGEBACKED", "DISPUTED")):
                 _set(con, o.id, "mismatch", now or now_ms())
                 return "mismatch"
         return _apply_regular(con, order_id, status, amount, currency, now, from_callback,

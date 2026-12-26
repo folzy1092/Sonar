@@ -309,3 +309,21 @@ def test_incomplete_terminal_receipt_does_not_retry_older_pending(app, client, c
     assert started.status_code == 502 and "url" not in started.json()
     assert gets == ["tx-1"]
     assert not subs.effective(con, uid)
+
+
+@pytest.mark.parametrize("terminal", ["FAILED", "EXPIRED"])
+@pytest.mark.parametrize("amount", [10, 37])
+def test_no_fee_topup_terminal_before_replay(app, con, terminal, amount):
+    uid = add_user(con, "bob")
+    oid = payments.create_test_topup(con, uid, amount=amount).id
+    assert payments.attach(con, oid, "tx-1")
+    pending = payments.get(con, oid)
+    receipt = app.state.platega.states["tx-1"] = {
+        "id": "tx-1", "payload": oid, "paymentMethod": "SBPQR",
+        "paymentDetails": {"amount": amount, "currency": "RUB"},
+    }
+    for status in (terminal, terminal, "CONFIRMED", "CONFIRMED"):
+        receipt["status"] = status
+        asyncio.run(check_order(app.state, pending))
+    assert payments.can_close_test_topup(con, payments.get(con, oid))
+    assert not con.execute("SELECT 1 FROM balance_ledger WHERE payment_id=?", (oid,)).fetchone()
