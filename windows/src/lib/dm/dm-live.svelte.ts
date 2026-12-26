@@ -237,6 +237,9 @@ class DMLive {
 
   /** → удалось ли: нет — экран возвращает текст в поле ввода. */
   async send(draft: DMMessage): Promise<boolean> {
+    const session = account.sessionGeneration
+    const user = account.user?.username
+    const current = () => session === account.sessionGeneration && user === account.user?.username
     const m = { ...draft, id: draft.id.startsWith('m_') ? draft.id : clientId() }
     // в `messages` — только открытый тред: письмо в другой тред туда не кладём
     const shown = m.thread_id === this.active
@@ -248,9 +251,11 @@ class DMLive {
         attachments: m.attachments,
         reply_to: m.reply_to,
       })
+      if (!current()) return false
       if (shown && m.thread_id === this.active) this.messages = upsert(this.messages, saved)
       return true
     } catch (e) {
+      if (!current()) return false
       if (shown) this.messages = this.messages.filter((x) => x.id !== m.id)
       toast.show(errorText(e))
       return false

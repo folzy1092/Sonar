@@ -69,3 +69,30 @@ describe('список тредов не загрузился при живом 
     }
   })
 })
+
+it('потерянный ответ не повторяет запрос сам и поздний успех не меняет чужой диалог', async () => {
+  const server = h.serverApi
+  const me = h.session.user
+  const request = vi.fn().mockRejectedValueOnce(new Error('timeout'))
+  try {
+    h.serverApi = request
+    dmLive.active = 't1'
+    const draft = msg('m_12345678')
+    expect(await dmLive.send(draft)).toBe(false)
+    expect(request).toHaveBeenCalledTimes(1)
+    let finish!: (m: DMMessage) => void
+    request.mockReturnValueOnce(new Promise<DMMessage>(resolve => { finish = resolve }))
+    const sent = dmLive.send(draft)
+    h.session.user = { username: 'another' }
+    dmLive.messages = []
+    finish(draft)
+    expect(await sent).toBe(false)
+    expect(dmLive.messages).toEqual([])
+    expect(request.mock.calls.map(call => call[2].id)).toEqual([draft.id, draft.id])
+  } finally {
+    h.serverApi = server
+    h.session.user = me
+    dmLive.active = ''
+    dmLive.messages = []
+  }
+})

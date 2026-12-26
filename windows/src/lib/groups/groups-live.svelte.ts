@@ -97,15 +97,20 @@ class Groups {
   async send(draft: DMMessage): Promise<boolean> {
     const chat = chatOf(draft.thread_id)
     if (!isGroupId(chat)) return false
+    const session = account.sessionGeneration
+    const user = account.user?.username
+    const current = () => session === account.sessionGeneration && user === account.user?.username
     const m = { ...draft, id: draft.id.startsWith('m_') ? draft.id : clientId() }
     this.messages = upsert(this.messages, m)
     try {
       const saved = parseGroupMessage(
         await serverApi<unknown>('POST', `groups/${chat}/messages`, { id: m.id, text: m.text, attachments: m.attachments.filter((a) => a.kind === 'track'), reply_to: m.reply_to }),
       )
+      if (!current()) return false
       if (saved) this.messages = upsert(this.messages, saved.message)
       return true
     } catch (e) {
+      if (!current()) return false
       this.messages = this.messages.filter((x) => x.id !== m.id)
       // сервер отвечает по-русски (слишком часто, ссылки, мут) — тексты есть в словарях (groups.ts), errorText их переводит
       toast.show(errorText(e), 4000)

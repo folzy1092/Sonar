@@ -9,7 +9,17 @@ class Draft {
   returnScroll: number | null = null
   private attempt = 0
 
-  sending() {
+  private retry?: { id: string; body: string }
+
+  // Отправка могла дойти до сервера до тайм-аута. Повтор того же содержимого
+  // использует прежний id. После успешной отправки одинаковый текст допустим снова.
+  submission(text: string, attachments: DMAttachment[], create: () => string) {
+    const body = JSON.stringify([text, attachments, this.replyTo])
+    return this.retry?.body === body ? this.retry : { id: create(), body }
+  }
+
+  sending(submission?: { id: string; body: string }) {
+    this.retry = undefined
     const attempt = ++this.attempt
     const { text, attached, replyTo } = this
     this.text = ''
@@ -17,6 +27,7 @@ class Draft {
     this.replyTo = null
     return () => {
       if (this.attempt !== attempt || this.text || this.attached.length || this.editing || this.replyTo) return
+      this.retry = submission
       this.text = text
       this.attached = attached
       this.replyTo = replyTo

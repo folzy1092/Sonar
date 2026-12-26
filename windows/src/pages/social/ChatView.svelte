@@ -1,6 +1,7 @@
 <script lang="ts">
   // Личные и групповые чаты. Быстрое приглашение в комнату доступно только в личном диалоге.
   import { account } from '../../lib/account.svelte'
+  import { clientId } from '../../lib/dm/dm-live.svelte'
   import { chatDrafts } from '../../lib/dm/dm-drafts.svelte'
   import { tick, untrack, onMount } from 'svelte'
   import Cover from '../../components/Cover.svelte'
@@ -191,8 +192,9 @@
       if (ok.error !== 'empty') toast.show(ok.error === 'too_long' ? t('Слишком длинное сообщение') : t('Не больше четырёх вложений'))
       return
     }
+    const submission = composer.submission(ok.text, all, clientId)
     const result = onsend({
-      id: `local_${Date.now()}`,
+      id: submission.id,
       thread_id: active,
       from: me,
       text: ok.text,
@@ -202,7 +204,7 @@
       edited_at: null,
       deleted: false,
     })
-    const restore = composer.sending()
+    const restore = composer.sending(submission)
     void Promise.resolve(result).then(ok => { if (ok === false) restore() }, restore)
   }
 
