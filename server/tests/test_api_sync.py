@@ -251,6 +251,78 @@ def test_plays_once_with_artist(con, client, devices):
     assert rows == {"sc:1": "cowboyclicker", "sc:2": ""}
 
 
+def test_plays_ack_v2_mixed_batch_and_resend(client, devices, con):
+    pc, phone = devices
+    now = now_ms()
+    new = {"ref": "sc:synthetic", "played_at": now, "listened_ms": 9000,
+           "artist": "synthetic marker", "context": "private marker"}
+    batch = {"ack_version": 2, "plays": [
+        new, None, {**new, "listened_ms": 8000}, {**new, "ref": ""}, {**new, "ref": "x" * 201},
+        {**new, "ref": "sc:other"}, {**new, "ref": 7}, {**new, "played_at": 1_577_836_799_999},
+        {**new, "played_at": now + 2 * 86_400_000}, {**new, "listened_ms": -1},
+        {**new, "listened_ms": 6 * 3_600_000 + 1}, {**new, "played_at": "missing"},
+        {**new, "listened_ms": True}, {**new, "listened_ms": 1.5},
+    ]}
+    rejected = [1, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13]
+    first = client.post("/api/plays", headers=h(pc), json=batch)
+    assert first.status_code == 200
+    assert first.json() == {"accepted": 2, "ack": {
+        "version": 2, "inserted": [0, 5], "duplicates": [2], "rejected": rejected}}
+    # Ответ потерян. Повтор может прийти с другого устройства того же пользователя.
+    assert client.post("/api/plays", headers=h(phone), json=batch).json() == {
+        "accepted": 0, "ack": {"version": 2, "inserted": [], "duplicates": [0, 2, 5], "rejected": rejected}}
+    assert con.execute("SELECT count(*) FROM plays").fetchone()[0] == 2
+    assert con.execute("SELECT listened_ms FROM plays WHERE ref = 'sc:synthetic'").fetchone()[0] == 9000
+
+
+def test_plays_ack_v2_is_opt_in_and_scoped_to_account(client, devices):
+    pc, _ = devices
+    plays = [{"ref": "sc:synthetic", "played_at": now_ms(), "listened_ms": 0}]
+    assert client.post("/api/plays", headers=h(pc), json={"plays": plays}).json() == {"accepted": 1}
+    for version in (None, 1, 3, "2", 2.0, True, {}, []):
+        assert client.post("/api/plays", headers=h(pc), json={"plays": plays, "ack_version": version}).json() == {
+            "accepted": 0}
+    body = {"plays": plays, "ack_version": 2}
+    assert client.post("/api/plays", headers=h(pc), json=body).json() == {
+        "accepted": 0, "ack": {"version": 2, "inserted": [], "duplicates": [0], "rejected": []}}
+    other = client.post("/api/auth/register", json={
+        "login": "other", "password": "secret-pass", "device": {**PC, "id": "pc-2"}}).json()["session"]
+    assert client.post("/api/plays", headers=h(other), json=body).json() == {
+        "accepted": 1, "ack": {"version": 2, "inserted": [0], "duplicates": [], "rejected": []}}
+
+
+def test_plays_ack_v2_unpaired_unicode_does_not_drop_other_rows(client, devices):
+    pc, _ = devices
+    valid = {"ref": "sc:synthetic", "played_at": now_ms(), "listened_ms": 2000}
+    plays = [{**valid, key: chr(0xD800)} for key in ("ref", "artist", "context")] + [valid]
+    raw = json.dumps({"ack_version": 2, "plays": plays}, ensure_ascii=True).encode("ascii")
+    assert client.post("/api/plays", headers=h(pc), content=raw).json() == {
+        "accepted": 1, "ack": {"version": 2, "inserted": [3], "duplicates": [], "rejected": [0, 1, 2]}}
+
+
+def test_plays_ack_v2_bounds_and_invalid_requests(client, devices, con, monkeypatch):
+    pc, _ = devices
+    now = now_ms()
+    monkeypatch.setattr(sync, "now_ms", lambda: now)
+
+    def submit(batch):
+        return client.post("/api/plays", headers=h(pc), json={"plays": batch, "ack_version": 2})
+
+    assert submit([]).json() == {
+        "accepted": 0, "ack": {"version": 2, "inserted": [], "duplicates": [], "rejected": []}}
+    minimum = {"ref": "x", "played_at": 1_577_836_800_000, "listened_ms": 0}
+    maximum = {"ref": "x" * 200, "played_at": now + 86_400_000, "listened_ms": 6 * 3_600_000}
+    batch = [minimum, maximum, {**maximum, "played_at": now + 86_400_001}] + [minimum] * (sync.PLAYS_MAX - 3)
+    for bad in (None, {}, batch + [minimum]):
+        response = submit(bad)
+        assert response.status_code == 400 and "ack" not in response.json()
+    assert con.execute("SELECT count(*) FROM plays").fetchone()[0] == 0
+    response = submit(batch)
+    assert response.json() == {"accepted": 2, "ack": {
+        "version": 2, "inserted": [0, 1], "duplicates": list(range(3, sync.PLAYS_MAX)), "rejected": [2]}}
+    assert len(response.content) < 2500
+
+
 def test_player_state(client, devices):
     pc, phone = devices
     assert client.get("/api/player/state", headers=h(phone)).status_code == 404
@@ -262,8 +334,10 @@ def test_player_state(client, devices):
 
 
 
-@pytest.mark.parametrize("path", ["sync/push", "sync/replace", "plays", "player/state"])
-def test_old_request_after_device_relogin_does_not_write(client, devices, con, monkeypatch, path):
+@pytest.mark.parametrize(("path", "version"), [
+    ("sync/push", None), ("sync/replace", None), ("plays", None), ("plays", 2), ("player/state", None),
+])
+def test_old_request_after_device_relogin_does_not_write(client, devices, con, monkeypatch, path, version):
     from sonar import sessions
     from sonar.api import sync as api_sync
 
@@ -287,9 +361,11 @@ def test_old_request_after_device_relogin_does_not_write(client, devices, con, m
         "plays": {"plays": [{"ref": "sc:1", "played_at": now_ms(), "listened_ms": 1000}]},
         "player/state": {"ref": "sc:1", "queue": ["sc:1"], "queue_index": 0, "is_playing": True},
     }[path]
+    if version is not None:
+        payload["ack_version"] = version
     send = client.put if path == "player/state" else client.post
     response = send("/api/" + path, headers=h(pc), json=payload)
-    assert response.status_code == 401
+    assert response.status_code == 401 and "ack" not in response.json()
     assert client.get("/api/sync/snapshot", headers=h(phone)).json() == before
     assert con.execute("SELECT count(*) FROM sync_ops").fetchone()[0] == 1
     assert con.execute("SELECT count(*) FROM plays").fetchone()[0] == 0

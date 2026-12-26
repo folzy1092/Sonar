@@ -366,8 +366,16 @@ def _artist(con: sqlite3.Connection, user_id: str, ref: str) -> str:
     return ""
 
 
-def add_plays(con: sqlite3.Connection, user_id: str, plays) -> int:
-    """`POST /plays`: повтор той же пачки не удваивает (UNIQUE user+ref+played_at). → сколько записано новых."""
+@dataclass
+class PlaysAck:
+    """Позиции только в текущей пачке. Новая структура на каждый запрос версии 2."""
+    inserted: list[int] = field(default_factory=list)
+    duplicates: list[int] = field(default_factory=list)
+    rejected: list[int] = field(default_factory=list)
+
+
+def add_plays(con: sqlite3.Connection, user_id: str, plays, *, ack: PlaysAck | None = None) -> int:
+    """Число новых записей. Повтор совпадает по пользователю, ref и времени начала."""
     if not isinstance(plays, list):
         raise SyncError("Нужно поле plays — список")
     if len(plays) > PLAYS_MAX:
@@ -375,18 +383,37 @@ def add_plays(con: sqlite3.Connection, user_id: str, plays) -> int:
     now = now_ms()
     n = 0
     with tx(con):
-        for p in plays:
-            if not isinstance(p, dict):
-                continue
+        for index, item in enumerate(plays):
+            p = item if isinstance(item, dict) else {}
             ref, at, ms = p.get("ref"), p.get("played_at"), p.get("listened_ms")
-            if not (isinstance(ref, str) and 1 <= len(ref) <= 200 and isinstance(at, int) and isinstance(ms, int)):
+            # Старые клиенты сохраняют прежнее поведение. Для v2 JSON boolean не означает 0 или 1 мс.
+            if not (isinstance(ref, str) and 1 <= len(ref) <= 200
+                    and isinstance(at, int) and 1_577_836_800_000 <= at <= now + 86_400_000
+                    and isinstance(ms, int) and 0 <= ms <= 6 * 3_600_000
+                    and (ack is None or not isinstance(ms, bool))):
+                if ack is not None:
+                    ack.rejected.append(index)
                 continue
-            if not (1_577_836_800_000 <= at <= now + 86400_000) or not 0 <= ms <= 6 * 3600_000:
-                continue  # до 2020 или из будущего, прослушивание дольше 6 ч — мусор
             ctx = p.get("context") if isinstance(p.get("context"), str) else None
-            artist = p.get("artist") if isinstance(p.get("artist"), str) and p.get("artist") else _artist(con, user_id, ref)
-            n += con.execute("INSERT OR IGNORE INTO plays (user_id, ref, artist, context, played_at, listened_ms)"
-                             " VALUES (?,?,?,?,?,?)", (user_id, ref, artist[:300], (ctx or "")[:200] or None, at, ms)).rowcount
+            artist = p.get("artist") if isinstance(p.get("artist"), str) else ""
+            # JSON с непарным суррогатом читается, но SQLite не сможет записать такую строку.
+            try:
+                ref.encode("utf-8")
+                artist[:300].encode("utf-8")
+                (ctx or "")[:200].encode("utf-8")
+            except UnicodeEncodeError:
+                if ack is not None:
+                    ack.rejected.append(index)
+                continue
+            artist = artist or _artist(con, user_id, ref)
+            inserted = con.execute(
+                "INSERT INTO plays (user_id, ref, artist, context, played_at, listened_ms) VALUES (?,?,?,?,?,?)"
+                " ON CONFLICT(user_id, ref, played_at) DO NOTHING",
+                (user_id, ref, artist[:300], (ctx or "")[:200] or None, at, ms),
+            ).rowcount
+            n += inserted
+            if ack is not None:
+                (ack.inserted if inserted else ack.duplicates).append(index)
     return n
 
 
