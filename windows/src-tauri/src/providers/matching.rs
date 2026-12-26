@@ -33,7 +33,8 @@ pub struct Wanted {
 
 static VERSION_WORDS: &[&str] = &[
   "remix", "rmx", "live", "acoustic", "sped", "speed", "slowed", "reverb", "nightcore", "instrumental", "karaoke",
-  "cover", "edit", "mix", "version", "demo", "remaster", "remastered", "ремикс", "лайв", "акустика", "акустическая",
+  "cover", "edit", "mix", "version", "demo", "remaster", "remastered",
+  "ремастер", "концерт", "ремикс", "лайв", "акустика", "акустическая",
 ];
 static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}]+").unwrap());
 static ARTIST_SPLIT: LazyLock<Regex> =
@@ -292,6 +293,8 @@ mod tests {
       ("DJ One Mix", "DJ Two Mix"),
       ("Radio Edit 1", "Radio Edit 2"),
       ("2016 Remaster", "2018 Remaster"),
+      ("Ремастер 2016", "Ремастер 2018"),
+      ("Концерт 2021", "Концерт 2022"),
     ] {
       let first = ym("1", "A", &format!("Morning Lights ({one})"), 180_000);
       let other = ym("2", "A", &format!("Morning Lights ({two})"), 180_000);
