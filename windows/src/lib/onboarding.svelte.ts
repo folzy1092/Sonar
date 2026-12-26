@@ -62,6 +62,9 @@ class Onboarding {
   private replay = $state(false)
   /** Номер «жизни» потока: выход из аккаунта обнуляет состояние, а ждущий ответа `refresh` его не трогает. */
   private epoch = 0
+  private serial = 0
+  private accepted = 0
+  private readonly edits = new Map<ServiceInfo['key'], { serial: number, value: ServiceStatus }>()
   /** Статус из `services_status` (вход, отключение и синк входов обновляют его). */
   status = $state<ServicesStatus | null>(null)
 
@@ -156,9 +159,19 @@ class Onboarding {
 
   private async readStatus(): Promise<'ok' | 'failed'> {
     const epoch = this.epoch
+    const request = ++this.serial
     try {
       const status = await api.servicesStatus()
-      if (epoch === this.epoch) this.status = status
+      if (epoch === this.epoch && request > this.accepted) {
+        // Карточка могла завершить вход или отключение во время чтения остальных сервисов.
+        const merged = { ...status }
+        for (const [key, edit] of this.edits) {
+          if (edit.serial > request) Object.assign(merged, { [key]: edit.value })
+          else this.edits.delete(key)
+        }
+        this.status = merged
+        this.accepted = request
+      }
       return 'ok'
     } catch (e) {
       // новому аккаунту сервисов заведомо нет — `refresh` не пропускает шаг 2 из-за сбоя чтения
@@ -169,6 +182,7 @@ class Onboarding {
 
   /** Один сервис вошёл, отключился или обновил ключи (карточка шага 2). */
   update(info: ServiceInfo, next: ServiceStatus): void {
+    this.edits.set(info.key, { serial: ++this.serial, value: next })
     this.status = { ...(this.status as ServicesStatus), [info.key]: next }
   }
 
@@ -256,6 +270,7 @@ class Onboarding {
   /** Выход из аккаунта, отозванная сессия или бан: следующий вход решает заново. */
   reset(): void {
     this.epoch += 1
+    this.edits.clear()
     this.replay = false
     this.held = null
     this.createdHere = false
