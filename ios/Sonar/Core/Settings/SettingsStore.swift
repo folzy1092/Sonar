@@ -72,6 +72,12 @@ final class SettingsStore {
 
     private static let storageKey = "sonar.settings"
     private var values: [String: SettingValue]
+    // Отмечаем и краткий уход с сервера A на B с последующим возвратом на A.
+    @ObservationIgnored private(set) var serverRevision: UInt64 = 0
+    private func serverSetting(_ key: String) -> Bool {
+        key == "server.enabled" || key == "server.url"
+    }
+
     private var wavePickRevision = WavePickRevision()
     var waveOptionsRevision: UInt64 { wavePickRevision.value }
     @ObservationIgnored private let storage: UserDefaults
@@ -169,6 +175,7 @@ final class SettingsStore {
                 saveOverrides(overrides.filter { $0.key != key && $0.key != alias })
             }
         }
+        if serverSetting(key), values[key] != value { serverRevision &+= 1 }
         values[key] = value
         if key == "wave.mode" || MixOptions.keys.contains(key) { observeWaveSettings() }
         if let data = try? JSONEncoder().encode(values) {
@@ -187,6 +194,7 @@ final class SettingsStore {
         if hasLocalProfile { saveOverrides(overrides.filter { profile.updates[$0.key] == nil }) }
         let changed = profile.updates.filter { value($0.key) != $0.value }
         guard !changed.isEmpty else { return }
+        if changed.keys.contains(where: { serverSetting($0) }) { serverRevision &+= 1 }
         values.merge(changed) { _, next in next }
         observeWaveSettings()
         if let data = try? JSONEncoder().encode(values) {
@@ -198,6 +206,7 @@ final class SettingsStore {
     /// «Сбросить настройки»: все значения — к умолчаниям (ключи без умолчания — тоже стираются).
     func reset() {
         clearProfile()
+        if values.keys.contains(where: { serverSetting($0) }) { serverRevision &+= 1 }
         values = [:]
         observeWaveSettings()
         storage.removeObject(forKey: Self.storageKey)
@@ -218,6 +227,7 @@ final class SettingsStore {
     /// Убрать значение (пришло удаление) — снова действует умолчание.
     func remove(_ key: String) {
         guard values[key] != nil else { return }
+        if serverSetting(key) { serverRevision &+= 1 }
         values[key] = nil
         if key == "wave.mode" || MixOptions.keys.contains(key) { observeWaveSettings() }
         if let data = try? JSONEncoder().encode(values) {
