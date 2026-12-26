@@ -185,26 +185,66 @@ enum BlendPlanner {
         }
         let anchors = anchorsOf(a, cutMs: anchorCutMs)
         let entries = entriesOf(b, cutMs: cutMs)
-        var seen = Set<PlanID>()
-        var out: [(plan: TransitionPlan, rank: TimingRank?)] = []
+        let adaptive = opts.type == .auto && opts.timing == .auto && a.version >= 2 && b.version >= 2
+        var indices = [PlanID: Int]()
+        var choices = [Ranked]()
         for kind in kinds {
-            for anchor in anchors {
-                for entry in entries {
-                    guard var t = evaluate(p, kind: kind, anchor: anchor, entry: entry) else { continue }
-                    let id = PlanID(kind: t.kind, outMs: t.outMs, inMs: t.inMs)
-                    if seen.contains(id) { continue }
-                    seen.insert(id)
-                    let rank = rankTiming?(t, entry)
-                    t.timingReason = rank?.reason
-                    out.append((t, rank))
+            for length in lengths(for: kind, base: p.base, adaptive: adaptive) {
+                for anchor in anchors {
+                    for entry in entries {
+                        guard var t = evaluate(p, kind: kind, anchor: anchor, entry: entry, length: length) else { continue }
+                        // Поздний фильтр звучит одинаково независимо от числа пустых тактов до входа.
+                        let late = length != nil && t.kind == .filter && t.inAtBar > 0
+                        let id: PlanID = late ? .lateFilter(t.endAMs, t.inMs) : .moment(t.kind, t.outMs, t.inMs)
+                        let rank = rankTiming?(t, entry)
+                        t.timingReason = rank?.reason
+                        let option = Ranked(plan: t, rank: rank)
+                        if let i = indices[id] {
+                            if late ? t.bars < choices[i].plan.bars : byRank(option, choices[i]) {
+                                choices[i] = option
+                            }
+                        } else {
+                            indices[id] = choices.count
+                            choices.append(option)
+                        }
+                    }
                 }
             }
         }
-        return out.sorted { x, y in
-            if let a = x.rank, let b = y.rank, a.distance != b.distance { return a.distance < b.distance }
-            if (x.rank != nil) != (y.rank != nil) { return x.rank != nil }
-            return isBetter(x.plan, y.plan)
-        }.prefix(topPlans).map { $0.plan }
+        choices.sort(by: byRank)
+        guard adaptive, choices.count > topPlans else { return choices.prefix(topPlans).map(\.plan) }
+        // После трёх лучших сохраняем в «Другом моменте» доступные длины и заполняем остаток по оценке.
+        var selected = Set(0..<3)
+        for length in standardLengths {
+            if let i = choices.firstIndex(where: { $0.plan.bars == length && $0.plan.inAtBar == 0 }) {
+                selected.insert(i)
+            }
+        }
+        for i in choices.indices {
+            guard selected.count < topPlans else { break }
+            selected.insert(i)
+        }
+        return selected.sorted().map { choices[$0].plan }
+    }
+
+    private static let standardLengths = [1, 2, 4, 8, 16]
+
+    private static func lengths(for kind: BlendKind, base: Int, adaptive: Bool) -> [Int?] {
+        guard adaptive, overlapKinds.contains(kind) else { return [nil] }
+        let nominal = shapeOf(kind, base: base).bars
+        // Басу и фильтру нужны минимум два такта, чтобы не было отрицательного времени в огибающих.
+        return [nominal] + standardLengths.filter { $0 != nominal && ($0 > 1 || kind == .smooth) }
+    }
+
+    private struct Ranked {
+        var plan: TransitionPlan
+        var rank: TimingRank?
+    }
+
+    private static func byRank(_ x: Ranked, _ y: Ranked) -> Bool {
+        if let a = x.rank, let b = y.rank, a.distance != b.distance { return a.distance < b.distance }
+        if (x.rank != nil) != (y.rank != nil) { return x.rank != nil }
+        return isBetter(x.plan, y.plan)
     }
 
     /// `reason` пуст — план ранжирован по выбранному моменту, но не попал ни в один из них.
@@ -266,10 +306,9 @@ enum BlendPlanner {
         }
     }
 
-    private struct PlanID: Hashable {
-        var kind: BlendKind
-        var outMs: Double
-        var inMs: Double
+    private enum PlanID: Hashable {
+        case moment(BlendKind, Double, Double)
+        case lateFilter(Double, Double)
     }
 
     /// Такты A, где он может замолкнуть: от `endMs − cut` до конца файла (или такт за концом музыки).

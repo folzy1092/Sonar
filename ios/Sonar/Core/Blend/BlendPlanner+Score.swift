@@ -114,10 +114,11 @@ extension BlendPlanner {
         return (match.score, match)
     }
 
-    static func evaluate(_ p: BlendPair, kind: BlendKind, anchor: Int, entry: Int) -> TransitionPlan? {
+    static func evaluate(_ p: BlendPair, kind: BlendKind, anchor: Int, entry: Int,
+                         length: Int? = nil) -> TransitionPlan? {
         let a = p.a
         let b = p.b
-        var shape = shapeOf(kind, base: p.base)
+        var shape = length.map { PlanShape(bars: $0, lead: $0, inAtBar: 0) } ?? shapeOf(kind, base: p.base)
         let outBar = anchor - shape.lead
         let outMs = barTime(a, outBar)
         if outBar < 0 || outMs < a.startMs { return nil }
@@ -142,7 +143,11 @@ extension BlendPlanner {
         if tight && kind == .filter { shape.inAtBar = shape.bars - 1 }
         // Для плотного фильтра B звучит лишь с последнего такта. Проверяем только слышимое наложение.
         let keyBarsA = shape.bars - shape.inAtBar
-        let spanB = ceil(Double(keyBarsA) * (sync ? p.beatRatio : p.tempoB / p.tempoA))
+        // При синхронизации B движется по общим долям. У дропа два такта B звучат поверх хвоста A.
+        let ratio = sync ? p.beatRatio : p.tempoB / p.tempoA
+        let usedB = Double(kind == .drop ? 2 : keyBarsA) * ratio * barMs(b)
+        guard inMs + usedB <= b.durationMs - endSafeMs else { return nil }
+        let spanB = ceil(Double(keyBarsA) * ratio)
         guard let keyBarsB = Int(exactly: max(1, spanB)) else { return nil }
         let key = keyFor(p, kind, sync: sync, out: outBar + shape.inAtBar, entry: entry,
                          barsA: keyBarsA, barsB: keyBarsB)
@@ -186,6 +191,20 @@ extension BlendPlanner {
         if automatic {
             let factor = BlendSections.cutFactor(a.sections, anchor: anchor, end: nA)
             parts[.cut] = p.lastWordEnd > endAMs ? 0 : (parts[.cut] ?? 0) * factor
+        }
+        if length != nil {
+            // Обе границы фразы должны совпасть на общей сетке, включая половинный темп.
+            if sync, p.phrasesA[anchor] != nil || anchor == nA, p.phrasesA[outBar] != nil,
+               p.phrasesB[entry] != nil, let end = Int(exactly: Double(entry) + Double(shape.bars) * p.beatRatio),
+               p.phrasesB[end] != nil {
+                parts[.phrases] = 1
+            }
+            let speech = p.lastWordEnd > outMs && (p.firstWord.map { $0 < inMs + usedB } ?? false)
+            let scale = p.opts.lengthSec <= 6 ? 0.5 : p.opts.lengthSec >= 16 ? 2.0 : 1.0
+            let target = speech ? 2 * scale : facts.calm ? 8 * scale : Double(p.base)
+            let fit = 1 / (1 + abs(log2(Double(shape.bars) / target)))
+            let kindFit = (parts[.fit] ?? 0) * (facts.calm && kind == .bass ? 0.6 : 1)
+            parts[.fit] = kindFit * 0.45 + fit * 0.55
         }
         if tight && kind == .filter { parts[.fit] = 1 }
         if tight && kind == .smooth { parts[.fit] = 0 }
