@@ -12,26 +12,10 @@ struct StorageUsage: Equatable, Sendable {
     /// Кэш прослушанных треков (`TrackCache`) — отдельно от «Скачанных».
     var trackCache = 0
     var trackCacheBytes: Int64 = 0
+    var temporaryBytes: Int64 = 0
+    var blendBytes: Int64 = 0
 
-    var total: Int64 { downloadsBytes + coversBytes + lyricsBytes + historyBytes + trackCacheBytes }
-
-    /// Файлы в папке: сколько и сколько весят.
-    static func folder(_ url: URL) -> (count: Int, bytes: Int64) {
-        guard let items = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey]) else { return (0, 0) }
-        var count = 0
-        var bytes: Int64 = 0
-        for case let file as URL in items {
-            let values = try? file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
-            guard values?.isRegularFile == true else { continue }
-            count += 1
-            bytes += Int64(values?.fileSize ?? 0)
-        }
-        return (count, bytes)
-    }
-
-    static func file(_ url: URL) -> Int64 {
-        ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.int64Value ?? 0
-    }
+    var total: Int64 { downloadsBytes + coversBytes + lyricsBytes + historyBytes + trackCacheBytes + temporaryBytes + blendBytes }
 
     /// Потолок кэша обложек на диске (`storage.covers_limit_mb`) — AsyncImage берёт обложки через
     /// `URLCache.shared`. Звать при запуске и при смене настройки.
@@ -67,6 +51,8 @@ struct StorageSettingsView: View {
     @State private var log = PlayLog.shared
     @State private var usage: StorageUsage?
     @State private var confirm: Danger?
+    @State private var cachePreview: TrackCache.Cleanup?
+    @State private var checkingCache = false
     @State private var likedBatch: DownloadPlan.Batch?
     @State private var packing = false
     @AppStorage("search.history") private var searchHistory = ""
@@ -203,10 +189,17 @@ struct StorageSettingsView: View {
             SystemSection(title: t("Очистка кеша")) {
                 cacheRow(icon: .storage, title: t("Кеширование треков"),
                          detail: "\(usage?.trackCache ?? 0) \(tn(usage?.trackCache ?? 0, "трек", "трека", "треков")), \(bytesText(usage?.trackCacheBytes ?? 0))",
-                         tint: Self.trackCacheTint, enabled: (usage?.trackCache ?? 0) > 0) {
+                         tint: Self.trackCacheTint, enabled: !checkingCache && (usage?.trackCache ?? 0) > 0) {
+                    checkingCache = true
                     Task {
-                        await TrackCache.shared.clear()
-                        done(t("Кэш треков очищен"))
+                        defer { checkingCache = false }
+                        let preview = await TrackCache.shared.preview()
+                        guard preview.bytes > 0 else {
+                            router.say(t("Все файлы сейчас используются"))
+                            await refresh()
+                            return
+                        }
+                        cachePreview = preview
                     }
                 }
                 RowDivider()
@@ -265,6 +258,21 @@ struct StorageSettingsView: View {
             }
             Button(t("Отмена"), role: .cancel) {}
         }
+        .alert(t("Кеширование треков"),
+               isPresented: Binding(get: { cachePreview != nil }, set: { if !$0 { cachePreview = nil } }),
+               presenting: cachePreview) { plan in
+            Button(t("Очистить"), role: .destructive) {
+                checkingCache = true
+                Task {
+                    defer { checkingCache = false }
+                    let removed = await TrackCache.shared.clear(plan)
+                    done(t("Освобождено {size}", ["size": bytesText(removed)]))
+                }
+            }
+            Button(t("Отмена"), role: .cancel) {}
+        } message: { plan in
+            Text(t("Освободится до {size}", ["size": bytesText(plan.bytes)]))
+        }
         .alert(t("Скачивать Любимые?"), isPresented: Binding(get: { likedBatch != nil }, set: { if !$0 { likedBatch = nil } }),
                presenting: likedBatch) { _ in
             Button(t("Включить")) { enableLiked() }
@@ -286,11 +294,14 @@ struct StorageSettingsView: View {
         let parts: [(String, Int64, Color)] = [
             (t("Скачанные"), u.downloadsBytes, Self.downloadsTint),
             (t("Кеширование треков"), u.trackCacheBytes, Self.trackCacheTint),
+            (t("Временный кэш"), u.temporaryBytes, Theme.textSecondary),
+            (t("Сведение"), u.blendBytes, Theme.tint),
             (t("Обложки"), u.coversBytes, Self.coversTint),
             (t("Тексты"), u.lyricsBytes, Self.lyricsTint),
             (t("История"), u.historyBytes, Self.historyTint),
         ]
         let total = max(1, u.total)
+        let occupied = parts.filter { $0.1 > 0 }
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(bytesText(u.total))
@@ -302,13 +313,13 @@ struct StorageSettingsView: View {
                     .foregroundStyle(Theme.textSecondary)
             }
             GeometryReader { proxy in
+                let width = max(0, proxy.size.width - 3 * CGFloat(max(0, occupied.count - 1)))
                 HStack(spacing: 3) {
-                    ForEach(parts, id: \.0) { part in
+                    ForEach(occupied, id: \.0) { part in
                         Capsule()
                             .fill(part.2)
-                            .frame(width: part.1 > 0 ? max(6, (proxy.size.width - 9) * CGFloat(part.1) / CGFloat(total)) : 0)
+                            .frame(width: width * CGFloat(part.1) / CGFloat(total))
                     }
-                    Spacer(minLength: 0)
                 }
             }
             .frame(height: 12)
@@ -426,18 +437,23 @@ struct StorageSettingsView: View {
         let files = historyFiles
         let downloadsDir = downloads.directory
         let downloadCount = downloads.downloaded.count
-        let cached = await TrackCache.shared.usage()
+        let cacheDir = TrackCache.shared.directory
         let measured = await Task.detached(priority: .utility) { () -> StorageUsage in
             var u = StorageUsage()
-            let d = StorageUsage.folder(downloadsDir)
-            u.downloadsBytes = d.bytes
+            var map = StorageFileMap()
+            u.downloadsBytes = map.folder(downloadsDir).bytes
             u.downloads = downloadCount
+            u.temporaryBytes = map.folder(WaveCache.storageDirectory).bytes
+            u.temporaryBytes += map.folder(RecentCache.storageDirectory).bytes
+            u.blendBytes = map.folder(BlendStitchCache.shared.directory).bytes
+            u.blendBytes += map.folder(BlendAnalysisFiles.directory).bytes
+            let cached = map.folder(cacheDir)
             u.trackCache = cached.count
             u.trackCacheBytes = cached.bytes
-            let l = StorageUsage.folder(lyricsDir)
+            let l = map.folder(lyricsDir)
             u.lyrics = l.count
             u.lyricsBytes = l.bytes
-            u.historyBytes = files.reduce(0) { $0 + StorageUsage.file($1) }
+            for file in files { u.historyBytes += map.file(file) }
             return u
         }.value
         var next = measured

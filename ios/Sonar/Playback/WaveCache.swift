@@ -62,10 +62,14 @@ final class WaveCache {
     private var renderPins: Set<String> = []
     private var releasedPinsNeedPrune = false
 
-    init() {
+    nonisolated static var storageDirectory: URL {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        store = DownloadStore(fetcher: CoreDownloadFetcher(), directory: base.appendingPathComponent("Sonar/WaveCache", isDirectory: true))
+        return base.appendingPathComponent("Sonar/WaveCache", isDirectory: true)
+    }
+
+    init() {
+        store = DownloadStore(fetcher: CoreDownloadFetcher(), directory: Self.storageDirectory)
         network.onChange = { [weak self] in self?.reapply() }
     }
 
