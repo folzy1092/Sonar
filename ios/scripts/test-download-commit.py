@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""O05 / O08. Swift 6 на macOS без симулятора, сети и заполнения системного диска до отказа.
+"""O03–O08. Swift 6 на macOS без симулятора, сети и заполнения системного диска до отказа.
 Проверяем DownloadStore целиком, в том числе делегат FileDownloader, очередь и перенос с ПК.
 Транспорт и оформление отключены, .part, перенос, JSON, перезапуск и откат работают на диске.
 С --large создаём и убираем 50 000 отдельных коротких файлов в тестовом каталоге.
@@ -47,7 +47,11 @@ let package = Package(name: "SonarDownloadHost", platforms: [.macOS(.v15)],
           + pc[pc.index("    func run(source:"):])
     remote = (core / "Remote/RemoteSync.swift").read_text()
     (src / "PCFileTransfer.swift").write_text("import Observation\n" + pc + remote[remote.index("enum RemoteSyncError:"):])
-    plan = (core / "Storage/DownloadPlan.swift").read_text()
+    shutil.copyfile(core / "Storage/DownloadPlan.swift", src / "DownloadPlan.swift")
+    shutil.copyfile(core / "Storage/TravelSet.swift", src / "TravelSet.swift")
+    shutil.copyfile(core / "Library/Covers.swift", src / "Covers.swift")
+    playlist = (core / "Storage/PlaylistStore.swift").read_text()
+    (src / "SonarPlaylist.swift").write_text(playlist.split("/// Сохранённый альбом")[0])
     (src / "Other.swift").write_text("""import Foundation
 enum OfflineFlag {
     static let isOn = false
@@ -58,7 +62,8 @@ enum Net {
         fatalError("Неожиданное создание сетевого транспорта")
     }
 }
-func t(_ text: String) -> String { text }
+func t(_ text: String, _ args: [String: String] = [:]) -> String { text }
+func tracksCount(_ n: Int) -> String { String(n) }
 enum ServiceRegistry {
     enum Service { case sc }
     static func service(of ref: String) -> Service? { ref.hasPrefix("sc:") ? .sc : nil }
@@ -66,8 +71,7 @@ enum ServiceRegistry {
 enum SoundCloud {
     static func persistedQualityLabel(_ text: String, hasCurrentMetadata: Bool) -> String { text }
 }
-enum Covers { static func key(_ url: String) -> String { url } }
-""" + section(plan, "enum DownloadPlan {", "    /// Лимит автоскачивания") + "}\n")
+""")
 
     def test_source(name):
         return (tests / (name + ".swift")).read_text()
@@ -82,9 +86,9 @@ enum Covers { static func key(_ url: String) -> String { url } }
         + conv[conv.index("    func testDownloadSourceOnlyFiles"):])
     queue = test_source("DownloadPlanTests")
     (suite / "DownloadPlanTests.swift").write_text(
-        queue[:queue.index("    // MARK: оценка")]
-        + section(queue, "    // MARK: очередь", "    // MARK: автоскачивание")
+        queue[:queue.index("    // MARK: автоскачивание")]
         + "}\n" + queue[queue.index("/// Пропуск для"):])
+    (suite / "TravelSetTests.swift").write_text(test_source("TravelSetTests").split("    func testStringsTranslated")[0] + "}\n")
     (suite / "PCFileTransferTests.swift").write_text(test_source("PCFileTransferTests").split("    // MARK: - Сообщения")[0] + "}\n")
     shutil.copyfile(tests / "DownloadCommitTests.swift", suite / "DownloadCommitTests.swift")
 

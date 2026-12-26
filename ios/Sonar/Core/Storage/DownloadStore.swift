@@ -245,6 +245,22 @@ final class DownloadStore {
         failed.contains(ref)
     }
 
+    /// Снимок для оценки поездки. Проверка файлов идёт вне главного потока.
+    struct TravelFiles: Sendable {
+        let directory: URL
+        let entries: [String: Entry]
+        let queued: Set<String>
+
+        func hasAudio(_ ref: String) -> Bool {
+            guard let entry = entries[ref], entry.present(in: directory.path + "/") else { return false }
+            return FileManager.default.isReadableFile(atPath: directory.appendingPathComponent(entry.file).path)
+        }
+    }
+
+    var travelFiles: TravelFiles {
+        TravelFiles(directory: directory, entries: entries, queued: Set(progress.keys))
+    }
+
     /// Файл скачанного трека, если он на месте.
     func localURL(_ ref: String) -> URL? {
         guard let entry = entries[ref], entry.present(in: directory.path + "/") else { return nil }
@@ -481,8 +497,8 @@ final class DownloadStore {
     private func fetchCover(_ track: Track) async -> String? {
         guard let raw = track.coverURL, let url = URL(string: raw), url.scheme?.hasPrefix("http") == true else { return nil }
         let name = Self.coverName(raw)
-        if coverFiles.contains(name) { return name }
         let target = coversDirectory.appendingPathComponent(name)
+        if coverFiles.contains(name), StoredAudio.readable(target) { return name }
         let part = coversDirectory.appendingPathComponent(UUID().uuidString + ".part")
         defer { try? FileManager.default.removeItem(at: part) }
         do {
@@ -501,7 +517,7 @@ final class DownloadStore {
     }
 
     /// Имя файла обложки: FNV-1a от адреса без размера — у треков одного альбома совпадает.
-    static func coverName(_ url: String) -> String {
+    nonisolated static func coverName(_ url: String) -> String {
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
         for byte in Covers.key(url).utf8 {
             hash ^= UInt64(byte)

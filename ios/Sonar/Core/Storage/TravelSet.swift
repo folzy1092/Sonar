@@ -46,3 +46,63 @@ enum TravelSet {
 
     private static func duration(_ track: Track) -> Int { track.durationMs > 0 ? track.durationMs : fallbackMs }
 }
+
+/// Оценка именно новых загрузок. Источник фиксируется до сканирования, запросов к провайдерам здесь нет.
+struct TravelPlan: Sendable {
+    enum Source: Equatable, Sendable {
+        case playlists([SonarPlaylist])
+        case mix([Track])
+
+        static func select(_ playlists: [SonarPlaylist], ids: Set<String>) -> Source {
+            .playlists(playlists.filter { ids.contains($0.id) })
+        }
+
+        var tracks: [Track] {
+            switch self {
+            case let .playlists(lists): lists.flatMap(\.tracks)
+            case let .mix(tracks): tracks
+            }
+        }
+    }
+
+    let source: Source
+    let quality: String
+    let batch: DownloadPlan.Batch
+    let missingCovers: Int
+    let missingLyrics: Int
+
+    static func estimate(source: Source, files: DownloadStore.TravelFiles, quality: String,
+                         hasLyrics: (String) -> Bool) throws -> Self {
+        var seen = files.queued
+        var pending: [Track] = []
+        var covers: Set<String> = []
+        var missingLyrics = 0
+        let directory = files.directory.appendingPathComponent("covers", isDirectory: true)
+        for track in source.tracks {
+            try Task.checkCancellation()
+            let ref = track.ref
+            // MusicCore.downloadSource принимает только эти три источника. Spotify даёт метаданные.
+            guard track.available, ref.count > 3, ref.hasPrefix("ym:") || ref.hasPrefix("sc:") || ref.hasPrefix("yt:"),
+                  seen.insert(ref).inserted, !files.hasAudio(ref) else { continue }
+            pending.append(track)
+            if let raw = track.coverURL, let url = URL(string: raw),
+               let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https", url.host != nil {
+                covers.insert(DownloadStore.coverName(raw))
+            }
+            if !hasLyrics(ref) { missingLyrics += 1 }
+        }
+        let absent = covers.filter { !StoredAudio.readable(directory.appendingPathComponent($0)) }.count
+        let batch = DownloadPlan.Batch(pending, quality: quality, free: DownloadPlan.freeBytes(at: files.directory))
+        return Self(source: source, quality: quality, batch: batch, missingCovers: absent, missingLyrics: missingLyrics)
+    }
+
+    /// После показа оценки набор может только уменьшиться. Новые строки требуют нового предпросмотра.
+    func confirmed(source: Source, quality: String, files: DownloadStore.TravelFiles) -> [Track]? {
+        guard source == self.source, quality == self.quality, batch.fits else { return nil }
+        let pending = batch.tracks.filter { !files.queued.contains($0.ref) && !files.hasAudio($0.ref) }
+        guard DownloadPlan.Batch(pending, quality: quality, free: DownloadPlan.freeBytes(at: files.directory)).fits else {
+            return nil
+        }
+        return pending
+    }
+}
