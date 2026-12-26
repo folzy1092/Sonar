@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import dataclass
 
 from . import subs, sync
@@ -73,6 +73,36 @@ def access(con: sqlite3.Connection, user_id: str, playlist_id: str, *, now: int 
             " ORDER BY coalesce(json_extract(value_json, '$.position'), 0),"
             " coalesce(json_extract(value_json, '$.added_at'), 0), key", (user_id, playlist_id)))
         return Access(sync.current_rev(con), ordered, limit)
+
+
+def _restore_exchanges(rejected: dict[str, str], before: dict[str, str], counts: Counter, limit: int) -> None:
+    """Вернуть отклонённые замкнутые обмены. Каждый список отдаёт и получает ровно одну запись."""
+    outgoing = {}
+    for key in reversed(rejected):
+        if key in before and counts[rejected[key]] <= limit:
+            outgoing.setdefault(before[key], []).append(key)
+
+    # Для переноса A → B ищем среди ещё отклонённых путь B → … → A.
+    # Сначала короткие обмены. Пачка ограничена sync.PUSH_MAX, обход без рекурсии.
+    for first in reversed(tuple(rejected)):
+        if first not in rejected or first not in before:
+            continue
+        source, target = before[first], rejected[first]
+        if counts[target] > limit:
+            continue
+        queue = deque([target])
+        via = {target: first}
+        while queue and source not in via:
+            for key in outgoing.get(queue.popleft(), ()):
+                if key in rejected and rejected[key] not in via:
+                    via[rejected[key]] = key
+                    queue.append(rejected[key])
+        if source in via:
+            while source != target:
+                key = via[source]
+                del rejected[key]
+                source = before[key]
+            del rejected[first]
 
 
 def partition(con: sqlite3.Connection, user_id: str, ops: list[sync.Op]) -> tuple[list[sync.Op], list[dict]]:
@@ -148,6 +178,7 @@ def partition(con: sqlite3.Connection, user_id: str, ops: list[sync.Op]) -> tupl
                         break
         else:
             break
+    _restore_exchanges(rejected, before, counts, limit)
     errors = [{"op_id": oid, "code": "playlist_capacity", "playlist_id": rejected[key],
                "key": key, "limit": limit} for oid, key in pending.items() if key in rejected]
     return [o for o in ops if pending.get(o.op_id) not in rejected], errors

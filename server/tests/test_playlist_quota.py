@@ -329,3 +329,26 @@ def test_t07_undo_ten_deletions_in_same_free_batch(library, tmp_path, monkeypatc
     restored = playlist_quota.access(library, "u", "p")
     assert restored.ordered_ids == original.ordered_ids
     assert restored.playable_ids == original.playable_ids and restored.remaining == 0
+
+
+@pytest.mark.parametrize("length", [2, 3])
+@pytest.mark.parametrize("extra_index", [0, 1, -1])
+def test_full_lists_keep_cycle_when_another_transfer_exceeds_limit(
+        library, tmp_path, monkeypatch, length, extra_index):
+    ids = ("a", "b", "c")[:length]
+    for pid in ids:
+        seed(library, 500, pid)
+    seed(library, 1, "other")
+    client = device(library, tmp_path, "pc")
+    monkeypatch.setattr(playlist_quota, "ENABLED", True)
+    ops = [item(f"{pid}-1", 1, ids[(i + 1) % length]) for i, pid in enumerate(ids)]
+    moves = [op["op_id"] for op in ops]
+    ops.insert(length if extra_index == -1 else extra_index, item("other-1", 0, "a"))
+    result = push(client, *ops)
+    assert result["applied"] == moves
+    assert [e["key"] for e in result["rejected"]] == ["other-1"]
+    assert push(client, *ops) == result
+    assert playlist_quota.access(library, "u", "other").ordered_ids == ("other-1",)
+    for i, pid in enumerate(ids):
+        assert playlist_quota.access(library, "u", pid).ordered_ids == (
+            f"{ids[i - 1]}-1", *(f"{pid}-{j}" for j in range(2, 501)))
