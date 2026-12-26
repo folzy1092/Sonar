@@ -213,37 +213,52 @@ final class BlendSetStore {
 
     /// Проверка не разрешает автообмен. Подтверждение и отмена относятся к тому же
     /// месту черновика, изменения исходного плейлиста и очереди здесь нет.
-    func changeOffline(_ token: Session, undo: Bool) {
+    func changeOffline(_ token: Session, undo: Bool, current: @escaping @MainActor () -> [Track]) {
         guard isCurrent(token), let result, !checking, undo == (replacement != nil),
               let choice = undo ? replacement : report?.choice, !draft.pins.contains(choice.slot) else { return }
         clearCheck()
         let next = undo ? nil : choice
         let list = applying(next, to: tracks)
         let slots = result.rows.compactMap(\.slot)
+        if !undo, !SetOffline.sourceMatches(slots: slots, original: tracks, current: current()) {
+            checkFailure = .changed
+            return
+        }
+        replacing = true
         let finish: @MainActor (BlendSetStore, TimedSet?) -> Void = { store, timed in
-            store.replacing = false
-            if let next {
-                let files = store.localFiles
-                guard files.lazy.compactMap({ $0.stamp(next.track.ref) }).first == next.stamp,
-                      slots.allSatisfy({ i in list[i].available && files.contains { $0.hasAudio(list[i].ref) } }),
-                      !store.tracks[next.slot].available || !files.contains(where: { $0.hasAudio(store.tracks[next.slot].ref) })
-                else {
-                    store.checkFailure = .changed
+            let files = store.localFiles, original = store.tracks, excluded = store.originalRefs
+            store.checkTask = Task { [weak store] in
+                guard !Task.isCancelled else { return }
+                let worker = Task.detached(priority: .userInitiated) {
+                    next?.fits(slots, tracks: original, excluding: excluded, files: files) ?? true
+                }
+                let matches = await withTaskCancellationHandler {
+                    await worker.value
+                } onCancel: {
+                    worker.cancel()
+                }
+                guard !Task.isCancelled, let store, store.isCurrent(token) else { return }
+                store.checkTask = nil
+                store.replacing = false
+                if let next {
+                    guard matches, next.isCurrent(in: store.localFiles),
+                          SetOffline.sourceMatches(slots: slots, original: original, current: current()) else {
+                        store.checkFailure = .changed
+                        return
+                    }
+                }
+                let candidates = store.input(list, replacement: next)
+                guard store.draft.replace(choice.slot, input: candidates, timed: timed) else {
+                    store.checkFailure = .tooLong
                     return
                 }
+                store.replacement = next
+                store.checkOffline(token)
             }
-            let candidates = store.input(list, replacement: next)
-            guard store.draft.replace(choice.slot, input: candidates, timed: timed) else {
-                store.checkFailure = .tooLong
-                return
-            }
-            store.replacement = next
-            store.checkOffline(token)
         }
         if length == .all {
             finish(self, nil)
         } else {
-            replacing = true
             // Ровно видимые позиции. Ручная кривая уже учтена в их порядке.
             measure(token, list: list, replacement: next, order: slots, energy: nil, baseline: nil, finish: finish)
         }
@@ -279,11 +294,11 @@ final class BlendSetStore {
     func issue(_ token: Session, current: [Track], shuffle: Bool) -> Issue? {
         guard isCurrent(token), let result else { return .order }
         let list = applying(replacement, to: current)
-        for row in result.rows {
-            guard let slot = row.slot, current.indices.contains(slot), tracks.indices.contains(slot),
-                  row.ref == list[slot].ref, current[slot].ref == tracks[slot].ref,
-                  current[slot].title == tracks[slot].title, current[slot].artist == tracks[slot].artist,
-                  current[slot].durationMs == tracks[slot].durationMs else { return .order }
+        let slots = result.rows.compactMap(\.slot)
+        guard slots.count == result.rows.count, SetOffline.sourceMatches(slots: slots, original: tracks, current: current),
+              zip(result.rows, slots).allSatisfy({ $0.ref == list[$1].ref }) else { return .order }
+        if let replacement, slots.contains(replacement.slot), report?.missing.contains(replacement.slot) == true {
+            return .unavailable
         }
         if !draft.pins.isEmpty && shuffle { return .shuffle }
         if draft.pins.isEmpty && !OfflineMode.shared.isOn { return nil }
@@ -300,6 +315,14 @@ final class BlendSetStore {
               issue(token, current: current, shuffle: engine.shuffle) == nil, let result else { return false }
         guard !SonarDeep.locked(SonarDeep.mine()) else {
             DeepAccess.shared.refuse(SonarDeep.deepReason)
+            return false
+        }
+        // Даже при включённой сети локальная замена должна остаться тем же файлом.
+        // Не делать запросы к диску при каждой перерисовке кнопки запуска.
+        if let replacement, result.rows.contains(where: { $0.slot == replacement.slot }),
+           !replacement.isCurrent(in: localFiles) {
+            checkFailure = .changed
+            report = nil
             return false
         }
         let source = applying(replacement, to: current)

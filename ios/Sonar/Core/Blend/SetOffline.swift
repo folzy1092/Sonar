@@ -8,6 +8,53 @@ struct SetOffline: Sendable {
         let track: Track
         let stamp: AudioFileStamp
         let analysis: BlendAnalysis?
+
+        /// Воспроизведение сначала ищет файл загрузки и только потом кэш волны.
+        /// Проверяем и замену файла, и изменившуюся длительность карточки.
+        func isCurrent(in files: [DownloadStore.FileSnapshot]) -> Bool {
+            guard let candidate = SetOffline.candidate(track.ref, in: files) else { return false }
+            return candidate.stamp == stamp && candidate.track.durationMs == track.durationMs
+        }
+
+        /// Повторное чтение файлов на фоне. После предложения диск или каталог могли измениться.
+        func fits(_ slots: [Int], tracks: [Track], excluding: Set<String>,
+                  files: [DownloadStore.FileSnapshot]) -> Bool {
+            guard tracks.indices.contains(slot), slots.contains(slot), isCurrent(in: files) else { return false }
+            for ref in excluding {
+                guard !Task.isCancelled else { return false }
+                if let file = files.lazy.compactMap({ $0.stamp(ref) }).first, file.id == stamp.id { return false }
+            }
+            for i in slots {
+                guard !Task.isCancelled, tracks.indices.contains(i) else { return false }
+                let original = tracks[i]
+                let present = original.available && files.contains { $0.hasAudio(original.ref) }
+                if present == (i == slot) { return false }
+            }
+            return true
+        }
+    }
+
+    private static func candidate(_ ref: String, in files: [DownloadStore.FileSnapshot])
+        -> (track: Track, stamp: AudioFileStamp)? {
+        // У одной записи могут быть две локальные копии. Карточка из кэша
+        // дополняет старую загрузку без длительности, приоритет файла тот же, что у плеера.
+        var first: AudioFileStamp?
+        for source in files {
+            guard let stamp = source.stamp(ref), let track = source.entries[ref]?.track else { continue }
+            if first == nil { first = stamp }
+            guard track.ref == ref, track.available, track.durationMs > 0 else { continue }
+            return (track, first ?? stamp)
+        }
+        return nil
+    }
+
+    static func sourceMatches(slots: [Int], original: [Track], current: [Track]) -> Bool {
+        slots.allSatisfy { i in
+            guard original.indices.contains(i), current.indices.contains(i) else { return false }
+            let a = original[i], b = current[i]
+            return a.ref == b.ref && a.durationMs == b.durationMs && a.title == b.title &&
+                a.artist == b.artist && a.available == b.available
+        }
     }
 
     let total: Int
@@ -48,14 +95,16 @@ struct SetOffline: Sendable {
         // Порядок файлов в словаре непостоянный. Ближайшая карта выигрывает,
         // при отсутствии карт оставляем первый подходящий файл.
         var pool = [(distance: Int, track: Track, stamp: AudioFileStamp)]()
-        var seen = excluding
+        var seen = excluding.union(tracks.map(\.ref))
+        for ref in seen {
+            guard !Task.isCancelled else { return nil }
+            if let stamp = files.lazy.compactMap({ $0.stamp(ref) }).first { used.insert(stamp.id) }
+        }
         for source in files {
-            for (ref, entry) in source.entries {
+            for ref in source.entries.keys {
                 guard !Task.isCancelled else { return nil }
-                let track = entry.track
-                guard !seen.contains(ref), track.ref == ref, track.available, track.durationMs > 0,
-                      let stamp = source.stamp(ref) else { continue }
-                seen.insert(ref)
+                guard seen.insert(ref).inserted, let (track, stamp) = candidate(ref, in: files),
+                      !used.contains(stamp.id) else { continue }
                 pool.append((abs(track.durationMs - duration), track, stamp))
             }
         }

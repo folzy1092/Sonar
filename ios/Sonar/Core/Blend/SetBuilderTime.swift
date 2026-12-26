@@ -121,8 +121,12 @@ enum SetBuilderTime {
         let requested = order?.filter { pool[$0] != nil }
         let slots = requested ?? SetSlots.order(input, slots: pool.keys.sorted(), pins: [], curve: curve, rebuild: false)
         func duration(_ slots: [Int]) -> TimedSet? {
-            measure(input: input, pool: pool, slots: slots, unknown: unknown, target: target, settings: settings,
-                    crossfadeMs: crossfadeMs)
+            // Замена и отмена передают только уже занятые места. Оставшиеся записи
+            // нужны для прогноза превышения, но добавлять их в черновик нельзя.
+            let shown = Set(slots)
+            let hidden = pool.keys.filter { !shown.contains($0) }.sorted()
+            return measure(input: input, pool: pool, slots: slots + hidden, allowed: slots.count, unknown: unknown,
+                           target: target, settings: settings, crossfadeMs: crossfadeMs)
         }
         func basis(_ count: Int) -> TimedSet.Baseline {
             .init(count: count, curve: curve, length: length, settings: settings, crossfadeMs: crossfadeMs,
@@ -151,7 +155,7 @@ enum SetBuilderTime {
         return result
     }
 
-    private static func measure(input: [SetInput], pool: [Int: SetTimeTrack], slots: [Int], unknown: Int,
+    private static func measure(input: [SetInput], pool: [Int: SetTimeTrack], slots: [Int], allowed: Int, unknown: Int,
                                 target: Double, settings: BlendSettings, crossfadeMs: Double) -> TimedSet? {
         let ranked = SetSlots.rank(input, slots: slots)
         var rows = [SetRow]()
@@ -159,7 +163,7 @@ enum SetBuilderTime {
         var cursor = 0.0, total = 0.0, dry = 0.0, overlap = 0.0, skipped = 0.0
         var nextMs: Double?
         var fallbacks = 0
-        for row in ranked.rows {
+        for (index, row) in ranked.rows.enumerated() {
             guard !Task.isCancelled else { return nil }
             guard let slot = row.slot, let track = pool[slot] else { continue }
             let own = track.durationMs / track.rate
@@ -176,6 +180,7 @@ enum SetBuilderTime {
                 nextMs = min(nextMs ?? .infinity, total + delta)
                 continue
             }
+            guard index < allowed else { continue }
             nextMs = nil
             let jump: Bool
             if let a = previous?.analysis, let b = track.analysis {

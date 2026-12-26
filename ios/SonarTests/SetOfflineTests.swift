@@ -86,6 +86,101 @@ final class SetOfflineTests: XCTestCase {
         XCTAssertEqual(pick(), "sc:8")
     }
 
+    func testCandidateUsesActualPlayerFileWhenDownloadAndWaveDescribeOneRef() throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let missing = track("sc:0"), usable = track("sc:1")
+        for name in ["download", "wave"] {
+            try Data(repeating: 3, count: 16).write(to: dir.appendingPathComponent(name))
+        }
+        var banned = usable
+        banned.available = false
+        for incomplete in [track(usable.ref, 0), banned] {
+            let files = [snapshot(dir, [(incomplete, "download")]), snapshot(dir, [(usable, "wave")])]
+            let choice = try XCTUnwrap(SetOffline.check([0], tracks: [missing], excluding: [missing.ref],
+                                                         suggest: true, files: files, maps: dir)?.choice)
+            XCTAssertEqual(choice.track, usable)
+            XCTAssertEqual(choice.stamp, files[0].stamp(usable.ref))
+            XCTAssertNotEqual(choice.stamp, files[1].stamp(usable.ref))
+        }
+    }
+
+    func testReplacementRejectsPhysicalAliasOfAnyOriginalEvenBeyondBuilderLimit() throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let missing = track("sc:1"), stored = track("sc:2"), hidden = track("sc:101")
+        let otherName = track("ym:3"), hiddenName = track("ym:4"), valid = track("ym:5", 190_000)
+        for name in ["one", "two", "valid"] {
+            try Data(repeating: 1, count: 16).write(to: dir.appendingPathComponent(name))
+        }
+        try FileManager.default.linkItem(at: dir.appendingPathComponent("one"), to: dir.appendingPathComponent("alias"))
+        let files = [snapshot(dir, [(stored, "one"), (hidden, "two")]),
+                     snapshot(dir, [(otherName, "alias"), (hiddenName, "two"), (valid, "valid")])]
+        let report = try XCTUnwrap(SetOffline.check([0, 1], tracks: [missing, stored],
+                                                     excluding: [missing.ref, stored.ref, hidden.ref],
+                                                     suggest: true, files: files, maps: dir))
+        XCTAssertEqual(report.choice?.track.ref, valid.ref)
+    }
+
+    func testFixedReplacementKeepsVisiblePlacesAndCalculatesNextFromHiddenRows() throws {
+        func item(_ ref: String) -> SetTimeTrack {
+            var a = BlendFixtures.track(ref, bpm: 120, nBars: 90, tailMs: 0)
+            a.version = 2
+            a.bars.kicks = Array(repeating: 0x1111, count: 90)
+            a.phrases = [.init(bar: 0, kind: .intro), .init(bar: 16, kind: .body), .init(bar: 32, kind: .build),
+                         .init(bar: 48, kind: .drop), .init(bar: 64, kind: .body), .init(bar: 80, kind: .outro)]
+            return .init(ref: ref, durationMs: 180_000, analysis: a, rate: 1)
+        }
+        var items = (0..<16).map { item("sc:\($0)") }
+        let shown = [0, 3, 1, 9, 7, 6, 2]
+        func fixed() throws -> TimedSet {
+            try XCTUnwrap(SetBuilderTime.build(items, curve: .wave, length: .twenty, settings: .defaults,
+                                               crossfadeMs: 6_000, order: shown, preserveOccurrences: true))
+        }
+        for ref in ["ym:18", "sc:9"] {
+            items[9] = item(ref)
+            let timed = try fixed()
+            XCTAssertEqual(timed.result.rows.compactMap(\.slot), shown)
+            XCTAssertEqual(timed.durationMs, 1_140_000)
+            XCTAssertEqual(timed.nextMs, 1_300_000)
+        }
+        items = items.map { SetTimeTrack(ref: $0.ref, durationMs: 165_000, rate: 1) }
+        items[9].durationMs = 60_000
+        items[15].durationMs = 220_000
+        let shorter = try fixed()
+        XCTAssertEqual(shorter.result.rows.compactMap(\.slot), shown)
+        XCTAssertEqual(shorter.nextMs, 1_228_000)
+    }
+
+    func testReplacementRejectsChangedSourceNewAliasAndDeletedFile() throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let a = track("sc:1"), b = track("sc:2"), c = track("sc:3")
+        let list = [a, b]
+        let file = dir.appendingPathComponent("candidate")
+        let original = dir.appendingPathComponent("original")
+        try Data(repeating: 3, count: 16).write(to: file)
+        try Data(repeating: 2, count: 16).write(to: original)
+        let excluded: Set<String> = [a.ref, b.ref, "sc:101"]
+        let files = [snapshot(dir, [(b, "original"), (c, "candidate")])]
+        let choice = try XCTUnwrap(SetOffline.check([0, 1], tracks: list, excluding: excluded,
+                                                     suggest: true, files: files, maps: dir)?.choice)
+        XCTAssertTrue(choice.fits([0, 1], tracks: list, excluding: excluded, files: files))
+        XCTAssertTrue(SetOffline.sourceMatches(slots: [0, 1], original: list, current: list))
+        XCTAssertFalse(SetOffline.sourceMatches(slots: [0, 1], original: list, current: [b, a]))
+        XCTAssertFalse(SetOffline.sourceMatches(slots: [0, 1], original: list, current: [a]))
+        XCTAssertFalse(SetOffline.sourceMatches(slots: [0, 1], original: list, current: [track(a.ref, 10), b]))
+        XCTAssertFalse(choice.fits([0, 1], tracks: list, excluding: excluded,
+                                   files: files + [snapshot(dir, [(track("sc:101"), "candidate")])]))
+        XCTAssertFalse(choice.fits([0, 1], tracks: list, excluding: excluded,
+                                   files: files + [snapshot(dir, [(a, "original")])]))
+        XCTAssertFalse(choice.isCurrent(in: [snapshot(dir, [(track(c.ref, 60_000), "candidate")])]))
+        try Data(repeating: 5, count: 16).write(to: file, options: .atomic)
+        XCTAssertFalse(choice.isCurrent(in: files))
+        try FileManager.default.removeItem(at: file)
+        XCTAssertFalse(choice.isCurrent(in: files))
+    }
+
     func testReplacementRecalculatesExactOrderAndKeepsDraftOnOverflowOrPin() throws {
         var draft = SetDraft()
         func items(_ ref: String) -> [SetInput] {

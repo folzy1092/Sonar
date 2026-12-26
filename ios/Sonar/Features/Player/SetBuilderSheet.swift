@@ -172,7 +172,7 @@ struct SetBuilderSheet: View {
                             Text(t("Сначала открепи этот трек."))
                         } else if let choice = report.choice {
                             Text(t("Вместо него: {title}", ["title": label(choice.track)]))
-                            secondary(t("Заменить")) { store.changeOffline(session, undo: false) }
+                            secondary(t("Заменить")) { store.changeOffline(session, undo: false, current: currentTracks) }
                         } else {
                             Text(t("На устройстве нет подходящей замены."))
                         }
@@ -186,7 +186,7 @@ struct SetBuilderSheet: View {
                 if store.draft.pins.contains(replacement.slot) {
                     Text(t("Сначала открепи этот трек."))
                 } else {
-                    secondary(t("Отменить")) { store.changeOffline(session, undo: true) }
+                    secondary(t("Отменить")) { store.changeOffline(session, undo: true, current: currentTracks) }
                         .disabled(store.checking)
                 }
             }
