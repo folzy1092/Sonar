@@ -4,6 +4,9 @@ import SwiftUI
 /// анализа, порядок с темпом и тональностью у каждой строки, «гладкий / есть скачки» и действия. Логика —
 /// `BlendSetStore` + `SetBuilder` (общий фикстур-тест с ПК).
 struct SetBuilderSheet: View {
+    let session: BlendSetStore.Session
+    let currentTracks: @MainActor () -> [Track]
+    @State private var saveFailed = false
     @Environment(PlaybackEngine.self) private var engine
     @Environment(Router.self) private var router
     @Environment(ChromeState.self) private var chrome
@@ -15,6 +18,14 @@ struct SetBuilderSheet: View {
     private var inlineActions: Bool { typeSize.isAccessibilitySize || heightClass == .compact }
 
     var body: some View {
+        Group {
+            if store.isCurrent(session) { editor }
+            else { Color.clear.task { dismiss() } }
+        }
+        .onDisappear { store.close(session) }
+    }
+
+    private var editor: some View {
         VStack(alignment: .leading, spacing: Sp.s3) {
             ScrollView {
                 VStack(alignment: .leading, spacing: Sp.s3) {
@@ -23,14 +34,14 @@ struct SetBuilderSheet: View {
                         .foregroundStyle(Theme.text)
                         .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     choices(t("Кривая энергии"), SetCurve.allCases, store.curve, title: { t($0.title) }) {
-                        store.curve = $0
+                        if store.curve != $0 { store.select(session, curve: $0) }
                     }
                     choices(t("Длина сета"), SetLength.allCases, store.length, title: { length in
                         length == .all ? t("Весь список") : t("{m} мин", ["m": "\(length.rawValue)"])
-                    }) { store.length = $0 }
+                    }) { if store.length != $0 { store.select(session, length: $0) } }
                     content
                     if inlineActions { actions }
-                    if let result = store.result, !result.rows.isEmpty { order(result) }
+                    if let result = store.draft.visible, !result.rows.isEmpty { order(result) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, Sp.s2)
@@ -43,7 +54,6 @@ struct SetBuilderSheet: View {
         .padding(.bottom, Sp.s5)
         .animation(Motion.spring, value: store.analyzing)
         .animation(Motion.spring, value: store.curve)
-        .onDisappear { store.close() }
     }
 
     private func choices<Option: Hashable>(_ label: String, _ options: [Option], _ selected: Option,
@@ -80,6 +90,12 @@ struct SetBuilderSheet: View {
     }
 
     @ViewBuilder private var content: some View {
+        if store.draft.pinsDoNotFit {
+            Text(t("Закреплённые места не помещаются. Оставили прежний порядок."))
+                .sonarFont(.small)
+                .foregroundStyle(Theme.text)
+                .fixedSize(horizontal: false, vertical: true)
+        }
         if store.cut > 0 {
             Text(t("В сет берутся первые {max} треков, ещё {count} не вошли",
                    ["max": "\(SetBuilder.maxTracks)", "count": "\(store.cut)"]))
@@ -109,12 +125,35 @@ struct SetBuilderSheet: View {
                  ?? t("Нет доступных треков с известной длительностью."))
                 .sonarFont(.small)
                 .foregroundStyle(Theme.textSecondary)
-        } else if let result = store.result {
+        } else if store.result != nil {
             if let timed = store.timed { estimate(timed) }
-            Text(summary(result))
-                .sonarFont(.small)
-                .foregroundStyle(result.jumps > 0 ? Theme.text : Theme.textSecondary)
-                .contentTransition(.opacity)
+        }
+        if let visible = store.draft.visible, !visible.rows.isEmpty {
+            rebuild(visible)
+        }
+    }
+
+    private func rebuild(_ result: SetResult) -> some View {
+        let layout = typeSize >= .xxLarge
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Sp.s2)) : AnyLayout(HStackLayout(spacing: Sp.s2))
+        return layout {
+            VStack(alignment: .leading, spacing: Sp.s1) {
+                Text(summary(result))
+                    .sonarFont(.small)
+                    .foregroundStyle(result.jumps > 0 ? Theme.text : Theme.textSecondary)
+                if !store.draft.pins.isEmpty {
+                    Text(t("Закреплено {n}", ["n": "\(store.draft.pins.count)"]))
+                        .sonarFont(.meta)
+                        .foregroundStyle(Theme.textSecondary)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if result.analyzed >= 2 {
+                secondary(t("Пересобрать")) { store.select(session, rebuild: true) }
+                    .disabled(!store.draft.canRebuild)
+                    .opacity(store.draft.canRebuild ? 1 : 0.5)
+            }
         }
     }
 
@@ -127,7 +166,6 @@ struct SetBuilderSheet: View {
                     .coverPrefetch(tracks, from: i)
             }
         }
-        .id(store.curve)
         .transition(.opacity)
     }
 
@@ -180,8 +218,7 @@ struct SetBuilderSheet: View {
     }
 
     private func row(_ i: Int, _ track: Track, _ row: SetRow) -> some View {
-        let stacked = typeSize >= .xxLarge
-        return HStack(spacing: Sp.s3) {
+        return HStack(spacing: Sp.s2) {
             Text("\(i + 1)")
                 .sonarFont(.meta, mono: true)
                 .foregroundStyle(Theme.textTertiary)
@@ -193,15 +230,30 @@ struct SetBuilderSheet: View {
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(track.artist).sonarFont(.meta).foregroundStyle(Theme.textSecondary)
-                    .lineLimit(typeSize.isAccessibilitySize ? nil : (stacked ? 2 : 1))
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : (typeSize >= .xxLarge ? 2 : 1))
                     .fixedSize(horizontal: false, vertical: true)
-                if stacked { tags(row) }
+                HStack(spacing: Sp.s1) { tags(row) }
+                    .padding(.top, 2)
             }
-            Spacer(minLength: Sp.s2)
-            if !stacked { tags(row) }
+            Spacer(minLength: 0)
             if row.jump {
                 Circle().fill(Theme.danger).frame(width: 6, height: 6)
                     .accessibilityLabel(t("Скачок по темпу или тональности"))
+            }
+            if let slot = row.slot {
+                let pinned = store.draft.pins.contains(slot)
+                let params = ["title": track.title, "n": "\(i + 1)"]
+                Button { store.toggle(slot, in: session) } label: {
+                    SonarIcon(.pin, filled: pinned, size: 21)
+                        .foregroundStyle(pinned ? Theme.accent : Theme.textSecondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableStyle(scale: 0.92))
+                .disabled(store.calculating)
+                .accessibilityLabel(pinned ? t("Открепить «{title}» с места {n}", params)
+                                    : t("Закрепить «{title}» на месте {n}", params))
+                .accessibilityAddTraits(pinned ? .isSelected : [])
             }
         }
         .padding(.vertical, Sp.s1)
@@ -229,11 +281,25 @@ struct SetBuilderSheet: View {
         let blendOff = RemoteFlags.shared.isOff(RemoteFlags.blend)
         let blendLocked = SonarDeep.locked(SonarDeep.mine())
         let hasResult = store.result?.rows.isEmpty == false
-        let ready = hasResult && !blendOff && !blendLocked
+        let issue = hasResult ? store.issue(session, current: currentTracks(), shuffle: engine.shuffle) : nil
+        let ready = hasResult && !engine.playbackBlocked && !blendOff && !blendLocked && issue == nil
+        let canCopy = hasResult && issue != .order
         let layout = typeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(spacing: Sp.s2)) : AnyLayout(HStackLayout(spacing: Sp.s2))
         return VStack(spacing: Sp.s2) {
-            if blendOff {
+            if let issue {
+                Group {
+                    switch issue {
+                    case .order: Text(t("Порядок плейлиста изменился. Собери сет заново."))
+                    case .shuffle: Text(t("Чтобы сохранить места, выключи перемешивание."))
+                    case .unavailable: Text(t("Не все треки доступны. Собери сет заново."))
+                    }
+                }
+                .sonarFont(.small)
+                .foregroundStyle(Theme.text)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            } else if blendOff {
                 Text(t("Сведение временно отключено. Ваша настройка сохранится."))
                     .sonarFont(.meta)
                     .foregroundStyle(Theme.textSecondary)
@@ -243,9 +309,7 @@ struct SetBuilderSheet: View {
                 HintCard(icon: .lock, text: SonarDeep.deepReason)
             }
             Button {
-                guard !RemoteFlags.shared.isOff(RemoteFlags.blend), !SonarDeep.locked(SonarDeep.mine()) else { return }
-                store.play(engine)
-                dismiss()
+                if store.play(engine, session: session, current: currentTracks()) { dismiss() }
             } label: {
                 Text(t("Играть со сведением"))
                     .sonarFont(.body, weight: .semibold)
@@ -260,18 +324,28 @@ struct SetBuilderSheet: View {
             .buttonStyle(PressableStyle(scale: 0.96))
             .disabled(!ready)
             .opacity(ready ? 1 : 0.4)
+            if saveFailed {
+                Text(t("Не удалось сохранить выбор. Попробуй ещё раз."))
+                    .sonarFont(.small)
+                    .foregroundStyle(Theme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             layout {
                 secondary(t("Отмена")) { dismiss() }
                 secondary(t("В мои плейлисты")) {
-                    if let set = store.take() {
-                        SaveToMine.save(name: set.name, tracks: set.tracks, router: router) { id in
+                    guard let set = store.copy(session, current: currentTracks()) else { return }
+                    let saved = SaveToMine.save(name: set.name, tracks: set.tracks, preserveOccurrences: true, router: router,
+                                                stillCurrent: { store.isCurrent(session) }) { id in
+                        if session.current {
                             router.push(.sonarPlaylist(id: id), on: chrome.tab, chrome: chrome)
                         }
                     }
+                    guard saved != nil else { saveFailed = true; return }
+                    store.close(session)
                     dismiss()
                 }
-                .disabled(!hasResult)
-                .opacity(hasResult ? 1 : 0.4)
+                .disabled(!canCopy)
+                .opacity(canCopy ? 1 : 0.4)
             }
         }
     }

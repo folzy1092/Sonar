@@ -48,7 +48,7 @@ struct PlaylistScreen: View {
     @State private var leaveTarget: (id: String, me: String)?
     @State private var showConvert = false
     @State private var showExport = false
-    @State private var showSet = false
+    @State private var setSession: BlendSetStore.Session?
     /// «Найти дубли» — лист для своего плейлиста.
     @State private var showDupes = false
     /// «Удалить скачанное» — подтверждение с числом треков и местом.
@@ -368,8 +368,8 @@ struct PlaylistScreen: View {
                     .presentationBackground(Theme.background)
             }
         }
-        .sheet(isPresented: $showSet) {
-            SetBuilderSheet()
+        .sheet(item: $setSession) { session in
+            SetBuilderSheet(session: session) { tracks }
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(30)
@@ -1029,9 +1029,10 @@ struct PlaylistScreen: View {
             if list.count >= 2 {
                 // сет-билдер (docs/PACK_2.md §1): порядок по темпу, тональности и энергии. «Свести в сет» отсюда убран
                 // (владелец 2026-12-07, как ПК `PlaylistMenu.svelte`) — быстрый сет остался в листе сведения плеера
+                let owner = ListeningSession.current
                 rows.append(.init(icon: .crossfade, title: t("Собрать сет"), subtitle: t("Кривая энергии")) {
-                    BlendSetStore.shared.start(list, name: title)
-                    showSet = true
+                    if case .service = source, remoteScope?.isCurrent() != true { return }
+                    setSession = BlendSetStore.shared.start(list, name: title, owner: owner, service: remoteScope)
                 })
             }
         }

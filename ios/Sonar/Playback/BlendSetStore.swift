@@ -10,107 +10,109 @@ import Observation
 final class BlendSetStore {
     static let shared = BlendSetStore()
 
+    /// Два одинаковых списка в разных открытиях шторки не делят ответы и действия.
+    struct Session: Identifiable, Equatable {
+        let id = UUID()
+        let owner: ListeningSession
+        let service: RemoteLibraryScope?
+
+        @MainActor var current: Bool {
+            owner == .current && service?.isCurrent() != false
+        }
+    }
+
+    private(set) var session: Session?
     private(set) var name = ""
     private(set) var tracks: [Track] = []
-    var curve: SetCurve = .wave {
-        didSet { if curve != oldValue { updateTiming() } }
-    }
-    var length: SetLength = .all {
-        didSet { if length != oldValue { updateTiming() } }
-    }
-    private(set) var timed: TimedSet?
-    @ObservationIgnored private var timingTask: Task<Void, Never>?
+    private(set) var draft = SetDraft()
+    private(set) var total = 0
     private(set) var done = 0
-    /// Сколько треков не вошло в сет (больше `SetBuilder.maxTracks`).
     private(set) var cut = 0
-    /// Анализы по ref; значение nil — не вышло.
+    @ObservationIgnored private var timingTask: Task<Void, Never>?
+    /// Общий анализ для всех вхождений. Внутренний nil означает неудачную попытку.
     private var found: [String: BlendAnalysis?] = [:]
-    /// Порядок под текущую кривую: шторка читает `result` несколько раз за кадр — считаем один раз.
-    @ObservationIgnored private var cached: (curve: SetCurve, result: SetResult)?
-    @ObservationIgnored private var seq = 0
-
     private var hub: BlendAnalysisHub { .shared }
 
-    /// Трек сета по ref — для загрузки файла анализа (`BlendAnalysisHub.trackOf`).
-    func track(_ ref: String) -> Track? { tracks.first { $0.ref == ref } }
+    func isCurrent(_ token: Session) -> Bool { session == token && token.current }
 
-    var total: Int { tracks.count }
-    var analyzing: Bool { !tracks.isEmpty && done < total }
-    var calculating: Bool { length != .all && !tracks.isEmpty && !analyzing && timed == nil }
-
-    var result: SetResult? {
-        guard !tracks.isEmpty, !analyzing else { return nil }
-        if length != .all { return timed?.result }
-        if let cached, cached.curve == curve { return cached.result }
-        let input = tracks.map { tr -> SetInput in
-            guard let a = found[tr.ref] ?? nil else { return SetInput(ref: tr.ref, bpm: nil, key: nil, loudness: nil) }
-            return SetInput(ref: tr.ref, bpm: a.bpm, key: a.key, loudness: a.loudness)
-        }
-        let built = SetBuilder.build(input, curve: curve)
-        cached = (curve, built)
-        return built
+    /// Трек сета по ref для загрузки файла анализа.
+    func track(_ ref: String) -> Track? {
+        guard session?.current == true else { return nil }
+        return tracks.first { $0.ref == ref }
     }
 
-    /// Строка сета с треком.
+    var analyzing: Bool { !tracks.isEmpty && done < total }
+    var curve: SetCurve { draft.curve }
+    var length: SetLength { draft.length }
+    var calculating: Bool { draft.calculating }
+    var result: SetResult? { draft.result }
+    var timed: TimedSet? { draft.timed }
+
     struct Item: Identifiable {
+        let id: Int
         let track: Track
         let row: SetRow
-        var id: String { track.ref }
     }
 
-    /// Строки сета с треками, в порядке сета.
     func rows(_ result: SetResult) -> [Item] {
-        let byRef = Dictionary(tracks.map { ($0.ref, $0) }, uniquingKeysWith: { a, _ in a })
-        return result.rows.compactMap { row in byRef[row.ref].map { Item(track: $0, row: row) } }
+        result.rows.compactMap { row in
+            guard let slot = row.slot, tracks.indices.contains(slot), tracks[slot].ref == row.ref else { return nil }
+            return Item(id: slot, track: tracks[slot], row: row)
+        }
     }
 
-    func start(_ list: [Track], name: String) {
-        var seen = Set<String>()
-        let all = list.filter { seen.insert($0.ref).inserted }
-        guard !all.isEmpty else { return }
-        close()
-        // анализ качает каждый трек — сет не больше `maxTracks` (Любимые на 2000 — часы трафика)
-        let unique = Array(all.prefix(SetBuilder.maxTracks))
-        cut = all.count - unique.count
-        seq += 1
-        let mine = seq
+    func start(_ list: [Track], name: String, owner: ListeningSession, service: RemoteLibraryScope?) -> Session? {
+        let token = Session(owner: owner, service: service)
+        guard !list.isEmpty, token.current else { return nil }
+        if let session { close(session) }
+        session = token
         self.name = name
-        tracks = unique
-        done = 0
-        found = [:]
-        for tr in unique {
-            let ref = tr.ref
+        tracks = Array(list.prefix(SetBuilder.maxTracks))
+        cut = list.count - tracks.count
+        // Лимит сборщика в строках. Файл анализируется один раз даже при повторах.
+        var seen = Set<String>()
+        let refs = tracks.map(\.ref).filter { seen.insert($0).inserted }
+        total = refs.count
+        for ref in refs {
             hub.requestLow(ref) { [weak self] a in
-                guard let self, mine == self.seq else { return }
+                guard let self, self.isCurrent(token), self.found[ref] == nil else { return }
                 self.found[ref] = .some(a)
-                self.cached = nil
                 self.done += 1
-                if self.done == self.total { self.updateTiming() }
+                if self.done == self.total { self.select(token) }
             }
         }
+        return token
+    }
+
+    func toggle(_ slot: Int, in token: Session) {
+        guard isCurrent(token) else { return }
+        draft.toggle(slot)
     }
 
     /// Снимок настроек и уже известных строк берём на главном потоке. Планировщик пар
     /// не запрашивает сеть и не меняет настройки, очередь или активный переход.
-    private func updateTiming() {
+    func select(_ token: Session, curve: SetCurve? = nil, length: SetLength? = nil, rebuild: Bool = false) {
+        guard isCurrent(token), !rebuild || draft.canRebuild else { return }
         timingTask?.cancel()
         timingTask = nil
-        timed = nil
-        guard length != .all, !tracks.isEmpty, !analyzing else { return }
+        let candidates = analyzing ? nil : tracks.map { track in
+            let a = found[track.ref] ?? nil
+            return SetInput(ref: track.ref, bpm: a?.bpm, key: a?.key, loudness: a?.loudness)
+        }
+        let shape = curve ?? self.curve, target = length ?? self.length
+        guard let forecast = draft.select(candidates, curve: shape, length: target, rebuild: rebuild) else { return }
         let engine = PlaybackEngine.shared
         let settings = engine.settings()
         let configured = Double(PlayerPrefs.crossfade(SettingsStore.shared))
         let crossfadeMs = 1000 * (configured > 0 ? configured : BlendPrefs.crossfadeDefaultSec)
-        let input = tracks.compactMap { track -> (SetTimeTrack, (lyrics: Lyrics, offset: Double)?)? in
-            guard track.available else { return nil }
+        let input = tracks.map { track -> (SetTimeTrack, (lyrics: Lyrics, offset: Double)?) in
             let map = found[track.ref] ?? nil
             let sound = engine.sound(track.ref)
-            let source = settings.timing == .cutLimit || map == nil ? nil : LyricsStore.shared.loadedVocals(track.ref)
+            let source = settings.timing == .cutLimit || map == nil || !track.available ? nil : LyricsStore.shared.loadedVocals(track.ref)
             let item = SetTimeTrack(ref: track.ref, durationMs: Double(track.durationMs), analysis: map,
-                                    rate: sound.rate, linked: sound.linked)
+                                    rate: sound.rate, linked: sound.linked, available: track.available)
             return (item, source)
         }
-        let mine = seq, picked = length, shape = curve
         timingTask = Task { [weak self] in
             guard !Task.isCancelled else { return }
             let worker = Task.detached(priority: .userInitiated) { () -> TimedSet? in
@@ -122,55 +124,81 @@ final class BlendSetStore {
                     }
                     items.append(item)
                 }
-                return SetBuilderTime.build(items, curve: shape, length: picked, settings: settings, crossfadeMs: crossfadeMs)
+                return SetBuilderTime.build(items, curve: forecast.curve, length: forecast.length, settings: settings,
+                                            crossfadeMs: crossfadeMs, order: forecast.order, preserveOccurrences: true)
             }
             let result = await withTaskCancellationHandler {
                 await worker.value
             } onCancel: {
                 worker.cancel()
             }
-            guard !Task.isCancelled, let self, self.seq == mine, self.length == picked, self.curve == shape else { return }
-            self.timed = result
+            guard !Task.isCancelled, let self, self.isCurrent(token), let result else { return }
+            self.draft.accept(result, for: forecast)
         }
     }
 
-    func close() {
-        seq += 1
+    func close(_ token: Session) {
+        guard session == token else { return }
+        session = nil
         timingTask?.cancel()
         timingTask = nil
-        timed = nil
+        draft = SetDraft()
         // Общие с плеером запросы доработают даже после закрытия сета.
         if !tracks.isEmpty { hub.cancel(tracks.map(\.ref)) }
         tracks = []
-        length = .all
+        name = ""
         found = [:]
-        cached = nil
+        cut = 0
+        total = 0
         done = 0
     }
 
     var title: String { t("Сет · {name}", ["name": name]) }
 
-    /// Очередь в порядке сета со Сведением (Sonar Deep — как кнопка у плеера; выключить можно там же).
-    func play(_ engine: PlaybackEngine) {
-        // отключено дистанционно (`RemoteFlags`): настройку не пишем и сет не запускаем
-        guard !RemoteFlags.shared.isOff(RemoteFlags.blend), let result else { return }
-        // сет — сведение, Sonar Deep: без подписки (и в тесте Free) настройку не пишем, причина — тостом
-        guard !SonarDeep.locked(SonarDeep.mine()) else { return DeepAccess.shared.refuse(SonarDeep.deepReason) }
-        let list = rows(result).map(\.track)
-        guard !list.isEmpty else { return }
-        let context = title
-        SettingsStore.shared.set("audio.blend", .bool(true))
-        close()
-        engine.play(list, at: 0, context: context)
+    enum Issue {
+        case order, shuffle, unavailable
     }
 
-    /// Готовый сет для ⊕ «В мои плейлисты» (COMMUNITY Э10): название и треки по порядку; сборщик закрывается.
-    func take() -> (name: String, tracks: [Track])? {
-        guard let result else { return nil }
-        let list = rows(result).map(\.track)
+    /// Повторная проверка после фильтра офлайна или редактирования исходного списка.
+    func issue(_ token: Session, current: [Track], shuffle: Bool) -> Issue? {
+        guard isCurrent(token), let result else { return .order }
+        for row in result.rows {
+            guard let slot = row.slot, current.indices.contains(slot), tracks.indices.contains(slot),
+                  row.ref == current[slot].ref, row.ref == tracks[slot].ref,
+                  current[slot].title == tracks[slot].title, current[slot].artist == tracks[slot].artist,
+                  current[slot].durationMs == tracks[slot].durationMs else { return .order }
+        }
+        if draft.pins.isEmpty { return nil }
+        if shuffle { return .shuffle }
+        for row in result.rows {
+            guard let slot = row.slot, current[slot].available,
+                  OfflineMode.shared.filter.isAvailable(row.ref) else { return .unavailable }
+        }
+        return nil
+    }
+
+    /// Очередь в порядке сета со Сведением (Sonar Deep — как кнопка у плеера).
+    func play(_ engine: PlaybackEngine, session token: Session, current: [Track]) -> Bool {
+        guard !engine.playbackBlocked, !RemoteFlags.shared.isOff(RemoteFlags.blend),
+              issue(token, current: current, shuffle: engine.shuffle) == nil, let result else { return false }
+        guard !SonarDeep.locked(SonarDeep.mine()) else {
+            DeepAccess.shared.refuse(SonarDeep.deepReason)
+            return false
+        }
+        let list = result.rows.compactMap { $0.slot.map { current[$0] } }
+        guard !list.isEmpty else { return false }
+        let context = title
+        SettingsStore.shared.set("audio.blend", .bool(true))
+        close(token)
+        engine.play(list, at: 0, context: context)
+        return true
+    }
+
+    /// Отказ в сохранении оставляет черновик. Перемешивание влияет только на запуск.
+    func copy(_ token: Session, current: [Track]) -> (name: String, tracks: [Track])? {
+        guard issue(token, current: current, shuffle: false) != .order, let result else { return nil }
+        let list = result.rows.compactMap { $0.slot.map { current[$0] } }
         guard !list.isEmpty else { return nil }
-        let name = title
-        close()
-        return (name, list)
+        return (title, list)
     }
 }
