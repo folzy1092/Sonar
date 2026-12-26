@@ -73,7 +73,7 @@ fn rescan_store(db: &Mutex<Store>, index: &Index, cover_dir: Option<&Path>) -> R
     if changed {
       s.apply_local_scan(&r.upserts, &r.removed)?;
     }
-    s.local_files()?
+    s.local_index()?
   };
   index.replace(&all);
   if let Some(d) = cover_dir {
@@ -114,7 +114,7 @@ fn folders_moved(app: &AppHandle) -> bool {
 
 /// При запуске: индекс из базы сразу (играть можно до скана), потом скан и слежка в фоне.
 pub fn init(app: &AppHandle) {
-  let files = app.state::<Db>().0.lock().unwrap_or_else(|e| e.into_inner()).local_files();
+  let files = app.state::<Db>().0.lock().unwrap_or_else(|e| e.into_inner()).local_index();
   match files {
     Ok(files) => app.state::<Arc<Core>>().local.replace(&files),
     Err(e) => log::warn!("[local] индекс из базы: {e}"),
@@ -255,4 +255,32 @@ mod tests {
     let _ = std::fs::remove_dir_all(music);
     let _ = std::fs::remove_dir_all(covers);
   }
+}
+
+#[tauri::command]
+pub fn local_choices(db:State<'_,Db>)->Result<Vec<crate::store::local_files::LocalChoice>,String>{
+  db.0.lock().unwrap_or_else(|e|e.into_inner()).local_choices().map_err(|e|e.to_string())
+}
+
+/// Путь от окна не принимаем. Пока проверяются байты, медиатека остаётся доступной.
+#[tauri::command]
+pub async fn local_choose(app:AppHandle,old:String,target:String)->Result<(),String>{
+  tauri::async_runtime::spawn_blocking(move || {
+    let _turn=SCAN.lock().unwrap_or_else(|e|e.into_inner());
+    let db=app.state::<Db>();
+    let changed=||"Файл изменился. Обнови список файлов.".to_owned();
+    let file=db.0.lock().unwrap_or_else(|e|e.into_inner()).local_file(&target)
+      .map_err(|_|changed())?.ok_or_else(changed)?;
+    if file.fingerprint.is_none() || super::scan::fingerprint(Path::new(&file.path),file.mtime,file.size)!=file.fingerprint {
+      return Err(changed())
+    }
+    let all={
+      let store=db.0.lock().unwrap_or_else(|e|e.into_inner());
+      store.local_choose(&old,&file).map_err(|_|changed())?;
+      store.local_index().map_err(|_|changed())?
+    };
+    app.state::<Arc<Core>>().local.replace(&all);
+    let _=app.emit(CHANGED_EVENT,Summary::default());
+    Ok(())
+  }).await.map_err(|e|e.to_string())?
 }

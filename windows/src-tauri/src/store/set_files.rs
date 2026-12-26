@@ -204,7 +204,7 @@ mod tests {
     LocalFile {
       ref_: local::local_ref(path), path: path.to_string_lossy().into_owned(),
       mtime: 0, size: std::fs::metadata(path).unwrap().len() as i64, duration_ms: 500,
-      title: "Тест".into(), artist: "Локально".into(), album: None, cover_path: None,
+      title: "Тест".into(), artist: "Локально".into(), album: None, cover_path: None, fingerprint: None,
     }
   }
 

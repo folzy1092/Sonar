@@ -1,5 +1,8 @@
 // Немецкий словарь (import): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Выбери файл для этой записи': 'Datei für diesen Titel auswählen',
+  'Связь с файлом восстановлена': 'Datei erneut verknüpft',
+  'Файл изменился. Обнови список файлов.': 'Die Datei wurde geändert. Aktualisiere die Dateiliste.',
   'На другие устройства': 'Auf andere Geräte',
   'Сохранится для других устройств': 'Für andere Geräte gespeichert',
   'История импорта': 'Importverlauf',

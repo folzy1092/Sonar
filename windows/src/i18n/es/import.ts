@@ -1,5 +1,8 @@
 // Испанский словарь (import): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Выбери файл для этой записи': 'Elige un archivo para esta canción',
+  'Связь с файлом восстановлена': 'Archivo vinculado de nuevo',
+  'Файл изменился. Обнови список файлов.': 'El archivo cambió. Actualiza la lista de archivos.',
   'На другие устройства': 'A otros dispositivos',
   'Сохранится для других устройств': 'Se guardará para otros dispositivos',
   'История импорта': 'Historial de importaciones',

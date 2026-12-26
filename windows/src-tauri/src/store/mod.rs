@@ -19,7 +19,7 @@ mod hub;
 pub(crate) mod import;
 pub(crate) mod import_draft;
 pub(crate) mod import_history;
-mod local_files;
+pub(crate) mod local_files;
 pub mod offline;
 mod recap;
 mod search;
@@ -246,6 +246,12 @@ CREATE INDEX import_batch_owner ON import_batches(owner, playlist_id, rev);
 CREATE TABLE import_entries (
   batch_id TEXT NOT NULL REFERENCES import_batches(id) ON DELETE CASCADE,
   item_id TEXT NOT NULL, ref TEXT NOT NULL, PRIMARY KEY(batch_id,item_id)
+);
+"#, r#"
+ALTER TABLE local_files ADD COLUMN fingerprint TEXT;
+CREATE INDEX local_fingerprint ON local_files(fingerprint);
+CREATE TABLE local_relinks (
+  old_ref TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, selected TEXT
 );
 "#];
 

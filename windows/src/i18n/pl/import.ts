@@ -1,5 +1,8 @@
 // Польский словарь (import): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Выбери файл для этой записи': 'Wybierz plik dla tego utworu',
+  'Связь с файлом восстановлена': 'Ponownie połączono z plikiem',
+  'Файл изменился. Обнови список файлов.': 'Plik się zmienił. Odśwież listę plików.',
   'На другие устройства': 'Na inne urządzenia',
   'Сохранится для других устройств': 'Zostanie zachowane dla innych urządzeń',
   'История импорта': 'Historia importu',

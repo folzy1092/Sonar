@@ -529,6 +529,8 @@ pub fn run() {
       commands::set_tray_mode,
       local::commands::local_pick_folder,
       local::commands::local_rescan,
+      local::commands::local_choices,
+      local::commands::local_choose,
       local::commands::local_tracks,
       local::commands::local_search,
       dupes::commands::find_duplicates,

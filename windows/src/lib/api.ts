@@ -834,6 +834,8 @@ export const api = {
   /** Локальные файлы (local/commands.rs): выбрать папку (null — отмена), пересканировать папки
    *  `storage.music_folders`, все найденные треки и поиск по ним. */
   localPickFolder: (title: string) => call<string | null>('local_pick_folder', { title }),
+  localChoices: () => call<LocalChoice[]>('local_choices'),
+  localChoose: (old: string,target: string) => call<void>('local_choose',{old,target}),
   localRescan: () => call<LocalSummary>('local_rescan'),
   localTracks: () => call<Track[]>('local_tracks'),
   localSearch: (query: string, limit?: number) => call<Track[]>('local_search', { query, limit }),
@@ -881,6 +883,7 @@ export interface MixSignals {
 }
 
 /** Итог скана папок с музыкой: сколько файлов в индексе и что изменилось. */
+export interface LocalChoice { old: string; title: string; candidates: [string,string][] }
 export interface LocalSummary {
   total: number
   added: number

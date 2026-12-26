@@ -9,7 +9,7 @@
   import { pulse } from '../../lib/pulse'
   import { rise } from '../../lib/motion'
   import { settings } from '../../lib/settings.svelte'
-  import { api, errorText, onLocalFilesChanged, type LocalSummary } from '../../lib/api'
+  import { api, errorText, onLocalFilesChanged, type LocalChoice, type LocalSummary } from '../../lib/api'
   import { addFolder, removeFolder } from '../../lib/local'
   import { t, tn } from '../../lib/i18n.svelte'
   import { toast } from '../../lib/toast.svelte'
@@ -22,13 +22,34 @@
   let summary = $state<LocalSummary | null>(null)
   let count = $state<number | null>(null)
   let busy = $state(false)
+  let choices = $state.raw<LocalChoice[]>([])
+  let loadId = 0
+  async function relink(old: string, target: string) {
+    if (busy) return
+    busy = true
+    try {
+      await api.localChoose(old,target)
+      toast.show(t('Связь с файлом восстановлена'))
+    } catch {
+      toast.show(t('Файл изменился. Обнови список файлов.'))
+    } finally {
+      busy = false
+      await loadCount()
+    }
+  }
   /** Подскок строки итога, когда скан что-то нашёл (use:pulse). */
   let fresh = $state(false)
 
   async function loadCount() {
+    const id = ++loadId
     try {
-      count = (await api.localTracks()).length
+      const [rows, links] = await Promise.all([api.localTracks(), api.localChoices()])
+      if (id !== loadId) return
+      count = rows.length
+      choices = links ?? []
     } catch {
+      if (id !== loadId) return
+      choices = []
       count = null
     }
   }
@@ -115,6 +136,17 @@
       <span class="path">{t('Добавить папку')}</span>
     </button>
   </div>
+  {#each choices as choice (choice.old)}
+    <div class="folders" role="group" aria-label={choice.title}>
+      <p>{t('Выбери файл для этой записи')} · <strong>{choice.title}</strong></p>
+      {#each choice.candidates as [target,path] (target)}
+        <button class="folder add" disabled={busy} onclick={() => relink(choice.old,target)}>
+          <Icon name="link" size={16} />
+          <span class="candidate">{path}</span>
+        </button>
+      {/each}
+    </div>
+  {/each}
   {#if folders.length && count !== null}
     <p class="summary" use:pulse={fresh}>
       <button class="link" onclick={openLocal}>{count} {tn(count, ['трек', 'трека', 'треков'])}</button>
@@ -176,6 +208,12 @@
     user-select: text;
     font-size: calc(13px * var(--fs, 1));
     color: var(--text);
+  }
+  .candidate {
+    overflow-wrap: anywhere;
+    min-width: 0;
+    color: var(--text);
+    font-size: calc(13px * var(--fs, 1));
   }
   .add .path {
     direction: ltr;

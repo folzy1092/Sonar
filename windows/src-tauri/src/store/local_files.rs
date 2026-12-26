@@ -22,6 +22,8 @@ pub struct LocalFile {
   pub duration_ms: i64,
   /// Обложка в кэше обложек: `<кэш>/covers/local-<sha1>.<ext>`.
   pub cover_path: Option<String>,
+  #[serde(default,skip_serializing)]
+  pub fingerprint: Option<String>,
 }
 
 impl LocalFile {
@@ -36,6 +38,7 @@ impl LocalFile {
       album: r.get(6)?,
       duration_ms: r.get(7)?,
       cover_path: r.get(8)?,
+      fingerprint: r.get(9)?,
     })
   }
 
@@ -64,7 +67,7 @@ impl LocalFile {
   }
 }
 
-const COLS: &str = "ref, path, mtime, size, title, artist, album, duration_ms, cover_path";
+const COLS: &str = "ref, path, mtime, size, title, artist, album, duration_ms, cover_path, fingerprint";
 
 impl Store {
   /// Все найденные файлы: по исполнителю, потом по названию.
@@ -82,29 +85,40 @@ impl Store {
     let tx = self.db.transaction()?;
     {
       let mut up = tx.prepare(&format!(
-        "INSERT INTO local_files ({COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+        "INSERT INTO local_files ({COLS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
          ON CONFLICT(ref) DO UPDATE SET path = ?2, mtime = ?3, size = ?4, title = ?5, artist = ?6, album = ?7,
-           duration_ms = ?8, cover_path = ?9"
+           duration_ms = ?8, cover_path = ?9, fingerprint = ?10"
       ))?;
       for f in upserts {
-        up.execute(params![f.ref_, f.path, f.mtime, f.size, f.title, f.artist, f.album, f.duration_ms, f.cover_path])?;
+        up.execute(params![f.ref_, f.path, f.mtime, f.size, f.title, f.artist, f.album, f.duration_ms, f.cover_path, f.fingerprint])?;
+        tx.execute("DELETE FROM local_relinks WHERE old_ref=?1",[&f.ref_])?;
       }
       let mut del = tx.prepare("DELETE FROM local_files WHERE ref = ?1")?;
       for r in removed {
+        tx.execute("INSERT OR REPLACE INTO local_relinks(old_ref,fingerprint,selected)
+          SELECT ref,fingerprint,NULL FROM local_files WHERE ref=?1 AND fingerprint IS NOT NULL",[r])?;
         del.execute([r])?;
       }
     }
-    tx.commit()?;
     let tracks: Vec<Track> = upserts.iter().map(|f| f.to_track(true)).collect();
-    self.upsert_tracks(&tracks)
+    Self::upsert_tracks_on(&tx,&tracks)?;
+    tx.commit()?;
+    Ok(())
   }
 
   /// Путь файла по ref, если он есть в индексе.
   pub fn local_file(&self, r: &str) -> Result<Option<LocalFile>> {
-    Ok(self
-      .db
-      .query_row(&format!("SELECT {COLS} FROM local_files WHERE ref = ?1"), [r], LocalFile::from_row)
-      .optional()?)
+    let direct=self.db.query_row(&format!("SELECT {COLS} FROM local_files WHERE ref=?1"),[r],LocalFile::from_row).optional()?;
+    if direct.is_some() {return Ok(direct)}
+    let mut candidates=self.db.prepare(&format!("SELECT {COLS} FROM local_files WHERE fingerprint=(
+        SELECT fingerprint FROM local_relinks WHERE old_ref=?1)
+        AND ref=COALESCE((SELECT selected FROM local_relinks WHERE old_ref=?1),ref) LIMIT 2"))?;
+    let mut rows=candidates.query([r])?;
+    let Some(row)=rows.next()? else {return Ok(None)};
+    let mut candidate=LocalFile::from_row(row)?;
+    if rows.next()?.is_some(){return Ok(None)}
+    candidate.ref_=r.to_owned();
+    Ok(Some(candidate))
   }
 
   /// Поиск по названию, исполнителю и альбому (без учёта регистра, для кириллицы тоже).
@@ -142,6 +156,7 @@ mod tests {
       artist: artist.into(),
       album: Some("Альбом".into()),
       duration_ms: 1000,
+      fingerprint: None,
       cover_path: Some(format!("/c/local-{}.jpg", "a".repeat(40))),
     }
   }
@@ -185,5 +200,146 @@ mod tests {
     assert_eq!(t.album.unwrap().title, "Альбом");
     assert_eq!(t.cover_url, Some(crate::local::cover_url(&format!("local-{}.jpg", "a".repeat(40)))));
     assert!(t.artists.is_empty() && t.url.is_none());
+  }
+}
+
+/// Отпечатки и пути не входят в синхронизацию. Одна новая запись может вернуть
+/// доступ нескольким старым ссылкам, при этом в каталоге остаётся одна строка.
+#[derive(Serialize)]
+pub struct LocalChoice {
+  old: String,
+  title: String,
+  candidates: Vec<(String,String)>,
+}
+
+impl Store {
+  pub(crate) fn local_index(&self)->Result<Vec<LocalFile>> {
+    use std::collections::HashMap;
+    let mut all=self.local_files()?;
+    let mut candidates:HashMap<String,Vec<usize>>=HashMap::new();
+    for (i,f) in all.iter().enumerate() {
+      if let Some(key)=&f.fingerprint { candidates.entry(key.clone()).or_default().push(i); }
+    }
+    let mut stmt=self.db.prepare("SELECT old_ref,fingerprint,selected FROM local_relinks")?;
+    let mut rows=stmt.query([])?;
+    while let Some(row)=rows.next()? {
+      let Some(ids)=candidates.get(&row.get::<_,String>(1)?) else { continue };
+      let selected=row.get::<_,Option<String>>(2)?;
+      let idx=match selected {
+        Some(key)=>ids.iter().find(|&&i|all[i].ref_==key).copied(),
+        None if ids.len()==1=>Some(ids[0]),
+        _=>None,
+      };
+      if let Some(i)=idx {
+        let mut linked=all[i].clone();
+        linked.ref_=row.get(0)?;
+        all.push(linked);
+      }
+    }
+    Ok(all)
+  }
+
+  pub(crate) fn local_choices(&self)->Result<Vec<LocalChoice>> {
+    let mut result:Vec<LocalChoice>=Vec::new();
+    let mut q=self.db.prepare("SELECT a.old_ref,COALESCE(t.title,''),f.ref,f.path
+       FROM local_relinks a JOIN local_files f ON f.fingerprint=a.fingerprint
+       LEFT JOIN tracks t ON t.ref=a.old_ref
+       WHERE (a.selected IS NOT NULL AND NOT EXISTS(
+          SELECT 1 FROM local_files p WHERE p.ref=a.selected AND p.fingerprint=a.fingerprint))
+       OR (a.selected IS NULL AND EXISTS(
+          SELECT 1 FROM local_files p WHERE p.fingerprint=a.fingerprint AND p.ref<>f.ref))
+       ORDER BY a.old_ref,f.path")?;
+    let mut rows=q.query([])?;
+    while let Some(row)=rows.next()? {
+      let old:String=row.get(0)?;
+      if result.last().is_none_or(|last|last.old!=old) {
+        result.push(LocalChoice {old,title:row.get(1)?,candidates:Vec::new()});
+      }
+      if let Some(group)=result.last_mut() {group.candidates.push((row.get(2)?,row.get(3)?))}
+    }
+    Ok(result)
+  }
+
+  pub(crate) fn local_choose(&self,old:&str,target:&LocalFile)->Result<()> {
+    let n=self.db.execute("UPDATE local_relinks SET selected=?1 WHERE old_ref=?2 AND fingerprint=?3
+      AND EXISTS(SELECT 1 FROM local_files WHERE ref=?1 AND fingerprint=?3 AND path=?4)",
+        params![target.ref_,old,target.fingerprint,target.path])?;
+    anyhow::ensure!(n==1,"local_changed");
+    Ok(())
+  }
+}
+
+#[cfg(test)]
+mod relocation_tests {
+  use super::*;
+  use crate::local::fixtures::{tag_wav,temp_dir,write_wav};
+  use crate::local::{Index,scan,local_ref};
+
+  #[test]
+  fn relocation_preserves_occurrence_and_defers_ambiguous_copies() {
+    let dir=temp_dir("relocation");
+    let old=dir.join("source.wav");
+    let one=dir.join("first.wav");
+    let two=dir.join("second.wav");
+    write_wav(&old,300);
+    tag_wav(&old,"Title","Name",None,None);
+    let key=local_ref(&old);
+    let original=std::fs::read(&old).unwrap();
+    let path=dir.join("catalog.sqlite");
+    let mut s=Store::open(&path).unwrap();
+    let index=Index::default();
+    let rescan=|s:&mut Store| {
+      let result=scan(std::slice::from_ref(&dir),&s.local_files().unwrap(),None);
+      s.apply_local_scan(&result.upserts,&result.removed).unwrap();
+      index.replace(&s.local_index().unwrap());
+    };
+    rescan(&mut s);
+    s.set_like(&key,true).unwrap();
+    let tracks=s.tracks(std::slice::from_ref(&key)).unwrap();
+    let playlist=s.import_tracks("a","a",None,"Local",&tracks).unwrap();
+    std::fs::rename(&old,&one).unwrap();
+    rescan(&mut s);
+    assert_eq!(index.get(&key),Some(one.clone()));
+    assert!(s.playlist(&playlist).unwrap().unwrap().tracks.unwrap()[0].track.available);
+    std::fs::copy(&one,&two).unwrap();
+    rescan(&mut s);
+    assert!(index.get(&key).is_none());
+    assert!(s.local_file(&key).unwrap().is_none());
+    let choices=s.local_choices().unwrap();
+    assert_eq!(choices.len(),1);
+    assert_eq!(choices[0].candidates.len(),2);
+    let chosen=s.local_file(&local_ref(&two)).unwrap().unwrap();
+    s.local_choose(&key,&chosen).unwrap();
+    drop(s);
+    let mut s=Store::open(&path).unwrap();
+    rescan(&mut s);
+    assert_eq!(index.get(&key),Some(two.clone()));
+    assert!(s.local_choices().unwrap().is_empty());
+    assert_eq!(std::fs::read(&one).unwrap(),original);
+    assert_eq!(std::fs::read(&two).unwrap(),original);
+    assert_eq!(s.playlist(&playlist).unwrap().unwrap().tracks.unwrap()[0].track.ref_,key);
+    drop(s);
+    std::fs::remove_dir_all(dir).unwrap();
+  }
+
+  #[test]
+  fn equal_tags_and_size_are_not_a_match() {
+    let dir=temp_dir("not-same");
+    let old=dir.join("old.wav");
+    let next=dir.join("new.wav");
+    write_wav(&old,400);
+    tag_wav(&old,"Song","Artist",None,None);
+    let first=scan(std::slice::from_ref(&dir),&[],None);
+    let mut bytes=std::fs::read(&old).unwrap();
+    bytes[70]^=1;
+    std::fs::write(&next,bytes).unwrap();
+    std::fs::remove_file(&old).unwrap();
+    let again=scan(std::slice::from_ref(&dir),&first.upserts,None);
+    assert_eq!(first.upserts[0].size,again.upserts[0].size);
+    assert_eq!(first.upserts[0].title,again.upserts[0].title);
+    assert_ne!(first.upserts[0].fingerprint,again.upserts[0].fingerprint);
+    assert_eq!(again.summary.missing,1);
+    assert!(again.removed.is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
   }
 }

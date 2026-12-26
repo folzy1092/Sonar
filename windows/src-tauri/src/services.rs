@@ -1442,7 +1442,7 @@ mod tests {
       artist: String::new(),
       album: None,
       duration_ms: 0,
-      cover_path: None,
+      cover_path: None, fingerprint: None,
     };
     core.local.replace(&[f]);
     match core.resolve(&r, false).await.unwrap() {
