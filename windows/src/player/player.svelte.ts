@@ -545,6 +545,7 @@ class Player {
 
   /** Полная остановка: при подмене модуля в dev (HMR), иначе старый <audio> играет «вторым потоком». */
   destroy() {
+    this.stopLyricLoop()
     ++this.loadToken
     this.forgetPendingLoad()
     this.endFade()
@@ -1036,6 +1037,7 @@ class Player {
     if (this.installedBuildBlocked === blocked) return
     this.installedBuildBlocked = blocked
     if (!blocked || !this.audio) return
+    this.stopLyricLoop()
     this.loadToken++
     this.loading = false
     this.loadProgress = null
@@ -1107,11 +1109,60 @@ class Player {
     }
   }
 
+  /** Повтор фрагмента текста принадлежит конкретному вхождению и деку, не очереди. */
+  lyricLoop = $state.raw<{
+    startMs: number; endMs: number; entry: number; ref: string; deck: HTMLAudioElement
+  } | null>(null)
+
+  get canLoopLyrics() {
+    return !!this.speedDeck && !this.loading && !this.transitioning && !isRoomContext(this.context)
+      && !this.installedBuildBlocked && this.mediaPlayingHook?.() == null && this.durationMs > 0
+  }
+
+  startLyricLoop(startMs: number, endMs: number) {
+    const deck = this.speedDeck
+    const ref = this.current?.ref
+    if (!deck || !ref || !this.canLoopLyrics || !Number.isFinite(startMs) || !Number.isFinite(endMs)
+        || startMs < 0 || endMs - startMs < 100 || endMs > this.durationMs) return false
+    this.lyricLoop = { startMs, endMs, entry: this.entryIds[this.order[this.pos]], ref, deck }
+    this.seek(startMs)
+    if (!this.playing) void this.play()
+    return true
+  }
+
+  stopLyricLoop() {
+    this.lyricLoop = null
+  }
+
+  /** Смотрим на дек, а не на прогноз часов. В фоне вместо кадров остаётся timeupdate.
+   *  Финальный ended иногда приходит после pause, поэтому возвращаем воспроизведение. */
+  private repeatLyrics() {
+    const loop = this.lyricLoop
+    if (!loop) return false
+    const a = loop.deck
+    if (a !== this.speedDeck || this.entryIds[this.order[this.pos]] !== loop.entry
+        || this.current?.ref !== loop.ref || this.mediaPlayingHook?.() != null
+        || loop.endMs > this.durationMs || (a.ended && a.currentTime * 1000 + 50 < loop.endMs)
+        || isRoomContext(this.context)) {
+      this.stopLyricLoop()
+      return false
+    }
+    const ended = a.ended
+    if (!ended && (a.paused || a.seeking || a.currentTime * 1000 < loop.endMs)) return false
+    // Не сохраняем очередь и не создаём новое прослушивание на каждом обороте.
+    a.currentTime = loop.startMs / 1000
+    this.lastTick = loop.startMs
+    this.place(loop.startMs)
+    if (ended) void this.play(false)
+    return true
+  }
+
   seek(ms: number, user = true) {
     if ((user && this.routeRoomCommand('seek', ms)) || !this.audio) return
     this.touch(user)
     const max = this.durationMs || this.current?.duration_ms || 0
     const t = Math.max(0, Math.min(ms, max))
+    if (this.lyricLoop && (t < this.lyricLoop.startMs || t >= this.lyricLoop.endMs)) this.stopLyricLoop()
     if (this.pendingLoad) this.pendingLoad.startMs = t
     this.blend.cancel()
     this.endFade()
@@ -1301,6 +1352,7 @@ class Player {
   /** `crossfade` — зовёт кроссфейд: старый дек ещё затухает, громкость нового выставит сам переход.
    *  `fallbackSkips` — сколько треков подряд уже пропущено из-за «нужен резервный сервис». */
   private async load(autoplay: boolean, startMs = 0, crossfade = false, fallbackSkips = 0, prepared?: { ref: string; stream: StreamUrl }) {
+    this.stopLyricLoop()
     if (this.installedBuildBlocked) return
     if (!crossfade) {
       this.blend.abort()
@@ -1511,7 +1563,7 @@ class Player {
     if (this.playing && delta > 0 && delta < 2000) this.listenedMs += delta
     this.lastTick = ms
     this.positionMs = ms
-    this.maybeCrossfade(a, ms)
+    if (!this.repeatLyrics()) this.maybeCrossfade(a, ms)
   }
 
   /** Дек под новый трек: ручки сведения в покое (фильтр, эхо, сдвиг тона от оборванного перехода не
@@ -1536,7 +1588,7 @@ class Player {
   /** Конец трека близко — кроссфейд (`audio.crossfade`, с) или бесшовная стыковка (`audio.gapless`).
    *  За 6 с до перехода поток следующего трека запрашивается заранее, чтобы старт был мгновенным. */
   private maybeCrossfade(a: HTMLAudioElement, ms: number) {
-    if (this.crossing || this.loading || !this.playing || !this.ctx || this.repeatMode === 'one') return
+    if (this.lyricLoop || this.crossing || this.loading || !this.playing || !this.ctx || this.repeatMode === 'one') return
     // До метаданных нельзя планировать по длине карточки. Отрывок слушаем до ended даже без резерва.
     const dur = a.duration * 1000
     if (streamExtent(this.current?.duration_ms ?? 0, dur, this.explicitPreview) !== 'full' || dur < 20_000) return
@@ -1620,6 +1672,7 @@ class Player {
   /** Сведение довело B до «текущего» (§6.5): плеер принимает уже играющий дек без `load()` — без щелчка,
    *  без сброса позиции. Возвращает hls.js прежнего дека — его освободит контроллер вместе с деком. */
   private adoptDeck(el: HTMLAudioElement, hls: Hls | null, s: StreamUrl, track: Track, listenedMs: number, savedSound?: TrackSound | null, privacy: number | null = null): Hls | null {
+    this.stopLyricLoop()
     this.finishPlay(false)
     const oldHls = this.hls
     this.audio = el
@@ -1662,7 +1715,7 @@ class Player {
     // Очередь продвигает только настоящий конец текущего источника.
     if (!this.audio?.ended || this.mediaPlayingHook?.() != null) return
     if (this.pendingLoad && !this.pendingLoad.issued) return
-    if (this.cutShortAtEnd()) return
+    if (this.repeatLyrics() || this.cutShortAtEnd()) return
     void this.next(false)
   }
 
@@ -1726,16 +1779,18 @@ class Player {
   private syncFrames() {
     const v = this.frameMs()
     for (const fn of this.frameSubs) fn(v)
-    if (!this.raf && this.frameSubs.size && this.clock.mode === 'running') this.raf = requestAnimationFrame(this.frame)
+    if (!this.raf && (this.frameSubs.size || this.lyricLoop) && this.clock.mode === 'running') this.raf = requestAnimationFrame(this.frame)
   }
 
   private frame = (ts: number) => {
-    if (!this.frameSubs.size || this.clock.mode !== 'running') {
+    if ((!this.frameSubs.size && !this.lyricLoop) || this.clock.mode !== 'running') {
       this.raf = 0
       return
     }
-    const v = this.frameMs(ts)
-    for (const fn of this.frameSubs) fn(v)
+    if (!this.repeatLyrics()) {
+      const v = this.frameMs(ts)
+      for (const fn of this.frameSubs) fn(v)
+    }
     this.raf = requestAnimationFrame(this.frame)
   }
 
@@ -1969,6 +2024,7 @@ class Player {
   }
 
   private resetQueueAudio() {
+    this.stopLyricLoop()
     this.fixedTempo = null
     this.blend.abort()
     this.endFade()

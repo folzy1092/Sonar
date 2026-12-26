@@ -16,18 +16,15 @@ export function shouldPaint(s: FrameState): boolean {
 
 export interface ScrollState {
   synced: boolean
-  /** Сколько мс прошло с прокрутки колесом. */
-  sinceUserScroll: number
+  /** Ручное чтение до явного возврата к текущей строке. */
+  reading: boolean
   /** Строка с развёрнутой аннотацией или null. */
   noteOpen: number | null
 }
 
-/** Пауза автопрокрутки после колеса пользователя. */
-export const USER_SCROLL_PAUSE = 2500
-
 /** Подтягивать ли прокрутку к текущей строке. */
 export function shouldAutoScroll(s: ScrollState): boolean {
-  return s.synced && s.sinceUserScroll >= USER_SCROLL_PAUSE && s.noteOpen === null
+  return s.synced && !s.reading && s.noteOpen === null
 }
 
 /** Дальше стольких строк от прошлой текущей — не «следующая строка», а переход: открыли плеер на середине

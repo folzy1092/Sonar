@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { scrollsSmoothly, shouldAutoScroll, shouldPaint, SMOOTH_LINES, USER_SCROLL_PAUSE } from './follow'
+import { scrollsSmoothly, shouldAutoScroll, shouldPaint, SMOOTH_LINES } from './follow'
 
 describe('кадр синхронного текста', () => {
   it('подсветка слов идёт, даже когда курсор на аннотации Genius', () => {
@@ -8,7 +8,7 @@ describe('кадр синхронного текста', () => {
   })
 
   it('открытая аннотация держит только прокрутку', () => {
-    const base = { synced: true, sinceUserScroll: Infinity }
+    const base = { synced: true, reading: false }
     expect(shouldAutoScroll({ ...base, noteOpen: 3 })).toBe(false)
     expect(shouldAutoScroll({ ...base, noteOpen: null })).toBe(true)
   })
@@ -19,9 +19,9 @@ describe('кадр синхронного текста', () => {
     expect(shouldPaint({ synced: true, lineCount: 12, hidden: true })).toBe(false)
   })
 
-  it('после колеса автопрокрутка ждёт паузу', () => {
-    expect(shouldAutoScroll({ synced: true, sinceUserScroll: USER_SCROLL_PAUSE - 1, noteOpen: null })).toBe(false)
-    expect(shouldAutoScroll({ synced: true, sinceUserScroll: USER_SCROLL_PAUSE, noteOpen: null })).toBe(true)
+  it('при ручном чтении автопрокрутка ждёт явного возврата', () => {
+    expect(shouldAutoScroll({ synced: true, reading: true, noteOpen: null })).toBe(false)
+    expect(shouldAutoScroll({ synced: true, reading: false, noteOpen: null })).toBe(true)
   })
 
   it('открыли текст на середине трека — на строку сразу, а не плавно с самого верха', () => {
