@@ -171,6 +171,8 @@ struct RoomLiveDeps {
     var create: @MainActor (RoomSeed.Manifest) async throws -> Room
     /// (комната, ник) → позвали (`true`) или он уже в комнате.
     var invite: @MainActor (String, String) async throws -> Bool
+    var enter: @MainActor (String, String) async throws -> Room
+    var access: @MainActor (String, RoomAccess.Change?) async throws -> RoomAccess
     var after: @MainActor (Int, @escaping @MainActor () -> Void) -> RoomCancel
     var pause: @MainActor (Int) async -> Void
     /// Карточки по ref (кэш, потом сервис); нет карточки — нет ключа.
@@ -213,6 +215,15 @@ final class RoomLive {
 
     /// Что показываем: снимок сервера или наше предсказание поверх него.
     private(set) var room: Room?
+    struct Entry: Equatable {
+        let id = UUID()
+        let invite: RoomInvite
+        var needsPassword: Bool
+        var message: String?
+        var submitting = false
+    }
+    private(set) var entry: Entry?
+    private(set) var joining: RoomInvite?
     private(set) var invites: [RoomInvite] = []
     private(set) var suggestions: [RoomSuggestion] = []
     private(set) var limit = RoomLimit.standard
@@ -314,6 +325,8 @@ final class RoomLive {
 
     /// Забыть текущую комнату (вышли, закрыли, сменили аккаунт); плеер останавливаем.
     private func clear() {
+        entry = nil
+        joining = nil
         roomEpoch &+= 1
         pendingPause = nil
         localPaused = false
@@ -446,6 +459,10 @@ final class RoomLive {
         if let pauseCheck, pauseCheck != pendingPause?.check { return }
         if snapshot.id == leaving { return onLeaveState(snapshot) }
         guard snapshot.id == roomId else { return }
+        if joining != nil {
+            joining = nil
+            invites.removeAll { $0.roomId == snapshot.id }
+        }
         cancelJoinTimer()
         let base = confirmed
         // После stale сервер присылает актуальный снимок. Ту же ревизию могли уже видеть
@@ -510,6 +527,21 @@ final class RoomLive {
             return
         }
         guard errorRoom == roomId else { return }
+        if confirmed == nil, let invite = joining, ["password_required", "entry_paused"].contains(code) {
+            cancelJoinTimer()
+            roomId = nil
+            joining = nil
+            entry = Entry(invite: invite, needsPassword: code == "password_required",
+                          message: code == "entry_paused" ? RoomAccess.message(code) : nil)
+            keepSocket()
+            return
+        }
+        if joining != nil {
+            joining = nil
+            if ["closed", "not_member", "not_found"].contains(code) {
+                invites.removeAll { $0.roomId == errorRoom }
+            }
+        }
         say(Self.roomErrorText(code))
         // «stale» сопровождается свежим снимком. Не запускаем старый трек между ответами.
         if code == "stale", awaitingPause {
@@ -562,14 +594,14 @@ final class RoomLive {
         else { invites.append(invitation) }
         let text = t("{name} зовёт тебя в комнату", ["name": from])
         // Карточка остаётся в списке. Действие уведомления не должно выводить из другой комнаты.
-        guard roomId == nil, !busy else { return say(text) }
+        guard roomId == nil, !busy, entry == nil else { return say(text) }
         let account = owner, epoch = roomEpoch
         say(text, actions: [RoomToastAction(label: t("Войти")) { [weak self] in
             Task {
                 guard let self, self.usable, self.me == account, self.roomEpoch == epoch,
                       self.roomId == nil, !self.busy, self.invites.contains(invitation) else { return }
                 await self.accept(id)
-                guard self.usable, self.me == account, self.roomEpoch == epoch &+ 1, self.roomId == id,
+                guard self.usable, self.me == account, self.roomEpoch == epoch &+ 1, self.roomId == id || self.entry?.invite.roomId == id,
                       !self.screenIsOpen else { return }
                 Self.openHook?()
             }
@@ -591,7 +623,8 @@ final class RoomLive {
         let reply = try? await deps.list()
         guard usable, account == me, epoch == roomEpoch, !Task.isCancelled,
               listLoad.finish(ticket, success: reply != nil), let mine = reply else { return }
-        invites = mine.invites.filter { !dismissed.contains($0.roomId) }
+        invites = mine.invites.filter { !dismissed.contains($0.roomId) && $0.roomId != room?.id }
+        if let entry, !entry.submitting, !invites.contains(entry.invite) { self.entry = nil }
         // в моих открытых комнатах той, из которой выходим, уже нет — выход состоялся
         if let leaving, !mine.rooms.contains(where: { $0.id == leaving }) { self.leaving = nil }
         let open = mine.rooms.first { !$0.closed && $0.id != leaving }
@@ -624,7 +657,7 @@ final class RoomLive {
                 onClosed: @MainActor () -> Void = {},
                 stillCurrent: @MainActor () -> Bool = { true }) async -> Bool {
         resetIfOtherAccount()
-        guard usable, !busy, roomId == nil, !me.isEmpty else { return false }
+        guard usable, !busy, entry == nil, roomId == nil, !me.isEmpty else { return false }
         let account = me
         let epoch = roomEpoch
         let selection = deps.selection()
@@ -672,6 +705,7 @@ final class RoomLive {
     func accept(_ roomId: String) async {
         guard usable else { return }
         resetIfOtherAccount()
+        guard entry == nil || entry?.invite.roomId == roomId else { return }
         if let cur = room, !cur.closed, cur.id != roomId {
             if cur.host == me { return say(t("Сначала закрой свою комнату")) }
             leave()
@@ -679,7 +713,8 @@ final class RoomLive {
         roomEpoch &+= 1
         busy = false
         let epoch = roomEpoch
-        invites.removeAll { $0.roomId == roomId }
+        joining = invites.first { $0.roomId == roomId } ?? entry?.invite
+        entry = nil
         if leaving == roomId { leaving = nil } // передумали выходить
         cancelRollback()
         cancelJoinTimer()
@@ -696,6 +731,7 @@ final class RoomLive {
             guard epoch == roomEpoch, self.roomId == roomId else { return }
             cancelJoinTimer()
             self.roomId = nil
+            joining = nil
             say(Self.failText(error))
             keepSocket()
         }
@@ -707,8 +743,69 @@ final class RoomLive {
         guard roomId == id, confirmed == nil else { return }
         roomId = nil
         room = nil
+        joining = nil
         say(Self.roomErrorText("timeout"))
         keepSocket()
+    }
+
+    func cancelEntry(_ request: Entry) {
+        guard entry?.id == request.id, entry?.submitting == false else { return }
+        if !invites.contains(where: { $0.roomId == request.invite.roomId }) {
+            invites.append(request.invite)
+        }
+        entry = nil
+    }
+
+    func submitEntry(_ request: Entry, password: String) async {
+        resetIfOtherAccount()
+        guard usable, entry?.id == request.id, entry?.needsPassword == request.needsPassword, entry?.submitting == false, roomId == nil, !busy else { return }
+        let id = request.invite.roomId
+        guard entry?.needsPassword == true else { return await accept(id) }
+        guard RoomAccess.valid(password) else { return }
+        let epoch = roomEpoch, account = me
+        entry?.submitting = true
+        entry?.message = nil
+        defer { if entry?.id == request.id { entry?.submitting = false } }
+        func current() -> Bool {
+            !Task.isCancelled && usable && account == me && epoch == roomEpoch && entry?.id == request.id && roomId == nil
+        }
+        do {
+            let result = try await deps.enter(id, password)
+            guard current() else { return }
+            guard result.id == id, result.isMember(account), !result.closed else {
+                entry?.message = RoomAccess.message(result.closed ? "closed" : "")
+                return
+            }
+            await accept(id)
+        } catch {
+            guard current() else { return }
+            let code = (error as? APIError)?.code ?? ""
+            if ["not_member", "not_found", "closed"].contains(code) {
+                entry = nil
+                invites.removeAll { $0.roomId == id }
+                say(RoomAccess.message(code))
+                return
+            }
+            entry?.needsPassword = code != "entry_paused"
+            entry?.message = RoomAccess.message(code)
+        }
+    }
+
+    func hostAccess(_ id: String, account: String, change: RoomAccess.Change?) async throws -> RoomAccess {
+        let epoch = roomEpoch
+        func current() -> Bool {
+            !Task.isCancelled && usable && account == owner && account == me && epoch == roomEpoch &&
+                room?.id == id && room?.host == account && room?.closed == false
+        }
+        guard current() else { throw CancellationError() }
+        do {
+            let result = try await deps.access(id, change)
+            guard current() else { throw CancellationError() }
+            return result
+        } catch {
+            guard current() else { throw CancellationError() }
+            throw error
+        }
     }
 
     /// «Не сейчас»: убираем карточку (сервер отказа не знает — приглашение живёт, пока комната открыта).
