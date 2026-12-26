@@ -5,6 +5,7 @@ import com.folzy.sonar.core.blend.BlendSettings
 import com.folzy.sonar.core.blend.BlendVocalTiming
 import com.folzy.sonar.core.blend.SetBuilder
 import com.folzy.sonar.core.blend.SetCurve
+import com.folzy.sonar.core.blend.SetEnergy
 import com.folzy.sonar.core.blend.SetInput
 import com.folzy.sonar.core.blend.SetResult
 import com.folzy.sonar.core.blend.SetRow
@@ -38,6 +39,7 @@ data class BlendSetState(
     val name: String = "",
     val tracks: List<Track> = emptyList(),
     val curve: SetCurve = SetCurve.WAVE,
+    val energy: SetEnergy? = null,
     val done: Int = 0,
     /** Сколько треков не вошло в сет (больше `SetBuilder.MAX_TRACKS`). */
     val cut: Int = 0,
@@ -117,6 +119,14 @@ class BlendSetStore(
     /** Порядок под текущую кривую, посчитанный для этого состояния. */
     private var cached: Pair<BlendSetState, SetResult>? = null
 
+    /** По одному базовому прогнозу на длительность. Закрепления, скорость, текст или
+     * настройки меняют базу, перетаскивание узла ручной кривой — нет. */
+    private data class Baseline(
+        val tracks: List<TimedTrack>, val settings: BlendSettings, val crossfadeSec: Double,
+        val curve: SetCurve, val pins: Set<Int>, val order: List<Int>?,
+    )
+    private val baselines = mutableMapOf<Int, Pair<Baseline, TimedSet>>()
+
     val state: StateFlow<BlendSetState> = stateFlow.asStateFlow()
 
     /** Трек сета по ref — для загрузки файла анализа (`BlendAnalysisHub.trackOf`). */
@@ -127,7 +137,11 @@ class BlendSetStore(
         val result = resultOf(state) ?: return@synchronized
         if (result.rows.none { it.slot == slot }) return@synchronized
         val pins = if (slot in state.pins) state.pins - slot else state.pins + slot
-        val next = state.copy(pins = pins, pinsDoNotFit = false, timeFailed = false)
+        val order = if (state.energy == null) state.order else if (pins.isEmpty()) null else {
+            val visible = result.rows.map { requireNotNull(it.slot) }
+            visible + state.tracks.indices.filterNot { it in visible }
+        }
+        val next = state.copy(pins = pins, order = order, pinsDoNotFit = false, timeFailed = false)
         cached = next to result
         stateFlow.value = next
     }
@@ -141,9 +155,14 @@ class BlendSetStore(
         if (canRebuild()) select(stateFlow.value, rebuild = true)
     }
 
+    internal fun setEnergy(energy: SetEnergy) = synchronized(lock) {
+        val state = stateFlow.value
+        if (state.session != null && state.energy != energy) select(state, energy = energy)
+    }
+
     fun setCurve(curve: SetCurve) = synchronized(lock) {
         val state = stateFlow.value
-        if (state.curve != curve) select(state, curve = curve)
+        if (state.curve != curve || state.energy != null) select(state, curve = curve, energy = null)
     }
 
     internal fun setMinutes(minutes: Int) = synchronized(lock) {
@@ -154,13 +173,17 @@ class BlendSetStore(
     }
 
     private fun select(
-        state: BlendSetState, minutes: Int = state.minutes, curve: SetCurve = state.curve, rebuild: Boolean = false,
+        state: BlendSetState, minutes: Int = state.minutes, curve: SetCurve = state.curve,
+        rebuild: Boolean = false, energy: SetEnergy? = state.energy,
     ) {
         val confirmed = previous ?: state
-        val order = if (rebuild || state.pins.isNotEmpty()) {
+        val order = if (!rebuild && energy != null && state.energy != null) {
+            // Перемещение узлов не меняет состав промежутков и порядок для базового расчёта.
+            state.order
+        } else if (rebuild || state.pins.isNotEmpty()) {
             val input = confirmed.inputs()
             val before = resultOf(confirmed)?.rows.orEmpty().map { requireNotNull(it.slot) }
-            val visible = if (rebuild || curve != confirmed.curve) {
+            val visible = if (rebuild || curve != confirmed.curve || (confirmed.energy != null && energy == null)) {
                 SetSlots.order(input, before, confirmed.pins, curve, rebuild)
             } else before
             val rest = input.indices.filterNot { it in before }
@@ -168,7 +191,7 @@ class BlendSetStore(
         } else null
         previous = confirmed.takeIf { state.pins.isNotEmpty() && minutes > 0 }
         stateFlow.value = state.copy(
-            minutes = minutes, curve = curve, order = order, revision = state.revision + 1,
+            minutes = minutes, curve = curve, energy = energy, order = order, revision = state.revision + 1,
             pending = (state.timed ?: state.pending).takeIf { state.minutes == minutes },
             timed = null, timeFailed = false, pinsDoNotFit = false,
         )
@@ -202,10 +225,21 @@ class BlendSetStore(
                         vocals = a?.let { vocals(track.ref, it.durationMs) },
                     )
                 }
-                BlendSetTime.build(
+                val base = Baseline(rows, settings, crossfadeSec, snapshot.curve, snapshot.pins, snapshot.order)
+                fun build(energy: SetEnergy? = null, count: Int = 0) = BlendSetTime.build(
                     rows, snapshot.curve, snapshot.minutes, settings, crossfadeSec,
-                    order = snapshot.order, preserveOccurrences = true, checkActive = ::current,
+                    order = snapshot.order, preserveOccurrences = true, energy = energy,
+                    horizon = count, pins = snapshot.pins, checkActive = ::current,
                 )
+                val saved = synchronized(lock) { baselines[snapshot.minutes] }
+                val baseline = saved?.takeIf { it.first == base }?.second ?: build().also {
+                    synchronized(lock) {
+                        current()
+                        baselines[snapshot.minutes] = base to it
+                    }
+                }
+                current()
+                if (snapshot.energy == null) baseline else build(snapshot.energy, baseline.result.rows.size)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -243,7 +277,12 @@ class BlendSetStore(
         if (snapshot.minutes != 0) return snapshot.timed?.result?.takeIf { it.rows.isNotEmpty() }
         cached?.let { (state, result) -> if (state === snapshot) return result }
         val input = snapshot.inputs()
-        val slots = snapshot.order ?: SetSlots.order(input, input.indices.toList(), emptySet(), snapshot.curve, false)
+        val targets = snapshot.energy?.targets(input, input.size)
+        val slots = when {
+            targets != null -> SetSlots.order(input, snapshot.order ?: input.indices.toList(), snapshot.pins, snapshot.curve, false, targets)
+            snapshot.order != null -> snapshot.order
+            else -> SetSlots.order(input, input.indices.toList(), emptySet(), snapshot.curve, false)
+        }
         return SetSlots.rank(input, slots).also { cached = snapshot to it }
     }
 
@@ -297,6 +336,7 @@ class BlendSetStore(
             seq += 1
             val old = stateFlow.value.tracks.map { it.ref }.distinct()
             previous = null
+            baselines.clear()
             stateFlow.value = BlendSetState(curve = stateFlow.value.curve)
             cached = null
             old

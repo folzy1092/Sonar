@@ -8,6 +8,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import com.folzy.sonar.core.blend.SetBuilder
 import com.folzy.sonar.core.blend.SetCurve
+import com.folzy.sonar.core.blend.SetEnergy
+import com.folzy.sonar.core.blend.BlendPhrase
+import com.folzy.sonar.core.blend.PhraseKind
 import com.folzy.sonar.core.model.Track
 import org.junit.Test
 import kotlin.test.assertEquals
@@ -500,5 +503,87 @@ class BlendSetStoreTest {
         assertNotNull(store.state.value.session)
         assertEquals(3L, store.state.value.ownerGeneration)
         assertTrue(store.state.value.pins.isEmpty())
+    }
+
+    private val levels = listOf(65, 10, 80, 35, 50, 25, 90, 0, 60, 15, 95, 40, 55, 20, 100, 5, 70, 30)
+
+    private fun energyStore(size: Int = levels.size): BlendSetStore {
+        val access = FakeAccess()
+        val store = BlendSetStore(access) { error("draft changed playback") }
+        val selected = tracks(size).map { it.copy(durationMs = 180_000) }
+        store.start(selected, "Сет", ownerGeneration = 4)
+        for ((i, track) in selected.withIndex()) {
+            val a = BlendFixtures.track(track.ref, 120.0, nBars = 90, tailMs = 0.0, loudness = -18.0 + 12 * levels[i] / 100)
+            access.answers.getValue(track.ref)(a.copy(
+                version = 2, bars = a.bars.copy(kicks = List(90) { 0x1111 }),
+                phrases = listOf(PhraseKind.INTRO, PhraseKind.BODY, PhraseKind.BUILD, PhraseKind.DROP,
+                    PhraseKind.BODY, PhraseKind.OUTRO).mapIndexed { n, kind -> BlendPhrase(n * 16, kind) },
+            ))
+        }
+        return store
+    }
+
+    private suspend fun BlendSetStore.calculate(linked: Boolean = false): TimedSet {
+        forecast(state.value, BlendSettings.defaults, 6.0, linked) { _, _ -> null }
+        return requireNotNull(state.value.timed)
+    }
+
+    @Test fun manualGoalsUseTheActualG01HorizonBeforeAndAfterPinning() = runBlocking {
+        val store = energyStore()
+        store.setEnergy(SetEnergy(0, 100, 0))
+        store.setMinutes(20)
+        val first = store.calculate().result.rows
+        val slot = requireNotNull(first.first().slot)
+        store.toggle(slot)
+        for ((minutes, count) in listOf(20 to 7, 45 to 16, 20 to 7)) {
+            store.setMinutes(minutes)
+            val rows = store.calculate().result.rows
+            val actual = rows.map { levels[requireNotNull(it.slot)] }
+            assertEquals(count, rows.size)
+            assertEquals(slot, rows.first().slot)
+            assertEquals(0, actual.first())
+            assertTrue(actual.subList((count - 1) / 2, count / 2 + 1).max() >= 90, actual.toString())
+            assertTrue(actual.last() <= 15, actual.toString())
+            assertEquals(setOf(slot), store.state.value.pins)
+        }
+        store.setEnergy(SetEnergy(100, 0, 100))
+        val inverted = store.calculate().result.rows
+        assertEquals(slot, inverted.first().slot)
+        assertTrue(levels[requireNotNull(inverted.last().slot)] >= 90)
+    }
+
+    @Test fun baselineIsReusedOnlyWhenItStillMatchesAndPresetClearsTheEdit() = runBlocking {
+        val store = energyStore()
+        store.setMinutes(20)
+        val base = store.calculate()
+        store.setEnergy(SetEnergy(100, 0, 100))
+        val custom = store.calculate()
+        assertEquals(100, levels[requireNotNull(custom.result.rows.first().slot)])
+        assertEquals(0, levels[requireNotNull(custom.result.rows[3].slot)])
+        store.setCurve(SetCurve.WAVE)
+        assertNull(store.state.value.energy)
+        assertSame(base, store.calculate())
+        store.setEnergy(SetEnergy(10, 90, 30))
+        store.calculate(linked = true)
+        store.setCurve(SetCurve.WAVE)
+        assertTrue(base !== store.calculate(linked = true))
+    }
+
+    @Test fun listMayEndBeforeTheTargetAndAnOldOwnerCannotPublishTheDraft() = runBlocking {
+        val store = energyStore(4)
+        store.setMinutes(90)
+        store.setEnergy(SetEnergy(100, 0, 100))
+        val answer = store.calculate()
+        assertEquals(4, answer.result.rows.size)
+        assertTrue(answer.remainingMs > 0)
+        assertEquals(80, levels[requireNotNull(answer.result.rows.first().slot)])
+        store.setMinutes(0)
+        assertEquals(4, store.result()?.rows?.size)
+        store.setMinutes(20)
+        val stale = store.state.value
+        store.ownerChanged(requireNotNull(stale.session), ownerGeneration = 5)
+        store.forecast(stale, BlendSettings.defaults, 6.0, false) { _, _ -> error("stale") }
+        assertFalse(store.save { error("stale copy") })
+        assertNull(store.state.value.energy)
     }
 }

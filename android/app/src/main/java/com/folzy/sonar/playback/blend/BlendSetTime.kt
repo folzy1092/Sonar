@@ -11,6 +11,7 @@ import com.folzy.sonar.core.blend.BlendVocalTiming
 import com.folzy.sonar.core.blend.PlanOpts
 import com.folzy.sonar.core.blend.SetBuilder
 import com.folzy.sonar.core.blend.SetCurve
+import com.folzy.sonar.core.blend.SetEnergy
 import com.folzy.sonar.core.blend.SetInput
 import com.folzy.sonar.core.blend.SetResult
 import com.folzy.sonar.core.blend.SetRow
@@ -51,6 +52,9 @@ internal object BlendSetTime {
         crossfadeSec: Double,
         order: List<Int>? = null,
         preserveOccurrences: Boolean = false,
+        energy: SetEnergy? = null,
+        horizon: Int = 0,
+        pins: Set<Int> = emptySet(),
         checkActive: () -> Unit = {},
     ): TimedSet {
         require(minutes > 0 && minutes in lengths)
@@ -73,7 +77,15 @@ internal object BlendSetTime {
             val a = pool[slot]?.analysis
             SetInput(track.ref, a?.bpm, a?.key, a?.loudness)
         }
-        val slots = order?.filter { it in pool } ?: SetSlots.order(candidates, pool.keys.toList(), emptySet(), curve, false)
+        val prior = order?.filter { it in pool }
+        val targets = energy?.targets(candidates, horizon)
+        // Граница по времени режет уже собранный порядок. Скрытый хвост может попасть
+        // в последний свободный промежуток, но не переносится через закреплённое место.
+        val slots = when {
+            targets != null -> SetSlots.order(candidates, prior ?: pool.keys.toList(), pins, curve, false, targets)
+            prior != null -> prior
+            else -> SetSlots.order(candidates, pool.keys.toList(), emptySet(), curve, false)
+        }
         val ranked = SetSlots.rank(candidates, slots)
         val rows = mutableListOf<SetRow>()
         var previous: TimedTrack? = null
