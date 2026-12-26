@@ -170,7 +170,7 @@ actor TrackCache {
     nonisolated func localURL(_ ref: String) -> URL? {
         guard let name = index.get(TrackCachePlan.key(ref)) else { return nil }
         let url = directory.appendingPathComponent(name)
-        return (try? DownloadBody.size(url)) != nil ? url : nil
+        return StoredAudio.readable(url) ? url : nil
     }
 
     /// Трек в кэше для воспроизведения: файл и плашка качества; освежает время использования (LRU).

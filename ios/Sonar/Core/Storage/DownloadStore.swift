@@ -83,6 +83,27 @@ struct AudioFileStamp: Equatable, Sendable {
     }
 }
 
+/// Состояние локального звука для меню. Временный файл и материал для сведения
+/// не дают обещания, что трек останется доступным в следующей поездке.
+enum StoredAudio: String, Sendable {
+    case downloaded = "Скачано"
+    case temporary = "Временный кэш"
+    case prepared = "Подготовлено для сведения"
+    case online = "Только онлайн"
+
+    static func readable(_ url: URL?) -> Bool {
+        guard let url, url.isFileURL, (try? DownloadBody.size(url)) != nil else { return false }
+        return FileManager.default.isReadableFile(atPath: url.path)
+    }
+
+    static func status(downloaded: URL?, temporary: [URL?], prepared: URL?) -> Self {
+        if readable(downloaded) { return .downloaded }
+        if temporary.contains(where: readable) { return .temporary }
+        if readable(prepared) { return .prepared }
+        return .online
+    }
+}
+
 enum DownloadBody {
     static func size(_ file: URL) throws -> Int64 {
         guard let bytes = AudioFileStamp(path: file.path)?.bytes, bytes > 0 else {
@@ -227,7 +248,8 @@ final class DownloadStore {
     /// Файл скачанного трека, если он на месте.
     func localURL(_ ref: String) -> URL? {
         guard let entry = entries[ref], entry.present(in: directory.path + "/") else { return nil }
-        return directory.appendingPathComponent(entry.file)
+        let file = directory.appendingPathComponent(entry.file)
+        return FileManager.default.isReadableFile(atPath: file.path) ? file : nil
     }
 
     /// One immutable local-file admission snapshot. No URL can be supplied by a playback caller.
@@ -303,7 +325,7 @@ final class DownloadStore {
     func download(_ track: Track, silent: Bool = false) {
         let ref = track.ref
         if !silent { quiet.remove(ref) }
-        guard entries[ref] == nil, progress[ref] == nil else { return }
+        guard progress[ref] == nil, localURL(ref) == nil else { return }
         guard !OfflineFlag.isOn else {
             if !silent { message = t("Нет доступа к сети: включён офлайн-режим") }
             return
@@ -435,7 +457,7 @@ final class DownloadStore {
         }
         let target = directory.appendingPathComponent(name)
         let entry = Entry(track: track, file: name, quality: quality, bytes: bytes, hasCurrentQualityMetadata: true)
-        let list = [entry] + downloaded.compactMap { entries[$0.ref] }
+        let list = [entry] + downloaded.compactMap { $0.ref == ref ? nil : entries[$0.ref] }
         let data = try JSONEncoder().encode(list)
         try Task.checkCancellation()
         try commitIO.move(part, target)
@@ -449,7 +471,9 @@ final class DownloadStore {
             throw error
         }
         // Только после успешной записи индекса трек доступен в памяти и для onSaved.
-        entries[ref] = entry
+        // Между чтением индекса и открытием трека файл мог исчезнуть.
+        // Успешная повторная загрузка занимает ту же строку, без второго вхождения.
+        if entries.updateValue(entry, forKey: ref) != nil { downloaded.removeAll { $0.ref == ref } }
         downloaded.insert(track, at: 0)
     }
 

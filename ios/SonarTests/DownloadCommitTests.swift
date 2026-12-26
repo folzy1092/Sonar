@@ -117,6 +117,36 @@ final class DownloadCommitTests: XCTestCase {
         }
     }
 
+    func testStorageStatusRequiresAReadableFileAndRetryReplacesStaleRow() async throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let original = try await seed(dir)
+        let temporary = dir.appendingPathComponent("cache.mp3")
+        let prepared = dir.appendingPathComponent("prepared.mp3")
+        let alias = dir.appendingPathComponent("alias.mp3")
+        try new.write(to: temporary)
+        try new.write(to: prepared)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: prepared)
+        let store = DownloadStore(fetcher: FakeFetcher(body: new), directory: dir)
+        func status() -> StoredAudio {
+            StoredAudio.status(downloaded: store.localURL(first.ref), temporary: [alias, temporary], prepared: prepared)
+        }
+        XCTAssertEqual(status(), .downloaded)
+        try Data("ID3".utf8).write(to: original)
+        XCTAssertEqual(status(), .temporary)
+        try Data().write(to: temporary)
+        XCTAssertEqual(status(), .prepared)
+        try FileManager.default.removeItem(at: prepared)
+        XCTAssertEqual(status(), .online)
+        XCTAssertFalse(StoredAudio.readable(URL(string: "https://unit.invalid/song.mp3")))
+        XCTAssertFalse(StoredAudio.readable(dir))
+        store.download(first)
+        try await wait { !store.isQueued(first.ref) }
+        let restored = DownloadStore(fetcher: FakeFetcher(body: new), directory: dir)
+        XCTAssertEqual(restored.downloaded, [first])
+        XCTAssertEqual(try Data(contentsOf: try XCTUnwrap(restored.localURL(first.ref))), new)
+    }
+
     func testCancelAtLastBytesAndRetryIgnoresLateSuccess() async throws {
         let dir = tempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }

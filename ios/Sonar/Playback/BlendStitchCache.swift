@@ -82,7 +82,7 @@ final class BlendStitchCache: Sendable {
     /// Склеенный файл трека; touch — отметить, что взяли (для вытеснения).
     func localURL(_ ref: String, touch: Bool = false) -> URL? {
         let stem = Self.stem(ref)
-        guard let found = entries().first(where: { $0.stem == stem }) else { return nil }
+        guard let found = entries().first(where: { $0.stem == stem && StoredAudio.readable($0.url) }) else { return nil }
         if touch { mark(found.url) }
         return found.url
     }

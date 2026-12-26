@@ -68,13 +68,15 @@ final class OfflineMode {
 
     /// Трек играет без сети: скачан или лежит в кэше волны.
     func isAvailable(_ ref: String) -> Bool {
-        DownloadStore.shared.isDownloaded(ref) || WaveCache.shared.has(ref)
+        DownloadStore.shared.localURL(ref) != nil || WaveCache.shared.localURL(ref) != nil
     }
 
     /// Всё, что играет без сети: скачанное, затем кэш волны (без повторов).
     var availableTracks: [Track] {
         var seen = Set<String>()
-        return (DownloadStore.shared.downloaded + WaveCache.shared.tracks).filter { seen.insert($0.ref).inserted }
+        return (DownloadStore.shared.downloaded + WaveCache.shared.tracks).filter {
+            seen.insert($0.ref).inserted && isAvailable($0.ref)
+        }
     }
 
     /// Фильтр для экранов: в офлайне — только доступное, иначе — всё.
