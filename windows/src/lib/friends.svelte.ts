@@ -2,6 +2,7 @@ import { SONAR_REQUEST_FAILED, sonarFailureKey } from './sonar-connection'
 // Друзья на ПК (этап 4, API.md «Друзья»): список, заявки, поиск, отношение, профиль друга, «Сейчас слушают друзья».
 // Ядро — `friends-core.ts`; запросы — `server-api.ts`. Без входа в аккаунт и в офлайне всё пусто, без ошибок на экране.
 import { serverApi, nick } from './server-api'
+import { captureLibraryScope, onLibraryScopeChange } from './library-scope'
 import { verifiedServerArtist, type PublicPlaylist, type PublicTrack } from './public-profile'
 import { fromServerProfile, type Friend, type FriendRequest, type Member, type NowFriend, type RelationInfo } from './friends-core'
 import type { TasteMatch } from './taste-match'
@@ -26,8 +27,21 @@ class Friends {
   serverNow = $state(0)
   receivedAt = $state(0)
 
+  private listRevision = 0
+  private nowRevision = 0
+
+  constructor() {
+    onLibraryScopeChange(changed => {
+      if (changed) this.reset('signed_out')
+    })
+  }
+
   /** Офлайн или выход из аккаунта: старые друзья и их треки не висят на экране. */
   reset(trouble: FriendsTrouble) {
+    this.listRevision++
+    this.nowRevision++
+    this.serverNow = 0
+    this.receivedAt = 0
     this.list = trouble === 'error' ? this.list : null
     this.incoming = []
     this.outgoing = []
@@ -49,11 +63,14 @@ class Friends {
 
   async refresh() {
     if (!this.ready()) return
+    const current = captureLibraryScope()
+    const revision = ++this.listRevision
     let issue = ''
     const [list, req] = await Promise.all([
       serverApi<{ friends: Friend[] }>('GET', 'friends').catch((e) => { issue = sonarFailureKey(e); return null }),
       serverApi<{ incoming: FriendRequest[]; outgoing: FriendRequest[] }>('GET', 'friends/requests').catch(() => null),
     ])
+    if (!current() || revision !== this.listRevision || !this.ready()) return
     this.listIssue = issue || SONAR_REQUEST_FAILED
     this.trouble = issue ? 'error' : null
     if (list) this.list = list.friends
@@ -65,8 +82,10 @@ class Friends {
 
   async loadNow() {
     if (!this.ready()) return
+    const current = captureLibraryScope()
+    const revision = ++this.nowRevision
     const r = await serverApi<{ now: number; friends: NowFriend[] }>('GET', 'friends/now').catch(() => null)
-    if (!r) return
+    if (!current() || revision !== this.nowRevision || !this.ready() || !r) return
     this.now = r.friends
     this.serverNow = r.now
     this.receivedAt = Date.now()
@@ -102,8 +121,12 @@ class Friends {
   }
 
   async block(username: string) {
+    const current = captureLibraryScope()
     await serverApi('POST', `users/${nick(username)}/block`)
-    await this.refresh()
+    if (!current()) return
+    // Даже если обновление не ответит, не показываем старую выдачу после блокировки.
+    this.reset(null)
+    await Promise.all([this.refresh(), this.loadNow()])
   }
 
   async unblock(username: string) {

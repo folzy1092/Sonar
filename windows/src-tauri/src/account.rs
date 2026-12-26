@@ -1047,7 +1047,10 @@ pub async fn account_api(
     "DELETE" => reqwest::Method::DELETE,
     _ => return Err("bad_method".into()),
   };
-  call(&core, &db.0, m, &path, body, true).await
+  let stamp = profile_auth_begin(&db.0);
+  let result = profile_request(&core, &db.0, m, &path, body, true, &stamp).await?;
+  if !stamp.current(&db.0) { return Err("Сессия сменилась — повтори".into()); }
+  Ok(result)
 }
 
 /// Короткая ссылка «Поделиться» (docs/PACK_1.md §2, API.md «Ссылки»): код у сервера; ошибка — фронт делает длинную.
