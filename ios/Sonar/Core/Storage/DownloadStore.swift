@@ -173,8 +173,13 @@ final class DownloadStore {
         var hasCurrentQualityMetadata: Bool?
 
         func present(in folder: String) -> Bool {
-            bytes > 0 && !StoredAudio.partial(file) && !file.contains("/") && !file.utf8.contains(0) &&
-                AudioFileStamp(path: folder + file)?.bytes == bytes
+            stamp(in: folder) != nil
+        }
+
+        fileprivate func stamp(in folder: String) -> AudioFileStamp? {
+            guard bytes > 0, !StoredAudio.partial(file), !file.contains("/"), !file.utf8.contains(0),
+                  let stamp = AudioFileStamp(path: folder + file), stamp.bytes == bytes else { return nil }
+            return stamp
         }
     }
 
@@ -264,8 +269,14 @@ final class DownloadStore {
         let queued: Set<String>
 
         func hasAudio(_ ref: String) -> Bool {
-            guard let entry = entries[ref], entry.present(in: directory.path + "/") else { return false }
-            return FileManager.default.isReadableFile(atPath: directory.appendingPathComponent(entry.file).path)
+            stamp(ref) != nil
+        }
+
+        func stamp(_ ref: String) -> AudioFileStamp? {
+            guard let entry = entries[ref], let stamp = entry.stamp(in: directory.path + "/"),
+                  FileManager.default.isReadableFile(atPath: directory.appendingPathComponent(entry.file).path)
+            else { return nil }
+            return stamp
         }
     }
 

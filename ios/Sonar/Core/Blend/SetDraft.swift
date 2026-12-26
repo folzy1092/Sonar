@@ -89,6 +89,27 @@ struct SetDraft: Sendable {
         return nil
     }
 
+    /// Замена меняет только одну строку. Если по времени выпала даже незакреплённая
+    /// позиция, оставляем прежний состав вместе с прежним прогнозом.
+    mutating func replace(_ slot: Int, input: [SetInput], timed: TimedSet?) -> Bool {
+        guard !calculating, let preview, !pins.contains(slot), input.indices.contains(slot),
+              (length == .all) == (timed == nil) else { return false }
+        let slots = preview.result.rows.compactMap(\.slot)
+        guard slots.count == preview.result.rows.count, slots.allSatisfy(input.indices.contains),
+              preview.result.rows.allSatisfy({ row in
+                  row.slot == slot || row.slot.map { input[$0].ref == row.ref } == true
+              }) else { return false }
+        let next = timed?.result ?? SetSlots.rank(input, slots: slots)
+        guard next.rows.count == slots.count, zip(next.rows, slots).allSatisfy({
+            $0.slot == $1 && $0.ref == input[$1].ref
+        }) else { return false }
+        self.preview = Preview(curve: curve, length: length, result: next, timed: timed,
+                               energy: energy, pins: preview.pins, order: preview.order)
+        pinsDoNotFit = false
+        revision += 1
+        return true
+    }
+
     mutating func accept(_ timed: TimedSet, for forecast: Forecast) {
         guard calculating, revision == forecast.revision else { return }
         calculating = false
