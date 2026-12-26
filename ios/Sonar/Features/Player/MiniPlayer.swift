@@ -7,6 +7,8 @@ struct MiniPlayer: View {
     @Environment(PlaybackEngine.self) private var engine
     @Environment(SettingsStore.self) private var settings
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var textSize
+    @State private var intent = SwipeIntent.undecided
     @GestureState private var touching = false
     @State private var frozen: Snapshot?
     @State private var shift: CGFloat = 0
@@ -61,6 +63,7 @@ struct MiniPlayer: View {
                 .gesture(pan(width: width))
                 .onChange(of: touching) { _, down in
                     guard !down else { return }
+                    intent = .undecided
                     let token = generation
                     Task { @MainActor in
                         await Task.yield()
@@ -69,10 +72,11 @@ struct MiniPlayer: View {
                         if !settling, frozen != nil { finish(at: 0) }
                     }
                 }
+                .onChange(of: textSize) { _, _ in interrupt() }
                 .onChange(of: width) { _, _ in interrupt() }
                 .onChange(of: engine.pos) { _, _ in queueChanged() }
                 .onChange(of: track.ref) { _, _ in queueChanged() }
-                .onDisappear { reset() }
+                .onDisappear { intent = .undecided; reset() }
             }
             .onAppear { Haptics.preparePlayer() }
             .sheet(isPresented: $showSpeed) {
@@ -98,12 +102,13 @@ struct MiniPlayer: View {
     }
 
     private func pan(width: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 10, coordinateSpace: .local)
+        DragGesture(minimumDistance: 10, coordinateSpace: .global)
             .updating($touching) { _, state, _ in state = true }
             .onChanged { value in
                 let dx = value.translation.width
-                guard !ignoreUntilLift, width > 0, let current = engine.current,
-                      (frozen != nil && !settling) || abs(dx) > abs(value.translation.height) else { return }
+                intent.begin(x: value.startLocation.x, dx: dx, dy: value.translation.height,
+                             horizontal: true, vertical: false)
+                guard intent == .carousel, !ignoreUntilLift, width > 0, let current = engine.current else { return }
                 if settling { reset() } // новый жест не ждет окончания предыдущей анимации
                 let frame: Snapshot
                 if let captured = frozen { frame = captured } else {
@@ -116,8 +121,8 @@ struct MiniPlayer: View {
                 shift = MiniPageMotion.offset(dx: dx, width: width, free: free)
             }
             .onEnded { value in
-                defer { ignoreUntilLift = false }
-                guard !ignoreUntilLift, !settling, let frame = frozen else { return }
+                defer { intent = .undecided; ignoreUntilLift = false }
+                guard intent == .carousel, !ignoreUntilLift, !settling, let frame = frozen else { return }
                 let dx = value.translation.width
                 guard frame.position == engine.pos, frame.pages[0].track.ref == engine.current?.ref,
                       abs(dx) > abs(value.translation.height),

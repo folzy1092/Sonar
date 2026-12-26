@@ -20,6 +20,7 @@ struct FullPlayerView: View {
     /// пальцем, до смены трека: убираемая обложка берёт направление из последней отрисовки.
     @State private var flipDir: CGFloat = -1
     /// Палец на экране: GestureState сам гаснет и при прерванном жесте (без onEnded) — тогда сдвиг вниз возвращаем сами.
+    @State private var swipeIntent = SwipeIntent.undecided
     @GestureState private var dragging = false
     @GestureState private var headerDragging = false
     /// Тап по обложке — пауза: обложка чуть сжимается и возвращается.
@@ -136,23 +137,26 @@ struct FullPlayerView: View {
                 .updating($dragging) { _, state, _ in state = true }
                 .onChanged { value in
                     let dx = value.translation.width, dy = value.translation.height
-                    if onCover(value.startLocation), abs(dx) > abs(dy), !showLyrics {
+                    swipeIntent.begin(x: value.startLocation.x, dx: dx, dy: dy,
+                                      horizontal: onCover(value.startLocation) && !showLyrics, vertical: true)
+                    if swipeIntent == .carousel {
                         // вбок по обложке ничего не едет и соседний трек не виден: засчитанный свайп сменит трек
                         // коротким сдвигом с затуханием (просьба владельца 2026-12-15); тут только запоминаем сторону
                         flipDir = dx < 0 ? -1 : 1
                         dragDown = 0
                     } else {
-                        dragDown = dy
+                        dragDown = swipeIntent == .sheet ? dy : 0
                     }
                 }
                 .onEnded { value in
                     let dx = value.translation.width, dy = value.translation.height
-                    if onCover(value.startLocation), !showLyrics, abs(dx) > abs(dy) {
+                    defer { swipeIntent = .undecided }
+                    if swipeIntent == .carousel, onCover(value.startLocation), !showLyrics, abs(dx) > abs(dy) {
                         coverReleased(dx: dx, predicted: value.predictedEndTranslation.width)
                         withAnimation(Motion.spring) { dragDown = 0 }
                         return
                     }
-                    if dy > 140, abs(dy) > abs(dx) {
+                    if swipeIntent == .sheet, dy > 140, abs(dy) > abs(dx) {
                         leavePlayerLayer()
                         return
                     }
@@ -170,6 +174,7 @@ struct FullPlayerView: View {
                 cancelCoverTaps()
                 return
             }
+            swipeIntent = .undecided
             // жест прервали без onEnded (смена трека, системный жест) — плеер на место
             Task {
                 guard router.playerOpen, !dragging, !headerDragging, dragDown != 0 else { return }

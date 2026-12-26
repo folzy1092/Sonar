@@ -460,7 +460,16 @@ extension UINavigationController: @retroactive UIGestureRecognizerDelegate {
     }
 
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        viewControllers.count > 1
+        SwipeIntent.canPop(depth: viewControllers.count, transitioning: transitionCoordinator != nil,
+                           presented: presentedViewController != nil || topViewController?.presentedViewController != nil)
+    }
+
+    /// У вложенной карусели и строк первым получает шанс системный свайп.
+    /// Вне зоны края системный распознаватель сразу отказывает.
+    public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                                  shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        gestureRecognizer === interactivePopGestureRecognizer && other is UIPanGestureRecognizer
+            && other !== interactivePopGestureRecognizer && viewControllers.count > 1
     }
 }
 
@@ -606,6 +615,7 @@ struct BottomChrome: View {
                 if hasMini {
                     MiniPlayer(compact: collapsed, open: openPlayer)
                         .frame(width: max(0, miniRight - miniLeft), height: miniHeight)
+                        .contentShape(MiniPlayerHitArea(inset: nested ? max(0, SwipeIntent.edgeWidth - miniLeft) : 0))
                         .onboardingTip("player")
                         .position(x: (miniLeft + miniRight) / 2, y: miniY)
                         .transition(.offset(y: 40).combined(with: .opacity))
@@ -633,6 +643,15 @@ struct BottomChrome: View {
             // левый круг свёрнутой панели — только развернуть, без перехода и прокрутки
             chrome.expand()
         }
+    }
+}
+
+/// Оставить краю стека тот же отступ для свайпа, что и у строк.
+private struct MiniPlayerHitArea: Shape {
+    let inset: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        Path(CGRect(x: rect.minX + inset, y: rect.minY, width: max(0, rect.width - inset), height: rect.height))
     }
 }
 
