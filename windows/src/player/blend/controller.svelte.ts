@@ -646,7 +646,11 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     setRate(deck.el, this.rateB(Math.max(0, p.bStartBar)))
     void deck.chain.setUserPitch(p.soundB.linked ? 1 : ratioOf(p.soundB.pitch))
     void deck.chain.setShift(ratioOf(p.plan.shift))
-    p.deckA.chain.delay.delayTime.setValueAtTime(p.curves.echoDelaySec, t)
+    if (p.curves.a.echoSend) {
+      const chain = p.deckA.chain
+      if (chain.prepareEcho) chain.prepareEcho(p.curves.echoDelaySec, t)
+      else chain.delay.delayTime.setValueAtTime(p.curves.echoDelaySec, t)
+    }
     this.emit(live, 'TRANSITION_PREROLL_COMPLETED', 'ok=1', { op: performance.now() - live.tr.prerollAt })
   }
 

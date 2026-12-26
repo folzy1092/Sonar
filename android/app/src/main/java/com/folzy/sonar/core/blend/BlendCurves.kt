@@ -161,6 +161,16 @@ object BlendMix {
             lpHz = nyquist, echoSend = 0.0, feedback = 0.0,
         )
 
+    internal fun echoInterval(bpm: Double, leadBars: Int): Double {
+        if (!bpm.isFinite() || bpm <= 0) return 0.0
+        val beat = 60 / bpm
+        val space = minOf(if (leadBars > 1) 0.5 else 0.4, (4.0 * leadBars - 1) * beat / 3)
+        for (division in doubleArrayOf(1.0, 0.75, 0.5, 0.25, 0.125)) {
+            if (beat * division <= space + 1e-9) return beat * division
+        }
+        return 0.0
+    }
+
     fun curvesFor(plan: TransitionPlan, nyquist: Double): BlendCurves {
         val (a, b) = when (plan.kind) {
             BlendKind.BASS -> bass(plan)
@@ -177,7 +187,7 @@ object BlendMix {
             // A играет, пока не замолк: у «Эха» — ещё полтакта затухания после «раз»
             promoteBar = if (plan.kind == BlendKind.ECHO) plan.inAtBar.toDouble() + BlendPlanner.ECHO_DRY_FADE_BARS else plan.bars.toDouble(),
             endBar = max(plan.bars.toDouble(), lastKey),
-            echoDelaySec = (0.75 * 60) / plan.tempoA,
+            echoDelaySec = if (plan.kind == BlendKind.ECHO) echoInterval(plan.tempoA, plan.inAtBar) else (0.75 * 60) / plan.tempoA,
             rest = restValues(nyquist),
         )
     }

@@ -109,6 +109,20 @@ class BlendDeckDspTest {
     }
 
     @Test
+    fun cancelStopsPendingEchoWithoutMutingTheDeck() {
+        val core = core().also {
+            it.start(null, 0.1)
+            it.ramp(BlendRamp.values(rest(DeckParam.ECHO_SEND to 1.0, DeckParam.FEEDBACK to 0.55), 0.0))
+        }
+        run(core, FloatArray(block).also { it[0] = 1f })
+        core.ramp(BlendRamp.values(rest(), 0.025))
+        val dry = FloatArray(9_600) { 0.125f }
+        val out = run(core, dry)
+        assertEquals(0.125, out[4800 - block].toDouble(), 1e-5)
+        assertTrue((2400 until out.size).all { out[it] == dry[it] })
+    }
+
+    @Test
     fun `pitch shift moves the tone up an octave`() {
         val core = core().also { it.setShift(2.0) }
         val out = run(core, sine(1_000.0, 48_000))

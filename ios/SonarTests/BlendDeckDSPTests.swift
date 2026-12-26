@@ -286,6 +286,18 @@ final class BlendDeckDSPTests: XCTestCase {
         XCTAssertEqual(out[5], 0, accuracy: 1e-6)
     }
 
+    func testCancelStopsPendingEchoWithoutMutingTheDeck() {
+        let d = dsp(program([.echoSend: [key(0, 1)], .feedback: [key(0, 0.55)]]), echoDelaySec: 0.2)
+        var impulse = [Float](repeating: 0, count: 64)
+        impulse[0] = 1
+        XCTAssertEqual(run(d, impulse)?.first, 1)
+        d.ramp(.values(BlendDeckAutomation.rest, seconds: 0.05))
+        let dry = [Float](repeating: 0.125, count: 512)
+        let out = run(d, dry) ?? dry
+        XCTAssertEqual(out[136], 0.125, accuracy: 0.00001)
+        XCTAssertEqual(Array(out.suffix(384)), Array(dry.suffix(384)))
+    }
+
     func testLowPassCutsHighTone() {
         let d = dsp(program([.lpHz: [key(0, 50)]]))
         // 400 Гц при 1 кГц — далеко за срезом 50 Гц

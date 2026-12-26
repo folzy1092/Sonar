@@ -2,7 +2,7 @@
 // равная мощность без провалов > 1.5 дБ; B на полной за долю у «Эха» и «На дроп»; резкие места ≥ 5 мс.
 
 import { describe, expect, it } from 'vitest'
-import { curvesFor, keyBars, paramsAt, steps, tempoAt } from './curves'
+import { curvesFor, echoInterval, keyBars, paramsAt, steps, tempoAt } from './curves'
 import { ISO_MIN_DB } from './deck-chain'
 import type { BlendKind, TransitionPlan } from './planner'
 
@@ -106,6 +106,16 @@ describe('curvesFor', () => {
     expect(paramsAt(c, plan.bars + 1).a.gain).toBe(0)
     expect(c.endBar).toBe(plan.bars + 2)
     expect(paramsAt(c, c.endBar).a.echoSend).toBe(0)
+  })
+
+  it('подбирает деление по темпу и времени до входа B', () => {
+    expect(echoInterval(0, 1)).toBe(0)
+    expect(echoInterval(120, 0)).toBe(0)
+    expect(echoInterval(90, 1)).toBeCloseTo(1/3)
+    expect(echoInterval(120, 1)).toBeCloseTo(.375)
+    expect(echoInterval(120, 2)).toBeCloseTo(.5)
+    expect(echoInterval(174, 1)).toBeCloseTo(60/174)
+    expect(curvesFor(planOf('echo', { tempoA: 120, inAtBar: 2 }), NYQUIST).echoDelaySec).toBe(.5)
   })
 
   it('echo: B выходит в полную громкость за такт, бас — за два, а не стеной на «раз»', () => {

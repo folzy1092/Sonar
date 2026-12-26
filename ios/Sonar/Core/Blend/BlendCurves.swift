@@ -156,6 +156,16 @@ enum BlendMix {
         )
     }
 
+    static func echoInterval(_ bpm: Double, leadBars: Double) -> Double {
+        guard bpm.isFinite, bpm > 0, leadBars.isFinite else { return 0 }
+        let beat = 60 / bpm
+        let space = min(leadBars > 1 ? 0.5 : 0.4, (4 * leadBars - 1) * beat / 3)
+        for division in [1.0, 0.75, 0.5, 0.25, 0.125] where beat * division <= space + 1e-9 {
+            return beat * division
+        }
+        return 0
+    }
+
     static func curvesFor(_ plan: TransitionPlan, nyquist: Double) -> BlendCurves {
         let (a, b): (BlendDeckCurves, BlendDeckCurves) = switch plan.kind {
         case .bass: bass(plan)
@@ -171,7 +181,7 @@ enum BlendMix {
             // A играет, пока не замолк: у «Эха» — ещё полтакта затухания после «раз»
             promoteBar: plan.kind == .echo ? Double(plan.inAtBar) + BlendPlanner.echoDryFadeBars : Double(plan.bars),
             endBar: max(Double(plan.bars), lastKey),
-            echoDelaySec: (0.75 * 60) / plan.tempoA,
+            echoDelaySec: plan.kind == .echo ? echoInterval(plan.tempoA, leadBars: Double(plan.inAtBar)) : (0.75 * 60) / plan.tempoA,
             rest: restValues(nyquist: nyquist)
         )
     }

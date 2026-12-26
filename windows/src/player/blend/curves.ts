@@ -204,6 +204,18 @@ function drop(plan: TransitionPlan): Pick<BlendCurves, 'a' | 'b'> {
   }
 }
 
+// Три повтора успевают до B, последняя доля остаётся под вход.
+// На длинном вступлении допускаем более редкие ответы.
+export function echoInterval(bpm: number, leadBars: number): number {
+  if (!Number.isFinite(bpm) || bpm <= 0 || !Number.isFinite(leadBars)) return 0
+  const beat = 60 / bpm
+  const space = Math.min(leadBars > 1 ? 0.5 : 0.4, (4 * leadBars - 1) * beat / 3)
+  for (const division of [1, 0.75, 0.5, 0.25, 0.125]) {
+    if (beat * division <= space + 1e-9) return beat * division
+  }
+  return 0
+}
+
 export function curvesFor(plan: TransitionPlan, nyquist: number): BlendCurves {
   const byKind = {
     bass: () => bass(plan),
@@ -220,7 +232,7 @@ export function curvesFor(plan: TransitionPlan, nyquist: number): BlendCurves {
     // A играет, пока не замолк: у «Эха» — ещё полтакта затухания после «раз»
     promoteBar: plan.kind === 'echo' ? plan.inAtBar + ECHO_DRY_FADE_BARS : plan.bars,
     endBar: Math.max(plan.bars, lastKey),
-    echoDelaySec: (0.75 * 60) / plan.tempoA,
+    echoDelaySec: plan.kind === 'echo' ? echoInterval(plan.tempoA, plan.inAtBar) : (0.75 * 60) / plan.tempoA,
     rest: restValues(nyquist),
   }
 }

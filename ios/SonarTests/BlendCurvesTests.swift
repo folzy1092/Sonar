@@ -127,6 +127,15 @@ final class BlendCurvesTests: XCTestCase {
         }
     }
 
+    func testEchoDivisionUsesTempoAndLeadTime() {
+        XCTAssertEqual(BlendMix.echoInterval(0, leadBars: 1), 0)
+        XCTAssertEqual(BlendMix.echoInterval(120, leadBars: 0), 0)
+        XCTAssertEqual(BlendMix.echoInterval(90, leadBars: 1), 1.0 / 3, accuracy: 1e-9)
+        XCTAssertEqual(BlendMix.echoInterval(120, leadBars: 1), 0.375)
+        XCTAssertEqual(BlendMix.echoInterval(120, leadBars: 2), 0.5)
+        XCTAssertEqual(BlendMix.echoInterval(174, leadBars: 1), 60.0 / 174, accuracy: 1e-9)
+    }
+
     func testEchoBuildsUpDryAFadesHalfBarAfterOne() {
         let c = curves(F.planOf(.echo))
         XCTAssertEqual(BlendMix.paramsAt(c, bar: 0).a.echoSend, 0)

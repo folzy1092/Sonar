@@ -1,7 +1,7 @@
 // Своя цепочка звука у каждого дека (docs/BLEND.md §3):
 //
 //   gain → low → mid → high → hp → lp ─┬──────────────────────────→ post → (тон) → output
-//                                      └→ echoSend → delay ─┬→ post
+//                                      └→ echoSend → delay ─┬→ echoReturn → post
 //                                                  ↑         └→ echoHp → feedback ┐
 //                                                  └──────────────────────────────┘
 //
@@ -67,7 +67,9 @@ export class DeckChain {
   readonly hp: BiquadFilterNode
   readonly lp: BiquadFilterNode
   readonly echoSend: GainNode
-  readonly delay: DelayNode
+  private echoReturn: GainNode
+  private echoHp: BiquadFilterNode
+  delay: DelayNode
   readonly feedback: GainNode
   readonly output: GainNode
   private post: GainNode
@@ -93,7 +95,8 @@ export class DeckChain {
     this.echoSend.gain.value = 0
     this.delay = ctx.createDelay(ECHO_MAX_SEC)
     this.delay.delayTime.value = 0.5
-    const echoHp = biquad(ctx, 'highpass', ECHO_HP_HZ, Math.SQRT1_2)
+    this.echoHp = biquad(ctx, 'highpass', ECHO_HP_HZ, Math.SQRT1_2)
+    this.echoReturn = ctx.createGain()
     this.feedback = ctx.createGain()
     this.feedback.gain.value = 0
     this.post = ctx.createGain()
@@ -110,13 +113,40 @@ export class DeckChain {
     this.lp.connect(this.post)
     this.lp.connect(this.echoSend)
     this.echoSend.connect(this.delay)
-    this.delay.connect(this.post)
-    this.delay.connect(echoHp)
-    echoHp.connect(this.feedback)
+    this.delay.connect(this.echoReturn)
+    this.echoReturn.connect(this.post)
+    this.delay.connect(this.echoHp)
+    this.echoHp.connect(this.feedback)
     this.feedback.connect(this.delay)
     this.post.connect(this.direct)
     this.direct.connect(this.output)
     this.pitchGain.connect(this.output)
+  }
+
+  /** Перед новой парой меняем только ветку эха. Старый буфер задержки и
+   * состояние фильтра не должны прозвучать даже при быстрой повторной команде. */
+  prepareEcho(seconds: number, t: number) {
+    this.echoSend.disconnect(this.delay)
+    this.feedback.disconnect(this.delay)
+    this.delay.disconnect()
+    this.echoHp.disconnect()
+    this.delay = this.ctx.createDelay(ECHO_MAX_SEC)
+    this.echoHp = biquad(this.ctx, 'highpass', ECHO_HP_HZ, Math.SQRT1_2)
+    this.delay.delayTime.setValueAtTime(seconds, t)
+    this.echoSend.connect(this.delay)
+    this.feedback.connect(this.delay)
+    this.delay.connect(this.echoHp)
+    this.echoHp.connect(this.feedback)
+    this.delay.connect(this.echoReturn)
+    this.echoReturn.gain.cancelScheduledValues(t)
+    this.echoReturn.gain.setValueAtTime(seconds > 0 ? 1 : 0, t)
+  }
+
+  fadeEcho(t: number, seconds: number) {
+    const wet = this.echoReturn.gain
+    wet.cancelScheduledValues(t)
+    wet.setValueAtTime(wet.value, t)
+    wet.linearRampToValueAtTime(0, t + Math.max(MIN_RAMP_SEC, seconds))
   }
 
   /** Тон пользователя для трека этого дека (множитель частоты, 1 — без сдвига). */

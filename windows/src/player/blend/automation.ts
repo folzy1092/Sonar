@@ -14,6 +14,8 @@ export interface ChainLike {
   echoSend: { gain: AudioParam }
   feedback: { gain: AudioParam }
   delay: { delayTime: AudioParam }
+  prepareEcho?(seconds: number, t: number): void
+  fadeEcho?(t: number, seconds: number): void
   setUserPitch(ratio: number): Promise<void>
   setShift(ratio: number): Promise<void>
 }
@@ -122,11 +124,13 @@ export function setDeck(chain: ChainLike, values: Partial<DeckValues>, t: number
  *  фильтр оборванного перехода (lp на 300 Гц — «играет за стенкой»). */
 export function restDeck(chain: ChainLike, nyquist: number, t: number) {
   setDeck(chain, { ...restValues(nyquist), gain: 0 }, t)
+  chain.fadeEcho?.(t, MIN_RAMP_SEC)
   void chain.setShift(1)
 }
 
 /** Плавно за `sec` привести ручки к значениям (отмена, «Следующий», конец перехода). */
 export function rampDeck(chain: ChainLike, values: Partial<DeckValues>, t: number, sec: number) {
+  if (values.gain === 0 || (values.feedback === 0 && values.echoSend === 0)) chain.fadeEcho?.(t, sec)
   for (const [p, v] of Object.entries(values) as [DeckParam, number][]) {
     const param = paramOf(chain, p)
     param.cancelScheduledValues(t)
