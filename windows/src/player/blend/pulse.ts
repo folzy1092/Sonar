@@ -4,7 +4,7 @@ import type { Bars } from './structure'
 // Один балл на такт (−1 — недостаточно наблюдений) и четыре бита сильных долей.
 // Оцениваем положение атак по потоку, силу — по энергии следующего за атакой окна.
 // Низ и середина. Одиночный хай-хэт не доказывает удвоение.
-export function localPulse(f: Frames, starts: number[], barMs: number) {
+export function localPulse(f: Frames, starts: number[], barMs: number, kicks: number[]) {
   const pulse: number[] = [], accents: number[] = []
   const beat = barMs / 4
   const radius = Math.min(145, beat * .36)
@@ -35,7 +35,12 @@ export function localPulse(f: Frames, starts: number[], barMs: number) {
           strong[k] = Math.max(strong[k], f.low[j] + .2 * f.mid[j])
       }
     }
-    pulse.push(hits < 2 ? -1 : Math.round(100 * total / hits))
+    // Промах больше радиуса поиска похож на тишину. Низкие атаки в трёх
+    // разных четвертях за пределами доли отличают ушедший ритм от паузы.
+    let outside = 0
+    const mask = kicks[pulse.length]
+    for (let k = 0; k < 4; k++) if ((mask >> (4 * k)) & 0xe) outside++
+    pulse.push(hits >= 2 ? Math.round(100 * total / hits) : outside >= 3 ? 0 : -1)
     const threshold = .45 * Math.max(...strong)
     accents.push(strong.reduce((m, value, k) => value > threshold ? m | (1 << k) : m, 0))
   }
@@ -63,7 +68,7 @@ function octave(slow: Bars, s: number, fast: Bars, f: number, n: number) {
     const mask = fast.accents[f + i]
     if (slowPair === 0 || !mask) continue
     if (mask === 10) return false
-    if (mask === 5 && (slowPair & 1)) support++
+    if (mask === 5 && slowPair === 3) support++
   }
   return support >= 2
 }

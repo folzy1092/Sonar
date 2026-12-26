@@ -77,9 +77,10 @@ export function barFeatures(f: Frames, starts: number[], barMs: number): { bars:
     raw.onsets.push(onsets / n)
     chroma.push(c)
   }
+  const kicks = kickMasks(f, starts, barMs)
   return {
-    bars: { energy: normalized(raw.energy), low: normalized(raw.low), mid: normalized(raw.mid), onsets: normalized(raw.onsets), kicks: kickMasks(f,starts,barMs),
-      ...localPulse(f, starts, barMs), ...tonalWindows(chroma) },
+    bars: { energy: normalized(raw.energy), low: normalized(raw.low), mid: normalized(raw.mid), onsets: normalized(raw.onsets), kicks,
+      ...localPulse(f, starts, barMs, kicks), ...tonalWindows(chroma) },
     chroma,
   }
 }
