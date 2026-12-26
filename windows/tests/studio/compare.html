@@ -1,0 +1,17 @@
+<!doctype html><html lang="ru"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Sonar · Сравнение переходов</title>
+<style>
+*{box-sizing:border-box}body{color-scheme:dark;margin:0;background:#121315;color:#f5f6f7;font:17px/1.45 system-ui}
+main{margin:6vh auto;max-width:34rem;padding:0 22px}h1{font-size:clamp(28px,6vw,38px);letter-spacing:-.04em;line-height:1.06}
+p,small{color:#c0c3c9}small{font-size:14px}select,button{font:inherit;padding:14px 9px;background:#26282d;color:inherit;border:none;border-radius:12px;width:100%;cursor:pointer}
+button[aria-pressed=true]{background:#b9f4dc;color:#101211}button:disabled{opacity:.48;cursor:auto}
+div{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin:16px 0 9px}#status{min-height:4.4em;color:#eff1ef}footer{margin-top:28px;border-top:1px solid #454850;padding:16px 0}
+</style><main><small>Sonar / Локальная проверка</small>
+<h1>Сравнение переходов</h1>
+<select id="pair" aria-label="Пара" disabled><option value="0">100 → 71 BPM · Вступление</option><option value="1">128 → 126 BPM · Обмен басом</option></select>
+<p id="status" role="status">Готовим два варианта…</p>
+<div><button data-version disabled aria-pressed="false">По шаблону</button><button data-version disabled aria-pressed="false">Авто</button></div>
+<button id="stop" disabled>Остановить</button>
+<p>Меняй вариант во время прослушивания. Время сохраняется. Сам переход начинается на 12-й секунде.</p>
+<footer><small>Тестовые импульсы и тон. Первая запись слева, вторая справа. Уровни выровнены по RMS. Рендер Web Audio, 24 кГц, без коррекции высоты тона. Сеть не нужна.<br>dev · BUILD_SHA</small></footer>
+<output hidden id="probe"></output></main><script>/* bundle */</script></html>

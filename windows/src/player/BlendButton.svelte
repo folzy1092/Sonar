@@ -15,6 +15,8 @@
   import { settings } from '../lib/settings.svelte'
   import { remoteFlags } from '../lib/remote-flags.svelte'
   import { blendAnalysis } from './blend/analyze.svelte'
+  import { ListeningSession } from './blend/listen.svelte'
+  import { offline } from '../lib/offline.svelte'
   import { blendRatings } from './blend/ratings.svelte'
   import { party } from './blend/party.svelte'
   import { BLEND_LENGTHS, BLEND_TYPES, blendSettings, CUT_MAX_SEC, CUT_RECOMMENDED_SEC, START_BEFORE_DEFAULT_SEC } from './blend/settings'
@@ -97,6 +99,22 @@
   const startSec = $derived(opts.timing?.mode === 'startBefore' ? opts.timing.seconds : START_BEFORE_DEFAULT_SEC)
   let timingOpen = $state(false)
   let more = $state(false)
+  const listen = new ListeningSession()
+  const versions = $derived(open && more && on ? player.blend.previewChoices() : [])
+  const previewHint = $derived.by(() => {
+    if (!a || !b || ![a, b].every(track => track.ref.startsWith('local:') && track.available &&
+      offline.allows(track) && track.duration_ms > 0 && track.duration_ms <= 600_000))
+      return t('Для сравнения нужны два локальных файла до 10 минут каждый.')
+    if (player.playing || player.loading) return t('Поставь плеер на паузу для сравнения.')
+    if (!versions.length || !player.previewBus || player.blend.next?.from.ref !== a.ref || player.blend.next?.to.ref !== b.ref)
+      return t('Сравнение сейчас недоступно.')
+    return ''
+  })
+  $effect(() => {
+    if (!open || !more || !on || previewHint || !versions.length) return
+    // Смена пары, закрытие меню, возобновление плеера или уход с экрана.
+    return listen.stop
+  })
   // полные названия в списке, на строке — коротко и с числом
   const timingOptions = $derived<{ id: TimingMode; label: string; hint: string }[]>([
     { id: 'auto', label: t('Авто'), hint: t('Сам находит момент после вокала или до затухания') },
@@ -307,6 +325,21 @@
                         <div><dt>{t('Сдвиг тона второго трека')}</dt><dd>{t('{n} пт', { n: card.shift.toLocaleString(lang(), { signDisplay: 'always' }) })}</dd></div>
                       {/if}
                     </dl>
+                    <p id="{uid}-preview" role="status">{previewHint || (listen.failed
+                      ? t('Не удалось подготовить фрагменты. Проверь длину и доступность файлов.')
+                      : listen.loading ? t('считается…') : t('12 с до перехода и 15 с после. Без коррекции высоты тона.'))}</p>
+                    {#if !previewHint}
+                      <div class="acts">
+                        {#each versions as version, index (version.plan)}
+                          <button class="act press" aria-pressed={listen.index === index} aria-describedby="{uid}-preview"
+                            onclick={() => listen.select(index, versions)}>
+                            <Icon name={listen.index === index ? 'pause' : 'play'} size={14} />
+                            <span>{index ? 'B' : 'A'} · {listen.index === index ? t('Остановить') : t(KIND_TEXT[version.plan.kind].name)}
+                              <br />{formatTime(version.plan.outMs)} → {formatTime(version.plan.inMs)}</span>
+                          </button>
+                        {/each}
+                      </div>
+                    {/if}
                   </div>
                 {/if}
               {:else}
@@ -669,6 +702,13 @@
     transition:
       background var(--fast) var(--ease),
       opacity var(--normal) var(--ease);
+  }
+  .details .act {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .details .act:only-child {
+    grid-column: 1 / -1;
   }
   .act:hover:not(:disabled) {
     background: var(--hover);

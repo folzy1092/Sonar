@@ -1,4 +1,9 @@
 export default {
+  'Для сравнения нужны два локальных файла до 10 минут каждый.': 'Choose two local files of up to 10 minutes each to compare transitions.',
+  'Поставь плеер на паузу для сравнения.': 'Pause playback to compare transitions.',
+  'Сравнение сейчас недоступно.': 'Comparison is currently unavailable.',
+  'Не удалось подготовить фрагменты. Проверь длину и доступность файлов.': 'Could not prepare the clips. Check the file lengths and availability.',
+  '12 с до перехода и 15 с после. Без коррекции высоты тона.': '12 s before the transition and 15 s after. No pitch correction.',
   "Момент перехода": "Transition timing",
   "Начать за…": "Start before…",
   "Пропустить до…": "Skip up to…",

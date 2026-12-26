@@ -52,6 +52,28 @@ class WorkerClient {
   }
 }
 
+/** Проба принимает только индексированный локальный файл. Запрос не может стать сетевым при очистке кэша. */
+const MAX_BYTES = 48 * 1024 * 1024
+
+export async function decodeLocal(ref: string, src: { url: string; temp: boolean }, signal: AbortSignal, rate: number) {
+  signal.throwIfAborted()
+  const url = new URL(src.url)
+  if (!ref.startsWith('local:') || src.temp || url.protocol !== 'http:' || url.hostname !== '127.0.0.1' ||
+    url.pathname !== '/file' || url.searchParams.getAll('ref').length !== 1 || url.searchParams.get('ref') !== ref)
+    throw new Error('Нет локальной записи')
+  const res = await fetch(url, { redirect: 'error', credentials: 'omit', cache: 'no-store', signal })
+  const length = Number(res.headers.get('Content-Length'))
+  if (!res.ok || !(length > 0 && length <= MAX_BYTES)) {
+    await res.body?.cancel()
+    throw new Error('Недоступный размер записи')
+  }
+  const bytes = await res.arrayBuffer()
+  signal.throwIfAborted()
+  const buffer = await new OfflineAudioContext(2, 1, rate).decodeAudioData(bytes)
+  signal.throwIfAborted()
+  return buffer
+}
+
 /** PCM трека 11 025 Гц, по каналу на массив. */
 async function decode(url: string): Promise<Float32Array[]> {
   const res = await fetch(url)

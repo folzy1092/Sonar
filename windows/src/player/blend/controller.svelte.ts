@@ -498,6 +498,18 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     }
   }
 
+  /** Снимок для прослушивания и отладки. Не меняет выбранный момент и загрузку дек. */
+  previewChoices() {
+    const next = this.next, p = this.pair
+    if (!next || !p || this.phase !== 'planned') return []
+    const other = this.options.filter(plan => plan !== p.plan)
+    const different = other.find(plan => plan.kind !== p.plan.kind)
+    const plans = [p.plan, ...(different ? [different] : other.slice(0, 1))]
+    return plans.map(plan => ({ plan, bpmA: p.anA.bpm, bpmB: p.anB.bpm }))
+  }
+
+  rankedPlans() { return this.next ? this.options.slice(0, 3) : [] }
+
   /** «Другой момент»: следующий план из топа (по кругу), у которого старт ещё впереди. Только до перехода. */
   another(): boolean {
     const p = this.pair

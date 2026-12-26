@@ -1,4 +1,9 @@
 export default {
+  'Для сравнения нужны два локальных файла до 10 минут каждый.': 'Zum Vergleichen brauchst du zwei lokale Dateien von je bis zu 10 Minuten.',
+  'Поставь плеер на паузу для сравнения.': 'Pausiere die Wiedergabe zum Vergleichen.',
+  'Сравнение сейчас недоступно.': 'Der Vergleich ist gerade nicht verfügbar.',
+  'Не удалось подготовить фрагменты. Проверь длину и доступность файлов.': 'Die Ausschnitte konnten nicht vorbereitet werden. Prüfe die Länge und Verfügbarkeit der Dateien.',
+  '12 с до перехода и 15 с после. Без коррекции высоты тона.': '12 s vor dem Übergang und 15 s danach. Ohne Tonhöhenkorrektur.',
   "Момент перехода": "Übergangszeitpunkt",
   "Начать за…": "Vor Ende starten…",
   "Пропустить до…": "Überspringen bis…",

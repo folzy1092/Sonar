@@ -893,6 +893,26 @@ describe('BlendController', () => {
 })
 
 describe('musical timing inputs', () => {
+  it('пробы двух вариантов не меняют план, позицию, загрузку и передачу', async () => {
+    const s = setup()
+    await s.advance(STEP)
+    const before = s.ctl.next
+    const pos = s.deckA.el.currentTime
+    expect(s.ctl.rankedPlans()).toHaveLength(3)
+    for (let i = 0; i < 12; i++) {
+      const choices = s.ctl.previewChoices()
+      expect(choices).toHaveLength(2)
+      expect(choices[0].plan).toBe(before!.plan)
+      expect(choices[1].plan).not.toBe(before!.plan)
+    }
+    expect(s.ctl.next).toBe(before)
+    expect(s.deckA.el.currentTime).toBe(pos)
+    expect(s.log.loads).toBe(0)
+    expect(s.log.promoted).toHaveLength(0)
+    await s.toPreroll()
+    expect(s.ctl.previewChoices()).toEqual([])
+  })
+
   it('не снимает уже подготовленную B после поздней строки и оценки', async () => {
     const settings: Partial<BlendSettings> = { type: 'smooth', timing: { mode: 'auto' } }
     const s = setup({ settings })

@@ -243,6 +243,13 @@ class Player {
   private offOffline: (() => void) | null = null
   private offBackfill: (() => void) | null = null
   private ctx: AudioContext | null = null
+  private mix: GainNode | null = null
+
+  get previewBus() {
+    if (!this.ctx || !this.audio?.paused || this.audio.muted || this.playing || this.loading || this.sharedSessionProtected) return null
+    return this.mix
+  }
+
   /** Нормализация громкости (`audio.normalize`). */
   leveler: Leveler | null = null
   private effects: Effects | null = null
@@ -570,6 +577,7 @@ class Player {
       analyser.connect(ctx.destination)
       this.leveler = leveler
       this.ctx = ctx
+      this.mix = mix
       this.analyser = analyser
     } catch {
       this.analyser = null

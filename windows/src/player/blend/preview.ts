@@ -1,0 +1,135 @@
+// Только локальные записи. Две версии рендерятся без HTMLMediaElement, истории и MediaSession.
+import { curvesFor, DECK_PARAMS, keyBars, tempoAt } from './curves'
+import { deckValue, paramOf } from './automation'
+import { DeckChain } from './deck-chain'
+import type { TransitionPlan } from './planner'
+
+export const RATE = 24000
+const BEFORE = 12
+const AFTER = 15
+
+
+export interface PreviewChoice {
+  plan: TransitionPlan
+  bpmA: number
+  bpmB: number
+}
+
+/** Нулевая точка обеих версий — начало автоматизации. Вход B может быть существенно позже. */
+export function previewClock({ plan, bpmA, bpmB }: PreviewChoice, end: number, keys: number[]) {
+  const points = new Set([0, plan.inAtBar, end, ...keys])
+  for (let bar = 1 / 64; bar < end; bar += 1 / 64) points.add(bar)
+  let time = BEFORE
+  let prev = 0
+  return [...points].sort((a, b) => a - b).map(bar => {
+    const bpm = tempoAt(plan, bar) ?? plan.tempoA
+    // На линейной рампе скорости интеграл равен среднему концевых значений × время.
+    time += (bar - prev) * 480 / (bpm + (tempoAt(plan, prev) ?? plan.tempoA))
+    prev = bar
+    return { bar, time, a: bpm / bpmA, b: (plan.sync ? bpm * plan.beatRatio : plan.tempoB) / bpmB }
+  })
+}
+
+export async function renderPreview(choice: PreviewChoice, a: AudioBuffer, b: AudioBuffer): Promise<AudioBuffer> {
+  const { plan } = choice
+  const curves = curvesFor(plan, RATE / 2)
+  const points = previewClock(choice, curves.endBar, keyBars(curves, 0, curves.endBar))
+  const length = points.at(-1)!.time + AFTER
+  const offset = plan.outMs / 1000 - BEFORE * points[0].a
+  const cue = points.find(p => p.bar === plan.inAtBar)!
+  if (!(offset >= 0 && length <= 150 && plan.endAMs / 1000 <= a.duration && plan.inMs >= 0))
+    throw new Error('Недостаточно записи A')
+  let needB = plan.inMs / 1000 + AFTER * points.at(-1)!.b
+  for (let i = 1; i < points.length; i++) {
+    const x = points[i - 1], y = points[i]
+    if (x.bar >= plan.inAtBar) needB += (y.time - x.time) * (x.b + y.b) / 2
+  }
+  if (needB > b.duration) throw new Error('Недостаточно записи B')
+  const ctx = new OfflineAudioContext(2, Math.ceil(length * RATE), RATE)
+  const trim = 10 ** (plan.gainDb / 20)
+  for (const side of ['a', 'b'] as const) {
+    const source = ctx.createBufferSource()
+    const chain = new DeckChain(ctx)
+    source.buffer = side === 'a' ? a : b
+    source.connect(chain.gain)
+    chain.output.connect(ctx.destination)
+    chain.delay.delayTime.value = curves.echoDelaySec
+    source.playbackRate.setValueAtTime(points[0][side], 0)
+    for (const p of points) source.playbackRate.linearRampToValueAtTime(p[side], p.time)
+    for (const field of DECK_PARAMS) {
+      if (!curves[side][field]?.length && field !== 'gain') continue
+      const param = paramOf(chain, field)
+      param.setValueAtTime(deckValue(curves, side, field, 0, trim), BEFORE)
+      for (const p of points) if (p.bar > 0)
+        param.linearRampToValueAtTime(deckValue(curves, side, field, p.bar, trim), p.time)
+    }
+    if (side === 'a') {
+      source.start(0, offset)
+      source.stop(length - AFTER)
+    } else source.start(cue.time, plan.inMs / 1000)
+  }
+  return ctx.startRendering()
+}
+
+// Выравниваем версии по среднеквадратичному уровню без усиления и с запасом до пика.
+export function matchLevels(versions: AudioBuffer[]) {
+  const levels = versions.map(buffer => {
+    let sum = 0, peak = 0
+    for (let ch = 0; ch < buffer.numberOfChannels; ch++) {
+      const samples = buffer.getChannelData(ch)
+      for (let i = 0; i < samples.length; i++) {
+        sum += samples[i] ** 2
+        peak = Math.max(peak, Math.abs(samples[i]))
+      }
+    }
+    const rms = Math.sqrt(sum / (buffer.length * buffer.numberOfChannels))
+    if (!(rms > 1e-6 && Number.isFinite(rms))) throw new Error('Нет сигнала')
+    return { peak, rms }
+  })
+  const target = Math.min(...levels.map(({ peak, rms }) => rms * Math.min(1, 0.9 / peak)))
+  return levels.map(({ rms }) => target / rms)
+}
+
+/** Единственный владелец звука и часов. При сравнении меняется только слышимая версия. */
+export class PreviewOutput {
+  private current?: AudioBufferSourceNode
+  private zero?: number
+  private gains: number[]
+  constructor(private destination: AudioNode, private versions: AudioBuffer[], private ended: () => void) {
+    this.gains = matchLevels(versions)
+  }
+
+  switchTo(index: number, volume: number) {
+    const ctx = this.destination.context
+    const start = ctx.currentTime
+    const buffer = this.versions[index]
+    let offset = this.zero == null ? 0 : start - this.zero
+    if (offset >= buffer.duration - 0.05) offset = 0
+    this.stop()
+    this.zero = start - offset
+    const src = ctx.createBufferSource()
+    const gain = ctx.createGain()
+    src.buffer = buffer
+    src.connect(gain).connect(this.destination)
+    const level = this.gains[index] * Math.min(1, Math.max(0, volume))
+    const end = start + buffer.duration - offset
+    gain.gain.setValueAtTime(0, start)
+    gain.gain.linearRampToValueAtTime(level, start + 0.008)
+    gain.gain.setValueAtTime(level, end - 0.02)
+    gain.gain.linearRampToValueAtTime(0, end)
+    this.current = src
+    src.onended = () => {
+      src.disconnect()
+      gain.disconnect()
+      if (this.current === src) { this.current = undefined; this.zero = undefined; this.ended() }
+    }
+    src.start(start, offset)
+  }
+
+  stop() {
+    const old = this.current
+    this.current = undefined
+    this.zero = undefined
+    if (old) { old.stop(); old.disconnect() }
+  }
+}
