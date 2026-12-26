@@ -54,7 +54,8 @@ struct StorageSettingsView: View {
     @State private var cachePreview: TrackCache.Cleanup?
     @State private var checkingCache = false
     @State private var likedBatch: DownloadPlan.Batch?
-    @State private var packing = false
+    @State private var packing: Task<Void, Never>?
+    @State private var trip: TravelRequest?
     @AppStorage("search.history") private var searchHistory = ""
 
     private var lyricsDirectory: URL { LyricsCache().directory }
@@ -242,6 +243,14 @@ struct StorageSettingsView: View {
             .cascade(3)
         }
         .task { await refresh() }
+        .onDisappear { packing?.cancel() }
+        .sheet(item: $trip) { request in
+            TravelPlaylistSheet(request: request)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(30)
+                .presentationBackground(Theme.background)
+        }
         .confirmationDialog(confirm == .downloads ? t("Удалить все скачанные треки? Их можно будет скачать снова.")
                                 : t("Очистить историю прослушиваний? Пропадут Недавнее, статистика и то, что волна узнала о твоём вкусе."),
                             isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }),
@@ -374,13 +383,13 @@ struct StorageSettingsView: View {
                 .padding(.bottom, -12)
             HStack(spacing: 8) {
                 ForEach(TravelSet.hours, id: \.self) { hours in
-                    let enabled = !packing && !OfflineFlag.isOn
+                    let enabled = packing == nil && !OfflineMode.shared.isOn
                     Button { pack(hours) } label: {
                         Text(t("{n} ч", ["n": String(hours)]))
                             .sonarFont(.small, weight: .semibold)
                             .foregroundStyle(enabled ? Theme.text : Theme.textTertiary)
                             .frame(maxWidth: .infinity)
-                            .frame(height: 34)
+                            .frame(minHeight: 44)
                             .background(Theme.raised.opacity(0.8), in: Capsule())
                     }
                     .buttonStyle(PressableStyle(scale: 0.94))
@@ -388,35 +397,38 @@ struct StorageSettingsView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.bottom, 12)
+            SystemButtonRow(icon: .music, title: t("Выбрать плейлисты"),
+                            subtitle: t("Оценка загрузки"), enabled: packing == nil, chevron: true) {
+                guard let owner = RemoteLibraryScope.capture(soundCloud: true) else { return }
+                trip = TravelRequest(owner: owner, mix: nil)
+            }
         }
     }
 
     private func pack(_ hours: Int) {
-        packing = true
-        Task {
-            defer { packing = false }
-            let wave = await travelWave(TravelSet.waveWanted(hours))
+        guard packing == nil, !OfflineFlag.isOn, let owner = RemoteLibraryScope.capture(soundCloud: true) else { return }
+        packing = Task {
+            defer { packing = nil }
+            let wave = await travelWave(TravelSet.waveWanted(hours), owner: owner)
+            guard !Task.isCancelled, owner.isCurrent(), !OfflineFlag.isOn else { return }
             let liked = LibraryStore.shared.liked
             guard !wave.isEmpty || !liked.isEmpty else {
                 return router.say(t("Собрать нечего: Sonar Mix не ответил, Любимых нет"))
             }
-            let have = Set(downloads.downloaded.map(\.ref))
+            let have = Set(downloads.downloaded.map(\.ref)).union(downloads.progress.keys)
             let list = TravelSet.pick(wave: wave, liked: liked, hours: Double(hours), have: have)
             guard !list.isEmpty else { return router.say(t("Всё подходящее уже скачано")) }
-            for track in list { downloads.download(track) }
-            Haptics.success()
-            router.say(t("Качаю {n}, примерно {h} ч музыки",
-                         ["n": tracksCount(list.count), "h": TravelSet.hoursText(TravelSet.hoursOf(list))]))
+            trip = TravelRequest(owner: owner, mix: list)
         }
     }
 
     /// Порции отдельной волны (плеер не трогаем), пока не наберётся `wanted` или волна не иссякнет.
-    private func travelWave(_ wanted: Int) async -> [Track] {
+    private func travelWave(_ wanted: Int, owner: RemoteLibraryScope) async -> [Track] {
         let wave = MyWave(source: MusicCore.shared, library: .shared, history: .shared, log: nil) // подбор впрок — не выдача, в журнал волны не пишем
         let mode = WaveMode.stored(settings.string("wave.mode"))
         guard var out = try? await wave.start(seed: nil, mode: mode) else { return [] }
-        while out.count < wanted, let more = try? await wave.more(), !more.isEmpty {
+        while out.count < wanted, !Task.isCancelled, !OfflineFlag.isOn, owner.isCurrent(),
+              let more = try? await wave.more(), !more.isEmpty {
             out += more
         }
         return out
