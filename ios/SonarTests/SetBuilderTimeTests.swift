@@ -35,7 +35,8 @@ final class SetBuilderTimeTests: XCTestCase {
     }
 
     func testCommonSetDurations() throws {
-        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let url = Bundle(for: Self.self).url(forResource: "set-builder-time.fixture", withExtension: "json")
+            ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("windows/src/player/blend/set-builder-time.fixture.json")
         let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
         let tracks = (0..<fixture.tracks).map { i in

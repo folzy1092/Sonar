@@ -19,6 +19,59 @@ enum SetCurve: String, CaseIterable, Hashable, Sendable {
     }
 }
 
+/// Три ручные точки на 0, 50 и 100 % сета. Переход в редактор только показывает
+/// такую форму. До первого изменения действуют старые пресеты, в том числе среднее у «Ровно».
+struct SetEnergy: Hashable, Sendable {
+    let warmup: Int
+    let peak: Int
+    let finish: Int
+
+    init(_ warmup: Int, _ peak: Int, _ finish: Int) {
+        func level(_ value: Int) -> Int { (min(max(0, value), 100) + 2) / 5 * 5 }
+        self.warmup = level(warmup)
+        self.peak = level(peak)
+        self.finish = level(finish)
+    }
+
+    init(_ curve: SetCurve) {
+        switch curve {
+        case .flat: self.init(50, 50, 50)
+        case .rise: self.init(0, 50, 100)
+        case .wave: self.init(0, 100, 0)
+        case .fall: self.init(100, 50, 0)
+        }
+    }
+
+    func target(_ position: Int, count: Int, lo: Double, hi: Double) -> Double {
+        let t = min(1, Double(position) / Double(max(1, count - 1)))
+        let level = t <= 0.5
+            ? Double(warmup) + 2 * t * Double(peak - warmup)
+            : Double(peak) + (2 * t - 1) * Double(finish - peak)
+        return lo + (hi - lo) * level / 100
+    }
+
+    /// Все промежутки используют одну шкалу и одну длину, включая закреплённые треки.
+    struct Profile: Sendable {
+        let points: SetEnergy
+        let count: Int
+        let lo: Double
+        let hi: Double
+
+        init?(_ points: SetEnergy?, input: [SetInput], count: Int) {
+            guard let points else { return nil }
+            let values = input.compactMap { item -> Double? in
+                guard let bpm = item.bpm, let loudness = item.loudness else { return nil }
+                return BlendParty.trackEnergy(loudness: loudness, bpm: bpm)
+            }
+            guard let lo = values.min(), let hi = values.max() else { return nil }
+            self.points = points
+            self.count = count
+            self.lo = lo
+            self.hi = hi
+        }
+    }
+}
+
 struct SetInput: Hashable, Sendable, Decodable {
     let ref: String
     /// nil — анализа нет.
@@ -207,7 +260,8 @@ enum SetBuilder {
     }
 
     /// Порядок сета. Вход — в порядке списка на экране; одинаковые ref — один раз.
-    static func build(_ input: [SetInput], curve: SetCurve, ranking: Ranking = .chain) -> SetResult {
+    static func build(_ input: [SetInput], curve: SetCurve, ranking: Ranking = .chain,
+                      profile: SetEnergy.Profile? = nil, offset: Int = 0) -> SetResult {
         var seen = Set<String>()
         var items: [Item] = []
         var without: [SetRow] = []
@@ -232,7 +286,13 @@ enum SetBuilder {
             sum += it.energy
         }
         let mean = sum / Double(n)
-        let target = { (i: Int) in curveTarget(curve, i, n, lo: lo, hi: hi, mean: mean) }
+        let targets = (0..<n).map { i -> Double in
+            if let profile {
+                return profile.points.target(offset + i, count: profile.count, lo: profile.lo, hi: profile.hi)
+            }
+            return curveTarget(curve, i, n, lo: lo, hi: hi, mean: mean)
+        }
+        func target(_ i: Int) -> Double { targets[i] }
 
         // старт — ближе всех к кривой в начале
         var first = items[0]
@@ -284,7 +344,7 @@ enum SetBuilder {
                 }
                 greedy.append(pool.remove(at: best))
             }
-            order = ranking == .greedy ? greedy : rank(order, greedy: greedy, targets: (0..<n).map(target))
+            order = ranking == .greedy ? greedy : rank(order, greedy: greedy, targets: targets)
         }
 
         var jumps = 0

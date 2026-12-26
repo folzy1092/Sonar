@@ -16,7 +16,8 @@ final class SetBuilderTests: XCTestCase {
     }
 
     private func fixture() throws -> Fixture {
-        let url = URL(fileURLWithPath: #filePath)
+        let url = Bundle(for: Self.self).url(forResource: "set-builder.fixture", withExtension: "json")
+            ?? URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("windows/src/player/blend/set-builder.fixture.json")
         try XCTSkipUnless(FileManager.default.fileExists(atPath: url.path), "нет общего примера рядом с тестами")
