@@ -172,6 +172,21 @@ class PlaylistSyncTest {
         assertEquals(0, b.freshEngine().scan())
     }
 
+    @Test fun changingSetOrderKeepsTheSameRepeatIdAndPublishesOnlyTheMovedTrack() {
+        val tracks = listOf(testTrack(1), testTrack(2), testTrack(1).copy(title = "Копия"), testTrack(3))
+        val id = a.playlists.createSetCopy("Сет", tracks)!!
+        both()
+        val base = PlaylistOrder.itemId(id, "sc:1")
+        val repeat = assertNotNull(server.value("playlist_item", "${base}_r2"))
+        val moved = listOf(tracks[0], tracks[2], tracks[3], tracks[1])
+        a.playlists.setOrder(moved.map { it.ref }, id)
+        both()
+        assertEquals(moved, b.playlists.playlist(id)?.tracks)
+        assertEquals(repeat, server.value("playlist_item", "${base}_r2"))
+        assertEquals(0, a.engine.scan())
+        assertEquals(0, b.engine.scan())
+    }
+
     @Test fun deletingFirstOccurrenceKeepsTheSurvivingIdAndNeverRecreatesTheDeletedItem() {
         val tracks = listOf(testTrack(1), testTrack(2), testTrack(1))
         val id = a.playlists.createSetCopy("Сет", tracks)!!

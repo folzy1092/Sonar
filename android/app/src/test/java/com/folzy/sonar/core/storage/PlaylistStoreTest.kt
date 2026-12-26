@@ -76,6 +76,13 @@ class PlaylistStoreTest {
     }
 
     @Test
+    fun reorderConsumesEachActualOccurrenceOnceWithItsOwnMetadata() {
+        val list = listOf(track(1), track(2), track(1).copy(title = "Другой вариант"), track(3))
+        val order = listOf("sc:2", "sc:1", "sc:1", "sc:1", "sc:9", "sc:2")
+        assertEquals(listOf(list[1], list[0], list[2]), PlaylistMath.reorder(list, order))
+    }
+
+    @Test
     fun removingByPlaceKeepsOtherCopies() {
         val list = listOf(track(1), track(2), track(1), track(3))
         val result = PlaylistMath.removing(listOf(PlaylistSpot(2, track(1))), list)

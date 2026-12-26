@@ -103,12 +103,12 @@ object PlaylistMath {
         return AddResult(if (atStart) fresh + to else to + fresh, fresh.size)
     }
 
-    /** Новый порядок по ref: чего нет в order — убрано, неизвестные ref — пропущены. */
+    /** Берём каждое исходное вхождение ровно один раз. Чего нет в order — убрано,
+     * неизвестные ref и повторы сверх имеющегося количества — пропущены. */
     fun reorder(list: List<Track>, order: List<String>): List<Track> {
-        val byRef = HashMap<String, Track>()
-        for (track in list) byRef.putIfAbsent(track.ref, track)
-        val seen = HashSet<String>()
-        return order.mapNotNull { ref -> byRef[ref]?.takeIf { seen.add(ref) } }
+        val byRef = HashMap<String, ArrayDeque<Track>>()
+        for (track in list) byRef.getOrPut(track.ref) { ArrayDeque(1) }.addLast(track)
+        return order.mapNotNull { ref -> byRef[ref]?.removeFirstOrNull() }
     }
 
     /**
