@@ -155,6 +155,7 @@ final class CoverPaletteTests: XCTestCase {
             [255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255],
             [0, 255, 255, 255], [255, 0, 255, 255], [255, 255, 0, 255],
             [245, 140, 160, 255], [14, 233, 178, 255], [19, 92, 212, 255],
+            [47, 239, 190, 255], [32, 45, 143, 255],
         ]
         func contrast(_ foreground: RGB, _ background: RGB, _ opacity: Double) -> Double {
             func channel(_ f: Double, _ b: Double) -> Double { b + (f - b) * opacity }
@@ -178,6 +179,11 @@ final class CoverPaletteTests: XCTestCase {
                             ink = min(ink, Palette.contrast(t.accent, t.ink))
                             XCTAssertGreaterThanOrEqual(Palette.contrast(t.text, t.bg), 12)
                             XCTAssertGreaterThanOrEqual(Palette.contrast(t.accent, t.s1), 3)
+                            // «Ранее»: заголовок доступного трека, исполнитель и недоступный заголовок.
+                            let queue = PlayerSurfacePalette.matte(t, role: .theme)
+                            XCTAssertGreaterThanOrEqual(contrast(t.text, queue, QueueHistoryStyle.replayable.titleOpacity), 4.5)
+                            XCTAssertGreaterThanOrEqual(contrast(t.t2, queue, alpha.secondary), 4.5)
+                            XCTAssertGreaterThanOrEqual(contrast(t.t2, queue, alpha.secondary * QueueHistoryStyle.unavailable.titleOpacity), 4.5)
                         }
                     }
                 }

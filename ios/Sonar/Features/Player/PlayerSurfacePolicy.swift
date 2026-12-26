@@ -1,5 +1,21 @@
 import Foundation
 
+/// Историю отличают обложка и заголовок. Прозрачность всей строки второй раз
+/// приглушала имя исполнителя и метку автоматической рекомендации.
+enum QueueHistoryStyle: Sendable {
+    case none, replayable, unavailable
+
+    var coverOpacity: Double {
+        switch self {
+        case .none: 1
+        case .replayable: 0.8
+        case .unavailable: 0.55
+        }
+    }
+
+    var titleOpacity: Double { self == .replayable ? 0.8 : 1 }
+}
+
 /// Общий материал интерфейса и плеера iPhone. Старый локальный ключ сохранён для совместимости.
 enum PlayerSurfaceMaterial: String, CaseIterable, Sendable {
     case matte, glass

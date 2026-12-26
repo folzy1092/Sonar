@@ -1723,12 +1723,14 @@ struct QueueSheet: View {
                             ForEach(Array(history.enumerated()), id: \.offset) { index, track in
                                 if index == boundary { autoLine }
                                 if let selection = engine.historySelection(at: index), !engine.inRoom {
-                                    Button { engine.jump(toHistory: selection) } label: { row(track, automatic: automatic(at: index)).opacity(0.8) }
+                                    Button { engine.jump(toHistory: selection) } label: {
+                                        row(track, automatic: automatic(at: index), history: .replayable)
+                                    }
                                         .buttonStyle(.plain)
                                         .disabled(engine.playbackBlocked)
                                         .listRowInsets(trackInsets)
                                 } else {
-                                    row(track, automatic: automatic(at: index)).opacity(0.55).listRowInsets(trackInsets)
+                                    row(track, automatic: automatic(at: index), history: .unavailable).listRowInsets(trackInsets)
                                 }
                             }
                         } header: {
@@ -1840,9 +1842,11 @@ struct QueueSheet: View {
         largeType ? EdgeInsets(top: 0, leading: Sp.gutter, bottom: 0, trailing: Sp.gutter) : nil
     }
 
-    private func row(_ track: Track, playing: Bool = false, automatic: Bool = false) -> some View {
+    private func row(_ track: Track, playing: Bool = false, automatic: Bool = false,
+                     history: QueueHistoryStyle = .none) -> some View {
         QueueTrackRow(track: track, extended: QueueView.current(settings) == .extended,
-                      current: playing, running: playing && engine.isPlaying, largeType: largeType, automatic: automatic)
+                      current: playing, running: playing && engine.isPlaying, largeType: largeType,
+                      automatic: automatic, history: history)
     }
 }
 
@@ -1884,12 +1888,20 @@ struct QueueTrackRow: View {
     let running: Bool
     let largeType: Bool
     var automatic = false
+    var history: QueueHistoryStyle = .none
     @Environment(\.dynamicTypeSize) private var textSize
+
+    private var titleColor: Color {
+        if current { return Theme.accent }
+        if history == .unavailable { return Theme.textSecondary }
+        return Theme.text.opacity(history.titleOpacity)
+    }
 
     var body: some View {
         HStack(spacing: largeType ? Sp.s2 : Sp.s3) {
             if extended {
                 CoverImage(url: track.coverURL, cornerRadius: 6).frame(width: 42, height: 42)
+                    .opacity(history.coverOpacity)
                     .transition(.scale(scale: 0.6).combined(with: .opacity))
             } else if current {
                 EqualizerBars(playing: running, color: Theme.accent)
@@ -1898,7 +1910,7 @@ struct QueueTrackRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(track.title)
                     .font(largeType ? .headline : .system(size: 15, weight: .medium))
-                    .foregroundStyle(current ? Theme.accent : Theme.text)
+                    .foregroundStyle(titleColor)
                     .lineLimit(largeType && textSize.isAccessibilitySize ? 2 : 1)
                 // Перемешивание и «Следующим» могут разорвать хвост рекомендаций.
                 // Для таких строк и истории показываем причину прямо в строке.
