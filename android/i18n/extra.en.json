@@ -1,4 +1,8 @@
 {
+ "Нужен пароль комнаты": "Room password required",
+ "От 1 до 128 символов": "1 to 128 characters",
+ "Ведущий приостановил вход в комнату. Попробуй позже.": "The host has paused entry to the room. Try again later.",
+ "Совместное прослушивание закончится для всех участников.": "Listening together will end for everyone.",
  "Другая ссылка": "Another link",
  "Нужна подписка сервиса (HTTP 402)": "The service requires a subscription (HTTP 402)",
  "Ошибка: {reason}": "Error: {reason}",

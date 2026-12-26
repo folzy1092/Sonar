@@ -1,5 +1,6 @@
 // Польский словарь (ctrlk): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Все результаты по «{query}»': 'Wszystkie wyniki dla „{query}”',
   'Действия': 'Działania',
   'Таймер сна: 15 минут': 'Wyłącznik czasowy: 15 minut',
   'Таймер сна: 30 минут': 'Wyłącznik czasowy: 30 minut',

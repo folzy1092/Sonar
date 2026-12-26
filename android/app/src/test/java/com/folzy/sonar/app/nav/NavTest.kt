@@ -10,6 +10,23 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class NavTest {
+    @Test
+    fun finishRoomPreservesChatEntryAndOtherScreensWithoutRevivingRoom() {
+        val chat = NavStacks().push(Tab.search, Route.Thread("dm"))
+        val open = chat.push(Tab.search, Route.Rooms).push(Tab.home, Route.Rooms)
+        val after = NavStacks.decode(open.encode()).finishRoom { it == "dm" }
+        assertEquals(chat.top(Tab.search), after.top(Tab.search))
+        assertEquals(Route.Community, after.top(Tab.home).route)
+        assertEquals(Route.Home, after.pop(Tab.home).top(Tab.home).route)
+        val removed = open.finishRoom { false }
+        assertEquals(Route.Community, removed.top(Tab.search).route)
+        assertEquals(Route.Search, removed.pop(Tab.search).top(Tab.search).route)
+        val elsewhere = open.push(Tab.search, artist)
+        val cleaned = elsewhere.finishRoom { true }
+        assertEquals(elsewhere.top(Tab.search), cleaned.top(Tab.search))
+        assertEquals(chat.top(Tab.search), cleaned.pop(Tab.search).top(Tab.search))
+    }
+
     private val artist = Route.Artist("sca:1", "Radiohead")
     private val album = Route.Album("ymb:2", "OK Computer")
 

@@ -58,6 +58,8 @@ class RoomLiveDepsLiveTest {
                     "/api/config" -> ok("""{"room_limit":{"free":3,"deep":6}}""")
                     "/api/rooms/queue/part" -> ok("""{"part":0,"total":1}""")
                     "/api/rooms/queue/create" -> MockResponse.Builder().code(201).body(ROOM).build()
+                    "/api/rooms/r_1/access" -> ok("""{"version":7,"paused":false,"password_required":true}""")
+                    "/api/rooms/r_1/enter" -> ok(ROOM)
                     "/api/rooms/r_1/invite" -> ok("""{"sent":true}""")
                     else -> MockResponse.Builder().code(404).body("{}").build()
                 }
@@ -96,11 +98,32 @@ class RoomLiveDepsLiveTest {
 
     private fun track(ref: String) = Track(ref = ref, title = "T $ref", artist = "A")
 
+    @Test
+    fun accessAndEntryUseBoundClientAndKeepPauseIndependentFromPassword() = runTest {
+        val live = deps()
+        val access = live.roomAccess("r_1", null)
+        assertEquals(RoomAccess(7L, false, true), access)
+        live.roomAccess("r_1", access.pause(true))
+        live.roomAccess("r_1", access.password(null))
+        live.roomAccess("r_1", access.password(" x "))
+        assertEquals("r_1", live.enter("r_1", " x ").id)
+        assertEquals("GET /api/rooms/r_1/access", requests.first())
+        assertEquals("POST /api/rooms/r_1/enter", requests.last())
+        assertEquals(obj("""{"version":7,"paused":true}"""), obj(bodies[1]))
+        assertEquals(obj("""{"version":7,"password":null}"""), obj(bodies[2]))
+        assertEquals(obj("""{"version":7,"password":" x "}"""), obj(bodies[3]))
+        assertEquals(obj("""{"password":" x ","transport_version":2}"""), obj(bodies[4]))
+        assertTrue(validRoomPassword("𝄞".repeat(128)))
+        assertTrue(!validRoomPassword("𝄞".repeat(129)))
+        assertTrue(!validRoomPassword(" "))
+    }
+
     // --- чистые функции
 
     @Test
     fun `list drops a broken room and keeps the rest`() {
         val list = RoomRest.parseList(obj("""{"rooms":[$ROOM,{"id":5},{"nonsense":true}],"invites":[{"room_id":"r_2","from":"ann"},{"from":"x"}]}"""))
+        assertTrue(!list.complete)
         assertEquals(listOf("r_1"), list.rooms.map { it.id })
         assertEquals(listOf(RoomInvite("r_2", "ann")), list.invites)
     }
@@ -108,6 +131,8 @@ class RoomLiveDepsLiveTest {
     @Test
     fun `list without rooms and invites is empty`() {
         val list = RoomRest.parseList(obj("{}"))
+        assertTrue(!list.complete)
+        assertTrue(RoomRest.parseList(obj("""{"rooms":[]}""")).complete)
         assertTrue(list.rooms.isEmpty())
         assertTrue(list.invites.isEmpty())
     }

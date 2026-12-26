@@ -1,6 +1,7 @@
 // Импорт плейлиста по ссылке (этап 5 NEXT_PROMPT): pages/ImportPage, всплывашка в Медиатеке, ссылка в
 // поиске; ошибки Rust services/import.rs, import_link.rs, providers/apple.rs.
 export default {
+  'Не удалось подтвердить аккаунт. Открой плейлист заново.': 'Could not verify the account. Reopen the playlist.',
   'Читаю список треков…': 'Reading the track list…',
   'Нашёлся {n} из {total}|Нашлось {n} из {total}|Нашлось {n} из {total}': 'Found {n} of {total}|Found {n} of {total}',
   'Ищу пары в подключённых сервисах…': 'Looking for matches in your connected services…',

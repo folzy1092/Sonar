@@ -11,6 +11,7 @@ import { connected, serviceOf, type ServiceId } from './services'
 import { settings } from './settings.svelte'
 import { library } from './library.svelte'
 import { toast } from './toast.svelte'
+import { account } from './account.svelte'
 import { offline } from './offline.svelte'
 import { t } from './i18n.svelte'
 import { tracksText } from './format'
@@ -323,8 +324,11 @@ class Quick {
     this.resetRemote()
     this.opened++
     this.open = true
-    void library.load()
-    void this.loadHistory()
+    this.history = []
+    if (!offline.on) {
+      void library.load()
+      void this.loadHistory()
+    }
   }
 
   hide() {
@@ -354,11 +358,9 @@ class Quick {
   }
 
   private async loadHistory() {
-    try {
-      this.history = await api.recentTracks(HISTORY_SIZE)
-    } catch {
-      this.history = [] // вне приложения — пусто
-    }
+    const session = account.sessionGeneration, opened = this.opened
+    const rows = await api.recentTracks(HISTORY_SIZE).catch(() => [])
+    if (this.open && opened === this.opened && session === account.sessionGeneration && !offline.on) this.history = rows
   }
 
   private resetRemote() {
@@ -374,30 +376,36 @@ class Quick {
   private scheduleRemote(q: string) {
     this.resetRemote()
     const query = normalize(q)
-    if (query.length < REMOTE_MIN_CHARS) return
+    if (offline.on || query.length < REMOTE_MIN_CHARS) return
     const my = this.seq
     this.searching = true
-    this.timer = setTimeout(() => void this.searchRemote(query, my), REMOTE_DELAY_MS)
+    const session = account.sessionGeneration
+    this.timer = setTimeout(() => void this.searchRemote(query, my, session), REMOTE_DELAY_MS)
   }
 
-  private async searchRemote(q: string, my: number) {
+  private async searchRemote(q: string, my: number, session: number) {
+    const current = () => !offline.on && session === account.sessionGeneration && this.seq === my
+    if (!current()) {
+      if (this.seq === my) this.searching = false
+      return
+    }
     try {
       const services = connected(await api.servicesList()).filter((s) => s.caps.search)
-      if (my !== this.seq) return
+      if (!current()) return
       // ничего — возможно, набрано не в той раскладке: пробуем каждую (en → ru, en → uk, кириллица → en)
       const ids = services.map((s) => s.id)
       const found = await searchLayouts(
         q,
         (variant) => this.fetchFrom(ids, variant),
         (r) => !r.failed && !r.tracks.length && !r.artists.length,
-        () => my === this.seq,
+        () => current(),
       )
-      if (my !== this.seq) return
+      if (!current()) return
       this.tracks = found.tracks
       this.artists = found.artists
       this.remoteError = found.failed ? t('Сервисы не ответили — попробуй ещё раз') : null
     } catch (e) {
-      if (my === this.seq) this.remoteError = errorText(e)
+      if (current()) this.remoteError = errorText(e)
     } finally {
       if (my === this.seq) this.searching = false
     }
@@ -433,10 +441,22 @@ class Quick {
       actions: pick(q ? actionItems() : actionItems().slice(0, LIMIT_IDLE), limit),
       settings: q ? pick(settingItems(), limit) : [],
       library: pick(libraryItems(), limit),
-      history: pick(uniqueByRef(historyRows.map((r) => ({ ...r, ref: r.item.key }))), limit),
+      history: q ? [] : pick(uniqueByRef(historyRows.map((r) => ({ ...r, ref: r.item.key }))), limit),
       tracks: tracks.map((_, i) => trackItem('tracks', tracks, i)),
       artists: this.artists.map(artistItem),
     }
+    if (q) items.actions.push({
+      key: 'all-results', group: 'actions', title: t('Все результаты по «{query}»', { query: query.trim() }),
+      sub: null, icon: 'search', cover: null, service: null, hint: 'open',
+      run: () => {
+        leaveOverlays()
+        search.artistQuery = null
+        search.source = 'all'
+        search.query = query.trim()
+        router.go('search')
+        search.focusRequest++
+      },
+    })
     return QUICK_GROUPS.map((g) => ({ id: g.id, title: t(g.title), items: items[g.id] })).filter((s) => s.items.length)
   }
 }

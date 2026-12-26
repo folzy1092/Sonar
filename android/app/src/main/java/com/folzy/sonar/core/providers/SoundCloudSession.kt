@@ -176,6 +176,10 @@ internal class SoundCloudSession(
 
     private suspend fun <T> repair(failed: StoredService<SoundCloudCreds>, error: Exception, call: suspend (SoundCloud) -> T): T {
         val creds = repairMutex.withLock {
+            val epoch = locked { loginEpoch }
+            fun ensureSameLogin() {
+                if (host.stored() !== failed || locked { loginEpoch != epoch }) throw CancellationException()
+            }
             val current = host.stored() ?: throw CancellationException()
             if (current !== failed) {
                 if (locked { repairedFrom === failed && repairedTo === current }) return@withLock current.creds
@@ -183,6 +187,7 @@ internal class SoundCloudSession(
             }
             val old = failed.creds
             val ready = locked { reloginReady }?.invoke() ?: true
+            ensureSameLogin()
             if (locked { pendingForeground && deferredReady == ready && deferredAtMs?.let { clockMs() - it < 30_000L } == true }) throw error
             if (old.oauthToken.isNullOrEmpty()) return@withLock SoundCloudCreds(clients.publicClientId())
             if (locked { stale }) throw ServiceError(SoundCloudRepair.RELOGIN_MESSAGE)
@@ -210,6 +215,7 @@ internal class SoundCloudSession(
             var windowFailed = false
             val out = try {
                 val freshId = clients.publicClientId()
+                ensureSameLogin()
                 SoundCloudRepair.repair(
                 old = old, error = error, call = { verify(it) },
                 freshId = { freshId },
@@ -219,7 +225,13 @@ internal class SoundCloudSession(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (inconclusive: Exception) {
-                locked { pendingForeground = true; deferredReady = ready; deferredAtMs = clockMs() }
+                ensureSameLogin()
+                locked {
+                    if (loginEpoch != epoch) throw CancellationException()
+                    pendingForeground = true
+                    deferredReady = ready
+                    deferredAtMs = clockMs()
+                }
                 throw inconclusive
             }
             if (host.stored() !== failed) throw CancellationException()
@@ -237,8 +249,11 @@ internal class SoundCloudSession(
                 throw out.result.exceptionOrNull() ?: error
             }
             val stillReady = locked { reloginReady }?.invoke() ?: true
+            // Проверка готовности окна может дождаться уже другого ручного входа.
+            ensureSameLogin()
             if (!ready || !stillReady || windowFailed) {
                 val show = locked {
+                    if (loginEpoch != epoch) throw CancellationException()
                     pendingForeground = true
                     deferredReady = ready && stillReady
                     deferredAtMs = clockMs()
@@ -248,7 +263,11 @@ internal class SoundCloudSession(
                 if (show) onReloginNeeded()
                 throw error
             }
-            locked { stale = true; pendingForeground = false }
+            locked {
+                if (loginEpoch != epoch) throw CancellationException()
+                stale = true
+                pendingForeground = false
+            }
             journal.warn(SoundCloudRepair.JOURNAL_RELOGIN)
             onReloginNeeded()
             throw ServiceError(SoundCloudRepair.RELOGIN_MESSAGE)

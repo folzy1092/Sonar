@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { onPlaylistEdited, type Playlist, type Track } from './api'
+import { settings } from './settings.svelte'
 import { invalidateImportScope } from './import-scope'
 import { library } from './library.svelte'
 import { playlistMenu, withOwn, withFav } from './playlist-menu.svelte'
@@ -21,11 +22,13 @@ const fresh = { id: 'fresh', name: 'Своё название', source_ref: 'scp
 const edited = vi.fn()
 let off: () => void
 beforeEach(() => {
+  settings.replaceProfileOverrides({ scopeToken: 'session-a', values: [] })
   library.playlists = []
   off = onPlaylistEdited(edited)
 })
 afterEach(() => {
   off()
+  settings.replaceProfileOverrides({ values: [] })
   vi.resetAllMocks()
 })
 
@@ -59,6 +62,7 @@ it('ответ со старым списком после смены аккау
 it('в текущем аккаунте сохраняет и сообщает об изменении один раз', async () => {
   io.invoke.mockResolvedValueOnce(old).mockResolvedValueOnce([old])
   expect(await saveToMine(draft)).toEqual(old)
+  expect(io.invoke).toHaveBeenCalledWith('import_create', { ...draft, name: 'Источник (копия)', scopeToken: 'session-a' })
   expect(edited).toHaveBeenCalledTimes(1)
   expect(library.playlists).toEqual([old])
   expect(io.toast).toHaveBeenCalledOnce()

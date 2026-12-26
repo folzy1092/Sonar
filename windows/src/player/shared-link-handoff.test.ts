@@ -62,10 +62,62 @@ it('rejects a different seed or an unready decoder before mutating shuffle, sess
   const queue = player.order
   for (const [ref, readyState] of [['sc:99', 4], ['sc:1', 1]] as const) {
     player['audio'] = { readyState } as HTMLAudioElement
-    expect(await player.launchFixedTempo(tr(ref), [tr('sc:3')], 'tempo:test', 'Tempo', 1)).toBe(false)
+    expect(await player.launchFixedTempo(tr(ref), [tr('sc:3')], 'tempo:test', 'Tempo')).toBe(false)
     expect(player.order).toBe(queue)
     expect(player.context).toBe('library')
     expect(player.shuffle).toBe(true)
   }
   player.shuffle = false
+})
+
+it.each(['accepted', 'refused', 'cancelled'])('tempo from B during A with prepared stream %s', async state => {
+  player['audio'] = { readyState: 4 } as HTMLAudioElement
+  player.entryIds = [21, 22]
+  const before = player.entryIds.slice()
+  let latest = true
+  const load = vi.spyOn(player as unknown as { load: (play: boolean) => Promise<void> }, 'load')
+    .mockImplementation(async play => {
+      if (!play) return
+      if (state === 'refused') player.error = 'decoder error'
+      if (state === 'cancelled') latest = false
+    })
+  try {
+    const ok = await player.launchFixedTempo(tr('sc:99'), [tr('sc:3')], 'tempo:new', 'Tempo', undefined,
+      { stream, latest: () => latest })
+    expect(ok).toBe(state === 'accepted')
+    expect(load.mock.calls[0]).toEqual([true, 0, false, 0, { ref: 'sc:99', stream }])
+    if (ok) {
+      expect(player.current?.ref).toBe('sc:99')
+      expect(player.upNext.map(track => track.ref)).toEqual(['sc:3'])
+      expect(player.fixedTempoActive).toBe(true)
+      expect(player.fixedTempoPlaying).toBeNull()
+    } else {
+      expect(player.current?.ref).toBe('sc:1')
+      expect(player.entryIds).toEqual(before)
+      expect(player.context).toBe('library')
+    }
+  } finally {
+    player.endFixedTempo()
+  }
+})
+
+it.each([false, true])('возвращает прежний подбор после отказа нового источника с учётом ручного выхода %s', async exit => {
+  player.context = 'tempo:original'
+  player['fixedTempo'] = { scope: player.context, target: { bpm: 145 } as never }
+  player['audio'] = { readyState: 4 } as HTMLAudioElement
+  vi.spyOn(player as unknown as { load: (play: boolean) => Promise<void> }, 'load').mockImplementation(async play => {
+    if (!play) return
+    if (exit) player.endFixedTempo()
+    player.error = 'decoder error'
+  })
+  try {
+    const result = await player.launchFixedTempo(tr('sc:99'), [tr('sc:3')], 'tempo:next', 'Tempo', undefined,
+      { stream, latest: () => true })
+    expect(result).toBe(false)
+    expect(player.context).toBe('tempo:original')
+    expect(player.fixedTempoActive).toBe(!exit)
+    expect(player.fixedTempoPlaying).toBe(exit ? null : 145)
+  } finally {
+    player.endFixedTempo()
+  }
 })

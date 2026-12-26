@@ -20,6 +20,7 @@
     ghost?: boolean
     dim?: boolean
     source?: string | null
+    resultRef?: string
     onclick?: () => void
     oncontextmenu?: (e: MouseEvent) => void
     badge?: Snippet
@@ -38,6 +39,7 @@
     ghost = false,
     dim = false,
     source = null,
+    resultRef,
     onclick,
     oncontextmenu,
     badge,
@@ -48,7 +50,7 @@
   const src = $derived(svc?.implemented ? svc.id : null)
 </script>
 
-<button class="tile" class:ghost class:dim {onclick} {oncontextmenu} title={title}>
+<button data-result-ref={resultRef} class="tile" class:ghost class:dim {onclick} {oncontextmenu} title={title}>
   <span class="cover" class:round class:empty={!(image && !failed) && !covers.length}>
     {#if image && !failed}
       <img src={offline.src(image, 176)} alt="" loading="lazy" draggable="false" class="fade-img" onload={(e) => e.currentTarget.classList.add('loaded')} onerror={(e) => !retryFullCover(e.currentTarget, offline.src(image)) && (failed = true)} />

@@ -297,11 +297,11 @@ object PlaybackCommands {
         postQueueEdit { it.enqueue(track, next) }
     }
 
-    /** Убрать трек «Далее» (`offset` 0 — ближайший, как в `PlaybackState.upcoming`). */
-    fun removeUpcoming(offset: Int) = postQueueEdit { it.removeUpcoming(offset) }
+    /** Убрать трек «Далее». */
+    internal fun removeUpcoming(row: UpcomingRowTarget) = postQueueEdit { it.removeUpcoming(row) }
 
-    /** Трек «Далее» с таким `offset` — сразу следующим или в конец очереди. */
-    fun moveUpcoming(offset: Int, toEnd: Boolean) = postQueueEdit { it.moveUpcoming(offset, toEnd) }
+    /** Трек «Далее» — сразу следующим или в конец очереди. */
+    internal fun moveUpcoming(row: UpcomingRowTarget, toEnd: Boolean) = postQueueEdit { it.moveUpcoming(row, toEnd) }
 
     /**
      * Волна Sonar Mix: [seed] — «Волна по треку» (он первым), null — по лайкам; [mode] — режим. Состояние — `PlaybackService.waveState`.

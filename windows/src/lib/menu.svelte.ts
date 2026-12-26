@@ -10,8 +10,8 @@ export interface MenuTarget {
   /** Свой плейлист, из которого открыли меню: появится «Убрать из плейлиста». */
   playlistId?: string
   itemId?: string
-  /** Трек из «Далее» в очереди (номер в upNext): вместо «В очередь» — «Убрать из очереди». */
-  queueAt?: number
+  /** ID записи из «Далее» в очереди: вместо «В очередь» — «Убрать из очереди». */
+  upcomingId?: number
 }
 
 class TrackMenu {

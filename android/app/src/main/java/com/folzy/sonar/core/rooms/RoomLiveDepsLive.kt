@@ -33,10 +33,12 @@ data class RoomToast(val text: String, val actions: List<RoomToastAction>, val i
 /** Разбор ответов сервера комнат без сети — чистые функции (`RoomLiveDepsLiveTest`). */
 object RoomRest {
     /** Битый элемент теряем, остальные оставляем (`Lossy` на iPhone); нет списков — пусто. */
-    fun parseList(body: JsonObject): RoomList = RoomList(
-        rooms = lossy(body["rooms"], Room.serializer()),
-        invites = lossy(body["invites"], RoomInvite.serializer()),
-    )
+    fun parseList(body: JsonObject): RoomList {
+        val raw = body["rooms"] as? JsonArray
+        val rooms = lossy(raw, Room.serializer())
+        // Если часть списка не разобралась, отсутствие комнаты не доказывает выход.
+        return RoomList(rooms, lossy(body["invites"], RoomInvite.serializer()), complete = raw?.size == rooms.size)
+    }
 
     private fun <T> lossy(element: JsonElement?, item: KSerializer<T>): List<T> {
         val array = element as? JsonArray ?: return emptyList()
@@ -177,6 +179,18 @@ class RoomLiveDepsLive(
             part = { api.sendForSession("POST", "rooms/queue/part", JsonObject.serializer(), session, body = it) },
             finish = { api.sendForSession("POST", "rooms/queue/create", Room.serializer(), session, body = it) },
         )
+    }
+
+    override suspend fun roomAccess(id: String, body: JsonObject?): RoomAccess {
+        val session = sessionToken() ?: throw SocialErrors.signedOut()
+        return client().sendForSession(if (body == null) "GET" else "POST", "rooms/${SocialErrors.pathId(id)}/access",
+            RoomAccess.serializer(), session, body = body)
+    }
+
+    override suspend fun enter(id: String, password: String): Room {
+        val session = sessionToken() ?: throw SocialErrors.signedOut()
+        return client().sendForSession("POST", "rooms/${SocialErrors.pathId(id)}/enter",
+            Room.serializer(), session, body = entryBody(password))
     }
 
     override suspend fun invite(room: String, username: String): Boolean {

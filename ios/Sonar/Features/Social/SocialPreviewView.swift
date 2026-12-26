@@ -35,7 +35,7 @@ struct SocialPreviewView: View {
                 unavailable.cascade(0)
             } else {
                 invitesCard.cascade(0)
-                roomContent.cascade(1)
+                if live.entry == nil { roomContent.cascade(1) }
             }
         }
         .animation(Motion.spring, value: live.room?.closed)
@@ -70,13 +70,22 @@ struct SocialPreviewView: View {
     // MARK: — приглашения
 
     @ViewBuilder private var invitesCard: some View {
-        ForEach(live.invites, id: \.roomId) { invite in
+        if let entry = live.entry {
+            RoomEntryCard(live: live, entry: entry).id(entry.id)
+        }
+        ForEach(live.entry == nil ? live.invites.filter { $0.roomId != live.joining?.roomId } : [], id: \.roomId) { invite in
             SystemSection(footer: t("Войдёшь — у вас будет общая очередь, играет у всех одновременно.")) {
                 SystemRow(icon: .userHeart, title: t("{name} зовёт тебя в комнату", ["name": invite.from]))
                 RowDivider()
                 HStack(spacing: 10) {
                     chip(t("Не сейчас"), on: false) { live.decline(invite.roomId) }
-                    chip(t("Войти"), on: true) { Task { await live.accept(invite.roomId) } }
+                    chip(t("Войти"), on: true) {
+                        let account = me
+                        Task {
+                            guard live.me == account, live.invites.contains(invite) else { return }
+                            await live.accept(invite.roomId)
+                        }
+                    }
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 16)
@@ -91,6 +100,9 @@ struct SocialPreviewView: View {
         if let room = live.room, !room.closed {
             nowPlaying(room)
             membersCard(room)
+            if room.host == me {
+                RoomAccessCard(live: live, id: room.id, account: me).id(room.id + ":" + me)
+            }
             inviteCard(room)
             queueCard(room)
             // замер точности до сетевой части комнат (ROOMS §4.1) — нужен ПК с пультом
@@ -483,6 +495,129 @@ private struct RoomSeedCard: View {
         .onDisappear {
             sending?.cancel()
             sending = nil
+        }
+    }
+}
+
+private struct RoomPasswordField: View {
+    @Binding var password: String
+
+    var body: some View {
+        SecureField(t("Пароль комнаты"), text: $password)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .privacySensitive()
+            .padding(16)
+            .onDisappear { password = "" }
+        if !password.isEmpty && !RoomAccess.valid(password) {
+            Text(t("Введи от 1 до 128 символов. Одних пробелов недостаточно."))
+                .sonarFont(.meta).foregroundStyle(Theme.textSecondary).padding(.horizontal, 16)
+        }
+    }
+}
+
+private struct RoomEntryCard: View {
+    let live: RoomLive
+    let entry: RoomLive.Entry
+    @State private var password = ""
+
+    var body: some View {
+        SystemSection(title: t("{name} зовёт тебя в комнату", ["name": entry.invite.from]), footer: entry.message) {
+            if entry.needsPassword {
+                RoomPasswordField(password: $password)
+                RowDivider()
+            }
+            SystemButtonRow(icon: .lock, title: entry.submitting ? t("Загружаю…") : entry.needsPassword ? t("Войти") : t("Повторить"),
+                            enabled: !entry.needsPassword || RoomAccess.valid(password)) {
+                let value = password
+                password = ""
+                Task { await live.submitEntry(entry, password: value) }
+            }
+            RowDivider()
+            SystemButtonRow(title: t("Отмена")) {
+                password = ""
+                live.cancelEntry(entry)
+            }
+        }
+        .disabled(entry.submitting)
+    }
+}
+
+private struct RoomAccessCard: View {
+    let live: RoomLive
+    let id: String
+    let account: String
+    @State private var access: RoomAccess?
+    @State private var password = ""
+    @State private var message: String?
+    @State private var pending = false
+    @State private var removal: RoomAccess?
+    @State private var unsupported = false
+
+    var body: some View {
+        Group {
+            if !unsupported {
+                SystemSection(title: t("Вход в комнату"), footer: message) {
+                    if let access {
+                        SystemToggle(icon: .lock, title: t("Приостановить вход"), isOn: Binding(
+                            get: { access.paused },
+                            set: { value in Task { await update(.pause(access.version, value)) } }
+                        ))
+                        RowDivider()
+                        RoomPasswordField(password: $password)
+                        SystemButtonRow(title: access.passwordRequired ? t("Заменить пароль комнаты") : t("Задать пароль комнаты"),
+                                        enabled: RoomAccess.valid(password)) {
+                            let value = password
+                            password = ""
+                            Task { await update(.password(access.version, value)) }
+                        }
+                        if access.passwordRequired {
+                            RowDivider()
+                            SystemButtonRow(title: t("Убрать пароль комнаты"), tint: Theme.danger) {
+                                removal = access
+                            }
+                        }
+                    } else if pending || message == nil {
+                        SystemRow(icon: .lock, title: t("Загружаю…"))
+                    } else {
+                        SystemButtonRow(title: t("Повторить")) { Task { await update(nil) } }
+                    }
+                }
+                .disabled(pending)
+                .confirmationDialog(t("Приглашённые смогут войти без пароля. Убрать его?"),
+                                    isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }),
+                                    titleVisibility: .visible, presenting: removal) { target in
+                    Button(t("Убрать пароль комнаты"), role: .destructive) {
+                        password = ""
+                        Task { await update(.removePassword(target.version)) }
+                    }
+                    Button(t("Отмена"), role: .cancel) {}
+                }
+            }
+        }
+        .task { await update(nil) }
+    }
+
+    private func update(_ change: RoomAccess.Change?) async {
+        guard !pending else { return }
+        pending = true
+        defer { pending = false }
+        message = nil
+        do {
+            access = try await live.hostAccess(id, account: account, change: change)
+        } catch is CancellationError {
+            return
+        } catch {
+            let api = error as? APIError
+            if api?.status == 404 || api?.status == 405 {
+                unsupported = true
+                return
+            }
+            if api?.code == "stale" {
+                password = ""
+                access = try? await live.hostAccess(id, account: account, change: nil)
+            }
+            message = RoomAccess.message(api?.code ?? "")
         }
     }
 }

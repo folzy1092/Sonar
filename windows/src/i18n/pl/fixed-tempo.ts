@@ -1,7 +1,8 @@
 export default {
-  "Сначала включи этот трек, затем выбери режим темпа.": "Najpierw włącz ten utwór, a potem wybierz tryb tempa.",
+  'Этот трек недоступен': 'Ten utwór jest niedostępny',
   'В темпе трека': 'W tempie utworu',
-  'В темпе трека · {bpm} BPM': 'W tempie utworu · {bpm} BPM',
+  'От {bpm} BPM': 'Od {bpm} BPM',
+  'Подбор по звучанию': 'Podobne brzmienie',
   'Выйти из режима темпа': 'Wyjdź z trybu tempa',
   'Отменить подбор по темпу': 'Anuluj miks według tempa',
   'Ищу треки в этом темпе…': 'Szukam utworów w tym tempie…',

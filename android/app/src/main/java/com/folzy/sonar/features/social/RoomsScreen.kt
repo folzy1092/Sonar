@@ -21,6 +21,7 @@ import com.folzy.sonar.app.nav.PageEnv
 import com.folzy.sonar.app.nav.PageScrollEffects
 import com.folzy.sonar.core.account.AccountState
 import com.folzy.sonar.core.account.SonarDeep
+import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.rooms.RoomContext
 import com.folzy.sonar.features.settings.SettingsSection
@@ -40,6 +41,8 @@ import kotlinx.coroutines.flow.map
 fun RoomsScreen(env: PageEnv, modifier: Modifier = Modifier) {
     val live = SonarApp.rooms
     val room by live.room.collectAsState()
+    val entryId by live.entryId.collectAsState()
+    val busy by live.busy.collectAsState()
     val invites by live.invites.collectAsState()
     val loaded by live.loaded.collectAsState()
     val loadFailed by live.loadFailed.collectAsState()
@@ -74,6 +77,12 @@ fun RoomsScreen(env: PageEnv, modifier: Modifier = Modifier) {
         }
     }
 
+    entryId?.takeIf { usable }?.let { id ->
+        androidx.compose.runtime.key(id, sessionId) {
+            RoomPasswordDialog(t("Пароль комнаты"), t("Войти"), busy, live::cancelEntry) { live.enterWithPassword(id, it) }
+        }
+    }
+
     LazyColumn(
         state = listState,
         modifier = modifier.fillMaxSize(),
@@ -96,6 +105,9 @@ fun RoomsScreen(env: PageEnv, modifier: Modifier = Modifier) {
             RoomsLogic.Content.Room -> if (current != null) {
                 val capacity = RoomsLogic.capacity(limit, current, live.me, SonarDeep.mine(SonarApp.account.user).deep)
                 item("now") { NowPlayingCard(current, RoomsLogic.currentTrack(current, tracks), live, personal) }
+                if (current.host == live.me) {
+                    item("access:${current.id}") { HostAccessCard(live, current.id, live.session) }
+                }
                 item("members") { MembersCard(current, capacity, live) }
                 item("invite") {
                     InviteFriendsCard(
@@ -111,7 +123,6 @@ fun RoomsScreen(env: PageEnv, modifier: Modifier = Modifier) {
                 }
                 item("queue") { QueueCard(current, suggestions, tracks, playingRef, live) }
             }
-            RoomsLogic.Content.Closed -> item("closed") { ClosedRoomCard(live) }
             RoomsLogic.Content.Loading -> item("loading") { LoadingNote(failed = loadFailed) }
             RoomsLogic.Content.NoRoom -> item("none") { NoRoomCard(live) }
             RoomsLogic.Content.Unavailable -> Unit

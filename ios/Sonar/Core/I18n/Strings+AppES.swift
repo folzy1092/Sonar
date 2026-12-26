@@ -4,6 +4,17 @@
 
 extension I18n {
     static let appES: [String: String] = [
+        "Пароль комнаты": "Contraseña de la sala",
+        "Неверный пароль комнаты": "Contraseña de sala incorrecta",
+        "Хост приостановил вход в комнату": "El anfitrión ha pausado el acceso a la sala",
+        "Настройки входа изменились. Проверь их ещё раз.": "Los ajustes de acceso han cambiado. Revísalos de nuevo.",
+        "Введи от 1 до 128 символов. Одних пробелов недостаточно.": "Escribe entre 1 y 128 caracteres. No uses solo espacios.",
+        "Вход в комнату": "Acceso a la sala",
+        "Приостановить вход": "Pausar el acceso",
+        "Заменить пароль комнаты": "Cambiar contraseña de la sala",
+        "Задать пароль комнаты": "Establecer contraseña de la sala",
+        "Убрать пароль комнаты": "Quitar contraseña de la sala",
+        "Приглашённые смогут войти без пароля. Убрать его?": "Los invitados podrán entrar sin contraseña. ¿Quieres quitarla?",
         "играет с {service}": "suena desde {service}",
         "Premium не нужен: звук берётся из других сервисов": "No hace falta Premium: el audio viene de otros servicios",
         // поиск по ссылке, ключ API без связи (FIXES Э5б §2, §3.6)

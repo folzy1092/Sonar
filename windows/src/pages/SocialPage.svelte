@@ -7,6 +7,7 @@
   import Icon from '../components/Icon.svelte'
   import EmptyState from '../components/EmptyState.svelte'
   import RoomView from './social/RoomView.svelte'
+  import RoomPassword from './social/RoomPassword.svelte'
   import RoomStart from './social/RoomStart.svelte'
   import type { RoomSeed } from '../lib/rooms/room-seed'
   import ChatView from './social/ChatView.svelte'
@@ -81,7 +82,7 @@
     if (await roomLive.create([], seed)) draftOpen = false
   }
   $effect(() => {
-    if (tab !== 'room' || !roomLive.usable || room) draftOpen = false
+    if (tab !== 'room' || !roomLive.usable || room || roomLive.entryId) draftOpen = false
   })
 
   $effect(() => {
@@ -165,7 +166,7 @@
       text={offline.on ? t('Выключи офлайн-режим, чтобы слушать вместе и переписываться.') : t('Войди в аккаунт Sonar: комнаты и сообщения живут на сервере.')}
     />
   {:else if tab === 'room'}
-    {#each roomLive.invites as invite (invite.room_id)}
+    {#each (roomLive.entryId ? [] : roomLive.invites) as invite (invite.room_id)}
       <div class="bar">
         <span class="badge"><Icon name="group" size={18} /></span>
         <span class="text">
@@ -179,7 +180,7 @@
       </div>
     {/each}
     {#if room}
-      {#key room.id}
+      {#key `${account.sessionGeneration}:${room.id}`}
         <RoomView
           {room}
           viewer={roomLive.me}
@@ -200,6 +201,17 @@
           oninvite={(u, name) => roomLive.invite(u, name)}
           onsuggestion={(s, toQueue) => roomLive.resolveSuggestion(s, toQueue)}
         />
+      {/key}
+    {:else if roomLive.entryId}
+      {#key `${account.sessionGeneration}:${roomLive.entryId}`}
+        {@const id = roomLive.entryId}
+        <RoomPassword label={t('Пароль комнаты')} busy={roomLive.busy}
+          send={(password) => roomLive.enterWithPassword(id, password)} cancel={() => roomLive.cancelEntry()}>
+          {#snippet actions(blocked)}
+            <button type="button" class="ghost" disabled={roomLive.busy} onclick={() => roomLive.cancelEntry()}>{t('Отмена')}</button>
+            <button class="primary press" disabled={blocked}>{t('Войти')}</button>
+          {/snippet}
+        </RoomPassword>
       {/key}
     {:else if !roomLive.loaded}
       <p class="loading">{roomLive.loadFailed ? t(shownSonarFailure(roomLive.loadIssue)) : t('Загружаю…')}</p>

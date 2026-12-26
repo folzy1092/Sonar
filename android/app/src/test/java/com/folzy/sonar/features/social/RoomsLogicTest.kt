@@ -68,7 +68,7 @@ class RoomsLogicTest {
     fun `content follows iPhone order of conditions`() {
         assertEquals(RoomsLogic.Content.Unavailable, RoomsLogic.content(false, room(), true))
         assertEquals(RoomsLogic.Content.Room, RoomsLogic.content(true, room(), false))
-        assertEquals(RoomsLogic.Content.Closed, RoomsLogic.content(true, room(closed = true), false))
+        assertEquals(RoomsLogic.Content.NoRoom, RoomsLogic.content(true, room(closed = true), false))
         assertEquals(RoomsLogic.Content.Loading, RoomsLogic.content(true, null, false))
         assertEquals(RoomsLogic.Content.NoRoom, RoomsLogic.content(true, null, true))
     }

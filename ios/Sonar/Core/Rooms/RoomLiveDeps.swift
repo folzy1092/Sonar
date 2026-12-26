@@ -58,7 +58,7 @@ extension RoomLiveDeps {
         return APIClient(base: base, token: token)
     }
 
-    private static func segment(_ id: String) -> String {
+    static func segment(_ id: String) -> String {
         var allowed = CharacterSet.alphanumerics
         allowed.insert(charactersIn: "_-")
         return id.addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
@@ -98,6 +98,8 @@ extension RoomLiveDeps {
             invite: { room, username in
                 try await client().send("POST", "rooms/\(segment(room))/invite", body: InviteBody(username: username), as: InviteReply.self).sent
             },
+            enter: { try await client().enterRoom($0, password: $1) },
+            access: { try await client().roomAccess($0, change: $1) },
             after: { ms, work in
                 let task = Task {
                     try? await Task.sleep(for: .milliseconds(ms))
@@ -111,5 +113,68 @@ extension RoomLiveDeps {
             keepSocket: { RoomSocketKeeper.shared.keep($0) },
             connected: { DMStore.shared.isLive },
             say: { text, actions in RoomLive.sayHook?(text, actions) })
+    }
+}
+
+struct RoomAccess: Decodable, Equatable, Sendable {
+    let version: Int
+    let paused: Bool
+    let passwordRequired: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case version, paused
+        case passwordRequired = "password_required"
+    }
+
+    enum Change: Encodable, Sendable {
+        case pause(Int, Bool)
+        case password(Int, String)
+        case removePassword(Int)
+
+        enum CodingKeys: String, CodingKey { case version, paused, password }
+
+        func encode(to encoder: Encoder) throws {
+            var data = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case let .pause(version, paused):
+                try data.encode(version, forKey: .version)
+                try data.encode(paused, forKey: .paused)
+            case let .password(version, password):
+                try data.encode(version, forKey: .version)
+                try data.encode(password, forKey: .password)
+            case let .removePassword(version):
+                try data.encode(version, forKey: .version)
+                try data.encodeNil(forKey: .password)
+            }
+        }
+    }
+
+    static func valid(_ password: String) -> Bool {
+        password.unicodeScalars.count <= 128 && !password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    @MainActor static func message(_ code: String) -> String {
+        switch code {
+        case "entry_paused": t("Хост приостановил вход в комнату")
+        case "wrong_password": t("Неверный пароль комнаты")
+        case "password_required": t("Пароль комнаты")
+        case "too_many": t("Слишком много попыток. Попробуй через минуту")
+        case "stale": t("Настройки входа изменились. Проверь их ещё раз.")
+        default: RoomLive.roomErrorText(code)
+        }
+    }
+}
+
+extension APIClient {
+    func roomAccess(_ id: String, change: RoomAccess.Change?) async throws -> RoomAccess {
+        try await send(change == nil ? "GET" : "POST", "rooms/\(RoomLiveDeps.segment(id))/access", body: change)
+    }
+
+    func enterRoom(_ id: String, password: String) async throws -> Room {
+        struct Body: Encodable {
+            let password: String
+            let transport_version = 2
+        }
+        return try await send("POST", "rooms/\(RoomLiveDeps.segment(id))/enter", body: Body(password: password))
     }
 }

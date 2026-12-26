@@ -33,7 +33,7 @@ private fun DialogText(text: String, color: Color, weight: FontWeight? = null) {
 }
 
 @Composable
-private fun DialogButton(label: String, onClick: () -> Unit, destructive: Boolean = false, enabled: Boolean = true) {
+internal fun DialogButton(label: String, onClick: () -> Unit, destructive: Boolean = false, enabled: Boolean = true) {
     TextButton(onClick = onClick, enabled = enabled) {
         Text(
             text = label,

@@ -1,30 +1,36 @@
 package com.folzy.sonar.features.player
 
+import com.folzy.sonar.playback.QueueModel
+import com.folzy.sonar.playback.UpcomingRowTarget
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import org.junit.Test
 
-// Номер строки «Далее» на момент команды: лямбды свайпа и меню переживают сдвиг строк.
 class QueueSheetOffsetTest {
     @Test
-    fun `keeps hint when row is still there`() {
-        assertEquals(1, upcomingOffset(listOf("b", "c", "d"), "c", hint = 1))
+    fun autoAdvanceKeepsTheExactDuplicate() {
+        val queue = QueueModel(listOf("now", "a", "x", "x", "b"), listOf(0, 1, 2, 3, 4), 1)
+        val target = UpcomingRowTarget(QueueLogic.upcomingPos(0, 2), 17)
+        val offset = requireNotNull(target.offset(queue.pos, 17, queue.order.size))
+        assertEquals(1, offset)
+        assertEquals(listOf(0, 1, 2, 4, 3), queue.moveUpcoming(offset, true).order)
     }
 
     @Test
-    fun `finds the row after neighbours were removed`() {
-        // было [A,B,C,D]; убрали A, потом B — у C номер стал 0, а лямбда помнит 2
-        assertEquals(0, upcomingOffset(listOf("c", "d"), "c", hint = 2))
+    fun menuAfterReorderCannotEditADuplicate() {
+        assertNull(UpcomingRowTarget(2, 41).offset(0, 42, 5))
     }
 
     @Test
-    fun `returns null when the track is gone`() {
-        assertNull(upcomingOffset(listOf("c", "d"), "b", hint = 0))
+    fun swipeAfterRemovalCannotEditADuplicate() {
+        assertNull(UpcomingRowTarget(2, 41).offset(0, 42, 4))
+        assertNull(UpcomingRowTarget(2, 41).offset(0, 41, 2))
     }
 
     @Test
-    fun `picks the duplicate nearest to the hint`() {
-        assertEquals(0, upcomingOffset(listOf("x", "y", "z", "x"), "x", hint = 1))
-        assertEquals(3, upcomingOffset(listOf("x", "y", "z", "x"), "x", hint = 4))
+    fun nowPlayingAndHistoryAreNoLongerEditable() {
+        val row = UpcomingRowTarget(2, 41)
+        assertNull(row.offset(2, 41, 5))
+        assertNull(row.offset(3, 41, 5))
     }
 }
