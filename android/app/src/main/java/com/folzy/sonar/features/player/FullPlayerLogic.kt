@@ -1,5 +1,6 @@
 package com.folzy.sonar.features.player
 
+import com.folzy.sonar.core.blend.BlendPhase
 import com.folzy.sonar.playback.PlaybackState
 import com.folzy.sonar.playback.QueueMath
 import kotlin.math.abs
@@ -12,6 +13,13 @@ import kotlin.math.abs
 enum class SwipeDirection { Left, Right }
 
 object PlayerTime {
+    fun blendCue(phase: BlendPhase, current: String, next: String, from: String, to: String,
+                 cueMs: Double, positionMs: Long, durationMs: Long): String? {
+        if (phase != BlendPhase.PLANNED && phase != BlendPhase.PREROLLING) return null
+        if (from != current || to != next || !cueMs.isFinite() || cueMs <= positionMs || cueMs >= durationMs) return null
+        return format(cueMs.toLong())
+    }
+
     /** `m:ss`; минуты не обрезаются («72:05»), нет длины или NaN — «0:00». */
     fun format(ms: Long): String {
         val total = (ms.coerceAtLeast(0) / 1000).toInt()

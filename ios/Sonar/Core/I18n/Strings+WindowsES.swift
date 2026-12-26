@@ -17,6 +17,7 @@ extension I18n {
         "Apple Music: не разобрал страницу": "Apple Music: no se pudo leer la página",
         "Apple Music: по ссылке не плейлист и не альбом": "Apple Music: el enlace no es de una playlist ni de un álbum",
         "Apple Music: страница не открылась — проверь интернет": "Apple Music: la página no se abrió — revisa tu conexión a internet",
+        "Blend в {time}": "Blend en {time}",
         "Cookie нужен для лайков и плейлистов аккаунта.": "La cookie solo hace falta para los me gusta y las playlists de tu cuenta.",
         "Ctrl + / Ctrl − / Ctrl 0": "Ctrl + / Ctrl − / Ctrl 0",
         "Deep": "Deep",

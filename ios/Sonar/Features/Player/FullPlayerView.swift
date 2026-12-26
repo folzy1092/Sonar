@@ -1225,13 +1225,21 @@ struct FullPlayerView: View {
         router.playerOpen = false
     }
 
+    private func blendCue(for next: Track) -> String? {
+        guard scrubbing == nil, !RemoteFlags.shared.isOff(RemoteFlags.blend), let plan = engine.blend.next,
+              let time = PlayerBlendCue.time(phase: engine.blend.phase, current: engine.current?.ref, next: next.ref,
+                                            from: plan.from, to: plan.to, cueMs: plan.plan.outMs,
+                                            position: engine.position, duration: engine.duration) else { return nil }
+        return Self.time(time)
+    }
+
     private func timeRow(next: Track?) -> some View {
         let position = scrubbing ?? engine.position
         return PlayerTimeRowLayout {
             Text(Self.time(position)).fixedSize(horizontal: true, vertical: false)
             Text(Self.time(engine.duration)).fixedSize(horizontal: true, vertical: false)
             if let next {
-                PlayerNextFooter(title: next.title, artist: next.artist, coverURL: next.coverURL) {
+                PlayerNextFooter(title: next.title, artist: next.artist, coverURL: next.coverURL, cue: blendCue(for: next)) {
                     touched()
                     showQueue = true
                 }

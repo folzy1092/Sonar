@@ -57,8 +57,9 @@ internal val QueueFooterMinInlineWidth = QueueFooterWidth + QueueFooterSideGap *
 
 /** Center slot below the seek bar. Only the text node scrolls; the clickable plate and artwork do not. */
 @Composable
-internal fun PlayerQueueFooter(next: Track, onOpenQueue: () -> Unit, modifier: Modifier = Modifier) {
-    val label = (t("Далее") + ": " + next.title).trimEnd()
+internal fun PlayerQueueFooter(next: Track, onOpenQueue: () -> Unit, modifier: Modifier = Modifier, cue: String? = null) {
+    val prefix = if (cue == null) t("Далее") else t("Blend в {time}", mapOf("time" to cue))
+    val label = (prefix + " · " + next.title).trimEnd()
     val spoken = if (next.artist.isBlank()) label else "$label, " + next.artist
     val animateText = rememberPlayerMotionAllowed()
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {

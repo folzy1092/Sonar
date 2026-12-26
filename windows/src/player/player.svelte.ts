@@ -356,10 +356,14 @@ class Player {
     return repeatIn(this.context, this.repeat)
   }
 
-  get nextDownloadRef(): string | null {
+  get nextTrackPreview(): Track | null {
     if (!this.current || this.lyricLoop || this.repeatMode === 'one') return null
     const p = nextPos(this.pos, this.order.length, this.repeatMode, false)
-    return p == null || p === this.pos ? null : this.tracks[this.order[p]]?.ref ?? null
+    return p == null || p === this.pos ? null : this.tracks[this.order[p]] ?? null
+  }
+
+  get nextDownloadRef(): string | null {
+    return this.nextTrackPreview?.ref ?? null
   }
 
   /** Сам <audio> — тексту нужны его события для своих часов (lyrics/LyricsView). */

@@ -21,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -222,7 +223,17 @@ private fun LocalFullPlayerScreen(
                             timelineCenter = if (room?.pauseNote != null) ({
                                 Text(room.pauseNote.orEmpty(), color = Theme.textSecondary, style = TypeScale.small.style())
                             }) else if (upNext == null) null else ({
-                                PlayerQueueFooter(upNext, onOpenQueue = { showQueue = true })
+                                val blend by player.blend.collectAsState()
+                                val plan = blend.next
+                                val cue by remember(plan, blend.phase, blend.on, blend.failed, blendOff, track.ref,
+                                    upNext.ref, state.durationMs, position) {
+                                    derivedStateOf {
+                                        if (plan == null || !blend.on || blendOff || blend.failed) null
+                                        else PlayerTime.blendCue(blend.phase, track.ref, upNext.ref, plan.from,
+                                            plan.to, plan.plan.outMs, position.value, state.durationMs)
+                                    }
+                                }
+                                PlayerQueueFooter(upNext, onOpenQueue = { showQueue = true }, cue = cue)
                             }),
                             onSeek = { source, ms ->
                                 val current = player.state.value

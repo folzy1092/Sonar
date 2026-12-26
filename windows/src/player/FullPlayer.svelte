@@ -30,7 +30,8 @@
   import { LYRIC_MAX_LINES } from '../lib/lyric-card-layout'
   import { pop, reducedMotion } from '../lib/motion'
   import { lyrics, type LyricsViewMode } from '../lyrics/lyrics.svelte'
-  import { player } from './player.svelte'
+  import { player, formatTime } from './player.svelte'
+  import { sleep } from './sleep.svelte'
   import { library } from '../lib/library.svelte'
   import { hasSelection } from '../lib/selection'
   import { openRef } from '../app/router.svelte'
@@ -282,6 +283,14 @@
   let keyboardFocus = $state(false)
   let otherPopover = $state(false)
   let scrubbing = $state(false)
+  const upcoming = $derived(!sleep.endOfTrack && !driving ? player.nextTrackPreview : null)
+  const blendCue = $derived.by(() => {
+    const { phase, next } = player.blend
+    if (!next || !track || !upcoming || scrubbing || (phase !== 'planned' && phase !== 'prerolling')) return null
+    if (next.from.ref !== track.ref || next.to.ref !== upcoming.ref) return null
+    const cue = next.plan.outMs
+    return cue > player.positionMs && cue < (player.durationMs || track.duration_ms) ? formatTime(cue) : null
+  })
   let ignoreClick = false
   let lastPosition: [number, number] | null = null
   let timelineNode = $state<HTMLDivElement>()
@@ -392,9 +401,18 @@
   }
 </script>
 
+{#snippet upcomingLine()}
+  {#if upcoming && !scrubbing}
+    <div class="upcoming" title={upcoming.title + ' · ' + upcoming.artist}>
+      <span>{blendCue ? t('Blend в {time}', { time: blendCue }) : t('Далее')}</span>
+      <span class="song">{upcoming.title} · {upcoming.artist}</span>
+    </div>
+  {/if}
+{/snippet}
+
 <svelte:window bind:innerWidth={winW} bind:innerHeight={winH} />
 
-<div class="fs" data-fx-overlay class:away class:clipmode={clipStaged} bind:this={root} onpointermove={move} onpointerdowncapture={pointerDown}
+<div class="fs" style:--controls-height={footerH + 'px'} data-fx-overlay class:away class:clipmode={clipStaged} bind:this={root} onpointermove={move} onpointerdowncapture={pointerDown}
   onclickcapture={revealClick} transition:zoom role="dialog" aria-label={t('Полноэкранный плеер')} tabindex="-1" oncontextmenu={openMenu}>
   {#if !clipStaged}
     <ArtBackdrop />
@@ -532,6 +550,7 @@
         <div class="seek timeline fullscreen-control" bind:this={timelineNode} inert={away || !timelineReady} bind:offsetHeight={seekH}>
           {#if driving}<ClipSeek onscrub={ms => { scrubbing = ms !== null }} />
           {:else}<SeekBar onscrub={ms => { scrubbing = ms !== null }} />{/if}
+          {@render upcomingLine()}
         </div>
       </section>
       {#if track && clipSide}
@@ -563,7 +582,7 @@
       <WhyLine {track} />
       <FixedTempoBadge controlsVisible={!away} />
 
-      <div class="seek timeline fullscreen-control" bind:this={timelineNode} inert={away || !timelineReady}><SeekBar onscrub={ms => { scrubbing = ms !== null }} /></div>
+      <div class="seek timeline fullscreen-control" bind:this={timelineNode} inert={away || !timelineReady}><SeekBar onscrub={ms => { scrubbing = ms !== null }} />{@render upcomingLine()}</div>
 
       {#if player.error}<p class="err">{player.error}</p>{/if}
     </section>
@@ -888,7 +907,8 @@
     max-width: none;
   }
   .col {
-    --art: min(62vh, 616px, 77vw); /* +10 % (владелец 2026-11-22) */
+    --available-art: max(120px, calc(100vh - var(--controls-height) - 124px - 72px * var(--fs, 1)));
+    --art: min(62vh, 616px, 77vw, var(--available-art)); /* +10 % (владелец 2026-11-22) */
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -1268,6 +1288,23 @@
     text-decoration: underline;
     text-underline-offset: 2px;
   }
+  .upcoming {
+    display: flex;
+    align-items: baseline;
+    justify-content: center;
+    gap: 0.55em;
+    min-width: 0;
+    color: rgb(255 255 255 / 82%);
+    font-size: calc(12px * var(--fs, 1));
+    line-height: 1.35;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .upcoming .song {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: white;
+  }
   .seek {
     width: 100%;
     margin-top: 18px;
@@ -1423,6 +1460,25 @@
     display: flex;
     align-items: center;
     gap: var(--sp-4);
+  }
+  /* На узком экране ширина транспорта не должна сдвигать полосу времени. */
+  @media (max-width: 830px) {
+    .fs { grid-template-columns: minmax(0, 1fr); }
+    footer {
+      grid-template-columns: auto minmax(0, 1fr);
+      gap: 8px;
+      padding-inline: 10px;
+    }
+    footer > .transport { grid-column: 1 / -1; grid-row: 1; justify-self: center; }
+    .col { --art: min(52vh, 77vw, var(--available-art)); }
+  }
+  @media (max-width: 535px) {
+    footer { grid-template-columns: minmax(0, 1fr) auto; }
+    footer > .right { display: contents; }
+    footer > .right :global(.vol.inline) { width: min(60vw, 220px); grid-column: 1 / -1; grid-row: 3; justify-self: center; }
+    footer > .left { justify-self: start; }
+    footer > .speed-slot { justify-self: end; }
+    .col { --art: min(46vh, 77vw, var(--available-art)); }
   }
   /* кнопка скорости на тёмном фоне — светлая, всплывашка остаётся в теме приложения */
   .speed-slot {
