@@ -4,6 +4,7 @@ import { listen } from '@tauri-apps/api/event'
 import clipReleaseEnabled from './clips/release-enabled.json'
 import { isTauri } from './tauri'
 import { importScopeEpoch } from './import-scope'
+import { settings } from './settings.svelte'
 import { t } from './i18n.svelte'
 import { serviceErrorText, type ErrorSubject } from './service-error'
 import type { LyricsSnapshot } from '../lyrics/core/types'
@@ -447,6 +448,20 @@ function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   return invoke<T>(cmd, args)
 }
 
+/** Поколение берём до отправки. Rust сверяет его непосредственно при записи в медиатеку. */
+async function persistImport(command: 'import_playlist' | 'import_create', args: Record<string, unknown>) {
+  const scopeToken = settings.verifiedProfileStamp()
+  try {
+    if (!scopeToken) throw 'profile_unavailable'
+    return await call<Playlist>(command, { ...args, scopeToken })
+  } catch (error) {
+    if (error === 'profile_stale' || error === 'profile_unavailable') {
+      throw new Error(t('Не удалось подтвердить аккаунт. Открой плейлист заново.'))
+    }
+    throw error
+  }
+}
+
 /** Текст ошибки из Rust (строка) или из JS (Error) — на языке интерфейса: известные сообщения Rust
  *  есть в словарях (i18n/<язык>/player.ts), ошибка сервиса `http_error` (providers/mod.rs) —
  *  «Сервис: причина (HTTP 429)» — переводится по частям. Неизвестное — как есть. */
@@ -598,14 +613,14 @@ export const api = {
   albumPage: (albumRef: string) => call<{ album: Album; tracks: Track[] }>('album_page', { albumRef }),
   servicePlaylists: (service: Service) => call<ServicePlaylist[]>('service_playlists', { service }),
   servicePlaylist: (plRef: string) => call<{ playlist: ServicePlaylist; tracks: Track[] }>('service_playlist', { plRef }),
-  importPlaylist: (plRef: string, name?: string) => call<Playlist>('import_playlist', { plRef, name }),
+  importPlaylist: (plRef: string, name?: string) => persistImport('import_playlist', { plRef, name }),
   /** Импорт по ссылке (этап 5): прочитать источник и подобрать пары; шаги — `onImportProgress`. */
   importLink: (link: string, job: string) => call<ImportResult>('import_link', { link, job }),
   importCancel: (job: string) => call<void>('import_cancel', { job }),
   /** Сохранить найденное смешанным плейлистом; тот же `source` второй раз дописывает прежний. */
   importCreate: async (name: string, source: string, tracks: Track[]) => {
     const epoch = importScopeEpoch()
-    const p = await call<Playlist>('import_create', { name, source, tracks })
+    const p = await persistImport('import_create', { name, source, tracks })
     if (epoch === importScopeEpoch()) playlistEdited(p.id)
     return p
   },

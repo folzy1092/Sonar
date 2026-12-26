@@ -1,5 +1,6 @@
 // Испанский словарь (import): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Не удалось подтвердить аккаунт. Открой плейлист заново.': 'No se pudo verificar la cuenta. Vuelve a abrir la lista.',
   'Читаю список треков…': 'Leyendo la lista de pistas…',
   'Нашёлся {n} из {total}|Нашлось {n} из {total}|Нашлось {n} из {total}': 'Encontrada {n} de {total}|Encontradas {n} de {total}',
   'Ищу пары в подключённых сервисах…': 'Buscando coincidencias en tus servicios conectados…',
