@@ -8,6 +8,9 @@ import UIKit
 struct RootView: View {
     /// Открыта клавиатура — нижняя панель спрятана.
     @State private var keyboardUp = false
+    @State private var windowWidth: CGFloat = 0
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var textSize
     @Environment(ChromeState.self) private var chrome
     @Environment(UpdateChecker.self) private var checker
     @Environment(PlaybackEngine.self) private var engine
@@ -112,8 +115,24 @@ struct RootView: View {
         appSheets(appLifecycle(appPresented(appEvents(appChrome))))
     }
 
-    /// Фон, вкладки, всплывашки над нижней панелью и сама панель.
+    private var sidebarWidth: CGFloat {
+        TabletLayout.sidebarWidth(window: windowWidth, tablet: UIDevice.current.userInterfaceIdiom == .pad,
+                                  regular: sizeClass == .regular, largeText: textSize.isAccessibilitySize)
+    }
+
     private var appStack: some View {
+        TabletColumns(width: sidebarWidth, selection: chrome.tab, activate: { tab in
+            guard !chrome.barHidden, !router.playerOpen, playlistMenu.entry == nil else { return }
+            if chrome.tab == tab { withAnimation(Motion.spring) { router.goToTop(tab) } }
+            else { chrome.select(tab) }
+        }) {
+            tabContent
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
+    }
+
+    /// Фон, вкладки, всплывашки над нижней панелью и сама панель.
+    private var tabContent: some View {
         ZStack(alignment: .bottom) {
             // фон приложения (Интерфейс → Вид → Фон): тема, цвет обложки, сама обложка или своя картинка
             AppBackdrop().ignoresSafeArea()
@@ -167,7 +186,7 @@ struct RootView: View {
             }
 
             // с клавиатурой панель прячется целиком, мини-плеер тоже (FIXES Э5б §3.1); клавиатура ушла — вернулась
-            BottomChrome(bottomInset: bottomInset) { router.openPlayerFromMini() }
+            BottomChrome(bottomInset: bottomInset, sidebar: sidebarWidth > 0) { router.openPlayerFromMini() }
                 .padding(.bottom, BottomChrome.edgePadding)
                 .offset(y: barGone ? 190 : 0)
                 .opacity(barGone ? 0 : 1)
@@ -194,7 +213,7 @@ struct RootView: View {
     /// Сколько нижняя панель занимает сейчас — по тому же правилу сворачивания, что и сама панель.
     private var chromeHeight: CGFloat {
         let hasMini = engine.current != nil || RemoteControl.shared.isActive
-        let nested = router.depth(chrome.tab) > 0
+        let nested = sidebarWidth > 0 || router.depth(chrome.tab) > 0
         let collapsed = BottomChrome.isCollapsed(chrome.collapsed, hasMini: hasMini, nested: nested,
                                                  allowed: settings.bool(LookKey.tabsCollapse))
         return BottomChrome.visibleHeight(hasMini: hasMini, collapsed: collapsed, nested: nested)
@@ -486,6 +505,7 @@ extension UINavigationController: @retroactive UIGestureRecognizerDelegate {
 /// стандартная во всю ширину у края, закруглённая сверху, компактная узкая капсула. Сворачивается — во всех.
 struct BottomChrome: View {
     var bottomInset: CGFloat = 0
+    var sidebar = false
     let openPlayer: @MainActor () -> Void
     @Environment(ChromeState.self) private var chrome
     @Environment(PlaybackEngine.self) private var engine
@@ -525,7 +545,7 @@ struct BottomChrome: View {
     var body: some View {
         let style = TabBarStyle(rawValue: settings.string(LookKey.tabStyle)) ?? .floating
         let hasMini = engine.current != nil || RemoteControl.shared.isActive
-        let nested = router.depth(chrome.tab) > 0
+        let nested = sidebar || router.depth(chrome.tab) > 0
         let collapsed = Self.isCollapsed(chrome.collapsed, hasMini: hasMini, nested: nested,
                                          allowed: settings.bool(LookKey.tabsCollapse))
         let adapted = settings.bool(LookKey.tabsAdapt)
@@ -590,19 +610,22 @@ struct BottomChrome: View {
                     let selected = chrome.tab == tab
                     let toRight = collapsed && tab == .search && !selected
                     let visible = !collapsed || selected || toRight
-                    TabIcon(tab: tab, selected: selected, title: titles, small: style == .compact || titles)
-                        .frame(width: collapsed ? Self.circle : cell, height: collapsed ? Self.circle : barH)
-                        .contentShape(Rectangle())
+                    Button { tapped(tab, collapsed: collapsed) } label: {
+                        TabIcon(tab: tab, selected: selected, title: titles, small: style == .compact || titles)
+                            .frame(width: collapsed ? Self.circle : cell, height: collapsed ? Self.circle : barH)
+                            .contentShape(Rectangle())
+                    }
+                        .buttonStyle(.plain)
+                        .keyboardShortcut(sidebar ? nil : KeyboardShortcut(tab.shortcut, modifiers: .command))
                         // подсказка первого запуска: значок виден (не спрятан в круг) и панель не ушла вниз
                         .onboardingTip(tab.tipID, active: visible && !nested)
-                        .onTapGesture { tapped(tab, collapsed: collapsed) }
                         .scaleEffect(visible ? 1 : 0.5)
                         .opacity(visible ? 1 : 0)
                         .position(collapsed
                             ? CGPoint(x: toRight ? rightX : leftX, y: rowCenterY)
                             : CGPoint(x: barLeft + cell * (CGFloat(index) + 0.5), y: barCenterY))
                         .allowsHitTesting(visible)
-                        .accessibilityLabel(tab.title)
+                        .accessibilityLabel(t(tab.title))
                         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
                         .zIndex(selected ? 2 : 1)
                 }
@@ -692,7 +715,7 @@ private struct TabIcon: View {
         VStack(spacing: 3) {
             SonarIcon(tab.icon, filled: selected, size: small ? 24 : 27)
             if title {
-                Text(tab.title)
+                Text(t(tab.title))
                     .font(.system(size: 10, weight: .semibold))
                     .lineLimit(1)
                     .transition(.opacity.combined(with: .scale(scale: 0.8, anchor: .top)))
