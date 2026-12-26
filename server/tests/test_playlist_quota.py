@@ -352,3 +352,35 @@ def test_full_lists_keep_cycle_when_another_transfer_exceeds_limit(
     for i, pid in enumerate(ids):
         assert playlist_quota.access(library, "u", pid).ordered_ids == (
             f"{ids[i - 1]}-1", *(f"{pid}-{j}" for j in range(2, 501)))
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_android_set_copy_keeps_both_occurrences_across_retry_and_delete(library, tmp_path, monkeypatch, enabled):
+    """G03. Ключи PlaylistOrder.itemId для pl_1 и двух ref, повтор с суффиксом второго вхождения."""
+    monkeypatch.setattr(playlist_quota, "ENABLED", enabled)
+    writer = device(library, tmp_path, "a")
+    reader = device(library, tmp_path, "b")
+    a, b = "pi_3b27cfa0e90d7434", "pi_3b27d2a0e90d794d"
+    repeated = a + "_r2"
+    header = dict(type="playlist", key="pl_1", op_id="list", value={"name": "Set"}, client_ts=1)
+    rows = [item(key, place, "pl_1") for place, key in enumerate((a, b, repeated))]
+    rows[1]["value"]["ref"] = "sc:2"
+    for row in rows:
+        ref = row["value"]["ref"]
+        row["value"]["track"] = {"ref": ref, "title": ref, "artist": "A"}
+
+    def snapshot():
+        data = reader.get("/api/sync/snapshot").json()["changes"]
+        return sorted((c["value"]["position"], c["key"], c["value"]["ref"])
+                      for c in data if c["type"] == "playlist_item")
+
+    expected = [(0, a, "sc:1"), (1, b, "sc:2"), (2, repeated, "sc:1")]
+    for _ in range(2):
+        assert push(writer, header, *rows)["applied"] == [header["op_id"], *(row["op_id"] for row in rows)]
+        assert snapshot() == expected
+        access = playlist_quota.access(library, "u", "pl_1")
+        assert access.playable_ids == (a, b, repeated)
+        assert access.remaining == (497 if enabled else None)
+    assert push(writer, dict(rows[0], value=None, op_id="remove"))["applied"] == ["remove"]
+    assert snapshot() == expected[1:]
+    assert playlist_quota.access(library, "u", "pl_1").playable_ids == (b, repeated)
