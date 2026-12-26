@@ -79,3 +79,14 @@ it('prefers closer percussion over recommendation order and skips mismatched ana
     canUse: () => true, currentRun: () => true })
   expect(out.map(track => track.ref)).toEqual(['second', 'first'])
 })
+
+it('сверяет вторую рекомендацию с первой, даже когда обе близки к ориентиру', async () => {
+  const origin = data('start', 120)
+  const choose = (bpms: number[]) => pickFixedTempoTracks({
+    target: makeFixedTempoTarget(origin, 1), seed: origin, items: bpms.map(String).map(row),
+    seen: new Set(), canUse: () => true, currentRun: () => true,
+    analysis: async ref => data(ref, Number(ref)),
+  })
+  expect(await choose([98, 148])).toEqual([row('98')])
+  expect(await choose([98, 148, 97])).toEqual([row('98'), row('97')])
+})

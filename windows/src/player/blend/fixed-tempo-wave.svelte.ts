@@ -160,9 +160,11 @@ class FixedTempoWave {
     await bounded(api.cacheTracks(allowed.slice(0, 12)))
     if (!currentRun()) return []
     let failed = false
+    const tail = player.upNext.at(-1)
     const tracks = await pickFixedTempoTracks({
       target: session.target, seed: session.probe, items: allowed, seen: session.seen,
-      current: player.context === session.scope && player.current ? blendAnalysis.peek(player.current.ref) : undefined,
+      current: player.context === session.scope && player.current
+        ? (tail && blendAnalysis.peek(tail.ref)) ?? blendAnalysis.peek(player.current.ref) : undefined,
       canUse: offline.allows,
       analysis: async (ref) => blendAnalysis.peek(ref) ?? await bounded(blendAnalysis.request(ref, 'party')).catch(() => {
         failed = true

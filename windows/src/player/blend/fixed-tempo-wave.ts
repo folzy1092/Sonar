@@ -45,7 +45,7 @@ export async function pickFixedTempoTracks<T extends Item>(input: PickInput<T>):
   const current = (input.current && rhythmProfile(input.current)) ?? seed
   const anchor = input.target?.bpm
   const previous = (input.current && makeFixedTempoTarget(input.current, 1)?.bpm) ?? anchor
-  const out: { item: T; rank: number }[] = []
+  const out: { item: T; rank: number; bpm?: number }[] = []
   for (let i = 0; i < pool.length && !out.length; i += TEMPO_PREFETCH) {
     if (!input.currentRun()) return []
     const group = await Promise.all(pool.slice(i, i + TEMPO_PREFETCH).map(async (item, j) => {
@@ -62,10 +62,13 @@ export async function pickFixedTempoTracks<T extends Item>(input: PickInput<T>):
       const jump = bpm && previous ? Math.abs(Math.log(bpm / previous)) : 0.1
       if (drift > 0.25 || jump > 0.22) return
       const rank = character + 0.25 * difference(current, profile) + 0.3 * drift + 0.4 * jump + 0.002 * (i + j)
-      return { item, rank }
+      return { item, rank, bpm }
     }))
     if (!input.currentRun()) return []
     for (const match of group) if (match) out.push(match)
   }
-  return out.sort((a, b) => a.rank - b.rank).slice(0, 2).map((match) => match.item)
+  const [first, ...rest] = out.sort((a, b) => a.rank - b.rank)
+  if (!first) return []
+  const next = rest.find(({ bpm }) => !bpm || !first.bpm || Math.abs(Math.log(bpm / first.bpm)) <= 0.22)
+  return next ? [first.item, next.item] : [first.item]
 }
