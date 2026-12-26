@@ -12,6 +12,7 @@
   import { errorText } from '../lib/api'
   import { cascade } from '../lib/cascade'
   import { pop } from '../lib/motion'
+  import { importScopeEpoch } from '../lib/import-scope'
   import { importJob } from '../lib/import.svelte'
   import { APPLE_MUSIC, importSummary, importTracks, manualQuery, progressShare, unreadCount, type ImportService, type ImportStep } from '../lib/import'
   import { library } from '../lib/library.svelte'
@@ -47,11 +48,12 @@
     if (!head || saving) return
     if (job.saved) return router.go('playlist', job.saved.id)
     const epoch = job.revision
+    const scope = importScopeEpoch()
     saving = true
     try {
       const p = await job.create(name.trim() || head.title)
       if (!p || job.revision !== epoch) return // предел бесплатного или черновик уже сменился
-      await library.refreshPlaylists()
+      await library.refreshPlaylists(() => scope === importScopeEpoch())
       if (job.revision !== epoch) return
       toast.show(job.capped ?? t('Плейлист «{name}» теперь в медиатеке', { name: p.name }), job.capped ? 6000 : undefined)
     } catch (e) {

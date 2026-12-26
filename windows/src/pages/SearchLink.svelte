@@ -10,6 +10,7 @@
   import EmptyState from '../components/EmptyState.svelte'
   import { api, errorText, type LinkItem } from '../lib/api'
   import { library } from '../lib/library.svelte'
+  import { importScopeEpoch } from '../lib/import-scope'
   import { saveToMine } from '../lib/save-mine.svelte'
   import { toast } from '../lib/toast.svelte'
   import { openRef } from '../app/router.svelte'
@@ -99,19 +100,25 @@
 
   async function add() {
     if (!item || busy || item.kind === 'import') return
+    const selected = item
+    const epoch = importScopeEpoch()
+    const current = () => selected === item && epoch === importScopeEpoch()
     busy = true
     try {
-      if (item.kind === 'playlist') {
+      if (selected.kind === 'playlist') {
         // та же ⊕, что на странице плейлиста: копия с памятью источника, второй раз — «Уже в твоих плейлистах»
-        const page = await api.servicePlaylist(item.playlist.ref)
-        if (await saveToMine({ name: item.playlist.title, tracks: page.tracks, source: item.playlist.ref })) imported = true
+        const { ref, title } = selected.playlist
+        const page = await api.servicePlaylist(ref)
+        if (!current()) return
+        const saved = await saveToMine({ name: title, tracks: page.tracks, source: ref })
+        if (saved && current()) imported = true
       } else {
-        const it = item.kind === 'track' ? item.track : item.kind === 'album' ? item.album : item.artist
+        const it = selected.kind === 'track' ? selected.track : selected.kind === 'album' ? selected.album : selected.artist
         await library.toggleLike(it)
-        if (library.isLiked(it.ref)) toast.show(item.kind === 'artist' ? t('Подписка оформлена') : t('Добавлено в медиатеку'))
+        if (current() && library.isLiked(it.ref)) toast.show(selected.kind === 'artist' ? t('Подписка оформлена') : t('Добавлено в медиатеку'))
       }
     } catch (e) {
-      toast.show(errorText(e))
+      if (current()) toast.show(errorText(e))
     } finally {
       busy = false
     }

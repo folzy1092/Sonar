@@ -603,8 +603,12 @@ export const api = {
   importLink: (link: string, job: string) => call<ImportResult>('import_link', { link, job }),
   importCancel: (job: string) => call<void>('import_cancel', { job }),
   /** Сохранить найденное смешанным плейлистом; тот же `source` второй раз дописывает прежний. */
-  importCreate: (name: string, source: string, tracks: Track[]) =>
-    call<Playlist>('import_create', { name, source, tracks }).then((p) => (playlistEdited(p.id), p)),
+  importCreate: async (name: string, source: string, tracks: Track[]) => {
+    const epoch = importScopeEpoch()
+    const p = await call<Playlist>('import_create', { name, source, tracks })
+    if (epoch === importScopeEpoch()) playlistEdited(p.id)
+    return p
+  },
 
   recommendationState: (shelf: string, title: string, copyWord: string, refs: string[]) =>
     call<{ scopeToken: string; playlist: Playlist | null }>('recommendation_state', { shelf, title, copyWord, refs }),

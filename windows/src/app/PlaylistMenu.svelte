@@ -38,6 +38,7 @@
   import { invite, isOwner, leave } from '../lib/collab'
   import { listShareBody } from '../lib/list-share'
   import { shareList } from '../lib/list-share-action'
+  import { importScopeEpoch } from '../lib/import-scope'
   import { saveToMine } from '../lib/save-mine.svelte'
 
   const W = 260
@@ -50,11 +51,16 @@
   const svc = $derived(byId(serviceOf(p?.ref)) ?? byId('ym')!)
 
   const cache = new Map<string, Promise<Track[]>>()
+  let cacheEpoch = importScopeEpoch()
   function tracksOf(pl: ServicePlaylist): Promise<Track[]> {
+    if (cacheEpoch !== importScopeEpoch()) {
+      cache.clear()
+      cacheEpoch = importScopeEpoch()
+    }
     let list = cache.get(pl.ref)
     if (!list) {
       list = api.servicePlaylist(pl.ref).then((r) => r.tracks)
-      list.catch(() => cache.delete(pl.ref))
+      list.catch(() => { if (cache.get(pl.ref) === list) cache.delete(pl.ref) })
       cache.set(pl.ref, list)
     }
     return list
@@ -104,13 +110,15 @@
     const pl = p
     if (!pl) return
     playlistMenu.close()
+    const epoch = importScopeEpoch()
     tracksOf(pl)
       .then((tracks) => {
+        if (epoch !== importScopeEpoch()) return
         if (!tracks.length) return toast.show(t('В плейлисте нет треков'))
         fn(tracks, pl)
         if (done) toast.show(done)
       })
-      .catch((e) => toast.show(errorText(e)))
+      .catch((e) => { if (epoch === importScopeEpoch()) toast.show(errorText(e)) })
   }
 
   /** То же для своего плейлиста: треки берутся из базы при каждом действии (список мог поменяться). */

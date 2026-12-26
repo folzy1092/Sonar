@@ -1,0 +1,96 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { onPlaylistEdited, type Playlist, type Track } from './api'
+import { invalidateImportScope } from './import-scope'
+import { library } from './library.svelte'
+import { saveToMine } from './save-mine.svelte'
+
+const io = vi.hoisted(() => ({ invoke: vi.fn(), toast: vi.fn() }))
+vi.mock('@tauri-apps/api/core', () => ({ invoke: io.invoke }))
+vi.mock('./tauri', () => ({ isTauri: true }))
+vi.mock('./toast.svelte', () => ({ toast: { show: io.toast } }))
+vi.mock('./downloads.svelte', () => ({ downloads: {} }))
+vi.mock('./my-subscription.svelte', () => ({ myQuotasOn: () => false, mySubscription: () => ({ unlimited: true }) }))
+vi.mock('./i18n.svelte', () => ({ t: (s: string) => s }))
+vi.mock('../app/router.svelte', () => ({ router: { go: vi.fn() } }))
+vi.mock('../player/player.svelte', () => ({ player: {} }))
+
+const draft = { name: 'Источник', source: 'scpl:1', tracks: [{ ref: 'sc:1' } as Track] }
+const old = { id: 'old', name: 'Ранее сохранённый', source_ref: draft.source } as Playlist
+const fresh = { id: 'fresh', name: 'Своё название', source_ref: 'scpl:2' } as Playlist
+const edited = vi.fn()
+let off: () => void
+beforeEach(() => {
+  library.playlists = []
+  off = onPlaylistEdited(edited)
+})
+afterEach(() => {
+  off()
+  vi.resetAllMocks()
+})
+
+it('запоздалое сохранение после повторного входа не вызывает обновление и уведомление о правке', async () => {
+  io.invoke.mockResolvedValueOnce(old).mockResolvedValueOnce([old])
+  const pending = saveToMine(draft)
+  invalidateImportScope()
+  invalidateImportScope()
+  library.playlists = [fresh]
+  const result = await pending
+  expect(edited).not.toHaveBeenCalled()
+  expect(io.invoke).toHaveBeenCalledTimes(1)
+  expect(library.playlists).toEqual([fresh])
+  expect(io.toast).not.toHaveBeenCalled()
+  expect(result).toBeNull()
+})
+
+it('ответ со старым списком после смены аккаунта не заменяет новую медиатеку', async () => {
+  io.invoke.mockResolvedValueOnce(old).mockImplementationOnce(async () => {
+    invalidateImportScope()
+    library.playlists = [fresh]
+    return [old]
+  })
+  const result = await saveToMine(draft)
+  expect(edited).toHaveBeenCalledWith(old.id, false)
+  expect(library.playlists).toEqual([fresh])
+  expect(io.toast).not.toHaveBeenCalled()
+  expect(result).toBeNull()
+})
+
+it('в текущем аккаунте сохраняет и сообщает об изменении один раз', async () => {
+  io.invoke.mockResolvedValueOnce(old).mockResolvedValueOnce([old])
+  expect(await saveToMine(draft)).toEqual(old)
+  expect(edited).toHaveBeenCalledTimes(1)
+  expect(library.playlists).toEqual([old])
+  expect(io.toast).toHaveBeenCalledOnce()
+})
+
+it('«Ещё копия» из прошлого аккаунта не копирует треки в новый', async () => {
+  library.playlists = [old]
+  await saveToMine(draft)
+  const copy = io.toast.mock.calls[0][3]
+  expect(copy.label).toBe('Ещё копия')
+  invalidateImportScope()
+  library.playlists = [fresh]
+  await copy.run()
+  expect(io.invoke).not.toHaveBeenCalled()
+  expect(library.playlists).toEqual([fresh])
+})
+
+it('ошибка старого переноса не показывается после выхода', async () => {
+  io.invoke.mockRejectedValueOnce(new Error('Ошибка сохранения'))
+  const pending = saveToMine(draft)
+  invalidateImportScope()
+  expect(await pending).toBeNull()
+  expect(io.toast).not.toHaveBeenCalled()
+})
+
+it('явная копия в текущем аккаунте не меняет сохранённый источник', async () => {
+  library.playlists = [old]
+  const duplicate = { ...old, id: 'copy', source_ref: null }
+  io.invoke.mockResolvedValueOnce(duplicate).mockResolvedValueOnce([old, duplicate])
+  await saveToMine(draft)
+  const copy = io.toast.mock.calls[0][3]
+  expect(await copy.run()).toEqual(duplicate)
+  expect(io.invoke.mock.calls.map(([cmd]) => cmd)).toEqual(['create_playlist', 'playlists'])
+  expect(library.playlists).toEqual([old, duplicate])
+  expect(edited).not.toHaveBeenCalled()
+})
