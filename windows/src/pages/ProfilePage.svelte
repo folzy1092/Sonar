@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { privateSession } from '../lib/private-session.svelte'
   // «Как видят мой профиль» (Аккаунт → Профиль): предпросмотр публичной страницы прямо в Sonar.
   // Сверху — плашка предпросмотра (ссылка, «Копировать ссылку на профиль», «Изменить профиль»),
   // ниже — сама страница `ProfileView`, как её нарисует сайт. Профиль собирается здесь из
@@ -36,8 +37,8 @@
       favorites,
       playlists,
       stats,
-      current: player.current,
-      playing: player.playing,
+      current: privateSession.active ? null : player.current,
+      playing: !privateSession.active && player.playing,
       privacy: {
         now_playing: audienceOf(settings.get('privacy.now_playing')),
         stats: audienceOf(settings.get('privacy.stats')),

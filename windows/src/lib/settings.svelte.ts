@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import { importScopeEpoch } from './import-scope'
+import { importScopeEpoch, acceptLibraryStamp } from './import-scope'
 import { publishProfileV2Overlay, type ProfileV2ManualAcceptance, type ProfileV2Overlay, type ProfileV2RuntimeValue } from './settings-profile-v2-live'
 // Настройки (docs/SETTINGS.md) одним хранилищем: читаются один раз при запуске (`all_settings`),
 // меняются сразу в интерфейсе и пишутся в локальную базу. Значения по умолчанию — из каталога.
@@ -446,6 +446,7 @@ class Settings {
   replaceProfileOverrides(profile: ProfileV2Overlay) {
     if (this.profileScopeToken !== profile.scopeToken) this.previewChoices = {}
     this.profileScopeToken = profile.scopeToken
+    acceptLibraryStamp(profile.scopeToken)
     const next = Object.fromEntries(profile.values)
     // A reset may clear this list without changing the native session token.
     for (const key of Object.keys(this.profileListDrafts)) {

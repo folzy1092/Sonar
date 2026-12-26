@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import clipReleaseEnabled from './clips/release-enabled.json'
 import { isTauri } from './tauri'
-import { importScopeEpoch } from './import-scope'
+import { importScopeEpoch, libraryStamp } from './import-scope'
 import { t } from './i18n.svelte'
 import { serviceErrorText, type ErrorSubject } from './service-error'
 import type { LyricsSnapshot } from '../lyrics/core/types'
@@ -726,18 +726,18 @@ export const api = {
     /** Сессия волны — выданные треки пишутся в журнал `wave_events` под этим id. */
     session_id?: string
   }) =>
-    call<Track[]>('wave_portion', { req }),
+    call<Track[]>('wave_portion', { req, scopeToken: libraryStamp() }),
   /** `end` — исход трека волны для журнала: `sessionId` и `reward` (`reward.ts`), `playedMs` — прослушано. */
   waveFeedback: (
     event: 'dislike' | 'undislike' | 'skip' | 'end',
     track: Track,
     playedMs?: number,
     extra?: { sessionId?: string; reward?: number },
-  ) => call<void>('wave_feedback', { event, track, playedMs, sessionId: extra?.sessionId, reward: extra?.reward }),
+  ) => call<void>('wave_feedback', { event, track, playedMs, scopeToken: libraryStamp(), sessionId: extra?.sessionId, reward: extra?.reward }),
   /** Сводка по журналу волны за `days` дней: по режимам и по источникам кандидатов. Экрана пока нет. */
   waveStats: (days = 30) => call<WaveStats>('wave_stats', { days }),
   dislikedRefs: () => call<string[]>('disliked_refs'),
-  similarTracks: (trackRef: string, limit = 20) => call<Track[]>('similar_tracks', { trackRef, limit }),
+  similarTracks: (trackRef: string, limit = 20) => call<Track[]>('similar_tracks', { trackRef, limit, scopeToken: libraryStamp() }),
   cachedTracks: (refs: string[]) => call<Track[]>('cached_tracks', { refs }),
   recentTracks: (limit = 20) => call<Track[]>('recent_tracks', { limit }),
   homeReleases: (days: string[]) => call<Album[]>('home_releases', { days }),
@@ -813,7 +813,7 @@ export const api = {
   downloadsReveal: () => call<void>('downloads_reveal'),
   diskFree: () => call<number | null>('disk_free'),
 
-  mediaUpdate: (info: MediaInfo) => (isTauri ? invoke<void>('media_update', { info }) : Promise.resolve()),
+  mediaUpdate: (info: MediaInfo, hideActivity = false) => (isTauri ? invoke<void>('media_update', { info, hideActivity }) : Promise.resolve()),
 }
 
 /** Что Sonar знает о треке для «Sonar Mix офлайн»: прослушивания, последний раз (мс), пропуски, теги. */

@@ -6,6 +6,7 @@ import { untrack } from 'svelte'
 import { api, errorText, onRemoteChanged, onRemoteCommand, onRemotePaired, onSyncApplied, type RemoteStatus, type Track } from './api'
 import { isTauri } from './tauri'
 import { settings } from './settings.svelte'
+import { privateSession } from './private-session.svelte'
 import { remotePairLimit } from './access'
 import { mySubscription } from './my-subscription.svelte'
 import { captureLibraryScope, onLibraryScopeChange } from './library-scope'
@@ -48,8 +49,8 @@ class Remote {
     })
     onRemoteCommand((raw) => {
       const cmd = parseCommand(raw)
-      if (!cmd) return
-      const current = captureLibraryScope()
+      if (!cmd || privateSession.active) return
+      const current = captureCommand()
       this.chain = this.chain
         .then(async () => { if (current()) await this.run(cmd) })
         .catch(e => { if (current()) toast.show(errorText(e)) })
@@ -128,6 +129,10 @@ class Remote {
   }
 
   private snapshot(): RemoteState {
+    if (privateSession.active) return buildState({
+      current: null, positionMs: 0, durationMs: 0, playing: false, volume: 0, repeat: 'off',
+      shuffle: false, liked: false, upNext: [], contextTitle: null,
+    }, Date.now())
     return buildState(
       {
         current: player.current,
@@ -161,8 +166,8 @@ class Remote {
   }
 
   async run(cmd: RemoteCommand) {
-    if (this.buildBlocked) return
-    const current = captureLibraryScope()
+    if (this.buildBlocked || privateSession.active) return
+    const current = captureCommand()
     switch (cmd.type) {
       case 'toggle':
         return void (await player.command('toggle'))
@@ -183,7 +188,7 @@ class Remote {
         return
       }
       case 'play': {
-        if (cmd.wave) return void (await wave.start())
+        if (cmd.wave) return void (await wave.startFromRemote(current))
         const track = await this.resolve(cmd.ref, cmd.track)
         if (!current() || this.buildBlocked) return
         if (!track) return toast.show(t('Пульт: трек не найден'))
@@ -203,6 +208,12 @@ class Remote {
       }
     }
   }
+}
+
+function captureCommand() {
+  const account = captureLibraryScope()
+  const privacy = privateSession.mark()
+  return () => account() && privateSession.publicSince(privacy)
 }
 
 export const remote = new Remote()

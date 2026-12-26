@@ -897,9 +897,17 @@ pub fn media_update(
   media: State<'_, Media>,
   discord: State<'_, Arc<crate::discord::Discord>>,
   obs: State<'_, Arc<crate::obs::Obs>>,
-  info: MediaInfo,
+  mut info: MediaInfo,
+  hide_activity: Option<bool>,
 ) {
   media::update(&media, &info);
+  // Оставляем системные кнопки. В сторонние интеграции отправляем пустое состояние.
+  if hide_activity.unwrap_or(false) {
+    info = MediaInfo {
+      title: None, artist: None, album: None, cover_url: None, artist_avatar: None, duration_ms: None,
+      position_ms: None, track_ref: None, active: false, playing: false, rate: 1.0,
+    };
+  }
   discord.update(&info);
   obs.update(&info);
 }

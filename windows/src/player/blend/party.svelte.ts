@@ -63,7 +63,7 @@ class PartyStore {
   init() {
     if (this.#started) return
     this.#started = true
-    player.onTrackEnd((_, listenedMs) => {
+    player.onPlayedDuration((listenedMs) => {
       if (this.active) this.#elapsedMs += listenedMs
     })
     $effect.root(() => {

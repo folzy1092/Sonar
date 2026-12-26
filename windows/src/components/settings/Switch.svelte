@@ -43,6 +43,8 @@
   }
   .text {
     flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
     display: flex;
     flex-direction: column;
     gap: 3px;

@@ -36,6 +36,7 @@ import { remoteFlags } from '../lib/remote-flags.svelte'
 import { isLocalRef } from '../lib/services'
 import { Clock } from '../lyrics/core/clock'
 import { account } from '../lib/account.svelte'
+import { privateSession } from '../lib/private-session.svelte'
 import { accountChange, accountKeyOf, buildSnapshot, orderOf, pickSnapshot, restorableQueue, SnapshotWriter, SNAPSHOT_INTERVAL_MS, useLegacyRestore, type SnapshotBody } from './snapshot'
 import { countsAsPlay, dropUpcoming, insertBatch, upcomingIndex, fallbackSkipPos, makeOrder, nextPos, nextRepeat, prevPos, queueExtra, restoreQueue, uniqueAutoIndices } from './queue'
 import { toast } from '../lib/toast.svelte'
@@ -223,6 +224,7 @@ class Player {
   private explicitPreview = false
   private listenedMs = 0
   private startedAt = 0
+  private playPrivacy = privateSession.mark()
   private lastTick = 0
   private heartbeat: ReturnType<typeof setInterval> | null = null
   /** Снимок очереди для восстановления после аварии (`snapshot.ts`): запись по таймеру, на смене состояния и в фон. */
@@ -270,6 +272,7 @@ class Player {
   private effects: Effects | null = null
   /** Кто слушает конец трека (своя волна): трек, сколько прослушано, пропущен ли вручную. */
   private endHooks = new Set<TrackEndHook>()
+  private durationHooks = new Set<(ms: number) => void>()
   /** Очередь доиграла до конца: вернуть true, если кто-то продолжил (похожие после очереди). */
   onQueueEnd: ((last: Track) => boolean) | null = null
   /** Спектр звука для волны на странице плеера (Web Audio). */
@@ -315,7 +318,7 @@ class Player {
     chain: (el) => this.chains.get(el),
     analysis: (ref) => this.blendAnalysisOf(ref),
     vocals: (ref) => this.blendVocalsOf(ref),
-    promote: (el, hls, s, track, listenedMs, savedSound) => this.adoptDeck(el, hls, s, track, listenedMs, savedSound),
+    promote: (el, hls, s, track, listenedMs, savedSound, privacy) => this.adoptDeck(el, hls, s, track, listenedMs, savedSound, privacy),
     targetRate: (el) => this.audio === el ? this.speedPlan.rate : undefined,
     hold: (on) => {
       this.blendHeld = on
@@ -529,6 +532,17 @@ class Player {
         const scope = settings.verifiedProfileStamp()
         untrack(() => this.onAccountKey(key, scope))
       })
+      // При переключении сразу убрать карточку из интеграций. На системное
+      // управление и локальное воспроизведение приватность не влияет.
+      let hiddenFor: string | undefined
+      $effect(() => {
+        const hide = privateSession.active
+        untrack(() => {
+          this.updateMedia()
+          if (!hide && hiddenFor && hiddenFor === this.snapScope && hiddenFor === settings.verifiedProfileStamp()) this.saveState()
+          hiddenFor = hide ? this.snapScope : undefined
+        })
+      })
       // меню скорости: любое изменение — сразу в звук
       $effect(() => {
         void [tempo.rate, tempo.pitch, tempo.linked, tempo.wet, tempo.space, mySubscription()]
@@ -607,6 +621,12 @@ class Player {
   onTrackEnd(cb: TrackEndHook): () => void {
     this.endHooks.add(cb)
     return () => this.endHooks.delete(cb)
+  }
+
+  /** Счётчик времени сета работает локально даже без истории прослушиваний. */
+  onPlayedDuration(cb: (ms: number) => void): () => void {
+    this.durationHooks.add(cb)
+    return () => this.durationHooks.delete(cb)
   }
 
   // ——— очередь ———
@@ -1228,6 +1248,7 @@ class Player {
   /** Короткая память последних треков (docs/COMMUNITY.md Э8, `recent_cache.rs`): сообщить Rust очередь, позицию и
    *  сыгранные — он держит на диске текущий, 2 сыгранных до него и 2 следующих, остальное удаляет. */
   private keepRecent(ref: string) {
+    if (privateSession.active) return
     if (this.played[this.played.length - 1] !== ref) this.played = [...this.played, ref].slice(-RECENT_HISTORY)
     // окно вокруг текущего, а не вся очередь: правилу кольца больше не нужно (`recent-window.ts`)
     const win = recentWindow(this.order.map((i) => this.tracks[i]?.ref ?? ''), this.pos, this.played)
@@ -1329,6 +1350,7 @@ class Player {
       this.place(intent.startMs)
     }
     this.listenedMs = 0
+    this.playPrivacy = privateSession.mark()
     this.startedAt = Date.now()
     this.lastTick = 0
     if (intent.startMs !== startMs) a.currentTime = intent.startMs / 1000
@@ -1554,7 +1576,7 @@ class Player {
 
   /** Сведение довело B до «текущего» (§6.5): плеер принимает уже играющий дек без `load()` — без щелчка,
    *  без сброса позиции. Возвращает hls.js прежнего дека — его освободит контроллер вместе с деком. */
-  private adoptDeck(el: HTMLAudioElement, hls: Hls | null, s: StreamUrl, track: Track, listenedMs: number, savedSound?: TrackSound | null): Hls | null {
+  private adoptDeck(el: HTMLAudioElement, hls: Hls | null, s: StreamUrl, track: Track, listenedMs: number, savedSound?: TrackSound | null, privacy: number | null = null): Hls | null {
     this.finishPlay(false)
     const oldHls = this.hls
     this.audio = el
@@ -1574,6 +1596,7 @@ class Player {
     this.durationMs = Number.isFinite(el.duration) && el.duration > 0 ? el.duration * 1000 : track.duration_ms
     this.announce(s, track.ref)
     this.listenedMs = listenedMs
+    this.playPrivacy = privacy
     this.startedAt = Date.now() - listenedMs
     this.lastTick = el.currentTime * 1000
     this.place(this.lastTick)
@@ -1692,6 +1715,11 @@ class Player {
     const t = this.current
     if (!t || !this.startedAt) return
     const listened = Math.round(this.listenedMs)
+    for (const cb of this.durationHooks) cb(listened)
+    if (!privateSession.publicSince(this.playPrivacy)) {
+      this.startedAt = this.listenedMs = 0
+      return
+    }
     // Конец отрывка и Next после ошибки не выражают предпочтение. История прослушивания остаётся отдельной.
     const a = this.audio
     const technical = this.error !== null || (this.pendingLoad !== null && this.fallbackTried === this.loadToken)
@@ -1726,6 +1754,7 @@ class Player {
   }
 
   private saveState() {
+    if (privateSession.active) return
     // очередь итогов не сохраняем: закрыли приложение посреди итогов — вернётся то, что играло до них
     if (this.provisionalRef || !this.current || this.context === RECAP_CONTEXT || isRoomContext(this.context)) return
     this.snap.schedule()
@@ -1792,6 +1821,7 @@ class Player {
               rate: this.audio?.playbackRate ?? 1,
             }
           : { active: false, playing: false },
+        privateSession.active,
       )
       .catch(() => {})
   }
@@ -1805,6 +1835,7 @@ class Player {
 
   /** Тело снимка из текущего состояния; итоги и пустой плеер не пишем (как `saveState`). */
   private snapshotBody(acc: string, seq: number): SnapshotBody | null {
+    if (privateSession.active) return null
     if (settings.get('general.restore') === 'none') return null // «При запуске: ничего» — снимков не ведём
     if (isRoomContext(this.context)) {
       // Отложенная запись может начаться уже после смены контекста. Общий трек не подменяет личный снимок.

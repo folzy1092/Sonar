@@ -1,5 +1,6 @@
 // Дек после оборванного сведения не должен нести фильтр перехода следующему треку («играет за стенкой»),
 // а опоздавшая загрузка B — лезть в дек, который плеер уже забрал под кроссфейд.
+import { privateSession } from '../../lib/private-session.svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { restDeck, setDeck } from './automation'
 import { DeckChain, HP_REST_HZ } from './deck-chain'
@@ -96,6 +97,19 @@ describe('хост сведения отпускает дек', () => {
     expect(await old).toBeNull()
     expect(s.mount.mock.calls).toEqual([[el, stream, 18]])
     expect(el.pause).not.toHaveBeenCalled()
+  })
+
+  it('не добавляет B в статистику при выключении приватного режима между play и передачей', async () => {
+    const { s, host, b, stream } = reuseSetup()
+    streamUrl.mockResolvedValue(stream)
+    const current = await host.load(b, 18)
+    expect(current).not.toBeNull()
+    privateSession.set(true)
+    try { host.firstPlay!(current!) } finally { privateSession.set(false) }
+    host.firstPlay!(current!) // повтор старта сохраняет первоначальную отметку
+    host.promote(current!, 500, { rate: 1, pitch: 0, linked: false })
+    expect(s.promote).toHaveBeenCalledOnce()
+    expect((s.promote.mock.calls[0] as unknown[]).slice(-1)).toEqual([null])
   })
 
   it('late release of a prepared deck cannot tear down its replacement on the same element', async () => {

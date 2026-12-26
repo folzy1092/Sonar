@@ -72,6 +72,8 @@ export interface BlendHost<T extends { ref: string }, D extends BlendDeck> {
   load(track: T, startSec: number): Promise<D | null>
   /** B стал текущим без `load()`; он играет уже `listenedMs`. */
   promote(deck: D, listenedMs: number, sound: OwnSound): void
+  /** Фиксируем начало B один раз, до первого вызова play. */
+  firstPlay?(deck: D): void
   /** Живая цель уже текущего B: пользователь мог изменить её, пока ещё звучал A. */
   targetRate?(deck: D): number | undefined
   /** Дек больше не нужен: остановить элемент (цепочку не рвать — в ней может звенеть хвост эха).
@@ -786,7 +788,10 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   /** B стартует чуть раньше своего такта, сразу с позиции под текущий такт; до начала файла — ждём тик. */
   private startB(p: Pair<T, D>, live: Live<T, D>, deck: D) {
     const atMs = expectedB(p.plan, p.anB, live.bar)
-    if (atMs >= 0) this.requestPlay(p, live, deck, atMs / 1000)
+    if (atMs >= 0) {
+      this.host.firstPlay?.(deck)
+      this.requestPlay(p, live, deck, atMs / 1000)
+    }
   }
 
   private armStart(p: Pair<T, D>, live: Live<T, D>): StartAttempt {

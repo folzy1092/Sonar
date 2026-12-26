@@ -26,6 +26,7 @@ import { RECAP_CONTEXT } from '../lib/recap-music'
 import { isRoomContext } from '../lib/rooms/room-context'
 import { dayKey } from '../lib/telemetry'
 import { telemetry } from '../lib/telemetry.svelte'
+import { privateSession } from '../lib/private-session.svelte'
 import { WAVE_FILTER_EMPTY, WAVE_PROVIDER_UNAVAILABLE, waveChoices, waveShortageFromError, waveShortageFromTracks, type WaveShortage } from '../lib/wave-controls'
 import { recommendationStartPending, startRecommendation } from './recommendation-start'
 
@@ -53,7 +54,7 @@ export type WaveMode = (typeof WAVE_MODES)[number]['id']
 /** Режим, часовой пояс и сессия — в каждый запрос порции (сессия нужна журналу `wave_events`). */
 const preferences = () => waveChoices(settings.get('wave.discovery'), settings.get('wave.track_language'), settings.get('wave.genre'))
 function ctx(sid: string) {
-  return { mode: settings.get('wave.mode'), starter_artists: firstArtists.selected, ...preferences(), tz_min: new Date().getTimezoneOffset(), session_id: sid }
+  return { mode: settings.get('wave.mode'), starter_artists: firstArtists.selected, ...preferences(), tz_min: new Date().getTimezoneOffset(), session_id: privateSession.active ? undefined : sid }
 }
 const waveErrorText = (error: unknown) => {
   const reason = waveShortageFromError(error)
@@ -273,16 +274,22 @@ class Wave {
     return this.startMode(seed, withSeed, firstRef)
   }
 
-  private startMode(seed: Track | undefined, withSeed: boolean, firstRef?: string, automatic = false): Promise<void> {
+  startFromRemote(allowed: () => boolean): Promise<void> {
+    return this.startMode(undefined, true, undefined, false, allowed)
+  }
+
+  private startMode(seed: Track | undefined, withSeed: boolean, firstRef?: string, automatic = false,
+                    allowed: () => boolean = () => true): Promise<void> {
     return startRecommendation('mix', undefined,
-      signal => this.startWithRestarts(seed, withSeed, firstRef, MAX_START_RESTARTS, signal),
+      signal => this.startWithRestarts(seed, withSeed, firstRef, MAX_START_RESTARTS, signal, allowed),
       () => { if (this.loadKind === 'start') this.finishLoad(this.loadId) },
       automatic)
   }
 
   /** Тело `start`. `restartsLeft` — сколько раз ещё можно перезапуститься из-за смены настроек во время загрузки. */
   private async startWithRestarts(seed: Track | undefined, withSeed: boolean, firstRef: string | undefined,
-                                  restartsLeft: number, signal: AbortSignal): Promise<void> {
+                                  restartsLeft: number, signal: AbortSignal, allowed: () => boolean): Promise<void> {
+    if (!allowed()) return
     if (offline.on) {
       toast.show(t('Нет доступа к сети: включён офлайн-режим'))
       return
@@ -293,13 +300,13 @@ class Wave {
     let sid = ''
     const key = this.preferencesKey()
     const owner = this.ownerKey()
-    const current = () => !signal.aborted && !offline.on && epoch === this.epoch &&
+    const current = () => allowed() && !signal.aborted && !offline.on && epoch === this.epoch &&
       intent === player.recommendationIntentGeneration && key === this.preferencesKey()
     /** Старт устарел. Ушли в офлайн — говорим; сменились настройки волны (аккаунт, новый start/stop и выбор
      *  трека не в счёт) — запускаем заново с новыми настройками, `loading` при этом не гаснет; иначе молчим. */
     let retry = false, stale = false
     const dropStale = () => {
-      if (signal.aborted) return
+      if (signal.aborted || !allowed()) return
       if (offline.on) toast.show(t('Нет доступа к сети: включён офлайн-режим'))
       else retry = epoch === this.epoch && intent === player.recommendationIntentGeneration && owner === this.ownerKey()
       if (retry && restartsLeft <= 0) {
@@ -332,7 +339,7 @@ class Wave {
       if (stale) dropStale()
       if (!retry) this.finishLoad(id)
     }
-    if (stale) return retry ? this.startWithRestarts(seed, withSeed, firstRef, restartsLeft - 1, signal) : undefined
+    if (stale) return retry ? this.startWithRestarts(seed, withSeed, firstRef, restartsLeft - 1, signal, allowed) : undefined
     const rest = seed ? tracks.filter((t) => t.ref !== seed.ref) : tracks
     let list = seed && withSeed ? [seed, ...rest] : rest
     // «С этого трека» — клик по обложке на главной: он играет первым, остальные — следом

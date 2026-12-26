@@ -2,6 +2,7 @@
 // громкости, держит его hls.js, освобождает деки и отдаёт плееру «играющий дек» без `load()`.
 // Сам плеер — через узкий `HostSide`, чтобы player.svelte.ts не разрастался.
 
+import { privateSession } from '../../lib/private-session.svelte'
 import Hls from 'hls.js'
 import { releaseMse } from '../mse/mse-stream'
 import { api, type StreamUrl, type Track, type TrackSound } from '../../lib/api'
@@ -30,7 +31,7 @@ export interface HostSide {
   analysis(ref: string): BlendAnalysis | null
   vocals?(ref: string): BlendVocalSnapshot | undefined
   /** B стал текущим; вернуть hls.js прежнего дека, чтобы хост освободил его вместе с деком. */
-  promote(el: HTMLAudioElement, hls: Hls | null, stream: StreamUrl, track: Track, listenedMs: number, savedSound?: TrackSound | null): Hls | null
+  promote(el: HTMLAudioElement, hls: Hls | null, stream: StreamUrl, track: Track, listenedMs: number, savedSound?: TrackSound | null, privacy?: number | null): Hls | null
   targetRate?(el: HTMLAudioElement): number | undefined
   hold(on: boolean): void
   /** Фатальная ошибка hls.js у загруженного B. */
@@ -49,6 +50,7 @@ export interface HostSide {
 const LOAD_TIMEOUT_MS = 10_000
 
 interface Held {
+  privacy?: number | null
   hls: Hls | null
   stream: StreamUrl | null
   track: Track | null
@@ -221,12 +223,16 @@ export function createBlendHost(side: HostSide): BlendHost<Track, PlayerDeck> {
       return { ...ownSound(savedSound?.value ?? null, tempo.keep, tempo.nextSound), savedSound }
     },
     load,
+    firstPlay(deck) {
+      const h = leases.get(deck)
+      if (h && h === held.get(deck.el) && h.privacy === undefined) h.privacy = privateSession.mark()
+    },
     promote(deck, listenedMs, sound) {
       const h = held.get(deck.el)
       if (!h?.stream || !h.track || leases.get(deck) !== h) return
       held.delete(deck.el)
       const savedSound = sound.savedSound?.scope === importScopeEpoch() ? sound.savedSound.value : undefined
-      const oldHls = side.promote(deck.el, h.hls, h.stream, h.track, listenedMs, savedSound)
+      const oldHls = side.promote(deck.el, h.hls, h.stream, h.track, listenedMs, savedSound, h.privacy ?? null)
       // прежний текущий дек контроллер отпустит через `release` — вместе с его hls.js
       const prev = side.otherDeck()
       if (prev) held.set(prev, { hls: oldHls, stream: null, track: null })

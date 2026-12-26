@@ -241,7 +241,10 @@ impl Store {
   }
 
   pub(crate) fn select_library(&mut self, tag: Option<&str>) -> Result<()> {
-    if let Some(next) = self.prepare_library(tag)? { *self = next; }
+    if let Some(next) = self.prepare_library(tag)? {
+      crate::artist_graph::invalidate();
+      *self = next;
+    }
     else if let Some(t) = tag { self.bind_sync_owner(t)?; }
     Ok(())
   }
@@ -262,6 +265,7 @@ impl Store {
     }
     isolated.set_state("library_owner_v1", "unavailable")?;
     isolated.db.execute_batch("PRAGMA query_only=ON")?;
+    crate::artist_graph::invalidate();
     *self = isolated;
     Err(error)
   }
@@ -270,6 +274,7 @@ impl Store {
   pub(crate) fn install_library(&mut self, tag: &str, save: impl FnOnce() -> Result<()>) -> Result<()> {
     if let Some(prepared) = self.prepare_library(Some(tag))? {
       save()?;
+      crate::artist_graph::invalidate();
       *self = prepared;
       return Ok(())
     }

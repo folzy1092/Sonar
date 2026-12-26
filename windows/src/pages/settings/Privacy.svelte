@@ -6,6 +6,7 @@
   import Switch from '../../components/settings/Switch.svelte'
   import Icon from '../../components/Icon.svelte'
   import { settings } from '../../lib/settings.svelte'
+  import { privateSession } from '../../lib/private-session.svelte'
   import { t, tn } from '../../lib/i18n.svelte'
   import { audienceOf } from '../../lib/public-profile'
   import { router } from '../../app/router.svelte'
@@ -40,6 +41,16 @@
     router.go('profile')
   }
 </script>
+
+<Group title={t('Приватный сеанс')} hint={t('Только на этом ПК, до выключения режима или выхода из аккаунта. При закрытии приложения режим выключится.')}>
+  <Switch
+    title={t('Скрывать прослушивание')}
+    hint={t('Sonar не считает прослушивания и не сохраняет очередь. Новые треки не видны в профиле, Discord, OBS и на пульте. В профиле может остаться прошлый трек.')}
+    on={privateSession.active}
+    onchange={(on) => privateSession.set(on)}
+  />
+  <p class="note">{t('Комнаты, лайки, музыкальные сервисы и системный плеер работают как обычно. После выключения текущий трек и очередь снова видны.')}</p>
+</Group>
 
 <Group title={t('Друзья')} hint={t('Кто может звать в друзья, что видят друзья в «Сейчас слушают друзья»')}>
   <Choice
