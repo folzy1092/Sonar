@@ -15,10 +15,11 @@ class QueuePlayerRoomTest {
         override val hasNext = true
         override val hasQueue = true
         override var isLoading = true
-        override val isStopped = true
-        override fun roomCommand(command: RoomCommand) { received += command }
-        override fun next() = roomCommand(RoomCommand.Next)
-        override fun previous() = roomCommand(RoomCommand.Previous)
+        override var isStopped = false
+        override var sessionPositionMs = 12_000L
+        override fun sessionCommand(command: RoomCommand) { received += command }
+        override fun next() = sessionCommand(RoomCommand.Next)
+        override fun previous() = sessionCommand(RoomCommand.Previous)
         override fun setWantPlay(play: Boolean) { loading += play }
         override fun reloadCurrent() = error("Нельзя запускать трек в обход комнаты")
     }
@@ -54,5 +55,48 @@ class QueuePlayerRoomTest {
         player.play()
         player.pause()
         assertEquals(listOf(true, false), host.loading)
+    }
+
+    @Test
+    fun sessionSeekDuringLoadAndRestoreDoesNotMoveThePreviousItem() {
+        val calls = mutableListOf<String>()
+        val engine = Proxy.newProxyInstance(
+            ExoPlayer::class.java.classLoader, arrayOf(ExoPlayer::class.java),
+        ) { _, method, _ -> calls += method.name; null } as ExoPlayer
+        val host = Host(inRoom = false)
+        val player = QueuePlayer(engine, host)
+        player.seekTo(31_000)
+        host.isLoading = false
+        host.isStopped = true
+        player.seekTo(49_000)
+        player.seekToDefaultPosition()
+        assertEquals(listOf<RoomCommand>(RoomCommand.Seek(31_000), RoomCommand.Seek(49_000), RoomCommand.Seek(0)), host.received)
+        assertTrue(calls.isEmpty())
+    }
+
+    @Test
+    fun relativeAndIndexedSeekUsePendingPositionUntilDecoderOpens() {
+        val calls = mutableListOf<String>()
+        val engine = Proxy.newProxyInstance(
+            ExoPlayer::class.java.classLoader, arrayOf(ExoPlayer::class.java),
+        ) { _, method, _ ->
+            when (method.name) {
+                "getSeekForwardIncrement" -> 5_000L
+                "getSeekBackIncrement" -> 15_000L
+                "getCurrentMediaItemIndex" -> 0
+                else -> { calls += method.name; null }
+            }
+        } as ExoPlayer
+        val host = Host(inRoom = false)
+        val player = QueuePlayer(engine, host)
+        player.seekForward()
+        player.seekBack()
+        player.seekTo(1, 9_000)
+        player.seekTo(0, 4_000)
+        assertEquals(listOf<RoomCommand>(RoomCommand.Seek(17_000), RoomCommand.Seek(0), RoomCommand.Seek(4_000)), host.received)
+        assertTrue(calls.isEmpty())
+        host.isLoading = false
+        player.seekTo(5_000)
+        assertEquals(listOf("seekTo"), calls)
     }
 }

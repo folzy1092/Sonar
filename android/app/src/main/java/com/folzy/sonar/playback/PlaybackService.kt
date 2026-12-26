@@ -1045,9 +1045,11 @@ class PlaybackService : MediaLibraryService() {
         shared?.let { finishShared(it.result, false); return }
         loadGen += 1
         resolveJob?.cancel()
+        restoredPositionMs = snapshotPositionMs()
         loading = false
         pendingLoad.clear()
         exo.stop()
+        exo.clearMediaItems()
         loadLock.release()
         publish()
     }
@@ -1560,7 +1562,12 @@ class PlaybackService : MediaLibraryService() {
 
         override fun previous() = userCommand(RoomCommand.Previous, RoomControl.MediaSession)
 
-        override fun roomCommand(command: RoomCommand) = userCommand(command, RoomControl.MediaSession)
+        override val sessionPositionMs: Long get() = snapshotPositionMs()
+
+        override fun sessionCommand(command: RoomCommand) {
+            if (autoHold && !loading && !inRoom) return // Авто ещё подбирает Волну, трек пока не выбран.
+            userCommand(command, RoomControl.MediaSession)
+        }
 
         override fun setWantPlay(play: Boolean) {
             pendingLoad.wantsPlay = play
