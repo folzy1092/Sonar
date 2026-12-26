@@ -52,6 +52,7 @@ struct PlaylistScreen: View {
     @State private var setSession: BlendSetStore.Session?
     /// «Найти дубли» — лист для своего плейлиста.
     @State private var showDupes = false
+    @State private var comparison: PlaylistCompareSheet.Request?
     /// «Удалить скачанное» — подтверждение с числом треков и местом.
     @State private var confirmClearDownloads = false
     @State private var renaming = false
@@ -375,6 +376,13 @@ struct PlaylistScreen: View {
         .sheet(isPresented: $showConvert) {
             ConvertSheet(title: title, tracks: tracks)
                 .presentationDetents([.large])
+                .presentationCornerRadius(30)
+                .presentationBackground(Theme.background)
+        }
+        .sheet(item: $comparison) { request in
+            PlaylistCompareSheet(request: request)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
                 .presentationCornerRadius(30)
                 .presentationBackground(Theme.background)
         }
@@ -1072,6 +1080,13 @@ struct PlaylistScreen: View {
             rows.append(.init(icon: .crossfade, title: t("Собрать сет"), subtitle: t("Кривая энергии")) {
                 if case .service = source, remoteScope?.isCurrent() != true { return }
                 setSession = BlendSetStore.shared.start(sourceTracks, name: title, owner: owner, service: remoteScope)
+            })
+        }
+        if let first = dupesSource {
+            let owner = ListeningSession.current
+            rows.append(.init(icon: .copy, title: t("Сравнить плейлисты"), subtitle: t("Общие треки")) {
+                guard owner == .current else { return }
+                comparison = PlaylistCompareSheet.Request(first: first, owner: owner)
             })
         }
         // «Найти дубли» (как ПК `PlaylistMenu.svelte`): свои плейлисты и Любимые, не в офлайне (`editable`)
