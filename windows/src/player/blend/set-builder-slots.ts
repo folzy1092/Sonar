@@ -2,6 +2,8 @@
 // а в анализ, профиль, действующую очередь и копию плейлиста — настоящая запись.
 import { buildSet, isJump, type SetCurve, type SetInput, type SetResult, type SetRow } from './set-builder'
 
+import { energyTargets, type EnergyEdit, type EnergyTarget } from './set-builder-energy'
+
 type Entry = { ref: string; item_id?: string }
 
 /** Только при действующем ограничении своего плейлиста. Ранг до фильтра, сортировки и выбора. */
@@ -23,6 +25,7 @@ export function anchorFits(before: readonly string[], after: readonly string[], 
  * кандидатов внутри каждого промежутка, не переставляем строки без анализа. */
 export function gapOrder(
   input: readonly SetInput[], order: readonly string[], pins: ReadonlySet<string>, curve: SetCurve, rebuild: boolean,
+  target?: EnergyTarget,
 ): string[] {
   const byId = new Map(input.map(t => [t.ref, t]))
   const next: string[] = []
@@ -34,7 +37,7 @@ export function gapOrder(
       const first = group.findIndex(row => row.bpm !== null && row.loudness !== null)
       if (first !== -1) group.push(...group.splice(first, 1))
     }
-    next.push(...buildSet(group, curve).rows.map(row => row.ref))
+    next.push(...buildSet(group, curve, 'chain', target && (j => target(from + j))).rows.map(row => row.ref))
     if (i < order.length) next.push(order[i])
     from = i + 1
   }
@@ -55,4 +58,13 @@ export function rankInOrder(input: readonly SetInput[], order: readonly string[]
     rows.push({ ref, analyzed, jump, bpm: analyzed ? bpm : null, key: analyzed ? key : null })
   }
   return { rows, jumps: rows.filter(r => r.jump).length, analyzed: rows.filter(r => r.analyzed).length }
+}
+
+/** Последний свободный промежуток включает кандидатов за границей предыдущей длины. */
+export function energyOrder(input: readonly SetInput[], curve: SetCurve, edit: EnergyEdit, count: number) {
+  const { before, pins, points, rebuild } = edit
+  const remaining = new Set(input.map(t => t.ref))
+  const visible = pins.size || rebuild ? before.filter(id => remaining.delete(id)) : []
+  const order = [...visible, ...remaining]
+  return gapOrder(input, order, pins, curve, rebuild, energyTargets(input, points, count))
 }

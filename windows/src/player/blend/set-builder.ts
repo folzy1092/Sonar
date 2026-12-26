@@ -196,7 +196,7 @@ function rank(initial: Item[], greedy: Item[], targets: number[]): Item[] {
 }
 
 /** Порядок сета. Вход — в порядке списка на экране; одинаковые ref — один раз. */
-export function buildSet(input: readonly SetInput[], curve: SetCurve, ranking: SetRanking = 'chain'): SetResult {
+export function buildSet(input: readonly SetInput[], curve: SetCurve, ranking: SetRanking = 'chain', energy?: (index: number) => number): SetResult {
   const seen = new Set<string>()
   const items: Item[] = []
   const without: SetRow[] = []
@@ -221,7 +221,7 @@ export function buildSet(input: readonly SetInput[], curve: SetCurve, ranking: S
     sum += it.energy
   }
   const mean = sum / n
-  const target = (i: number) => curveTarget(curve, i, n, lo, hi, mean)
+  const target = energy ?? ((i: number) => curveTarget(curve, i, n, lo, hi, mean))
 
   // старт — ближе всех к кривой в начале
   let first = items[0]

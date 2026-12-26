@@ -122,3 +122,32 @@ it('G01 · эхо считает только полтакта затухани�
   expect(result.durationMs).toBe(p.endAMs + b.durationMs - p.inMs)
   expect(result.tempoMs).toBeCloseTo(0, 2)
 })
+
+it('G02 · пику доступен хвост после последнего закрепления при смене времени 20 → 45 → 20', async () => {
+  const levels = [65,10,80,35,50,25,90,0,60,15,95,40,55,20,100,5,70,30]
+  const tracks = levels.map((level, i) => {
+    const t = row(i, 180_000, 1, 120)
+    t.analysis!.loudness = -18 + 12 * level / 100
+    return t
+  })
+  const pins = new Set<string>()
+  let before: string[] = []
+  for (const minutes of [20,45,20] as const) {
+    const result = await timeSet(tracks, 'wave', minutes, {
+      ...options, energy: { points: [0,100,0], before, pins, rebuild: false },
+    })
+    const energy = result.rows.map(r => levels[Number(r.ref.slice(3))])
+    const n = minutes === 20 ? 7 : 16
+    expect(energy).toHaveLength(n)
+    expect(energy[0]).toBe(0)
+    expect(Math.max(energy[Math.floor((n - 1)/2)], energy[Math.floor(n/2)])).toBeGreaterThanOrEqual(90)
+    expect(energy.at(-1)).toBeLessThanOrEqual(15)
+    before = result.rows.map(r => r.ref)
+    pins.add(before[0])
+  }
+  const flipped = await timeSet(tracks, 'wave', 20, {
+    ...options, energy: { points: [100,0,100], before, pins, rebuild: false },
+  })
+  expect(flipped.rows[0].ref).toBe(before[0])
+  expect(levels[Number(flipped.rows.at(-1)!.ref.slice(3))]).toBeGreaterThanOrEqual(90)
+})

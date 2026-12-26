@@ -7,7 +7,8 @@ import { preferForPair, type PairBinding } from './pair-feedback'
 import { barMs, plan, type TransitionPlan } from './planner'
 import { buildSet, isJump, type SetCurve, type SetResult } from './set-builder'
 import type { VocalTiming } from './tail'
-import { rankInOrder } from './set-builder-slots'
+import type { EnergyEdit } from './set-builder-energy'
+import { energyOrder, rankInOrder } from './set-builder-slots'
 import { streamExtent } from '../truncated'
 
 export const SET_LENGTHS = [0, 20, 45, 90] as const
@@ -36,6 +37,7 @@ export interface TimedSet extends SetResult {
 interface Options {
   settings: BlendSettings
   order?: readonly string[]
+  energy?: EnergyEdit
   crossfadeMs: number
   feedback?: (a: BlendAnalysis, b: BlendAnalysis) => Promise<PairBinding | undefined>
   current?: () => boolean
@@ -98,8 +100,18 @@ export async function timeSet(
     ref, bpm: a?.bpm ?? null, key: a?.key ?? null, loudness: a?.loudness ?? null,
   }))
   const ranked = opts.order ? rankInOrder(input, opts.order) : buildSet(input, curve)
+  const baseline = await measure(ranked, pool, target, seen.size - pool.size, opts)
+  if (!opts.energy || !baseline.rows.length || (opts.current && !opts.current())) return baseline
+  const order = energyOrder(input, curve, opts.energy, baseline.rows.length)
+  if (order.every((id, i) => ranked.rows[i]?.ref === id)) return baseline
+  return measure(rankInOrder(input, order), pool, target, baseline.unknown, opts)
+}
+
+async function measure(
+  ranked: SetResult, pool: Map<string, TimedTrack>, target: number, unknown: number, opts: Options,
+): Promise<TimedSet> {
   const result: TimedSet = {
-    rows: [], jumps: 0, analyzed: 0, unknown: seen.size - pool.size,
+    rows: [], jumps: 0, analyzed: 0, unknown,
     durationMs: 0, remainingMs: target, overlapMs: 0, dryMs: 0, fallbacks: 0,
     skippedMs: 0, tempoMs: 0, nextMs: null,
   }
