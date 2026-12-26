@@ -1,0 +1,40 @@
+import { ANALYSIS_VERSION, type BlendAnalysis } from './analysis'
+import { BPM_NORM_MIN, BPM_NORM_MAX } from './tempo'
+
+const unit = (x: number) => Number.isFinite(x) && x >= 0 && x <= 1
+const index = (x: number, max: number) => Number.isInteger(x) && x >= 0 && x <= max
+const kinds = new Set(['intro', 'body', 'build', 'drop', 'outro'])
+
+/** Одинаковая проверка записи воркера и чтения из SQLite, включая согласованность обеих версий. */
+export function validAnalysis(a: BlendAnalysis, ref: string, version: number): boolean {
+  if (!a || a.ref !== ref || a.version !== version || (version !== 1 && version !== ANALYSIS_VERSION)) return false
+  if (!Number.isSafeInteger(a.durationMs) || a.durationMs < 1 ||
+    !index(a.startMs, a.durationMs) || !index(a.endMs, a.durationMs) || a.startMs > a.endMs ||
+    !Number.isFinite(a.bpm) || a.bpm < BPM_NORM_MIN || a.bpm > BPM_NORM_MAX ||
+    !Number.isFinite(a.beatMs) || Math.abs(a.beatMs - 60000 / a.bpm) > 0.1 ||
+    !Number.isFinite(a.firstBeatMs) || !index(a.downbeat, 3) || typeof a.gridStable !== 'boolean' ||
+    !unit(a.bpmConf) || !unit(a.keyConf) || !(a.key === null || index(a.key, 23)) || !Number.isFinite(a.loudness))
+    return false
+  const bars = a.bars
+  if (!Array.isArray(bars?.energy)) return false
+  const n = bars.energy.length
+  if (![bars.energy, bars.low, bars.mid, bars.onsets].every(xs =>
+    Array.isArray(xs) && xs.length === n && xs.every(unit))) return false
+  if (version === 2 && !(Array.isArray(bars.kicks) && bars.kicks.length === n &&
+    bars.kicks.every(mask => index(mask, 0xffff)))) return false
+  return Array.isArray(a.phrases) && (n === 0 ? a.phrases.length === 0 : a.phrases[0]?.bar === 0) &&
+    a.phrases.every((p, i) => p && kinds.has(p.kind) && index(p.bar, n - 1) &&
+      (i === 0 || p.bar > a.phrases[i - 1].bar))
+}
+
+export function decodeAnalysis(ref: string, version: number, data: string): BlendAnalysis | undefined {
+  if (typeof data !== 'string' || data.length > 512 * 1024) return
+  try {
+    const a = JSON.parse(data) as BlendAnalysis
+    if (!validAnalysis(a, ref, version)) return
+    if (version === 1) delete a.bars.kicks
+    return a
+  } catch {
+    return
+  }
+}

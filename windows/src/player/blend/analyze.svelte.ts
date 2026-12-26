@@ -6,7 +6,9 @@ import { untrack } from 'svelte'
 import { api, onOfflineChanged } from '../../lib/api'
 import { isTauri } from '../../lib/tauri'
 import { player } from '../player.svelte'
-import { ANALYSIS_VERSION, type BlendAnalysis } from './analysis'
+import type { BlendAnalysis } from './analysis'
+import { decodeAnalysis, validAnalysis } from './analysis-cache'
+import { onLibraryScopeChange } from '../../lib/library-scope'
 import { AnalyzeQueue, type AnalyzePriority } from './analyze-queue'
 import type { AnalyzeJob, AnalyzeReply } from './analysis.worker'
 import { SAMPLE_RATE } from './features'
@@ -95,12 +97,8 @@ async function load(refs: string[]): Promise<Record<string, BlendAnalysis>> {
   const rows = await api.blendGet(refs)
   const out: Record<string, BlendAnalysis> = {}
   for (const [ref, row] of Object.entries(rows)) {
-    if (row.version !== ANALYSIS_VERSION) continue
-    try {
-      out[ref] = JSON.parse(row.data) as BlendAnalysis
-    } catch {
-      // битая строка — посчитаем заново и перезапишем
-    }
+    const a = decodeAnalysis(ref, row.version, row.data)
+    if (a) out[ref] = a
   }
   return out
 }
@@ -122,6 +120,9 @@ class BlendAnalysisStore {
   init() {
     if (this.started || !isTauri) return
     this.started = true
+    onLibraryScopeChange((changed) => {
+      if (changed) this.reset()
+    })
     player.blendAnalysisOf = (ref) => this.peek(ref) ?? null
     // сеть вернулась — треки, которые не скачались, можно пробовать снова
     onOfflineChanged((on) => {
@@ -186,7 +187,9 @@ class BlendAnalysisStore {
   private async compute(ref: string): Promise<BlendAnalysis> {
     const src = await api.blendSource(ref)
     try {
-      return await this.worker.run(ref, await decode(src.url))
+      const a = await this.worker.run(ref, await decode(src.url))
+      if (!validAnalysis(a, ref, a.version)) throw new Error('Неполная карта трека')
+      return a
     } finally {
       if (src.temp) void api.blendRelease(ref).catch(() => {})
     }

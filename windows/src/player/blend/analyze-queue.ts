@@ -20,19 +20,21 @@ export interface AnalyzeDeps {
 }
 
 interface Job {
+  generation: number
   ref: string
   priority: AnalyzePriority
   promise: Promise<BlendAnalysis | null>
   resolve: (a: BlendAnalysis | null) => void
 }
 
-const fresh = (a: BlendAnalysis | undefined): a is BlendAnalysis => a?.version === ANALYSIS_VERSION
+const compatible = (a: BlendAnalysis | undefined, ref: string): a is BlendAnalysis =>
+  a?.ref === ref && (a.version === 1 || a.version === ANALYSIS_VERSION)
 
 export class AnalyzeQueue {
   private readonly ready = new Map<string, BlendAnalysis>()
   private readonly failed = new Map<string, string>()
   private readonly waiting: Job[] = []
-  private readonly running = new Map<string, Job>()
+  private readonly running = new Set<Job>()
   /** Растёт на `reset`: задачи старого поколения результат не записывают. */
   private generation = 0
   /** Сколько треков посчитано (декодировано) за сессию — для отладки. */
@@ -59,16 +61,20 @@ export class AnalyzeQueue {
     return { ready: this.ready.size, waiting: this.waiting.length, running: this.running.size, failed: this.failed.size, computed: this.computed }
   }
 
+  private active(ref: string) {
+    for (const job of this.running) if (job.ref === ref && job.generation === this.generation) return job
+  }
+
   pending(ref: string): boolean {
-    return this.running.has(ref) || this.waiting.some((j) => j.ref === ref)
+    return !!this.active(ref) || this.waiting.some((j) => j.ref === ref)
   }
 
   /** Анализ трека: из памяти, базы или посчитать. `null` — не вышло (причина — `failure`). */
   request(ref: string, priority: AnalyzePriority = 'now'): Promise<BlendAnalysis | null> {
     const hit = this.ready.get(ref)
-    if (hit) return Promise.resolve(hit)
-    if (this.failed.has(ref)) return Promise.resolve(null)
-    const live = this.running.get(ref)
+    if (hit?.version === ANALYSIS_VERSION) return Promise.resolve(hit)
+    if (this.failed.has(ref)) return Promise.resolve(hit ?? null)
+    const live = this.active(ref)
     if (live) return live.promise
     const queued = this.waiting.find((j) => j.ref === ref)
     if (queued) {
@@ -77,7 +83,7 @@ export class AnalyzeQueue {
     }
     let resolve!: Job['resolve']
     const promise = new Promise<BlendAnalysis | null>((r) => (resolve = r))
-    const job: Job = { ref, priority, promise, resolve }
+    const job: Job = { ref, priority, promise, resolve, generation: this.generation }
     if (priority === 'now') this.waiting.splice(this.firstParty(), 0, job)
     else this.waiting.push(job)
     this.pump()
@@ -92,8 +98,9 @@ export class AnalyzeQueue {
     const rows = await this.deps.load(missing)
     if (gen !== this.generation) return
     let changed = false
-    for (const [ref, a] of Object.entries(rows)) {
-      if (!fresh(a)) continue
+    for (const ref of missing) {
+      const a = rows[ref]
+      if (!compatible(a, ref) || this.ready.has(ref)) continue
       this.ready.set(ref, a)
       changed = true
     }
@@ -142,7 +149,7 @@ export class AnalyzeQueue {
   private pump(): void {
     while (this.running.size < this.concurrency && this.waiting.length > 0) {
       const job = this.waiting.shift() as Job
-      this.running.set(job.ref, job)
+      this.running.add(job)
       void this.run(job)
     }
   }
@@ -156,19 +163,28 @@ export class AnalyzeQueue {
     } catch (err) {
       error = err instanceof Error ? err.message : String(err)
     }
-    this.running.delete(job.ref)
+    this.running.delete(job)
     const current = gen === this.generation
     if (current && result) this.ready.set(job.ref, result)
     else if (current) this.failed.set(job.ref, error)
-    job.resolve(current ? result : null)
+    job.resolve(current ? result ?? this.ready.get(job.ref) ?? null : null)
     this.onChange()
     this.pump()
   }
 
   private async obtain(ref: string, gen: number): Promise<BlendAnalysis> {
-    const stored = (await this.deps.load([ref]))[ref]
-    if (fresh(stored)) return stored
+    const stored = this.ready.get(ref) ?? (await this.deps.load([ref]))[ref]
+    if (gen !== this.generation) throw new Error('Анализ отменён')
+    if (compatible(stored, ref)) {
+      if (stored.version === ANALYSIS_VERSION) return stored
+      // Пока новая карта считается, старый план работает даже в офлайне.
+      if (!this.ready.has(ref)) {
+        this.ready.set(ref, stored)
+        this.onChange()
+      }
+    }
     const a = await this.deps.compute(ref)
+    if (a.ref !== ref || a.version !== ANALYSIS_VERSION) throw new Error('Неизвестная карта трека')
     this.computed++
     if (gen === this.generation) await this.deps.save(a)
     return a

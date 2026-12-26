@@ -1,0 +1,26 @@
+import { describe, expect, it } from 'vitest'
+import { analyze } from './analysis'
+import { decodeAnalysis } from './analysis-cache'
+import { SAMPLE_RATE } from './features'
+
+const current = analyze(new Float32Array(SAMPLE_RATE * 20), 'local:1')
+const load = (value: unknown, version = 2) => decodeAnalysis('local:1', version, JSON.stringify(value))
+describe('Формат карты трека', () => {
+  it('обе версии делят основные признаки и проверяют соответствие идентификатора', () => {
+    expect(load(current)).toEqual(current)
+    const old = {...current,version:1,bars:{...current.bars, kicks:undefined}}
+    expect(load(old,1)?.bpm).toBe(current.bpm)
+    expect(load(old)).toBeUndefined()
+    expect(load({...current,ref:'local:2'})).toBeUndefined()
+    expect(load({...current,version:3},3)).toBeUndefined()
+  })
+  it('не восстанавливает оборванную карту и не принимает выход за пределы такта', () => {
+    const masks = current.bars.kicks!
+    expect(masks.length).toBeGreaterThan(0)
+    for (const kicks of [null,undefined,{},masks.slice(1),...[65536, -1, .5, null, '1'].map(first=>[first,...masks.slice(1)])])
+      expect(load({...current,bars:{...current.bars,kicks}})).toBeUndefined()
+    for (const change of [{bpm:0},{phrases:[{}]},{beatMs:-1},{endMs:current.durationMs+100},{bars:{...current.bars,mid:[]}}])
+      expect(load({...current,...change})).toBeUndefined()
+    expect(decodeAnalysis('local:1',2,JSON.stringify(current).slice(0,-1))).toBeUndefined()
+  })
+})

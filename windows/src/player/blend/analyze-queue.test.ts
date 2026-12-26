@@ -115,12 +115,13 @@ describe('очередь анализа', () => {
     expect(changes).toHaveBeenCalled()
   })
 
-  it('warm поднимает из базы только свежие', async () => {
-    const { deps } = manual({ a: result('a'), old: result('old', ANALYSIS_VERSION - 1) })
+  it('warm принимает только совместимые версии без запуска анализа', async () => {
+    const { deps } = manual({ a: result('a'), old: result('old', 1), newer: result('newer', 3) })
     const q = new AnalyzeQueue(deps)
-    await q.warm(['a', 'old', 'none'])
+    await q.warm(['a', 'old', 'none', 'newer'])
     expect(q.peek('a')).toBeDefined()
-    expect(q.peek('old')).toBeUndefined()
+    expect(q.peek('old')?.version).toBe(1)
+    expect(q.peek('newer')).toBeUndefined()
     expect(deps.compute).not.toHaveBeenCalled()
   })
 
@@ -137,5 +138,59 @@ describe('очередь анализа', () => {
     expect(q.peek('a')).toBeUndefined()
     expect(deps.save).not.toHaveBeenCalled()
     expect(q.pending('a')).toBe(false)
+  })
+})
+
+describe('Смена версии и области анализа', () => {
+  it('отдаёт v1 во время чтения, не теряет при ошибке и заменяет только после успеха', async () => {
+    const previous = result('old', 1)
+    const { deps, finish } = manual({ old:previous })
+    const q = new AnalyzeQueue(deps)
+    const job = q.request('old')
+    await tick()
+    expect(q.peek('old')).toBe(previous)
+    finish.get('old')!.fail('offline')
+    expect(await job).toBe(previous)
+    expect(await q.request('old')).toBe(previous)
+    expect(deps.save).not.toHaveBeenCalled()
+    q.forgetFailures()
+    const retry = q.request('old')
+    await tick()
+    finish.get('old')!.ok()
+    expect((await retry)?.version).toBe(2)
+    expect(q.peek('old')?.version).toBe(2)
+  })
+
+  it('после сброса повтор того же ref не присоединяется к старому расчёту', async () => {
+    const { deps, finish } = manual()
+    const q = new AnalyzeQueue(deps, () => {}, 1)
+    const old = q.request('same')
+    await tick()
+    const previous = finish.get('same')!
+    q.reset()
+    const current = q.request('same')
+    expect(current).not.toBe(old)
+    previous.ok()
+    await tick()
+    expect(await old).toBeNull()
+    expect(finish.get('same')).not.toBe(previous)
+    finish.get('same')!.ok()
+    expect((await current)?.ref).toBe('same')
+    expect(deps.save).toHaveBeenCalledTimes(1)
+  })
+
+  it('задержавшийся прогрев не затирает уже готовую вторую версию', async () => {
+    const { deps, finish } = manual()
+    const q = new AnalyzeQueue(deps)
+    let answer!: (value: Record<string, BlendAnalysis>) => void
+    vi.mocked(deps.load).mockReturnValueOnce(new Promise(resolve => { answer = resolve }))
+    const pending = q.warm(['same'])
+    const job = q.request('same')
+    await tick()
+    finish.get('same')!.ok()
+    await job
+    answer({same: result('same',1)})
+    await pending
+    expect(q.peek('same')?.version).toBe(2)
   })
 })
