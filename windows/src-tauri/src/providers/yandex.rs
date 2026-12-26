@@ -275,14 +275,7 @@ impl Yandex<'_> {
         &[("ts", &ts), ("trackId", id), ("quality", "lossless"), ("codecs", codecs), ("transports", transports), ("sign", &sign)],
       )
       .await?;
-    let info = &data["downloadInfo"];
-    let codec = info["codec"].as_str().unwrap_or("").to_owned();
-    let url = info["url"].as_str().or_else(|| info["urls"][0].as_str()).map(str::to_owned);
-    let bitrate = info["bitrate"].as_u64().unwrap_or(0) as u32;
-    Ok(match url {
-      Some(u) if codec.starts_with("flac") && info["transport"] != "encraw" => Some((u, codec, bitrate)),
-      _ => None,
-    })
+    Ok(full_lossless(&data["downloadInfo"]))
   }
 
   /// download-info → лучший mp3 не выше `max_kbps` → XML → подписанная ссылка на CDN.
@@ -304,7 +297,10 @@ impl Yandex<'_> {
     }
     let xml = r.text().await?;
     let url = signed_link(&xml).ok_or_else(|| anyhow!("Яндекс Музыка: не разобрал ссылку на файл"))?;
-    let quality = format!("MP3 {}", info["bitrateInKbps"].as_u64().unwrap_or(0));
+    let quality = match info["bitrateInKbps"].as_u64() {
+      Some(kbps) if kbps > 0 => format!("MP3 {kbps}"),
+      _ => "MP3".into(),
+    };
     let src = Source::File { url, quality };
     // заблюренный / недоступный целиком трек: Яндекс отдаёт только 30-секундное превью
     if is_preview(info) {
@@ -312,6 +308,17 @@ impl Yandex<'_> {
     }
     Ok(src)
   }
+}
+
+fn full_lossless(info: &Value) -> Option<(String, String, u32)> {
+  let codec = info["codec"].as_str()?;
+  if is_preview(info) || !matches!(codec, "flac" | "flac-mp4") || info["transport"] != "raw" {
+    return None;
+  }
+  let url = info["url"].as_str().filter(|s| !s.trim().is_empty())
+    .or_else(|| info["urls"][0].as_str().filter(|s| !s.trim().is_empty()))?;
+  let bitrate = info["bitrate"].as_u64().unwrap_or(0) as u32;
+  Some((url.to_owned(), codec.to_owned(), bitrate))
 }
 
 /// Вариант download-info — превью (отрывок), а не весь трек.
@@ -540,6 +547,26 @@ mod tests {
     assert_eq!(got["bitrateInKbps"], 192);
     let only = json!([{"codec": "mp3", "bitrateInKbps": 128, "preview": true}]);
     assert!(is_preview(pick_mp3(&only, 320).unwrap()));
+  }
+
+  #[test]
+  fn only_full_lossless_is_usable_as_a_full_stream() {
+    let mut info = json!({"codec": "flac", "url": "test", "transport": "raw", "bitrate": 987});
+    assert_eq!(full_lossless(&info), Some(("test".into(), "flac".into(), 987)));
+    info["preview"] = json!(true);
+    assert!(full_lossless(&info).is_none());
+    info["preview"] = json!(false);
+    info["transport"] = json!("encraw");
+    assert!(full_lossless(&info).is_none());
+    info["transport"] = json!("raw");
+    info["codec"] = json!("flac-mp4");
+    info["url"] = json!("");
+    info["urls"] = json!(["alternative"]);
+    assert_eq!(full_lossless(&info).unwrap().0, "alternative");
+    for codec in ["aac", "mp3", "flac-unknown"] {
+      info["codec"] = json!(codec);
+      assert!(full_lossless(&info).is_none());
+    }
   }
 
   #[test]
