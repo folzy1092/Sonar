@@ -60,8 +60,8 @@ class BlendControllerTest {
         assertTrue(rig.consider())
         assertTrue(rig.consider())
         val planned = rig.analysisOfA
-        assertEquals("a" to rig.durMs, rig.vocalQueries.last())
-        assertEquals(1, rig.vocalQueries.count { it.first == "b" }, "подсказка B нужна только при построении плана")
+        assertEquals("a" to rig.durMs, rig.vocalQueries.first())
+        assertEquals(listOf("a", "b", "a", "b"), rig.vocalQueries.map { it.first })
         rig.vocalSnapshot = BlendVocalSnapshot(
             1, BlendVocalTiming(0.88, listOf(BlendVocalTiming.Span(100_000.0, 104_000.0, BlendVocalTiming.Role.MAIN))),
         )
@@ -75,6 +75,63 @@ class BlendControllerTest {
         cut.deckA.currentTime = 60.0
         cut.consider()
         assertTrue(cut.vocalQueries.isEmpty())
+    }
+
+    @Test
+    fun lateVocalsOfBAffectOnlyUncommittedAutoPairOrNoPlan() {
+        val auto = RigSetup(type = BlendType.AUTO, timing = BlendTiming.Auto, bpmA = 100.0, bpmB = 71.0)
+        val firstWord = BlendVocalSnapshot(
+            1, BlendVocalTiming(0.9, listOf(BlendVocalTiming.Span(100.0, 2600.0, BlendVocalTiming.Role.MAIN))),
+        )
+        val before = Rig(auto)
+        before.deckA.currentTime = 60.0
+        before.consider()
+        before.vocalB = firstWord
+        before.consider()
+        before.consider()
+        assertEquals(2, before.analysisOfA, "100→71, поздний текст B учитывается один раз")
+        assertTrue(need(before.ctl.next).plan.inMs <= 100)
+        assertEquals(need(before.analysis("b")).durationMs, before.vocalQueries.last().second)
+        before.vocalB = null
+        before.consider()
+        assertEquals(3, before.analysisOfA, "снятие разметки B меняет план")
+
+        val missing = Rig(auto)
+        missing.deckA.currentTime = missing.durMs / 1000 - 1
+        missing.consider()
+        missing.deckA.currentTime = 60.0
+        missing.consider()
+        assertEquals(1, missing.analysisOfA)
+        assertNull(missing.ctl.next)
+        missing.vocalB = firstWord
+        missing.consider()
+        assertEquals(2, missing.analysisOfA, "поздний B снимает прежний отказ")
+        assertNotNull(missing.ctl.next)
+    }
+
+    @Test
+    fun prerollIgnoresLateLyricsAndRatingsButAllowsExplicitCancellation() {
+        val locked = Rig(RigSetup(type = BlendType.AUTO, timing = BlendTiming.Auto, bpmA = 100.0, bpmB = 71.0))
+        locked.toPreroll()
+        val original = need(locked.ctl.current).plan
+        val queries = locked.vocalQueries.size
+        val firstWord = BlendVocalSnapshot(
+            1, BlendVocalTiming(0.9, listOf(BlendVocalTiming.Span(100.0, 2600.0, BlendVocalTiming.Role.MAIN))),
+        )
+        locked.vocalB = firstWord
+        locked.vocalSnapshot = firstWord
+        locked.editSettings = { it.copy(ratings = mapOf(BlendKind.FILTER to -1.0)) }
+        locked.consider()
+        assertEquals(original, locked.ctl.current?.plan)
+        assertEquals(BlendPhase.PREROLLING, locked.ctl.phase)
+        assertEquals(1, locked.loads)
+        assertTrue(locked.released.isEmpty())
+        assertEquals(1, locked.analysisOfA)
+        assertEquals(queries, locked.vocalQueries.size)
+        locked.enabled = false
+        locked.consider()
+        assertNull(locked.ctl.current)
+        assertEquals(1, locked.released.size)
     }
 
     @Test

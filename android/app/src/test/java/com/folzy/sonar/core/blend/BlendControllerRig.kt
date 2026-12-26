@@ -217,11 +217,12 @@ class Rig(private val setup: RigSetup = RigSetup()) : BlendHost {
 
     /** Вокал трека по тексту (`BlendHost.vocals`) и кто его спрашивал. */
     var vocalSnapshot: BlendVocalSnapshot? = null
+    var vocalB: BlendVocalSnapshot? = null
     val vocalQueries = ArrayList<Pair<String, Double>>()
 
     override fun vocals(ref: String, durationMs: Double): BlendVocalSnapshot? {
         vocalQueries.add(ref to durationMs)
-        return vocalSnapshot
+        return if (ref == "b") vocalB else vocalSnapshot
     }
 
     /** Свой звук B (`track_pref.sound`): тон и связь со скоростью. */

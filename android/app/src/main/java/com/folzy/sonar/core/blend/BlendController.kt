@@ -114,7 +114,7 @@ class BlendController(internal val host: BlendHost) {
      * Для пары не нашлось плана при этих настройках, скорости, темпе и тексте ([key], как ПК `noPlan`): не пересчитываем
      * на каждом тике, но пересчитаем, как только что-то из этого поменяется (пришёл текст, сменили настройку).
      */
-    internal data class NoPlan(val pair: String, val key: String, val settings: BlendSettings)
+    internal data class NoPlan(val pair: String, val key: String, val settings: BlendSettings, val durationB: Double)
     internal var noPlan: NoPlan? = null
     internal var options: List<TransitionPlan> = emptyList()
     internal var prefer: PreferredMoment? = null
@@ -157,16 +157,35 @@ class BlendController(internal val host: BlendHost) {
         val pairKey = "${c.a}>$b"
         if (failed == pairKey) return false
         val settings = host.settings()
-        // вокал нужен «Авто» и «Начать за N с» (там — чтобы назвать настоящую причину, если момент не влез)
-        val vocals = if (settings.timing == BlendTiming.CutLimit) null else host.vocals(c.a, c.durMs)
-        // версия текста в ключе: текст пришёл позже — ещё не начатый план пересчитывается
-        val key = "$pairKey|${c.rateA}|${c.linkedA}|${c.tempoTarget?.bpm ?: 0.0}|${vocals?.revision ?: 0}"
-        val missing = noPlan
-        if (missing != null && missing.key == key && missing.settings == settings) return false
-        noPlan = null
+        val intent = "$pairKey|${c.rateA}|${c.linkedA}|${c.tempoTarget?.bpm ?: 0.0}|"
         val old = pair
-        if (old != null && (old.key != key || old.settings != settings)) drop()
-        if (pair == null) return prepare(c, b, key, settings, vocals?.timing)
+        // Как на ПК, с начала загрузки B учитываем только явное изменение управления.
+        if (phase == BlendPhase.PREROLLING && old != null && old.deckA === c.deckA &&
+            old.key.startsWith(intent) && settings.copy(ratings = old.settings.ratings) == old.settings
+        ) return true
+
+        // До преролла отслеживаем обе разметки в памяти. Даже у пары без плана помним
+        // длительность B, чтобы не просить анализ повторно на каждом тике.
+        val vocalsA = if (settings.timing == BlendTiming.CutLimit) null else host.vocals(c.a, c.durMs)
+        fun readB(duration: Double): BlendVocalSnapshot? = when {
+            settings.timing != BlendTiming.Auto -> null
+            b == c.a -> vocalsA
+            else -> host.vocals(b, duration)
+        }
+        fun key(vocalsB: BlendVocalSnapshot?) = "${intent}${vocalsA?.revision ?: 0}|${vocalsB?.revision ?: 0}"
+        val missing = noPlan
+        val durationB = if (old?.b == b) old.anB.durationMs else missing?.takeIf { it.pair == pairKey }?.durationB
+        val knownB = durationB?.let { readB(it) }
+        val currentKey = key(knownB)
+        if (missing != null && missing.key == currentKey && missing.settings == settings) return false
+        noPlan = null
+        if (old != null && (old.deckA !== c.deckA || old.key != currentKey || old.settings != settings)) drop()
+        if (pair == null) {
+            val anA = host.analysis(c.a) ?: return false
+            val anB = host.analysis(b) ?: return false
+            val vocalsB = if (durationB == anB.durationMs) knownB else readB(anB.durationMs)
+            return prepare(c, b, anA, anB, key(vocalsB), settings, vocalsA?.timing, vocalsB?.timing)
+        }
         if (phase == BlendPhase.PLANNED && prerollDue(c.posMs)) preroll()
         return true
     }
@@ -327,10 +346,9 @@ class BlendController(internal val host: BlendHost) {
     internal fun started(): Boolean = phase == BlendPhase.RUNNING || phase == BlendPhase.PROMOTING
 
     private fun prepare(
-        c: BlendConsider, b: String, key: String, settings: BlendSettings, vocalsA: BlendVocalTiming? = null,
+        c: BlendConsider, b: String, anA: BlendAnalysis, anB: BlendAnalysis, key: String, settings: BlendSettings,
+        vocalsA: BlendVocalTiming?, vocalsB: BlendVocalTiming?,
     ): Boolean {
-        val anA = host.analysis(c.a) ?: return false
-        val anB = host.analysis(b) ?: return false
         val fixedRate = c.tempoTarget?.rate(anB)
         if (c.tempoTarget != null && fixedRate == null) return false
         val storedB = host.sound(b)
@@ -342,8 +360,7 @@ class BlendController(internal val host: BlendHost) {
             type = settings.type, lengthSec = settings.lengthSec, cutSec = settings.cutSec,
             tempoTolPct = settings.tempoTolPct, keyShift = settings.keyShift,
             rateA = c.rateA, rateB = soundB.rate, linkedA = c.linkedA, linkedB = soundB.linked,
-            ratings = settings.ratings, timing = settings.timing, vocalsA = vocalsA,
-            vocalsB = if (settings.timing == BlendTiming.Auto) host.vocals(b, anB.durationMs)?.timing else null,
+            ratings = settings.ratings, timing = settings.timing, vocalsA = vocalsA, vocalsB = vocalsB,
             heldTempo = true, // Телефон держит темп A весь переход (heldTempo).
         )
         options = BlendPlanner.plan(anA, anB, opts)
@@ -359,7 +376,7 @@ class BlendController(internal val host: BlendHost) {
         val plan = wanted ?: fits.firstOrNull()
         if (plan == null) {
             choosePair(null)
-            noPlan = NoPlan(pairKey, key, settings)
+            noPlan = NoPlan(pairKey, key, settings, anB.durationMs)
             onFallback?.invoke(stat(null, anA, anB))
             return false // no DJ plan owns this tick: let the ordinary crossfade start now
         }
