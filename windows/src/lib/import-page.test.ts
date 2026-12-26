@@ -72,3 +72,27 @@ it.each(['en', 'uk', 'es', 'de', 'pl'] as const)('при неполном отв
   expect(page).toMatch(/<p[^>]*>[^<]*3[^<]*5[^<]*SoundCloud[^<]*<\/p>/)
   expect(page).not.toMatch(/\{(?:read|total|service|checked|n)\}|Поиск остановлен|Не проверено|Уникальных треков/)
 })
+
+it('10 000 позиций, два списка по 50 строк, повтор отдельно от оригинала, в отчёте только разрешённые значения', async () => {
+  const { importPage, importReport, importSelection } = await import('./import')
+  const tracks = Array.from({length:10000}, (_, i) => track('sp:' + i, '=PRIVATE-' + i))
+  const target = track('ym:96','secret')
+  importJob.state = fromResult({head:{...head,total:10000}, tracks, steps:tracks.map((_,index) =>
+    index%3 === 0 ? {index, status:'found', track:target} : {index, status:'missing', track:null})})
+  importJob.choose(1,track('sc:77','private alias'),importJob.revision)
+  const report = importReport(importJob.state).trim().split('\r\n')
+  expect(report).toHaveLength(10001)
+  expect(report[1]).toBe('1,found,0,')
+  expect(report[2]).toBe('2,missing,1,')
+  expect(report[4]).toBe('4,found,0,1')
+  expect(report.slice(1).every(row => /^\d+,(found|missing),[01],\d*$/.test(row))).toBe(true)
+  expect(importSelection(importJob.state).repeats.get(9999)).toBe(0)
+  expect(importPage(10000,10000)).toEqual({start:9950,end:10000,total:10000})
+  expect(importPage(10001,10000)).toEqual({start:10000,end:10001,total:10001})
+  const page = render(ImportPage).body
+  expect(page).toContain('1–50 из 10000')
+  expect(page).toContain('1–50 из 6665')
+  expect(page).not.toContain('PRIVATE-9999')
+  expect(page).toContain('Повтор строки 1')
+  expect(page).toContain('Выбрано вручную')
+})

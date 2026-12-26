@@ -87,6 +87,8 @@ export interface ImportState {
   tracks: readonly Track[]
   /** Шаг на трек того же номера; `null` — ещё ищется. */
   steps: readonly (ImportStep | null)[]
+  /** Только решения пользователя, по вхождению. Исходный результат не затирается. */
+  manual?: Readonly<Record<number, Track>>
 }
 
 export const EMPTY_IMPORT: ImportState = Object.freeze({ head: null, tracks: [], steps: [] })
@@ -120,27 +122,64 @@ export interface ImportSummary {
   done: boolean
 }
 
-export function importSummary(state: ImportState): ImportSummary {
-  const steps = state.steps.filter((s): s is ImportStep => s !== null)
-  const missing = steps.filter((s) => s.status === 'missing').map((s) => s.index).sort((a, b) => a - b)
-  return {
-    checked: steps.length,
-    matched: steps.length - missing.length,
-    total: state.tracks.length,
-    missing,
-    done: state.head !== null && steps.length === state.tracks.length,
-  }
+export function importStep(state: ImportState, index: number): ImportStep | null {
+  const track = state.manual?.[index]
+  return track ? { index, status: 'found', track } : state.steps[index] ?? null
 }
 
-/** Треки нового плейлиста: по порядку источника, без повторов (две строки могли найти один трек). */
+export function importSummary(state: ImportState): ImportSummary {
+  const missing: number[] = []
+  let checked = 0
+  for (let index = 0; index < state.steps.length; index++) {
+    const step = importStep(state, index)
+    if (!step) continue
+    checked++
+    if (step.status === 'missing') missing.push(index)
+  }
+  const total = state.tracks.length
+  return { checked, matched: checked - missing.length, total, missing, done: !!state.head && checked === total }
+}
+
+/** Один порядок для предпросмотра, CSV и записи. У повторов показываем номер первой строки. */
+export function importSelection(state: ImportState) {
+  const seen = new Map<string, number>()
+  const repeats = new Map<number, number>()
+  const tracks: Track[] = []
+  for (let i = 0; i < state.steps.length; i++) {
+    const track = importStep(state, i)?.track
+    if (!track) continue
+    const earlier = seen.get(track.ref)
+    if (earlier !== undefined) repeats.set(i, earlier)
+    else {
+      seen.set(track.ref, i)
+      tracks.push(track)
+    }
+  }
+  return { tracks, repeats }
+}
+
 export function importTracks(state: ImportState): Track[] {
-  const seen = new Set<string>()
-  return state.steps.flatMap((s) => {
-    const t = s?.track
-    if (!t || seen.has(t.ref)) return []
-    seen.add(t.ref)
-    return [t]
-  })
+  return importSelection(state).tracks
+}
+
+/** Белый список кодов. Даже неизвестный ответ провайдера не может попасть в файл как текст. */
+export function importReport(state: ImportState) {
+  const { repeats } = importSelection(state)
+  const rows = ['row,automatic,manual,repeat_of']
+  for (let i = 0; i < state.tracks.length; i++) {
+    const status = state.steps[i]?.status
+    const code = status === 'found' || status === 'kept' || status === 'missing' ? status : 'unchecked'
+    const first = repeats.get(i)
+    rows.push(`${i+1},${code},${state.manual?.[i] ? 1 : 0},${first === undefined ? '' : first+1}`)
+  }
+  return rows.join('\r\n') + '\r\n'
+}
+
+export const IMPORT_PAGE = 50
+export function importPage(total: number, offset: number) {
+  const last = Math.max(0, Math.floor((total-1)/IMPORT_PAGE) * IMPORT_PAGE)
+  const start = Math.min(last, Math.max(0, Math.floor(offset/IMPORT_PAGE) * IMPORT_PAGE))
+  return { start, end: Math.min(start+IMPORT_PAGE,total), total }
 }
 
 /** Сколько строк из заявленного источником числа не прочиталось. Ноль не гарантирует полноты. */

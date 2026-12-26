@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sonar · Перенос</title>
+<main></main>
+<script type="module">
+import '../../src/app.css'
+import { mockIPC } from '@tauri-apps/api/mocks'
+import { mount } from 'svelte'
+const make = (ref, title) => ({ref,title,artist:'Far Hills', artists:[],album:null,duration_ms:181000,
+  cover_url:null,url:null,available:true,explicit:false})
+const tracks = Array.from({length:10000},(_,i)=>make('sp:'+i,'Song №'+(i+1)+' (Live at Oslo)'))
+const head = {source:'sppl:demo',service:'sp',owner:'PRIVATE',title:'Far Hills · Demo',album:false,cover_url:null,total:10000}
+window.audit = { attempts:0 }
+mockIPC((cmd, args)=>{
+  if(cmd==='all_settings') return {'general.language':'ru','appearance.mode':'dark'}
+  if(cmd==='import_link') return {head,tracks,steps:tracks.map((t,i)=>i%3===0 ?
+    {index:i,status:'found',track:make('sc:'+i,t.title)}:{index:i,status:'missing',track:null})}
+  if(cmd==='search') return args.src==='ym' ? [make('ym:42','Northern Lights (Live)')] : []
+  if(cmd==='import_retry') {
+    audit.indices = args.rows.map(row=>row[0])
+    if(++audit.attempts===1) throw new Error('DEMO-RETRY')
+    return args.rows.map(([index,t])=>({index,status:'found',track:make('ym:'+(index+100),t.title)}))
+  }
+  return null
+},{shouldMockEvents:true})
+const { settings } = await import('../../src/lib/settings.svelte')
+const { importJob } = await import('../../src/lib/import.svelte')
+const { default: ImportPage } = await import('../../src/pages/ImportPage.svelte')
+const { router } = await import('../../src/app/router.svelte')
+router.go('import',head.source)
+const { theme } = await import('../../src/theme/theme.svelte')
+await settings.load()
+settings.set('general.language','ru')
+theme.init()
+audit.settings=settings
+audit.job=importJob
+audit.begin=performance.now()
+mount(ImportPage,{target:document.querySelector('main')})
+</script>
+<style>body{overflow:auto}main{max-width:1100px;margin:auto;background:var(--surface-1);color:var(--text);padding:16px;box-sizing:border-box;min-height:100%}</style>
+</html>

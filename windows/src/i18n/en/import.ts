@@ -38,4 +38,14 @@ export default {
     'YouTube Music: single-track links don’t open yet — paste a playlist or album link',
   'Spotify: ссылки на отдельные треки пока не открываются — вставь ссылку на плейлист или альбом':
     'Spotify: single-track links don’t open yet — paste a playlist or album link',
+  'Выбрать версию': 'Choose version',
+  'Вернуть автовыбор': 'Restore automatic match',
+  'Выбрано вручную': 'Chosen manually',
+  'Автовыбор': 'Automatic match',
+  'Повторить для ненайденных': 'Retry missing tracks',
+  'Отчёт без личных данных (CSV)': 'Anonymous report (CSV)',
+  'Повтор строки {n}': 'Repeat of row {n}',
+  '{first}–{last} из {total}': '{first}–{last} of {total}',
+  'Выйди из офлайна, чтобы продолжить поиск.': 'Go online to continue searching.',
+  'Сервисы не ответили. Проверь подключение.': 'No service responded. Check your connection.',
 }
