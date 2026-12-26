@@ -14,6 +14,44 @@ pub struct Creds {
   pub oauth_token: Option<String>,
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchKind {
+  Tracks,
+  Artists,
+  Albums,
+  Playlists,
+}
+
+impl SearchKind {
+  fn endpoint(self) -> (&'static str, u32) {
+    match self {
+      Self::Tracks => ("tracks", 30),
+      Self::Artists => ("users", 12),
+      Self::Albums => ("albums", 12),
+      Self::Playlists => ("playlists_without_albums", 12),
+    }
+  }
+}
+
+fn search_chunk(mut data: Value, offset: u32, limit: u32) -> Result<(Vec<Value>, Option<u32>)> {
+  let Some(Value::Array(items)) = data.get_mut("collection").map(Value::take) else {
+    return Err(anyhow!("SoundCloud: нет списка результатов"));
+  };
+  // Сдвиг относится к исходной выдаче, до разбора и удаления дублей.
+  let more = match data.get("next_href") {
+    Some(next) => next.as_str().is_some_and(|s| !s.trim().is_empty()),
+    None => items.len() >= limit as usize,
+  };
+  // Берём только число, сам URL продолжения в запрос не переходит.
+  let supplied = data["next_href"].as_str()
+    .and_then(|href| reqwest::Url::parse(href).ok())
+    .and_then(|url| url.query_pairs().find(|(name, _)| name == "offset")?.1.parse::<u32>().ok())
+    .filter(|next| *next > offset);
+  let next = if more { supplied.or_else(|| offset.checked_add(limit)) } else { None };
+  Ok((items, next))
+}
+
 pub struct SoundCloud<'a> {
   pub http: &'a reqwest::Client,
   pub creds: &'a Creds,
@@ -62,6 +100,13 @@ impl SoundCloud<'_> {
       .as_array()
       .map(|items| items.iter().filter_map(|j| track_from_json(j).map(|t| (t, j.clone()))).collect())
       .unwrap_or_default())
+  }
+
+  pub async fn search_page(&self, q: &str, kind: SearchKind, offset: u32) -> Result<(Vec<Value>, Option<u32>)> {
+    let (path, limit) = kind.endpoint();
+    let url = format!("{API}/search/{path}");
+    let data = self.get(&url, &[("q", q), ("limit", &limit.to_string()), ("offset", &offset.to_string())]).await?;
+    search_chunk(data, offset, limit)
   }
 
   /// Исполнители, альбомы и плейлисты для вкладок поиска.
@@ -470,6 +515,34 @@ pub fn big_artwork(url: &str) -> String {
 mod tests {
   use super::*;
   use serde_json::json;
+
+  #[test]
+  fn search_pages_are_independent_and_do_not_count_displayed_items() {
+    for (name, path, size) in [
+      ("tracks", "tracks", 30), ("artists", "users", 12),
+      ("albums", "albums", 12), ("playlists", "playlists_without_albums", 12),
+    ] {
+      let kind: SearchKind = serde_json::from_value(json!(name)).unwrap();
+      assert_eq!(kind.endpoint(), (path, size));
+      let full = json!({"collection": vec![Value::Null; size as usize]});
+      assert_eq!(search_chunk(full.clone(), size, size).unwrap().1, Some(2 * size));
+      assert_eq!(search_chunk(full, u32::MAX, size).unwrap().1, None);
+      let gap = json!({"collection": [], "next_href": "next"});
+      assert_eq!(search_chunk(gap, 0, size).unwrap().1, Some(size));
+    }
+  }
+
+  #[test]
+  fn search_pages_distinguish_the_end_from_an_invalid_reply() {
+    assert!(search_chunk(json!({}), 0, 12).is_err());
+    assert!(search_chunk(json!("bad reply"), 0, 12).is_err());
+    assert!(search_chunk(json!({"collection":null}), 0, 12).is_err());
+    let partial = json!({"collection": [1], "next_href": "https://example.invalid/?offset=17"});
+    assert_eq!(search_chunk(partial, 12, 12).unwrap().1, Some(17));
+    let last = json!({"collection": [1, 2], "next_href": null});
+    assert_eq!(search_chunk(last, 2, 2).unwrap().1, None);
+    assert_eq!(search_chunk(json!({"collection":[1]}), 30, 30).unwrap().1, None);
+  }
 
   const SECRET: &str = "SECRETabcdefghijklmnopqrstuvwxyz";
 

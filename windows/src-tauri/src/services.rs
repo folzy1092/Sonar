@@ -813,6 +813,27 @@ impl Core {
     self.ym.read().await.clone().ok_or_else(|| anyhow!("Яндекс Музыка не подключена — открой Настройки → Сервисы"))
   }
 
+  pub async fn search_page(
+    &self, q: &str, src: &str, kind: soundcloud::SearchKind, cursor: u32,
+  ) -> Result<(SearchResults, Option<u32>)> {
+    use soundcloud::SearchKind;
+    if src != "sc" || q.is_empty() {
+      return Err(anyhow!("Некорректный запрос страницы поиска"));
+    }
+    let http = &self.http();
+    let (raw, next) = self.with_sc_public(|creds| async move {
+      soundcloud::SoundCloud { http, creds: &creds }.search_page(q, kind, cursor).await
+    }).await?;
+    let mut items = SearchResults::default();
+    match kind {
+      SearchKind::Tracks => items.tracks = self.sc_keep(raw),
+      SearchKind::Artists => items.artists = raw.iter().filter_map(soundcloud::artist_from_json).collect(),
+      SearchKind::Albums => items.albums = raw.iter().filter_map(soundcloud::album_from_json).collect(),
+      SearchKind::Playlists => items.playlists = raw.iter().filter_map(soundcloud::playlist_from_json).collect(),
+    }
+    Ok((items, next))
+  }
+
   /// Исполнители, альбомы, плейлисты для вкладок поиска.
   pub async fn search_more(&self, q: &str, src: &str, limit: u32) -> Result<SearchResults> {
     self.source(src)?.search_more(q, limit).await

@@ -686,6 +686,31 @@ pub fn offline_mix_signals(db: State<'_, Db>, refs: Vec<String>) -> Res<crate::s
 
 // ——— каталог: поиск артистов/альбомов/плейлистов, страницы ———
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchPage {
+  items: SearchResults,
+  next_cursor: Option<u32>,
+  exhausted: bool,
+}
+
+#[tauri::command]
+pub async fn search_page(
+  core: State<'_, Arc<Core>>,
+  db: State<'_, Db>,
+  q: String,
+  src: String,
+  kind: soundcloud::SearchKind,
+  cursor: u32,
+) -> Res<SearchPage> {
+  crate::offline::guard()?;
+  let (items, next_cursor) = core.search_page(q.trim(), &src, kind, cursor).await.map_err(err)?;
+  if !items.tracks.is_empty() {
+    db.0.lock().unwrap().upsert_tracks(&items.tracks).map_err(err)?;
+  }
+  Ok(SearchPage { items, next_cursor, exhausted: next_cursor.is_none() })
+}
+
 #[tauri::command]
 pub async fn search_more(core: State<'_, Arc<Core>>, q: String, src: String, limit: Option<u32>) -> Res<SearchResults> {
   crate::offline::guard()?;
