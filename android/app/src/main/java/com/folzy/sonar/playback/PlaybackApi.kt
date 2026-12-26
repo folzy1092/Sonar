@@ -317,10 +317,19 @@ object PlaybackCommands {
     }
 
     /** Убрать трек «Далее» (`offset` 0 — ближайший, как в `PlaybackState.upcoming`). */
-    fun removeUpcoming(offset: Int) = postQueueEdit { it.removeUpcoming(offset) }
+    fun removeUpcoming(offset: Int) = editUpcoming { it.removeUpcoming(offset) }
 
     /** Трек «Далее» с таким `offset` — сразу следующим или в конец очереди. */
-    fun moveUpcoming(offset: Int, toEnd: Boolean) = postQueueEdit { it.moveUpcoming(offset, toEnd) }
+    fun moveUpcoming(offset: Int, toEnd: Boolean) = editUpcoming { it.moveUpcoming(offset, toEnd) }
+
+    /** После перехода в следующий трек тот же offset уже означает другое вхождение. */
+    private fun editUpcoming(action: (PlaybackService) -> Unit) {
+        val shown = PlaybackService.state.value
+        postQueueEdit { service ->
+            val live = PlaybackService.state.value
+            if (QueueRowSelection.sameUpcoming(shown, live)) action(service)
+        }
+    }
 
     /**
      * Волна Sonar Mix: [seed] — «Волна по треку» (он первым), null — по лайкам; [mode] — режим. Состояние — `PlaybackService.waveState`.

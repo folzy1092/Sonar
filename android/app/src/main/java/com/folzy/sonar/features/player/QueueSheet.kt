@@ -22,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -31,6 +32,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -97,15 +102,17 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
                 if (upcoming.isNotEmpty()) {
                     item(key = "header-upcoming") { SectionTitle(t("Далее")) }
                     itemsIndexed(upcoming, key = { index, _ -> upcomingKeys[index] }) { index, track ->
-                        UpcomingRow(
-                            track = track,
-                            offset = index,
-                            count = upcoming.size,
-                            player = player,
-                            pos = state.pos,
-                            queueLayoutEpoch = state.queueLayoutEpoch,
-                            openTrackMenu = realMenu,
-                        )
+                        key(state.queueLayoutEpoch, state.pos) {
+                            UpcomingRow(
+                                track = track,
+                                offset = index,
+                                count = upcoming.size,
+                                player = player,
+                                pos = state.pos,
+                                queueLayoutEpoch = state.queueLayoutEpoch,
+                                openTrackMenu = realMenu,
+                            )
+                        }
                     }
                 }
             }
@@ -119,7 +126,7 @@ private fun SectionTitle(text: String) {
         text = text,
         style = TypeScale.small.style(FontWeight.SemiBold),
         color = Theme.textSecondary,
-        modifier = Modifier.padding(start = Sp.gutter, end = Sp.gutter, top = Sp.s4, bottom = Sp.s1),
+        modifier = Modifier.semantics { heading() }.padding(start = Sp.gutter, end = Sp.gutter, top = Sp.s4, bottom = Sp.s1),
     )
 }
 
@@ -138,15 +145,21 @@ private fun UpcomingRow(
     var menuOpen by remember { mutableStateOf(false) }
     // лямбды живут дольше одной отрисовки: после удаления соседей номер строки меняется, берём актуальный
     val currentOffset by rememberUpdatedState(offset)
-    val offsetNow = { upcomingOffset(player.state.value.upcoming.map { it.ref }, track.ref, currentOffset) }
+    val offsetNow = {
+        val live = player.state.value
+        if (live.queueLayoutEpoch != queueLayoutEpoch || live.pos != pos) null
+        else upcomingOffset(live.upcoming.map { it.ref }, track.ref, currentOffset)
+    }
     val swipe = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
             val remove = value == SwipeToDismissBoxValue.EndToStart
-            if (remove) offsetNow()?.let(player::removeUpcoming)
-            remove
+            val target = offsetNow()
+            if (remove && target != null) player.removeUpcoming(target)
+            remove && target != null
         },
     )
     val rowMenu = remember { TrackMenuOpener { _, _ -> menuOpen = true } }
+    val actions = queueMenuItems(track, offset, count, offsetNow, player, openTrackMenu) { menuOpen = false }
     SwipeToDismissBox(
         state = swipe,
         enableDismissFromStartToEnd = false,
@@ -158,12 +171,22 @@ private fun UpcomingRow(
     ) {
         Box(Modifier.playerSurface(PlayerSurfaceRole.Queue, RectangleShape)) {
             CompositionLocalProvider(LocalTrackMenu provides rowMenu) {
-                TrackRow(track, onClick = { player.jumpToQueueRow(QueueLogic.upcomingPos(pos, offset), queueLayoutEpoch) })
+                TrackRow(
+                    track,
+                    onClick = { player.jumpToQueueRow(QueueLogic.upcomingPos(pos, offset), queueLayoutEpoch) },
+                    modifier = Modifier.semantics {
+                        customActions = actions.map { item ->
+                            CustomAccessibilityAction(item.label) {
+                                if (offsetNow() == null) false else { item.onClick(); true }
+                            }
+                        }
+                    },
+                )
             }
             PopupMenu(
                 expanded = menuOpen,
                 onDismiss = { menuOpen = false },
-                items = queueMenuItems(track, offset, count, offsetNow, player, openTrackMenu) { menuOpen = false },
+                items = actions,
             )
         }
     }

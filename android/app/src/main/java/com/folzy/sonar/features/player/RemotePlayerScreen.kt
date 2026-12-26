@@ -1,6 +1,5 @@
 package com.folzy.sonar.features.player
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -105,7 +104,6 @@ fun RemotePlayerScreen(onClose: () -> Unit, onDevices: () -> Unit, modifier: Mod
     val position = rememberRemotePosition(ui)
     val closeDrag = rememberCloseDrag(Float.MAX_VALUE, onClose)
 
-    BackHandler(onBack = onClose)
     LaunchedEffect(Unit) { controller.reconnectIfNeeded() }
 
     PlayerPullSurface(

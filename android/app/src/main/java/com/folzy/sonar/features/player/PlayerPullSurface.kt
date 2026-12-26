@@ -1,5 +1,6 @@
 package com.folzy.sonar.features.player
 
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -22,10 +24,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-internal class CloseDrag(val modifier: Modifier, val offset: () -> Float)
+internal class CloseDrag(val modifier: Modifier, val offset: () -> Float, val back: () -> Float)
 
 /** Неподвижный прозрачный слой ловит касания, а фон, обложка и контролы съезжают вместе.
  * Под ними остаётся настоящий экран RootScreen со своей навигацией и позицией списка. */
@@ -38,7 +41,9 @@ internal fun PlayerPullSurface(
     content: @Composable () -> Unit,
 ) {
     Box(modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }.then(gesture)) {
-        Box(Modifier.fillMaxSize().graphicsLayer { translationY = pull.offset() }.then(backdrop)) { content() }
+        Box(Modifier.fillMaxSize().graphicsLayer {
+            translationY = maxOf(pull.offset(), size.height * pull.back())
+        }.then(backdrop)) { content() }
     }
 }
 
@@ -49,6 +54,22 @@ internal fun rememberCloseDrag(zonePx: Float, onClose: () -> Unit): CloseDrag {
     val shift = remember { mutableFloatStateOf(0f) }
     val threshold = with(LocalDensity.current) { PlayerClose.CLOSE_DISTANCE_DP.dp.toPx() }
     val currentClose by rememberUpdatedState(onClose)
+    val preview = remember { mutableFloatStateOf(0f) }
+    var rebound by remember { androidx.compose.runtime.mutableStateOf<Job?>(null) }
+    PredictiveBackHandler { events ->
+        rebound?.cancel()
+        try {
+            events.collect { event -> preview.floatValue = event.progress.coerceIn(0f, 1f) }
+            currentClose()
+        } catch (cancelled: CancellationException) {
+            rebound = scope.launch {
+                animate(preview.floatValue, 0f, animationSpec = spring(dampingRatio = 1f, stiffness = 340f)) { value, _ ->
+                    preview.floatValue = value
+                }
+            }
+            throw cancelled
+        }
+    }
     val drag = Modifier.pointerInput(zonePx, threshold) {
         var settling: Job? = null
         try {
@@ -86,5 +107,5 @@ internal fun rememberCloseDrag(zonePx: Float, onClose: () -> Unit): CloseDrag {
             shift.floatValue = 0f
         }
     }
-    return CloseDrag(drag) { shift.floatValue }
+    return CloseDrag(drag, offset = { shift.floatValue }, back = { preview.floatValue })
 }

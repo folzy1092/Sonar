@@ -8,6 +8,15 @@ import org.junit.Test
 
 // Правки очереди на списках строк — с перемешиванием и без. Как `PlaybackEngine.enqueue / removeUpcoming / moveUpcoming`.
 class QueueOpsTest {
+    @Test
+    fun delayedMenuEditDoesNotRemoveTheNextOccurrenceAfterHandoff() {
+        val shown = PlaybackState(pos = 2, queueLayoutEpoch = 9L, accountGeneration = 1)
+        assertEquals(true, QueueRowSelection.sameUpcoming(shown, shown.copy(positionMs = 3525L)))
+        assertEquals(false, QueueRowSelection.sameUpcoming(shown, shown.copy(pos = 3)))
+        assertEquals(false, QueueRowSelection.sameUpcoming(shown, shown.copy(queueLayoutEpoch = 10)))
+        assertEquals(false, QueueRowSelection.sameUpcoming(shown, shown.copy(accountGeneration = 2)))
+    }
+
     private fun plain(vararg items: String, pos: Int = 0) = QueueModel(items.toList(), items.indices.toList(), pos)
 
     private fun shuffled(): QueueModel<String> {

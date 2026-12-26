@@ -1,7 +1,6 @@
 package com.folzy.sonar.features.player
 
 import android.content.Context
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -130,7 +129,6 @@ private fun LocalFullPlayerScreen(
     val partyTitle by SonarApp.blendParty.title.collectAsState()
     val track = state.current
 
-    BackHandler(onBack = onClose)
     LaunchedEffect(track == null) { if (track == null) onClose() }
     if (track == null) return
 

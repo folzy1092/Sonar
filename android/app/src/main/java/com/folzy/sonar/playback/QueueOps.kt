@@ -55,6 +55,9 @@ data class QueueModel<T>(val items: List<T>, val order: List<Int>, val pos: Int)
 
 /** A queued tap must never reinterpret the row's old ordinal against a different queue. */
 internal object QueueRowSelection {
+    fun sameUpcoming(shown: PlaybackState, live: PlaybackState): Boolean =
+        shown.accountGeneration == live.accountGeneration && shown.queueLayoutEpoch == live.queueLayoutEpoch && shown.pos == live.pos
+
     fun accepts(target: Int, expectedEpoch: Long, liveEpoch: Long, size: Int): Boolean =
         expectedEpoch == liveEpoch && target in 0 until size
 }

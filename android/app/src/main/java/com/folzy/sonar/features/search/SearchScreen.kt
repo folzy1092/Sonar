@@ -6,6 +6,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -107,7 +108,7 @@ fun SearchScreen(
     var focused by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
 
-    Column(Modifier.fillMaxSize().padding(top = env.padding.calculateTopPadding())) {
+    Column(Modifier.fillMaxSize().imePadding().padding(top = env.padding.calculateTopPadding())) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = Sp.gutter).padding(top = Sp.s2),
             horizontalArrangement = Arrangement.spacedBy(Sp.s3),

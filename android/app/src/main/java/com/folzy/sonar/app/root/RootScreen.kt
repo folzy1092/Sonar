@@ -4,7 +4,6 @@ import com.folzy.sonar.Action
 import com.folzy.sonar.core.providers.playable
 import com.folzy.sonar.Actions
 
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -20,6 +19,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -333,7 +336,6 @@ private fun RootContent(
         SonarApp.downloads.consumeMessage()
     }
     // «назад» на вложенном экране закрывает его; на корне — системное (выйти из приложения)
-    BackHandler(enabled = nested && !playerOpen) { nav.pop(tab) }
     val backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
     // ссылка на плейлист (`sonar://playlist/<код>`, `try-sonar.ru/p/<код>`) открывает экран поверх текущей вкладки, как `DeepLink` iPhone
     val sharedCode by SharedListInbox.pending.collectAsState()
@@ -448,12 +450,17 @@ private fun RootContent(
             if (owner == SonarApp.account.user?.id) linkMenu?.open(target, null)
             deferredTrack = null
         }
-        Box(modifier.fillMaxSize().background(Theme.background)) {
+        Box(
+            modifier.fillMaxSize().background(Theme.background)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+        ) {
             // ‹ в шапке — то же, что системная «назад»: экран с локальным состоянием («Все треки» исполнителя) закроет только его
             NavHost(
                 tab = tab,
                 stacks = nav.stacks,
                 onBack = { backDispatcher?.onBackPressed() ?: nav.pop(tab) },
+                backEnabled = nested && !playerOpen && !menuOpen,
+                onPop = { id -> !playerOpen && !menuOpen && chrome.state.tab == tab && nav.popIfCurrent(tab, id) },
                 modifier = behindOverlay,
             ) { entry, topPadding ->
                 val density = LocalDensity.current.density
