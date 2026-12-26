@@ -43,8 +43,11 @@ impl Store {
       }
       let first = position.map_or(0.0, |p| p + 1.0);
       let mut insert = tx.prepare("INSERT INTO playlist_items (id,playlist_id,ref,position,added_at,rev) VALUES (?1,?2,?3,?4,?5,?6)")?;
+      let mut occurrences = std::collections::HashMap::new();
       for (i, track) in added.iter().enumerate() {
-        insert.execute(params![new_id("pi"),id,track.ref_,first + i as f64,now,rev])?;
+        // Копия сета создаётся сразу целиком. Повтор в ней имеет общий для клиентов ключ.
+        let key = if source.is_none() { super::initial_item_id(&id, &track.ref_, &mut occurrences) } else { new_id("pi") };
+        insert.execute(params![key,id,track.ref_,first + i as f64,now,rev])?;
       }
     }
     tx.commit()?;

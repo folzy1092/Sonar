@@ -3,7 +3,7 @@ import { onPlaylistEdited, type Playlist, type Track } from './api'
 import { invalidateImportScope } from './import-scope'
 import { library } from './library.svelte'
 import { playlistMenu, withOwn, withFav } from './playlist-menu.svelte'
-import { saveToMine } from './save-mine.svelte'
+import { saveQueue, saveToMine } from './save-mine.svelte'
 
 const io = vi.hoisted(() => ({ stamp: 'first', invoke: vi.fn(), toast: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: io.invoke }))
@@ -12,9 +12,9 @@ vi.mock('./tauri', () => ({ isTauri: true }))
 vi.mock('./toast.svelte', () => ({ toast: { show: io.toast } }))
 vi.mock('./downloads.svelte', () => ({ downloads: {} }))
 vi.mock('./my-subscription.svelte', () => ({ myQuotasOn: () => false, mySubscription: () => ({ unlimited: true }) }))
-vi.mock('./i18n.svelte', () => ({ t: (s: string) => s }))
+vi.mock('./i18n.svelte', () => ({ t: (s: string) => s, lang: () => 'ru' }))
 vi.mock('../app/router.svelte', () => ({ router: { go: vi.fn() } }))
-vi.mock('../player/player.svelte', () => ({ player: {} }))
+vi.mock('../player/player.svelte', () => ({ player: { tracks: [{ ref: 'sc:1' }, { ref: 'ym:1' }], order: [0, 1, 0], context: null, contextTitle: null } }))
 
 const draft = { scopeToken: 'first', name: 'Источник', source: 'scpl:1', tracks: [{ ref: 'sc:1' } as Track] }
 const old = { id: 'old', name: 'Ранее сохранённый', source_ref: draft.source } as Playlist
@@ -158,4 +158,23 @@ it.each(['own', 'fav'])('меню %s проверяет сессию после 
   await (kind === 'own' ? withOwn(action) : withFav(action, 'Добавлено'))
   expect(action).toHaveBeenCalledOnce()
   expect(io.toast).not.toHaveBeenCalled()
+})
+
+it.each(['очередь', 'копия'])('привязывает локальное сохранение к сессии и игнорирует поздний ответ (%s)', async kind => {
+  io.invoke.mockResolvedValueOnce(fresh).mockResolvedValueOnce([fresh])
+  const pending = kind === 'очередь' ? saveQueue() : saveToMine({ name: 'Сет', tracks: draft.tracks })
+  io.stamp = 'next'
+  invalidateImportScope()
+  expect(await pending).toBeNull()
+  expect(io.invoke).toHaveBeenCalledOnce()
+  expect(io.invoke).toHaveBeenCalledWith('create_playlist', expect.objectContaining({ scopeToken: 'first' }))
+  expect(io.toast).not.toHaveBeenCalled()
+  expect(library.playlists).toEqual([])
+})
+
+it('без подтверждённого профиля нет записи очереди и копии', async () => {
+  io.stamp = ''
+  expect(await saveQueue()).toBeNull()
+  expect(await saveToMine({ name: 'Сет', tracks: draft.tracks })).toBeNull()
+  expect(io.invoke).not.toHaveBeenCalled()
 })

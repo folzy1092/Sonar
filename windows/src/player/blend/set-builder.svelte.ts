@@ -13,7 +13,7 @@ import { pairNotes } from './pair-notes.svelte'
 import { admittedSlots, anchorFits, gapOrder, rankInOrder } from './set-builder-slots'
 import { timeSet, type SetLength, type TimedSet } from './set-builder-time'
 import { t } from '../../lib/i18n.svelte'
-import { saveToMine } from '../../lib/save-mine.svelte'
+import { importStamp, saveToMine } from '../../lib/save-mine.svelte'
 import { remoteFlags } from '../../lib/remote-flags.svelte'
 import { deepReason, myQuotasOn, mySubscription } from '../../lib/my-subscription.svelte'
 import { deepLocked } from '../../lib/subscription'
@@ -65,6 +65,7 @@ class SetBuilderStore {
   /** Анализы по ref; null — не вышло. */
   #found = $state.raw<Map<string, BlendAnalysis | null>>(new Map())
   #seq = 0
+  #owner = ''
   #revision = 0
   #profiles: Promise<Map<string, TrackSound | null>> | null = null
   minutes = $state<SetLength>(0)
@@ -129,6 +130,7 @@ class SetBuilderStore {
     if (!tracks.length) return
     this.close()
     const seq = ++this.#seq
+    this.#owner = importStamp()
     let admitted = tracks
     if (playlist && myQuotasOn()) {
       try {
@@ -243,6 +245,7 @@ class SetBuilderStore {
 
   close() {
     this.#seq++
+    this.#owner = ''
     this.#revision++
     this.minutes = 0
     this.#profiles = null
@@ -284,7 +287,11 @@ class SetBuilderStore {
         }
       }
       if (!play) {
-        const saved = await saveToMine({ name: t('Сет · {name}', { name: open.name }), tracks: list })
+        if (!this.#owner || this.#owner !== importStamp()) {
+          this.notice = t('Аккаунт изменился. Начни перенос заново.')
+          return
+        }
+        const saved = await saveToMine({ scopeToken: this.#owner, name: t('Сет · {name}', { name: open.name }), tracks: list })
         if (saved && seq === this.#seq) this.close()
         return
       }

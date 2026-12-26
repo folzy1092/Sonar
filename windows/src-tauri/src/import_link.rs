@@ -156,6 +156,7 @@ mod tests {
     for owner in [account("B"), account("A"), Owner::Unknown, Owner::Guest] {
       owners.change(owner).unwrap();
       assert_eq!(commit_import(&owners, &db, &token, Some("scpl:1"), "Тест", &result).unwrap_err(), STALE_IMPORT);
+      assert_eq!(commit_import(&owners, &db, &token, None, "Сет", &result).unwrap_err(), STALE_IMPORT);
       let store = db.0.lock().unwrap();
       assert!(store.playlists().unwrap().is_empty());
       assert!(store.tracks(&["sc:1".into(), "ym:2".into()]).unwrap().is_empty());
@@ -166,6 +167,9 @@ mod tests {
     let copy = commit_import(&owners, &db, &fresh, None, "Копия", &result).unwrap();
     assert_eq!(copy.track_count, 3);
     assert!(copy.source_ref.is_none());
+    let rows = copy.tracks.unwrap();
+    assert_ne!(rows[0].item_id, rows[2].item_id);
+    assert!(rows[2].item_id.ends_with("_r2"));
     assert_eq!(p.tracks.unwrap().into_iter().map(|t| t.track.ref_).collect::<Vec<_>>(), ["sc:1", "ym:2"]);
   }
 
