@@ -3,6 +3,7 @@ package com.folzy.sonar.core.sync
 import com.folzy.sonar.core.model.SonarJson
 import com.folzy.sonar.core.model.get
 import com.folzy.sonar.core.model.number
+import com.folzy.sonar.core.storage.PlaylistSpot
 import kotlin.test.assertEquals
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
@@ -153,6 +154,157 @@ class PlaylistSyncTest {
 
         assertEquals(listOf("sc:5"), b.refs("pl_pc"))
         assertEquals("С ПК", b.playlists.playlist("pl_pc")?.name)
+    }
+
+    @Test fun setCopyKeepsSeparateItemsInTheSameOrderAcrossTwoDevicesAndRestarts() {
+        val tracks = listOf(testTrack(1), testTrack(2), testTrack(1).copy(title = "Копия"), testTrack(1))
+        val id = a.playlists.createSetCopy("Сет", tracks)!!
+        val base = PlaylistOrder.itemId(id, "sc:1")
+        both()
+        assertEquals(tracks, b.playlists.playlist(id)?.tracks)
+        assertEquals(0.0, position(id, "sc:1"))
+        assertEquals(2.0, server.value("playlist_item", "${base}_r2")?.get("position")?.number)
+        assertEquals(3.0, server.value("playlist_item", "${base}_r3")?.get("position")?.number)
+        val sends = server.pushCalls
+        both()
+        assertEquals(sends, server.pushCalls)
+        assertEquals(0, a.freshEngine().scan())
+        assertEquals(0, b.freshEngine().scan())
+    }
+
+    @Test fun deletingFirstOccurrenceKeepsTheSurvivingIdAndNeverRecreatesTheDeletedItem() {
+        val tracks = listOf(testTrack(1), testTrack(2), testTrack(1))
+        val id = a.playlists.createSetCopy("Сет", tracks)!!
+        val base = PlaylistOrder.itemId(id, "sc:1")
+        both()
+        val second = assertNotNull(server.value("playlist_item", "${base}_r2"))
+        a.playlists.removeAt(listOf(PlaylistSpot(0, tracks.first())), id)
+        both()
+        assertEquals(JsonNull, server.value("playlist_item", base))
+        assertEquals(second, server.value("playlist_item", "${base}_r2"))
+        assertEquals(tracks.drop(1), b.playlists.playlist(id)?.tracks)
+        b.playlists.rename(id, "Сет 2")
+        both()
+        assertEquals(JsonNull, server.value("playlist_item", base))
+        assertEquals(second, server.value("playlist_item", "${base}_r2"))
+        assertEquals(0, a.engine.scan())
+        assertEquals(0, b.engine.scan())
+    }
+
+    @Test fun removingANeighborWithTheSameRefKeepsTheCorrectTitleAndSkipsRetiredNumbers() {
+        val tracks = listOf(testTrack(1), testTrack(1).copy(title = "Вторая"), testTrack(1).copy(title = "Третья"))
+        val id = a.playlists.createSetCopy("Сет", tracks)!!
+        val base = PlaylistOrder.itemId(id, "sc:1")
+        both()
+        val third = assertNotNull(server.value("playlist_item", "${base}_r3"))
+        a.playlists.removeAt(listOf(PlaylistSpot(1, tracks[1])), id)
+        both()
+        assertEquals(JsonNull, server.value("playlist_item", "${base}_r2"))
+        assertEquals(third, server.value("playlist_item", "${base}_r3"))
+        assertEquals(listOf(tracks.first(), tracks.last()), b.playlists.playlist(id)?.tracks)
+        val extra = tracks.first().copy(title = "Ещё одна")
+        a.playlists.restore(listOf(PlaylistSpot(2, extra)), id)
+        both()
+        assertEquals(JsonNull, server.value("playlist_item", "${base}_r2"))
+        assertEquals(third, server.value("playlist_item", "${base}_r3"))
+        assertEquals(listOf(tracks.first(), tracks.last(), extra), b.playlists.playlist(id)?.tracks)
+        assertNotNull(server.value("playlist_item", "${base}_r4"))
+        assertEquals(0, a.freshEngine().scan())
+        assertEquals(0, b.freshEngine().scan())
+    }
+
+    private val source = "pl_set"
+    private val first = PlaylistOrder.itemId(source, "sc:1")
+    private val second = PlaylistOrder.itemId(source, "sc:2")
+    private fun card() = SonarJson.parseToJsonElement(
+        """{"name":"Сет","hidden":false,"source_ref":null,"created_at":1,"updated_at":1}""",
+    )
+    private fun item(track: Int, place: Int) = SonarJson.parseToJsonElement(
+        """{"playlist_id":"$source","ref":"sc:$track","position":$place,"added_at":1,"track":{"ref":"sc:$track","title":"T$track","artist":"A$track"}}""",
+    )
+    private fun pc() = SyncDevice("pc", tempDir(), settings = MapAdapter("playlist"), likes = MapAdapter("playlist_item"))
+    private suspend fun exchange(pc: SyncDevice) {
+        pc.tick()
+        pc.sync(server)
+        b.sync(server)
+        assertEquals(0, b.engine.scan())
+        assertEquals(0, b.engine.pendingCount)
+    }
+
+    @Test fun repeatedItemsArriveOutOfOrderWithAGapAndSurviveMovesAndRemoval() = runBlocking {
+        val pc = pc()
+        val repeat = "${first}_r4"
+        pc.likes.values[repeat] = item(1, 3)
+        pc.likes.values[second] = item(2, 2)
+        exchange(pc)
+        assertNull(b.playlists.playlist(source))
+        pc.settings.values[source] = card()
+        exchange(pc)
+        assertEquals(listOf("sc:2", "sc:1"), b.refs(source))
+        pc.likes.values[first] = item(1, 1)
+        exchange(pc)
+        assertEquals(listOf("sc:1", "sc:2", "sc:1"), b.refs(source))
+        pc.likes.values[repeat] = item(1, 0)
+        exchange(pc)
+        assertEquals(listOf("sc:1", "sc:1", "sc:2"), b.refs(source))
+        pc.likes.values.remove(first)
+        exchange(pc)
+        assertEquals(listOf("sc:1", "sc:2"), b.refs(source))
+        b.playlists.rename(source, "После удаления")
+        b.sync(server)
+        assertEquals(JsonNull, server.value("playlist_item", first))
+        assertEquals(0.0, server.value("playlist_item", repeat)?.get("position")?.number)
+        assertNull(server.value("playlist_item", "${first}_r2"))
+        assertEquals(0, b.freshEngine().scan())
+    }
+
+    @Test fun onlyCanonicalPositiveRepeatIdsAreAdditionalRows() = runBlocking {
+        val pc = pc()
+        pc.settings.values[source] = card()
+        pc.likes.values[first] = item(1, 0)
+        pc.likes.values[second] = item(2, 1)
+        val invalid = listOf(
+            "pi_other", "${second}_r2", "${first}_r1", "${first}_r", "${first}_r0",
+            "${first}_r02", "${first}_r2x", "${first}_r+2", "${first}_r٢",
+        )
+        for ((i, key) in invalid.withIndex()) pc.likes.values[key] = item(1, i + 2)
+        pc.likes.values["${first}_r10"] = item(1, 21)
+        exchange(pc)
+        assertEquals(listOf("sc:1", "sc:2", "sc:1"), b.refs(source))
+        for (key in invalid) assertTrue(b.engine.journal.rows.getValue(SyncKey("playlist_item", key)).foreign)
+        b.playlists.rename(source, "Сет 2")
+        b.sync(server)
+        for ((i, key) in invalid.withIndex()) assertEquals(item(1, i + 2), server.value("playlist_item", key))
+    }
+
+    @Test fun oldClientArbitraryDuplicatesStillCollapseWithoutDeletingTheExtra() = runBlocking {
+        val pc = pc()
+        pc.settings.values[source] = card()
+        pc.likes.values["pc_1"] = item(1, 0)
+        pc.likes.values["pc_2"] = item(2, 1)
+        pc.likes.values["pc_3"] = item(1, 2)
+        exchange(pc)
+        assertEquals(listOf("sc:1", "sc:2"), b.refs(source))
+        assertTrue(b.engine.journal.rows.getValue(SyncKey("playlist_item", "pc_3")).foreign)
+        b.playlists.rename(source, "Старый список")
+        b.sync(server)
+        assertEquals(item(1, 2), server.value("playlist_item", "pc_3"))
+    }
+
+    @Test fun acceptsOrdinaryAndCanonicalEntriesWithForeignIdsFromOlderClients() = runBlocking {
+        val pc = pc()
+        val repeat = "${first}_r3"
+        pc.settings.values[source] = card()
+        pc.likes.values["pc_1"] = item(1, 0)
+        pc.likes.values["pc_2"] = item(2, 1)
+        pc.likes.values[repeat] = item(1, 2)
+        exchange(pc)
+        assertEquals(listOf("sc:1", "sc:2", "sc:1"), b.refs(source))
+        pc.likes.values[repeat] = item(1, -2)
+        exchange(pc)
+        assertEquals(listOf("sc:1", "sc:1", "sc:2"), b.refs(source))
+        assertNull(server.value("playlist_item", first))
+        assertNull(server.value("playlist_item", "${first}_r2"))
     }
 
     // --- PlaylistOrder

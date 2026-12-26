@@ -110,7 +110,7 @@ object PlaylistOrder {
 /**
  * `playlist` и `playlist_item` ↔ [PlaylistStore]. Пришедшее не применяется по одному: [apply] только помечает плейлист, а
  * [finishApply] пересобирает помеченные из журнала разом (элемент может прийти раньше своего плейлиста — он ждёт в журнале
- * «чужим»). Дубль трека в одном плейлисте ПК телефон показывает один раз, лишний элемент остаётся «чужим» и с ПК не удаляется.
+ * «чужим»). Повтор с каноническим id сохраняет своё место. Неотмеченный дубль с ПК остаётся «чужим» и с ПК не удаляется.
  */
 class PlaylistSyncAdapter(
     private val store: PlaylistStore,
@@ -125,8 +125,73 @@ class PlaylistSyncAdapter(
     private val dirty = HashSet<String>()
     private val cards = TrackCards()
 
-    private class Item(val key: String, val value: JsonElement, val foreign: Boolean) {
-        val position: Double get() = value["position"].number ?: 0.0
+    private class Item(
+        val key: String, val value: JsonElement, val foreign: Boolean, val ref: String, playlist: String,
+    ) {
+        val position: Double = value["position"].number ?: 0.0
+        private val base = PlaylistOrder.itemId(playlist, ref)
+        val original = key == base
+        // Только собственный префикс и каноническое десятичное число от двух, без переполнения Int.
+        val repeated = key.startsWith("${base}_r") && key.substring(base.length + 2).let { digits ->
+            digits.isNotEmpty() && digits[0] != '0' && digits != "1" && digits.all { it in '0'..'9' }
+        }
+    }
+
+    /** По одному обычному элементу на ref, плюс все явно размеченные повторы.
+     * Ранее принятый элемент имеет приоритет перед произвольным чужим дублем. */
+    private fun visible(items: List<Item>): List<Item> {
+        val sorted = items.sortedWith(compareBy({ it.position }, { it.value["added_at"].longValue ?: 0L }, { it.key }))
+        val primary = HashMap<String, Item>()
+        for (item in sorted) {
+            if (item.repeated) continue
+            val old = primary[item.ref]
+            if (old == null || (old.foreign && !item.foreign) ||
+                (old.foreign == item.foreign && item.original && !old.original)
+            ) primary[item.ref] = item
+        }
+        return sorted.filter { it.repeated || primary[it.ref] === it }
+    }
+
+    /** Сохраняем прежние id в порядке позиций даже при пропусках номеров.
+     * При удалении [А, Б, А] → [Б, А] нужна именно вторая А после Б. */
+    private fun previous(tracks: List<Track>, known: List<Item>): List<Item?> {
+        if (tracks.size < known.size && known.none { it.foreign }) {
+            var cursor = 0
+            val remaining = ArrayList<Item>(tracks.size)
+            for (track in tracks) {
+                // Соседние записи одного ref иногда различаются только подписью.
+                while (cursor < known.size) {
+                    val item = known[cursor++]
+                    if (item.ref != track.ref || item.value["track"] != cards.of(track)) continue
+                    remaining.add(item)
+                    break
+                }
+            }
+            if (remaining.size == tracks.size) return remaining
+        }
+        val byRef = HashMap<String, ArrayDeque<Item>>()
+        for (item in known) if (!item.foreign) byRef.getOrPut(item.ref) { ArrayDeque() }.addLast(item)
+        for (item in known) if (item.foreign) byRef.getOrPut(item.ref) { ArrayDeque() }.addLast(item)
+        return tracks.map { byRef[it.ref]?.removeFirstOrNull() }
+    }
+
+    /** Первый id по прежнему правилу. Повторы не занимают уже записанные в журнал номера, даже удалённые. */
+    private class ItemIds(val playlist: String, val journal: SyncJournalView) {
+        private val nextNumber = HashMap<String, Int>()
+
+        fun assign(ref: String, known: Item?): String {
+            val next = nextNumber.putIfAbsent(ref, 2)
+            if (known != null) return known.key
+            val base = PlaylistOrder.itemId(playlist, ref)
+            if (next == null) return base
+            var number = next
+            var key: String
+            do {
+                key = "${base}_r${number++}"
+            } while (journal.value("playlist_item", key) != null)
+            nextNumber[ref] = number
+            return key
+        }
     }
 
     /** Живые элементы журнала по плейлистам. */
@@ -135,8 +200,8 @@ class PlaylistSyncAdapter(
         for ((key, row) in journal.rows) {
             if (key.type != "playlist_item" || row.value.isNull) continue
             val playlist = row.value["playlist_id"].string ?: continue
-            if (row.value["ref"].string == null) continue
-            out.getOrPut(playlist) { ArrayList() } += Item(key.key, row.value, row.foreign)
+            val ref = row.value["ref"].string ?: continue
+            out.getOrPut(playlist) { ArrayList() } += Item(key.key, row.value, row.foreign, ref, playlist)
         }
         return out
     }
@@ -146,18 +211,13 @@ class PlaylistSyncAdapter(
         val out = LinkedHashMap<SyncKey, JsonElement>()
         for (playlist in store.playlists.value) {
             out[SyncKey("playlist", playlist.id)] = playlistValue(playlist)
-            // id элемента по ref: своё (уже отправленное) важнее «чужого» дубля
-            val byRef = HashMap<String, Item>()
-            for (item in (items[playlist.id] ?: emptyList()).sortedBy { it.key }) {
-                val ref = item.value["ref"].string ?: continue
-                val have = byRef[ref]
-                if (have != null && (!have.foreign || item.foreign)) continue
-                byRef[ref] = item
-            }
-            val positions = PlaylistOrder.positions(playlist.tracks.map { byRef[it.ref]?.position })
-            for ((track, position) in playlist.tracks.zip(positions)) {
-                val prev = byRef[track.ref]
-                val id = prev?.key ?: PlaylistOrder.itemId(playlist.id, track.ref)
+            val previous = previous(playlist.tracks, visible(items[playlist.id].orEmpty()))
+            val positions = PlaylistOrder.positions(previous.map { it?.position })
+            val ids = ItemIds(playlist.id, journal)
+            for ((index, track) in playlist.tracks.withIndex()) {
+                val prev = previous[index]
+                val position = positions[index]
+                val id = ids.assign(track.ref, prev)
                 val at = prev?.value?.get("added_at")?.longValue
                     ?: journal.value("playlist_item", id)?.get("added_at")?.longValue
                     ?: now()
@@ -228,15 +288,9 @@ class PlaylistSyncAdapter(
             val known = HashMap<String, Track>()
             for (track in existing?.tracks.orEmpty()) known.putIfAbsent(track.ref, track)
             val tracks = ArrayList<Track>()
-            val seen = HashSet<String>()
-            val sorted = (items[id] ?: emptyList()).sortedWith(
-                compareBy<Item>({ it.position }, { it.value["added_at"].longValue ?: 0L }, { it.key }),
-            )
-            for (item in sorted) {
-                val ref = item.value["ref"].string ?: continue
-                if (ref in seen) continue
-                val track = item.value["track"].decodeOrNull<Track>() ?: known[ref] ?: continue
-                seen += ref
+            for (item in visible(items[id].orEmpty())) {
+                val track = item.value["track"].decodeOrNull<Track>()?.takeIf { it.ref == item.ref }
+                    ?: known[item.ref] ?: continue
                 tracks += track
                 adopted += SyncKey("playlist_item", item.key)
             }
