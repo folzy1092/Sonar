@@ -159,6 +159,37 @@ class BlendSetOfflineTest {
         assertEquals(5L, check().bytes)
     }
 
+    @Test fun hiddenSourceHardLinkCannotReappearUnderAnotherRef() = runBlocking {
+        val shown = local(2)
+        val tail = local(3)
+        val alt = local(4)
+        store.start(listOf(track(1)) + List(99) { shown } + tail, "длинный сет")
+        access.answers.values.forEach { it(null) }
+        val offer = assertNotNull(check().alternative)
+        val hidden = files.getValue(tail.ref).toPath()
+        val candidate = files.getValue(alt.ref).toPath()
+        Files.delete(hidden)
+        Files.createLink(hidden, candidate)
+        assertNull(check().alternative)
+        assertEquals(SetSwap.STALE, replace(0, offer))
+        Files.delete(hidden)
+        assertEquals(SetSwap.APPLIED, replace(0, offer))
+        Files.createLink(hidden, candidate)
+        assertEquals(listOf(0), check().missing)
+    }
+
+    @Test fun duplicateMetadataUsesTheSameUsableCardAtCheckAndOnPlay() = runBlocking {
+        open(listOf(track(1), local(2)))
+        cards.add(track(3, seconds = 0))
+        val usable = local(3)
+        val offer = assertNotNull(check().alternative)
+        assertEquals(usable, offer.track)
+        assertEquals(SetSwap.APPLIED, replace(0, offer))
+        assertEquals(2, check().ready)
+        cards.add(0, usable.copy(durationMs = 200_000))
+        assertEquals(listOf(0), check().missing)
+    }
+
     @Test fun anotherMissingRowCancelsTheDisplayedOffer() = runBlocking {
         open(listOf(track(1), local(2)))
         local(3)

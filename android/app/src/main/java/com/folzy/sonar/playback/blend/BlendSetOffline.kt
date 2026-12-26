@@ -35,14 +35,15 @@ internal class BlendSetOffline(
     private val localTracks: () -> List<Track>,
     private val savedAnalysis: (String) -> BlendAnalysis?,
 ) {
-    private fun file(track: Track): SetFileVersion? {
-        if (!track.available) return null
+    private fun file(track: Track): SetFileVersion? = if (track.available) inspect(track.ref, read = true) else null
+
+    private fun inspect(ref: String, read: Boolean): SetFileVersion? {
         return try {
-            val file = localFile(track.ref)?.canonicalFile ?: return null
+            val file = localFile(ref)?.canonicalFile ?: return null
             if (file.extension == "part") return null
             val info = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java)
             if (!info.isRegularFile || info.size() <= 0) return null
-            if (file.inputStream().use { it.read() } < 0) return null
+            if (read && file.inputStream().use { it.read() } < 0) return null
             SetFileVersion(info.fileKey() ?: file, info.size(), info.lastModifiedTime())
         } catch (_: IOException) {
             null
@@ -51,8 +52,17 @@ internal class BlendSetOffline(
         }
     }
 
+    private fun usable(track: Track): Boolean = track.available && track.durationMs > 0
+
     private fun sameCard(track: Track): Boolean =
-        localTracks().firstOrNull { it.ref == track.ref }?.let { it.available && it.sameRecording(track) } == true
+        localTracks().firstOrNull { it.ref == track.ref && usable(it) }?.sameRecording(track) == true
+
+    /** За видимыми строками возможны другие имена того же файла. Нужны только метаданные, без анализа. */
+    private fun sourceFiles(snapshot: BlendSetState, active: () -> Unit): Sequence<Any> =
+        snapshot.sourceRefs.asSequence().mapNotNull { ref ->
+            active()
+            inspect(ref, read = false)?.key
+        }
 
     /** Нужна ровно одна пропажа, причём та же, и загруженная версия, которую видел пользователь. */
     fun stillAvailable(
@@ -65,7 +75,8 @@ internal class BlendSetOffline(
                 if (source != null) return false
             } else if (source == null || source.key == offer.version.key) return false
         }
-        return sameCard(offer.track) && offer.version.matches(file(offer.track))
+        return offer.version.key !in sourceFiles(snapshot, active) &&
+            sameCard(offer.track) && offer.version.matches(file(offer.track))
     }
 
     fun check(
@@ -79,8 +90,9 @@ internal class BlendSetOffline(
             val slot = requireNotNull(row.slot)
             val track = snapshot.tracks[slot]
             val file = file(track)
-            val stale = slot == snapshot.replacedSlot &&
-                (snapshot.replacementVersion?.matches(file) != true || !sameCard(track))
+            val stale = slot == snapshot.replacedSlot && (file == null ||
+                snapshot.replacementVersion?.matches(file) != true || !sameCard(track) ||
+                file.key in sourceFiles(snapshot, active))
             if (file == null || stale) missing.add(slot) else files[file.key] = file.bytes
             if (!stale && snapshot.found[track.ref]?.matches(track) == true) analyzed++
         }
@@ -96,14 +108,16 @@ internal class BlendSetOffline(
         snapshot: BlendSetState, slot: Int, files: Set<Any>, active: () -> Unit,
     ): LocalSetTrack? {
         val duration = snapshot.tracks[slot].durationMs
-        val pool = localTracks().filter { it.available && it.ref !in snapshot.sourceRefs && it.durationMs > 0 }
+        val pool = localTracks().filter { usable(it) && it.ref !in snapshot.sourceRefs }
             .distinctBy { it.ref }
             .sortedWith(compareBy<Track> { abs(it.durationMs.toLong() - duration) }.thenBy { it.ref })
+        if (pool.isEmpty()) return null
+        val excluded = sourceFiles(snapshot, active).toHashSet().also { it.addAll(files) }
         var fallback: LocalSetTrack? = null
         for (track in pool) {
             active()
             val file = file(track) ?: continue
-            if (file.key in files) continue
+            if (file.key in excluded) continue
             val analysis = savedAnalysis(track.ref)?.takeIf { it.matches(track) }
             if (analysis != null) return LocalSetTrack(track, analysis, file)
             if (fallback == null) fallback = LocalSetTrack(track, null, file)

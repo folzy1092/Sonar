@@ -134,7 +134,12 @@ internal fun rememberSetFileReview(
     val files = remember(context) {
         BlendSetOffline(
             localFile = { ref -> SonarApp.downloads.localFile(ref) ?: SonarApp.waveCache.localFile(ref) },
-            localTracks = { SonarApp.offline.availableTracks },
+            localTracks = {
+                // Плеер сначала ищет полную загрузку. При обрыве остаётся карточка кэша волны.
+                val wave = SonarApp.waveCache.tracks
+                val refs = wave.mapTo(hashSetOf()) { it.ref }
+                SonarApp.downloads.downloaded.value.filter { it.ref !in refs || SonarApp.downloads.localFile(it.ref) != null } + wave
+            },
             savedAnalysis = { ref -> SonarApp.blend.peek(ref)
                 ?: BlendAnalysisFiles.read(listOf(ref), BlendAnalysisFiles.directory(context.filesDir))[ref] },
         )
