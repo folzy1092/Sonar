@@ -102,7 +102,16 @@ fun ListToolsSheets(state: ListToolsState, name: String, tracks: List<Track>, du
     if (state.converting) ConvertListSheet(name, tracks, onDismiss = { state.converting = false })
     val session = state.session
     if (state.building && session != null) {
-        SetBuilderSheet(session, onDismiss = { if (session == state.session) state.showSet(null) })
+        SetBuilderSheet(
+            session, source = {
+                when (dupes) {
+                    is DupesSource.Playlist -> SonarApp.playlists.playlist(dupes.id)?.tracks.orEmpty()
+                    DupesSource.Liked -> SonarApp.library.liked.value
+                    null -> tracks
+                }
+            },
+            onDismiss = { if (session == state.session) state.showSet(null) },
+        )
     }
 }
 

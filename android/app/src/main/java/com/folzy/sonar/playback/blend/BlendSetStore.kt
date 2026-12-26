@@ -61,6 +61,32 @@ data class BlendSetState(
     val analyzing: Boolean get() = tracks.isNotEmpty() && done < total
 }
 
+/** Перемешивание и отсутствие файла мешают воспроизведению, но не сохранению копии. */
+internal enum class SetIssue(val message: String) {
+    ORDER("Порядок плейлиста изменился. Собери сет заново."),
+    SHUFFLE("Чтобы сохранить места, выключи перемешивание."),
+    UNAVAILABLE("Не все треки доступны. Собери сет заново."),
+}
+
+/** До нажатия и повторно в момент действия проверяем именно показанные вхождения. */
+internal fun BlendSetState.issue(
+    result: SetResult?, current: List<Track>, shuffle: Boolean, allowed: (String) -> Boolean,
+): SetIssue? {
+    if (result == null) return null
+    for (row in result.rows) {
+        val slot = row.slot ?: return SetIssue.ORDER
+        val live = current.getOrNull(slot) ?: return SetIssue.ORDER
+        val original = tracks.getOrNull(slot) ?: return SetIssue.ORDER
+        if (live.ref != row.ref || original.ref != row.ref || original.title != live.title || original.artist != live.artist) {
+            return SetIssue.ORDER
+        }
+    }
+    if (pins.isEmpty()) return null
+    if (shuffle) return SetIssue.SHUFFLE
+    if (result.rows.any { !current[requireNotNull(it.slot)].available || !allowed(it.ref) }) return SetIssue.UNAVAILABLE
+    return null
+}
+
 /** Строка сета с треком. */
 data class BlendSetItem(val track: Track, val row: SetRow)
 
@@ -285,12 +311,21 @@ class BlendSetStore(
         player.play(list, 0, context)
     }
 
+    /** При отказе хранилища оставляем предпросмотр и закрепления на месте. */
+    internal fun save(create: (BlendSetTake) -> Boolean): Boolean {
+        val snapshot = stateFlow.value
+        val result = result() ?: return false
+        val list = rows(result).map { it.track }
+        if (list.size != result.rows.size || snapshot !== stateFlow.value) return false
+        if (!create(BlendSetTake(title, list))) return false
+        close(snapshot.session)
+        return true
+    }
+
     /** Готовый сет для ⊕ «В мои плейлисты» (COMMUNITY Э10): название и треки по порядку; сборщик закрывается. */
     fun take(): BlendSetTake? {
-        val result = result() ?: return null
-        val list = rows(result).map { it.track }
-        val name = title
-        close()
-        return BlendSetTake(name, list)
+        var taken: BlendSetTake? = null
+        save { taken = it; true }
+        return taken
     }
 }

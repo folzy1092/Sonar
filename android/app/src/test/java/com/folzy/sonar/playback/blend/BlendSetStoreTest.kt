@@ -436,4 +436,45 @@ class BlendSetStoreTest {
         assertTrue(store.state.value.pins.isEmpty())
         assertTrue(access.partyCalls.isEmpty())
     }
+
+    @Test fun actionsCheckCurrentOccurrencesWithoutChangingShuffleOrTheDraft() {
+        val access = FakeAccess()
+        val store = BlendSetStore(access) { error("validation changed settings") }
+        val list = tracks(3) + tracks(1).single().copy(title = "Повтор")
+        store.start(list, "Север")
+        access.answers.keys.toList().forEach { access.answer(it) }
+        val result = requireNotNull(store.result())
+        assertNull(store.state.value.issue(result, list, shuffle = true) { false })
+        store.toggle(3)
+        val state = store.state.value
+        assertEquals(SetIssue.ORDER, state.issue(result, list.dropLast(1), false) { true })
+        assertEquals(SetIssue.ORDER, state.issue(result, list.reversed(), false) { true })
+        assertEquals(SetIssue.ORDER, state.issue(result, list.dropLast(1) + list.first(), false) { true })
+        assertEquals(SetIssue.SHUFFLE, state.issue(result, list, true) { true })
+        assertEquals(SetIssue.UNAVAILABLE, state.issue(result, list, false) { it != "sc:1" })
+        val removed = list.map { it.copy(available = it.ref != "sc:2") }
+        assertEquals(SetIssue.UNAVAILABLE, state.issue(result, removed, false) { true })
+        assertNull(state.issue(result, list, false) { true })
+        assertSame(state, store.state.value)
+        assertSame(result, store.result())
+    }
+
+    @Test fun refusedCopyKeepsPinsAndSuccessfulCopyCannotDismissANewerSet() {
+        val access = FakeAccess()
+        val store = BlendSetStore(access) { error("saving changed settings") }
+        store.start(tracks(4), "Лето")
+        access.answers.keys.toList().forEach { access.answer(it) }
+        store.toggle(2)
+        val state = store.state.value
+        assertFalse(store.save { false })
+        assertSame(state, store.state.value)
+        assertEquals(setOf(2), state.pins)
+        assertTrue(store.save {
+            assertEquals(tracks(4), it.tracks)
+            store.start(tracks(3), "Осень")
+            true
+        })
+        assertEquals("Осень", store.state.value.name)
+        assertTrue(store.state.value.pins.isEmpty())
+    }
 }
