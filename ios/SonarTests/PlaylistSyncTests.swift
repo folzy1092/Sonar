@@ -268,7 +268,7 @@ final class PlaylistSyncTests: XCTestCase {
         phone.tick()
         _ = phone.store.removeAt([PlaylistSpot(index: 0, track: a)], from: id)
         phone.store.remove([b.ref], from: id)
-        phone.store.setHidden(true, in: id)
+        phone.store.setHidden(id, true)
         try await phone.sync(server)
         let second = await server.value("playlist_item", key + "_r2")
         let third = await server.value("playlist_item", key + "_r3")
