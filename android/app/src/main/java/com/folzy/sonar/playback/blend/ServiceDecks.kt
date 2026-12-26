@@ -106,6 +106,8 @@ internal interface DecksHost {
     /** Готовый анализ; нет — хозяин ставит трек в очередь анализа и отвечает null. */
     fun analysis(ref: String): BlendAnalysis?
 
+    fun analysisVersion(ref: String): Int? = null
+
     /** Вокал трека по уже загруженному синхронному тексту (`LyricsStore.blendVocals`); нет текста — null. */
     fun vocals(ref: String, durationMs: Double): BlendVocalSnapshot? = null
 
@@ -623,6 +625,8 @@ internal class ServiceDecks(
         override fun disabledRemotely(): Boolean = host.blendDisabledRemotely
 
         override fun analysis(ref: String): BlendAnalysis? = host.analysis(ref)
+
+        override fun analysisVersion(ref: String) = host.analysisVersion(ref)
 
         override fun vocals(ref: String, durationMs: Double): BlendVocalSnapshot? = host.vocals(ref, durationMs)
 

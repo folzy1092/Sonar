@@ -114,7 +114,10 @@ class BlendController(internal val host: BlendHost) {
      * Для пары не нашлось плана при этих настройках, скорости, темпе и тексте ([key], как ПК `noPlan`): не пересчитываем
      * на каждом тике, но пересчитаем, как только что-то из этого поменяется (пришёл текст, сменили настройку).
      */
-    internal data class NoPlan(val pair: String, val key: String, val settings: BlendSettings, val durationB: Double)
+    internal data class NoPlan(
+        val pair: String, val key: String, val settings: BlendSettings, val durationB: Double,
+        val versionA: Int, val versionB: Int,
+    )
     internal var noPlan: NoPlan? = null
     internal var options: List<TransitionPlan> = emptyList()
     internal var prefer: PreferredMoment? = null
@@ -177,9 +180,16 @@ class BlendController(internal val host: BlendHost) {
         val durationB = if (old?.b == b) old.anB.durationMs else missing?.takeIf { it.pair == pairKey }?.durationB
         val knownB = durationB?.let { readB(it) }
         val currentKey = key(knownB)
-        if (missing != null && missing.key == currentKey && missing.settings == settings) return false
+        // Переход с v1 на v2 до преролла. Временный промах кэша не отменяет готовый план.
+        fun upgraded(ref: String, version: Int) =
+            version < BLEND_ANALYSIS_VERSION && (host.analysisVersion(ref) ?: version) > version
+        if (missing != null && missing.key == currentKey && missing.settings == settings &&
+            !upgraded(c.a, missing.versionA) && !upgraded(b, missing.versionB)
+        ) return false
         noPlan = null
-        if (old != null && (old.deckA !== c.deckA || old.key != currentKey || old.settings != settings)) drop()
+        if (old != null && (old.deckA !== c.deckA || old.key != currentKey || old.settings != settings ||
+                upgraded(c.a, old.anA.version) || upgraded(b, old.anB.version))
+        ) drop()
         if (pair == null) {
             val anA = host.analysis(c.a) ?: return false
             val anB = host.analysis(b) ?: return false
@@ -376,7 +386,7 @@ class BlendController(internal val host: BlendHost) {
         val plan = wanted ?: fits.firstOrNull()
         if (plan == null) {
             choosePair(null)
-            noPlan = NoPlan(pairKey, key, settings, anB.durationMs)
+            noPlan = NoPlan(pairKey, key, settings, anB.durationMs, anA.version, anB.version)
             onFallback?.invoke(stat(null, anA, anB))
             return false // no DJ plan owns this tick: let the ordinary crossfade start now
         }

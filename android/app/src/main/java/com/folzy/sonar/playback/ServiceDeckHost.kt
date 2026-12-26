@@ -83,6 +83,8 @@ internal class ServiceDeckHost(
 
     override fun analysis(ref: String): BlendAnalysis? = SonarApp.blend.forPlayback(ref)
 
+    override fun analysisVersion(ref: String) = SonarApp.blend.peek(ref)?.version
+
     // «После вокала»: только уже загруженный текст — сеть ради сведения не трогаем
     override fun vocals(ref: String, durationMs: Double): BlendVocalSnapshot? =
         SonarApp.lyrics.blendVocals(ref, durationMs)

@@ -86,6 +86,9 @@ interface BlendHost {
     /** Готовый анализ или null (тогда хозяин сам ставит трек в очередь анализа). */
     fun analysis(ref: String): BlendAnalysis?
 
+    /** Версия уже загруженной карты. Только память, без постановки в очередь. */
+    fun analysisVersion(ref: String): Int? = null
+
     fun sound(ref: String): BlendSound
 
     /** Загрузить трек во второй дек на паузе с позиции `startSec`; null — не вышло. */

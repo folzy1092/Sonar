@@ -22,16 +22,41 @@ class BlendControllerTest {
 
     private fun <T> need(v: T?): T = assertNotNull(v)
 
+    private fun upgrade(rig: Rig, ref: String) {
+        val old = BlendFixtures.track(ref)
+        rig.replaceAnalysis(old.copy(version = 2, bars = old.bars.copy(kicks = old.bars.low.map { 0x1111 })))
+    }
+
+    @Test
+    fun upgradedMapRevisitsPlannedOrRejectedPairOnlyOnce() {
+        val rig = Rig()
+        rig.deckA.currentTime = 60.0
+        assertTrue(rig.consider())
+        for ((i, ref) in listOf("a", "b").withIndex()) {
+            upgrade(rig, ref)
+            assertTrue(rig.consider())
+            assertTrue(rig.consider())
+            assertEquals(i + 2, rig.analysisOfA)
+            assertEquals(0, rig.loads)
+        }
+
+        val missing = Rig()
+        missing.deckA.currentTime = missing.durMs / 1000 - 1
+        assertFalse(missing.consider())
+        missing.deckA.currentTime = 60.0
+        assertFalse(missing.consider())
+        upgrade(missing, "b")
+        assertTrue(missing.consider())
+        assertEquals(2, missing.analysisOfA)
+    }
+
     @Test
     fun upgradedMapsCannotReschedulePreroll() {
         val rig = Rig(RigSetup(type = BlendType.AUTO))
         rig.toPreroll()
         val original = need(rig.ctl.current).plan
         val planned = rig.analysisOfA
-        for (ref in listOf("a", "b")) {
-            val old = BlendFixtures.track(ref)
-            rig.replaceAnalysis(old.copy(version = 2, bars = old.bars.copy(kicks = old.bars.low.map { 0x1111 })))
-        }
+        for (ref in listOf("a", "b")) upgrade(rig, ref)
         rig.consider()
         assertSame(original, need(rig.ctl.current).plan)
         assertEquals(BlendPhase.PREROLLING, rig.ctl.phase)

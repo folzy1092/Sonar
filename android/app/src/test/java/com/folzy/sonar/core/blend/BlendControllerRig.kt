@@ -214,6 +214,8 @@ class Rig(private val setup: RigSetup = RigSetup()) : BlendHost {
         analyses[map.ref] = map
     }
 
+    override fun analysisVersion(ref: String) = analyses[ref]?.version
+
     override fun analysis(ref: String): BlendAnalysis? {
         if (ref == "a") analysisOfA += 1
         return analyses[ref]
