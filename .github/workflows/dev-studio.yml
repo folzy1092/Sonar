@@ -68,6 +68,7 @@ jobs:
           SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/relocation.py ../evidence/relocation
           SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/playlist_versions.py ../evidence/playlist_versions
           SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/palette_commands.py ../evidence/palette_commands
+          SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/eq_response.py ../evidence/eq_response
           SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/listening_history.py ../evidence/listening_history
           SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/lyric_reading.py ../evidence/lyric_reading
           SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/clip_reading.py

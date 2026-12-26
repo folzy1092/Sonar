@@ -198,6 +198,7 @@ export const DEFAULTS = {
   'audio.yt_quality': 'high' as 'normal' | 'high',
   /** Нормализация громкости (player/leveler.ts) — выравнивание тихих и громких треков. */
   'audio.normalize': false,
+  'audio.eq_headroom': false,
   /** Пространство 0…16 (0 — выкл), меню скорости (player/space.ts); пишет и читает `tempo.svelte.ts`. */
   'audio.space': 0 as number,
   /** Коррекция наушников AutoEq (player/headphones.ts): модель и фильтры с сервера; только это устройство. */

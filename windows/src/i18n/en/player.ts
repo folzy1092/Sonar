@@ -1,5 +1,13 @@
 // Английский словарь (player): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Суммарная кривая эквалайзера': 'Combined EQ response',
+  'Максимальное усиление': 'Peak boost',
+  'Компенсация усиления': 'Gain compensation',
+  'Включена нормализация громкости': 'Volume normalization is on',
+  'Сравнение при равной громкости': 'Loudness-matched comparison',
+  'Без эквалайзера': 'EQ off',
+  'С эквалайзером': 'EQ on',
+  'Для сравнения нужен звук': 'Play audio to compare',
   'Передать воспроизведение': 'Transfer playback',
   'Проверить входящие': 'Check for transfers',
   'Продолжить здесь': 'Continue here',

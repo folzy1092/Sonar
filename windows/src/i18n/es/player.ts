@@ -1,5 +1,13 @@
 // Испанский словарь (player): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Суммарная кривая эквалайзера': 'Respuesta total del ecualizador',
+  'Максимальное усиление': 'Ganancia máxima',
+  'Компенсация усиления': 'Compensar ganancia',
+  'Включена нормализация громкости': 'Normalización de volumen activada',
+  'Сравнение при равной громкости': 'Comparación al mismo volumen',
+  'Без эквалайзера': 'Sin ecualizador',
+  'С эквалайзером': 'Con ecualizador',
+  'Для сравнения нужен звук': 'Reproduce audio para comparar',
   'Передать воспроизведение': 'Transferir reproducción',
   'Проверить входящие': 'Buscar transferencias',
   'Продолжить здесь': 'Continuar aquí',

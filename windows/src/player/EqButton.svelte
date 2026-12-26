@@ -4,6 +4,8 @@
   // ползунков со значением в дБ сверху и частотой снизу (тянуть мышью, колесо — ±0.5 дБ, двойной клик —
   // 0). Правки звучат сразу (пресет можно только послушать — удержать), «Сохранить» делает кривую общей для всех треков; закрыл без сохранения —
   // вернулась сохранённая. Включён и не ровный — кнопка подсвечена. Открывается и закрывается только кликом.
+  import { settings } from '../lib/settings.svelte'
+  import { player } from './player.svelte'
   import { onMount, tick } from 'svelte'
   import { boundsFor, watchMenuAnchor } from './anchored-menu'
   import Icon from '../components/Icon.svelte'
@@ -16,6 +18,31 @@
   import { settingsPanel } from '../pages/settings-section.svelte'
   import { toast } from '../lib/toast.svelte'
   import { EQ_FREQS, EQ_GROUPS, EQ_MAX_DB, PRESET_GROUPS, eq, freqLabel, type EqGroup } from './eq.svelte'
+
+  let measured = $state(false)
+  let side = $state<'dry' | 'wet' | null>(null)
+  const normalizing = $derived(settings.get('audio.normalize'))
+  const compensate = $derived(settings.get('audio.eq_headroom'))
+  const response = $derived(eq.response)
+  const curve = $derived(response ? Array.from(response.db,(db,i) =>
+    (i * 300 / (response.db.length - 1)).toFixed(1) + ',' + (24 - Math.max(-22,Math.min(22,db))).toFixed(1)).join(' ') : '')
+  $effect(() => {
+    const meter = eq.monitor
+    const revision = response
+    const entry = player.entryIds[player.order[player.pos]] ?? player.current?.ref
+    measured = false
+    side = null
+    if (!open || catalogAway || !eq.enabled || !meter || !revision || !player.playing || entry == null) return
+    const timer = setTimeout(() => meter.read(value => measured = value), 160)
+    return () => { clearTimeout(timer); meter.end() }
+  })
+
+  function compare(value: 'dry' | 'wet') {
+    if (!measured || !eq.monitor) return
+    if (side === value) return
+    side = value
+    eq.monitor.select(value)
+  }
 
   let open = $state(false)
   let root: HTMLDivElement | undefined = $state()
@@ -223,13 +250,22 @@
         <div class="bands">
           {#each EQ_FREQS as f, i (f)}
             {@const g = eq.gains[i]}
-            <div class="band">
+            {@const unavailable = !!response && f >= response.rate / 2}
+            <div class="band" class:unavailable>
               <span class="db" class:zero={Math.abs(g) < 0.05}>{fmt(g)}</span>
               <div
                 class="track"
                 class:drag={drag === i}
+                aria-disabled={unavailable}
                 role="slider"
-                tabindex="-1"
+                tabindex={unavailable ? -1 : 0}
+                onkeydown={e => {
+                  if (unavailable) return
+                  const step = e.shiftKey ? 1 : 0.5
+                  const keys: Record<string, number> = {ArrowUp:g+step,ArrowDown:g-step,ArrowRight:g+step,ArrowLeft:g-step,
+                    Home:-EQ_MAX_DB,End:EQ_MAX_DB,Delete:0}
+                  if (Object.hasOwn(keys,e.key)) { e.preventDefault(); e.stopPropagation(); eq.setBand(i,keys[e.key]) }
+                }}
                 aria-label={t('{f} Гц', { f: freqLabel(f) })}
                 aria-valuenow={g}
                 aria-valuemin={-EQ_MAX_DB}
@@ -252,6 +288,28 @@
           {/each}
         </div>
 
+        {#if eq.enabled && response}
+          <div class="response">
+            <svg viewBox="0 0 300 48" role="img" aria-label={t('Суммарная кривая эквалайзера')}>
+              <path d="M0 24H300" stroke="currentColor" opacity=".22" />
+              <polyline points={curve} stroke="currentColor" stroke-width="1.8" fill="none" />
+            </svg>
+            <small>{t('Максимальное усиление')} +{response.peak.toFixed(1)} dB · {response.rate / 1000} kHz</small>
+            <button class="head" role="switch" aria-checked={compensate} disabled={normalizing}
+              onclick={() => settings.set('audio.eq_headroom', !compensate)}>
+              <span class="ht">{t('Компенсация усиления')}
+                {#if normalizing}<small>{t('Включена нормализация громкости')}</small>{/if}
+              </span>
+              <i class="switch" class:on={compensate && !normalizing} aria-hidden="true"></i>
+            </button>
+            <div class="tabs compare" role="group" aria-label={t('Сравнение при равной громкости')}>
+              <button disabled={!measured} class:on={side==='dry'} aria-pressed={side==='dry'} onclick={() => compare('dry')}>{t('Без эквалайзера')}</button>
+              <button disabled={!measured} class:on={side==='wet'} aria-pressed={side==='wet'} onclick={() => compare('wet')}>{t('С эквалайзером')}</button>
+            </div>
+            <small>{measured ? t('Сравнение при равной громкости') : t('Для сравнения нужен звук')}</small>
+          </div>
+        {/if}
+
         <button class="save" class:on={justSaved && !eq.dirty} disabled={!eq.dirty && !justSaved} onclick={save}>
           {#key justSaved && !eq.dirty}
             <span class="lbl">{#if justSaved && !eq.dirty}<Icon name="check" size={15} /> {t('Сохранено')}{:else}{eq.trackMode ? t('Сохранить для этого трека') : t('Сохранить для всех треков')}{/if}</span>
@@ -263,6 +321,14 @@
 </div>
 
 <style>
+  .band.unavailable { opacity:.45; pointer-events:none }
+  .response { display:grid; gap:6px; margin:10px 0; font-size:var(--fs-meta) }
+  .response svg { width:100%; max-height:48px }
+  .response small { font-size:calc(12px * var(--fs, 1)); color:var(--text-2) }
+  .response .compare { margin-top:0 }
+  .response .compare button { white-space:normal; height:auto; min-height:32px; padding:4px }
+  .response .compare button.on { background:var(--text); color:var(--on-text); border-radius:9px }
+  .response button:disabled { opacity:.6 }
   .eq {
     position: relative;
   }
@@ -376,7 +442,7 @@
     background: var(--text);
   }
   .tabs button {
-    flex: 1 1 0;
+    flex: 1 1 auto;
     min-width: 0;
     min-height: 34px;
     padding: 4px 5px;

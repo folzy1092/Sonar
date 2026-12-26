@@ -1,5 +1,13 @@
 // Польский словарь (player): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Суммарная кривая эквалайзера': 'Łączna charakterystyka korektora',
+  'Максимальное усиление': 'Maksymalne wzmocnienie',
+  'Компенсация усиления': 'Kompensacja wzmocnienia',
+  'Включена нормализация громкости': 'Normalizacja głośności jest włączona',
+  'Сравнение при равной громкости': 'Porównanie przy tej samej głośności',
+  'Без эквалайзера': 'Bez korektora',
+  'С эквалайзером': 'Z korektorem',
+  'Для сравнения нужен звук': 'Odtwórz dźwięk, aby porównać',
   'Передать воспроизведение': 'Przenieś odtwarzanie',
   'Проверить входящие': 'Sprawdź przychodzące',
   'Продолжить здесь': 'Kontynuuj tutaj',

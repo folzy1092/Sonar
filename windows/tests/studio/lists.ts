@@ -11,4 +11,5 @@ import { playlistMenu } from '../../src/lib/playlist-menu.svelte'
 import { offline } from '../../src/lib/offline.svelte'
 import { smartLists } from '../../src/lib/smart-lists.svelte'
 import { blankRules } from '../../src/lib/smart'
-Object.assign(window, { listFixture: { hotkeys, settingsPanel, api, library, router, invalidateImportScope, playlistMenu, offline, smartLists, blankRules } })
+import { eq } from '../../src/player/eq.svelte'
+Object.assign(window, { listFixture: { eq, hotkeys, settingsPanel, api, library, router, invalidateImportScope, playlistMenu, offline, smartLists, blankRules } })

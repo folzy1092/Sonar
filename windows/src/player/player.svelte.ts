@@ -516,7 +516,11 @@ class Player {
     $effect.root(() => {
       $effect(() => {
         const on = settings.get('audio.normalize')
-        untrack(() => this.leveler?.setEnabled(on))
+        const compensate = settings.get('audio.eq_headroom')
+        untrack(() => {
+          this.leveler?.setEnabled(on)
+          eq.updateHeadroom(compensate, on)
+        })
       })
       // другой аккаунт или выход: очередь прошлого не остаётся следующему
       $effect(() => {

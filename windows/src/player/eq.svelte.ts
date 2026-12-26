@@ -2,6 +2,7 @@
 // (свои — «+»). Правки звучат сразу, но пишутся только кнопкой «Сохранить» — одна кривая на все
 // треки; закрыл без сохранения — вернулась сохранённая (решение владельца 2026-11-16). Звук идёт через
 // цепочку BiquadFilter в Web Audio: источник → полосы → анализатор волны → выход.
+import { EqMonitor, attenuation, measureResponse } from './eq-monitor'
 import { untrack } from 'svelte'
 import { api } from '../lib/api'
 import { settings } from '../lib/settings.svelte'
@@ -98,6 +99,23 @@ class Equalizer {
   onTrackSave: (() => void) | null = null
 
   private filters: BiquadFilterNode[] = []
+  monitor = $state.raw<EqMonitor>()
+  response = $state.raw<ReturnType<typeof measureResponse>>()
+  private compensate = false
+  private normalized = false
+  updateHeadroom(compensate: boolean, normalized: boolean) {
+    this.compensate = compensate
+    this.normalized = normalized
+    this.apply()
+  }
+  private band(ctx: BaseAudioContext, f: number, i: number) {
+    const b = ctx.createBiquadFilter()
+    b.type = i === 0 ? 'lowshelf' : i === EQ_FREQS.length - 1 ? 'highshelf' : 'peaking'
+    b.frequency.value = f
+    b.Q.value = 1.1
+    b.gain.value = this.enabled ? this.gains[i] : 0
+    return b
+  }
   private profileWatchStarted = false
   private readonly profileKeys = new Set<string>()
 
@@ -127,24 +145,26 @@ class Equalizer {
 
   /** Цепочка фильтров между `input` и `output` (вызывает плеер). */
   connect(ctx: AudioContext, input: AudioNode, output: AudioNode) {
-    this.filters = EQ_FREQS.map((f, i) => {
-      const b = ctx.createBiquadFilter()
-      b.type = i === 0 ? 'lowshelf' : i === EQ_FREQS.length - 1 ? 'highshelf' : 'peaking'
-      b.frequency.value = f
-      b.Q.value = 1.1
-      b.gain.value = this.enabled ? this.gains[i] : 0
-      return b
-    })
+    this.monitor?.end()
+    this.filters = EQ_FREQS.map((f,i) => f < ctx.sampleRate / 2 ? this.band(ctx,f,i) : null)
+      .filter((b): b is BiquadFilterNode => !!b)
     let node: AudioNode = input
-    for (const b of this.filters) {
-      node.connect(b)
-      node = b
-    }
-    node.connect(output)
+    for (const b of this.filters) node = node.connect(b)
+    this.monitor = new EqMonitor(ctx, input, node, output)
+    this.apply()
   }
 
   private apply() {
-    this.filters.forEach((b, i) => b.gain.setTargetAtTime(this.enabled ? this.gains[i] : 0, b.context.currentTime, 0.03))
+    const ctx = this.filters[0]?.context
+    if (!ctx) return
+    // Суммируем целевую АЧХ на частоте устройства. У рабочих узлов сейчас
+    // ещё идёт сглаживание, чтение их gain здесь дало бы предыдущий пресет.
+    const reference = this.filters.map((b,i) => {
+      b.gain.setTargetAtTime(this.enabled ? this.gains[i] : 0, ctx.currentTime, 0.03)
+      return this.band(ctx,EQ_FREQS[i],i)
+    })
+    this.response = measureResponse(reference,ctx.sampleRate)
+    this.monitor?.end(attenuation(this.response.peak,this.enabled && this.compensate,this.normalized))
   }
 
   setEnabled(on: boolean) {

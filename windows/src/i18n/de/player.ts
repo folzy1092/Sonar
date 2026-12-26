@@ -1,5 +1,13 @@
 // Немецкий словарь (player): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Суммарная кривая эквалайзера': 'Gesamter Frequenzgang',
+  'Максимальное усиление': 'Maximale Anhebung',
+  'Компенсация усиления': 'Pegel ausgleichen',
+  'Включена нормализация громкости': 'Lautstärke wird normalisiert',
+  'Сравнение при равной громкости': 'Vergleich bei gleicher Lautstärke',
+  'Без эквалайзера': 'Ohne EQ',
+  'С эквалайзером': 'Mit EQ',
+  'Для сравнения нужен звук': 'Zum Vergleich Ton abspielen',
   'Передать воспроизведение': 'Wiedergabe übertragen',
   'Проверить входящие': 'Anfragen prüfen',
   'Продолжить здесь': 'Hier fortsetzen',
