@@ -1523,7 +1523,8 @@ class PlaybackService : MediaLibraryService() {
         override val context: String? get() = this@PlaybackService.context
 
         // итоги играют чужой трек, комната ведёт очередь сама: в снимок идёт то, что было до них (прежний файл остаётся)
-        override val snapshotAllowed: Boolean get() = shared == null && !recap.isActive && !inRoom
+        override val snapshotAllowed: Boolean
+            get() = playbackOwner == PlaybackCommands.accountGeneration && shared == null && !recap.isActive && !inRoom
         override val wantsToPlay: Boolean get() = isWantingToPlay()
         override val isIdleAndEmpty: Boolean get() = order.isEmpty() && !loading
 

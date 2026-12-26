@@ -19,6 +19,7 @@ class ServiceSnapshotTest {
     private class FakeHost : SnapshotHost {
         override var tracks: List<Track> = emptyList()
         override var order: List<Int> = emptyList()
+        override var origins = QueueOrigins()
         override var pos = 0
         override var shuffle = false
         override var ownRepeat = RepeatMode.Off
@@ -34,6 +35,7 @@ class ServiceSnapshotTest {
         override fun applyRestored(queue: RestoredQueue) {
             tracks = queue.tracks
             order = queue.order
+            origins = queue.origins
             pos = queue.pos
             events += "restored"
         }
@@ -173,6 +175,48 @@ class ServiceSnapshotTest {
 
         assertEquals(false, store.hasSnapshot("local"))
         assertEquals(true, store.hasSnapshot("u1"))
+    }
+
+    @Test
+    fun adoptingWhileIoIsBusyUsesTheDestinationSequenceEvenAfterClockRollback() {
+        val future = 9_000_000_000_000L
+        val first = Track(ref = "sc:old", title = "Старый", artist = "A")
+        val prior = PlaybackSnapshot.build("u1", future, 1, listOf(first), listOf(0), 0, 0, false, RepeatMode.Off, null)!!
+        assertTrue(store.save("u1", future, PlaybackSnapshot.encode(prior)))
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val callingThread = Thread.currentThread()
+        val service = service(account = {
+            if (Thread.currentThread() !== callingThread && entered.count > 0L) {
+                entered.countDown()
+                release.await(5, TimeUnit.SECONDS)
+                "local"
+            } else "u1"
+        })
+        val x = Track(ref = "sc:x", title = "X", artist = "B")
+        val origins = QueueOrigins(manual = setOf(1), automatic = setOf(0))
+        service.restoreAtStart()
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            host.tracks = listOf(x, x)
+            host.order = listOf(1, 0)
+            host.pos = 1
+            host.origins = origins
+            service.flush() // ещё одна задача записи перед сменой поколения
+            service.adoptFrom("local")
+            host.tracks = emptyList()
+            host.order = emptyList()
+            host.origins = QueueOrigins()
+        } finally {
+            release.countDown()
+        }
+        restore(service)
+        assertTrue(requireNotNull(store.currentSeq("u1")) > future)
+        assertEquals(listOf("sc:x", "sc:x"), host.tracks.map { it.ref })
+        assertEquals(listOf(1, 0), host.order)
+        assertEquals(1, host.pos)
+        assertEquals(origins, host.origins)
+        assertTrue(warnings.isEmpty())
     }
 
     @Test

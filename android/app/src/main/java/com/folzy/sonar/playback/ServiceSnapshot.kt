@@ -61,7 +61,6 @@ internal class ServiceSnapshot(
     private class Pending(
         val generation: Int,
         val account: String,
-        val seq: Long,
         val savedAt: Long,
         val tracks: List<Track>,
         val order: List<Int>,
@@ -99,7 +98,7 @@ internal class ServiceSnapshot(
         if (!pacer.due(key, playing, at, force)) return
         submit(
             Pending(
-                generation, account(), pacer.nextSeq(at), at, tracks, order, host.pos, host.snapshotPositionMs(),
+                generation, account(), at, tracks, order, host.pos, host.snapshotPositionMs(),
                 host.shuffle, host.ownRepeat, host.context, host.origins,
             ),
         )
@@ -107,15 +106,19 @@ internal class ServiceSnapshot(
 
     private fun submit(job: Pending) {
         latest.set(job)
+        val owner = job.generation
         onIo {
-            val pending = latest.getAndSet(null) ?: return@onIo
-            if (pending.generation != generation) return@onIo
+            // Старый вызов не должен забрать заявку нового аккаунта до чтения его текущего номера.
+            val pending = latest.get() ?: return@onIo
+            if (owner != generation || owner != pending.generation || !latest.compareAndSet(pending, null)) return@onIo
+            val seq = pacer.nextSeq(pending.savedAt)
             val snapshot = PlaybackSnapshot.build(
-                pending.account, pending.seq, pending.savedAt, pending.tracks, pending.order, pending.pos,
+                pending.account, seq, pending.savedAt, pending.tracks, pending.order, pending.pos,
                 pending.positionMs, pending.shuffle, pending.repeat, pending.context, origins = pending.origins,
             ) ?: return@onIo
             val body = PlaybackSnapshot.encode(snapshot)
-            if (!store.save(pending.account, pending.seq, body)) {
+            if (owner != generation) return@onIo
+            if (!store.save(pending.account, seq, body)) {
                 // номер запоздал (часы откатились или записал другой запуск): следующий — больше лежащего
                 store.currentSeq(pending.account)?.let(pacer::seed)
             }
@@ -223,10 +226,15 @@ internal class ServiceSnapshot(
      */
     fun adoptFrom(previous: String) {
         val id = safeAccount() ?: return
+        if (id == previous) return
+        generation += 1
+        latest.set(null)
+        pacer.forget()
         onIo {
             store.clear(previous)
             store.currentSeq(id)?.let(pacer::seed)
         }
+        // Захватываем состояние на главном потоке. Номер выдаст поток записи после seed.
         flush()
     }
 
