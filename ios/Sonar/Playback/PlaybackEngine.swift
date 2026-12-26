@@ -569,6 +569,7 @@ final class PlaybackEngine {
         if ports.contains(.bluetoothA2DP) { return "a2dp" }
         else if ports.contains(.bluetoothHFP) { return "hfp" }
         else if ports.contains(.bluetoothLE) { return "bt_le" }
+        else if ports.contains(.airPlay) { return "airplay" }
         else if ports.contains(.builtInSpeaker) { return "speaker" }
         else if ports.contains(.builtInReceiver) { return "receiver" }
         else if ports.contains(.headphones) { return "headphones" }
@@ -4508,6 +4509,26 @@ final class NowPlaying {
 
 // MARK: - Локальная очередь с одним аппаратным выходом
 
+extension PlaybackEngine {
+    /// Считывается только открытой панелью звука. После смены деки или
+    /// маршрута нужен свежий блок текущего владельца на этом выходе.
+    func processingRoute(_ monitor: inout PlaybackRoute.Monitor) -> PlaybackRoute {
+        let block: UInt64
+        if let rendered {
+            block = rendered.voice.dsp.latestPCMBlock
+        } else if let item = currentItem, item === player.currentItem, item.audioMix != nil,
+                  let deck = blendDecks[ObjectIdentifier(item)], deck.item === item {
+            block = deck.dsp.latestPCMBlock
+        } else {
+            block = 0
+        }
+        return monitor.sample(route: SingleOutputRoute(), revision: renderRevision, generation: loadToken,
+                              hls: isHLS && currentItem != nil, playing: playbackPresentation.canAdvance,
+                              external: rendered == nil && player.isExternalPlaybackActive,
+                              block: BlendClock.seconds(ticks: block), now: BlendClock.now())
+    }
+}
+
 private extension PlaybackEngine {
     static func renderFile(_ ref: String) -> RenderStream.File? {
         if DownloadStore.shared.localURL(ref) != nil { return DownloadStore.shared.singleOutputAuthorization(ref: ref) }
@@ -4963,7 +4984,7 @@ private extension PlaybackEngine {
 
     func currentRouteIsPrivate() -> Bool {
         AVAudioSession.sharedInstance().currentRoute.outputs.contains {
-            [.headphones, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE].contains($0.portType)
+            [.headphones, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE, .airPlay].contains($0.portType)
         }
     }
 

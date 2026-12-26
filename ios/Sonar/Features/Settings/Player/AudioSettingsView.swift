@@ -141,10 +141,7 @@ struct AudioSettingsView: View {
     }
 
     private var transitionsFooter: String {
-        "Эквалайзер и выравнивание на лету слышны на файлах: Яндекс, SoundCloud через Яндекс, скачанные треки. Потоки HLS "
-            + "SoundCloud iPhone проигрывает мимо обработки звука, там тембр как есть. Громкость R128 Яндекса работает везде. "
-            + "Кроссфейд: две деки, как на ПК, треки накладываются; выключен: бесшовно, без тишины между треками. "
-            + t("Сведение слушает доли и тональность треков; у потоков HLS в переходе работает только громкость, фильтры и эхо только у файлов.")
+        t("Сведение слушает доли и тональность треков; у потоков HLS в переходе работает только громкость, фильтры и эхо только у файлов.")
     }
 
     private var transitionPicker: some View {
@@ -201,6 +198,45 @@ struct AudioSettingsView: View {
 
     private func pickQuality(_ raw: String) {
         AudioQuality.from(raw).save(settings)
+    }
+}
+
+/// Проверку включаем только при открытой панели на активном экране.
+struct PlaybackRouteHint: View {
+    @Environment(PlaybackEngine.self) private var engine
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var route: PlaybackRoute?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let route { HintCard(icon: .info, text: text(route)) }
+        }
+        .task(id: scenePhase) {
+            route = nil
+            guard scenePhase == .active else { return }
+            var monitor = PlaybackRoute.Monitor()
+            while !Task.isCancelled {
+                let next = engine.processingRoute(&monitor)
+                if next != route { route = next }
+                do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            }
+        }
+    }
+
+    private func text(_ route: PlaybackRoute) -> String {
+        let name = switch route.family {
+        case .wired: t("Проводные наушники")
+        case .bluetooth: "Bluetooth"
+        case .airPlay: "AirPlay"
+        case .speaker: t("Динамик")
+        case .other: t("Другой выход")
+        }
+        let status = switch route.processing {
+        case .confirmed: t("Обработка звука подтверждена")
+        case .unknown: t("Обработка звука не подтверждена")
+        case .hls: t("Этот поток HLS идёт мимо эквалайзера")
+        }
+        return name + " · " + status
     }
 }
 
@@ -282,10 +318,7 @@ struct EqualizerSheet: View {
                 HintCard(icon: .sliders, text: t("У этого трека свой звук: кривая сохранится только для него"))
             }
 
-            if engine.isHLS, engine.current != nil {
-                HintCard(icon: .info, text: "Сейчас играет поток HLS SoundCloud. iPhone проигрывает его мимо эквалайзера. "
-                    + "Треки Яндекса, SoundCloud через Яндекс и скачанные звучат с ним.")
-            }
+            if engine.current != nil { PlaybackRouteHint() }
 
             bands
         }

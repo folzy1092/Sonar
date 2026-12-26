@@ -65,6 +65,7 @@ struct BlendSheet: View {
         if engine.blendOn { logButton }
         // HLS играет мимо `AudioTap`: из перехода слышна только громкость (BLEND §13). Склеенный файл
         // SoundCloud играет как файл (`isHLS` = false) — тогда подсказки нет
+        if engine.blendOn, engine.current != nil, !engine.isHLS { PlaybackRouteHint() }
         if engine.blendOn, engine.isHLS {
             HintCard(icon: .info, text: t("Этот трек идёт потоком HLS: в переходе слышна только громкость, без фильтров и эха"))
                 .transition(.opacity)

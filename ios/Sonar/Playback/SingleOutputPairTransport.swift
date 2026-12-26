@@ -12,37 +12,6 @@ enum SingleOutputPairPauseReason: String, Sendable {
     case routeChanged, configurationChanged, interruption, mediaLost, mediaReset, startFailed
 }
 
-/// Actual route identity is compared in memory only. Do not write device IDs, names or this type to logs.
-private struct SingleOutputRoutePort: Equatable, Sendable {
-    let type, uid: String
-    init(_ port: AVAudioSessionPortDescription) {
-        type = port.portType.rawValue; uid = port.uid
-    }
-
-    static func outputs(_ route: AVAudioSessionRouteDescription) -> [Self] {
-        route.outputs.map(Self.init).sorted { ($0.type, $0.uid) < ($1.type, $1.uid) }
-    }
-}
-
-private struct SingleOutputRoute: Equatable {
-    let ports: [SingleOutputRoutePort]
-    let channels: Int
-    let sampleRate: Double
-    let category, mode: String
-
-    init(_ session: AVAudioSession = .sharedInstance()) {
-        ports = SingleOutputRoutePort.outputs(session.currentRoute)
-        channels = Int(session.outputNumberOfChannels)
-        sampleRate = session.sampleRate
-        category = session.category.rawValue
-        mode = session.mode.rawValue
-    }
-
-    var isValid: Bool {
-        !ports.isEmpty && channels > 0 && sampleRate.isFinite && sampleRate > 0
-    }
-}
-
 private struct SingleOutputGraphFormat: Equatable {
     let hardwareChannels, mixerChannels: AVAudioChannelCount
     let hardwareRate, mixerRate: Double
