@@ -1045,9 +1045,11 @@ class PlaybackService : MediaLibraryService() {
         shared?.let { finishShared(it.result, false); return }
         loadGen += 1
         resolveJob?.cancel()
+        restoredPositionMs = snapshotPositionMs()
         loading = false
         pendingLoad.clear()
         exo.stop()
+        exo.clearMediaItems()
         loadLock.release()
         publish()
     }
@@ -1232,7 +1234,14 @@ class PlaybackService : MediaLibraryService() {
             startTicker()
         }
 
+        override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+            // При временной потере фокуса Media3 сохраняет playWhenReady. Второй дек фокус сам не запрашивает.
+            if (loading || playbackSuppressionReason != exo.playbackSuppressionReason) return
+            decks.onTransportChanged(exo.playWhenReady, playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE)
+        }
+
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (playWhenReady != exo.playWhenReady) return
             if (playWhenReady && !SonarApp.buildPlaybackAllowed()) { pauseForBuildAccess(); return }
             if (playWhenReady && inRoom && !SonarApp.rooms.canPlay(context, currentTrack?.ref)) {
                 pauseForRoom()
@@ -1240,7 +1249,7 @@ class PlaybackService : MediaLibraryService() {
             }
             if (loading) return
             room.onPlayWanted(playWhenReady, inRoom)
-            if (playWhenReady) decks.onResume() else decks.onPause()
+            decks.onTransportChanged(playWhenReady, exo.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE)
         }
 
         override fun onPositionDiscontinuity(
@@ -1560,7 +1569,12 @@ class PlaybackService : MediaLibraryService() {
 
         override fun previous() = userCommand(RoomCommand.Previous, RoomControl.MediaSession)
 
-        override fun roomCommand(command: RoomCommand) = userCommand(command, RoomControl.MediaSession)
+        override val sessionPositionMs: Long get() = snapshotPositionMs()
+
+        override fun sessionCommand(command: RoomCommand) {
+            if (autoHold && !loading && !inRoom) return // Авто ещё подбирает Волну, трек пока не выбран.
+            userCommand(command, RoomControl.MediaSession)
+        }
 
         override fun setWantPlay(play: Boolean) {
             pendingLoad.wantsPlay = play

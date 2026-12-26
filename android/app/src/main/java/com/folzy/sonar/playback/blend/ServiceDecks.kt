@@ -500,6 +500,10 @@ internal class ServiceDecks(
         publish()
     }
 
+    fun onTransportChanged(playWhenReady: Boolean, suppressed: Boolean) {
+        if (playWhenReady && !suppressed) onResume() else onPause()
+    }
+
     fun onResume() {
         blend.resume()
     }

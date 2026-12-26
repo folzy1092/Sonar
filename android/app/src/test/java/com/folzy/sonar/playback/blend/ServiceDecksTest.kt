@@ -787,6 +787,18 @@ class ServiceDecksCancelTest {
     }
 
     @Test
+    fun transientFocusLossWhilePlayIsRequestedSilencesOutgoing() {
+        val r = midFade()
+        val outgoing = r.standby
+        assertTrue(outgoing.isPlaying)
+        r.decks.onTransportChanged(playWhenReady = true, suppressed = true)
+        assertNull(outgoing.ref)
+        assertEquals(1f, r.main.volume)
+        r.decks.onTransportChanged(playWhenReady = false, suppressed = false)
+        assertNull(outgoing.ref)
+    }
+
+    @Test
     fun pauseDuringFadeSilencesOutgoing() {
         val r = midFade()
         val outgoing = r.standby

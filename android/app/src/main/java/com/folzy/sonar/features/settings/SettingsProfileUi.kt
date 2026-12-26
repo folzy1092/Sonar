@@ -112,9 +112,11 @@ internal fun SettingsProfileSection() {
         writeTicket = null
         if (uri != null && raw != null && SettingsProfileInbox.current(ticket)) scope.launch {
             val ok = withContext(Dispatchers.IO) {
-                try { SettingsProfileInbox.current(ticket) && uri.scheme == "content" && context.contentResolver.openOutputStream(uri, "wt")?.use {
-                    it.write(SettingsFileV2.fileBytes(raw)); true
-                } == true } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+                try {
+                    uri.scheme == "content" && SettingsProfileInbox.export(ticket, raw) {
+                        context.contentResolver.openOutputStream(uri, "wt")
+                    }
+                } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
             }
             if (!ok && SettingsProfileInbox.current(ticket)) context.notice(SAVE_ERROR)
         }

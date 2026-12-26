@@ -78,4 +78,19 @@ class ReviewedUpdateSourceTest {
         assertNull(x.checker.reviewedCapability())
         assertEquals(listOf("updates/capabilities"), x.calls)
     }
+
+    @Test fun invalidatedCapabilityCannotRequestFeedAfterReturningToReviewed() = runBlocking {
+        val x = Rig()
+        x.cap = {
+            x.mode = UpdateChannels.RELEASE
+            x.checker.invalidateSource()
+            x.mode = UpdateChannels.REVIEWED
+            x.checker.invalidateSource()
+            UpdateReply(200, """{"reviewed_beta":true}""")
+        }
+        assertFailsWith<ApkDownloadException> { x.checker.freshRelease(30) }
+        assertNull(x.checker.notice.value)
+        assertEquals(listOf("updates/capabilities"), x.calls)
+        assertNull(x.checker.status.value)
+    }
 }

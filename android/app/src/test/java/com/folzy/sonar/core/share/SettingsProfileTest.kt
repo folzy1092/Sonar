@@ -68,6 +68,20 @@ class SettingsProfileTest {
         assertTrue(SettingsProfileInbox.take(SettingsProfileInbox.preview.value!!) { writes++ })
         assertEquals(1, writes)
     }
+    @Test fun accountChangeDuringDocumentOpenCancelsExport() {
+        val raw = SettingsFileV2.encode(SettingsFileV2.defaults)
+        val output = java.io.ByteArrayOutputStream()
+        val old = SettingsProfileInbox.begin()
+        assertFalse(SettingsProfileInbox.export(old, raw) {
+            SettingsProfileInbox.invalidate()
+            output
+        })
+        assertEquals(0, output.size())
+        assertFalse(SettingsProfileInbox.export(old, raw) { error("Устаревший запрос не открывает документ") })
+        assertTrue(SettingsProfileInbox.export(SettingsProfileInbox.begin(), raw) { output })
+        assertArrayEquals(SettingsFileV2.fileBytes(raw), output.toByteArray())
+    }
+
     @Test fun fullFileReviewApplyRestartAndManualEdit() {
         val disk = mutableMapOf<String, String>()
         fun open() = ProfileLayer(disk::get) { key, raw -> if (raw == null) disk.remove(key) else disk[key] = raw }

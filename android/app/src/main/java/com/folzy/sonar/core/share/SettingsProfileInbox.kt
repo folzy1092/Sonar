@@ -1,5 +1,6 @@
 package com.folzy.sonar.core.share
 
+import java.io.OutputStream
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,6 +21,15 @@ internal object SettingsProfileInbox {
     @Synchronized fun invalidate() { ticket = null; flow.value = null }
 
     @Synchronized fun current(t: String?) = t != null && t == ticket
+
+    fun export(t: String?, raw: String, open: () -> OutputStream?): Boolean =
+        current(t) && open()?.use {
+            // Выбор документа может завершиться уже после смены аккаунта.
+            val bytes = SettingsFileV2.fileBytes(raw)
+            if (!current(t)) return false
+            it.write(bytes)
+            true
+        } == true
 
     @Synchronized fun offer(t: String?, values: Map<String, String>?): Boolean {
         if (!current(t)) return false

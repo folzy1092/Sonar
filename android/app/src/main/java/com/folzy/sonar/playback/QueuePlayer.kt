@@ -13,7 +13,8 @@ import com.folzy.sonar.core.rooms.RoomCommand
 internal interface QueueHost {
     val inRoom: Boolean
     val canSeek: Boolean
-    fun roomCommand(command: RoomCommand)
+    val sessionPositionMs: Long
+    fun sessionCommand(command: RoomCommand)
 
     /** Есть куда «вперёд» по нашей очереди. */
     val hasNext: Boolean
@@ -81,38 +82,41 @@ internal class QueuePlayer(player: ExoPlayer, private val host: QueueHost) : For
     override fun setPlayWhenReady(playWhenReady: Boolean) {
         if (playWhenReady && !com.folzy.sonar.SonarApp.buildPlaybackAllowed()) return
         when {
-            host.inRoom -> host.roomCommand(RoomCommand.SetPlaying(playWhenReady))
+            host.inRoom -> host.sessionCommand(RoomCommand.SetPlaying(playWhenReady))
             host.isLoading -> host.setWantPlay(playWhenReady)
             host.isStopped && playWhenReady -> host.reloadCurrent()
             else -> super.setPlayWhenReady(playWhenReady)
         }
     }
 
+    // Сессия ещё показывает прошлый элемент. Перематываем открываемый трек или позицию из снимка.
+    private val serviceSeek: Boolean get() = host.inRoom || host.isLoading || host.isStopped
+
     override fun seekTo(positionMs: Long) {
-        if (host.inRoom) host.roomCommand(RoomCommand.Seek(positionMs.coerceAtLeast(0)))
+        if (serviceSeek) host.sessionCommand(RoomCommand.Seek(positionMs.coerceAtLeast(0)))
         else super.seekTo(positionMs)
     }
 
     override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
-        if (host.inRoom) {
+        if (serviceSeek) {
             if (mediaItemIndex == currentMediaItemIndex) seekTo(positionMs)
         } else super.seekTo(mediaItemIndex, positionMs)
     }
 
     override fun seekForward() {
-        if (host.inRoom) seekTo(currentPosition + seekForwardIncrement) else super.seekForward()
+        if (serviceSeek) seekTo(host.sessionPositionMs + seekForwardIncrement) else super.seekForward()
     }
 
     override fun seekBack() {
-        if (host.inRoom) seekTo(currentPosition - seekBackIncrement) else super.seekBack()
+        if (serviceSeek) seekTo(host.sessionPositionMs - seekBackIncrement) else super.seekBack()
     }
 
     override fun seekToDefaultPosition() {
-        if (host.inRoom) seekTo(0) else super.seekToDefaultPosition()
+        if (serviceSeek) seekTo(0) else super.seekToDefaultPosition()
     }
 
     override fun seekToDefaultPosition(mediaItemIndex: Int) {
-        if (host.inRoom) seekTo(mediaItemIndex, 0) else super.seekToDefaultPosition(mediaItemIndex)
+        if (serviceSeek) seekTo(mediaItemIndex, 0) else super.seekToDefaultPosition(mediaItemIndex)
     }
 
     override fun setPlaybackSpeed(speed: Float) {

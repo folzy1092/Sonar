@@ -400,4 +400,53 @@ class UpdateCheckerTest {
         assertEquals("Офлайн-режим: проверка выключена", offline.archive.value.problem)
         assertTrue(src.calls.isEmpty())
     }
+
+    @Test
+    fun `source invalidation discards a response even when channel switches back`() = runTest {
+        val settings = FakeSettings()
+        lateinit var checker: UpdateChecker
+        var count = 0
+        checker = checker(FakeSource { path, _ ->
+            if (path.endsWith("history")) emptyHistory
+            else if (++count == 1) {
+                settings.channel = "beta"
+                checker.invalidateSource()
+                settings.channel = "stable"
+                checker.invalidateSource()
+                feed(30)
+            } else feed(31)
+        }, settings)
+        checker.check(silent = true)
+        assertEquals(31, checker.available?.build)
+        assertEquals(31, checker.popup.value?.build)
+    }
+
+    @Test
+    fun `fresh release is discarded when the source was reset during fetch`() = runTest {
+        lateinit var checker: UpdateChecker
+        checker = checker(FakeSource { _, _ ->
+            checker.invalidateSource()
+            feed(30)
+        })
+        assertFailsWith<ApkDownloadException> { checker.freshRelease(30) }
+        assertNull(checker.status.value)
+    }
+
+    @Test
+    fun `beta rights from previous source do not publish notice or request release feed`() = runTest {
+        val settings = FakeSettings(channel = "beta")
+        val source = source()
+        lateinit var checker: UpdateChecker
+        checker = UpdateChecker(source, settings, FakeMemory(), 10,
+            allowedChannels = { listOf("release", "beta") }, isOffline = { false },
+            betaRights = {
+                settings.channel = UpdateChannels.RELEASE
+                checker.invalidateSource()
+                BetaRights.Known(listOf("release"))
+            })
+        assertFailsWith<ApkDownloadException> { checker.freshRelease(30) }
+        assertNull(checker.notice.value)
+        assertTrue(source.calls.isEmpty())
+        assertNull(checker.status.value)
+    }
 }
