@@ -1,0 +1,8 @@
+["sonarprefs",3,"windows",[
+  ["audio.eq",[-3,1,2,0,-2,1,0,2,1,0,2,-1]],
+  ["audio.eq_enabled",true],
+  ["audio.eq_presets",[["Ночь [L] (2)",[0,1,2,3,4,5,4,3,2,1,0,-1]]]],
+  ["appearance.animations",false],
+  ["x.future.mode","quiet"],
+  ["windows.visualizer",true]
+]]
