@@ -73,6 +73,17 @@ def until(page, condition):
     raise AssertionError(condition)
 
 
+def open_home(page, lang):
+    # Без JavaScript DOM уже готов, когда таблицы стилей ещё читаются.
+    # Измеряем после загрузки, проверяем обе части и сохраняем исходный предел.
+    page.goto(HOST+('/' if lang=='ru' else '/'+lang+'/'), wait_until='load')
+    page.evaluate('document.fonts.ready')
+    assert page.evaluate("""() => {
+      const styles = [...document.querySelectorAll('link[rel="stylesheet"]')]
+      return styles.length > 0 && styles.every(link => link.sheet !== null)
+    }"""), lang
+
+
 def shot(page, width, name):
     page.set_viewport_size({'width':width,'height':800})
     art = page.locator('.art-sound')
@@ -88,12 +99,13 @@ if __name__ == '__main__':
         page = browser.new_page(java_script_enabled=False,viewport={'width':360,'height':800},reduced_motion='reduce')
         page.route('**/*', serve)
         for lang in LANGS:
-            page.goto(HOST+('/' if lang=='ru' else '/'+lang+'/'),wait_until='domcontentloaded')
+            open_home(page, lang)
             assert page.locator('html').get_attribute('lang')==lang
             assert page.locator('#features h2').first.is_visible()
             assert page.locator('.art-sound').is_visible()
             assert not page.locator('.art-sound button:visible').count()
-            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'),lang
+            width, viewport = page.evaluate('[document.documentElement.scrollWidth, innerWidth]')
+            assert width <= viewport,(lang,width,viewport)
             if before and lang=='ru':
                 for width in (360,1280):
                     shot(page,width,'before')
@@ -116,7 +128,7 @@ if __name__ == '__main__':
                 }
               }""")
             for lang in LANGS:
-                page.goto(HOST+('/' if lang=='ru' else '/'+lang+'/'),wait_until='domcontentloaded')
+                open_home(page, lang)
                 root=page.locator('[data-transition-demo]')
                 play=root.locator('.listen')
                 play.wait_for()

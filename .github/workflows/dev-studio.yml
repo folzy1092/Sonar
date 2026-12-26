@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/dev-studio.yml'
       - 'windows/tests/studio/**'
+      - 'site/tests/transition_smoke.py'
       - 'shared/studio/**'
       - 'android/qa/studio_*'
 permissions:
@@ -51,6 +52,8 @@ jobs:
           node tests/studio/album.mjs ../evidence/screens
           python -u tests/studio/queue_actions.py
           python -u tests/studio/adjust.py ../evidence/transition
+          python -u tests/studio/feedback.py ../evidence/feedback
+          python -u tests/studio/search.py ../evidence/search
           python -u tests/studio/import_page.py ../evidence/import
           python -u tests/studio/layout.py ../evidence/layout
           python -u tests/studio/sync.py ../evidence/sync
