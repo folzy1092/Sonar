@@ -184,7 +184,7 @@
 - [SONAR_IOS_RELATIVE_TIMELINE_SCRUB](SONAR_IOS_RELATIVE_TIMELINE_SCRUB.md) — iOS: относительная перемотка в полном плеере
 - [SONAR_LIBRARY_HOME_IOS_VERSIONS](SONAR_LIBRARY_HOME_IOS_VERSIONS.md) — Sonar · Главная Windows, первые артисты и новизна Sonar Mix
 - [SONAR_MOBILE_MATTE_PLAYER_2026-12-20](SONAR_MOBILE_MATTE_PLAYER_2026-12-20.md) — Sonar: матовый футер и очередь в полном плеере
-- [SONAR_MOBILE_PLAYLIST_SCROLL_2026-12-20](SONAR_MOBILE_PLAYLIST_SCROLL_2026-12-20.md) — Любимые и плейлисты: прокрутка шапки и меню (20 декабря)
+- [SONAR_MOBILE_PLAYLIST_SCROLL_2026-12-20](SONAR_MOBILE_PLAYLIST_SCROLL_2026-12-20.md) — Любимые и плейлисты, прокрутка и меню. Пятая волна · IOS-07 / MPL-04, плавающие кнопки iPhone.
 - [SONAR_PARALLEL_PLAYER_MIX_DEEP](SONAR_PARALLEL_PLAYER_MIX_DEEP.md) — Sonar · Общее задание для параллельной реализации
 - [SONAR_REBORN](SONAR_REBORN.md) — Sonar Reborn · Сообщество, комнаты, поиск и Моя волна
 - [SONAR_PROMOTIONS](SONAR_PROMOTIONS.md) — независимый план и приемка кодов скидки на собственную подписку
