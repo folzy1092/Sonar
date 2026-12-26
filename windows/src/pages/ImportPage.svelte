@@ -4,6 +4,7 @@
   // Строки появляются каскадом и оживают по мере поиска (событие `import:progress`), сверху —
   // «Нашлось N из M»; ненайденные — отдельным списком с «Искать вручную»; внизу — «Создать плейлист».
   // Состояние — lib/import.svelte: из поиска «назад» возвращает к тому же импорту.
+  import './playlist-actions.css'
   import ImportChoice from './ImportChoice.svelte'
   import { offline } from '../lib/offline.svelte'
   import Cover from '../components/Cover.svelte'
@@ -89,9 +90,9 @@
 {#snippet pages(page: ReturnType<typeof importPage>, change: (n: number) => void)}
   {#if page.total > IMPORT_PAGE}
     <div class="sum-top paging">
-      <button class="btn ghost press" disabled={!page.start} onclick={() => { editing = undefined; change(page.start - IMPORT_PAGE) }}>{t('Назад')}</button>
+      <button class="btn playlist-btn ghost press" disabled={!page.start} onclick={() => { editing = undefined; change(page.start - IMPORT_PAGE) }}>{t('Назад')}</button>
       <small aria-live="polite">{t('{first}–{last} из {total}', { first:page.start + 1, last:page.end, total:page.total })}</small>
-      <button class="btn ghost press" disabled={page.end >= page.total} onclick={() => { editing = undefined; change(page.end) }}>{t('Дальше')}</button>
+      <button class="btn playlist-btn ghost press" disabled={page.end >= page.total} onclick={() => { editing = undefined; change(page.end) }}>{t('Дальше')}</button>
     </div>
   {/if}
 {/snippet}
@@ -99,10 +100,10 @@
 {#snippet edit(i: number, inErrors: boolean)}
   {#if editable && job.state.steps[i] && job.state.steps[i]?.status !== 'kept'}
     {#if job.state.manual?.[i]}
-      <button class="btn ghost press" onclick={() => { editing = undefined; job.choose(i, null, job.revision) }}>{t('Вернуть автовыбор')}</button>
+      <button class="btn playlist-btn ghost press" onclick={() => { editing = undefined; job.choose(i, null, job.revision) }}>{t('Вернуть автовыбор')}</button>
     {/if}
     {#if !offline.on}
-      <button class="btn small press" aria-expanded={editing?.index === i && editing.inErrors === inErrors}
+      <button class="btn playlist-btn small press" aria-expanded={editing?.index === i && editing.inErrors === inErrors}
         onclick={() => editing = editing?.index === i && editing.inErrors === inErrors ? undefined : { index:i, inErrors, revision:job.revision }}>{t('Выбрать версию')}</button>
     {/if}
   {/if}
@@ -117,7 +118,7 @@
 
 {#if job.error}
   <EmptyState icon="link" title={t('Не открылось')} text={job.error} />
-  <div class="retry"><button class="btn press" onclick={() => job.state.head && !summary.done ? job.resume() : importJob.start(link, true)}><Icon name="refresh" size={16} /> {t('Повторить')}</button></div>
+  <div class="retry"><button class="btn playlist-btn press" onclick={() => job.state.head && !summary.done ? job.resume() : importJob.start(link, true)}><Icon name="refresh" size={16} /> {t('Повторить')}</button></div>
 {:else if !head}
   <div class="card skel-card" aria-label={t('Читаю список треков…')}>
     <div class="skel cov"></div>
@@ -139,7 +140,7 @@
       <b>{foundText(summary.matched, summary.total + unread)}</b>
       {#if job.running}
         <span class="muted">{t('Ищу пары в подключённых сервисах…')}</span>
-        <button class="btn ghost press" onclick={() => importJob.stop()}>{t('Остановить')}</button>
+        <button class="btn playlist-btn ghost press" onclick={() => importJob.stop()}>{t('Остановить')}</button>
       {:else if summary.missing.length}
         <span class="muted">{summary.missing.length} {tn(summary.missing.length, ['трек не нашёлся', 'трека не нашлись', 'треков не нашлись'])}</span>
       {/if}
@@ -149,7 +150,7 @@
       <p class="hint">{t('Удалось прочитать {read} из {total} ({service}).', { read: summary.total, total: head.total, service: serviceName(head.service) })}</p>
     {/if}
     {#if !job.running && !summary.done}
-      {#if editable && !offline.on}<button class="btn ghost press" onclick={() => { editing = undefined; void job.resume() }}>{t('Продолжить')}</button>{/if}
+      {#if editable && !offline.on}<button class="btn playlist-btn ghost press" onclick={() => { editing = undefined; void job.resume() }}>{t('Продолжить')}</button>{/if}
       <p class="hint">{t('Поиск остановлен. Проверено {checked} из {total}.', { checked: summary.checked, total: summary.total })}</p>
     {/if}
     {#if uniqueCount !== null && uniqueCount < summary.matched}
@@ -160,16 +161,16 @@
       {#if editable && offline.on}<p class="hint">{t('Выйди из офлайна, чтобы продолжить поиск.')}</p>{/if}
       <div class="sum-top paging">
         {#if editable && !offline.on && summary.missing.length}
-          <button class="btn ghost press" onclick={() => { editing = undefined; void job.retryMissing() }}>{t('Повторить для ненайденных')}</button>
+          <button class="btn playlist-btn ghost press" onclick={() => { editing = undefined; void job.retryMissing() }}>{t('Повторить для ненайденных')}</button>
         {/if}
-        <button class="btn ghost press" onclick={exportReport}>{t('Отчёт без личных данных (CSV)')}</button>
+        <button class="btn playlist-btn ghost press" onclick={exportReport}>{t('Отчёт без личных данных (CSV)')}</button>
       </div>
     {/if}
   </section>
 
   <form class="save" onsubmit={(e) => (e.preventDefault(), create())}>
-    <input placeholder={head.title} bind:value={name} spellcheck="false" aria-label={t('Название')} disabled={!!job.saved} />
-    <button type="submit" class="btn primary press" class:done={!!job.saved} disabled={saving || job.running || (!summary.matched && !job.saved)}>
+    <input class="playlist-name" placeholder={head.title} bind:value={name} spellcheck="false" aria-label={t('Название')} disabled={!!job.saved} />
+    <button type="submit" class="btn playlist-btn primary press" class:done={!!job.saved} disabled={saving || job.running || (!summary.matched && !job.saved)}>
       {#key !!job.saved}
         <span class="lbl" in:pop={{ y: 4 }}>
           {#if job.saved}<Icon name="check" size={16} /> {t('Открыть плейлист')}{:else}<Icon name="playlistAdd" size={16} /> {t('Создать плейлист')}{/if}
@@ -192,7 +193,7 @@
               <span class="artist selectable">{m.track.artist}</span>
             </div>
             {@render edit(m.index, true)}
-            <button class="btn ghost press" onclick={() => manual(m.track)}><Icon name="search" size={14} /> {t('Искать вручную')}</button>
+            <button class="btn playlist-btn ghost press" onclick={() => manual(m.track)}><Icon name="search" size={14} /> {t('Искать вручную')}</button>
           </div>
           {@render choices(m.index, true)}
         {/each}
@@ -341,66 +342,6 @@
     margin-top: 18px;
     max-width: 520px;
   }
-  .save input {
-    flex: 1;
-    min-width: 0;
-    height: 38px;
-    padding: 0 12px;
-    border-radius: 12px;
-    background: var(--plate);
-    border: 1px solid var(--card-line);
-    box-shadow: var(--sheen);
-    outline: none;
-    user-select: text;
-    transition: border-color var(--fast) var(--ease);
-  }
-  .save input:focus {
-    border-color: var(--border-strong);
-  }
-  .btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    height: 38px;
-    padding: 0 16px;
-    border-radius: 12px;
-    background: var(--surface-3);
-    font-size: calc(13px * var(--fs, 1));
-    font-weight: 600;
-    white-space: nowrap;
-    transition:
-      background var(--normal) var(--ease),
-      color var(--normal) var(--ease),
-      opacity var(--fast) var(--ease);
-  }
-  .btn:hover:not(:disabled) {
-    background: var(--hover);
-  }
-  .btn.primary {
-    background: var(--text);
-    color: var(--on-text);
-  }
-  .btn.primary.done {
-    background: color-mix(in srgb, var(--online) 22%, var(--surface-2));
-    color: var(--text);
-  }
-  .btn:disabled {
-    opacity: 0.45;
-    cursor: default;
-  }
-  .btn.ghost {
-    height: 30px;
-    padding: 0 12px;
-    background: transparent;
-    color: var(--text-2);
-  }
-  .btn.small {
-    height: 30px;
-    padding: 0 12px;
-    border-radius: 10px;
-    font-size: calc(12px * var(--fs, 1));
-  }
   .lbl {
     display: inline-flex;
     align-items: center;
@@ -431,7 +372,7 @@
   }
   .row,.save { flex-wrap:wrap }
   .row .names { flex:1 1 160px }
-  .row .btn,.paging .btn,.save .btn { white-space:normal; height:auto; min-height:36px; max-width:100%; padding-block:6px }
+  .row .playlist-btn,.paging .playlist-btn,.save .playlist-btn { white-space:normal; height:auto; min-height:36px; max-width:100%; padding-block:6px }
   .save input { flex:1 1 170px }
   .paging { gap:6px; margin-block:8px }
   .row .state { flex:1 1 150px }

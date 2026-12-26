@@ -1,0 +1,61 @@
+/* Перенос и сравнение плейлистов. */
+.playlist-name {
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 12px;
+  background: var(--plate);
+  border: 1px solid var(--card-line);
+  box-shadow: var(--sheen);
+  outline: none;
+  user-select: text;
+  transition: border-color var(--fast) var(--ease);
+}
+.playlist-name:focus {
+  border-color: var(--border-strong);
+}
+.playlist-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 38px;
+  padding: 0 16px;
+  border-radius: 12px;
+  background: var(--surface-3);
+  font-size: calc(13px * var(--fs, 1));
+  font-weight: 600;
+  white-space: nowrap;
+  transition:
+    background var(--normal) var(--ease),
+    color var(--normal) var(--ease),
+    opacity var(--fast) var(--ease);
+}
+.playlist-btn:hover:not(:disabled) {
+  background: var(--hover);
+}
+.playlist-btn.primary {
+  background: var(--text);
+  color: var(--on-text);
+}
+.playlist-btn.primary.done {
+  background: color-mix(in srgb, var(--online) 22%, var(--surface-2));
+  color: var(--text);
+}
+.playlist-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.playlist-btn.ghost {
+  height: 30px;
+  padding: 0 12px;
+  background: transparent;
+  color: var(--text-2);
+}
+.playlist-btn.small {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 10px;
+  font-size: calc(12px * var(--fs, 1));
+}

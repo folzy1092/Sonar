@@ -7,6 +7,7 @@
   // «Экспорт ›» у всех трёх — подменю M3U8 / CSV / JSON (ExportItems, export.ts), файл — в окне «Сохранить как».
   // «Собрать сет» у всех трёх — шторка сет-билдера (player/blend/set-builder.svelte.ts, docs/PACK_2.md §1). «Свести в
   // сет» отсюда убран (владелец 2026-12-07: два почти одинаковых пункта) — быстрый сет остался в «Сведении» плеера.
+  import PlaylistCompare from '../pages/PlaylistCompare.svelte'
   import { settings } from '../lib/settings.svelte'
   import Cover from '../components/Cover.svelte'
   import Icon from '../components/Icon.svelte'
@@ -41,6 +42,7 @@
   import { importScopeEpoch } from '../lib/import-scope'
   import { importStamp, saveToMine } from '../lib/save-mine.svelte'
 
+  let comparing = $state('')
   const W = 260
   let el: HTMLElement | undefined = $state()
   let pos = $state({ left: 0, top: 0 })
@@ -343,6 +345,7 @@
         {@render item('playNext', t('Следующими'), () => withFav((list) => player.addToQueue(list, true), t('Треки будут играть следующими')))}
         {@render item('queue', t('В очередь'), () => withFav((list) => player.addToQueue(list, false), t('Треки добавлены в очередь')))}
         <hr />
+        {@render item('copy', t('Сравнить плейлисты'), () => playlistMenu.runAndClose(() => comparing = 'favorites'))}
         {@render item('stack', t('Найти дубли'), () => {
           playlistMenu.close()
           router.go('dupes', 'favorites')
@@ -413,6 +416,7 @@
         {/if}
         {@render item('copy', t('Копировать название'), copyOwnTitle)}
         {@render item('share', t('Поделиться'), () => withOwn((list, pl) => shareList(listShareBody('playlist', pl.name, list, { playlistId: pl.id }))))}
+        {@render item('copy', t('Сравнить плейлисты'), () => playlistMenu.runAndClose(() => comparing = own.id))}
         {@render item('stack', t('Найти дубли'), () => playlistMenu.runAndClose(() => router.go('dupes', own.id)))}
         <!-- совместный плейлист (docs/API.md «Совместные плейлисты»): владелец зовёт друзей, участник может выйти -->
         {#if isOwner(own, account.user?.username)}
@@ -521,8 +525,13 @@
   </div>
 {/if}
 
+{#if comparing}<PlaylistCompare first={comparing} onclose={() => comparing = ''} />{/if}
+
 <style>
   .menu {
+    max-height: calc(100vh - 16px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     position: fixed;
     z-index: 58; /* выше всплывашки обновления (55), ниже тостов (60) */
     padding: 6px;
