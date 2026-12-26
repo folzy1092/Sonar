@@ -431,4 +431,22 @@ class UpdateCheckerTest {
         assertFailsWith<ApkDownloadException> { checker.freshRelease(30) }
         assertNull(checker.status.value)
     }
+
+    @Test
+    fun `beta rights from previous source do not publish notice or request release feed`() = runTest {
+        val settings = FakeSettings(channel = "beta")
+        val source = source()
+        lateinit var checker: UpdateChecker
+        checker = UpdateChecker(source, settings, FakeMemory(), 10,
+            allowedChannels = { listOf("release", "beta") }, isOffline = { false },
+            betaRights = {
+                settings.channel = UpdateChannels.RELEASE
+                checker.invalidateSource()
+                BetaRights.Known(listOf("release"))
+            })
+        assertFailsWith<ApkDownloadException> { checker.freshRelease(30) }
+        assertNull(checker.notice.value)
+        assertTrue(source.calls.isEmpty())
+        assertNull(checker.status.value)
+    }
 }
