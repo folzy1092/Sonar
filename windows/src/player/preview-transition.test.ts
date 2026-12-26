@@ -24,6 +24,7 @@ function start(stream = reserve, expected = 180_000, fallback = true) {
     { ref: 'sc:2', title: 'B', duration_ms: 180_000 }] as Track[]
   player.order = [0, 1]; player.pos = 0
   player['audio'] = el
+  player['rateSource'] = { el, ref: 'ym:1' }
   player['listen'](el)
   player['ctx'] = {} as AudioContext
   player['chains'].set(el, {} as DeckChain)
@@ -45,7 +46,10 @@ function start(stream = reserve, expected = 180_000, fallback = true) {
     player['loadToken']++
     player['audio'] = { ended: false } as HTMLAudioElement
   })
-  const attach = vi.spyOn(transport, 'attach').mockImplementation(async () => { a.ended = false })
+  const attach = vi.spyOn(transport, 'attach').mockImplementation(async (_s, ref) => {
+    player['rateSource'] = { el, ref }
+    a.ended = false
+  })
   const duration = (seconds: number) => {
     a.duration = seconds
     a.dispatchEvent(new Event('durationchange'))
@@ -63,6 +67,7 @@ function start(stream = reserve, expected = 180_000, fallback = true) {
 }
 
 afterEach(() => {
+  player['rateSource'] = null
   player['audio'] = null; player['ctx'] = null; player['chains'].clear()
   player['warmedFor'] = null; player['startedAt'] = 0; player['fallbackShown'] = null
   player.playing = false; player.loading = false; player.via = null
