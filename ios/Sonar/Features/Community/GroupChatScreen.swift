@@ -9,8 +9,7 @@ struct GroupChatScreen: View {
     @Environment(PlaybackEngine.self) private var engine
     @State private var store = GroupsStore.shared
     @State private var dm = DMStore.shared
-    @State private var draft = ""
-    @State private var attachCurrent = false
+    @State private var draft = MessageDraft()
 
     private var thread: String { GroupsCore.thread(chat) }
 
@@ -47,6 +46,7 @@ struct GroupChatScreen: View {
         }
         .padding(.bottom, BottomChrome.nestedListInset)
         .onDisappear { if store.openChat == chat { store.openChat = nil } }
+        .onChange(of: AccountStore.shared.sessionStamp) { _, _ in draft = MessageDraft() }
         .task {
             store.openChat = chat
             store.lastError = nil // ошибка прошлого чата сюда не переезжает
@@ -94,16 +94,16 @@ struct GroupChatScreen: View {
                 Text(err).sonarFont(.meta).foregroundStyle(Theme.danger)
             }
             HStack(spacing: Sp.s2) {
-                if let track = engine.current {
-                    Button { attachCurrent.toggle() } label: {
+                if let track = draft.track ?? engine.current {
+                    Button { draft.track = draft.track == nil ? track : nil } label: {
                         SonarIcon(.music, size: 18)
-                            .foregroundStyle(attachCurrent ? Theme.accentInk : Theme.text)
+                            .foregroundStyle(draft.track != nil ? Theme.accentInk : Theme.text)
                             .frame(width: Ctl.m, height: Ctl.m)
-                            .background(attachCurrent ? Theme.accent : Theme.raised, in: Circle())
+                            .background(draft.track != nil ? Theme.accent : Theme.raised, in: Circle())
                     }
                     .accessibilityLabel(t("Прикрепить «{title}»", ["title": track.title]))
                 }
-                TextField(t("Сообщение"), text: $draft, axis: .vertical)
+                TextField(t("Сообщение"), text: $draft.text, axis: .vertical)
                     .lineLimit(1 ... 5)
                     .padding(.horizontal, Sp.s3).padding(.vertical, Sp.s2)
                     .background(Theme.raised, in: RoundedRectangle(cornerRadius: Sp.s4, style: .continuous))
@@ -112,6 +112,7 @@ struct GroupChatScreen: View {
                         .frame(width: Ctl.m, height: Ctl.m).background(Theme.accent, in: Circle())
                 }
                 .accessibilityLabel(t("Отправить"))
+                .disabled(draft.sending)
             }
             Text(t("Сообщения не защищены сквозным шифрованием: сервер видит текст и хранит его 30 дней."))
                 .sonarFont(.meta).foregroundStyle(Theme.textTertiary)
@@ -121,19 +122,13 @@ struct GroupChatScreen: View {
     }
 
     private func submit() {
-        var atts: [DMAttachment] = []
-        if attachCurrent, let tr = engine.current {
-            atts.append(.track(ref: tr.ref, title: tr.title, artist: tr.artist, coverURL: tr.coverURL))
-        }
-        guard case let .success(text) = DMCore.checkDraft(draft, attachments: atts) else { return }
+        guard let request = draft.begin() else { return }
+        let session = AccountStore.shared.sessionStamp
         store.lastError = nil
-        let kept = draft
-        draft = ""
-        attachCurrent = false
         Task {
-            // не ушло (слишком часто, ссылка, мут) — вернуть набранное, если человек не начал новое
-            let sent = await store.send(chat, text: text, attachments: atts)
-            if !sent, draft.isEmpty { draft = kept }
+            guard session == AccountStore.shared.sessionStamp else { return }
+            let sent = await store.send(chat, text: request.text, attachments: request.attachments, id: request.id)
+            if session == AccountStore.shared.sessionStamp { draft.finish(request, sent: sent) }
         }
     }
 

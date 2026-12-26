@@ -14,6 +14,25 @@ import kotlin.test.assertTrue
 import org.junit.Test
 
 class SocialLogicTest {
+    @Test
+    fun editingWhileSendingKeepsNewTextAndDoesNotReuseTheOldId() {
+        val draft = MessageDraft()
+        draft.text = "раз"
+        val first = checkNotNull(draft.begin())
+        draft.text = "два"
+        draft.finish(first, false)
+        assertEquals("два", draft.text)
+        val second = checkNotNull(draft.begin())
+        assertTrue(first.id != second.id)
+        draft.text = "три"
+        draft.finish(second, true)
+        assertEquals("три", draft.text)
+        val third = checkNotNull(draft.begin())
+        draft.finish(third, false)
+        draft.track = Track(ref = "sc:1", title = "T", artist = "A")
+        assertTrue(draft.begin()?.id != third.id)
+    }
+
     private val track = Track(ref = "sc:1", title = "Песня", artist = "Артист", coverUrl = "http://c/1.jpg")
 
     private fun msg(id: String, from: String = "ann", text: String = "привет", at: Long = 1_000, replyTo: String? = null, deleted: Boolean = false) =

@@ -94,6 +94,44 @@ enum DMWire {
     }
 }
 
+/// До подтверждения хранит текст и выбранную запись. Только ручной повтор того же содержимого получает прежний id.
+struct MessageDraft {
+    struct Submission: Equatable {
+        let id: String
+        let text: String
+        let attachments: [DMAttachment]
+    }
+
+    var text = ""
+    var track: Track?
+    private var attempt: Submission?
+    private(set) var sending = false
+
+    private func content(id: String) -> Submission? {
+        let items: [DMAttachment] = track.map { [.track(ref: $0.ref, title: $0.title, artist: $0.artist, coverURL: $0.coverURL)] } ?? []
+        guard case let .success(body) = DMCore.checkDraft(text, attachments: items) else { return nil }
+        return Submission(id: id, text: body, attachments: items)
+    }
+
+    mutating func begin() -> Submission? {
+        guard !sending, let body = content(id: attempt?.id ?? "") else { return nil }
+        if body != attempt { attempt = Submission(id: DMWire.clientID(), text: body.text, attachments: body.attachments) }
+        sending = true
+        return attempt
+    }
+
+    mutating func finish(_ request: Submission, sent: Bool) {
+        guard attempt == request else { return }
+        sending = false
+        guard sent else { return }
+        if content(id: request.id) == request {
+            text = ""
+            track = nil
+        }
+        attempt = nil
+    }
+}
+
 @MainActor
 @Observable
 final class DMStore {
@@ -269,19 +307,32 @@ final class DMStore {
         return r.id
     }
 
-    func send(thread: String, text: String, attachments: [DMAttachment], replyTo: String?) async {
-        guard let client else { return }
-        let draft = DMMessage(id: DMWire.clientID(), threadID: thread, from: me, text: text, attachments: attachments,
+    static func post(_ request: MessageDraft.Submission, path: String, replyTo: String?, client: APIClient) async throws -> DMWireMessage {
+        try await client.send("POST", "dm/threads/\(path)/messages",
+                              body: SendBody(id: request.id, text: request.text,
+                                             attachments: request.attachments.map(DMWire.wire), replyTo: replyTo),
+                              as: DMWireMessage.self)
+    }
+
+    @discardableResult
+    func send(thread: String, text: String, attachments: [DMAttachment], replyTo: String?, id: String = DMWire.clientID()) async -> Bool {
+        guard let client else { return false }
+        resetIfOtherAccount()
+        let session = AccountStore.shared.sessionStamp
+        let draft = DMMessage(id: id, threadID: thread, from: me, text: text, attachments: attachments,
                               replyTo: replyTo, sentAt: Int(Date().timeIntervalSince1970 * 1000), editedAt: nil, deleted: false)
         messages = DMWire.upsert(messages, draft)
         do {
-            let saved = try await client.send("POST", "dm/threads/\(path(thread))/messages",
-                                              body: SendBody(id: draft.id, text: text, attachments: attachments.map(DMWire.wire), replyTo: replyTo),
-                                              as: DMWireMessage.self)
+            let saved = try await Self.post(.init(id: id, text: text, attachments: attachments),
+                                            path: path(thread), replyTo: replyTo, client: client)
+            guard session == AccountStore.shared.sessionStamp, draft.from == me else { return false }
             messages = DMWire.upsert(messages, saved.model)
+            return true
         } catch {
-            messages.removeAll { $0.id == draft.id }
-            lastError = error.localizedDescription
+            guard session == AccountStore.shared.sessionStamp, draft.from == me else { return false }
+            messages.removeAll { $0 == draft }
+            if !Task.isCancelled { lastError = error.localizedDescription }
+            return false
         }
     }
 

@@ -228,13 +228,14 @@ internal fun Composer(
     attachable: Track? = null,
     attached: Boolean = false,
     onToggleAttach: () -> Unit = {},
+    sending: Boolean = false,
 ) {
     Column(modifier.fillMaxWidth().padding(horizontal = Sp.s4, vertical = Sp.s2), verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
         if (error != null) Text(error, style = TypeScale.meta.style(), color = Theme.danger)
         Row(horizontalArrangement = Arrangement.spacedBy(Sp.s2), verticalAlignment = Alignment.Bottom) {
             if (attachable != null) AttachButton(attachable, attached, onToggleAttach)
             DraftField(draft, onDraft, Modifier.weight(1f))
-            RoundButton(R.drawable.ic_arrow_up, t("Отправить"), filled = true, onClick = onSend)
+            RoundButton(R.drawable.ic_arrow_up, t("Отправить"), filled = true, enabled = !sending, onClick = onSend)
         }
         Text(t(SocialLogic.PLAINTEXT_NOTE), style = TypeScale.meta.style(), color = Theme.textTertiary)
     }
@@ -252,16 +253,16 @@ private fun AttachButton(track: Track, attached: Boolean, onToggle: () -> Unit) 
 
 /** Круглая кнопка 40 pt: залитая акцентом или на поверхности. */
 @Composable
-private fun RoundButton(icon: Int, description: String, filled: Boolean, onClick: () -> Unit) {
+private fun RoundButton(icon: Int, description: String, filled: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     Box(
         Modifier
             .size(Ctl.m)
-            .pressable(scale = SEND_PRESS, onClick = onClick)
-            .background(if (filled) Theme.accent else Theme.raised, CircleShape)
+            .pressable(scale = SEND_PRESS, enabled = enabled, onClick = onClick)
+            .background(if (filled && enabled) Theme.accent else Theme.raised, CircleShape)
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(painterResource(icon), contentDescription = null, tint = if (filled) Theme.accentInk else Theme.text, modifier = Modifier.size(IconSize.m))
+        Icon(painterResource(icon), contentDescription = null, tint = if (!enabled) Theme.textSecondary else if (filled) Theme.accentInk else Theme.text, modifier = Modifier.size(IconSize.m))
     }
 }
 

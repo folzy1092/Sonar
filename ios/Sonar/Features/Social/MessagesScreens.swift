@@ -72,8 +72,7 @@ struct ThreadScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(PlaybackEngine.self) private var engine
     @State private var store = DMStore.shared
-    @State private var draft = ""
-    @State private var attachCurrent = false
+    @State private var draft = MessageDraft()
     @State private var loadingOlder = false
 
     var body: some View {
@@ -120,6 +119,7 @@ struct ThreadScreen: View {
             composer
         }
         .padding(.bottom, 90)
+        .onChange(of: AccountStore.shared.sessionStamp) { _, _ in draft = MessageDraft() }
         .task {
             // свой цикл живых событий: экран списка при переходе сюда уходит и свой отменяет, а из профиля списка нет
             store.openThread = threadID
@@ -135,16 +135,16 @@ struct ThreadScreen: View {
                 Text(err).sonarFont(.meta).foregroundStyle(Theme.danger)
             }
             HStack(spacing: Sp.s2) {
-                if let track = engine.current {
-                    Button { attachCurrent.toggle() } label: {
+                if let track = draft.track ?? engine.current {
+                    Button { draft.track = draft.track == nil ? track : nil } label: {
                         SonarIcon(.music, size: 18)
-                            .foregroundStyle(attachCurrent ? Theme.accentInk : Theme.text)
+                            .foregroundStyle(draft.track != nil ? Theme.accentInk : Theme.text)
                             .frame(width: Ctl.m, height: Ctl.m)
-                            .background(attachCurrent ? Theme.accent : Theme.raised, in: Circle())
+                            .background(draft.track != nil ? Theme.accent : Theme.raised, in: Circle())
                     }
                     .accessibilityLabel(t("Прикрепить «{title}»", ["title": track.title]))
                 }
-                TextField(t("Сообщение"), text: $draft, axis: .vertical)
+                TextField(t("Сообщение"), text: $draft.text, axis: .vertical)
                     .lineLimit(1 ... 5)
                     .padding(.horizontal, Sp.s3).padding(.vertical, 10)
                     .background(Theme.raised, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -153,6 +153,7 @@ struct ThreadScreen: View {
                         .frame(width: Ctl.m, height: Ctl.m).background(Theme.accent, in: Circle())
                 }
                 .accessibilityLabel(t("Отправить"))
+                .disabled(draft.sending)
             }
             Text(t("Сообщения не защищены сквозным шифрованием: сервер видит текст и хранит его 30 дней."))
                 .sonarFont(.meta).foregroundStyle(Theme.textTertiary)
@@ -162,15 +163,14 @@ struct ThreadScreen: View {
     }
 
     private func submit() {
-        var atts: [DMAttachment] = []
-        if attachCurrent, let tr = engine.current {
-            atts.append(.track(ref: tr.ref, title: tr.title, artist: tr.artist, coverURL: tr.coverURL))
-        }
-        guard case let .success(text) = DMCore.checkDraft(draft, attachments: atts) else { return }
+        guard let request = draft.begin() else { return }
+        let session = AccountStore.shared.sessionStamp
         store.lastError = nil
-        draft = ""
-        attachCurrent = false
-        Task { await store.send(thread: threadID, text: text, attachments: atts, replyTo: nil) }
+        Task {
+            guard session == AccountStore.shared.sessionStamp else { return }
+            let sent = await store.send(thread: threadID, text: request.text, attachments: request.attachments, replyTo: nil, id: request.id)
+            if session == AccountStore.shared.sessionStamp { draft.finish(request, sent: sent) }
+        }
     }
 
     private func bubble(_ m: DMMessage) -> some View {

@@ -60,6 +60,7 @@ class GroupsStore(
     /** Файл кэша: проверка «ещё тот аккаунт» и запись — одним куском, чтобы [reset] не влез между ними. */
     private val cacheLock = Any()
     private var owner = ""
+    private var accountEpoch = 0L
 
     /** Чаты, мут; `null` — список ещё не приходил. */
     val state: StateFlow<GroupsState?> = stateFlow.asStateFlow()
@@ -116,6 +117,8 @@ class GroupsStore(
     }
 
     private fun clearLocked(newOwner: String) {
+        accountEpoch++
+        errorFlow.value = null
         owner = newOwner
         stateFlow.value = null
         messagesFlow.value = emptyList()
@@ -209,10 +212,12 @@ class GroupsStore(
     }
 
     /** Отправить сообщение с клиентским id (черновик сразу в ленте). → ушло ли: нет — экран возвращает текст в поле ввода. */
-    suspend fun send(chat: GroupId, text: String, attachments: List<DMAttachment>): Boolean {
+    suspend fun send(chat: GroupId, text: String, attachments: List<DMAttachment>, id: String = newId()): Boolean {
         if (!available) return false
+        resetIfOtherAccount()
+        val epoch = synchronized(lock) { accountEpoch }
         val draft = DMMessage(
-            id = newId(),
+            id = id,
             threadId = GroupsCore.thread(chat),
             from = me,
             text = text,
@@ -222,9 +227,13 @@ class GroupsStore(
         upsert(draft)
         try {
             val raw = api.data("POST", "groups/${chat.raw}/messages", body = sendBody(draft)).decodeToString()
-            GroupsCore.message(CommunityJson.parse(raw))?.let { upsert(it.message) }
+            synchronized(lock) {
+                if (epoch != accountEpoch || draft.from != me) return false
+                GroupsCore.message(CommunityJson.parse(raw))?.let { upsert(it.message) }
+            }
             return true
         } catch (error: ApiError) {
+            if (epoch != synchronized(lock) { accountEpoch } || draft.from != me) return false
             removeDraft(draft)
             // сервер отвечает по-русски (слишком часто, ссылки, мут) — тексты есть в словарях (groups.ts ПК)
             errorFlow.value = error.text()
@@ -237,7 +246,7 @@ class GroupsStore(
     }
 
     private fun removeDraft(draft: DMMessage) {
-        messagesFlow.update { list -> list.filter { it.id != draft.id } }
+        messagesFlow.update { list -> list.filter { it !== draft } }
     }
 
     /** Удалить своё сообщение (на сервере — `deleted: true`, текст и вложения стираются). */

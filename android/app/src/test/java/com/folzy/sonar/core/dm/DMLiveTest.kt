@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import mockwebserver3.Dispatcher
@@ -549,6 +550,60 @@ class DMLiveTest {
         assertEquals(listOf("m_last", "m_fixed"), live.state.value.timeline("t_1").map { it.id })
         val body = bodies[requests.indexOf("POST /api/dm/threads/t_1/messages")]
         assertTrue("\"id\":\"m_fixed\"" in body && "\"reply_to\":\"m_last\"" in body && "\"kind\":\"track\"" in body, body)
+    }
+
+    @Test
+    fun busyServerRequiresManualRetryWithTheSameMessageAndAttachment() = runBlocking {
+        val live = startedLive()
+        val composer = com.folzy.sonar.features.social.MessageDraft()
+        composer.text = "привет"
+        composer.track = com.folzy.sonar.core.model.Track(ref = "sc:22", title = "T", artist = "A")
+        val first = checkNotNull(composer.begin())
+        assertEquals(null, composer.begin())
+        sendReply = MockResponse.Builder().code(503).body("""{"error":{"code":"busy","message":"Позже"}}""").build()
+        composer.finish(first, live.send("t_1", first.text, first.attachments, id = first.id))
+        val path = "POST /api/dm/threads/t_1/messages"
+        assertEquals(1, requests.count { it == path })
+        assertEquals("привет", composer.text)
+        assertEquals("sc:22", composer.track?.ref)
+        assertEquals(listOf("m_last"), live.state.value.timeline("t_1").map { it.id })
+        val again = checkNotNull(composer.begin())
+        assertEquals(first, again)
+        sendReply = MockResponse.Builder().code(201).body(messageJson(again.id, "t_1", "me", 7, "привет")).build()
+        val sent = live.send("t_1", again.text, again.attachments, id = again.id)
+        assertTrue(sent)
+        composer.finish(again, sent)
+        assertEquals("", composer.text)
+        assertEquals(null, composer.track)
+        val posts = requests.indices.filter { requests[it] == path }.map { bodies[it] }
+        assertEquals(2, posts.size)
+        assertEquals(posts.first(), posts.last())
+        assertEquals(1, live.state.value.timeline("t_1").count { it.id == first.id })
+        composer.text = first.text
+        assertTrue(composer.begin()?.id != first.id)
+    }
+
+    @Test
+    fun cancellationRemovesOptimisticBubbleAndKeepsDraftForManualRetry() = runBlocking {
+        val live = startedLive()
+        sendReply = MockResponse.Builder().code(201).body(messageJson("m_slow", "t_1", "me", 7, "позже"))
+            .bodyDelay(500, TimeUnit.MILLISECONDS).build()
+        val composer = com.folzy.sonar.features.social.MessageDraft()
+        composer.text = "позже"
+        val attempt = checkNotNull(composer.begin())
+        val pending = scope.launch {
+            try {
+                live.send("t_1", attempt.text, attempt.attachments, id = attempt.id)
+            } finally {
+                composer.finish(attempt, false)
+            }
+        }
+        await("запрос начат") { requests.contains("POST /api/dm/threads/t_1/messages") }
+        pending.cancel()
+        pending.join()
+        assertEquals(listOf("m_last"), live.state.value.timeline("t_1").map { it.id })
+        assertEquals(attempt, composer.begin())
+        assertEquals(1, requests.count { it == "POST /api/dm/threads/t_1/messages" })
     }
 
     @Test

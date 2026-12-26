@@ -126,9 +126,11 @@ final class GroupsStore {
 
     /// → ушло ли: нет — экран возвращает текст в поле ввода.
     @discardableResult
-    func send(_ chat: GroupID, text: String, attachments: [DMAttachment]) async -> Bool {
+    func send(_ chat: GroupID, text: String, attachments: [DMAttachment], id: String = DMWire.clientID()) async -> Bool {
         guard let client else { return false }
-        let draft = DMMessage(id: DMWire.clientID(), threadID: GroupsCore.thread(chat), from: me, text: text, attachments: attachments,
+        resetIfOtherAccount()
+        let session = AccountStore.shared.sessionStamp
+        let draft = DMMessage(id: id, threadID: GroupsCore.thread(chat), from: me, text: text, attachments: attachments,
                               replyTo: nil, sentAt: Int(Date().timeIntervalSince1970 * 1000), editedAt: nil, deleted: false)
         messages = DMWire.upsert(messages, draft)
         let atts: [SendBody.Att] = attachments.compactMap {
@@ -137,10 +139,13 @@ final class GroupsStore {
         }
         do {
             let raw = try await client.data("POST", "groups/\(chat.rawValue)/messages", body: SendBody(id: draft.id, text: text, attachments: atts))
+            guard session == AccountStore.shared.sessionStamp, draft.from == me else { return false }
             if let p = GroupsCore.message(try? JSONSerialization.jsonObject(with: raw)) { messages = DMWire.upsert(messages, p.message) }
             return true
         } catch {
-            messages.removeAll { $0.id == draft.id }
+            guard session == AccountStore.shared.sessionStamp, draft.from == me else { return false }
+            messages.removeAll { $0 == draft }
+            guard !Task.isCancelled else { return false }
             // сервер отвечает по-русски (слишком часто, ссылки, мут) — тексты есть в словарях (groups.ts ПК)
             lastError = t((error as? APIError)?.message ?? error.localizedDescription)
             await load() // мут мог смениться

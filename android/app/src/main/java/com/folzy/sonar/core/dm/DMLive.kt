@@ -347,10 +347,12 @@ class DMLive(
     }
 
     /** Отправить: черновик сразу в ленте, при отказе — убирается, причина — в [lastError]. → ушло ли. */
-    suspend fun send(thread: String, text: String, attachments: List<DMAttachment>, replyTo: String? = null): Boolean {
+    suspend fun send(thread: String, text: String, attachments: List<DMAttachment>, replyTo: String? = null, id: String = newId()): Boolean {
         if (!available) return false
+        val session = token() ?: return false
+        resetIfOtherAccount()
         val draft = DMMessage(
-            id = newId(), threadId = thread, from = myName, text = text, attachments = attachments,
+            id = id, threadId = thread, from = myName, text = text, attachments = attachments,
             replyTo = replyTo, sentAt = now(),
         )
         _state.update { DMReducer.upsert(it, draft) }
@@ -362,12 +364,17 @@ class DMLive(
                 DMWireMessage.serializer(),
                 body = ApiClient.encode(DMSendBody.serializer(), body),
             )
-            _state.update { DMReducer.upsert(it, saved.toModel()) }
+            if (session != token() || draft.from != myName) return false
+            _state.update { if (it.me == draft.from) DMReducer.upsert(it, saved.toModel()) else it }
             true
         } catch (error: ApiError) {
-            _state.update { DMReducer.remove(it, draft.id) }
+            if (session != token() || draft.from != myName) return false
+            _state.update { if (it.messages.any { m -> m === draft }) DMReducer.remove(it, draft.id) else it }
             _lastError.value = error.text()
             false
+        } catch (cancel: CancellationException) {
+            _state.update { if (it.messages.any { m -> m === draft }) DMReducer.remove(it, draft.id) else it }
+            throw cancel
         }
     }
 

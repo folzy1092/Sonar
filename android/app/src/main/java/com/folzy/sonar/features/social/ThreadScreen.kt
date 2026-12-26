@@ -15,7 +15,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,8 +57,8 @@ fun ThreadScreen(
     val error by dm.lastError.collectAsState()
     val playback by player.state.collectAsState()
     val feed = remember(state.messages, threadId) { state.timeline(threadId) }
-    var draft by rememberSaveable(threadId) { mutableStateOf("") }
-    var attach by rememberSaveable(threadId) { mutableStateOf(false) }
+    val generation by SonarApp.account.ownerGeneration.collectAsState()
+    val composer = rememberMessageDraft(SonarApp.account.user?.id, generation, threadId)
 
     // открытый тред: его лента обновляется вместе со списком, чужие сообщения в нём не считаются непрочитанными
     DisposableEffect(threadId) {
@@ -71,12 +70,19 @@ fun ThreadScreen(
     var loadingOlder by remember(threadId) { mutableStateOf(false) }
 
     fun submit() {
-        val attachments = SocialLogic.attachments(attach, playback.current)
-        val text = SocialLogic.textToSend(draft, attachments) ?: return
+        val request = composer.begin() ?: return
+        val session = generation
         dm.clearError()
-        draft = ""
-        attach = false
-        chatScope.launch { dm.send(threadId, text, attachments, null) }
+        chatScope.launch {
+            var sent = false
+            try {
+                if (session == SonarApp.account.ownerGeneration.value) {
+                    sent = dm.send(threadId, request.text, request.attachments, id = request.id)
+                }
+            } finally {
+                composer.finish(request, sent)
+            }
+        }
     }
 
     Column(
@@ -112,13 +118,14 @@ fun ThreadScreen(
             )
         }
         Composer(
-            draft = draft,
-            onDraft = { draft = it },
+            draft = composer.text,
+            sending = composer.sending,
+            onDraft = { composer.text = it },
             onSend = ::submit,
             error = error,
-            attachable = playback.current,
-            attached = attach,
-            onToggleAttach = { attach = !attach },
+            attachable = composer.track ?: playback.current,
+            attached = composer.track != null,
+            onToggleAttach = { composer.track = if (composer.track == null) playback.current else null },
         )
     }
 }
