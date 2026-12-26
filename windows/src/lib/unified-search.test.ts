@@ -108,3 +108,13 @@ describe('K06 • порядок после объединения и предп
     expect(upgradeToPreferred(tracks, { 'ym:3':tr('sc:4','Звезда 2016','В') }, 'звезда')).toEqual(tracks)
   })
 })
+
+it('K06 · точное имя сохраняется при склейке с вариантом feat и последующей подмене', () => {
+  const preferred = tr('sc:1', 'Север (feat. Маяк)', 'Север')
+  const original = tr('ym:1', 'Север', 'Север')
+  const tracks = { sc: [preferred], ym: [original] }
+  expect(mergeTracks(tracks, ['sc', 'ym'], 'север')).toEqual([original])
+  expect(mergeTracks(tracks, ['sc', 'ym'], 'маяк')).toEqual([preferred])
+  expect(mergeTracks(tracks, ['sc', 'ym'])).toEqual([preferred])
+  expect(upgradeToPreferred([original], { 'ym:1': preferred }, 'север')).toEqual([original])
+})

@@ -57,17 +57,17 @@ const SAME_TRACK_MS = 10_000
 export function mergeTracks(byService: Partial<Record<ServiceId, Track[]>>, order: readonly ServiceId[], query?: string): Track[] {
   const out: Track[] = []
   const seen = new Map<string, number[]>()
-  for (const id of order) {
-    for (const t of byService[id] ?? []) {
-      const key = trackKey(t)
-      const lens = seen.get(key) ?? []
-      const dupe = lens.some((ms) => !ms || !t.duration_ms || Math.abs(ms - t.duration_ms) <= SAME_TRACK_MS)
-      if (dupe) continue
-      seen.set(key, [...lens, t.duration_ms])
-      out.push(t)
-    }
+  const pool = order.flatMap(id => byService[id] ?? [])
+  // Склейка отбрасывает feat. Сначала выбираем буквальное имя, при равенстве — свой сервис.
+  for (const t of query ? orderMatches(pool, query, trackFields) : pool) {
+    const key = trackKey(t)
+    const lens = seen.get(key) ?? []
+    const dupe = lens.some((ms) => !ms || !t.duration_ms || Math.abs(ms - t.duration_ms) <= SAME_TRACK_MS)
+    if (dupe) continue
+    seen.set(key, [...lens, t.duration_ms])
+    out.push(t)
   }
-  return query ? orderMatches(out, query, trackFields) : out
+  return out
 }
 
 /** Сколько первых чужих треков выдачи просим найти в приоритетном сервисе (столько же берёт Rust-команда). */
@@ -92,7 +92,8 @@ export function upgradeToPreferred(results: readonly Track[], twins: Readonly<Re
   const out: Track[] = []
   for (const row of results) {
     const twin = Object.hasOwn(twins, row.ref) ? twins[row.ref] : undefined
-    if (!twin || twin.ref === row.ref || (score && score(trackFields(row)) <= 1 && score(trackFields(twin)) > 1)) {
+    const rank = score ? score(trackFields(row)) : null
+    if (!twin || twin.ref === row.ref || (score && rank !== null && rank <= 1 && score(trackFields(twin)) > rank)) {
       out.push(row)
       emitted.add(row.ref)
       continue
