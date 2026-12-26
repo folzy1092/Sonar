@@ -10,7 +10,7 @@ from .. import dm
 from .. import friends as F
 from ..sessions import Session
 from .auth import body as small_body
-from .deps import _keep, session
+from .deps import _keep, session, session_write
 from .errors import ApiError
 
 router = APIRouter()
@@ -92,7 +92,8 @@ async def open_thread(request: Request, s: Session = Depends(session)):
     if not isinstance(name, str) or not name.strip():
         raise ApiError(400, "bad_request", "Нужен username")
     try:
-        tid = dm.thread_with(request.app.state.con, s.user_id, name)
+        with session_write(request, s) as con:
+            tid = dm.thread_with(con, s.user_id, name)
     except dm.DMError as e:
         raise _err(e) from None
     return {"id": tid}
@@ -111,7 +112,8 @@ async def list_messages(thread_id: str, request: Request, before: int | None = N
 async def send(thread_id: str, request: Request, response: Response, s: Session = Depends(session)):
     data = await small_body(request)
     try:
-        msg, fresh = dm.send(request.app.state.con, s.user_id, thread_id, data)
+        with session_write(request, s) as con:
+            msg, fresh = dm.send(con, s.user_id, thread_id, data)
     except dm.DMError as e:
         raise _err(e) from None
     if fresh:
@@ -124,7 +126,8 @@ async def send(thread_id: str, request: Request, response: Response, s: Session 
 async def edit(message_id: str, request: Request, s: Session = Depends(session)):
     data = await small_body(request)
     try:
-        msg = dm.edit(request.app.state.con, s.user_id, message_id, data.get("text"))
+        with session_write(request, s) as con:
+            msg = dm.edit(con, s.user_id, message_id, data.get("text"))
     except dm.DMError as e:
         raise _err(e) from None
     _publish(request, msg["thread_id"], {"type": "dm.edit", "message": msg})
@@ -134,7 +137,8 @@ async def edit(message_id: str, request: Request, s: Session = Depends(session))
 @router.delete("/dm/messages/{message_id}")
 async def delete(message_id: str, request: Request, s: Session = Depends(session)):
     try:
-        msg = dm.delete(request.app.state.con, s.user_id, message_id)
+        with session_write(request, s) as con:
+            msg = dm.delete(con, s.user_id, message_id)
     except dm.DMError as e:
         raise _err(e) from None
     _publish(request, msg["thread_id"], {"type": "dm.delete", "message": msg})
@@ -145,7 +149,8 @@ async def delete(message_id: str, request: Request, s: Session = Depends(session
 async def read(thread_id: str, request: Request, s: Session = Depends(session)):
     data = await small_body(request)
     try:
-        at = dm.read(request.app.state.con, s.user_id, thread_id, data.get("at"))
+        with session_write(request, s) as con:
+            at = dm.read(con, s.user_id, thread_id, data.get("at"))
     except dm.DMError as e:
         raise _err(e) from None
     me = F.user_row(request.app.state.con, s.user_id)

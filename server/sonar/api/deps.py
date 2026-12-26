@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import asyncio
 import time
+from contextlib import contextmanager
 
 from fastapi import Request
 
 from ..accounts import RateLimit
 from ..admin.web import _ip
 from .. import bans, sessions
+from ..db import tx
 from ..events import Device, session_device
 from .errors import ApiError
 
@@ -87,6 +89,17 @@ async def session(request: Request) -> sessions.Session:
         raise _reject(con, token)
     sessions.seen(con, s)
     return s
+
+
+@contextmanager
+def session_write(request: Request, expected: sessions.Session):
+    """Сессию могли заменить, пока читали тело. Перепроверяем в транзакции записи."""
+    con = request.app.state.con
+    with tx(con):
+        token = bearer(request)
+        if not token or sessions.app_session(con, token) != expected:
+            raise ApiError(401, "unauthorized", "Сессия завершена")
+        yield con
 
 
 def _keep(request: Request, coro) -> None:

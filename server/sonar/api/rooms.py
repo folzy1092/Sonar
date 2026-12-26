@@ -2,16 +2,15 @@
 Сама игра (`room.join`, `room.op`, …) идёт по `WS /api/live` — `sonar/rooms.py`."""
 from __future__ import annotations
 
-from contextlib import contextmanager
 
 from fastapi import APIRouter, Depends, Request
 
 from .. import friends as F
-from .. import accounts, room_seeds, rooms, sessions
-from ..db import now_ms, tx
+from .. import accounts, room_seeds, rooms
+from ..db import now_ms
 from ..sessions import Session
 from .auth import body as small_body
-from .deps import Limiter, _keep, bearer, session
+from .deps import Limiter, _keep, session, session_write
 from .errors import ApiError
 
 router = APIRouter()
@@ -19,17 +18,6 @@ router = APIRouter()
 
 def _err(e: rooms.RoomError) -> ApiError:
     return ApiError(e.status, e.code, e.message)
-
-
-@contextmanager
-def _room_session_write(request: Request, expected: Session):
-    """После чтения тела сверяем исходную сессию под тем же замком, что и запись комнаты."""
-    con = request.app.state.con
-    with tx(con):
-        token = bearer(request)
-        if not token or sessions.app_session(con, token) != expected:
-            raise ApiError(401, "unauthorized", "Сессия завершена")
-        yield con
 
 
 def _invite_event(request: Request, room_id: str, from_id: str, to_ids: list[str]) -> None:
@@ -49,7 +37,7 @@ async def create_room(request: Request, s: Session = Depends(session)):
     if not isinstance(invite, list) or not all(isinstance(u, str) for u in invite):
         raise ApiError(400, "bad_request", "invite — список ников")
     try:
-        with _room_session_write(request, s) as con:
+        with session_write(request, s) as con:
             room, peers = rooms.create(con, s.user_id, invite)
     except rooms.RoomError as e:
         raise _err(e) from None
@@ -63,7 +51,7 @@ async def stage_queue(request: Request, s: Session = Depends(session)):
     """До последней части новая комната недоступна даже хосту."""
     data = await small_body(request)
     try:
-        with _room_session_write(request, s) as con:
+        with session_write(request, s) as con:
             return room_seeds.put_part(con, s.user_id, data)
     except rooms.RoomError as e:
         raise _err(e) from None
@@ -74,7 +62,7 @@ async def create_with_queue(request: Request, s: Session = Depends(session)):
     """Завершение переноса отдельным запросом. Старый сервер не создаст пустую комнату."""
     data = await small_body(request)
     try:
-        with _room_session_write(request, s) as con:
+        with session_write(request, s) as con:
             room, peers = room_seeds.finish(con, s.user_id, data)
     except rooms.RoomError as e:
         raise _err(e) from None
@@ -114,7 +102,7 @@ async def invite(room_id: str, request: Request, s: Session = Depends(session)):
     if not isinstance(name, str) or not name.strip():
         raise ApiError(400, "bad_request", "Нужен username")
     try:
-        with _room_session_write(request, s) as con:
+        with session_write(request, s) as con:
             peer = rooms.invite_to(con, room_id, s.user_id, name)
     except rooms.RoomError as e:
         raise _err(e) from None
@@ -162,12 +150,12 @@ async def change_access(room_id: str, request: Request, s: Session = Depends(ses
             raise ApiError(409, "stale", "Настройки уже изменились")
         return state
 
-    with _room_session_write(request, s) as con:
+    with session_write(request, s) as con:
         current(con)
     if password is not None and not _access_changes.take(s.user_id):
         raise ApiError(429, "too_many", "Попробуй через минуту", {"Retry-After": "60"})
     encoded = await accounts.hash_password(password) if password is not None else None
-    with _room_session_write(request, s) as con:
+    with session_write(request, s) as con:
         state = current(con)
         paused = data.get("paused", state["paused"])
         if "password" not in data:
@@ -184,7 +172,7 @@ async def enter(room_id: str, request: Request, s: Session = Depends(session)):
     """Принять приглашение. После подтверждения клиент подписывается обычным room.join."""
     data = await small_body(request)
     password = data.get("password")
-    with _room_session_write(request, s) as con:
+    with session_write(request, s) as con:
         member = con.execute("SELECT 1 FROM room_members WHERE room_id=? AND user_id=?",
                              (room_id, s.user_id)).fetchone()
         if not member and not rooms.invited(con, room_id, s.user_id, now_ms()):
@@ -199,7 +187,7 @@ async def enter(room_id: str, request: Request, s: Session = Depends(session)):
         if not await accounts.check_password(encoded, password):
             raise ApiError(403, "wrong_password", "Неверный пароль комнаты")
         verified = version
-    with _room_session_write(request, s) as con:
+    with session_write(request, s) as con:
         transport = data.get("transport_version")
         room, err, changed = rooms.join(con, room_id, s.user_id, verified_version=verified,
                                         speed_supported=type(transport) is int and transport >= 2)
