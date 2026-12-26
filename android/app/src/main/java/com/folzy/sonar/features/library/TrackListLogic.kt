@@ -36,6 +36,16 @@ class TrackListBackend(
     }
 }
 
+internal data class LibraryAnchor(val index: Int, val offset: Int)
+
+/** Два элемента перед треками — шапка и промежуток. Ключ отличает повтор от первого появления трека. */
+internal fun libraryAnchor(keys: List<String>, firstKey: Any?, offset: Int, minHeightPx: Int): LibraryAnchor? {
+    if (firstKey !is String) return null
+    val row = keys.indexOf(firstKey)
+    if (row < 0) return null
+    return LibraryAnchor(row + 2, offset.coerceIn(0, (minHeightPx - 1).coerceAtLeast(0)))
+}
+
 object TrackListLogic {
     /** Only the owner sees playlist management. An ordinary local list has no server owner. */
     fun showOwnerMenu(list: SonarPlaylist, viewer: String?, offline: Boolean): Boolean = !offline && list.owned(viewer)

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -37,7 +38,10 @@ import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.library.RemovedTracks
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.ui.format.formatDuration
+import com.folzy.sonar.ui.theme.LibraryDensity
+import com.folzy.sonar.ui.theme.LocalTypeGrid
 import com.folzy.sonar.ui.theme.Sp
+import com.folzy.sonar.ui.theme.TrackRowStyle
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeGrid
 import com.folzy.sonar.ui.theme.TypeScale
@@ -48,16 +52,8 @@ import com.folzy.sonar.ui.theme.TypeScale
 // `TrackRowBadge`; недоступный в офлайне трек приглушён. Свайпы — на экранах списков. ✕ у удалённых на SoundCloud — `RemovedTracks` (правило CLAUDE.md). ♥ в строке на iPhone нет (лайк — в меню
 // и жесте), поэтому и здесь нет.
 
-val TrackCoverSide = 44.dp
-private val RowMinHeight = 56.dp
-private val CoverRadius = 6.dp
-private val DurationMinWidth = 32.dp
 private val ExplicitSide = 13.dp
 private val RemovedIconSide = 14.dp
-// A separate 48dp menu target avoids competing with the neighboring play action.
-private val MoreWidth = 48.dp
-private val MoreHeight = 48.dp
-private val MoreIconSide = 20.dp
 private const val EXPLICIT_SP = 9f
 
 /** Открыть меню трека: ставит `TrackMenuHost` в корне. [remove] — «Удалить из плейлиста» для строки своего плейлиста. */
@@ -82,6 +78,7 @@ data class TrackRowColors(
 /**
  * @param playing идёт ли этот трек — название акцентом.
  * @param dense сетка Главной и очереди с областью нажатия не меньше 48 dp.
+ * @param libraryDensity только для строк медиатеки. Выбранный шрифт и высота строки независимы.
  * @param onRemove убрать трек из списка, где он показан (свой плейлист) — пункт «Удалить из плейлиста» в меню.
  */
 @Composable
@@ -92,21 +89,24 @@ fun TrackRow(
     playing: Boolean = false,
     dense: Boolean = false,
     colors: TrackRowColors? = null,
+    libraryDensity: LibraryDensity? = null,
     onRemove: (() -> Unit)? = null,
 ) {
-    val rowHeight = if (dense) TypeGrid.rowMinHeight else RowMinHeight
-    val multiline = dense && LocalDensity.current.fontScale >= 1.35f
+    val metrics = libraryDensity ?: if (dense) LibraryDensity.Compact else LibraryDensity.Normal
+    val grid = dense || (libraryDensity != null && LocalTypeGrid.current.enabled)
+    val stacked = TrackRowStyle.stacked(LocalDensity.current.fontScale)
     val removed = isRemoved(track.ref)
     val badge = rememberTrackBadge(track.ref)
     val rowAlpha = rememberRowAlpha(track.ref, track.available)
     val secondary = colors?.secondary ?: Theme.textSecondary
+    val durationColor = colors?.duration ?: if (grid) Theme.textSecondary else Theme.textTertiary
     val menu = LocalTrackMenu.current
     val haptics = LocalHapticFeedback.current
     val openMenu: (() -> Unit)? = menu?.let { opener -> { opener.open(track, onRemove) } }
     Row(
         modifier
             .fillMaxWidth()
-            .heightIn(min = rowHeight)
+            .heightIn(min = metrics.rowHeight)
             .graphicsLayer { alpha = rowAlpha },
         horizontalArrangement = Arrangement.spacedBy(Sp.s1),
         verticalAlignment = Alignment.CenterVertically,
@@ -114,7 +114,7 @@ fun TrackRow(
         Row(
             Modifier
                 .weight(1f)
-                .heightIn(min = rowHeight)
+                .heightIn(min = metrics.rowHeight)
                 .pressable(
                     scale = 0.98f,
                     onLongClick = openMenu?.let { open ->
@@ -125,11 +125,11 @@ fun TrackRow(
                     },
                     onClick = onClick,
                 ),
-            horizontalArrangement = Arrangement.spacedBy(if (dense) TypeGrid.rowGap else Sp.s3),
+            horizontalArrangement = Arrangement.spacedBy(metrics.gap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             CoverImage(
-                track.coverUrl, if (dense) TypeGrid.rowCover else TrackCoverSide, CoverRadius,
+                track.coverUrl, metrics.cover, TrackRowStyle.coverRadius,
                 modifier = Modifier.alpha(colors?.coverAlpha ?: 1f),
             )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -145,9 +145,9 @@ fun TrackRow(
                     }
                     Text(
                         text = track.title,
-                        style = if (dense) TypeGrid.rowTitle else TypeScale.body.style(FontWeight.Medium),
+                        style = if (grid) TypeGrid.rowTitle else TrackRowStyle.title,
                         color = colors?.title ?: if (playing) Theme.accent else Theme.text,
-                        maxLines = if (multiline) 2 else 1,
+                        maxLines = if (stacked) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
@@ -156,35 +156,42 @@ fun TrackRow(
                     if (track.explicit) ExplicitBadge(secondary)
                     Text(
                         text = track.artist,
-                        style = TypeScale.small.style(),
+                        style = TrackRowStyle.artist,
                         color = secondary,
-                        maxLines = 1,
+                        maxLines = if (stacked) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                // При крупном тексте время не отнимает место у названия и исполнителя.
+                if (stacked) TrackDuration(track.durationMs, durationColor)
             }
-            Text(
-                text = formatDuration(track.durationMs),
-                style = TypeScale.meta.style(mono = true),
-                color = colors?.duration ?: if (dense) Theme.textSecondary else Theme.textTertiary,
-                textAlign = TextAlign.End,
-                maxLines = 1,
-                modifier = Modifier.widthIn(min = DurationMinWidth),
-            )
+            if (!stacked) TrackDuration(track.durationMs, durationColor)
         }
         if (openMenu != null) MoreButton(openMenu, secondary)
     }
 }
 
+@Composable
+private fun TrackDuration(durationMs: Int, color: Color) {
+    Text(
+        text = formatDuration(durationMs),
+        style = TrackRowStyle.duration,
+        color = color,
+        textAlign = TextAlign.End,
+        maxLines = 1,
+        modifier = Modifier.widthIn(min = TrackRowStyle.durationWidth),
+    )
+}
+
 /** «⋯» справа: то же меню, что у долгого нажатия. */
 @Composable
 private fun MoreButton(onClick: () -> Unit, tint: Color) {
-    Box(Modifier.size(MoreWidth, MoreHeight).pressable(scale = 0.85f, onClick = onClick), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(TrackRowStyle.menuTarget).pressable(scale = 0.85f, onClick = onClick), contentAlignment = Alignment.Center) {
         Icon(
             painterResource(R.drawable.ic_more_h),
             contentDescription = t("Меню трека"),
             tint = tint,
-            modifier = Modifier.size(MoreIconSide),
+            modifier = Modifier.size(TrackRowStyle.menuIcon),
         )
     }
 }
@@ -201,7 +208,7 @@ private fun isRemoved(ref: String): Boolean {
 @Composable
 internal fun ExplicitBadge(tint: Color = Theme.textSecondary) {
     Box(
-        Modifier.size(ExplicitSide).background(tint, RoundedCornerShape(3.dp)),
+        Modifier.sizeIn(minWidth = ExplicitSide, minHeight = ExplicitSide).background(tint, RoundedCornerShape(3.dp)),
         contentAlignment = Alignment.Center,
     ) {
         Text(

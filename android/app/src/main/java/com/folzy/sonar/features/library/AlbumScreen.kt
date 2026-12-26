@@ -17,6 +17,7 @@ import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.features.offline.DownloadAllButton
 import com.folzy.sonar.ui.components.SkeletonHost
 import com.folzy.sonar.ui.components.TrackRow
+import com.folzy.sonar.ui.theme.LocalLibraryDensity
 import com.folzy.sonar.ui.components.TrackRowsSkeleton
 import com.folzy.sonar.ui.theme.Sp
 
@@ -66,7 +67,12 @@ fun AlbumScreen(
             is PageState.Loaded -> {
                 item(key = "gap") { Spacer(Modifier.padding(top = ALBUM_LIST_GAP)) }
                 items(tracks.size, key = { "track-${tracks[it].ref}-$it" }) { index ->
-                    TrackRow(tracks[index], onClick = { onPlay(tracks, index, shownTitle) }, modifier = Modifier.padding(horizontal = PageGutter))
+                    TrackRow(
+                        tracks[index],
+                        onClick = { onPlay(tracks, index, shownTitle) },
+                        libraryDensity = LocalLibraryDensity.current.choice,
+                        modifier = Modifier.padding(horizontal = PageGutter),
+                    )
                 }
             }
         }

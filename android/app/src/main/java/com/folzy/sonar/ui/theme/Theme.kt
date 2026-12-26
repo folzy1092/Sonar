@@ -150,7 +150,11 @@ fun SonarTheme(tokens: ThemeTokens = ThemeTokens.dark, content: @Composable () -
         outline = tokens.border,
         error = Theme.danger,
     )
-    CompositionLocalProvider(LocalThemeTokens provides tokens, LocalTypeGrid provides rememberTypeGrid()) {
+    CompositionLocalProvider(
+        LocalThemeTokens provides tokens,
+        LocalTypeGrid provides rememberTypeGrid(),
+        LocalLibraryDensity provides rememberLibraryDensity(),
+    ) {
         MaterialTheme(colorScheme = scheme, content = content)
     }
 }

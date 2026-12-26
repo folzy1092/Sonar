@@ -31,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -55,6 +56,7 @@ import com.folzy.sonar.ui.components.TrackRowsSkeleton
 import com.folzy.sonar.ui.components.TrackRow
 import com.folzy.sonar.ui.components.pressable
 import com.folzy.sonar.ui.theme.Ctl
+import com.folzy.sonar.ui.theme.LocalLibraryDensity
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
@@ -140,6 +142,19 @@ fun TrackListScreen(
     val shown = remember(view, tracks) { view.map { tracks[it] } }
     val filtering = view.size != tracks.size
     val keys = remember(shown) { TrackListLogic.keys(shown) }
+    // Сначала считываем видимую строку при прежней высоте, затем одним кадром применяем выбор и позицию.
+    val choice = LocalLibraryDensity.current.choice
+    var rows by rememberSaveable { mutableStateOf(choice) }
+    val minHeightPx = with(LocalDensity.current) { choice.rowHeight.roundToPx() }
+    LaunchedEffect(choice, minHeightPx) {
+        if (choice != rows) {
+            val index = listState.firstVisibleItemIndex
+            val key = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.key
+            val anchor = libraryAnchor(keys, key, listState.firstVisibleItemScrollOffset, minHeightPx)
+            if (anchor != null) listState.requestScrollToItem(anchor.index, anchor.offset)
+            rows = choice
+        }
+    }
     val find = if (tracks.isNotEmpty() && placeholder == null) {
         FindState(searching, query, source, { searching = !searching; if (!searching) query = "" }, { query = it }, { source = it })
     } else null
@@ -207,6 +222,7 @@ fun TrackListScreen(
                                 track,
                                 onClick = { onPlay(shown, index) },
                                 playing = track.ref == currentRef,
+                                libraryDensity = rows,
                                 onRemove = if (removeInMenu) ({ showRemoval(onRemove(origin, track)) }) else null,
                                 modifier = Modifier.background(Theme.background).padding(horizontal = PageGutter),
                             )

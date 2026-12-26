@@ -3,6 +3,7 @@ package com.folzy.sonar.features.settings
 import com.folzy.sonar.core.share.LocalSettings
 
 import android.content.Context
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +33,8 @@ import com.folzy.sonar.core.account.AccountState
 import com.folzy.sonar.core.account.SonarDeep
 import com.folzy.sonar.core.home.ReleaseNotifier
 import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.features.library.LibraryDensitySheet
+import com.folzy.sonar.features.library.label
 import com.folzy.sonar.features.player.EqualizerLogic
 import com.folzy.sonar.features.player.EqualizerSheet
 import com.folzy.sonar.features.player.EqualizerUserPresets
@@ -44,6 +47,7 @@ import com.folzy.sonar.features.player.blend.TransitionSection
 import com.folzy.sonar.playback.RestoreMode
 import com.folzy.sonar.playback.SharedPrefsSoundStore
 import com.folzy.sonar.playback.SoundPrefs
+import com.folzy.sonar.ui.theme.LocalLibraryDensity
 import com.folzy.sonar.ui.theme.LocalTypeGrid
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
@@ -135,10 +139,19 @@ fun SettingsScreen(
                 ToggleRow(
                     icon = R.drawable.ic_grid,
                     title = t("Крупный шрифт и плотная сетка"),
-                    subtitle = t("Предпросмотр на Главной, в плеере и очереди"),
+                    subtitle = null,
                     checked = look.enabled,
                     onChange = look::select,
                 )
+                RowDivider()
+                var choosingDensity by remember { mutableStateOf(false) }
+                InfoRow(
+                    icon = R.drawable.ic_list_expand,
+                    title = t("Плотность списка"),
+                    subtitle = LocalLibraryDensity.current.choice.label(),
+                    modifier = Modifier.clickable { choosingDensity = true },
+                )
+                if (choosingDensity) LibraryDensitySheet { choosingDensity = false }
                 if (onOpenAppIcon != null) {
                     RowDivider()
                     LinkRow(icon = R.drawable.ic_palette, title = t("Значок приложения"), value = null, onClick = onOpenAppIcon)

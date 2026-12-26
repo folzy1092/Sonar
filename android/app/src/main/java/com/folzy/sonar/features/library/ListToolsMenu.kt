@@ -43,6 +43,7 @@ class ListToolsState(
     var exporting by mutableStateOf(exporting)
     var finding by mutableStateOf(finding)
     var converting by mutableStateOf(converting)
+    internal var choosingDensity by mutableStateOf(false)
 
     /** Флаг без связи с живым сборщиком не восстанавливает пустой лист. */
     var building by mutableStateOf(building)
@@ -60,12 +61,18 @@ class ListToolsState(
 
         internal fun sessionSaver(active: () -> String?): Saver<ListToolsState, Any> = listSaver(
             save = { state ->
-                listOf(state.exporting, state.finding, state.converting, if (state.building) state.session.orEmpty() else "")
+                listOf(
+                    state.exporting, state.finding, state.converting,
+                    if (state.building) state.session.orEmpty() else "", state.choosingDensity,
+                )
             },
             restore = { values ->
                 val ticket = (values.getOrNull(3) as? String)?.takeIf { it.isNotEmpty() && it == active() }
                 ListToolsState(exporting = values[0] == true, finding = values[1] == true, converting = values[2] == true)
-                    .apply { showSet(ticket) }
+                    .apply {
+                        showSet(ticket)
+                        choosingDensity = values.getOrNull(4) == true
+                    }
             },
         )
     }
@@ -92,7 +99,10 @@ fun listToolsItems(
         }))
     }
     if (dupes != null && tracks.size >= 2) add(MenuItem(t("Найти дубли"), onClick = { state.finding = true }))
-    if (tracks.isNotEmpty()) add(MenuItem(t("Экспорт"), onClick = { state.exporting = true }))
+    if (tracks.isNotEmpty()) {
+        add(MenuItem(t("Экспорт"), onClick = { state.exporting = true }))
+        add(MenuItem(t("Плотность списка"), onClick = { state.choosingDensity = true }))
+    }
 }
 
 /**
@@ -109,6 +119,7 @@ fun ListToolsSheets(
     if (state.finding && dupes != null) DupesSheet(dupes, name, onRemoved = showUndo, onDismiss = { state.finding = false })
     if (state.exporting) ExportSheet(name, tracks, onDismiss = { state.exporting = false })
     if (state.converting) ConvertListSheet(name, tracks, onDismiss = { state.converting = false })
+    if (state.choosingDensity) LibraryDensitySheet { state.choosingDensity = false }
     val session = state.session
     if (state.building && session != null) {
         SetBuilderSheet(
@@ -151,7 +162,7 @@ fun ListToolsMenu(
     var open by remember { mutableStateOf(false) }
     val owner = SonarApp.account.ownerGeneration.collectAsState().value
     val items = listToolsItems(state, name, tracks, dupes, owner, setTracks)
-    if (items.isEmpty() && !state.finding && !state.exporting && !state.converting && !state.building) return
+    if (items.isEmpty() && !state.finding && !state.exporting && !state.converting && !state.building && !state.choosingDensity) return
     Box {
         CircleButton(R.drawable.ic_more_h, t("Ещё"), onClick = { open = true }, size = Ctl.l)
         PopupMenu(expanded = open, onDismiss = { open = false }, items = items)

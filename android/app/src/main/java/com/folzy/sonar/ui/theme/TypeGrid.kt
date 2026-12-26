@@ -19,7 +19,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** «Крупный шрифт и плотная сетка». Только Главная, полный плеер и очередь.
+/** «Крупный шрифт и плотная сетка».
  * Меняем поля и расстояния между обложками, системный масштаб текста не ограничиваем. */
 internal object TypeGrid {
     val heading = TypeScale.display.style(FontWeight.ExtraBold).copy(
@@ -27,9 +27,8 @@ internal object TypeGrid {
     )
     val section = TypeScale.h2.style(FontWeight.Bold)
     val rowTitle = TypeScale.body.style(FontWeight.SemiBold).copy(fontSize = 17.sp)
-    val rowMinHeight = Ctl.l
-    val rowCover = 40.dp
-    val rowGap = Sp.s2
+    val rowMinHeight = LibraryDensity.Compact.rowHeight
+    val rowCover = LibraryDensity.Compact.cover
     val tileGap = Sp.s2
 
     fun columns(availableDp: Float, fontScale: Float): Int {

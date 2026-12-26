@@ -29,6 +29,7 @@ import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.ui.components.SkeletonHost
 import com.folzy.sonar.ui.components.SquareArtistCard
 import com.folzy.sonar.ui.components.TrackRow
+import com.folzy.sonar.ui.theme.LocalLibraryDensity
 import com.folzy.sonar.ui.components.TrackRowsSkeleton
 import com.folzy.sonar.ui.components.pressable
 import com.folzy.sonar.ui.theme.Ctl
@@ -80,6 +81,7 @@ fun LazyListScope.repostsSection(
             shown[index],
             onClick = { onPlay(reposts, index, context) },
             playing = shown[index].ref == playing,
+            libraryDensity = LocalLibraryDensity.current.choice,
             modifier = Modifier.padding(horizontal = PageGutter),
         )
     }

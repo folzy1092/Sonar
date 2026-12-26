@@ -16,15 +16,27 @@ class ListToolsMenuTest {
 
     @Test
     fun convertIsFirstItemForNonEmptyList() {
-        assertEquals(listOf("Конвертировать", "Экспорт"), labels(listOf(track(1)), dupes = null))
-        assertEquals(listOf("Конвертировать", "Собрать сет", "Найти дубли", "Экспорт"), labels(listOf(track(1), track(2))))
+        assertEquals(listOf("Конвертировать", "Экспорт", "Плотность списка"), labels(listOf(track(1)), dupes = null))
+        assertEquals(listOf("Конвертировать", "Собрать сет", "Найти дубли", "Экспорт", "Плотность списка"), labels(listOf(track(1), track(2))))
+    }
+
+    @Test
+    fun densityOpensOneChoiceWithoutStartingImportOrChangingTheList() {
+        val state = ListToolsState()
+        val tracks = listOf(track(1), track(2))
+        assertTrue(labels(emptyList()).isEmpty())
+        listToolsItems(state, "Список", tracks, null).single { it.label == "Плотность списка" }.onClick()
+        assertTrue(state.choosingDensity)
+        assertFalse(state.exporting || state.finding || state.converting || state.building)
+        val saved = with(ListToolsState.Saver) { SaverScope { true }.save(state) }
+        assertTrue(ListToolsState.Saver.restore(saved!!)!!.choosingDensity)
     }
 
     @Test
     fun buildSetNeedsTwoTracksAndSitsBeforeDupes() {
         assertFalse("Собрать сет" in labels(listOf(track(1))))
         val two = labels(listOf(track(1), track(2)), dupes = null)
-        assertEquals(listOf("Конвертировать", "Собрать сет", "Экспорт"), two)
+        assertEquals(listOf("Конвертировать", "Собрать сет", "Экспорт", "Плотность списка"), two)
     }
 
     @Test
@@ -34,7 +46,7 @@ class ListToolsMenuTest {
             ListToolsState(), "Список", shown, dupes = null, setTracks = pair,
         ).map { it.label }
         assertEquals(listOf("Собрать сет"), menu(emptyList()))
-        assertEquals(listOf("Конвертировать", "Собрать сет", "Экспорт"), menu(pair.take(1)))
+        assertEquals(listOf("Конвертировать", "Собрать сет", "Экспорт", "Плотность списка"), menu(pair.take(1)))
     }
 
     @Test
