@@ -29,7 +29,7 @@ let package = Package(name: "SonarImportHost", platforms: [.macOS(.v15)],
     targets: [.target(name: "Sonar"), .testTarget(name: "SonarTests", dependencies: ["Sonar"])])
 """)
     for path in ("Models/ServiceRegistry", "Text/Pattern", "Text/TrackText", "Lyrics/TitleSplit",
-                 "Providers/Matching", "Providers/Links", "Import/PlaylistImportMatcher"):
+                 "Providers/Matching", "Providers/Links", "Import/PlaylistImportMatcher", "Import/ImportCheckpoint"):
         swift = core / (path + ".swift")
         shutil.copyfile(swift, src / swift.name)
     track = (core / "Models/Track.swift").read_text()
@@ -46,7 +46,7 @@ let package = Package(name: "SonarImportHost", platforms: [.macOS(.v15)],
     model = (ios / "Sonar/Features/Library/ImportScreen.swift").read_text()
     model = section(model, "@MainActor\n@Observable", "/// Запрос на экран импорта:")
     (src / "ImportModel.swift").write_text("import Foundation\nimport Observation\n" +
-        model.replace("    static let shared = ImportModel()", "").replace(" = CoreImportBackend()", ""))
+        model.replace(section(model, "    static let shared = ImportModel(", "    /// Есть что показать"), "").replace(" = CoreImportBackend()", ""))
     storage = (core / "Storage/PlaylistStore.swift").read_text()
     (src / "PlaylistStore.swift").write_text(
         storage.split("    func recommendationPlaylist(")[0] +

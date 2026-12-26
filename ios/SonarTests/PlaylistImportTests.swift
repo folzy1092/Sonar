@@ -453,6 +453,103 @@ final class PlaylistImportTests: XCTestCase {
         XCTAssertEqual(stub.searches.count, PlaylistImport.parallel + 2 * 12)
     }
 
+    func testRestoreOnlyWholePagesThenUseFreshSourceOrder() async throws {
+        let file = ImportCheckpoint(folder: tempDirectory())
+        defer { file.remove() }
+        let gate = SearchGate()
+        let stub = Stub()
+        let link = "sppl:abc"
+        let own = (0..<53).map { makeTrack("sc:\($0)", "Артист") }
+        let tracks = own + Array(repeating: wanted(), count: PlaylistImport.parallel)
+        stub.playlists[link] = (servicePlaylist(link, tracks: tracks.count), tracks)
+        stub.searchOrder = [.ym]
+        stub.beforeSearch = { await gate.enter() }
+        let first = ImportModel(backend: stub, checkpoint: { file })
+        first.start(link)
+        try await waitUntil { await gate.count == PlaylistImport.parallel && first.summary.checked == own.count }
+        first.stop(run: first.runID)
+        await gate.release()
+        let recovered = ImportModel(backend: stub, checkpoint: { file })
+        await recovered.prepare(nil)
+        let previous = try XCTUnwrap(recovered.pending)
+        XCTAssertEqual(previous.steps.compactMap { $0 }.count, 50)
+        XCTAssertEqual(previous.tracks, tracks)
+        XCTAssertEqual(previous.resuming(.init(head: try XCTUnwrap(previous.head), tracks: tracks)).state, previous)
+        let fresh = Array(own.reversed()) + [own[0], makeTrack("sc:500", "Артист")]
+        stub.playlists[link] = (servicePlaylist(link, tracks: fresh.count), fresh)
+        recovered.resume(run: first.runID)
+        XCTAssertFalse(recovered.running, "Запоздалое нажатие от прошлого переноса")
+        recovered.resume(run: recovered.runID)
+        try await waitUntil { !recovered.running }
+        XCTAssertTrue(recovered.sourceChanged)
+        XCTAssertEqual(recovered.state.tracks, fresh)
+        XCTAssertEqual(recovered.report.tracks, Array(own.reversed()) + [fresh.last!])
+        XCTAssertEqual(recovered.report.repeats[own.count], own.count - 1)
+        let store = PlaylistStore(file: tempDirectory().appendingPathComponent("collections.json"))
+        let id = try XCTUnwrap(recovered.create(name: "", in: store))
+        XCTAssertEqual(store.playlist(id)?.tracks, recovered.report.tracks)
+        let empty = await file.load()
+        XCTAssertNil(empty)
+    }
+
+    func testRecoveryStopsAtCorruptPageAndNeverJoinsTwoAttempts() async throws {
+        let file = ImportCheckpoint(folder: tempDirectory())
+        defer { file.remove() }
+        let stub = Stub()
+        let link = "scpl:1"
+        let source = (0..<103).map { makeTrack("sc:\($0)", "A") }
+        stub.playlists[link] = (servicePlaylist(link, tracks: source.count), source)
+        let model = ImportModel(backend: stub, checkpoint: { file })
+        model.start(link)
+        try await waitUntil { !model.running }
+        let saved = await file.load()
+        XCTAssertEqual(saved, model.state)
+        try Data("broken".utf8).write(to: file.folder.appendingPathComponent("page-50"))
+        let partial = await file.load()
+        XCTAssertEqual(partial?.steps.compactMap { $0 }.count, 50)
+        file.begin(model.state, id: UUID())
+        let newRun = await file.load()
+        XCTAssertEqual(newRun?.steps.compactMap { $0 }.count, 0)
+        let otherFile = ImportCheckpoint(folder: tempDirectory())
+        defer { otherFile.remove() }
+        let other = ImportModel(backend: stub, checkpoint: { otherFile })
+        await other.prepare(nil)
+        XCTAssertNil(other.pending)
+        await model.prepare(nil)
+        XCTAssertEqual(model.state.tracks, source)
+        model.accountChanged()
+        await model.prepare(link)
+        let previousRun = model.runID
+        model.accountChanged()
+        model.resume(run: previousRun)
+        XCTAssertNil(model.state.head)
+        XCTAssertFalse(model.running)
+    }
+
+    func testManualVersionSurvivesPartialPageAndMovesOnlyToMatchingSong() async throws {
+        let file = ImportCheckpoint(folder: tempDirectory())
+        defer { file.remove() }
+        let head = ImportHead(service: .sp, album: false, title: "Название", owner: "A", coverURL: nil, total: 2, source: "sppl:abc")
+        let a = wanted(), b = makeTrack("sc:2", "B")
+        let manual = makeTrack("ym:23", "Artist", title: "Song (Live)")
+        let step = ImportStep(index: 0, status: .missing, track: nil, alternatives: [manual])
+        let snapshot = ImportState.empty.applying(.head(head, [a, b])).applying(.step(step)).choosing(manual.ref, at: 0)
+        let id = UUID()
+        file.begin(snapshot, id: id)
+        file.saveDecisions(snapshot, id: id)
+        let value = await file.load()
+        let saved = try XCTUnwrap(value)
+        XCTAssertEqual(saved, snapshot)
+        let moved = saved.resuming(.init(head: head, tracks: [b, a])).state
+        XCTAssertEqual(moved.manual, [1: manual])
+        XCTAssertEqual(moved.steps[1]?.status, .missing)
+        XCTAssertEqual(moved.resolvedStep(at: 1)?.track, manual)
+        var changed = a
+        changed.explicit.toggle()
+        XCTAssertTrue(saved.resuming(.init(head: head, tracks: [changed, b])).state.manual.isEmpty)
+        XCTAssertTrue(saved.resuming(.init(head: head, tracks: [b, b])).state.manual.isEmpty)
+    }
+
     func testRetryOnlyMissingExcludesManualAndCompletedOccurrences() async throws {
         let link = "sppl:abc"
         let stub = Stub()
