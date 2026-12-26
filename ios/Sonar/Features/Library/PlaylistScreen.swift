@@ -76,10 +76,10 @@ struct PlaylistScreen: View {
 
     // режим выбора
     @State private var editing = false
-    @State private var draft: [Track] = []
-    @State private var editBase: [String] = []
-    @State private var selected: Set<String> = []
-    @State private var dragRef: String?
+    @State private var draft = PlaylistDraft()
+    @State private var editOwner: ListeningSession?
+    @State private var dragIndex: Int?
+    @State private var dragConsumed: CGFloat = 0
     @State private var dragOffset: CGFloat = 0
 
     static let editRowHeight: CGFloat = 64
@@ -226,7 +226,7 @@ struct PlaylistScreen: View {
         }
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.immediately)
-        .scrollDisabled(dragRef != nil)
+        .scrollDisabled(dragIndex != nil)
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, offset in
             glowScroll.update(offset)
             if !editing { chrome.scrolled(to: offset) }
@@ -255,6 +255,9 @@ struct PlaylistScreen: View {
         .animation(Motion.spring, value: tracks.count)
         .task(id: source) { recoOwner = RemoteLibraryScope.ownerKey; await load() }
         .onChange(of: RemoteLibraryScope.ownerKey) { _, _ in invalidateRemotePage() }
+        .onChange(of: ListeningSession.current) { _, owner in
+            if editing, editOwner != owner { finishEditing(apply: false) }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .servicesChanged)) { _ in invalidateRemotePage() }
         .task(id: glowCovers) { await loadLikedGlow() }
         .onChange(of: own == nil) { _, gone in
@@ -785,9 +788,10 @@ struct PlaylistScreen: View {
 
     private var editList: some View {
         VStack(spacing: 0) {
-            ForEach(draft, id: \.ref) { track in
-                let isSelected = selected.contains(track.ref)
-                let isDragged = dragRef == track.ref
+            ForEach(draft.rows, id: \.index) { spot in
+                let track = spot.track
+                let isSelected = draft.selected.contains(spot.index)
+                let isDragged = dragIndex == spot.index
                 HStack(spacing: 14) {
                     CoverImage(url: track.coverURL, cornerRadius: 10)
                         .frame(width: 50, height: 50)
@@ -804,14 +808,18 @@ struct PlaylistScreen: View {
                                 .transition(.opacity)
                                 .frame(width: 52, height: Self.editRowHeight)
                                 .contentShape(Rectangle())
-                                .highPriorityGesture(dragGesture(track))
+                                .highPriorityGesture(dragGesture(spot.index))
                         }
                     }
                     .frame(width: 52, height: Self.editRowHeight)
                 }
                 .frame(height: Self.editRowHeight)
                 .contentShape(Rectangle())
-                .onTapGesture { toggleSelection(track) }
+                .onTapGesture {
+                    draft.toggle(spot.index)
+                    Haptics.select()
+                }
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
                 .background(
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .fill(Theme.raised)
@@ -826,52 +834,42 @@ struct PlaylistScreen: View {
                 .transition(.asymmetric(insertion: .opacity, removal: .move(edge: .leading).combined(with: .opacity)))
             }
         }
-        .animation(Motion.spring, value: draft.map(\.ref))
-        .animation(Motion.quick, value: selected)
+        .animation(Motion.spring, value: draft.rows.map(\.index))
+        .animation(Motion.quick, value: draft.selected)
     }
 
     /// Тянем за ≡: строка едет за пальцем, соседи расступаются, когда она проходит половину строки.
-    private func dragGesture(_ track: Track) -> some Gesture {
+    private func dragGesture(_ index: Int) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .global)
             .onChanged { value in
-                if dragRef == nil {
-                    dragRef = track.ref
+                if dragIndex == nil {
+                    dragIndex = index
+                    dragConsumed = 0
                     Haptics.tap()
                 }
-                guard let from = draft.firstIndex(where: { $0.ref == track.ref }) else { return }
-                var offset = value.translation.height - consumed(track)
+                guard dragIndex == index else { return }
+                let offset = value.translation.height - dragConsumed
                 let rows = Int((offset / Self.editRowHeight).rounded())
-                let to = min(max(from + rows, 0), draft.count - 1)
-                if to != from {
-                    let moved = draft.remove(at: from)
-                    withAnimation(Motion.spring) { draft.insert(moved, at: to) }
-                    shift[track.ref, default: 0] += CGFloat(to - from) * Self.editRowHeight
-                    offset = value.translation.height - consumed(track)
-                    Haptics.select()
+                if rows != 0 {
+                    let moved = withAnimation(Motion.spring) { draft.move(index, by: rows) }
+                    dragConsumed += CGFloat(moved) * Self.editRowHeight
+                    if moved != 0 { Haptics.select() }
                 }
-                dragOffset = offset
+                dragOffset = value.translation.height - dragConsumed
             }
             .onEnded { _ in
                 withAnimation(Motion.spring) {
-                    dragRef = nil
+                    dragIndex = nil
                     dragOffset = 0
                 }
-                shift = [:]
+                dragConsumed = 0
             }
     }
 
-    /// Сколько строк трек уже проехал (в pt) за это перетаскивание.
-    @State private var shift: [String: CGFloat] = [:]
-    private func consumed(_ track: Track) -> CGFloat { shift[track.ref] ?? 0 }
-
-    private func toggleSelection(_ track: Track) {
-        if selected.contains(track.ref) { selected.remove(track.ref) } else { selected.insert(track.ref) }
-        Haptics.select()
-    }
-
     private var selectionPanel: some View {
+        let selected = draft.selected
         let none = selected.isEmpty
-        let chosen = draft.filter { selected.contains($0.ref) }
+        let chosen = draft.chosen
         let allLiked = !chosen.isEmpty && (source == .liked || chosen.allSatisfy { library.isLiked($0) })
         return HStack(spacing: 4) {
             Text(none ? "Нажмите на треки, чтобы выбрать" : "Выбрано " + tracksCount(selected.count))
@@ -882,8 +880,8 @@ struct PlaylistScreen: View {
                 .contentTransition(.numericText())
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.leading, 20)
-            panelButton(.listCheck, label: selected.count == draft.count ? "Снять выбор" : "Выбрать все", enabled: !draft.isEmpty) {
-                selected = selected.count == draft.count ? [] : Set(draft.map(\.ref))
+            panelButton(.listCheck, label: selected.count == draft.rows.count ? "Снять выбор" : "Выбрать все", enabled: !draft.rows.isEmpty) {
+                draft.toggleAll()
             }
             panelButton(.queue, label: "В очередь", enabled: !none) {
                 for track in chosen { engine.enqueue(track, next: false) }
@@ -892,16 +890,14 @@ struct PlaylistScreen: View {
             panelButton(.heart, filled: allLiked, label: allLiked ? "Убрать из Любимых" : "В Любимые", enabled: !none) {
                 if source == .liked {
                     // Like the trash button, defer removal from this list until Done; × cancels it.
-                    draft.removeAll { selected.contains($0.ref) }
-                    selected = []
+                    draft.removeSelection()
                 } else {
                     if allLiked { SyncService.shared.allowMassDelete(removing: chosen.count) }
                     for track in chosen where library.isLiked(track) == allLiked { library.toggleLike(track) }
                 }
             }
             panelButton(.trash, label: "Удалить", tint: Theme.danger, enabled: !none) {
-                draft.removeAll { selected.contains($0.ref) }
-                selected = []
+                draft.removeSelection()
             }
             .padding(.trailing, 8)
         }
@@ -915,7 +911,9 @@ struct PlaylistScreen: View {
 
     private func panelButton(_ icon: IconName, filled: Bool = false, label: String, tint: Color? = nil,
                              enabled: Bool, action: @escaping @MainActor () -> Void) -> some View {
-        Button(action: action) {
+        Button {
+            if editOwner == ListeningSession.current { action() }
+        } label: {
             SonarIcon(icon, filled: filled, size: 25)
                 .foregroundStyle(tint ?? Theme.text)
                 .frame(width: 46, height: 56)
@@ -931,9 +929,8 @@ struct PlaylistScreen: View {
         guard editable else { return }
         searching = false
         query = ""
-        draft = tracks
-        editBase = draft.map(\.ref)
-        selected = []
+        editOwner = .current
+        draft = PlaylistDraft(tracks)
         editing = true
         chrome.barHidden = true
     }
@@ -941,7 +938,7 @@ struct PlaylistScreen: View {
     /// ✓ — удалить убранные и сохранить порядок; ✕ — всё как было.
     private func finishEditing(apply: Bool) {
         let live = tracks
-        if apply, editable, let plan = PlaylistEditPlan.merge(base: editBase, draft: draft.map(\.ref), current: live.map(\.ref)) {
+        if apply, editable, editOwner == ListeningSession.current, let plan = draft.merge(current: live) {
             switch source {
             case .liked:
                 if !plan.removedRefs.isEmpty { SyncService.shared.allowMassDelete(removing: plan.removedRefs.count) }
@@ -949,16 +946,18 @@ struct PlaylistScreen: View {
             case .downloaded:
                 for ref in plan.removedRefs { downloads.remove(ref) }
             case let .sonar(id):
-                store.applyEditedTracks(plan.indexes.map { live[$0] }, in: id)
+                store.applyEditedTracks(plan, in: id)
             default:
                 break
             }
             if plan.removedCount > 0 { router.say("Удалено: " + tracksCount(plan.removedCount)) }
         }
-        editBase = []
+        editOwner = nil
         editing = false
-        selected = []
-        draft = []
+        draft = PlaylistDraft()
+        dragIndex = nil
+        dragOffset = 0
+        dragConsumed = 0
         chrome.barHidden = false
     }
 

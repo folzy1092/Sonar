@@ -283,6 +283,81 @@ final class PlaylistSyncTests: XCTestCase {
         XCTAssertNil(other.store.playlist(id)?.removedSlots)
     }
 
+    func testMoveTwinKeepsItsKeyOnSecondExchange() async throws {
+        let server = MemorySyncServer()
+        let phone = Phone("first")
+        let a = makeTrack("sc:1", "A"), b = makeTrack("sc:2", "B")
+        let tracks = [a, a, b]
+        let id = try XCTUnwrap(phone.store.create(name: "Сет", tracks: tracks, preserveOccurrences: true))
+        let key = PlaylistOrder.itemId(playlist: id, ref: a.ref)
+        try await phone.sync(server)
+        phone.tick()
+        var draft = PlaylistDraft(tracks)
+        _ = draft.move(0, by: 2)
+        let plan = try XCTUnwrap(draft.merge(current: tracks))
+        phone.store.applyEditedTracks(plan, in: id)
+        try await phone.sync(server)
+        let first = await server.value("playlist_item", key)
+        let second = await server.value("playlist_item", key + "_r2")
+        let pos1 = try XCTUnwrap(first?["position"].number)
+        let pos2 = try XCTUnwrap(second?["position"].number)
+        XCTAssertGreaterThan(pos1, pos2)
+        let idle = try await phone.sync(server)
+        XCTAssertEqual(idle.pushed, 0)
+        let other = Phone("second")
+        try await other.sync(server)
+        XCTAssertEqual(other.refs, [a.ref, b.ref, a.ref])
+    }
+
+    func testGroupedDeletionAndMovePreserveTheRemainingTwinsKey() async throws {
+        let server = MemorySyncServer()
+        let phone = Phone("first")
+        let a = makeTrack("sc:1", "A"), b = makeTrack("sc:2", "B")
+        let tracks = [a, a, b]
+        let id = try XCTUnwrap(phone.store.create(name: "Сет", tracks: tracks, preserveOccurrences: true))
+        let key = PlaylistOrder.itemId(playlist: id, ref: a.ref)
+        try await phone.sync(server)
+        phone.tick()
+        var draft = PlaylistDraft(tracks)
+        draft.toggle(0)
+        draft.removeSelection()
+        _ = draft.move(2, by: -1)
+        let plan = try XCTUnwrap(draft.merge(current: tracks))
+        phone.store.applyEditedTracks(plan, in: id)
+        let reopened = Phone("first", dir: phone.dir)
+        try await reopened.sync(server)
+        let first = await server.value("playlist_item", key)
+        let second = await server.value("playlist_item", key + "_r2")
+        XCTAssertEqual(first, .null)
+        XCTAssertEqual(second?["ref"].string, a.ref)
+        let other = Phone("second")
+        try await other.sync(server)
+        XCTAssertEqual(other.refs, [b.ref, a.ref])
+    }
+
+    func testUndoOtherOperationBeforeExchangeKeepsFirstTwinDeletion() async throws {
+        let server = MemorySyncServer()
+        let phone = Phone("first")
+        let a = makeTrack("sc:1", "A"), b = makeTrack("sc:2", "B")
+        let tracks = [a, a, b]
+        let id = try XCTUnwrap(phone.store.create(name: "Сет", tracks: tracks, preserveOccurrences: true))
+        let key = PlaylistOrder.itemId(playlist: id, ref: a.ref)
+        try await phone.sync(server)
+        phone.tick()
+        _ = phone.store.removeAt([PlaylistSpot(index: 0, track: a)], from: id)
+        let removed = phone.store.removeAt([PlaylistSpot(index: 1, track: b)], from: id)
+        XCTAssertEqual(phone.store.restore(removed, to: id), 1)
+        XCTAssertEqual(phone.refs, [a.ref, b.ref])
+        let reopened = Phone("first", dir: phone.dir)
+        try await reopened.sync(server)
+        let first = await server.value("playlist_item", key)
+        let second = await server.value("playlist_item", key + "_r2")
+        XCTAssertEqual(first, .null)
+        XCTAssertEqual(second?["ref"].string, a.ref)
+        let idle = try await reopened.sync(server)
+        XCTAssertEqual(idle.pushed, 0)
+    }
+
     func testCanonicalRepetitionBeforeFirstAndArbitraryTwins() async throws {
         let server = MemorySyncServer()
         let phone = Phone("ios")

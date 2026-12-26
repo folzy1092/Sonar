@@ -145,27 +145,42 @@ final class PlaylistSyncAdapter: SyncAdapter {
     /// В A, A, Б одинаковые карточки не подскажут, какую A убрали. Номера
     /// применимы только к тому же составу журнала, включая все промежуточные удаления.
     private func surviving(_ playlist: SonarPlaylist, in known: [Item]) -> [Item]? {
-        guard let steps = playlist.removedSlots,
-              let start = steps.firstIndex(where: { $0.beforeCount == known.count }) else { return nil }
-        var rows = known
-        for step in steps[start...] {
-            guard step.beforeCount == rows.count, !step.indices.isEmpty,
-                  step.indices.count <= rows.count, step.indices.allSatisfy(rows.indices.contains) else { return nil }
-            let gone = Set(step.indices)
-            guard gone.count == step.indices.count, step.indices == step.indices.sorted() else { return nil }
-            rows = rows.enumerated().compactMap { gone.contains($0.offset) ? nil : $0.element }
+        guard let steps = playlist.removedSlots else { return nil }
+        func matches(_ rows: [Item]) -> Bool {
+            rows.count == playlist.tracks.count &&
+                zip(rows, playlist.tracks).allSatisfy { $0.ref == $1.ref && $0.value["track"] == card($1) }
         }
-        guard rows.count == playlist.tracks.count,
-              zip(rows, playlist.tracks).allSatisfy({ $0.ref == $1.ref && $0.value["track"] == card($1) }) else { return nil }
-        return rows
+        // Уже применённую перестановку не повторяем. Возможны несколько правок той же длины.
+        if matches(known) { return known }
+        var indexes = Array(playlist.tracks.indices)
+        var count = indexes.count
+        for step in steps.reversed() {
+            guard step.beforeCount <= known.count, step.beforeCount >= count,
+                  step.beforeCount - count == step.indices.count, !step.indices.isEmpty || step.order != nil else { return nil }
+            let previous = 0..<step.beforeCount
+            let gone = Set(step.indices)
+            guard gone.count == step.indices.count, step.indices == step.indices.sorted(),
+                  step.indices.allSatisfy(previous.contains) else { return nil }
+            let order = step.order ?? previous.filter { !gone.contains($0) }
+            guard order.count == count, Set(order).union(gone) == Set(previous) else { return nil }
+            indexes = indexes.map { order[$0] }
+            count = step.beforeCount
+            if count == known.count {
+                let rows = indexes.map { known[$0] }
+                if matches(rows) { return rows }
+            }
+        }
+        return nil
     }
 
     private func previous(_ playlist: SonarPlaylist, in known: [Item]) -> [Item?] {
         let tracks = playlist.tracks
         // Удаление из A, Б, A первого A должно оставить Б и вторую A. У соседних
         // повторов могут различаться подписи, поэтому сравниваем ещё и карточки.
-        if tracks.count < known.count && !known.contains(where: { $0.foreign }) {
+        if tracks.count <= known.count && !known.contains(where: { $0.foreign }) {
             if let rows = surviving(playlist, in: known) { return rows.map { Optional($0) } }
+        }
+        if tracks.count < known.count && !known.contains(where: { $0.foreign }) {
             var cursor = 0
             var keep: [Item?] = []
             for track in tracks {

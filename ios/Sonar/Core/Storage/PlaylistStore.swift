@@ -23,9 +23,11 @@ struct SonarPlaylist: Codable, Hashable, Sendable, Identifiable {
     struct RemovedSlots: Codable, Hashable, Sendable {
         let beforeCount: Int
         let indices: [Int]
+        /// Позиции оставшихся строк до изменения. nil сохраняет прежний порядок.
+        var order: [Int]?
         enum CodingKeys: String, CodingKey {
             case beforeCount = "before_count"
-            case indices
+            case indices, order
         }
     }
     var removedSlots: [RemovedSlots]?
@@ -292,7 +294,15 @@ final class PlaylistStore {
     func restore(_ spots: [PlaylistSpot], to id: String) -> Int {
         guard !spots.isEmpty, let current = playlist(id) else { return 0 }
         let list = PlaylistMath.restoring(spots, into: current.tracks)
-        edit(id) { $0.tracks = list }
+        edit(id) { playlist in
+            playlist.tracks = list
+            // Отмена последнего удаления не отменяет выбор более ранних копий.
+            if var steps = current.removedSlots, let last = steps.last, last.order == nil,
+               last.indices == spots.map(\.index).sorted(), last.beforeCount == list.count {
+                steps.removeLast()
+                playlist.removedSlots = steps.isEmpty ? nil : steps
+            }
+        }
         return spots.count
     }
 
@@ -304,21 +314,32 @@ final class PlaylistStore {
         edit(id) { $0.tracks = list }
     }
 
-    /// Rows from the current playlist, reordered by PlaylistEditPlan without dropping new or duplicate entries.
+    /// План от открытого редактора указывает на места в свежем списке.
+    func applyEditedTracks(_ plan: PlaylistEditPlan, in id: String) {
+        guard let current = playlist(id), plan.indexes.count + plan.removedCount == current.tracks.count,
+              Set(plan.indexes + plan.removedIndices) == Set(current.tracks.indices) else { return }
+        let list = plan.indexes.map { current.tracks[$0] }
+        guard list != current.tracks else { return }
+        let order = plan.indexes == plan.indexes.sorted() ? nil : plan.indexes
+        edit(id, removing: plan.removedIndices, order: order) { $0.tracks = list }
+    }
+
     func applyEditedTracks(_ tracks: [Track], in id: String) {
         guard let current = playlist(id), current.tracks != tracks else { return }
         edit(id) { $0.tracks = tracks }
     }
 
     /// `live: false` — правка, которой нет в снимке «Поделиться» (скрытие в Медиатеке): живая ссылка не переотправляется.
-    private func edit(_ id: String, live: Bool = true, removing: [Int]? = nil, _ change: (inout SonarPlaylist) -> Void) {
+    private func edit(_ id: String, live: Bool = true, removing: [Int]? = nil, order: [Int]? = nil,
+                      _ change: (inout SonarPlaylist) -> Void) {
         guard let index = playlists.firstIndex(where: { $0.id == id }) else { return }
         let before = playlists[index].tracks
+        let previous = playlists[index].removedSlots
         change(&playlists[index])
-        if before != playlists[index].tracks {
+        if before != playlists[index].tracks, playlists[index].removedSlots == previous {
             if let indices = removing, !playlists[index].tracks.isEmpty,
                playlists[index].removedSlots != nil || Set(before.map(\.ref)).count < before.count {
-                let step = SonarPlaylist.RemovedSlots(beforeCount: before.count, indices: indices)
+                let step = SonarPlaylist.RemovedSlots(beforeCount: before.count, indices: indices, order: order)
                 playlists[index].removedSlots = (playlists[index].removedSlots ?? []) + [step]
             } else {
                 playlists[index].removedSlots = nil
