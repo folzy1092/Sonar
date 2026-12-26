@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import ListeningDetails from './ListeningDetails.svelte'
+  import ListeningCorrection from './ListeningCorrection.svelte'
   import Card from '../../components/settings/Card.svelte'
   import Choice from '../../components/settings/Choice.svelte'
   import IconButton from '../../components/IconButton.svelte'
@@ -18,6 +20,8 @@
   import { formatTime } from '../../player/player.svelte'
   import { calendar, DAY, dayIn, monthOf, period, readHistory, timeline, type Listen } from '../../lib/listening-history'
 
+  let { onupdate }: { onupdate: () => void } = $props()
+  let editing = $state<number | null>(null)
   let rows = $state.raw<Listen[]>()
   let error = $state(false)
   let busy = $state(false)
@@ -57,6 +61,7 @@
   let mounted = false
   let generation = 0
   async function load() {
+    editing = null
     const version = ++generation
     const stamp = importStamp()
     const valid = captureLibraryScope()
@@ -95,11 +100,20 @@
   })
 
   function filter(d: number | null) {
+    editing = null
     selected = d
     visible = 20
     visibleReturns = 6
     notice = ''
     saved = ''
+  }
+
+  function commit(row: Listen) {
+    if (!mounted || !rows?.some(r => r.id === row.id && r.ref === row.ref && r.played_at === row.played_at)) return
+    generation++
+    rows = rows.map(r => r.id === row.id ? row : r)
+    editing = null
+    onupdate()
   }
 
   async function save() {
@@ -126,7 +140,7 @@
 
 <div class="listening" data-local-menu="listening">
   <Card title={t('Календарь')}>
-    {#snippet action()}<IconButton icon="refresh" label={t('список::Обновить')} onclick={load} />{/snippet}
+    {#snippet action()}<IconButton icon="refresh" label={t('список::Обновить')} onclick={() => { void load(); onupdate() }} />{/snippet}
     {#if error}
       <p role="alert">{t('Не удалось выполнить операцию')}</p>
     {:else if !rows}
@@ -166,13 +180,23 @@
               <div class="session">
                 <strong>{t('Сессия')} {i+1} · {formatTime(session.ms)}</strong>
                 {#each session.segments.slice(0, visible) as segment}
+                  {@const row = segment.entry.row}
                   <div class="entry">
                     <time>{timeFmt.format(segment.from)}</time>
-                    <div>{name(segment.entry.row)}<small>{artist(segment.entry.row)}</small>
+                    <div>{name(row)}<small>{artist(row)}</small>
+                      {#if row.excluded}<small>{t('Исключено из рекомендаций')}</small>{/if}
+                      {#if row.original_ms && row.original_ms !== row.listened_ms}<small>{t('Исправлено на этом устройстве')}</small>{/if}
                       {#if segment.overlap}<small class="overlap">{t('Треки звучали одновременно')}</small>{/if}
                     </div>
                     <time>{formatTime(segment.to - segment.from)}</time>
+                    <IconButton icon="pencil" size={16} label={t('Изменить прослушивание') + ' · ' + name(row)}
+                      toggle active={editing === row.id} onclick={() => editing = editing === row.id ? null : row.id} />
                   </div>
+                  {#if editing === row.id}
+                    {#key row.id}
+                      <ListeningCorrection {row} oncancel={() => editing = null} oncommit={commit} />
+                    {/key}
+                  {/if}
                 {/each}
               </div>
             {/each}
@@ -228,6 +252,12 @@
         {/if}
       {/if}
     </Card>
+
+    {#if current.count}
+      {#key activeZone + ':' + current.start + ':' + current.end}
+        <ListeningDetails span={current} {data} zone={activeZone} {date} />
+      {/key}
+    {/if}
   {/if}
 </div>
 

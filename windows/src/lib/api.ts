@@ -809,6 +809,10 @@ export const api = {
   daypartMix: (limit = 24) => call<Track[]>('daypart_mix', { tzMin: new Date().getTimezoneOffset(), limit }),
   listeningPage: (scopeToken: string, after: number, through?: number) =>
     call<import('./listening-history').ListeningPage>('listening_page', { scopeToken, after, through }),
+  editListening: (scopeToken: string, edit: import('./listening-details').ListeningEdit) =>
+    call<void>('edit_listening', { scopeToken, edit }),
+  saveListeningExport: (scopeToken: string, title: string, contents: string) =>
+    call<string | null>('save_listening_export', { scopeToken, title, contents }),
   saveReturns: (scopeToken: string, name: string, refs: string[]) =>
     call<string>('save_returns', { scopeToken, name, refs }),
   stats: (period: StatsPeriod) => call<Stats>('stats', { period, tzMin: -new Date().getTimezoneOffset() }),

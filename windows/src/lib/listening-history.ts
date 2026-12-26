@@ -10,6 +10,8 @@ export interface Listen {
   artists: string[]
   played_at: number
   listened_ms: number
+  original_ms?: number
+  excluded?: boolean
 }
 export interface ListeningPage { rows: Listen[]; through: number; more: boolean }
 
