@@ -169,14 +169,14 @@ pub fn device_name(build: u32, computer: &str) -> String {
   if pc.is_empty() { os.to_owned() } else { format!("{os} ({pc})") }
 }
 
-/// `device` из API.md §1. id — постоянный id установки (`sync_state.device_id`, он же в `op_id` синка).
+/// `device` из API.md §1. id — постоянный id установки из исходной базы.
 pub fn device(db: &Mutex<Store>) -> Value {
   #[cfg(windows)]
   let build = windows_version::OsVersion::current().build;
   #[cfg(not(windows))]
   let build = 0; // клиент только под Windows; так крейт собирается для тестов на других системах
   let computer = std::env::var("COMPUTERNAME").unwrap_or_default();
-  let id = db.lock().unwrap().device_id().unwrap_or_else(|_| "pc".into());
+  let id = db.lock().unwrap().installation_id().unwrap_or_else(|_| "pc".into());
   let version = env!("CARGO_PKG_VERSION");
   json!({
     "id": id,

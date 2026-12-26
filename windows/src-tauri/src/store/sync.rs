@@ -218,7 +218,10 @@ impl Store {
     // Утерянный основной файл не создаём молча поверх отсутствующего.
     if primary && !path.is_file() { anyhow::bail!("исходная медиатека недоступна") }
     let mut next = Self::open(&path)?;
-    if !primary { next.primary_library = Some((root, first)) }
+    if !primary {
+      next.primary_library = Some((root, first));
+      next.set_state("installation_id", &self.installation_id()?)?;
+    }
     match tag {
       Some(t) => next.bind_sync_owner(t)?,
       None if next.state("library_owner_v1")?.is_some() => anyhow::bail!("неверная гостевая медиатека"),
@@ -253,6 +256,7 @@ impl Store {
     });
     let mut isolated = Self::init(rusqlite::Connection::open_in_memory()?)?;
     isolated.primary_library = home;
+    if let Ok(id) = self.installation_id() { isolated.set_state("installation_id", &id)?; }
     for key in ["sync.server", crate::offline::KEY] {
       if let Ok(Some(value)) = self.setting(key) { isolated.set_setting(key, &value)?; }
     }
@@ -363,6 +367,13 @@ impl Store {
 
   pub fn set_pending_blobs(&self, list: &[PendingBlob]) -> Result<()> {
     self.set_state("pending_blobs", &serde_json::to_string(list)?)
+  }
+
+  /// При входе и повторной авторизации серверу нужен постоянный id установки.
+  /// Счётчики операций и device_id журналов остаются отдельными для каждой базы.
+  pub(crate) fn installation_id(&self) -> Result<String> {
+    if let Some(value) = self.state("installation_id")? { return Ok(value) }
+    self.device_id()
   }
 
   /// Id этого устройства (`d_…`), создаётся при первом запуске.
@@ -1366,6 +1377,7 @@ mod library_files {
     let dir = std::env::temp_dir().join(new_id("sonar-guest"));
     std::fs::create_dir(&dir).unwrap();
     let mut db = Store::open(&dir.join("sonar.db")).unwrap();
+    let installation = db.installation_id().unwrap();
     let a = "a".repeat(64);
     let b = "b".repeat(64);
     assert!(db.install_library("../unknown", || panic!()).is_err());
@@ -1386,6 +1398,8 @@ mod library_files {
     std::fs::remove_file(block).unwrap();
     db.select_or_isolate(None).unwrap();
     assert!(!db.primary_library_active());
+    assert_eq!(db.installation_id().unwrap(), installation);
+    assert_ne!(db.device_id().unwrap(), installation);
     db.set_like("sc:3", true).unwrap();
     assert_eq!(db.setting(crate::offline::KEY).unwrap(), Some(json!(true)));
     db.set_device_option(crate::offline::KEY, &json!(false)).unwrap();
@@ -1394,7 +1408,9 @@ mod library_files {
     db.install_library(&b, || Ok(())).unwrap();
     assert!(db.likes("track").unwrap().is_empty());
     assert!(!db.primary_library_active());
+    assert_eq!(db.installation_id().unwrap(), installation);
     db.install_library(&a, || Ok(())).unwrap();
+    assert_eq!(db.installation_id().unwrap(), installation);
     assert!(db.primary_library_active());
     assert_eq!(db.likes("track").unwrap()[0].0, "sc:1");
     drop(db);

@@ -66,13 +66,13 @@ it('снятие подтверждения сессии останавлива�
 
 it.each([false,true])('загрузка предыдущих настроек не меняет новые, отказ %s', async failed => {
   const old = deferred<Record<string,unknown>>()
-  vi.spyOn(api,'allSettings').mockReturnValueOnce(old.promise).mockResolvedValueOnce({ 'player.volume':0.7 })
+  vi.spyOn(api,'allSettings').mockReturnValueOnce(old.promise).mockResolvedValueOnce({ 'appearance.scale_window':125 })
   const firstRead = settings.reload()
   await settings.changeLibrary()
   if (failed) old.reject(new Error('old'))
-  else old.resolve({ 'player.volume':0.1 })
+  else old.resolve({ 'appearance.scale_window':90 })
   await firstRead
-  expect(settings.get('player.volume')).toBe(0.7)
+  expect(settings.get('appearance.scale_window')).toBe(125)
   expect(settings.loadFailed).toBe(false)
   expect(settings.loaded).toBe(true)
 })
