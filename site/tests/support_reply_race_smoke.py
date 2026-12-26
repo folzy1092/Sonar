@@ -44,6 +44,8 @@ async def check(browser, status):
                 started.set()
                 await release.wait()
             return await route.fulfill(json=ticket(int(p[-1])))
+        if p in {'/api/web/me', '/api/web/profile'}:
+            return await route.fulfill(json={'user': {'username': 'support-fixture'}})
         if p.startswith('/api/'):
             return await route.fulfill(json={})
         f = (DIST / p.lstrip('/')).resolve()
