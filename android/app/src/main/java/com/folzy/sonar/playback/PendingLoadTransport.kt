@@ -19,5 +19,9 @@ internal class PendingLoadTransport {
     fun playAfterFailure(loading: Boolean, decoderWantsPlay: Boolean): Boolean =
         if (loading) wantsPlay else decoderWantsPlay
 
+    /** При откате ссылки пауза важнее решения, снятого до начала запроса. */
+    fun resumePrevious(wasPlaying: Boolean, loading: Boolean, decoderWantsPlay: Boolean): Boolean =
+        wasPlaying && playAfterFailure(loading, decoderWantsPlay)
+
     fun clear() = begin(false, 0)
 }

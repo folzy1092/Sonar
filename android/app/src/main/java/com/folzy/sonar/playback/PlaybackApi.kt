@@ -262,7 +262,7 @@ object PlaybackCommands {
     }
 
     /** Только пауза: играет — остановить, грузится — не начинать играть, стоит — ничего. Блокировка аккаунта, например. */
-    fun pause() = post { it.pause() }
+    fun pause() = post { it.pauseByUser() }
 
     /** Следующий по нашей очереди (повтор трека «вперёд» не держит). */
     fun next(source: RoomControl = RoomControl.Player) = userCommand(RoomCommand.Next, source)

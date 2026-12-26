@@ -25,6 +25,8 @@ class QueuePlayerRoomTest {
         override fun next() = transport(RoomCommand.Next)
         override fun previous() = transport(RoomCommand.Previous)
         override fun setWantPlay(play: Boolean) { loading += play }
+        var userPauses = 0
+        override fun onUserPause() { userPauses++ }
         val starts = mutableListOf<Boolean>()
         override fun reloadCurrent() { starts += true }
     }
@@ -53,6 +55,7 @@ class QueuePlayerRoomTest {
             ),
             host.received,
         )
+        assertEquals(0, host.userPauses)
         assertTrue(host.loading.isEmpty())
         assertTrue(host.starts.isEmpty())
         assertTrue(calls.isEmpty())
@@ -60,6 +63,7 @@ class QueuePlayerRoomTest {
         host.isLoading = true
         player.play()
         player.pause()
+        assertEquals(1, host.userPauses)
         assertEquals(listOf(true, false), host.loading)
     }
 
@@ -105,6 +109,7 @@ class QueuePlayerRoomTest {
         host.isLoading = true
         player.play()
         player.pause()
+        assertEquals(1, host.userPauses)
         assertEquals(listOf(true, false), host.loading)
     }
 }

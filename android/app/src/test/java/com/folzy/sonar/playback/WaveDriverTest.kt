@@ -261,6 +261,21 @@ class WaveDriverTest {
     }
 
     @Test
+    fun pauseBeforeMixReplyDoesNotRestartPlaybackFromLateNetworkResult() {
+        val host = FakeHost(accepts = true)
+        val driver = startedDriver(host)
+        lateinit var reply: Continuation<Unit>
+        source.onFirstCall = { suspendCoroutine { reply = it } }
+        driver.start(makeTrack("sc:pending", "Other"), WaveMode.Own)
+        assertTrue(WaveStore.state.value.loading)
+        driver.cancelPendingStart()
+        reply.resume(Unit)
+        assertEquals(1, host.replaced)
+        assertEquals(false, WaveStore.state.value.loading)
+        assertEquals(null, driver.notice)
+    }
+
+    @Test
     fun newerTempoClosesPendingMixEvenIfNetworkReturnsAfterCancellation() {
         val host = FakeHost(accepts = true)
         val driver = startedDriver(host)

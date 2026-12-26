@@ -3,7 +3,11 @@ package com.folzy.sonar.playback
 import com.folzy.sonar.Action
 import com.folzy.sonar.Actions
 
+import android.content.BroadcastReceiver
 import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioManager
+import androidx.core.content.ContextCompat
 import android.os.SystemClock
 import android.util.Log
 import androidx.media3.common.AudioAttributes
@@ -230,6 +234,16 @@ class PlaybackService : MediaLibraryService() {
         )
     }
 
+    // Во время поиска потока ExoPlayer уже на паузе. Его реакция на смену выхода
+    // не обязана дать callback, а флаг запуска нового трека пока хранится у сервиса.
+    private val noisyRoute = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != AudioManager.ACTION_AUDIO_BECOMING_NOISY) return
+            cancelPendingWave()
+            if (loading) pause()
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         // сервис может подняться без окна (кнопка гарнитуры) — язык и словари ставим сами
@@ -267,6 +281,9 @@ class PlaybackService : MediaLibraryService() {
             }
         }
         scope.launch { SonarApp.offline.queuePrune.collect { offlineGuard.onOffline() } }
+        ContextCompat.registerReceiver(
+            this, noisyRoute, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         // команды, ждавшие запуска сервиса, выполняются только после восстановления очереди: иначе первое действие человека
         // обгоняет снимок, и тот молча пропускается
         snapshots.restoreAtStart {
@@ -412,6 +429,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        unregisterReceiver(noisyRoute)
         shared?.result?.complete(false)
         shared = null
         snapshots.flush()
@@ -461,8 +479,10 @@ class PlaybackService : MediaLibraryService() {
         }
         val playable = success && request.audio.allowed(request.audio.ref, SonarApp.account.user?.id, OfflineFlag.isOn)
         if (!playable) {
-            if (request.before.hasCurrent) ServiceRecapHost(this).load(request.before, request.resume)
-            else clearQueueForSignOut()
+            if (request.before.hasCurrent) {
+                val resume = pendingLoad.resumePrevious(request.resume, loading, exo.playWhenReady)
+                ServiceRecapHost(this).load(request.before, resume)
+            } else clearQueueForSignOut()
         } else SonarApp.announceShared(request.audio.ref, request.audio.via)
         result.complete(playable)
     }
@@ -599,7 +619,7 @@ class PlaybackService : MediaLibraryService() {
         }
         when (command) {
             RoomCommand.Toggle -> toggle()
-            is RoomCommand.SetPlaying -> if (command.playing) resume() else pause()
+            is RoomCommand.SetPlaying -> if (command.playing) resume() else pauseByUser()
             RoomCommand.Next -> next()
             RoomCommand.Previous -> previous()
             is RoomCommand.Seek -> seek(command.positionMs)
@@ -608,6 +628,7 @@ class PlaybackService : MediaLibraryService() {
 
     internal fun toggle() {
         if (!SonarApp.buildPlaybackAllowed()) return
+        if (isWantingToPlay()) cancelPendingWave()
         touched()
         if (currentTrack == null) return
         if (loading) {
@@ -643,6 +664,12 @@ class PlaybackService : MediaLibraryService() {
         pendingLoad.wantsPlay = false
         decks.onLoadCurrent()
         exo.pause()
+    }
+
+    /** Внутренняя пауза машины перед подбором не отменяет его, явная кнопка человека — отменяет. */
+    internal fun pauseByUser() {
+        cancelPendingWave()
+        pause()
     }
 
     internal fun pause() {
@@ -1416,7 +1443,9 @@ class PlaybackService : MediaLibraryService() {
         )
     }
 
-    internal fun cancelPendingWave() = waveDriver.cancelPendingStart()
+    internal fun cancelPendingWave() {
+        if (waveState.value.loading) waveDriver.cancelPendingStart()
+    }
 
     // Состояние для приложения
 
@@ -1595,6 +1624,8 @@ class PlaybackService : MediaLibraryService() {
             room.onPlayWanted(play, inRoom)
             publish()
         }
+
+        override fun onUserPause() = cancelPendingWave()
 
         override fun reloadCurrent() = toggle()
     }
