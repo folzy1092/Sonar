@@ -99,14 +99,20 @@ data class TrackMatch(
             return if (clean != title && versionsOf(clean) != versionsOf(title)) title.trim() else clean
         }
 
-        fun versionsOf(text: String): Set<String> =
-            word.findAll(text.lowercase()).map {
+        // Общая пометка без года не разделяет дубли. Уточнение версии сохраняем.
+        private val bareRemaster = Regex("""[(\[]\s*remaster(?:ed)?\s*[)\]]""")
+
+        fun versionsOf(text: String): Set<String> {
+            val lower = text.lowercase()
+            val title = if ("remaster" in lower) bareRemaster.replace(lower, " ") else lower
+            return word.findAll(title).map {
                 when (it.value) {
                     "spedup" -> "sped"
                     "speedup" -> "speed"
                     else -> it.value
                 }
             }.filter { it in versionWords }.toSet()
+        }
 
         fun artistNames(text: String): List<String> =
             artistSplit.split(text).map(TrackText::norm).filter { it.isNotEmpty() }

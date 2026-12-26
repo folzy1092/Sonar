@@ -24,8 +24,13 @@ struct TrackMatch: Sendable {
     static let word = Pattern(#"[\p{L}\p{N}]+"#)
     static let artistSplit = Pattern(#"(?i)\s*,\s*|\s+(?:&|feat\.?|ft\.?|x|\+|×|и|and|with|w/)\s+"#)
 
+    // Общая пометка без года не разделяет дубли. Уточнение версии сохраняем.
+    private static let bareRemaster = Pattern(#"[(\[]\s*remaster(?:ed)?\s*[)\]]"#)
+
     static func versions(_ s: String) -> Set<String> {
-        Set(word.findAll(s.lowercased()).map { token in
+        let lower = s.lowercased()
+        let title = lower.contains("remaster") ? bareRemaster.replaceAll(lower, with: " ") : lower
+        return Set(word.findAll(title).map { token in
             switch token {
             case "spedup": "sped"
             case "speedup": "speed"
