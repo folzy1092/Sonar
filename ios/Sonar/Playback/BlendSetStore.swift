@@ -91,7 +91,8 @@ final class BlendSetStore {
 
     /// Снимок настроек и уже известных строк берём на главном потоке. Планировщик пар
     /// не запрашивает сеть и не меняет настройки, очередь или активный переход.
-    func select(_ token: Session, curve: SetCurve? = nil, length: SetLength? = nil, rebuild: Bool = false) {
+    func select(_ token: Session, curve: SetCurve? = nil, length: SetLength? = nil, rebuild: Bool = false,
+                energy: SetEnergy? = nil) {
         guard isCurrent(token), !rebuild || draft.canRebuild else { return }
         timingTask?.cancel()
         timingTask = nil
@@ -100,7 +101,8 @@ final class BlendSetStore {
             return SetInput(ref: track.ref, bpm: a?.bpm, key: a?.key, loudness: a?.loudness)
         }
         let shape = curve ?? self.curve, target = length ?? self.length
-        guard let forecast = draft.select(candidates, curve: shape, length: target, rebuild: rebuild) else { return }
+        let points = curve == nil ? (energy ?? draft.energy) : nil
+        guard let forecast = draft.select(candidates, curve: shape, length: target, rebuild: rebuild, energy: points) else { return }
         let engine = PlaybackEngine.shared
         let settings = engine.settings()
         let configured = Double(PlayerPrefs.crossfade(SettingsStore.shared))
@@ -125,7 +127,8 @@ final class BlendSetStore {
                     items.append(item)
                 }
                 return SetBuilderTime.build(items, curve: forecast.curve, length: forecast.length, settings: settings,
-                                            crossfadeMs: crossfadeMs, order: forecast.order, preserveOccurrences: true)
+                                            crossfadeMs: crossfadeMs, order: forecast.order, preserveOccurrences: true,
+                                            energy: forecast.energy, pins: forecast.pins, previous: forecast.baseline)
             }
             let result = await withTaskCancellationHandler {
                 await worker.value

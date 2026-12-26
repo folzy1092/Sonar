@@ -6,7 +6,7 @@ enum SetLength: Int, CaseIterable, Sendable {
     case all = 0, twenty = 20, fortyFive = 45, ninety = 90
 }
 
-struct SetTimeTrack: Sendable {
+struct SetTimeTrack: Equatable, Sendable {
     let ref: String
     var durationMs: Double
     var analysis: BlendAnalysis?
@@ -27,6 +27,17 @@ struct SetTimeTrack: Sendable {
 }
 
 struct TimedSet: Sendable {
+    /// Длина базовой подборки без ручных точек. Снимок живёт только до закрытия шторки.
+    struct Baseline: Sendable {
+        let count: Int
+        let curve: SetCurve
+        let length: SetLength
+        let settings: BlendSettings
+        let crossfadeMs: Double
+        let tracks: [SetTimeTrack]
+        let slots: [Int]
+    }
+
     let result: SetResult
     let durationMs: Double
     let remainingMs: Double
@@ -36,6 +47,7 @@ struct TimedSet: Sendable {
     let nextMs: Double?
     let fallbacks: Int
     let unknown: Int
+    var baseline: Baseline?
     var tempoMs: Double { durationMs - dryMs + overlapMs + skippedMs }
 }
 
@@ -83,7 +95,8 @@ enum SetBuilderTime {
     /// следующий стык относительно последнего принятого трека.
     static func build(_ tracks: [SetTimeTrack], curve: SetCurve, length: SetLength,
                       settings: BlendSettings, crossfadeMs: Double,
-                      order: [Int]? = nil, preserveOccurrences: Bool = false) -> TimedSet? {
+                      order: [Int]? = nil, preserveOccurrences: Bool = false,
+                      energy: SetEnergy? = nil, pins: Set<Int> = [], previous: TimedSet.Baseline? = nil) -> TimedSet? {
         guard length != .all else { return nil }
         let target = Double(length.rawValue) * 60_000
         var seen = Set<String>()
@@ -104,8 +117,41 @@ enum SetBuilderTime {
             let a = pool[slot]?.analysis
             return SetInput(ref: track.ref, bpm: a?.bpm, key: a?.key, loudness: a?.loudness)
         }
-        let slots = order?.filter { pool[$0] != nil }
-            ?? SetSlots.order(input, slots: pool.keys.sorted(), pins: [], curve: curve, rebuild: false)
+        let requested = order?.filter { pool[$0] != nil }
+        let slots = requested ?? SetSlots.order(input, slots: pool.keys.sorted(), pins: [], curve: curve, rebuild: false)
+        func duration(_ slots: [Int]) -> TimedSet? {
+            measure(input: input, pool: pool, slots: slots, unknown: unknown, target: target, settings: settings,
+                    crossfadeMs: crossfadeMs)
+        }
+        func basis(_ count: Int) -> TimedSet.Baseline {
+            .init(count: count, curve: curve, length: length, settings: settings, crossfadeMs: crossfadeMs,
+                  tracks: tracks, slots: slots)
+        }
+        guard let energy else {
+            guard var result = duration(slots) else { return nil }
+            result.baseline = basis(result.result.rows.count)
+            return result
+        }
+        let baseline: TimedSet.Baseline
+        if let previous, previous.curve == curve, previous.length == length, previous.settings == settings,
+           previous.crossfadeMs == crossfadeMs, previous.slots == slots, previous.tracks == tracks {
+            baseline = previous
+        } else {
+            guard let standard = duration(slots) else { return nil }
+            baseline = basis(standard.result.rows.count)
+        }
+        guard !Task.isCancelled else { return nil }
+        // Даже при лимите на 20 минут последнее свободное место может занять трек из хвоста.
+        let profile = SetEnergy.Profile(energy, input: input, count: baseline.count)
+        let manual = SetSlots.order(input, slots: requested ?? pool.keys.sorted(), pins: pins,
+                                    curve: curve, rebuild: false, profile: profile)
+        guard var result = duration(manual) else { return nil }
+        result.baseline = baseline
+        return result
+    }
+
+    private static func measure(input: [SetInput], pool: [Int: SetTimeTrack], slots: [Int], unknown: Int,
+                                target: Double, settings: BlendSettings, crossfadeMs: Double) -> TimedSet? {
         let ranked = SetSlots.rank(input, slots: slots)
         var rows = [SetRow]()
         var previous: SetTimeTrack?

@@ -59,4 +59,72 @@ final class SetEnergyTests: XCTestCase {
         XCTAssertEqual(inverted[0], 2)
         XCTAssertEqual(inverted[5], 7)
     }
+
+    func testManualCurveUsesTheTimedWindowAndCanPullPeakFromRemainingTracks() throws {
+        let tracks = (0..<15).map { i in
+            let ref = "sc:\(i)"
+            var a = BlendFixtures.track(ref, bpm: 120, nBars: 90, tailMs: 0)
+            a.loudness = i == 14 ? -6 : -18
+            a.version = 2
+            a.bars.kicks = Array(repeating: 0x1111, count: 90)
+            return SetTimeTrack(ref: ref, durationMs: 180_000, analysis: a, rate: 1)
+        }
+        let order = Array(tracks.indices)
+        let standard = try XCTUnwrap(SetBuilderTime.build(tracks, curve: .rise, length: .twenty, settings: .defaults,
+                                                         crossfadeMs: 6000, order: order, preserveOccurrences: true))
+        let k = standard.result.rows.count
+        XCTAssertTrue((6...8).contains(k))
+        XCTAssertFalse(standard.result.rows.contains { $0.slot == 14 })
+        func run(previous: TimedSet.Baseline?) throws -> TimedSet {
+            try XCTUnwrap(SetBuilderTime.build(tracks, curve: .rise, length: .twenty, settings: .defaults,
+                                               crossfadeMs: 6000, order: order, preserveOccurrences: true,
+                                               energy: SetEnergy(.wave), pins: [0], previous: previous))
+        }
+        let cold = try run(previous: nil), warm = try run(previous: standard.baseline)
+        XCTAssertEqual(cold.result, warm.result)
+        XCTAssertEqual(cold.durationMs, warm.durationMs)
+        XCTAssertEqual(warm.baseline?.count, k)
+        XCTAssertEqual(warm.result.rows.first?.slot, 0)
+        let peak = try XCTUnwrap(warm.result.rows.firstIndex { $0.slot == 14 })
+        XCTAssertTrue(((k - 1) / 2...k / 2).contains(peak))
+    }
+
+    func testSpeedAndDurationInvalidateEarlierBase() throws {
+        var input = (0..<30).map { SetTimeTrack(ref: "sc:\($0)", durationMs: 180_000, analysis: nil, rate: 1) }
+        func count(_ length: SetLength, _ previous: TimedSet.Baseline?) throws -> TimedSet.Baseline {
+            let result = SetBuilderTime.build(input, curve: .fall, length: length, settings: .defaults,
+                                              crossfadeMs: 6000, energy: SetEnergy(.wave), previous: previous)
+            return try XCTUnwrap(result?.baseline)
+        }
+        let initial = try count(.twenty, nil)
+        XCTAssertEqual(initial.count, 6)
+        for i in input.indices { input[i].rate = 2 }
+        let faster = try count(.twenty, initial)
+        XCTAssertEqual(faster.count, 14)
+        XCTAssertEqual(try count(.fortyFive, faster).count, 30)
+        input[0].durationMs = 0
+        input[1].available = false
+        XCTAssertEqual(try count(.fortyFive, faster).count, 28)
+    }
+
+    func testDraggingBackToSamePointAndRestoringAPreset() throws {
+        var draft = SetDraft()
+        let input = (0..<13).map { i in
+            SetInput(ref: "sc:\(i)", bpm: 120, key: 0, loudness: Double(i) - 18)
+        }
+        func choose(_ points: SetEnergy?) throws -> SetResult {
+            XCTAssertNil(draft.select(input, curve: .flat, length: .all, energy: points))
+            return try XCTUnwrap(draft.result)
+        }
+        let classic = try choose(nil)
+        let manual = try choose(SetEnergy(.rise))
+        XCTAssertNotEqual(manual, classic)
+        XCTAssertEqual(try choose(nil), classic)
+        let pins = Set([2, 6, 10].compactMap { classic.rows[$0].slot })
+        for pin in pins { draft.toggle(pin) }
+        let pinned = try choose(SetEnergy(.wave))
+        _ = try choose(SetEnergy(95, 10, 40))
+        XCTAssertEqual(try choose(SetEnergy(.wave)), pinned)
+        XCTAssertTrue(SetSlots.fits(before: classic.rows.compactMap(\.slot), after: pinned.rows.compactMap(\.slot), pins: pins))
+    }
 }

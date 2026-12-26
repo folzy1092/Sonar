@@ -7,6 +7,9 @@ struct SetDraft: Sendable {
         let curve: SetCurve
         let length: SetLength
         let order: [Int]?
+        let energy: SetEnergy?
+        let pins: Set<Int>
+        let baseline: TimedSet.Baseline?
         fileprivate let revision: Int
     }
 
@@ -15,12 +18,16 @@ struct SetDraft: Sendable {
         let length: SetLength
         let result: SetResult
         let timed: TimedSet?
+        let energy: SetEnergy?
+        let pins: Set<Int>
+        let order: [Int]?
     }
 
     private var preview: Preview?
     private var revision = 0
     private(set) var curve: SetCurve = .wave
     private(set) var length: SetLength = .all
+    private(set) var energy: SetEnergy?
     private(set) var pins = Set<Int>()
     private(set) var calculating = false
     private(set) var pinsDoNotFit = false
@@ -37,16 +44,22 @@ struct SetDraft: Sendable {
     }
 
     /// nil на входе означает, что анализ ещё не завершён. Выбор всё равно запоминаем.
-    mutating func select(_ input: [SetInput]?, curve: SetCurve, length: SetLength, rebuild: Bool = false) -> Forecast? {
+    mutating func select(_ input: [SetInput]?, curve: SetCurve, length: SetLength, rebuild: Bool = false,
+                         energy: SetEnergy? = nil) -> Forecast? {
         revision += 1
         self.curve = curve
         self.length = length
+        self.energy = energy
         pinsDoNotFit = false
         guard let input else { return nil }
         var order: [Int]?
-        if let preview, rebuild || !pins.isEmpty {
+        if let preview, !rebuild, energy != nil, preview.energy != nil, curve == preview.curve,
+           length == preview.length, preview.pins == pins {
+            // Повторная правка точек начинается с той же базы. Расчёт не зависит от пути ползунка.
+            order = preview.order
+        } else if let preview, rebuild || !pins.isEmpty {
             let before = preview.result.rows.compactMap(\.slot)
-            let shown = rebuild || curve != preview.curve
+            let shown = rebuild || curve != preview.curve || (energy == nil && preview.energy != nil)
                 ? SetSlots.order(input, slots: before, pins: pins, curve: curve, rebuild: rebuild)
                 : before
             let used = Set(before)
@@ -54,9 +67,20 @@ struct SetDraft: Sendable {
             order = shown + SetSlots.order(input, slots: rest, pins: [], curve: curve, rebuild: false)
         }
         calculating = length != .all
-        if calculating { return Forecast(curve: curve, length: length, order: order, revision: revision) }
-        let slots = order ?? SetSlots.order(input, slots: Array(input.indices), pins: [], curve: curve, rebuild: false)
-        preview = Preview(curve: curve, length: length, result: SetSlots.rank(input, slots: slots), timed: nil)
+        if calculating {
+            return Forecast(curve: curve, length: length, order: order, energy: energy, pins: pins,
+                            baseline: preview?.timed?.baseline, revision: revision)
+        }
+        let slots: [Int]
+        if let energy {
+            let profile = SetEnergy.Profile(energy, input: input, count: input.count)
+            slots = SetSlots.order(input, slots: order ?? Array(input.indices), pins: pins, curve: curve,
+                                   rebuild: false, profile: profile)
+        } else {
+            slots = order ?? SetSlots.order(input, slots: Array(input.indices), pins: [], curve: curve, rebuild: false)
+        }
+        preview = Preview(curve: curve, length: length, result: SetSlots.rank(input, slots: slots), timed: nil,
+                          energy: energy, pins: pins, order: order)
         return nil
     }
 
@@ -67,9 +91,11 @@ struct SetDraft: Sendable {
                                        after: timed.result.rows.compactMap(\.slot), pins: pins) {
             curve = preview.curve
             length = preview.length
+            energy = preview.energy
             pinsDoNotFit = true
             return
         }
-        preview = Preview(curve: curve, length: length, result: timed.result, timed: timed)
+        preview = Preview(curve: curve, length: length, result: timed.result, timed: timed,
+                          energy: forecast.energy, pins: forecast.pins, order: forecast.order)
     }
 }
