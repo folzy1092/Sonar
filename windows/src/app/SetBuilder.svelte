@@ -14,10 +14,18 @@
   import { deepLocked } from '../lib/subscription'
   import { camelotName } from '../player/blend/camelot'
   import { SET_CURVES } from '../player/blend/set-builder'
+  import { SET_LENGTHS } from '../player/blend/set-builder-time'
+  import { formatTime, player } from '../player/player.svelte'
+  import { tracksText } from '../lib/format'
   import { CURVE_TEXT, SET_MAX, setBuilder } from '../player/blend/set-builder.svelte'
 
   const open = $derived(setBuilder.open)
   const result = $derived(setBuilder.result)
+  const timed = $derived(setBuilder.timed)
+  const enabled = $derived(!!result?.rows.length)
+  const over = $derived(timed?.nextMs ? timed.nextMs - setBuilder.minutes * 60_000 : null)
+  const clock = (ms: number) => formatTime(Math.round(Math.abs(ms) / 1000) * 1000)
+  const signed = (ms: number) => (ms < 0 ? '−' : '+') + clock(ms)
   /** Сведение отключено дистанционно (lib/remote-flags.svelte.ts): «Играть со сведением» неактивна. */
   const blendOff = $derived(remoteFlags.off('blend'))
   const blendLocked = $derived(deepLocked(mySubscription()))
@@ -54,11 +62,23 @@
       {#if setBuilder.cut > 0}
         <p class="cut">{t('В сет берутся первые {max} треков, ещё {count} не вошли', { max: SET_MAX, count: setBuilder.cut })}</p>
       {/if}
-      <span class="label">{t('Кривая энергии')}</span>
-      <div class="pills" use:indicator={{ key: setBuilder.curve, kind: 'pill' }}>
-        {#each SET_CURVES as c (c)}
-          <button class:on={setBuilder.curve === c} onclick={() => (setBuilder.curve = c)}>{t(CURVE_TEXT[c])}</button>
-        {/each}
+      <div class="control">
+        <span class="label">{t('Длина сета')}</span>
+        <div class="pills" role="group" aria-label={t('Длина сета')} use:indicator={{ key: setBuilder.minutes, kind: 'pill' }}>
+          {#each SET_LENGTHS as m (m)}
+            <button class:on={setBuilder.minutes === m} aria-pressed={setBuilder.minutes === m}
+              onclick={() => setBuilder.select(m)}>{m ? t('{m} мин', { m }) : t('Весь список')}</button>
+          {/each}
+        </div>
+      </div>
+      <div class="control">
+        <span class="label">{t('Кривая энергии')}</span>
+        <div class="pills" role="group" aria-label={t('Кривая энергии')} use:indicator={{ key: setBuilder.curve, kind: 'pill' }}>
+          {#each SET_CURVES as c (c)}
+            <button class:on={setBuilder.curve === c} aria-pressed={setBuilder.curve === c}
+              onclick={() => setBuilder.select(setBuilder.minutes, c)}>{t(CURVE_TEXT[c])}</button>
+          {/each}
+        </div>
       </div>
 
       {#if setBuilder.analyzing}
@@ -67,7 +87,31 @@
           <div class="bar"><i style:width="{pct}%"></i></div>
           <small>{t('Темп, тональность и энергия считаются один раз и запоминаются')}</small>
         </div>
+      {:else if setBuilder.failed}
+        <p class="summary" role="status">{t('Не удалось узнать скорость треков. Выбери длительность ещё раз.')}</p>
+      {:else if timed && !enabled}
+        <p class="summary" role="status">{timed.nextMs
+          ? t('Самый короткий трек длится {time}. Выбери сет подлиннее.', { time: clock(timed.nextMs) })
+          : t('Нет доступных треков с известной длительностью.')}</p>
       {:else if result}
+        {#if timed}
+          <div class="time" role="status">
+            <b>≈ {clock(timed.durationMs)} · {tracksText(timed.rows.length)} ·
+              {t('Осталось {time}', { time: clock(timed.remainingMs) })}</b>
+            <small>{t('Внахлёст {time}', { time: clock(timed.overlapMs) })} ·
+              {t('Срезы {time}', { time: clock(timed.skippedMs) })}
+              {#if Math.abs(timed.tempoMs) >= 500}
+                · {t('Темп {time}', { time: signed(timed.tempoMs) })}
+              {/if}
+              · {t('Без переходов {time}', { time: clock(timed.dryMs) + ' (' + signed(timed.dryMs - timed.durationMs) + ')' })}</small>
+            {#if over !== null && over < timed.remainingMs && timed.nextMs}
+              <small>{t('Ещё один трек даст {time}, на {extra} дольше цели.', { time: clock(timed.nextMs), extra: clock(over) })}</small>
+            {/if}
+            {#if timed.fallbacks}<small>{t('Запасных переходов: {n}', { n: timed.fallbacks })}</small>{/if}
+            {#if timed.unknown}<small>{t('Пропущено без длительности: {n}', { n: timed.unknown })}</small>{/if}
+            {#if player.shuffle || player.repeat !== 'off'}<small>{t('Расчёт для одного прохода по порядку. Проверь перемешивание и повтор.')}</small>{/if}
+          </div>
+        {/if}
         {#key setBuilder.curve}
           <p class="summary" class:rough={result.jumps > 0} in:fade={{ duration: 160 }}>{summary}</p>
         {/key}
@@ -77,8 +121,8 @@
               <span class="n">{i + 1}</span>
               <Cover url={row.track.cover_url} size={40} />
               <span class="meta">
-                <b>{row.track.title}</b>
-                <small>{row.track.artist}</small>
+                <b title={row.track.title}>{row.track.title}</b>
+                <small title={row.track.artist}>{row.track.artist}</small>
               </span>
               {#if row.analyzed}
                 <span class="tag" title={t('Темп')}>{Math.round(row.bpm ?? 0)}</span>
@@ -90,6 +134,8 @@
             </li>
           {/each}
         </ol>
+      {:else}
+        <p class="summary" role="status">{t('Считаю длительность…')}</p>
       {/if}
 
       {#if blendOff}
@@ -99,10 +145,10 @@
       {/if}
       <footer>
         <button class="btn ghost" onclick={() => setBuilder.close()}>{t('Отмена')}</button>
-        <button class="btn ghost" disabled={!result} onclick={() => void setBuilder.save()}>
+        <button class="btn ghost" disabled={!enabled} onclick={() => void setBuilder.save()}>
           <Icon name="addCircle" size={16} />{t('В мои плейлисты')}
         </button>
-        <button class="btn main" disabled={!result || blendOff || blendLocked}
+        <button class="btn main" disabled={!enabled || blendOff || blendLocked}
           aria-describedby={blendOff || blendLocked ? blendNote : undefined} onclick={() => void setBuilder.play()}>
           <Icon name="vinyl" size={16} />{t('Играть со сведением')}
         </button>
@@ -174,6 +220,25 @@
     font-size: var(--fs-meta);
     color: var(--text-3);
   }
+  .control {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+  }
+  .control > .label {
+    flex: 1 0 auto;
+  }
+  .time {
+    display: grid;
+    gap: var(--sp-1);
+    font-size: calc(var(--fs-2) * var(--fs, 1));
+    font-variant-numeric: tabular-nums;
+  }
+  .time small {
+    color: var(--text-2);
+    font-size: calc(var(--fs-meta) * var(--fs, 1));
+  }
   .label {
     font-size: calc(var(--fs-meta) * var(--fs, 1));
     color: var(--text-3);
@@ -182,6 +247,7 @@
     position: relative;
     display: flex;
     gap: var(--sp-1);
+    flex-wrap: wrap;
     padding: var(--sp-1);
     border-radius: 999px;
     background: var(--plate);
@@ -198,7 +264,7 @@
     transition: color var(--fast) var(--ease);
   }
   .pills button.on {
-    color: var(--text);
+    color: var(--accent-ink);
   }
   .progress {
     display: grid;
@@ -307,6 +373,7 @@
   .lock { display: flex; align-items: center; gap: var(--sp-2); }
   footer {
     display: flex;
+    flex-wrap: wrap;
     justify-content: flex-end;
     gap: var(--sp-2);
     padding-top: var(--sp-2);
@@ -341,6 +408,34 @@
   .main {
     background: var(--text);
     color: var(--bg, #000);
+  }
+  @media (max-width: 600px), (max-height: 620px) {
+    .sheet {
+      width: calc(100vw - 24px);
+      max-width: 560px;
+      max-height: calc(100vh - 24px);
+      overflow-y: auto;
+      padding: var(--sp-3);
+    }
+    .sheet > :not(.rows) { flex-shrink: 0; }
+    .pills button { padding-inline: var(--sp-2); }
+  }
+  @media (max-width: 520px) {
+    .pills {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      width: 100%;
+      border-radius: var(--radius-l);
+    }
+    .meta b,
+    .meta small {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    .rows { min-height: 72px; }
+  }
+  @media (max-height: 620px) {
+    .rows { overflow: visible; flex-shrink: 0; }
   }
   @media (prefers-reduced-motion: reduce) {
     .bar i {

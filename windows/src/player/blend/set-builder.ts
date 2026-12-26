@@ -113,7 +113,8 @@ function stepCost(a: Item, b: Item, target: number): number {
   return W_KEY * keyCost(a, b) + W_BPM * bpmDiffPct(a.bpm, b.bpm) + W_ENERGY * Math.abs(b.energy - target)
 }
 
-function isJump(a: Item, b: Item): boolean {
+type TempoKey = Pick<Item, 'bpm' | 'key'>
+export function isJump(a: TempoKey, b: TempoKey): boolean {
   const d = camelotDistance(a.key, b.key)
   return (d !== null && d >= JUMP_KEY) || bpmDiffPct(a.bpm, b.bpm) > JUMP_BPM_PCT
 }

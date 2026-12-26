@@ -3,7 +3,14 @@
 // (`set-builder.ts`) под выбранную кривую энергии. «Играть со сведением» — очередь в порядке сета и включённое
 // Сведение, ⊕ «В мои плейлисты» — свой плейлист «Сет · <имя> (копия)» (COMMUNITY Э10).
 
-import type { Track } from '../../lib/api'
+import { api, type Track, type TrackSound } from '../../lib/api'
+import { onLibraryScopeChange } from '../../lib/library-scope'
+import { playableQueue } from '../../lib/local'
+import { offline } from '../../lib/offline.svelte'
+import { tempo } from '../tempo.svelte'
+import { currentBlendSettings, ownSound } from './player-host'
+import { pairNotes } from './pair-notes.svelte'
+import { timeSet, type SetLength, type TimedSet } from './set-builder-time'
 import { t } from '../../lib/i18n.svelte'
 import { saveToMine } from '../../lib/save-mine.svelte'
 import { remoteFlags } from '../../lib/remote-flags.svelte'
@@ -48,11 +55,22 @@ class SetBuilderStore {
   /** Анализы по ref; null — не вышло. */
   #found = $state.raw<Map<string, BlendAnalysis | null>>(new Map())
   #seq = 0
+  #revision = 0
+  #profiles: Promise<Map<string, TrackSound | null>> | null = null
+  minutes = $state<SetLength>(0)
+  timed = $state.raw<TimedSet | null>(null)
+  failed = $state(false)
+
+  constructor() {
+    onLibraryScopeChange(() => this.close())
+    offline.onChange(() => { if (this.minutes) this.close() })
+  }
 
   readonly total = $derived(this.open?.tracks.length ?? 0)
   readonly analyzing = $derived(!!this.open && this.done < this.total)
   readonly result = $derived.by<SetResult | null>(() => {
     if (!this.open || this.analyzing) return null
+    if (this.minutes) return this.timed
     const found = this.#found
     return buildSet(
       this.open.tracks.map((tr) => inputOf(tr, found.get(tr.ref) ?? null)),
@@ -82,16 +100,74 @@ class SetBuilderStore {
     this.done = 0
     this.#found = new Map()
     for (const tr of unique) {
-      void blendAnalysis.request(tr.ref, 'party').then((a) => {
+      void blendAnalysis.request(tr.ref, 'party').catch(() => null).then((a) => {
         if (seq !== this.#seq) return
         this.#found = new Map(this.#found).set(tr.ref, a)
         this.done++
+        if (this.done === this.total && this.minutes) this.select(this.minutes)
       })
     }
   }
 
+  select(minutes: SetLength, curve = this.curve) {
+    const revision = ++this.#revision
+    this.curve = curve
+    this.minutes = minutes
+    this.failed = false
+    this.timed = null
+    if (!minutes || !this.open || this.analyzing) return
+    const { tracks } = this.open
+    const current = () => revision === this.#revision
+    const profiles = this.#profiles ??= this.#loadProfiles(tracks, this.#seq)
+    void profiles.then(async sounds => {
+      if (!current()) return
+      const playable = playableQueue(tracks, 0, offline.allows).tracks
+      const prefs = currentBlendSettings()
+      const cf = Number(settings.get('audio.crossfade'))
+      const rows = playable.map(track => {
+        const saved = sounds.get(track.ref) ?? null
+        const sound = ownSound(saved, tempo.keep, tempo.nextSound)
+        // tempo.trackChanged оставляет разовую скорость только при первом запуске
+        // или повторе текущей записи. Остальные берут профиль либо общую скорость.
+        const first = player.current?.ref === track.ref || (!player.current && !saved && !tempo.keep)
+          ? { rate: tempo.rate, linked: tempo.linked } : undefined
+        return {
+          ref: track.ref, durationMs: track.duration_ms, rate: sound.rate, linked: sound.linked, first,
+          analysis: this.#found.get(track.ref) ?? null, vocals: player.blendVocalsOf(track.ref)?.timing,
+        }
+      })
+      const timed = await timeSet(rows, curve, minutes, {
+        settings: prefs, current,
+        crossfadeMs: Number.isFinite(cf) && cf > 0 ? cf * 1000 : 6000,
+        feedback: (a, b) => pairNotes.bind(a, b).catch(() => undefined),
+      })
+      if (current()) this.timed = timed
+    }).catch(() => {
+      if (current()) {
+        this.#profiles = null
+        this.failed = true
+      }
+    })
+  }
+
+  // Сначала читаем общий индекс. Профили нужны только у треков со своим звуком.
+  async #loadProfiles(tracks: Track[], seq: number) {
+    const refs = new Set(await api.trackSoundRefs())
+    const own = tracks.filter(t => refs.has(t.ref))
+    const profiles = new Map<string, TrackSound | null>()
+    for (let i = 0; i < own.length && seq === this.#seq; i += 4) {
+      await Promise.all(own.slice(i, i + 4).map(async t => profiles.set(t.ref, await api.trackSound(t.ref))))
+    }
+    return profiles
+  }
+
   close() {
     this.#seq++
+    this.#revision++
+    this.minutes = 0
+    this.#profiles = null
+    this.timed = null
+    this.failed = false
     // ещё не начатые анализы этого сета больше не нужны — снять из очереди (идущие доработают)
     if (this.open) blendAnalysis.cancel(this.open.tracks.map((tr) => tr.ref))
     this.open = null

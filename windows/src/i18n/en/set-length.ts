@@ -1,0 +1,17 @@
+export default {
+  'Длина сета': 'Set length',
+  'Весь список': 'All tracks',
+  'Не удалось узнать скорость треков. Выбери длительность ещё раз.': 'Couldn’t read track speeds. Choose the length again.',
+  'Нет доступных треков с известной длительностью.': 'No playable tracks with a known duration.',
+  'Осталось {time}': '{time} left',
+  'Внахлёст {time}': 'Overlap {time}',
+  'Без переходов {time}': 'Without transitions {time}',
+  'Запасных переходов: {n}': 'Fallback transitions: {n}',
+  'Пропущено без длительности: {n}': 'Skipped with unknown duration: {n}',
+  'Расчёт для одного прохода по порядку. Проверь перемешивание и повтор.': 'Estimate for one play in order. Check shuffle and repeat.',
+  'Считаю длительность…': 'Calculating duration…',
+  'Срезы {time}': 'Trimmed {time}',
+  'Темп {time}': 'Tempo {time}',
+  'Самый короткий трек длится {time}. Выбери сет подлиннее.': 'The shortest track lasts {time}. Choose a longer set.',
+  'Ещё один трек даст {time}, на {extra} дольше цели.': 'One more track would bring it to {time}, {extra} over.',
+}
