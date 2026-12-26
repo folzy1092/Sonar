@@ -789,10 +789,9 @@ final class PlaybackEngine {
         // Shuffle changes display position, not this occurrence within the same queue.
         return .init(generation: loadToken, slot: active, queue: queueId, trackIndex: order[pos], ref: current.ref)
     }
-    @ObservationIgnored private let snapshotStore = PlaybackSnapshotStore()
     /// Запись снимка очереди на диск: последовательная, по номерам (`SnapshotWriter`); открывается в `restore()`.
     @ObservationIgnored private lazy var snapshotWriter = SnapshotWriter(.init(
-        store: snapshotStore,
+        store: PlaybackSnapshotStore(),
         account: { [weak self] in self?.snapAccount ?? PlaybackSnapshotStore.localAccount },
         build: { [weak self] in self?.snapshotToPersist() }))
     /// Аккаунт, которому принадлежит очередь в памяти (id пользователя, без входа `local`); меняется в `accountChanged`.
@@ -3571,29 +3570,13 @@ final class PlaybackEngine {
     /// Снимок — аккаунта, который вошёл (`local` без входа): свежий, при порче или после незавершённой попытки —
     /// предыдущий, после двух сбоев подряд — без восстановления (`SnapshotPick`). Читается на фоне, применяется на главном.
     private func restore() {
-        let account = snapAccount
         let mode = RestoreMode.current(SettingsStore.shared)
-        let store = snapshotStore
-        Task { [weak self] in
-            let read = await Task.detached(priority: .userInitiated) {
-                store.startup(account: account, mode: mode)
-            }.value
-            self?.finishRestore(read, account: account, mode: mode)
+        snapshotWriter.restore(mode: mode) { [weak self] snapshot in
+            guard let self else { return false }
+            guard self.current == nil else { return true }
+            if let snapshot { self.apply(snapshot, mode: mode) }
+            return false
         }
-    }
-
-    private func finishRestore(_ read: PlaybackSnapshotStore.Startup, account: String, mode: RestoreMode) {
-        // пока читали, аккаунт сменился — писателя открывает смена аккаунта, а эта очередь уже не его
-        guard snapAccount == account else { return }
-        // человек успел запустить своё — не перебиваем, но попытка всё равно дошла до конца
-        let startedEarly = current != nil
-        if !startedEarly, let snapshot = read.snapshot { apply(snapshot, mode: mode) }
-        if read.loaded {
-            let store = snapshotStore
-            Task.detached(priority: .utility) { store.restored(account: account) }
-        }
-        snapshotWriter.start(lastSeq: read.lastSeq)
-        if startedEarly { snapshotWriter.schedule() }
     }
 
     /// Поднять очередь из снимка на паузе. Недоступный текущий — ближайший доступный (остальная очередь цела); в офлайне

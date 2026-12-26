@@ -8,6 +8,7 @@ import Foundation
 @MainActor
 final class SnapshotWriter {
     struct Deps {
+        typealias Save = @Sendable (PlaybackSnapshotStore, String, Int64, String) async throws -> Bool
         var store: PlaybackSnapshotStore
         /// Аккаунт, которому сейчас принадлежит очередь в памяти.
         var account: @MainActor () -> String
@@ -15,6 +16,9 @@ final class SnapshotWriter {
         var build: @MainActor () -> PlaybackSnapshot?
         var now: @MainActor () -> Date = { Date() }
         var warn: @MainActor (String) -> Void = { CrashLog.warn($0) }
+        var save: Save = { store, account, seq, body in
+            try store.save(account: account, seq: seq, body: body)
+        }
     }
 
     private enum Outcome: Sendable {
@@ -50,8 +54,32 @@ final class SnapshotWriter {
 
     /// Разрешить запись: `lastSeq` — `curSeq` из `load` этого аккаунта.
     func start(lastSeq: Int64?) {
+        failing = false
+        lateRejected = false
         seq = lastSeq ?? 0
         blocked = false
+    }
+
+    /// Первое чтение делит очередь со сменой аккаунта. Замыкание возвращает true, если до
+    /// конца чтения уже начали слушать и вместо старого снимка нужно записать текущую очередь.
+    func restore(mode: RestoreMode, apply: @escaping @MainActor (PlaybackSnapshot?) -> Bool) {
+        guard switching == nil, blocked else { return }
+        let generation = epoch
+        let account = deps.account()
+        let store = deps.store
+        switching = Task { [weak self] in
+            let read = await Task.detached(priority: .userInitiated) {
+                store.startup(account: account, mode: mode)
+            }.value
+            // При быстром выходе и повторном входе имя совпадёт, сессия — уже другая.
+            guard let self, self.epoch == generation, self.deps.account() == account else { return }
+            let startedEarly = apply(read.snapshot)
+            self.start(lastSeq: read.lastSeq)
+            if startedEarly { self.schedule() }
+            if read.loaded {
+                await Task.detached(priority: .utility) { store.restored(account: account) }.value
+            }
+        }
     }
 
     /// Попросить записать снимок (смена трека, правка очереди, перемотка, таймер, уход в фон).
@@ -81,7 +109,13 @@ final class SnapshotWriter {
         let generation = epoch
         let account = deps.account()
         let store = deps.store
+        // При A → B → A удаление первого A не должно догнать запись нового A.
+        // Заодно ждём идущую запись вместе с очисткой, которую она выполняет после stop.
+        let previous = switching
+        let write = inFlight
         switching = Task { [weak self] in
+            await previous?.value
+            await write?.value
             let last = await Task.detached(priority: .utility) { () -> Int64? in
                 switch erase {
                 case .all: store.clearAll()
@@ -90,7 +124,7 @@ final class SnapshotWriter {
                 }
                 return store.curSeq(account: account)
             }.value
-            guard let self, self.epoch == generation else { return }
+            guard let self, self.epoch == generation, self.deps.account() == account else { return }
             self.start(lastSeq: last)
             self.schedule()
         }
@@ -98,11 +132,12 @@ final class SnapshotWriter {
 
     /// Дождаться записей, поставленных в очередь (тесты, выгрузка).
     func idle() async {
-        while let task = switching {
-            switching = nil
-            await task.value
+        while true {
+            let generation = epoch
+            await switching?.value
+            while writing, let task = inFlight { await task.value }
+            if generation == epoch { return }
         }
-        while writing, let task = inFlight { await task.value }
     }
 
     private func begin() {
@@ -114,12 +149,17 @@ final class SnapshotWriter {
         writing = true
         let epoch = epoch
         let store = deps.store
+        let save = deps.save
         inFlight = Task { [weak self] in
+            guard self?.epoch == epoch else {
+                self?.finish()
+                return
+            }
             let outcome = await Task.detached(priority: .utility) { () -> Outcome in
                 do {
                     guard let body = try SnapshotCodec.encodeFitting(snapshot, account: account, seq: number, savedAt: now)
                     else { return .skipped }
-                    return try store.save(account: account, seq: number, body: body) ? .saved : .late
+                    return try await save(store, account, number, body) ? .saved : .late
                 } catch SnapshotCodec.EncodingError.tooLarge {
                     return .tooLarge
                 } catch {
@@ -127,16 +167,19 @@ final class SnapshotWriter {
                 }
             }.value
             guard let self else { return }
-            // пока писали, аккаунт ушёл: снимок прошлого аккаунта стираем (на фоне — замок хранилища главный не держит)
+            // Стираем только ту запись, что ушла до выхода. Даже пока ждали замок,
+            // в этом аккаунте мог появиться более свежий снимок.
             if self.record(outcome, epoch: epoch) {
-                await Task.detached(priority: .utility) { store.clear(account: account) }.value
+                await Task.detached(priority: .utility) { store.clear(account: account, ifSeq: number) }.value
             }
             self.finish()
         }
     }
 
-    /// Итог записи в счётчики; true — аккаунт за время записи сменился (снимок прошлого надо стереть).
+    /// Ошибки прошлой сессии не относятся к новой. До повторного входа стираем
+    /// только успешно записанный старый снимок. Очистку при смене выполняет switchAccount.
     private func record(_ outcome: Outcome, epoch: Int) -> Bool {
+        guard epoch == self.epoch else { return blocked && outcome == .saved }
         switch outcome {
         case .saved: failing = false
         case .late: lateRejected = true
@@ -147,7 +190,7 @@ final class SnapshotWriter {
             }
             failing = true
         }
-        return epoch != self.epoch
+        return false
     }
 
     private func finish() {

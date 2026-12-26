@@ -676,14 +676,15 @@ final class SnapshotWriterTests: XCTestCase {
         var builds = 0
     }
 
-    private func make(_ box: Box) -> (SnapshotWriter, PlaybackSnapshotStore) {
+    private func make(_ box: Box, save: SnapshotWriter.Deps.Save? = nil) -> (SnapshotWriter, PlaybackSnapshotStore) {
         let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("snapw-\(UUID().uuidString)")
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
         let store = PlaybackSnapshotStore(root: dir.appendingPathComponent("player"), legacyFile: dir.appendingPathComponent("old.json"))
-        let writer = SnapshotWriter(.init(store: store, account: { box.account },
-                                          build: { box.builds += 1; return box.snapshot },
-                                          now: { box.now }, warn: { box.warnings.append($0) }))
-        return (writer, store)
+        var deps = SnapshotWriter.Deps(store: store, account: { box.account },
+                                       build: { box.builds += 1; return box.snapshot },
+                                       now: { box.now }, warn: { box.warnings.append($0) })
+        if let save { deps.save = save }
+        return (SnapshotWriter(deps), store)
     }
 
     func testNextSeqGrowsEvenIfClockGoesBack() {
@@ -945,6 +946,141 @@ final class SnapshotWriterTests: XCTestCase {
         await writer.idle()
         XCTAssertNil(store.load(account: "u_2").cur, "запись под промежуточным аккаунтом не прошла")
         XCTAssertNotNil(store.load(account: "u_3").cur)
+    }
+
+    func testReturnToSameAccountBeforeStartupCompletesRejectsItsOldQueue() async throws {
+        let box = Box()
+        let (writer, store) = make(box)
+        let seq: Int64 = 9_000_000_000_000
+        let body = try XCTUnwrap(SnapshotCodec.encode(state(pos: 1), account: account, seq: seq, savedAt: box.now))
+        XCTAssertTrue(try store.save(account: account, seq: seq, body: body))
+
+        // Все команды на главном акторе до первого await. Ответ от первого A придёт
+        // гарантированно после того, как уже выбрали A второй раз.
+        writer.restore(mode: .queue) { stale in
+            XCTFail("старая сессия A открыла очередь после повторного входа")
+            box.snapshot = stale
+            return false
+        }
+        box.account = "u_2"
+        writer.switchAccount(erase: .account(account))
+        box.account = account
+        writer.switchAccount(erase: .account("u_2"))
+        box.snapshot = state(pos: 3)
+        await writer.idle()
+
+        let load = store.load(account: account)
+        XCTAssertEqual(SnapshotCodec.parse(load.cur, account: account)?.pos, 3)
+        XCTAssertEqual(load.curSeq, 1_800_000_000_000, "нумерация взята после очистки первого A")
+        XCTAssertNil(load.prev)
+        XCTAssertFalse(store.load(account: "u_2").existed)
+        XCTAssertEqual(box.builds, 1)
+    }
+
+    func testSignOutAndBackDuringWriteKeepsOnlyTheNewQueue() async throws {
+        let box = Box()
+        let (writer, store) = make(box)
+        writer.start(lastSeq: nil)
+        for pos in 0 ..< 4 {
+            box.snapshot = state(pos: (pos + 1) % 4)
+            writer.schedule()
+            box.account = PlaybackSnapshotStore.localAccount
+            writer.switchAccount(erase: .all)
+            box.account = account
+            writer.switchAccount(erase: .account(PlaybackSnapshotStore.localAccount))
+            box.snapshot = state(pos: pos)
+            await writer.idle()
+            let load = store.load(account: account)
+            XCTAssertEqual(SnapshotCodec.parse(load.cur, account: account)?.pos, pos)
+            XCTAssertNil(load.prev)
+            XCTAssertEqual(load.curSeq, 1_800_000_000_000)
+            XCTAssertFalse(store.load(account: PlaybackSnapshotStore.localAccount).existed)
+        }
+    }
+
+    func testLateSaveResultAfterSwitchingAwayAndBackCannotEraseNewQueueOrWarn() async throws {
+        enum Response: CaseIterable, Sendable { case saved, rejected, failed }
+        for response in Response.allCases {
+            let box = Box()
+            let (started, start) = AsyncStream<Void>.makeStream()
+            let (resumed, resume) = AsyncStream<Void>.makeStream()
+            defer { resume.finish() }
+            let (writer, store) = make(box) { store, account, seq, body in
+                let saved = Result {
+                    response == .saved ? try store.save(account: account, seq: seq, body: body) : false
+                }
+                start.finish()
+                for await _ in resumed {}
+                if response == .failed { throw CocoaError(.fileWriteUnknown) }
+                return try saved.get()
+            }
+            box.snapshot = state(pos: 1)
+            writer.start(lastSeq: nil)
+            writer.schedule()
+            for await _ in started {}
+
+            writer.stop()
+            box.account = "u_2"
+            writer.start(lastSeq: 20)
+            writer.stop()
+            box.account = account
+            let seq: Int64 = 1_800_000_000_001
+            writer.start(lastSeq: seq)
+            let body = try XCTUnwrap(SnapshotCodec.encode(state(pos: 3), account: account, seq: seq, savedAt: box.now))
+            XCTAssertTrue(try store.save(account: account, seq: seq, body: body))
+            resume.finish()
+            await writer.idle()
+
+            XCTAssertEqual(store.load(account: account).cur, body, "\(response)")
+            XCTAssertFalse(writer.lateRejected, "\(response)")
+            XCTAssertEqual(box.warnings, [], "\(response)")
+        }
+    }
+
+    func testStopCancelsTheWriteBeforeItReachesDisk() async {
+        let box = Box()
+        let (writer, store) = make(box) { _, _, _, _ in
+            XCTFail("отложенная запись прошлого аккаунта ушла на диск")
+            return false
+        }
+        box.snapshot = state()
+        writer.start(lastSeq: nil)
+        writer.schedule()
+        writer.stop()
+        box.account = "u_2"
+        writer.start(lastSeq: 20)
+        await writer.idle()
+        XCTAssertFalse(store.load(account: account).existed)
+        XCTAssertFalse(store.load(account: box.account).existed)
+    }
+
+    func testOldCompletionClearsOnlyItsOwnSequence() throws {
+        let (_, store) = make(Box())
+        XCTAssertTrue(try store.save(account: account, seq: 10, body: "old"))
+        XCTAssertTrue(try store.save(account: account, seq: 11, body: "current"))
+        store.clear(account: account, ifSeq: 10)
+        XCTAssertEqual(store.load(account: account).cur, "current")
+        store.clear(account: account, ifSeq: 11)
+        XCTAssertFalse(store.load(account: account).existed)
+    }
+
+    func testStartingPlaybackDuringRestorePreservesNewSelectionAndOldFallback() async throws {
+        let box = Box()
+        let (writer, store) = make(box)
+        let seq: Int64 = 9_000_000_000_000
+        let body = try XCTUnwrap(SnapshotCodec.encode(state(pos: 1), account: account, seq: seq, savedAt: box.now))
+        XCTAssertTrue(try store.save(account: account, seq: seq, body: body))
+        writer.restore(mode: .queue) { snapshot in
+            XCTAssertEqual(snapshot?.pos, 1)
+            return box.snapshot != nil
+        }
+        box.snapshot = state(pos: 2)
+        await writer.idle()
+        let load = store.load(account: account)
+        XCTAssertEqual(SnapshotCodec.parse(load.cur, account: account)?.pos, 2)
+        XCTAssertEqual(load.prev, body)
+        XCTAssertEqual(load.curSeq, seq + 1)
+        XCTAssertEqual(load.attempts, 0)
     }
 }
 

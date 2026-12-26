@@ -30,6 +30,9 @@ import PackageDescription
 let package = Package(name: "SonarRenderHost", platforms: [.macOS(.v15)],
     targets: [.target(name: "Sonar"), .testTarget(name: "SonarTests", dependencies: ["Sonar"])])
 """)
+    build_snapshots(files, tests)
+    if '--snapshots-only' in sys.argv:
+        return
     for name in ('PlayerDSP AudioTap BlendDeckDSP Space SoundFX SingleOutputLocalDecoder SingleOutputM4AAdmission RenderStream').split():
         shutil.copyfile(playback / f'{name}.swift', files / f'{name}.swift')
     for name in ('BlendAnalysis BlendCamelot BlendCurves+Kinds BlendCurves BlendDeckAutomation '
@@ -71,17 +74,22 @@ let package = Package(name: "SonarRenderHost", platforms: [.macOS(.v15)],
                + original[original.index('    func testPrivateRouteLoss'):])
     (tests / 'RenderOutputTests.swift').write_text(fixture)
 
+
+def build_snapshots(files, tests):
     # Формат снимка и очередь — те же исходники. Свойство отображения сервиса и
     # иконки настроек не нужны для записи, восстановления и фильтрации.
-    for n in ["Queue", "PlaybackLegacyOwnership", "PlaybackSnapshot", "PlaybackSnapshotStore"]:
+    for n in ["Queue", "PlaybackLegacyOwnership", "PlaybackSnapshot", "PlaybackSnapshotStore", "SnapshotWriter"]:
         shutil.copyfile(src / f"Playback/{n}.swift", files / f"{n}.swift")
+    # В тестах SnapshotWriter все предупреждения получает локальный наблюдатель.
+    (files / "CrashLog.swift").write_text("enum CrashLog { static func warn(_ message: String) {} }\n")
     track = (src / "Core/Models/Track.swift").read_text().split("struct Album:")[0]
     track = track.replace("    var service: Service? { Service(ref: ref) }", "")
     (files / "Track.swift").write_text(track)
     prefs = (src / "Playback/PlayerPrefs.swift").read_text()
     choices = prefs.split("enum RestoreMode:", 1)[1].split("    static let key", 1)[0]
     (files / "RestoreMode.swift").write_text("enum RestoreMode:" + choices.replace(", PlayerChoice", "") + "}\n")
-    swift = (ios / "SonarTests/PlaybackSnapshotTests.swift").read_text().split("@MainActor")[0]
+    swift = (ios / "SonarTests/PlaybackSnapshotTests.swift").read_text().split("/// Выход из аккаунта сообщает плееру")[0]
+    assert 'final class SnapshotWriterTests' in swift
     (tests / "PlaybackSnapshotTests.swift").write_text(swift)
     shutil.copyfile(ios / "SonarTests/QueueOccurrenceTests.swift", tests / "QueueOccurrenceTests.swift")
 
