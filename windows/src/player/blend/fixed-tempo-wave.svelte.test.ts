@@ -1,7 +1,9 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 
 const deps = vi.hoisted(() => ({
+  account: { user: { id: 'owner' }, signedIn: true, sessionGeneration: 0 },
   player: {
+    entryIds: [10, 11], pos: 0,
     context: 'favorites',
     recommendationIntentGeneration: 0,
     current: { ref: 'seed' },
@@ -23,7 +25,7 @@ vi.mock('../player.svelte', () => ({ player: deps.player }))
 vi.mock('../my-wave.svelte', () => ({ wave: { seedCandidates: deps.candidates } }))
 vi.mock('./analyze.svelte', () => ({ blendAnalysis: { request: deps.analysis, peek: () => undefined } }))
 vi.mock('../../lib/offline.svelte', () => ({ offline: deps.offline }))
-vi.mock('../../lib/account.svelte', () => ({ account: { user: { id: 'owner' }, signedIn: true } }))
+vi.mock('../../lib/account.svelte', () => ({ account: deps.account }))
 vi.mock('../../lib/api', () => ({ api: deps.api }))
 
 const { fixedTempoWave } = await import('./fixed-tempo-wave.svelte')
@@ -31,6 +33,8 @@ const seed = { ref: 'seed' } as never
 
 beforeEach(() => {
   fixedTempoWave.stop()
+  deps.player.entryIds = [10, 11]
+  deps.account.sessionGeneration = 0
   deps.offline.on = false
   deps.player.context = 'favorites'
   deps.player.recommendationIntentGeneration = 0
@@ -110,4 +114,44 @@ it('rejects a different seed without probes, recommended candidates or queue mut
   expect(deps.candidates).not.toHaveBeenCalled()
   expect(deps.player.launchFixedTempo).not.toHaveBeenCalled()
   expect(deps.player.upNext).toEqual([{ ref: 'old' }])
+})
+
+it.each(['duplicate', 'relogin'])('discards pending start on %s even with the same ref and user', async change => {
+  deps.candidates.mockImplementationOnce(async () => {
+    if (change === 'duplicate') deps.player.entryIds[0]++
+    else deps.account.sessionGeneration++
+    return [{ ref: 'a' }]
+  })
+  expect(await fixedTempoWave.start(seed, 'Tempo')).toBe('changed')
+  expect(deps.player.launchFixedTempo).not.toHaveBeenCalled()
+})
+
+it.each(['edit', 'duplicate', 'relogin'])('discards pending refill on %s without losing candidates', async change => {
+  await fixedTempoWave.start(seed, 'Tempo')
+  const session = fixedTempoWave['session']!
+  deps.analysis.mockImplementationOnce(async ref => {
+    if (change === 'edit') deps.player.recommendationIntentGeneration++
+    if (change === 'duplicate') deps.player.entryIds[0]++
+    if (change === 'relogin') deps.account.sessionGeneration++
+    return deps.analysis(ref)
+  })
+  deps.candidates.mockResolvedValueOnce([{ ref: 'c' }])
+  await fixedTempoWave['refill'](session)
+  expect(deps.player.addToQueue).not.toHaveBeenCalled()
+  expect(session.seen.has('c')).toBe(false)
+})
+
+it('a pending refill cannot stall the replacement session or append its old result', async () => {
+  await fixedTempoWave.start(seed, 'Tempo')
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  deps.candidates.mockImplementationOnce(async () => { await gate; return [{ ref: 'stale' }] })
+  const pending = fixedTempoWave['refill'](fixedTempoWave['session']!)
+  fixedTempoWave.stop()
+  await fixedTempoWave.start(seed, 'Tempo')
+  deps.candidates.mockResolvedValueOnce([{ ref: 'fresh' }])
+  await fixedTempoWave['refill'](fixedTempoWave['session']!)
+  release()
+  await pending
+  expect(deps.player.addToQueue).toHaveBeenCalledExactlyOnceWith([{ ref: 'fresh' }], false, false, true)
 })

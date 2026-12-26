@@ -23,7 +23,11 @@ interface Session {
 }
 
 function identity() {
-  return String(account.user?.id ?? account.signedIn)
+  return `${account.sessionGeneration}:${account.user?.id ?? account.signedIn}`
+}
+
+function entryId() {
+  return player.entryIds[player.order[player.pos]]
 }
 
 function nextId() {
@@ -35,7 +39,7 @@ class FixedTempoWave {
   private session = $state.raw<Session | null>(null)
   private version = 0
   private watching = false
-  private refilling = false
+  private refilling?: { session: Session; entry: number; intent: number; version: number }
   private exhausted = false
 
   get active(): boolean {
@@ -61,7 +65,8 @@ class FixedTempoWave {
         if (!active || who !== session.identity) {
           untrack(() => this.stop())
         } else if (online && left < 2) {
-          untrack(() => void this.refill(session))
+          const entry = entryId()
+          untrack(() => void this.refill(session, entry))
         }
       })
     })
@@ -78,10 +83,11 @@ class FixedTempoWave {
     const accountId = identity()
     const context = player.context
     const track = player.current?.ref
+    const entry = entryId()
     const intent = player.recommendationIntentGeneration
     // Protect explicit queue edits without treating a system append as a change of intent.
     const ownsStart = () => !signal.aborted && version === this.version
-    const sameTrack = () => accountId === identity() && context === player.context && track === player.current?.ref
+    const sameTrack = () => accountId === identity() && context === player.context && track === player.current?.ref && entry === entryId()
     const unchanged = () => ownsStart() && sameTrack() && intent === player.recommendationIntentGeneration
     const allowed = () => unchanged() && !offline.on
     const result = (status: FixedTempoStatus): FixedTempoStatus => {
@@ -149,15 +155,24 @@ class FixedTempoWave {
     })
   }
 
-  private async refill(session: Session) {
-    if (this.refilling || this.exhausted || this.status === 'loading') return
-    this.refilling = true
+  private async refill(session: Session, entry = entryId()) {
+    if (this.exhausted || this.status === 'loading' || !player.current) return
     const version = this.version
-    const allowed = () => this.version === version && player.context === session.scope &&
-      identity() === session.identity && !offline.on
+    const intent = player.recommendationIntentGeneration
+    const pending = this.refilling
+    if (pending?.session === session && pending.entry === entry && pending.intent === intent && pending.version === version) return
+    const request = { session, entry, intent, version }
+    const allowed = () => this.version === version && this.session === session && player.context === session.scope &&
+      identity() === session.identity && !offline.on && entry === entryId() && intent === player.recommendationIntentGeneration
+    if (!allowed()) return
+    this.refilling = request
     try {
-      const tracks = await this.portion(session, allowed)
-      if (!allowed()) return
+      // Отменённая порция не должна помечать кандидатов просмотренными.
+      const seen = new Set(session.seen)
+      for (const track of player.upNext) seen.add(track.ref)
+      const tracks = await this.portion({ ...session, seen }, () => this.refilling === request && allowed())
+      if (this.refilling !== request || !allowed()) return
+      session.seen = seen
       // A checked background portion is not a newer user intent. It belongs
       // at the tail of this scope only; `allowed` was rechecked after preparation.
       if (tracks.length) await player.addToQueue(tracks, false, false, true)
@@ -165,7 +180,7 @@ class FixedTempoWave {
     } catch {
       // Keep playing the checked entries and allow another attempt when the queue advances.
     } finally {
-      this.refilling = false
+      if (this.refilling === request) this.refilling = undefined
     }
   }
 }
