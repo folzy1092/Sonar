@@ -28,9 +28,9 @@ internal fun BlendMix.step(plan: TransitionPlan, bar: Double, from: Double, to: 
 
 internal fun BlendMix.bass(plan: TransitionPlan): Pair<BlendDeckCurves, BlendDeckCurves> {
     val n = plan.bars.toDouble()
-    val swap = n / 2
+    val swap = plan.bassSwapBar ?: n / 2
     // «такт» перехода: на длинных — один такт, на коротких — меньше
-    val d = min(1.0, n / 8)
+    val d = minOf(1.0, n / 8, swap / 2, (n - swap) / 2)
     val fadeFrom = swap + (n - swap) / 2
     val a: BlendDeckCurves = mapOf(
         DeckParam.GAIN to listOf(key(swap, 1.0), key(swap + d, BASS_HOLD), key(fadeFrom, BASS_HOLD), key(n, 0.0, Shape.EQ)),
@@ -50,6 +50,15 @@ internal fun BlendMix.bass(plan: TransitionPlan): Pair<BlendDeckCurves, BlendDec
 
 internal fun BlendMix.filter(plan: TransitionPlan, nyquist: Double): Pair<BlendDeckCurves, BlendDeckCurves> {
     val n = plan.bars.toDouble()
+    if (plan.inAtBar > 0) {
+        // Два несовместимых плотных ритма: A освобождает бас до начала B.
+        val cue = plan.inAtBar.toDouble()
+        val a: BlendDeckCurves = mapOf(
+            DeckParam.GAIN to listOf(key(cue, 1.0), key(cue + BEAT, 0.18), key(n, 0.0)),
+            DeckParam.HP_HZ to listOf(key(cue - BEAT, HP_FROM), key(cue, FILTER_BASS_HANDOFF_HZ, Shape.EXP), key(n, FILTER_HP_TO, Shape.EXP)),
+        )
+        return a to mapOf(DeckParam.GAIN to listOf(key(cue, 0.0), key(cue + BEAT, 1.0, Shape.EQ)))
+    }
     // такт, где экспонента HPF у A проходит 150 Гц (≈ середина), — оттуда бас B за такт выходит в 0 дБ
     val handoff = (n * ln(FILTER_BASS_HANDOFF_HZ / HP_FROM)) / ln(FILTER_HP_TO / HP_FROM)
     val a: BlendDeckCurves = mapOf(

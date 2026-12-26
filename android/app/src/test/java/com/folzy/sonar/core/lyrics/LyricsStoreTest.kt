@@ -92,6 +92,25 @@ class LyricsStoreTest {
     private fun LyricsStore.foundText(): String? = (state.value as? LyricsState.Found)?.lyrics?.lines?.first()?.text
 
     @Test
+    fun blendKeepsBothVocalRevisionsWhenPlanningAThenBRepeatedly() = runBlocking {
+        val lines = List(10) { i -> LyricLine(i, 4.0 + i * 10, 6.0 + i * 10, "Одна строка $i", emptyList()) }
+        val provider = Provider { Lyrics.build(lines, synced = true, source = "test") }
+        val store = store(provider)
+        store.load(a)
+        store.load(b)
+        val first = checkNotNull(store.blendVocals(a.ref, 100_000.0))
+        val second = checkNotNull(store.blendVocals(b.ref, 100_000.0))
+        repeat(10) {
+            assertEquals(first.revision, store.blendVocals(a.ref, 100_000.0)?.revision)
+            assertEquals(second.revision, store.blendVocals(b.ref, 100_000.0)?.revision)
+        }
+        store.setOffset(0.25, b.ref)
+        assertTrue(second.revision != store.blendVocals(b.ref, 100_000.0)?.revision)
+        assertEquals(first.revision, store.blendVocals(a.ref, 100_000.0)?.revision)
+        assertEquals(2, provider.finds.size)
+    }
+
+    @Test
     fun `pinned text of a downloaded track outlives the cache and plays offline`() = runBlocking {
         val pinnedDir = File(dir, "pinned")
         val pinned = LyricsCache(pinnedDir)

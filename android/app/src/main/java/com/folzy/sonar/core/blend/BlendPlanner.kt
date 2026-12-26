@@ -86,6 +86,8 @@ data class PlanOpts(
     val ratings: Map<BlendKind, Double> = emptyMap(),
     val timing: BlendTiming? = null,
     val vocalsA: BlendVocalTiming? = null,
+    val vocalsB: BlendVocalTiming? = null,
+    val heldTempo: Boolean = false,
 )
 
 data class TransitionPlan(
@@ -118,6 +120,7 @@ data class TransitionPlan(
     val score: Double,
     val parts: Map<ScorePart, Double>,
     val timingReason: BlendTimingReason? = null,
+    val bassSwapBar: Double? = null,
 )
 
 object BlendPlanner {
@@ -341,6 +344,9 @@ object BlendPlanner {
 
 /** Всё, что считается один раз на пару треков. */
 class BlendPair(val a: BlendAnalysis, val b: BlendAnalysis, val opts: PlanOpts) {
+    val voicesA = BlendArrangement.reliableSpans(opts.vocalsA, a.durationMs)
+    val voicesB = BlendArrangement.reliableSpans(opts.vocalsB, b.durationMs)
+    val firstWord = voicesB.firstOrNull { it.role == BlendVocalTiming.Role.MAIN }?.startMs
     val tempoA: Double = a.bpm * opts.rateA
     val tempoB: Double = b.bpm * opts.rateB
     val beatRatio: Double = BlendPlanner.beatRatioOf(tempoB / tempoA)

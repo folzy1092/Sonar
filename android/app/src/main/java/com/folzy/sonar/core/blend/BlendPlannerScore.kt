@@ -109,7 +109,7 @@ fun BlendPlanner.keyFor(p: BlendPair, kind: BlendKind, sync: Boolean): KeyTerm {
 fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int): TransitionPlan? {
     val a = p.a
     val b = p.b
-    val shape = shapeOf(kind, p.base)
+    var shape = shapeOf(kind, p.base)
     val outBar = anchor - shape.lead
     val outMs = barTime(a, outBar)
     if (outBar < 0 || outMs < a.startMs) return null
@@ -126,6 +126,11 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
     val key = keyFor(p, kind, sync)
     val endAMs = barTime(a, anchor)
     val inMs = barTime(b, entry)
+    val auto = p.opts.type == BlendType.AUTO && p.opts.timing == BlendTiming.Auto
+    // При позднем возврате к CutLimit первое слово всё ещё нельзя срезать.
+    if (p.opts.type == BlendType.AUTO && p.firstWord != null && inMs > p.firstWord) return null
+    val tight = auto && !sync && BlendArrangement.denseAt(a, anchor - 2) && BlendArrangement.denseAt(b, entry)
+    if (tight && kind == BlendKind.FILTER) shape = shape.copy(inAtBar = shape.bars - 1)
     val cutOutMs = max(0.0, a.endMs - endAMs)
     val cutInMs = max(0.0, inMs - b.startMs)
     val cutMs = maxOf(0.0, p.opts.cutSec.takeIf(Double::isFinite) ?: 0.0) * 1000
@@ -156,7 +161,7 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
         spectrumGap = lowGap > SPECTRUM_GAP,
     )
     val rating = BlendMath.clamp(p.opts.ratings[kind] ?: 0.0, -1.0, 1.0)
-    val parts = mapOf(
+    val parts = mutableMapOf(
         ScorePart.TEMPO to p.tempoScore,
         ScorePart.KEY to key.term,
         ScorePart.ENERGY to 1 - abs(energyA - energyB),
@@ -164,12 +169,14 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
         // за пределом «Можно срезать» A бывает только при «Начать за N с»: там срез не штрафуется ниже нуля
         ScorePart.CUT to (if (cutMs > 0) max(0.0, 1 - (cutOutMs + cutInMs) / (2 * cutMs)) else 1.0),
         ScorePart.VOCAL to (if (kind in overlapKinds) 1 - BlendMath.clamp((min(midA, midB) - VOCAL_FROM) * 2, 0.0, 1.0) else 1.0),
-        ScorePart.FIT to kindFit(kind, facts),
+        ScorePart.FIT to when {
+            tight && kind == BlendKind.FILTER -> 1.0
+            tight && kind == BlendKind.SMOOTH -> 0.0
+            else -> kindFit(kind, facts)
+        },
         ScorePart.RATING to 1 + min(0.0, rating),
     )
-    var total = 0.0
-    for (part in ScorePart.entries) total += part.weight * (parts[part] ?: 0.0)
-    return TransitionPlan(
+    val result = TransitionPlan(
         kind = kind,
         sync = sync,
         bars = shape.bars,
@@ -184,7 +191,16 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
         gainDb = p.gainDb,
         cutOutMs = BlendMath.jsRound(cutOutMs),
         cutInMs = BlendMath.jsRound(cutInMs),
-        score = BlendMath.round(total / weightSum, 4),
+        score = 0.0,
         parts = parts,
+        bassSwapBar = if (auto && sync && kind == BlendKind.BASS) {
+            BlendArrangement.bassTransfer(a, b, outBar, entry, shape.bars, p.beatRatio)
+        } else null,
     )
+    if (auto && p.voicesA.isNotEmpty() && p.voicesB.isNotEmpty()) {
+        val conflict = BlendArrangement.vocalOverlap(result, p.voicesA, p.voicesB, barMs(a), barMs(b), p.opts.heldTempo)
+        parts[ScorePart.VOCAL] = 1 / (1 + 2 * conflict)
+    }
+    val total = ScorePart.entries.sumOf { it.weight * parts.getValue(it) }
+    return result.copy(score = BlendMath.round(total / weightSum, 4))
 }

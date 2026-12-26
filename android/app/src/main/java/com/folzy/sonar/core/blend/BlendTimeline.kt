@@ -90,9 +90,13 @@ object BlendTimeline {
         return bars.sorted()
     }
 
+    /** Вне синка B играет со своей скоростью. Соотношение сеток применимо только к общему темпу. */
+    internal fun barsOfBPerBarOfA(plan: TransitionPlan): Double =
+        if (plan.sync) plan.beatRatio else plan.tempoB / plan.tempoA
+
     /** Где должен быть B (мс файла) на такте перехода. */
     fun expectedB(plan: TransitionPlan, anB: BlendAnalysis, bar: Double): Double =
-        plan.inMs + (bar - plan.inAtBar.toDouble()) * plan.beatRatio * BlendPlanner.barMs(anB)
+        plan.inMs + (bar - plan.inAtBar.toDouble()) * barsOfBPerBarOfA(plan) * BlendPlanner.barMs(anB)
 
     /** Такт, с которого играет B: у синка — за 2 такта до входа (но не раньше начала файла), у «Эха» — на входе. */
     fun startBar(plan: TransitionPlan, anB: BlendAnalysis): Double {

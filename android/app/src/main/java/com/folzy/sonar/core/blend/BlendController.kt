@@ -343,6 +343,8 @@ class BlendController(internal val host: BlendHost) {
             tempoTolPct = settings.tempoTolPct, keyShift = settings.keyShift,
             rateA = c.rateA, rateB = soundB.rate, linkedA = c.linkedA, linkedB = soundB.linked,
             ratings = settings.ratings, timing = settings.timing, vocalsA = vocalsA,
+            vocalsB = if (settings.timing == BlendTiming.Auto) host.vocals(b, anB.durationMs)?.timing else null,
+            heldTempo = true, // Телефон держит темп A весь переход (heldTempo).
         )
         options = BlendPlanner.plan(anA, anB, opts)
         val pairKey = "${c.a}>$b"

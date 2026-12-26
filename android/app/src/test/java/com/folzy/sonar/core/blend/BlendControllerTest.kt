@@ -61,6 +61,7 @@ class BlendControllerTest {
         assertTrue(rig.consider())
         val planned = rig.analysisOfA
         assertEquals("a" to rig.durMs, rig.vocalQueries.last())
+        assertEquals(1, rig.vocalQueries.count { it.first == "b" }, "подсказка B нужна только при построении плана")
         rig.vocalSnapshot = BlendVocalSnapshot(
             1, BlendVocalTiming(0.88, listOf(BlendVocalTiming.Span(100_000.0, 104_000.0, BlendVocalTiming.Role.MAIN))),
         )
