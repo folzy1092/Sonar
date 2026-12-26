@@ -515,3 +515,18 @@ describe('Защита концовки в «Авто»', () => {
     expect(outgoing(a,requested)).toEqual(baseline)
   })
 })
+
+it('плотные 100 → 71 с фильтром на один такт не разрешают сдвиг по неслышимой части B', () => {
+  const a = track('a', { bpm:100, energy:.9, key:0 })
+  const b = track('b', { bpm:71, energy:.9, key:1 })
+  for (const x of [a,b]) {
+    x.bars.low = x.bars.onsets = x.bars.energy
+    x.bars.localKey = x.bars.energy.map(() => x.key!)
+    x.bars.localKeyConf = x.bars.energy.map(() => 70)
+  }
+  const settings: PlanOpts = { ...OPTS, lengthSec:10, cutSec:0, timing:{mode:'auto'} }
+  const first = plan(a,b,settings)[0]
+  expect(first.kind).toBe('filter')
+  expect(first.bars - first.inAtBar).toBe(1)
+  expect(first.shift).toBe(0)
+})

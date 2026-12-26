@@ -348,14 +348,15 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
   const energyB = mean(b.bars.energy, c.entry, c.entry + EDGE_BARS)
   const midA = mean(a.bars.mid, outBar, c.anchor)
   const midB = mean(b.bars.mid, c.entry, c.entry + overlapB)
-  const keyBarsB = Math.max(1, Math.ceil(shape.bars * (sync ? p.beatRatio : p.tempoB / p.tempoA)))
-  const key = keyFor(p, c.kind, sync, outBar, c.entry, shape.bars, keyBarsB)
   const endAMs = barTime(a, c.anchor)
   const inMs = barTime(b, c.entry)
   const auto = opts.type === 'auto' && opts.timing?.mode === 'auto'
   if (opts.type === 'auto' && p.firstWord !== undefined && inMs > p.firstWord) return null
   const tight = auto && !sync && denseAt(a, c.anchor - 2) && denseAt(b, c.entry)
   if (tight && c.kind === 'filter') shape.inAtBar = shape.bars - 1
+  const together = shape.bars - shape.inAtBar
+  const keyBarsB = Math.max(1, Math.ceil(together * (sync ? p.beatRatio : p.tempoB / p.tempoA)))
+  const key = keyFor(p, c.kind, sync, outBar + shape.inAtBar, c.entry, together, keyBarsB)
   const cutOutMs = Math.max(0, a.endMs - endAMs)
   const cutInMs = Math.max(0, inMs - b.startMs)
   const cutMs = Math.max(0, Number.isFinite(opts.cutSec) ? opts.cutSec : 0) * 1000

@@ -1,4 +1,5 @@
 import { ANALYSIS_VERSION, type BlendAnalysis } from './analysis'
+import { KEY_CONF_MIN } from './key'
 import { sectionRoles } from './sections'
 import { BPM_NORM_MIN, BPM_NORM_MAX } from './tempo'
 
@@ -45,6 +46,8 @@ export function decodeAnalysis(ref: string, version: number, data: string): Blen
   if (typeof data !== 'string' || data.length > 512 * 1024) return
   try {
     const a = JSON.parse(data) as BlendAnalysis
+    // Старый Codable пропускал неизвестную тональность. При уверенной оценке отсутствие поля — ошибка.
+    if (a && a.key === undefined && unit(a.keyConf) && a.keyConf <= KEY_CONF_MIN) a.key = null
     if (!validAnalysis(a, ref, version)) return
     if (version === 1) {
       delete a.sections

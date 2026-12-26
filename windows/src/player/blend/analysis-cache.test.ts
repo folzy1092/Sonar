@@ -44,3 +44,10 @@ describe('Формат карты трека', () => {
     expect(decodeAnalysis('local:1',2,JSON.stringify(current).slice(0,-1))).toBeUndefined()
   })
 })
+
+it('старый JSON со слабой оценкой может опустить неизвестный key', () => {
+  const {key: _, ...old} = current
+  expect(load({...old,keyConf:.05})?.key).toBeNull()
+  expect(load({...old,keyConf:.9})).toBeUndefined()
+  expect(load({...old,keyConf:.05,key:'null'})).toBeUndefined()
+})
