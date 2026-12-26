@@ -2517,6 +2517,21 @@ pub fn stats(db: State<'_, Db>, period: String, tz_min: Option<i64>) -> Res<crat
   db.0.lock().unwrap().stats(&period, tz_min.unwrap_or(0)).map_err(err)
 }
 
+#[tauri::command]
+pub(crate) async fn listening_page(db: State<'_, Db>, scope_token: String, after: i64, through: Option<i64>)
+  -> Res<crate::store::listening::ListeningPage> {
+  search_write(&crate::settings_profile::PROFILE_REVIEWS, &db, &scope_token, |store, _| {
+    store.listening_page(after, through).map_err(err)
+  })
+}
+
+#[tauri::command]
+pub(crate) async fn save_returns(db: State<'_, Db>, scope_token: String, name: String, refs: Vec<String>) -> Res<String> {
+  search_write(&crate::settings_profile::PROFILE_REVIEWS, &db, &scope_token, |store, _| {
+    store.save_returns(&name, &refs).map_err(err)
+  })
+}
+
 /// Итоги месяца (`kind` = `month`, `month` 1–12) или года (`year`) — карточки итогов (этап 11).
 #[tauri::command]
 pub fn recap(db: State<'_, Db>, kind: String, year: i64, month: Option<u32>, tz_min: Option<i64>) -> Res<crate::store::Recap> {

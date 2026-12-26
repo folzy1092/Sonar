@@ -19,6 +19,7 @@ mod hub;
 pub(crate) mod import;
 pub(crate) mod import_draft;
 pub(crate) mod import_history;
+pub(crate) mod listening;
 pub(crate) mod local_files;
 pub mod offline;
 mod recap;

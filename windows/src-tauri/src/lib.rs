@@ -514,6 +514,8 @@ pub fn run() {
       live::room_api,
       commands::daypart_mix,
       commands::stats,
+      commands::listening_page,
+      commands::save_returns,
       commands::recap,
       commands::recap_periods,
       commands::cached_tracks,
