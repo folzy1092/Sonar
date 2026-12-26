@@ -428,6 +428,8 @@ def _commit(con: sqlite3.Connection, old: Room, new: Room, now: int) -> None:
                     (ids[new["leader"]], new["pos"], int(new["playing"]), new["anchor"]["server_ts_ms"],
                      new["anchor"]["position_ms"], new["rev"], round(new["speed"] * 100),
                      now if new["closed"] else None, new["id"]))
+        if new["closed"]:
+            con.execute("DELETE FROM room_access WHERE room_id=?", (new["id"],))
         before = {m["username"] for m in old["members"]}
         after = {m["username"] for m in new["members"]}
         for name in before - after:
@@ -482,8 +484,22 @@ def apply(con: sqlite3.Connection, room_id: str, user_id: str, op: dict, now: in
         return new, None
 
 
+def invited(con: sqlite3.Connection, room_id: str, user_id: str, now: int) -> bool:
+    invite = con.execute("SELECT i.from_id FROM room_invites i JOIN room_members m"
+                         " ON m.room_id = i.room_id AND m.user_id = i.from_id"
+                         " WHERE i.room_id = ? AND i.user_id = ? AND i.created_at > ?",
+                         (room_id, user_id, now - INVITE_TTL_MS)).fetchone()
+    return invite is not None and _may_invite(con, invite["from_id"], user_id, room_id)
+
+
+def access(con: sqlite3.Connection, room_id: str) -> tuple[int, bool, str | None]:
+    """Внутренние настройки входа. В общий снимок комнаты не попадают."""
+    row = con.execute("SELECT version,paused,password_hash FROM room_access WHERE room_id=?", (room_id,)).fetchone()
+    return (row[0], bool(row[1]), row[2]) if row else (0, False, None)
+
+
 def join(con: sqlite3.Connection, room_id: str, user_id: str, now: int | None = None, *,
-         speed_supported: bool = True) -> tuple[Room | None, str | None, bool]:
+         speed_supported: bool = True, verified_version: int | None = None) -> tuple[Room | None, str | None, bool]:
     """Вход: участник — получает снимок (без `rev + 1`); приглашённый — становится участником; чужой — `not_member`.
     → (комната, ошибка, поменялась ли комната: нужна ли рассылка всем)."""
     with tx(con):
@@ -494,13 +510,15 @@ def join(con: sqlite3.Connection, room_id: str, user_id: str, now: int | None = 
         incompatible = not speed_supported and not room["closed"] and room["speed"] != 1
         if _is_member(room, me["username"]):
             return (None, "incompatible", False) if incompatible else (room, None, False)
-        invite = con.execute("SELECT i.from_id FROM room_invites i JOIN room_members m"
-                             " ON m.room_id = i.room_id AND m.user_id = i.from_id"
-                             " WHERE i.room_id = ? AND i.user_id = ? AND i.created_at > ?",
-                             (room_id, user_id, now - INVITE_TTL_MS)).fetchone()
-        # с приглашения могло пройти время: дружбу, блоки и `privacy.room_invites` сверяем заново, а не верим старой записи
-        if invite is None or not _may_invite(con, invite["from_id"], user_id, room_id):
+        if not invited(con, room_id, user_id, now):
             return None, "not_member", False
+        if room["closed"]:
+            return None, "closed", False
+        version, paused, password_hash = access(con, room_id)
+        if paused:
+            return None, "entry_paused", False
+        if password_hash is not None and verified_version != version:
+            return None, "password_required", False
         if incompatible:
             return None, "incompatible", False
         new, err = apply_op(room, me["username"], {"type": "join", "member": F.member(con, me)}, now, members_limit(con, room_id))
