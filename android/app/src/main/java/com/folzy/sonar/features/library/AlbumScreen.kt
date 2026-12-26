@@ -7,6 +7,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import com.folzy.sonar.features.offline.DownloadReport
+import com.folzy.sonar.features.offline.downloadProblem
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -65,11 +67,13 @@ fun AlbumScreen(
             }
             is PageState.Failed -> item(key = "failed") { PageFailure(current.message, Modifier.padding(horizontal = PageGutter)) }
             is PageState.Loaded -> {
+                item(key = "download-summary") { DownloadReport(tracks, Modifier.padding(horizontal = PageGutter)) }
                 item(key = "gap") { Spacer(Modifier.padding(top = ALBUM_LIST_GAP)) }
                 items(tracks.size, key = { "track-${tracks[it].ref}-$it" }) { index ->
                     TrackRow(
                         tracks[index],
                         onClick = { onPlay(tracks, index, shownTitle) },
+                        downloadError = downloadProblem(tracks[index].ref),
                         libraryDensity = LocalLibraryDensity.current.choice,
                         modifier = Modifier.padding(horizontal = PageGutter),
                     )

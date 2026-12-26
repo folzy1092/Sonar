@@ -22,6 +22,8 @@ import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import com.folzy.sonar.features.offline.DownloadReport
+import com.folzy.sonar.features.offline.downloadProblem
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -104,6 +106,7 @@ fun TrackListScreen(
     removeInMenu: Boolean = false,
     placeholder: (@Composable () -> Unit)? = null,
     kicker: String? = null,
+    showDownloads: Boolean = false,
     titleInHeader: Boolean = false,
     onQueueShown: ((List<Track>) -> Unit)? = null,
     headerMenu: (@Composable (showUndo: (ListUndo) -> Unit) -> Unit)? = null,
@@ -197,6 +200,9 @@ fun TrackListScreen(
                         modifier = Modifier.padding(horizontal = PageGutter),
                     )
                 }
+                if (showDownloads) item(key = "download-summary") {
+                    DownloadReport(tracks, Modifier.padding(horizontal = PageGutter))
+                }
                 if (placeholder != null) {
                     item(key = "placeholder") { placeholder() }
                 } else if (empty != null) {
@@ -223,6 +229,7 @@ fun TrackListScreen(
                                 onClick = { onPlay(shown, index) },
                                 playing = track.ref == currentRef,
                                 libraryDensity = rows,
+                                downloadError = if (showDownloads) downloadProblem(track.ref) else null,
                                 onRemove = if (removeInMenu) ({ showRemoval(onRemove(origin, track)) }) else null,
                                 modifier = Modifier.background(Theme.background).padding(horizontal = PageGutter),
                             )

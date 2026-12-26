@@ -46,6 +46,7 @@ fun LikedScreen(
     val backend = remember(store) { TrackListBackend.liked(store) }
     val title = t("Любимые")
     TrackListScreen(
+        showDownloads = true,
         tracks = tracks,
         title = title,
         subtitle = if (offline) OfflineFilter.countText(tracks.size, allTracks.size) else TrackListLogic.countLine(tracks.size, durationMs = 0, withDuration = false),

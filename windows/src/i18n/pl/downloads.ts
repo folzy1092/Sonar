@@ -1,5 +1,14 @@
 // Польский словарь (скачивание, docs/OFFLINE.md §8): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Скачано {ready} из {total}': 'Pobrano {ready} z {total}',
+  'Не удалось получить адрес трека': 'Nie udało się pobrać adresu utworu',
+  'Не удалось загрузить список фрагментов': 'Nie udało się pobrać listy fragmentów',
+  'Не удалось загрузить фрагмент': 'Nie udało się pobrać fragmentu',
+  'Не удалось скачать файл': 'Nie udało się pobrać pliku',
+  'Не удалось обновить список загрузок': 'Nie udało się zaktualizować listy pobrań',
+  'Повторить скачивание': 'Ponów pobieranie',
+  'Повторить неудачные': 'Ponów nieudane',
+  'Ждёт Wi-Fi': 'Oczekiwanie na Wi-Fi',
   'Плейлисты в дорогу': 'Playlisty na podróż',
   'Не хватает места для загрузки': 'Za mało miejsca na pobranie',
   'Список или настройки изменились. Проверь оценку ещё раз.': 'Lista lub ustawienia uległy zmianie. Sprawdź ponownie szacowany rozmiar.',

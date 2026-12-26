@@ -1,5 +1,14 @@
 // Испанский словарь (скачивание, docs/OFFLINE.md §8): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Скачано {ready} из {total}': 'Descargadas {ready} de {total}',
+  'Не удалось получить адрес трека': 'No se pudo obtener la dirección de la canción',
+  'Не удалось загрузить список фрагментов': 'No se pudo cargar la lista de segmentos',
+  'Не удалось загрузить фрагмент': 'No se pudo descargar un segmento',
+  'Не удалось скачать файл': 'No se pudo descargar el archivo',
+  'Не удалось обновить список загрузок': 'No se pudo actualizar la lista de descargas',
+  'Повторить скачивание': 'Reintentar la descarga',
+  'Повторить неудачные': 'Reintentar las fallidas',
+  'Ждёт Wi-Fi': 'Esperando Wi-Fi',
   'Плейлисты в дорогу': 'Listas para el viaje',
   'Не хватает места для загрузки': 'No hay espacio para la descarga',
   'Список или настройки изменились. Проверь оценку ещё раз.': 'La lista o los ajustes han cambiado. Revisa la estimación.',

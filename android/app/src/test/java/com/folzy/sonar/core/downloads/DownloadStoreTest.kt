@@ -2,6 +2,7 @@ package com.folzy.sonar.core.downloads
 
 import com.folzy.sonar.core.model.ServiceError
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.net.HttpStatus
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -68,6 +69,7 @@ class DownloadStoreTest {
         var failure: Exception? = null,
         var extension: String = "mp3",
     ) : DownloadFetcher {
+        var onFile: ((String) -> Unit)? = null
         val running = AtomicInteger()
         val peak = AtomicInteger()
         val requested = java.util.concurrent.ConcurrentLinkedQueue<String>()
@@ -104,6 +106,7 @@ class DownloadStoreTest {
             peak.accumulateAndGet(running.incrementAndGet(), ::maxOf)
             try {
                 while (!open) delay(5)
+                onFile?.invoke(url.substringAfterLast('/'))
                 failure?.let { throw it }
             } catch (cancel: CancellationException) {
                 aborted.incrementAndGet()
@@ -176,6 +179,7 @@ class DownloadStoreTest {
         assertFalse(store.isDownloaded("sc:2"))
         assertFalse(File(directory, "sc_2.mp3").exists())
         assertTrue(store.isFailed("sc:2"))
+        assertEquals("Не удалось обновить список загрузок", assertIs<DownloadState.Failed>(store.state("sc:2")).reason)
         assertTrue(first.contentEquals(store(FakeFetcher()).localFile("sc:1")!!.readBytes()))
     }
 
@@ -516,6 +520,120 @@ class DownloadStoreTest {
     // MARK: гонки и повторы (ревью A7)
 
     private fun coverParts() = File(directory, DownloadStore.COVERS_DIR).listFiles { f -> f.extension == "part" }!!.size
+
+    @Test
+    fun playlistWithBadRequestKeepsNeighboursAndRetriesOnlyTheFailedRef() {
+        val fetcher = FakeFetcher(gated = true)
+        val attempts = AtomicInteger()
+        fetcher.onFile = { ref ->
+            if (ref == "sc:2" && attempts.incrementAndGet() == 1) throw HttpStatus(400, "private-body")
+        }
+        val store = store(fetcher)
+        val tracks = listOf("sc:1", "sc:2", "sc:3", "sc:2").map { track(it) }
+        repeat(3) { store.download(tracks) }
+        fetcher.open = true
+        poll { store.downloaded.value.size == 2 && store.isFailed("sc:2") }
+        val first = store.localFile("sc:1")!!
+        val last = store.localFile("sc:3")!!
+        store.consumeMessage()
+        val reason = assertIs<DownloadState.Failed>(store.state("sc:2")).reason
+        assertTrue("400" in reason && "private-body" !in reason)
+        assertEquals(1, attempts.get())
+        store.download(tracks.filter { store.isFailed(it.ref) })
+        poll { store.downloaded.value.size == 3 }
+        assertEquals(mapOf("sc:1" to 1, "sc:2" to 2, "sc:3" to 1), fetcher.requested.groupingBy { it }.eachCount())
+        assertEquals(first, store.localFile("sc:1"))
+        assertEquals(last, store.localFile("sc:3"))
+        assertTrue(directory.listFiles()!!.none { it.extension == "part" })
+        val cold = store(FakeFetcher())
+        assertEquals(3, cold.downloaded.value.size)
+        assertEquals("ID3", cold.localFile("sc:2")!!.readText())
+    }
+
+    @Test
+    fun transientFileFailureRefreshesSourceAtMostOnce() {
+        val fetcher = FakeFetcher()
+        val calls = AtomicInteger()
+        fetcher.onFile = { if (calls.incrementAndGet() == 1) throw HttpStatus(503, "") }
+        val store = store(fetcher)
+        store.download(track("sc:1"))
+        poll { !store.isQueued("sc:1") }
+        assertEquals(2, fetcher.sources.get())
+        assertTrue(store.isDownloaded("sc:1"))
+        fetcher.failure = HttpStatus(503, "")
+        store.download(track("sc:2"))
+        poll { store.isFailed("sc:2") }
+        assertEquals(4, fetcher.sources.get())
+    }
+
+    @Test
+    fun permanentHttpErrorsNeverRefreshAndHideTheResponse() {
+        for (status in listOf(400, 401, 403)) {
+            val fetcher = FakeFetcher(failure = HttpStatus(status, "signed-payload"))
+            val store = store(fetcher)
+            store.download(track("sc:1"))
+            poll { store.isFailed("sc:1") }
+            assertEquals(1, fetcher.sources.get())
+            val reason = assertIs<DownloadState.Failed>(store.state("sc:1")).reason
+            assertTrue("signed-payload" !in reason && status.toString() in reason && "файл" in reason.lowercase())
+        }
+    }
+
+    @Test
+    fun switchingProfileDropsPendingAndStopsActiveWithoutRemovingSavedFiles() {
+        val fetcher = FakeFetcher()
+        val user = AtomicInteger(1)
+        val store = DownloadStore(fetcher, directory, scope, isOffline = { false }, owner = { user.get().toLong() })
+        store.load()
+        store.download(track("sc:1"))
+        poll { store.isDownloaded("sc:1") }
+        fetcher.open = false
+        store.schedule(true, null)
+        store.download(listOf(track("sc:2"), track("sc:3")))
+        poll { fetcher.running.get() == 1 }
+        user.incrementAndGet()
+        store.accountChanged()
+        fetcher.open = true
+        poll { fetcher.running.get() == 0 }
+        assertEquals(0, store.enqueueReviewed(listOf(track("sc:3")), 1L))
+        assertTrue(store.states.value.isEmpty())
+        assertEquals(listOf("sc:1"), store.downloaded.value.map { it.ref })
+        assertEquals(listOf("sc:1","sc:2"), fetcher.requested.toList())
+        store.download(track("sc:2"))
+        poll { store.isDownloaded("sc:2") }
+    }
+
+    @Test
+    fun losingWifiMidTransferWaitsAndDoesNotConsumeRetry() {
+        val fetcher = FakeFetcher(gated = true)
+        val wifi = java.util.concurrent.atomic.AtomicBoolean(true)
+        val store = store(fetcher, mayStart = { wifi.get() })
+        store.download(track("sc:4"))
+        poll { fetcher.running.get() == 1 }
+        wifi.set(false)
+        store.resume()
+        poll { fetcher.running.get() == 0 && store.state("sc:4") == DownloadState.Queued }
+        assertTrue(store.waitingForWifi)
+        assertEquals(1, fetcher.sources.get())
+        fetcher.open = true
+        wifi.set(true)
+        store.resume()
+        poll { store.isDownloaded("sc:4") }
+        assertEquals(2, fetcher.sources.get())
+    }
+
+    @Test
+    fun removingDuringBackoffPreventsRefresh() {
+        val fetcher = FakeFetcher(failure = HttpStatus(503,""))
+        val store = store(fetcher)
+        store.download(track("sc:1"))
+        poll { fetcher.entered.get() > 0 }
+        store.remove("sc:1")
+        runBlocking { delay(500) }
+        assertEquals(1, fetcher.sources.get())
+        assertNull(store.state("sc:1"))
+        assertFalse(store.isDownloaded("sc:1"))
+    }
 
     @Test
     fun failedTrackIsRememberedAndManualDownloadRetries() {

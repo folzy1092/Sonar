@@ -91,6 +91,7 @@ fun TrackRow(
     colors: TrackRowColors? = null,
     libraryDensity: LibraryDensity? = null,
     onRemove: (() -> Unit)? = null,
+    downloadError: String? = null,
 ) {
     val metrics = libraryDensity ?: if (dense) LibraryDensity.Compact else LibraryDensity.Normal
     val grid = dense || (libraryDensity != null && LocalTypeGrid.current.enabled)
@@ -162,6 +163,7 @@ fun TrackRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                if (downloadError != null) Text(downloadError, style = TrackRowStyle.artist, color = Theme.danger)
                 // При крупном тексте время не отнимает место у названия и исполнителя.
                 if (stacked) TrackDuration(track.durationMs, durationColor)
             }

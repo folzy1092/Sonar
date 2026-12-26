@@ -359,6 +359,7 @@ class SonarApp : Application() {
             directory = downloadsDir,
             scope = downloadScope,
             mayStart = { !downloadSettings.wifiOnly || networkStatus.isUnmetered },
+            owner = { accountStore.ownerGeneration.value },
         ).also { store ->
             store.onSaved = { track -> downloadScope.launch { lyricsStore.pin(track) } }
             store.onRemoved = { ref -> lyricsStore.unpin(ref) }
@@ -964,6 +965,7 @@ class SonarApp : Application() {
                         fillLikedDownloads()
                     }
                 }
+                launch { accountStore.ownerGeneration.collect { store.accountChanged() } }
                 launch { library.liked.collect { fillLikedDownloads() } }
                 store.resume()
             } catch (cancel: CancellationException) {

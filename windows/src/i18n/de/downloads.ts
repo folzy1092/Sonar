@@ -1,5 +1,14 @@
 // Немецкий словарь (скачивание, docs/OFFLINE.md §8): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Скачано {ready} из {total}': '{ready} von {total} heruntergeladen',
+  'Не удалось получить адрес трека': 'Titeladresse nicht verfügbar',
+  'Не удалось загрузить список фрагментов': 'Segmentliste konnte nicht geladen werden',
+  'Не удалось загрузить фрагмент': 'Segment konnte nicht geladen werden',
+  'Не удалось скачать файл': 'Datei konnte nicht heruntergeladen werden',
+  'Не удалось обновить список загрузок': 'Downloadliste konnte nicht aktualisiert werden',
+  'Повторить скачивание': 'Download wiederholen',
+  'Повторить неудачные': 'Fehlgeschlagene erneut laden',
+  'Ждёт Wi-Fi': 'Warten auf WLAN',
   'Плейлисты в дорогу': 'Playlists für unterwegs',
   'Не хватает места для загрузки': 'Nicht genug Speicherplatz für den Download',
   'Список или настройки изменились. Проверь оценку ещё раз.': 'Liste oder Einstellungen geändert. Prüfe die Schätzung erneut.',

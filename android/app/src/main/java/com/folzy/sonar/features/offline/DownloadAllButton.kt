@@ -3,6 +3,15 @@ package com.folzy.sonar.features.offline
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.derivedStateOf
+import com.folzy.sonar.core.downloads.DownloadState
+import com.folzy.sonar.ui.components.HintCard
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,38 +47,108 @@ internal fun toast(context: Context, text: String) = Toast.makeText(context, tex
 fun DownloadAllButton(tracks: List<Track>, modifier: Modifier = Modifier) {
     val offline by SonarApp.offline.state.collectAsState()
     if (offline || tracks.isEmpty()) return
+    DownloadAction(tracks, false) { submit ->
+        CircleButton(
+            icon = R.drawable.ic_download,
+            contentDescription = t("Скачать всё"),
+            onClick = submit,
+            modifier = modifier,
+            size = Ctl.l,
+        )
+    }
+}
+
+@Composable
+internal fun downloadProblem(ref: String): String? {
+    val states = SonarApp.downloads.states.collectAsState()
+    val reason by remember(ref, states) { derivedStateOf { (states.value[ref] as? DownloadState.Failed)?.reason } }
+    return reason
+}
+
+@Composable
+internal fun DownloadReport(tracks: List<Track>, modifier: Modifier = Modifier) {
+    if (tracks.isEmpty()) return
+    val store = SonarApp.downloads
+    val offline by SonarApp.offline.state.collectAsState()
+    val app = LocalContext.current.applicationContext as SonarApp
+    val network by app.networkStatus.state.collectAsState()
+    val downloaded by store.downloaded.collectAsState()
+    val states = store.states.collectAsState()
+    val ready by produceState<Set<String>>(emptySet(), tracks, downloaded) {
+        // При завершении пачки не перечитываем каталог на каждую публикацию.
+        delay(150)
+        value = withContext(Dispatchers.IO) {
+            tracks.asSequence().map { it.ref }.distinct().filter { store.localFile(it) != null }.toSet()
+        }
+    }
+    val kinds by remember(states) { derivedStateOf {
+        states.value.mapValues { (_, state) -> if (state is DownloadState.Downloading) DownloadState.Downloading(0.0) else state }
+    } }
+    val summary = remember(tracks, ready, kinds) { DownloadAllLogic.summary(tracks, ready, kinds) }
+    if (summary.ready + summary.active + summary.queued + summary.failed.size == 0) return
+    val text = summary.text(!network.isUnmetered && store.waitingForWifi, offline)
+    if (summary.failed.isEmpty() || offline) {
+        HintCard(R.drawable.ic_download, text, modifier)
+    } else {
+        DownloadAction(summary.failed, true) { submit ->
+            HintCard(R.drawable.ic_download, text, modifier, t("Повторить неудачные"), submit)
+        }
+    }
+}
+
+@Composable
+private fun DownloadAction(tracks: List<Track>, onlyFailed: Boolean, content: @Composable (() -> Unit) -> Unit) {
     val context = LocalContext.current
     val settings = rememberDownloadSettings()
     val store = SonarApp.downloads
-    var asking by remember { mutableStateOf<DownloadPlan.Batch?>(null) }
+    val scope = rememberCoroutineScope()
+    val app = context.applicationContext as SonarApp
+    val generation by app.accountStore.ownerGeneration.collectAsState()
+    val owner = generation
+    var asking by remember(owner) { mutableStateOf<DownloadPlan.Batch?>(null) }
+    var busy by remember(owner) { mutableStateOf(false) }
 
-    fun start(list: List<Track>) {
-        store.download(list)
-        toast(context, DownloadAllLogic.startedToast(list.size))
+    suspend fun start(list: List<Track>) {
+        val count = withContext(Dispatchers.IO) {
+            if (owner != app.accountStore.ownerGeneration.value) return@withContext 0
+            val pending = if (onlyFailed) list.filter { store.isFailed(it.ref) } else list
+            store.enqueueReviewed(pending, owner).also { store.resume() }
+        }
+        if (count > 0) toast(context, DownloadAllLogic.startedToast(count))
     }
 
-    CircleButton(
-        icon = R.drawable.ic_download,
-        contentDescription = t("Скачать всё"),
-        onClick = {
-            val plan = DownloadAllLogic.plan(tracks, store::isDownloaded, store::isQueued, settings.quality, DownloadPlan.freeBytes(store.directory))
-            when (plan) {
-                is DownloadAllPlan.Start -> start(plan.tracks)
-                is DownloadAllPlan.Confirm -> asking = plan.batch
-                else -> DownloadAllLogic.toast(plan)?.let { toast(context, it) }
+    content {
+        if (!busy && asking == null) {
+            busy = true
+            scope.launch {
+                try {
+                    val plan = withContext(Dispatchers.IO) {
+                        store.load()
+                        val list = if (onlyFailed) tracks.filter { store.isFailed(it.ref) } else tracks
+                        if (list.isEmpty()) return@withContext null
+                        DownloadAllLogic.plan(list, { store.localFile(it) != null }, store::isQueued,
+                            settings.quality, DownloadPlan.freeBytes(store.directory))
+                    }
+                    if (owner != app.accountStore.ownerGeneration.value || plan == null) return@launch
+                    when (plan) {
+                        is DownloadAllPlan.Start -> start(plan.tracks)
+                        is DownloadAllPlan.Confirm -> asking = plan.batch
+                        else -> DownloadAllLogic.toast(plan)?.let { toast(context, it) }
+                    }
+                } finally {
+                    busy = false
+                }
             }
-        },
-        modifier = modifier,
-        size = Ctl.l,
-    )
+        }
+    }
     asking?.let { batch ->
         ConfirmDialog(
-            title = t("Скачать всё?"),
+            title = if (onlyFailed) t("Повторить неудачные") else t("Скачать всё?"),
             message = DownloadAllLogic.confirmMessage(batch),
             confirmLabel = t("Скачать"),
             onConfirm = {
                 asking = null
-                start(batch.tracks)
+                scope.launch { start(batch.tracks) }
             },
             onDismiss = { asking = null },
         )

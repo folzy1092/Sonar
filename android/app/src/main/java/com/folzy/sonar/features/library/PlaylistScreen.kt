@@ -70,6 +70,7 @@ fun PlaylistScreen(
     val tracks = remember(allTracks, offline, downloaded) { if (offline) SonarApp.offline.filter.tracks(allTracks) else allTracks }
     val title = current?.name ?: name
     TrackListScreen(
+        showDownloads = true,
         tracks = tracks,
         title = title,
         subtitle = when {

@@ -261,9 +261,19 @@ private suspend fun quickLink(context: Context, track: Track): QuickLink? {
 private suspend fun share(context: Context, track: Track, say: (String) -> Unit) {
     val link = quickLink(context, track)
     TrackMenuLogic.shareFailureToast(link?.kind)?.let(say)
-    val text = TrackMenuLogic.shareText(track, link?.url) ?: return
-    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
-    context.startActivity(Intent.createChooser(send, t("Поделиться")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    val send = trackShareIntent(track, link?.url) ?: return say(t("Нет ссылки на трек. Открой меню другой версии."))
+    try {
+        context.startActivity(Intent.createChooser(send, t("Поделиться")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (_: android.content.ActivityNotFoundException) {
+        say(t("Не удалось открыть меню отправки. Скопируй ссылку."))
+    } catch (_: SecurityException) {
+        say(t("Не удалось открыть меню отправки. Скопируй ссылку."))
+    }
+}
+
+internal fun trackShareIntent(track: Track, link: String?): Intent? {
+    val text = TrackMenuLogic.shareText(track, link) ?: return null
+    return Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
 }
 
 /** «Копировать ссылку»: ссылка Sonar в буфер; текст тоста — по факту (см. [TrackMenuLogic.copyLinkToast]). */

@@ -85,6 +85,7 @@ fun ServicePlaylistScreen(
     var saved by remember { mutableStateOf<SavedPlaylist?>(null) }
     Box(Modifier.fillMaxSize()) {
         TrackListScreen(
+            showDownloads = true,
             tracks = tracks,
             title = shownTitle,
             subtitle = loaded?.let(::subtitle).orEmpty(),

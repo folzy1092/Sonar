@@ -204,6 +204,18 @@ private fun DownloadMenuRow(row: DownloadRow, actions: TrackSheetActions) {
             subtitle = t("В файл на телефоне — играет без интернета"),
             onClick = actions.onDownload,
         )
+        is DownloadRow.Retry -> SheetMenuRow(
+            icon = R.drawable.ic_download,
+            title = t("Повторить скачивание"),
+            subtitle = row.reason,
+            onClick = actions.onDownload,
+        )
+        DownloadRow.Queued -> SheetMenuRow(
+            icon = R.drawable.ic_download,
+            title = t("В очереди на скачивание"),
+            onClick = {},
+            enabled = false,
+        )
         is DownloadRow.Downloading -> SheetMenuRow(
             icon = R.drawable.ic_download,
             title = t("Скачивается…"),

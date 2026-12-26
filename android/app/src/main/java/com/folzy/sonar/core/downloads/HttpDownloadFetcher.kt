@@ -44,7 +44,7 @@ class HttpFileDownloader(
     suspend fun download(url: String, destination: File, progress: (Double) -> Unit = {}) {
         destination.parentFile?.mkdirs()
         try {
-            destination.outputStream().buffered().use { out ->
+            during(DownloadPhase.Write) { destination.outputStream().buffered() }.use { out ->
                 val total = chunkedLength(url)
                 if (total != null) checkBytes?.invoke(total)
                 if (total != null) copyInChunks(url, total, out, progress) else copy(url, out) { done, size -> progress(done / size) }
@@ -68,10 +68,21 @@ class HttpFileDownloader(
 
     /** Источник целиком: HLS — склейкой, остальное — как обычный файл. */
     suspend fun fetch(source: DownloadSource, destination: File, progress: (Double) -> Unit = {}) {
-        if (source.isHls) fetchHls(source.url, destination, progress) else download(source.url, destination, progress)
+        if (source.isHls) {
+            var manifest = true
+            try {
+                transferHls(source.url, destination, progress) { manifest = false }
+            } catch (error: Exception) {
+                during(if (manifest) DownloadPhase.Manifest else DownloadPhase.Segment) { throw error }
+            }
+        } else download(source.url, destination, progress)
     }
 
     suspend fun fetchHls(url: String, destination: File, progress: (Double) -> Unit = {}) {
+        transferHls(url, destination, progress) {}
+    }
+
+    private suspend fun transferHls(url: String, destination: File, progress: (Double) -> Unit, onSegments: () -> Unit) {
         var playlist = playlist(url)
         if (playlist is HLSPlaylist.Variant) playlist = playlist(playlist.url)
         val parts = when (playlist) {
@@ -80,9 +91,10 @@ class HttpFileDownloader(
             is HLSPlaylist.Variant, null -> emptyList()
         }
         if (parts.isEmpty()) throw ServiceError(CANNOT_DOWNLOAD)
+        onSegments()
         destination.parentFile?.mkdirs()
         try {
-            destination.outputStream().buffered().use { out ->
+            during(DownloadPhase.Write) { destination.outputStream().buffered() }.use { out ->
                 var written = 0L
                 for ((index, segment) in parts.withIndex()) {
                     written += copy(segment, out, before = written) { done, total -> progress((index + done / total) / parts.size) }
@@ -137,7 +149,7 @@ class HttpFileDownloader(
                                 val read = input.read(buffer)
                                 if (read < 0) break
                                 checkBytes?.invoke(before + done + read)
-                                out.write(buffer, 0, read)
+                                during(DownloadPhase.Write) { out.write(buffer, 0, read) }
                                 done += read
                                 if (total > 0) onBytes(done.toDouble(), total)
                             }

@@ -6,7 +6,9 @@ import com.folzy.sonar.core.model.SonarJson
 import com.folzy.sonar.core.model.StreamSource
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.OfflineFlag
-import com.folzy.sonar.core.providers.ServiceErrorText
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.delay
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -104,6 +106,7 @@ class DownloadStore(
     private val io: CoroutineDispatcher = Dispatchers.IO,
     /** Качать ли обложку рядом с треком (у короткой памяти последних треков — нет). */
     private val fetchesCovers: Boolean = true,
+    private val owner: () -> Long = { 0L },
 ) {
     @Serializable
     data class Entry(
@@ -117,6 +120,26 @@ class DownloadStore(
     )
 
     private val lock = Any()
+    private var queueOwner = 0L
+
+    /** У нового профиля своя очередь. Уже записанные файлы устройства сохраняются. */
+    internal fun accountChanged() = synchronized(lock) {
+        val user = owner()
+        if (queueOwner != user) {
+            queueOwner = user
+            pending.clear()
+            cancelled.addAll(active)
+            progress.clear()
+            quiet.clear()
+            failed.clear()
+            messageFlow.value = null
+            tasks.values.toList().forEach { it.cancel() }
+            publish()
+        }
+    }
+
+    internal val waitingForWifi: Boolean get() = !isOffline() && !mayStart()
+
     private val loadLock = Any()
 
     @Volatile
@@ -287,9 +310,12 @@ class DownloadStore(
      * ни тоста «Не скачалось» (ошибка остаётся в `states` и в `isFailed`).
      */
     fun download(track: Track, silent: Boolean = false) {
-        if (afterLoad { download(track, silent) }) return
+        val user = owner()
+        if (afterLoad { if (owner() == user) download(track, silent) }) return
         val ref = track.ref
         synchronized(lock) {
+            accountChanged()
+            if (owner() != user) return
             if (!silent) quiet.remove(ref)
             if (entries.containsKey(ref) || progress.containsKey(ref)) return
             if (isOffline()) {
@@ -308,7 +334,9 @@ class DownloadStore(
     }
 
     /** Проверенный набор добавляем одной публикацией. Вызывать на IO после load(), затем resume(). */
-    internal fun enqueueReviewed(tracks: List<Track>): Int = synchronized(lock) {
+    internal fun enqueueReviewed(tracks: List<Track>, generation: Long = owner()): Int = synchronized(lock) {
+        accountChanged()
+        if (generation != queueOwner) return@synchronized 0
         if (!loaded || isOffline()) return@synchronized 0
         var count = 0
         val stale = mutableSetOf<String>()
@@ -334,13 +362,18 @@ class DownloadStore(
     }
 
     fun download(tracks: List<Track>, silent: Boolean = false) {
-        if (afterLoad { download(tracks, silent) }) return
-        for (track in tracks) download(track, silent)
+        val user = owner()
+        if (afterLoad { if (owner() == user) download(tracks, silent) }) return
+        for (track in tracks.distinctBy { it.ref }) {
+            if (owner() != user) break
+            download(track, silent)
+        }
     }
 
     /** Сеть вернулась / офлайн выключили / сняли «только Wi-Fi» — продолжить очередь. */
     fun resume() {
-        pump()
+        accountChanged()
+        if (!mayStart() || isOffline()) interruptAll() else pump()
     }
 
     /** Офлайн включили: оборвать начатые загрузки — они встанут в начало очереди и дождутся сети. */
@@ -352,6 +385,7 @@ class DownloadStore(
     private fun pump() {
         while (true) {
             val job = synchronized(lock) {
+                accountChanged()
                 val slots = if (limited) 1 else DownloadPlan.PARALLEL
                 if (active.size >= slots || pending.isEmpty() || isOffline() || !mayStart()) return
                 val priority = nextRef?.let { ref -> pending.indexOfFirst { it.ref == ref } } ?: -1
@@ -376,15 +410,40 @@ class DownloadStore(
         }
     }
 
+    private suspend fun checkTransfer() {
+        currentCoroutineContext().ensureActive()
+        accountChanged()
+        currentCoroutineContext().ensureActive()
+        if (!mayStart() || isOffline()) throw CancellationException()
+    }
+
+    private suspend fun transfer(track: Track, part: File): DownloadSource {
+        var repeated = false
+        while (true) {
+            checkTransfer()
+            part.delete()
+            try {
+                val source = during(DownloadPhase.Source) { fetcher.source(track) }
+                checkTransfer()
+                during(DownloadPhase.File) { fetcher.fetch(source, part) { noteProgress(track.ref, it) } }
+                checkTransfer()
+                return source
+            } catch (error: DownloadIssue) {
+                if (repeated || !error.mayRefreshDownload()) throw error
+                repeated = true
+                part.delete()
+                delay(400)
+            }
+        }
+    }
+
     private suspend fun run(track: Track) {
         val ref = track.ref
         val part = File(directory, fileName(ref, PART_EXTENSION))
         try {
             // ссылку — прямо перед загрузкой: подписанные ссылки Яндекса протухают
-            val source = fetcher.source(track)
             directory.mkdirs()
-            part.delete()
-            fetcher.fetch(source, part) { value -> noteProgress(ref, value) }
+            val source = transfer(track, part)
             val wasCancelled = synchronized(lock) { cancelled.remove(ref) }
             if (wasCancelled) {
                 part.delete()
@@ -424,7 +483,7 @@ class DownloadStore(
                 requeueFirst(track)
             } else {
                 progress.remove(ref)
-                val reason = ServiceErrorText.text(error, track.service)
+                val reason = error.downloadReason()
                 failed[ref] = reason
                 if (ref !in quiet) messageFlow.value = t("Не скачалось: {n}", mapOf("n" to "«${track.title}» — $reason"))
             }
@@ -569,7 +628,11 @@ class DownloadStore(
                 val candidate = Entry(track, target.name, quality, target.length())
                 if (readableFile(candidate) == null) throw IOException("incomplete_download")
                 val next = listOf(track) + downloadedList.filter { it.ref != ref }
-                writeIndex(next.mapNotNull { if (it.ref == ref) candidate else entries[it.ref] })
+                accountChanged()
+                if (cancelled.remove(ref)) return false
+                during(DownloadPhase.Index) {
+                    writeIndex(next.mapNotNull { if (it.ref == ref) candidate else entries[it.ref] })
+                }
                 committed = true
                 entries[ref] = candidate
                 downloadedList = next
@@ -606,7 +669,7 @@ class DownloadStore(
         if (afterLoad { removeAll() }) return
         val doomed = Doomed()
         synchronized(lock) {
-            for (ref in (entries.keys + progress.keys).toList()) forget(ref, doomed)
+            for (ref in (entries.keys + progress.keys + failed.keys).toList()) forget(ref, doomed)
             publish()
         }
         finishRemoval(doomed)
