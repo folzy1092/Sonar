@@ -64,6 +64,12 @@ export default {
   'Отладочная панель': 'Debug-Panel',
   'Карточка у плеера: анализ треков, план перехода и его фазы. Только для Dev':
     'Karte am Player: Titelanalyse, Übergangsplan und seine Phasen. Nur für Dev',
+  'Трек уже участвует в переходе.': 'Dieser Titel ist bereits im Übergang.',
+  'Закончить сет': 'Set beenden',
+  '«Следующим» ставит твой трек первым. Дальше снова выбирает Sonar.': 'Mit „Als Nächstes“ wählst du einen Titel. Danach übernimmt Sonar wieder.',
+  'Для сета выключи перемешивание.': 'Schalte die Zufallswiedergabe für das Set aus.',
+  'Sonar подберёт следующий трек из очереди. Текущий доиграет.': 'Sonar wählt den nächsten Titel aus der Warteschlange. Der aktuelle Titel läuft weiter.',
+  'Добавь ещё один доступный трек в очередь.': 'Füge der Warteschlange einen weiteren abspielbaren Titel hinzu.',
   'Свести в сет': 'Als Set mixen',
   'Сет: {name}': 'Set: {name}',
   'остальное по ходу': 'der Rest kommt unterwegs',
