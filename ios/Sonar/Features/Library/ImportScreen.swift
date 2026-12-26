@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Перенос плейлиста по ссылке — экран «Нашлось N из M» (ПК: `pages/ImportPage.svelte`, `lib/import.svelte.ts`;
 /// ядро — `Core/Import/PlaylistImport.swift`). Вход: Медиатека → «+» → «Перенести по ссылке» (спрашивает ссылку) и
@@ -212,6 +213,10 @@ struct ImportScreen: View {
     private let model = ImportModel.shared
     @State private var input = ""
     @State private var name = ""
+    @State private var sourceOffset = 0
+    @State private var missingOffset = 0
+    @State private var exporting = false
+    @State private var document: ImportCSV?
     @FocusState private var inputFocused: Bool
 
     private var summary: ImportSummary { model.summary }
@@ -228,6 +233,7 @@ struct ImportScreen: View {
                     header(head)
                     summaryBlock
                     saveForm(head)
+                    if !model.running, summary.total > 0 { reportActions }
                     if !summary.missing.isEmpty, !model.running { missingBlock }
                     tracksBlock(head)
                 } else {
@@ -244,6 +250,15 @@ struct ImportScreen: View {
         .statusBarBackdrop()
         .animation(Motion.spring, value: model.state.head == nil)
         .animation(Motion.spring, value: model.running)
+        .onChange(of: model.link) { _, _ in
+            sourceOffset = 0
+            missingOffset = 0
+        }
+        .fileExporter(isPresented: $exporting, document: document, contentType: .commaSeparatedText,
+                      defaultFilename: "sonar-import") { result in
+            document = nil
+            if case .failure = result { router.say(t("Не удалось сохранить файл")) }
+        }
         .task {
             guard accountEpoch == model.accountEpoch else { return }
             if let link {
@@ -397,10 +412,15 @@ struct ImportScreen: View {
                     .sonarFont(.small)
                     .foregroundStyle(Theme.textSecondary)
             }
+            if !model.running, model.report.tracks.count < summary.matched {
+                Text(t("Уникальных треков — {n}.", ["n": String(model.report.tracks.count)]))
+                    .sonarFont(.small)
+                    .foregroundStyle(Theme.textSecondary)
+            }
             progressBar
         }
         .padding(.top, Sp.s5)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .contain)
     }
 
     private var progressBar: some View {
@@ -457,28 +477,94 @@ struct ImportScreen: View {
 
     // MARK: - Списки
 
+    private var reportActions: some View {
+        let run = model.runID
+        return VStack(alignment: .leading, spacing: Sp.s2) {
+            if model.savedID == nil, !summary.done || !summary.missing.isEmpty {
+                if !summary.done {
+                    Text(t("Поиск остановлен. Проверено {checked} из {total}.",
+                           ["checked": String(summary.checked), "total": String(summary.total)]))
+                        .sonarFont(.small)
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                if OfflineMode.shared.isOn {
+                    Text(t("Выйди из офлайна, чтобы продолжить поиск."))
+                        .sonarFont(.small)
+                        .foregroundStyle(Theme.textSecondary)
+                } else {
+                    if !summary.done {
+                        SecondaryButton(title: t("Продолжить")) { model.retry(.unchecked, run: run) }
+                    }
+                    if !summary.missing.isEmpty {
+                        SecondaryButton(title: t("Повторить для ненайденных")) { model.retry(.missing, run: run) }
+                    }
+                }
+            }
+            Button {
+                guard model.runID == run, !model.running, model.accountEpoch == accountEpoch else { return }
+                document = ImportCSV(ImportReport.csv(model.state))
+                exporting = true
+            } label: {
+                Text(t("Отчёт без личных данных (CSV)"))
+                    .sonarFont(.small, weight: .medium)
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(maxWidth: .infinity, minHeight: Ctl.l)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableStyle())
+        }
+        .padding(.top, Sp.s2)
+    }
+
+    @ViewBuilder
+    private func pager(_ page: Range<Int>, total: Int, offset: Binding<Int>) -> some View {
+        if total > ImportReport.pageSize {
+            HStack(spacing: Sp.s3) {
+                CircleButton(icon: .arrowLeft, size: Ctl.l, label: t("Назад")) {
+                    offset.wrappedValue = max(0, page.lowerBound - ImportReport.pageSize)
+                }
+                .disabled(page.lowerBound == 0)
+                .opacity(page.lowerBound == 0 ? 0.4 : 1)
+                Text(t("{first}–{last} из {total}", ["first": String(page.lowerBound + 1),
+                                                    "last": String(page.upperBound), "total": String(total)]))
+                    .sonarFont(.small, mono: true)
+                    .foregroundStyle(Theme.textSecondary)
+                    .frame(maxWidth: .infinity)
+                CircleButton(icon: .arrowRight, size: Ctl.l, label: t("Дальше")) {
+                    offset.wrappedValue = page.upperBound
+                }
+                .disabled(page.upperBound == total)
+                .opacity(page.upperBound == total ? 0.4 : 1)
+            }
+        }
+    }
+
+    private func number(_ index: Int) -> some View {
+        Text(String(index + 1))
+            .sonarFont(.meta, mono: true)
+            .foregroundStyle(Theme.textSecondary)
+            .fixedSize()
+    }
+
     private var missingBlock: some View {
-        LazyVStack(alignment: .leading, spacing: Sp.s2) {
+        let missing = summary.missing
+        let page = ImportReport.page(total: missing.count, offset: missingOffset)
+        return LazyVStack(alignment: .leading, spacing: Sp.s2) {
             Text(t("Не нашлись"))
                 .sonarFont(.sub, weight: .semibold)
                 .foregroundStyle(Theme.text)
-            ForEach(summary.missing, id: \.self) { index in
+            pager(page, total: missing.count, offset: $missingOffset)
+            ForEach(missing[page], id: \.self) { index in
                 let track = model.state.tracks[index]
                 HStack(spacing: Sp.s3) {
+                    number(index)
                     CoverImage(url: track.coverURL, cornerRadius: 8).frame(width: 40, height: 40)
                     names(track)
-                    Button { searchManually(track) } label: {
-                        HStack(spacing: 6) {
-                            SonarIcon(.search, size: 14)
-                            Text(t("Искать вручную")).lineLimit(1)
+                    if !OfflineMode.shared.isOn {
+                        CircleButton(icon: .search, size: Ctl.l, label: t("Искать вручную")) {
+                            searchManually(track)
                         }
-                        .sonarFont(.meta, weight: .semibold)
-                        .foregroundStyle(Theme.text)
-                        .padding(.horizontal, Sp.s3)
-                        .frame(height: Ctl.s)
-                        .background(Theme.raised, in: Capsule())
                     }
-                    .buttonStyle(PressableStyle())
                 }
                 versionChoice(index)
             }
@@ -502,12 +588,15 @@ struct ImportScreen: View {
     }
 
     private func tracksBlock(_ head: ImportHead) -> some View {
-        LazyVStack(alignment: .leading, spacing: Sp.s2) {
+        let total = model.state.tracks.count
+        let page = ImportReport.page(total: total, offset: sourceOffset)
+        return LazyVStack(alignment: .leading, spacing: Sp.s2) {
             Text(head.album ? t("Треки альбома") : t("Треки плейлиста"))
                 .sonarFont(.sub, weight: .semibold)
                 .foregroundStyle(Theme.text)
-            ForEach(Array(model.state.tracks.enumerated()), id: \.offset) { index, track in
-                row(index, track)
+            pager(page, total: total, offset: $sourceOffset)
+            ForEach(page, id: \.self) { index in
+                row(index, model.state.tracks[index])
             }
         }
         .padding(.top, Sp.s6)
@@ -517,12 +606,17 @@ struct ImportScreen: View {
         let step = model.state.resolvedStep(at: index)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: Sp.s3) {
+                number(index)
                 CoverImage(url: track.coverURL, cornerRadius: 8).frame(width: 40, height: 40)
                 VStack(alignment: .leading, spacing: 2) {
                     names(track)
                     status(step, track)
                     if model.state.manual[index] != nil {
                         Text(t("Выбрано вручную")).sonarFont(.meta, weight: .semibold).foregroundStyle(Theme.text)
+                    }
+                    if !model.running, let first = model.report.repeats[index] {
+                        Text(t("Повтор строки {n}", ["n": String(first + 1)]))
+                            .sonarFont(.meta).foregroundStyle(Theme.textSecondary)
                     }
                 }
             }
@@ -575,13 +669,24 @@ struct ImportScreen: View {
         } else {
             HStack(spacing: 6) {
                 if model.running { ProgressView().controlSize(.mini).tint(Theme.textTertiary) }
-                Text(t("Ищу…"))
+                Text(model.running ? t("Ищу…") : t("Не проверено"))
             }
             .sonarFont(.meta)
             .foregroundStyle(Theme.textTertiary)
             .opacity(model.running ? 1 : 0.4)
         }
     }
+}
+
+private struct ImportCSV: FileDocument {
+    static var readableContentTypes: [UTType] { [.commaSeparatedText] }
+    let bytes: Data
+    init(_ text: String) { bytes = Data(text.utf8) }
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+        bytes = data
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper { FileWrapper(regularFileWithContents: bytes) }
 }
 
 /// Один возможный вариант показываем сразу. Для нескольких раскрываем только уже полученную выдачу.
