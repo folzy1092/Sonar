@@ -1,6 +1,7 @@
 package com.folzy.sonar.features.library
 
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.playback.PlayerController
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -69,5 +70,23 @@ class ListToolsMenuTest {
         assertFalse(state.converting)
         item.onClick()
         assertTrue(state.converting)
+    }
+
+    @Test
+    fun conversionAndSetStartTheColdPlayerBeforeSendingTheQueue() {
+        val events = mutableListOf<String>()
+        val tracks = listOf(track(1), track(2), track(1))
+        fun play(index: Int) = PlayerController.playFromSheet(
+            tracks, index, "Сет", connect = { events.add("connect") },
+        ) { list, i, title ->
+            assertEquals(tracks, list)
+            events.add("$title $i")
+        }
+        play(0)
+        assertEquals(listOf("connect", "Сет 0"), events)
+        events.clear()
+        play(-1)
+        play(tracks.size)
+        assertTrue(events.isEmpty())
     }
 }

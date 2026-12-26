@@ -20,7 +20,7 @@ import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.features.menus.ConvertSheet
 import com.folzy.sonar.features.player.blend.SetBuilderSheet
-import com.folzy.sonar.playback.PlaybackService
+import com.folzy.sonar.playback.PlayerController
 import com.folzy.sonar.ui.components.CircleButton
 import com.folzy.sonar.ui.components.MenuItem
 import com.folzy.sonar.ui.components.PopupMenu
@@ -131,7 +131,7 @@ private fun ConvertListSheet(name: String, tracks: List<Track>, onDismiss: () ->
         core = SonarApp.music,
         isLiked = library::isLiked,
         onLike = { library.toggleLike(it) },
-        onPlay = { found, via -> PlaybackService.commands.play(found, 0, via) },
+        onPlay = { found, via -> PlayerController.playFromSheet(found, 0, via) },
         onSay = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() },
         onDismiss = onDismiss,
     )

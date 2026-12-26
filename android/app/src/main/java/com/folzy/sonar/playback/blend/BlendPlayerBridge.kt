@@ -41,12 +41,7 @@ internal class BlendPlayerBridge(
 
     override fun removeUpcoming(index: Int) = PlaybackCommands.removeUpcoming(index)
 
-    override fun play(list: List<Track>, at: Int, context: String) {
-        if (at !in list.indices) return
-        // У сета может быть первый запуск звука в этом окне. Без подключения команда останется ждать в очереди.
-        PlayerController.ensureService()
-        PlaybackCommands.play(list, at, context)
-    }
+    override fun play(list: List<Track>, at: Int, context: String) = PlayerController.playFromSheet(list, at, context)
 
     companion object {
         private const val MS_PER_SEC = 1000.0

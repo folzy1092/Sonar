@@ -414,6 +414,18 @@ class PlayerController internal constructor(
         /** Последний открытый плеер окна: через него комната поднимает сервис (`ServiceRoomPlayer.ensureService`). */
         private var active: PlayerController? = null
 
+        /** Запуск из листов сета и конвертации, где контроллер окна не передаётся напрямую. */
+        internal fun playFromSheet(
+            tracks: List<Track>, index: Int, context: String,
+            connect: () -> Unit = ::ensureService,
+            submit: (List<Track>, Int, String) -> Unit = PlaybackCommands::play,
+        ) {
+            if (index !in tracks.indices) return
+            // Первой командой может быть запуск уже найденных треков. Без связи с сервисом очередь останется ждать.
+            connect()
+            submit(tracks, index, context)
+        }
+
         /** Поднять сервис плеера, если открыто окно (только с главного потока). Окна нет — комната подождёт. */
         fun ensureService() {
             active?.connect()
