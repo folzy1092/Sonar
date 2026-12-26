@@ -51,7 +51,9 @@ if staged:
 var stagedPair:(old:AVPlayerItem,live:AVPlayerItem,generation:Int)?""")
 elif not baseline:
     methods += [member("private func blendOwner("), member("private func installBlendStandby("),
-                member("private func preloadTargetMatches(")]
+                member("private func preloadTargetMatches("), member("private func failedBlendPeer(")]
+    assert src.count("if self?.failedBlendPeer(id) == true") == 2
+    assert "_ = self?.failedBlendPeer(ObjectIdentifier(item))" in src
 swift=r"""
 import Foundation
 @MainActor protocol BlendTimer: AnyObject {func cancel()}
@@ -99,7 +101,13 @@ enum Phase {case retiring}
 typealias BlendRatings=Ratings;typealias TelemetryLive=Ratings
 final class RateReturn{var current:PlayerRateDeck?;func promoted(_ d:PlayerRateDeck,heard:Float){current=d}}
 struct Preload {var forBlend=true,onStandby=true,pos=1,ref="test";let item:AVPlayerItem;var blendOwner:PlaybackLegacyOwnership.Handoff?}
+@MainActor final class Blend {
+ var done:Int?=nil,traceActive=false,generation=1
+ var failures=[ObjectIdentifier]()
+ func onDeckError(_ deck:BlendPlayerDeck)->Bool{failures.append(ObjectIdentifier(deck.item));return true}
+}
 @MainActor final class Host {
+ func sendFailure(_ id:ObjectIdentifier)->Bool{failedBlendPeer(id)}
  func promoteRender(_ d:any BlendDeckControl,listened:Double,accepted:()->Void)->Bool{false}
  func releaseRender(_ d:any BlendDeckControl)->Bool{false}
  var decks=[AVQueuePlayer(),AVQueuePlayer()]
@@ -120,7 +128,7 @@ struct Preload {var forBlend=true,onStandby=true,pos=1,ref="test";let item:AVPla
  var currentItem:AVPlayerItem?,flightOldItem:AVPlayerItem?,flightNextItem:AVPlayerItem?
  var preloaded:Preload?, preloadStatus:Int?=nil, flightOldHLS=false,isHLS=false,inRoom=false,flightOldOp=0
  var loadIntent=(autoplay:true,id:1),currentTrace:Attempt?=Attempt(id:1,generation:1),blendPromoted=false
- var rateReturn=RateReturn(),listenedMs=0.0,isPlaying=true,blend=(done:nil as Int?,traceActive:false,generation:1)
+ var rateReturn=RateReturn(),listenedMs=0.0,isPlaying=true,blend=Blend()
  var traceDeckA=0, traceReleased=[false,false],jobs=[Job]()
  var blendDecks=[ObjectIdentifier:BlendPlayerDeck]()
  func after(_ sec:Double,_ f:@escaping @MainActor ()->Void)->BlendTimer{let j=Job(sec,f);jobs.append(j);return j}
@@ -147,7 +155,9 @@ struct Preload {var forBlend=true,onStandby=true,pos=1,ref="test";let item:AVPla
    return b
  }
 """
-if baseline: swift=swift.replace('var row=Preload(', 'let row=Preload(')
+if baseline:
+    swift=swift.replace('var row=Preload(', 'let row=Preload(')
+    methods.append('func failedBlendPeer(_ id:ObjectIdentifier?)->Bool{false}')
 else: swift=swift.replace('// OWNER','row.blendOwner=blendOwner(at:row.pos)')
 swift+='\n'.join(methods)+'\n}\n'
 swift+=r"""
@@ -161,6 +171,26 @@ swift+=r"""
    var accepted=false
    e.promote(b,listenedMs:9504){accepted=true}
    ok(accepted && e.currentItem===b.item && e.player===b.player,"take over exactly this rolling B")
+ }
+ if !baseline {
+   for slot in 0...1 {
+     for emptied in [false,true] {
+       let e=Host(), a=e.seed(slot,hls:false), b=e.cue()
+       let id=ObjectIdentifier(b.item)
+       if emptied { e.standby.currentItem=nil }
+       ok(!e.sendFailure(ObjectIdentifier(a.item)), "EOF of A is handled by queue")
+       ok(e.sendFailure(id) && e.blend.failures==[id], "only staged B reaches controller")
+       e.standby.currentItem=AVPlayerItem()
+       ok(!e.sendFailure(id) && e.blend.failures==[id], "reused standby slot is not B")
+       e.standby.currentItem=b.item
+       e.preloaded?.forBlend=false
+       ok(!e.sendFailure(id), "ordinary preload is not a Blend error")
+       e.preloaded?.forBlend=true
+       e.currentItem=b.item
+       ok(!e.sendFailure(id), "accepted peer belongs to current-item recovery")
+       ok(a.player.rate==1 && a.player.pauses==0, "A remains live")
+     }
+   }
  }
  for slot in 0...1 {
    for hls in [true,false] {

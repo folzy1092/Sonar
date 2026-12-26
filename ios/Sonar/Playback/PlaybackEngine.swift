@@ -888,7 +888,10 @@ final class PlaybackEngine {
         observers.append(center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] note in
             // сам элемент через границу актора не передаём — только его идентичность
             let id = (note.object as? AVPlayerItem).map(ObjectIdentifier.init)
-            MainActor.assumeIsolated { self?.itemEnded(id) }
+            MainActor.assumeIsolated {
+                if self?.failedBlendPeer(id) == true { return }
+                self?.itemEnded(id)
+            }
         })
         // A terminal stream error can arrive as a notification rather than an item status change.
         // Ordinary playbackStalled is not terminal: leave AVPlayer's own rebuffering intact.
@@ -897,6 +900,7 @@ final class PlaybackEngine {
             let id = (note.object as? AVPlayerItem).map(ObjectIdentifier.init)
             let reason = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
             MainActor.assumeIsolated {
+                if self?.failedBlendPeer(id) == true { return }
                 guard let self, let item = self.currentItem, id == ObjectIdentifier(item),
                       self.player.currentItem == nil || self.player.currentItem === item,
                       !self.holdsOfflineStop, item !== self.provisionalItem,
@@ -4085,13 +4089,22 @@ extension PlaybackEngine: BlendHost {
             Journal.shared.trace(trace, "seek.begin", Self.traceItem(item))
             let positioned = await item.seek(to: CMTime(seconds: max(0, startSec), preferredTimescale: 600),
                                              toleranceBefore: .zero, toleranceAfter: .zero)
-            guard positioned, stillOwnsRequest(), self.preloaded?.item === item,
+            guard positioned, item.status == .readyToPlay, stillOwnsRequest(), self.preloaded?.item === item,
                   self.standby === standby, standby.currentItem === item else {
                 Journal.shared.trace(trace, "seek.rejected", [.init("positioned", positioned), .init("owns", stillOwnsRequest())])
                 if self.preloaded?.item === item { self.release(deck) }
                 done(nil)
                 return
             }
+            // До принятия B не является currentItem, поэтому attach его ещё не наблюдает.
+            self.preloadStatus = item.publisher(for: \.status)
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self, weak item] status in
+                    MainActor.assumeIsolated {
+                        guard status == .failed, let item, item.status == .failed else { return }
+                        _ = self?.failedBlendPeer(ObjectIdentifier(item))
+                    }
+                }
             deck.baseGain = gain
             Journal.shared.trace(trace, "deck.prepared", Self.traceItem(item))
             done(deck)
@@ -4123,6 +4136,16 @@ extension PlaybackEngine: BlendHost {
             }
         }
         return false
+    }
+
+    /// Ранний EOF и отказ ещё не принятого B возвращают громкость A сразу.
+    /// AVQueuePlayer к этому моменту может уже убрать закончившийся B из слота.
+    private func failedBlendPeer(_ id: ObjectIdentifier?) -> Bool {
+        guard let id, let next = preloaded, next.forBlend, next.onStandby,
+              ObjectIdentifier(next.item) == id, next.item !== currentItem,
+              let deck = blendDecks[id], deck.item === next.item, deck.player === standby,
+              standby.currentItem == nil || standby.currentItem === next.item else { return false }
+        return blend.onDeckError(deck)
     }
 
     func promote(_ deck: any BlendDeckControl, listenedMs: Double, accepted: () -> Void) {
