@@ -20,7 +20,7 @@ WITH lib AS (
     WHERE p.user_id = ?1 AND p.deleted = 0 AND i.deleted = 0
   UNION SELECT ref FROM artist_phantom_tracks
 ),
-pl AS (SELECT ref, COUNT(*) AS n, MAX(artist) AS artist FROM plays WHERE user_id = ?1 GROUP BY ref),
+pl AS (SELECT ref, COUNT(*) AS n, MAX(artist) AS artist FROM recommendation_plays WHERE user_id = ?1 GROUP BY ref),
 refs AS (SELECT ref FROM lib UNION SELECT ref FROM pl)
 SELECT r.ref, t.title, t.artist, t.artists_json, r.ref IN (SELECT ref FROM lib) AS in_lib, COALESCE(pl.n, 0) AS n, pl.artist
 FROM refs r LEFT JOIN tracks t ON t.ref = r.ref LEFT JOIN pl ON pl.ref = r.ref

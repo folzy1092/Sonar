@@ -103,7 +103,7 @@ impl Store {
     };
 
     let mut st = self.db.prepare(
-      "SELECT p.ref, p.artist, t.artists_json, t.cover_url, p.played_at FROM plays p LEFT JOIN tracks t ON t.ref = p.ref
+      "SELECT p.ref, p.artist, t.artists_json, t.cover_url, p.played_at FROM recommendation_plays p LEFT JOIN tracks t ON t.ref = p.ref
        WHERE p.user_id = ?1 AND p.played_at >= ?2",
     )?;
     let rows = st.query_map(params![LOCAL_USER, since], |r| {
@@ -206,7 +206,7 @@ impl Store {
       }
     }
     let mut st = self.db.prepare(
-      "SELECT t.artists_json, COUNT(p.id) AS c FROM tracks t LEFT JOIN plays p ON p.ref = t.ref AND p.user_id = ?1
+      "SELECT t.artists_json, COUNT(p.id) AS c FROM tracks t LEFT JOIN recommendation_plays p ON p.ref = t.ref AND p.user_id = ?1
        WHERE t.artists_json IS NOT NULL GROUP BY t.ref ORDER BY c DESC LIMIT 3000",
     )?;
     let rows = st.query_map([LOCAL_USER], |r| r.get::<_, Option<String>>(0))?;

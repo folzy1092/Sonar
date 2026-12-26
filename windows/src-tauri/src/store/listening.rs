@@ -17,6 +17,8 @@ pub(crate) struct ListeningRow {
   ref_: String,
   played_at: i64,
   listened_ms: i64,
+  original_ms: i64,
+  excluded: bool,
   title: Option<String>,
   artist: String,
   artists: Vec<String>,
@@ -29,6 +31,18 @@ pub(crate) struct ListeningPage {
   more: bool,
 }
 
+#[derive(Debug, serde::Deserialize)]
+pub(crate) struct ListeningEdit {
+  id: i64,
+  #[serde(rename = "ref")]
+  ref_: String,
+  played_at: i64,
+  expected_ms: i64,
+  expected_excluded: bool,
+  listened_ms: i64,
+  excluded: bool,
+}
+
 impl Store {
   /// Новые записи во время чтения оставляем следующему снимку.
   pub(crate) fn listening_page(&self, after: i64, through: Option<i64>) -> Result<ListeningPage> {
@@ -37,8 +51,8 @@ impl Store {
       None => self.db.query_row("SELECT COALESCE(MAX(id),0) FROM plays WHERE user_id=?1", [LOCAL_USER], |r| r.get(0))?,
     };
     let mut st = self.db.prepare(
-      "SELECT p.id, p.ref, p.played_at, p.listened_ms, t.title, p.artist, t.artists_json
-       FROM plays p LEFT JOIN tracks t ON t.ref=p.ref
+      "SELECT p.id, p.ref, p.played_at, p.listened_ms, t.title, p.artist, t.artists_json, p.original_ms, p.excluded
+       FROM listening_corrected p LEFT JOIN tracks t ON t.ref=p.ref
        WHERE p.user_id=?1 AND p.id>?2 AND p.id<=?3 AND p.listened_ms>0 AND p.played_at>=0
        ORDER BY p.id LIMIT ?4",
     )?;
@@ -48,12 +62,36 @@ impl Store {
         .unwrap_or_default().into_iter().map(|a| a.name).collect();
       Ok(ListeningRow {
         id: r.get(0)?, ref_: r.get(1)?, played_at: r.get(2)?, listened_ms: r.get(3)?,
-        title: r.get(4)?, artist: r.get(5)?, artists,
+        title: r.get(4)?, artist: r.get(5)?, artists, original_ms: r.get(7)?, excluded: r.get(8)?,
       })
     })?.collect::<rusqlite::Result<Vec<_>>>()?;
     let more = rows.len() > PAGE;
     rows.truncate(PAGE);
     Ok(ListeningPage { rows, through, more })
+  }
+
+  /// Сохраняем накладку только для просмотренной записи. Удаление накладки
+  /// возвращает исходное время. Синхронизация видит только оригинал в plays.
+  pub(crate) fn edit_listening(&mut self, edit: &ListeningEdit) -> Result<()> {
+    let tx = self.db.transaction()?;
+    let original: i64 = tx.query_row(
+      "SELECT original_ms FROM listening_corrected WHERE id=?1 AND user_id=?2 AND ref=?3
+       AND played_at=?4 AND listened_ms=?5 AND excluded=?6",
+      params![edit.id, LOCAL_USER, edit.ref_, edit.played_at, edit.expected_ms, edit.expected_excluded], |r| r.get(0),
+    )?;
+    let latest = now_ms().saturating_sub(edit.played_at).max(original);
+    ensure!(edit.listened_ms > 0 && edit.listened_ms <= latest, "Неверная длительность");
+    if !edit.excluded && edit.listened_ms == original {
+      tx.execute("DELETE FROM listening_edits WHERE play_id=?1", [edit.id])?;
+    } else {
+      let ms = (edit.listened_ms != original).then_some(edit.listened_ms);
+      tx.execute(
+        "INSERT INTO listening_edits (play_id,listened_ms,excluded) VALUES (?1,?2,?3)
+         ON CONFLICT(play_id) DO UPDATE SET listened_ms=?2,excluded=?3", params![edit.id, ms, edit.excluded],
+      )?;
+    }
+    tx.commit()?;
+    Ok(())
   }
 
   /// Настройку и новый список сохраняем вместе. У настройки меньший rev, поэтому
@@ -151,5 +189,36 @@ mod tests {
     assert!(s.save_returns("Тест", &["sc:1".into(), "sc:2".into()]).is_err());
     assert!(s.playlists().unwrap().is_empty());
     assert_eq!(s.setting(HIDDEN).unwrap().unwrap(), json!(["existing"]));
+  }
+
+  #[test]
+  fn listening_edit_keeps_original_stats_and_recommendations_separate() {
+    let mut s = Store::memory().unwrap();
+    let at = now_ms() - 180_000;
+    add(&s, at);
+    let row = s.listening_page(0,None).unwrap().rows.remove(0);
+    let mut edit = ListeningEdit { id: row.id, ref_: row.ref_, played_at: at, expected_ms: 50_000,
+      expected_excluded: false, listened_ms: 15_000, excluded: true };
+    s.edit_listening(&edit).unwrap();
+    assert!(s.edit_listening(&edit).is_err());
+    let changed = s.listening_page(0,None).unwrap().rows.remove(0);
+    assert_eq!((changed.listened_ms, changed.original_ms, changed.excluded), (15_000, 50_000, true));
+    assert_eq!(s.stats("all",0).unwrap().total_ms, 15_000);
+    assert_eq!(s.recent_play_refs(2).unwrap(), vec!["sc:1"]);
+    assert!(s.recent_recommendation_refs(2).unwrap().is_empty());
+    assert_eq!(s.starter_play_count().unwrap(), 0);
+    assert!(s.taste_sources().unwrap().artists.is_empty());
+    assert!(s.pending_ops(100).unwrap().ops.is_empty());
+    edit.expected_ms = 15_000;
+    edit.expected_excluded = true;
+    edit.listened_ms = -1;
+    assert!(s.edit_listening(&edit).is_err());
+    edit.listened_ms = 50_000;
+    edit.excluded = false;
+    s.edit_listening(&edit).unwrap();
+    assert_eq!(s.stats("all",0).unwrap().total_ms, 50_000);
+    assert_eq!(s.recent_recommendation_refs(2).unwrap(), vec!["sc:1"]);
+    assert_eq!(s.starter_play_count().unwrap(), 1);
+    assert_eq!(s.db.query_row("SELECT COUNT(*) FROM listening_edits", [], |r| r.get::<_,i64>(0)).unwrap(),0);
   }
 }

@@ -266,6 +266,12 @@ CREATE TABLE listening_edits (
   play_id INTEGER PRIMARY KEY REFERENCES plays(id) ON DELETE CASCADE,
   listened_ms INTEGER CHECK (listened_ms>=0), excluded INTEGER NOT NULL DEFAULT 0
 );
+"#, r#"
+CREATE VIEW listening_corrected AS
+  SELECT p.id,p.user_id,p.ref,p.artist,p.context,p.played_at,COALESCE(e.listened_ms,p.listened_ms) AS listened_ms,
+    p.scrobbled,p.listened_ms AS original_ms,COALESCE(e.excluded,0) AS excluded
+  FROM plays p LEFT JOIN listening_edits e ON e.play_id=p.id;
+CREATE VIEW recommendation_plays AS SELECT * FROM listening_corrected WHERE excluded=0;
 "#];
 
 pub fn now_ms() -> i64 {

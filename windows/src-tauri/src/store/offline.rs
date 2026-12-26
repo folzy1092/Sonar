@@ -131,7 +131,7 @@ impl Store {
     let wanted: HashSet<&str> = refs.iter().map(String::as_str).collect();
     let mut plays: HashMap<String, (u32, i64)> = HashMap::new();
     {
-      let mut st = self.db.prepare("SELECT ref, COUNT(*), MAX(played_at) FROM plays WHERE user_id = ?1 GROUP BY ref")?;
+      let mut st = self.db.prepare("SELECT ref, COUNT(*), MAX(played_at) FROM recommendation_plays WHERE user_id = ?1 GROUP BY ref")?;
       let rows = st.query_map([LOCAL_USER], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?, r.get::<_, i64>(2)?)))?;
       for row in rows {
         let (r, n, last) = row?;
@@ -183,7 +183,7 @@ impl Store {
   /// Теги последних `RECENT_PLAYS` прослушиваний (с повторами).
   fn recent_play_tags(&self) -> Result<Vec<String>> {
     let mut st = self.db.prepare(
-      "SELECT t.tags, t.artist, t.artists_json FROM plays p JOIN tracks t ON t.ref = p.ref
+      "SELECT t.tags, t.artist, t.artists_json FROM recommendation_plays p JOIN tracks t ON t.ref = p.ref
        WHERE p.user_id = ?1 AND t.tags IS NOT NULL ORDER BY p.played_at DESC LIMIT ?2",
     )?;
     let rows = st.query_map(params![LOCAL_USER, RECENT_PLAYS], |r| {

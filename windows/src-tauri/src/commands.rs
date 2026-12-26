@@ -1692,7 +1692,7 @@ pub async fn wave_portion(
           }
         }
         if fresh.is_empty() {
-          fresh = seedable(store.recent_play_refs(10).map_err(err)?);
+          fresh = seedable(store.recent_recommendation_refs(10).map_err(err)?);
         }
         // настроение — больше сидов, чтобы было из чего выбрать подходящее
         let wide = req.mode.as_deref().is_some_and(|m| m != "own");
@@ -2522,6 +2522,13 @@ pub(crate) async fn listening_page(db: State<'_, Db>, scope_token: String, after
   -> Res<crate::store::listening::ListeningPage> {
   search_write(&crate::settings_profile::PROFILE_REVIEWS, &db, &scope_token, |store, _| {
     store.listening_page(after, through).map_err(err)
+  })
+}
+
+#[tauri::command]
+pub(crate) async fn edit_listening(db: State<'_, Db>, scope_token: String, edit: crate::store::listening::ListeningEdit) -> Res<()> {
+  search_write(&crate::settings_profile::PROFILE_REVIEWS, &db, &scope_token, |store, _| {
+    store.edit_listening(&edit).map_err(err)
   })
 }
 

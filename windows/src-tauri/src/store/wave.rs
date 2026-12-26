@@ -101,7 +101,7 @@ impl Store {
   /// Cached original lyrics/tags are evaluated against the current policy after selection.
   pub fn wave_style_reserve(&self, source: &str) -> Result<Vec<crate::providers::Track>> {
     let mut seen = HashSet::new();
-    let refs = self.recent_like_refs(250)?.into_iter().chain(self.recent_play_refs(250)?)
+    let refs = self.recent_like_refs(250)?.into_iter().chain(self.recent_recommendation_refs(250)?)
       .filter(|r| r.split_once(':').is_some_and(|(key, _)| key == source) && seen.insert(r.clone()))
       .take(100).collect::<Vec<_>>();
     self.tracks(&refs)
@@ -127,7 +127,7 @@ impl Store {
   /// Последние дослушанные (≥ 80 % длительности) — «вкус сейчас».
   pub fn recent_finished_refs(&self, n: usize) -> Result<Vec<String>> {
     self.refs(
-      "SELECT p.ref FROM plays p JOIN tracks t ON t.ref = p.ref
+      "SELECT p.ref FROM recommendation_plays p JOIN tracks t ON t.ref = p.ref
        WHERE p.user_id = ?1 AND t.duration_ms > 0 AND p.listened_ms * 5 >= t.duration_ms * 4
        GROUP BY p.ref ORDER BY MAX(p.played_at) DESC LIMIT ?2",
       params![LOCAL_USER, n as i64],
@@ -142,20 +142,28 @@ impl Store {
     )
   }
 
+  /// Рекомендации читают отдельную проекцию, история на главной сохраняет все записи.
+  pub fn recent_recommendation_refs(&self, n: usize) -> Result<Vec<String>> {
+    self.refs(
+      "SELECT ref FROM recommendation_plays WHERE user_id = ?1 GROUP BY ref ORDER BY MAX(played_at) DESC LIMIT ?2",
+      params![LOCAL_USER, n as i64],
+    )
+  }
+
   /// Ограниченный подсчёт для стартовой доли без чтения всей истории.
   pub fn starter_play_count(&self) -> Result<usize> {
-    Ok(self.db.query_row("SELECT COUNT(*) FROM (SELECT DISTINCT ref FROM plays WHERE user_id = ?1 LIMIT 20)", params![LOCAL_USER], |r| r.get::<_, i64>(0))?.max(0) as usize)
+    Ok(self.db.query_row("SELECT COUNT(*) FROM (SELECT DISTINCT ref FROM recommendation_plays WHERE user_id = ?1 LIMIT 20)", params![LOCAL_USER], |r| r.get::<_, i64>(0))?.max(0) as usize)
   }
 
   /// Все треки, которые хоть раз играли: в «Свежее» они не попадают.
   pub fn played_refs_all(&self) -> Result<HashSet<String>> {
-    Ok(self.refs("SELECT DISTINCT ref FROM plays WHERE user_id = ?1", params![LOCAL_USER])?.into_iter().collect())
+    Ok(self.refs("SELECT DISTINCT ref FROM recommendation_plays WHERE user_id = ?1", params![LOCAL_USER])?.into_iter().collect())
   }
 
   /// Что слушали за последние `days` дней — волна это не повторяет.
   pub fn played_since_days(&self, days: i64) -> Result<HashSet<String>> {
     Ok(self
-      .refs("SELECT DISTINCT ref FROM plays WHERE user_id = ?1 AND played_at >= ?2", params![LOCAL_USER, now_ms() - days * DAY])?
+      .refs("SELECT DISTINCT ref FROM recommendation_plays WHERE user_id = ?1 AND played_at >= ?2", params![LOCAL_USER, now_ms() - days * DAY])?
       .into_iter()
       .collect())
   }
@@ -193,7 +201,7 @@ impl Store {
     let hour = (local_ms / 3_600_000).rem_euclid(24);
     let mut st = self.db.prepare(
       "SELECT p.artist, t.artists_json, ((p.played_at - ?3 * 60000) / 3600000) % 24 AS h
-       FROM plays p LEFT JOIN tracks t ON t.ref = p.ref WHERE p.user_id = ?1 AND p.played_at >= ?2",
+       FROM recommendation_plays p LEFT JOIN tracks t ON t.ref = p.ref WHERE p.user_id = ?1 AND p.played_at >= ?2",
     )?;
     let rows = st.query_map(params![LOCAL_USER, since, tz_min], |r| {
       Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, i64>(2)?))
@@ -254,7 +262,7 @@ impl Store {
         }
 
         let mut st = self.db.prepare(
-          "SELECT t.tags, t.artist, t.artists_json, p.played_at, p.listened_ms, t.duration_ms FROM plays p
+          "SELECT t.tags, t.artist, t.artists_json, p.played_at, p.listened_ms, t.duration_ms FROM recommendation_plays p
            JOIN tracks t ON t.ref = p.ref WHERE p.user_id = ?1 AND p.played_at >= ?2 AND t.tags IS NOT NULL",
         )?;
         let rows = st.query_map(params![LOCAL_USER, since], |r| {
@@ -318,7 +326,7 @@ impl Store {
     let mut t = Taste::default();
     // артисты — из кэша треков (совместный трек засчитывается каждому), нет записи — строка из истории
     let mut st = self.db.prepare(
-      "SELECT p.artist, t.artists_json, p.played_at, p.listened_ms, t.duration_ms FROM plays p
+      "SELECT p.artist, t.artists_json, p.played_at, p.listened_ms, t.duration_ms FROM recommendation_plays p
        LEFT JOIN tracks t ON t.ref = p.ref WHERE p.user_id = ?1 AND p.played_at >= ?2",
     )?;
     let rows = st.query_map(params![LOCAL_USER, since], |r| {
@@ -378,7 +386,7 @@ impl Store {
     let refs = self.refs(
       "SELECT l.ref FROM likes l JOIN tracks t ON t.ref = l.ref
        WHERE l.user_id = ?1 AND l.kind = 'track' AND l.deleted = 0
-         AND NOT EXISTS (SELECT 1 FROM plays p WHERE p.user_id = ?1 AND p.ref = l.ref AND p.played_at >= ?2)
+         AND NOT EXISTS (SELECT 1 FROM recommendation_plays p WHERE p.user_id = ?1 AND p.ref = l.ref AND p.played_at >= ?2)
          AND NOT EXISTS (SELECT 1 FROM dislikes d WHERE d.user_id = ?1 AND d.ref = l.ref AND d.deleted = 0)
        ORDER BY RANDOM() LIMIT ?3",
       params![LOCAL_USER, now_ms() - days * DAY, n as i64],
@@ -429,7 +437,7 @@ impl Store {
     let hour = (local / 3_600_000).rem_euclid(24);
     let day = local.div_euclid(DAY);
     let mut st = self.db.prepare(
-      "SELECT ref, ((played_at - ?3 * 60000) / 3600000) % 24 AS h, played_at FROM plays
+      "SELECT ref, ((played_at - ?3 * 60000) / 3600000) % 24 AS h, played_at FROM recommendation_plays
        WHERE user_id = ?1 AND played_at >= ?2",
     )?;
     let rows = st.query_map(params![LOCAL_USER, now - 90 * DAY, tz_min], |r| {
@@ -490,7 +498,7 @@ impl Store {
       params![LOCAL_USER, n as i64],
     )?;
     let mut st = self.db.prepare(
-      "SELECT t.artists_json FROM plays p JOIN tracks t ON t.ref = p.ref
+      "SELECT t.artists_json FROM recommendation_plays p JOIN tracks t ON t.ref = p.ref
        WHERE p.user_id = ?1 GROUP BY p.ref ORDER BY COUNT(*) DESC LIMIT 60",
     )?;
     let rows = st.query_map([LOCAL_USER], |r| r.get::<_, Option<String>>(0))?;

@@ -515,6 +515,7 @@ pub fn run() {
       commands::daypart_mix,
       commands::stats,
       commands::listening_page,
+      commands::edit_listening,
       commands::save_returns,
       commands::recap,
       commands::recap_periods,

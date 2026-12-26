@@ -217,7 +217,7 @@ fn streak(days: &HashSet<i64>, today: i64) -> i64 {
 impl Store {
   pub(super) fn play_rows(&self, from: Option<i64>, to: i64) -> Result<Vec<Row>> {
     let mut st = self.db.prepare(
-      "SELECT ref, artist, played_at, listened_ms FROM plays
+      "SELECT ref, artist, played_at, listened_ms FROM listening_corrected
        WHERE user_id = ?1 AND played_at >= ?2 AND played_at < ?3 ORDER BY played_at",
     )?;
     let rows = st.query_map(params![LOCAL_USER, from.unwrap_or(0), to], |r| {
