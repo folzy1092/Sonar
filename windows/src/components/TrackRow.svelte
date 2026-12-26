@@ -24,6 +24,8 @@
   import { offline } from '../lib/offline.svelte'
   import { downloads } from '../lib/downloads.svelte'
 
+  import type { QueueEntry } from '../player/queue-view'
+
   interface Props {
     track: Track
     index?: number
@@ -37,6 +39,7 @@
     itemId?: string
     /** Строка «Далее» в очереди плеера (номер в upNext) — в меню «Убрать из очереди». */
     queueAt?: number
+    queueEntry?: QueueEntry
     /** Совместный плейлист: кто добавил трек — маленький аватар перед ❤. */
     addedBy?: PlaylistMember | null
     /** Пояснение вместо колонки альбома (подборки: почему трек здесь). */
@@ -53,12 +56,14 @@
     onplay: () => void
   }
 
-  let { track, index, variant = 'list', addedAt, playlistId, itemId, queueAt, addedBy, note, selecting = false, selected = false, onselect, stat, statTitle, onplay }: Props = $props()
-  const isCurrent = $derived(player.current?.ref === track.ref)
+  let { track, index, variant = 'list', addedAt, playlistId, itemId, queueAt, queueEntry, addedBy, note, selecting = false, selected = false, onselect, stat, statTitle, onplay }: Props = $props()
+  const isCurrent = $derived(queueEntry ? queueEntry.pos === player.pos : player.current?.ref === track.ref)
+  const origin = $derived(queueEntry?.manual ? t('Добавлено вручную') : queueEntry?.auto ? t('Похожее') :
+    queueEntry && player.manualIndices.size && player.context !== 'wave' ? t('Из списка') : '')
   /** Текущий трек Spotify играет из другого сервиса — подпись «играет с SoundCloud» (пока источник не найден — пусто). */
   const playsFrom = $derived(isCurrent ? playsFromLabel(track.ref, player.via, player.source) : null)
   const liked = $derived(library.isLiked(track.ref))
-  const target = $derived({ track, addedAt, playlistId, itemId, queueAt })
+  const target = $derived({ track, addedAt, playlistId, itemId, queueAt, queueId: queueEntry?.id })
   /** Файл с этого компьютера пропал — серая строка «Файл не найден» и «Найти в сервисах». */
   const missing = $derived(isMissingLocal(track))
   /** Скачивание (`docs/OFFLINE.md` §8.2): в очереди, качается, скачано или не скачалось. */
@@ -109,6 +114,7 @@
   class:selected={selecting && selected}
   role="button"
   tabindex="0"
+  aria-current={queueEntry && isCurrent ? 'true' : undefined}
   aria-pressed={selecting ? selected : undefined}
   onclick={activate}
   onkeydown={onKey}
@@ -137,7 +143,8 @@
   {/if}
   <span class="meta">
     <span class="title">{track.title.trim() ? track.title : t('Неизвестный трек')}{#if track.explicit}<span class="e" title={t('Нецензурная лексика')}>E</span>{/if}</span>
-    <span class="artist">
+    <span class="artist" title={origin || undefined}>
+      {#if origin}<span class="plays-from">{origin} · </span>{/if}
       {#each track.artists as a, i (a.ref + i)}{#if i},&nbsp;{/if}<span
           class="link"
           role="link"

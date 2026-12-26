@@ -12,6 +12,7 @@ export interface MenuTarget {
   itemId?: string
   /** Трек из «Далее» в очереди (номер в upNext): вместо «В очередь» — «Убрать из очереди». */
   queueAt?: number
+  queueId?: number
 }
 
 class TrackMenu {

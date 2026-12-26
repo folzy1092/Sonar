@@ -34,7 +34,7 @@
   })
   const modes: PaneMode[] = ['lyrics', 'queue']
   const queue = $derived(
-    queueView({ tracks: player.tracks, order: player.order, pos: player.pos, ids: player.entryIds, autoRefs: player.autoRefs, autoIndices: player.autoIndices }),
+    queueView({ tracks: player.tracks, order: player.order, pos: player.pos, ids: player.entryIds, autoRefs: player.autoRefs, autoIndices: player.autoIndices, manualIndices: player.manualIndices }),
   )
   // окно очереди: сразу — {QUEUE_WINDOW} треков после текущего, дальше догружаются при прокрутке (nearEnd);
   // новая очередь (другой источник) — окно снова маленькое
@@ -100,9 +100,9 @@
                 {@const entry = row.entry}
                 <div class="dim" class:on={row.section === 'earlier'}>
                   {#if row.section === 'now'}
-                    <TrackRow track={entry.track} variant="queue" onplay={() => void player.command('toggle')} />
+                    <TrackRow track={entry.track} variant="queue" queueEntry={entry} onplay={() => void player.command('toggle')} />
                   {:else}
-                    <TrackRow track={entry.track} variant="queue" onplay={() => player.playPos(entry.pos)} />
+                    <TrackRow track={entry.track} variant="queue" queueEntry={entry} queueAt={entry.pos > player.pos ? entry.pos - player.pos - 1 : undefined} onplay={() => player.playPos(entry.pos)} />
                   {/if}
                 </div>
               {:else if row.kind === 'divider'}

@@ -49,6 +49,7 @@ export interface QueueExtra {
   auto: string[]
   /** Настройка и player_state могут приходить по отдельности. Сверяем и индекс, и ref. */
   auto_entries?: [number, string][]
+  manual_entries?: [number, string][]
 }
 
 export const QUEUE_EXTRA_KEY = 'player.queue_extra'
@@ -65,11 +66,16 @@ export function uniqueAutoIndices(refs: readonly string[], auto: Iterable<string
 
 export function queueExtra(
   order: number[], autoRefs: Iterable<string>, tracks?: readonly { ref: string }[], indices?: ReadonlySet<number>,
+  manual?: ReadonlySet<number>,
 ): QueueExtra {
   const extra: QueueExtra = { order: [...order], auto: [...autoRefs] }
   if (tracks && indices) {
     extra.auto_entries = []
     for (const i of indices) if (tracks[i]) extra.auto_entries.push([i, tracks[i].ref])
+  }
+  if (tracks && manual?.size) {
+    extra.manual_entries = []
+    for (const i of manual) if (tracks[i]) extra.manual_entries.push([i, tracks[i].ref])
   }
   return extra
 }
@@ -87,7 +93,7 @@ export function restoreQueue(
   shuffle: boolean,
   extra: Partial<QueueExtra> | null | undefined,
   rand = Math.random,
-): { order: number[]; pos: number; autoRefs: Set<string>; autoIndices: Set<number> } {
+): { order: number[]; pos: number; autoRefs: Set<string>; autoIndices: Set<number>; manualIndices: Set<number> } {
   // Карточки приходят в сохранённом порядке за вычетом отсутствующих ref.
   // Даже без queue_extra индекс из player_state различает два вхождения одной песни.
   const map = new Map<number, number>()
@@ -104,6 +110,7 @@ export function restoreQueue(
     pos: shuffle ? 0 : current,
     autoRefs: new Set<string>(),
     autoIndices: new Set<number>(),
+    manualIndices: new Set<number>(),
   })
   if (mapped === undefined || !Array.isArray(extra?.order) || extra.order.length !== queue.length) return fallback()
   const order: number[] = []
@@ -114,21 +121,26 @@ export function restoreQueue(
   if (order.length !== tracks.length || new Set(order).size !== order.length) return fallback()
   const pos = order.indexOf(current)
   if (pos < 0) return fallback()
-  const autoIndices = new Set<number>()
+  const indices = (entries: unknown) => {
+    const restored = new Set<number>()
+    if (Array.isArray(entries)) for (const pair of entries) {
+      if (!Array.isArray(pair) || pair.length !== 2) continue
+      const k = map.get(pair[0])
+      if (k !== undefined && tracks[k].ref === pair[1]) restored.add(k)
+    }
+    return restored
+  }
+  const manualIndices = indices(extra.manual_entries)
+  const autoIndices = indices(extra.auto_entries)
   if (extra.auto_entries === undefined) {
     for (const i of uniqueAutoIndices(queue, Array.isArray(extra.auto) ? extra.auto : [])) {
       const k = map.get(i)
       if (k !== undefined) autoIndices.add(k)
     }
-  } else if (Array.isArray(extra.auto_entries)) {
-    for (const pair of extra.auto_entries) {
-      if (!Array.isArray(pair) || pair.length !== 2) continue
-      const k = map.get(pair[0])
-      if (k !== undefined && tracks[k].ref === pair[1]) autoIndices.add(k)
-    }
   }
+  for (const i of manualIndices) autoIndices.delete(i)
   const autoRefs = new Set([...autoIndices].map(i => tracks[i].ref))
-  return { order, pos, autoRefs, autoIndices }
+  return { order, pos, autoRefs, autoIndices, manualIndices }
 }
 
 /** Засчитать прослушивание: дослушал хотя бы до min(30 с, половины трека) — SPEC §3.8. */
@@ -184,4 +196,17 @@ export function dropUpcoming<T>(
     order: order.filter((i) => !gone.has(i)).map((i) => remap.get(i)!),
     dropped: goneOrder.map((i) => tracks[i]),
   }
+}
+
+/** Весь диапазон вставляется за один проход, без копирования длинной очереди для каждой песни. */
+export function insertBatch(order: readonly number[], at: number, first: number, count: number) {
+  const end = Math.max(0, Math.min(at, order.length))
+  const batch = Array.from({ length: count }, (_, i) => first + i)
+  return order.slice(0, end).concat(batch, order.slice(end))
+}
+
+/** Меню могло остаться открытым, пока сменилась позиция или сама очередь. */
+export function upcomingIndex(order: readonly number[], pos: number, ids: readonly number[], id: number) {
+  const index = ids.indexOf(id)
+  return index >= 0 && order.indexOf(index) > pos ? index : undefined
 }

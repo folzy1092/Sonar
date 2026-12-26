@@ -29,6 +29,7 @@ export interface SnapshotBody {
   context_title: string | null
   auto?: string[]
   auto_indices?: number[]
+  manual_indices?: number[]
 }
 
 /** Ответ `player_snapshot_load`: ячейки с битой контрольной суммой Rust уже отдал как null, `attempts` — до увеличения. */
@@ -56,6 +57,7 @@ export interface SnapshotInput {
   contextTitle: string | null
   autoRefs: Iterable<string>
   autoIndices?: ReadonlySet<number>
+  manualIndices?: ReadonlySet<number>
 }
 
 /** Параметры адреса вроде токена или подписи — в снимок не идут. */
@@ -146,13 +148,16 @@ export function buildSnapshot(input: SnapshotInput): SnapshotBody | null {
   }
   if (!isIdentity(newOrder)) body.shuffle_order = newOrder
   if (auto.length) body.auto = auto
-  if (input.autoIndices) {
-    body.auto_indices = []
-    for (const i of input.autoIndices) {
+  const project = (indices: ReadonlySet<number>) => {
+    const kept: number[] = []
+    for (const i of indices) {
       const k = remap.get(i)
-      if (k !== undefined) body.auto_indices.push(k)
+      if (k !== undefined) kept.push(k)
     }
+    return kept
   }
+  if (input.autoIndices) body.auto_indices = project(input.autoIndices)
+  if (input.manualIndices?.size) body.manual_indices = project(input.manualIndices)
   return body
 }
 
@@ -246,12 +251,15 @@ export function parseSnapshot(raw: string | null | undefined, account: string): 
   }
   if (order) body.shuffle_order = order as number[]
   if (auto) body.auto = auto as string[]
-  const indices = data.auto_indices
-  if (indices !== undefined) {
+  const marked = new Set<number>()
+  for (const key of ['auto_indices', 'manual_indices'] as const) {
+    const indices = data[key]
+    if (indices === undefined) continue
     if (!Array.isArray(indices) || indices.length > tracks.length ||
         indices.some(i => !Number.isInteger(i) || i < 0 || i >= tracks.length) ||
-        new Set(indices).size !== indices.length) return null
-    body.auto_indices = indices
+        new Set(indices).size !== indices.length || indices.some(i => marked.has(i))) return null
+    for (const i of indices) marked.add(i)
+    body[key] = indices
   }
   return body
 }

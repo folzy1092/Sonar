@@ -16,6 +16,7 @@ export interface QueueEntry {
   pos: number
   /** Трек дописал автоплей похожих, а не ты (источник очереди — не его). */
   auto: boolean
+  manual?: boolean
 }
 
 export interface QueueView {
@@ -35,16 +36,17 @@ export interface QueueSource {
   ids: number[]
   autoRefs: Set<string>
   autoIndices?: ReadonlySet<number>
+  manualIndices?: ReadonlySet<number>
   earlierSize?: number
 }
 
-/** Разложить очередь по разделам. Похожие автоплея начинаются с первого такого трека после текущего. */
-export function queueView({ tracks, order, pos, ids, autoRefs, autoIndices, earlierSize = EARLIER_SIZE }: QueueSource): QueueView {
+/** Разложить очередь по разделам. В старом формате похожие начинаются с первого такого трека после текущего. */
+export function queueView({ tracks, order, pos, ids, autoRefs, autoIndices, manualIndices, earlierSize = EARLIER_SIZE }: QueueSource): QueueView {
   const idOf = (i: number) => (ids.length === tracks.length ? ids[i] : i)
   const entry = (p: number): QueueEntry | null => {
     const i = order[p]
     const track = i === undefined ? undefined : tracks[i]
-    return track ? { id: idOf(i), track, pos: p, auto: autoIndices?.has(i) ?? autoRefs.has(track.ref) } : null
+    return track ? { id: idOf(i), track, pos: p, auto: autoIndices?.has(i) ?? autoRefs.has(track.ref), manual: manualIndices?.has(i) } : null
   }
   const range = (from: number, to: number) => {
     const out: QueueEntry[] = []
@@ -55,7 +57,13 @@ export function queueView({ tracks, order, pos, ids, autoRefs, autoIndices, earl
     return out
   }
   const next = range(pos + 1, order.length)
-  const autoAt = next.findIndex((e) => e.auto)
+  // При shuffle рекомендации могут перемежаться с ручными вставками.
+  // Под тумблер попадает только непрерывный хвост автоплея.
+  let autoAt = next.findIndex((e) => e.auto)
+  if (autoIndices && autoAt >= 0) {
+    autoAt = next.length
+    while (autoAt > 0 && next[autoAt - 1].auto) autoAt--
+  }
   return {
     earlier: earlierSize > 0 ? range(pos - earlierSize, pos) : [],
     current: entry(pos),

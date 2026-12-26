@@ -1,6 +1,6 @@
 import { it, expect } from 'vitest'
 import type { Repeat, Track } from '../lib/api'
-import { dropUpcoming, enqueue, makeOrder, nextPos, nextRepeat, prevPos, queueExtra, restoreQueue } from './queue'
+import { dropUpcoming, enqueue, insertBatch, upcomingIndex, makeOrder, nextPos, nextRepeat, prevPos, queueExtra, restoreQueue } from './queue'
 import { queueView } from './queue-view'
 import { buildSnapshot, parseSnapshot } from './snapshot'
 
@@ -36,8 +36,10 @@ it('в снимке после ограничения окна отмечено 
   const tracks = Array.from({length:2100}, (_,i) => song('x',i))
   const body = buildSnapshot({ account:'a', seq:3, savedAt:2, tracks, order:tracks.map((_,i) => i),
     pos:2050, positionMs:9000, shuffle:false, repeat:'off', context:null, contextTitle:null,
-    autoRefs:['x'], autoIndices:new Set([5,2051]) })
+    autoRefs:[], autoIndices:new Set([5,2051]), manualIndices:new Set([2052]) })
   expect(parseSnapshot(JSON.stringify(body),'a')?.auto_indices).toEqual([1951])
+  expect(parseSnapshot(JSON.stringify(body),'a')?.manual_indices).toEqual([1952])
+  expect(parseSnapshot(JSON.stringify({...body,manual_indices:[1951]}),'a')).toBeNull()
   expect(parseSnapshot(JSON.stringify({...body,auto_indices:[-1]}),'a')).toBeNull()
   expect(parseSnapshot(JSON.stringify({...body,auto_indices:[1,1]}),'a')).toBeNull()
   expect(parseSnapshot(JSON.stringify({...body,auto_indices:[2000]}),'a')).toBeNull()
@@ -97,3 +99,22 @@ it('10 000 последовательностей по 32 команды с ду
     }
   }
 },30000)
+
+it('10 000 ручных записей между текущей и похожей, удаление после перехода', () => {
+  const order = insertBatch([1,0],1,2,10000)
+  expect(order).toEqual([1, ...Array.from({length:10000},(_,i)=>i+2), 0])
+  expect(upcomingIndex([0,2,1], 1, [11,12,13], 12)).toBe(1)
+  expect(upcomingIndex([0,2,1], 1, [11,12,13], 13)).toBeUndefined()
+  expect(upcomingIndex([0,2,1], 1, [11,12,13], 42)).toBeUndefined()
+})
+
+it('после shuffle только хвост состоит из рекомендаций, ручная строка не под тумблером', () => {
+  const tracks = ['a','x','x','b'].map(song)
+  const order = [0,1,2,3]
+  const extra = queueExtra(order, ['b'], tracks, new Set([1,3]), new Set([2]))
+  const restored = restoreQueue(tracks,tracks.map(t => t.ref),0,true,extra)
+  const view = queueView({ tracks, ids:[11,12,13,14], ...restored })
+  expect(view.own.map(e=>e.id)).toEqual([12,13])
+  expect(view.own.map(e=>e.manual)).toEqual([false,true])
+  expect(view.auto.map(e=>e.id)).toEqual([14])
+})
