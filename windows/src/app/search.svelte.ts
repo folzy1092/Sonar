@@ -1,4 +1,5 @@
 // Состояние строки поиска: запрос и выбранный источник.
+import { onImportScopeChange } from '../lib/import-scope'
 import type { Source } from '../lib/api'
 
 export type { Source }
@@ -18,3 +19,9 @@ class SearchState {
 }
 
 export const search = new SearchState()
+
+onImportScopeChange(() => {
+  search.query = ''
+  search.artistQuery = null
+  search.source = 'all'
+})

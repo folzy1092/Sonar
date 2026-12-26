@@ -508,7 +508,7 @@ export const api = {
   /** «Вставить ключ»: поля по сервису (sc: client_id, oauth_token; ym: token; yt: cookie). Значения в ошибках не возвращаются. */
   connectServiceKey: (service: ServiceId | ServiceKey, fields: Record<string, string>) =>
     call<ServiceStatus>('connect_service_key', { service, fields }),
-  resolveLink: (url: string) => call<LinkItem>('resolve_link', { url }),
+  resolveLink: (url: string, scopeToken?: string) => call<LinkItem>('resolve_link', { url, scopeToken }),
   reportPending: () => call<CrashReport | null>('report_pending'),
   reportSend: (context: { style: string; queue: number }) => call<ReportSent>('report_send', { context }),
   /** «Отправить журнал» в «О приложении»: код `SN-XXXXX` от сервера (менять в обоих местах: iPhone — `AboutSection.swift`). */
@@ -532,7 +532,7 @@ export const api = {
   cancelLogin: () => call<void>('cancel_login'),
   disconnectService: (service: Service) => call<void>('disconnect_service', { service }),
 
-  search: (q: string, src: Source, limit = 30) => call<Track[]>('search', { q, src, limit }),
+  search: (q: string, src: Source, limit = 30, scopeToken?: string) => call<Track[]>('search', { q, src, limit, scopeToken }),
   /** `track` — трек из интерфейса: по нему ищется замена, если свой сервис его не отдаёт. */
   streamUrl: (trackRef: string, track?: Track) => call<StreamUrl>('stream_url', { trackRef, track: track ?? null }),
   /** Свой поток открылся, но не играет — тот же трек из резервного сервиса (или ошибка). */
@@ -686,7 +686,7 @@ export const api = {
   trackSoundRefs: () => call<string[]>('track_sound_refs'),
   trackSources: (trackRef: string, track?: Track) => call<TrackSources>('track_sources', { trackRef, track: track ?? null }),
   /** Версии чужих треков в приоритетном сервисе поиска: ref исходного → трек сервиса (офлайн и закреплённые — пусто). */
-  preferredTwins: (tracks: Track[], service: ServiceId) => call<Record<string, Track>>('preferred_twins', { tracks, service }),
+  preferredTwins: (tracks: Track[], service: ServiceId, scopeToken?: string) => call<Record<string, Track>>('preferred_twins', { tracks, service, scopeToken }),
   setTrackSource: (trackRef: string, service: ServiceId | null) => call<void>('set_track_source', { trackRef, service }),
   /** Свои теги настроения трека (`lib/track-moods.ts`); запись возвращает нормализованный список. */
   trackMoods: (trackRef: string) => call<string[]>('track_moods', { trackRef }),
@@ -757,10 +757,10 @@ export const api = {
   blendRate: (from: string, to: string, kind: string, score: 1 | -1) => call<void>('blend_rate', { from, to, kind, score }),
   /** Перевес оценок по видам перехода с `sinceMs`: −1…1. */
   blendBalance: (sinceMs: number) => call<Record<string, number>>('blend_balance', { sinceMs }),
-  addSearchHistory: (entry: import('./search-history.svelte').SearchEntry) => call<void>('add_search_history', { entry }),
-  searchHistory: (limit = 20) => call<import('./search-history.svelte').SearchEntry[]>('search_history', { limit }),
+  addSearchHistory: (entry: import('./search-history.svelte').SearchEntry, scopeToken?: string) => call<void>('add_search_history', { entry, scopeToken }),
+  searchHistory: (limit = 20, scopeToken?: string) => call<import('./search-history.svelte').SearchEntry[]>('search_history', { limit, scopeToken }),
   searchHistoryCount: () => call<number>('search_history_count'),
-  clearSearchHistory: () => call<void>('clear_search_history'),
+  clearSearchHistory: (scopeToken?: string) => call<void>('clear_search_history', { scopeToken }),
   /** Кэш треков на диске (Хранилище): включить и лимит, МБ (track_cache.rs). */
   setTrackCache: (on: boolean, limitMb: number, admissionMb: number | null) => call<void>('set_track_cache', { on, limitMb, admissionMb }),
   openUrl: (url: string) => call<void>('open_url', { url }),

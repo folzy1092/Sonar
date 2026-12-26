@@ -21,6 +21,26 @@ fn err(e: impl std::fmt::Display) -> String {
 pub struct Db(pub Mutex<Store>);
 pub struct StreamPort(pub u16);
 
+fn search_scope(expected: Option<&str>) -> Res<String> {
+  crate::settings_profile::PROFILE_REVIEWS.with_scoped_owner(|_, token| {
+    if expected.is_some_and(|old| old != token) {
+      return Err(crate::settings_profile_v2_codec::ProfileError::Stale);
+    }
+    Ok(token.to_owned())
+  }).map_err(|_| "Аккаунт изменился. Повтори поиск.".to_owned())
+}
+
+// Единый порядок блокировок с импортом. Ни одна из них не удерживается во время запроса.
+pub(crate) fn search_write<T>(
+  owners: &crate::settings_profile_v2_scope::Reviews, db: &Db, token: &str,
+  apply: impl FnOnce(&mut Store, &str) -> Res<T>,
+) -> Res<T> {
+  owners.with_expected_owner(token, |owner| {
+    let mut store = db.0.lock().map_err(|_| crate::settings_profile_v2_codec::ProfileError::Unavailable)?;
+    Ok(apply(&mut store, owner))
+  }).map_err(|_| "Аккаунт изменился. Повтори поиск.".to_owned())?
+}
+
 #[tauri::command]
 pub async fn services_status(core: State<'_, Arc<Core>>) -> Res<ServicesStatus> {
   Ok(core.status().await)
@@ -160,10 +180,12 @@ pub async fn search(
   q: String,
   src: String,
   limit: Option<u32>,
+  scope_token: Option<String>,
 ) -> Res<Vec<Track>> {
   crate::offline::guard()?;
+  let token = search_scope(scope_token.as_deref())?;
   let tracks = core.search(q.trim(), &src, limit.unwrap_or(30)).await.map_err(err)?;
-  db.0.lock().unwrap().upsert_tracks(&tracks).map_err(err)?;
+  search_write(&crate::settings_profile::PROFILE_REVIEWS, &db, &token, |store, _| store.upsert_tracks(&tracks).map_err(err))?;
   Ok(tracks)
 }
 
@@ -380,6 +402,7 @@ pub async fn preferred_twins(
   db: State<'_, Db>,
   tracks: Vec<Track>,
   service: String,
+  scope_token: Option<String>,
 ) -> Res<BTreeMap<String, Track>> {
   let Some(svc) = by_key(&service).map(|s| s.id).filter(|s| *s != ServiceId::Local) else {
     return Ok(BTreeMap::new());
@@ -387,6 +410,7 @@ pub async fn preferred_twins(
   if crate::offline::is_on() {
     return Ok(BTreeMap::new());
   }
+  let token = search_scope(scope_token.as_deref())?;
   let mut cached = BTreeMap::new();
   let mut rest: Vec<Track> = Vec::new();
   {
@@ -404,9 +428,8 @@ pub async fn preferred_twins(
     }
   }
   let found = core.preferred_twins(&rest, svc).await;
-  let writes = core.fallback.take_writes();
-  {
-    let mut db = db.0.lock().unwrap();
+  search_write(&crate::settings_profile::PROFILE_REVIEWS, &db, &token, |db, _| {
+    let writes = core.fallback.take_writes();
     if !writes.is_empty() {
       if let Err(e) = db.apply_track_alias_writes(&writes) {
         log::warn!("[preferred] track_alias: {e}");
@@ -418,7 +441,8 @@ pub async fn preferred_twins(
         log::warn!("[preferred] tracks: {e}");
       }
     }
-  }
+    Ok(())
+  })?;
   cached.extend(found);
   Ok(cached)
 }
@@ -1255,16 +1279,20 @@ pub struct WaveRequest {
 /// Следующая порция своей волны.
 /// Ссылка в строке поиска → что это (трек кладётся в кэш, чтобы лайк и плейлист его знали).
 #[tauri::command]
-pub async fn resolve_link(core: State<'_, Arc<Core>>, db: State<'_, Db>, url: String) -> Res<crate::services::LinkItem> {
+pub async fn resolve_link(core: State<'_, Arc<Core>>, db: State<'_, Db>, url: String, scope_token: Option<String>) -> Res<crate::services::LinkItem> {
   crate::offline::guard()?;
   // ответа нет 20 с — честная ошибка вместо вечной загрузки
+  let token = search_scope(scope_token.as_deref())?;
   let item = tokio::time::timeout(std::time::Duration::from_secs(20), core.resolve_link(&url))
     .await
     .map_err(|_| "Сервис не ответил за 20 секунд — попробуй ещё раз".to_string())?
     .map_err(err)?;
-  if let crate::services::LinkItem::Track { track } = &item {
-    db.0.lock().unwrap().upsert_tracks(std::slice::from_ref(track)).map_err(err)?;
-  }
+  search_write(&crate::settings_profile::PROFILE_REVIEWS, &db, &token, |store, _| {
+    if let crate::services::LinkItem::Track { track } = &item {
+      store.upsert_tracks(std::slice::from_ref(track)).map_err(err)?;
+    }
+    Ok(())
+  })?;
   Ok(item)
 }
 
@@ -2358,23 +2386,27 @@ pub fn clear_storage(db: State<'_, Db>, kind: String) -> Res<()> {
 
 /// История поиска: записать запрос или открытый из поиска результат.
 #[tauri::command]
-pub fn add_search_history(db: State<'_, Db>, entry: crate::store::SearchEntry) -> Res<()> {
-  db.0.lock().unwrap().add_search(&entry).map_err(err)
+pub fn add_search_history(db: State<'_, Db>, entry: crate::store::SearchEntry, scope_token: Option<String>) -> Res<()> {
+  let token = search_scope(scope_token.as_deref())?;
+  search_write(&crate::settings_profile::PROFILE_REVIEWS, &db, &token, |store, owner| store.add_search(owner, &entry).map_err(err))
 }
 
 #[tauri::command]
-pub fn search_history(db: State<'_, Db>, limit: Option<usize>) -> Res<Vec<crate::store::SearchEntry>> {
-  db.0.lock().unwrap().search_history(limit.unwrap_or(20)).map_err(err)
+pub fn search_history(db: State<'_, Db>, limit: Option<usize>, scope_token: Option<String>) -> Res<Vec<crate::store::SearchEntry>> {
+  let token = search_scope(scope_token.as_deref())?;
+  search_write(&crate::settings_profile::PROFILE_REVIEWS, &db, &token, |store, owner| store.search_history(owner, limit.unwrap_or(20)).map_err(err))
 }
 
 #[tauri::command]
-pub fn search_history_count(db: State<'_, Db>) -> Res<i64> {
-  db.0.lock().unwrap().search_history_count().map_err(err)
+pub fn search_history_count(db: State<'_, Db>, scope_token: Option<String>) -> Res<i64> {
+  let token = search_scope(scope_token.as_deref())?;
+  search_write(&crate::settings_profile::PROFILE_REVIEWS, &db, &token, |store, owner| store.search_history_count(owner).map_err(err))
 }
 
 #[tauri::command]
-pub fn clear_search_history(db: State<'_, Db>) -> Res<()> {
-  db.0.lock().unwrap().clear_search_history().map_err(err)
+pub fn clear_search_history(db: State<'_, Db>, scope_token: Option<String>) -> Res<()> {
+  let token = search_scope(scope_token.as_deref())?;
+  search_write(&crate::settings_profile::PROFILE_REVIEWS, &db, &token, |store, owner| store.clear_search_history(owner).map_err(err))
 }
 
 /// Кэш треков (Хранилище): включить / выключить и лимит, МБ.

@@ -22,6 +22,7 @@
   import { player } from '../player/player.svelte'
   import { playStation } from '../player/autoplay.svelte'
   import { settings } from '../lib/settings.svelte'
+  import { onImportScopeChange } from '../lib/import-scope'
   import { searchHistory } from '../lib/search-history.svelte'
   import { t } from '../lib/i18n.svelte'
   import { byId, type ServiceId } from '../lib/services'
@@ -62,6 +63,16 @@
         : '',
   )
   let seq = 0
+  $effect(() => onImportScopeChange(() => {
+    ++seq
+    openedListCode = null
+    results = []
+    localHits = []
+    more = { artists: [], albums: [], playlists: [] }
+    loading = notConnected = false
+    unresponsive = []
+    error = null
+  }))
 
   /** Трек из поиска: с «Авто похожими» — как в SoundCloud, он и следом похожие на него;
    *  без них — весь список результатов с этого трека. */
@@ -102,8 +113,10 @@
       return
     }
     const my = ++seq
+    const scope = settings.verifiedProfileStamp()
     loading = true
     const timer = setTimeout(async () => {
+      if (my !== seq) return
       if (off) {
         await searchLocalOnly(q, my)
         return
@@ -113,7 +126,7 @@
         .then((found) => my === seq && (localHits = found))
         .catch(() => my === seq && (localHits = []))
       if (src === 'all') {
-        await searchAll(q, my)
+        await searchAll(q, my, scope)
         return
       }
       api
@@ -121,7 +134,7 @@
         .then((m) => my === seq && (more = m))
         .catch(() => my === seq && (more = { artists: [], albums: [], playlists: [] }))
       try {
-        const found = await api.search(q, src)
+        const found = await api.search(q, src, 30, scope)
         if (my === seq) {
           results = found
           // запрос с результатами — в историю (только если 1.2 с его не меняли)
@@ -137,12 +150,12 @@
         if (my === seq) loading = false
       }
     }, 350)
-    return () => clearTimeout(timer)
+    return () => { ++seq; clearTimeout(timer) }
   })
 
   /** Единый поиск: все сервисы параллельно, выдача пересобирается по мере ответов — предпочтительный
    *  сервис всегда сверху, повторы склеиваются (lib/unified-search.ts). Не подключён — молча пропуск. */
-  async function searchAll(q: string, my: number) {
+  async function searchAll(q: string, my: number, scope?: string) {
     const order = searchOrder(settings.get('search.preferred'), settings.get('audio.fallback_order'))
     const tracks: Partial<Record<ServiceId, Track[]>> = {}
     const extra: Partial<Record<ServiceId, SearchMore>> = {}
@@ -158,7 +171,7 @@
         })
         .catch(() => {})
       try {
-        tracks[id] = await api.search(q, id)
+        tracks[id] = await api.search(q, id, 30, scope)
         if (my === seq) results = mergeTracks(tracks, order)
       } catch (e) {
         failed++
@@ -176,19 +189,19 @@
     } else if (results.length) setTimeout(() => my === seq && searchHistory.add({ kind: 'query', query: q }), 1200)
     loading = false
     // точные версии приоритетного сервиса — уже поверх показанной выдачи, она не ждёт Rust
-    upgradeResults(order, tracks, my).catch(() => {})
+    upgradeResults(order, tracks, my, scope).catch(() => {})
   }
 
   /** Приоритетный сервис не всегда поднимает трек в своём сыром поиске — просим точные версии первых строк
    *  у Rust (`preferred_twins`) и подменяем ими чужие. Ошибка команды — выдача остаётся как была. */
-  async function upgradeResults(order: ServiceId[], tracks: Partial<Record<ServiceId, Track[]>>, my: number) {
+  async function upgradeResults(order: ServiceId[], tracks: Partial<Record<ServiceId, Track[]>>, my: number, scope?: string) {
     const raw = settings.get('search.preferred')
     const preferred = typeof raw === 'string' ? byId(raw)?.id : undefined
     if (!preferred || !order.includes(preferred) || !tracks[preferred]) return
     const candidates = upgradeCandidates(results, preferred)
     if (!candidates.length) return
     try {
-      const twins = await api.preferredTwins(candidates, preferred)
+      const twins = await api.preferredTwins(candidates, preferred, scope)
       if (my === seq) results = upgradeToPreferred(results, twins)
     } catch {
       /* выдача остаётся как была */

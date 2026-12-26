@@ -10,7 +10,7 @@
   import EmptyState from '../components/EmptyState.svelte'
   import { api, errorText, type LinkItem } from '../lib/api'
   import { library } from '../lib/library.svelte'
-  import { importScopeEpoch } from '../lib/import-scope'
+  import { importScopeEpoch, onImportScopeChange } from '../lib/import-scope'
   import { importStamp, saveToMine } from '../lib/save-mine.svelte'
   import { toast } from '../lib/toast.svelte'
   import { openRef } from '../app/router.svelte'
@@ -36,11 +36,17 @@
     error = null
     imported = false
     let alive = true
+    const off = onImportScopeChange(() => {
+      alive = false
+      item = null
+      busy = imported = false
+      error = null
+    })
     api
-      .resolveLink(u)
+      .resolveLink(u, importStamp())
       .then((r) => alive && (item = r))
       .catch((e) => alive && (error = errorText(e)))
-    return () => (alive = false)
+    return () => { alive = false; off() }
   })
 
   const view = $derived.by(() => {

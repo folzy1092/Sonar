@@ -2,6 +2,7 @@
 // Список собирается один раз и держится в памяти; база читается при первом фокусе поля, Любимые — заново
 // при смене лайков, недавнее — не чаще раза в минуту. На каждую букву — только поиск по готовому списку.
 import { untrack } from 'svelte'
+import { importScopeEpoch, onImportScopeChange } from '../lib/import-scope'
 import { api, type Track } from '../lib/api'
 import { buildCandidates } from '../lib/autocomplete'
 import { library } from '../lib/library.svelte'
@@ -18,6 +19,15 @@ class AutocompleteSource {
   private started = false
   private recentAt = 0
 
+  constructor() {
+    onImportScopeChange(() => {
+      this.started = false
+      this.recentAt = 0
+      this.recent = []
+      this.liked = []
+    })
+  }
+
   readonly candidates = $derived(buildCandidates({ liked: this.liked, history: searchHistory.items, recent: this.recent }))
 
   /** Поле поиска получило фокус: подтянуть то, чего ещё нет. Ошибки базы — просто без подсказки. */
@@ -28,10 +38,11 @@ class AutocompleteSource {
       void this.loadLiked()
     }
     if (Date.now() - this.recentAt > RECENT_TTL_MS) {
+      const epoch = importScopeEpoch()
       this.recentAt = Date.now()
       api
         .recentTracks(RECENT_LIMIT)
-        .then((list) => (this.recent = list))
+        .then((list) => epoch === importScopeEpoch() && (this.recent = list))
         .catch(() => {})
     }
   }
@@ -45,10 +56,12 @@ class AutocompleteSource {
   }
 
   private async loadLiked() {
+    const epoch = importScopeEpoch()
     try {
-      this.liked = await api.favorites()
+      const liked = await api.favorites()
+      if (epoch === importScopeEpoch()) this.liked = liked
     } catch {
-      this.liked = []
+      if (epoch === importScopeEpoch()) this.liked = []
     }
   }
 }
