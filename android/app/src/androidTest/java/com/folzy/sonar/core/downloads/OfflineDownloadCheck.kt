@@ -9,6 +9,7 @@ import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.HttpStatus
 import com.folzy.sonar.features.menus.trackShareIntent
 import com.folzy.sonar.features.offline.DownloadAllLogic
+import com.folzy.sonar.features.offline.DownloadAllPlan
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -77,11 +78,64 @@ class OfflineDownloadCheck : Instrumentation() {
             check(send.action == Intent.ACTION_SEND && send.type == "text/plain")
             check(send.getStringExtra(Intent.EXTRA_TEXT) == "Studio — Test 2\n$link")
             check(Intent.createChooser(send, "Test").action == Intent.ACTION_CHOOSER)
-            return "A=1 B=2 C=1 parts=0 offlineSeekMs=$positions chooser=created"
+            val freed = recoverSpace(dir, scope, tracks)
+            return "A=1 B=2 C=1 parts=0 offlineSeekMs=$positions chooser=created freedBytes=$freed"
         } finally {
             scope.cancel()
             dir.deleteRecursively()
         }
+    }
+
+    /** TRIAL14. Ограничиваем только тестовый каталог, память самого телефона не заполняем. */
+    private fun recoverSpace(root: File, scope: CoroutineScope, tracks: List<Track>): Long {
+        val audio = silence()
+        val dir = File(root, "trip")
+        val cacheDir = File(root, "cache")
+        val budget = audio.size * 5L
+        val cached = object : DownloadFetcher {
+            override suspend fun source(track: Track) = DownloadSource(track.ref, "wav", "PCM")
+            override suspend fun fetch(url: String, destination: File, progress: (Double) -> Unit) {
+                destination.writeBytes(audio)
+            }
+        }
+        val cache = DownloadStore(cached, cacheDir, scope, isOffline = { false })
+        cache.load()
+        cache.download(tracks)
+        await { cache.downloaded.value.size == 3 && cache.states.value.isEmpty() }
+        val limited = object : DownloadFetcher by cached {
+            override suspend fun fetch(source: DownloadSource, destination: File, progress: (Double) -> Unit) {
+                val used = dir.listFiles().orEmpty().filter { it.extension == "wav" }.sumOf { it.length() }
+                if (used + cache.totalBytes + audio.size > budget) {
+                    destination.writeBytes(audio.take(128).toByteArray())
+                    throw android.system.ErrnoException("write", android.system.OsConstants.ENOSPC)
+                }
+                destination.writeBytes(audio)
+            }
+        }
+        val store = DownloadStore(limited, dir, scope, isOffline = { false })
+        store.load()
+        store.schedule(true, null)
+        store.download(tracks)
+        await { store.isFailed(tracks.last().ref) && store.downloaded.value.size == 2 }
+        fun plan() = DownloadAllLogic.plan(tracks, store::isDownloaded, store::isQueued, "high",
+            budget - cache.totalBytes - store.totalBytes)
+        check(plan() is DownloadAllPlan.NoSpace)
+        val before = cache.totalBytes
+        val removed = tracks.take(2).map { checkNotNull(cache.localFile(it.ref)) }
+        val expected = removed.sumOf { it.length() }
+        tracks.take(2).forEach { cache.remove(it.ref) }
+        await { removed.none { it.exists() } }
+        check(before - cache.totalBytes == expected && cache.localFile(tracks.last().ref) != null)
+        val retry = plan() as DownloadAllPlan.Start
+        check(retry.tracks == listOf(tracks.last()))
+        store.download(retry.tracks)
+        await { store.downloaded.value.size == 3 && store.states.value.isEmpty() }
+        val offline = DownloadStore(limited, dir, scope, isOffline = { true })
+        offline.load()
+        check(offline.totalBytes == tracks.sumOf { checkNotNull(offline.localFile(it.ref)).length() })
+        check(dir.listFiles()!!.none { it.extension == "part" })
+        seek(checkNotNull(offline.localFile(tracks.last().ref)))
+        return expected
     }
 
     private fun await(done: () -> Boolean) = runBlocking {
