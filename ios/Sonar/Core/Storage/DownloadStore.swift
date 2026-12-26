@@ -46,6 +46,37 @@ extension DownloadFetcher {
     }
 }
 
+enum DownloadBody {
+    static func size(_ file: URL) throws -> Int64 {
+        let info = try FileManager.default.attributesOfItem(atPath: file.path)
+        guard info[.type] as? FileAttributeType == .typeRegular,
+              let bytes = (info[.size] as? NSNumber)?.int64Value, bytes > 0 else {
+            throw URLError(.zeroByteResource)
+        }
+        return bytes
+    }
+
+    /// Для сжатого HTTP-ответа длина в заголовке относится к сжатым байтам, а не к файлу на диске.
+    static func validate(_ file: URL, response: URLResponse?, requestedRange: Bool) throws {
+        let http = response as? HTTPURLResponse
+        if let status = http?.statusCode, !(200 ..< 300).contains(status) {
+            throw ServiceError(message: "сервер ответил ошибкой (HTTP \(status))")
+        }
+        let bytes = try size(file)
+        let encoding = http?.value(forHTTPHeaderField: "Content-Encoding")?.lowercased()
+        if encoding == nil || encoding == "identity", let expected = response?.expectedContentLength,
+           expected >= 0, bytes != expected {
+            throw URLError(.networkConnectionLost)
+        }
+        // Диапазоны GVideo сверяются с заказанным куском при сборке. Для прямого запроса
+        // 206 допустим только со всеми байтами. Частичный ответ не станет готовым треком.
+        if http?.statusCode == 206, !requestedRange,
+           http?.value(forHTTPHeaderField: "Content-Range")?.lowercased() != "bytes 0-\(bytes - 1)/\(bytes)" {
+            throw URLError(.badServerResponse)
+        }
+    }
+}
+
 /// «Скачанные»: трек целиком в файл на телефоне — играет без сети (`PlaybackEngine` берёт файл, если он
 /// есть). Файлы — Application Support/Sonar/Downloads (не в бэкап iCloud), список — `downloads.json`
 /// там же, новые сверху; обложка — рядом в `covers/` (одна на альбом). SoundCloud: Яндекс-двойник, прямой
@@ -73,8 +104,20 @@ final class DownloadStore {
         var cover: String?
         /// nil у записей, сохраненных до отделения качества SoundCloud от оценки потока.
         var hasCurrentQualityMetadata: Bool?
+
+        func localURL(in directory: URL) -> URL? {
+            let url = directory.appendingPathComponent(file)
+            return (try? DownloadBody.size(url)) == bytes ? url : nil
+        }
     }
 
+    /// Две точки отказа на диске. Перенос не замещает существующий файл.
+    struct CommitIO: Sendable {
+        var move: @Sendable (URL, URL) throws -> Void = { try FileManager.default.moveItem(at: $0, to: $1) }
+        var writeIndex: @Sendable (Data, URL) throws -> Void = { try $0.write(to: $1, options: .atomic) }
+    }
+
+    @ObservationIgnored private let commitIO: CommitIO
     @ObservationIgnored private var entries: [String: Entry] = [:]
     @ObservationIgnored let directory: URL
     @ObservationIgnored private let fetcher: DownloadFetcher
@@ -103,15 +146,17 @@ final class DownloadStore {
     private var index: URL { directory.appendingPathComponent("downloads.json") }
     private var coversDirectory: URL { directory.appendingPathComponent("covers", isDirectory: true) }
 
-    init(fetcher: DownloadFetcher, directory: URL? = nil, mayStart: @escaping @MainActor () -> Bool = { true }) {
+    init(fetcher: DownloadFetcher, directory: URL? = nil, commitIO: CommitIO = .init(),
+         mayStart: @escaping @MainActor () -> Bool = { true }) {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
         self.fetcher = fetcher
+        self.commitIO = commitIO
         self.mayStart = mayStart
         self.directory = directory ?? base.appendingPathComponent("Sonar/Downloads", isDirectory: true)
         if let data = try? Data(contentsOf: index), let list = try? JSONDecoder().decode([Entry].self, from: data) {
             // файл пропал (чистка, восстановление из бэкапа без загрузок) — трек больше не скачан
-            let present = list.filter { FileManager.default.fileExists(atPath: self.directory.appendingPathComponent($0.file).path) }
+            let present = list.filter { $0.localURL(in: self.directory) != nil }
             downloaded = present.map(\.track)
             entries = Dictionary(present.map { ($0.track.ref, $0) }, uniquingKeysWith: { first, _ in first })
             coverFiles = Set(present.compactMap(\.cover).filter {
@@ -141,9 +186,7 @@ final class DownloadStore {
 
     /// Файл скачанного трека, если он на месте.
     func localURL(_ ref: String) -> URL? {
-        guard let entry = entries[ref] else { return nil }
-        let url = directory.appendingPathComponent(entry.file)
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        entries[ref]?.localURL(in: directory)
     }
 
     /// One immutable local-file admission snapshot. No URL can be supplied by a playback caller.
@@ -187,7 +230,7 @@ final class DownloadStore {
         let url = directory.appendingPathComponent(entry.file)
         let ext = url.pathExtension.lowercased()
         guard ["wav", "aiff", "aif", "caf", "mp3", "flac", "aac", "m4a"].contains(ext),
-              entry.file == Self.fileName(ref: ref, ext: ext),
+              Self.matchesFileName(entry.file, ref: ref, ext: ext),
               entries.values.filter({ $0.file == entry.file }).count == 1,
               url.standardizedFileURL.deletingLastPathComponent().path == directory.standardizedFileURL.path,
               url.resolvingSymlinksInPath().deletingLastPathComponent().path == directory.resolvingSymlinksInPath().path else { return nil }
@@ -227,7 +270,7 @@ final class DownloadStore {
         failed.remove(ref)
         if silent { quiet.insert(ref) }
         progress[ref] = 0
-        // отменили и тут же передумали, а прежняя загрузка ещё идёт — пусть она и докачает
+        // Отменили и тут же передумали — прежняя задача вернёт трек в начало очереди.
         if cancelled.remove(ref) != nil, active.contains(ref) { return }
         pending.append(track)
         pump()
@@ -256,20 +299,16 @@ final class DownloadStore {
         do {
             // ссылку — прямо перед загрузкой: подписанные ссылки Яндекса протухают
             let source = try await fetcher.source(for: track)
+            try Task.checkCancellation()
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            let part = directory.appendingPathComponent(Self.fileName(ref: ref, ext: "part"))
-            try? FileManager.default.removeItem(at: part)
+            // Разные ref могут совпасть после нормализации имени. У каждого запроса свой временный файл.
+            let part = directory.appendingPathComponent(UUID().uuidString + ".part")
+            defer { try? FileManager.default.removeItem(at: part) }
             try await fetcher.fetch(source, to: part) { [weak self] value in
                 Task { @MainActor in
                     guard let self, self.active.contains(ref), self.progress[ref] != nil else { return }
                     self.progress[ref] = min(1, max(0, value))
                 }
-            }
-            if cancelled.contains(ref) {
-                try? FileManager.default.removeItem(at: part)
-                cancelled.remove(ref)
-                progress[ref] = nil
-                return
             }
             try save(track, part: part, fallbackExtension: source.fileExtension, quality: source.quality)
             progress[ref] = nil
@@ -335,23 +374,38 @@ final class DownloadStore {
 
     /// `.part` → файл с расширением по содержимому, запись в список.
     private func save(_ track: Track, part: URL, fallbackExtension: String, quality: String) throws {
+        try Task.checkCancellation()
         let ref = track.ref
+        let bytes = try DownloadBody.size(part)
         // расширение — по содержимому: FLAC Яндекса бывает и в MP4-контейнере, а AVPlayer
         // узнаёт формат локального файла по расширению
-        let head = (try? FileHandle(forReadingFrom: part)).map { handle in
-            defer { try? handle.close() }
-            return handle.readData(ofLength: 12)
-        } ?? Data()
-        let name = Self.fileName(ref: ref, ext: Self.sniffExtension(head) ?? fallbackExtension)
+        let handle = try FileHandle(forReadingFrom: part)
+        defer { try? handle.close() }
+        let head = try handle.read(upToCount: 12) ?? Data()
+        let ext = Self.sniffExtension(head) ?? fallbackExtension
+        var name = Self.fileName(ref: ref, ext: ext)
+        // Не удаляем прежнюю копию, даже если файл остался после сбоя между переносом и записью индекса.
+        if FileManager.default.fileExists(atPath: directory.appendingPathComponent(name).path) {
+            name = Self.fileName(ref: ref, ext: UUID().uuidString + "." + ext)
+        }
         let target = directory.appendingPathComponent(name)
-        try? FileManager.default.removeItem(at: target)
-        try FileManager.default.moveItem(at: part, to: target)
-        Self.excludeFromBackup(target)
-        let bytes = (try? FileManager.default.attributesOfItem(atPath: target.path)[.size] as? NSNumber)?.int64Value ?? 0
-        entries[ref] = Entry(track: track, file: name, quality: quality, bytes: bytes, hasCurrentQualityMetadata: true)
-        downloaded.removeAll { $0.ref == ref }
+        let entry = Entry(track: track, file: name, quality: quality, bytes: bytes, hasCurrentQualityMetadata: true)
+        let list = [entry] + downloaded.compactMap { entries[$0.ref] }
+        let data = try JSONEncoder().encode(list)
+        try Task.checkCancellation()
+        try commitIO.move(part, target)
+        do {
+            guard try DownloadBody.size(target) == bytes else { throw CocoaError(.fileReadCorruptFile) }
+            Self.excludeFromBackup(target)
+            try Task.checkCancellation()
+            try commitIO.writeIndex(data, index)
+        } catch {
+            try? FileManager.default.removeItem(at: target)
+            throw error
+        }
+        // Только после успешной записи индекса трек доступен в памяти и для onSaved.
+        entries[ref] = entry
         downloaded.insert(track, at: 0)
-        save()
     }
 
     /// Обложка рядом с треком (одна на альбом): уже есть — та же; не скачалась — трек всё равно скачан.
@@ -360,13 +414,19 @@ final class DownloadStore {
         let name = Self.coverName(raw)
         if coverFiles.contains(name) { return name }
         let target = coversDirectory.appendingPathComponent(name)
+        let part = coversDirectory.appendingPathComponent(UUID().uuidString + ".part")
+        defer { try? FileManager.default.removeItem(at: part) }
         do {
+            if (try? DownloadBody.size(target)) != nil { return name }
             try FileManager.default.createDirectory(at: coversDirectory, withIntermediateDirectories: true)
-            try await fetcher.fetch(url, to: target) { _ in }
+            try await fetcher.fetch(url, to: part) { _ in }
+            // Пока качали, другой трек того же альбома мог уже сохранить обложку.
+            if (try? DownloadBody.size(target)) != nil { return name }
+            _ = try DownloadBody.size(part)
+            try FileManager.default.moveItem(at: part, to: target)
             Self.excludeFromBackup(target)
             return name
         } catch {
-            try? FileManager.default.removeItem(at: target)
             return nil
         }
     }
@@ -418,6 +478,13 @@ final class DownloadStore {
         return "\(safe).\(ext)"
     }
 
+    private static func matchesFileName(_ name: String, ref: String, ext: String) -> Bool {
+        if name == fileName(ref: ref, ext: ext) { return true }
+        let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 3, let id = UUID(uuidString: String(parts[1])) else { return false }
+        return name == fileName(ref: ref, ext: id.uuidString + "." + ext)
+    }
+
     /// Формат по первым байтам: `fLaC` — flac, `ftyp` на 4-м байте — m4a (MP4), `ID3` / кадр MPEG — mp3.
     /// Не узнали (или пришла страница ошибки) — nil.
     static func sniffExtension(_ head: Data) -> String? {
@@ -442,7 +509,7 @@ final class DownloadStore {
         let list = downloaded.compactMap { entries[$0.ref] }
         guard let data = try? JSONEncoder().encode(list) else { return }
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? data.write(to: index, options: .atomic)
+        try? commitIO.writeIndex(data, index)
     }
 }
 
@@ -557,16 +624,12 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
         guard let job = job(downloadTask.taskIdentifier) else { return }
         // файл во временной папке живёт только до выхода из этого метода — переносим сразу
         var failure: Error?
-        let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 200
-        if !(200 ..< 300).contains(status) {
-            failure = ServiceError(message: "сервер ответил ошибкой (HTTP \(status))")
-        } else {
-            do {
-                try? FileManager.default.removeItem(at: job.destination)
-                try FileManager.default.moveItem(at: location, to: job.destination)
-            } catch {
-                failure = error
-            }
+        do {
+            let range = downloadTask.originalRequest?.value(forHTTPHeaderField: "Range") != nil
+            try DownloadBody.validate(location, response: downloadTask.response, requestedRange: range)
+            try FileManager.default.moveItem(at: location, to: job.destination)
+        } catch {
+            failure = error
         }
         lock.lock()
         jobs[downloadTask.taskIdentifier]?.failure = failure
