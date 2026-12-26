@@ -41,6 +41,10 @@ window.fixture={player, lyrics, offline, tempo, lookup:()=>lookup, toggles:()=>t
 def exercise(page, width, height):
     page.set_viewport_size({'width':width, 'height':height})
     fs=page.locator('.fs')
+    # A neutral UI must not remove colour from the cover, including the non-WebGL fallback.
+    page.evaluate("document.documentElement.classList.add('neutral-cover')")
+    expect(fs.locator(':scope > .bg')).to_have_css('filter', 'none',timeout=2000)
+    page.evaluate("document.documentElement.classList.remove('neutral-cover')")
     play=page.get_by_role('button',name='Пауза',exact=True)
     view=page.get_by_role('button',name='Вид и текст',exact=True)
     expect(play).to_be_visible()
@@ -63,27 +67,27 @@ def exercise(page, width, height):
     if not page.evaluate("fixture.lyrics.status==='ready'"):
         search=page.get_by_role('button',name='Найти текст заново')
         search.evaluate('button=>{button.click();button.click()}')
-        expect(dialog.get_by_role('status')).to_have_text('Ищу текст…')
+        expect(dialog.get_by_role('status').filter(has_text='Ищу текст…')).to_have_text('Ищу текст…')
         assert page.evaluate('fixture.lookup()')==1
         page.evaluate("fixture.respond('found')")
         page.wait_for_function("fixture.lyrics.status==='ready'")
-        expect(dialog.get_by_role('status')).to_have_text('Ищу текст…')
+        expect(dialog.get_by_role('status').filter(has_text='Ищу текст…')).to_have_text('Ищу текст…')
         page.clock.run_for(310)
-        expect(dialog.get_by_role('status')).to_have_text('Текст найден')
+        expect(dialog.get_by_role('status').filter(has_text='Текст найден')).to_have_text('Текст найден')
         page.clock.run_for(3001)
         expect(search).to_be_visible()
-    dialog.get_by_role('button',name='Синхронизация',exact=False).click()
-    expect(dialog.get_by_role('radio',name='По словам')).to_be_disabled()
+    dialog.get_by_role('button',name='Подсветка текста',exact=False).click()
+    expect(dialog.get_by_role('option',name='По словам')).to_be_disabled()
+    page.keyboard.press('Escape')
+    expect(dialog.get_by_role('option',name='По словам')).to_have_count(0)
     before=dialog.locator('.sample-line').evaluate('el=>getComputedStyle(el).fontSize')
-    dialog.get_by_role('button',name='Размер текста: меньше').click()
+    dialog.get_by_role('group',name='Размер текста').locator('button[aria-pressed=false]').first.click()
     assert dialog.locator('.sample-line').evaluate('el=>getComputedStyle(el).fontSize') != before
     offset=dialog.get_by_role('slider')
     offset.focus(); page.keyboard.press('ArrowRight')
-    expect(offset).to_have_value('10')
+    expect(offset).to_have_attribute('aria-valuenow','10')
     dialog.get_by_role('button',name='Сбросить смещение').click()
-    expect(offset).to_have_value('0')
-    page.keyboard.press('Escape')
-    expect(dialog.get_by_role('radio',name='По словам')).to_have_count(0)
+    expect(offset).to_have_attribute('aria-valuenow','0')
     page.keyboard.press('Escape')
     expect(dialog).to_have_count(0)
     expect(view).to_be_focused()
@@ -170,7 +174,11 @@ def main():
                     })()""")
                     locked=width in (1024,1440,1536)
                     sub={'deep':not locked,'enforced':True,'tier':'free' if locked else 'deep'}
-                    source='export const mySubscription=()=>('+repr(sub).replace('True','true').replace('False','false')+');export const myPaidSubscription=mySubscription'
+                    source='export const mySubscription=()=>('+repr(sub).replace('True','true').replace('False','false')+""")
+export const myPaidSubscription=mySubscription, myRealSubscription=mySubscription
+export const myQuotasOn=()=>!mySubscription().deep, deepReason=()=>null, quotaTestNote=()=>null
+export const testFreeOn=()=>false, setTestFree=()=>{}, amDev=()=>false, myPaymentsOpen=()=>false
+"""
                     page.route('**/src/lib/my-subscription.svelte.ts*', lambda route: route.fulfill(content_type='application/javascript',body=source))
                     page.on('pageerror',lambda error: errors.append(str(error)))
                     page.clock.install()

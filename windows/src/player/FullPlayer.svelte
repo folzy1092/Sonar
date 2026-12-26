@@ -688,8 +688,7 @@
   footer {
     position: relative;
   }
-  /* Только фоновый слой ArtBackdrop, без обложки в плеере и без локального видео. */
-  :global(.neutral-cover) .fs > :global(.bg) { filter: grayscale(1); }
+  /* ArtBackdrop сохраняет цвета обложки независимо от темы интерфейса. */
   :global(.neutral-cover) .clip-poster { --clip-gray: 1; }
   .clip-poster:global(.loaded) { opacity: 1; }
   .clip-poster {

@@ -435,7 +435,7 @@ class Theme {
     const dark = light ? themeFrom(c, surface in SURFACE_IDS ? surface : 'classic', false, shift, paint) : t
     st.setProperty('--player-matte-tone', t.vars['--surface-2'])
     st.setProperty('--player-matte-dark', oklch({ ...dark.lch.s2, l: 0.32 }))
-    // Размытый фон рисуется из самих пикселей; для нейтральной темы обесцвечиваем только этот слой.
+    // Нейтральный постер клипа. Анимированная обложка сохраняет собственную палитру.
     root.classList.toggle('neutral-cover', neutral)
     root.dataset.surface = surface
     for (const k of DECOR_VARS) if (!(k in t.vars)) st.removeProperty(k)
