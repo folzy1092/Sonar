@@ -90,6 +90,32 @@ final class PlayerLayerTests: XCTestCase {
     }
 
     @MainActor
+    func testTrackLineSupportsLongNamesAndAlignedTimesOnSmallDisplays() {
+        let track = makeTrack("sc:304", "Северный берег и оркестр вечернего побережья",
+                              title: "Donaudampfschifffahrtsgesellschaftskapitän im Abendlicht (Konzertaufnahme)")
+        XCTAssertEqual(TrackRow.time(7_425_000), "123:45")
+        XCTAssertGreaterThanOrEqual(TrackLine.touch, 44)
+        XCTAssertNil(TrackLine.lines(for: .accessibility3))
+        for size in [DynamicTypeSize.large, .accessibility3, .accessibility4] {
+            func measure(_ time: String) -> CGSize {
+                let text = Text(time).font(TrackLine.time).fixedSize().dynamicTypeSize(size)
+                return UIHostingController(rootView: text).sizeThatFits(in: CGSize(width: 320, height: 320))
+            }
+            XCTAssertEqual(measure("111:11").width, measure("888:88").width, accuracy: 0.5)
+            for width: CGFloat in [240, 280, 350] {
+                for largeType in [false, true] {
+                    let row = QueueTrackRow(track: track, extended: true, current: false, running: false, largeType: largeType)
+                    let host = UIHostingController(rootView: row.dynamicTypeSize(size))
+                    let measured = host.sizeThatFits(in: CGSize(width: width, height: 3000))
+                    XCTAssertLessThanOrEqual(measured.width, width + 1)
+                    XCTAssertGreaterThanOrEqual(measured.height, TrackLine.touch)
+                    if size.isAccessibilitySize { XCTAssertGreaterThan(measured.height, 3 * TrackLine.touch) }
+                }
+            }
+        }
+    }
+
+    @MainActor
     func testTypePreviewRendersNativeHomePlayerAndQueue() throws {
         let song = makeTrack("sc:302", "Северный берег", title: "Вечерний рейс")
         let next = makeTrack("sc:303", "Полдень", title: "Цвет холодного неба")
