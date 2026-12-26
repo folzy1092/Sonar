@@ -314,6 +314,18 @@ class LocalBackupStore:
         self._put(archive, archive.name)
         self._uploaded = archive.name
 
+    @staticmethod
+    def _marker_digest(marker: Path) -> bytes:
+        # Отметка содержит строку SHA и, при наличии, время восстановления.
+        # При повторной проверке и ротации повреждённая отметка даёт одну и ту же ошибку.
+        if not stat.S_ISREG(marker.lstat().st_mode):
+            raise BackupStoreError("Неверный файл отметки восстановления", phase="hashsum")
+        with marker.open("rb") as stream:
+            data = stream.read(1025)
+        if len(data) > 1024 or not data.isascii():
+            raise BackupStoreError("Повреждена отметка восстановления", phase="hashsum")
+        return data.partition(b"\n")[0].removesuffix(b"\r")
+
     def prune(self, *, uploaded_name: str) -> list[str]:
         if self._uploaded != uploaded_name:
             raise BackupStoreError("Чистка доступна только после успешной записи копии")
@@ -336,8 +348,7 @@ class LocalBackupStore:
         # именно тот архив, который останется вместо неё, с отметкой восстановления.
         latest = max(verified, key=lambda name: (archives[name], name))
         try:
-            with (self.directory / (latest + VERIFIED)).open("rb") as marker:
-                expected = marker.readline(66).rstrip(b"\r\n")
+            expected = self._marker_digest(self.directory / (latest + VERIFIED))
             with (self.directory / latest).open("rb") as stream:
                 actual = hashlib.file_digest(stream, "sha256").hexdigest().encode("ascii")
         except OSError as exc:
@@ -369,7 +380,7 @@ class LocalBackupStore:
                         raise BackupStoreError("Файл отличается от проверенной копии")
             marker = saved.with_name(saved.name + VERIFIED)
             if marker.exists():
-                if stat.S_ISREG(marker.lstat().st_mode) and marker.read_text("ascii").splitlines()[:1] == [expected_sha256]:
+                if self._marker_digest(marker) == expected_sha256.encode("ascii"):
                     return
                 raise BackupStoreError("Существующая отметка не соответствует копии")
             with TemporaryDirectory(prefix="sonar-verified-") as directory:
