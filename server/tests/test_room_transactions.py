@@ -96,3 +96,39 @@ def test_expiry_hides_invite_and_reissue_grants_new_window(people, monkeypatch):
     assert rooms.join(db, rid, "anya")[1:] == (None, False)
     assert rooms.invite_to(db, rid, "mira", "lev") == "lev"
     assert rooms.join(db, rid, "lev")[2]
+
+
+def test_reconnect_rejects_late_leader_change_and_old_controls(people):
+    db, second = people
+    rid = rooms.create(db, "mira", ["nika", "kostya"])[0]["id"]
+    assert rooms.join(db, rid, "nika")[2]
+    initial, _, _ = rooms.join(db, rid, "kostya")
+
+    def transfer(con, target, rev):
+        return rooms.apply(con, rid, "mira", {"type": "leader.set", "username": target}, client_rev=rev)
+
+    early, error = transfer(db, "nika", initial["rev"])
+    assert error is None
+    assert rooms.join(second, rid, "mira") == (early, None, False)
+    newer, error = transfer(second, "kostya", early["rev"])
+    assert error is None
+    assert transfer(db, "nika", initial["rev"]) == (None, "stale")
+    assert rooms.apply(db, rid, "nika", {"type": "seek", "position_ms": 4000},
+                       client_rev=early["rev"]) == (None, "forbidden")
+    assert rooms.load(db, rid) == newer
+    assert rooms.join(second, rid, "mira") == (newer, None, False)
+
+
+@pytest.mark.parametrize("operation", [
+    {"type": "queue.add", "ref": "sc:3"}, {"type": "queue.remove", "index": 1},
+    {"type": "queue.move", "from": 1, "to": 0}, {"type": "dj.set", "username": "nika", "on": True},
+    {"type": "close"},
+])
+def test_replay_on_another_device_cannot_rebase_a_command(people, operation):
+    db, second = people
+    rid = rooms.create(db, "mira", ["nika"])[0]["id"]
+    assert rooms.join(db, rid, "nika")[2]
+    first, _ = rooms.apply(db, rid, "mira", {"type": "queue.add", "ref": "sc:1"})
+    latest, _ = rooms.apply(second, rid, "mira", {"type": "queue.add", "ref": "sc:2"}, client_rev=first["rev"])
+    assert rooms.apply(db, rid, "mira", operation, client_rev=first["rev"]) == (None, "stale")
+    assert rooms.load(second, rid) == latest

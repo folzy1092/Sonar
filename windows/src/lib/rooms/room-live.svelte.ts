@@ -809,12 +809,26 @@ class RoomLive {
       return
     }
     if (op.type === 'suggest') return void this.suggest(op.ref)
-    if ((op.type === 'queue.clear' || op.type === 'speed.set') && (this.pending.length || cur.rev !== this.confirmed?.rev)) {
+    const role = op.type === 'leader.set' || op.type === 'dj.set'
+    if ((role || op.type === 'queue.clear' || op.type === 'speed.set') && (this.pending.length || cur.rev !== this.confirmed?.rev)) {
       return void toast.show(roomErrorText('stale'))
     }
     const res = applyOp(cur, this.me, op, this.now(), Number.MAX_SAFE_INTEGER)
     if (!res.ok) {
       if (res.error !== 'noop') toast.show(roomErrorText(res.error))
+      return
+    }
+    // Смена полномочий влияет на действия других участников и таймер следующего трека.
+    // До подтверждения сервера показываем только действующие роли.
+    if (role) {
+      const current = this.currentRoom()
+      void liveSend({ type: 'room.op', room: id, op, client_rev: cur.rev }).catch(e => {
+        if (current() && this.confirmed?.rev === cur.rev) toast.show(failText(e))
+      })
+      this.cancelRollback()
+      this.rollback = setTimeout(() => {
+        if (current() && this.confirmed?.rev === cur.rev) void this.sendJoin()
+      }, PREDICT_TTL_MS)
       return
     }
     if (op.type === 'pause') this.pendingPause = { baseRev: this.confirmed?.rev ?? cur.rev, rejected: false }

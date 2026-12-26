@@ -1071,3 +1071,46 @@ it('после потери pause учитывает равную ревизию
   live({...state,pause_check:check})
   expect(roomLive.room?.playing).toBe(false)
 })
+
+it('Q03 смена ведущего ждёт сервера, повтор после reconnect не возвращает пульт', async () => {
+  const start = room({ members: [...room().members, { username: 'mira', display_name: null, avatar_url: null }] })
+  await roomLive.accept('r1')
+  live({ type: 'room.state', room: start })
+  roomLive.op({ type: 'leader.set', username: 'mira' })
+  expect(sent().at(-1)).toMatchObject({ type: 'room.op', client_rev: 1 })
+  expect(roomLive.room?.leader).toBe('me')
+  const handed = { ...start, leader: 'mira', rev: 2 }
+  live({ type: 'room.state', room: handed })
+  const restored = { ...start, rev: 3 }
+  live({ type: 'room.state', room: restored })
+  const followed = h.follow.mock.calls.length
+  live({ type: 'room.state', room: handed })
+  live({ type: 'room.state', room: restored })
+  expect(roomLive.room?.leader).toBe('me')
+  expect(h.follow).toHaveBeenCalledTimes(followed)
+})
+
+it('Q06 выдача прав не опережает подтверждение', async () => {
+  const start = room({ members: [...room().members, { username: 'mira', display_name: null, avatar_url: null }] })
+  await roomLive.accept('r1')
+  live({ type: 'room.state', room: start })
+  roomLive.op({ type: 'dj.set', username: 'mira', on: true })
+  expect(roomLive.room?.djs).toEqual([])
+  live({ type: 'room.state', room: { ...start, rev: 2, djs: ['mira'] } })
+  expect(roomLive.room?.djs).toEqual(['mira'])
+})
+
+it('Q06 после отзыва гость не может править очередь, в том числе со старой кнопки', async () => {
+  const guest = room({ host: 'mira', leader: 'mira', djs: ['me'],
+    members: [...room().members, { username: 'mira', display_name: null, avatar_url: null }] })
+  await roomLive.accept('r1')
+  live({ type: 'room.state', room: guest })
+  const edit = () => roomLive.op({ type: 'queue.add', ref: 'sc:9' })
+  edit()
+  expect(sent().at(-1)).toMatchObject({ type: 'room.op', client_rev: 1 })
+  live({ type: 'room.state', room: { ...guest, djs: [], rev: 2 } })
+  live({ type: 'room.state', room: guest })
+  edit()
+  expect(sent().filter(s => s.type === 'room.op')).toHaveLength(1)
+  expect(roomLive.room?.queue).toHaveLength(2)
+})

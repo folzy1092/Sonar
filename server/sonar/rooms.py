@@ -468,9 +468,10 @@ def apply(con: sqlite3.Connection, room_id: str, user_id: str, op: dict, now: in
         kind = op["type"]
         if not room["closed"] and can(room, me["username"], kind):
             required = kind in ("queue.clear", "speed.set")
-            transport = kind in ("play", "pause", "next", "prev", "jump", "seek")
             legacy = client_rev is None or (type(client_rev) is int and client_rev == 0)
-            if required or (transport and not legacy):
+            # Роли, закрытие и правки очереди тоже относятся к показанному снимку.
+            # Старый пульт без версии по-прежнему может управлять комнатой.
+            if required or (kind != "leave" and not legacy):
                 if type(client_rev) is not int or client_rev != room["rev"]:
                     return _fail("stale")
             if kind == "speed.set" and op.get("speed") != 1 and not speed_supported:
