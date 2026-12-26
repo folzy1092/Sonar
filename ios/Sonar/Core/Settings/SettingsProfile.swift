@@ -53,6 +53,7 @@ struct SettingsProfile: Equatable, Sendable {
 
     let values: [Field: String]
     private(set) var local: [String: SettingValue]?
+    private(set) var portable: SettingsFileV3.Extras?
 
     private init(values: [Field: String]) { self.values = values }
 
@@ -78,6 +79,12 @@ struct SettingsProfile: Equatable, Sendable {
     }
 
     init?(file: Data) {
+        if let portable = SettingsFileV3.decode(file) {
+            self.init(values: [:])
+            self.local = portable.local
+            self.portable = portable.extras
+            return
+        }
         if let local = SettingsFileV2.decode(file) {
             self.init(values: [:])
             self.local = local

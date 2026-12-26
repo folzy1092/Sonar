@@ -8,7 +8,9 @@ private struct SettingsProfileDocument: FileDocument {
 
     let data: Data
 
-    @MainActor init(_ store: SettingsStore) throws { data = try SettingsFileV2.export(store) }
+    @MainActor init(_ store: SettingsStore, portable: Bool = false) throws {
+        data = try portable ? SettingsFileV3.export(store) : SettingsFileV2.export(store)
+    }
 
     init(configuration: ReadConfiguration) throws {
         guard let data = configuration.file.regularFileContents, SettingsProfile(file: data) != nil else {
@@ -45,10 +47,26 @@ struct SettingsProfileSection: View {
                 exporting = true
             }
             RowDivider()
+            SystemButtonRow(icon: .transfer, title: t("На другие устройства")) {
+                guard let saved = try? SettingsProfileDocument(settings, portable: true) else {
+                    router.say(t("Не удалось сохранить настройки"))
+                    return
+                }
+                document = saved
+                exporting = true
+            }
+            RowDivider()
             SystemButtonRow(icon: .arrowDown, title: t("Открыть файл настроек")) {
                 fileIntent = SettingsProfileInbox.shared.begin()
                 pickedFile = nil
                 importing = true
+            }
+            if settings.canUndoPortable {
+                RowDivider()
+                SystemButtonRow(icon: .back, title: t("Отменить применение профиля")) {
+                    settings.undoPortable()
+                    PlaybackEngine.shared.refreshProfileMode()
+                }
             }
             if settings.hasLocalProfile {
                 RowDivider()
@@ -176,6 +194,14 @@ struct SettingsProfileReviewSheet: View {
     }
 
     private func display(_ key: String, _ value: SettingValue) -> String {
+        if request.profile.portable?.retained[key] != nil {
+            switch value {
+            case let .string(raw): return raw
+            case let .int(number): return String(number)
+            case let .bool(on): return t(on ? "Включено" : "Выключено")
+            case .double: return "—"
+            }
+        }
         switch value {
         case .bool(let on):
             if key == LookKey.glass { return t(on ? "player-surface::Стекло" : "player-surface::Матовый") }
@@ -208,24 +234,38 @@ struct SettingsProfileReviewSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    if let local = request.profile.local {
-                        ForEach(SettingsFileV2.previewKeys(local), id: \.self) { key in
-                            if let value = local[key] {
-                                LabeledContent(label(key), value: display(key, value))
+                if !request.profile.updates.isEmpty {
+                    Section {
+                        if let local = request.profile.local {
+                            ForEach(SettingsFileV2.previewKeys(local), id: \.self) { key in
+                                if let value = local[key] {
+                                    LabeledContent(label(key), value: display(key, value))
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                        ForEach(SettingsProfile.Field.allCases, id: \.self) { field in
+                            if let value = request.profile.values[field] {
+                                LabeledContent(t(field.title), value: t(field.display(value)))
+                            }
+                        }
+                    } header: {
+                        Text("iPhone")
+                    } footer: {
+                        Text(t("Заменятся только перечисленные настройки. Если понадобится вернуть прежние, сначала сохрани свой профиль в файл."))
+                    }
+                }
+                if let extra = request.profile.portable?.retained, !extra.isEmpty {
+                    Section {
+                        ForEach(extra.keys.sorted(), id: \.self) { key in
+                            if let value = extra[key] {
+                                LabeledContent(key, value: display(key, value))
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
+                    } header: {
+                        Text(t("Сохранится для других устройств"))
                     }
-                    ForEach(SettingsProfile.Field.allCases, id: \.self) { field in
-                        if let value = request.profile.values[field] {
-                            LabeledContent(t(field.title), value: t(field.display(value)))
-                        }
-                    }
-                } header: {
-                    Text("iPhone")
-                } footer: {
-                    Text(t("Заменятся только перечисленные настройки. Если понадобится вернуть прежние, сначала сохрани свой профиль в файл."))
                 }
                 Section {
                     if request.profile.local == nil && AccountStore.shared.signedIn {

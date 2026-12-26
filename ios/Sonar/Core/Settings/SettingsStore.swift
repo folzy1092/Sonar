@@ -85,6 +85,7 @@ final class SettingsStore {
     @ObservationIgnored private let owner: @MainActor () -> String
     @ObservationIgnored private var cachedScope = ""
     @ObservationIgnored private var cachedOverrides: [String: SettingValue] = [:]
+    @ObservationIgnored private var portable = SettingsFileV3.Record()
     private var overlayRevision = 0
 
     init(storage: UserDefaults = .standard, owner: @escaping @MainActor () -> String = { "guest" }) {
@@ -112,11 +113,45 @@ final class SettingsStore {
                 try? JSONDecoder().decode([String: SettingValue].self, from: $0)
             }?.filter { SettingsFileV2.valid($0.key, $0.value) } ?? [:]
             cachedOverrides = SettingsFileV2.normalizeSurfaceAliases(saved)
+            portable = storage.data(forKey: scope + ".portable").flatMap {
+                try? JSONDecoder().decode(SettingsFileV3.Record.self, from: $0)
+            } ?? .init()
         }
         return cachedOverrides
     }
 
-    var hasLocalProfile: Bool { !overrides.isEmpty }
+    var hasLocalProfile: Bool { !overrides.isEmpty || !portable.extras.retained.isEmpty }
+
+    var portableExtras: SettingsFileV3.Extras {
+        _ = overrides
+        return portable.extras
+    }
+
+    var canUndoPortable: Bool {
+        _ = overrides
+        return portable.undo != nil
+    }
+
+    private func savePortable(_ record: SettingsFileV3.Record) {
+        portable = record
+        let key = cachedScope + ".portable"
+        if record.undo == nil, record.extras == .init() { storage.removeObject(forKey: key) }
+        else if let data = try? JSONEncoder().encode(record) { storage.set(data, forKey: key) }
+        overlayRevision &+= 1
+    }
+
+    /// Явная правка после импорта имеет приоритет над отменой. Значения
+    /// из других аккаунтов не читаем даже при повторном открытии настроек.
+    func undoPortable() {
+        var next = overrides
+        guard let undo = portable.undo else { return }
+        for (key, value) in undo.applied where SettingsFileV3.common.contains(key) && next[key] == value {
+            if let previous = undo.before[key], SettingsFileV2.valid(key, previous) { next[key] = previous }
+            else { next[key] = nil }
+        }
+        savePortable(.init(extras: undo.extras))
+        saveOverrides(next)
+    }
 
     private func saveOverrides(_ next: [String: SettingValue]) {
         guard let data = try? JSONEncoder().encode(next) else { return }
@@ -127,7 +162,8 @@ final class SettingsStore {
     }
 
     func clearProfile() {
-        guard hasLocalProfile else { return }
+        guard hasLocalProfile || canUndoPortable else { return }
+        savePortable(.init())
         saveOverrides([:])
         observeWaveSettings()
     }
@@ -185,15 +221,24 @@ final class SettingsStore {
     }
 
     /// Импорт изменяет снимок целиком до уведомления синка. Несвязанные ключи не переписываем.
-    func apply(_ profile: SettingsProfile) {
+    @discardableResult
+    func apply(_ profile: SettingsProfile) -> Bool {
         if let local = profile.local {
-            saveOverrides(overrides.merging(local) { _, new in new })
+            let prior = overrides
+            if var extras = profile.portable {
+                extras.retained = portable.extras.retained.merging(extras.retained) { _, new in new }
+                guard extras.retained.count + local.count <= SettingsFileV3.countLimit else { return false }
+                let undo = SettingsFileV3.Undo(before: prior.filter { local[$0.key] != nil },
+                                                applied: local, extras: portable.extras)
+                savePortable(.init(extras: extras, undo: undo))
+            }
+            saveOverrides(prior.merging(local) { _, new in new })
             observeWaveSettings()
-            return
+            return true
         }
         if hasLocalProfile { saveOverrides(overrides.filter { profile.updates[$0.key] == nil }) }
         let changed = profile.updates.filter { value($0.key) != $0.value }
-        guard !changed.isEmpty else { return }
+        guard !changed.isEmpty else { return true }
         if changed.keys.contains(where: { serverSetting($0) }) { serverRevision &+= 1 }
         values.merge(changed) { _, next in next }
         observeWaveSettings()
@@ -201,6 +246,7 @@ final class SettingsStore {
             storage.set(data, forKey: Self.storageKey)
         }
         for key in changed.keys.sorted() { onChange?(key) }
+        return true
     }
 
     /// «Сбросить настройки»: все значения — к умолчаниям (ключи без умолчания — тоже стираются).

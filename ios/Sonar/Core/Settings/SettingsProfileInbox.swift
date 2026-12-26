@@ -94,7 +94,7 @@ final class SettingsProfileInbox {
                 if case let .int(space) = local["audio.space"], space >= SonarDeep.deepSpaceFrom { return false }
             }
         }
-        settings.apply(request.profile)
+        guard settings.apply(request.profile) else { return false }
         if request.profile.local != nil { PlaybackEngine.shared.refreshProfileMode() }
         if let raw = request.profile.values[.mode] { PlaybackEngine.shared.setWaveMode(WaveMode.stored(raw)) }
         return true

@@ -135,7 +135,7 @@ enum SettingsFileV2 {
         return CustomStyles.named(id, in: CustomStyles.decode(raw)) != nil
     }
 
-    private struct Preset: Codable {
+    struct Preset: Codable {
         let name: String
         let gains: [Double]
         init(from decoder: Decoder) throws {
@@ -152,7 +152,7 @@ enum SettingsFileV2 {
         }
     }
 
-    private static func checked(_ presets: [Preset]) -> Bool {
+    static func checked(_ presets: [Preset]) -> Bool {
         var names: Set<String> = []
         let denied = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\:@"))
         return presets.count <= 128 && presets.allSatisfy { p in
@@ -248,7 +248,7 @@ enum SettingsFileV2 {
 
     // JSONDecoder допускает запятую перед «]». Проверяем только синтаксис массива,
     // пропуская содержимое строк, включая экранированные кавычки в названиях стилей.
-    private static func hasTrailingComma(_ raw: String) -> Bool {
+    static func hasTrailingComma(_ raw: String) -> Bool {
         var scalars = raw.unicodeScalars.makeIterator()
         var afterComma = false
         while let token = scalars.next() {
