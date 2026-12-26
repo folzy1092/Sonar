@@ -530,3 +530,66 @@ it('плотные 100 → 71 с фильтром на один такт не р
   expect(first.bars - first.inAtBar).toBe(1)
   expect(first.shift).toBe(0)
 })
+
+describe('Длина стыка по доступной записи и по голосу', () => {
+  const opts: PlanOpts = {...OPTS, timing:{mode:'auto'},cutSec:0, lengthSec:16}
+  function fresh(ref: string, energy = .2) {
+    const a = track(ref, { bpm:120, energy })
+    a.version = 2
+    a.bars.onsets.fill(energy)
+    a.bars.low.fill(energy)
+    a.bars.mid.fill(energy)
+    return a
+  }
+
+  it('при свободном месте доступны 1, 2, 4, 8 и 16 тактов и фраза начинается вовремя', () => {
+    const a = fresh('a'), b = fresh('b')
+    const choices = plan(a,b,opts)
+    expect(choices[0].bars).toBe(16)
+    expect(choices[0].kind).toBe('smooth')
+    expect(choices[0].outMs).toBe(48*2000)
+    expect(choices[0].inMs).toBe(0)
+    expect(choices.map(p=>p.bars)).toEqual(expect.arrayContaining([1,2,4,8,16]))
+    expect(plan(a,b,opts)).toEqual(choices)
+    for (const p of choices) {
+      const curves = curvesFor(p,24000)
+      for (const deck of [curves.a,curves.b]) for (const keys of Object.values(deck))
+        for (const point of keys) expect(point.bar).toBeGreaterThanOrEqual(0)
+    }
+  })
+  it('две плотные реплики сокращают наложение, ручное время имеет приоритет', () => {
+    const a = fresh('a', .9), b = fresh('b', .9)
+    const voices = (startMs: number, endMs: number) => ({confidence:.95,spans:[{startMs,endMs,role:'main' as const}]})
+    const dense = { ...opts, lengthSec:10, vocalsA:voices(90_000,128_000), vocalsB:voices(0,25_000) }
+    const best = plan(a,b,dense)[0]
+    // У эха собственный хвост звучит и после ухода сухого A.
+    expect(curvesFor(best, 24000).promoteBar - best.inAtBar).toBeLessThanOrEqual(2)
+    const exact:PlanOpts = { ...dense, timing:{mode:'startBefore',seconds:16} }
+    expect(plan(a,b,exact)).toEqual(plan({...a,version:1},{...b,version:1},exact))
+    expect(plan(a,b,{...dense,type:'smooth'})[0].bars).toBe(shapeOf('smooth',lengthBars(10,120)).bars)
+  })
+  it('исключает варианты за краем B даже со сменой скорости', () => {
+    const a = fresh('a'), b = fresh('b')
+    b.durationMs = b.endMs = 3700
+    const safe = plan(a,b,{...opts,rateB:1.25})
+    expect(safe.length).toBeGreaterThan(0)
+    for (const p of safe) {
+      const end = curvesFor(p,24000).endBar
+      const used = (end - p.inAtBar) * 2000 * (p.sync ? p.beatRatio : 1.25)
+      expect(p.inMs + used).toBeLessThanOrEqual(b.durationMs - 300)
+    }
+    b.durationMs = b.endMs = 900
+    expect(plan(a,b,opts)).toEqual([])
+  })
+  it('отличает укороченное интро и совместные начала фраз от одного попадания в такт', () => {
+    for (const intro of [1,4,8]) {
+      const a = fresh('a'), b = fresh('b')
+      b.phrases = [{bar:0,kind:'intro'},{bar:intro,kind:'body'}]
+      a.phrases = [{bar:0,kind:'body'},{bar:64-intro,kind:'outro'}]
+      const choices = plan(a,b,{...opts,lengthSec:10})
+      const matched = choices.find(p => p.inAtBar === 0 && p.bars === intro)
+      expect(matched).toBeDefined()
+      expect(matched!.parts.phrases).toBeGreaterThanOrEqual(.95)
+    }
+  })
+})

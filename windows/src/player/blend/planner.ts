@@ -145,6 +145,7 @@ interface Pair {
 }
 
 interface Candidate {
+  length?: number
   kind: BlendKind
   anchor: number
   entry: number
@@ -332,7 +333,7 @@ function keyFor(p: Pair, kind: BlendKind, sync: boolean, out: number, entry: num
 
 function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
   const { a, b, opts } = p
-  const shape = shapeOf(c.kind, p.base)
+  const shape = c.length === undefined ? shapeOf(c.kind, p.base) : { bars:c.length, lead:c.length, inAtBar:0 }
   const outBar = c.anchor - shape.lead
   const outMs = barTime(a, outBar)
   if (outBar < 0 || outMs < a.startMs) return null
@@ -355,7 +356,12 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
   const tight = auto && !sync && denseAt(a, c.anchor - 2) && denseAt(b, c.entry)
   if (tight && c.kind === 'filter') shape.inAtBar = shape.bars - 1
   const together = shape.bars - shape.inAtBar
-  const keyBarsB = Math.max(1, Math.ceil(together * (sync ? p.beatRatio : p.tempoB / p.tempoA)))
+  // Время B в файле. При синхронизации обе деки движутся по общим долям.
+  // После дропа у B остаётся ещё два такта, пока звучит хвост первой деки.
+  const ratio = sync ? p.beatRatio : p.tempoB / p.tempoA
+  const usedB = (c.kind === 'drop' ? 2 : together) * ratio * barMs(b)
+  if (inMs + usedB > b.durationMs - END_SAFE_MS) return null
+  const keyBarsB = Math.max(1, Math.ceil(together * ratio))
   const key = keyFor(p, c.kind, sync, outBar + shape.inAtBar, c.entry, together, keyBarsB)
   const cutOutMs = Math.max(0, a.endMs - endAMs)
   const cutInMs = Math.max(0, inMs - b.startMs)
@@ -397,6 +403,20 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
   if (auto) {
     parts.cut *= cutFactor(a.sections, c.anchor, nA)
     if (p.lastWordEnd > endAMs) parts.cut = 0
+  }
+  if (c.length !== undefined) {
+    // Привязка начала и конца одной фразы проверяется на общей шкале.
+    const closes = p.phrasesA.has(c.anchor) || c.anchor === nA
+    if (sync && closes && p.phrasesA.has(outBar) && p.phrasesB.has(c.entry) &&
+        p.phrasesB.has(c.entry + shape.bars * p.beatRatio)) parts.phrases = 1
+    const speech = p.lastWordEnd > outMs && p.firstWord !== undefined && p.firstWord < inMs + usedB
+    // Три варианта длины в настройках сохраняют порядок. Более плотный участок
+    // требует меньше времени, спокойная пара позволяет длинное раскрытие.
+    const scale = opts.lengthSec <= 6 ? .5 : opts.lengthSec >= 16 ? 2 : 1
+    const target = speech ? 2 * scale : facts.calm ? 8 * scale : p.base
+    const fit = 1 / (1 + Math.abs(Math.log2(shape.bars / target)))
+    const kind = facts.calm && c.kind === 'bass' ? parts.fit * .6 : parts.fit
+    parts.fit = kind * .45 + fit * .55
   }
   if (tight) parts.fit = c.kind === 'filter' ? 1 : c.kind === 'smooth' ? 0 : parts.fit
   const result: TransitionPlan = {
@@ -457,25 +477,48 @@ export function plan(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Transi
     : Math.max(cutMs, a.endMs - wanted + Math.max(...kinds.map((k) => shapeOf(k, p.base).bars)) * barMs(a))
   const anchors = anchorsOf(a, anchorCutMs)
   const entries = entriesOf(b, cutMs)
-  const seen = new Set<string>()
-  const out: { plan: TransitionPlan; rank?: TimingRank }[] = []
-  for (const kind of kinds) {
-    for (const anchor of anchors) {
-      for (const entry of entries) {
-        const t = evaluate(p, { kind, anchor, entry })
-        const id = t && `${t.kind}:${t.outMs}:${t.inMs}`
-        if (!t || !id || seen.has(id)) continue
-        seen.add(id)
-        const rank = rankTiming?.(t, entry)
-        out.push({ plan: rank?.reason ? { ...t, timingReason: rank.reason } : t, rank })
-      }
-    }
-  }
-  return out.sort((x, y) => {
+  const adaptive = opts.type === 'auto' && opts.timing?.mode === 'auto' && a.version >= 2 && b.version >= 2
+  type Ranked = { plan: TransitionPlan; rank?: TimingRank }
+  const byRank = (x: Ranked, y: Ranked) => {
     if (x.rank && y.rank) return x.rank.distance - y.rank.distance || byScore(x.plan, y.plan)
     if (x.rank || y.rank) return x.rank ? -1 : 1
     return byScore(x.plan, y.plan)
-  }).slice(0, TOP_PLANS).map((x) => x.plan)
+  }
+  const choices = new Map<string, Ranked>()
+  for (const kind of kinds) {
+    const nominal = shapeOf(kind, p.base).bars
+    // У фильтра и баса есть огибающие за два такта до конца. На одном такте
+    // оставляем только плавный переход. Эхо и дроп со своей формой и хвостом.
+    const lengths: (number | undefined)[] = adaptive && OVERLAP_KINDS.has(kind)
+      ? [...new Set([nominal, ...(kind === 'smooth' ? [1] : []), 2, 4, 8, 16])] : [undefined]
+    for (const length of lengths) for (const anchor of anchors) {
+      for (const entry of entries) {
+        const t = evaluate(p, { kind, anchor, entry, length })
+        if (!t) continue
+        const id = `${t.kind}:${t.outMs}:${t.inMs}`
+        const rank = rankTiming?.(t, entry)
+        const option = { plan: rank?.reason ? { ...t, timingReason:rank.reason } : t, rank }
+        const prior = choices.get(id)
+        if (!prior || byRank(option,prior) < 0) choices.set(id,option)
+      }
+    }
+  }
+  const out = [...choices.values()].sort(byRank)
+  if (adaptive && out.length > TOP_PLANS) {
+    // В «Другом моменте» оставляем по одному лучшему для доступных длин,
+    // затем заполняем оставшиеся места по исходной оценке без повторов.
+    const selected = new Set(out.slice(0, 3))
+    for (const length of [1,2,4,8,16]) {
+      const item = out.find(x => x.plan.bars === length && x.plan.inAtBar === 0)
+      if (item) selected.add(item)
+    }
+    for (const item of out) {
+      if (selected.size === TOP_PLANS) break
+      selected.add(item)
+    }
+    return out.filter(item => selected.has(item)).map(x => x.plan)
+  }
+  return out.slice(0, TOP_PLANS).map(x => x.plan)
 }
 
 /** `reason` пуст — план ранжирован по выбранному моменту, но не попал ни в один из них. */
