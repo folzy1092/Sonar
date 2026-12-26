@@ -152,6 +152,13 @@ export interface ListTrack extends Track {
 
 /** Участник совместного плейлиста (docs/API.md §4 «Совместные плейлисты»). */
 export interface ImportPreview { stamp: string; playlist: string | null; added: number[] }
+export interface PlaylistVersion { id: string; kind: 'manual' | 'undo' | 'local' | 'conflict'; at: number; name: string; count: number }
+export interface PlaylistReview {
+  stamp: string
+  name: string
+  target: string
+  rows: { id: string; track: string; title: string; before: number | null; after: number | null; previous: string | null }[]
+}
 export interface ImportBatch { id: string; at: number; count: number }
 
 export interface PlaylistMember {
@@ -652,6 +659,15 @@ export const api = {
   /** Сохранить найденное смешанным плейлистом; тот же `source` второй раз дописывает прежний. */
   importPreview: (source: string, tracks: Track[], scopeToken: string) =>
     call<ImportPreview>('import_preview', { source, tracks, scopeToken }),
+  playlistVersions: (id: string, capture: boolean, scopeToken: string) =>
+    call<PlaylistVersion[]>('playlist_versions', { id, capture, scopeToken }),
+  reviewVersion: (id: string, key: string, scopeToken: string) =>
+    call<PlaylistReview>('review_version', { id, key, scopeToken }),
+  restoreVersion: async (id: string, key: string, stamp: string, scopeToken: string) => {
+    const epoch = importScopeEpoch()
+    await call<void>('restore_version', { id, key, stamp, scopeToken })
+    if (epoch === importScopeEpoch()) playlistEdited(id)
+  },
   importBatches: (id: string, scopeToken: string) =>
     call<ImportBatch[]>('import_batches', { id, scopeToken }),
   importUndo: async (id: string, batch: string, scopeToken: string) => {

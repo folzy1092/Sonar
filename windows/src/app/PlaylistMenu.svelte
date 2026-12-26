@@ -7,6 +7,7 @@
   // «Экспорт ›» у всех трёх — подменю M3U8 / CSV / JSON (ExportItems, export.ts), файл — в окне «Сохранить как».
   // «Собрать сет» у всех трёх — шторка сет-билдера (player/blend/set-builder.svelte.ts, docs/PACK_2.md §1). «Свести в
   // сет» отсюда убран (владелец 2026-12-07: два почти одинаковых пункта) — быстрый сет остался в «Сведении» плеера.
+  import PlaylistVersions from '../pages/PlaylistVersions.svelte'
   import ImportHistory from '../pages/ImportHistory.svelte'
   import PlaylistCompare from '../pages/PlaylistCompare.svelte'
   import { settings } from '../lib/settings.svelte'
@@ -44,6 +45,7 @@
   import { importStamp, saveToMine } from '../lib/save-mine.svelte'
 
   let comparing = $state('')
+  let versions = $state('')
   let history = $state('')
   const W = 260
   let el: HTMLElement | undefined = $state()
@@ -282,6 +284,7 @@
   const webUrl = $derived(p ? playlistWebUrl(p.ref) : null)
 </script>
 
+{#if versions}<PlaylistVersions id={versions} onclose={() => versions = ''} />{/if}
 {#if history}<ImportHistory id={history} onclose={() => history = ''} />{/if}
 
 <svelte:window onpointerdown={onPointerDown} onkeydown={onKey} onblur={() => playlistMenu.close()} />
@@ -421,6 +424,9 @@
         {@render item('copy', t('Копировать название'), copyOwnTitle)}
         {@render item('share', t('Поделиться'), () => withOwn((list, pl) => shareList(listShareBody('playlist', pl.name, list, { playlistId: pl.id }))))}
         {@render item('copy', t('Сравнить плейлисты'), () => playlistMenu.runAndClose(() => comparing = own.id))}
+        {#if !own.owner && !own.collaborators.length}
+          {@render item('history', t('Версии плейлиста'), () => playlistMenu.runAndClose(() => versions = own.id))}
+        {/if}
         {#if own.source_ref && !own.owner && !own.collaborators.length}
           {@render item('history', t('История импорта'), () => playlistMenu.runAndClose(() => history = own.id))}
         {/if}

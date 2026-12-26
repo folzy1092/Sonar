@@ -419,7 +419,7 @@ impl Store {
     Ok(now < self.state_i64("mass_delete_allowed_until")?)
   }
 
-  fn pushed_rev(&self) -> Result<i64> {
+  pub(crate) fn pushed_rev(&self) -> Result<i64> {
     self.state_i64("pushed_rev")
   }
 
@@ -676,7 +676,23 @@ impl Store {
   /// строка не пускала бы ревизию вперёд и все следующие плейлисты не применялись бы никогда. Сбой самой базы
   /// (занята, диск, повреждена) — по-прежнему ошибка всего пакета: ревизия не двигается, пакет придёт снова.
   pub fn apply_changes(&mut self, changes: &[Change]) -> Result<usize> {
-    self.apply_changes_with(changes, Self::apply_one)
+    // Снимки и курсор фиксируются вместе. Пропущенные строки по-прежнему изолированы ниже.
+    // Push обычно завершён до начала pull. Сравниваем с последней полностью
+    // дочитанной серией, иначе мгновенно теряется факт локальной правки.
+    let pushed = self.state_i64("versions_seen_rev")?.min(self.pushed_rev()?);
+    self.db.execute_batch("SAVEPOINT pull_versions")?;
+    let result = self.snapshot_conflicts(changes, pushed)
+      .and_then(|_| self.apply_changes_with(changes, Self::apply_one));
+    if result.is_err() { self.db.execute_batch("ROLLBACK TO pull_versions")?; }
+    self.db.execute_batch("RELEASE pull_versions")?;
+    result
+  }
+
+  pub(crate) fn version_pull_complete(&self, sent: i64) -> Result<()> {
+    if sent > self.state_i64("versions_seen_rev")? {
+      self.set_state("versions_seen_rev", &sent.to_string())?;
+    }
+    Ok(())
   }
 
   fn apply_changes_with(&mut self, changes: &[Change], mut apply: impl FnMut(&mut Self, &Change) -> Result<bool>) -> Result<usize> {

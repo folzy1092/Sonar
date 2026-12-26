@@ -29,6 +29,7 @@ mod smart_rules;
 mod snapshot;
 mod stats;
 mod sync;
+pub(crate) mod versions;
 mod system;
 mod taste;
 mod track_sound;
@@ -253,6 +254,12 @@ CREATE INDEX local_fingerprint ON local_files(fingerprint);
 CREATE TABLE local_relinks (
   old_ref TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, selected TEXT
 );
+"#, r#"
+CREATE TABLE playlist_versions (
+  id TEXT PRIMARY KEY, playlist_id TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL, created_at INTEGER NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, body TEXT NOT NULL
+);
+CREATE INDEX playlist_version_history ON playlist_versions(playlist_id, created_at DESC);
 "#];
 
 pub fn now_ms() -> i64 {

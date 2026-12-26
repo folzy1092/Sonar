@@ -235,7 +235,10 @@ async fn send_plays(db: &Mutex<Store>, t: &impl Transport, report: &mut SyncRepo
 }
 
 async fn pull_changes(db: &Mutex<Store>, t: &impl Transport, report: &mut SyncReport) -> Result<()> {
-  let since = t.with_current(|| db.lock().unwrap().pulled_rev())?;
+  let (since, sent) = t.with_current(|| {
+    let store = db.lock().unwrap();
+    Ok((store.pulled_rev()?, store.pushed_rev()?))
+  })?;
   let reply = t.pull(since).await?;
   report.more = reply.more;
   t.with_current(|| {
@@ -258,6 +261,7 @@ async fn pull_changes(db: &Mutex<Store>, t: &impl Transport, report: &mut SyncRe
     if reply.rev > store.pulled_rev()? {
       store.set_pulled_rev(reply.rev)?;
     }
+    if !reply.more && since == current { store.version_pull_complete(sent)?; }
     Ok(())
   })?;
   Ok(())
