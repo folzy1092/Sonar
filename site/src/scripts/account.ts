@@ -511,6 +511,11 @@ function initProfile(root: HTMLElement, s: AccountStrings, onSessionLost: () => 
   const revokeBtn = q<HTMLButtonElement>('[data-key-revoke]')
   const createBtn = q<HTMLButtonElement>('[data-key-create]')
 
+  const keyButtons = [toggleBtn, copyBtn, replaceBtn, revokeBtn, createBtn, keyConfirmYes]
+  function disableKeyButtons(disabled: boolean): void {
+    for (const button of keyButtons) if (button) button.disabled = disabled
+  }
+
   let key: ApiKey | null = null
   let revealed = false
   let pending: KeyAction | null = null
@@ -607,11 +612,12 @@ function initProfile(root: HTMLElement, s: AccountStrings, onSessionLost: () => 
 
   /** Запрос к ключу: на время запроса кнопки заперты; 401 — вход, другая ошибка — строка под блоком. */
   async function changeKey(request: () => Promise<ApiResult>, apply: (res: ApiResult) => boolean): Promise<void> {
-    const buttons = [toggleBtn, copyBtn, replaceBtn, revokeBtn, createBtn, keyConfirmYes]
-    buttons.forEach((b) => b && (b.disabled = true))
+    const me = run
+    disableKeyButtons(true)
     setError(keyError, '')
     try {
       const res = await request()
+      if (me !== run) return
       if (apiErrorKind(res.status, res.data) === 'unauthorized' && !res.ok) return onSessionLost()
       if (res.ok && apply(res)) {
         pending = null
@@ -620,10 +626,11 @@ function initProfile(root: HTMLElement, s: AccountStrings, onSessionLost: () => 
       }
       setError(keyError, s.keyFailed)
     } catch (err) {
+      if (me !== run) return
       console.warn('account: ключ API не изменён', err)
       setError(keyError, s.keyFailed)
     } finally {
-      buttons.forEach((b) => b && (b.disabled = false))
+      if (me === run) disableKeyButtons(false)
     }
   }
 
@@ -643,13 +650,16 @@ function initProfile(root: HTMLElement, s: AccountStrings, onSessionLost: () => 
   })
   copyBtn?.addEventListener('click', async () => {
     if (!key) return
+    const me = run
     try {
       await navigator.clipboard.writeText(key.key)
     } catch (err) {
+      if (me !== run) return
       console.warn('account: буфер обмена недоступен', err)
       setError(keyError, s.copyFailed)
       return
     }
+    if (me !== run) return
     setError(keyError, '')
     copyBtn.textContent = s.copied
     window.clearTimeout(copiedTimer)
@@ -713,6 +723,11 @@ function initProfile(root: HTMLElement, s: AccountStrings, onSessionLost: () => 
     key = null
     revealed = false
     pending = null
+    window.clearTimeout(copiedTimer)
+    if (copyBtn) copyBtn.textContent = s.copy
+    if (keyValue) keyValue.textContent = ''
+    disableKeyButtons(false)
+    renderKey()
     showState('loading')
   }
 

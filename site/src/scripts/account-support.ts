@@ -501,6 +501,7 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
     const problem = formProblem({ text, files: composeFiles?.count() ?? 0, filesFailed: composeFiles?.failed() ?? 0, logCode })
     if (problem) return showProblem(problem, { text: textError, code: codeError, form: formError })
 
+    const me = run
     sending = true
     syncCompose()
     try {
@@ -515,6 +516,7 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
           fileIds: composeFiles?.ids() ?? [],
         }),
       })
+      if (me !== run) return
       const id = res.ok ? readCreatedId(res.data) : null
       if (res.ok && id) {
         form.reset()
@@ -528,11 +530,14 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
       if (errKind === 'log_code_unknown') setText(codeError, s.errors.log_code_unknown)
       else setText(formError, s.errors[errKind === 'blocked' || errKind === 'too_many' ? errKind : 'generic'])
     } catch (err) {
+      if (me !== run) return
       console.warn('account: обращение не отправилось', err)
       setText(formError, s.errors.network)
     } finally {
-      sending = false
-      syncCompose()
+      if (me === run) {
+        sending = false
+        syncCompose()
+      }
     }
   }
 
