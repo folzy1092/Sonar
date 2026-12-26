@@ -58,6 +58,27 @@ final class SmartRulesTests: XCTestCase {
         XCTAssertEqual(refs(SmartRules(source: .liked, conditions: [.duration(op: .lte, value: 100)]), list), ["sc:1"])
     }
 
+    func testNestedLogicRoundTripAndReasons() throws {
+        let raw = #"{"v":2,"source":{"kind":"liked"},"match":"all","logic":[1,2,-1],"conditions":[{"field":"service","op":"is","value":"sc"},{"field":"service","op":"is","value":"ym"},{"field":"plays","op":"gte","value":1}]}"#
+        var r = try JSONDecoder().decode(SmartRules.self, from: Data(raw.utf8))
+        XCTAssertNil(SmartEngine.problem(r))
+        XCTAssertEqual(try JSONDecoder().decode(SmartRules.self, from: JSONEncoder().encode(r.normalized)), r)
+        let list = cands(["sc:1","sc:2","ym:3","sp:4"].map { makeTrack($0, "A") })
+        let h = history([("sc:2",now)])
+        XCTAssertEqual(SmartEngine.evaluate(r, candidates: list, history: h, now: now).map(\.ref), ["sc:1","ym:3"])
+        XCTAssertEqual(SmartEngine.reasons(r,list[2],h,now), [2,3])
+        r.remove(at: 0)
+        XCTAssertEqual(r.logic,[1,-1])
+        r.setCode(1, at: 1)
+        XCTAssertEqual(r.v,1)
+        XCTAssertNil(r.logic)
+        for codes in [[2,1],[1,3],[1,0],[1],[Int.min,1]] {
+            r.v = 2
+            r.logic = codes
+            XCTAssertNotNil(SmartEngine.problem(r))
+        }
+    }
+
     func testMatchAllOrAnyAndEmptyConditions() {
         let list = cands([makeTrack("sc:1", "A"), makeTrack("ym:2", "B"), makeTrack("ym:3", "A")])
         let conditions: [SmartCondition] = [.service(op: .is, value: "ym"), .artist(op: .is, value: "A")]

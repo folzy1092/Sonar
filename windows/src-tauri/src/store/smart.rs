@@ -41,6 +41,7 @@ pub struct SmartPreview {
   pub duration_ms: i64,
   pub covers: Vec<String>,
   pub tracks: Vec<ListTrack>,
+  pub reasons: Vec<Vec<usize>>,
   pub error: Option<SmartError>,
 }
 
@@ -104,7 +105,7 @@ impl Store {
   }
 
   /// Посчитать правила: треки или причина, почему не вышло.
-  fn smart_run(&self, rules_json: &str, history: &History) -> Result<std::result::Result<Vec<ListTrack>, SmartError>> {
+  fn smart_run(&self, rules_json: &str, history: &History, preview: Option<&mut Vec<Vec<usize>>>) -> Result<std::result::Result<Vec<ListTrack>, SmartError>> {
     let Ok(rules) = serde_json::from_str::<Rules>(rules_json) else { return Ok(Err(SmartError::Invalid)) };
     if rules.validate().is_err() {
       return Ok(Err(SmartError::Invalid));
@@ -112,8 +113,13 @@ impl Store {
     let Some(candidates) = self.smart_candidates(&rules.source, history)? else {
       return Ok(Err(SmartError::SourceMissing));
     };
+    let now = now_ms();
+    let matched = evaluate(&rules, candidates, history, now);
+    if let Some(output) = preview {
+      output.extend(matched.iter().take(PREVIEW_TRACKS).map(|c| super::smart_rules::reasons(&rules, c, history, now)));
+    }
     Ok(Ok(
-      evaluate(&rules, candidates, history, now_ms())
+      matched
         .into_iter()
         .map(|c| ListTrack { item_id: c.track.ref_.clone(), added_at: c.added_at, added_by: None, track: c.track })
         .collect(),
@@ -133,7 +139,7 @@ impl Store {
 
   fn smart_view(&self, row: Row, history: &History, with_tracks: bool) -> Result<SmartPlaylist> {
     let rules = serde_json::from_str(&row.rules_json).unwrap_or(serde_json::Value::Null);
-    let (tracks, error) = match self.smart_run(&row.rules_json, history)? {
+    let (tracks, error) = match self.smart_run(&row.rules_json, history, None)? {
       Ok(t) => (t, None),
       Err(e) => (Vec::new(), Some(e)),
     };
@@ -167,7 +173,8 @@ impl Store {
   /// Предпросмотр правил из конструктора, без сохранения.
   pub fn smart_preview(&self, rules: &Rules) -> Result<SmartPreview> {
     let history = self.smart_history()?;
-    let (tracks, error) = match self.smart_run(&serde_json::to_string(rules)?, &history)? {
+    let mut reasons = Vec::new();
+    let (tracks, error) = match self.smart_run(&serde_json::to_string(rules)?, &history, Some(&mut reasons))? {
       Ok(t) => (t, None),
       Err(e) => (Vec::new(), Some(e)),
     };
@@ -176,6 +183,7 @@ impl Store {
       duration_ms: total_ms(&tracks),
       covers: covers(&tracks),
       tracks: tracks.into_iter().take(PREVIEW_TRACKS).collect(),
+      reasons,
       error,
     })
   }
@@ -358,5 +366,9 @@ mod tests {
     assert_eq!(p.track_count, 2);
     assert_eq!(p.duration_ms, 240_000);
     assert!(p.tracks.len() <= PREVIEW_TRACKS);
+    assert_eq!(p.reasons.len(), p.tracks.len());
+    let r = rules(r#"{"v":2,"source":{"kind":"played"},"logic":[-1],"conditions":[{"field":"plays","op":"lte","value":0}]}"#);
+    let p = s.smart_preview(&r).unwrap();
+    assert_eq!(p.reasons, vec![vec![1],vec![1]]);
   }
 }

@@ -1,4 +1,4 @@
-"""N03. Редактор правил в приложении. Вычисление истории проверяют тесты Rust."""
+"""N02, N03. Редактор правил в приложении. Вычисление истории проверяют тесты Rust."""
 import os
 import sys
 from pathlib import Path
@@ -23,6 +23,8 @@ with sync_playwright() as pw:
       window.historyTest={smartLists}
       api.smartPreview=async rules=>{
         historyTest.last=rules
+        if (rules.v===2) return {track_count:2,duration_ms:200000,covers:[],
+          tracks:fixture.player.tracks.slice(0,2),reasons:[[1,3],[2,3]],error:null}
         return {track_count:0,duration_ms:0,covers:[],tracks:[],error:null}
       }
       api.createSmartPlaylist=async(name,rules)=>{
@@ -48,6 +50,23 @@ with sync_playwright() as pw:
     run('historyTest.smartLists.editExisting(historyTest.entry)')
     page.get_by_text('Хотя бы одно прослушивание',exact=False).wait_for()
     assert run('historyTest.smartLists.draft.rules.conditions')==[{'field':'no_skips'}]
+    run("""() => {
+      historyTest.smartLists.edit({id:null,name:'Проверка групп',rules:{...listFixture.blankRules(),match:'all',
+        conditions:[{field:'service',op:'is',value:'sc'},{field:'service',op:'is',value:'ym'},{field:'plays',op:'gte',value:1}]}})
+    }""")
+    page.get_by_role('button',name='Связь с предыдущим условием').first.click()
+    page.get_by_text('ИЛИ в группе',exact=True).last.click()
+    page.get_by_role('button',name='НЕ',exact=True).last.click()
+    page.wait_for_function("historyTest.last.logic?.join(',')==='1,2,-1'")
+    page.get_by_text('Совпали условия 1, 3').scroll_into_view_if_needed()
+    page.get_by_text('Совпали условия 2, 3').scroll_into_view_if_needed()
+    page.screenshot(path=out/'examples.png')
+    page.get_by_text('Условие 1',exact=True).scroll_into_view_if_needed()
+    page.screenshot(path=out/'groups.png')
+    page.get_by_role('button',name='Создать',exact=True).click()
+    page.wait_for_function('historyTest.entry.rules.v===2')
+    run('historyTest.smartLists.editExisting(historyTest.entry)')
+    assert run('historyTest.smartLists.draft.rules.logic')==[1,2,-1]
     assert not errors, errors
     browser.close()
-    print('N03 OK')
+    print('N02 N03 OK')

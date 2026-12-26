@@ -52,15 +52,14 @@ struct SmartEditorSheet: View {
                     section(t("Откуда брать треки")) { sourcePicker }
                     section(t("Условия")) { conditions }
                     section(t("Порядок и лимит")) { order }
+                    preview
                 }
                 .padding(.horizontal, Theme.gutter)
                 .padding(.vertical, 18)
             }
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.immediately)
-            preview
-                .padding(.horizontal, Theme.gutter)
-                .padding(.bottom, 14)
+
         }
         .animation(Motion.spring, value: rules)
         .onAppear { history = SmartRunner.history() }
@@ -185,15 +184,40 @@ struct SmartEditorSheet: View {
                 .foregroundStyle(Theme.textSecondary)
         }
         ForEach(rules.conditions.indices, id: \.self) { index in
-            SmartConditionRow(condition: conditionBinding(index)) {
-                rules.conditions.remove(at: index)
+            let op = rules.codes[index]
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    Text(t("Условие {n}", ["n": String(index + 1)])).sonarFont(.small)
+                    if index > 0 {
+                        let root = rules.match == .all ? t("И") : t("ИЛИ")
+                        let group = rules.match == .all ? t("ИЛИ в группе") : t("И в группе")
+                        Menu {
+                            Button(root) { rules.setCode(op.signum(), at: index) }
+                            Button(group) { rules.setCode(op.signum() * 2, at: index) }
+                        } label: {
+                            SmartChip(text: abs(op) == 2 ? group : root)
+                        }
+                        .accessibilityHint(t("Связь с предыдущим условием"))
+                    }
+                    Button { rules.setCode(-op, at: index) } label: {
+                        HStack(spacing: 3) {
+                            if op < 0 { SonarIcon(.check, size: 14) }
+                            Text(t("НЕ")).sonarFont(.small, weight: .semibold)
+                        }
+                        .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .foregroundStyle(op < 0 ? Theme.accent : Theme.textSecondary)
+                    .accessibilityAddTraits(op < 0 ? .isSelected : [])
+                }
+                SmartConditionRow(condition: conditionBinding(index)) { rules.remove(at: index) }
             }
+            .padding(.leading, abs(op) == 2 ? 12 : 0)
             .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
         }
         if rules.conditions.count < SmartRules.maxConditions {
             Menu {
                 ForEach(SmartField.allCases, id: \.self) { field in
-                    Button(fieldTitle(field)) { rules.conditions.append(field.makeDefault()) }
+                    Button(fieldTitle(field)) { rules.append(field.makeDefault()) }
                 }
             } label: {
                 HStack(spacing: 8) {
@@ -281,40 +305,45 @@ struct SmartEditorSheet: View {
 
     // MARK: - Сейчас подходит
 
-    private var outcome: SmartOutcome {
-        let normalized = rules.normalized
-        guard SmartEngine.problem(normalized) == nil else { return .invalid }
-        guard let list = SmartSources.candidates(normalized.source, liked: library.liked, likedAt: library.likedAt,
-                                                 playlists: playlists.playlists, played: PlayLog.shared.tracks,
-                                                 history: history, moods: library.moods) else { return .sourceMissing }
-        return .tracks(SmartEngine.evaluate(normalized, candidates: list, history: history,
-                                            now: Int(Date().timeIntervalSince1970 * 1000)))
-    }
-
-    private var previewText: String {
-        if let problem { return t(problem) }
-        switch outcome {
-        case .invalid: return t("Правила не читаются")
-        case .sourceMissing: return t("Исходного плейлиста больше нет")
-        case let .tracks(list) where list.isEmpty: return t("Пока ни один трек не подходит")
-        case let .tracks(list):
-            let ms = list.reduce(0) { $0 + $1.durationMs }
-            return t("Подходит: {tracks}, {time}", ["tracks": tracksCount(list.count), "time": PlaylistDuration.text(ms: ms)])
-        }
-    }
-
     private var preview: some View {
-        HStack(spacing: 10) {
-            SonarIcon(.sliders, filled: true, size: 18).foregroundStyle(problem == nil ? Theme.accent : Theme.danger)
-            Text(previewText)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(problem == nil ? Theme.text : Theme.danger)
-                .contentTransition(.numericText())
-            Spacer(minLength: 0)
+        let normalized = rules.normalized
+        let info = previewInfo(normalized)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                SonarIcon(.sliders, filled: true, size: 18).foregroundStyle(problem == nil ? Theme.accent : Theme.danger)
+                Text(info.text).sonarFont(.small, weight: .medium)
+                    .foregroundStyle(problem == nil ? Theme.text : Theme.danger)
+                    .contentTransition(.numericText())
+                Spacer(minLength: 0)
+            }
+            ForEach(info.rows.indices, id: \.self) { i in
+                Text(verbatim: info.rows[i]).sonarFont(.meta).foregroundStyle(Theme.textSecondary)
+            }
         }
         .padding(16)
         .background(Theme.raised.opacity(0.7), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .animation(Motion.spring, value: previewText)
+        .animation(Motion.spring, value: info.text)
+    }
+
+    private func previewInfo(_ normalized: SmartRules) -> (text: String, rows: [String]) {
+        if let problem { return (t(problem), []) }
+        guard let list = SmartSources.candidates(normalized.source, liked: library.liked, likedAt: library.likedAt,
+                                                 playlists: playlists.playlists, played: PlayLog.shared.tracks,
+                                                 history: history, moods: library.moods) else {
+            return (t("Исходного плейлиста больше нет"), [])
+        }
+        let now = Int(Date().timeIntervalSince1970 * 1000)
+        let matches = SmartEngine.evaluate(normalized, candidates: list, history: history, now: now)
+        guard !matches.isEmpty else { return (t("Пока ни один трек не подходит"), []) }
+        let ms = matches.reduce(0) { $0 + $1.durationMs }
+        let text = t("Подходит: {tracks}, {time}", ["tracks": tracksCount(matches.count), "time": PlaylistDuration.text(ms: ms)])
+        guard !normalized.conditions.isEmpty else { return (text, []) }
+        let examples = matches.prefix(3).compactMap { track -> String? in
+            guard let item = list.first(where: { $0.track.ref == track.ref }) else { return nil }
+            let numbers = SmartEngine.reasons(normalized, item, history, now).map(String.init).joined(separator: ", ")
+            return track.title + " · " + t("Совпали условия {numbers}", ["numbers": numbers])
+        }
+        return (text, examples)
     }
 
     private func save() {

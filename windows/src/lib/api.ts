@@ -225,6 +225,7 @@ export interface SmartPlaylist {
 
 /** Предпросмотр правил в конструкторе: счётчик и первые треки. */
 export interface SmartPreview {
+  reasons?: number[][]
   track_count: number
   duration_ms: number
   covers: string[]

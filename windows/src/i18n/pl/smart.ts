@@ -1,5 +1,13 @@
 // Польский словарь (smart): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'И': 'I',
+  'ИЛИ': 'LUB',
+  'НЕ': 'NIE',
+  'И в группе': 'I w grupie',
+  'ИЛИ в группе': 'LUB w grupie',
+  'Условие {n}': 'Warunek {n}',
+  'Связь с предыдущим условием': 'Połącz z poprzednim warunkiem',
+  'Совпали условия {numbers}': 'Spełnione warunki {numbers}',
   'Добавил, но не слушал': 'Dodane, ale nieodtworzone',
   'Только без пропусков': 'Tylko bez pominięć',
   'Хотя бы одно прослушивание и ни одного пропуска в истории этого устройства': 'Co najmniej jedno odtworzenie i żadnego pominięcia w historii tego urządzenia',

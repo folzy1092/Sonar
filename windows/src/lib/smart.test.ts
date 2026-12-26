@@ -5,6 +5,7 @@ import {
   TEMPLATES,
   blankRules,
   cloneRules,
+  setLogic, removeCode,
   defaultCondition,
   isSmartId,
   normalizeRules,
@@ -101,4 +102,14 @@ describe('умные плейлисты: проверка и разбор', () =
     expect(isSmartId('pl_01ABC')).toBe(false)
     expect(isSmartId(null)).toBe(false)
   })
+})
+
+it('группы И/ИЛИ/НЕ проходят JSON, удаление начала сохраняет границу и знак', () => {
+  const r = {...blankRules(), conditions: Array.from({length:4},()=>defaultCondition('no_skips')), ...setLogic([1,1,-2,2])}
+  expect(rulesProblem(r, SERVICES)).toBeNull()
+  expect(parseRules(JSON.parse(JSON.stringify(normalizeRules(r))))?.logic).toEqual([1,1,-2,2])
+  expect(removeCode(r,1)).toEqual({v:2,logic:[1,-1,2]})
+  expect(setLogic([1,1]).v).toBe(1)
+  for (const logic of [[2,1,1,1],[1,2,3,4],[1,2],[],[1,2,0,-1]]) expect(parseRules({...r,logic})).toBeNull()
+  expect(parseRules({...r,v:1})).toBeNull()
 })

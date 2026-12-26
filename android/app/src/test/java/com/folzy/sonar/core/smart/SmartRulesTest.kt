@@ -96,6 +96,22 @@ class SmartRulesTest {
     }
 
     @Test
+    fun nestedLogicRoundTripAndReasons() {
+        val r = rules(SmartCondition.Service(SmartIs.Is, "sc"), SmartCondition.Service(SmartIs.Is, "ym"),
+            SmartCondition.Plays(null, SmartCmp.Gte, 1)).setCode(1, 2).setCode(2, -1)
+        assertEquals(2, r.v)
+        assertEquals(r, SmartRulesJson.decode(SmartRulesJson.encode(r.normalized)))
+        val list = cands(listOf("sc:1", "sc:2", "ym:3", "sp:4").map { track(it, "A") })
+        val h = history("sc:2" to now)
+        assertEquals(listOf("sc:1", "ym:3"), refs(r, list, h))
+        assertEquals(listOf(2, 3), SmartEngine.reasons(r, list[2], h, now))
+        assertEquals(listOf(1, -1), r.removeAt(0).logic)
+        assertEquals(1, r.removeAt(0).setCode(1,1).v)
+        for (values in listOf(listOf(2,1,1), listOf(1,2,3), listOf(1,0,1), listOf(1), emptyList()))
+            assertTrue(SmartEngine.problem(r.copy(logic = values)) != null)
+    }
+
+    @Test
     fun matchAllOrAnyAndEmptyConditions() {
         val list = cands(listOf(track("sc:1", "A"), track("ym:2", "B"), track("ym:3", "A")))
         val conditions = arrayOf(SmartCondition.Service(SmartIs.Is, "ym"), SmartCondition.Artist(SmartIs.Is, "A"))

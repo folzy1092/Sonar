@@ -14,7 +14,7 @@
   import { library } from '../../lib/library.svelte'
   import { pop, rise } from '../../lib/motion'
   import { IMPLEMENTED } from '../../lib/services'
-  import { MAX_CONDITIONS, TEMPLATES, defaultCondition, normalizeRules, rulesProblem, type SmartCondition, type SmartField, type SortBy } from '../../lib/smart'
+  import { MAX_CONDITIONS, TEMPLATES, conditionCodes, setLogic, removeCode, defaultCondition, normalizeRules, rulesProblem, type SmartCondition, type SmartField, type SortBy } from '../../lib/smart'
   import { smartLists, type SmartDraft } from '../../lib/smart-lists.svelte'
   import { router } from '../router.svelte'
   import { offline } from '../../lib/offline.svelte'
@@ -63,6 +63,7 @@
   $effect(() => {
     const d = smartLists.draft
     const seq = ++previewSeq
+    preview = null
     previewFailed = false
     if (!d) {
       preview = null
@@ -100,14 +101,21 @@
   function removeCondition(i: number) {
     if (!draft) return
     condKeys = condKeys.filter((_, j) => j !== i)
-    patch({ conditions: draft.rules.conditions.filter((_, j) => j !== i) })
+    patch({ ...removeCode(draft.rules, i), conditions: draft.rules.conditions.filter((_, j) => j !== i) })
+  }
+
+  function editCode(i: number, value: number) {
+    if (!draft) return
+    const ops = conditionCodes(draft.rules)
+    ops[i] = value
+    patch(setLogic(ops))
   }
 
   function addCondition(field: SmartField) {
     adding = false
     if (!draft || draft.rules.conditions.length >= MAX_CONDITIONS) return
     condKeys = [...condKeys, ++keySeq]
-    patch({ conditions: [...draft.rules.conditions, defaultCondition(field, serviceIds[0])] })
+    patch({ ...setLogic([...conditionCodes(draft.rules), 1]), conditions: [...draft.rules.conditions, defaultCondition(field, serviceIds[0])] })
   }
 
   function useTemplate(id: string) {
@@ -208,7 +216,23 @@
         </span>
         <div class="conds">
           {#each draft.rules.conditions as c, i (condKeys[i] ?? i)}
-            <div animate:flip={{ duration: 200 }} in:rise={{ y: 6 }}>
+            {@const op = draft.rules.logic?.[i] ?? 1}
+            {@const inside = Math.abs(op) === 2}
+            {@const all = draft.rules.match === 'all'}
+            <div class="condition" class:inside animate:flip={{ duration: 200 }} in:rise={{ y: 6 }}>
+              <div class="operators">
+                <span>{t('Условие {n}', { n: i + 1 })}</span>
+                {#if i > 0}
+                  <Pick label={t('Связь с предыдущим условием')}
+                    value={inside ? 'group' : 'root'}
+                    options={[
+                      { id: 'root', label: all ? t('И') : t('ИЛИ') },
+                      { id: 'group', label: all ? t('ИЛИ в группе') : t('И в группе') },
+                    ]}
+                    onchange={(v) => editCode(i, Math.sign(op) * (v === 'group' ? 2 : 1))} />
+                {/if}
+                <button type="button" class="chip" aria-pressed={op < 0} onclick={() => editCode(i, -op)}>{t('НЕ')}</button>
+              </div>
               <ConditionRow cond={c} onchange={(next) => setCondition(i, next)} onremove={() => removeCondition(i)} />
             </div>
           {:else}
@@ -286,6 +310,15 @@
         {/if}
       </div>
 
+      {#if preview?.reasons?.length && draft.rules.conditions.length && !problem}
+        <div class="examples">
+          {#each preview.tracks as item, i}
+            <div><strong>{item.title}</strong> · {item.artist}
+              <div class="hint">{t('Совпали условия {numbers}', {numbers: preview.reasons[i]?.join(', ') ?? ''})}</div>
+            </div>
+          {/each}
+        </div>
+      {/if}
       <div class="actions">
         <button type="button" class="btn no" onclick={() => smartLists.close()}>{t('Отмена')}</button>
         <button type="submit" class="btn yes" disabled={saving || !!problem || !draft.name.trim()}>{draft.id ? t('Сохранить') : t('Создать')}</button>
@@ -379,6 +412,20 @@
     align-items: center;
     gap: 8px;
   }
+  .condition, .examples {
+    display: grid;
+    gap: 6px;
+    overflow-wrap: anywhere;
+  }
+  .condition.inside { padding-inline-start: 18px; border-inline-start: 2px solid var(--accent); }
+  .operators {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    color: var(--text-2);
+  }
+  .operators [aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); }
   .conds {
     display: flex;
     flex-direction: column;

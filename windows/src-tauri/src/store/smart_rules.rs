@@ -23,6 +23,10 @@ pub struct Rules {
   pub match_: Match,
   #[serde(default)]
   pub conditions: Vec<Condition>,
+  /// v2. Единица начинает группу, двойка продолжает. Минус отрицает условие.
+  /// Внутри группы связка обратна общей. Глубина всегда ограничена двумя уровнями.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub logic: Option<Vec<i8>>,
   #[serde(default)]
   pub sort: Option<Sort>,
   #[serde(default)]
@@ -176,7 +180,12 @@ impl Rules {
   /// Проверка перед сохранением: понятная причина вместо молча пустого плейлиста. Причина — ключ строки
   /// для `t()` на клиенте, те же, что у `rulesProblem` в lib/smart.ts.
   pub fn validate(&self) -> Result<(), String> {
-    if self.v != RULES_VERSION {
+    let supported = match &self.logic {
+      None => self.v == RULES_VERSION,
+      Some(ops) => self.v == 2 && !ops.is_empty() && ops.len() == self.conditions.len()
+        && matches!(ops[0], 1 | -1) && ops.iter().all(|op| matches!(op, 1 | -1 | 2 | -2)),
+    };
+    if !supported {
       return Err("Правила из новой версии Sonar".into());
     }
     if let Source::Playlist { id } = &self.source {
@@ -255,11 +264,32 @@ fn passes(rules: &Rules, cand: &Candidate, history: &History, now: i64) -> bool 
   if rules.conditions.is_empty() {
     return true;
   }
+  if let Some(ops) = &rules.logic {
+    if ops.len() != rules.conditions.len() { return false }
+    let all = rules.match_ == Match::All;
+    let mut group = !all;
+    for (i, (cond, &op)) in rules.conditions.iter().zip(ops).enumerate() {
+      let result = check(cond, cand, history, now) != (op < 0);
+      if op == 1 || op == -1 {
+        if i != 0 && group != all { return !all }
+        group = result;
+      } else if all { group |= result } else { group &= result }
+    }
+    return group;
+  }
   let mut results = rules.conditions.iter().map(|c| check(c, cand, history, now));
   match rules.match_ {
     Match::All => results.all(|ok| ok),
     Match::Any => results.any(|ok| ok),
   }
+}
+
+/// Номера совпавших условий после НЕ. Время и история те же, что при отборе.
+pub(super) fn reasons(rules: &Rules, cand: &Candidate, history: &History, now: i64) -> Vec<usize> {
+  rules.conditions.iter().enumerate().filter_map(|(i, c)| {
+    let negate = rules.logic.as_ref().is_some_and(|ops| ops[i] < 0);
+    (check(c, cand, history, now) != negate).then_some(i + 1)
+  }).collect()
 }
 
 /// Ключ сортировки: число (счёт, время, длительность) или текст (название, артист).
@@ -339,6 +369,26 @@ mod tests {
 
   fn history(rows: &[(&str, i64)]) -> History {
     History::from_rows(rows.iter().map(|(r, days_ago)| (r.to_string(), NOW - days_ago * DAY)))
+  }
+
+  #[test]
+  fn groups_use_and_or_not_with_the_same_preview_and_reject_bad_depth() {
+    let mut r = rules(r#"{"v":2,"source":{"kind":"liked"},"match":"all","logic":[1,2,-1],"conditions":[{"field":"service","op":"is","value":"sc"},{"field":"service","op":"is","value":"ym"},{"field":"plays","op":"gte","value":1}]}"#);
+    r.validate().unwrap();
+    let h = history(&[("sc:2", 1)]);
+    let list = evaluate(&r, vec![cand("sc:1", 2),cand("sc:2", 1),cand("ym:3", 2),cand("sp:4", 2)], &h, NOW);
+    assert_eq!(refs(&list), vec!["sc:1","ym:3"]);
+    assert_eq!(reasons(&r,&list[1],&h,NOW),vec![2,3]);
+    r.match_ = Match::Any;
+    r.logic = Some(vec![1,-2,1]);
+    assert!(passes(&r,&cand("sc:1",2),&h,NOW));
+    assert!(!passes(&r,&cand("ym:3",2),&h,NOW));
+    for ops in [vec![2,2,1],vec![1,3,1],vec![1,0,1],vec![1],vec![]] {
+      r.logic = Some(ops);
+      assert!(r.validate().is_err());
+    }
+    r.v = 1;
+    assert!(r.validate().is_err());
   }
 
   #[test]

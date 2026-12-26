@@ -32,6 +32,8 @@ export interface SmartRules {
   source: SmartSource
   match: 'all' | 'any'
   conditions: SmartCondition[]
+  /** v2. ±1 начинает группу, ±2 продолжает, минус отрицает условие. */
+  logic?: number[]
   sort?: { by: SortBy; days?: number | null; desc: boolean } | null
   limit?: number | null
 }
@@ -176,15 +178,36 @@ function normalizeCondition(c: SmartCondition): SmartCondition {
 }
 
 /** Правила из конструктора в вид для сохранения: числа в границах, лишние пробелы убраны. */
+export function validLogic(r: Pick<SmartRules, 'v' | 'conditions' | 'logic'>): boolean {
+  if (r.logic === undefined) return r.v === RULES_VERSION
+  return r.v === 2 && Array.isArray(r.logic) && r.logic.length === r.conditions.length &&
+    Math.abs(r.logic[0]) === 1 && r.logic.every(op => [1, 2, -1, -2].includes(op))
+}
+
+export function setLogic(ops: number[]) {
+  return ops.every(op => op === 1) ? { v: RULES_VERSION, logic: undefined } : { v: 2, logic: ops }
+}
+
+export function conditionCodes(r: SmartRules) {
+  return r.logic?.slice() ?? r.conditions.map(() => 1)
+}
+
+export function removeCode(r: SmartRules, index: number) {
+  const ops = conditionCodes(r)
+  const [removed] = ops.splice(index, 1)
+  if (Math.abs(removed) === 1 && Math.abs(ops[index]) === 2) ops[index] /= 2
+  return setLogic(ops)
+}
+
 export function normalizeRules(r: SmartRules): SmartRules {
   const sort = r.sort ? { by: r.sort.by, desc: r.sort.desc, days: r.sort.by === 'plays' ? clampInt(r.sort.days ?? 0, 0, MAX_DAYS, 0) || null : null } : null
   const limit = r.limit == null || r.limit === 0 ? null : clampInt(r.limit, 1, MAX_LIMIT, 50)
-  return { v: RULES_VERSION, source: r.source, match: r.match, conditions: r.conditions.map(normalizeCondition), sort, limit }
+  return { v: r.v, source: r.source, match: r.match, conditions: r.conditions.map(normalizeCondition), sort, limit, ...(r.logic ? {logic: r.logic.slice()} : {}) }
 }
 
 /** Что не так с правилами (русский текст — ключ перевода) или null, если всё хорошо. */
 export function rulesProblem(r: SmartRules, services: readonly string[]): string | null {
-  if (r.v !== RULES_VERSION) return 'Правила из новой версии Sonar'
+  if (!validLogic(r)) return 'Правила из новой версии Sonar'
   if (r.source.kind === 'playlist' && !r.source.id) return 'Выбери плейлист'
   if (r.conditions.length > MAX_CONDITIONS) return 'Слишком много условий'
   for (const c of r.conditions) {
@@ -199,11 +222,12 @@ export function rulesProblem(r: SmartRules, services: readonly string[]): string
 export function parseRules(raw: unknown): SmartRules | null {
   if (!raw || typeof raw !== 'object') return null
   const r = raw as Partial<SmartRules>
-  if (r.v !== RULES_VERSION || !r.source || !Array.isArray(r.conditions ?? [])) return null
+  if (r.v === undefined || !r.source || !Array.isArray(r.conditions ?? [])) return null
+  if (!validLogic({ v: r.v, conditions: r.conditions ?? [], logic: r.logic })) return null
   // Незнакомое условие остаётся в исходном JSON. Не открываем его в конструкторе,
   // который не сможет сохранить правило без потери данных.
   if (r.conditions?.some(c => !c || !defaultCondition(c.field))) return null
-  return { v: r.v, source: r.source, match: r.match === 'any' ? 'any' : 'all', conditions: r.conditions ?? [], sort: r.sort ?? null, limit: r.limit ?? null }
+  return { v: r.v, ...(r.logic ? {logic: r.logic.slice()} : {}), source: r.source, match: r.match === 'any' ? 'any' : 'all', conditions: r.conditions ?? [], sort: r.sort ?? null, limit: r.limit ?? null }
 }
 
 /** Id умного плейлиста — по префиксу (как `pl_` у обычных). */

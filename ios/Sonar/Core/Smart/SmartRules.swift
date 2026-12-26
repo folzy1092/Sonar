@@ -70,6 +70,40 @@ struct SmartRules: Hashable, Sendable {
     var source: SmartSource
     var match: SmartMatch = .all
     var conditions: [SmartCondition] = []
+    var logic: [Int]?
+    var codes: [Int] { logic ?? Array(repeating: 1, count: conditions.count) }
+    var validLogic: Bool {
+        guard let logic else { return v == Self.version }
+        guard v == 2, !logic.isEmpty, logic.count == conditions.count, logic[0] == 1 || logic[0] == -1 else { return false }
+        return logic.allSatisfy { $0 == 1 || $0 == -1 || $0 == 2 || $0 == -2 }
+    }
+
+    mutating func setCodes(_ values: [Int]) {
+        logic = values.allSatisfy { $0 == 1 } ? nil : values
+        v = logic == nil ? Self.version : 2
+    }
+
+    mutating func setCode(_ code: Int, at index: Int) {
+        guard codes.indices.contains(index) else { return }
+        var values = codes
+        values[index] = code
+        setCodes(values)
+    }
+
+    mutating func append(_ condition: SmartCondition) {
+        let values = codes + [1]
+        conditions.append(condition)
+        setCodes(values)
+    }
+
+    mutating func remove(at index: Int) {
+        guard conditions.indices.contains(index), validLogic else { return }
+        var values = codes
+        let old = values.remove(at: index)
+        if abs(old) == 1, index < values.count, abs(values[index]) == 2 { values[index] /= 2 }
+        conditions.remove(at: index)
+        setCodes(values)
+    }
     var sort: SmartSort?
     var limit: Int?
 
@@ -192,7 +226,7 @@ extension SmartSort: Codable {
 }
 
 extension SmartRules: Codable {
-    enum CodingKeys: String, CodingKey { case v, source, match, conditions, sort, limit }
+    enum CodingKeys: String, CodingKey { case v, source, match, conditions, logic, sort, limit }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -200,6 +234,7 @@ extension SmartRules: Codable {
         source = try c.decode(SmartSource.self, forKey: .source)
         match = try c.decodeIfPresent(SmartMatch.self, forKey: .match) ?? .all
         conditions = try c.decodeIfPresent([SmartCondition].self, forKey: .conditions) ?? []
+        logic = try c.decodeIfPresent([Int].self, forKey: .logic)
         sort = try c.decodeIfPresent(SmartSort.self, forKey: .sort)
         limit = try c.decodeIfPresent(Int.self, forKey: .limit)
     }
@@ -210,6 +245,7 @@ extension SmartRules: Codable {
         try c.encode(source, forKey: .source)
         try c.encode(match, forKey: .match)
         try c.encode(conditions, forKey: .conditions)
+        try c.encodeIfPresent(logic, forKey: .logic)
         try c.encode(sort, forKey: .sort)
         try c.encode(limit, forKey: .limit)
     }
@@ -262,7 +298,7 @@ enum SmartEngine {
 
     /// Что не так с правилами — ключ строки для `t()` (те же, что у ПК в lib/smart.ts); nil — всё хорошо.
     static func problem(_ rules: SmartRules) -> String? {
-        if rules.v != SmartRules.version { return "Правила из новой версии Sonar" }
+        if !rules.validLogic { return "Правила из новой версии Sonar" }
         if case let .playlist(id) = rules.source, id.trimmingCharacters(in: .whitespaces).isEmpty { return "Выбери плейлист" }
         if rules.conditions.count > SmartRules.maxConditions { return "Слишком много условий" }
         for condition in rules.conditions {
@@ -333,8 +369,28 @@ enum SmartEngine {
         }
     }
 
+    static func reasons(_ rules: SmartRules, _ cand: SmartCandidate, _ history: SmartHistory, _ now: Int) -> [Int] {
+        guard rules.validLogic else { return [] }
+        return rules.conditions.indices.compactMap { i in
+            check(rules.conditions[i], cand, history, now) != ((rules.logic?[i] ?? 1) < 0) ? i + 1 : nil
+        }
+    }
+
     private static func passes(_ rules: SmartRules, _ cand: SmartCandidate, _ history: SmartHistory, _ now: Int) -> Bool {
         guard !rules.conditions.isEmpty else { return true }
+        if let ops = rules.logic {
+            guard ops.count == rules.conditions.count else { return false }
+            let all = rules.match == .all
+            var group = !all
+            for (i, condition) in rules.conditions.enumerated() {
+                let value = check(condition, cand, history, now) != (ops[i] < 0)
+                if ops[i] == 1 || ops[i] == -1 {
+                    if i > 0, group != all { return !all }
+                    group = value
+                } else { group = all ? (group || value) : (group && value) }
+            }
+            return group
+        }
         switch rules.match {
         case .all: return rules.conditions.allSatisfy { check($0, cand, history, now) }
         case .any: return rules.conditions.contains { check($0, cand, history, now) }
@@ -423,7 +479,7 @@ extension SmartRules {
 
     /// Числа в границах, пробелы по краям убраны, `days` и `limit` 0 — «нет». Новая копия, исходник не меняется.
     var normalized: SmartRules {
-        var out = SmartRules(source: source, match: match)
+        var out = SmartRules(v: v, source: source, match: match, logic: logic)
         out.conditions = conditions.map { condition in
             switch condition {
             case let .plays(days, op, value):
