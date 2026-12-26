@@ -1,5 +1,6 @@
 package com.folzy.sonar.features.player
 
+import com.folzy.sonar.core.stats.CoverAccent
 import com.folzy.sonar.core.stats.Lch
 import com.folzy.sonar.core.stats.Oklch
 import com.folzy.sonar.core.stats.Rgb
@@ -90,9 +91,11 @@ internal object PlayerSurfacePolicy {
 
     /** Same accent extractor/OKLCH gamut handling as existing cover palette. No neutral gray fallback. */
     fun tint(accent: Rgb?, role: PlayerSurfaceRole, light: Boolean): Rgb {
+        // Площадь уже проверена в CoverAccent.forPlayer. Не гасим тёмное поле повторным порогом.
         val lch = accent?.takeIf { it.valid }?.let(Oklch::of)
-        val hue = lch?.takeIf { it.c >= MONO_CHROMA }?.h ?: 255.0
-        val chroma = (lch?.takeIf { it.c >= MONO_CHROMA }?.c ?: 0.070).coerceIn(0.055, 0.12)
+            ?.takeIf { it.c >= MONO_CHROMA || CoverAccent.darkField(it) }
+        val hue = lch?.h ?: 255.0
+        val chroma = (lch?.c ?: 0.070).coerceIn(0.055, 0.12)
         return Oklch.rgb(Lch(if (light) role.lightL else role.darkL, chroma, hue))
     }
 

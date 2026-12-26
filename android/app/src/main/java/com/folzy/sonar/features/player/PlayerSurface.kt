@@ -153,7 +153,7 @@ internal fun ProvidePlayerSurfaces(coverUrl: String?, content: @Composable () ->
                 val small = Bitmap.createScaledBitmap(bitmap, side, side, true)
                 val pixels = IntArray(side * side)
                 small.getPixels(pixels, 0, side, 0, 0, side, side)
-                val accent = CoverAccent.pick(pixels)
+                val accent = CoverAccent.forPlayer(pixels)
                 val image = if (Build.VERSION.SDK_INT >= PlayerSurfaceSpec.GLASS_MIN_SDK) {
                     Bitmap.createBitmap(PlayerSurfacePolicy.blurredArtwork(pixels, accent, light), side, side, Bitmap.Config.ARGB_8888)
                         .asImageBitmap()

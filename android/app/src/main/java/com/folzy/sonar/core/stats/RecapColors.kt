@@ -146,6 +146,9 @@ object CoverAccent {
 
     private fun dist(p: Rgb, c: Rgb): Double = (p.r - c.r).pow(2) + (p.g - c.g).pow(2) + (p.b - c.b).pow(2)
 
+    internal fun darkField(x: Lch): Boolean =
+        x.l >= 0.15 && x.l < 0.45 && x.c > (x.l * 0.08).coerceIn(0.015, 0.03)
+
     // Как в palette.ts, считаем площадь до кластеризации. Логотип на серой обложке
     // занимает не больше 8% видимых пикселей. В тёмном поле учитываем и относительную цветность.
     private fun hasColorField(points: List<Rgb>): Boolean {
@@ -155,8 +158,8 @@ object CoverAccent {
             val x = Oklch.of(p)
             if (x.l < 0.15) continue
             if (x.c >= 0.025 && ++colored > points.size * 0.08) return true
-            val cutoff = if (x.l >= 0.45) 0.04 else (x.l * 0.08).coerceIn(0.015, 0.03)
-            if (x.c > cutoff && ++field * 2 > points.size) return true
+            val aboveCutoff = if (x.l >= 0.45) x.c > 0.04 else darkField(x)
+            if (aboveCutoff && ++field * 2 > points.size) return true
         }
         return false
     }
@@ -211,11 +214,22 @@ object CoverAccent {
     private fun roundHalfAway(v: Double): Double = if (v < 0) -kotlin.math.floor(abs(v) + 0.5) else kotlin.math.floor(v + 0.5)
 
     /** Акцент обложки по пикселям ARGB уменьшенной картинки или null (почти серая / чёрно-белая). */
-    fun pick(pixels: IntArray): Rgb? {
+    fun pick(pixels: IntArray): Rgb? = pick(pixels, allowBase = false)
+
+    /** Как theme.svelte.ts, для фона плеера берём основной цвет, если для акцента обложка темновата. */
+    internal fun forPlayer(pixels: IntArray): Rgb? = pick(pixels, allowBase = true)
+
+    private fun pick(pixels: IntArray, allowBase: Boolean): Rgb? {
         var best: Rgb? = null
         var bestScore = 0.0
+        var base: Rgb? = null
+        var baseShare = 0.0
         for (cluster in kmeans(pixels)) {
             val (s, l) = sl(cluster.color)
+            if (allowBase && l in 0.06..0.94 && s >= 0.12 && cluster.share > baseShare) {
+                base = cluster.color
+                baseShare = cluster.share
+            }
             if (l < L_MIN || l > L_MAX || s < S_MIN) continue
             val score = s * sqrt(cluster.share)
             if (score > bestScore) {
@@ -223,7 +237,7 @@ object CoverAccent {
                 best = cluster.color
             }
         }
-        return best
+        return best ?: base
     }
 }
 

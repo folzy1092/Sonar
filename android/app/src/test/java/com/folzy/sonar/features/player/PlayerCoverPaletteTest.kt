@@ -2,6 +2,7 @@ package com.folzy.sonar.features.player
 
 import androidx.compose.ui.graphics.toArgb
 import com.folzy.sonar.core.stats.CoverAccent
+import com.folzy.sonar.core.stats.Oklch
 import com.folzy.sonar.core.stats.RecapColors
 import com.folzy.sonar.core.stats.Rgb
 import coil3.request.CachePolicy
@@ -46,12 +47,31 @@ class PlayerCoverPaletteTest {
             else -> 0x00ff00ff
         } }
         assertNull(CoverAccent.pick(pixels))
+        assertNull(CoverAccent.forPlayer(pixels))
         assertEquals(logo, CoverAccent.pick(IntArray(1000) { if (it < 80) logo.argb else 0x00ff00ff }))
+    }
+
+    @Test fun confirmedDarkFieldsKeepTheirHueEvenAtLowAbsoluteChroma() {
+        for (field in listOf(Rgb(42, 29, 33), Rgb(15, 26, 34))) {
+            val accent = CoverAccent.forPlayer(IntArray(100) { field.argb })
+            assertEquals(field, accent)
+            val hue = Oklch.of(field).h
+            for (light in listOf(false, true)) for (role in PlayerSurfaceRole.entries) {
+                val actual = PlayerCoverPalette.from(accent, light)[role]
+                val difference = kotlin.math.abs(Oklch.of(actual).h - hue)
+                assertTrue(minOf(difference, 360 - difference) < 6.0, "$field → $actual, $role")
+                assertTrue(PlayerSurfacePolicy.contrast(actual, PlayerSurfacePolicy.secondaryInk(light)) >= 4.5)
+            }
+        }
+        assertNull(CoverAccent.forPlayer(IntArray(100) { if (it < 8) Rgb(42, 29, 33).argb else neutral.argb }))
+        assertNull(CoverAccent.forPlayer(IntArray(100) { Rgb(22, 23, 28).argb }))
+        assertNull(CoverAccent.pick(IntArray(100) { Rgb(15, 26, 34).argb }))
     }
 
     @Test fun emptyInvisibleBlackWhiteOrInvalidSourcesUseTheSameReadableFallback() {
         for (pixel in listOf(0, 0x80ff00ff.toInt(), 0xff000000.toInt(), 0xffffffff.toInt())) {
             assertNull(CoverAccent.pick(IntArray(48 * 48) { pixel }))
+            assertNull(CoverAccent.forPlayer(IntArray(48 * 48) { pixel }))
         }
         assertNull(CoverAccent.pick(IntArray(0)))
         for (invalid in listOf(Rgb(Double.NaN, 0.0, 80.0), Rgb(12, 256, 22), Rgb(-1, 95, 225))) {
@@ -175,7 +195,7 @@ class PlayerCoverPaletteTest {
             assertTrue(empty.contentEquals(hidden))
             for (pixel in listOf(0, 0xff000000.toInt(), 0xffffffff.toInt(), 0xff99ff44.toInt())) {
                 val px = IntArray(n) { pixel }
-                val accent = CoverAccent.pick(px)
+                val accent = CoverAccent.forPlayer(px)
                 val art = Rgb.ofPixel(PlayerSurfacePolicy.blurredArtwork(px, accent, light).first())
                 for (role in PlayerSurfaceRole.entries) {
                     val target = PlayerSurfacePolicy.tint(accent, role, light)
