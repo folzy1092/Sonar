@@ -1,6 +1,17 @@
 import SwiftUI
 import UIKit
 
+extension SearchHistory {
+    static let shared = SearchHistory(defaults: .standard) {
+        let account = AccountStore.shared
+        let owner = RemoteLibraryScope.ownerKey
+        switch account.smartPlaylistScope {
+        case let .account(key): return (owner, .account(key))
+        case .device: return (owner, account.user == nil ? .guest : .unverified)
+        }
+    }
+}
+
 // Android-порт: android/app/src/main/java/com/folzy/sonar/features/search/ (SearchScreen, SearchLogic, SearchController) — менять в обоих местах.
 /// Поиск (`IMG_6767`): поле-капсула, справа круг сервиса (SoundCloud → Яндекс → YouTube Music → Spotify, если
 /// подключён) и круг «ссылка из буфера»;
@@ -59,7 +70,6 @@ private struct SearchSession: View {
     @Environment(Router.self) private var router
     @Environment(OfflineMode.self) private var offline
     @AppStorage("search.source") private var sourceRaw = Service.soundcloud.rawValue
-    @AppStorage("search.history") private var historyRaw = ""
     @State private var query = ""
     /// Сеть разрешена только для явного ввода в текущем сеансе. Поднятие сети не отправляет старый текст.
     @State private var onlineRevision: UInt64?
@@ -75,27 +85,13 @@ private struct SearchSession: View {
     @State private var loading = false
     @State private var task: Task<Void, Never>?
     @FocusState private var focused: Bool
-    /// Кандидаты подсказки (`Autocomplete`): собираются при смене Любимых, истории и недавнего, не на каждую букву.
-    @State private var candidates: [String] = []
-    @State private var candidateRevision = 0
-    @State private var completion: (key: HintKey, value: Autocomplete.Suggestion?)?
 
-    private struct HintKey: Equatable, Sendable {
-        let query: String
-        let revision: Int
-    }
-
-    private var hintKey: HintKey { .init(query: focused ? query : "", revision: candidateRevision) }
-
-    /// Подсказка-дописывание под полем — пока поле в фокусе и есть подходящий кандидат.
+    // Любимые и недавнее воспроизведение пока относятся к устройству. Для подсказок берём
+    // только подтверждённую историю текущего профиля, как на Android.
     private var suggestion: Autocomplete.Suggestion? {
-        completion?.key == hintKey ? completion?.value : nil
-    }
-
-    /// Что меняет список кандидатов: число и порядок Любимых, история поиска, последний сыгранный трек.
-    private var candidatesKey: String {
-        let liked = LibraryStore.shared.liked
-        return "\(liked.count)|\(liked.first?.ref ?? "")|\(historyRaw)|\(PlayHistory.shared.recent.first?.ref ?? "")"
+        guard focused, !offline.isOn, onlineRevision == offline.revision, ownsSearch else { return nil }
+        let names = Autocomplete.candidates(liked: [], history: history, recent: [])
+        return Autocomplete.suggest(names, typed: query)
     }
 
     private var source: Source { Source(rawValue: sourceRaw) ?? .soundcloud }
@@ -106,7 +102,7 @@ private struct SearchSession: View {
     }
 
     private var history: [String] {
-        historyRaw.split(separator: "\n").map(String.init)
+        SearchHistory.shared.items(owner: owner)
     }
 
     var body: some View {
@@ -184,26 +180,10 @@ private struct SearchSession: View {
             search(immediately: true)
         }
         .animation(Motion.spring, value: offline.isOn)
-        .task(id: candidatesKey) {
-            let liked = LibraryStore.shared.liked, previous = history, recent = PlayHistory.shared.recent
-            let names = await OfflineSearch.background {
-                Autocomplete.candidates(liked: liked, history: previous, recent: recent)
-            }
-            guard ownsSearch else { return }
-            candidates = names
-            candidateRevision &+= 1
-        }
-        .task(id: hintKey) {
-            let key = hintKey, names = candidates
-            guard key.query.count >= Autocomplete.minTyped else { return }
-            let answer = await OfflineSearch.background { Autocomplete.suggest(names, typed: key.query) }
-            guard ownsSearch, key == hintKey else { return }
-            completion = (key, answer)
-        }
         .animation(Motion.quick, value: suggestion?.full)
         .animation(Motion.spring, value: loading)
         .animation(Motion.spring, value: kind)
-        .animation(Motion.spring, value: historyRaw)
+        .animation(Motion.spring, value: history)
     }
 
     // MARK: - Поле и чипы
@@ -275,6 +255,7 @@ private struct SearchSession: View {
 
     /// Принять подсказку: в поле — кандидат целиком (при другой раскладке — вместо набранного), искать сразу.
     private func accept(_ suggestion: Autocomplete.Suggestion) {
+        guard suggestion == self.suggestion else { return }
         enter(suggestion.full, immediately: true)
     }
 
@@ -321,7 +302,7 @@ private struct SearchSession: View {
                     .sonarFont(.small)
                     .foregroundStyle(Theme.textSecondary)
                 Spacer()
-                Button("Очистить") { if ownsSearch { historyRaw = "" } }
+                Button("Очистить") { if ownsSearch { SearchHistory.shared.clear(owner: owner) } }
                     .sonarFont(.small)
                     .foregroundStyle(Theme.textSecondary)
             }
@@ -360,16 +341,12 @@ private struct SearchSession: View {
 
     private func remember(_ text: String) {
         guard ownsSearch else { return }
-        let item = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !item.isEmpty, !ServiceLink.looksLikeLink(item) else { return }
-        var list = history.filter { $0 != item }
-        list.insert(item, at: 0)
-        historyRaw = list.prefix(20).joined(separator: "\n")
+        SearchHistory.shared.remember(text, owner: owner)
     }
 
     private func forget(_ item: String) {
         guard ownsSearch else { return }
-        historyRaw = history.filter { $0 != item }.joined(separator: "\n")
+        SearchHistory.shared.forget(item, owner: owner)
     }
 
     // MARK: - Выдача
@@ -410,7 +387,7 @@ private struct SearchSession: View {
     }
 
     private var nothing: some View {
-        Text("Ничего не нашлось")
+        Text(offline.isOn ? t("В офлайне ищем только среди скачанного и локального.") : t("Ничего не нашлось"))
             .sonarFont(.small)
             .foregroundStyle(Theme.textSecondary)
             .frame(maxWidth: .infinity)

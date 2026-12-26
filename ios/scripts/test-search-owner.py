@@ -13,9 +13,30 @@ def method(name):
 assert "SearchSession(owner: owner).id(owner)" in source
 assert "set: { enter($0) }" in source and ".onChange(of: offline.revision)" in source
 gate = next(line for line in source.splitlines() if 'var ownsSearch:' in line)
+
+def declaration(name):
+    start = source.index(name + " {")
+    return source[start:source.index("\n    }",start)+6].replace("private var", "var", 1)
+
+binding = source[source.index("extension SearchHistory {"):source.index("\n}",source.index("extension SearchHistory {"))+2]
+binding = binding.replace("defaults: .standard", "defaults: SearchFixture.defaults")
+assert "LibraryStore.shared.liked" not in source and "PlayHistory.shared.recent" not in source
+storage = (root / 'Sonar/Features/Settings/System/StorageSettingsView.swift').read_text()
+assert "SearchHistory.shared.clear(owner: owner)" in storage and '@AppStorage("search.history")' not in storage
 swift = r'''
 import Foundation
 @MainActor enum RemoteLibraryScope { static var ownerKey = "A|1" }
+@MainActor enum SearchFixture {
+    static let suite="sonar.tests.search.\(UUID())"
+    static let defaults=UserDefaults(suiteName:suite)!
+}
+@MainActor final class AccountStore {
+    static let shared=AccountStore()
+    enum Scope { case device, account(String) }
+    var smartPlaylistScope=Scope.account("A")
+    var user:String?="A"
+}
+''' + binding + r'''
 enum IconName { case soundcloud, yandexMusic, youtubeMusic }
 func song(_ ref:String,_ title:String?=nil) -> Track {
     Track(ref:ref,title:title ?? ref,artist:"Синтетика",artists:[],durationMs:10000,explicit:false,available:true)
@@ -79,6 +100,7 @@ func t(_ s:String)->String{s}
     @State var kind=Kind.all
     let offline=OfflineMode()
     @State var onlineRevision:UInt64?=nil
+    @State var focused=true
     var isLink:Bool {ServiceLink.looksLikeLink(query)}
     @State var query=""
     @State var tracks=[Track]()
@@ -97,11 +119,34 @@ func t(_ s:String)->String{s}
         MusicCore.shared.requests.append("more:"+text)
         return .init(artists:[.init(ref:text,name:text)])
     }
-''' + gate + '\n' + method('play') + '\n' + method('enter') + '\n' + method('search') + r'''
+''' + gate + '\n' + method('play') + '\n' + method('enter') + '\n' + method('search') + '\n' + method('remember') + '\n' + declaration('    private var history: [String]') + '\n' + declaration('    private var suggestion: Autocomplete.Suggestion?') + r'''
 }
 @main struct Probe {
     @MainActor static func main() async {
         let core=MusicCore.shared
+        defer { SearchFixture.defaults.removePersistentDomain(forName:SearchFixture.suite) }
+        let a=Session(owner:"A|1")
+        a.onlineRevision=0
+        a.query="Сев"
+        a.remember("Север")
+        precondition(a.history==["Север"] && a.suggestion?.full=="Север")
+        a.offline.set(true)
+        precondition(a.suggestion==nil)
+        a.offline.set(false)
+        precondition(a.suggestion==nil)
+        AccountStore.shared.smartPlaylistScope = .account("B")
+        RemoteLibraryScope.ownerKey="B|2"
+        let b=Session(owner:"B|2")
+        b.onlineRevision=0
+        b.query="Сев"
+        a.remember("Северный")
+        precondition(b.history.isEmpty && b.suggestion==nil && a.history.isEmpty)
+        b.remember("Юг")
+        AccountStore.shared.smartPlaylistScope = .account("A")
+        RemoteLibraryScope.ownerKey="A|3"
+        let again=Session(owner:"A|3")
+        precondition(again.history==["Север"])
+        print("PASS search history and suggestion scoped to active verified account, offline hint disabled")
         for next in ["B|2","A|3"] {
             for query in ["query","https://soundcloud.com/fixture/track","play"] {
                 for fail in [false,true] {
@@ -195,7 +240,7 @@ with tempfile.TemporaryDirectory() as tmp:
     program = Path(tmp) / 'Probe.swift'
     program.write_text(swift)
     exe = Path(tmp) / 'probe'
-    files = ['Models/Track', 'Models/ServiceRegistry', 'Providers/Links', 'Search/Autocomplete', 'Search/SearchMatch']
+    files = ['Models/Track', 'Models/ServiceRegistry', 'Providers/Links', 'Search/Autocomplete', 'Search/SearchMatch', 'Search/SearchHistory']
     subprocess.run([os.environ.get('SWIFTC','swiftc'),'-swift-version','6','-parse-as-library',
                     *[str(root / 'Sonar/Core' / (name+'.swift')) for name in files],
                     str(program),'-o',str(exe)],check=True)

@@ -56,7 +56,6 @@ struct StorageSettingsView: View {
     @State private var likedBatch: DownloadPlan.Batch?
     @State private var packing: Task<Void, Never>?
     @State private var trip: TravelRequest?
-    @AppStorage("search.history") private var searchHistory = ""
 
     private var lyricsDirectory: URL { LyricsCache().directory }
     private var historyFiles: [URL] {
@@ -64,8 +63,6 @@ struct StorageSettingsView: View {
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
         return [base.appendingPathComponent("Sonar/history.json"), base.appendingPathComponent("Sonar/plays.json")]
     }
-
-    private var searchCount: Int { searchHistory.split(separator: "\n").count }
 
     private var coverLimit: Binding<Int> {
         Binding(get: {
@@ -133,6 +130,8 @@ struct StorageSettingsView: View {
     }
 
     var body: some View {
+        let owner = RemoteLibraryScope.ownerKey
+        let searchCount = SearchHistory.shared.items(owner: owner).count
         SystemScreen(title: t("Хранилище")) {
             summary
                 .cascade(0)
@@ -236,7 +235,8 @@ struct StorageSettingsView: View {
                 SystemButtonRow(icon: .search, title: t("История поиска"),
                                 subtitle: "\(searchCount) \(tn(searchCount, "запись", "записи", "записей"))",
                                 value: searchCount > 0 ? t("Очистить") : nil, enabled: searchCount > 0) {
-                    searchHistory = ""
+                    guard RemoteLibraryScope.ownerKey == owner else { return }
+                    SearchHistory.shared.clear(owner: owner)
                     done(t("История поиска очищена"))
                 }
             }
