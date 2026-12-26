@@ -314,10 +314,16 @@ class PlaylistSyncAdapter(
             val known = HashMap<String, Track>()
             for (track in existing?.tracks.orEmpty()) known.putIfAbsent(track.ref, track)
             val tracks = ArrayList<Track>()
-            for (item in visible(items[id].orEmpty())) {
+            // Прежде чем выбрать одно из обычных вхождений, отбрасываем непригодные карточки.
+            val decoded = HashMap<String, Track>()
+            val usable = items[id].orEmpty().filter { item ->
                 val track = item.value["track"].decodeOrNull<Track>()?.takeIf { it.ref == item.ref }
-                    ?: known[item.ref] ?: continue
-                tracks += track
+                    ?: known[item.ref] ?: return@filter false
+                decoded[item.key] = track
+                true
+            }
+            for (item in visible(usable)) {
+                tracks += decoded.getValue(item.key)
                 adopted += SyncKey("playlist_item", item.key)
             }
             val stamp = now()

@@ -395,6 +395,24 @@ class PlaylistSyncTest {
         }
     }
 
+    @Test fun invalidFirstCardCannotHideAUsableOlderClientEntry() = runBlocking {
+        val pc = pc()
+        pc.settings.values[source] = card()
+        pc.likes.values[first] = SonarJson.parseToJsonElement(
+            """{"playlist_id":"$source","ref":"sc:1","position":0,"track":{"ref":"sc:8","title":"T","artist":"A"}}""",
+        )
+        pc.likes.values["pc_ok"] = item(1, 1)
+        pc.likes.values[second] = item(2, 2)
+        pc.likes.values["${first}_r2"] = item(1, 3)
+        exchange(pc)
+        assertEquals(listOf("sc:1", "sc:2", "sc:1"), b.refs(source))
+        assertTrue(b.engine.journal.rows.getValue(SyncKey("playlist_item", first)).foreign)
+        b.playlists.rename(source, "Старый список")
+        b.sync(server)
+        assertEquals(item(1, 1), server.value("playlist_item", "pc_ok"))
+        assertEquals(0, b.engine.scan())
+    }
+
     // --- PlaylistOrder
 
     @Test
