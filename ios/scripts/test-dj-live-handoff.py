@@ -38,7 +38,7 @@ protocol BlendDeckControl: AnyObject {}
 }
 struct Track {let ref:String;var durationMs=101000}
 struct Via {enum Service:String {case other};var service:Service}
-struct Preloaded {var pos=1, ref="B";let item:Item;var onStandby=true,hls=false,forBlend=true,quality="",via:Via?;var blendOwner:Int?=1}
+struct Preloaded {var pos=1, ref="B",preview=false;let item:Item;var onStandby=true,hls=false,forBlend=true,quality="",via:Via?;var blendOwner:Int?=1}
 enum Lane {case promoted};struct Trace {let id=2}
 struct Intent {var autoplay=true;static let play=Intent()}
 struct Blend {var traceId="t";var done:Int?}
@@ -75,7 +75,7 @@ struct Fades {static func crossOut(_ v:Double)->Double{1-v}}
  init(_ oldSlot:Int=0){active=oldSlot;a=BlendPlayerDeck(decks[oldSlot]);b=BlendPlayerDeck(decks[1-oldSlot])
  currentItem=a.item;preloaded=Preloaded(item:b.item);blendDecks[ObjectIdentifier(b.item)]=b}
  var currentTrace:Trace?;var flightOldItem:Item?,flightNextItem:Item?,flightOldOp=0,flightOldHLS=false,isHLS=false
- var loadIntent=Intent.play,blend=Blend(),rateReturn=BlendRateReturn(),nowPlaying=NowPlaying()
+ var playingPreview=false,loadIntent=Intent.play,blend=Blend(),rateReturn=BlendRateReturn(),nowPlaying=NowPlaying()
  var blendHold=true,userRateInHold=false,blendPromoted=false,isPlaying=true, listenedMs=0.0
  var sessionActivation=(interrupted:false,id:1),holdsOfflineStop=false
  func blendOwner(at target:Int)->Int?{1}

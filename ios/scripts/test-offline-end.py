@@ -163,7 +163,7 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  var seekToken=1
  func staleCue() -> Bool {cueIsCurrent(0)}
  var tracedSeconds:Double?
- var outputSeekSequence=0, outputSeekPending:Int?
+ var handoffPauseSequence=0, outputSeekSequence=0, outputSeekPending:Int?
  func requestSeek(_ t:Double) {
     if seekWatchingOutput(to:.init(seconds:t),item:currentItem!,generation:loadToken,slot:active) {
        naturalEndGate.didSeek(generation:loadToken,autoplay:loadIntent.autoplay)
