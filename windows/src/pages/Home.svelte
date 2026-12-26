@@ -24,6 +24,7 @@
   import { mixes } from './mixes.svelte'
   import { player } from '../player/player.svelte'
   import { settings } from '../lib/settings.svelte'
+  import { captureLibraryScope } from '../lib/library-scope'
   import { WAVE_MODES } from '../player/my-wave.svelte'
   import { wave } from '../player/my-wave.svelte'
   import { DAYPART_TEXT, daypart, home, releaseLabel, weekReleases } from './home-data.svelte'
@@ -60,15 +61,20 @@
     ),
   )
 
-  // в офлайне сеть не трогаем; режим выключили, пока Главная открыта, — догружаем
-  // зависим только от офлайна: load() и ensureCovers() читают своё состояние (loading, covers), и без
-  // untrack неудачная загрузка (нет сервисов, нет сети) перезапускала эффект по кругу — главный поток вставал
+  // Новая библиотека могла открыться, пока Главная оставалась на экране.
+  // Не подписываемся на флаги ожидания самих запросов.
   $effect(() => {
-    if (offline.on) return
+    home.revision
+    if (offline.on || !settings.loaded) return
+    const current = captureLibraryScope()
+    let mounted = true
     untrack(() => {
-      void home.load().then(() => mixes.load())
+      void home.load().then(ready => {
+        if (ready && mounted && current() && !offline.on) void mixes.load()
+      })
       wave.ensureCovers()
     })
+    return () => { mounted = false }
   })
 
   const filterCaption = $derived.by(() => {
@@ -80,7 +86,7 @@
   })
   $effect(() => {
     firstArtists.selected
-    if (!offline.on) untrack(() => void home.loadSimilar())
+    if (!offline.on && settings.loaded) untrack(() => void home.loadSimilar())
   })
 
   const playingWave = $derived(wave.active && player.playing)

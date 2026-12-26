@@ -26,15 +26,23 @@ import {
   type MixId,
   type SeedTrack,
 } from '../lib/home-mixes'
-import { DAYPART_TEXT, daypart, home } from './home-data.svelte'
+import { DAYPART_TEXT, daypart, home, confirmedHomeOwner } from './home-data.svelte'
+import { captureLibraryScope, onLibraryScopeChange } from '../lib/library-scope'
 import { dailyCapsule, CAPSULE_SIZE, CAPSULE_STALE_WINDOW, type CapsuleSlot } from '../lib/daily-capsule'
 import { wave } from '../player/my-wave.svelte'
 import { artistTaste } from '../lib/artist-prefs.svelte'
 import { prefList } from '../lib/artist-prefs-core'
 import { TEMPLATES } from '../lib/smart'
 
-// v2 — «Свежие» без хвоста и добора, с причинами: старый кэш дня с мусором не читаем
-const CACHE_KEY = 'sonar.home-mixes.v3'
+// У прежнего ключа v3 нет владельца. Не читаем его даже при первом входе.
+async function cacheKey(owner: string): Promise<string | null> {
+  try {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(owner))
+    return 'sonar.home-mixes.v4.' + Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')
+  } catch {
+    return null
+  }
+}
 const preferredSource = () => byId(settings.get('general.platform'))?.id
 /** Сколько затравок (любимых треков) спрашиваем о похожем. */
 const SEEDS = 8
@@ -45,17 +53,17 @@ const KNOWN_HISTORY = 500
 /** В «Твоём вечере» и «Похоже на трек» одного исполнителя может быть больше, чем в «Новом». */
 const MAX_PER_ARTIST_LOOSE = 3
 
-function storageGet(): string | null {
+function storageGet(key: string): string | null {
   try {
-    return localStorage.getItem(CACHE_KEY)
+    return localStorage.getItem(key)
   } catch {
     return null
   }
 }
 
-function storageSet(c: MixCache) {
+function storageSet(key: string, c: MixCache) {
   try {
-    localStorage.setItem(CACHE_KEY, JSON.stringify(c))
+    localStorage.setItem(key, JSON.stringify(c))
   } catch {
     // нет хранилища (приватный режим, квота) — подборки просто соберутся заново
   }
@@ -108,6 +116,27 @@ class Mixes {
   /** Для какой затравки собрано `like` (ref). */
   private likeFor = $state<string | null>(null)
   private day = ''
+  private memory: MixCache | null = null
+  private write = 0
+  private read = 0
+
+  constructor() {
+    onLibraryScopeChange(changed => {
+      this.read++
+      this.write++
+      this.loading = this.likeLoading = this.capsuleLoading = false
+      if (!changed && confirmedHomeOwner()) return
+      this.memory = null
+      this.day = this.capsuleDay = ''
+      this.likeFor = null
+      this.newTracks = []
+      this.fresh = []
+      this.like = []
+      this.capsule = []
+      this.reasons = {}
+      this.capsuleSlots = {}
+    })
+  }
 
   /** Затравка «Похоже на трек»: выбранная в настройке, иначе — последний прослушанный трек. */
   get seed(): SeedTrack | null {
@@ -215,8 +244,18 @@ class Mixes {
 
   /** Подборки из сети: сегодняшний кэш — сразу, нет его — собираем; `force` — собрать заново. */
   async load(force = false) {
-    const cache = force ? null : readCache(storageGet())
+    const scope = captureLibraryScope()
+    const read = ++this.read
+    const current = () => scope() && read === this.read
+    let cache = !force && this.memory?.day === dayKey() ? this.memory : null
+    const owner = confirmedHomeOwner()
+    if (!force && !cache && owner) {
+      const key = await cacheKey(owner)
+      if (!current() || confirmedHomeOwner() !== owner) return
+      if (key) cache = readCache(storageGet(key))
+    }
     if (cache) {
+      this.memory = cache
       this.day = cache.day
       this.newTracks = cache.new
       this.fresh = cache.fresh
@@ -226,9 +265,10 @@ class Mixes {
         this.likeFor = cache.seed
       }
     }
-    if (!cache || !cache.new.length) await this.loadDiscover()
+    if (!cache || !cache.new.length) await this.loadDiscover(owner)
+    if (!current()) return
     await this.loadCapsule(force)
-    await this.loadLike(force)
+    if (current()) await this.loadLike(force, owner)
   }
 
   /** Капсула меняется в полночь: тот же день — не пересобираем (сид — дата, итог тот же). */
@@ -236,9 +276,11 @@ class Mixes {
     const day = dayKey()
     const eligible = (t: Track) => t.available !== false && !wave.isDisliked(t.ref) && !artistTaste.isNever(t)
     if (this.capsuleLoading || (!force && this.capsuleDay === day && this.capsule.length === CAPSULE_SIZE && this.capsule.every(eligible))) return
+    const current = captureLibraryScope()
     this.capsuleLoading = true
     try {
       const [stale, favs] = await Promise.all([staleLiked().catch(() => [] as Track[]), api.favorites().catch(() => [] as Track[])])
+      if (!current()) return
       // «соседи по карте» — новые треки, чей исполнитель рядом с любимыми; таких нет — просто новое для тебя
       const discoveries = this.newTracks.filter(eligible)
       const mapped = discoveries.filter((x) => this.reasons[x.ref]?.near)
@@ -251,20 +293,23 @@ class Mixes {
       this.capsuleSlots = Object.fromEntries(items.map((x) => [x.track.ref, x.slot]))
       this.capsuleDay = day
     } finally {
-      this.capsuleLoading = false
+      if (current()) this.capsuleLoading = false
     }
   }
 
-  private async loadDiscover() {
+  private async loadDiscover(owner: string | null) {
     if (this.loading) return
+    const current = captureLibraryScope()
     this.loading = true
     try {
       const { known, taste, seeds, seedLabel } = await gatherTaste()
+      if (!current()) return
       const [results, related] = await Promise.all([
         Promise.allSettled(seeds.map((ref) => api.similarTracks(ref, PER_SEED))),
         // соседи любимых по карте исполнителей — доп. сигнал: их треки выше
         relatedLookup(taste),
       ])
+      if (!current()) return
       // хвост выдачи (перезаливы, треки на десяток прослушиваний) — не вкус, чистим до отбора
       const ok = seeds.flatMap((ref, i) => (results[i].status === 'fulfilled' ? [{ ref, pool: cleanPool((results[i] as PromiseFulfilledResult<Track[]>).value) }] : []))
       const pools = ok.map((x) => x.pool)
@@ -278,19 +323,20 @@ class Mixes {
       this.fresh = fresh.map((p) => p.track)
       this.reasons = Object.fromEntries([...picked, ...fresh].map((p) => [p.track.ref, p.why]))
       this.day = dayKey()
-      this.save()
+      await this.save(owner)
     } catch {
       // нет сети или сервисов — карточки покажут подсказку
     } finally {
-      this.loading = false
+      if (current()) this.loading = false
     }
   }
 
   /** «Похоже на трек»: тот же трек сегодня — не перезапрашиваем. */
-  async loadLike(force = false): Promise<void> {
+  async loadLike(force = false, owner = confirmedHomeOwner()): Promise<void> {
     const seed = this.seed
     if (!seed || this.likeLoading) return
     if (!force && this.likeFor === seed.ref && this.like.length) return
+    const current = captureLibraryScope()
     this.likeLoading = true
     let list: Track[] | null = null
     try {
@@ -298,16 +344,17 @@ class Mixes {
     } catch {
       list = null
     } finally {
-      this.likeLoading = false
+      if (current()) this.likeLoading = false
     }
+    if (!current()) return
     // пока грузили, выбрали другой трек — его запрос пропустили из-за флага, грузим заново
-    if (this.seed?.ref !== seed.ref) return this.loadLike(force)
+    if (this.seed?.ref !== seed.ref) return this.loadLike(force, owner)
     const related = list?.filter(x => x.ref !== seed.ref && eligibleMix(x)) ?? []
     // Keep source choice before the length/copy cleanup, then spread real related tracks.
     const distinct = curatedMix(related, preferredSource(), MAX_PER_ARTIST_LOOSE, related.length)
     this.like = curatedMix(cleanSimilar(distinct, MIX_LIMIT), preferredSource(), MAX_PER_ARTIST_LOOSE)
     this.likeFor = seed.ref
-    if (list) this.save()
+    if (list) await this.save(owner)
   }
 
   /** Выбор трека для «Похоже на трек» (запоминается в настройке) и пересборка. */
@@ -318,15 +365,22 @@ class Mixes {
     await this.loadLike()
   }
 
-  private save() {
-    storageSet({
+  // Подтверждение, появившееся во время запроса, не разрешает записать его результат.
+  private async save(owner: string | null) {
+    const current = captureLibraryScope()
+    const version = ++this.write
+    const snapshot: MixCache = {
       day: this.day || dayKey(),
       seed: this.likeFor,
       new: $state.snapshot(this.newTracks),
       fresh: $state.snapshot(this.fresh),
       like: $state.snapshot(this.like),
       why: $state.snapshot(this.reasons),
-    })
+    }
+    this.memory = snapshot
+    if (!owner || confirmedHomeOwner() !== owner) return
+    const key = await cacheKey(owner)
+    if (key && current() && this.write === version && confirmedHomeOwner() === owner) storageSet(key, snapshot)
   }
 }
 
