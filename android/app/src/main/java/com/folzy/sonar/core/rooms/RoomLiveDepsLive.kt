@@ -181,6 +181,18 @@ class RoomLiveDepsLive(
         )
     }
 
+    override suspend fun roomAccess(id: String, body: JsonObject?): RoomAccess {
+        val session = sessionToken() ?: throw SocialErrors.signedOut()
+        return client().sendForSession(if (body == null) "GET" else "POST", "rooms/${SocialErrors.pathId(id)}/access",
+            RoomAccess.serializer(), session, body = body)
+    }
+
+    override suspend fun enter(id: String, password: String): Room {
+        val session = sessionToken() ?: throw SocialErrors.signedOut()
+        return client().sendForSession("POST", "rooms/${SocialErrors.pathId(id)}/enter",
+            Room.serializer(), session, body = entryBody(password))
+    }
+
     override suspend fun invite(room: String, username: String): Boolean {
         val path = RoomRest.invitePath(room)
         val reply = client().send("POST", path, InviteReply.serializer(), body = RoomRest.inviteBody(username))

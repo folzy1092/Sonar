@@ -1,5 +1,7 @@
 package com.folzy.sonar.core.rooms
 
+import kotlinx.serialization.json.JsonObject
+
 import com.folzy.sonar.core.account.ApiError
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
@@ -65,6 +67,10 @@ interface RoomLiveDeps {
 
     suspend fun list(): RoomList
 
+    suspend fun roomAccess(id: String, body: JsonObject?): RoomAccess
+
+    suspend fun enter(id: String, password: String): Room
+
     suspend fun limits(): RoomLimit?
 
     suspend fun create(invite: List<String>): Room
@@ -119,6 +125,8 @@ class RoomLive(
 
     /** Открыть экран комнат (после «Войти» в тосте): ставит приложение при запуске. */
     var openHook: (() -> Unit)? = null
+    private val _entryId = MutableStateFlow<String?>(null)
+    val entryId = _entryId.asStateFlow()
     var finishHook: (() -> Unit)? = null
     private val _closing = MutableStateFlow(false)
     val closing = _closing.asStateFlow()
@@ -231,6 +239,7 @@ class RoomLive(
 
     /** Забыть текущую комнату (вышли, закрыли, сменили аккаунт); плеер останавливаем. */
     private fun clear() {
+        _entryId.value = null
         cancelClose()
         pendingPause = null
         _localPaused.value = false
@@ -466,7 +475,8 @@ class RoomLive(
             return
         }
         recordRejection()
-        say(roomErrorText(code))
+        if (confirmed == null && code == "password_required") _entryId.value = errorRoom
+        else say(roomErrorText(code))
         val pause = pendingPause
         if (pause != null && code == "stale") {
             pause.rejected = true
@@ -479,7 +489,7 @@ class RoomLive(
         val known = confirmed
         if (known == null) {
             val invite = joiningInvite
-            if (code == "incompatible" && invite?.roomId == errorRoom && _invites.value.none { it.roomId == errorRoom }) {
+            if (code in retryableJoinErrors && invite?.roomId == errorRoom && _invites.value.none { it.roomId == errorRoom }) {
                 _invites.value = _invites.value + invite
             }
             joiningInvite = null
@@ -518,7 +528,7 @@ class RoomLive(
                     scope.launch {
                         if (!current(invited) || _invites.value.none { it.roomId == id }) return@launch
                         accept(id)
-                        if (!screenIsOpen && invited.account == account() && roomId == id) openHook?.invoke()
+                        if (!screenIsOpen && invited.account == account() && (roomId == id || _entryId.value == id)) openHook?.invoke()
                     }
                 },
             ),
@@ -674,7 +684,8 @@ class RoomLive(
         if (!usable) return
         resetIfOtherAccount()
         val cur = _room.value
-        if (_closing.value || roomId == id) return
+        if (_busy.value || _closing.value || roomId == id) return
+        _entryId.value = null
         if (cur != null && !cur.closed && cur.id != id) {
             if (cur.host == me) return say(t("Сначала закрой свою комнату"))
             leave()
@@ -716,6 +727,7 @@ class RoomLive(
 
     /** «Не сейчас»: убираем карточку (сервер отказа не знает — приглашение живёт, пока комната открыта). */
     fun decline(id: String) {
+        if (_entryId.value == id) cancelEntry()
         dismissed = dismissed + id
         _invites.update { list -> list.filter { it.roomId != id } }
     }
@@ -805,6 +817,67 @@ class RoomLive(
     }
 
     fun explainQueue() = say(t("Добавляй треки на экране комнаты"))
+
+    private fun entryError(error: Exception): String = when (val code = (error as? ApiError)?.code.orEmpty()) {
+        "too_many" -> t("Слишком много попыток. Попробуй через минуту.")
+        "stale" -> t("Состояние комнаты изменилось. Попробуй ещё раз.")
+        "wrong_password" -> t("Неверный пароль комнаты")
+        "closed", "not_member", "entry_paused", "password_required", "full", "incompatible" -> roomErrorText(code)
+        else -> roomErrorText("")
+    }
+
+    suspend fun access(id: String, expectedSession: Long, body: JsonObject? = null): RoomAccess? {
+        fun valid() = usable && owner == account() && session == expectedSession && id == roomId &&
+            confirmed?.host == me && !_closing.value
+        if (!valid()) return null
+        return try {
+            deps.roomAccess(id, body).takeIf { valid() }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            if (valid() && body != null) say(entryError(error))
+            null
+        }
+    }
+
+    fun cancelEntry() {
+        if (!_busy.value) _entryId.value = null
+    }
+
+    fun enterWithPassword(id: String, password: String) {
+        if (_entryId.value != id || roomId != null || _busy.value || !validRoomPassword(password) ||
+            !usable || owner != account()) return
+        val source = visit()
+        fun valid() = current(source) && _entryId.value == id && roomId == null
+        _busy.value = true
+        scope.launch {
+            try {
+                if (!valid()) return@launch
+                val joined = deps.enter(id, password)
+                if (!valid()) return@launch
+                if (joined.id != id || joined.closed || !joined.isMember(me) || !joined.isMember(joined.host)) {
+                    say(roomErrorText("not_member"))
+                    return@launch
+                }
+                _invites.update { list -> list.filterNot { it.roomId == id } }
+                openRoom(joined)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                if (!valid()) return@launch
+                say(entryError(error))
+                val code = (error as? ApiError)?.code
+                if (code == "entry_paused") _entryId.value = null
+                if (code == "closed" || code == "not_member") {
+                    _entryId.value = null
+                    _invites.update { list -> list.filterNot { it.roomId == id } }
+                    finishHook?.invoke()
+                }
+            } finally {
+                if (owner == source.account) _busy.value = false
+            }
+        }
+    }
 
     /** Явный выход с пульта. Прогноз закрытия не должен гасить музыку или удалять экран. */
     private fun requestExit(room: Room, operation: RoomOp) {
@@ -1046,11 +1119,13 @@ class RoomLive(
         fun roomCapacity(limit: RoomLimit, memberCount: Int, hostIsMeAndDeep: Boolean): Int =
             if (hostIsMeAndDeep || memberCount > limit.free) limit.deep else limit.free
 
+        private val retryableJoinErrors = setOf("incompatible", "password_required", "entry_paused")
+
         /** Коды ошибок комнат, у которых есть свой текст. */
         private val knownCodes = setOf(
             "forbidden", "full", "already_open", "not_allowed", "closed", "not_member", "bad_index", "no_user", "not_found",
-            "self", "too_many", "no_live", "signed_out", "stale", "incompatible", "bad_speed",
-        )
+            "self", "too_many", "no_live", "signed_out", "stale", "bad_speed",
+        ) + retryableJoinErrors
 
         /** Код ошибки сервера или ядра → текст без технических кодов. */
         fun roomErrorText(code: String): String = when (code) {
@@ -1060,6 +1135,8 @@ class RoomLive(
             "not_allowed" -> t("Этого человека нельзя позвать: он не в друзьях или закрыл приглашения")
             "closed" -> t("Комната закрыта")
             "stale" -> t("Очередь изменилась. Проверь её перед отправкой.")
+            "password_required" -> t("Нужен пароль комнаты")
+            "entry_paused" -> t("Ведущий приостановил вход в комнату. Попробуй позже.")
             "incompatible" -> t("Для общей скорости всем участникам нужно обновить Sonar")
             "bad_speed" -> t("Допустимая скорость от 0,50× до 2,00× с шагом 0,01×")
             "not_member" -> t("Ты не в комнате")
