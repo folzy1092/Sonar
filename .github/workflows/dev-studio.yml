@@ -55,6 +55,7 @@ jobs:
           python -u tests/studio/layout.py ../evidence/layout
           python -u tests/studio/sync.py ../evidence/sync
           python -u tests/studio/scrub.py ../evidence/scrub
+          python -u tests/studio/privacy.py ../evidence/privacy
       - name: Проверки ссылок на тестовых данных
         if: ${{ !cancelled() }}
         working-directory: site
