@@ -28,6 +28,12 @@ describe('Формат карты трека', () => {
       { localKey: localKey!.map(() => 24), localKeyConf }, { localKey, localKeyConf: localKeyConf!.map(() => 101) }])
       expect(load({...current,bars:{...bars,...partial}})).toBeUndefined()
   })
+  it('не принимает сдвинутые границы и подмену роли', () => {
+    const sections = current.sections!
+    for (const partial of [sections.slice(1), ...[{bar:1}, {confidence:1.1}, {role:'foo'}].map(x =>
+      [{...sections[0], ...x}, ...sections.slice(1)])])
+      expect(load({...current, sections:partial})).toBeUndefined()
+  })
   it('не восстанавливает оборванную карту и не принимает выход за пределы такта', () => {
     const masks = current.bars.kicks!
     expect(masks.length).toBeGreaterThan(0)

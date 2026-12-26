@@ -483,3 +483,35 @@ describe('Сдвиг тона в самом стыке', () => {
     expect(bass(track('a',{key:0}), track('b',{key:1})).shift).toBe(-1)
   })
 })
+
+describe('Защита концовки в «Авто»', () => {
+  const opts: PlanOpts = { ...OPTS, timing:{mode:'auto'}, cutSec:8 }
+  const outgoing = (a: BlendAnalysis, options: PlanOpts) => plan(a, track('b'), options)
+  it('понижает оценку среза припева, паузы и последней строки', () => {
+    const a = track('a')
+    const baseline = outgoing(a, opts)
+    expect(baseline.some(p => p.cutOutMs > 0)).toBe(true)
+    const withVoice = { ...opts, vocalsA: {confidence: .95, spans:[{startMs:117000,endMs:119800,role:'main' as const}]} }
+    const compare = (next: TransitionPlan[]) => {
+      expect(next[0].cutOutMs).toBe(0)
+      for (const p of baseline.filter(x => x.cutOutMs > 0)) {
+        const match = next.find(x => idOf(x) === idOf(p))
+        if (match) expect(match.parts.cut).toBeLessThan(p.parts.cut)
+      }
+    }
+    compare(outgoing(a, withVoice))
+    for (const role of ['chorus','break'] as const) {
+      a.sections = [{bar:56,role,confidence:.9}]
+      compare(outgoing(a,opts))
+    }
+    a.sections = [{bar:56,role:'unknown',confidence:0}]
+    expect(outgoing(a, opts)).toEqual(baseline)
+  })
+  it('сохраняет приоритет «Начать за N с»', () => {
+    const a = track('a')
+    const requested: PlanOpts = { ...opts, timing: {mode:'startBefore',seconds:24} }
+    const baseline = outgoing(a,requested)
+    a.sections = [{bar:48,role:'chorus',confidence:.95}]
+    expect(outgoing(a,requested)).toEqual(baseline)
+  })
+})

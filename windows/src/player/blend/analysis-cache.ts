@@ -1,4 +1,5 @@
 import { ANALYSIS_VERSION, type BlendAnalysis } from './analysis'
+import { sectionRoles } from './sections'
 import { BPM_NORM_MIN, BPM_NORM_MAX } from './tempo'
 
 const unit = (x: number) => Number.isFinite(x) && x >= 0 && x <= 1
@@ -30,6 +31,11 @@ export function validAnalysis(a: BlendAnalysis, ref: string, version: number): b
     if (!Array.isArray(bars.localKey) || bars.localKey.length !== n || !bars.localKey.every(v => v === -1 || index(v, 23)) ||
       !Array.isArray(bars.localKeyConf) || bars.localKeyConf.length !== n || !bars.localKeyConf.every(v => index(v, 100))) return false
   }
+  if (version === 2 && a.sections !== undefined) {
+    if (!Array.isArray(a.sections) || a.sections.length !== a.phrases?.length ||
+      !a.sections.every((s,i) => s && sectionRoles.includes(s.role) && unit(s.confidence) &&
+        s.bar === a.phrases[i]?.bar)) return false
+  }
   return Array.isArray(a.phrases) && (n === 0 ? a.phrases.length === 0 : a.phrases[0]?.bar === 0) &&
     a.phrases.every((p, i) => p && kinds.has(p.kind) && index(p.bar, n - 1) &&
       (i === 0 || p.bar > a.phrases[i - 1].bar))
@@ -41,6 +47,7 @@ export function decodeAnalysis(ref: string, version: number, data: string): Blen
     const a = JSON.parse(data) as BlendAnalysis
     if (!validAnalysis(a, ref, version)) return
     if (version === 1) {
+      delete a.sections
       delete a.bars.kicks
       delete a.bars.pulse
       delete a.bars.accents

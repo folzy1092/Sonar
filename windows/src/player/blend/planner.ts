@@ -7,6 +7,7 @@
 // «Якорь» — такт A, на котором A замолкает: для бас-свапа, фильтра и плавного — конец наложения, для эха —
 // «раз» после последней доли фразы (сухой A гаснет, хвост эха идёт дальше), для «На дроп» — вход дропа B.
 
+import { cutFactor } from './sections'
 import { overlapKey } from './local-key'
 import { localSync } from './pulse'
 import { bassTransfer, denseAt, reliableSpans, vocalOverlap } from './arrangement'
@@ -126,6 +127,7 @@ interface Pair {
   b: BlendAnalysis
   opts: PlanOpts
   voicesA: ReturnType<typeof reliableSpans>
+  lastWordEnd: number
   voicesB: ReturnType<typeof reliableSpans>
   firstWord?: number
   tempoA: number
@@ -176,6 +178,7 @@ function beatRatioOf(ratio: number): number {
 const drift = (linked: boolean, rate: number) => (linked && rate > 0 ? 12 * Math.log2(rate) : 0)
 
 function pairOf(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Pair {
+  const voicesA = reliableSpans(opts.vocalsA, a.durationMs)
   const voicesB = reliableSpans(opts.vocalsB, b.durationMs)
   const tempoA = a.bpm * opts.rateA
   const tempoB = b.bpm * opts.rateB
@@ -193,7 +196,8 @@ function pairOf(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Pair {
     a,
     b,
     opts,
-    voicesA: reliableSpans(opts.vocalsA, a.durationMs),
+    voicesA,
+    lastWordEnd: voicesA.reduce((end,s) => s.role === 'main' ? Math.max(end, s.endMs) : end, 0),
     voicesB,
     firstWord: voicesB.find(s => s.role === 'main')?.startMs,
     tempoA,
@@ -388,6 +392,10 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
     vocal: OVERLAP_KINDS.has(c.kind) ? 1 - clamp((Math.min(midA, midB) - VOCAL_FROM) * 2, 0, 1) : 1,
     fit: kindFit(c.kind, facts),
     rating: 1 + Math.min(0, clamp(opts.ratings?.[c.kind] ?? 0, -1, 1)),
+  }
+  if (auto) {
+    parts.cut *= cutFactor(a.sections, c.anchor, nA)
+    if (p.lastWordEnd > endAMs) parts.cut = 0
   }
   if (tight) parts.fit = c.kind === 'filter' ? 1 : c.kind === 'smooth' ? 0 : parts.fit
   const result: TransitionPlan = {
