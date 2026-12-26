@@ -99,7 +99,7 @@ pub(super) async fn answer(
   let _turn = TURN.lock().await;
   hub.with_current(|| {
     ensure!(ready(), "обмен по Wi-Fi больше недоступен");
-    Ok(())
+    hub.db.lock().unwrap().prepare_guest_hub()
   })?;
   let (reply, applied_on_pc) = match req {
     SyncRequest::Push(ops) => {
@@ -231,6 +231,96 @@ mod tests {
     let hub = LocalHub::connect(&pc, &reviews, || true).unwrap();
     let op = phone_op("ph:old", "like", "sc:2", None, 3);
     assert!(block(answer(&hub, "phone", SyncRequest::Push(vec![op]), None, 100, || false)).is_err());
+    assert_eq!(pc.lock().unwrap().hub_rev().unwrap(), 0);
+    assert!(pc.lock().unwrap().hub_peers().unwrap().is_empty());
+  }
+
+  // До первого входа телефон уже получал данные по этому же pc_id. Затем владелец
+  // занял основную базу, а при выходе хаб впервые переехал в отдельную гостевую.
+  fn with_guest_library(via_second: bool, test: impl FnOnce(&Mutex<Store>, i64)) {
+    let dir = std::env::temp_dir().join(crate::store::new_id("lan-guest"));
+    std::fs::create_dir(&dir).unwrap();
+    let pc = Mutex::new(Store::open(&dir.join("sonar.db")).unwrap());
+    let a = "a".repeat(64);
+    let b = "b".repeat(64);
+    let since = {
+      let mut db = pc.lock().unwrap();
+      let ops: Vec<_> = (1..=100).map(|i| phone_op(&format!("ph:{i}"), "like", &format!("sc:{i}"), None, i)).collect();
+      let (rev, _) = db.hub_push(&ops).unwrap();
+      db.install_library(&a, || Ok(())).unwrap();
+      if via_second { db.install_library(&b, || Ok(())).unwrap(); }
+      db.select_library(None).unwrap();
+      rev
+    };
+    assert_eq!(since, 100);
+    test(&pc, since);
+    let mut db = pc.into_inner().unwrap();
+    db.select_library(Some(&a)).unwrap();
+    assert_eq!(db.hub_rev().unwrap(), since);
+    assert!(db.hub_peers().unwrap().is_empty());
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+  }
+
+  #[test]
+  fn guest_pc_changes_reach_old_phone_after_first_sign_out() {
+    with_guest_library(false, |pc, since| {
+      // Сначала телефон ничего нового не находит, включая строки прежней базы.
+      let first = pull(pc, 0);
+      assert_eq!(first["changes"], json!([]));
+      assert_eq!(first["rev"], since);
+      pc.lock().unwrap().set_like("ym:7", true).unwrap();
+      let next = pull(pc, since);
+      assert_eq!(next["changes"].as_array().unwrap().len(), 1);
+      assert_eq!(next["changes"][0]["key"], "ym:7");
+      assert_eq!(next["rev"], since + 1);
+      assert_eq!(pull(pc, since + 1)["changes"], json!([]));
+    });
+  }
+
+  #[test]
+  fn guest_phone_push_before_pull_keeps_primary_cursor_after_second_account() {
+    with_guest_library(true, |pc, since| {
+      let reviews = Reviews::default();
+      let stale = LocalHub::connect(pc, &reviews, || true).unwrap();
+      block(async {
+        let held = TURN.lock().await;
+        let (result, ()) = tokio::join!(
+          biased;
+          answer(&stale, "phone", SyncRequest::Pull { since }, None, 100, || true),
+          async {
+            reviews.change(Owner::Account { namespace: "https://example.invalid".into(), id: "b".into() }).unwrap();
+            let mut db = pc.lock().unwrap();
+            db.select_library(Some(&"b".repeat(64))).unwrap();
+            db.select_library(None).unwrap();
+            drop(db);
+            reviews.change(Owner::Guest).unwrap();
+            drop(held);
+          },
+        );
+        assert!(result.is_err());
+      });
+      assert_eq!(pc.lock().unwrap().hub_rev().unwrap(), 0, "отменённый запрос не инициирует хаб");
+      // Совпавший id операции из другой базы не должен заглушить новую правку.
+      let op = phone_op("ph:1", "like", "sc:500", Some(json!({ "kind": "track", "added_at": 1 })), 1);
+      let reply = push(pc, vec![op.clone()]);
+      assert_eq!(body(&reply.reply)["rev"], since + 1);
+      assert_eq!(push(pc, vec![op]).applied_on_pc, 0);
+      let page = pull(pc, since);
+      assert_eq!(page["changes"].as_array().unwrap().len(), 1);
+      assert_eq!(page["changes"][0]["key"], "sc:500");
+      assert_eq!(page["rev"], since + 1);
+    });
+  }
+
+  #[test]
+  fn guest_hub_rechecks_active_database_before_any_write() {
+    let pc = Mutex::new(Store::memory().unwrap());
+    let reviews = Reviews::default();
+    let hub = LocalHub::connect(&pc, &reviews, || true).unwrap();
+    pc.lock().unwrap().bind_sync_owner(&"a".repeat(64)).unwrap();
+    let op = phone_op("ph:old", "like", "sc:2", None, 3);
+    assert!(block(answer(&hub, "phone", SyncRequest::Push(vec![op]), None, 100, || true)).is_err());
     assert_eq!(pc.lock().unwrap().hub_rev().unwrap(), 0);
     assert!(pc.lock().unwrap().hub_peers().unwrap().is_empty());
   }

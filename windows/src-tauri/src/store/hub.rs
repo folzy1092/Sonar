@@ -6,7 +6,7 @@
 //! Прослушиваний телефона хаб не принимает: переслать их на сервер ПК не может, телефон отдаёт их серверу сам.
 
 use super::{Change, Op, Store};
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
 use serde_json::Value;
@@ -24,17 +24,40 @@ pub struct HubPull {
 /// Сколько байт сверх значения считаем на одно изменение (тип, ключ, rev, обвязка JSON).
 const CHANGE_OVERHEAD: usize = 64;
 
+// Один и тот же pc_id у телефонов до первого входа и после выхода. Курсор телефона
+// не уменьшается даже при пустом ответе. Новая гостевая база продолжает нумерацию.
+const HUB_REV: &str = "SELECT MAX(COALESCE((SELECT MAX(rev) FROM hub_rows), 0),
+  COALESCE((SELECT CAST(value AS INTEGER) FROM sync_state WHERE key = 'guest_hub_base_v1'), 0))";
+
 impl Store {
+  /// Под замком текущего входа, после ожидания очереди хаба и до первого push или pull.
+  /// Основная база может уже принадлежать A, даже если вышли непосредственно из B.
+  /// Берём только номер последней ревизии, не переносим строки, op_id или список телефонов.
+  pub(crate) fn prepare_guest_hub(&self) -> Result<()> {
+    let guest: bool = self.db.query_row("SELECT NOT EXISTS(SELECT 1 FROM sync_state WHERE key = 'library_owner_v1')", [], |r| r.get(0))?;
+    ensure!(guest, "медиатека не гостевая");
+    let Some((path, first)) = &self.primary_library else { return Ok(()) };
+    let known: bool = self.db.query_row("SELECT EXISTS(SELECT 1 FROM sync_state WHERE key = 'guest_hub_base_v1')", [], |r| r.get(0))?;
+    if known { return Ok(()) }
+    let primary = rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let floor: i64 = primary.query_row(
+      "SELECT COALESCE((SELECT MAX(rev) FROM hub_rows), 0) FROM sync_state WHERE key = 'library_owner_v1' AND value = ?1",
+      [first], |r| r.get(0),
+    )?;
+    self.db.execute("INSERT INTO sync_state (key, value) VALUES ('guest_hub_base_v1', ?1)", [floor.to_string()])?;
+    Ok(())
+  }
+
   /// Последний `rev` хаба: строки не удаляются (удалённое — `value = null`), так что максимум только растёт.
   pub fn hub_rev(&self) -> Result<i64> {
-    Ok(self.db.query_row("SELECT COALESCE(MAX(rev), 0) FROM hub_rows", [], |r| r.get(0))?)
+    Ok(self.db.query_row(HUB_REV, [], |r| r.get(0))?)
   }
 
   /// `sync_push`: принять операции. Вернёт новый `rev` и все `op_id` (и применённые, и уже виденные, и
   /// проигравшие по времени настройки — их отправитель заберёт победителя в `pull`, как `MemorySyncServer` на iPhone).
   pub fn hub_push(&mut self, ops: &[Op]) -> Result<(i64, Vec<String>)> {
     let tx = self.db.transaction()?;
-    let mut rev: i64 = tx.query_row("SELECT COALESCE(MAX(rev), 0) FROM hub_rows", [], |r| r.get(0))?;
+    let mut rev: i64 = tx.query_row(HUB_REV, [], |r| r.get(0))?;
     let mut applied = Vec::with_capacity(ops.len());
     for o in ops {
       let fresh = tx.execute("INSERT OR IGNORE INTO hub_ops (op_id) VALUES (?1)", [&o.op_id])? == 1;
@@ -43,7 +66,7 @@ impl Store {
           .query_row("SELECT client_ts FROM hub_rows WHERE kind = ?1 AND key = ?2", params![o.kind, o.key], |r| r.get(0))
           .optional()?;
         let older = o.kind == "setting" && ts.is_some_and(|ts| ts > o.client_ts);
-        rev += 1;
+        rev = rev.checked_add(1).ok_or_else(|| anyhow::anyhow!("исчерпаны ревизии хаба"))?;
         if older {
           // проигравший мог уже забрать победителя раньше — поднимаем его rev, чтобы пришёл в pull заново
           tx.execute("UPDATE hub_rows SET rev = ?1 WHERE kind = ?2 AND key = ?3", params![rev, o.kind, o.key])?;
