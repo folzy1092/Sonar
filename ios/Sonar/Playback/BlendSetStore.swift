@@ -12,7 +12,14 @@ final class BlendSetStore {
 
     private(set) var name = ""
     private(set) var tracks: [Track] = []
-    var curve: SetCurve = .wave
+    var curve: SetCurve = .wave {
+        didSet { if curve != oldValue { updateTiming() } }
+    }
+    var length: SetLength = .all {
+        didSet { if length != oldValue { updateTiming() } }
+    }
+    private(set) var timed: TimedSet?
+    @ObservationIgnored private var timingTask: Task<Void, Never>?
     private(set) var done = 0
     /// Сколько треков не вошло в сет (больше `SetBuilder.maxTracks`).
     private(set) var cut = 0
@@ -29,9 +36,11 @@ final class BlendSetStore {
 
     var total: Int { tracks.count }
     var analyzing: Bool { !tracks.isEmpty && done < total }
+    var calculating: Bool { length != .all && !tracks.isEmpty && !analyzing && timed == nil }
 
     var result: SetResult? {
         guard !tracks.isEmpty, !analyzing else { return nil }
+        if length != .all { return timed?.result }
         if let cached, cached.curve == curve { return cached.result }
         let input = tracks.map { tr -> SetInput in
             guard let a = found[tr.ref] ?? nil else { return SetInput(ref: tr.ref, bpm: nil, key: nil, loudness: nil) }
@@ -76,15 +85,64 @@ final class BlendSetStore {
                 self.found[ref] = .some(a)
                 self.cached = nil
                 self.done += 1
+                if self.done == self.total { self.updateTiming() }
             }
+        }
+    }
+
+    /// Снимок настроек и уже известных строк берём на главном потоке. Планировщик пар
+    /// не запрашивает сеть и не меняет настройки, очередь или активный переход.
+    private func updateTiming() {
+        timingTask?.cancel()
+        timingTask = nil
+        timed = nil
+        guard length != .all, !tracks.isEmpty, !analyzing else { return }
+        let engine = PlaybackEngine.shared
+        let settings = engine.settings()
+        let configured = Double(PlayerPrefs.crossfade(SettingsStore.shared))
+        let crossfadeMs = 1000 * (configured > 0 ? configured : BlendPrefs.crossfadeDefaultSec)
+        let input = tracks.compactMap { track -> (SetTimeTrack, (lyrics: Lyrics, offset: Double)?)? in
+            guard track.available else { return nil }
+            let map = found[track.ref] ?? nil
+            let sound = engine.sound(track.ref)
+            let source = settings.timing == .cutLimit || map == nil ? nil : LyricsStore.shared.loadedVocals(track.ref)
+            let item = SetTimeTrack(ref: track.ref, durationMs: Double(track.durationMs), analysis: map,
+                                    rate: sound.rate, linked: sound.linked)
+            return (item, source)
+        }
+        let mine = seq, picked = length, shape = curve
+        timingTask = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let worker = Task.detached(priority: .userInitiated) { () -> TimedSet? in
+                var items = [SetTimeTrack]()
+                for (var item, source) in input {
+                    guard !Task.isCancelled else { return nil }
+                    if let source, let map = item.analysis {
+                        item.vocals = BlendVocalCues.timing(source.lyrics, offsetSec: source.offset, durationMs: map.durationMs)
+                    }
+                    items.append(item)
+                }
+                return SetBuilderTime.build(items, curve: shape, length: picked, settings: settings, crossfadeMs: crossfadeMs)
+            }
+            let result = await withTaskCancellationHandler {
+                await worker.value
+            } onCancel: {
+                worker.cancel()
+            }
+            guard !Task.isCancelled, let self, self.seq == mine, self.length == picked, self.curve == shape else { return }
+            self.timed = result
         }
     }
 
     func close() {
         seq += 1
+        timingTask?.cancel()
+        timingTask = nil
+        timed = nil
         // Общие с плеером запросы доработают даже после закрытия сета.
         if !tracks.isEmpty { hub.cancel(tracks.map(\.ref)) }
         tracks = []
+        length = .all
         found = [:]
         cached = nil
         done = 0
@@ -110,6 +168,7 @@ final class BlendSetStore {
     func take() -> (name: String, tracks: [Track])? {
         guard let result else { return nil }
         let list = rows(result).map(\.track)
+        guard !list.isEmpty else { return nil }
         let name = title
         close()
         return (name, list)

@@ -356,12 +356,17 @@ final class LyricsStore {
 
     // MARK: вокал для сведения (docs/BLEND.md, «После вокала»)
 
+    /// Сборщику сета нужна копия уже загруженных строк, без вытеснения двух снимков активной пары.
+    func loadedVocals(_ ref: String) -> (lyrics: Lyrics, offset: Double)? {
+        let loaded = trackRef == ref ? lyrics : (memory[ref] ?? nil)
+        guard let loaded, loaded.synced else { return nil }
+        return (loaded, offset(for: ref))
+    }
+
     /// Где поют в треке `ref` — по уже загруженному синхронному тексту (сеть не трогает: нет текста — нет
     /// подсказки, сведение работает по звуку). Тот же текст, сдвиг и длина — тот же снимок и та же версия.
     func blendVocals(_ ref: String, durationMs: Double) -> BlendVocalSnapshot? {
-        let loaded = trackRef == ref ? lyrics : (memory[ref] ?? nil)
-        guard let loaded, loaded.synced else { return nil }
-        let offset = offset(for: ref)
+        guard let (loaded, offset) = loadedVocals(ref) else { return nil }
         if let index = vocalSnapshots.firstIndex(where: {
             $0.ref == ref && $0.offset == offset && $0.durationMs == durationMs && $0.lyrics == loaded
         }) {
