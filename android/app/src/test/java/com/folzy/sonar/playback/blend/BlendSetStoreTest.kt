@@ -3,6 +3,9 @@ package com.folzy.sonar.playback.blend
 import com.folzy.sonar.core.blend.BlendAnalysis
 import com.folzy.sonar.core.blend.BlendAnalysisState
 import com.folzy.sonar.core.blend.BlendFixtures
+import com.folzy.sonar.core.blend.BlendSettings
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
 import com.folzy.sonar.core.blend.SetBuilder
 import com.folzy.sonar.core.blend.SetCurve
 import com.folzy.sonar.core.model.Track
@@ -251,5 +254,81 @@ class BlendSetStoreTest {
         assertEquals(2, take?.tracks?.size)
         assertFalse(store.state.value.analyzing)
         assertEquals(0, store.state.value.total)
+    }
+
+    @Test fun previewDoesNotPlayOrWriteAndBothActionsUseOnlyTheShownRows() = runBlocking {
+        for (save in listOf(true, false)) {
+            val access = FakeAccess()
+            var writes = 0
+            val store = BlendSetStore(access) { writes++ }
+            val player = Player()
+            val list = tracks(20).map { it.copy(durationMs = 180_000) }
+            store.start(list, "Север")
+            store.setMinutes(20)
+            access.answers.keys.toList().forEach { access.answer(it, bpm = null) }
+            assertNull(store.result())
+            store.play(player)
+            assertNull(store.take())
+            store.forecast(store.state.value, BlendSettings.defaults, 6.0, false) { _, _ -> null }
+            val preview = requireNotNull(store.result())
+            assertEquals(list.take(6), store.rows(preview).map { it.track })
+            assertEquals(1_050_000.0, store.state.value.timed?.durationMs)
+            assertNull(player.played)
+            assertEquals(0, writes)
+            assertEquals(list, store.state.value.tracks)
+            if (save) {
+                assertEquals(list.take(6), store.take()?.tracks)
+                assertEquals(0, writes)
+            } else {
+                store.play(player)
+                assertEquals(list.take(6), player.played?.first)
+                assertEquals(1, writes)
+            }
+            assertEquals(0, store.state.value.minutes)
+        }
+    }
+
+    @Test fun staleCalculationCannotReplaceANewCurveOrTheWholeList() = runBlocking {
+        val access = FakeAccess()
+        val store = BlendSetStore(access) { error("preview changed settings") }
+        store.start(tracks(3), "Север")
+        access.answers.keys.toList().forEach { access.answer(it) }
+        store.setMinutes(20)
+        val stale = store.state.value
+        try {
+            store.forecast(stale, BlendSettings.defaults, 6.0, false) { _, _ ->
+                store.setMinutes(45)
+                store.setMinutes(20)
+                null
+            }
+        } catch (_: CancellationException) {
+            // Прежний запрос снят со счёта при смене длительности.
+        }
+        assertNull(store.result())
+        store.forecast(stale, BlendSettings.defaults, 6.0, false) { _, _ -> error("old request") }
+        assertNull(store.state.value.timed)
+        store.forecast(store.state.value, BlendSettings.defaults, 6.0, false) { _, _ -> null }
+        assertEquals(3, store.result()?.rows?.size)
+        store.setCurve(SetCurve.RISE)
+        assertNull(store.state.value.timed)
+        store.setMinutes(0)
+        assertEquals(3, store.result()?.rows?.size)
+        assertTrue(access.cancelled.isEmpty())
+    }
+
+    @Test fun noKnownLengthMeansNoQueueAndNoEmptyPlaylist() = runBlocking {
+        val access = FakeAccess()
+        val store = BlendSetStore(access) { error("preview changed settings") }
+        store.start(tracks(2), "Север")
+        access.answers.keys.toList().forEach { access.answer(it, bpm = null) }
+        store.setMinutes(45)
+        store.forecast(store.state.value, BlendSettings.defaults, 6.0, false) { _, _ -> null }
+        assertEquals(2, store.state.value.timed?.unknown)
+        assertNull(store.result())
+        assertNull(store.take())
+        val player = Player()
+        store.play(player)
+        assertNull(player.played)
+        assertEquals(2, store.state.value.total)
     }
 }

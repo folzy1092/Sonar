@@ -1,6 +1,8 @@
 package com.folzy.sonar.playback.blend
 
 import com.folzy.sonar.core.blend.BlendAnalysis
+import com.folzy.sonar.core.blend.BlendSettings
+import com.folzy.sonar.core.blend.BlendVocalTiming
 import com.folzy.sonar.core.blend.SetBuilder
 import com.folzy.sonar.core.blend.SetCurve
 import com.folzy.sonar.core.blend.SetInput
@@ -9,6 +11,11 @@ import com.folzy.sonar.core.blend.SetRow
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -37,6 +44,11 @@ data class BlendSetState(
     val found: Map<String, BlendAnalysis?> = emptyMap(),
     /** Один запуск сборщика. Не повторяется после пересоздания процесса. */
     val session: String? = null,
+    /** 0 — без ограничения, исходный режим сборщика. */
+    val minutes: Int = 0,
+    val timed: TimedSet? = null,
+    val timeFailed: Boolean = false,
+    val revision: Long = 0,
 ) {
     val total: Int get() = tracks.size
     val analyzing: Boolean get() = tracks.isNotEmpty() && done < total
@@ -72,14 +84,65 @@ class BlendSetStore(
     /** Трек сета по ref — для загрузки файла анализа (`BlendAnalysisHub.trackOf`). */
     fun track(ref: String): Track? = stateFlow.value.tracks.firstOrNull { it.ref == ref }
 
-    fun setCurve(curve: SetCurve) {
-        synchronized(lock) { stateFlow.value = stateFlow.value.copy(curve = curve) }
+    fun setCurve(curve: SetCurve) = synchronized(lock) {
+        val state = stateFlow.value
+        if (state.curve != curve) {
+            stateFlow.value = state.copy(curve = curve, revision = state.revision + 1, timed = null, timeFailed = false)
+        }
+    }
+
+    internal fun setMinutes(minutes: Int) = synchronized(lock) {
+        val state = stateFlow.value
+        if (minutes in BlendSetTime.lengths && (state.minutes != minutes || state.timeFailed)) {
+            stateFlow.value = state.copy(minutes = minutes, revision = state.revision + 1, timed = null, timeFailed = false)
+        }
+    }
+
+    /** Считаем только в открытом листе и по готовым картам. Смена цели, кривой или сессии отменяет ответ. */
+    internal suspend fun forecast(
+        snapshot: BlendSetState,
+        settings: BlendSettings,
+        crossfadeSec: Double,
+        linked: Boolean,
+        vocals: (String, Double) -> BlendVocalTiming?,
+    ) {
+        if (snapshot !== stateFlow.value || snapshot.minutes == 0 || snapshot.analyzing ||
+            snapshot.timed != null || snapshot.timeFailed || snapshot.session == null
+        ) return
+        val answer = try {
+            withContext(Dispatchers.Default) {
+                val task = currentCoroutineContext()
+                fun current() {
+                    task.ensureActive()
+                    if (snapshot !== stateFlow.value) throw CancellationException()
+                }
+                val rows = snapshot.tracks.map { track ->
+                    current()
+                    val a = snapshot.found[track.ref]
+                    // Новый сет запускается startQueue → Attempt.Plain. Даже у первого трека
+                    // скорость сбрасывается, а связь тона, как в ServiceDeckHost, остаётся.
+                    TimedTrack(
+                        track.ref, track.durationMs.toDouble(), a, rate = 1.0, linked = linked,
+                        vocals = a?.let { vocals(track.ref, it.durationMs) },
+                    )
+                }
+                BlendSetTime.build(rows, snapshot.curve, snapshot.minutes, settings, crossfadeSec, ::current)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        synchronized(lock) {
+            if (snapshot === stateFlow.value) stateFlow.value = snapshot.copy(timed = answer, timeFailed = answer == null)
+        }
     }
 
     /** Порядок сета; null — треков нет или анализ ещё идёт. */
     fun result(): SetResult? {
         val snapshot = stateFlow.value
         if (snapshot.tracks.isEmpty() || snapshot.analyzing) return null
+        if (snapshot.minutes != 0) return snapshot.timed?.result?.takeIf { it.rows.isNotEmpty() }
         synchronized(lock) {
             cached?.let { (state, result) -> if (state === snapshot) return result }
             val input = snapshot.tracks.map { track ->

@@ -1,0 +1,153 @@
+package com.folzy.sonar.playback.blend
+
+import com.folzy.sonar.core.blend.BlendAnalysis
+import com.folzy.sonar.core.blend.BlendController
+import com.folzy.sonar.core.blend.BlendMix
+import com.folzy.sonar.core.blend.BlendPlanner
+import com.folzy.sonar.core.blend.BlendSettings
+import com.folzy.sonar.core.blend.BlendTimeline
+import com.folzy.sonar.core.blend.BlendTiming
+import com.folzy.sonar.core.blend.BlendVocalTiming
+import com.folzy.sonar.core.blend.PlanOpts
+import com.folzy.sonar.core.blend.SetBuilder
+import com.folzy.sonar.core.blend.SetCurve
+import com.folzy.sonar.core.blend.SetInput
+import com.folzy.sonar.core.blend.SetResult
+import com.folzy.sonar.core.blend.SetRow
+
+/** Прогноз одного прохода по порядку. Все интервалы — миллисекунды на часах слушателя. */
+data class TimedSet(
+    val result: SetResult,
+    val durationMs: Double = 0.0,
+    val remainingMs: Double = 0.0,
+    val overlapMs: Double = 0.0,
+    val skippedMs: Double = 0.0,
+    val dryMs: Double = 0.0,
+    val nextMs: Double? = null,
+    val fallbacks: Int = 0,
+    val unknown: Int = 0,
+) {
+    val tempoMs: Double get() = durationMs - dryMs + overlapMs + skippedMs
+}
+
+internal data class TimedTrack(
+    val ref: String,
+    val durationMs: Double,
+    val analysis: BlendAnalysis? = null,
+    val rate: Double = 1.0,
+    val linked: Boolean = false,
+    val vocals: BlendVocalTiming? = null,
+)
+
+internal object BlendSetTime {
+    val lengths = listOf(0, 20, 45, 90)
+
+    fun build(
+        input: List<TimedTrack>,
+        curve: SetCurve,
+        minutes: Int,
+        settings: BlendSettings,
+        crossfadeSec: Double,
+        checkActive: () -> Unit = {},
+    ): TimedSet {
+        require(minutes > 0 && minutes in lengths)
+        val target = minutes * 60_000.0
+        val pool = linkedMapOf<String, TimedTrack>()
+        val seen = hashSetOf<String>()
+        for (track in input) {
+            checkActive()
+            if (!seen.add(track.ref)) continue
+            // Короткий отрывок вместо полной записи не доказывает её длину (как streamExtent на ПК).
+            val analysis = track.analysis?.takeIf {
+                it.validFor(track.ref) && it.durationMs > 0 &&
+                    !(track.durationMs >= 60_000 && it.durationMs < track.durationMs * 0.6)
+            }
+            val duration = analysis?.durationMs ?: track.durationMs
+            if (duration <= 0 || !duration.isFinite() || track.rate !in 0.5..2.0) continue
+            pool[track.ref] = track.copy(durationMs = duration, analysis = analysis)
+        }
+        val ranked = SetBuilder.build(pool.values.map {
+            SetInput(it.ref, it.analysis?.bpm, it.analysis?.key, it.analysis?.loudness)
+        }, curve)
+        val rows = mutableListOf<SetRow>()
+        var previous: TimedTrack? = null
+        var cursor = 0.0
+        var duration = 0.0
+        var dry = 0.0
+        var overlap = 0.0
+        var skipped = 0.0
+        var fallbacks = 0
+        var next: Double? = null
+        val fadeSec = CrossfadeMath.overlapSec(crossfadeSec, blendOn = true)
+        for (row in ranked.rows) {
+            checkActive()
+            val b = pool.getValue(row.ref)
+            val a = previous
+            val dryMs = b.durationMs / b.rate
+            val blend = a?.let { transition(it, b, cursor, settings) }
+            val fade = if (a == null || blend != null) 0.0 else minOf(
+                CrossfadeMath.overlapSpan(fadeSec, a.durationMs / 1000, b.durationMs / 1000) * 1000,
+                (a.durationMs - cursor) / a.rate,
+            )
+            val delta = blend?.deltaMs ?: (dryMs - fade)
+            if (!delta.isFinite() || delta <= 0) continue
+            val length = duration + delta
+            if (length > target) {
+                next = minOf(next ?: length, length)
+                continue
+            }
+            // Добавление целого трека меняет следующую пару. Старый прогноз перебора уже неприменим.
+            next = null
+            val left = a?.analysis
+            val right = b.analysis
+            val jump = left != null && right != null && SetBuilder.isJump(left.bpm, left.key, right.bpm, right.key)
+            rows.add(row.copy(jump = jump))
+            if (a != null && blend == null) fallbacks++
+            dry += dryMs
+            overlap += blend?.overlapMs ?: fade
+            skipped += blend?.skippedMs ?: 0.0
+            duration = length
+            cursor = blend?.cursor ?: 0.0
+            previous = b
+            if (target - duration < 1) break
+        }
+        return TimedSet(
+            result = SetResult(rows, rows.count { it.jump }, rows.count { it.analyzed }),
+            durationMs = duration, remainingMs = target - duration, overlapMs = overlap, skippedMs = skipped,
+            dryMs = dry, nextMs = next, fallbacks = fallbacks, unknown = seen.size - pool.size,
+        )
+    }
+
+    private data class Transition(val cursor: Double, val deltaMs: Double, val skippedMs: Double, val overlapMs: Double)
+
+    /** Те же варианты, допуск старта B и запасная попытка, что в BlendController.prepare. */
+    private fun transition(left: TimedTrack, right: TimedTrack, cursor: Double, settings: BlendSettings): Transition? {
+        val a = left.analysis ?: return null
+        val b = right.analysis ?: return null
+        if (a.durationMs < BlendController.MIN_TRACK_MS) return null
+        val opts = PlanOpts(
+            type = settings.type, lengthSec = settings.lengthSec, cutSec = settings.cutSec,
+            tempoTolPct = settings.tempoTolPct, keyShift = settings.keyShift,
+            rateA = left.rate, rateB = right.rate, linkedA = left.linked, linkedB = right.linked,
+            ratings = settings.ratings, timing = settings.timing, heldTempo = true,
+            vocalsA = left.vocals.takeUnless { settings.timing == BlendTiming.CutLimit },
+            vocalsB = right.vocals.takeIf { settings.timing == BlendTiming.Auto },
+        )
+        fun first(options: PlanOpts) = BlendPlanner.plan(a, b, options)
+            .firstOrNull { BlendController.ahead(it, a, b, cursor, left.rate) }
+        val plan = first(opts) ?: if (settings.timing != BlendTiming.CutLimit) {
+            first(opts.copy(timing = BlendTiming.CutLimit)) ?: return null
+        } else return null
+        // На телефоне держим темп A. У Эха передача раньше конца хвоста.
+        val end = BlendMix.curvesFor(plan, 24_000.0).promoteBar
+        val next = BlendTimeline.expectedB(plan, b, end)
+        if (next < 0 || next >= b.durationMs || plan.outMs < cursor) return null
+        val heard = BlendTimeline.plannedWallMs(plan, 0.0, end, held = true)
+        return Transition(
+            cursor = next,
+            deltaMs = heard - (a.durationMs - plan.outMs) / left.rate + (b.durationMs - next) / right.rate,
+            skippedMs = maxOf(0.0, a.durationMs - plan.outMs - end * BlendPlanner.barMs(a)) / left.rate + plan.inMs / right.rate,
+            overlapMs = BlendTimeline.plannedWallMs(plan, maxOf(0.0, plan.inAtBar.toDouble()), end, held = true),
+        )
+    }
+}

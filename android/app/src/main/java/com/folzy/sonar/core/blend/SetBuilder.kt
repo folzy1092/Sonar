@@ -110,10 +110,12 @@ object SetBuilder {
     private fun stepCost(a: Item, b: Item, target: Double): Double =
         W_KEY * keyCost(a, b).toDouble() + W_BPM * bpmDiffPct(a.bpm, b.bpm) + W_ENERGY * abs(b.energy - target)
 
-    private fun isJump(a: Item, b: Item): Boolean {
-        val d = camelotDistance(a.key, b.key)
+    private fun isJump(a: Item, b: Item): Boolean = isJump(a.bpm, a.key, b.bpm, b.key)
+
+    internal fun isJump(bpmA: Double, keyA: Int?, bpmB: Double, keyB: Int?): Boolean {
+        val d = camelotDistance(keyA, keyB)
         if (d != null && d >= JUMP_KEY) return true
-        return bpmDiffPct(a.bpm, b.bpm) > JUMP_BPM_PCT
+        return bpmDiffPct(bpmA, bpmB) > JUMP_BPM_PCT
     }
 
     enum class Ranking { GREEDY, TWO_STEP, CHAIN }

@@ -6,6 +6,8 @@ import com.folzy.sonar.core.blend.BlendKind
 import com.folzy.sonar.core.blend.BlendRatingView
 import com.folzy.sonar.core.blend.BlendView
 import com.folzy.sonar.core.blend.SetResult
+import com.folzy.sonar.core.blend.SetRow
+import com.folzy.sonar.playback.blend.TimedSet
 import com.folzy.sonar.core.blend.TransitionMode
 import com.folzy.sonar.core.model.Track
 import kotlin.test.assertEquals
@@ -162,5 +164,21 @@ class BlendScreensLogicTest {
         // волна «В темпе трека» — не сведение Deep: замок её не трогает
         assertFalse(BlendScreensLogic.blendLocked(deepLocked = true, fixedTempo = true))
         assertFalse(BlendScreensLogic.shownOn(on = false, locked = false))
+    }
+
+    @Test fun timedSetShowsTheClosestOverrunAndSeparateOverlapAndTrims() {
+        val rows = List(7) { SetRow("sc:$it", 120.0, 0, true, false) }
+        val preview = TimedSet(
+            result = SetResult(rows, 0, 7), durationMs = 1_140_000.0, dryMs = 1_260_000.0,
+            overlapMs = 96_000.0, skippedMs = 24_000.0, remainingMs = 60_000.0, nextMs = 1_300_000.0,
+        )
+        val lines = BlendScreensLogic.forecastLines(preview, 20, false)
+        assertEquals("≈ 19:00 · 7 треков · Осталось 1:00", lines.first())
+        assertEquals("Внахлёст 1:36 · Срезы 0:24", lines[1])
+        assertEquals("Без переходов 21:00 (+2:00)", lines[2])
+        assertEquals("Ещё один трек даст 21:40, на 1:40 дольше цели.", lines[3])
+        val none = preview.copy(result = SetResult(emptyList(), 0, 0), nextMs = null)
+        assertEquals(listOf("Нет доступных треков с известной длительностью."), BlendScreensLogic.forecastLines(none, 20, false))
+        assertTrue(BlendScreensLogic.forecastLines(preview, 20, true).last().contains("перемешивание"))
     }
 }

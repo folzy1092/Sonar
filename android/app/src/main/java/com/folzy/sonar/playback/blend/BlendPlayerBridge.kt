@@ -7,6 +7,7 @@ import com.folzy.sonar.core.blend.BlendSettings
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.playback.PlaybackCommands
 import com.folzy.sonar.playback.PlaybackService
+import com.folzy.sonar.playback.RepeatMode
 import com.folzy.sonar.playback.SoundPrefs
 
 // Мост «сет и «Свести в сет» ↔ плеер приложения»: то, что на iPhone делает сам `PlaybackEngine` (он и есть
@@ -29,7 +30,11 @@ internal class BlendPlayerBridge(
     override val rate: Double get() = SoundPrefs.of(context).state.value.exactRate
     override val pitchLinked: Boolean get() = SoundPrefs.of(context).state.value.pitchLinked
 
-    override fun settings(): BlendSettings = settings(DecksPrefs.of(context.getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)), ratings())
+    private val prefs get() = DecksPrefs.of(context.getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE))
+    val crossfadeSec: Double get() = prefs.crossfadeSec
+    val shuffledOrRepeated: Boolean get() = state.shuffle || state.repeat != RepeatMode.Off
+
+    override fun settings(): BlendSettings = settings(prefs, ratings())
 
     override fun enqueue(track: Track) = PlaybackCommands.addToQueue(track)
 
