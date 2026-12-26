@@ -58,7 +58,7 @@
       bars:{energy:fill(.5),low:fill(.5),mid:fill(.3),onsets:fill(.5),kicks:fill(0x1111)},
       phrases:['intro','body','build','drop','body','outro'].map((kind,i)=>({bar:i*16,kind}))}
   }
-  const calls = { requests:0, reads:0, plays:[], saved:[], writes:[], savedSlots:[], playedSlots:[] }
+  const calls = { probes:0, pages:0, requests:0, reads:0, plays:[], saved:[], writes:[], savedSlots:[], playedSlots:[] }
   const held = []
   const hold = value => new Promise(resolve => held.push(() => resolve(value)))
   blendAnalysis.request = async ref => {
@@ -88,9 +88,26 @@
     calls.savedSlots.push(rows.map(row=>row.item_id))
     return {id:'fixture',name}
   }
+  // G05. Индекс ещё содержит старый файл №4. При проверке его реальный размер уже другой.
+  const absent = new Set(['sc:4'])
+  const backup = { ...tracks[0], ref:'sc:18', item_id:'item-18', title:'Тихая пристань · 18',
+    duration_ms:q.has('over') ? 960_000 : 180_000 }
+  api.offlineSetFiles = async refs => {
+    calls.probes++
+    return refs.map(ref => absent.has(ref) ? null : {file:Number(ref.slice(3)),bytes:550036})
+  }
+  api.offlineSetCandidates = async (_ms, _refs, offset) => {
+    calls.pages++
+    if (offset === 0) return { rows:[], next:8 }
+    const a = { ...profile(backup.ref), durationMs:backup.duration_ms, endMs:backup.duration_ms }
+    return { next:null, rows:[
+      { track:backup, analysis:{ version:2, data:JSON.stringify(a) } },
+      { track:{ ...backup, ref:'sc:17', item_id:'item-17', title:'Резерв · 17' }, analysis:null },
+    ] }
+  }
   const noop = () => {}
   window.audit = {
-    calls, setBuilder, tracks, snapshot, levels,
+    calls, setBuilder, tracks, snapshot, levels, absent,
     release: () => held.splice(0).forEach(f=>f()),
     account: () => accountScopeChanged(true),
   }

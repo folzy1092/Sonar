@@ -273,5 +273,79 @@ with sync_playwright() as pw:
         assert play.evaluate('el=>el.getBoundingClientRect().bottom<=innerHeight+1'), (lang,width)
         page.keyboard.press('Escape')
     print('8 manual editor layouts, accessible sliders, focus and no horizontal overflow')
+    # G05. Изолированные ответы чтения диска. Сам файловый путь проверяет Rust.
+    page.set_viewport_size({'width':1280,'height':720})
+    load('n=16&queue')
+    queue = page.evaluate('audit.snapshot()')
+    choose(1)
+    original = order()
+    check = dialog.locator('.check-files')
+    replace = dialog.locator('.replace')
+    undo = dialog.locator('.undo-change')
+    details = dialog.locator('.availability')
+    assert original == ['item-'+str(i+1) for i in range(7)]
+    pins.nth(3).click()
+    check.click()
+    assert 'Сначала открепи' in details.inner_text()
+    assert not replace.count()
+    pins.nth(3).click()
+    replace.wait_for()
+    assert page.evaluate('audit.setBuilder.report.ready') == 6
+    assert page.evaluate('audit.setBuilder.report.bytes') == 6*550036
+    assert page.evaluate('audit.calls.pages') == 2
+    assert 'Тихая пристань' in details.inner_text()
+    shot('offline-before')
+    replace.click()
+    undo.wait_for()
+    assert order() == original[:3] + ['item-18'] + original[4:]
+    assert page.evaluate('audit.setBuilder.report.ready') == 7
+    assert page.evaluate('audit.setBuilder.report.analyzed') == 7
+    assert page.evaluate('audit.calls.requests') == 16
+    assert page.evaluate('audit.snapshot()') == queue
+    shot('offline-ready')
+    undo.click()
+    replace.wait_for()
+    assert order() == original and page.evaluate('audit.setBuilder.report.ready') == 6
+    assert page.evaluate('audit.snapshot()') == queue
+    replace.click()
+    undo.wait_for()
+    page.evaluate('audit.absent.add("sc:18")')
+    play.click()
+    assert page.evaluate('audit.calls.plays.length') == 0
+    assert page.evaluate('audit.snapshot()') == queue
+    assert 'Проверь файлы' in dialog.inner_text()
+    print('6/7 → 7/7 → 6/7; exact slots, recheck before play, no extra analysis')
+    load('n=16&queue&over')
+    choose(1)
+    check.click()
+    replace.click()
+    dialog.locator('.time').wait_for()
+    assert order() == original and page.evaluate('audit.setBuilder.swap') is None
+    assert 'не помещается' in dialog.inner_text()
+    print('long replacement refused without losing original')
+    for width,height,lang in [(390,800,'ru'), (320,640,'de'), (1240,720,'uk'), (1340,1240,'es'),
+                             (1920,1080,'pl'), (920,550,'en')]:
+        page.set_viewport_size({'width':width,'height':height})
+        load('n=16&theme=sonar&lang='+lang)
+        if lang == 'de':
+            page.evaluate("document.documentElement.style.setProperty('--fs','1.25')")
+        choose(1)
+        check.click()
+        replace.wait_for()
+        shot('offline-'+lang+'-'+str(width))
+        assert dialog.evaluate('el=>el.scrollWidth<=el.clientWidth+1'), (width,lang)
+        assert all(b.evaluate('el=>el.scrollWidth<=el.clientWidth+1') for b in dialog.locator('button').all())
+        assert dialog.evaluate("""el => {
+           const rows=el.querySelector('ol')
+           return el.scrollHeight<=el.clientHeight+1 || rows.scrollHeight<=rows.clientHeight+1
+        }"""), (width,lang)
+        replace.focus()
+        replace.press('Enter')
+        undo.wait_for()
+        assert page.evaluate('audit.setBuilder.report.ready') == 7
+        play.focus()
+        assert play.evaluate('el=>el.getBoundingClientRect().bottom<=innerHeight+1')
+        page.keyboard.press('Escape')
+    print('offline editor six languages, recheck and keyboard OK')
     assert not errors, errors
     browser.close()
