@@ -400,4 +400,35 @@ class UpdateCheckerTest {
         assertEquals("Офлайн-режим: проверка выключена", offline.archive.value.problem)
         assertTrue(src.calls.isEmpty())
     }
+
+    @Test
+    fun `source invalidation discards a response even when channel switches back`() = runTest {
+        val settings = FakeSettings()
+        lateinit var checker: UpdateChecker
+        var count = 0
+        checker = checker(FakeSource { path, _ ->
+            if (path.endsWith("history")) emptyHistory
+            else if (++count == 1) {
+                settings.channel = "beta"
+                checker.invalidateSource()
+                settings.channel = "stable"
+                checker.invalidateSource()
+                feed(30)
+            } else feed(31)
+        }, settings)
+        checker.check(silent = true)
+        assertEquals(31, checker.available?.build)
+        assertEquals(31, checker.popup.value?.build)
+    }
+
+    @Test
+    fun `fresh release is discarded when the source was reset during fetch`() = runTest {
+        lateinit var checker: UpdateChecker
+        checker = checker(FakeSource { _, _ ->
+            checker.invalidateSource()
+            feed(30)
+        })
+        assertFailsWith<ApkDownloadException> { checker.freshRelease(30) }
+        assertNull(checker.status.value)
+    }
 }

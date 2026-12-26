@@ -202,6 +202,8 @@ class UpdateChecker(
     private val diagnoseConnection: (suspend () -> String)? = null,
     private val diagnosisScope: CoroutineScope? = null,
 ) {
+    // Даже при возврате в тот же канал прежняя проверка уже не относится к текущему выбору.
+    private val sourceGeneration = java.util.concurrent.atomic.AtomicLong()
     private val diagnosticGeneration = java.util.concurrent.atomic.AtomicLong()
     private val checking = AtomicBoolean(false)
     private val statusFlow = MutableStateFlow<UpdateStatus?>(null)
@@ -238,7 +240,11 @@ class UpdateChecker(
     fun channel(): String = if (mode() == UpdateChannels.REVIEWED) "beta" else mode()
     fun origin(): UpdateOrigin = UpdateOrigin(mode(), sessionEpoch())
 
+    private fun sourceRequest() = Triple(settings.channel, sessionEpoch(), sourceGeneration.get())
+
     fun invalidateSource() {
+        sourceGeneration.incrementAndGet()
+        noticeFlow.value = null
         statusFlow.value = null
         popupFlow.value = null
         synchronized(archiveFlow) { archiveRequest++; archiveFlow.value = ReleaseArchive() }
@@ -287,10 +293,10 @@ class UpdateChecker(
         try {
             // Source/account can change while a request is running. Discard its result and service the new choice.
             while (!isOffline()) {
-                val requested = settings.channel to sessionEpoch()
+                val requested = sourceRequest()
                 val result = fetchStatus()
                 if (isOffline()) break
-                if (requested != (settings.channel to sessionEpoch())) continue
+                if (requested != sourceRequest()) continue
                 statusFlow.value = result
                 lastCheckedFlow.value = now()
                 // Publish the real failure first. A slow external probe must not block a retry or the update screen.
@@ -298,7 +304,7 @@ class UpdateChecker(
                     diagnosisScope?.launch {
                         val diagnosis = diagnoseConnection.invoke()
                         if (generation == diagnosticGeneration.get() && !isOffline() &&
-                            requested == (settings.channel to sessionEpoch()) && statusFlow.value === result) {
+                            requested == sourceRequest() && statusFlow.value === result) {
                             val reason = if (diagnosis == SonarNetworkCheck.ONLINE) SonarNetworkCheck.REQUEST_FAILED else diagnosis
                             statusFlow.compareAndSet(result, UpdateStatus.Failed(reason, standalone = true))
                         }
@@ -349,6 +355,7 @@ class UpdateChecker(
 
     /** Закрытый канал читает только явный выбор владельца из отдельной подписанной ленты. */
     private suspend fun fetchServer(channel: String, withHistory: Boolean, reviewed: Boolean = false): UpdateStatus {
+        val generation = sourceGeneration.get()
         val scope = accountId()
         val selected = channel == "dev"
         val closed = selected || reviewed
@@ -369,6 +376,7 @@ class UpdateChecker(
         }
         val reply = source.get("$prefix/$channel.json", listOf("lang" to lang(), "installed" to installedBuild.toString()))
             ?: return UpdateStatus.Failed(ApiError.CONNECTION_HINT)
+        if (generation != sourceGeneration.get()) return UpdateStatus.Failed(DECISION_REPLACED)
         if (closed && (session != sessionToken() || bound != origin() || scope != accountId() || channel != channel() || isOffline())) {
             return UpdateStatus.Failed(DECISION_REPLACED)
         }
@@ -428,10 +436,11 @@ class UpdateChecker(
 
     suspend fun freshBoundRelease(build: Int, expected: UpdateOrigin?): UpdateRelease? {
         if (isOffline()) throw ApkDownloadException("Офлайн-режим: проверка выключена")
+        val generation = sourceGeneration.get()
         val wanted = origin()
         if (expected != null && expected != wanted) throw ApkDownloadException(DECISION_REPLACED)
         val fetched = fetchStatus(withHistory = false, expected = expected)
-        if (wanted != origin()) throw ApkDownloadException(DECISION_REPLACED)
+        if (generation != sourceGeneration.get() || wanted != origin()) throw ApkDownloadException(DECISION_REPLACED)
         if (fetched is UpdateStatus.Failed) throw ApkDownloadException(fetched.reason, fetched.params)
         // истории в этом ответе нет: у той же сборки оставляем уже загруженную, чтобы «Что нового» не опустело
         val known = (statusFlow.value as? UpdateStatus.Available)?.release
