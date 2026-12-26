@@ -83,6 +83,38 @@ final class ListeningArchiveTests: XCTestCase {
         XCTAssertEqual(try [Data(contentsOf: h), Data(contentsOf: p)], original)
     }
 
+    func testStatisticsCannotPublishAcrossSwitchClearOrRepeatedSignIn() async throws {
+        enum Change: CaseIterable { case none, account, login, server, clear }
+        let dir = tempDirectory(), profile = Profile()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let a = try account("A"), b = try account("B")
+        let (history, log) = stores(dir, profile)
+        for change in Change.allCases {
+            profile.owner = a
+            history.clear()
+            history.record(makeTrack("sc:first", "A"))
+            let stamp = AccountStore.SessionStamp(epoch: 1, serverRevision: 1, base: nil, enabled: true)
+            let session = ListeningSession(owner: a, stamp: stamp)
+            let read = PlayLog.Read(session: session, revision: log.revision)
+            var checks = 0
+            let result = await read.compute(from: log, priority: .utility, current: {
+                checks += 1
+                // Второе чтение — сразу перед публикацией уже посчитанного результата.
+                guard checks > 1 else { return session }
+                if change == .account { profile.owner = b }
+                if change == .clear { history.clear() }
+                let after = AccountStore.SessionStamp(epoch: change == .login ? 3 : 1,
+                                                       serverRevision: change == .server ? 3 : 1, base: nil, enabled: true)
+                return ListeningSession(owner: profile.owner, stamp: after)
+            }) { rows, tracks in
+                StatsEngine.compute(rows: rows, tracks: tracks, period: .all, now: Date())
+            }
+            XCTAssertEqual(checks, 2)
+            if change == .none { XCTAssertEqual(result?.tracks.first?.track.ref, "sc:first") }
+            else { XCTAssertNil(result) }
+        }
+    }
+
     func testBackfillOnlyFromSameProfileAndOnlyOnce() async throws {
         let dir = tempDirectory(), profile = Profile()
         defer { try? FileManager.default.removeItem(at: dir) }

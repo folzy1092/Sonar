@@ -51,6 +51,7 @@ struct StorageSettingsView: View {
     @State private var log = PlayLog.shared
     @State private var usage: StorageUsage?
     @State private var confirm: Danger?
+    @State private var historyConfirmation: ListeningSession?
     @State private var cachePreview: TrackCache.Cleanup?
     @State private var checkingCache = false
     @State private var likedBatch: DownloadPlan.Batch?
@@ -58,11 +59,6 @@ struct StorageSettingsView: View {
     @State private var trip: TravelRequest?
 
     private var lyricsDirectory: URL { LyricsCache().directory }
-    private var historyFiles: [URL] {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        return [base.appendingPathComponent("Sonar/history.json"), base.appendingPathComponent("Sonar/plays.json")]
-    }
 
     private var coverLimit: Binding<Int> {
         Binding(get: {
@@ -131,6 +127,7 @@ struct StorageSettingsView: View {
 
     var body: some View {
         let owner = RemoteLibraryScope.ownerKey
+        let session = ListeningSession.current
         let searchCount = SearchHistory.shared.items(owner: owner).count
         SystemScreen(title: t("Хранилище")) {
             summary
@@ -230,7 +227,11 @@ struct StorageSettingsView: View {
                 SystemButtonRow(icon: .history, title: t("История прослушиваний"),
                                 subtitle: "\(log.rows.count) \(tn(log.rows.count, "запись", "записи", "записей")) · \(t("Недавнее, статистика и вкус волны"))",
                                 value: bytesText(usage?.historyBytes ?? 0), tint: nil,
-                                enabled: !log.rows.isEmpty || !PlayHistory.shared.recent.isEmpty) { confirm = .history }
+                                enabled: !log.rows.isEmpty || !PlayHistory.shared.recent.isEmpty) {
+                    guard session == .current else { return }
+                    historyConfirmation = session
+                    confirm = .history
+                }
                 RowDivider()
                 SystemButtonRow(icon: .search, title: t("История поиска"),
                                 subtitle: "\(searchCount) \(tn(searchCount, "запись", "записи", "записей"))",
@@ -242,7 +243,12 @@ struct StorageSettingsView: View {
             }
             .cascade(3)
         }
-        .task { await refresh() }
+        .task(id: session) {
+            usage = nil
+            if confirm == .history { confirm = nil }
+            historyConfirmation = nil
+            await refresh()
+        }
         .onDisappear { packing?.cancel() }
         .sheet(item: $trip) { request in
             TravelPlaylistSheet(request: request)
@@ -261,6 +267,7 @@ struct StorageSettingsView: View {
                     downloads.removeAll()
                     done(t("Скачанные удалены"))
                 case .history:
+                    guard historyConfirmation == ListeningSession.current else { return }
                     PlayHistory.shared.clear()
                     done(t("История очищена"))
                 }
@@ -446,7 +453,8 @@ struct StorageSettingsView: View {
 
     private func refresh() async {
         let lyricsDir = lyricsDirectory
-        let files = historyFiles
+        let session = ListeningSession.current
+        let files = session.owner.historyFiles
         let downloadsDir = downloads.directory
         let downloadCount = downloads.downloaded.count
         let cacheDir = TrackCache.shared.directory
@@ -468,6 +476,7 @@ struct StorageSettingsView: View {
             for file in files { u.historyBytes += map.file(file) }
             return u
         }.value
+        guard !Task.isCancelled, session == .current else { return }
         var next = measured
         next.coversBytes = Int64(URLCache.shared.currentDiskUsage)
         withAnimation(Motion.spring) { usage = next }

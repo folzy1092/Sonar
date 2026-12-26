@@ -8,6 +8,7 @@ import UIKit
 @Observable
 final class RecapModel {
     let ref: RecapRef
+    let session = ListeningSession.current
     private(set) var cards: [RecapCard] = []
     private(set) var colors = RecapColors.from(cover: nil)
     private(set) var images: RecapImages = [:]
@@ -23,12 +24,14 @@ final class RecapModel {
     }
 
     func load() async {
+        guard session == .current else { return }
         let rows = PlayLog.shared.rows
         let tracks = PlayLog.shared.tracks
         let ref = ref
         let recap = await Task.detached(priority: .userInitiated) {
             RecapEngine.compute(rows: rows, tracks: tracks, ref: ref)
         }.value
+        guard !Task.isCancelled, session == .current else { return }
         cards = RecapEngine.cards(recap)
         topTracks = recap.topTracks
         loading = false
@@ -37,6 +40,7 @@ final class RecapModel {
         async let tint = Self.tint(RecapEngine.coverURL(recap))
         async let pictures = Self.download(Self.imageURLs(recap))
         let (accent, loaded) = await (tint, pictures)
+        guard !Task.isCancelled, session == .current else { return }
         withAnimation(.easeInOut(duration: Self.tintDuration)) { colors = .from(cover: accent) }
         images = loaded.compactMapValues { UIImage(data: $0) }
     }
@@ -103,6 +107,14 @@ struct RecapView: View {
     private var ink: Color { Color(model.colors.ink) }
 
     var body: some View {
+        if model.session == .current {
+            recap
+        } else {
+            Color.clear.onAppear { dismiss() }
+        }
+    }
+
+    private var recap: some View {
         ZStack {
             RecapBackdrop(colors: model.colors)
             VStack(spacing: 0) {
@@ -133,19 +145,20 @@ struct RecapView: View {
         .onKeyPress(.rightArrow) { step(1); return .handled }
         .onKeyPress(.escape) { dismiss(); return .handled }
         .task {
+            guard model.session == .current else { return }
             focused = true
             let seen = SettingsStore.shared.string("stats.recap_seen")
             SettingsStore.shared.set("stats.recap_seen", .string(RecapEngine.markSeen(seen, ref.id)))
             await model.load()
             // музыка стартует один раз, когда итоги собраны; листание её не перезапускает
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, model.session == .current else { return }
             if !model.cards.isEmpty { music.start(top: model.topTracks) }
         }
         .onDisappear { Task { await music.stop() } }
         .task(id: ShotKey(index: index, colors: model.colors, images: model.images.count, cards: model.cards.count)) {
             shot = nil
             try? await Task.sleep(for: Self.shotDelay)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, model.session == .current else { return }
             shot = render()
         }
         .task(id: toast) {

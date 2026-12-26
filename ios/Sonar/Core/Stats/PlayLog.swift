@@ -38,6 +38,25 @@ final class PlayLog {
         return edits &+ archive.generation
     }
 
+    /// Фоновый подсчёт статистики или периодов не должен заполнять экран после выхода,
+    /// повторного входа, смены сервера или очистки истории.
+    struct Read: Equatable, Sendable {
+        let session: ListeningSession
+        let revision: Int
+
+        @MainActor func compute<T: Sendable>(from log: PlayLog, priority: TaskPriority,
+                                              current: @MainActor () -> ListeningSession = { .current },
+                                              _ work: @escaping @Sendable ([PlayRow], [String: Track]) -> T) async -> T? {
+            guard !Task.isCancelled, session == current(), revision == log.revision else { return nil }
+            let rows = log.rows, tracks = log.tracks
+            let value = await Task.detached(priority: priority) { work(rows, tracks) }.value
+            guard !Task.isCancelled, session == current(), revision == log.revision else { return nil }
+            return value
+        }
+    }
+
+    var read: Read { Read(session: .current, revision: revision) }
+
     private final class Snapshot: Codable {
         var rows: [PlayRow] = []
         var tracks: [String: Track] = [:]
