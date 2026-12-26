@@ -81,6 +81,17 @@ async def run():
             await expect(amount).to_be_hidden()
             await expect(recheck).to_be_visible()
             await expect(card.locator("[data-topup-order-amount]")).to_contain_text("73")
+            strings = await card.locator("[data-topup-strings]").evaluate("el => JSON.parse(el.textContent)")
+            status = card.locator("[data-topup-status]")
+            balance = card.locator("[data-topup-balance]")
+            for name, credited in (("mismatch", 0), ("failed", 0), ("canceled", 0), ("paid", 73),
+                                   ("disputed", 0), ("refunded", 0), ("chargeback", 0)):
+                state.update(status=name, balance=credited)
+                await recheck.click()
+                await expect(status).to_have_text(strings["statuses"][name])
+                await expect(balance).to_have_text(f"{credited} ₽")
+                await expect(start).to_be_hidden()
+                assert posts == [{"amount": 73}] and len(checkouts) == 1
             state.update(status="partial_review")
             await recheck.click()
             await expect(card.locator("[data-topup-status]")).to_contain_text("partial" if prefix else "Частичный")
@@ -99,6 +110,9 @@ async def run():
             mode = "forbidden"
             await recheck.click()
             await expect(card).to_be_hidden()
+            assert not await balance.text_content()
+            assert not await status.text_content()
+            assert not await card.locator("[data-topup-order-amount]").text_content()
             assert not errors, errors
             await ctx.close()
         await browser.close()
