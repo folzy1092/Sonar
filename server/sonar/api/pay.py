@@ -81,13 +81,17 @@ async def _notify(st, order_id: str, outcome: str, key: str | None = None) -> No
         log.warning("оплата %s: уведомление не ушло (%s)", order_id[-8:], type(exc).__name__)
 
 
-async def _notify_sub(st, user_id: str, kind: str, by: str | None = None) -> None:
+async def _notify_sub(st, user_id: str, kind: str, by: str | None = None, *,
+                      subscription_id: int | None = None) -> None:
     """Получателю в бота — Deep выдана с баланса или местом от друга. Идёт фоном после ответа: Telegram не держит запрос."""
     hook = getattr(st, "on_sub_granted", None)
     if hook is None:
         return
     try:
-        await hook(user_id, kind, by)
+        if subscription_id is None:
+            await hook(user_id, kind, by)
+        else:
+            await hook(user_id, kind, by, subscription_id=subscription_id)
     except Exception:  # noqa: BLE001
         log.exception("выдача Deep (%s) для %s: уведомление не ушло", kind, user_id)
 
@@ -637,8 +641,8 @@ async def pay_with_balance(request: Request, tasks: BackgroundTasks, s: Session 
     if not isinstance(plan, str) or not isinstance(period, str):
         raise ApiError(400, "bad_plan", "plan и period — строки")
     try:
-        payments.pay_from_balance(request.app.state.con, s.user_id, plan, period)
+        subscription_id = payments.pay_from_balance(request.app.state.con, s.user_id, plan, period)
     except PayError as err:
         raise _pay_error(err) from None
-    tasks.add_task(_notify_sub, request.app.state, s.user_id, "balance")
+    tasks.add_task(_notify_sub, request.app.state, s.user_id, "balance", subscription_id=subscription_id)
     return subscription_json(request, s.user_id)
