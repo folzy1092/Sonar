@@ -7,6 +7,8 @@ import { RATE, PreviewOutput, renderPreview, type PreviewChoice } from './previe
 
 /** Одна активная проба на все экземпляры меню (основной и мини-плеер). */
 let owner: ListeningSession | null = null
+// decodeAudioData и startRendering нельзя оборвать. Новая пара ждёт завершения старого блока.
+let rendering = Promise.resolve()
 
 export class ListeningSession {
   index = $state(-1)
@@ -41,7 +43,11 @@ export class ListeningSession {
     this.index = index
     if (this.loading) return
     const volume = media.volume
-    if (this.output) return this.output.switchTo(index, volume)
+    if (this.output) {
+      try { this.output.switchTo(index, volume) }
+      catch { this.stop(); this.failed = true }
+      return
+    }
     this.failed = false
     this.loading = true
     this.abort = new AbortController()
@@ -49,9 +55,17 @@ export class ListeningSession {
     this.off = onImportScopeChange(this.stop)
     for (const event of ['play', 'seeking', 'emptied', 'volumechange']) media.addEventListener(event, this.stop, { signal })
     window.addEventListener('pagehide', this.stop, { signal })
+    const previous = rendering
+    let release!: () => void
+    rendering = new Promise<void>(resolve => { release = resolve })
     try {
+      await previous
+      signal.throwIfAborted()
       const ctx = bus.context as AudioContext
-      if (ctx.state === 'suspended') await ctx.resume()
+      if (ctx.state === 'suspended') {
+        await Promise.race([ctx.resume(), new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))])
+        signal.throwIfAborted()
+      }
       const read = async (ref: string) => {
         signal.throwIfAborted()
         return decodeLocal(ref, await api.blendSource(ref), signal, RATE)
@@ -71,6 +85,8 @@ export class ListeningSession {
       if (signal.aborted) return
       this.stop()
       this.failed = true
+    } finally {
+      release()
     }
   }
 }

@@ -71,6 +71,8 @@ export async function decodeLocal(ref: string, src: { url: string; temp: boolean
   signal.throwIfAborted()
   const buffer = await new OfflineAudioContext(2, 1, rate).decodeAudioData(bytes)
   signal.throwIfAborted()
+  if (buffer.numberOfChannels > 2 || buffer.length > 600 * rate || buffer.length === 0)
+    throw new Error('Недоступная длина или число каналов')
   return buffer
 }
 

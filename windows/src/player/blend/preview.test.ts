@@ -21,7 +21,7 @@ describe('Локальное сравнение', () => {
     let active = 0
     const ctx = {
       currentTime: 6,
-      createGain: () => ({ gain: { setValueAtTime() {}, linearRampToValueAtTime() {} }, disconnect() {}, connect() {} }),
+      createGain: () => ({ gain: { cancelScheduledValues() {}, setValueAtTime() {}, linearRampToValueAtTime() {} }, disconnect() {}, connect() {} }),
       createBufferSource: () => ({
         onended: () => {}, connect: (node: AudioNode) => node, disconnect() {},
         start(_: number, offset: number) {
@@ -38,7 +38,7 @@ describe('Локальное сравнение', () => {
       ctx.currentTime = 6 + i / 4
       output.switchTo(i % 2, 0.5)
       if (i) callbacks[i - 1]()
-      expect(starts.at(-1)).toBe(i / 4)
+      expect(starts.at(-1)).toBeCloseTo(i / 4 + (i ? 0.008 : 0), 6)
       expect(ended).not.toHaveBeenCalled()
     }
     output.stop()

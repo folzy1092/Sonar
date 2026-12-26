@@ -92,7 +92,8 @@ export function matchLevels(versions: AudioBuffer[]) {
 
 /** Единственный владелец звука и часов. При сравнении меняется только слышимая версия. */
 export class PreviewOutput {
-  private current?: AudioBufferSourceNode
+  private current?: { src: AudioBufferSourceNode; gain: GainNode; begin: number; end: number; level: number }
+  private tail?: { until: number; release: () => void }
   private zero?: number
   private gains: number[]
   constructor(private destination: AudioNode, private versions: AudioBuffer[], private ended: () => void) {
@@ -101,11 +102,31 @@ export class PreviewOutput {
 
   switchTo(index: number, volume: number) {
     const ctx = this.destination.context
-    const start = ctx.currentTime
+    const now = ctx.currentTime
+    const old = this.current
+    this.current = undefined
+    let start = now
+    if (old && old.begin > now) {
+      // Быстрый повтор до старта следующей версии. Предыдущая ещё уходит в ноль.
+      start = old.begin
+      old.src.stop()
+      old.src.disconnect()
+      old.gain.disconnect()
+    } else if (old) {
+      this.tail?.release()
+      const live = Math.max(0, Math.min(1, (now - old.begin) / 0.008, (old.end - now) / 0.02))
+      start = now + 0.008
+      old.gain.gain.cancelScheduledValues(now)
+      old.gain.gain.setValueAtTime(old.level * live, now)
+      old.gain.gain.linearRampToValueAtTime(0, start)
+      old.src.stop(start)
+      const tail = { until: start, release: () => { old.src.disconnect(); old.gain.disconnect() } }
+      this.tail = tail
+      old.src.onended = () => { tail.release(); if (this.tail === tail) this.tail = undefined }
+    }
     const buffer = this.versions[index]
     let offset = this.zero == null ? 0 : start - this.zero
     if (offset >= buffer.duration - 0.05) offset = 0
-    this.stop()
     this.zero = start - offset
     const src = ctx.createBufferSource()
     const gain = ctx.createGain()
@@ -117,19 +138,33 @@ export class PreviewOutput {
     gain.gain.linearRampToValueAtTime(level, start + 0.008)
     gain.gain.setValueAtTime(level, end - 0.02)
     gain.gain.linearRampToValueAtTime(0, end)
-    this.current = src
+    this.current = { src, gain, begin: start, end, level }
     src.onended = () => {
       src.disconnect()
       gain.disconnect()
-      if (this.current === src) { this.current = undefined; this.zero = undefined; this.ended() }
+      if (this.current?.src === src) { this.current = undefined; this.zero = undefined; this.ended() }
     }
-    src.start(start, offset)
+    try {
+      src.start(start, offset)
+    } catch (e) {
+      this.current = undefined
+      src.disconnect()
+      gain.disconnect()
+      this.stop()
+      throw e
+    }
   }
 
   stop() {
     const old = this.current
     this.current = undefined
     this.zero = undefined
-    if (old) { old.stop(); old.disconnect() }
+    this.tail?.release()
+    this.tail = undefined
+    if (old) {
+      old.src.stop()
+      old.src.disconnect()
+      old.gain.disconnect()
+    }
   }
 }
