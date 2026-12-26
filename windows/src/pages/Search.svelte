@@ -1,6 +1,6 @@
 <script lang="ts" module>
   // последний открытый из поиска код ссылки на плейлист — живёт дольше страницы поиска
-  let saved: { key: string; items: SearchItems; local: Track[]; jobs: SearchRequest[]; tab: string; top: number; picks: string[] } | null = null
+  let saved: { key: string; items: SearchItems; local: Track[]; jobs: SearchRequest[]; tab: string; top: number; artist: string | null; picks: string[] } | null = null
   let openedListCode: string | null = null
 </script>
 
@@ -69,6 +69,14 @@
   const empty = $derived(!results.length && !localHits.length && !more.artists.length && !more.albums.length && !more.playlists.length)
   let loading = $state(false)
   let seq = 0
+  let departure: { artist: string; top: number } | null = null
+
+  function openArtist(artist: SearchItems['artists'][number]) {
+    departure = { artist: artist.ref, top: chips?.closest('.scroll')?.scrollTop ?? 0 }
+    searchHistory.add({ kind: 'artist', query: search.query, ref: artist.ref, title: artist.name, cover_url: artist.avatar_url })
+    openRef(artist.ref)
+  }
+
   let chips: HTMLDivElement | undefined = $state()
   let historyTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -118,7 +126,14 @@
       jobs = cached.jobs
       localHits = cached.local
       tab = cached.tab as typeof tabs[number]
-      void tick().then(() => { if (current() && scroller) scroller.scrollTop = cached.top })
+      void tick().then(() => {
+        if (!current() || !scroller) return
+        scroller.scrollTop = cached.top
+        if (cached.artist) {
+          const tile = scroller.querySelector<HTMLButtonElement>(`[data-result-ref="${CSS.escape(cached.artist)}"]`)
+          tile?.focus({ preventScroll: true })
+        }
+      })
     }
     loading = !cached
     const timer = setTimeout(async () => {
@@ -155,7 +170,7 @@
       clearTimeout(historyTimer)
       historyTimer = undefined
       if (!off && !loading && jobs.length && !jobs.some(job => job.busy) && identity === key)
-        saved = { key, picks, items: more, local: localHits, jobs: $state.snapshot(jobs), tab, top: scroller?.scrollTop ?? 0 }
+        saved = { key, picks, items: more, local: localHits, jobs: $state.snapshot(jobs), tab, artist: departure?.artist ?? null, top: departure?.top ?? scroller?.scrollTop ?? 0 }
     }
   })
 
@@ -274,7 +289,7 @@
   {#key view}<div class="tab-in">
   {#if all || view === 'Треки'}{@render localBlock(all)}{/if}
   {#if (all || view === 'Треки') && results.length}
-    <h2>{t('Треки')} {#if all && results.length > 5}<button class="more" onclick={() => (tab = 'Треки')}>{t('Показать все')}</button>{/if}</h2>
+    <h2>{t('Треки')} {#if all && (results.length > 5 || next.some(job => job.kind === 'tracks' && job.cursor !== 0))}<button class="more" onclick={() => (tab = 'Треки')}>{t('Показать все')}</button>{/if}</h2>
     <div class="list">
       {#each all ? results.slice(0, 5) : results as track, i (groups[i][0].ref)}
         {@const group = groups[i]}
@@ -337,7 +352,8 @@
       image={a.avatar_url}
       icon="user"
       round
-      onclick={() => (searchHistory.add({ kind: 'artist', query: search.query, ref: a.ref, title: a.name, cover_url: a.avatar_url }), openRef(a.ref))}
+      resultRef={a.ref}
+      onclick={() => openArtist(a)}
     />
   {/each}
 {/snippet}

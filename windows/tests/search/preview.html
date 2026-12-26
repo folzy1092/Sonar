@@ -2,6 +2,7 @@
 <main class="scroll" style="height:100vh;overflow:auto;padding:16px"></main>
 <script type="module">
 import { mount, unmount } from 'svelte'
+import { router } from '/src/app/router.svelte.ts'
 import Search from '/src/pages/Search.svelte'
 import { search } from '/src/app/search.svelte.ts'
 import { api } from '/src/lib/api.ts'
@@ -39,14 +40,17 @@ api.searchPage = async (q, src, kind, cursor) => {
   for (let i=cursor+1; i<=stop; i++) {
     items[kind].push(kind === 'tracks' ? {...track(q,i),ref:src+':'+i} : {ref:src+'a:'+i,name:i<=2?'onda andar':'Artist '+i})
   }
+  if (q === 'короткий' && kind === 'tracks' && !cursor) items.tracks.length = 5
   if (q === 'cachalot' && kind === 'tracks' && !cursor) items.tracks[1].title = 'cachalot #2016'
   return {items, nextCursor:stop<total ? stop : null, exhausted:stop===total}
 }
 search.source = 'sc'
-let page = mount(Search,{ target })
+router.go('search')
+const view = location.search === '?navigation' ? (await import('./Navigation.svelte')).default : Search
+let page = mount(view,{ target })
 async function back() {
   await unmount(page)
   page = mount(Search,{ target })
 }
-window.fixture = { search, calls, written, account, offline, back, api, searchHistory }
+window.fixture = { router, search, calls, written, account, offline, back, api, searchHistory }
 </script>
