@@ -426,6 +426,37 @@ final class PlaylistImportTests: XCTestCase {
         XCTAssertFalse(model.hasLiveImport)
     }
 
+    func testAccountChangeAtCommitSkipsDiskAndSyncThenAllowsNewImport() async throws {
+        let stub = Stub(), model = ImportModel(backend: stub)
+        stub.playlists["scpl:1"] = (servicePlaylist("scpl:1", tracks: 1), [makeTrack("sc:1", "Old")])
+        stub.playlists["scpl:2"] = (servicePlaylist("scpl:2", tracks: 1), [makeTrack("sc:2", "New")])
+        let file = tempDirectory().appendingPathComponent("collections.json")
+        let store = PlaylistStore(file: file)
+        let keptID = try XCTUnwrap(store.create(name: "До импорта"))
+        let before = try Data(contentsOf: file)
+        var changes = 0
+        store.onChange = { changes += 1 }
+        model.start("scpl:1")
+        while model.running { await Task.yield() }
+        XCTAssertEqual(model.state.tracks.map(\.ref), ["sc:1"])
+        // Ответ уже принят. Подмена часов — синхронная смена сессии внутри создания плейлиста.
+        store.now = { model.accountChanged(); return 1 }
+        XCTAssertNil(model.create(name: "Старый", in: store))
+        XCTAssertNil(model.savedID)
+        XCTAssertNil(model.state.head)
+        XCTAssertEqual(store.playlists.map(\.id), [keptID])
+        XCTAssertEqual(try Data(contentsOf: file), before)
+        XCTAssertEqual(changes, 0)
+        store.now = { 2 }
+        model.start("scpl:2")
+        while model.running { await Task.yield() }
+        let created = try XCTUnwrap(model.create(name: "Новый", in: store))
+        let restored = PlaylistStore(file: file)
+        XCTAssertEqual(restored.playlists.map(\.id), [created, keptID])
+        XCTAssertEqual(restored.playlist(created)?.tracks.map(\.ref), ["sc:2"])
+        XCTAssertEqual(changes, 1)
+    }
+
     func testAccountChangeForgetsDraftAndIgnoresDelayedReadAfterRelogin() async throws {
         let api = FakeAPI()
         api.on("POST /auth/login", 200, #"{"session":"test","user":\#(userJSON)}"#)

@@ -110,7 +110,8 @@ final class ImportModel {
     /// Сохранить найденное смешанным плейлистом (источник — `sourceRef`, как на ПК). Нечего сохранять — nil.
     @discardableResult
     func create(name: String, in store: PlaylistStore = .shared) -> String? {
-        guard sourceScope?.isCurrent() == true else { return nil }
+        guard let scope = sourceScope, scope.isCurrent() else { return nil }
+        let epoch = accountEpoch
         if let savedID { return savedID }
         guard let head = state.head else { return nil }
         let all = PlaylistImport.importTracks(state)
@@ -119,7 +120,11 @@ final class ImportModel {
         let tracks = Array(all.prefix(SonarDeep.importCap(all.count, sub, quotas: SonarDeep.myQuotasOn)))
         let typed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = typed.isEmpty ? head.title : typed
-        savedID = store.create(name: title.isEmpty ? t("Плейлист") : title, tracks: tracks, sourceRef: head.source)
+        let id = store.create(name: title.isEmpty ? t("Плейлист") : title, tracks: tracks, sourceRef: head.source) {
+            epoch == accountEpoch && scope == sourceScope && scope.isCurrent()
+        }
+        guard epoch == accountEpoch, scope == sourceScope, scope.isCurrent() else { return nil }
+        savedID = id
         if savedID != nil, tracks.count < all.count {
             let text = t("Перенесено {n} из {total}: без Sonar Deep — до {n} треков за раз",
                          ["n": String(tracks.count), "total": String(all.count)])
