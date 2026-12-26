@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { MAX_PROFILE_V2_BYTES, profileImportGate, profileMayApply, profileRestoreMode, publishProfileV2Overlay, readProfileFile, watchProfileV2Scope, type ProfileV2Overlay } from './settings-profile-v2-live'
+import { importScopeEpoch, invalidateImportScope } from './import-scope'
 import { parseProfile, shareURL } from '../../../shared/settings-profile'
 
 describe('Windows profile V2: separate from old links', () => {
@@ -11,6 +12,18 @@ describe('Windows profile V2: separate from old links', () => {
     expect(parseProfile(full, 'windows')).toBeNull()
     expect(parseProfile(encodeURIComponent(full), 'windows')).toBeNull()
     expect(await readProfileFile(new Blob([full]))).toEqual({ kind: 'full', bytes: new TextEncoder().encode(full) })
+  })
+
+  it('сохраняет «Вечер, ]» в пресете эквалайзера на границе 65 536 байт UTF-8', async () => {
+    const presets = [['Вечер, ]', Array(12).fill(0)]]
+    const json = JSON.stringify(['sonarprefs', 2, 'windows', [['audio.eq_presets', presets]]])
+    const padding = ' '.repeat(MAX_PROFILE_V2_BYTES - new Blob([json]).size)
+    const file = new Blob([json, padding])
+    expect(file.size).toBe(65_536)
+    const result = await readProfileFile(file)
+    if (result.kind !== 'full') throw new Error(result.kind)
+    expect(new TextDecoder('utf-8', { fatal: true }).decode(result.bytes)).toBe(json + padding)
+    expect(await readProfileFile(new Blob([file, ' ']))).toEqual({ kind: 'too-large' })
   })
 
   it('rejects overlong or incomplete reads and passes original UTF-8 and BOM through for strict native validation', async () => {
@@ -56,6 +69,19 @@ describe('Windows profile V2: separate from old links', () => {
     const slice = vi.fn(() => new Blob([new Uint8Array(MAX_PROFILE_V2_BYTES + 1)]))
     expect(await readProfileFile({ size: 1, slice })).toEqual({ kind: 'too-large' })
     expect(slice).toHaveBeenCalledWith(0, MAX_PROFILE_V2_BYTES + 1)
+  })
+
+  it('после A → B → A за один тик отбрасывает старый ответ даже при совпадении метки аккаунта', async () => {
+    let account = 'A'
+    const gate = profileImportGate(importScopeEpoch, () => account)
+    const pending = gate.confirm(gate.begin(), async () => 'old')
+    account = 'B'
+    invalidateImportScope()
+    account = 'A'
+    invalidateImportScope()
+    expect(await pending).toEqual({ applied: false })
+    const fresh = gate.begin()
+    expect(await gate.confirm(fresh, async () => 'new')).toEqual({ applied: true, value: 'new' })
   })
 
   it('only invokes Apply once and ignores an old completion after the session changes', async () => {
