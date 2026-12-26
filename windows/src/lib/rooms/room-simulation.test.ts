@@ -72,6 +72,7 @@ function run(states: ReturnType<typeof timeline>, guest: number, faults: boolean
   let rate = 1
   const local: LocalPlayer = { ref: 'sc:1', playing: false, positionMs: 0, durationMs: 300_000 }
   const errors: number[] = []
+  let peakAt = 0, peak = 0, peakRevGap = 0, deliveredMax = 0, waiting = 0
   for (let at = 0; at <= END; at += STEP) {
     if (local.playing) local.positionMs += (clock(at) - clock(at - STEP)) * rate
     if (at && at % 10_000 === 0) offset = estimate(at)
@@ -94,12 +95,20 @@ function run(states: ReturnType<typeof timeline>, guest: number, faults: boolean
     }
     // Отставание считаем от актуального якоря сервера, даже пока новый снимок в пути.
     const current = states.findLast(s => s.at <= at)!.room
-    errors.push(Math.round(Math.abs(anchorPosition(current, at) - local.positionMs)))
+    const error = Math.round(Math.abs(anchorPosition(current, at) - local.positionMs))
+    errors.push(error)
+    if (snapshot.rev === current.rev) deliveredMax = Math.max(deliveredMax, error)
+    else waiting++
+    if (error > peak) {
+      peak = error
+      peakAt = at
+      peakRevGap = current.rev - snapshot.rev
+    }
   }
   const final = errors.at(-1)!
   errors.sort((a, b) => a - b)
   const percentile = (p: number) => errors[Math.ceil(p * errors.length) - 1]
-  return { guest, ppm, lost, stale, count: errors.length, p50: percentile(0.5), p95: percentile(0.95), max: errors.at(-1)!, final }
+  return { guest, ppm, lost, stale, count: errors.length, p50: percentile(0.5), p95: percentile(0.95), max: errors.at(-1)!, final, peakAt, peakRevGap, deliveredMax, waiting }
 }
 
 it('без задержек и дрейфа позиция плеера совпадает с позицией ведущего', () => {
@@ -116,7 +125,11 @@ it.each([2, 3, 4, 5, 6, 7, 8])('Q01 · %i слушателей с разными
     expect(g.stale).toBeGreaterThan(0)
     expect(g.p50).toBeLessThanOrEqual(g.p95)
     expect(g.p95).toBeLessThanOrEqual(g.max)
-    expect(g.max).toBeGreaterThan(2000)
+    // Фиксируем пик до доставки перемотки отдельно, не вычитая его из общей ошибки.
+    expect(g.peakAt).toBe(58_000)
+    expect(g.peakRevGap).toBeGreaterThan(0)
+    expect(g.waiting).toBeGreaterThan(0)
+    expect(g.deliveredMax).toBeLessThanOrEqual(2100)
     // В конце нет перемоток. Учитываем асимметрию пинга, дрейф до следующей серии и округление.
     expect(g.final).toBeLessThan(SYNC_OK_MS + 100)
   }
