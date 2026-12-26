@@ -200,7 +200,10 @@ class SonarApp : Application() {
      * греет его на IO, чтобы экран не ждал диск.
      */
     val playlists: PlaylistStore by lazy {
-        PlaylistStore(File(filesDir, COLLECTIONS_FILE)).also { it.roomFor = { count -> FreeTestMode.roomForPlaylist(count, accountStore.user) } }
+        PlaylistStore(File(filesDir, COLLECTIONS_FILE)).also {
+            it.roomFor = { count -> FreeTestMode.roomForPlaylist(count, accountStore.user) }
+            it.importProfile = { accountStore.user?.id }
+        }
     }
 
     /** Умные плейлисты (`smart.json`): правила, не треки; в синк не ходят — как на iPhone. */

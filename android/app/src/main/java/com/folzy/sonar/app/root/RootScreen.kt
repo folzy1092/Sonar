@@ -75,6 +75,7 @@ import com.folzy.sonar.core.home.ReleaseLinkInbox
 import com.folzy.sonar.core.home.ReleaseNotifier
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.importer.CoreImportBackend
+import com.folzy.sonar.core.importer.ImportCheckpoint
 import com.folzy.sonar.core.onboarding.OnboardingCore
 import com.folzy.sonar.core.providers.myPlaylists
 import com.folzy.sonar.features.home.HomeScreen
@@ -433,7 +434,7 @@ private fun RootContent(
     }
 
     val pages = rememberPages()
-    val serviceLists = rememberServiceLists()
+    val serviceLists = rememberServiceLists(profile)
     DisposableEffect(serviceLists, importOwner) {
         onDispose { serviceLists.releaseOwner(importOwner) }
     }
@@ -879,10 +880,15 @@ private fun rememberPages(): Pages {
 
 /** Страницы сервиса живут в стеке; общий черновик переноса ограничен текущим сеансом аккаунта. */
 @Composable
-private fun rememberServiceLists(): ServiceListsCache {
+private fun rememberServiceLists(profile: String): ServiceListsCache {
     val scope = rememberCoroutineScope()
-    return remember {
-        ServiceListsCache(scope, CoreImportBackend(SonarApp.music), currentOwner = { SonarApp.account.ownerGeneration.value }) {
+    val context = LocalContext.current.applicationContext
+    return remember(profile) {
+        ServiceListsCache(
+            scope, CoreImportBackend(SonarApp.music),
+            currentOwner = { SonarApp.account.ownerGeneration.value },
+            checkpoint = ImportCheckpoint(context.noBackupFilesDir, profile),
+        ) {
             SonarApp.music.myPlaylists()
         }
     }

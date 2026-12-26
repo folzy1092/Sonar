@@ -24,6 +24,7 @@ import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.offline.OfflineFilter
+import com.folzy.sonar.core.storage.ImportUndo
 import com.folzy.sonar.core.storage.SonarPlaylist
 import com.folzy.sonar.core.storage.PlaylistStore
 import com.folzy.sonar.features.offline.DownloadAllButton
@@ -118,6 +119,7 @@ private fun PlaylistMenu(store: PlaylistStore, playlist: SonarPlaylist, showUndo
     var menu by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
+    var undoImport by remember(playlist.id) { mutableStateOf<ImportUndo?>(null) }
     val tools = rememberListToolsState()
     val owner = SonarApp.account.ownerGeneration.collectAsState().value
     val dupes = DupesSource.Playlist(playlist.id)
@@ -126,6 +128,11 @@ private fun PlaylistMenu(store: PlaylistStore, playlist: SonarPlaylist, showUndo
     val hiddenFromOthers = playlist.id in HiddenPlaylists.ids(privacyValues[PrivacyKey.HIDDEN_PLAYLISTS])
     fun say(text: String) = Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
 
+    val importActions = if (!menu) emptyList() else listOfNotNull(
+        store.importUndo(playlist.id)?.let { preview ->
+            MenuItem(t("Отменить импорт"), onClick = { undoImport = preview }, destructive = true)
+        },
+    )
     Box {
         CircleButton(R.drawable.ic_more_h, t("Ещё"), onClick = { menu = true }, size = Ctl.l)
         PopupMenu(
@@ -147,10 +154,25 @@ private fun PlaylistMenu(store: PlaylistStore, playlist: SonarPlaylist, showUndo
                         say(if (hidden) t("Плейлист скрыт от других") else t("Плейлист снова виден в профиле"))
                     },
                 ),
-            ) + listToolsItems(tools, playlist.name, playlist.tracks, dupes, owner) + MenuItem(t("Удалить плейлист"), onClick = { deleting = true }, destructive = true),
+            ) + listToolsItems(tools, playlist.name, playlist.tracks, dupes, owner) + importActions + MenuItem(t("Удалить плейлист"), onClick = { deleting = true }, destructive = true),
         )
     }
     ListToolsSheets(tools, playlist.name, playlist.tracks, dupes, showUndo)
+    undoImport?.let { preview ->
+        ImportUndoDialog(
+            preview,
+            onDismiss = { undoImport = null },
+            onConfirm = {
+                undoImport = null
+                val applied = SonarApp.account.withCurrentOwner(owner) { store.undoImport(preview) }
+                say(when {
+                    applied != true -> t("Не удалось отменить импорт")
+                    preview.conflicts.isNotEmpty() -> t("Проверь изменённые песни. Мы оставили их в плейлисте.")
+                    else -> t("Импорт отменён")
+                })
+            },
+        )
+    }
     if (renaming) {
         NameDialog(
             title = t("Переименовать"),

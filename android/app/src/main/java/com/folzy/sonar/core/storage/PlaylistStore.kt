@@ -193,9 +193,12 @@ class PlaylistStore(
         val playlists: List<SonarPlaylist> = emptyList(),
         val albums: List<SavedAlbum>? = null,
         val artists: List<FollowedArtist>? = null,
+        val imports: Map<String, ImportReceipt>? = null,
     )
 
     private val lock = Any()
+    private val receipts = mutableMapOf<String, ImportReceipt>()
+    internal var importProfile: () -> String? = { null }
     private val pendingWrite = AtomicReference<Snapshot?>(null)
 
     private val playlistsFlow = MutableStateFlow<List<SonarPlaylist>>(emptyList())
@@ -220,6 +223,7 @@ class PlaylistStore(
         if (file.exists()) {
             try {
                 val snapshot = SonarJson.decodeFromString(Snapshot.serializer(), file.readText(Charsets.UTF_8))
+                receipts.putAll(snapshot.imports.orEmpty())
                 playlistsFlow.value = snapshot.playlists
                 albumsFlow.value = snapshot.albums.orEmpty()
                 artistsFlow.value = snapshot.artists.orEmpty()
@@ -253,7 +257,13 @@ class PlaylistStore(
     fun create(name: String, tracks: List<Track> = emptyList(), sourceRef: String? = null): String? =
         createPlaylist(name, tracks, sourceRef, keepOccurrences = false)
 
-    private fun createPlaylist(name: String, tracks: List<Track>, sourceRef: String?, keepOccurrences: Boolean): String? {
+    internal fun createImported(name: String, tracks: List<Track>, sourceRef: String?): String? =
+        createPlaylist(name, tracks, sourceRef, keepOccurrences = false, imported = true)
+
+    private fun createPlaylist(
+        name: String, tracks: List<Track>, sourceRef: String?, keepOccurrences: Boolean, imported: Boolean = false,
+    ): String? {
+        val profile = if (imported) importProfile() else null
         val clean = PlaylistMath.cleanName(name) ?: return null
         if (!roomFor(playlistsFlow.value.size)) return null
         val id = "pl_" + UUID.randomUUID().toString().replace("-", "").take(ID_LENGTH).lowercase()
@@ -261,11 +271,44 @@ class PlaylistStore(
             val stamp = now()
             val list = if (keepOccurrences) tracks.toList() else PlaylistMath.add(tracks, emptyList(), atStart = false).list
             val created = SonarPlaylist(id, clean, list, hidden = false, sourceRef = sourceRef, createdAt = stamp, updatedAt = stamp)
+            if (imported) receipts[id] = ImportReceipt(profile, sourceRef, stamp, list.mapTo(linkedSetOf()) { it.ref })
             playlistsFlow.value = listOf(created) + playlistsFlow.value
             save()
         }
         notifyChanged()
         return id
+    }
+
+    internal fun importUndo(id: String): ImportUndo? {
+        val profile = importProfile()
+        return synchronized(lock) {
+            val list = playlist(id) ?: return null
+            val receipt = receipts[id] ?: return null
+            if (degraded || !receipt.belongsTo(list, profile)) return null
+            ImportUndo(list, receipt)
+        }
+    }
+
+    /** Условия подтверждения сверяем повторно в той же транзакции, что и запись. */
+    internal fun undoImport(preview: ImportUndo): Boolean {
+        val profile = importProfile()
+        synchronized(lock) {
+            val before = preview.before
+            val receipt = receipts[before.id] ?: return false
+            if (degraded || receipt != preview.receipt || !receipt.belongsTo(before, profile) || playlist(before.id) != before) return false
+            receipts.remove(before.id)
+            playlistsFlow.value = if (preview.removesPlaylist) {
+                playlistsFlow.value.filterNot { it.id == before.id }
+            } else {
+                val remaining = before.afterRemoval(preview.retained) {
+                    before.tracks.indices.filter { before.tracks[it].ref in receipt.refs && before.tracks[it].ref !in receipt.touched }
+                }.copy(sourceRef = null, updatedAt = now())
+                playlistsFlow.value.map { if (it.id == before.id) remaining else it }
+            }
+            save()
+        }
+        notifyChanged()
+        return true
     }
 
     fun rename(id: String, name: String) {
@@ -280,6 +323,7 @@ class PlaylistStore(
     fun delete(id: String) {
         synchronized(lock) {
             if (playlistsFlow.value.none { it.id == id }) return
+            receipts.remove(id)
             playlistsFlow.value = playlistsFlow.value.filter { it.id != id }
             save()
         }
@@ -348,6 +392,7 @@ class PlaylistStore(
             val index = list.indexOfFirst { it.id == id }
             if (index < 0 || skipIf(list[index])) return
             val edited = change(list[index]).copy(updatedAt = now())
+            receipts[id]?.let { receipts[id] = it.observing(list[index], edited) }
             playlistsFlow.value = list.toMutableList().also { it[index] = edited }
             save()
         }
@@ -401,11 +446,13 @@ class PlaylistStore(
     fun applySynced(upsert: List<SonarPlaylist>, remove: Set<String> = emptySet()) {
         if (upsert.isEmpty() && remove.isEmpty()) return
         synchronized(lock) {
+            receipts.keys.removeAll(remove)
             val list = playlistsFlow.value.filter { it.id !in remove }.toMutableList()
             for (incoming in upsert) {
                 val playlist = incoming.copy(removedSlots = null)
                 val index = list.indexOfFirst { it.id == playlist.id }
                 if (index >= 0) {
+                    receipts[playlist.id]?.let { receipts[playlist.id] = it.observing(list[index], playlist) }
                     list[index] = playlist
                 } else {
                     val at = list.indexOfFirst { it.createdAt < playlist.createdAt }
@@ -466,7 +513,7 @@ class PlaylistStore(
             warn("файл collections.json не разобран, запись пропущена")
             return
         }
-        pendingWrite.set(Snapshot(playlistsFlow.value, albumsFlow.value, artistsFlow.value))
+        pendingWrite.set(Snapshot(playlistsFlow.value, albumsFlow.value, artistsFlow.value, receipts.toMap().ifEmpty { null }))
         writer.execute(::flushPending)
     }
 

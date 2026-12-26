@@ -76,6 +76,7 @@ fun ImportScreen(
     val context = LocalContext.current
     val progress = session.importer.progress.collectAsState().value
     val link by session.link.collectAsState()
+    val previous by session.recoverable.collectAsState()
     val screen = ImportLogic.state(link, progress)
     val input by session.input.collectAsState()
     val name by session.name.collectAsState()
@@ -143,7 +144,24 @@ fun ImportScreen(
         }
         when (screen) {
             ImportScreenState.Ask -> item(key = "ask") {
-                AskLink(input, { session.input.value = it }, { session.start(input) }, Modifier.padding(horizontal = PageGutter))
+                val draft = previous
+                if (draft == null) {
+                    AskLink(input, { session.input.value = it }, { session.start(input) }, Modifier.padding(horizontal = PageGutter))
+                } else {
+                    Column(Modifier.padding(horizontal = PageGutter, vertical = Sp.s4), verticalArrangement = Arrangement.spacedBy(Sp.s3)) {
+                        Text(draft.head?.title.orEmpty(), style = TypeScale.sub.style(), color = Theme.text)
+                        Text(t("Сохранён предыдущий список. Продолжить с места остановки?"), style = TypeScale.body.style(), color = Theme.textSecondary)
+                        if (offline) Text(t("Выйди из офлайна, чтобы продолжить поиск."), style = TypeScale.small.style(), color = Theme.textSecondary)
+                        ListenCapsule(
+                            t("Продолжить импорт"), R.drawable.ic_play, { if (!OfflineFlag.isOn) session.recover(draft) },
+                            modifier = Modifier.fillMaxWidth(), enabled = !offline, wrapLabel = true,
+                        )
+                        Text(
+                            t("Начать заново"), style = TypeScale.body.style(), color = Theme.text,
+                            modifier = Modifier.pressable(role = Role.Button, onClick = session::reset).padding(vertical = Sp.s3),
+                        )
+                    }
+                }
             }
             ImportScreenState.Reading -> item(key = "reading") {
                 Reading({ session.cancel(progress.activeRun) }, Modifier.padding(horizontal = PageGutter))
@@ -263,6 +281,12 @@ private fun androidx.compose.foundation.lazy.LazyListScope.loaded(
     val gutter = Modifier.padding(horizontal = PageGutter)
     item(key = "head") { ImportHeader(screen.head, gutter) }
     item(key = "summary") { SummaryBlock(screen, onStop, gutter) }
+    if (progress.sourceChanged) item(key = "source-changed") {
+        Text(
+            t("Источник изменился. Проверь список перед импортом."), style = TypeScale.body.style(),
+            color = Theme.text, modifier = gutter.padding(top = Sp.s3),
+        )
+    }
     item(key = "save") { SaveForm(screen, name, onName, onSave, onOpenSaved, gutter) }
     if (!screen.running) item(key = "report") {
         ImportReportActions(

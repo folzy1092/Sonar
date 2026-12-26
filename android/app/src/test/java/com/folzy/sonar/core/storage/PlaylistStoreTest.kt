@@ -38,6 +38,64 @@ class PlaylistStoreTest {
 
     private fun store(): PlaylistStore = PlaylistStore(file, now = { clock++ }, writer = direct)
 
+    @Test
+    fun undoRemovesOnlyTheChosenImportAndNeverAnOrdinaryPlaylist() {
+        val store = store()
+        val source = "scpl:1"
+        val songs = listOf(track(1), track(2))
+        val a = assertNotNull(store.createImported("A", songs, source))
+        val b = assertNotNull(store.createImported("B", songs, source))
+        val c = assertNotNull(store.create("C", songs, source))
+        assertNull(store.importUndo(c))
+        val preview = assertNotNull(store.importUndo(a))
+        assertTrue(preview.removesPlaylist)
+        assertTrue(store.undoImport(preview))
+        assertFalse(store.undoImport(preview))
+        assertNull(store.playlist(a))
+        assertEquals(songs, store.playlist(b)?.tracks)
+        assertEquals(songs, store.playlist(c)?.tracks)
+        assertNull(store().importUndo(a))
+    }
+
+    @Test
+    fun undoKeepsLaterManualInsertionsAndTheSameTrackReAddedAfterRemovalEvenAfterRestart() {
+        val store = store()
+        val id = assertNotNull(store.createImported("A", listOf(track(1), track(2), track(3)), "scpl:1"))
+        store.add(listOf(track(4)), id, atStart = true)
+        store.remove(setOf("sc:2"), id)
+        store.add(listOf(track(2)), id, atStart = false)
+        store.rename(id, "Моё")
+        val restored = store()
+        val preview = assertNotNull(restored.importUndo(id))
+        assertEquals(listOf(track(2)), preview.conflicts)
+        assertTrue(restored.undoImport(preview))
+        val result = assertNotNull(store().playlist(id))
+        assertEquals("Моё", result.name)
+        assertEquals(listOf(track(4), track(2)), result.tracks)
+        assertNull(result.sourceRef)
+        assertNull(store().importUndo(id))
+    }
+
+    @Test
+    fun undoRejectsAStaleDialogAndOtherProfilesAndPreservesChangedSongs() {
+        val store = store()
+        store.importProfile = { "first" }
+        val id = assertNotNull(store.createImported("B", listOf(track(1), track(2), track(3), track(4)), "scpl:1"))
+        val initial = assertNotNull(store.importUndo(id))
+        store.importProfile = { "other" }
+        assertNull(store.importUndo(id))
+        assertFalse(store.undoImport(initial))
+        store.importProfile = { "first" }
+        val changed = track(2).copy(title = "Другая запись")
+        val now = assertNotNull(store.playlist(id))
+        store.applySynced(listOf(now.copy(tracks = listOf(track(3), changed, track(1), track(4)))))
+        assertFalse(store.undoImport(initial))
+        val latest = assertNotNull(store.importUndo(id))
+        assertEquals(listOf(track(3), changed, track(1)), latest.conflicts)
+        assertTrue(store.undoImport(latest))
+        assertEquals(latest.conflicts, store.playlist(id)?.tracks)
+    }
+
     // region PlaylistMath
 
     @Test

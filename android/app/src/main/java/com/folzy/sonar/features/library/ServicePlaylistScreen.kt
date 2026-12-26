@@ -187,7 +187,7 @@ private fun SaveToMineButton(
     fun copy(sourceRef: String?) {
         SonarApp.account.withCurrentOwner(ownerGeneration) {
             val name = PlaylistCopy.copyName(title, store.playlists.value.map { it.name }, copyWord)
-            store.create(name, tracks, sourceRef)?.let { SavedPlaylist(it, name) }
+            store.createImported(name, tracks, sourceRef)?.let { SavedPlaylist(it, name) }
         }?.let(onSaved)
     }
 
