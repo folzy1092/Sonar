@@ -35,7 +35,7 @@ def write_json(path, obj):
     path.write_text(json.dumps(obj, ensure_ascii=False), encoding='utf-8')
 
 
-def make_fixture(root):
+def make_fixture(root, *, blend90=False):
     folder = root / 'files/Downloads'
     prefs = root / 'shared_prefs'
     for directory in [folder / 'covers', folder / 'lyrics', prefs]:
@@ -72,7 +72,15 @@ def make_fixture(root):
                        dict(ref=ref, fetchedAt=STAMP, usedAt=STAMP, lyrics=dict(lines=lines, synced=True, source='Studio QA')))
     write_json(folder / 'downloads.json', entries)
     tracks = [row['track'] for row in entries]
-    playlist = dict(id='studio-qa', name='Studio 48', tracks=tracks, created_at=STAMP, updated_at=STAMP)
+    # BlendController пропускает короткие записи. Три разные обложки показывают обе смены активной деки.
+    if blend90:
+        by_ref = {t['ref']: t for t in tracks}
+        queue = [by_ref[f'sc:studio{n}'] for n in (17, 9, 41)]
+        tracks = queue + [track for track in tracks if track not in queue]
+    else:
+        queue = tracks
+    playlist = dict(id='studio-qa', name='Studio 90' if blend90 else 'Studio 48',
+                    tracks=queue, created_at=STAMP, updated_at=STAMP)
     write_json(root / 'files/collections.json', dict(playlists=[playlist]))
     likes = [dict(track=t, at=STAMP-n) for n, t in enumerate(tracks)]
     (prefs / 'likes.xml').write_text('<map><string name="tracks">' + html.escape(json.dumps(likes, ensure_ascii=False)) +
@@ -91,7 +99,7 @@ def studio_emulator(serial, shell):
     return name.startswith('SonarStudio')
 
 
-def install(serial):
+def install(serial, *, blend90=False):
     def adb(*args, data=None):
         return sp.run(['adb', '-s', serial, *args], check=True, input=data, stdout=sp.PIPE).stdout.decode().strip()
 
@@ -108,7 +116,7 @@ def install(serial):
     check_empty()
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
-        make_fixture(root)
+        make_fixture(root, blend90=blend90)
         # tar в Android 8 пытается назначить владельца с хоста даже при распаковке без root.
         uid = int(adb('shell', 'run-as', APP, 'id', '-u'))
         gid = int(adb('shell', 'run-as', APP, 'id', '-g'))
@@ -129,10 +137,13 @@ def install(serial):
         expected = {path.relative_to(root).as_posix() for path in root.rglob('*') if path.is_file()}
         if not expected.issubset(installed.splitlines()):
             raise SystemExit('Не все файлы профиля установлены')
-        print('Готово. 48 локальных файлов, 6 альбомов, Любимые, Studio 48. Запускай Sonar.')
+        name = 'Studio 90' if blend90 else 'Studio 48'
+        print(f'Готово. 48 локальных файлов, 6 альбомов, Любимые, {name}. Запускай Sonar.')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('serial', help='adb serial, например emulator-5554')
-    install(parser.parse_args().serial)
+    parser.add_argument('--blend-90', action='store_true', help='Плейлист из трёх 90-секундных треков для двух переходов Blend')
+    args = parser.parse_args()
+    install(args.serial, blend90=args.blend_90)

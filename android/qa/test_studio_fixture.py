@@ -53,6 +53,29 @@ class StudioFixtureTest(unittest.TestCase):
             self.assertFalse(measure(a, b, rate, 1)["stereo_detected"])
         self.assertEqual(1000, measure(silence, silence, rate, 1)["silent_windows_ms"])
 
+    def test_blend90_uses_long_distinct_tracks_without_changing_library(self):
+        def write_stub(argv, **kw):
+            Path(argv[-1]).write_bytes(b"x")
+
+        with TemporaryDirectory() as tmp, patch.object(studio.sp, "run", side_effect=write_stub):
+            root = Path(tmp)
+            studio.make_fixture(root, blend90=True)
+            downloads = json.loads((root / "files/Downloads/downloads.json").read_text())
+            tracks = [item["track"] for item in downloads]
+            self.assertEqual(48, len(tracks))
+            playlist = json.loads((root / "files/collections.json").read_text())["playlists"][0]
+            self.assertEqual("Studio 90", playlist["name"])
+            picked = playlist["tracks"]
+            self.assertEqual(["sc:studio17", "sc:studio9", "sc:studio41"], [t["ref"] for t in picked])
+            self.assertEqual([90_000] * 3, [t["duration_ms"] for t in picked])
+            self.assertEqual(3, len({t["cover_url"] for t in picked}))
+            self.assertEqual([tracks[16], tracks[8], tracks[40]], picked)
+            likes = ElementTree.parse(root / "shared_prefs/likes.xml").findtext("string")
+            self.assertEqual(picked + [t for t in tracks if t not in picked],
+                             [item["track"] for item in json.loads(likes)])
+            settings = ElementTree.parse(root / "shared_prefs/settings.xml")
+            self.assertEqual("true", settings.find("boolean[@name='audio.blend']").get("value"))
+
     def test_profile_links(self):
         def write_stub(argv, **kw):
             self.assertTrue(kw["check"])
