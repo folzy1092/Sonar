@@ -433,6 +433,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        clearLyricsLoop()
         unregisterReceiver(noisyRoute)
         shared?.result?.complete(false)
         shared = null
@@ -794,6 +795,49 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    private var lyricsLoop: LyricsLoop? = null
+    private var lyricsMessage: androidx.media3.exoplayer.PlayerMessage? = null
+    internal val hasLyricsLoop: Boolean get() = lyricsLoop != null
+
+    private fun replaceTimeline() {
+        clearLyricsLoop()
+        timelineEpoch.replace()
+    }
+
+    private fun clearLyricsLoop() {
+        lyricsLoop = null
+        lyricsMessage?.cancel()
+        lyricsMessage = null
+    }
+
+    private fun lyricsTarget(): LyricsTarget? {
+        val track = currentTrack ?: return null
+        if (loading || inRoom || recap.isActive || fromSnapshot || SonarApp.blendParty.isActive ||
+            PlaybackCommands.forwarder?.isActive == true || playbackOwner != PlaybackCommands.accountGeneration ||
+            playbackAccount != accountKey() || exo.currentMediaItem?.mediaId != track.ref ||
+            exo.playbackState == Player.STATE_IDLE || !exo.isCurrentMediaItemSeekable) return null
+        return LyricsTarget(track.ref, pos, context, playbackDurationMs(track), timelineEpoch.current, playbackOwner)
+    }
+
+    internal fun setLyricsLoop(loop: LyricsLoop, enabled: Boolean) {
+        if (!enabled) {
+            if (lyricsLoop !== loop) return
+            clearLyricsLoop()
+            resyncPreloaded()
+            return
+        }
+        if (hasLyricsLoop || !loop.validFor(lyricsTarget())) return
+        lyricsLoop = loop
+        decks.onLoadCurrent()
+        resyncPreloaded()
+        if (lyricsLoop !== loop) return
+        // Сообщение идёт по временной шкале файла, в том числе при смене скорости и после перемотки.
+        lyricsMessage = exo.createMessage { _, _ ->
+            loop.rewind(lyricsLoop, lyricsTarget(), exo.playWhenReady, exo.currentPosition, exo::seekTo)
+        }.setLooper(exo.applicationLooper).setPosition(loop.endMs).setDeleteAfterDelivery(false).send()
+        exo.seekTo(loop.startMs)
+    }
+
     internal fun seekTimeline(
         positionMs: Long, ref: String, queuePosition: Int, context: String?, durationMs: Long, epoch: Long,
     ) {
@@ -806,6 +850,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun seek(positionMs: Long) {
+        lyricsLoop?.let { if (positionMs !in it.startMs until it.endMs) setLyricsLoop(it, false) }
         touched()
         if (currentTrack == null) return
         if (loading) {
@@ -930,7 +975,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun blendPreview() {
-        if (inRoom) return
+        if (inRoom || hasLyricsLoop) return
         val ms = decks.previewAtMs() ?: return
         seek(ms.toLong())
         if (!exo.playWhenReady) exo.play()
@@ -1025,7 +1070,7 @@ class PlaybackService : MediaLibraryService() {
         waveCache.skipTarget(newAttempt.fresh)?.let { pos = it }
         val track = currentTrack ?: return
         restoredPositionMs = 0
-        timelineEpoch.replace()
+        replaceTimeline()
         loadGen += 1
         val gen = loadGen
         resolveJob?.cancel()
@@ -1153,7 +1198,7 @@ class PlaybackService : MediaLibraryService() {
     /** «Вперёд» на уже подгруженный трек: убрать текущий из ExoPlayer — он сам перейдёт на следующий, без паузы на сеть. */
     private fun advanceToPreloaded(target: Int) {
         // Удаление первого элемента меняет список вручную. Здесь нет автоматического перехода, который сменит эпоху.
-        timelineEpoch.replace()
+        replaceTimeline()
         pos = target
         attempt = Attempt.Plain
         preloadFailedFor = null
@@ -1169,7 +1214,7 @@ class PlaybackService : MediaLibraryService() {
 
     // таймер «до конца трека» важнее повтора одного трека: круг не начинаем, трек доигрывает и встаёт
     private fun exoRepeatMode(): Int =
-        if (!sleep.isEndOfTrack && PlaybackPlan.loopsCurrent(pos, order.size, repeat)) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        if (!hasLyricsLoop && !sleep.isEndOfTrack && PlaybackPlan.loopsCurrent(pos, order.size, repeat)) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
 
     // Подгрузка следующего
 
@@ -1192,6 +1237,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** Пора подгружать следующий (`PlaybackPlan.shouldPreload`): зовётся из тикера и когда трек сменился или заиграл. */
     private fun maybePreload() {
+        if (hasLyricsLoop) return
         // в комнате очередь общая: Волна и «похожие» к ней не дописываются
         if (!recap.isActive && !inRoom) {
             val tempo = scopedFixedTempo
@@ -1243,7 +1289,7 @@ class PlaybackService : MediaLibraryService() {
             if (loading || mediaItem != exo.currentMediaItem) return
             // доиграл сам (в том числе круг повтора одного трека) — не пропуск
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
-                timelineEpoch.replace()
+                replaceTimeline()
                 endListening(manualSkip = false)
             }
             if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) return
@@ -1281,6 +1327,10 @@ class PlaybackService : MediaLibraryService() {
                 Player.STATE_ENDED -> {
                     // Перемотка в конец на паузе или запоздалый конец A не запускают B.
                     if (!exo.playWhenReady) return
+                    // У последней строки ENDED может обогнать доставку сообщения с границы.
+                    lyricsLoop?.let {
+                        if (it.rewind(lyricsLoop, lyricsTarget(), true, playbackDurationMs(currentTrack), exo::seekTo)) return
+                    }
                     // A доиграл посреди сведения — сразу на B
                     if (decks.onItemEnded()) return
                     endListening(manualSkip = false)
@@ -1330,7 +1380,7 @@ class PlaybackService : MediaLibraryService() {
             if (isPlaying != exo.isPlaying) return
             ticker?.cancel()
             if (!isPlaying) return
-            if (!loading) decks.onResume()
+            if (!loading && !hasLyricsLoop) decks.onResume()
             failedListening = false
             startTicker()
         }
@@ -1379,6 +1429,8 @@ class PlaybackService : MediaLibraryService() {
                 val fast = decksNeedFastTick()
                 val stepMs = if (fast) FAST_TICK_MS else POSITION_TICK_MS
                 delay(stepMs)
+                // Страховка при паузе ровно на границе или запоздалом сообщении плеера.
+                lyricsLoop?.let { it.rewind(lyricsLoop, lyricsTarget(), exo.isPlaying, exo.currentPosition, exo::seekTo) }
                 sinceSlowMs += stepMs
                 if (sinceSlowMs >= POSITION_TICK_MS) {
                     sinceSlowMs = 0
@@ -1400,12 +1452,12 @@ class PlaybackService : MediaLibraryService() {
     private fun heardSound(): SoundState = effectiveSound(SoundPrefs.of(this).state.value)
 
     private fun decksNeedFastTick(): Boolean {
-        if (loading || recap.isActive) return false
+        if (loading || recap.isActive || hasLyricsLoop) return false
         return decks.needsFastTick(heardSound().exactRate)
     }
 
     private fun tickDecks() {
-        if (loading || recap.isActive) return
+        if (loading || recap.isActive || hasLyricsLoop) return
         val sound = heardSound()
         decks.tick(sound.exactRate, sound.pitchLinked)
         // «Свести в сет»: следующий из пула ставит сет сам; звук на ПК — телефон очередь не ведёт
@@ -1426,7 +1478,7 @@ class PlaybackService : MediaLibraryService() {
      * новый уже сыграл (сведение): счёт прослушанного идёт от них; прошлый трек к этому моменту уже записан (`finishPlay`).
      */
     internal fun onDecksPromoted(deck: BlendPlayerDeck, listenedMs: Long = 0) {
-        timelineEpoch.replace()
+        replaceTimeline()
         // сведение дошло до B — спросить «Как прошлый переход?» (кроссфейд и обычный переход оценок не открывают)
         val blendPromote = decks.blend.phase == BlendPhase.PROMOTING
         if (blendPromote) {
@@ -1519,8 +1571,15 @@ class PlaybackService : MediaLibraryService() {
         // Player.Listener.onEvents includes playback-parameter changes; promotion publishes immediately as well.
         publishHeardRate()
         val track = currentTrack
+        val target = lyricsTarget()
+        if (hasLyricsLoop && lyricsLoop?.target != target) {
+            clearLyricsLoop()
+            exo.repeatMode = exoRepeatMode()
+        }
         mutableState.value = PlaybackState(
             current = track,
+            lyricsTarget = target,
+            lyricsLoop = lyricsLoop,
             isPlaying = isWantingToPlay(),
             positionMs = snapshotPositionMs(),
             durationMs = playbackDurationMs(track),
@@ -1624,7 +1683,7 @@ class PlaybackService : MediaLibraryService() {
         recap.takenOver()
         endListening(manualSkip = true, toWave = false)
         waveDriver.queueReplaced()
-        timelineEpoch.replace()
+        replaceTimeline()
         loadGen += 1
         resolveJob?.cancel()
         invalidatePreload()

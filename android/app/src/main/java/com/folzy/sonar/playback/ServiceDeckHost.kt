@@ -54,7 +54,7 @@ internal class ServiceDeckHost(
             return service.order.getOrNull(target)?.let { service.tracks.getOrNull(it) }
         }
 
-    override val repeatOne: Boolean get() = service.repeat == RepeatMode.One
+    override val repeatOne: Boolean get() = service.hasLyricsLoop || service.repeat == RepeatMode.One
 
     override val endOfTrack: Boolean get() = SleepStore.state.value?.isEndOfTrack == true
 

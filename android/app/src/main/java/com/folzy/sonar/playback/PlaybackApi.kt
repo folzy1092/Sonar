@@ -54,6 +54,8 @@ data class PlaybackState(
     val queueOrigins: QueueOrigins = QueueOrigins(),
     /** B уже принят в стык автосета. Изменять очередь можно только после него. */
     val keepPartyHead: Boolean = false,
+    val lyricsTarget: LyricsTarget? = null,
+    val lyricsLoop: LyricsLoop? = null,
 ) {
     /** Подпись источника очереди для плашки: в комнате — «Комната», а не служебный `room:<id>` (`contextLabel` iPhone). */
     val contextLabel: String? get() = if (RoomContext.isRoom(context)) t("Комната")
@@ -291,6 +293,12 @@ object PlaybackCommands {
         positionMs: Long, ref: String, queuePosition: Int, context: String?, durationMs: Long, epoch: Long,
     ) = post {
         it.seekTimeline(positionMs, ref, queuePosition, context, durationMs, epoch)
+    }
+
+    internal fun setLyricsLoop(loop: LyricsLoop, enabled: Boolean) {
+        poster {
+            if (SonarApp.buildPlaybackAllowed() && forwarder?.isActive != true) service?.setLyricsLoop(loop, enabled)
+        }
     }
 
     fun setRepeat(mode: RepeatMode) = post { it.setRepeat(mode) }

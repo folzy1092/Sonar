@@ -205,6 +205,9 @@ class PlayerController internal constructor(
         positionMs: Long, ref: String, queuePosition: Int, context: String?, durationMs: Long, epoch: Long,
     ) = PlaybackService.commands.seekTimeline(positionMs, ref, queuePosition, context, durationMs, epoch)
 
+    internal fun setLyricsLoop(loop: LyricsLoop, enabled: Boolean) =
+        PlaybackService.commands.setLyricsLoop(loop, enabled)
+
     fun setRepeat(mode: RepeatMode) = PlaybackService.commands.setRepeat(mode)
 
     fun setShuffle(on: Boolean) = PlaybackService.commands.setShuffle(on)
