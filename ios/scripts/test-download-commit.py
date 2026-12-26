@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""O05. Swift 6 на macOS без симулятора, сети или изменения свободного места системы.
+"""O05 / O08. Swift 6 на macOS без симулятора, сети и заполнения системного диска до отказа.
 Проверяем DownloadStore целиком, в том числе делегат FileDownloader, очередь и перенос с ПК.
 Транспорт и оформление отключены, .part, перенос, JSON, перезапуск и откат работают на диске.
+С --large создаём и убираем 50 000 отдельных коротких файлов в тестовом каталоге.
 """
+import argparse
 from pathlib import Path
 import shutil
 import subprocess
@@ -84,8 +86,12 @@ enum Covers { static func key(_ url: String) -> String { url } }
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--large", action="store_true", help="добавить проверку индекса на 50 000 файлов")
+    args = parser.parse_args()
     if sys.platform != "darwin":
         sys.exit("Требуется macOS с Swift 6")
     with tempfile.TemporaryDirectory(prefix="sonar-download-") as tmp:
         build(Path(tmp))
-        subprocess.run(["swift", "test", "--package-path", tmp, "--jobs", "1"], timeout=240, check=True)
+        options = ["-Xswiftc", "-DSONAR_DOWNLOAD_SCALE"] if args.large else []
+        subprocess.run(["swift", "test", "--package-path", tmp, "--jobs", "1", *options], timeout=360, check=True)

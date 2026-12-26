@@ -158,6 +158,59 @@ final class DownloadCommitTests: XCTestCase {
         XCTAssertNoThrow(try validate(200, ["Content-Length": "44", "Content-Encoding": "gzip"]))
         XCTAssertNoThrow(try validate(200, [:]))
     }
+
+    #if SONAR_DOWNLOAD_SCALE
+    /// O08. Отдельный прогон на macOS с --large, только в новом временном каталоге.
+    func testRestoreFiftyThousandPhysicalFiles() throws {
+        let root = tempDirectory()
+        let files = FileManager.default
+        defer { try? files.removeItem(at: root) }
+        let dir = root.appendingPathComponent("downloads", isDirectory: true)
+        let detached = root.appendingPathComponent("unavailable", isDirectory: true)
+        try files.createDirectory(at: dir, withIntermediateDirectories: false)
+        let index = dir.appendingPathComponent("downloads.json")
+        let fetcher = FakeFetcher(body: Data())
+        let count = 50_000
+        let data: Data = try {
+            var entries = [DownloadStore.Entry]()
+            entries.reserveCapacity(count)
+            for number in 0..<count {
+                let track = makeTrack("ym:\(number)", "A")
+                let name = DownloadStore.fileName(ref: track.ref, ext: "mp3")
+                try old.write(to: dir.appendingPathComponent(name))
+                entries.append(.init(track: track, file: name, quality: "MP3", bytes: Int64(old.count)))
+            }
+            return try JSONEncoder().encode(entries)
+        }()
+        try data.write(to: index, options: .atomic)
+        let start = ContinuousClock.now
+        do {
+            let store = DownloadStore(fetcher: fetcher, directory: dir)
+            print("O08 physical=\(count) restored=\(store.downloaded.count) index=\(data.count) elapsed=\(ContinuousClock.now - start)")
+            XCTAssertEqual(store.downloaded.count, count)
+            XCTAssertEqual(store.totalBytes, Int64(count * old.count))
+            XCTAssertTrue(store.downloaded.enumerated().allSatisfy { $0.element.ref == "ym:\($0.offset)" })
+            for i in [0, count / 2, count - 1] {
+                let file = try XCTUnwrap(store.singleOutputAuthorization(ref: "ym:\(i)"))
+                XCTAssertEqual(try Data(contentsOf: file.url), old)
+            }
+        }
+        // Точка монтирования временно пропала. Одно чтение не изменяет каталог и индекс.
+        try files.moveItem(at: dir, to: detached)
+        XCTAssertTrue(DownloadStore(fetcher: fetcher, directory: dir).downloaded.isEmpty)
+        XCTAssertFalse(files.fileExists(atPath: dir.path))
+        try files.moveItem(at: detached, to: dir)
+        try files.removeItem(at: dir.appendingPathComponent("ym_7.mp3"))
+        try Data("ID3".utf8).write(to: dir.appendingPathComponent("ym_8.mp3"))
+        try old.write(to: dir.appendingPathComponent("ym_other.part"))
+        let reopened = DownloadStore(fetcher: fetcher, directory: dir)
+        XCTAssertEqual(reopened.downloaded.count, count - 2)
+        XCTAssertNil(reopened.localURL("ym:7"))
+        XCTAssertNil(reopened.localURL("ym:8"))
+        XCTAssertEqual(try Data(contentsOf: index), data)
+        print("O08 restoredAfterMissingAndShort=\(reopened.downloaded.count) indexUnchanged=true")
+    }
+    #endif
 }
 
 private struct InterruptedDownload: DownloadFetcher {
