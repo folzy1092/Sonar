@@ -3,7 +3,7 @@ import type { api } from '../../lib/api'
 type Client = Pick<typeof api, 'syncStatus' | 'syncNow'>
 const categories = ['library', 'plays', 'images'] as const
 export type Category = (typeof categories)[number]
-export type SyncResult = 'failed' | 'pending' | 'more' | 'complete'
+export type SyncResult = 'failed' | 'pending' | 'more' | 'unconfirmed' | 'complete'
 
 type View =
   | { state: 'checking' | 'other_owner' | 'unavailable' }
@@ -87,6 +87,8 @@ export class SyncStatus {
     if (!this.online() || this.view.state !== 'ready' || this.session !== session) return
     const pending = this.view.pending.some(row => !only || row.category === only)
     if (!report) this.notify('failed')
+    else if ((report.unconfirmed ?? 0) > 0) this.notify('unconfirmed')
+    else if (!pending && ((only === 'images' && !report.pulled) || (only === 'plays' && !report.plays))) this.notify('unconfirmed')
     else if (report.more && (!only || only === 'library')) this.notify('more')
     else this.notify(pending || (report.remaining ?? 0) > 0 ? 'pending' : 'complete')
   }

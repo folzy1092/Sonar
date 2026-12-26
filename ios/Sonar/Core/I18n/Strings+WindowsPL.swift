@@ -1261,6 +1261,7 @@ extension I18n {
         "Начать за…": "Zacznij przed…",
         "Нашёлся {n} из {total}|Нашлось {n} из {total}|Нашлось {n} из {total}": "Znaleziono {n} z {total}|Znaleziono {n} z {total}|Znaleziono {n} z {total}",
         "Не больше четырёх вложений": "Najwyżej cztery załączniki",
+        "Не все изменения удалось подтвердить": "Nie udało się potwierdzić wszystkich zmian",
         "Не встало: сочетание занято другой программой": "Nie zadziałało: skrót jest zajęty przez inny program",
         "Не выбраны": "Nie wybrano",
         "Не доставлено. Смотри ответ ниже": "Nie dostarczono. Zobacz odpowiedź poniżej",

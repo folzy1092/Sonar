@@ -524,7 +524,7 @@ export const api = {
     session: string
   }>('sync_status'),
   syncNow: (only?: 'library' | 'plays' | 'images', session?: string) =>
-    call<{ pushed: number; pulled: number; plays: number; remaining?: number; more?: boolean }>('sync_now', { only, session }),
+    call<{ pushed: number; pulled: number; plays: number; remaining?: number; more?: boolean; unconfirmed?: number }>('sync_now', { only, session }),
   connectSoundcloud: (clientId: string, oauthToken: string | null) =>
     call<ServiceStatus>('connect_soundcloud', { clientId, oauthToken }),
   connectYandex: (token: string) => call<ServiceStatus>('connect_yandex', { token }),

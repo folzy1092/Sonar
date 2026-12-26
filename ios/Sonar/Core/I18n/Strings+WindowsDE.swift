@@ -1261,6 +1261,7 @@ extension I18n {
         "Начать за…": "Vor Ende starten…",
         "Нашёлся {n} из {total}|Нашлось {n} из {total}|Нашлось {n} из {total}": "{n} von {total} gefunden|{n} von {total} gefunden",
         "Не больше четырёх вложений": "Höchstens vier Anhänge",
+        "Не все изменения удалось подтвердить": "Einige Änderungen konnten nicht bestätigt werden",
         "Не встало: сочетание занято другой программой": "Nicht registriert: Die Kombination wird von einer anderen App verwendet",
         "Не выбраны": "Nicht gewählt",
         "Не доставлено. Смотри ответ ниже": "Nicht zugestellt. Siehe Antwort unten",

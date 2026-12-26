@@ -221,4 +221,5 @@ export default {
   'Проверить состояние синхронизации': 'Comprobar el estado de la sincronización',
   'Ожидают синхронизации': 'Pendientes de sincronizar',
   'Остались изменения на сервере': 'Quedan cambios en el servidor',
+  'Не все изменения удалось подтвердить': 'No se pudieron confirmar todos los cambios',
 } satisfies Record<string, string>

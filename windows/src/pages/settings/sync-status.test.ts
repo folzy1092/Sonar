@@ -17,7 +17,7 @@ function setup() {
   const auth = { online: true, stamp: session as string | undefined }
   const client = {
     syncStatus: vi.fn(async (): Promise<Omit<typeof ready, 'state'> & { state: 'ready' | 'other_owner' | 'unavailable' }> => ready),
-    syncNow: vi.fn(async (_only?: Category, _session?: string): Promise<typeof done & { remaining?: number; more?: boolean }> => done),
+    syncNow: vi.fn(async (_only?: Category, _session?: string): Promise<typeof done & { remaining?: number; more?: boolean; unconfirmed?: number }> => done),
   }
   const notify = vi.fn()
   const sync = new SyncStatus(client, () => auth.online, () => auth.stamp, notify)
@@ -25,6 +25,18 @@ function setup() {
 }
 
 describe('Синхронизация в настройках', () => {
+  it('отклонённая запись и опустевшая без скачивания очередь не дают ложный успех', async () => {
+    for (const kind of ['library', 'plays', 'images'] as const) {
+      const { client, sync, notify } = setup()
+      client.syncStatus.mockResolvedValueOnce({ ...ready, plays: 1 })
+      await sync.refresh()
+      client.syncNow.mockResolvedValueOnce({ ...done, unconfirmed: kind === 'library' ? 1 : 0 })
+      client.syncStatus.mockResolvedValueOnce(empty)
+      await sync.run(kind)
+      expect(notify).toHaveBeenCalledWith('unconfirmed')
+    }
+  })
+
   it('показывает только непустые категории, время и числа без метки входа', async () => {
     const { sync, client } = setup()
     await sync.refresh()
@@ -39,6 +51,8 @@ describe('Синхронизация в настройках', () => {
   it.each(['library', 'plays', 'images', undefined] as const)('передаёт только выбранный раздел %s и тот же вход', async only => {
     const { sync, client, notify } = setup()
     client.syncStatus.mockResolvedValueOnce({ ...ready, plays: 8 }).mockResolvedValueOnce(empty)
+    if (only === 'images') client.syncNow.mockResolvedValueOnce({ ...done, pulled: 2 })
+    if (only === 'plays') client.syncNow.mockResolvedValueOnce({ ...done, plays: 8 })
     await sync.refresh()
     await sync.run(only)
     expect(client.syncNow).toHaveBeenCalledExactlyOnceWith(only, session)

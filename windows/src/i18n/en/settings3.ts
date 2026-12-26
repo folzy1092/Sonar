@@ -221,4 +221,5 @@ export default {
   'Проверить состояние синхронизации': 'Check sync status',
   'Ожидают синхронизации': 'Waiting to sync',
   'Остались изменения на сервере': 'More changes are waiting on the server',
+  'Не все изменения удалось подтвердить': 'Some changes could not be confirmed',
 }

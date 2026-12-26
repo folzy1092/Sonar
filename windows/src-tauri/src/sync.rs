@@ -22,7 +22,7 @@ const PUSH_BODY_BASE: usize = 10;
 /// Добавка к служебной части, когда есть флаг: `,"allow_mass_delete":true`.
 const PUSH_BODY_MASS_DELETE: usize = 25;
 /// Служебная часть тела прослушиваний: `{"plays":[]}`.
-const PLAYS_BODY_BASE: usize = 12;
+const PLAYS_BODY_BASE: usize = br#"{"ack_version":2,"plays":[]}"#.len();
 /// Кусок картинки профиля за один запрос `Range`.
 const BLOB_PART: u64 = 12 * 1024;
 /// Прослушиваний в одной отправке.
@@ -84,6 +84,7 @@ pub struct SyncReport {
   pub plays: usize,
   #[serde(skip_serializing_if = "Option::is_none")]
   pub remaining: Option<usize>,
+  pub unconfirmed: usize,
   pub more: bool,
 }
 
@@ -157,7 +158,9 @@ pub async fn sync_once(db: &Mutex<Store>, t: &impl Transport) -> Result<SyncRepo
 async fn sync_category(db: &Mutex<Store>, t: &impl Transport, only: Option<QueueKind>) -> Result<SyncReport> {
   let mut report = SyncReport::default();
   if only == Some(QueueKind::Images) {
-    report.pulled = retry_blobs(db, t).await?;
+    let (applied, unconfirmed) = retry_blobs(db, t).await?;
+    report.pulled = applied;
+    report.unconfirmed = unconfirmed;
     return Ok(report)
   }
   if only != Some(QueueKind::Plays) { push_changes(db, t, &mut report).await?; }
@@ -209,8 +212,10 @@ async fn send_plays(db: &Mutex<Store>, t: &impl Transport, report: &mut SyncRepo
     // тело ≤ 16 КБ, курсор — по id последнего отправленного (плеи идут по возрастанию id)
     for chunk in split_body(&plays, PUSH_BODY_MAX, PLAYS_BODY_BASE) {
       t.with_current(|| Ok(()))?;
-      t.plays(chunk).await?;
-      report.plays += chunk.len();
+      let confirmed = t.plays(chunk).await?;
+      if confirmed > chunk.len() { bail!("неверное число прослушиваний") }
+      report.plays += confirmed;
+      report.unconfirmed += chunk.len() - confirmed;
       if let Some(last) = chunk.last() {
         t.with_current(|| db.lock().unwrap().mark_plays_uploaded(last.id))?;
       }
@@ -368,9 +373,10 @@ async fn download_blob(t: &impl Transport, b: &PendingBlob, cache: &BlobDownload
 }
 
 /// Докачка после обмена: ошибка — оставить до следующего раза, 404 — убрать. Вернёт, сколько применено.
-async fn fetch_blobs(db: &Mutex<Store>, t: &impl Transport, cache: &BlobDownloads) -> usize {
+async fn apply_blobs(db: &Mutex<Store>, t: &impl Transport, cache: &BlobDownloads) -> (usize, usize) {
   let mut applied = 0;
-  let Ok(list) = t.with_current(|| Ok(db.lock().unwrap().pending_blobs())) else { return 0 };
+  let mut dropped = 0;
+  let Ok(list) = t.with_current(|| Ok(db.lock().unwrap().pending_blobs())) else { return (0, 0) };
   // недокачанное для снятых записей не копим
   cache.parts.lock().unwrap().retain(|sha, _| list.iter().any(|b| &b.sha == sha));
   for b in list {
@@ -397,6 +403,9 @@ async fn fetch_blobs(db: &Mutex<Store>, t: &impl Transport, cache: &BlobDownload
             return Ok(());
           }
         }
+      } else {
+        // Удалённая или непригодная картинка снята с ожидания, но не загружена.
+        dropped += 1;
       }
       cur.retain(|p| p != &b);
       if let Err(e) = store.set_pending_blobs(&cur) {
@@ -406,22 +415,27 @@ async fn fetch_blobs(db: &Mutex<Store>, t: &impl Transport, cache: &BlobDownload
     });
     if saved.is_err() { break; }
   }
-  applied
+  (applied, dropped)
+}
+
+#[cfg(test)]
+async fn fetch_blobs(db: &Mutex<Store>, t: &impl Transport, cache: &BlobDownloads) -> usize {
+  apply_blobs(db, t, cache).await.0
 }
 
 /// У автоматического и ручного повтора один буфер и один лимит ошибок на сеанс.
 /// Во время загрузки занят только этот буфер, остальные очереди и вход не ждут.
-async fn retry_blobs(db: &Mutex<Store>, t: &impl Transport) -> Result<usize> {
+async fn retry_blobs(db: &Mutex<Store>, t: &impl Transport) -> Result<(usize, usize)> {
   static DOWNLOADS: LazyLock<tokio::sync::Mutex<(String, BlobDownloads)>> = LazyLock::new(Default::default);
   let Some(session) = t.image_session() else {
-    return Ok(fetch_blobs(db, t, &BlobDownloads::default()).await)
+    return Ok(apply_blobs(db, t, &BlobDownloads::default()).await)
   };
   let mut current = DOWNLOADS.lock().await;
   t.with_current(|| Ok(()))?;
   if current.0 != session {
     *current = (session.to_owned(), BlobDownloads::default());
   }
-  let n = fetch_blobs(db, t, &current.1).await;
+  let n = apply_blobs(db, t, &current.1).await;
   let result = t.with_current(|| Ok(n));
   if result.is_err() { *current = Default::default(); }
   result
@@ -441,7 +455,7 @@ fn spawn_blobs(app: &tauri::AppHandle) {
     if let (Some(core), Some(db)) = (app.try_state::<std::sync::Arc<crate::services::Core>>(), app.try_state::<crate::commands::Db>()) {
       if !crate::offline::is_on()
         && let Ok(t) = Http::connected(core.sonar(), &db.0)
-        && let Ok(n) = retry_blobs(&db.0, &t).await
+        && let Ok((n, _)) = retry_blobs(&db.0, &t).await
         && n > 0
       {
         let _ = app.emit("sync-applied", n);
@@ -458,6 +472,49 @@ fn push_body(ops: &[Op], allow_mass_delete: bool) -> Value {
     body["allow_mass_delete"] = true.into();
   }
   body
+}
+
+/// Сервер первой версии сообщает только число новых вставок. Невозможно отличить дубль
+/// от отклонения, поэтому оставшееся показываем как неподтверждённое и сохраняем историю.
+#[derive(Deserialize)]
+struct PlaysReply {
+  accepted: usize,
+  #[serde(default, deserialize_with = "present_ack")]
+  ack: Option<PlaysAck>,
+}
+
+fn present_ack<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<PlaysAck>, D::Error> {
+  PlaysAck::deserialize(d).map(Some)
+}
+
+#[derive(Deserialize)]
+struct PlaysAck {
+  version: u8,
+  inserted: Vec<usize>,
+  duplicates: Vec<usize>,
+  rejected: Vec<usize>,
+}
+
+impl PlaysReply {
+  fn confirmed(self, count: usize) -> Result<usize> {
+    if self.accepted > count { bail!("неверный размер подтверждения") }
+    let Some(ack) = self.ack else { return Ok(self.accepted) };
+    if ack.version != 2 || ack.inserted.len() != self.accepted { bail!("неверное подтверждение") }
+    let mut seen = vec![false; count];
+    for rows in [&ack.inserted, &ack.duplicates, &ack.rejected] {
+      if rows.windows(2).any(|p| p[0] >= p[1]) { bail!("неверный порядок подтверждений") }
+      for &i in rows {
+        if i >= count || seen[i] { bail!("неверная позиция подтверждения") }
+        seen[i] = true;
+      }
+    }
+    if seen.contains(&false) { bail!("не все позиции подтверждены") }
+    Ok(self.accepted + ack.duplicates.len())
+  }
+}
+
+fn plays_body(plays: &[PlayUpload]) -> Value {
+  serde_json::json!({ "plays": plays, "ack_version": 2 })
 }
 
 /// Сервер Sonar по HTTP: `base` — адрес API (`https://sonar-api.folzy.ru`), `token` — сессия.
@@ -561,20 +618,16 @@ impl Transport for Http<'_> {
   }
 
   async fn plays(&self, plays: &[PlayUpload]) -> Result<usize> {
-    #[derive(Deserialize)]
-    struct Accepted {
-      accepted: usize,
-    }
     let r = self
       .http
       .post(format!("{}/plays", self.base))
       .timeout(REQUEST_TIMEOUT)
       .bearer_auth(&self.token)
-      .json(&serde_json::json!({ "plays": plays }))
+      .json(&plays_body(plays))
       .send()
       .await?
       .error_for_status()?;
-    Ok(r.json::<Accepted>().await?.accepted)
+    r.json::<PlaysReply>().await?.confirmed(plays.len())
   }
 }
 
@@ -635,6 +688,11 @@ fn check_request(only: Option<QueueKind>, expected: Option<&str>, actual: &str) 
 pub async fn sync_requested(http: &reqwest::Client, db: &Mutex<Store>, only: Option<QueueKind>, expected: Option<&str>) -> Result<SyncReport> {
   let t = Http::connected(http, db)?;
   check_request(only, expected, &t.session)?;
+  // Общий обмен, ручной повтор, вход и выход разделяют курсоры. Запоздалый push с другим
+  // op_id не должен прийти на сервер позже уже принятой правки той же песни.
+  static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+  let _turn = if only == Some(QueueKind::Images) { None } else { Some(TURN.lock().await) };
+  t.with_current(|| Ok(()))?;
   // Прослушивания и изображения не меняют ревизии медиатеки.
   if only.is_none() || only == Some(QueueKind::Library) {
     t.with_current(|| db.lock().unwrap().sync_target("server"))?;
@@ -642,7 +700,7 @@ pub async fn sync_requested(http: &reqwest::Client, db: &Mutex<Store>, only: Opt
   let mut report = sync_category(db, &t, only).await?;
   t.with_current(|| {
     let db = db.lock().unwrap();
-    if only.is_none() && !report.more { db.sync_success(crate::store::now_ms())?; }
+    if only.is_none() && !report.more && report.unconfirmed == 0 { db.sync_success(crate::store::now_ms())?; }
     if only.is_some() || expected.is_some() {
       let (library, plays, images) = db.sync_queue_sizes()?;
       report.remaining = Some(match only {
@@ -1163,6 +1221,26 @@ mod tests {
   }
 
   #[test]
+  fn plays_acks_separate_retries_from_rejections_and_validate_every_position() {
+    let read = |v: Value| serde_json::from_value::<PlaysReply>(v).unwrap().confirmed(3);
+    let ack = |a: &[usize], b: &[usize], c: &[usize]| serde_json::json!({
+      "accepted": a.len(), "ack": {"version":2, "inserted":a, "duplicates":b, "rejected":c},
+    });
+    assert_eq!(read(ack(&[0], &[1], &[2])).unwrap(), 2);
+    assert_eq!(read(ack(&[], &[0, 1, 2], &[])).unwrap(), 3);
+    assert_eq!(read(serde_json::json!({"accepted":1})).unwrap(), 1);
+    for bad in [
+      ack(&[0], &[0], &[2]), ack(&[0], &[1], &[3]), ack(&[0], &[1], &[]), ack(&[1, 0], &[2], &[]),
+      serde_json::json!({"accepted":4}),
+    ] { assert!(read(bad).is_err()); }
+    assert!(serde_json::from_value::<PlaysReply>(serde_json::json!({"accepted":1,"ack":null})).is_err());
+    let mut mismatch = ack(&[0], &[1], &[2]);
+    mismatch["accepted"] = 2.into();
+    assert!(read(mismatch).is_err());
+    assert_eq!(serde_json::to_vec(&plays_body(&[])).unwrap().len(), PLAYS_BODY_BASE);
+  }
+
+  #[test]
   fn queue_status_never_serializes_row_data_or_owner() {
     let db = waiting_queues();
     remember_owner(&db, "owner-A");
@@ -1192,6 +1270,7 @@ mod tests {
       assert_eq!(s.sync_last_success().unwrap(), None);
       assert_eq!(report.pushed, if kind == QueueKind::Library { 2 } else { 0 });
       assert_eq!(report.plays, usize::from(kind == QueueKind::Plays));
+      assert_eq!(report.unconfirmed, usize::from(kind == QueueKind::Images));
       assert_eq!(remote.inner.lock().unwrap().plays, report.plays);
     }
   }
@@ -1726,7 +1805,7 @@ mod tests {
         Ok(PullReply { rev: 0, changes: vec![], more: false })
       }
       async fn plays(&self, plays: &[PlayUpload]) -> Result<usize> {
-        self.0.lock().unwrap().push(serde_json::to_vec(&serde_json::json!({ "plays": plays }))?.len());
+        self.0.lock().unwrap().push(serde_json::to_vec(&plays_body(plays))?.len());
         Ok(plays.len())
       }
     }

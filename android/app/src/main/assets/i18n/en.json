@@ -1450,6 +1450,7 @@
  "Нашлось {found} из {total}": "Found {found} of {total}",
  "Нашёлся {n} из {total}|Нашлось {n} из {total}|Нашлось {n} из {total}": "Found {n} of {total}|Found {n} of {total}",
  "Не больше четырёх вложений": "No more than four attachments",
+ "Не все изменения удалось подтвердить": "Some changes could not be confirmed",
  "Не встало: сочетание занято другой программой": "Didn't register: the shortcut is taken by another app",
  "Не выбраны": "Not chosen",
  "Не доставлено. Смотри ответ ниже": "Not delivered. See the response below",
