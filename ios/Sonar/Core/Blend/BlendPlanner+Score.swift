@@ -90,12 +90,25 @@ extension BlendPlanner {
         return overlapKinds.contains(kind) && f.clash ? fit * clashFit : fit
     }
 
-    static func keyFor(_ p: BlendPair, _ kind: BlendKind, sync: Bool) -> (term: Double, match: CamelotMatch) {
+    static func keyFor(_ p: BlendPair, _ kind: BlendKind, sync: Bool, out: Int, entry: Int,
+                       barsA: Int, barsB: Int) -> (term: Double, match: CamelotMatch) {
         if !overlapKinds.contains(kind) {
             // наложения нет или оно — хвост эха: тон не сдвигаем, а несовместимость почти не слышна
             var fixed = p.keyFixed
             fixed.shift = 0
             return (max(0.5, p.keyFixed.score), fixed)
+        }
+        if p.a.bars.localKey != nil || p.b.bars.localKey != nil {
+            let keyA = BlendKey.overlapKey(p.a.bars, first: out, count: barsA)
+            let keyB = BlendKey.overlapKey(p.b.bars, first: entry, count: barsB)
+            let rateB = sync ? p.tempoA * p.beatRatio / p.b.bpm : p.opts.rateB
+            let match = BlendCamelot.keyMatch(
+                keyA, keyB,
+                driftA: BlendPair.drift(p.opts.linkedA, p.opts.rateA),
+                driftB: BlendPair.drift(p.opts.linkedB, rateB),
+                allowShift: p.opts.keyShift && p.a.key == keyA && p.b.key == keyB
+            )
+            return (match.score, match)
         }
         let match = sync ? p.keySync : p.keyFree
         return (match.score, match)
@@ -121,13 +134,18 @@ extension BlendPlanner {
         let energyB = mean(b.bars.energy, entry, entry + edgeBars)
         let midA = mean(a.bars.mid, outBar, anchor)
         let midB = mean(b.bars.mid, entry, entry + overlapB)
-        let key = keyFor(p, kind, sync: sync)
         let endAMs = barTime(a, anchor)
         let inMs = barTime(b, entry)
         let automatic = p.opts.type == .auto && p.opts.timing == .auto
         if p.opts.type == .auto, let first = p.firstWord, inMs > first { return nil }
         let tight = automatic && !sync && denseAt(a, anchor - 2) && denseAt(b, entry)
         if tight && kind == .filter { shape.inAtBar = shape.bars - 1 }
+        // Для плотного фильтра B звучит лишь с последнего такта. Проверяем только слышимое наложение.
+        let keyBarsA = shape.bars - shape.inAtBar
+        let spanB = ceil(Double(keyBarsA) * (sync ? p.beatRatio : p.tempoB / p.tempoA))
+        guard let keyBarsB = Int(exactly: max(1, spanB)) else { return nil }
+        let key = keyFor(p, kind, sync: sync, out: outBar + shape.inAtBar, entry: entry,
+                         barsA: keyBarsA, barsB: keyBarsB)
         let cutOutMs = max(0, a.endMs - endAMs)
         let cutInMs = max(0, inMs - b.startMs)
         let cutMs = max(0, p.opts.cutSec.isFinite ? p.opts.cutSec : 0) * 1000
@@ -145,7 +163,7 @@ extension BlendPlanner {
         let lowGap = abs(mean(a.bars.low, outBar, anchor) - mean(b.bars.low, entry, entry + overlapB))
         let facts = Facts(
             syncOk: syncOk,
-            clash: p.keySync.clash,
+            clash: a.bars.localKey != nil || b.bars.localKey != nil ? key.match.clash : p.keySync.clash,
             calm: energyA < calm && energyB < calm,
             loud: energyA > loud,
             outroA: phraseAt(a, outBar) == .outro,

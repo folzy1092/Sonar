@@ -42,6 +42,40 @@ final class BlendAnalysisStoreTests: XCTestCase {
         XCTAssertNil(found["vk:3"])
     }
 
+    func testUnknownKeyAndLocalWindowsAcrossMapVersions() throws {
+        let dir = tempDir()
+        defer { BlendAnalysisFiles.clear(in: dir) }
+        var a = sample("sc:1")
+        a.key = nil
+        a.keyConf = 0
+        let file = dir.appendingPathComponent(BlendAnalysisFiles.name(a.ref))
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // В версии 1 и ранней версии 2 Swift опускал неизвестный key.
+        for version in [1, 2] {
+            var old = a
+            old.version = version
+            if version == 1 { old.bars.kicks = nil }
+            try JSONEncoder().encode(old).write(to: file)
+            XCTAssertEqual(BlendAnalysisFiles.read([a.ref], in: dir)[a.ref], old)
+        }
+        a.bars.localKey = [-1, 23]
+        XCTAssertFalse(BlendAnalysisFiles.write(a, in: dir))
+        a.bars.localKeyConf = [0, 100]
+        XCTAssertTrue(BlendAnalysisFiles.write(a, in: dir))
+        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        XCTAssertTrue(obj["key"] is NSNull)
+        XCTAssertEqual(BlendAnalysisFiles.read([a.ref], in: dir)[a.ref], a)
+        for keys in [[-2, 23], [0, 24], [0]] {
+            a.bars.localKey = keys
+            XCTAssertFalse(BlendAnalysisFiles.write(a, in: dir))
+        }
+        a.bars.localKey = [-1, 23]
+        for conf in [[-1, 100], [0, 101], [0]] {
+            a.bars.localKeyConf = conf
+            XCTAssertFalse(BlendAnalysisFiles.write(a, in: dir))
+        }
+    }
+
     func testForeignRefInFileIgnored() throws {
         let dir = tempDir()
         defer { BlendAnalysisFiles.clear(in: dir) }

@@ -76,12 +76,27 @@ enum BlendAnalysisFiles {
         return found
     }
 
+    /// В старых файлах Swift отсутствовал ключ неопределённой тональности.
+    /// В новой записи уточняем его явным null, не меняя декодирование прежних файлов.
+    private struct StoredMap: Encodable {
+        let analysis: BlendAnalysis
+        private enum Field: String, CodingKey { case key }
+
+        func encode(to encoder: Encoder) throws {
+            try analysis.encode(to: encoder)
+            if analysis.version == 2, analysis.key == nil {
+                var fields = encoder.container(keyedBy: Field.self)
+                try fields.encodeNil(forKey: .key)
+            }
+        }
+    }
+
     @discardableResult
     static func write(_ analysis: BlendAnalysis, in dir: URL) -> Bool {
         guard !Task.isCancelled, analysis.usable(for: analysis.ref) else { return false }
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let data = try JSONEncoder().encode(analysis)
+            let data = try JSONEncoder().encode(StoredMap(analysis: analysis))
             try Task.checkCancellation()
             try data.write(to: dir.appendingPathComponent(name(analysis.ref)), options: .atomic)
             return true

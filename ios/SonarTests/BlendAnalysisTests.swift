@@ -231,7 +231,8 @@ final class BlendAnalysisTests: XCTestCase {
             XCTAssertNotNil(object[name], "нет ключа \(name)")
         }
         let bars = try XCTUnwrap(object["bars"] as? [String: Any])
-        XCTAssertEqual(Set(bars.keys), ["energy", "low", "mid", "onsets", "kicks", "pulse", "accents"])
+        XCTAssertEqual(Set(bars.keys), ["energy", "low", "mid", "onsets", "kicks", "pulse", "accents",
+                                        "localKey", "localKeyConf"])
     }
 
     func testDecodesPcJson() throws {

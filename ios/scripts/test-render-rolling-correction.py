@@ -102,7 +102,7 @@ struct RatePolicy { ''' + rate + ''' }
 ''')
     names = ('BlendAnalysis BlendCamelot BlendController BlendCurves+Kinds BlendCurves BlendDeckAutomation '
              'BlendFixedTempo BlendLoudness BlendPlanner+Score BlendPlanner BlendTempo BlendTimeline '
-             'BlendTailAnalysis BlendFFT BlendFeatures BlendGroove BlendPulse').split()
+             'BlendTailAnalysis BlendFFT BlendFeatures BlendGroove BlendPulse BlendKey').split()
     subprocess.run(['swiftc','-swift-version','6','-module-cache-path',str(tmp/'modules'),
                     *map(str, (blend/(n+'.swift') for n in names)),
                     str(tmp/'Support.swift'), str(tmp/'BlendSettings.swift'), str(tmp/'Arrangement.swift'), str(tmp/'Runner.swift'),

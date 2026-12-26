@@ -29,6 +29,9 @@ struct BlendBars: Codable, Hashable, Sendable {
     var pulse: [Int]? = nil
     /// Биты 0…3 — акценты на долях.
     var accents: [Int]? = nil
+    /// Окно около этого такта. −1 — тональность не определяется.
+    var localKey: [Int]? = nil
+    var localKeyConf: [Int]? = nil
 }
 
 struct BlendAnalysis: Codable, Hashable, Sendable {
@@ -65,12 +68,20 @@ struct BlendAnalysis: Codable, Hashable, Sendable {
               [bars.energy, bars.low, bars.mid, bars.onsets].allSatisfy({ values in
                   values.count == count && values.allSatisfy { (0...1).contains($0) }
               }), phrases.allSatisfy({ bars.low.indices.contains($0.bar) }) else { return false }
-        if version == 1 { return bars.kicks == nil && bars.pulse == nil && bars.accents == nil }
+        if version == 1 {
+            return bars.kicks == nil && bars.pulse == nil && bars.accents == nil &&
+                bars.localKey == nil && bars.localKeyConf == nil
+        }
         guard version == blendAnalysisVersion, let kicks = bars.kicks, kicks.count == count else { return false }
         if bars.pulse != nil || bars.accents != nil {
             guard let pulse = bars.pulse, let accents = bars.accents,
                   pulse.count == count, pulse.allSatisfy({ (-1...100).contains($0) }),
                   accents.count == count, accents.allSatisfy({ (0...15).contains($0) }) else { return false }
+        }
+        if bars.localKey != nil || bars.localKeyConf != nil {
+            guard let keys = bars.localKey, let confidence = bars.localKeyConf,
+                  keys.count == count, keys.allSatisfy({ (-1...23).contains($0) }),
+                  confidence.count == count, confidence.allSatisfy({ (0...100).contains($0) }) else { return false }
         }
         return kicks.allSatisfy { UInt16(exactly: $0) != nil }
     }

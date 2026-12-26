@@ -362,7 +362,7 @@ struct BlendPair {
         gainDb = silent ? 0 : BlendMath.round(BlendMath.clamp(a.loudness - b.loudness, -maxGain, maxGain), 1)
     }
 
-    private static func drift(_ linked: Bool, _ rate: Double) -> Double {
+    static func drift(_ linked: Bool, _ rate: Double) -> Double {
         linked && rate > 0 ? 12 * log2(rate) : 0
     }
 }
