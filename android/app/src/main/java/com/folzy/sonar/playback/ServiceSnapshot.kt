@@ -28,6 +28,7 @@ internal object RestoreGate {
 /** Что `ServiceSnapshot` берёт у сервиса. */
 internal interface SnapshotHost {
     val tracks: List<Track>
+    val origins: QueueOrigins get() = QueueOrigins()
     val order: List<Int>
     val pos: Int
     val shuffle: Boolean
@@ -69,6 +70,7 @@ internal class ServiceSnapshot(
         val shuffle: Boolean,
         val repeat: RepeatMode,
         val context: String?,
+        val origins: QueueOrigins,
     )
 
     private val pacer = SnapshotPacer()
@@ -98,7 +100,7 @@ internal class ServiceSnapshot(
         submit(
             Pending(
                 generation, account(), pacer.nextSeq(at), at, tracks, order, host.pos, host.snapshotPositionMs(),
-                host.shuffle, host.ownRepeat, host.context,
+                host.shuffle, host.ownRepeat, host.context, host.origins,
             ),
         )
     }
@@ -110,7 +112,7 @@ internal class ServiceSnapshot(
             if (pending.generation != generation) return@onIo
             val snapshot = PlaybackSnapshot.build(
                 pending.account, pending.seq, pending.savedAt, pending.tracks, pending.order, pending.pos,
-                pending.positionMs, pending.shuffle, pending.repeat, pending.context,
+                pending.positionMs, pending.shuffle, pending.repeat, pending.context, origins = pending.origins,
             ) ?: return@onIo
             val body = PlaybackSnapshot.encode(snapshot)
             if (!store.save(pending.account, pending.seq, body)) {

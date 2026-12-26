@@ -8,7 +8,12 @@ package com.folzy.sonar.playback
  * Очередь: [items] — как добавляли, [order] — индексы [items] в порядке игры (с перемешиванием), [pos] — позиция
  * текущего трека в [order]. Каждая операция возвращает новую очередь.
  */
-data class QueueModel<T>(val items: List<T>, val order: List<Int>, val pos: Int) {
+data class QueueModel<T>(
+    val items: List<T>,
+    val order: List<Int>,
+    val pos: Int,
+    val origins: QueueOrigins = QueueOrigins(),
+) {
     /** Очередь в порядке игры: то же, что `PlaybackState.queue`. */
     val ordered: List<T> get() = order.mapNotNull { items.getOrNull(it) }
 
@@ -19,14 +24,21 @@ data class QueueModel<T>(val items: List<T>, val order: List<Int>, val pos: Int)
 
     fun append(batch: List<T>): QueueModel<T> {
         if (batch.isEmpty()) return this
-        return copy(items = items + batch, order = order + batch.indices.map { items.size + it }, pos = if (order.isEmpty()) 0 else pos)
+        val added = items.size until (items.size + batch.size)
+        return copy(
+            items = items + batch, order = order + added, pos = if (order.isEmpty()) 0 else pos,
+            origins = origins.copy(manual = origins.manual + added),
+        )
     }
 
     /** Добавить [item]: [next] — сразу после текущего, иначе в конец. В пустой очереди он становится текущим. */
     fun enqueue(item: T, next: Boolean): QueueModel<T> {
         val newIndex = items.size
         val newOrder = QueueMath.enqueue(order, pos, newIndex, next)
-        return copy(items = items + item, order = newOrder, pos = if (order.isEmpty()) 0 else pos)
+        return copy(
+            items = items + item, order = newOrder, pos = if (order.isEmpty()) 0 else pos,
+            origins = origins.copy(manual = origins.manual + newIndex),
+        )
     }
 
     /**
@@ -34,13 +46,23 @@ data class QueueModel<T>(val items: List<T>, val order: List<Int>, val pos: Int)
      * [items] — иначе перемешивание вернуло бы его в очередь.
      */
     fun removeUpcoming(offset: Int): QueueModel<T> {
-        val after = QueueMath.removeUpcoming(order, pos, offset)
-        if (after == order) return this
-        val removed = order.first { it !in after }
-        return copy(
-            items = items.filterIndexed { index, _ -> index != removed },
-            order = after.map { if (it > removed) it - 1 else it },
-        )
+        if (offset < 0 || offset >= order.size - pos - 1) return this
+        val removed = order[pos + 1 + offset]
+        return withoutUpcoming(setOf(removed))
+    }
+
+    /** Индексы берутся только из «Далее». Меняем номера треков и их источников за один проход. */
+    internal fun withoutUpcoming(gone: Set<Int>): QueueModel<T> {
+        if (gone.isEmpty()) return this
+        val remap = HashMap<Int, Int>(items.size - gone.size)
+        val kept = ArrayList<T>(items.size - gone.size)
+        items.forEachIndexed { index, item ->
+            if (index !in gone) {
+                remap[index] = kept.size
+                kept.add(item)
+            }
+        }
+        return copy(items = kept, order = order.mapNotNull(remap::get), origins = origins.remap(remap::get))
     }
 
     /** Переставить трек «Далее» со смещением [offset] сразу за текущий ([toEnd] — в конец). */

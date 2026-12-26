@@ -50,6 +50,8 @@ data class PlaybackState(
     val queueLayoutEpoch: Long = 0,
     /** Владелец воспроизведения с момента построения очереди, без id аккаунта. */
     val accountGeneration: Long = 0,
+    /** Источники в порядке строк экрана, обновляются вместе с queueLayoutEpoch. */
+    val queueOrigins: QueueOrigins = QueueOrigins(),
 ) {
     /** Подпись источника очереди для плашки: в комнате — «Комната», а не служебный `room:<id>` (`contextLabel` iPhone). */
     val contextLabel: String? get() = if (RoomContext.isRoom(context)) t("Комната")

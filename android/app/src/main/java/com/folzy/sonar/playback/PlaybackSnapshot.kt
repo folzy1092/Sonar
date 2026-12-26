@@ -32,7 +32,11 @@ data class PlaybackSnapshot(
     val repeat: RepeatMode,
     val context: String? = null,
     @SerialName("context_title") val contextTitle: String? = null,
+    @SerialName("manual_indices") val manualIndices: Set<Int> = emptySet(),
+    @SerialName("auto_indices") val autoIndices: Set<Int> = emptySet(),
 ) {
+    val origins: QueueOrigins get() = QueueOrigins(manualIndices, autoIndices)
+
     companion object {
         const val VERSION = 2
 
@@ -83,6 +87,7 @@ data class PlaybackSnapshot(
             repeat: RepeatMode,
             context: String?,
             contextTitle: String? = null,
+            origins: QueueOrigins = QueueOrigins(),
         ): PlaybackSnapshot? {
             if (order.isEmpty() || pos !in order.indices) return null
             if (order.any { it !in tracks.indices }) return null
@@ -100,6 +105,7 @@ data class PlaybackSnapshot(
                 remap[index] = list.size
                 list.add(sanitize(track))
             }
+            val sources = origins.remap(remap::get)
             return PlaybackSnapshot(
                 account = account,
                 seq = seq,
@@ -112,6 +118,8 @@ data class PlaybackSnapshot(
                 repeat = repeat,
                 context = context,
                 contextTitle = contextTitle,
+                manualIndices = sources.manual,
+                autoIndices = sources.automatic,
             )
         }
 
@@ -136,7 +144,13 @@ data class PlaybackSnapshot(
             if (data.pos !in data.order.indices) return null
             val current = data.tracks[data.order[data.pos]]
             if (data.positionMs < 0 || (current.durationMs > 0 && data.positionMs > current.durationMs)) return null
-            return data.copy(tracks = data.tracks.map(::sanitize))
+            // Старые снимки не содержат источников. Не угадываем их по ref или названию списка.
+            val manual = data.manualIndices.filterTo(hashSetOf()) { it in data.tracks.indices }
+            return data.copy(
+                tracks = data.tracks.map(::sanitize),
+                manualIndices = manual,
+                autoIndices = data.autoIndices.filterTo(hashSetOf()) { it in data.tracks.indices && it !in manual },
+            )
         }
 
         /**
@@ -179,6 +193,7 @@ data class RestoredQueue(
     val shuffle: Boolean,
     val repeat: RepeatMode,
     val context: String?,
+    val origins: QueueOrigins = QueueOrigins(),
 )
 
 object QueueRestore {
@@ -202,7 +217,8 @@ object QueueRestore {
         // комнаты в снимке не бывает (живёт, пока мы в ней): контекст срезаем
         val context = snapshot.context?.let(RoomRules::restoredContext)?.takeIf { it.isNotEmpty() }
         if (mode == RestoreMode.TRACK) {
-            return RestoredQueue(listOf(ordered[target]), listOf(0), 0, positionMs, snapshot.shuffle, snapshot.repeat, context)
+            val origins = snapshot.origins.remap { if (it == snapshot.order[target]) 0 else null }
+            return RestoredQueue(listOf(ordered[target]), listOf(0), 0, positionMs, snapshot.shuffle, snapshot.repeat, context, origins)
         }
         var order = snapshot.order
         var pos = target
@@ -211,7 +227,7 @@ object QueueRestore {
             order = pruned.order
             pos = pruned.pos
         }
-        return RestoredQueue(snapshot.tracks, order, pos, positionMs, snapshot.shuffle, snapshot.repeat, context)
+        return RestoredQueue(snapshot.tracks, order, pos, positionMs, snapshot.shuffle, snapshot.repeat, context, snapshot.origins)
     }
 }
 

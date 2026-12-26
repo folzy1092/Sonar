@@ -29,7 +29,7 @@ internal interface WaveHost {
     val position: Int
 
     /** Новая очередь с первого трека: перемешивание выключается, прошлые сбои забываются. */
-    fun replace(tracks: List<Track>, context: String?)
+    fun replace(tracks: List<Track>, context: String?, firstSuggestion: Int)
 
     /** Дописать порцию в конец; false — не принята (играют итоги), волна вернёт треки в пул. */
     fun append(tracks: List<Track>): Boolean
@@ -144,7 +144,7 @@ internal class WaveDriver(
                 if (PlaybackCommands.forwarder?.forward(list, 0) == true) return@launch
                 replacing = true
                 try {
-                    host.replace(list, label(seed))
+                    host.replace(list, label(seed), if (seed != null && list.firstOrNull()?.ref == seed.ref) 1 else 0)
                 } finally {
                     replacing = false
                 }
@@ -202,7 +202,8 @@ internal class WaveDriver(
         notice = null
         if (!running.ended(track, reward, manualSkip, listenedMs)) return
         // позицию плеер сменит сразу после этого вызова — пересборка следующим шагом главного потока
-        scope.launch(Dispatchers.Main) { rebuild() }
+        val generation = queueGen
+        scope.launch(Dispatchers.Main) { if (generation == queueGen && wave === running) rebuild() }
     }
 
     /** Волна: до конца очереди меньше трёх — следующая порция (`Autoplay.left` на iPhone). Дёшево: зовётся с тика плеера. */

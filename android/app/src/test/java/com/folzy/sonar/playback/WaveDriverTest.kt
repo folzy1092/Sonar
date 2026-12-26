@@ -86,7 +86,7 @@ class WaveDriverTest {
         override val size = 1
         override val position = 0
 
-        override fun replace(tracks: List<Track>, context: String?) {
+        override fun replace(tracks: List<Track>, context: String?, firstSuggestion: Int) {
             replaced += 1
             contexts += context
         }

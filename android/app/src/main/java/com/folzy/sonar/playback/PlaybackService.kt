@@ -125,6 +125,8 @@ class PlaybackService : MediaLibraryService() {
             queueSnapshot = value
         }
     internal var order: List<Int> = emptyList()
+    internal var origins = QueueOrigins()
+    private var visibleOrigins = QueueOrigins()
     private var queueView: List<Track> = emptyList()
     private val queueLayoutEpoch = PlaybackTimelineEpoch()
     private var playbackOwner = PlaybackCommands.accountGeneration
@@ -487,7 +489,10 @@ class PlaybackService : MediaLibraryService() {
         result.complete(playable)
     }
 
-    internal fun startQueue(newTracks: List<Track>, index: Int, newContext: String?, prepared: SharedAudio? = null) {
+    internal fun startQueue(
+        newTracks: List<Track>, index: Int, newContext: String?, prepared: SharedAudio? = null,
+        firstSuggestion: Int = newTracks.size,
+    ) {
         if (!SonarApp.buildPlaybackAllowed()) return
         if (index !in newTracks.indices) return
         if (!RoomContext.isRoom(newContext)) {
@@ -501,7 +506,7 @@ class PlaybackService : MediaLibraryService() {
             if (snapshotHost.snapshotAllowed && currentTrack != null) {
                 personalTempo = scopedFixedTempo
                 room.remember(accountKey(), PlaybackCommands.accountGeneration, RestoredQueue(
-                    tracks, order, pos, snapshotPositionMs(), shuffle, ownRepeat, context,
+                    tracks, order, pos, snapshotPositionMs(), shuffle, ownRepeat, context, origins,
                 ))
                 snapshots.flush()
             }
@@ -512,6 +517,7 @@ class PlaybackService : MediaLibraryService() {
         endListening(manualSkip = true, toWave = false)
         waveDriver.queueReplaced()
         tracks = newTracks.toList()
+        origins = QueueOrigins(automatic = (firstSuggestion until tracks.size).toSet())
         order = QueueMath.makeOrder(tracks.size, index, shuffle)
         pos = maxOf(0, order.indexOf(index))
         context = newContext
@@ -544,6 +550,7 @@ class PlaybackService : MediaLibraryService() {
         touched()
         waveDriver.queueReplaced()
         tracks = listOf(currentTrack ?: seed) + upcoming
+        origins = QueueOrigins(automatic = (1 until tracks.size).toSet())
         order = tracks.indices.toList()
         pos = 0
         context = tempo.scope
@@ -855,7 +862,8 @@ class PlaybackService : MediaLibraryService() {
         val hit = { track: Track -> QueueDrop.hit(track, keys, WaveStore.state.value.active && !recap.isActive) }
         touched()
         editQueue { it.droppingUpcoming(hit) }
-        currentTrack?.takeIf(hit)?.let { next() }
+        val playing = order.getOrNull(pos)
+        if (playing != null && playing !in origins.manual) currentTrack?.takeIf(hit)?.let { next() }
         if (!inRoom) waveDriver.topUpIfNeeded()
     }
 
@@ -909,11 +917,12 @@ class PlaybackService : MediaLibraryService() {
      * трека стал не тем), подгруженный в ExoPlayer выкидывается и берётся заново.
      */
     internal fun editQueue(edit: (QueueModel<Track>) -> QueueModel<Track>) {
-        val before = QueueModel(tracks, order, pos)
+        val before = QueueModel(tracks, order, pos, origins)
         val after = edit(before)
         if (after == before) return
         val plannedBefore = preloadTargetRef()
         tracks = after.items
+        origins = after.origins
         order = after.order
         pos = after.pos
         rebuildQueueView()
@@ -941,6 +950,7 @@ class PlaybackService : MediaLibraryService() {
 
     internal fun rebuildQueueView() {
         queueView = order.mapNotNull { tracks.getOrNull(it) }
+        visibleOrigins = origins.inOrder(order)
         queueLayoutEpoch.replace()
     }
 
@@ -1473,6 +1483,7 @@ class PlaybackService : MediaLibraryService() {
             fixedTempoTitle = scopedFixedTempo?.title,
             timelineEpoch = timelineEpoch.current,
             queueLayoutEpoch = queueLayoutEpoch.current,
+            queueOrigins = visibleOrigins,
             accountGeneration = playbackOwner,
             audioQuality = actualAudioQuality(track),
             nextTrackPreview = QueueMath.nextPreviewPos(pos, queueView.size, repeat, sleep.isEndOfTrack)
@@ -1504,6 +1515,7 @@ class PlaybackService : MediaLibraryService() {
     /** Что `ServiceSnapshot` берёт у сервиса (главный поток). */
     private val snapshotHost = object : SnapshotHost {
         override val tracks: List<Track> get() = this@PlaybackService.tracks
+        override val origins: QueueOrigins get() = this@PlaybackService.origins
         override val order: List<Int> get() = this@PlaybackService.order
         override val pos: Int get() = this@PlaybackService.pos
         override val shuffle: Boolean get() = this@PlaybackService.shuffle
@@ -1526,6 +1538,7 @@ class PlaybackService : MediaLibraryService() {
     private fun restoreQueue(queue: RestoredQueue, tempo: FixedTempo? = null) {
         fixedTempo = tempo?.takeIf { it.scope == queue.context && it.owner == accountKey() }
         tracks = queue.tracks
+        origins = queue.origins
         order = queue.order
         pos = queue.pos
         shuffle = queue.shuffle
@@ -1564,6 +1577,7 @@ class PlaybackService : MediaLibraryService() {
         restoredPositionMs = 0
         fromSnapshot = false
         tracks = emptyList()
+        origins = QueueOrigins()
         order = emptyList()
         pos = 0
         context = nextContext

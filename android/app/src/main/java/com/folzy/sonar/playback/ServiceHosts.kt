@@ -9,11 +9,12 @@ import com.folzy.sonar.core.model.Track
 /** Музыка итогов: снимок очереди, возврат, громкость, пауза, закрытие прослушивания. */
 internal class ServiceRecapHost(private val service: PlaybackService) : RecapHost {
     override fun capture() = with(service) {
-        RecapSnapshot(tracks, order, pos, context, ownRepeat, shuffle, snapshotPositionMs())
+        RecapSnapshot(tracks, order, pos, context, ownRepeat, shuffle, snapshotPositionMs(), origins)
     }
 
     override fun load(snapshot: RecapSnapshot, autoplay: Boolean) = with(service) {
         tracks = snapshot.tracks
+        origins = snapshot.origins
         order = snapshot.order
         pos = snapshot.pos
         context = snapshot.context
@@ -38,9 +39,9 @@ internal class ServiceWaveHost(private val service: PlaybackService, private val
     override val size: Int get() = service.order.size
     override val position: Int get() = service.pos
 
-    override fun replace(tracks: List<Track>, context: String?) {
+    override fun replace(tracks: List<Track>, context: String?, firstSuggestion: Int) {
         service.shuffle = false
-        service.startQueue(tracks, 0, context)
+        service.startQueue(tracks, 0, context, firstSuggestion = firstSuggestion)
     }
 
     // пока играют итоги, порция волны в их очередь не дописывается; волна вернёт её в пул
@@ -51,9 +52,10 @@ internal class ServiceWaveHost(private val service: PlaybackService, private val
     }
 
     override fun truncate(keep: Int): List<Track> = with(service) {
-        val gone = order.drop(keep).mapNotNull { tracks.getOrNull(it) }
-        editQueue { it.truncated(keep) }
-        gone
+        val gone = origins.waveTail(order, pos, keep)
+        val removed = gone.mapNotNull { tracks.getOrNull(it) }
+        editQueue { it.withoutUpcoming(gone.toSet()) }
+        removed
     }
 
     override fun refresh() = service.publish()
