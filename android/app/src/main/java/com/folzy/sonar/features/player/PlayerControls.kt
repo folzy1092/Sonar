@@ -63,6 +63,7 @@ internal fun PlayerControls(
     onRepeat: () -> Unit,
     modifier: Modifier = Modifier,
     room: RoomControls? = null,
+    onStopLyricsLoop: (() -> Unit)? = null,
 ) {
     BoxWithConstraints(modifier.fillMaxWidth().height(RowHeight)) {
         val sizes = transportButtonSizes(maxWidth.value)
@@ -89,7 +90,16 @@ internal fun PlayerControls(
             PlayButton(room?.playing ?: isPlaying, playSide, onToggle, room)
             ControlButton(R.drawable.ic_next_fill, middleSide, MidIcon, Theme.text, t("Следующий трек"), onNext,
                 enabled = room?.canNext ?: true)
-            ControlButton(
+            if (onStopLyricsLoop != null) ControlButton(
+                icon = R.drawable.ic_repeat_one_fill,
+                side = SmallSide,
+                iconSide = SmallIcon,
+                tint = Theme.accent,
+                description = t("Остановить повтор"),
+                onClick = onStopLyricsLoop,
+                active = true,
+                state = t("Повтор фрагмента"),
+            ) else ControlButton(
                 icon = when (repeat) {
                     RepeatMode.Off -> R.drawable.ic_repeat_all
                     RepeatMode.All -> R.drawable.ic_repeat_all_fill

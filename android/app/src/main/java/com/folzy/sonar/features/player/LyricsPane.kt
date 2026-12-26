@@ -1,5 +1,12 @@
 package com.folzy.sonar.features.player
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.key
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -69,7 +76,11 @@ import com.folzy.sonar.core.lyrics.Lyrics
 import com.folzy.sonar.core.lyrics.LyricsClock
 import com.folzy.sonar.core.lyrics.LyricsState
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.features.library.LibrarySearchField
+import com.folzy.sonar.playback.LyricsLoop
+import com.folzy.sonar.playback.PlaybackState
 import com.folzy.sonar.playback.PlayerController
+import kotlinx.coroutines.flow.collectLatest
 import com.folzy.sonar.ui.components.pressable
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
@@ -84,7 +95,7 @@ import kotlin.math.sin
 // Текст песни на полном плеере — порт `LyricsView.swift` и блока `lyricsLayer` из `FullPlayerView.swift` iPhone
 // (`ios/Sonar/Features/Player/`): крупные строки слева, текущая яркая и чуть крупнее, остальные тише и размыты по
 // расстоянию; текущая — по словам (закраска), в паузах «• • •»; тап по строке — перемотка к ней; сама едет к 32 % высоты
-// (плавно, если строка рядом), 3 с после ручной прокрутки не мешает; долгое нажатие — меню текста (`LyricsMenu.kt`).
+// (плавно, если строка рядом), после ручной прокрутки ждёт явного возврата; долгое нажатие — меню текста (`LyricsMenu.kt`).
 // **Менять в обоих местах: iOS, Android** (числа и правила — `LyricsPaneLogic`). Вид — по умолчанию iPhone («Размытие»,
 // «Обычная», по словам, размер L). Не перенесено: перевод, транслитерация, карточка со строками, затухание под шапкой.
 
@@ -115,12 +126,13 @@ private const val EMPTY_TEXT_ALPHA = 0.75f
 fun LyricsPane(player: PlayerController, modifier: Modifier = Modifier) {
     val store = SonarApp.lyrics
     val scope = rememberCoroutineScope()
-    val trackFlow = remember(player) { player.state.map { it.current }.distinctUntilChanged { a, b -> a?.ref == b?.ref } }
-    val track by trackFlow.collectAsState(player.state.value.current)
+    val playback by remember(player) {
+        player.state.map { it.withoutPosition() }.distinctUntilChanged()
+    }.collectAsState(player.state.value.withoutPosition())
     val state by store.state.collectAsState()
     val loadedRef by store.trackRef.collectAsState()
     var menuOpen by remember { mutableStateOf(false) }
-    val current = track
+    val current = playback.current
 
     LaunchedEffect(current?.ref) { current?.let { store.load(it) } }
 
@@ -134,7 +146,9 @@ fun LyricsPane(player: PlayerController, modifier: Modifier = Modifier) {
             val shown = state
             when {
                 loadedRef != current.ref || shown is LyricsState.Loading || shown is LyricsState.Idle -> Spinner()
-                shown is LyricsState.Found -> LyricsList(shown.lyrics, current, player, onMenu = { menuOpen = true })
+                shown is LyricsState.Found -> key(current.ref, playback.timelineEpoch, playback.accountGeneration, shown.lyrics) {
+                    LyricsList(shown.lyrics, current, player, playback, onMenu = { menuOpen = true })
+                }
                 else -> NotFound(onRetry = { scope.launch { store.reload(current) { player.state.value.current?.ref == current.ref } } }, onMenu = { menuOpen = true })
             }
         }
@@ -187,14 +201,23 @@ private fun NotFound(onRetry: () -> Unit, onMenu: () -> Unit) {
 }
 
 @Composable
-private fun LyricsList(lyrics: Lyrics, track: Track, player: PlayerController, onMenu: () -> Unit) {
+private fun LyricsList(
+    lyrics: Lyrics, track: Track, player: PlayerController, playback: PlaybackState, onMenu: () -> Unit,
+) {
     val store = SonarApp.lyrics
     val offsets by store.offsets.collectAsState()
     val offset = LyricsClock.offsetFromMs(offsets[track.ref])
     val timeline = remember(track.ref) { LyricsTimeline() }
     val time = remember(track.ref) { mutableDoubleStateOf(0.0) }
     var playing by remember(track.ref) { mutableStateOf(player.state.value.isPlaying) }
-    val manual = remember(track.ref) { ManualScrollGuard() }
+    var reading by remember { mutableStateOf(LyricsReading()) }
+    var anchor by remember { mutableStateOf(0 to 0) }
+    val scope = rememberCoroutineScope()
+    val matches = remember(lyrics, reading.query) { reading.matches(lyrics) }
+    val hit = matches.getOrNull(reading.hit)
+    val candidate = remember(lyrics, reading.selection, playback.lyricsTarget, offset) {
+        reading.selection?.loop(lyrics, playback.lyricsTarget, offset)
+    }
 
     // часы текста догоняют позицию плеера (тик раз в 0,5 с); между тиками время идёт само
     LaunchedEffect(player, track.ref) {
@@ -217,47 +240,77 @@ private fun LyricsList(lyrics: Lyrics, track: Track, player: PlayerController, o
     val userScroll = remember(track.ref) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                // листают сами — не дёргаем к текущей строке 3 с
-                if (source == NestedScrollSource.UserInput) manual.touch(System.currentTimeMillis())
+                if (source == NestedScrollSource.UserInput && !reading.manual) reading = reading.copy(manual = true)
                 return Offset.Zero
             }
         }
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().nestedScroll(userScroll)) {
-        val topInset = if (lyrics.synced) maxHeight * LyricsPaneLogic.ANCHOR else PlainInset
-        val bottom = if (lyrics.synced) maxHeight * (1f - LyricsPaneLogic.ANCHOR) else PlainInset
-        FollowActiveLine(listState, lyrics, track.ref, introSlot, { active }) { manual.allowed(System.currentTimeMillis()) }
-        LazyColumn(
-            state = listState,
-            contentPadding = PaddingValues(start = SideInset, end = SideInset, top = topInset, bottom = bottom),
-            verticalArrangement = Arrangement.spacedBy(LineSpacing),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            if (introSlot) {
-                item(key = "intro") {
-                    Box(Modifier.fillMaxWidth().height(DotsHeight), contentAlignment = Alignment.CenterStart) {
-                        if (active == null) GapDots(progress = { LyricsClock.gapProgress(lyrics.lines, time.doubleValue + offset) }, time = { time.doubleValue + offset })
+    val resume: () -> Unit = {
+        if (!lyrics.synced && reading.query != null) {
+            scope.launch { listState.scrollToItem(anchor.first, anchor.second) }
+        }
+        reading = LyricsReading()
+    }
+    BackHandler(reading.query != null || reading.selecting, onBack = resume)
+    LaunchedEffect(hit) {
+        if (hit != null) listState.scrollToItem(LyricsPaneLogic.listIndex(hit, introSlot))
+    }
+    Column(Modifier.fillMaxSize()) {
+        ReadingTools(
+            reading, matches.size, lyrics.synced, playback, candidate,
+            update = { next ->
+                if (reading.query == null && next.query != null) {
+                    anchor = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+                }
+                reading = next
+            },
+            resume = resume,
+            loop = { loop, enabled ->
+                player.setLyricsLoop(loop, enabled)
+                resume()
+            },
+        )
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().nestedScroll(userScroll)) {
+            val topInset = if (lyrics.synced) maxHeight * LyricsPaneLogic.ANCHOR else PlainInset
+            val bottom = if (lyrics.synced) maxHeight * (1f - LyricsPaneLogic.ANCHOR) else PlainInset
+            if (reading.following && lyrics.synced) FollowActiveLine(listState, lyrics, track.ref, introSlot) { active }
+            LazyColumn(
+                state = listState,
+                contentPadding = PaddingValues(start = SideInset, end = SideInset, top = topInset, bottom = bottom),
+                verticalArrangement = Arrangement.spacedBy(LineSpacing),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                if (introSlot) {
+                    item(key = "intro") {
+                        Box(Modifier.fillMaxWidth().height(DotsHeight), contentAlignment = Alignment.CenterStart) {
+                            if (active == null) GapDots(progress = { LyricsClock.gapProgress(lyrics.lines, time.doubleValue + offset) }, time = { time.doubleValue + offset })
+                        }
                     }
                 }
-            }
-            items(lyrics.lines, key = { it.id }) { line ->
-                LyricLineRow(
-                    line = line,
-                    lyrics = lyrics,
-                    delta = LyricsPaneLogic.delta(line.id, active, lyrics.synced),
-                    time = { time.doubleValue + offset },
-                    onTap = {
-                        if (!lyrics.synced) return@LyricLineRow
-                        // тап — «слушаю отсюда»: автопрокрутка снова включена
-                        manual.release()
-                        val target = LyricsPaneLogic.seekTargetMs(line, offset)
-                        timeline.seek(target)
-                        time.doubleValue = timeline.read()
-                        player.seek(target)
-                    },
-                    onMenu = onMenu,
-                )
+                items(lyrics.lines, key = { it.id }) { line ->
+                    LyricLineRow(
+                        line = line,
+                        lyrics = lyrics,
+                        delta = LyricsPaneLogic.delta(line.id, active, lyrics.synced),
+                        reading = !reading.following,
+                        highlighted = hit == line.id || reading.selection?.range?.contains(line.id) == true,
+                        time = { time.doubleValue + offset },
+                        onTap = {
+                            if (!lyrics.synced) return@LyricLineRow
+                            if (reading.selecting) {
+                                if (!line.isPause) reading = reading.choose(line.id)
+                                return@LyricLineRow
+                            }
+                            resume()
+                            val target = LyricsPaneLogic.seekTargetMs(line, offset)
+                            timeline.seek(target)
+                            time.doubleValue = timeline.read()
+                            player.seekTimeline(target, track.ref, playback.pos, playback.context, playback.durationMs, playback.timelineEpoch)
+                        },
+                        onMenu = onMenu,
+                    )
+                }
             }
         }
     }
@@ -271,14 +324,16 @@ private fun FollowActiveLine(
     trackRef: String,
     introSlot: Boolean,
     active: () -> Int?,
-    allowed: () -> Boolean,
 ) {
     LaunchedEffect(lyrics, trackRef) {
         var previous: Int? = null
-        snapshotFlow(active).collect { line ->
+        snapshotFlow(active).collectLatest { line ->
             val from = previous
             previous = line
-            if (line == null || !allowed()) return@collect
+            if (line == null) {
+                listState.scrollToItem(0)
+                return@collectLatest
+            }
             val index = LyricsPaneLogic.listIndex(line, introSlot)
             val height = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.size ?: 0
             // точка строки на высоте 32 % встаёт на точку 32 % экрана: контентный отступ сверху уже равен 32 %
@@ -313,19 +368,22 @@ private fun LyricLineRow(
     line: LyricLine,
     lyrics: Lyrics,
     delta: Int,
+    reading: Boolean,
+    highlighted: Boolean,
     time: () -> Double,
     onTap: () -> Unit,
     onMenu: () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
-    val look = LyricsPaneLogic.lineLook(delta, lyrics.synced)
+    val look = LyricsPaneLogic.lineLook(delta, lyrics.synced && !reading)
     val alpha by animateFloatAsState(look.alpha, tween(LINE_ANIM_MS), label = "line-alpha")
     val scale by animateFloatAsState(look.scale, tween(LINE_ANIM_MS), label = "line-scale")
     val blur by animateFloatAsState(look.blur, tween(LINE_ANIM_MS), label = "line-blur")
-    val isCurrent = delta == 0 && lyrics.synced
+    val isCurrent = delta == 0 && lyrics.synced && !reading
     Box(
         Modifier
             .fillMaxWidth()
+            .then(if (highlighted) Modifier.background(Theme.accent.copy(alpha = 0.24f)).semantics { selected = true } else Modifier)
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -410,5 +468,73 @@ private fun GapDots(progress: () -> Double, time: () -> Double) {
                 center = Offset(x, size.height / 2 - BREATH_LIFT_DP.dp.toPx() * breath),
             )
         }
+    }
+}
+
+@Composable
+private fun ReadingTools(
+    reading: LyricsReading, count: Int, synced: Boolean, playback: PlaybackState, candidate: LyricsLoop?,
+    update: (LyricsReading) -> Unit, resume: () -> Unit, loop: (LyricsLoop, Boolean) -> Unit,
+) {
+    val back = if (synced) t("К текущей строке") else t("Вернуться к чтению")
+    val query = reading.query
+    val current = playback.lyricsLoop
+    if (query != null) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = Sp.s2), verticalAlignment = Alignment.CenterVertically) {
+            LibrarySearchField(query, { update(reading.copy(query = it, hit = 0)) }, Modifier.weight(1f), t("Найти в тексте"))
+            PlayerIconButton(R.drawable.ic_close, back, resume)
+        }
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = Sp.s2),
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        when {
+            query != null -> {
+                if (query.isNotBlank()) {
+                    Text(
+                        if (count == 0) t("Не найдено") else "${reading.hit + 1} / $count",
+                        Modifier.weight(1f).padding(start = Sp.s2), style = TypeScale.small.style(), color = Theme.text,
+                    )
+                    if (count > 1) {
+                        PlayerIconButton(R.drawable.ic_arrow_up, t("Предыдущее совпадение"), { update(reading.move(-1, count)) })
+                        PlayerIconButton(R.drawable.ic_arrow_down, t("Следующее совпадение"), { update(reading.move(1, count)) })
+                    }
+                }
+            }
+            reading.selecting -> {
+                if (candidate == null) {
+                    Text(
+                        if (reading.selection == null) t("Выбери строку или границы фрагмента") else t("Фрагмент недоступен"),
+                        Modifier.weight(1f).padding(start = Sp.s2), style = TypeScale.small.style(), color = Theme.text,
+                    )
+                } else {
+                    ReadingAction(t("Повторять")) { loop(candidate, true) }
+                }
+                PlayerIconButton(R.drawable.ic_close, back, resume)
+            }
+            else -> {
+                if (synced && reading.manual) {
+                    Box(Modifier.weight(1f)) { ReadingAction(back, resume) }
+                }
+                if (current != null) {
+                    PlayerIconButton(R.drawable.ic_repeat_one_fill, t("Остановить повтор"), { loop(current, false) }, active = true)
+                } else if (synced && playback.lyricsTarget != null) {
+                    PlayerIconButton(R.drawable.ic_repeat_all, t("Повтор фрагмента"), { update(reading.copy(selecting = true)) })
+                }
+                PlayerIconButton(R.drawable.ic_search, t("Найти в тексте"), { update(reading.copy(query = "")) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReadingAction(label: String, action: () -> Unit) {
+    Box(
+        Modifier.heightIn(min = 48.dp).pressable(onClick = action).padding(horizontal = Sp.s2),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(label, style = TypeScale.small.style(FontWeight.SemiBold), color = Theme.accent)
     }
 }

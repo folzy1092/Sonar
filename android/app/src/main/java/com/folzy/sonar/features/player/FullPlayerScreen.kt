@@ -246,6 +246,7 @@ private fun LocalFullPlayerScreen(
                             onToggle = togglePlayback,
                             onNext = player::next,
                             onRepeat = { player.setRepeat(state.repeat.next) },
+                            onStopLyricsLoop = state.lyricsLoop?.let { loop -> { player.setLyricsLoop(loop, false) } },
                         )
                         PlayerBottomRow(
                             lyricsOpen = lyricsOpen,

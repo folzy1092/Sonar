@@ -13,7 +13,7 @@ import kotlin.math.roundToLong
 // Логика текста песни без Compose (под JVM-тест) — порт `LyricsView.swift` и `LyricsMenuSheet.swift` iPhone
 // (`ios/Sonar/Features/Player/`) с видом по умолчанию (стиль «Размытие», анимация «Обычная», по словам, размер L) и
 // `LyricsMotion.lineOpacity` / `lineLook`. **Менять в обоих местах: ПК, iOS, Android** — прозрачность строк, закраску
-// слов, паузу после ручной прокрутки, сдвиг после тапа по строке (+0.01 с).
+// слов, возврат после ручной прокрутки, сдвиг после тапа по строке (+0.01 с).
 // Не перенесено: стили и анимации текста кроме значений по умолчанию, перевод, транслитерация, карточка со строками.
 
 /** Вид строки: прозрачность, масштаб и размытие (радиус, dp). */
@@ -25,27 +25,9 @@ data class KaraokeWord(val text: String, val alpha: Float)
 /** Что плеер сообщил тексту: позиция и длина (мс), играет ли, скорость. Часам текста нужны только они. */
 data class LyricsPlayerSnapshot(val positionMs: Long, val durationMs: Long, val playing: Boolean, val rate: Double)
 
-/** Ручная прокрутка: пока листают сами и 3 с после, автопрокрутка к текущей строке молчит; тап по строке её возвращает. */
-class ManualScrollGuard {
-    private var until = 0L
-
-    fun touch(nowMs: Long) {
-        until = LyricsPaneLogic.manualUntil(nowMs)
-    }
-
-    fun release() {
-        until = 0L
-    }
-
-    fun allowed(nowMs: Long): Boolean = LyricsPaneLogic.autoScrollAllowed(nowMs, until)
-}
-
 object LyricsPaneLogic {
     /** Текущая строка встаёт на 32 % высоты экрана текста (`LyricsMotion.anchor`). */
     const val ANCHOR = 0.32f
-
-    /** Пользователь листал сам — автопрокрутка ждёт 3 с (`manualUntil` в `LyricsView`). */
-    const val MANUAL_PAUSE_MS = 3_000L
 
     /** Тап по строке перематывает чуть за её начало — иначе часы могут остаться в предыдущей строке. */
     const val SEEK_NUDGE_SEC = 0.01
@@ -84,10 +66,6 @@ object LyricsPaneLogic {
     /** Куда перемотать по тапу на строку: позиция такая, чтобы с учётом сдвига часы текста встали на начало строки. */
     fun seekTargetMs(line: LyricLine, offsetSec: Double): Long =
         max(0.0, (line.start - offsetSec + SEEK_NUDGE_SEC) * MS).roundToLong()
-
-    fun manualUntil(nowMs: Long): Long = nowMs + MANUAL_PAUSE_MS
-
-    fun autoScrollAllowed(nowMs: Long, manualUntilMs: Long): Boolean = nowMs > manualUntilMs
 
     /** Прозрачность: текущая 1, следующая 0.58, прошлая 0.42, дальше — тише (`LyricsMotion.lineOpacity`). */
     fun lineAlpha(delta: Int, synced: Boolean): Float {

@@ -153,15 +153,13 @@ class LyricsPaneLogicTest {
     }
 
     @Test
-    fun manualScrollBlocksAutoFollowForThreeSeconds() {
-        val guard = ManualScrollGuard()
-        assertTrue(guard.allowed(1_000))
-        guard.touch(1_000)
-        assertFalse(guard.allowed(3_999))
-        assertTrue(guard.allowed(4_001))
-        guard.touch(10_000)
-        guard.release()
-        assertTrue(guard.allowed(10_001))
+    fun manualReadingNeedsAnExplicitReturnWithoutATimeout() {
+        val reading = LyricsReading(manual = true)
+        assertFalse(reading.following)
+        assertFalse(reading.copy(query = "").following)
+        assertFalse(LyricsReading(selecting = true).following)
+        assertFalse(LyricsReading(query = "слово").following)
+        assertTrue(reading.copy(manual = false).following)
     }
 
     @Test
