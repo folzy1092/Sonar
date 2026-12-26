@@ -293,12 +293,17 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     const settings = this.host.settings()
     // вокал нужен «Авто» и «Начать за N с» (там — чтобы назвать настоящую причину, если момент не влез)
     const vocals = settings.timing && settings.timing.mode !== 'cutLimit' ? this.host.vocals?.(c.a.ref) : undefined
-    const key = `${pairKey}|${c.rateA}|${c.linkedA}|${JSON.stringify(settings)}|${vocals?.revision ?? ''}|${c.tempoTarget?.bpm ?? ''}`
+    const { ratings, ...controls } = settings
+    const intent = JSON.stringify([c.a.ref, c.b.ref, c.rateA, c.linkedA, controls, c.tempoTarget?.bpm]) + '|'
+    // После начала загрузки B меняем стык только по команде слушателя.
+    if (this.phase === 'prerolling' && this.pair?.key.startsWith(intent)) return true
+    const vocalsB = settings.timing?.mode === 'auto' ? this.host.vocals?.(c.b.ref) : undefined
+    const key = intent + JSON.stringify([vocals?.revision, vocalsB?.revision, ratings])
     if (this.noPlan?.key === key) return false
     if (this.noPlan) this.noPlan = null
     if ((this.pair && this.pair.key !== key) || (this.preparing && this.preparing !== key)) this.drop()
     if (this.preparing === key) return true
-    if (!this.pair) return this.prepare(c, key, pairKey, settings, vocals?.timing)
+    if (!this.pair) return this.prepare(c, key, pairKey, settings, vocals?.timing, vocalsB?.timing)
     if (this.phase === 'planned' && this.prerollDue(c.posMs)) this.preroll()
     return true
   }
@@ -416,7 +421,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     return this.phase === 'running' || this.phase === 'promoting'
   }
 
-  private prepare(c: Consider<T, D>, key: string, pairKey: string, settings: BlendSettings, vocalsA?: VocalTiming): boolean {
+  private prepare(c: Consider<T, D>, key: string, pairKey: string, settings: BlendSettings, vocalsA?: VocalTiming, vocalsB?: VocalTiming): boolean {
     const b = c.b!
     const anA = this.host.analysis(c.a.ref)
     const anB = this.host.analysis(b.ref)
@@ -429,7 +434,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
       .then((soundB) => {
         if (token !== this.token || this.preparing !== key) return
         this.preparing = null
-        const pair = this.choose({ ...c, b }, key, anA, anB, soundB, settings, vocalsA)
+        const pair = this.choose({ ...c, b }, key, anA, anB, soundB, settings, vocalsA, vocalsB)
         this.setPair(pair)
         if (pair) this.phase = 'planned'
         else {
@@ -443,7 +448,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   /** Первый из топа, у которого старт B ещё впереди (§7.1), или момент, выбранный «Другим моментом». */
   private choose(
     c: Consider<T, D> & { b: T }, key: string, anA: BlendAnalysis, anB: BlendAnalysis,
-    soundB: OwnSound, settings: BlendSettings, vocalsA?: VocalTiming,
+    soundB: OwnSound, settings: BlendSettings, vocalsA?: VocalTiming, vocalsB?: VocalTiming,
   ) {
     if (c.tempoTarget) {
       const rate = fixedTempoRate(c.tempoTarget, anB)
@@ -451,7 +456,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
       soundB = { ...soundB, rate, linked: false, pitch: pitchAtUserRate(soundB.linked, soundB.rate, soundB.pitch) }
     }
     const input = {
-      ...settings, vocalsA,
+      ...settings, vocalsA, vocalsB, heldTempo: !!c.tempoTarget,
       rateA: c.rateA,
       rateB: soundB.rate,
       linkedA: c.linkedA,
@@ -1104,7 +1109,8 @@ export function plannedWallMs(plan: TransitionPlan, fromBar: number, toBar: numb
 
 /** Где должен быть B (мс файла) на такте перехода. */
 export function expectedB(plan: TransitionPlan, anB: BlendAnalysis, bar: number): number {
-  return plan.inMs + (bar - plan.inAtBar) * plan.beatRatio * barMs(anB)
+  const ratio = plan.sync ? plan.beatRatio : plan.tempoB / plan.tempoA
+  return plan.inMs + (bar - plan.inAtBar) * ratio * barMs(anB)
 }
 
 /** Такт, с которого играет B: у синка — за 2 такта до входа (но не раньше начала файла), у «Эха» — на входе. */

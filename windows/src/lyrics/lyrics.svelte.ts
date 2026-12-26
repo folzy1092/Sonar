@@ -112,8 +112,10 @@ class LyricsStore {
   private started = false
   private vocalSnapshot?: { ref: string; data: Lyrics; offset: number; durationMs: number; result?: BlendVocalSnapshot }
   private vocalRevision = 0
+  private nextVocals?: { ref: string; snapshot: BlendVocalSnapshot }
 
   private blendVocals(ref: string): BlendVocalSnapshot | undefined {
+    if (this.ref !== ref) return this.nextVocals?.ref === ref ? this.nextVocals.snapshot : undefined
     const { data, offset, status } = this
     const track = player.current
     if (status !== 'ready' || !data?.isSynced || this.ref !== ref || track?.ref !== ref) return
@@ -167,7 +169,16 @@ class LyricsStore {
       $effect(() => {
         // предзагрузка следующего: текст готов к моменту переключения
         const next = player.upNext[0]
-        if (next && player.current) untrack(() => void this.fetch(next).catch(() => {}))
+        this.nextVocals = undefined
+        if (!next || !player.current) return
+        let current = true
+        untrack(() => void Promise.all([this.fetch(next), api.lyricsOffset(next.ref).catch(() => 0)])
+          .then(([data, offset]) => {
+            if (!current) return
+            const timing = vocalTimingOf(data, fromMs(offset), next.duration_ms)
+            if (timing) this.nextVocals = { ref: next.ref, snapshot: { revision: ++this.vocalRevision, timing } }
+          }).catch(() => {}))
+        return () => { current = false }
       })
     })
   }

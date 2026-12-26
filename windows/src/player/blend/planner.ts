@@ -7,6 +7,9 @@
 // «Якорь» — такт A, на котором A замолкает: для бас-свапа, фильтра и плавного — конец наложения, для эха —
 // «раз» после последней доли фразы (сухой A гаснет, хвост эха идёт дальше), для «На дроп» — вход дропа B.
 
+import { bassTransfer, denseAt, reliableSpans, vocalOverlap } from './arrangement'
+import { ECHO_DRY_FADE_BARS } from './curves'
+export { ECHO_DRY_FADE_BARS } from './curves'
 import type { BlendAnalysis } from './analysis'
 import { BEATS_PER_BAR, type PhraseKind } from './structure'
 import { SILENT_LUFS } from './loudness'
@@ -30,8 +33,6 @@ const EVEN_FROM = 3.5
 const SMOOTH_FACTOR = 2
 /** «Эхо»: сколько тактов эхо набирается до «раз» (при длине от 6 тактов — 2). */
 const ECHO_LEAD_LONG_FROM = 6
-/** Сухой A после «раз» у «Эха» гаснет за полтакта, а не обрывается (такты). Зеркало в curves.ts. */
-export const ECHO_DRY_FADE_BARS = 0.5
 /** A должен доиграть до конца своей части перехода с запасом: иначе `ended` оборвёт переход. */
 const END_SAFE_MS = 300
 const MAX_GAIN_DB = 9
@@ -57,6 +58,8 @@ export interface PlanOpts {
   /** Old callers keep the same results. Source-specific vocal cues are not part of the audio cache. */
   timing?: BlendTiming
   vocalsA?: VocalTiming
+  vocalsB?: VocalTiming
+  heldTempo?: boolean
   /** `audio.blend_type`. */
   type: BlendType
   /** `audio.blend_length`, с. */
@@ -106,6 +109,7 @@ export interface TransitionPlan {
   score: number
   parts: Record<ScorePart, number>
   timingReason?: BlendTimingReason
+  bassSwapBar?: number
 }
 
 export interface Shape {
@@ -119,6 +123,9 @@ interface Pair {
   a: BlendAnalysis
   b: BlendAnalysis
   opts: PlanOpts
+  voicesA: ReturnType<typeof reliableSpans>
+  voicesB: ReturnType<typeof reliableSpans>
+  firstWord?: number
   tempoA: number
   tempoB: number
   beatRatio: number
@@ -167,6 +174,7 @@ function beatRatioOf(ratio: number): number {
 const drift = (linked: boolean, rate: number) => (linked && rate > 0 ? 12 * Math.log2(rate) : 0)
 
 function pairOf(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Pair {
+  const voicesB = reliableSpans(opts.vocalsB, b.durationMs)
   const tempoA = a.bpm * opts.rateA
   const tempoB = b.bpm * opts.rateB
   const beatRatio = beatRatioOf(tempoB / tempoA)
@@ -183,6 +191,9 @@ function pairOf(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Pair {
     a,
     b,
     opts,
+    voicesA: reliableSpans(opts.vocalsA, a.durationMs),
+    voicesB,
+    firstWord: voicesB.find(s => s.role === 'main')?.startMs,
     tempoA,
     tempoB,
     beatRatio,
@@ -321,6 +332,10 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
   const key = keyFor(p, c.kind, sync)
   const endAMs = barTime(a, c.anchor)
   const inMs = barTime(b, c.entry)
+  const auto = opts.type === 'auto' && opts.timing?.mode === 'auto'
+  if (opts.type === 'auto' && p.firstWord !== undefined && inMs > p.firstWord) return null
+  const tight = auto && !sync && denseAt(a, c.anchor - 2) && denseAt(b, c.entry)
+  if (tight && c.kind === 'filter') shape.inAtBar = shape.bars - 1
   const cutOutMs = Math.max(0, a.endMs - endAMs)
   const cutInMs = Math.max(0, inMs - b.startMs)
   const cutMs = Math.max(0, Number.isFinite(opts.cutSec) ? opts.cutSec : 0) * 1000
@@ -358,8 +373,8 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
     fit: kindFit(c.kind, facts),
     rating: 1 + Math.min(0, clamp(opts.ratings?.[c.kind] ?? 0, -1, 1)),
   }
-  const total = (Object.keys(WEIGHTS) as ScorePart[]).reduce((s, k) => s + WEIGHTS[k] * parts[k], 0)
-  return {
+  if (tight) parts.fit = c.kind === 'filter' ? 1 : c.kind === 'smooth' ? 0 : parts.fit
+  const result: TransitionPlan = {
     kind: c.kind,
     sync,
     bars: shape.bars,
@@ -374,9 +389,20 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
     gainDb: p.gainDb,
     cutOutMs: Math.round(cutOutMs),
     cutInMs: Math.round(cutInMs),
-    score: round(total / WEIGHT_SUM, 4),
+    score: 0,
     parts,
   }
+  if (auto && sync && c.kind === 'bass') {
+    const swap = bassTransfer(a, b, outBar, c.entry, shape.bars, p.beatRatio)
+    if (swap !== undefined) result.bassSwapBar = swap
+  }
+  if (auto && p.voicesA.length && p.voicesB.length) {
+    const conflict = vocalOverlap(result, p.voicesA, p.voicesB, barMs(a), barMs(b), opts.heldTempo)
+    parts.vocal = 1 / (1 + 2 * conflict)
+  }
+  const total = (Object.keys(WEIGHTS) as ScorePart[]).reduce((s, k) => s + WEIGHTS[k] * parts[k], 0)
+  result.score = round(total / WEIGHT_SUM, 4)
+  return result
 }
 
 const KIND_ORDER = new Map(BLEND_KINDS.map((k, i) => [k, i]))

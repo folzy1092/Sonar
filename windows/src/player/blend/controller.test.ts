@@ -14,6 +14,7 @@ import {
   type BlendVocalSnapshot,
   type MediaLike,
   startBar,
+  expectedB,
   plannedWallMs,
 } from './controller.svelte'
 import { curvesFor } from './curves'
@@ -892,6 +893,27 @@ describe('BlendController', () => {
 })
 
 describe('musical timing inputs', () => {
+  it('не снимает уже подготовленную B после поздней строки и оценки', async () => {
+    const settings: Partial<BlendSettings> = { type: 'smooth', timing: { mode: 'auto' } }
+    const s = setup({ settings })
+    await s.toPreroll()
+    const planned = s.ctl.next
+    s.setVocal({ revision: 2, timing: { confidence: 0.95, spans: [{ startMs: 91_000, endMs: 94_000, role: 'main' }] } })
+    settings.ratings = { smooth: -1 }
+    await s.advance(STEP)
+    expect(s.ctl.next).toBe(planned)
+    await s.until(() => s.ctl.started(), 15)
+    expect(s.log.loads).toBe(1)
+  })
+
+  it('без синхронизации 100 → 71 за четверть такта A проходит 600 мс B', async () => {
+    const s = setup({ bpmA: 100, bpmB: 71, settings: { type: 'filter', tempoTolPct: 0 } })
+    await s.advance(STEP)
+    const plan = s.ctl.next!.plan
+    expect(plan.sync).toBe(false)
+    expect(expectedB(plan, track('b', 71), plan.inAtBar + 0.25) - plan.inMs).toBeCloseTo(600, 4)
+  })
+
   it('updates the plan when synchronized evidence improves but does not touch a running transition', async () => {
     const s = setup({ settings: { type: 'smooth', timing: { mode: 'auto' }, cutSec: 30, lengthSec: 6 } })
     await s.advance(STEP)

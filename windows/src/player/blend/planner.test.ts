@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import type { BlendAnalysis } from './analysis'
 import { BEATS_PER_BAR, type Phrase } from './structure'
 import { BLEND_KINDS, ECHO_DRY_FADE_BARS, kindsFor, lengthBars, plan, type PlanOpts, shapeOf, TOP_PLANS } from './planner'
+import { curvesFor, paramsAt } from './curves'
 import { BLEND_LENGTHS } from './settings'
 
 interface TrackSpec {
@@ -304,5 +305,59 @@ describe('transition timing', () => {
   it('rejects invalid stored beat duration instead of looping forever', () => {
     expect(plan({ ...aCoda(), beatMs: 0 }, steadyB(), OPTS)).toEqual([])
     expect(plan({ ...aCoda(), durationMs: Infinity }, steadyB(), OPTS)).toEqual([])
+  })
+})
+
+describe('Автоматическое сведение по общей шкале', () => {
+  const opts = { ...OPTS, timing: { mode: 'auto' as const }, lengthSec: 10 }
+  function dense(ref: string, bpm: number) {
+    const a = track(ref, { bpm, energy: 0.85 })
+    a.bars.low.fill(0.85)
+    a.bars.onsets.fill(0.85)
+    return a
+  }
+
+  it('100 → 71: плотные барабаны расходятся, тихое интро и ручной фильтр не сокращаются', () => {
+    const a = dense('a', 100), b = dense('b', 71)
+    const best = plan(a, b, opts)[0]
+    expect(best.kind).toBe('filter')
+    expect(best.sync).toBe(false)
+    expect(best.inAtBar).toBe(best.bars - 1)
+    const curves = curvesFor(best, 24_000)
+    expect(paramsAt(curves, best.inAtBar).a.hpHz).toBeCloseTo(150)
+    expect(paramsAt(curves, best.inAtBar + 0.25).a.gain).toBeCloseTo(0.18)
+    expect(paramsAt(curves, best.inAtBar + 0.25).b.gain).toBe(1)
+    expect(plan(a, b, { ...opts, type: 'filter' })[0].inAtBar).toBe(0)
+    b.bars.low.fill(0.05)
+    expect(plan(a, b, opts).every(p => p.kind !== 'filter' || !p.inAtBar)).toBe(true)
+  })
+
+  it('первое слово B ограничивает срез даже при смене темпа. При сомнительном тексте остаётся оценка mid', () => {
+    const a = track('a'), b = track('b')
+    const vocalsB = { confidence: 0.9, spans: [{ startMs: 100, endMs: 2600, role: 'main' as const }] }
+    const vocalsA = { confidence: 0.9, spans: [{ startMs: 90_000, endMs: a.endMs, role: 'main' as const }] }
+    const settings = { ...opts, vocalsA, vocalsB, rateB: 0.98 }
+    const plans = plan(a, b, settings)
+    expect(plans.length).toBeGreaterThan(0)
+    expect(plans.every(p => p.inMs <= 100)).toBe(true)
+    const late = plan(a, b, { ...settings, timing: { mode: 'cutLimit' } })
+    expect(late.length).toBeGreaterThan(0)
+    expect(late.every(p => p.inMs <= 100)).toBe(true)
+    expect(plans.some(p => p.parts.vocal < 1)).toBe(true)
+    expect(plan(a, b, { ...settings, vocalsB: { ...vocalsB, confidence: 0.2 } }))
+      .toEqual(plan(a, b, { ...settings, vocalsB: undefined }))
+  })
+
+  it('128 → 126: при восьми тактах без низа бас A остаётся до девятого такта B', () => {
+    const a = dense('a', 128), b = dense('b', 126)
+    b.bars.low.fill(0.04, 0, 8)
+    const plans = plan(a, b, { ...opts, lengthSec: 22, cutSec: 0 })
+    const p = plans.find(t => t.kind === 'bass')!
+    expect(p.bars).toBe(12)
+    expect(p.bassSwapBar).toBe(8)
+    const mix = curvesFor(p, 22_050)
+    expect(paramsAt(mix, 7.9).a.low).toBe(0)
+    expect(paramsAt(mix, 8.1).b.low).toBe(0)
+    expect(paramsAt(mix, 8.1).a.low).toBe(-40)
   })
 })
