@@ -17,6 +17,7 @@ pub mod covers;
 mod dupes;
 mod hub;
 pub(crate) mod import;
+pub(crate) mod import_draft;
 mod local_files;
 pub mod offline;
 mod recap;
@@ -226,6 +227,15 @@ CREATE TABLE player_snapshots (
   body TEXT NOT NULL, sha256 TEXT NOT NULL, saved_at INTEGER NOT NULL, PRIMARY KEY (account, slot)
 );
 CREATE TABLE player_snapshot_meta (account TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0);
+"#, r#"
+CREATE TABLE import_drafts (
+  owner TEXT PRIMARY KEY, link_hash TEXT NOT NULL, draft_id TEXT NOT NULL UNIQUE,
+  original TEXT NOT NULL, row_count INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE TABLE import_draft_steps (
+  draft_id TEXT NOT NULL REFERENCES import_drafts(draft_id) ON DELETE CASCADE,
+  idx INTEGER NOT NULL, step TEXT NOT NULL, manual TEXT, PRIMARY KEY(draft_id,idx)
+);
 "#];
 
 pub fn now_ms() -> i64 {

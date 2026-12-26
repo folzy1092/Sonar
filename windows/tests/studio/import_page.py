@@ -50,4 +50,24 @@ with sync_playwright() as pw:
     assert page.evaluate('audit.job.summary.missing.join()==="76"')
     assert not errors,errors
     print('OK 10 000, выбор 77, CSV, ошибка и повтор 6665, отмена, 6 языков')
+    page.set_viewport_size({'width':1280,'height':720})
+    page.evaluate('''async () => {
+      audit.job.reset()
+      audit.unavailable = true
+      await audit.job.start('sppl:demo')
+    }''')
+    button('Продолжить импорт').click()
+    page.get_by_text('DEMO-OFFLINE', exact=False).wait_for(timeout=5000)
+    assert page.evaluate('audit.saved.tracks.length') == 10000
+    page.evaluate('audit.unavailable=false')
+    button('Продолжить импорт').click()
+    page.get_by_text('Источник изменился. Проверь список перед импортом.').wait_for(timeout=5000)
+    page.wait_for_function('!audit.job.running && audit.job.summary.checked===151')
+    assert page.evaluate('audit.indices') == list(range(50,151))
+    assert page.evaluate('audit.job.state.tracks[63].ref')=='sp:50000'
+    assert page.evaluate('audit.job.state.tracks[64].ref===audit.job.state.tracks[2].ref')
+    assert page.evaluate('audit.saved.rows.length===151')
+    page.screenshot(path=out/'checkpoint.png',animations='disabled')
+    assert not errors, errors
+    print('M03: недоступный источник, повтор, изменённая страница, повторная строка и подбор 50–150')
     browser.close()

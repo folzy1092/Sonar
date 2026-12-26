@@ -12,6 +12,7 @@ import type { TasteArtist, TasteEdge } from './taste-shades'
 import type { SmartRules } from './smart'
 import type { ServiceId, ServiceKey, ServiceCaps, ServicePrefixes } from './services'
 import type { Via } from './fallback'
+import type { Checkpoint, Draft } from './import-checkpoint'
 import type { ImportHead, ImportProgress, ImportResult } from './import'
 import type { QueueExtra } from '../player/queue'
 import type { SnapshotLoad } from '../player/snapshot'
@@ -638,6 +639,9 @@ export const api = {
   servicePlaylist: (plRef: string, scopeToken: string) => call<{ playlist: ServicePlaylist; tracks: Track[] }>('service_playlist', { plRef, scopeToken }),
   importPlaylist: (plRef: string, name?: string) => persistImport('import_playlist', { plRef, name }),
   /** Импорт по ссылке (этап 5): прочитать источник и подобрать пары; шаги — `onImportProgress`. */
+  importCheckpoint: isTauri ? (scopeToken: string, op: Checkpoint) =>
+    call<Draft | null>('import_checkpoint', { scopeToken, op }) : undefined,
+  importRefresh: (link: string, scopeToken: string) => call<[ImportHead, Track[]]>('import_refresh', { link, scopeToken }),
   importLink: (link: string, job: string, scopeToken: string) => call<ImportResult>('import_link', { link, job, scopeToken }),
   importRetry: (job: string, scopeToken: string, rows: [number, Track][]) =>
     call<ImportResult['steps']>('import_retry', { job, scopeToken, rows }),

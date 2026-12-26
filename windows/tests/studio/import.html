@@ -15,6 +15,23 @@ const head = {source:'sppl:demo',service:'sp',owner:'PRIVATE',title:'Far Hills Â
 window.audit = { attempts:0 }
 mockIPC((cmd, args)=>{
   if(cmd==='all_settings') return {'general.language':'ru','appearance.mode':'dark'}
+  if(cmd==='import_checkpoint') {
+    const { op } = args
+    if (op.kind==='read') return audit.saved ?? null
+    if (op.kind==='begin') audit.saved = {id:op.id,head:op.head,tracks:op.tracks,rows:[]}
+    if (op.kind==='page' && audit.saved?.id===op.id) {
+      for (const row of op.rows) audit.saved.rows[row[0].index] = row
+    }
+    if (op.kind==='clear') audit.saved = null
+    return null
+  }
+  if(cmd==='import_refresh') {
+    if (audit.unavailable) throw new Error('DEMO-OFFLINE')
+    const next = tracks.slice(0,151)
+    next[63] = make('sp:50000','New live version')
+    next[64] = next[2]
+    return [{...head,total:next.length},next]
+  }
   if(cmd==='import_link') return {head,tracks,steps:tracks.map((t,i)=>i%3===0 ?
     {index:i,status:'found',track:make('sc:'+i,t.title)}:{index:i,status:'missing',track:null})}
   if(cmd==='search') return args.src==='ym' ? [make('ym:42','Northern Lights (Live)')] : []
@@ -33,6 +50,7 @@ router.go('import',head.source)
 const { theme } = await import('../../src/theme/theme.svelte')
 await settings.load()
 settings.set('general.language','ru')
+settings.replaceProfileOverrides({scopeToken:'studio-A',values:[]})
 theme.init()
 audit.settings=settings
 audit.job=importJob

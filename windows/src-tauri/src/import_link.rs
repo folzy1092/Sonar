@@ -254,3 +254,27 @@ mod tests {
     std::fs::remove_dir_all(dir).unwrap();
   }
 }
+
+/// Владелец известен только локальному хранилищу. После повторного входа
+/// старый обработчик не может сохранить страницу поверх нового снимка.
+#[tauri::command]
+pub fn import_checkpoint(db: State<'_, Db>, scope_token: String,
+  op: crate::store::import_draft::Checkpoint) -> Result<Option<crate::store::import_draft::Draft>,String> {
+  PROFILE_REVIEWS.with_expected_owner(&scope_token, |owner| {
+    let mut store = db.0.lock().map_err(|_| crate::settings_profile_v2_codec::ProfileError::Unavailable)?;
+    Ok(store.import_checkpoint(owner,op).map_err(|_| "import_checkpoint".to_string()))
+  }).map_err(|_| STALE_IMPORT.to_owned())?
+}
+
+/// Перепроверка перед продолжением не запускает новый поиск по готовым строкам.
+#[tauri::command]
+pub async fn import_refresh(core: State<'_, Arc<Core>>, link: String, scope_token: String)
+  -> Result<(ImportHead, Vec<Track>),String> {
+  crate::offline::guard()?;
+  check_scope(&scope_token)?;
+  let source = tokio::time::timeout(READ_TIMEOUT, core.import_source(&link)).await
+    .map_err(|_| "Сервис не ответил за минуту — попробуй ещё раз".to_string())?
+    .map_err(|e| e.to_string())?;
+  check_scope(&scope_token)?;
+  Ok((source.head,source.tracks))
+}

@@ -75,7 +75,7 @@ impl Drop for ImportRun {
 }
 
 /// Откуда переносим: шапка экрана импорта.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(serde::Deserialize, Debug, Clone, Serialize, PartialEq)]
 pub struct ImportHead {
   /// Короткий id сервиса (`sp`, `yt`, …) или `am` для Apple Music.
   pub service: String,
@@ -127,7 +127,7 @@ impl ImportSource {
 }
 
 /// Что вышло с треком.
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(serde::Deserialize, Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum StepStatus {
   /// Трек сервиса, который сам играет в Sonar, — без поиска.
@@ -139,7 +139,7 @@ pub enum StepStatus {
 }
 
 /// Шаг сверки: трек `index` источника и что с ним.
-#[derive(Debug, Clone, Serialize, PartialEq)]
+#[derive(serde::Deserialize, Debug, Clone, Serialize, PartialEq)]
 pub struct ImportStep {
   pub index: usize,
   pub status: StepStatus,

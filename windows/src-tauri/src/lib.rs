@@ -444,6 +444,8 @@ pub fn run() {
       commands::import_playlist,
       import_link::import_link,
       import_link::import_cancel,
+      import_link::import_checkpoint,
+      import_link::import_refresh,
       import_link::import_retry,
       import_link::import_create,
       recommendation_copy::recommendation_state,

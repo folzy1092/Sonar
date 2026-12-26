@@ -2,10 +2,11 @@
 // поиск, а «назад» возвращает к тому же импорту — с найденным, без нового чтения источника.
 // Новый импорт останавливает прежний (оставшиеся треки прежнего не ищутся).
 import { api, errorText, onImportProgress, type Playlist, type Track } from './api'
+import { restoreImport, type Draft, type Checkpoint, type SavedRow } from './import-checkpoint'
 import { settings } from './settings.svelte'
 import { bindImportScope } from './import-scope'
 import { router } from '../app/router.svelte'
-import { EMPTY_IMPORT, applyProgress, fromResult, importSummary, importTracks, newJobId, type ImportState } from './import'
+import { EMPTY_IMPORT, IMPORT_PAGE, applyProgress, fromResult, importSummary, importTracks, newJobId, type ImportState } from './import'
 import { library } from './library.svelte'
 import { myQuotasOn, mySubscription, quotaTestNote, testFreeOn } from './my-subscription.svelte'
 import { importCap } from './subscription'
@@ -22,6 +23,12 @@ class ImportJob {
   /** Сохранён не весь перенос (предел бесплатного): что сказать человеку; `null` — всё. */
   capped = $state<string | null>(null)
   retryError = $state<string | null>(null)
+  recovered = $state.raw<Draft | null>(null)
+  changed = $state(false)
+  checkpointError = $state(false)
+  private draftId = ''
+  private dirty = new Set<number>()
+  private writes = Promise.resolve()
   private checked = $state(0)
   private matched = $state(0)
 
@@ -41,6 +48,62 @@ class ImportJob {
   private job: string | null = null
   private off: (() => void) | null = null
 
+  // Очередь сохраняет порядок begin → страницы → clear при запоздалых ответах IPC.
+  private write(op: Checkpoint) {
+    const send = api.importCheckpoint
+    const { owner, revision } = this
+    if (!send || !owner) return
+    this.writes = this.writes.then(async () => { await send(owner, op) }).catch(() => {
+      if (revision === this.revision) this.checkpointError = true
+    })
+  }
+
+  private beginDraft() {
+    if (!api.importCheckpoint || !this.state.head || !this.link) return
+    this.draftId = newJobId()
+    this.write({kind:'begin', link:this.link, id:this.draftId, head:this.state.head, tracks:this.state.tracks})
+  }
+
+  private flushDraft(all = false) {
+    if (!this.draftId || !this.state.head) return
+    if (all) this.state.steps.forEach((step, i) => { if (step) this.dirty.add(i) })
+    let rows: SavedRow[] = []
+    for (const i of this.dirty) {
+      const step = this.state.steps[i]
+      if (step) rows.push([step, this.state.manual?.[i] ?? null])
+      if (rows.length === IMPORT_PAGE) {
+        this.write({kind:'page', id:this.draftId, rows})
+        rows = []
+      }
+    }
+    if (rows.length) this.write({kind:'page', id:this.draftId, rows})
+    this.dirty.clear()
+  }
+
+  async recover() {
+    const draft = this.recovered
+    if (!draft || !this.link || this.running) return
+    const epoch = this.revision
+    this.running = true
+    this.retryError = null
+    try {
+      const [head,tracks] = await api.importRefresh(this.link,this.owner)
+      if (epoch !== this.revision) return
+      const { state, changed } = restoreImport(draft,head,tracks)
+      this.state = state
+      this.changed = changed
+      this.recovered = null
+      this.beginDraft()
+      this.flushDraft(true)
+    } catch (e) {
+      if (epoch === this.revision) this.retryError = errorText(e)
+      return
+    } finally {
+      if (epoch === this.revision) this.running = false
+    }
+    await this.resume()
+  }
+
   /** Начать импорт `link`; тот же, что уже открыт, — ничего не делать. */
   async start(link: string, force = false) {
     if (!force && link === this.link && !this.error) return
@@ -53,6 +116,22 @@ class ImportJob {
     this.error = this.retryError = null
     this.saved = null
     this.capped = null
+    this.recovered = null
+    this.changed = this.checkpointError = false
+    this.draftId = ''
+    if (!force && api.importCheckpoint && this.owner) {
+      const epoch = this.revision
+      await this.writes
+      if (epoch !== this.revision) return
+      try {
+        const draft = await api.importCheckpoint(this.owner, {kind:'read',link})
+        if (epoch !== this.revision) return
+        if (draft) { this.recovered = draft; return }
+      } catch {
+        if (epoch !== this.revision) return
+        this.checkpointError = true
+      }
+    }
     await this.run(link, false)
   }
 
@@ -74,6 +153,7 @@ class ImportJob {
     else if (track.available && track.ref) manual[index] = track
     else return
     this.state = { ...this.state, manual }
+    if (this.draftId) { this.dirty.add(index); this.flushDraft() }
   }
 
   async retryMissing() {
@@ -105,7 +185,14 @@ class ImportJob {
         if (ev.step.status !== 'missing') this.matched++
         const steps = this.state.steps as (typeof ev.step | null)[]
         steps[index] = ev.step
-      } else this.state = applyProgress(this.state, ev)
+        if (this.draftId) {
+          this.dirty.add(index)
+          if (this.dirty.size >= IMPORT_PAGE) this.flushDraft()
+        }
+      } else {
+        this.state = applyProgress(this.state, ev)
+        this.beginDraft()
+      }
     })
     this.off = sub.off
     try {
@@ -114,13 +201,22 @@ class ImportJob {
       this.dispatched = true
       if (!resume) {
         const result = await api.importLink(link, job, this.owner)
-        if (this.job === job) this.state = fromResult(result)
+        if (this.job === job) {
+          this.state = fromResult(result)
+          if (!this.draftId) this.beginDraft()
+          if (this.draftId) for (const step of result.steps) {
+            if (!this.dirty.has(step.index) && this.checked !== result.steps.length) this.dirty.add(step.index)
+          }
+        }
       } else {
         const rows: [number, Track][] = Array.from(requested, i => [i, this.state.tracks[i]])
         const found = await api.importRetry(job, this.owner, rows)
         if (this.job !== job) return
         const merged = Array.from(this.state.steps)
-        for (const step of found) if (requested.has(step.index)) merged[step.index] = step
+        for (const step of found) if (requested.has(step.index)) {
+          merged[step.index] = step
+          if (this.draftId && pending.has(step.index)) this.dirty.add(step.index)
+        }
         this.state = { ...this.state, steps: merged }
       }
     } catch (e) {
@@ -139,6 +235,9 @@ class ImportJob {
     this.draftEpoch++
     this.stop()
     this.owner = ''
+    this.draftId = ''
+    this.recovered = null
+    this.changed = this.checkpointError = false
     this.link = null
     this.state = EMPTY_IMPORT
     this.error = this.retryError = null
@@ -175,10 +274,14 @@ class ImportJob {
     if (epoch !== this.draftEpoch) return null
     this.capped = cap < all.length ? cappedText(cap, all.length) : null
     this.saved = p
+    if (this.draftId) this.write({kind:'clear',id:this.draftId})
+    this.draftId = ''
     return p
   }
 
   private finish() {
+    this.flushDraft()
+    this.dirty.clear()
     // После отмены уже отправленные шаги и итог команды могут прийти позднее.
     this.job = null
     this.dispatched = false

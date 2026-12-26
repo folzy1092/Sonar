@@ -116,7 +116,17 @@
   {/if}
 {/snippet}
 
-{#if job.error}
+{#if job.recovered}
+  <section class="sum">
+    <strong>{job.recovered.head.title}</strong>
+    <p>{t('Сохранён предыдущий список. Продолжить с места остановки?')}</p>
+    {#if job.retryError}<p role="status">{job.retryError}</p>{/if}
+    <div class="sum-top paging">
+      <button class="btn playlist-btn primary press" disabled={job.running || offline.on} onclick={() => job.recover()}>{t('Продолжить импорт')}</button>
+      <button class="btn playlist-btn ghost press" disabled={job.running || offline.on} onclick={() => job.start(link,true)}>{t('Начать заново')}</button>
+    </div>
+  </section>
+{:else if job.error}
   <EmptyState icon="link" title={t('Не открылось')} text={job.error} />
   <div class="retry"><button class="btn playlist-btn press" onclick={() => job.state.head && !summary.done ? job.resume() : importJob.start(link, true)}><Icon name="refresh" size={16} /> {t('Повторить')}</button></div>
 {:else if !head}
@@ -156,6 +166,8 @@
     {#if uniqueCount !== null && uniqueCount < summary.matched}
       <p class="hint">{t('Уникальных треков — {n}.', { n: uniqueCount })}</p>
     {/if}
+    {#if !job.saved && job.changed}<p role="status" class="hint">{t('Источник изменился. Проверь список перед импортом.')}</p>{/if}
+    {#if job.checkpointError}<p role="status" class="hint">{t('Не удалось сохранить ход импорта. Не закрывай приложение до завершения.')}</p>{/if}
     {#if job.retryError}<p role="status" class="hint">{job.retryError}</p>{/if}
     {#if !job.running && summary.total}
       {#if editable && offline.on}<p class="hint">{t('Выйди из офлайна, чтобы продолжить поиск.')}</p>{/if}
