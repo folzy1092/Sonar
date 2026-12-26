@@ -543,19 +543,7 @@ pub fn evict_in(dir: &Path, limit: u64) {
   }
 }
 
-/// Сколько треков и байт: в автокэше (`pinned` = false) или в скачанном.
-pub fn usage(pinned: bool) -> (u64, u64) {
-  let Some(dir) = dir_of(pinned) else { return (0, 0) };
-  let list = entries(dir);
-  (list.len() as u64, list.iter().map(|e| e.1).sum())
-}
-
-/// Очистить автокэш. Скачанное не трогает.
-pub fn clear() {
-  let Some(dir) = DIR.get() else { return };
-  remove_files(dir);
-  notify(Change::Cleared { pinned: false });
-}
+pub(crate) mod storage_map;
 
 /// Удалить всё скачанное (с обложками).
 pub fn clear_pinned() {

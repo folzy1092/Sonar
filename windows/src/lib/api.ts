@@ -426,6 +426,10 @@ export interface Recap {
 }
 
 export interface StorageUsage {
+  lyrics_clearable: number
+  tracks_free: number
+  covers_free: number
+  blend_audio_bytes: number
   covers: number
   covers_bytes: number
   tracks: number
@@ -834,8 +838,8 @@ export const api = {
   streamPort: () => call<number>('stream_port'),
   allSettings: () => call<Record<string, unknown>>('all_settings'),
   resetSettings: () => call<void>('reset_settings'),
-  storageUsage: () => call<StorageUsage>('storage_usage'),
-  clearStorage: (kind: 'covers' | 'tracks' | 'lyrics' | 'track_prefs' | 'blend' | 'all') => call<void>('clear_storage', { kind }),
+  storageUsage: (protectedRefs: string[] = []) => call<StorageUsage>('storage_usage', { protectedRefs }),
+  clearStorage: (kind: 'covers' | 'tracks' | 'lyrics' | 'track_prefs' | 'blend' | 'all', protectedRefs: string[] = []) => call<number>('clear_storage', { kind, protectedRefs }),
   /** Сведение (`blend.rs`): файл трека для анализа, сохранённые анализы, оценки переходов. */
   blendSource: (trackRef: string, ticket?: string) => call<BlendSource>('blend_source', { trackRef, ticket }),
   blendCancel: (ticket: string) => call<void>('blend_cancel', { ticket }),

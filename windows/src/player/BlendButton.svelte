@@ -24,6 +24,7 @@
   import { accountKeyOf } from './snapshot'
   import { isRoomContext } from '../lib/rooms/room-context'
   import type { PreviewBinding, PreviewAddress } from './blend/saved-preview'
+  import { withAudioFile } from './blend/file-use.svelte'
   import { blendAnalysis, localBytes } from './blend/analyze.svelte'
   import { ListeningSession } from './blend/listen.svelte'
   import { offline } from '../lib/offline.svelte'
@@ -135,7 +136,7 @@
     return {
       address:snapshot,
       current:() => address === snapshot && available[0] === base && !previewHint && player.blend.phase === 'planned',
-      read:async (ref,signal) => localBytes(ref,await api.blendSource(ref),signal),
+      read:(ref,signal) => withAudioFile(ref, async () => localBytes(ref,await api.blendSource(ref),signal)),
     }
   }
   let draft = $state.raw<{ address: PreviewAddress | null; base: LaneChoice; choice: LaneChoice | null; invalid: boolean }>()

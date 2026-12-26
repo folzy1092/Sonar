@@ -12,7 +12,16 @@ import { mount } from 'svelte'
 window.audit = { calls: [], free: 2000000000, changed: false }
 mockIPC(async (cmd, args)=>{
   if (cmd === 'all_settings') return {'general.language':'ru','appearance.mode':'dark'}
-  if (cmd === 'storage_usage') return {covers:0,covers_bytes:0,tracks:0,tracks_bytes:0,lyrics:0,lyrics_bytes:0,db_bytes:131072,downloaded:0,downloaded_bytes:0,recent_bytes:0,blend:0,blend_bytes:0,track_prefs:0}
+  if (cmd === 'clear_storage') { audit.cleared = args; return 1048576 }
+  if (cmd === 'storage_usage') {
+    audit.refs = args.protectedRefs
+    if (location.search === '?map') return {
+      covers:1,covers_bytes:1048576,covers_free:0,tracks:5,tracks_bytes:5242880,tracks_free:2097152,
+      lyrics:2,lyrics_clearable:0,lyrics_bytes:1048576,db_bytes:2097152,downloaded:4,downloaded_bytes:4194304,
+      recent_bytes:1048576,blend_audio_bytes:1048576,blend:0,blend_bytes:0,track_prefs:0
+    }
+  }
+  if (cmd === 'storage_usage') return {tracks_free:0,covers_free:0,lyrics_clearable:0,blend_audio_bytes:0,covers:0,covers_bytes:0,tracks:0,tracks_bytes:0,lyrics:0,lyrics_bytes:0,db_bytes:131072,downloaded:0,downloaded_bytes:0,recent_bytes:0,blend:0,blend_bytes:0,track_prefs:0}
   if (cmd === 'search_history_count') return 0
   if (cmd === 'local_tracks' || cmd === 'local_choices') return []
   if (cmd === 'playlists') return ['Alpine','Lagoon','Glass','Hidden'].map((name,i)=>({id:name,name,hidden:i===3,track_count:i===2?0:8}))
@@ -33,6 +42,14 @@ await settings.load()
 settings.set('general.language','ru')
 settings.replaceProfileOverrides({scopeToken:'demo-A',values:[]})
 theme.init()
+if (location.search === '?map') {
+  const {player}=await import('../../src/player/player.svelte')
+  player.tracks=['sc:1','sc:2','sc:3'].map(ref=>({ref,title:ref,artist:'Demo',duration_ms:45000}))
+  player.order=[0,1,2]
+  player.pos=0
+  audit.player=player
+  audit.files=await import('../../src/player/blend/file-use.svelte')
+}
 audit.settings=settings
 audit.change=invalidateImportScope
 mount(Storage,{target:document.querySelector('main')})

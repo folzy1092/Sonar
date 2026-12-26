@@ -90,6 +90,7 @@ pub fn after_write(track_ref: &str) {
 }
 
 /// Сколько байт сейчас лежит (Хранилище → «Временно: N МБ»).
+#[cfg(test)]
 pub fn usage_bytes() -> u64 {
   files().iter().map(|f| f.1).sum()
 }

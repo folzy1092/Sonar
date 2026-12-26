@@ -2,6 +2,7 @@ import { api } from '../../lib/api'
 import { onImportScopeChange } from '../../lib/import-scope'
 import { offline } from '../../lib/offline.svelte'
 import { player } from '../player.svelte'
+import { withAudioFile } from './file-use.svelte'
 import { decodeLocal } from './analyze.svelte'
 import { RATE, PreviewOutput, renderBassPair, renderPreview, type PreviewChoice } from './preview'
 
@@ -68,7 +69,7 @@ export class ListeningSession {
       }
       const read = async (ref: string) => {
         signal.throwIfAborted()
-        return decodeLocal(ref, await api.blendSource(ref), signal, RATE)
+        return withAudioFile(ref, async () => decodeLocal(ref, await api.blendSource(ref), signal, RATE))
       }
       const a = await read(next.from.ref)
       const b = next.from.ref === next.to.ref ? a : await read(next.to.ref)

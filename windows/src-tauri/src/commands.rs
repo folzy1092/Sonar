@@ -2589,6 +2589,10 @@ pub fn reset_settings(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db: Sta
 
 #[derive(Serialize)]
 pub struct StorageUsage {
+  covers_free: u64,
+  lyrics_clearable: i64,
+  tracks_free: u64,
+  blend_audio_bytes: u64,
   covers: u64,
   covers_bytes: u64,
   tracks: u64,
@@ -2607,31 +2611,19 @@ pub struct StorageUsage {
   db_bytes: u64,
 }
 
-fn dir_usage(dir: &std::path::Path) -> (u64, u64) {
-  let mut n = 0;
-  let mut bytes = 0;
-  if let Ok(rd) = std::fs::read_dir(dir) {
-    for e in rd.flatten() {
-      if let Ok(m) = e.metadata() {
-        if m.is_file() {
-          n += 1;
-          bytes += m.len();
-        }
-      }
-    }
-  }
-  (n, bytes)
-}
-
 /// Экран «Хранилище»: сколько занято обложками, текстами, базой.
 #[tauri::command]
-pub fn storage_usage(app: tauri::AppHandle, db: State<'_, Db>) -> Res<StorageUsage> {
+pub async fn storage_usage(app: tauri::AppHandle, db: State<'_, Db>, protected_refs: Option<Vec<String>>) -> Res<StorageUsage> {
   use tauri::Manager;
-  let (covers, covers_bytes) = crate::stream::cover_dir().map(|d| dir_usage(d)).unwrap_or((0, 0));
-  let (tracks, tracks_bytes) = crate::track_cache::usage(false);
-  let (downloaded, downloaded_bytes) = crate::track_cache::usage(true);
+  let crate::track_cache::storage_map::Usage {
+    covers, covers_bytes, covers_free, tracks, tracks_bytes, tracks_free,
+    downloaded, downloaded_bytes, recent_bytes, blend_audio_bytes,
+  } = tauri::async_runtime::spawn_blocking(move || {
+    crate::track_cache::storage_map::usage(protected_refs.as_deref().unwrap_or_default())
+  }).await.map_err(err)?;
   let store = db.0.lock().unwrap();
   let (lyrics, lyrics_bytes) = store.lyrics_usage().map_err(err)?;
+  let lyrics_clearable = store.lyrics_clearable().map_err(err)?;
   let (blend, blend_bytes) = store.blend_usage().map_err(err)?;
   let db_bytes = app
     .path()
@@ -2640,37 +2632,29 @@ pub fn storage_usage(app: tauri::AppHandle, db: State<'_, Db>) -> Res<StorageUsa
     .and_then(|d| std::fs::metadata(d.join("sonar.db")).ok())
     .map(|m| m.len())
     .unwrap_or(0);
-  Ok(StorageUsage { covers, covers_bytes, tracks, tracks_bytes, downloaded, downloaded_bytes, recent_bytes: crate::recent_cache::usage_bytes(), lyrics, lyrics_bytes, track_prefs: store.track_prefs_count().map_err(err)?, blend, blend_bytes, db_bytes })
+  Ok(StorageUsage { covers, covers_bytes, tracks, tracks_bytes, downloaded, downloaded_bytes, recent_bytes, blend_audio_bytes, covers_free, tracks_free, lyrics_clearable, lyrics, lyrics_bytes, track_prefs: store.track_prefs_count().map_err(err)?, blend, blend_bytes, db_bytes })
 }
 
 /// Очистить: `covers` | `tracks` | `lyrics` | `track_prefs` | `blend` | `all` (обложки, треки и тексты).
 #[tauri::command]
-pub fn clear_storage(db: State<'_, Db>, kind: String) -> Res<()> {
-  let clear_covers = || {
-    if let Some(d) = crate::stream::cover_dir() {
-      if let Ok(rd) = std::fs::read_dir(d) {
-        // обложки локальных файлов не кэш, а часть индекса папок с музыкой — их не трогаем
-        for e in rd.flatten().filter(|e| !crate::local::is_cover_file(&e.file_name().to_string_lossy())) {
-          let _ = std::fs::remove_file(e.path());
-        }
-      }
-    }
-  };
+pub async fn clear_storage(db: State<'_, Db>, kind: String, protected_refs: Option<Vec<String>>) -> Res<u64> {
+  let tracks = matches!(kind.as_str(), "all" | "tracks");
+  let covers = matches!(kind.as_str(), "all" | "covers");
+  let freed = if tracks || covers {
+    tauri::async_runtime::spawn_blocking(move || {
+      crate::track_cache::storage_map::clear(protected_refs.as_deref().unwrap_or_default(), tracks, covers)
+    }).await.map_err(err)?
+  } else { 0 };
+  // Удаление строк не уменьшает физический размер SQLite до переупаковки.
   let store = db.0.lock().unwrap();
   match kind.as_str() {
-    "covers" => clear_covers(),
-    "tracks" => crate::track_cache::clear(),
-    "lyrics" => store.clear_lyrics_cache().map_err(err)?,
+    "covers" | "tracks" => (),
+    "lyrics" | "all" => store.clear_lyrics_cache().map_err(err)?,
     "track_prefs" => store.reset_track_prefs().map_err(err)?,
     "blend" => store.blend_clear().map_err(err)?,
-    "all" => {
-      clear_covers();
-      crate::track_cache::clear();
-      store.clear_lyrics_cache().map_err(err)?;
-    }
     _ => return Err(format!("неизвестно, что чистить: {kind}")),
   }
-  Ok(())
+  Ok(freed)
 }
 
 /// История поиска: записать запрос или открытый из поиска результат.

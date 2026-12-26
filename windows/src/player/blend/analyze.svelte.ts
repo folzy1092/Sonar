@@ -3,6 +3,7 @@
 // Пока сведение включено, в очередь идут играющий трек и следующий (§4.5).
 
 import { untrack } from 'svelte'
+import { withAudioFile } from './file-use.svelte'
 import { api, onOfflineChanged } from '../../lib/api'
 import { isTauri } from '../../lib/tauri'
 import { player } from '../player.svelte'
@@ -74,7 +75,7 @@ class BlendAnalysisStore {
   private readonly queue = new AnalyzeQueue(
     {
       load,
-      compute: (ref, signal) => this.compute(ref, signal),
+      compute: (ref, signal) => withAudioFile(ref, () => this.compute(ref, signal)),
       save: (a) => api.blendPut(a.ref, a.version, JSON.stringify(a)),
     },
     () => this.tick++,

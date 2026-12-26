@@ -52,7 +52,14 @@ impl Store {
 
   /// Тексты в кэше: (сколько, байт).
   pub fn lyrics_usage(&self) -> Result<(i64, i64)> {
-    Ok(self.db.query_row("SELECT COUNT(*), COALESCE(SUM(LENGTH(json)), 0) FROM lyrics_cache", [], |r| Ok((r.get(0)?, r.get(1)?)))?)
+    Ok(self.db.query_row("SELECT COUNT(*), COALESCE(SUM(LENGTH(CAST(json AS BLOB))), 0) FROM lyrics_cache", [], |r| Ok((r.get(0)?, r.get(1)?)))?)
+  }
+
+  pub fn lyrics_clearable(&self) -> Result<i64> {
+    Ok(self.db.query_row(
+      "SELECT COUNT(*) FROM lyrics_cache WHERE ref NOT IN (SELECT ref FROM offline_tracks WHERE kind = ?1)",
+      [super::OFFLINE_KIND_PINNED], |r| r.get(0),
+    )?)
   }
 
   /// «Очистить тексты»: тексты скачанных треков — часть скачанного, их не трогаем.

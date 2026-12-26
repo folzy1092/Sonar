@@ -48,7 +48,7 @@ static COVER_WRITES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32
 
 /// Обложка с CDN — имя `md5(адрес)`, 32 hex. Обложки локальных файлов (`local-….png`) не трогаем:
 /// без сканирования папок их не вернуть.
-fn is_remote_cover(name: &str) -> bool {
+pub(crate) fn is_remote_cover(name: &str) -> bool {
   name.len() == 32 && name.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
