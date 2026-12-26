@@ -33,9 +33,10 @@ export type Page =
 interface Route {
   page: Page
   param: string | null
+  fromChat?: { thread: string; session: number }
 }
 
-class Router {
+export class Router {
   private route = $state<Route>({ page: 'home', param: null })
   private stack = $state<Route[]>([])
   /** Куда вернуться кнопкой «вперёд» (боковая кнопка мыши) после «назад». */
@@ -69,6 +70,29 @@ class Router {
     if (this.stack.length > 50) this.stack.shift()
     this.ahead = []
     this.route = { page, param }
+  }
+
+  roomFromChat(thread: string, session: number) {
+    this.go('social', 'room')
+    this.route.fromChat = { thread, session }
+  }
+
+  /** Закрытая комната не должна ожить через «Назад» или боковую кнопку мыши. */
+  finishRoom(active: string, session: number) {
+    const room = (r: Route) => r.page === 'social' && r.param !== 'chat'
+    this.stack = this.stack.filter(r => !room(r))
+    this.ahead = this.ahead.filter(r => !room(r))
+    if (!room(this.route)) return
+    const origin = this.route.fromChat
+    const previous = this.stack.at(-1)
+    const chat = previous?.page === 'social' && previous.param === 'chat'
+    if (origin && chat) this.stack.pop()
+    if (origin && chat && active && origin.thread === active && origin.session === session) {
+      this.route = previous
+    } else {
+      if (this.stack.at(-1)?.page === 'community') this.stack.pop()
+      this.route = { page: 'community', param: null }
+    }
   }
 
   /** Ссылка импорта — черновик аккаунта, включая кнопки назад / вперёд. */

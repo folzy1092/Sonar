@@ -28,6 +28,7 @@ import { offline } from '../offline.svelte'
 import { toast } from '../toast.svelte'
 import { t } from '../i18n.svelte'
 import { api, type Track } from '../api'
+import { dmLive } from '../dm/dm-live.svelte'
 import type { DMMessage } from '../dm/dm-core'
 import { sendSeed, type RoomSeed } from './room-seed'
 export { shareableTrack } from './room-seed'
@@ -123,9 +124,13 @@ export function failText(e: unknown): string {
   return raw.startsWith('banned:') ? t('Не получилось: попробуй ещё раз') : t(raw) // тексты Rust про сеть и офлайн — из общих словарей
 }
 
-const isRoom = (v: unknown): v is Room =>
-  !!v && typeof v === 'object' && typeof (v as Room).id === 'string' && Array.isArray((v as Room).members) && Array.isArray((v as Room).queue) && Number.isSafeInteger((v as Room).rev) &&
-  ((v as Room).speed === undefined || validSpeed((v as Room).speed))
+const isRoom = (v: unknown): v is Room => {
+  if (!v || typeof v !== 'object') return false
+  const r = v as Room
+  return typeof r.id === 'string' && typeof r.closed === 'boolean' && Number.isSafeInteger(r.rev) &&
+    Array.isArray(r.members) && r.members.every(m => typeof m?.username === 'string' && m.username.length > 0) &&
+    Array.isArray(r.queue) && (r.speed === undefined || validSpeed(r.speed))
+}
 
 const isInvite = (v: unknown): v is RoomInvite =>
   !!v && typeof v === 'object' && typeof (v as RoomInvite).room_id === 'string' && typeof (v as RoomInvite).from === 'string'
@@ -161,6 +166,7 @@ class RoomLive {
   busy = $state(false)
   clock = $state<ClockEstimate | null>(null)
 
+  private closing: ReturnType<typeof setTimeout> | null = null
   private roomId: string | null = null
   private confirmed: Room | null = null
   private pendingPause: { baseRev: number; rejected: boolean; check?: string } | null = null
@@ -218,8 +224,21 @@ class RoomLive {
     this.loadFailed = false
   }
 
-  /** Забыть текущую комнату (вышли, закрыли, сменили аккаунт); плеер останавливаем. */
+  private cancelClose() {
+    if (this.closing !== null) clearTimeout(this.closing)
+    this.closing = null
+  }
+
+  private finishRoom() {
+    ++this.listRequest
+    this.clear()
+    const thread = dmLive.threads.find(th => th.id === dmLive.active)
+    router.finishRoom(thread?.id ?? '', account.sessionGeneration)
+  }
+
+  /** Освободить плеер при выходе, закрытии или смене аккаунта. */
   private clear() {
+    this.cancelClose()
     ++this.roomEpoch
     this.asking = new Set()
     this.roomId = null
@@ -316,7 +335,8 @@ class RoomLive {
     void this.measureClock()
     void this.sendJoin()
     void this.sendLeave()
-    void this.load()
+    // При переподключении ждём ответ room.join. Параллельный GET не снимает личную паузу.
+    void this.load(false)
   }
 
   private async measureClock() {
@@ -373,6 +393,10 @@ class RoomLive {
     // принимаем только в ответ на нашу последнюю явную сверку.
     const checked = check !== undefined || (pause?.rejected && snapshot.rev > pause.baseRev)
     if (base && (snapshot.rev < base.rev || (snapshot.rev === base.rev && !checked))) return
+    if (snapshot.closed || !snapshot.members.some(m => m.username === this.me)) {
+      toast.show(roomErrorText(snapshot.closed ? 'closed' : 'not_member'))
+      return this.finishRoom()
+    }
     this.confirmed = snapshot
     const index = this.pending.findLastIndex(op => op.type === 'pause')
     if (checked) {
@@ -411,28 +435,21 @@ class RoomLive {
     this.room = room
     this.invited = this.invited.filter((name) => !room.members.some((m) => m.username === name))
     void this.fillTracks(room.queue.map((q) => q.ref))
-    if (room.closed) {
-      this.inviting = []
-      this.invited = []
-      this.roomEpoch++
-      this.localPaused = false
-      this.roomId = null // сервер отписал нас сам; закрытую комнату оставляем на экране
-      this.pending = []
-      this.cancelAdvance()
-      this.playback.stop()
-    } else {
-      this.follow(room)
-      this.scheduleAdvance()
-    }
+    this.follow(room)
+    this.scheduleAdvance()
   }
 
   private onError(roomId: unknown, code: unknown) {
     if (typeof code !== 'string') return
     if (roomId === this.leaving) {
-      this.leaving = null // `not_member` / `closed`: нас там уже нет — выход состоялся
+      if (code === 'not_member' || code === 'closed') {
+        ++this.listRequest
+        this.leaving = null
+      }
       return
     }
     if (roomId !== this.roomId) return
+    this.cancelClose()
     toast.show(code === 'stale' && !this.pending.some(op => op.type === 'queue.clear')
       ? t('Состояние комнаты изменилось. Попробуй ещё раз.') : roomErrorText(code))
     if (code === 'stale' && this.pendingPause) {
@@ -444,24 +461,22 @@ class RoomLive {
     this.pendingPause = null
     this.pending = []
     const known = this.confirmed
+    if (code === 'closed' || code === 'not_member') return this.finishRoom()
     if (!known) {
       // не пустили (нет мест, закрыта, не звали): комнаты у нас нет
       this.roomId = null
       this.room = null
       return
     }
-    if (code === 'not_member') return this.clear() // убрали, пока нас не было на связи: комнаты больше нет
-    if (code === 'closed') {
-      if (!known.members.some((m) => m.username === this.me)) return this.clear()
-      this.confirmed = { ...known, closed: true, playing: false }
-      return this.adopt(this.confirmed)
-    }
     this.adopt(known) // откат предсказания
   }
 
   /** Снимок комнаты, из которой выходим: без меня (или закрытая) — выход подтверждён, иначе опоздавший. */
   private onLeaveState(snapshot: Room) {
-    if (snapshot.closed || !snapshot.members.some((m) => m.username === this.me)) this.leaving = null
+    if (snapshot.closed || !snapshot.members.some((m) => m.username === this.me)) {
+      ++this.listRequest
+      this.leaving = null
+    }
   }
 
   private onSuggested(ev: Record<string, unknown>) {
@@ -494,10 +509,11 @@ class RoomLive {
   // ——— REST ———
 
   /** Моя открытая комната и приглашения; лимиты мест — раз за запуск. */
-  async load() {
+  async load(verifyAbsence = true) {
     if (!this.usable) return
     this.resetIfOtherAccount()
     const current = this.currentRoom()
+    const before = this.confirmed
     const request = ++this.listRequest
     const version = ++this.inviteVersion
     let issue = SONAR_REQUEST_FAILED
@@ -511,13 +527,18 @@ class RoomLive {
       this.loadFailed = true
       return
     }
-    const rooms = Array.isArray(mine.rooms) ? mine.rooms.filter(isRoom) : []
     // В пути могло прийти более новое room.invite, либо человек уже нажал «Войти».
     if (version === this.inviteVersion) {
       const invites = Array.isArray(mine.invites) ? mine.invites.filter(isInvite) : []
       this.deferred = this.deferred.filter(d => invites.some(i => i.room_id === d.room_id && i.from === d.from))
       this.invites = invites.filter(i => !this.deferred.some(d => d.room_id === i.room_id))
     }
+    if (!Array.isArray(mine.rooms) || !mine.rooms.every(isRoom)) {
+      this.loadFailed = true
+      this.loadIssue = SONAR_REQUEST_FAILED
+      return
+    }
+    const rooms = mine.rooms
     // в моих открытых комнатах той, из которой выходим, уже нет — выход состоялся
     if (this.leaving && !rooms.some((r) => r.id === this.leaving)) this.leaving = null
     const open = rooms.find((r) => !r.closed && r.id !== this.leaving)
@@ -527,6 +548,11 @@ class RoomLive {
       const fresh = rooms.find((r) => r.id === this.roomId)
       // живого соединения нет — снимок из REST (тот же `rev`-фильтр)
       if (fresh) this.onState(fresh)
+      else if (verifyAbsence && before && this.confirmed === before) {
+        // Полный список дан после входа, за время запроса нового снимка не было.
+        toast.show(roomErrorText('not_member'))
+        this.finishRoom()
+      }
     }
     this.loaded = true
     this.loadFailed = false
@@ -734,7 +760,7 @@ class RoomLive {
     this.playback.resyncNow()
   }
 
-  /** Выйти из комнаты (хост — закрывает её: так решает сервер). */
+  /** Фоновый выход при переходе в другую комнату. Явный выход из пульта идёт через op. */
   leave() {
     const id = this.roomId
     this.clear()
@@ -753,18 +779,35 @@ class RoomLive {
     })
   }
 
-  /** Убрать закрытую комнату с экрана. */
-  dismissClosed() {
-    if (this.room?.closed) this.clear()
-  }
-
   /** Действие участника: предсказание сразу, отправка — сервер скажет `room.state` или `room.error`. */
   op(op: RoomOp) {
     const cur = this.room
     const id = this.roomId
     if (!cur || !id || !this.usable || this.owner !== this.me || this.ownerSession !== account.sessionGeneration) return
+    if (op.type === 'close' || op.type === 'leave') {
+      // До подтверждения сохраняем пульт, личную паузу и возможность повтора.
+      const host = cur.host === this.me
+      if (this.closing !== null || (host ? op.type !== 'close' : op.type !== 'leave')) return
+      const current = this.currentRoom()
+      const timer = setTimeout(() => {
+        this.closing = null
+        if (current()) {
+          toast.show(roomErrorText('timeout'))
+          void this.sendJoin()
+        }
+      }, PREDICT_TTL_MS)
+      this.closing = timer
+      const message = op.type === 'leave'
+        ? { type: 'room.leave', room: id }
+        : { type: 'room.op', room: id, op, client_rev: cur.rev }
+      void liveSend(message).catch(e => {
+        if (!current() || this.closing !== timer) return
+        this.cancelClose()
+        toast.show(failText(e))
+      })
+      return
+    }
     if (op.type === 'suggest') return void this.suggest(op.ref)
-    if (op.type === 'leave') return this.leave()
     if ((op.type === 'queue.clear' || op.type === 'speed.set') && (this.pending.length || cur.rev !== this.confirmed?.rev)) {
       return void toast.show(roomErrorText('stale'))
     }
@@ -774,7 +817,7 @@ class RoomLive {
       return
     }
     if (op.type === 'pause') this.pendingPause = { baseRev: this.confirmed?.rev ?? cur.rev, rejected: false }
-    if (op.type === 'play' || op.type === 'queue.clear' || op.type === 'close') this.pendingPause = null
+    if (op.type === 'play' || op.type === 'queue.clear') this.pendingPause = null
     this.pending = [...this.pending, op]
     this.room = res.room
     this.follow(res.room)

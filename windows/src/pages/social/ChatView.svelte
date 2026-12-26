@@ -1,6 +1,8 @@
 <script lang="ts">
   // Личные и групповые чаты. Быстрое приглашение в комнату доступно только в личном диалоге.
-  import { tick, untrack } from 'svelte'
+  import { account } from '../../lib/account.svelte'
+  import { chatDrafts } from '../../lib/dm/dm-drafts.svelte'
+  import { tick, untrack, onMount } from 'svelte'
   import Cover from '../../components/Cover.svelte'
   import Icon from '../../components/Icon.svelte'
   import { cascade } from '../../lib/cascade'
@@ -46,10 +48,10 @@
     chat, me, names, byRef, onsend, onreplace, onread, hasOlder, onolder, onopenroom, titleOf, lockOf, unreadOf,
     active = $bindable(untrack(() => chat.threads[0]?.id ?? '')),
   }: Props = $props()
-  let draft = $state('')
-  let attached = $state<DMAttachment[]>([])
-  let replyTo = $state<string | null>(null)
-  let editing = $state<string | null>(null)
+  const composer = $derived(chatDrafts.forThread(me, account.sessionGeneration, active))
+  onMount(() => {
+    if (composer.text || composer.attached.length || composer.replyTo) field?.focus({ preventScroll: true })
+  })
   let feed: HTMLElement | undefined = $state()
   let loadingOlder = $state(false)
   let field: HTMLTextAreaElement | undefined = $state()
@@ -84,6 +86,10 @@
   function closeInvite() {
     confirm = null
     void tick().then(() => opener?.focus({ preventScroll: true }))
+  }
+
+  export function rememberPosition() {
+    composer.returnScroll = feed?.scrollTop ?? null
   }
 
   function roomAction() {
@@ -131,7 +137,12 @@
     active
     line.at(-1)?.id
     const box = feed
-    void tick().then(() => box?.scrollTo({ top: box.scrollHeight }))
+    const draft = composer
+    void tick().then(() => {
+      if (!box || box !== feed || draft !== composer) return
+      box.scrollTop = draft.returnScroll ?? box.scrollHeight
+      draft.returnScroll = null
+    })
   })
 
   async function loadOlder() {
@@ -156,51 +167,43 @@
 
   function attachCurrent() {
     const tr = player.current
-    if (!tr || attached.some((a) => a.kind === 'track' && a.ref === tr.ref)) return
-    attached = [...attached, trackAttachment(tr)]
+    if (!tr || composer.attached.some((a) => a.kind === 'track' && a.ref === tr.ref)) return
+    composer.attached = [...composer.attached, trackAttachment(tr)]
   }
 
   function submit() {
-    if (editing) {
-      const msg = byId.get(editing)
-      const next = msg && editMessage(msg, me, draft, Date.now())
-      if (next) onreplace(next)
-      editing = null
-      draft = ''
+    if (composer.editing) {
+      const msg = byId.get(composer.editing)
+      const next = msg && editMessage(msg, me, composer.text, Date.now())
+      if (!next) return
+      onreplace(next)
+      composer.editing = null
+      composer.text = ''
       return
     }
     // ссылки на треки из медиатеки — карточками
-    const fromLinks = parseSonarLinks(draft)
-      .filter((l) => l.kind === 'track' && byRef.has(l.value) && !attached.some((a) => a.kind === 'track' && a.ref === l.value))
+    const fromLinks = parseSonarLinks(composer.text)
+      .filter((l) => l.kind === 'track' && byRef.has(l.value) && !composer.attached.some((a) => a.kind === 'track' && a.ref === l.value))
       .map((l) => trackAttachment(byRef.get(l.value)!))
-    const all = [...attached, ...fromLinks]
-    const ok = checkDraft(draft, all)
+    const all = [...composer.attached, ...fromLinks]
+    const ok = checkDraft(composer.text, all)
     if (!ok.ok) {
       if (ok.error !== 'empty') toast.show(ok.error === 'too_long' ? t('Слишком длинное сообщение') : t('Не больше четырёх вложений'))
       return
     }
-    const keep = { draft, attached, replyTo }
     const result = onsend({
       id: `local_${Date.now()}`,
       thread_id: active,
       from: me,
       text: ok.text,
       attachments: all,
-      reply_to: replyTo,
+      reply_to: composer.replyTo,
       sent_at: Date.now(),
       edited_at: null,
       deleted: false,
     })
-    draft = ''
-    attached = []
-    replyTo = null
-    // не ушло (слишком часто, ссылка, мут) — вернуть набранное, если человек ещё не начал новое
-    void Promise.resolve(result).then((ok) => {
-      if (ok !== false || draft) return
-      draft = keep.draft
-      attached = keep.attached
-      replyTo = keep.replyTo
-    })
+    const restore = composer.sending()
+    void Promise.resolve(result).then(ok => { if (ok === false) restore() }, restore)
   }
 
   function onkey(e: KeyboardEvent) {
@@ -211,22 +214,22 @@
   }
 
   function startEdit(m: DMMessage) {
-    editing = m.id
-    replyTo = null
-    draft = m.text
+    composer.editing = m.id
+    composer.replyTo = null
+    composer.text = m.text
     void tick().then(() => field?.focus())
   }
 
   function startReply(m: DMMessage) {
-    replyTo = m.id
-    editing = null
+    composer.replyTo = m.id
+    composer.editing = null
     void tick().then(() => field?.focus())
   }
 
   function cancel() {
-    if (editing) draft = ''
-    editing = null
-    replyTo = null
+    if (composer.editing) composer.text = ''
+    composer.editing = null
+    composer.replyTo = null
   }
 
   function remove(m: DMMessage) {
@@ -419,28 +422,28 @@
       <div class="locked"><Icon name="lock" size={14} /><span>{lock}</span></div>
     {:else}
     <div class="composer">
-      {#if replyTo || editing}
+      {#if composer.replyTo || composer.editing}
         <div class="context">
-          <Icon name={editing ? 'pencil' : 'reply'} size={13} />
-          <span>{editing ? t('Правка сообщения') : (replyPreview(byId.get(replyTo ?? '')) ?? '')}</span>
+          <Icon name={composer.editing ? 'pencil' : 'reply'} size={13} />
+          <span>{composer.editing ? t('Правка сообщения') : (replyPreview(byId.get(composer.replyTo ?? '')) ?? '')}</span>
           <button aria-label={t('Отмена')} onclick={cancel}><Icon name="x" size={13} /></button>
         </div>
       {/if}
-      {#if attached.length}
+      {#if composer.attached.length}
         <div class="context">
-          {#each attached as a, i (i)}
+          {#each composer.attached as a, i (i)}
             <span class="chipatt">
               <Icon name="music" size={12} />{a.title}
-              <button aria-label={t('Убрать')} onclick={() => (attached = attached.filter((_, j) => j !== i))}><Icon name="x" size={12} /></button>
+              <button aria-label={t('Убрать')} onclick={() => (composer.attached = composer.attached.filter((_, j) => j !== i))}><Icon name="x" size={12} /></button>
             </span>
           {/each}
         </div>
       {/if}
       <div class="input">
-        <button class="mini press" disabled={!player.current || !!editing} aria-label={t('Прикрепить, что играет')} title={t('Прикрепить, что играет')} onclick={attachCurrent}>
+        <button class="mini press" disabled={!player.current || !!composer.editing} aria-label={t('Прикрепить, что играет')} title={t('Прикрепить, что играет')} onclick={attachCurrent}>
           <Icon name="music" size={16} />
         </button>
-        <textarea bind:this={field} bind:value={draft} rows="1" placeholder={t('Сообщение…')} onkeydown={onkey}></textarea>
+        <textarea bind:this={field} bind:value={composer.text} rows="1" placeholder={t('Сообщение…')} onkeydown={onkey}></textarea>
         <button class="send press" aria-label={t('Отправить')} title={t('Отправить')} onclick={submit}><Icon name="send" size={16} /></button>
       </div>
     </div>

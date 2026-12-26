@@ -15,6 +15,7 @@
   import { indicator } from '../lib/indicator'
   import { friends } from '../lib/friends.svelte'
   import { mySubscription } from '../lib/my-subscription.svelte'
+  import { account } from '../lib/account.svelte'
   import { roomLive, roomCapacity, roomLabel } from '../lib/rooms/room-live.svelte'
   import { offline } from '../lib/offline.svelte'
   import { router } from '../app/router.svelte'
@@ -51,10 +52,17 @@
     return () => roomLive.stop()
   })
 
-  let draftOpen = $state(false)
+  let draftOpen = $state(untrack(() => router.param === 'create'))
+  let chatView = $state<ReturnType<typeof ChatView>>()
   let opener = $state<HTMLButtonElement>()
+  function openRoom() {
+    chatView?.rememberPosition()
+    const thread = dmLive.threads.find(th => th.id === dmLive.active && th.peer)
+    if (tab === 'chat' && thread) router.roomFromChat(thread.id, account.sessionGeneration)
+    else router.go('social', 'room')
+  }
+
   function createRoom() {
-    roomLive.dismissClosed()
     draftOpen = true
   }
   function cancelRoom() {
@@ -140,9 +148,12 @@
 
 <div class="social">
   <div class="head">
+    <button class="ghost" onclick={() => router.go('community')}>
+      <Icon name="chevronLeft" size={16} />{t('Сообщество')}
+    </button>
     <div class="chips" role="tablist" aria-label={t('Сообщество')} use:indicator={{ key: tab, kind: 'pill' }}>
       {#each [['room', 'Комната'], ['chat', 'Сообщения']] as const as [id, label] (id)}
-        <button class="chip" class:on={tab === id} role="tab" aria-selected={tab === id} onclick={() => { if (tab !== id) router.go('social', id) }}>{t(label)}</button>
+        <button class="chip" class:on={tab === id} role="tab" aria-selected={tab === id} onclick={() => { if (tab !== id) id === 'room' ? openRoom() : router.go('social', id) }}>{t(label)}</button>
       {/each}
     </div>
   </div>
@@ -184,11 +195,10 @@
           onop={(op) => roomLive.op(op)}
           localPaused={roomLive.localPaused}
           ontoggle={() => roomLive.transport('toggle')}
-          onleave={() => roomLive.leave()}
+          onleave={() => roomLive.op({ type: 'leave' })}
           onresync={() => roomLive.resyncNow()}
           oninvite={(u, name) => roomLive.invite(u, name)}
           onsuggestion={(s, toQueue) => roomLive.resolveSuggestion(s, toQueue)}
-          onnew={createRoom}
         />
       {/key}
     {:else if !roomLive.loaded}
@@ -214,6 +224,7 @@
     <EmptyState icon="group" title={t('Сообщений пока нет')} text={t('Открой профиль друга и нажми «Написать». Там же можно кинуть трек.')} />
   {:else}
     <ChatView
+      bind:this={chatView}
       chat={{ threads: allThreads, messages: allMessages }}
       me={dmLive.me}
       names={allNames}
@@ -227,7 +238,7 @@
       onread={(id) => { if (isGroupThread(id)) void groups.read(chatOf(id) as GroupId) }}
       hasOlder={(id) => !isGroupThread(id) && dmLive.hasOlder(id)}
       onolder={(id) => dmLive.loadThread(id, true)}
-      onopenroom={() => router.go('social', 'room')}
+      onopenroom={openRoom}
     />
     <p class="e2e">{t('Сообщения не защищены сквозным шифрованием: сервер видит текст и хранит его 30 дней.')}</p>
   {/if}

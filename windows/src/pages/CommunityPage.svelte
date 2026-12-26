@@ -2,8 +2,9 @@
   import { shownSonarFailure } from '../lib/sonar-route.svelte'
   // «Сообщество» (глобус, COMMUNITY Э3): кто из друзей играет сейчас, чаты, таблица «Слушатели» (сколько часов музыки за
   // неделю / месяц / всё время — среди друзей или во всём Sonar, своя строка всегда внизу), чарты Sonar и популярные
-  // открытые плейлисты (`/p/<код>`). Без входа или сети — одна честная заглушка, без пустых полок. Комнат пока нет —
-  // раздела нет (сервер комнат ждёт замера, docs/ROOMS_MEASURE.md).
+  // открытые плейлисты (`/p/<код>`). Без входа или сети видна причина недоступности.
+  import { roomLive } from '../lib/rooms/room-live.svelte'
+  import { windowsRoomText } from '../lib/rooms/windows-copy'
   import Cover from '../components/Cover.svelte'
   import Icon from '../components/Icon.svelte'
   import ChatPreviewLine from '../components/ChatPreviewLine.svelte'
@@ -80,7 +81,15 @@
 
 <div class="community">
   <header class="head">
-    <h1>{t('Сообщество')}</h1>
+    <div class="ph">
+      <h1>{t('Сообщество')}</h1>
+      {#if usable && roomLive.usable}
+        {@const open = !!roomLive.room || roomLive.invites.length > 0}
+        <button class="link press" onclick={() => router.go('social', open ? 'room' : 'create')}>
+          {open ? windowsRoomText('Открыть комнату') : t('Создать комнату')}
+        </button>
+      {/if}
+    </div>
     <p>{t('Друзья, чаты и то, что слушают в Sonar')}</p>
   </header>
 
@@ -245,6 +254,14 @@
     display: flex;
     flex-direction: column;
     gap: var(--section-gap, var(--sp-7));
+  }
+  .head .ph {
+    flex-wrap: wrap;
+    margin-bottom: 0;
+  }
+  .head .link {
+    min-height: 32px;
+    color: var(--text);
   }
   .head h1 {
     margin: 0;

@@ -43,9 +43,8 @@
     onresync: () => void
     oninvite: (username: string, name: string) => Promise<boolean>
     onsuggestion: (s: RoomSuggestion, toQueue: boolean) => void
-    onnew: () => void
   }
-  let { room, viewer, byRef, names, title, capacity, friends, inviting, invited, suggestions, serverNow, localPaused, ontoggle, onop, onleave, onresync, oninvite, onsuggestion, onnew }: Props = $props()
+  let { room, viewer, byRef, names, title, capacity, friends, inviting, invited, suggestions, serverNow, localPaused, ontoggle, onop, onleave, onresync, oninvite, onsuggestion }: Props = $props()
 
   let now = $state(untrack(() => serverNow()))
   let mounted = false
@@ -86,6 +85,14 @@
     if (yes && mounted && room.id === id && room.rev === revision && !room.closed && room.host === viewer) onop({ type: 'queue.clear' })
   }
 
+  async function closeRoom() {
+    const id = room.id
+    const yes = await confirm.ask({
+      title: t('Закрыть комнату'), yes: t('Закрыть'), no: t('Отмена'), danger: true,
+    })
+    if (yes && mounted && room.id === id && !room.closed && room.host === viewer) onop({ type: 'close' })
+  }
+
   function addCurrent() {
     const tr = shareableTrack(player.current)
     if (!tr) return
@@ -93,13 +100,6 @@
   }
 </script>
 
-{#if room.closed}
-  <div class="closed">
-    <Icon name="x" size={22} />
-    <b>{t('Комната закрыта')}</b>
-    <button class="primary press" onclick={onnew}>{t('Создать комнату')}</button>
-  </div>
-{:else}
   <div class="room">
     <section class="now card">
       <Cover url={current?.cover_url} size={112} radius="var(--radius-m)" source={current?.ref} />
@@ -177,7 +177,7 @@
       </ul>
       <p class="note">{t('Эквалайзер и эффекты остаются на твоём устройстве.')}</p>
       {#if viewer === room.host}
-        <button class="danger press" onclick={() => onop({ type: 'close' })}><Icon name="x" size={14} />{t('Закрыть комнату')}</button>
+        <button class="danger press" onclick={closeRoom}><Icon name="x" size={14} />{t('Закрыть комнату')}</button>
       {:else}
         <button class="danger press" onclick={onleave}><Icon name="x" size={14} />{t('Выйти из комнаты')}</button>
       {/if}
@@ -265,7 +265,6 @@
       </ol>
     </section>
   </div>
-{/if}
 
 <style>
   .room {
@@ -628,14 +627,6 @@
   .icon:hover {
     background: var(--hover);
     color: var(--text);
-  }
-  .closed {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 12px;
-    padding: 48px 0;
-    color: var(--text-2);
   }
   .primary {
     height: 36px;

@@ -61,8 +61,8 @@ function setRows(n) {
   player.playing=true
 }
 setRows(256)
-mount(SocialPage,{target:document.querySelector('#screen')})
-if (q.has('controls')) {
+if (!q.has('navigation')) mount(SocialPage,{target:document.querySelector('#screen')})
+if (q.has('controls') || q.has('navigation')) {
   const { default: SpeedButton } = await import('/src/player/SpeedButton.svelte')
   const { account } = await import('/src/lib/account.svelte.ts')
   Object.defineProperty(roomLive, 'me', {get: () => 'me'})
@@ -75,7 +75,7 @@ if (q.has('controls')) {
   const target = document.createElement('div')
   target.style.cssText = 'position:fixed;right:10px;bottom:10px'
   document.body.append(target)
-  mount(SpeedButton, {target})
+  if (!q.has('navigation')) mount(SpeedButton, {target})
   roomLive.tracks = new Map(player.tracks.slice(2,5).map(t => [t.ref,t]))
   const initial = {id:'test', closed:false, host:'other',leader:'other',djs:[],speed:1.25,
     members:['me','other'].map(username => ({username, display_name:username,avatar_url:null})),
@@ -84,5 +84,30 @@ if (q.has('controls')) {
   roomLive.onState(initial)
   window.snapshot = (patch) => roomLive.onState({...roomLive.confirmed,rev:roomLive.confirmed.rev+1,...patch})
 }
-window.fixture = {posts, player, setRows, offline, roomLive, commands}
+const { router } = await import('/src/app/router.svelte.ts')
+if (q.has('navigation')) {
+  const { default: Navigation } = await import('./Navigation.svelte')
+  const { account } = await import('/src/lib/account.svelte.ts')
+  const { community } = await import('/src/lib/community.svelte.ts')
+  const { groups } = await import('/src/lib/groups/groups-live.svelte.ts')
+  account.signedIn = true
+  account.checked = false
+  account.user = {username:'me'}
+  roomLive.ownerSession = account.sessionGeneration
+  friends.loadNow = community.loadPlaylists = community.loadListeners = groups.load = async () => {}
+  dmLive.loaded = true
+  dmLive.active = 'thread'
+  dmLive.threads = [{id:'thread',room_id:null,peer:'other',my_read_at:0,peer_read_at:0}]
+  dmLive.names = new Map([['other','Друг']])
+  dmLive.messages = Array.from({length: 38}, (_, i) => ({
+    id: 'message'+i, thread_id:'thread', from:'me', text:'Сообщение '+i, attachments:[],
+    reply_to:null, sent_at:1700000000000+i*60000, edited_at:null, deleted:false
+  }))
+  if (q.has('host')) window.snapshot({host:'me',leader:'me'})
+  if (q.has('dialog')) {
+    router.go('social', 'chat')
+  } else router.go('social', 'room')
+  mount(Navigation, {target:document.querySelector('#screen')})
+}
+window.fixture = {posts, player, setRows, offline, roomLive, commands, router, dmLive}
 </script>
