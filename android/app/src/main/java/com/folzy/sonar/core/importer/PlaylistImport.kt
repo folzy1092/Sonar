@@ -97,7 +97,12 @@ data class ImportState(
     val head: ImportHead? = null,
     val tracks: List<Track> = emptyList(),
     val steps: List<ImportStep?> = emptyList(),
+    /** Отдельно от оценки автомата, по вхождению в источнике до склейки повторов. */
+    val choices: Map<Int, Track> = emptyMap(),
 ) {
+    fun selectedStep(index: Int): ImportStep? =
+        choices[index]?.let { ImportStep(index, ImportStatus.Found, it) } ?: steps.getOrNull(index)
+
     /** Новое состояние после события (`applyProgress`). */
     fun applying(event: ImportEvent): ImportState = when (event) {
         is ImportEvent.Head -> ImportState(event.head, event.tracks, List(event.tracks.size) { null })
@@ -284,7 +289,7 @@ object PlaylistImport {
     // region Сводка и результат (`lib/import.ts`)
 
     fun summary(state: ImportState): ImportSummary {
-        val steps = state.steps.filterNotNull()
+        val steps = state.steps.indices.mapNotNull(state::selectedStep)
         val missing = steps.filter { it.status == ImportStatus.Missing }.map { it.index }.sorted()
         return ImportSummary(
             checked = steps.size,
@@ -298,7 +303,7 @@ object PlaylistImport {
     /** Треки нового плейлиста: по порядку источника, без повторов (две строки могли найти один трек). */
     fun importTracks(state: ImportState): List<Track> {
         val seen = HashSet<String>()
-        return state.steps.mapNotNull { it?.track }.filter { seen.add(it.ref) }
+        return state.steps.indices.mapNotNull { state.selectedStep(it)?.track }.filter { seen.add(it.ref) }
     }
 
     /** Источник отдал не все треки: сколько не прочиталось (источники отдают всё — обычно 0). */
@@ -365,6 +370,14 @@ data class ImportProgress(
     val summary: ImportSummary get() = PlaylistImport.summary(state)
 }
 
+/** Номер строки сам по себе не идентифицирует перенос после смены ссылки или аккаунта. */
+internal class ImportSelection(
+    val index: Int,
+    val source: Track,
+    internal val owner: PlaylistImporter,
+    internal val run: Int,
+)
+
 /**
  * Один перенос по ссылке для экрана: [start] читает источник и ищет пары, [progress] отдаёт состояние, [cancel] останавливает,
  * [save] кладёт найденное в свой плейлист (повторный вызов того же переноса возвращает тот же результат).
@@ -429,6 +442,60 @@ class PlaylistImporter(
         job?.cancel()
         job = null
         flow.value = ImportProgress()
+    }
+
+    /** Явный выбор доступен для проверенной строки, пока плейлист ещё не создан. */
+    internal fun selection(index: Int): ImportSelection? {
+        val run = runs.get()
+        val current = flow.value
+        val source = current.state.tracks.getOrNull(index) ?: return null
+        val step = current.state.steps.getOrNull(index) ?: return null
+        if (!isCurrent() || current.running || current.saved != null || step.status == ImportStatus.Kept) return null
+        return ImportSelection(index, source, this, run)
+    }
+
+    private fun accepts(target: ImportSelection, progress: ImportProgress): Boolean =
+        target.owner === this && target.run == runs.get() && isCurrent() && !progress.running &&
+            progress.saved == null && progress.state.tracks.getOrNull(target.index) == target.source
+
+    /** Повторный поиск по тем же подключённым источникам. Доступные варианты не фильтруем по версии:
+     * выбрать другое издание может сам человек, но результат автомата от этого не меняется.
+     */
+    internal suspend fun alternatives(target: ImportSelection, query: String): List<Track> {
+        val text = query.trim()
+        if (text.isEmpty() || !accepts(target, flow.value)) return emptyList()
+        val provider = backendFor(target.run)
+        val found = linkedMapOf<String, Track>()
+        var failure: Exception? = null
+        for (service in ImportMatcher.services(target.source, provider.order()).distinct()) {
+            coroutineContext.ensureActive()
+            if (!accepts(target, flow.value)) return emptyList()
+            try {
+                for (candidate in provider.search(text, service).take(PlaylistImport.SEARCH_LIMIT)) {
+                    if (candidate.available && ImportMatcher.keepsOwn(candidate.ref)) found.putIfAbsent(candidate.ref, candidate)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                failure = error
+            }
+        }
+        coroutineContext.ensureActive()
+        if (!accepts(target, flow.value)) return emptyList()
+        if (found.isEmpty() && failure != null) throw failure
+        return found.values.toList()
+    }
+
+    /** null возвращает исходный автовыбор, включая «Не нашёлся». */
+    internal fun choose(target: ImportSelection, track: Track?): Boolean {
+        if (track != null && (!track.available || !ImportMatcher.keepsOwn(track.ref))) return false
+        while (true) {
+            val progress = flow.value
+            if (!accepts(target, progress)) return false
+            val choices = progress.state.choices
+            val next = if (track == null) choices - target.index else choices + (target.index to track)
+            if (flow.compareAndSet(progress, progress.copy(state = progress.state.copy(choices = next)))) return true
+        }
     }
 
     /** Сохранить найденное; нечего сохранять — null. [cap] — сколько треков взять из найденных (Sonar Deep, `DeepAccess.importCap`). */

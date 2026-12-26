@@ -17,6 +17,56 @@ import org.junit.Test
 /** Те же случаи, что `ios/SonarTests/PlaylistImportTests.swift` для `ImportMatcher`: свой трек не ищем, пара — по порядку сервисов. */
 class PlaylistImportMatcherTest {
     private val order = listOf(ServiceID.Sc, ServiceID.Ym)
+    private val longTitle = "Everything We Shared Underneath The Northern Lights"
+
+    private fun picked(title: String, other: String, sourceExplicit: Boolean = false, otherExplicit: Boolean = false) = runBlocking {
+        val track = Track(ref = "sp:10", artist = "Artist", title = title, durationMs = 180_000, explicit = sourceExplicit)
+        val candidate = track.copy(ref = "ym:20", title = other, explicit = otherExplicit)
+        val backend = FakeImportBackend(onSearch = { _, _ -> listOf(candidate) })
+        ImportMatcher.match(track, 0, listOf(ServiceID.Ym), backend).track
+    }
+
+    @Test
+    fun cleanDoesNotMatchAnUnlabelledCopyWithTheSameDuration() {
+        assertNull(picked("Colours (Clean)", "Colours"))
+        assertNull(picked("Colours (Clean)", "Colours (Explicit)"))
+        assertNull(picked("Colours (Explicit)", "Colours"))
+        assertEquals("ym:20", picked("Colours (Clean)", "COLOURS [Clean]")?.ref)
+    }
+
+    @Test
+    fun explicitFlagMismatchIsNotAnAutomaticChoice() {
+        assertNull(picked("Colours", "Colours", true, false))
+        assertNull(picked("Colours", "Colours", false, true))
+        assertEquals("ym:20", picked("Colours", "Colours", true, true)?.ref)
+    }
+
+    @Test
+    fun radioEditIsNotAnUnqualifiedEditEvenForALongTitle() {
+        assertNull(picked("$longTitle (Radio Edit)", "$longTitle (Edit)"))
+        assertNull(picked("$longTitle (RadioEdit)", "$longTitle (Edit)"))
+        assertEquals("ym:20", picked("Colours (Radio Edit)", "Colours - RadioEdit")?.ref)
+    }
+
+    @Test
+    fun distinctLiveVenuesAndRemixersAreNotTypos() {
+        assertNull(picked("$longTitle (Live at Oslo)", "$longTitle (Live at Oslu)"))
+        assertNull(picked("$longTitle (Alan Remix)", "$longTitle (Alex Remix)"))
+        assertNull(picked("Live", ""))
+        assertEquals("ym:20", picked("Live", "LIVE")?.ref)
+        assertEquals("ym:20", picked("Colours (Live at Oslo)", "COLOURS - LIVE AT OSLO")?.ref)
+        assertEquals("ym:20", picked("Colours (Alan Remix)", "COLOURS [Alan remix]")?.ref)
+    }
+
+    @Test
+    fun aWrongFirstChoiceDoesNotHideALaterExactMatch() = runBlocking {
+        val source = FakeImportBackend.spotify(1).copy(explicit = true)
+        val correct = source.copy(ref = "ym:2")
+        val wrong = source.copy(ref = "ym:1", explicit = false)
+        val backend = FakeImportBackend(onSearch = { _, _ -> listOf(wrong, correct) })
+        val step = ImportMatcher.match(source, 0, listOf(ServiceID.Ym), backend)
+        assertEquals(correct, step.track)
+    }
 
     @Test
     fun ownPlayingServicesAreKeptWithoutSearch() {

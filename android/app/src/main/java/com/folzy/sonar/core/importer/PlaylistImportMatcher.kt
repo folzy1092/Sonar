@@ -63,7 +63,8 @@ object ImportMatcher {
     /** Тот же трек в выдаче сервиса (не больше двух запросов, `TrackMatch.queries`). */
     suspend fun twin(wanted: TrackMatch, service: ServiceID, backend: ImportBackend): Track? {
         for (query in wanted.queries) {
-            val found = backend.search(query, service)
+            // Сначала убираем отличающиеся издания. Иначе первый равный балл скрывает правильную запись.
+            val found = backend.search(query, service).filter { it.explicit == wanted.explicit && keepsOwn(it.ref) }
             wanted.best(found, reuploads = service == ServiceID.Sc)?.let { return it }
         }
         return null

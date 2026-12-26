@@ -19,6 +19,8 @@ data class TrackMatch(
     val durationMs: Int,
     /** Слова «версий» исходного названия — у найденного должны быть те же. */
     val versions: Set<String>,
+    /** Метаданные сверяем при импорте. Не считаем неразмеченную запись чистой версией. */
+    val explicit: Boolean = false,
 ) {
     /** Запросы к поиску по порядку. */
     val queries: List<String>
@@ -69,11 +71,11 @@ data class TrackMatch(
         if (theirs.none { it in wanted } || versionsOf(candidate.title) != versions) return null
         foundTitles.removeAll { it.isEmpty() }
         if (foundTitles.isEmpty()) return null
-        // У двух ремиксов может отличаться всего пара букв в имени автора.
+        // У двух записей может отличаться всего пара букв в имени ремиксера или месте концерта.
         // Если очистка сняла весь блок с пометкой ремикса, одного названия оригинала недостаточно.
-        if (versions.any { it in remix }) {
+        if (versions.any { it in namedVersions }) {
             val exact = foundTitles.any { found ->
-                remix.any { it in found } && titles.any { TrackText.norm(it) == found }
+                namedVersions.any { it in found } && titles.any { TrackText.norm(it) == found }
             }
             return if (exact) 1.0 else null
         }
@@ -88,23 +90,31 @@ data class TrackMatch(
         const val MIN_TITLE = 0.9
         private const val QUERY_ARTISTS = 2
 
-        private val remix = setOf("remix", "rmx", "ремикс")
+        private val namedVersions = setOf("remix", "rmx", "ремикс", "live", "лайв")
         private val versionWords = setOf(
             "remix", "rmx", "live", "acoustic", "sped", "speed", "slowed", "reverb", "nightcore", "instrumental", "karaoke",
-            "cover", "edit", "mix", "version", "demo", "ремикс", "лайв", "акустика", "акустическая",
+            "cover", "edit", "clean", "explicit", "mix", "version", "demo", "ремикс", "лайв", "акустика", "акустическая",
         )
         private val word = Regex("""[\p{L}\p{N}]+""")
         private val artistSplit = Regex("""(?iu)\s*,\s*|\s+(?:&|feat\.?|ft\.?|x|\+|×|и|and|with|w/)\s+""")
 
         /** Слова «версий» в названии. */
-        fun versionsOf(text: String): Set<String> =
-            word.findAll(text.lowercase()).map {
-                when (it.value) {
-                    "spedup" -> "sped"
-                    "speedup" -> "speed"
-                    else -> it.value
+        fun versionsOf(text: String): Set<String> = buildSet {
+            var previous: String? = null
+            for (match in word.findAll(text.lowercase())) {
+                val value = match.value
+                when {
+                    value == "spedup" -> add("sped")
+                    value == "speedup" -> add("speed")
+                    value == "radioedit" || (value == "edit" && previous == "radio") -> {
+                        add("radioedit")
+                        add("edit")
+                    }
+                    value in versionWords -> add(value)
                 }
-            }.filter { it in versionWords }.toSet()
+                previous = value
+            }
+        }
 
         fun artistNames(text: String): List<String> =
             artistSplit.split(text).map(TrackText::norm).filter { it.isNotEmpty() }
@@ -134,7 +144,7 @@ data class TrackMatch(
          */
         fun from(track: Track): TrackMatch {
             if (track.service == Service.Soundcloud) {
-                return soundCloud(track.artist, null, track.title, track.durationMs)
+                return soundCloud(track.artist, null, track.title, track.durationMs).copy(explicit = track.explicit)
             }
             var artists = track.artists.map { it.name }.filter { it.isNotBlank() }
             if (artists.isEmpty()) artists = listOf(track.artist)
@@ -143,7 +153,7 @@ data class TrackMatch(
             for (candidate in listOf(TrackText.cleanTitle(track.title), keyword.core)) {
                 if (candidate.isNotEmpty() && candidate !in titles) titles += candidate
             }
-            return TrackMatch(artists, titles, track.durationMs, versionsOf(track.title))
+            return TrackMatch(artists, titles, track.durationMs, versionsOf(track.title), track.explicit)
         }
 
         /**
