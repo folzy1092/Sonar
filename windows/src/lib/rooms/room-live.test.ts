@@ -1127,7 +1127,7 @@ it('Q07 намерение фиксируется до запроса входа
   expect(h.follow.mock.calls.map(([, intent]) => intent)).toEqual([5, 5])
 })
 
-it('Q04–06 изменения ждут сервера, отзыв немедленно убирает предложения и возможность добавить трек', async () => {
+it('Q04–06 изменения вступают в силу после подтверждения, отзыв немедленно убирает предложения и возможность добавить трек', async () => {
   const guest = room({ host: 'mira', leader: 'mira',
     members: [{ ...room().members[0], queue_editor: true },
       { username: 'mira', display_name: null, avatar_url: null, queue_editor: false }],
