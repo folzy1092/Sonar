@@ -49,11 +49,12 @@
     pair: [player.blend.current?.from.item_id, player.blend.current?.to.item_id],
     tracks: player.tracks.map(track => track.item_id),
   })
+  const levels = [65,10,80,35,50,25,90,0,60,15,95,40,55,20,100,5,70,30]
   function profile(ref) {
     const n = 90
     const fill = v => Array(n).fill(v)
     return {version:2,ref,durationMs:180000,startMs:0,endMs:180000,bpm:120,bpmConf:.9,beatMs:500,
-      firstBeatMs:0,downbeat:0,gridStable:true,key:0,keyConf:.8,loudness:-10,
+      firstBeatMs:0,downbeat:0,gridStable:true,key:0,keyConf:.8,loudness:q.has('energy') ? -18 + .12 * levels[(Number(ref.slice(3))-1) % levels.length] : -10,
       bars:{energy:fill(.5),low:fill(.5),mid:fill(.3),onsets:fill(.5),kicks:fill(0x1111)},
       phrases:['intro','body','build','drop','body','outro'].map((kind,i)=>({bar:i*16,kind}))}
   }
@@ -89,7 +90,7 @@
   }
   const noop = () => {}
   window.audit = {
-    calls, setBuilder, tracks, snapshot,
+    calls, setBuilder, tracks, snapshot, levels,
     release: () => held.splice(0).forEach(f=>f()),
     account: () => accountScopeChanged(true),
   }
