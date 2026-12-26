@@ -24,6 +24,8 @@ struct FullPlayerView: View {
     @GestureState private var headerDragging = false
     /// Тап по обложке — пауза: обложка чуть сжимается и возвращается.
     @State private var tapSqueeze = false
+    /// Только на время открытого плеера. Профиль и раскладка пользователя сохраняются.
+    @State private var coverOnly = false
     @State private var coverTapSequence = CoverTapSequence()
     @State private var coverTapTask: Task<Void, Never>?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -82,6 +84,7 @@ struct FullPlayerView: View {
         }
         .animation(.easeInOut(duration: 0.35), value: RemoteControl.shared.isActive)
         .onAppear { Haptics.preparePlayer() }
+        .accessibilityAction(.escape, leavePlayerLayer)
         .sheet(isPresented: $showDevices) {
             DevicePickerSheet()
                 .presentationDetents([.medium, .large])
@@ -93,7 +96,10 @@ struct FullPlayerView: View {
 
     private var localPlayer: some View {
         ZStack {
-            if showLyrics {
+            if coverOnly {
+                lyricsBackground
+                    .accessibilityHidden(true)
+            } else if showLyrics {
                 lyricsBackground
                     .transition(.opacity)
                 lyricsLayer
@@ -107,75 +113,23 @@ struct FullPlayerView: View {
                 backdrop
                     .transition(.opacity)
             }
-            // верх экрана — смахнуть вниз, чтобы свернуть (и в тексте, где вертикаль листает строки);
-            // тап сюда, пока шапка спрятана, только возвращает кнопки — в строку не проваливается
-            Color.clear
-                .frame(height: Self.closeZone)
-                .contentShape(Rectangle())
-                .onTapGesture { touched() }
-                .highPriorityGesture(closeDrag)
-                .frame(maxHeight: .infinity, alignment: .top)
-                .ignoresSafeArea(edges: .top)
-                .zIndex(1)
-            VStack(spacing: 0) {
-                // в тексте при простое шапка уходит вместе с кнопками — остаётся только текст
-                // (просьба владельца 2026-11-21); первый тап возвращает всё, тап по шапке не перематывает строку
-                Group {
-                    // обе шапки — свои края и отступ сверху (PLAYER_D4 §2.2, §3.1)
-                    if showLyrics { lyricsTopBar } else { topBar }
-                }
-                .highPriorityGesture(closeDrag)
-                .opacity(chromeHidden ? 0 : 1)
-                .offset(y: chromeHidden ? -16 : 0)
-                .allowsHitTesting(!chromeHidden)
-                if showLyrics {
-                    Spacer(minLength: 20)
-                } else {
-                    coverArea
-                        .padding(.horizontal, Self.playerEdge)
-                }
-                // смена трека — без анимации (IOS_COMPACT Э5): новое название просто встаёт на место
-                if let track = engine.current, !showLyrics {
-                    // блок названия не сжимается: ужимается обложка «Обычный» / «Пластинка» (PLAYER_D4 §2.3)
-                    titleBlock(track)
-                        .padding(.horizontal, titleSideInset)
-                        .layoutPriority(1)
-                    // До первой непустой синхронной строки место не занимаем.
-                    let peek = peekState(track)
-                    if peek.isVisible {
-                        LyricPeekLine(peek: peek) { Haptics.tap(); showLyrics = true }
-                            .padding(.horizontal, titleSideInset)
-                            .padding(.top, Sp.s1)
-                            .id(peek.ref)
-                            .transition(.identity)
-                            .layoutPriority(1)
+            if coverOnly {
+                coverArea
+                    .overlay(alignment: .topTrailing) {
+                        CircleButton(icon: .close, size: 44, label: t("Показать управление"), action: toggleCoverMode)
+                            .keyboardShortcut(.cancelAction)
+                            .accessibilityIdentifier("player.showControls")
+                            .padding(Sp.s3)
                     }
-                }
-                Group {
-                    if showLyrics, LyricPick.shared.on {
-                        // выбор строк для карточки — вместо кнопок плеера
-                        pickBar
-                            .padding(.top, 20)
-                            .padding(.horizontal, Self.playerEdge + belowInset)
-                            .padding(.bottom, Self.playerBottom)
-                            .transition(.opacity.combined(with: .move(edge: .bottom)))
-                    } else {
-                        bottomBlock
-                            .transition(.opacity)
-                    }
-                }
-                .animation(Motion.spring, value: LyricPick.shared.on)
-                .opacity(chromeHidden ? 0 : 1)
-                .offset(y: chromeHidden ? 24 : 0)
-                .allowsHitTesting(!chromeHidden)
+            } else {
+                playerControls
             }
-            .zIndex(2)
         }
         .coordinateSpace(.named(Self.contentSpace))
         // размер всего плеера не зависит от того, что внутри, — поле колонки от него без обратной связи
         .onGeometryChange(for: CGSize.self) { $0.size } action: { playerSize = $0 }
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { safeBottom = $0 }
-        .offset(y: max(0, dragDown))
+        .offset(y: coverOnly ? 0 : max(0, dragDown))
         .gesture(
             // вниз — закрыть; вбок по обложке — жест из настроек (следующий / предыдущий / лайк)
             DragGesture(coordinateSpace: .named(Self.viewportSpace))
@@ -199,7 +153,7 @@ struct FullPlayerView: View {
                         return
                     }
                     if dy > 140, abs(dy) > abs(dx) {
-                        close()
+                        leavePlayerLayer()
                         return
                     }
                     // не дотянули — плеер возвращается пружиной (единственная анимация здесь)
@@ -236,6 +190,7 @@ struct FullPlayerView: View {
             }
         }
         .onChange(of: showLyrics) { _, open in
+            coverOnly = false
             cancelCoverTaps()
             if !open {
                 chromeHidden = false
@@ -244,11 +199,15 @@ struct FullPlayerView: View {
             lastTouch = Date()
         }
         // другой трек — выбранные строки уже не его
-        .onChange(of: engine.current?.ref) { _, _ in LyricPick.shared.cancel() }
+        .onChange(of: engine.current?.ref) { _, ref in
+            if ref == nil { coverOnly = false }
+            LyricPick.shared.cancel()
+        }
         .onChange(of: coverPlaybackKey) { _, _ in cancelCoverTaps() }
         .onChange(of: coverTapBindings) { _, _ in cancelCoverTaps() }
         .onChange(of: style) { _, _ in cancelCoverTaps() }
         .onDisappear {
+            coverOnly = false
             cancelCoverTaps()
             LyricPick.shared.cancel()
         }
@@ -261,8 +220,8 @@ struct FullPlayerView: View {
                 idleCheck()
             }
         }
-        .statusBarHidden(showLyrics && chromeHidden)
-        .persistentSystemOverlays(showLyrics && chromeHidden ? .hidden : .automatic)
+        .statusBarHidden(coverOnly || (showLyrics && chromeHidden))
+        .persistentSystemOverlays(coverOnly || (showLyrics && chromeHidden) ? .hidden : .automatic)
         .sheet(isPresented: $showLyricsMenu) {
             if let track = engine.current {
                 LyricsMenuSheet(track: track, onCard: startPick)
@@ -321,6 +280,91 @@ struct FullPlayerView: View {
                 spinStart = nil
             }
         }
+    }
+
+    private var playerControls: some View {
+        ZStack {
+            // верх экрана — смахнуть вниз, чтобы свернуть (и в тексте, где вертикаль листает строки);
+            // тап сюда, пока шапка спрятана, только возвращает кнопки — в строку не проваливается
+            Color.clear
+                .frame(height: Self.closeZone)
+                .contentShape(Rectangle())
+                .onTapGesture { touched() }
+                .highPriorityGesture(closeDrag)
+                .frame(maxHeight: .infinity, alignment: .top)
+                .ignoresSafeArea(edges: .top)
+                .zIndex(1)
+            VStack(spacing: 0) {
+                // в тексте при простое шапка уходит вместе с кнопками — остаётся только текст
+                // (просьба владельца 2026-11-21); первый тап возвращает всё, тап по шапке не перематывает строку
+                Group {
+                    // обе шапки — свои края и отступ сверху (PLAYER_D4 §2.2, §3.1)
+                    if showLyrics { lyricsTopBar } else { topBar }
+                }
+                .highPriorityGesture(closeDrag)
+                .opacity(chromeHidden ? 0 : 1)
+                .offset(y: chromeHidden ? -16 : 0)
+                .allowsHitTesting(!chromeHidden)
+                if showLyrics {
+                    Spacer(minLength: 20)
+                } else {
+                    coverArea
+                        .overlay(alignment: .topTrailing) {
+                            if engine.current?.coverURL?.isEmpty == false {
+                                CircleButton(icon: .fullscreen, size: 44, label: t("Крупная обложка"), action: toggleCoverMode)
+                                    .accessibilityIdentifier("player.coverOnly")
+                                    .padding(.top, Sp.s2)
+                            }
+                        }
+                        .padding(.horizontal, Self.playerEdge)
+                }
+                // смена трека — без анимации (IOS_COMPACT Э5): новое название просто встаёт на место
+                if let track = engine.current, !showLyrics {
+                    // блок названия не сжимается: ужимается обложка «Обычный» / «Пластинка» (PLAYER_D4 §2.3)
+                    titleBlock(track)
+                        .padding(.horizontal, titleSideInset)
+                        .layoutPriority(1)
+                    // До первой непустой синхронной строки место не занимаем.
+                    let peek = peekState(track)
+                    if peek.isVisible {
+                        LyricPeekLine(peek: peek) { Haptics.tap(); showLyrics = true }
+                            .padding(.horizontal, titleSideInset)
+                            .padding(.top, Sp.s1)
+                            .id(peek.ref)
+                            .transition(.identity)
+                            .layoutPriority(1)
+                    }
+                }
+                Group {
+                    if showLyrics, LyricPick.shared.on {
+                        // выбор строк для карточки — вместо кнопок плеера
+                        pickBar
+                            .padding(.top, 20)
+                            .padding(.horizontal, Self.playerEdge + belowInset)
+                            .padding(.bottom, Self.playerBottom)
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    } else {
+                        bottomBlock
+                            .transition(.opacity)
+                    }
+                }
+                .animation(Motion.spring, value: LyricPick.shared.on)
+                .opacity(chromeHidden ? 0 : 1)
+                .offset(y: chromeHidden ? 24 : 0)
+                .allowsHitTesting(!chromeHidden)
+            }
+            .zIndex(2)
+        }
+    }
+
+    private func toggleCoverMode() {
+        cancelCoverTaps()
+        dragDown = 0
+        coverOnly.toggle()
+    }
+
+    private func leavePlayerLayer() {
+        if coverOnly { toggleCoverMode() } else { close() }
     }
 
     // MARK: - Обложка: стили, жесты
@@ -420,6 +464,35 @@ struct FullPlayerView: View {
     /// квадрат, у «Пластинки» — круглая вращающаяся обложка. Тапы — из настроек жестов.
     private var coverArea: some View {
         Group {
+            if coverOnly {
+                coverPage { url in
+                    CoverImage(url: url, cornerRadius: 0)
+                        .aspectRatio(1, contentMode: .fit)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                styledCover
+            }
+        }
+        .scaleEffect(tapSqueeze ? CoverTapFeedback.scale : 1)
+        .contentShape(Rectangle())
+        .gesture(CoverTapGesture(playback: { coverPlaybackKey }, begin: beginCoverTap,
+                                 release: coverTap, cancel: cancelCoverTaps))
+        .accessibilityElement(children: .ignore)
+        .accessibilityHidden(coverPlaybackKey == nil)
+        .accessibilityLabel(t(engine.transportPlaying ? "Пауза" : "Играть"))
+        .accessibilityValue(coverOnly ? (engine.current?.title ?? "") : "")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction {
+            guard coverPlaybackKey != nil else { return }
+            coverToggle()
+        }
+        .overlay { likeBurstView.accessibilityHidden(true) }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.contentSpace)) } action: { coverFrame = $0 }
+    }
+
+    private var styledCover: some View {
+        Group {
             switch style {
             case .large:
                 Color.clear
@@ -440,20 +513,6 @@ struct FullPlayerView: View {
             }
         }
         .padding(.vertical, style == .large ? 0 : 18)
-        .scaleEffect(tapSqueeze ? CoverTapFeedback.scale : 1)
-        .contentShape(Rectangle())
-        .gesture(CoverTapGesture(playback: { coverPlaybackKey }, begin: beginCoverTap,
-                                 release: coverTap, cancel: cancelCoverTaps))
-        .accessibilityElement(children: .ignore)
-        .accessibilityHidden(coverPlaybackKey == nil)
-        .accessibilityLabel(t(engine.transportPlaying ? "Пауза" : "Играть"))
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction {
-            guard coverPlaybackKey != nil else { return }
-            coverToggle()
-        }
-        .overlay { likeBurstView.accessibilityHidden(true) }
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.contentSpace)) } action: { coverFrame = $0 }
     }
 
     /// «Пластинка»: просто круглая обложка во всю площадь, медленно вращается, пока играет — без диска,
@@ -1362,6 +1421,7 @@ struct FullPlayerView: View {
                 playButton
                     .frame(width: m.playCircle, height: m.playCircle)
             }
+            .accessibilityLabel(t(engine.transportPlaying ? "Пауза" : "Играть"))
             Spacer(minLength: 0)
             Button { Haptics.trackStep(at: engine.pos) { engine.next() } } label: { skipIcon(.next) }
                 .buttonStyle(PressableStyle(scale: PlayerControlsLayout.pressedScale, haptic: false))

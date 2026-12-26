@@ -325,7 +325,6 @@ struct RootView: View {
         }
         .playerLayer(isPresented: router.playerOpen, animations: settings.bool(LookKey.animations)) {
             FullPlayerView()
-                .accessibilityAction(.escape) { router.playerOpen = false }
                 .onAppear { Journal.shared.action(.screen, .player) }
                 .settingsProfileReview(enabled: router.playerOpen)
         }
