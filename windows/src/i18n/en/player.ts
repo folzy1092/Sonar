@@ -1,5 +1,14 @@
 // Английский словарь (player): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Передать воспроизведение': 'Transfer playback',
+  'Проверить входящие': 'Check for transfers',
+  'Продолжить здесь': 'Continue here',
+  'Ждём подтверждения на другом устройстве': 'Waiting for confirmation on the other device',
+  'Нет входящих передач': 'No incoming transfers',
+  'Передача завершена': 'Playback transferred',
+  'Передача отменена': 'Transfer cancelled',
+  'Этот трек сейчас нельзя передать': 'This track can’t be transferred right now',
+  'Не удалось передать воспроизведение': 'Couldn’t transfer playback',
   'Проводные наушники': 'Wired headphones',
   'Динамик': 'Speaker',
   'Другой выход': 'Other output',

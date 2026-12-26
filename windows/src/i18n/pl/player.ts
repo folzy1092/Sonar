@@ -1,5 +1,14 @@
 // Польский словарь (player): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Передать воспроизведение': 'Przenieś odtwarzanie',
+  'Проверить входящие': 'Sprawdź przychodzące',
+  'Продолжить здесь': 'Kontynuuj tutaj',
+  'Ждём подтверждения на другом устройстве': 'Oczekiwanie na potwierdzenie na drugim urządzeniu',
+  'Нет входящих передач': 'Brak przychodzących transferów',
+  'Передача завершена': 'Przeniesiono odtwarzanie',
+  'Передача отменена': 'Anulowano przenoszenie',
+  'Этот трек сейчас нельзя передать': 'Teraz nie można przenieść tego utworu',
+  'Не удалось передать воспроизведение': 'Nie udało się przenieść odtwarzania',
   'Проводные наушники': 'Słuchawki przewodowe',
   'Динамик': 'Głośnik',
   'Другой выход': 'Inne wyjście',

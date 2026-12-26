@@ -1,5 +1,14 @@
 // Немецкий словарь (player): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Передать воспроизведение': 'Wiedergabe übertragen',
+  'Проверить входящие': 'Anfragen prüfen',
+  'Продолжить здесь': 'Hier fortsetzen',
+  'Ждём подтверждения на другом устройстве': 'Warte auf Bestätigung am anderen Gerät',
+  'Нет входящих передач': 'Keine eingehenden Anfragen',
+  'Передача завершена': 'Wiedergabe übertragen',
+  'Передача отменена': 'Übertragung abgebrochen',
+  'Этот трек сейчас нельзя передать': 'Dieser Titel kann gerade nicht übertragen werden',
+  'Не удалось передать воспроизведение': 'Wiedergabe konnte nicht übertragen werden',
   'Проводные наушники': 'Kabelkopfhörer',
   'Динамик': 'Lautsprecher',
   'Другой выход': 'Anderer Ausgang',

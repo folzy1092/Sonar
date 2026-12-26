@@ -1,5 +1,14 @@
 // Испанский словарь (player): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Передать воспроизведение': 'Transferir reproducción',
+  'Проверить входящие': 'Buscar transferencias',
+  'Продолжить здесь': 'Continuar aquí',
+  'Ждём подтверждения на другом устройстве': 'Esperando confirmación en el otro dispositivo',
+  'Нет входящих передач': 'No hay transferencias entrantes',
+  'Передача завершена': 'Reproducción transferida',
+  'Передача отменена': 'Transferencia cancelada',
+  'Этот трек сейчас нельзя передать': 'No se puede transferir esta pista ahora',
+  'Не удалось передать воспроизведение': 'No se pudo transferir la reproducción',
   'Проводные наушники': 'Auriculares con cable',
   'Динамик': 'Altavoz',
   'Другой выход': 'Otra salida',
