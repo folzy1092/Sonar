@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -179,7 +180,10 @@ fun LibrarySearchField(query: String, onQuery: (String) -> Unit, modifier: Modif
         Icon(painterResource(R.drawable.ic_search), contentDescription = null, tint = Theme.textSecondary, modifier = Modifier.size(20.dp))
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
             if (query.isEmpty()) {
-                Text(hint, style = TypeScale.body.style(), color = Theme.textTertiary, maxLines = 1)
+                Text(
+                    hint, style = TypeScale.body.style(), color = Theme.textTertiary, maxLines = 1,
+                    modifier = Modifier.clearAndSetSemantics { },
+                )
             }
             BasicTextField(
                 value = query,
@@ -189,7 +193,7 @@ fun LibrarySearchField(query: String, onQuery: (String) -> Unit, modifier: Modif
                 cursorBrush = SolidColor(Theme.text),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
                 keyboardActions = KeyboardActions(),
-                modifier = Modifier.fillMaxWidth().focusRequester(requester),
+                modifier = Modifier.fillMaxWidth().focusRequester(requester).semantics { contentDescription = hint },
             )
         }
     }
