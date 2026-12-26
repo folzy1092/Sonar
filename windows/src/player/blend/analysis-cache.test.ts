@@ -14,6 +14,14 @@ describe('Формат карты трека', () => {
     expect(load({...current,ref:'local:2'})).toBeUndefined()
     expect(load({...current,version:3},3)).toBeUndefined()
   })
+  it('читает раннюю v2, отклоняет частичные данные о надёжности и акцентах', () => {
+    const { pulse, accents, ...bars } = current.bars
+    expect(load({...current,bars})?.bars).toEqual(bars)
+    expect(load({...current,version:1},1)?.bars.pulse).toBeUndefined()
+    for (const partial of [{ pulse }, { accents }, { pulse, accents: [] },
+      { pulse: pulse!.map(() => -2), accents }, { pulse, accents: accents!.map(() => 16) }])
+      expect(load({...current,bars:{...bars,...partial}})).toBeUndefined()
+  })
   it('не восстанавливает оборванную карту и не принимает выход за пределы такта', () => {
     const masks = current.bars.kicks!
     expect(masks.length).toBeGreaterThan(0)

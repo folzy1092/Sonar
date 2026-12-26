@@ -7,6 +7,7 @@
 // «Якорь» — такт A, на котором A замолкает: для бас-свапа, фильтра и плавного — конец наложения, для эха —
 // «раз» после последней доли фразы (сухой A гаснет, хвост эха идёт дальше), для «На дроп» — вход дропа B.
 
+import { localSync } from './pulse'
 import { bassTransfer, denseAt, reliableSpans, vocalOverlap } from './arrangement'
 import { ECHO_DRY_FADE_BARS } from './curves'
 export { ECHO_DRY_FADE_BARS } from './curves'
@@ -322,7 +323,9 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
   // где A замолкает на самом деле: у «Эха» сухой A ещё гаснет полтакта после «раз»
   const silentMs = barTime(a, c.anchor) + (c.kind === 'echo' ? ECHO_DRY_FADE_BARS * barMs(a) : 0)
   if (silentMs > a.durationMs - END_SAFE_MS) return null
-  const sync = c.kind === 'echo' ? false : p.syncOk
+  const syncOk = p.syncOk && localSync(a.bars, b.bars, outBar, c.entry, shape.bars, p.beatRatio)
+  if (!syncOk && opts.type === 'auto' && (c.kind === 'bass' || c.kind === 'drop')) return null
+  const sync = c.kind !== 'echo' && syncOk
   const nA = a.bars.energy.length
   const overlapB = Math.max(1, Math.round(shape.bars * p.beatRatio))
   const energyA = mean(a.bars.energy, c.anchor - EDGE_BARS, c.anchor)
@@ -353,7 +356,7 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
       ? (startScore(p.phrasesA, outBar) + endScore(p.phrasesA, nA, c.anchor)) / 2
       : endScore(p.phrasesA, nA, c.anchor)
   const facts: Facts = {
-    syncOk: p.syncOk,
+    syncOk,
     clash: p.keySync.clash,
     calm: energyA < CALM && energyB < CALM,
     loud: energyA > LOUD,
@@ -363,7 +366,7 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
     spectrumGap: Math.abs(mean(a.bars.low, outBar, c.anchor) - mean(b.bars.low, c.entry, c.entry + overlapB)) > SPECTRUM_GAP,
   }
   const parts: Record<ScorePart, number> = {
-    tempo: p.tempoScore,
+    tempo: p.syncOk && !syncOk ? 0 : p.tempoScore,
     key: key.term,
     energy: 1 - Math.abs(energyA - energyB),
     phrases: (phraseA + inPhrase) / 2,

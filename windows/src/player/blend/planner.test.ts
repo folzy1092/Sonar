@@ -1,6 +1,7 @@
 // Планировщик сведения (docs/BLEND.md §7, §14) на синтетическом анализе: детерминизм, откат на «Эхо» вне
 // допуска темпа и без устойчивой сетки, срез не больше настройки, топ-8 без повторов.
 
+import pulseVectors from './pulse.fixture.json'
 import { describe, expect, it } from 'vitest'
 import type { BlendAnalysis } from './analysis'
 import { BEATS_PER_BAR, type Phrase } from './structure'
@@ -413,5 +414,37 @@ describe('F07 • влияние замечаний на варианты «Ав
     expect(choose([first])).toBe(first)
     expect(choose([first, { ...result, score: first.score - 0.09 }])).toBe(first)
     expect(choose([first, { ...result, timingReason: 'requestedStart' }])).toBe(first)
+  })
+})
+
+describe('Локальная надёжность и двойной темп', () => {
+  const withPulse = (ref: string, bpm: number, mask: number) => {
+    const a = track(ref, { bpm })
+    a.version = 2
+    a.bars.accents = a.bars.energy.map(() => mask)
+    a.bars.pulse = a.bars.energy.map(() => 95)
+    return a
+  }
+  it('проверяет направление и чётность акцентов для каждого кандидата', () => {
+    for (const [bpmA, bpmB, maskA, maskB, expected] of pulseVectors.octaves) {
+      const a = withPulse('a', Number(bpmA), Number(maskA))
+      const b = withPulse('b', Number(bpmB), Number(maskB))
+      const choices = plan(a,b,OPTS)
+      expect(choices.length).toBeGreaterThan(0)
+      expect(choices.some(p => p.sync), JSON.stringify([bpmA,bpmB,maskA,maskB])).toBe(expected)
+      if (!expected) expect(choices.every(p => p.kind !== 'bass' && p.kind !== 'drop')).toBe(true)
+    }
+  })
+  it('устойчивая середина не разрешает синхронизацию на плавающем конце или входе', () => {
+    for (const side of ['a','b']) {
+      const a = withPulse('a',128,15)
+      const b = withPulse('b',128,15)
+      expect(plan(a,b,OPTS).some(p => p.sync)).toBe(true)
+      if (side === 'a') a.bars.pulse!.fill(10, 40)
+      else b.bars.pulse!.fill(10, 0, 18)
+      const choices = plan(a,b,OPTS)
+      expect(choices.length).toBeGreaterThan(0)
+      expect(choices.every(p => !p.sync)).toBe(true)
+    }
   })
 })

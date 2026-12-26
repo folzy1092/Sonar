@@ -22,6 +22,10 @@ export function validAnalysis(a: BlendAnalysis, ref: string, version: number): b
     Array.isArray(xs) && xs.length === n && xs.every(unit))) return false
   if (version === 2 && !(Array.isArray(bars.kicks) && bars.kicks.length === n &&
     bars.kicks.every(mask => index(mask, 0xffff)))) return false
+  if (version === 2 && (bars.pulse !== undefined || bars.accents !== undefined)) {
+    if (!Array.isArray(bars.pulse) || bars.pulse.length !== n || !bars.pulse.every(v => v === -1 || index(v, 100)) ||
+      !Array.isArray(bars.accents) || bars.accents.length !== n || !bars.accents.every(v => index(v, 15))) return false
+  }
   return Array.isArray(a.phrases) && (n === 0 ? a.phrases.length === 0 : a.phrases[0]?.bar === 0) &&
     a.phrases.every((p, i) => p && kinds.has(p.kind) && index(p.bar, n - 1) &&
       (i === 0 || p.bar > a.phrases[i - 1].bar))
@@ -32,7 +36,11 @@ export function decodeAnalysis(ref: string, version: number, data: string): Blen
   try {
     const a = JSON.parse(data) as BlendAnalysis
     if (!validAnalysis(a, ref, version)) return
-    if (version === 1) delete a.bars.kicks
+    if (version === 1) {
+      delete a.bars.kicks
+      delete a.bars.pulse
+      delete a.bars.accents
+    }
     return a
   } catch {
     return
