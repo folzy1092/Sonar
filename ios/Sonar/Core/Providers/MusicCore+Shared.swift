@@ -18,7 +18,11 @@ extension DownloadStore {
     /// Только Wi‑Fi (`storage.download_wifi_only`) — по сотовой очередь ждёт; текст песни — рядом с треком.
     static let shared: DownloadStore = {
         let store = DownloadStore(fetcher: CoreDownloadFetcher()) {
-            !SettingsStore.shared.bool(wifiOnlyKey) || NetworkStatus.shared.isUnmetered
+            NetworkStatus.shared.isOnline && (!SettingsStore.shared.bool(wifiOnlyKey) || NetworkStatus.shared.isUnmetered)
+        }
+        store.scheduling = {
+            let player = PlaybackEngine.shared
+            return (!NetworkStatus.shared.isUnmetered || player.isLoading, player.nextTrackPreview?.ref)
         }
         store.onSaved = { track in Task { await LyricsStore.shared.pin(track) } }
         store.onRemoved = { ref in LyricsStore.shared.unpin(ref) }

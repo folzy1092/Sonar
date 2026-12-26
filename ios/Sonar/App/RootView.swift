@@ -339,6 +339,8 @@ struct RootView: View {
         content
         .onChange(of: NetworkStatus.shared.isOnline) { _, online in
             withAnimation(Motion.spring) { offline.networkChanged(online: online) }
+            // При возврате мобильной сети isUnmetered может остаться false.
+            if online { DownloadStore.shared.resume() }
         }
         .onChange(of: NetworkStatus.shared.isUnmetered) { _, _ in
             // Wi‑Fi вернулся — очередь «Скачать» продолжает (только Wi‑Fi — `storage.download_wifi_only`)

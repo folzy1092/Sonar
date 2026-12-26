@@ -167,6 +167,9 @@ final class DownloadStore {
     @ObservationIgnored private var active: Set<String> = []
     /// Можно ли сейчас начинать (сеть подходит).
     @ObservationIgnored private let mayStart: @MainActor () -> Bool
+    /// Очередь приложения может дать один слот вместо двух и поднять уже запрошенный следующий трек.
+    /// У независимых очередей волны и короткой памяти свои правила сети.
+    @ObservationIgnored var scheduling: @MainActor () -> (limited: Bool, next: String?) = { (false, nil) }
     /// Имена файлов обложек, что лежат в `covers/`.
     @ObservationIgnored private var coverFiles: Set<String> = []
     /// Трек сохранён / удалён — текст песни рядом (`LyricsStore.pin`). У кэша волны — нет.
@@ -320,8 +323,12 @@ final class DownloadStore {
     }
 
     private func pump() {
-        while active.count < DownloadPlan.parallel, !pending.isEmpty, !OfflineFlag.isOn, mayStart() {
-            let track = pending.removeFirst()
+        guard !pending.isEmpty, active.count < DownloadPlan.parallel, !OfflineFlag.isOn, mayStart() else { return }
+        let policy = scheduling()
+        let slots = policy.limited ? 1 : DownloadPlan.parallel
+        while active.count < slots, !pending.isEmpty {
+            let position = policy.next.flatMap { ref in pending.firstIndex { $0.ref == ref } } ?? 0
+            let track = pending.remove(at: position)
             active.insert(track.ref)
             tasks[track.ref] = Task {
                 await run(track)
