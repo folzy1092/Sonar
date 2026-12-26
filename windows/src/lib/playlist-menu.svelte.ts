@@ -38,6 +38,15 @@ class PlaylistMenu {
     this.y = y
   }
 
+  // Svelte пересчитывает own и target сразу при close(). Сначала читаем данные для действия.
+  runAndClose(action: () => void) {
+    try {
+      action()
+    } finally {
+      this.close()
+    }
+  }
+
   close() {
     this.fav = false
     this.target = null

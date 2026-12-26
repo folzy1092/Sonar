@@ -178,3 +178,13 @@ it('без подтверждённого профиля нет записи о�
   expect(await saveToMine({ name: 'Сет', tracks: draft.tracks })).toBeNull()
   expect(io.invoke).not.toHaveBeenCalled()
 })
+
+it('«Найти дубли» получает id открытого плейлиста до сброса меню', () => {
+  const go = vi.fn()
+  for (const pl of [old, fresh]) {
+    playlistMenu.openOwn(pl, 0, 0)
+    playlistMenu.runAndClose(() => go('dupes', playlistMenu.own!.id))
+    expect(go).toHaveBeenLastCalledWith('dupes', pl.id)
+    expect(playlistMenu.own).toBeNull()
+  }
+})

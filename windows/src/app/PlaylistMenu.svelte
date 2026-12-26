@@ -294,10 +294,7 @@
   <button
     class="item"
     role="menuitem"
-    onclick={() => {
-      playlistMenu.close()
-      toggle()
-    }}
+    onclick={() => playlistMenu.runAndClose(toggle)}
   >
     <Icon name="pin" size={17} filled={on} />
     <span>{on ? t('Открепить от панели') : t('Закрепить в панели')}</span>
@@ -416,10 +413,7 @@
         {/if}
         {@render item('copy', t('Копировать название'), copyOwnTitle)}
         {@render item('share', t('Поделиться'), () => withOwn((list, pl) => shareList(listShareBody('playlist', pl.name, list, { playlistId: pl.id }))))}
-        {@render item('stack', t('Найти дубли'), () => {
-          playlistMenu.close()
-          router.go('dupes', own.id)
-        })}
+        {@render item('stack', t('Найти дубли'), () => playlistMenu.runAndClose(() => router.go('dupes', own.id)))}
         <!-- совместный плейлист (docs/API.md «Совместные плейлисты»): владелец зовёт друзей, участник может выйти -->
         {#if isOwner(own, account.user?.username)}
           <button class="item" role="menuitem" disabled={!account.signedIn || offline.on} onclick={openInvite}>
@@ -449,10 +443,7 @@
         {@render pinEntry(own.id, () => pins.toggleOwn(own))}
         {#if own.covers[0]?.startsWith('https://') && !offline.on}
           {@const cover = own.covers[0]}
-          {@render item('photo', t('Скачать обложку'), () => {
-            playlistMenu.close()
-            void saveCover(cover, own.name)
-          })}
+          {@render item('photo', t('Скачать обложку'), () => playlistMenu.runAndClose(() => void saveCover(cover, own.name)))}
         {/if}
         {@render exportEntry()}
         <!-- участник совместного: скрыть и удалить может только владелец (сервер откатит), у него — «Выйти» выше -->
@@ -515,10 +506,7 @@
         {/if}
         {#if p.cover_url?.startsWith('https://') && !offline.on}
           {@const cover = p.cover_url}
-          {@render item('photo', t('Скачать обложку'), () => {
-            playlistMenu.close()
-            void saveCover(cover, p.title)
-          })}
+          {@render item('photo', t('Скачать обложку'), () => playlistMenu.runAndClose(() => void saveCover(cover, p.title)))}
         {/if}
         {@render exportEntry()}
         {#if webUrl}
