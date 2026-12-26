@@ -582,11 +582,54 @@ final class RoomLiveTests: XCTestCase {
             return result
         }
         await rig.live.submitEntry(entry, password: "  abc  ")
+        await settle()
         XCTAssertNil(rig.live.entry)
         XCTAssertEqual(rig.sent.count, 2)
         XCTAssertTrue(rig.sent.allSatisfy { $0.contains("room.join") && !$0.contains("password") && !$0.contains("abc") })
         rig.live.onState(result)
         XCTAssertEqual(rig.live.room?.id, "r1")
+    }
+
+    func testChatReturnWithDisconnectedSocketKeepsAcceptedMembership() async throws {
+        let rig = Rig()
+        rig.live.screenOpened()
+        let entry = try await challenge(rig)
+        let result = room(host: "lisa", members: ["host"])
+        rig.enter = { [weak rig] _, _ in
+            rig?.live.screenClosed()
+            rig?.sendError = URLError(.networkConnectionLost)
+            return result
+        }
+        await rig.live.submitEntry(entry, password: "test")
+        await settle()
+        XCTAssertEqual(rig.live.room?.id, "r1")
+        XCTAssertTrue(rig.live.invites.isEmpty)
+        XCTAssertNil(rig.live.entry)
+        XCTAssertEqual(rig.keep.last, true)
+        rig.sendError = nil
+        rig.rooms = [result]
+        rig.live.screenOpened()
+        rig.live.onConnected()
+        await settle()
+        XCTAssertEqual(rig.sentTypes.filter { $0 == "room.join" }.count, 2)
+        XCTAssertTrue(rig.sent.allSatisfy { !$0.contains("password") && !$0.contains("test") })
+        XCTAssertEqual(rig.live.room?.id, "r1")
+    }
+
+    func testChatReturnPreservesPendingChallengeOnlyWhileInviteLives() async throws {
+        let rig = Rig()
+        rig.live.screenOpened()
+        let entry = try await challenge(rig)
+        rig.live.screenClosed()
+        rig.invites = [entry.invite]
+        rig.live.screenOpened()
+        await rig.live.load()
+        XCTAssertEqual(rig.live.entry, entry)
+        rig.invites = []
+        await rig.live.load()
+        XCTAssertNil(rig.live.entry)
+        await rig.live.submitEntry(entry, password: "test")
+        XCTAssertEqual(rig.sentTypes, ["room.join"])
     }
 
     func testPausedRetryCancelAndLateSubmit() async throws {

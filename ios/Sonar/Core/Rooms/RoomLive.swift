@@ -758,7 +758,8 @@ final class RoomLive {
 
     func submitEntry(_ request: Entry, password: String) async {
         resetIfOtherAccount()
-        guard usable, entry?.id == request.id, entry?.needsPassword == request.needsPassword, entry?.submitting == false, roomId == nil, !busy else { return }
+        guard usable, entry?.id == request.id, entry?.needsPassword == request.needsPassword,
+              entry?.submitting == false, roomId == nil, !busy else { return }
         let id = request.invite.roomId
         guard entry?.needsPassword == true else { return await accept(id) }
         guard RoomAccess.valid(password) else { return }
@@ -776,7 +777,10 @@ final class RoomLive {
                 entry?.message = RoomAccess.message(result.closed ? "closed" : "")
                 return
             }
-            await accept(id)
+            // Сервер уже принял приглашение. При обрыве сокета нужна повторная подписка,
+            // как после GET /rooms, а не повторный ввод пароля.
+            invites.removeAll { $0.roomId == id }
+            openRoom(result)
         } catch {
             guard current() else { return }
             let code = (error as? APIError)?.code ?? ""
