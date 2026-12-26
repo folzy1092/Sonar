@@ -184,8 +184,9 @@ fn paths(dir: &Path, track_ref: &str) -> (PathBuf, PathBuf) {
 
 fn found(dir: &Path, track_ref: &str) -> Option<(PathBuf, String, u64)> {
   let (audio, mime) = paths(dir, track_ref);
-  let len = fs::metadata(&audio).ok()?.len();
-  if len == 0 {
+  let meta = fs::metadata(&audio).ok()?;
+  let len = meta.len();
+  if !meta.is_file() || len == 0 {
     return None;
   }
   let mime = fs::read_to_string(mime).unwrap_or_else(|_| "audio/mpeg".into());
@@ -199,7 +200,7 @@ pub(crate) fn peek_file(track_ref: &str) -> Option<(PathBuf, &'static str)> {
   [(PINNED.get(), OFFLINE_KIND_PINNED), (DIR.get(), OFFLINE_KIND_CACHE), (RECENT.get(), "recent")]
     .into_iter().find_map(|(dir, kind)| {
       let (path, _) = paths(dir?, track_ref);
-      (fs::metadata(&path).ok()?.len() > 0).then_some((path, kind))
+      fs::metadata(&path).ok().filter(|m| m.is_file() && m.len() > 0).map(|_| (path, kind))
     })
 }
 
@@ -239,8 +240,11 @@ fn move_to_pinned(from: &Path, track_ref: &str) -> bool {
   let Some(pinned) = PINNED.get() else { return false };
   let (from_audio, from_mime) = paths(from, track_ref);
   let (to_audio, to_mime) = paths(pinned, track_ref);
-  let Ok(bytes) = fs::metadata(&from_audio).map(|m| m.len()) else { return false };
-  if bytes == 0 {
+  let _commit = COMMIT.lock().unwrap();
+  if found(pinned, track_ref).is_some() { return true; }
+  let Ok(meta) = fs::metadata(&from_audio) else { return false };
+  let bytes = meta.len();
+  if !meta.is_file() || bytes == 0 {
     return false;
   }
   let mime = fs::read_to_string(&from_mime).map(|m| m.trim().to_owned()).unwrap_or_else(|_| "audio/mpeg".into());
@@ -249,6 +253,7 @@ fn move_to_pinned(from: &Path, track_ref: &str) -> bool {
   }
   let _ = fs::write(&to_mime, &mime);
   let _ = fs::remove_file(&from_mime);
+  drop(_commit);
   let file = file_name(&to_audio);
   notify(Change::Added { track_ref: track_ref.to_owned(), file, mime, bytes, pinned: true });
   true
@@ -409,6 +414,8 @@ impl Writer {
   /// Всё записано: проверить размер, переименовать, вытеснить лишнее. true — файл на месте.
   pub fn finish(mut self) -> bool {
     let Some(f) = self.file.take() else { return false };
+    if self.pinned && f.sync_all().is_err() { return false; }
+    if !f.metadata().is_ok_and(|m| m.is_file() && m.len() == self.written) { return false; }
     drop(f);
     if self.written == 0 || self.expect.is_some_and(|n| n != self.written) {
       return false;
@@ -418,13 +425,16 @@ impl Writer {
       return false;
     }
     let auto = !self.pinned && !self.temp;
-    let _commit = auto.then(|| COMMIT.lock().unwrap());
+    let _commit = COMMIT.lock().unwrap();
+    // Другой писатель успел первым. Сохраняем его пару аудио и типа файла.
+    if self.audio.exists() || (!self.pinned && is_pinned(&self.track_ref)) { return false; }
     let admission = if auto { ADMISSION_LIMIT.load(Ordering::Relaxed) } else { 0 };
     if !self.commit_admitted(admission) {
       return false;
     }
     let _ = fs::write(&self.mime_path, &self.mime);
     self.done = true;
+    drop(_commit);
     if self.recent {
       crate::recent_cache::after_write(&self.track_ref);
     }
@@ -492,6 +502,7 @@ fn entries(dir: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
       let p = e.path();
       if p.extension().is_some_and(|x| x == "audio") {
         if let Ok(m) = e.metadata() {
+          if !m.is_file() || m.len() == 0 { continue; }
           out.push((p, m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
         }
       }
@@ -619,6 +630,55 @@ mod tests {
     assert!(hls_parts(aes, &base).is_none());
     let plain = "#EXTM3U\n#EXT-X-KEY:METHOD=NONE\n#EXTINF:5,\nseg1.mp3\n";
     assert_eq!(hls_parts(plain, &base).unwrap().2, "audio/mpeg");
+  }
+
+  #[test]
+  fn incomplete_parts_and_rename_errors_never_replace_audio() {
+    let dir = std::env::temp_dir().join(format!("sonar-pinned-{}-{}", std::process::id(),
+      SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos()));
+    fs::create_dir(&dir).unwrap();
+    let make = |r| {
+      let mut w = Writer::open(&dir, true, r, "audio/mpeg", Some(4)).unwrap();
+      w.temp = true; // не отправлять события глобальному индексу
+      w.write(b"data");
+      w
+    };
+    let cancelled = make("sc:abort");
+    let part = cancelled.part.clone();
+    drop(cancelled);
+    assert!(!part.exists() && found(&dir, "sc:abort").is_none());
+
+    let mut failed = make("sc:disk");
+    let part = failed.part.clone();
+    // Отклонённая запись при уже созданной части, без заполнения реального диска.
+    failed.file = Some(File::open(&part).unwrap());
+    failed.expect = None;
+    failed.write(b"more");
+    assert!(!failed.finish() && !part.exists());
+
+    let blocked = make("sc:blocked");
+    let part = blocked.part.clone();
+    fs::create_dir(&blocked.audio).unwrap();
+    assert!(!blocked.finish() && !part.exists());
+    assert!(found(&dir, "sc:blocked").is_none());
+
+    let truncated = make("sc:short");
+    truncated.file.as_ref().unwrap().set_len(2).unwrap();
+    assert!(!truncated.finish() && found(&dir,"sc:short").is_none());
+
+    let interrupted = make("sc:lost");
+    let orphan = interrupted.part.clone();
+    drop(interrupted);
+    fs::write(&orphan, b"partial").unwrap();
+    prepare(&dir);
+    assert!(!orphan.exists() && found(&dir, "sc:lost").is_none());
+    let racing = make("sc:old");
+    let old = racing.audio.clone();
+    fs::write(&old,b"previous").unwrap();
+    assert!(!racing.finish());
+    assert_eq!(fs::read(&old).unwrap(),b"previous");
+    assert_eq!(entries(&dir).len(), 1);
+    fs::remove_dir_all(&dir).unwrap();
   }
 
   #[test]
