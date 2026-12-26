@@ -22,6 +22,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          # Для сравнения планировщиков нужен закреплённый коммит Windows 1.1.1+430.
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -41,6 +43,8 @@ jobs:
           node --test ../shared/studio/library.test.mjs
           node tests/studio/build.mjs ../evidence/compare.html
           python tests/studio/check.py ../evidence/compare.html
+          node tests/studio/listen.mjs ../evidence/listen.html
+          python -u tests/studio/listen.py ../evidence/listen.html
       - name: Девять кадров и переключение композиции
         working-directory: windows
         run: |
