@@ -3,6 +3,7 @@ import { BLEND_DEFAULTS, expectedB, plannedWallMs } from './controller.svelte'
 import { curvesFor } from './curves'
 import { plan } from './planner'
 import type { BlendAnalysis } from './analysis'
+import common from './set-builder-time.fixture.json'
 import { SET_LENGTHS, timeSet, type TimedTrack } from './set-builder-time'
 
 function row(id: number, durationMs = 180_000, rate = 1, bpm = 0): TimedTrack {
@@ -75,22 +76,16 @@ describe('G01 · время звучания сета', () => {
 })
 
 it('G01 · в карте D01 различаем пропущенные края, слышимое наложение и смену скорости', async () => {
-  const tracks = Array.from({ length: 48 }, (_, i) => row(i, 180_000, 1, 120))
+  const tracks = Array.from({ length: common.tracks }, (_, i) => row(i, common.trackMs, common.rate, common.bpm))
   for (const t of tracks) t.analysis!.phrases = [
     {bar:0,kind:'intro'}, {bar:16,kind:'body'}, {bar:32,kind:'build'},
     {bar:48,kind:'drop'}, {bar:64,kind:'body'}, {bar:80,kind:'outro'},
   ]
-  const preview = await timeSet(tracks, 'wave', 20, options)
-  expect(preview.rows).toHaveLength(7)
-  expect(preview.durationMs).toBe(19 * 60_000)
-  expect(preview.dryMs).toBe(21 * 60_000)
-  expect(preview.nextMs).toBe(21 * 60_000 + 40_000)
-  expect(preview.overlapMs).toBe(96_000)
-  expect(preview.skippedMs).toBe(24_000)
-  expect(preview.tempoMs).toBe(0)
-  const longer = await timeSet(tracks, 'wave', 45, options)
-  expect(longer.durationMs).toBe(43 * 60_000)
-  expect(longer.nextMs).toBe(45 * 60_000 + 40_000)
+  for (const {minutes,count,...expected} of common.cases) {
+    const preview = await timeSet(tracks, 'wave', minutes as 20 | 45 | 90, options)
+    expect(preview.rows).toHaveLength(count)
+    expect(preview).toMatchObject({...expected, tempoMs:0})
+  }
 })
 
 it('G01 · короткий отрывок вместо полной карты не сокращает сет до длины превью', async () => {
