@@ -30,7 +30,17 @@
   const index = $derived(synced
     ? (browsing && preview ? Math.min(preview.index, lines.length - 1) : active)
     : (preview ? Math.min(preview.index, first) : 0))
-  let userScrollAt = 0
+  let reading = $state(false)
+  function read() {
+    if (reading || !synced || !list) return
+    reading = true
+    // Оборвать уже начатую плавную прокрутку при первом ручном движении.
+    list.scrollTo({ top: list.scrollTop, behavior: 'instant' })
+  }
+  function returnToLine() {
+    reading = false
+    list?.focus({ preventScroll: true })
+  }
 
   // музыка Sonar: её кадры, пока видео не ведёт (загрузка, видео уступило, окно не дало запустить)
   let sonarMs = player.positionMs
@@ -54,13 +64,15 @@
     return () => cancelAnimationFrame(raf)
   })
 
-  // весь текст: текущая строка — в первой трети колонки, если пользователь сам не листал последние 3 с
+  // Весь текст. Подсветка работает и во время чтения, положение возвращаем явно.
   $effect(() => {
     const i = active
-    if (mode !== 'full' || !list || i < 0 || performance.now() - userScrollAt < 3000) return
+    if (mode !== 'full' || !list || !synced || reading || lyricPick.on) return
     void tick().then(() => {
+      if (i !== active || reading || lyricPick.on) return
       const el = list?.querySelector<HTMLElement>(`[data-i="${i}"]`)
-      if (el && list) list.scrollTo({ top: Math.max(0, el.offsetTop - list.clientHeight * 0.32), behavior: 'smooth' })
+      list?.scrollTo({ top: el ? Math.max(0, el.offsetTop - list.clientHeight * 0.32) : 0,
+        behavior: reducedMotion() ? 'instant' : 'smooth' })
     })
   })
 
@@ -138,7 +150,7 @@
 
   /** Выбирают строки для карточки (меню текста): клик отмечает строку, а не перематывает. */
   function rowClick(i: number, time: number) {
-    if (!lyricPick.on) return seek(time)
+    if (!lyricPick.on) { reading = false; return seek(time) }
     if (lines[i]?.text) lyricPick.toggle(i)
   }
 </script>
@@ -178,8 +190,8 @@
 {:else}
   <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
   <div class="full" class:picking={lyricPick.on} bind:this={list} tabindex="0"
-    onwheel={() => (userScrollAt = performance.now())}
-    onkeydown={e => { if (['ArrowDown', 'ArrowUp', 'PageUp', 'PageDown', 'Home', 'End'].includes(e.key)) userScrollAt = performance.now() }}
+    onwheel={read} ontouchmove={read}
+    onkeydown={e => { if (['ArrowDown', 'ArrowUp', 'PageUp', 'PageDown', 'Home', 'End', 'Tab'].includes(e.key)) read() }}
     role="region" aria-label={t('Текст песни')}>
     {#each lines as l, i (i)}
       {#if synced || (lyricPick.on && l.text)}
@@ -191,9 +203,13 @@
       {/if}
     {/each}
   </div>
+  {#if synced && reading && !lyricPick.on}
+    <button class="follow return press" type="button" data-local-menu="clip-follow" onclick={returnToLine}>{t('К текущей строке')}</button>
+  {/if}
 {/if}
 
 <style>
+  .return { position: absolute; inset: 0 0 auto auto; }
   .line-group { display: grid; grid-template-columns: minmax(0, 1fr); align-items: center; width: 100%; height: 100%; }
   .line-group.browsing { grid-template-columns: minmax(0, 1fr) auto; gap: var(--sp-2); }
   .follow { padding: 5px 10px; border-radius: var(--radius-m); background: var(--plate); font-weight: 650; }
