@@ -428,6 +428,8 @@ pub fn run() {
       commands::set_setting,
       commands::offline_state,
       commands::offline_refs,
+      store::set_files::offline_set_files,
+      store::set_files::offline_set_candidates,
       commands::offline_tracks,
       commands::offline_blocked,
       commands::offline_mix_signals,

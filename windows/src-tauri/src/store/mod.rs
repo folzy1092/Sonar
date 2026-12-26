@@ -21,6 +21,7 @@ mod local_files;
 pub mod offline;
 mod recap;
 mod search;
+pub(crate) mod set_files;
 mod smart;
 mod smart_rules;
 mod snapshot;

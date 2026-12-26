@@ -1,0 +1,250 @@
+//! Проверка черновика сета. Наружу уходят только номера физических файлов в рамках
+//! одного ответа. Пути и сохранённые метаданные со сменой профиля не переиспользуем.
+use super::{BlendRow, Store, offline::{KIND_CACHE, KIND_PINNED}};
+use crate::{commands::{Db, search_write}, local, providers::Track, services::Core, track_cache};
+use anyhow::{Result, ensure};
+use rusqlite::{OptionalExtension, params};
+use serde::Serialize;
+use std::{collections::HashMap, fs::File, io::{Read, Seek, SeekFrom}, path::{Path, PathBuf}, sync::Arc};
+use tauri::Manager;
+
+const MAX: usize = 100;
+const PAGE: usize = 8;
+const RETRY: &str = "Проверь файлы ещё раз.";
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Ready { file: usize, bytes: u64 }
+
+#[derive(Serialize)]
+pub struct Candidate { track: Track, analysis: Option<BlendRow> }
+
+struct Cached {
+  track: String,
+  index: Option<(String, String, u64)>,
+}
+
+enum Source {
+  Local(String, PathBuf, u64),
+  Service(Vec<Cached>),
+  Missing,
+}
+
+struct Inventory(Vec<Source>);
+
+impl Store {
+  fn set_sources(&self, refs: &[String]) -> Result<Inventory> {
+    ensure!(refs.len() <= MAX + PAGE, RETRY);
+    let mut metadata = self.db.prepare_cached("SELECT file, kind, bytes FROM offline_tracks WHERE ref=?1")?;
+    let mut result = Vec::with_capacity(refs.len());
+    for r in refs {
+      if local::is_local_ref(r) {
+        let row = self.local_file(r)?.filter(|row| row.size > 0);
+        result.push(match row {
+          Some(file) => Source::Local(r.clone(), file.path.into(), file.size as u64),
+          None => Source::Missing,
+        });
+        continue;
+      }
+      let mut versions = vec![r.clone()];
+      versions.extend(self.track_aliases(r)?.into_iter().filter_map(|a| a.alias_ref).filter(|a| !local::is_local_ref(a)));
+      let mut cached = Vec::new();
+      for track in versions {
+        let index = metadata.query_row([&track], |row| Ok((row.get(0)?, row.get(1)?, row.get::<_,i64>(2)?.max(0) as u64))).optional()?;
+        cached.push(Cached { track, index });
+      }
+      result.push(Source::Service(cached));
+    }
+    Ok(Inventory(result))
+  }
+
+  // Запрашиваем карты только для одной страницы. На клиенте карту ещё проверит decodeAnalysis.
+  fn set_candidates(&self, duration: u64, excluded: &[String], offset: usize) -> Result<Vec<Candidate>> {
+    ensure!(excluded.len() <= MAX && duration <= i64::MAX as u64 && offset <= i64::MAX as usize, RETRY);
+    let mut query = self.db.prepare_cached(
+      "WITH pool AS (
+         SELECT o.ref, coalesce(json_extract(o.meta_json, '$.duration_ms'), t.duration_ms) AS ms,
+           o.meta_json AS snapshot
+         FROM offline_tracks o LEFT JOIN tracks t ON o.ref=t.ref
+         WHERE o.bytes>0 AND coalesce(json_extract(o.meta_json, '$.available'), 1)=1
+         UNION ALL SELECT ref, duration_ms, NULL FROM local_files WHERE size>0
+       )
+       SELECT p.ref, p.snapshot FROM pool p LEFT JOIN blend_analysis a ON a.ref=p.ref
+       WHERE p.ms>0 AND p.ref NOT IN (SELECT value FROM json_each(?1))
+       ORDER BY a.ref IS NULL, abs(p.ms-?2), p.ref LIMIT ?3 OFFSET ?4")?;
+    let picked = query.query_map(params![serde_json::to_string(excluded)?, duration as i64, PAGE as i64, offset as i64], |row| {
+      Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+    })?.collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut analyses = self.blend_get(&picked.iter().map(|(r, _)| r.clone()).collect::<Vec<_>>())?;
+    let mut rows = Vec::new();
+    for (r, json) in picked {
+      let track = if local::is_local_ref(&r) {
+        self.local_file(&r)?.map(|f| f.to_track(true))
+      } else {
+        match json.and_then(|j| serde_json::from_str::<Track>(&j).ok()).filter(|t| t.ref_ == r) {
+          Some(t) => Some(t),
+          None => self.tracks(std::slice::from_ref(&r))?.pop(),
+        }
+      };
+      if let Some(track) = track {
+        rows.push(Candidate { track, analysis: analyses.remove(&r) });
+      }
+    }
+    Ok(rows)
+  }
+}
+
+fn readable(path: &Path, size: u64) -> Option<PathBuf> {
+  let meta = path.metadata().ok()?;
+  if !meta.is_file() || size != meta.len() || size == 0 { return None }
+  let mut file = File::open(path).ok()?;
+  let mut byte = [0];
+  file.read_exact(&mut byte).ok()?;
+  file.seek(SeekFrom::Start(size - 1)).ok()?;
+  file.read_exact(&mut byte).ok()?;
+  if file.metadata().ok()?.len() != size { return None }
+  path.canonicalize().ok()
+}
+
+impl Inventory {
+  fn check(&self, local: &local::Index, peek: impl Fn(&str) -> Option<(PathBuf, &'static str)>) -> Vec<Option<Ready>> {
+    let mut files = HashMap::new();
+    self.0.iter().map(|source| {
+      let (path, bytes) = match source {
+        Source::Missing => return None,
+        Source::Local(r, path, bytes) => {
+          if local.get(r).as_ref() != Some(path) { return None }
+          (path.clone(), *bytes)
+        }
+        Source::Service(versions) => {
+          // Плеер остановится на первом найденном файле, даже если запись о нём уже устарела.
+          let (row, (path, kind)) = versions.iter().find_map(|row| peek(&row.track).map(|hit| (row, hit)))?;
+          let (file, recorded, bytes) = row.index.as_ref()?;
+          if !matches!(kind, KIND_CACHE | KIND_PINNED) || kind != recorded ||
+              path.file_name()?.to_str()? != file || *file != format!("{}.audio", track_cache::key(&row.track)) {
+            return None;
+          }
+          (path, *bytes)
+        }
+      };
+      let key = readable(&path, bytes)?;
+      let n = files.len();
+      Some(Ready { file: *files.entry(key).or_insert(n), bytes })
+    }).collect()
+  }
+}
+
+fn scoped<T>(app: &tauri::AppHandle, stamp: &str, get: impl FnOnce(&Store) -> Result<T>) -> Result<T, String> {
+  let db = app.state::<Db>();
+  search_write(&crate::settings_profile::PROFILE_REVIEWS, &db, stamp, |store, _| get(store).map_err(|_| RETRY.to_owned()))
+    .map_err(|_| RETRY.to_owned())
+}
+
+#[tauri::command]
+pub async fn offline_set_files(
+  app: tauri::AppHandle, refs: Vec<String>, scope_token: String,
+) -> Result<Vec<Option<Ready>>, String> {
+  tauri::async_runtime::spawn_blocking(move || {
+    let inventory = scoped(&app, &scope_token, |store| store.set_sources(&refs))?;
+    let core = app.state::<Arc<Core>>();
+    let result = inventory.check(&core.local, track_cache::peek_file);
+    scoped(&app, &scope_token, |_| Ok(result))
+  }).await.map_err(|_| RETRY.to_owned())?
+}
+
+#[tauri::command]
+pub async fn offline_set_candidates(
+  app: tauri::AppHandle, duration_ms: u64, excluded: Vec<String>, offset: usize, scope_token: String,
+) -> Result<Vec<Candidate>, String> {
+  tauri::async_runtime::spawn_blocking(move || {
+    scoped(&app, &scope_token, |store| store.set_candidates(duration_ms, &excluded, offset))
+  }).await.map_err(|_| RETRY.to_owned())?
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::local::fixtures::{temp_dir, write_wav};
+  use crate::services::fallback::AliasWrite;
+  use crate::store::{LocalFile, TrackAlias, now_ms, stub_track};
+
+  fn indexed(path: &Path) -> LocalFile {
+    LocalFile {
+      ref_: local::local_ref(path), path: path.to_string_lossy().into_owned(),
+      mtime: 0, size: std::fs::metadata(path).unwrap().len() as i64, duration_ms: 500,
+      title: "Тест".into(), artist: "Локально".into(), album: None, cover_path: None,
+    }
+  }
+
+  #[test]
+  fn set_checks_bytes_and_index_again_after_disk_or_library_changes() {
+    let mut store = Store::memory().unwrap();
+    let folder = temp_dir("set-file");
+    let path = folder.join("track.wav");
+    let index = local::Index::default();
+    write_wav(&path, 500);
+    let row = indexed(&path);
+    let key = row.ref_.clone();
+    store.apply_local_scan(std::slice::from_ref(&row), &[]).unwrap();
+    let inventory = store.set_sources(&[key.clone(), key.clone(), "local:missing".into()]).unwrap();
+    let check = || inventory.check(&index, |_| None);
+    assert_eq!(check().len(), 3);
+    assert!(check().iter().all(Option::is_none));
+    index.replace(&[row.clone()]);
+    let ready = check();
+    let expected = Some(Ready { file: 0, bytes: row.size as u64 });
+    assert_eq!(ready, vec![expected.clone(), expected, None]);
+    for bytes in [1, 0] {
+      std::fs::File::options().write(true).open(&path).unwrap().set_len(bytes).unwrap();
+      assert!(store.offline_refs().unwrap().contains(&key));
+      assert!(check().iter().all(Option::is_none));
+    }
+    std::fs::remove_file(&path).unwrap();
+    assert!(check().iter().all(Option::is_none));
+    std::fs::remove_dir_all(folder).unwrap();
+  }
+
+  #[test]
+  fn cache_requires_exact_file_kind_and_size_and_aliases_share_one_file() {
+    let mut store = Store::memory().unwrap();
+    let folder = temp_dir("set-cache");
+    let path = folder.join("sc_1.audio");
+    std::fs::write(&path, b"sample").unwrap();
+    store.offline_put("sc:1", "sc_1.audio", "audio/mpeg", 6, KIND_PINNED).unwrap();
+    store.apply_track_alias_writes(&[AliasWrite::Put(TrackAlias {
+      source_ref: "ym:1".into(), service: "sc".into(), alias_ref: Some("sc:1".into()), found_at: now_ms(),
+    })]).unwrap();
+    let index = local::Index::default();
+    let inventory = store.set_sources(&["ym:1".into(), "sc:1".into()]).unwrap();
+    let hit = |kind: &'static str| inventory.check(&index, |r| (r == "sc:1").then(|| (path.clone(), kind)));
+    assert_eq!(hit(KIND_PINNED), vec![Some(Ready { file: 0, bytes: 6 }); 2]);
+    assert_eq!(hit(KIND_CACHE), vec![None, None]);
+    assert_eq!(inventory.check(&index, |_| Some((path.clone(), KIND_PINNED)))[0], None);
+    std::fs::write(&path, b"cut").unwrap();
+    assert_eq!(hit(KIND_PINNED), vec![None,None]);
+    std::fs::remove_dir_all(folder).unwrap();
+  }
+
+  #[test]
+  fn candidates_are_paged_and_prioritize_maps_then_duration_without_returning_the_pool() {
+    let mut store = Store::memory().unwrap();
+    for i in 0..25 {
+      let r = format!("sc:{i}");
+      let mut track = stub_track(&r);
+      track.duration_ms = 1000 + i * 10;
+      store.upsert_tracks(&[track]).unwrap();
+      store.offline_put(&r, &format!("sc_{i}.audio"), "audio/mpeg", 6, KIND_CACHE).unwrap();
+    }
+    store.blend_put("sc:24", 2, "{}").unwrap();
+    let omitted = ["sc:1".to_owned(), "sc:3".to_owned()];
+    let mut result = Vec::new();
+    for offset in [0, PAGE, PAGE * 2] {
+      let page = store.set_candidates(1000, &omitted, offset).unwrap();
+      assert!(page.len() <= PAGE);
+      for item in page { result.push(item.track.ref_) }
+    }
+    assert_eq!(&result[..3], &["sc:24", "sc:0", "sc:2"]);
+    result.sort(); result.dedup();
+    assert_eq!(result.len(), 23);
+    assert!(omitted.iter().all(|r| !result.contains(r)));
+  }
+}

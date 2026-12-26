@@ -192,6 +192,17 @@ fn found(dir: &Path, track_ref: &str) -> Option<(PathBuf, String, u64)> {
   Some((audio, mime.trim().to_owned(), len))
 }
 
+/// Тот же порядок, что в lookup, без обновления LRU. Короткая память не считается
+/// скачанным файлом и может перекрыть доступ к резервной копии.
+pub(crate) fn peek_file(track_ref: &str) -> Option<(PathBuf, &'static str)> {
+  use crate::store::{OFFLINE_KIND_CACHE, OFFLINE_KIND_PINNED};
+  [(PINNED.get(), OFFLINE_KIND_PINNED), (DIR.get(), OFFLINE_KIND_CACHE), (RECENT.get(), "recent")]
+    .into_iter().find_map(|(dir, kind)| {
+      let (path, _) = paths(dir?, track_ref);
+      (fs::metadata(&path).ok()?.len() > 0).then_some((path, kind))
+    })
+}
+
 /// Трек на диске (скачанное → автокэш → короткая память): путь, тип и размер. Чтение из автокэша освежает
 /// «время последнего использования».
 pub fn lookup(track_ref: &str) -> Option<(PathBuf, String, u64)> {

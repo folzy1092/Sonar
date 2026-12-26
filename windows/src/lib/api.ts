@@ -63,6 +63,9 @@ export interface ShareTwins {
   sc_full: boolean
 }
 
+export type SetFile = { file: number; bytes: number }
+export type SetCandidate = { track: Track; analysis: { version: number; data: string } | null }
+
 export interface Track {
   ref: string
   title: string
@@ -796,6 +799,10 @@ export const api = {
   /** Офлайн-режим (`docs/OFFLINE.md`): включён ли, что играет без сети, треки из кэша для офлайн-списков. */
   offlineState: () => call<boolean>('offline_state'),
   offlineRefs: () => call<string[]>('offline_refs'),
+  offlineSetFiles: (refs: string[], scopeToken: string) =>
+    call<(SetFile | null)[]>('offline_set_files', { refs, scopeToken }),
+  offlineSetCandidates: (durationMs: number, excluded: string[], offset: number, scopeToken: string) =>
+    call<SetCandidate[]>('offline_set_candidates', { durationMs, excluded, offset, scopeToken }),
   offlineTracks: () => call<Track[]>('offline_tracks'),
   /** Сколько запросов в сеть отрезано с включения офлайн-режима (`offline.rs` `blocked`). */
   offlineBlocked: () => call<number>('offline_blocked'),
