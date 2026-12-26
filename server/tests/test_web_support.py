@@ -957,3 +957,49 @@ def test_verdict_is_recorded_once_even_when_telegram_fails(con, settings, accept
     rows = con.execute("SELECT author, text FROM support_messages").fetchall()
     assert [tuple(row) for row in rows] == [("admin", f"Твоя идея #w1 {'принята' if accepted else 'отклонена'}.")]
     assert con.execute("SELECT status FROM tickets WHERE id = 'w1'").fetchone()[0] == "open"
+
+
+def test_migration_interrupted_after_drop_can_restart_or_restore(tmp_path):
+    from contextlib import closing
+
+    base = tmp_path / "original.db"
+    old_base(base)
+
+    def copy(source, target):
+        with closing(sqlite3.connect(source)) as src, closing(sqlite3.connect(target)) as dst:
+            src.backup(dst)
+
+    working, reserve = tmp_path / "working.db", tmp_path / "reserve.db"
+    copy(base, working)
+    copy(working, reserve)
+    reached = []
+    with closing(sqlite3.connect(working, isolation_level=None)) as con:
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA foreign_keys = ON")
+
+        def interrupt(action, first, second, *_):
+            if action == sqlite3.SQLITE_ALTER_TABLE and second == "new_tickets":
+                reached.append(second)
+                return sqlite3.SQLITE_DENY
+            return sqlite3.SQLITE_OK
+
+        con.set_authorizer(interrupt)
+        with pytest.raises(sqlite3.DatabaseError):
+            db._migrate(con)
+        con.set_authorizer(None)
+        assert reached == ["new_tickets"]
+        assert not con.in_transaction
+        assert con.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        assert con.execute("SELECT COUNT(*) FROM tickets").fetchone()[0] == 2
+        assert not con.execute("SELECT 1 FROM sqlite_master WHERE name='new_tickets'").fetchone()
+    restored = tmp_path / "restored.db"
+    copy(reserve, restored)
+    for path in (working, working, restored):
+        with closing(db.connect(path)) as con:
+            assert con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+            assert not con.execute("PRAGMA foreign_key_check").fetchall()
+            assert con.execute("SELECT COUNT(*) FROM tickets JOIN support_messages ON tickets.id=ticket_id").fetchone()[0] == 2
+            indexes = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+            assert {i[0] for i in db.SUPPORT_INDEXES} <= indexes
+    with closing(sqlite3.connect(base)) as con:
+        assert dict((r[1], r[3]) for r in con.execute("PRAGMA table_info(tickets)"))["tg_id"] == 1
