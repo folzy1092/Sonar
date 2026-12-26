@@ -736,7 +736,7 @@ class PlaybackService : MediaLibraryService() {
         room.end()
         val previous = if (leaving) room.takePersonal(accountKey(), PlaybackCommands.accountGeneration) else null
         clearActiveQueue(if (leaving) null else expectedContext)
-        if (previous != null) restoreQueue(previous, personalTempo)
+        if (previous != null) restoreQueue(previous, personalTempo) else if (leaving) SonarApp.blendParty.end()
         if (leaving) personalTempo = null
         applySound()
     }
@@ -844,11 +844,35 @@ class PlaybackService : MediaLibraryService() {
 
     /** «Следующим» / «В очередь». В пустую очередь трек становится текущим и играет. */
     internal fun enqueue(track: Track, next: Boolean) {
+        if (SonarApp.blendParty.isActive) return addManualToParty(listOf(track), next)
         appendQueueEdit { it.enqueue(track, next) }
     }
 
     internal fun appendTracks(tracks: List<Track>) {
+        if (SonarApp.blendParty.isActive) return addManualToParty(tracks, next = false)
         if (tracks.isNotEmpty()) appendQueueEdit { it.append(tracks) }
+    }
+
+    private fun addManualToParty(tracks: List<Track>, next: Boolean) {
+        val party = SonarApp.blendParty
+        val allowed = tracks.filter(party::allowed)
+        if (allowed.isEmpty() || inRoom) return
+        val queued = party.queued
+        appendQueueEdit { it.partyManual(allowed, next, queued) }
+        if (queued != null && allowed.any { it.ref == queued }) party.picked(queued)
+    }
+
+    internal fun partyNext(track: Track, replacing: String?): Boolean {
+        val party = SonarApp.blendParty
+        val shown = state.value
+        if (inRoom || playbackOwner != PlaybackCommands.accountGeneration || !party.isActive ||
+            shown.queueLayoutEpoch != queueLayoutEpoch.current || shown.pos != pos ||
+            !party.allowed(track) || context != party.title.value) return false
+        var committed = false
+        editQueue { before ->
+            before.partyNext(track, replacing).also { committed = it !== before }
+        }
+        return committed
     }
 
     private fun appendQueueEdit(edit: (QueueModel<Track>) -> QueueModel<Track>) {
@@ -910,13 +934,25 @@ class PlaybackService : MediaLibraryService() {
     internal fun endRecap() = recap.end()
 
     internal fun removeUpcoming(offset: Int) {
+        if (inRoom || offset !in 0 until order.size - pos - 1) return
+        val ref = tracks[order[pos + 1 + offset]].ref
         touched()
         editQueue { it.removeUpcoming(offset) }
+        SonarApp.blendParty.removed(ref)
     }
 
     internal fun moveUpcoming(offset: Int, toEnd: Boolean) {
+        if (inRoom || offset !in 0 until order.size - pos - 1) return
+        val index = order[pos + 1 + offset]
         touched()
-        editQueue { it.moveUpcoming(offset, toEnd) }
+        val party = SonarApp.blendParty
+        editQueue {
+            val moved = it.moveUpcoming(offset, toEnd)
+            if (!party.isActive) moved else {
+                party.picked(tracks[index].ref)
+                moved.copy(origins = moved.origins.copy(manual = moved.origins.manual + index))
+            }
+        }
     }
 
     /**
@@ -1563,6 +1599,7 @@ class PlaybackService : MediaLibraryService() {
     /** Выход из аккаунта: очередь прежнего пользователя — прочь (звук, очередь, подгрузка), экран пустой. */
     private fun clearQueueForSignOut() {
         room.forget()
+        SonarApp.blendParty.end()
         personalTempo = null
         clearActiveQueue(null)
     }

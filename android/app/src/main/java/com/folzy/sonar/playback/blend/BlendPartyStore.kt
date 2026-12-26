@@ -10,6 +10,7 @@ import com.folzy.sonar.core.blend.PartyOrder
 import com.folzy.sonar.core.blend.PlanOpts
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.rooms.RoomContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,6 +30,8 @@ interface BlendPartyEngine : BlendSetPlayer {
 
     /** Ближайший в очереди «Далее» (ref) или null. */
     val nextRef: String?
+    val ownerGeneration: Long
+    val manualAhead: Boolean
     val positionSec: Double
     val durationSec: Double
 
@@ -41,10 +44,8 @@ interface BlendPartyEngine : BlendSetPlayer {
 
     fun settings(): BlendSettings
 
-    /** В конец «Далее» (`enqueue(track, next: false)`). */
-    fun enqueue(track: Track)
-
-    fun removeUpcoming(index: Int)
+    /** Добавить или заменить автоматическое место без промежуточного пустого состояния. */
+    fun partyNext(track: Track, replacing: String?): Boolean
 }
 
 class BlendPartyStore(
@@ -63,7 +64,9 @@ class BlendPartyStore(
     private var played: Set<String> = emptySet()
 
     /** Следующий, которого поставил сам сет (чужой — пользователь выбрал сам, не трогаем). */
-    private var queued: String? = null
+    internal var queued: String? = null
+        private set
+    private var owner: Long = 0
     private var elapsedMs = 0.0
     private var last: Pair<String, Double>? = null
     private val scores = HashMap<String, Double>()
@@ -72,24 +75,43 @@ class BlendPartyStore(
     /** Название сета — контекст плеера, пока он идёт. */
     val title: StateFlow<String?> = titleFlow.asStateFlow()
 
-    val isActive: Boolean get() = titleFlow.value != null && engine.contextTitle == titleFlow.value
+    val isActive: Boolean get() = titleFlow.value != null && engine.contextTitle == titleFlow.value && owner == engine.ownerGeneration
+
+    internal fun allowed(track: Track): Boolean = track.available && (!isOffline() || availableOffline(track.ref))
 
     /** Трек пула — для анализа (его нет в очереди плеера). */
     fun track(ref: String): Track? = tracks[ref]
 
     /** [list] — текущая очередь, [name] — её название. */
     fun start(list: List<Track>, name: String) {
-        val usable = list.filter { it.available && (!isOffline() || availableOffline(it.ref)) }
+        val usable = list.filter(::allowed)
         if (usable.isEmpty()) return
         val order = PartyOrder(usable.map { it.ref }, random)
         val first = usable.firstOrNull { it.ref == order.first } ?: return
         end()
         val title = t("Сет: {name}", mapOf("name" to name))
         this.order = order
+        owner = engine.ownerGeneration
         titleFlow.value = title
         tracks = usable.associateBy { it.ref }
         engine.play(listOf(first), 0, title)
         hub.party(order.pool)
+    }
+
+    /** Ручной выбор того же трека передаёт место пользователю, не запрещая само воспроизведение. */
+    internal fun picked(ref: String) {
+        if (isActive && queued == ref) queued = null
+    }
+
+    /** Только после успешного удаления строки человеком. Отменённый свайп и внутренняя замена сюда не попадают. */
+    internal fun removed(ref: String) {
+        if (!isActive || ref !in tracks) return
+        val order = this.order ?: return
+        picked(ref)
+        order.exclude(ref)
+        hub.endParty(setOf(ref))
+        val added = order.refill { hub.state(it) == BlendAnalysisState.FAILED }
+        if (added.isNotEmpty()) hub.party(added)
     }
 
     fun end() {
@@ -108,12 +130,20 @@ class BlendPartyStore(
     /** Тик плеера: отметить играющий и, если надо, поставить следующим лучший из пула. */
     fun step() {
         if (titleFlow.value == null) return
+        if (owner != engine.ownerGeneration) return end()
+        // ServiceRoom восстановит личную очередь и её источники только тому же владельцу.
+        if (RoomContext.isRoom(engine.contextTitle)) return
         val order = this.order
         if (!isActive || order == null) return end()
         val current = engine.current ?: return
         commit(current.ref, engine.positionSec * MS_PER_SEC)
         val head = engine.nextRef
-        if (head != null && head != queued) return
+        if (engine.manualAhead || head != null && head != queued) return
+        if (isOffline() && order.pool.any { !availableOffline(it) }) {
+            order.retain(availableOffline)
+            val added = order.refill { hub.state(it) == BlendAnalysisState.FAILED }
+            if (added.isNotEmpty()) hub.party(added)
+        }
         val best = order.suggest(
             elapsedMs = elapsedMs + engine.durationSec * MS_PER_SEC,
             look = ::look,
@@ -121,17 +151,15 @@ class BlendPartyStore(
         )
         if (best == null || best == head) return
         val track = tracks[best] ?: return
-        if (head == null) return enqueue(track)
+        if (head == null) return enqueue(track, null)
         // сменить уже поставленный — только если у него нет анализа, а у лучшего есть, и переход ещё не начат
         val remainingMs = (engine.durationSec - engine.positionSec) * MS_PER_SEC
         if (hub.peek(head) != null || hub.peek(best) == null || !engine.blendIdle || remainingMs <= SWAP_GUARD_MS) return
-        engine.removeUpcoming(0)
-        enqueue(track)
+        enqueue(track, head)
     }
 
-    private fun enqueue(track: Track) {
-        queued = track.ref
-        engine.enqueue(track)
+    private fun enqueue(track: Track, replacing: String?) {
+        if (engine.partyNext(track, replacing)) queued = track.ref
     }
 
     private fun commit(ref: String, posMs: Double) {

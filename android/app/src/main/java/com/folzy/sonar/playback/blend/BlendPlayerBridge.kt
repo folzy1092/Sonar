@@ -24,7 +24,12 @@ internal class BlendPlayerBridge(
 
     override val contextTitle: String? get() = state.context
     override val current: Track? get() = state.current
-    override val nextRef: String? get() = state.upcoming.firstOrNull()?.ref
+    override val nextRef: String? get() = state.let { it.queue.getOrNull(it.pos + 1)?.ref }
+    override val ownerGeneration: Long get() = PlaybackCommands.accountGeneration
+    // Автоматический выбор занимает ровно одно место. Любой хвост держим в порядке пользователя.
+    override val manualAhead: Boolean get() = state.let { now ->
+        now.pos + 1 in now.queueOrigins.manual || now.pos + 2 < now.queue.size
+    }
     override val positionSec: Double get() = state.positionMs / MS_PER_SEC
     override val durationSec: Double get() = state.durationMs / MS_PER_SEC
     override val blendIdle: Boolean get() = PlaybackService.blendState.value.phase == BlendPhase.IDLE
@@ -37,9 +42,7 @@ internal class BlendPlayerBridge(
 
     override fun settings(): BlendSettings = settings(prefs, ratings())
 
-    override fun enqueue(track: Track) = PlaybackCommands.addToQueue(track)
-
-    override fun removeUpcoming(index: Int) = PlaybackCommands.removeUpcoming(index)
+    override fun partyNext(track: Track, replacing: String?) = PlaybackCommands.partyNext(track, replacing)
 
     override fun play(list: List<Track>, at: Int, context: String) = PlayerController.playFromSheet(list, at, context)
 

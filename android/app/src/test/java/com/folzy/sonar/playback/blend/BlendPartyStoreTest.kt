@@ -15,6 +15,9 @@ import kotlin.test.assertTrue
 
 private class FakeEngine : BlendPartyEngine {
     override var contextTitle: String? = null
+    override var ownerGeneration = 1L
+    override var manualAhead = false
+    var accepting = true
     override var current: Track? = null
     override var positionSec = 0.0
     override var durationSec = 200.0
@@ -28,13 +31,14 @@ private class FakeEngine : BlendPartyEngine {
 
     override fun settings() = BlendSettings.defaults
 
-    override fun enqueue(track: Track) {
+    override fun partyNext(track: Track, replacing: String?): Boolean {
+        if (!accepting || manualAhead || nextRef != replacing) return false
+        if (replacing != null) {
+            removed.add(0)
+            queue.removeAt(0)
+        }
         queue.add(track)
-    }
-
-    override fun removeUpcoming(index: Int) {
-        removed.add(index)
-        queue.removeAt(index)
+        return true
     }
 
     override fun play(list: List<Track>, at: Int, context: String) {
@@ -158,6 +162,116 @@ class BlendPartyStoreTest {
         party.step()
 
         assertTrue(engine.removed.isEmpty())
+    }
+
+    @Test
+    fun userRemovalExcludesTheCandidateForThisSetEvenAfterItsAnalysisArrives() {
+        val party = store()
+        val tracks = list(3)
+        party.start(tracks, "Вечер")
+        party.step()
+        val gone = engine.queue.removeAt(0)
+        party.removed(gone.ref)
+        hub.ready[gone.ref] = BlendFixtures.an(gone.ref, -9.0)
+        repeat(3) { party.step() }
+        assertEquals(listOf(tracks[2]), engine.queue)
+        engine.current = engine.queue.removeAt(0)
+        party.step()
+        assertTrue(engine.queue.isEmpty())
+        party.start(tracks, "Вечер")
+        party.step()
+        assertEquals(listOf(gone), engine.queue)
+    }
+
+    @Test
+    fun handPickedOccurrencesKeepTheirOrderBeforeAutomaticSelectionResumes() {
+        val party = store()
+        val tracks = list(5)
+        val external = tracks[0].copy(ref = "ym:92")
+        party.start(tracks, "Вечер")
+        party.step()
+        val b = engine.queue.single()
+        // Повторное «Следующим» у B и затем у X. Одно ручное вхождение B удалили.
+        party.picked(b.ref)
+        engine.manualAhead = true
+        engine.queue.add(0, b)
+        engine.queue.add(0, external)
+        party.removed(engine.queue.removeAt(1).ref)
+        hub.ready[tracks[2].ref] = BlendFixtures.an(tracks[2].ref, -10.0)
+        repeat(3) { party.step() }
+        assertEquals(listOf(external, b), engine.queue)
+        engine.current = engine.queue.removeAt(0)
+        party.step()
+        assertEquals(listOf(b), engine.queue)
+        engine.current = engine.queue.removeAt(0)
+        engine.manualAhead = false
+        party.step()
+        assertEquals(listOf(tracks[2]), engine.queue)
+    }
+
+    @Test
+    fun explicitRemovalAlsoExcludesUnseenPoolTailAndCantBeUndoneByRefill() {
+        val party = store()
+        val tracks = list(18)
+        party.start(tracks, "Вечер")
+        val removed = tracks.last()
+        assertTrue(removed.ref !in hub.partyCalls.flatten())
+        party.removed(removed.ref)
+        val heard = mutableListOf<Track>()
+        repeat(20) {
+            party.step()
+            if (engine.queue.isNotEmpty()) {
+                engine.current = engine.queue.removeAt(0)
+                heard.add(requireNotNull(engine.current))
+            }
+        }
+        assertEquals(tracks.drop(1).dropLast(1), heard)
+        assertTrue(removed.ref !in hub.partyCalls.flatten())
+    }
+
+    @Test
+    fun roomPausesThePersonalSetButOwnerChangeDiscardsIt() {
+        val party = store()
+        val tracks = list(3)
+        party.start(tracks, "Сет")
+        party.step()
+        val personal = engine.contextTitle
+        party.removed(engine.queue.removeAt(0).ref)
+        engine.contextTitle = "room:1"
+        val roomSong = engine.current
+        engine.current = tracks[2]
+        party.step()
+        assertFalse(party.isActive)
+        assertTrue(engine.queue.isEmpty())
+        engine.current = roomSong
+        engine.contextTitle = personal
+        assertTrue(party.isActive)
+        party.step()
+        assertEquals(listOf(tracks[2]), engine.queue)
+        engine.contextTitle = "room:1"
+        engine.ownerGeneration++
+        party.step()
+        engine.contextTitle = personal
+        assertFalse(party.isActive)
+        assertNull(party.track(tracks[0].ref))
+    }
+
+    @Test
+    fun unavailableManualChoiceAndFailedAutomaticInsertionDoNotAdvanceParty() {
+        val party = store()
+        val tracks = list(6)
+        party.start(tracks, "Вечер")
+        assertFalse(party.allowed(tracks[1].copy(available = false)))
+        offline = true
+        downloaded = setOf("sc:0", "sc:2")
+        assertFalse(party.allowed(tracks[1]))
+        engine.accepting = false
+        party.step()
+        assertNull(party.queued)
+        assertTrue(engine.queue.isEmpty())
+        engine.accepting = true
+        party.step()
+        assertEquals(listOf(tracks[2]), engine.queue)
     }
 
     @Test

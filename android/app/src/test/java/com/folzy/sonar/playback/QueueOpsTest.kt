@@ -1,5 +1,6 @@
 package com.folzy.sonar.playback
 
+import com.folzy.sonar.core.model.Track
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -8,6 +9,34 @@ import org.junit.Test
 
 // Правки очереди на списках строк — с перемешиванием и без. Как `PlaybackEngine.enqueue / removeUpcoming / moveUpcoming`.
 class QueueOpsTest {
+    @Test fun partyTakesOverOneAutomaticOccurrenceAndKeepsManualCopies() {
+        val (a, b, x) = listOf("a", "b", "x").map { Track(it, it, "Artist") }
+        val queue = QueueModel(listOf(a), listOf(0), 0).partyNext(b, null)
+        assertTrue(queue.origins.manual.isEmpty())
+        val manual = queue.partyManual(listOf(b), next = true, queued = b.ref)
+        assertEquals(listOf(a, b), manual.ordered)
+        assertEquals(setOf(1), manual.origins.manual)
+        assertSame(manual, manual.partyNext(x, b.ref))
+        val repeated = manual.partyManual(listOf(b, x, b), next = false, queued = null)
+        assertEquals(listOf(b, b, x, b), repeated.upcoming)
+        assertEquals(listOf(b, x, b), repeated.removeUpcoming(1).upcoming)
+        assertSame(repeated, repeated.removeUpcoming(-1))
+        assertSame(repeated, repeated.partyNext(a, null))
+    }
+
+    @Test fun partyLateSwapNeverDropsOrReordersAManualTail() {
+        val (a, b, c, x) = listOf("a", "b", "c", "x").map { Track(it, it, "Artist") }
+        val queued = QueueModel(listOf(a), listOf(0), 0).partyNext(b, null)
+        assertEquals(listOf(c), queued.partyNext(c, b.ref).upcoming)
+        val withTail = queued.partyManual(listOf(x), next = false, queued = b.ref)
+        assertSame(withTail, withTail.partyNext(c, b.ref))
+        val moved = withTail.partyManual(listOf(b), next = true, queued = b.ref)
+        assertEquals(listOf(b, x), moved.upcoming)
+        assertEquals(setOf(1, 2), moved.origins.inOrder(moved.order).manual)
+        assertSame(queued, queued.partyNext(c.copy(available = false), b.ref))
+        assertSame(queued, queued.partyNext(c, x.ref))
+    }
+
     @Test
     fun delayedMenuEditDoesNotRemoveTheNextOccurrenceAfterHandoff() {
         val shown = PlaybackState(pos = 2, queueLayoutEpoch = 9L, accountGeneration = 1)

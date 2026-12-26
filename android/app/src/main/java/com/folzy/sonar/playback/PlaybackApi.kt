@@ -407,6 +407,12 @@ object PlaybackCommands {
     /** «Закончить сет»: очередь остаётся как есть, сет больше не подбирает следующих. */
     fun blendEndParty() = postBlend { SonarApp.blendParty.end() }
 
+    /** Только из тика живого сервиса. Откладывать нельзя: до доставки пользователь может выбрать другой трек. */
+    internal fun partyNext(track: Track, replacing: String?): Boolean {
+        if (!onMain() || forwarder?.isActive == true || !SonarApp.buildPlaybackAllowed()) return false
+        return service?.partyNext(track, replacing) == true
+    }
+
     private fun postBlend(action: (PlaybackService) -> Unit) {
         if (forwarder?.isActive == true) return
         post(action = action)
