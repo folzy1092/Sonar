@@ -37,3 +37,41 @@ it('смена сессии снимает запрос и подсказки д
   searchHistory.add({ kind: 'query', query: 'второй' })
   expect(io.add).toHaveBeenCalledWith({ kind: 'query', query: 'второй' }, 'new-session')
 })
+
+it('K08 · текущая выдача хранит строку и обе координаты только до смены запроса или фильтра', () => {
+  search.clear()
+  search.query = 'дорога'
+  search.source = 'sc'
+  search.tab = 'Треки'
+  const at = search.position(false)
+  Object.assign(at, { key: 'track:sc:19', top: 822, left: 41 })
+  expect(search.position(false)).toBe(at)
+  expect(search.position(true)).toMatchObject({ top: 0, left: 0 })
+  expect(search.position(false).key).toBeUndefined()
+  search.position(false).top = 42
+  search.source = 'all'
+  expect(search.position(false).top).toBe(0)
+  search.position(false).top = 43
+  search.tab = 'Артисты'
+  expect(search.position(false).top).toBe(0)
+  search.position(false).top = 44
+  search.query = 'поле'
+  expect(search.position(false).top).toBe(0)
+})
+
+it('K08 · после A → B → A тот же запрос начинается без прежней строки и позиции', () => {
+  search.forArtist('Синтетика')
+  expect(search.tab).toBe('Артисты')
+  search.source = 'sc'
+  const old = search.position(false)
+  old.key = 'artist:sca:1'
+  invalidateImportScope()
+  invalidateImportScope()
+  expect([search.query, search.source, search.tab]).toEqual(['', 'all', 'Все'])
+  search.forArtist('Синтетика')
+  search.source = 'sc'
+  old.top = 41
+  expect(search.position(false).top).toBe(0)
+  expect(search.position(false).key).toBeUndefined()
+  search.clear()
+})

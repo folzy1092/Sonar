@@ -6,12 +6,38 @@ export type { Source }
 /** 'all' — единый поиск по всем сервисам (lib/unified-search.ts). */
 export type SearchSource = Source | 'all'
 
+export const SEARCH_TABS = ['Все', 'Треки', 'Артисты', 'Альбомы', 'Плейлисты'] as const
+export interface SearchPosition {
+  context: string
+  key?: string
+  top: number
+  left: number
+}
+
 class SearchState {
   query = $state('')
   source = $state<SearchSource>('all')
   artistQuery = $state<string | null>(null)
+  tab = $state<(typeof SEARCH_TABS)[number]>('Все')
+  private last: SearchPosition | null = null
+
+  // Возврат восстанавливает только текущую выдачу и не сохраняет запрос на диске.
+  position(offline: boolean) {
+    const context = JSON.stringify([this.source, this.query, this.tab, offline])
+    if (context !== this.last?.context) this.last = { context, top: 0, left: 0 }
+    return this.last
+  }
+
+  clear() {
+    this.query = ''
+    this.artistQuery = null
+    this.source = 'all'
+    this.tab = 'Все'
+    this.last = null
+  }
 
   forArtist(name: string) {
+    this.tab = 'Артисты'
     this.artistQuery = name
     this.source = 'all'
     this.query = name
@@ -20,8 +46,4 @@ class SearchState {
 
 export const search = new SearchState()
 
-onImportScopeChange(() => {
-  search.query = ''
-  search.artistQuery = null
-  search.source = 'all'
-})
+onImportScopeChange(() => search.clear())

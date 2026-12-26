@@ -13,7 +13,8 @@
   import Tile from '../components/Tile.svelte'
   import { compact, tracksText } from '../lib/format'
   import { openRef } from '../app/router.svelte'
-  import { search } from '../app/search.svelte'
+  import { search, SEARCH_TABS } from '../app/search.svelte'
+  import { searchResults } from '../lib/search-navigation'
   import { router } from '../app/router.svelte'
   import { settingsPanel } from './settings-section.svelte'
   import { api, errorText, onLocalFilesChanged, looksLikeLink, rawError, type SearchMore, type Track } from '../lib/api'
@@ -35,12 +36,10 @@
   const LOCAL_LIMIT = 20
   /** Сколько треков показать в офлайн-поиске (docs/OFFLINE.md §8.3). */
   const OFFLINE_LIMIT = 100
-  const tabs = ['Все', 'Треки', 'Артисты', 'Альбомы', 'Плейлисты'] as const
-  let tab = $state<(typeof tabs)[number]>('Все')
+  const tab = $derived(search.tab)
   const artistLookup = $derived(search.query === search.artistQuery)
   $effect(() => {
-    if (artistLookup) tab = 'Артисты'
-    else if (search.artistQuery !== null) search.artistQuery = null
+    if (!artistLookup && search.artistQuery !== null) search.artistQuery = null
   })
   /** Какая вкладка на деле: в офлайне вкладок нет — только треки целиком. */
   const view = $derived(offline.on ? 'Треки' : tab)
@@ -70,6 +69,10 @@
   // Полный список нужен только если буквальный поиск по файлам не нашёл точного имени.
   // Один снимок на экран. При пересканировании или смене сессии старые файлы не используем.
   let files: Promise<Track[]> | null = null
+  const position = $derived(search.position(offline.on))
+  // После очистки поля даже тот же текст задаёт новый поиск, без старой прокрутки.
+  $effect(() => { void position })
+  const navigation = $derived({ place: position, tracks: [...localHits, ...results], extra: more })
   let seq = 0
   $effect(() => onLocalFilesChanged(() => { files = null }))
   $effect(() => onImportScopeChange(() => {
@@ -259,10 +262,10 @@
 
 {#snippet localBlock(short: boolean)}
   {#if localHits.length}
-    <h2>{t('На этом компьютере')} {#if short && localHits.length > 3}<button class="more" onclick={() => (tab = 'Треки')}>{t('Показать все')}</button>{/if}</h2>
+    <h2>{t('На этом компьютере')} {#if short && localHits.length > 3}<button class="more" onclick={() => (search.tab = 'Треки')}>{t('Показать все')}</button>{/if}</h2>
     <div class="list">
       {#each short ? localHits.slice(0, 3) : localHits as lt, i (lt.ref)}
-        <TrackRow track={lt} onplay={() => playLocal(i)} />
+        <TrackRow searchKey={'track:' + lt.ref} track={lt} onplay={() => playLocal(i)} />
       {/each}
     </div>
   {/if}
@@ -270,8 +273,8 @@
 
 {#if !link && !offline.on}
   <div class="chips" use:indicator={{ key: tab, kind: 'pill' }}>
-    {#each tabs as tb (tb)}
-      <button class="chip" class:on={tab === tb} onclick={() => (tab = tb)}>{t(tb)}</button>
+    {#each SEARCH_TABS as tb (tb)}
+      <button class="chip" class:on={tab === tb} onclick={() => (search.tab = tb)}>{t(tb)}</button>
     {/each}
   </div>
 {/if}
@@ -291,7 +294,9 @@
 {:else if !search.query.trim()}
   <EmptyState icon="search" title={t('Что включить?')} text={t('Ищи треки в SoundCloud и Яндекс Музыке — или вставь ссылку на трек, альбом или плейлист.')} />
 {:else if error}
-  {@render localBlock(false)}
+  {#if localHits.length}
+    <div use:searchResults={navigation}>{@render localBlock(false)}</div>
+  {/if}
   <div class="err">
     <EmptyState icon="key" title={t('Не получилось')} text={error} />
     {#if notConnected}
@@ -306,17 +311,17 @@
   <EmptyState icon="search" title={t('Ничего не нашлось')} text={t('По запросу «{query}» в {source} пусто.', { query: search.query.trim(), source: sourceName })} />
 {:else}
   {@const all = view === 'Все'}
-  {#key view}<div class="tab-in">
+  {#key view}<div class="tab-in" use:searchResults={navigation}>
   {#if all && exactArtist}
     <h2>{t('Артисты')}</h2>
     {@render rowOrGrid(all, artistsTiles)}
   {/if}
   {#if (all || view === 'Треки') && !tracksFirst}{@render localBlock(all)}{/if}
   {#if (all || view === 'Треки') && results.length}
-    <h2>{t('Треки')} {#if all && results.length > 5}<button class="more" onclick={() => (tab = 'Треки')}>{t('Показать все')}</button>{/if}</h2>
+    <h2>{t('Треки')} {#if all && results.length > 5}<button class="more" onclick={() => (search.tab = 'Треки')}>{t('Показать все')}</button>{/if}</h2>
     <div class="list" class:stale={loading}>
       {#each all ? results.slice(0, 5) : results as t, i (t.ref)}
-        <TrackRow track={t} index={i} onplay={() => playTrack(i)} />
+        <TrackRow searchKey={'track:' + t.ref} track={t} index={i} onplay={() => playTrack(i)} />
       {/each}
     </div>
   {/if}
@@ -351,6 +356,7 @@
 {#snippet artistsTiles()}
   {#each more.artists as a (a.ref)}
     <Tile
+      searchKey={'artist:' + a.ref}
       title={a.name}
       subtitle={a.followers != null ? t('{n} подп.', { n: compact(a.followers) }) : undefined}
       image={a.avatar_url}
@@ -363,13 +369,13 @@
 
 {#snippet albumsTiles()}
   {#each more.albums as a (a.ref)}
-    <Tile title={a.title} subtitle={a.artist} meta={a.year ? String(a.year) : undefined} image={a.cover_url} icon="disc" onclick={() => (searchHistory.add({ kind: 'album', query: search.query, ref: a.ref, title: a.title, subtitle: a.artist, cover_url: a.cover_url }), openRef(a.ref))} />
+    <Tile searchKey={'album:' + a.ref} title={a.title} subtitle={a.artist} meta={a.year ? String(a.year) : undefined} image={a.cover_url} icon="disc" onclick={() => (searchHistory.add({ kind: 'album', query: search.query, ref: a.ref, title: a.title, subtitle: a.artist, cover_url: a.cover_url }), openRef(a.ref))} />
   {/each}
 {/snippet}
 
 {#snippet playlistsTiles()}
   {#each more.playlists as p (p.ref)}
-    <Tile title={p.title} subtitle={p.owner} meta={p.track_count ? tracksText(p.track_count) : undefined} image={p.cover_url} onclick={() => (searchHistory.add({ kind: 'playlist', query: search.query, ref: p.ref, title: p.title, subtitle: p.owner, cover_url: p.cover_url }), openRef(p.ref))} />
+    <Tile searchKey={'playlist:' + p.ref} title={p.title} subtitle={p.owner} meta={p.track_count ? tracksText(p.track_count) : undefined} image={p.cover_url} onclick={() => (searchHistory.add({ kind: 'playlist', query: search.query, ref: p.ref, title: p.title, subtitle: p.owner, cover_url: p.cover_url }), openRef(p.ref))} />
   {/each}
 {/snippet}
 

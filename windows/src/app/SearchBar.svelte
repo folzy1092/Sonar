@@ -67,6 +67,11 @@
 
   function onKeydown(e: KeyboardEvent) {
     if (e.isComposing) return
+    if (e.key === 'ArrowDown' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      const first = document.querySelector<HTMLElement>('[data-search-key]')
+      if (first) { e.preventDefault(); open = false; first.focus() }
+      return
+    }
     const d = decideKey(e.key, fieldState, hint, { shift: e.shiftKey, ctrl: e.ctrlKey || e.metaKey, alt: e.altKey })
     if (d.kind === 'accept') {
       e.preventDefault()
@@ -150,6 +155,7 @@
         placeholder={t('Что включить?')}
         spellcheck="false"
         autocomplete="off"
+        data-music-query
         aria-autocomplete="inline"
         bind:value={search.query}
         oninput={onInput}

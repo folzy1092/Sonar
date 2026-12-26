@@ -11,6 +11,7 @@
 
   interface Props {
     title: string
+    searchKey?: string
     subtitle?: string
     meta?: string
     icon?: IconName
@@ -29,6 +30,7 @@
 
   let {
     title,
+    searchKey,
     subtitle,
     meta,
     icon = 'music',
@@ -48,7 +50,7 @@
   const src = $derived(svc?.implemented ? svc.id : null)
 </script>
 
-<button class="tile" class:ghost class:dim {onclick} {oncontextmenu} title={title}>
+<button class="tile" data-search-key={searchKey} class:ghost class:dim {onclick} {oncontextmenu} title={title}>
   <span class="cover" class:round class:empty={!(image && !failed) && !covers.length}>
     {#if image && !failed}
       <img src={offline.src(image, 176)} alt="" loading="lazy" draggable="false" class="fade-img" onload={(e) => e.currentTarget.classList.add('loaded')} onerror={(e) => !retryFullCover(e.currentTarget, offline.src(image)) && (failed = true)} />
@@ -106,6 +108,9 @@
   /* пустая обложка (значок) — тёмная плашка с едва заметной рамкой */
   .cover.empty {
     box-shadow: inset 0 0 0 1px var(--border);
+  }
+  .tile[data-search-key]:focus .title {
+    color: var(--accent);
   }
   .tile:hover .cover {
     transform: translateY(-2px);

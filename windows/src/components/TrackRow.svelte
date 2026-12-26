@@ -28,6 +28,7 @@
 
   interface Props {
     track: Track
+    searchKey?: string
     index?: number
     /** list — поиск и списки (колонка альбома); queue — очередь плеера (компактно); top — популярное артиста;
      *  album — внутри альбома (pc/album.png): номер, без обложки, длительность в капсуле; ❤ есть (решение 2026-12-08). */
@@ -56,7 +57,7 @@
     onplay: () => void
   }
 
-  let { track, index, variant = 'list', addedAt, playlistId, itemId, queueAt, queueEntry, addedBy, note, selecting = false, selected = false, onselect, stat, statTitle, onplay }: Props = $props()
+  let { track, searchKey, index, variant = 'list', addedAt, playlistId, itemId, queueAt, queueEntry, addedBy, note, selecting = false, selected = false, onselect, stat, statTitle, onplay }: Props = $props()
   const isCurrent = $derived(queueEntry ? queueEntry.pos === player.pos : player.current?.ref === track.ref)
   const origin = $derived(queueEntry?.manual ? t('Добавлено вручную') : queueEntry?.auto ? t('Похожее') :
     queueEntry && player.manualIndices.size && player.context !== 'wave' ? t('Из списка') : '')
@@ -113,6 +114,8 @@
   class:selecting
   class:selected={selecting && selected}
   role="button"
+  data-search-key={searchKey}
+  aria-keyshortcuts={searchKey ? 'Shift+Enter Shift+F10' : undefined}
   tabindex="0"
   aria-current={queueEntry && isCurrent ? 'true' : undefined}
   aria-pressed={selecting ? selected : undefined}
@@ -317,7 +320,8 @@
     :global(.track-table) .row.list { grid-template-columns: var(--leading) [meta] minmax(0, 1fr); }
     :global(.track-table) .list .end { grid-column: 1 / -1; grid-row: 3; }
   }
-  .row.selected {
+  .row.selected,
+  .row[data-search-key]:focus {
     background: var(--hover);
   }
   .row.selecting:hover .hover-play {
@@ -469,6 +473,8 @@
   }
   .row:hover .like,
   .row:hover .dots,
+  .row[data-search-key]:focus .like,
+  .row[data-search-key]:focus .dots,
   .row:focus-visible .like,
   .row:focus-visible .dots,
   .row:has(:focus-visible) .like,
