@@ -110,3 +110,86 @@ describe('нативная перемотка', () => {
     expect(s.seek.mock.calls).toEqual([[17_250]])
   })
 })
+
+function precise(startX = 100) {
+  const owner = new EventTarget()
+  let captured = 0
+  const input = Object.assign(new EventTarget(), {
+    ownerDocument: { defaultView: owner }, disabled: false, step: '250', value: '10000', max: '100000',
+    focus: vi.fn(), getBoundingClientRect: () => ({ left: 0, width: 1000 }),
+    setPointerCapture: (id: number) => { captured = id },
+    releasePointerCapture: () => { captured = 0 }, hasPointerCapture: (id: number) => captured === id,
+  }) as unknown as HTMLInputElement
+  const precision = vi.fn(), preview = vi.fn(), seek = vi.fn()
+  let source = 'a'
+  const action = seekRange(input, {
+    source, liveSource: () => source, position: () => 10000, preview, seek, precision,
+  })
+  const at = (type: string, x: number, y: number, id = 1) => {
+    const target = type === 'pointerdown' || type === 'lostpointercapture' ? input : owner
+    target.dispatchEvent(Object.assign(new Event(type, { cancelable: true }), {
+      pointerId: id, clientX: x, clientY: y, isPrimary: true, button: 0,
+    }))
+  }
+  at('pointerdown', startX, 0)
+  return { owner, input, precision, preview, seek, at, action, switchTrack: () => { source = 'b' } }
+}
+
+describe('Точная перемотка', () => {
+  it('меняет масштаб по расстоянию без скачка времени и возвращает клавиатурный шаг', () => {
+    const s = precise()
+    s.at('pointermove', 200, 0)
+    s.at('pointermove', 200, -60)
+    expect(s.preview).toHaveBeenLastCalledWith(20000)
+    expect(s.precision).toHaveBeenLastCalledWith(4)
+    s.at('pointermove', 210, -60)
+    s.at('pointermove', 211, 90)
+    expect(s.precision).toHaveBeenLastCalledWith(10)
+    expect(s.preview).toHaveBeenLastCalledWith(20260)
+    s.at('pointermove', 211, 0)
+    s.at('pointerup', 500, 0, 2)
+    expect(s.seek).not.toHaveBeenCalled()
+    s.at('pointerup', 211, 0)
+    s.input.dispatchEvent(new Event('change'))
+    expect(s.seek.mock.calls).toEqual([[20260]])
+    expect(s.input.step).toBe('250')
+    expect(s.precision).toHaveBeenLastCalledWith(1)
+    expect(s.preview).toHaveBeenLastCalledWith(null)
+    s.action.destroy()
+  })
+  it.each(['pointercancel', 'lostpointercapture', 'blur', 'Escape', 'source', 'duration', 'destroy'])('отмена через %s не меняет позицию', how => {
+    const s = precise()
+    s.at('pointermove', 900, 80)
+    if (how === 'Escape') s.input.dispatchEvent(Object.assign(new Event('keydown'), { key: how }))
+    else if (how === 'blur') s.owner.dispatchEvent(new Event('blur'))
+    else if (how === 'source') s.switchTrack()
+    else if (how === 'duration') s.input.max = '120000'
+    else if (how === 'destroy') s.action.destroy()
+    else s.at(how, 500, 0)
+    s.at('pointerup', 980, 86)
+    s.input.dispatchEvent(new Event('change'))
+    expect(s.seek).not.toHaveBeenCalled()
+    expect(s.preview).toHaveBeenLastCalledWith(null)
+    expect(s.input.step).toBe('250')
+    if (how !== 'destroy') expect(s.input.value).toBe('10000')
+    s.action.destroy()
+  })
+  it('достигает края даже после захвата на 5 пикселей левее ручки', () => {
+    const s = precise(95)
+    s.at('pointerup', 0, 0)
+    expect(s.seek.mock.calls).toEqual([[0]])
+    s.action.destroy()
+  })
+  it('ограничивает время обоими краями и сразу реагирует на обратное движение', () => {
+    const s = precise()
+    s.at('pointermove', -300, 0)
+    expect(s.preview).toHaveBeenLastCalledWith(0)
+    s.at('pointermove', -290, 0)
+    expect(s.preview).toHaveBeenLastCalledWith(0)
+    s.at('pointermove', 10, 0)
+    expect(s.preview).toHaveBeenLastCalledWith(1000)
+    s.at('pointerup', 1500, 0)
+    expect(s.seek.mock.calls).toEqual([[100000]])
+    s.action.destroy()
+  })
+})

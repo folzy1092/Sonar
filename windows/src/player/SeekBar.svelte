@@ -17,6 +17,9 @@
 
   let dragging = $state(false)
   let dragMs = $state(0)
+  let divisor = $state(1)
+  const exact = $derived(formatTime(dragMs) + '.' + String(Math.floor(dragMs % 1000 / 10)).padStart(2, '0'))
+  const fine = $derived(dragging && divisor > 1)
   const duration = $derived(player.durationMs || player.current?.duration_ms || 0)
   const shown = $derived(dragging ? dragMs : player.positionMs)
   let input: HTMLInputElement | undefined = $state()
@@ -56,7 +59,7 @@
     box?.style.setProperty('--fill', v)
   }
 
-  const source = () => player.current ? `${player.pos}:${player.current.ref}` : null
+  const source = () => player.current ? `${player.entryIds[player.order[player.pos]] ?? player.pos}:${player.pos}:${player.current.ref}` : null
   function preview(ms: number | null) {
     dragging = ms !== null
     if (ms !== null) dragMs = ms
@@ -73,7 +76,12 @@
 </script>
 
 <div class="seek s-{style}" class:accent-bars={accentBars} class:playing={player.playing}>
-  {#if times}<span class="t">{formatTime(shown)}</span>{/if}
+  {#if times}
+    <span class="t">
+      <span style:visibility={fine ? 'hidden' : 'visible'}>{formatTime(shown)}</span>
+      {#if fine}<span class="exact">{exact}</span>{/if}
+    </span>
+  {/if}
   <div class="track" bind:this={box}>
     {#if style === 'wavy'}
       <!-- пройденное — волна, которая бежит, пока играет; остальное — ровная линия -->
@@ -84,6 +92,9 @@
       <span class="bars">{#each bars as h, i (i)}<i style:height="{h}%"></i>{/each}</span>
       <span class="bars past">{#each bars as h, i (i)}<i style:height="{h}%"></i>{/each}</span>
     {/if}
+  {#if fine && !times}
+    <span class="precision" aria-hidden="true">{exact} · 1/{divisor}</span>
+  {/if}
   <input
     type="range"
     min="0"
@@ -93,10 +104,10 @@
     disabled={!player.current}
     aria-label={t('Позиция')}
     bind:this={input}
-    use:seekRange={{ source: source(), liveSource: source, position: () => player.frameMs(), preview, seek: ms => player.seek(ms) }}
+    use:seekRange={{ source: source(), liveSource: source, position: () => player.frameMs(), preview, precision: n => { divisor = n }, seek: ms => player.seek(ms) }}
   />
   </div>
-  {#if times}<span class="t">{formatTime(duration)}</span>{/if}
+  {#if times}<span class="t" class:fine>{fine ? `1/${divisor}` : formatTime(duration)}</span>{/if}
 </div>
 
 <style>
@@ -107,10 +118,21 @@
     width: 100%;
   }
   .t {
+    position: relative;
     min-width: 38px;
     font-size: calc(12px * var(--fs, 1));
     color: var(--text-3);
     font-variant-numeric: tabular-nums;
+  }
+  .exact {
+    position: absolute;
+    right: 0;
+    top: 0;
+    white-space: nowrap;
+  }
+  .exact, .fine {
+    color: var(--text);
+    font-weight: 600;
   }
   .t:last-child {
     text-align: right;
@@ -122,7 +144,23 @@
     align-items: center;
     min-width: 0;
   }
+  .precision {
+    position: absolute;
+    z-index: 1;
+    bottom: calc(100% + 6px);
+    left: 50%;
+    transform: translateX(-50%);
+    width: max-content;
+    background: var(--surface-3);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 4px 8px;
+    font-size: calc(12px * var(--fs, 1));
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+  }
   input {
+    touch-action: none;
     flex: 1;
     appearance: none;
     height: 4px;
