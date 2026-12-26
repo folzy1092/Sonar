@@ -44,6 +44,7 @@ import com.folzy.sonar.R
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.playback.PlayerController
+import com.folzy.sonar.playback.QueueOrigins
 import com.folzy.sonar.ui.components.LocalTrackMenu
 import com.folzy.sonar.ui.components.MenuItem
 import com.folzy.sonar.ui.components.PopupMenu
@@ -54,6 +55,8 @@ import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeGrid
 import com.folzy.sonar.ui.theme.TypeScale
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 // Лист очереди — порт `QueueSheet` iPhone (`Features/Player/FullPlayerView.swift`): заголовок — откуда играет,
 // разделы «Ранее» · «Сейчас играет» · «Далее», открыт на текущем треке. Тап по строке — играть с неё; у «Далее» ещё
@@ -67,7 +70,13 @@ private val SwipeIconSide = 22.dp
 @Composable
 fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
     // состав очереди читаем один раз на открытие позиции, дальше — живое состояние (убрали трек — строка исчезла)
-    val state = player.state.collectAsState().value
+    // Прогресс трека не требует собирать ключи всех вхождений каждые полсекунды.
+    val state by remember(player) { player.state.map { it.withoutPosition() }.distinctUntilChanged() }
+        .collectAsState(player.state.value.withoutPosition())
+    val origins = state.queueOrigins
+    val tagged = origins.manual.isNotEmpty() || origins.automatic.isNotEmpty()
+    fun title(label: String, position: Int): String =
+        if (tagged) label + " · " + t(origins.labelAt(position)) else label
     val history = state.queue.take(state.pos.coerceAtLeast(0))
     val upcoming = state.upcoming
     val current = state.current
@@ -98,18 +107,21 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
                 contentPadding = PaddingValues(horizontal = if (dense) Sp.s3 else 0.dp),
             ) {
                 if (history.isNotEmpty()) {
-                    item(key = "header-history") { SectionTitle(t("Ранее")) }
+                    item(key = "header-history") { SectionTitle(title(t("Ранее"), 0)) }
                     itemsIndexed(history, key = { index, _ -> historyKeys[index] }) { index, track ->
+                        if (index > 0 && origins.startsGroup(index)) SectionTitle(t(origins.labelAt(index)))
                         TrackRow(track, dense = dense, onClick = { player.jumpToQueueRow(index, state.queueLayoutEpoch) }, modifier = Modifier.alpha(HISTORY_ALPHA))
                     }
                 }
                 if (current != null) {
-                    item(key = "header-current") { SectionTitle(t("Сейчас играет")) }
+                    item(key = "header-current") { SectionTitle(title(t("Сейчас играет"), state.pos)) }
                     item(key = "current") { TrackRow(current, onClick = {}, playing = true, dense = dense) }
                 }
                 if (upcoming.isNotEmpty()) {
-                    item(key = "header-upcoming") { SectionTitle(t("Далее")) }
+                    item(key = "header-upcoming") { SectionTitle(title(t("Далее"), state.pos + 1)) }
                     itemsIndexed(upcoming, key = { index, _ -> upcomingKeys[index] }) { index, track ->
+                        val position = state.pos + 1 + index
+                        if (index > 0 && origins.startsGroup(position)) SectionTitle(t(origins.labelAt(position)))
                         key(state.queueLayoutEpoch, state.pos) {
                             UpcomingRow(
                                 track = track,
@@ -127,6 +139,16 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
         }
     }
 }
+
+// Вспомогательные заголовки входят в тот же элемент списка. Индексы перехода и свайпа не смещаются.
+internal fun QueueOrigins.labelAt(position: Int): String = when (position) {
+    in manual -> "Добавлено вручную"
+    in automatic -> "Похожее"
+    else -> "Из списка"
+}
+
+internal fun QueueOrigins.startsGroup(position: Int): Boolean =
+    position > 0 && labelAt(position) != labelAt(position - 1)
 
 @Composable
 private fun SectionTitle(text: String) {
