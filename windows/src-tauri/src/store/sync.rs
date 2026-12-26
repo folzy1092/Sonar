@@ -1360,6 +1360,30 @@ mod playlist_apply_tests {
   }
 
   #[test]
+  fn repeated_mobile_set_entries_survive_replay_and_exact_deletion() {
+    let mut s = Store::memory().unwrap();
+    // Ключи двух телефонов для pl_1 и sc:1, sc:2. Повтор может прийти до исходной записи.
+    let a = "pi_3b27cfa0e90d7434";
+    let b = "pi_3b27d2a0e90d794d";
+    let copy = "pi_3b27cfa0e90d7434_r2";
+    let batch = [
+      item(copy, "pl_1", "sc:1", 2.0, 1),
+      playlist("pl_1", 2),
+      item(b, "pl_1", "sc:2", 1.0, 3),
+      item(a, "pl_1", "sc:1", 0.0, 4),
+    ];
+    for _ in 0..2 {
+      s.apply_changes(&batch).unwrap();
+      let rows = s.playlist("pl_1").unwrap().unwrap().tracks.unwrap();
+      assert_eq!(rows.iter().map(|t| t.item_id.as_str()).collect::<Vec<_>>(), [a, b, copy]);
+      assert_eq!(rows.iter().map(|t| t.track.ref_.as_str()).collect::<Vec<_>>(), ["sc:1", "sc:2", "sc:1"]);
+    }
+    s.apply_changes(&[change("playlist_item", a, None, 5)]).unwrap();
+    let rows = s.playlist("pl_1").unwrap().unwrap().tracks.unwrap();
+    assert_eq!(rows.iter().map(|t| t.item_id.as_str()).collect::<Vec<_>>(), [b, copy]);
+  }
+
+  #[test]
   fn applying_the_same_batch_twice_makes_no_duplicates() {
     let mut s = Store::memory().unwrap();
     let batch = [playlist("pl", 1), item("i1", "pl", "sc:1", 0.0, 2), item("i2", "pl", "sc:2", 1.0, 3)];
