@@ -5,14 +5,12 @@
   // «О приложении» — отдельный пункт меню (About.svelte). «Продолжить с прошлого раза» и «Авто похожие» —
   // в Плеере, в блоке очереди.
   import { onMount } from 'svelte'
-  import Icon from '../../components/Icon.svelte'
+  import SyncRow from './SyncRow.svelte'
   import Switch from '../../components/settings/Switch.svelte'
   import Choice from '../../components/settings/Choice.svelte'
   import Select from '../../components/settings/Select.svelte'
   import SettingsProfile from './SettingsProfile.svelte'
   import Card from '../../components/settings/Card.svelte'
-  import { account } from '../../lib/account.svelte'
-  import { toast } from '../../lib/toast.svelte'
   import { settings } from '../../lib/settings.svelte'
   import { api } from '../../lib/api'
   import { ACCOUNT_SERVICES, byId, type ServiceId, type ServiceKey } from '../../lib/services'
@@ -38,20 +36,6 @@
   }
 
   // автозапуск — реальное состояние из реестра Windows, а не только настройка
-  let syncing = $state(false)
-  /** Синк с сервером прямо сейчас (фоновый и так идёт раз в 2 минуты, sync.rs). */
-  async function syncNow() {
-    syncing = true
-    try {
-      const r = await api.syncNow()
-      toast.show(r.pushed || r.pulled ? t('Синхронизировано: отправлено {a}, получено {b}', { a: r.pushed, b: r.pulled }) : t('Всё уже синхронизировано'))
-    } catch (e) {
-      toast.show(String(e))
-    } finally {
-      syncing = false
-    }
-  }
-
   let autostart = $state(false)
   onMount(() => {
     api
@@ -157,15 +141,7 @@
     ]}
     onchange={(v) => settings.set('general.add_position', v)}
   />
-  <div class="row">
-    <span class="txt">
-      <b>{t('Синхронизировать')}</b>
-      <small>{account.signedIn ? t('Лайки и плейлисты между устройствами: сами раз в 2 минуты, по кнопке сразу') : t('Войди в аккаунт Sonar, лайки и плейлисты будут на всех устройствах')}</small>
-    </span>
-    <button class="sync" class:busy={syncing} disabled={!account.signedIn || offline.on || syncing} aria-label={t('Синхронизировать')} title={t('Синхронизировать')} onclick={syncNow}>
-      <Icon name="refresh" size={16} />
-    </button>
-  </div>
+  <SyncRow />
 </Card>
 
 <Card title={t('Запуск')}>
@@ -192,57 +168,5 @@
     font-size: calc(12px * var(--fs, 1));
     color: var(--text-3);
     font-variant-numeric: tabular-nums;
-  }
-  .row {
-    display: flex;
-    align-items: center;
-    gap: 14px;
-    padding: 11px 0;
-  }
-  .txt {
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-    gap: 3px;
-    min-width: 0;
-  }
-  .txt b {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: calc(14px * var(--fs, 1));
-    font-weight: 600;
-  }
-  .txt small {
-    font-size: calc(12px * var(--fs, 1));
-    line-height: 1.45;
-    color: var(--text-3);
-  }
-  .sync {
-    display: grid;
-    place-items: center;
-    width: 34px;
-    height: 34px;
-    border-radius: 50%;
-    background: var(--surface-3);
-    color: var(--text-3);
-  }
-  .sync:not(:disabled) {
-    color: var(--text);
-  }
-  .sync:not(:disabled):hover {
-    background: var(--hover);
-  }
-  .sync:disabled {
-    cursor: default;
-    opacity: 0.5;
-  }
-  .sync.busy :global(svg) {
-    animation: sync-spin 0.9s linear infinite;
-  }
-  @keyframes sync-spin {
-    to {
-      rotate: 360deg;
-    }
   }
 </style>
