@@ -1118,3 +1118,41 @@ def test_host_checks_lost_pause_then_retries_with_guest_listening(client, tok, m
     assert changed["room"]["anchor"]["position_ms"] == paused["room"]["anchor"]["position_ms"]
     assert not changed["room"]["playing"]
     assert commit(host, changed, type="play")["room"]["playing"]
+
+
+def test_guest_proposal_vote_ready_and_queue_revocation_over_live(client, tok):
+    rid = make_room(client, tok, ["kostya", "lev"])["id"]
+    host, editor, guest = (open_ws(client, tok, name) for name in ("mira", "kostya", "lev"))
+    peers = (host, editor, guest)
+    for ws in peers:
+        state = join(ws, rid)["room"]
+    host.receive_json(), host.receive_json(), editor.receive_json()
+
+    def publish(sender, kind, **fields):
+        nonlocal state
+        sender.send_json({"type": "room.op", "room": rid, "client_rev": state["rev"], "op": {"type": kind, **fields}})
+        updated = host.receive_json()
+        assert updated["type"] == "room.state" and updated["room"]["rev"] == state["rev"] + 1
+        for peer in (editor, guest):
+            assert peer.receive_json() == updated
+        state = updated["room"]
+
+    publish(host, "queue.editor.set", username="kostya", on=True)
+    publish(editor, "queue.add", ref="sc:1")
+    guest.send_json({"type": "room.suggest", "room": rid, "ref": "sc:2"})
+    suggestion = {"type": "room.suggested", "room": rid, "by": "lev", "ref": "sc:2"}
+    assert host.receive_json() == editor.receive_json() == suggestion
+    publish(editor, "queue.add", ref="sc:2")
+    entry = state["queue"][1]["entry_id"]
+    publish(guest, "queue.vote", entry_id=entry, on=True, username="mira")
+    publish(guest, "queue.ready", entry_id=entry, ready=False, path="private", service="private")
+    listener = next(m for m in state["members"] if m["username"] == "lev")
+    assert listener["next_ready"] is False and listener["vote_entry"] == entry
+    assert "private" not in str(state)
+    publish(host, "queue.editor.set", username="kostya", on=False)
+    editor.send_json({"type": "room.op", "room": rid, "client_rev": state["rev"] - 1,
+                      "op": {"type": "queue.add", "ref": "sc:3"}})
+    assert editor.receive_json()["code"] == "forbidden"
+    guest.send_json({"type": "room.suggest", "room": rid, "ref": "sc:2"})
+    assert host.receive_json() == suggestion
+    quiet(editor)

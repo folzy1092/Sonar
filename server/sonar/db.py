@@ -156,6 +156,16 @@ CREATE TABLE IF NOT EXISTS room_members (
   PRIMARY KEY (room_id, user_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS room_members_user ON room_members(user_id);
+-- Один голос и один ответ на участника, независимо от числа его подключений.
+CREATE TABLE IF NOT EXISTS room_participation (
+  room_id       TEXT NOT NULL,
+  user_id       TEXT NOT NULL,
+  queue_editor  INTEGER NOT NULL DEFAULT 0,
+  vote_entry    TEXT,
+  next_ready    INTEGER,
+  PRIMARY KEY (room_id, user_id),
+  FOREIGN KEY (room_id, user_id) REFERENCES room_members(room_id, user_id) ON DELETE CASCADE
+) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS room_queue (
   room_id       TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
   idx           INTEGER NOT NULL,
