@@ -40,7 +40,9 @@ def test_member_cards_keep_order_owner_and_invalidated_avatars(library):
     expected = [friends.member(con, friends.user_row(con, uid)) for uid in ids]
     assert actual["owner"] == expected[0]
     assert actual["collaborators"] == expected[1:]
-    assert room["members"] == expected[:8]
+    assert room["members"] == [
+        {**card, "queue_editor": False, "vote_entry": None, "next_ready": None} for card in expected[:8]
+    ]
     assert expected[1]["avatar_url"] and expected[2]["avatar_url"] is expected[3]["avatar_url"] is None
     assert expected[2]["display_name"] == "u002"
     sync.put(con, "u001", "setting", "profile.avatar", None, NOW)
