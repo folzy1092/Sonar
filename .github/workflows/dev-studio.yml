@@ -68,6 +68,7 @@ jobs:
           SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/relocation.py ../evidence/relocation
           SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/playlist_versions.py ../evidence/playlist_versions
           SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/palette_commands.py ../evidence/palette_commands
+          SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/listening_history.py ../evidence/listening_history
           SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/lyric_reading.py ../evidence/lyric_reading
           SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/clip_reading.py
           SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/lyric_loop_media.py
@@ -127,6 +128,9 @@ jobs:
             ln -s "$(command -v convert)" "$RUNNER_TEMP/bin/magick"
           fi
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: true
       - name: Проверочный APK
         working-directory: android
         run: bash gradlew assembleDebug --no-daemon --max-workers=2
