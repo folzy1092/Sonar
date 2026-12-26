@@ -47,6 +47,36 @@ class ImportDraftTest {
         assertSame(reopened, cache.import(3))
     }
 
+    @Test fun backPreservesAManualVersionButTheNextListenerNeverSeesIt() = runTest {
+        var generation = 0L
+        val source = FakeImportBackend.spotify(2)
+        val automatic = FakeImportBackend.yandex(2)
+        val alternative = automatic.copy(ref = "ym:20", title = "Song2 (Radio Edit)")
+        val backend = FakeImportBackend(playlists = mapOf("sppl:x" to listOf(source))) { _, _ ->
+            listOf(automatic, alternative)
+        }
+        val cache = ServiceListsCache(this, backend, { generation }) { ServicePlaylistSnapshot() }
+        val first = cache.import(1)
+        first.start("sppl:x")
+        advanceUntilIdle()
+        val row = requireNotNull(first.importer.selection(0))
+        assertTrue(first.importer.choose(row, alternative))
+        cache.retain(emptySet())
+        val reopened = cache.import(2)
+        reopened.start("sppl:x")
+        val state = reopened.importer.progress.value.state
+        assertEquals(automatic, state.steps.single()?.track)
+        assertEquals(alternative, state.selectedStep(0)?.track)
+        generation++
+        val fresh = cache.import(3)
+        fresh.start("sppl:x")
+        advanceUntilIdle()
+        assertFalse(first.importer.choose(row, alternative))
+        assertFalse(fresh.importer.choose(row, alternative))
+        assertTrue(fresh.importer.progress.value.state.choices.isEmpty())
+        assertEquals(automatic, fresh.importer.progress.value.state.selectedStep(0)?.track)
+    }
+
     @Test fun accountChangedOffscreenRetiresOldDraftAndIgnoresDelayedRead() = runTest {
         var generation = 0L
         val source = FakeImportBackend(playlists = mapOf("scpl:a" to listOf(FakeImportBackend.soundCloud(1))))

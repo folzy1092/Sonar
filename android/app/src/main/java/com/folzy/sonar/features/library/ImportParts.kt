@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -89,35 +90,48 @@ fun BlockTitle(text: String, modifier: Modifier = Modifier) {
 /** Ненайденный трек: обложка, названия и пилюля «Искать вручную» (поиск по «исполнитель название»). */
 @Composable
 fun MissingRow(track: Track, onSearch: () -> Unit, modifier: Modifier = Modifier) {
-    Row(modifier.fillMaxWidth().padding(vertical = Sp.s2), horizontalArrangement = Arrangement.spacedBy(Sp.s3), verticalAlignment = Alignment.CenterVertically) {
-        CoverImage(track.coverUrl, RowCover, RowRadius)
-        TrackTexts(track, Modifier.weight(1f))
-        Text(
-            text = t("Искать вручную"),
-            style = TypeScale.meta.style(FontWeight.SemiBold),
-            color = Theme.text,
-            maxLines = 1,
-            modifier = Modifier
-                .pressable(onClick = onSearch)
-                .background(Theme.raised, CircleShape)
-                .padding(horizontal = Sp.s3, vertical = Sp.s2),
-        )
-    }
-}
-
-/** Строка источника: шага нет — «Ищу…» (пока идёт поиск), ненайденный — ✕, с парой — бейдж сервиса пары, иначе ✓ «Как есть». */
-@Composable
-fun SourceRow(track: Track, step: ImportStep?, running: Boolean, modifier: Modifier = Modifier) {
-    val missing = step?.status == ImportStatus.Missing
     Row(
-        modifier.fillMaxWidth().padding(vertical = Sp.s2).alpha(if (missing) MISSING_ALPHA else 1f),
+        modifier.fillMaxWidth().pressable(onClick = onSearch).heightIn(min = 48.dp).padding(vertical = Sp.s2),
         horizontalArrangement = Arrangement.spacedBy(Sp.s3),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CoverImage(track.coverUrl, RowCover, RowRadius)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Sp.s1)) {
             TrackTexts(track)
+            Text(
+                text = t("Искать вручную"),
+                style = TypeScale.meta.style(FontWeight.SemiBold),
+                color = Theme.text,
+                modifier = Modifier.background(Theme.raised, CircleShape).padding(horizontal = Sp.s3, vertical = Sp.s2),
+            )
+        }
+    }
+}
+
+/** Строка источника: шага нет — «Ищу…» (пока идёт поиск), ненайденный — ✕, с парой — бейдж сервиса пары, иначе ✓ «Как есть». */
+@Composable
+fun SourceRow(
+    track: Track,
+    step: ImportStep?,
+    running: Boolean,
+    modifier: Modifier = Modifier,
+    manual: Boolean = false,
+    onChoose: (() -> Unit)? = null,
+) {
+    val missing = step?.status == ImportStatus.Missing
+    Row(
+        modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .then(if (onChoose == null) Modifier else Modifier.pressable(onClick = onChoose))
+            .padding(vertical = Sp.s2),
+        horizontalArrangement = Arrangement.spacedBy(Sp.s3),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        CoverImage(track.coverUrl, RowCover, RowRadius, Modifier.alpha(if (missing) MISSING_ALPHA else 1f))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Sp.s1)) {
+            TrackTexts(track)
             StatusLine(track, step, running)
+            if (manual) Text(t("Выбрано вручную"), style = TypeScale.meta.style(), color = Theme.textSecondary)
+            if (onChoose != null) Text(t("Выбрать версию"), style = TypeScale.small.style(FontWeight.SemiBold), color = Theme.accent)
         }
     }
 }

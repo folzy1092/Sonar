@@ -184,7 +184,7 @@ private fun isRemoved(ref: String): Boolean {
 
 /** Квадратик «E» — явный текст. */
 @Composable
-private fun ExplicitBadge() {
+internal fun ExplicitBadge() {
     Box(
         Modifier.size(ExplicitSide).background(Theme.textSecondary, RoundedCornerShape(3.dp)),
         contentAlignment = Alignment.Center,

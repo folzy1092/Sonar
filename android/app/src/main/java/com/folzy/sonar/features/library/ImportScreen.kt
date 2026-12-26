@@ -19,7 +19,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -36,6 +38,8 @@ import com.folzy.sonar.core.account.DeepAccess
 import com.folzy.sonar.core.account.FreeTestMode
 import com.folzy.sonar.core.account.SonarDeep
 import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.importer.ImportSelection
+import com.folzy.sonar.core.importer.ImportStatus
 import com.folzy.sonar.core.importer.PlaylistImport
 import com.folzy.sonar.core.providers.ServiceLink
 import com.folzy.sonar.core.storage.PlaylistStore
@@ -70,6 +74,7 @@ fun ImportScreen(
     val screen = ImportLogic.state(link, progress)
     val input by session.input.collectAsState()
     val name by session.name.collectAsState()
+    var selection by remember(session, link) { mutableStateOf<ImportSelection?>(null) }
     val listState = rememberLazyListState()
     PageScrollEffects(listState, env)
 
@@ -142,9 +147,21 @@ fun ImportScreen(
                 onStop = session::cancel,
                 onSave = ::save,
                 onOpenSaved = { id -> if (session.isCurrent()) onOpenPlaylist(id, store.playlist(id)?.name.orEmpty()) },
+                onChoose = { index -> selection = session.importer.selection(index) },
                 onSearch = { track -> if (session.isCurrent()) onSearch(PlaylistImport.manualQuery(track)) },
             )
         }
+    }
+    selection?.let { target ->
+        ImportVersionSheet(
+            target = target,
+            state = progress.state,
+            onChoose = { candidate ->
+                SonarApp.account.withCurrentOwner(ownerGeneration) { session.importer.choose(target, candidate) }
+                selection = null
+            },
+            onDismiss = { selection = null },
+        )
     }
 }
 
@@ -198,6 +215,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.loaded(
     onStop: () -> Unit,
     onSave: () -> Unit,
     onOpenSaved: (String) -> Unit,
+    onChoose: (Int) -> Unit,
     onSearch: (com.folzy.sonar.core.model.Track) -> Unit,
 ) {
     val state = progress.state
@@ -208,13 +226,20 @@ private fun androidx.compose.foundation.lazy.LazyListScope.loaded(
     if (screen.showMissing) {
         item(key = "missing-title") { BlockTitle(t("Не нашлись"), gutter) }
         items(screen.summary.missing.size, key = { "missing-${screen.summary.missing[it]}" }) { position ->
-            val track = state.tracks[screen.summary.missing[position]]
-            MissingRow(track, { onSearch(track) }, gutter)
+            val index = screen.summary.missing[position]
+            val track = state.tracks[index]
+            MissingRow(track, { if (screen.savedId == null) onChoose(index) else onSearch(track) }, gutter)
         }
     }
     item(key = "tracks-title") { BlockTitle(if (screen.head.album) t("Треки альбома") else t("Треки плейлиста"), gutter) }
     items(state.tracks.size, key = { "track-$it" }) { index ->
-        SourceRow(state.tracks[index], state.steps.getOrNull(index), screen.running, gutter)
+        val step = state.selectedStep(index)
+        val editable = !screen.running && screen.savedId == null && step != null && step.status != ImportStatus.Kept
+        SourceRow(
+            state.tracks[index], step, screen.running, gutter,
+            manual = index in state.choices,
+            onChoose = if (editable) ({ onChoose(index) }) else null,
+        )
     }
 }
 
