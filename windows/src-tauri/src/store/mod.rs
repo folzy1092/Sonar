@@ -353,6 +353,22 @@ pub fn like_kind(r: &str) -> Option<&'static str> {
   }
 }
 
+/// Первый элемент сохраняет обычный ключ ПК. При создании списка у намеренного
+/// повтора тот же префикс, что в PlaylistOrder.itemId на телефонах, и номер от двух.
+/// Действующие списки не перенумеровываем, даже если трек удаляли и вернули.
+fn initial_item_id<'a>(playlist: &str, track: &'a str, occurrences: &mut std::collections::HashMap<&'a str, usize>) -> String {
+  let count = occurrences.entry(track).or_default();
+  *count += 1;
+  if *count == 1 {
+    return new_id("pi");
+  }
+  let mut hash = 0xcbf29ce484222325u64;
+  for byte in playlist.bytes().chain([b'|']).chain(track.bytes()) {
+    hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+  }
+  format!("pi_{hash:x}_r{count}")
+}
+
 /// Id вида `pl_<26 символов>`: время в мс + случайная часть, сортируется по времени (как ULID).
 pub fn new_id(prefix: &str) -> String {
   use std::hash::{BuildHasher, Hasher};
@@ -716,7 +732,7 @@ impl Store {
       "INSERT INTO playlists (id, user_id, name, source_ref, created_at, updated_at, rev) VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)",
       params![id, LOCAL_USER, name.trim(), source_ref, now, rev],
     )?;
-    self.add_to_playlist(&id, refs, false)?;
+    self.insert_playlist_items(&id, refs, false, true)?;
     Ok(id)
   }
 
@@ -751,7 +767,10 @@ impl Store {
       params![id,LOCAL_USER,name.trim(),source,now,rev])?;
     {
       let mut st = tx.prepare("INSERT INTO playlist_items (id,playlist_id,ref,position,added_at,rev) VALUES (?1,?2,?3,?4,?5,?6)")?;
-      for (i,r) in refs.iter().enumerate() { st.execute(params![new_id("pi"),id,r,i as f64,now,rev])?; }
+      let mut occurrences = std::collections::HashMap::new();
+      for (i, r) in refs.iter().enumerate() {
+        st.execute(params![initial_item_id(&id, r, &mut occurrences), id, r, i as f64, now, rev])?;
+      }
     }
     tx.commit()?;
     Ok(id)
@@ -903,6 +922,10 @@ impl Store {
 
   /// Добавить треки в начало или в конец (дробные позиции — без перенумерации).
   pub fn add_to_playlist(&mut self, id: &str, refs: &[String], at_start: bool) -> Result<()> {
+    self.insert_playlist_items(id, refs, at_start, false)
+  }
+
+  fn insert_playlist_items(&mut self, id: &str, refs: &[String], at_start: bool, new_list: bool) -> Result<()> {
     self.touch(id)?;
     let rev = self.next_rev()?;
     let tx = self.db.transaction()?;
@@ -918,8 +941,10 @@ impl Store {
         "INSERT INTO playlist_items (id, playlist_id, ref, position, added_at, rev) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
       )?;
       let now = now_ms();
+      let mut occurrences = std::collections::HashMap::new();
       for (i, r) in refs.iter().enumerate() {
-        st.execute(params![new_id("pi"), id, r, first + i as f64, now, rev])?;
+        let key = if new_list { initial_item_id(id, r, &mut occurrences) } else { new_id("pi") };
+        st.execute(params![key, id, r, first + i as f64, now, rev])?;
       }
     }
     tx.commit()?;

@@ -1360,6 +1360,29 @@ mod playlist_apply_tests {
   }
 
   #[test]
+  fn new_set_copy_sends_explicit_repetitions_and_keeps_original_keys() {
+    let mut s = Store::memory().unwrap();
+    let mut numbers = std::collections::HashMap::new();
+    let _ = crate::store::initial_item_id("pl_1", "sc:1", &mut numbers);
+    assert_eq!(crate::store::initial_item_id("pl_1", "sc:1", &mut numbers), "pi_3b27cfa0e90d7434_r2");
+    let refs = ["sc:1", "sc:2", "sc:1", "sc:1"].map(String::from);
+    let id = s.create_playlist("Сет", &refs, None).unwrap();
+    let rows = s.playlist(&id).unwrap().unwrap().tracks.unwrap();
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in format!("{id}|sc:1").bytes() {
+      hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+    }
+    assert_eq!(rows.len(), 4);
+    assert_ne!(rows[0].item_id, rows[2].item_id);
+    assert_eq!(rows[2].item_id, format!("pi_{hash:x}_r2"));
+    assert_eq!(rows[3].item_id, format!("pi_{hash:x}_r3"));
+    let pending = s.pending_ops(100).unwrap();
+    for row in rows {
+      assert!(pending.ops.iter().any(|op| op.kind == "playlist_item" && op.key == row.item_id));
+    }
+  }
+
+  #[test]
   fn repeated_mobile_set_entries_survive_replay_and_exact_deletion() {
     let mut s = Store::memory().unwrap();
     // Ключи двух телефонов для pl_1 и sc:1, sc:2. Повтор может прийти до исходной записи.
