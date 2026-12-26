@@ -259,6 +259,8 @@ internal class ServiceDecks(
 
     /** Следующий трек идёт через второй дек, а не через плейлист ExoPlayer. */
     val overlapActive: Boolean get() = overlapSec > 0
+    internal val transferBlocked: Boolean get() = outgoing != null || fadeProbe != null || fadeIn != null ||
+        holdingRate || blend.phase != BlendPhase.IDLE
 
     // MARK: - тик текущего трека
 

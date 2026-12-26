@@ -405,7 +405,9 @@ class AccountStore(
     // --- устройства
 
     suspend fun loadDevices() {
-        _devices.value = DeviceRules.sorted(api().devices())
+        val generation = ownerGeneration.value
+        val devices = DeviceRules.sorted(api().devices())
+        withCurrentOwner(generation) { _devices.value = devices }
     }
 
     suspend fun renameDevice(id: String, name: String) {

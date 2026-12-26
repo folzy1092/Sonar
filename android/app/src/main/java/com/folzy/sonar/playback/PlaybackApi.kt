@@ -91,6 +91,8 @@ object PlaybackCommands {
 
     private val waiting = ArrayDeque<Waiting>()
     private var service: PlaybackService? = null
+
+    internal fun handoffService(): PlaybackService? = service.takeIf { onMain() }
     private val accountEpoch = AtomicLong()
     private val personalEpoch = AtomicLong()
     internal val accountGeneration: Long get() = accountEpoch.get()

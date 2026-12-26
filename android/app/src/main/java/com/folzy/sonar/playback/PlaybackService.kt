@@ -221,6 +221,7 @@ class PlaybackService : MediaLibraryService() {
     private var fromSnapshot = false
 
     private fun touched() {
+        if (shared?.handoff == true) exo.pause()
         shared?.result?.complete(false)
         shared = null
         PlaybackCommands.userActed()
@@ -457,7 +458,8 @@ class PlaybackService : MediaLibraryService() {
     // Команды (главный поток)
 
     private class PendingShared(val audio: SharedAudio, val before: RecapSnapshot, val resume: Boolean,
-        val result: kotlinx.coroutines.CompletableDeferred<Boolean>, val decoder: SharedDecoderGate = SharedDecoderGate())
+        val result: kotlinx.coroutines.CompletableDeferred<Boolean>, val handoff: Boolean,
+        val intent: Long = PlaybackCommands.intentGeneration, val decoder: SharedDecoderGate = SharedDecoderGate())
     private var shared: PendingShared? = null
     internal fun hasProvisional(ref: String) = shared?.audio?.ref == ref
     internal val sharedSessionProtected: Boolean get() = inRoom || recap.isActive ||
@@ -466,18 +468,34 @@ class PlaybackService : MediaLibraryService() {
         SonarApp.blendParty.isActive
 
     /** Accept only after Exo has actually prepared the expected recording; do not throw away the old queue on failure. */
-    internal fun startShared(track: Track, audio: SharedAudio, result: kotlinx.coroutines.CompletableDeferred<Boolean>) {
+    internal val handoffBlocked: Boolean get() = sharedSessionProtected || decks.transferBlocked ||
+        shared != null || hasLyricsLoop || loading || playbackOwner != PlaybackCommands.accountGeneration ||
+        playbackAccount != accountKey()
+
+    internal fun startShared(
+        track: Track, audio: SharedAudio, result: kotlinx.coroutines.CompletableDeferred<Boolean>, transferMs: Long? = null,
+    ) {
         shared?.let { finishShared(it.result, false) }
         if (sharedSessionProtected || PlaybackCommands.forwarder?.isActive == true) { result.complete(false); return }
         val old = ServiceRecapHost(this).capture()
         val resume = isWantingToPlay()
-        shared = PendingShared(audio, old, resume, result)
-        startQueue(listOf(track), 0, null, audio)
+        shared = PendingShared(audio, old, resume, result, handoff = transferMs != null)
+        startQueue(listOf(track), 0, null, audio, startMs = transferMs ?: 0)
     }
 
-    internal fun finishShared(result: kotlinx.coroutines.CompletableDeferred<Boolean>, success: Boolean) {
+    internal fun ownsHandoff(result: kotlinx.coroutines.CompletableDeferred<Boolean>): Boolean =
+        shared?.result === result && shared?.handoff == true
+
+    internal fun finishShared(
+        result: kotlinx.coroutines.CompletableDeferred<Boolean>, success: Boolean, confirmed: Boolean = false,
+    ) {
         val request = shared?.takeIf { it.result === result } ?: return
+        if (request.handoff && success && !confirmed) {
+            if (exo.isPlaying && exo.currentMediaItem?.mediaId == request.audio.ref) result.complete(true)
+            return
+        }
         shared = null
+        if (request.handoff && !success) exo.pause()
         if (SonarApp.account.user?.id != request.audio.owner || currentTrack?.ref != request.audio.ref) {
             result.complete(false)
             return
@@ -485,16 +503,17 @@ class PlaybackService : MediaLibraryService() {
         val playable = success && request.audio.allowed(request.audio.ref, SonarApp.account.user?.id, OfflineFlag.isOn)
         if (!playable) {
             if (request.before.hasCurrent) {
-                val resume = pendingLoad.resumePrevious(request.resume, loading, exo.playWhenReady)
+                val resume = if (request.handoff) request.resume && request.intent == PlaybackCommands.intentGeneration
+                    else pendingLoad.resumePrevious(request.resume, loading, exo.playWhenReady)
                 ServiceRecapHost(this).load(request.before, resume)
             } else clearQueueForSignOut()
-        } else SonarApp.announceShared(request.audio.ref, request.audio.via)
+        } else if (!request.handoff) SonarApp.announceShared(request.audio.ref, request.audio.via)
         result.complete(playable)
     }
 
     internal fun startQueue(
         newTracks: List<Track>, index: Int, newContext: String?, prepared: SharedAudio? = null,
-        firstSuggestion: Int = newTracks.size,
+        firstSuggestion: Int = newTracks.size, startMs: Long = 0,
     ) {
         if (!SonarApp.buildPlaybackAllowed()) return
         if (index !in newTracks.indices) return
@@ -529,7 +548,7 @@ class PlaybackService : MediaLibraryService() {
         beginUserLoad()
         rebuildQueueView()
         // Даже при мгновенном открытии файла старт комнаты определяет только её якорь.
-        loadCurrent(autoplay = !inRoom, newAttempt = Attempt.Plain, startMs = 0, prepared = prepared)
+        loadCurrent(autoplay = !inRoom, newAttempt = Attempt.Plain, startMs = startMs, prepared = prepared)
     }
 
     /** Скорость, с которой играет сид «В темпе трека». Во время возврата после сведения — его цель: временный коэффициент
@@ -1125,7 +1144,8 @@ class PlaybackService : MediaLibraryService() {
             // обложка — с диска, на IO; поколение сверяем уже после неё (за это время могли открыть другой трек)
             val cover = AppLocalSources.coverOffMain(track)
             // со сведением SoundCloud играет склеенный файл, если он уже есть (звук идёт через фильтры и эхо перехода)
-            val source = deckHost.withStitch(track, resolved, newAttempt.fresh)
+            val source = if (prepared != null && shared?.handoff == true) resolved
+                else deckHost.withStitch(track, resolved, newAttempt.fresh)
             if (gen != loadGen) return@launch
             SonarApp.removedTracks.onStreamResolved(track.ref)
             if (prepared != null && !prepared.allowed(track.ref, SonarApp.account.user?.id, OfflineFlag.isOn)) {
@@ -1237,7 +1257,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** Пора подгружать следующий (`PlaybackPlan.shouldPreload`): зовётся из тикера и когда трек сменился или заиграл. */
     private fun maybePreload() {
-        if (hasLyricsLoop) return
+        if (hasLyricsLoop || shared?.handoff == true) return
         // в комнате очередь общая: Волна и «похожие» к ней не дописываются
         if (!recap.isActive && !inRoom) {
             val tempo = scopedFixedTempo
@@ -1378,6 +1398,7 @@ class PlaybackService : MediaLibraryService() {
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying != exo.isPlaying) return
+            if (isPlaying && shared?.handoff == true) consumeSharedDecoder(true)
             ticker?.cancel()
             if (!isPlaying) return
             if (!loading && !hasLyricsLoop) decks.onResume()
@@ -1452,12 +1473,12 @@ class PlaybackService : MediaLibraryService() {
     private fun heardSound(): SoundState = effectiveSound(SoundPrefs.of(this).state.value)
 
     private fun decksNeedFastTick(): Boolean {
-        if (loading || recap.isActive || hasLyricsLoop) return false
+        if (loading || recap.isActive || hasLyricsLoop || shared?.handoff == true) return false
         return decks.needsFastTick(heardSound().exactRate)
     }
 
     private fun tickDecks() {
-        if (loading || recap.isActive || hasLyricsLoop) return
+        if (loading || recap.isActive || hasLyricsLoop || shared?.handoff == true) return
         val sound = heardSound()
         decks.tick(sound.exactRate, sound.pitchLinked)
         // «Свести в сет»: следующий из пула ставит сет сам; звук на ПК — телефон очередь не ведёт
