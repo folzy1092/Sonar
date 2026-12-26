@@ -21,7 +21,11 @@ import org.junit.Assume.assumeTrue
 // всех местах. Общий пример — `windows/src/player/blend/set-builder.fixture.json`: порядок на Android обязан совпасть с ПК.
 
 class SetBuilderTest {
-    private class Fixture(val input: List<SetInput>, val expected: Map<String, Pair<List<String>, Int>>)
+    private class Fixture(
+        val input: List<SetInput>,
+        val expected: Map<String, Pair<List<String>, Int>>,
+        val chain: Map<String, Pair<List<String>, Int>>,
+    )
 
     private fun number(e: kotlinx.serialization.json.JsonElement?): JsonPrimitive? =
         (e as? JsonPrimitive)?.takeIf { it !is JsonNull }
@@ -42,11 +46,11 @@ class SetBuilderTest {
                 loudness = number(o["loudness"])?.double,
             )
         }
-        val expected = root.getValue("expected").jsonObject.mapValues { (_, v) ->
+        fun cases(name: String) = root.getValue(name).jsonObject.mapValues { (_, v) ->
             val o: JsonObject = v.jsonObject
             o.getValue("order").jsonArray.map { it.jsonPrimitive.content } to o.getValue("jumps").jsonPrimitive.int
         }
-        return Fixture(input, expected)
+        return Fixture(input, cases("expected"), cases("chain"))
     }
 
     private fun tr(ref: String, bpm: Double, key: Int?, loudness: Double) = SetInput(ref, bpm, key, loudness)
@@ -88,9 +92,26 @@ class SetBuilderTest {
         for (curve in SetCurve.entries) {
             val r = SetBuilder.build(f.input, curve)
             val key = curve.name.lowercase()
-            val want = assertNotNull(f.expected[key], key)
+            val previous = SetBuilder.build(f.input, curve, SetBuilder.Ranking.TWO_STEP)
+            val old = assertNotNull(f.expected[key], key)
+            assertEquals(old.first, previous.rows.map { it.ref }, key)
+            assertEquals(old.second, previous.jumps, key)
+            val want = assertNotNull(f.chain[key], key)
             assertEquals(want.first, r.rows.map { it.ref }, key)
             assertEquals(want.second, r.jumps, key)
+            assertTrue(r.jumps <= previous.jumps)
+            assertEquals(previous.rows.first(), r.rows.first())
+        }
+    }
+
+    @Test
+    fun equalCostsDoNotMoveTracksOrUnknownTail() {
+        val tracks = List(96) { tr("sc:$it", 128.0, 0, -10.0) }
+        val input = listOf(none("x"), tracks[0]) + tracks + listOf(none("y"), none("x"))
+        for (mode in SetBuilder.Ranking.entries) {
+            val r = SetBuilder.build(input, SetCurve.WAVE, mode)
+            assertEquals(tracks.map { it.ref } + listOf("x", "y"), r.rows.map { it.ref })
+            assertEquals(0, r.jumps)
         }
     }
 

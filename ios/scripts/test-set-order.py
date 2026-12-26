@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """G04. Офлайн-сверка настоящих SetBuilder в Swift 6 и Node.js 22.13+.
-Одинаковые наборы для обеих платформ. Жадный вариант в отдельном временном модуле
-берёт лучшую строку текущего шага с теми же правилами старта и разрешения равенств.
+Одинаковые наборы для обеих платформ. Сравниваем жадный выбор, прежний просмотр на два шага
+и ранжирование обеих полных цепочек. Входные файлы и настройки приложения не читаются.
 """
 import json
 from pathlib import Path
@@ -41,18 +41,13 @@ def corpus():
                     track.update(loudness=-10, key=0, bpm=128)
                 tracks.append(track)
             rows.append(tracks)
-    return rows, fixture["expected"]
+    return rows, fixture
 
 
 def build(folder):
-    # Отдельная копия правила без второго шага. Рабочие файлы клиента остаются неизменными.
     source = (sw / "SetBuilder.swift").read_text()
-    greedy = source[source.index("enum SetBuilder {"):].replace("enum SetBuilder {", "enum Greedy {", 1)
-    start = greedy.index("            var best = scored[")
-    end = greedy.index("            order.append(best)", start)
-    greedy = greedy[:start] + "            let best = scored[scored.startIndex].c\n" + greedy[end:]
     party = (sw / "BlendPartyOrder.swift").read_text().split("final class PartyOrder")[0]
-    (folder / "Cases.swift").write_text(party + "\n" + source + "\n" + greedy + r"""
+    (folder / "Cases.swift").write_text(party + "\n" + source + r"""
 extension SetBuilder {
     static func costs(_ input: [SetInput], _ result: SetResult, _ curve: SetCurve) -> [Double] {
         let source = Dictionary(input.map { ($0.ref, $0) }, uniquingKeysWith: { first, _ in first })
@@ -78,9 +73,9 @@ struct Result: Encodable {
     let jumps: [Bool]
     let analyzed: Int
     let worst, total, micros: Double
-    init(_ input: [SetInput], _ c: SetCurve, _ build: ([SetInput], SetCurve) -> SetResult) {
+    init(_ input: [SetInput], _ c: SetCurve, _ ranking: SetBuilder.Ranking) {
         let t = DispatchTime.now().uptimeNanoseconds
-        let result = build(input, c)
+        let result = SetBuilder.build(input, curve: c, ranking: ranking)
         micros = Double(DispatchTime.now().uptimeNanoseconds - t) / 1000
         let costs = SetBuilder.costs(input, result, c)
         worst = costs.max() ?? 0
@@ -99,7 +94,7 @@ struct Result: Encodable {
         var output = [[Result]]()
         for input in sets {
             for curve in SetCurve.allCases {
-                output.append([Result(input, curve, Greedy.build), Result(input, curve, SetBuilder.build)])
+                output.append([Result(input, curve, .greedy), Result(input, curve, .twoStep), Result(input, curve, .chain)])
             }
         }
         FileHandle.standardOutput.write(try JSONEncoder().encode(output))
@@ -119,10 +114,10 @@ struct Result: Encodable {
 import { readFileSync } from 'node:fs'
 import { buildSet, SET_CURVES } from './set-builder.mts'
 const cases = JSON.parse(readFileSync(0, 'utf8'))
-const results = cases.flatMap(input => SET_CURVES.map(curve => {
-  const { rows, analyzed } = buildSet(input, curve)
+const results = cases.flatMap(input => SET_CURVES.map(curve => ['greedy', 'twoStep', 'chain'].map(mode => {
+  const { rows, analyzed } = buildSet(input, curve, mode)
   return {curve, order:rows.map(x => x.ref), jumps:rows.map(x => x.jump), analyzed}
-}))
+})))
 process.stdout.write(JSON.stringify(results))
 """)
 
@@ -130,17 +125,24 @@ process.stdout.write(JSON.stringify(results))
 def report(rows, left, right, expected):
     assert len(left) == len(right) == len(rows) * len(curves)
     for i, (variants, pc) in enumerate(zip(left, right)):
-        for field, value in pc.items():
-            if variants[-1][field] != value:
-                raise AssertionError((i, field, variants[-1][field], value))
-        for result in variants:
+        for mode, (result, mirror) in enumerate(zip(variants, pc)):
+            for field, value in mirror.items():
+                if result[field] != value:
+                    raise AssertionError((i, mode, field, result[field], value))
             assert len(result["order"]) == len(set(t["ref"] for t in rows[i // len(curves)]))
+            assert len(result["order"]) == len(set(result["order"]))
+            assert result["order"][:1] == variants[1]["order"][:1]
+            assert result["order"][result["analyzed"]:] == variants[1]["order"][result["analyzed"]:]
         if i < len(curves):
-            want = expected[pc["curve"]]
-            assert pc["order"] == want["order"] and sum(pc["jumps"]) == want["jumps"]
+            for idx, key in ((1, "expected"), (2, "chain")):
+                want = expected[key][pc[idx]["curve"]]
+                assert pc[idx]["order"] == want["order"] and sum(pc[idx]["jumps"]) == want["jumps"]
+        old, new = variants[1:]
+        assert new["worst"] <= old["worst"] + 1e-8 and new["total"] <= old["total"] + 1e-8
+        assert sum(new["jumps"]) <= sum(old["jumps"])
     print("Swift и TS совпали, наборов с четырьмя кривыми:", len(left))
     varying = [r for r in left if r[0]["analyzed"] > 1]
-    for idx, label in enumerate(["жадный", "SetBuilder"]):
+    for idx, label in enumerate(["жадный", "два шага", "цепочка"]):
         subset = [r[idx] for r in varying]
         times = sorted(r["micros"] for r in subset if len(r["order"]) == 100)
         print(label, "среднее худшего %.4f" % statistics.mean(r["worst"] for r in subset),
@@ -149,11 +151,15 @@ def report(rows, left, right, expected):
               "скачков", sum(sum(r["jumps"]) for r in subset),
               "повторов", sum(len(r["order"]) - len(set(r["order"])) for r in subset),
               "100 треков, мкс p50/p95 %.1f/%.1f" % (statistics.median(times), times[int(0.95 * len(times))]))
-    diff = [r[-1]["worst"] - r[0]["worst"] for r in left]
-    print("Против жадного, лучше/хуже по худшей цене:", sum(d < -1e-9 for d in diff), sum(d > 1e-9 for d in diff))
-    i = diff.index(max(diff))
-    print("Максимальная разница, набор", i // len(curves), curves[i % len(curves)],
-          "%.4f → %.4f" % (left[i][0]["worst"], left[i][-1]["worst"]))
+    for idx, label in enumerate(["жадный", "два шага"]):
+        diff = [r[2]["worst"] - r[idx]["worst"] for r in left]
+        print("Против варианта", label, "лучше/хуже по худшей цене:",
+              sum(d < -1e-9 for d in diff), sum(d > 1e-9 for d in diff),
+              "сумма выше", sum(r[2]["total"] > r[idx]["total"] + 1e-8 for r in left),
+              "скачков больше", sum(sum(r[2]["jumps"]) > sum(r[idx]["jumps"]) for r in left))
+    i = max(range(len(left)), key=lambda k: left[k][1]["worst"] - left[k][0]["worst"])
+    print("Проверка худшего случая на двух шагах, набор", i // len(curves), curves[i % len(curves)],
+          " → ".join("%.4f" % result["worst"] for result in left[i]))
 
 
 if __name__ == "__main__":
