@@ -48,8 +48,10 @@ struct CoverSample: Equatable, Sendable {
 extension Palette {
     /// Пиксели уменьшенной обложки (RGBA) → акцент и светлота.
     static func sample(_ px: [UInt8]) -> CoverSample {
+        let area = coverage(px)
+        guard area.hasColor else { return CoverSample(accent: nil, lightness: area.lightness) }
         let colors = coverColors(px)
-        return CoverSample(accent: colors.accent, lightness: coverLightness(px), base: colors.base)
+        return CoverSample(accent: colors.accent, lightness: area.lightness, base: colors.base)
     }
 
     /// CGContext отдаёт каналы, уже умноженные на альфу. Светлота и тон нужны до смешивания с фоном.
@@ -87,18 +89,33 @@ extension Palette {
     static let guardTries = 8
 
     /// Средняя светлота OKLCH непрозрачных пикселей (RGBA подряд); пустая картинка — середина шкалы.
-    static func coverLightness(_ px: [UInt8]) -> Double {
+    static func coverLightness(_ px: [UInt8]) -> Double { coverage(px).lightness }
+
+    /// Та же относительная цветность тёмного поля, что в palette.ts и RecapColors.kt.
+    static func fieldChroma(_ lightness: Double) -> Double {
+        lightness >= 0.45 ? 0.04 : min(0.03, max(0.015, lightness * 0.08))
+    }
+
+    /// Логотип до 8% видимых пикселей не перекрашивает серую обложку. Считаем до k-means,
+    /// пока соседние оттенки не слились. Приглушённое тёмное поле может занять большую часть обложки.
+    private static func coverage(_ px: [UInt8]) -> (lightness: Double, hasColor: Bool) {
         var sum = 0.0
         var n = 0
+        var colored = 0, field = 0
         var i = 0
         while i + 3 < px.count {
             if px[i + 3] > 128 {
-                sum += oklch(RGB(Double(px[i]), Double(px[i + 1]), Double(px[i + 2]))).l
+                let x = oklch(RGB(Double(px[i]), Double(px[i + 1]), Double(px[i + 2])))
+                sum += x.l
                 n += 1
+                if x.l >= 0.15 {
+                    if x.c >= 0.025 { colored += 1 }
+                    if x.c > fieldChroma(x.l) { field += 1 }
+                }
             }
             i += 4
         }
-        return n > 0 ? sum / Double(n) : pivotLightness
+        return (n > 0 ? sum / Double(n) : pivotLightness, colored * 100 > n * 8 || field * 2 > n)
     }
 
     /// Насколько и куда сдвигать (−shift…shift): тёмная обложка — минус, светлая — плюс.

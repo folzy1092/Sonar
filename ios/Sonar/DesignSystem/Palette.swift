@@ -253,8 +253,8 @@ enum Palette {
         return (accent, base)
     }
 
-    static func pickAccent(_ px: [UInt8]) -> RGB? { coverColors(px).accent }
-    static func pickBase(_ px: [UInt8]) -> RGB? { coverColors(px).base }
+    static func pickAccent(_ px: [UInt8]) -> RGB? { sample(px).accent }
+    static func pickBase(_ px: [UInt8]) -> RGB? { sample(px).base }
 
     // ---- OKLCH ----
 
@@ -360,7 +360,7 @@ enum Palette {
     /// `tint` — подкраска интерфейса; `tone` — основной цвет обложки, нужен только для `.duo`.
     static func theme(from source: RGB?, surface: Surface = .echo, light: Bool = false, cover: CoverShift? = nil,
                       tint: Tint = .calm, tone: RGB? = nil) -> ThemeTokens {
-        let paint = Paint(tint: tint, tone: tint == .duo ? tone : nil)
+        let paint = Paint(tint: tint, tone: tint == .duo ? tone : nil, fromCover: cover != nil)
         guard let cover else { return build(source, surface: surface, light: light, shade: .identity, paint: paint) }
         let k = cover.strength.params
         let base = build(source, surface: surface, light: light, shade: Shade(f: 0, chroma: k.chroma, hue: k.hue), paint: paint)
@@ -385,6 +385,7 @@ enum Palette {
     private struct Paint {
         var tint: Tint
         var tone: RGB?
+        var fromCover: Bool
     }
 
     /// Прозрачность наведения, нажатия и подложки (ПК `wash`).
@@ -400,12 +401,15 @@ enum Palette {
     private static func build(_ source: RGB?, surface: Surface, light: Bool, shade: Shade, paint: Paint) -> ThemeTokens {
         let k = (light ? surfacesLight : surfaces)[surface] ?? surfaces[.echo]!
         let base = source.map(oklch) ?? Lch(l: 0, c: 0, h: 0)
-        let mono = base.c < monoChroma
+        func hasColor(_ x: Lch) -> Bool {
+            x.c >= monoChroma || (paint.fromCover && x.l >= 0.15 && x.l < 0.45 && x.c > fieldChroma(x.l))
+        }
+        let mono = !hasColor(base)
         let c = mono ? 0 : base.c
         let h = base.h
         let gray = k.grayText
         // «Два цвета»: поверхности и текст — оттенок и насыщенность основного цвета обложки, акцент — свой
-        let tone = mono ? nil : paint.tone.map(oklch).flatMap { $0.c >= monoChroma ? $0 : nil }
+        let tone = mono ? nil : paint.tone.map(oklch).flatMap { hasColor($0) ? $0 : nil }
         let sc0 = tone?.c ?? c
         let sh0 = tone?.h ?? h
         let full = paint.tint != .calm

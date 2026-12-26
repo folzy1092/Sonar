@@ -5,6 +5,25 @@ import UIKit
 @testable import Sonar
 
 final class CoverPaletteTests: XCTestCase {
+    // Граница логотипа совпадает с ПК и Android. Прозрачная рамка не входит в площадь.
+    func testLogoBoundaryUsesVisiblePixelsAndDoesNotEraseADarkField() {
+        let gray: [UInt8] = [46, 46, 46, 255], pink: [UInt8] = [248, 10, 138, 255]
+        func logo(_ count: Int) -> [UInt8] {
+            let pixels = Array(repeating: gray, count: 100 - count) + Array(repeating: pink, count: count)
+            let frame: [[UInt8]] = Array(repeating: [0, 255, 0, 128], count: 900)
+            return (pixels + frame).flatMap { $0 }
+        }
+        let small = Palette.sample(logo(8))
+        XCTAssertNil(small.accent)
+        XCTAssertNil(small.base)
+        XCTAssertNotNil(Palette.sample(logo(9)).accent)
+        let dark = Palette.sample([42, 29, 33, 255])
+        XCTAssertEqual(dark.accent, RGB(42, 29, 33))
+        let cover = CoverShift(strength: .medium, lightness: dark.lightness)
+        XCTAssertFalse(Palette.theme(from: dark.accent, surface: .classic, cover: cover).mono)
+        XCTAssertTrue(Palette.theme(from: dark.accent, surface: .classic).mono)
+    }
+
     #if canImport(UIKit)
     @MainActor
     func testLocalCoverThroughImageLoaderAndCoreGraphics() async throws {
