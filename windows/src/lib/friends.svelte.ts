@@ -116,8 +116,11 @@ class Friends {
   }
 
   async remove(username: string) {
+    const current = captureLibraryScope()
     await serverApi('DELETE', `friends/${nick(username)}`)
-    await this.refresh()
+    if (!current()) return
+    this.reset(null)
+    await Promise.all([this.refresh(), this.loadNow()])
   }
 
   async block(username: string) {

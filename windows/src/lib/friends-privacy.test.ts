@@ -50,7 +50,7 @@ it.each(['b', 'a'])('поздние ответы старого входа A н�
   expect(friends.outgoing).toEqual([{ id: 'current' }])
 })
 
-it('после блокировки старые треки не возвращаются даже при отказе обновления', async () => {
+it.each(['block', 'remove'] as const)('после %s старые треки не возвращаются даже при отказе обновления', async action => {
   change('a')
   fake.serverApi.mockResolvedValue(answer('old'))
   await Promise.all([friends.loadNow(), friends.refresh()])
@@ -58,7 +58,7 @@ it('после блокировки старые треки не возвращ�
   fake.serverApi.mockReturnValueOnce(new Promise(done => { resolve = done }))
   const late = friends.loadNow()
   fake.serverApi.mockResolvedValueOnce(null).mockRejectedValue(new Error('offline'))
-  await friends.block('old')
+  await friends[action]('old')
   resolve(answer('old'))
   await late
   expect(friends.now).toEqual([])
