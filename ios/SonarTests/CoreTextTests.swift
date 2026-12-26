@@ -155,6 +155,7 @@ final class CoreTextTests: XCTestCase {
             ("DJ One Mix", "DJ Two Mix"),
             ("Radio Edit 1", "Radio Edit 2"),
             ("2016 Remaster", "2018 Remaster"),
+            ("Remastered 2016", "Remastered 2018"),
             ("Ремастер 2016", "Ремастер 2018"),
             ("Концерт 2021", "Концерт 2022"),
         ] {
@@ -168,6 +169,9 @@ final class CoreTextTests: XCTestCase {
             XCTAssertNil(sc.score(other), one)
             XCTAssertNotNil(sc.score(twin), one)
         }
+        let original = ym("7", "A", "Song", 200_000)
+        XCTAssertTrue(TrackMatch.sameTrack(original, ym("8", "A", "Song (Remastered)", 201_500)))
+        XCTAssertFalse(TrackMatch.sameTrack(original, ym("9", "A", "Song (Remastered 2016)", 201_500)))
         let dated = ym("4", "A", "Song Live (Paris 2021)", 180_000)
         XCTAssertFalse(TrackMatch.sameTrack(dated, ym("5", "A", "Song Live", 180_000)))
         XCTAssertTrue(TrackMatch.sameTrack(dated, ym("6", "A", "Song Live [Paris 2021]", 180_000)))
