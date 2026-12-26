@@ -58,6 +58,8 @@ object BlendFeatures {
      */
     const val ONSET_SHIFT_MS = 13.0
 
+    fun frameTimeMs(i: Int): Double = (i * HOP + FRAME / 2).toDouble() / SAMPLE_RATE * 1000 + ONSET_SHIFT_MS
+
     /** Кадр, на который приходится время `ms` (дробный). */
     fun frameAt(ms: Double): Double =
         (((ms - ONSET_SHIFT_MS) / 1000) * SAMPLE_RATE - (FRAME / 2).toDouble()) / HOP

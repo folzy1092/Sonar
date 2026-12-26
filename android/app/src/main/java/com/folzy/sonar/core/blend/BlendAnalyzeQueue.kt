@@ -78,7 +78,7 @@ class BlendAnalyzeQueue(
     fun peek(ref: String): BlendAnalysis? = synchronized(lock) { ready[ref] }
 
     /** Почему анализа нет (null — не падал). */
-    fun failure(ref: String): String? = synchronized(lock) { failed[ref] }
+    fun failure(ref: String): String? = synchronized(lock) { failed[ref]?.takeUnless { ready.containsKey(ref) } }
 
     fun pending(ref: String): Boolean = synchronized(lock) { isPending(ref) }
 
@@ -92,7 +92,7 @@ class BlendAnalyzeQueue(
     }
 
     fun stats(): BlendAnalyzeStats = synchronized(lock) {
-        BlendAnalyzeStats(ready.size, waiting.size, running.size, failed.size, computed)
+        BlendAnalyzeStats(ready.size, waiting.size, running.size, failed.keys.count { it !in ready }, computed)
     }
 
     /** Анализ трека: из памяти, хранилища или посчитать. null — не вышло (причина — [failure]). */
@@ -114,12 +114,13 @@ class BlendAnalyzeQueue(
     suspend fun warm(refs: List<String>) {
         val (missing, gen) = synchronized(lock) { refs.filter { !ready.containsKey(it) } to generation }
         if (missing.isEmpty()) return
-        val rows = deps.load(missing)
+        val requested = missing.toSet()
+        val rows = deps.load(missing).filter { (ref, a) -> ref in requested && a.validFor(ref) }
         val changed = synchronized(lock) {
-            if (gen != generation) return
+            if (closed || gen != generation) return
             var any = false
             for ((ref, a) in rows) {
-                if (a.version != BLEND_ANALYSIS_VERSION) continue
+                if (ready.containsKey(ref)) continue
                 ready[ref] = a
                 any = true
             }
@@ -174,8 +175,9 @@ class BlendAnalyzeQueue(
 
     /** Ответ без постановки в очередь, если он уже есть. Под замком. */
     private fun lookup(ref: String, priority: BlendAnalyzePriority): Deferred<BlendAnalysis?>? {
-        ready[ref]?.let { return completed(it) }
-        if (closed || failed.containsKey(ref)) return completed(null)
+        val stored = ready[ref]
+        if (closed) return completed(null)
+        if (stored?.version == BLEND_ANALYSIS_VERSION || failed.containsKey(ref)) return completed(stored)
         running[ref]?.let { return it.result }
         val queued = waiting.firstOrNull { it.ref == ref } ?: return null
         if (priority == BlendAnalyzePriority.NOW && queued.priority == BlendAnalyzePriority.PARTY) promote(queued)
@@ -222,14 +224,22 @@ class BlendAnalyzeQueue(
     private suspend fun run(job: Entry) {
         try {
             val stored = loadStored(job.ref)
-            if (stored != null) {
+            if (stored?.version == BLEND_ANALYSIS_VERSION) {
                 finish(job, stored, null)
                 return
             }
+            // Плеер читает peek без ожидания. Не отнимаем у него карту v1, пока обновление в работе.
+            if (stored != null) {
+                val published = synchronized(lock) {
+                    !closed && job.generation == generation && ready.putIfAbsent(job.ref, stored) == null
+                }
+                if (published) onChange()
+            }
             val analysis = deps.compute(job.ref)
+            check(analysis.version == BLEND_ANALYSIS_VERSION && analysis.validFor(job.ref)) { "decode" }
             val current = synchronized(lock) {
                 computed += 1
-                job.generation == generation
+                !closed && job.generation == generation
             }
             if (current) saveQuietly(analysis)
             finish(job, analysis, null)
@@ -245,10 +255,10 @@ class BlendAnalyzeQueue(
         }
     }
 
-    /** Готовый анализ той же версии из хранилища. Сбой чтения — как «нет в хранилище»: считаем заново. */
+    /** Целая текущая или предыдущая карта из хранилища. Сбой чтения — считаем заново. */
     private suspend fun loadStored(ref: String): BlendAnalysis? =
         try {
-            deps.load(listOf(ref))[ref]?.takeIf { it.version == BLEND_ANALYSIS_VERSION }
+            deps.load(listOf(ref))[ref]?.takeIf { it.validFor(ref) }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -270,8 +280,8 @@ class BlendAnalyzeQueue(
         var started: List<Entry> = emptyList()
         val out = synchronized(lock) {
             running.remove(job.ref)
-            val current = job.generation == generation
-            var result: BlendAnalysis? = null
+            val current = !closed && job.generation == generation
+            var result = if (current) ready[job.ref] else null
             if (current && analysis != null) {
                 ready[job.ref] = analysis
                 result = analysis

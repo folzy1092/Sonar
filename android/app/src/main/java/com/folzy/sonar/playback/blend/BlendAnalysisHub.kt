@@ -1,5 +1,6 @@
 package com.folzy.sonar.playback.blend
 
+import com.folzy.sonar.core.blend.BLEND_ANALYSIS_VERSION
 import com.folzy.sonar.core.blend.BlendAnalysis
 import com.folzy.sonar.core.blend.BlendAnalysisState
 import com.folzy.sonar.core.blend.BlendAnalyzePriority
@@ -79,8 +80,8 @@ class BlendAnalysisHub(
 
     /** The recommendation is present only while the shared, low-priority analysis request needs it. */
     suspend fun prepareTempo(track: Track): BlendAnalysis? {
-        peek(track.ref)?.let { return it }
-        if (!canPrepareTempo()) return null
+        val available = peek(track.ref)
+        if (available?.version == BLEND_ANALYSIS_VERSION || !canPrepareTempo()) return available
         val ref = track.ref
         candidates.compute(ref) { _, prior -> track to ((prior?.second ?: 0) + 1) }
         val answer = enqueue(ref, BlendAnalyzePriority.PARTY, null)
@@ -90,7 +91,7 @@ class BlendAnalysisHub(
             }
         }
         // A cancelled collector must not unregister data before the shared request ends.
-        return answer.await()
+        return available ?: answer.await()
     }
 
     private val queue = BlendAnalyzeQueue(backend.deps, scope, onChange = ::changed)
@@ -104,6 +105,13 @@ class BlendAnalysisHub(
     }
 
     override fun peek(ref: String): BlendAnalysis? = queue.peek(ref)
+
+    /** Прочитать без ожидания. Устаревшая карта не должна мешать обновлению, когда вернулась сеть. */
+    internal fun forPlayback(ref: String): BlendAnalysis? {
+        val available = peek(ref)
+        if (available?.version != BLEND_ANALYSIS_VERSION) request(ref)
+        return available
+    }
 
     override fun state(ref: String): BlendAnalysisState = queue.state(ref)
 
@@ -145,7 +153,7 @@ class BlendAnalysisHub(
     fun prefetchStitch(track: Track) {
         val ref = track.ref
         // по сотовой с «Только по Wi‑Fi» или в офлайне — не отмечаем: попробуем снова, когда сеть сменится
-        if (!mayDownload() || isOffline() || ref in stitchTried || queue.peek(ref) == null) return
+        if (!mayDownload() || isOffline() || ref in stitchTried || queue.peek(ref) == null || queue.pending(ref)) return
         stitchTried.add(ref)
         // `hasFile` ходит по диску — не на главном потоке
         scope.launch(io) {

@@ -22,6 +22,24 @@ class BlendControllerTest {
 
     private fun <T> need(v: T?): T = assertNotNull(v)
 
+    @Test
+    fun upgradedMapsCannotReschedulePreroll() {
+        val rig = Rig(RigSetup(type = BlendType.AUTO))
+        rig.toPreroll()
+        val original = need(rig.ctl.current).plan
+        val planned = rig.analysisOfA
+        for (ref in listOf("a", "b")) {
+            val old = BlendFixtures.track(ref)
+            rig.replaceAnalysis(old.copy(version = 2, bars = old.bars.copy(kicks = old.bars.low.map { 0x1111 })))
+        }
+        rig.consider()
+        assertSame(original, need(rig.ctl.current).plan)
+        assertEquals(BlendPhase.PREROLLING, rig.ctl.phase)
+        assertEquals(1, rig.loads)
+        assertEquals(planned, rig.analysisOfA)
+        assertTrue(rig.released.isEmpty())
+    }
+
     /**
      * Плана нет (A уже у конца): пара не пересчитывается на каждом тике, но и не помечается навсегда —
      * новая настройка или отмена (перемотка) дают план снова (как ПК `noPlan`).

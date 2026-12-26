@@ -107,21 +107,22 @@ object BlendAnalysisFiles {
     }
 
     /** Записать целиком (через временный файл, чтобы недописанного JSON не осталось). */
-    fun write(analysis: BlendAnalysis, dir: File): Boolean =
-        try {
+    fun write(analysis: BlendAnalysis, dir: File): Boolean {
+        if (!analysis.validFor(analysis.ref)) return false
+        return try {
             dir.mkdirs()
             val target = File(dir, name(analysis.ref))
-            val temp = File(dir, target.name + ".tmp")
-            temp.writeText(analysis.toJson())
-            if (!temp.renameTo(target)) {
+            val temp = File.createTempFile("analysis-", ".tmp", dir)
+            try {
+                temp.writeText(analysis.toJson())
+                temp.renameTo(target)
+            } finally {
                 temp.delete()
-                false
-            } else {
-                true
             }
         } catch (_: java.io.IOException) {
             false
         }
+    }
 
     /** Стереть все анализы (Хранилище → «Сведение»). */
     fun clear(dir: File) {

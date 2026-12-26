@@ -262,7 +262,9 @@ class BlendAnalysisTest {
         )) {
             assertNotNull(obj[name], "нет ключа $name")
         }
-        assertEquals(setOf("energy", "low", "mid", "onsets"), obj["bars"]!!.jsonObject.keys)
+        assertEquals(setOf("energy", "low", "mid", "onsets", "kicks"), obj["bars"]!!.jsonObject.keys)
+        assertEquals(a.bars.low.size, assertNotNull(a.bars.kicks).size)
+        assertTrue(a.bars.kicks.all { it in 0..0xffff })
     }
 
     @Test

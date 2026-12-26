@@ -72,6 +72,32 @@ class BlendAnalysisHubTest {
     private fun track(ref: String, durationMs: Int = 200_000) = Track(ref = ref, title = ref, artist = "a", durationMs = durationMs)
 
     @Test
+    fun oldMapRemainsUsableOnDeckAndRetriesAfterNetworkReturns() = runTest {
+        val backend = FakeBackend()
+        val old = BlendFixtures.track("sc:1")
+        backend.stored[old.ref] = old
+        val hub = hub(backend)
+        assertNull(hub.forPlayback(old.ref))
+        runCurrent()
+        assertEquals(old, hub.forPlayback(old.ref))
+        hub.prefetchStitch(track(old.ref))
+        runCurrent()
+        assertTrue(backend.prefetched.isEmpty())
+        backend.fail(old.ref, "offline")
+        runCurrent()
+        assertEquals(old, hub.peek(old.ref))
+        assertNull(hub.failure(old.ref))
+        hub.forgetFailures()
+        backend.computing.remove(old.ref)
+        assertEquals(old, hub.forPlayback(old.ref))
+        runCurrent()
+        backend.finish(old.ref)
+        runCurrent()
+        assertEquals(2, hub.peek(old.ref)?.version)
+        assertEquals(listOf(old.ref), backend.saved)
+    }
+
+    @Test
     fun requestMakesPendingThenReadyAndReportsInFlows() = runTest {
         val backend = FakeBackend()
         val hub = hub(backend)

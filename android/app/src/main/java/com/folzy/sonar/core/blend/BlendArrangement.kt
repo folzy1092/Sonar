@@ -60,6 +60,8 @@ internal object BlendArrangement {
     /** Ждём два устойчивых такта баса B. При непрерывном басе ищем спад A вблизи середины. */
     fun bassTransfer(a: BlendAnalysis, b: BlendAnalysis, out: Int, entry: Int, n: Int, ratio: Double): Double? {
         if (!a.gridStable || !b.gridStable) return null
+        // Обе карты v2 различают отсутствие серии и отсутствие анализа. К оценке v1 здесь не возвращаемся.
+        if (a.bars.kicks != null && b.bars.kicks != null) return BlendGroove.guidedSwap(a.bars, b.bars, out, entry, n, ratio)
         val middle = n / 2.0
         fun hit(j: Int) = (b.bars.low.getOrNull(j) ?: 0.0) >= 0.4 && (b.bars.onsets.getOrNull(j) ?: 0.0) >= 0.35
         val first = (entry until b.bars.low.size).firstOrNull { hit(it) && hit(it + 1) } ?: return null

@@ -146,7 +146,7 @@ class RigEvent(val name: String, val extra: String, val id: String)
 
 /** Плеер и часы вокруг контроллера: A играет трек `a`, следующий — `b`. */
 class Rig(private val setup: RigSetup = RigSetup()) : BlendHost {
-    private val analyses = mapOf(
+    private val analyses = mutableMapOf(
         "a" to BlendFixtures.track("a", bpm = setup.bpmA),
         "b" to BlendFixtures.track("b", bpm = setup.bpmB, key = setup.keyB, loudness = setup.loudB),
     )
@@ -209,6 +209,10 @@ class Rig(private val setup: RigSetup = RigSetup()) : BlendHost {
     /** Сколько раз контроллер брал анализ A — столько раз собирал план. */
     var analysisOfA = 0
         private set
+
+    fun replaceAnalysis(map: BlendAnalysis) {
+        analyses[map.ref] = map
+    }
 
     override fun analysis(ref: String): BlendAnalysis? {
         if (ref == "a") analysisOfA += 1

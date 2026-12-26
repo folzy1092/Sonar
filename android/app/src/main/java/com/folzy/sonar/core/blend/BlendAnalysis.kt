@@ -13,7 +13,7 @@ import kotlinx.serialization.json.Json
 // JSON пишется как на ПК: `key: null` — явно (iPhone ключ опускает, читают оба вида); числа — как есть.
 
 /** Поменяли алгоритм — поднять: старые результаты пересчитаются при следующем проигрывании. Совпадает с `ANALYSIS_VERSION` на ПК и `blendAnalysisVersion` на iPhone. */
-const val BLEND_ANALYSIS_VERSION = 1
+const val BLEND_ANALYSIS_VERSION = 2
 
 const val BEATS_PER_BAR = 4
 
@@ -29,13 +29,16 @@ enum class PhraseKind {
 @Serializable
 data class BlendPhrase(val bar: Int, val kind: PhraseKind)
 
-/** Признаки по тактам, 0…1. */
+/** Признаки по тактам, 0…1. В v2 к ним добавляется маска низких атак. */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class BlendBars(
     val energy: List<Double>,
     val low: List<Double>,
     val mid: List<Double>,
     val onsets: List<Double>,
+    /** 16 позиций такта, младший бит — «раз». У старой карты маски нет. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val kicks: List<Int>? = null,
 )
 
 @OptIn(ExperimentalSerializationApi::class)
@@ -66,11 +69,30 @@ data class BlendAnalysis(
 ) {
     fun toJson(): String = BlendJson.encodeToString(serializer(), this)
 
+    /** Принимаем только целую карту одного трека. Отрицательный firstBeatMs возможен на границе сетки. */
+    internal fun validFor(expected: String): Boolean {
+        if (ref.isBlank() || ref != expected || !durationMs.isFinite() ||
+            startMs !in 0.0..durationMs || endMs !in startMs..durationMs ||
+            !beatMs.isFinite() || beatMs <= 0 || !bpm.isFinite() || bpm <= 0 ||
+            !firstBeatMs.isFinite() || !loudness.isFinite() || downbeat !in 0 until BEATS_PER_BAR ||
+            bpmConf !in 0.0..1.0 || keyConf !in 0.0..1.0 || (key != null && key !in 0..23)) return false
+        val count = bars.low.size
+        if (listOf(bars.energy, bars.low, bars.mid, bars.onsets).any { xs ->
+                xs.size != count || xs.any { it !in 0.0..1.0 }
+            } || phrases.any { it.bar < 0 }) return false
+        val masks = bars.kicks
+        return when (version) {
+            1 -> masks == null
+            BLEND_ANALYSIS_VERSION -> masks != null && masks.size == count && masks.all { it in 0..0xffff }
+            else -> false
+        }
+    }
+
     companion object {
         /** Разбор JSON анализа с ПК или iPhone; `null` — не разобрался. */
         fun fromJson(text: String): BlendAnalysis? =
             try {
-                BlendJson.decodeFromString(serializer(), text)
+                BlendJson.decodeFromString(serializer(), text).takeIf { it.validFor(it.ref) }
             } catch (_: kotlinx.serialization.SerializationException) {
                 null
             } catch (_: IllegalArgumentException) {

@@ -81,12 +81,7 @@ internal class ServiceDeckHost(
         return BlendSound(rate = 1.0, pitch = state.pitch, linked = state.pitchLinked)
     }
 
-    override fun analysis(ref: String): BlendAnalysis? {
-        val hub = SonarApp.blend
-        hub.peek(ref)?.let { return it }
-        hub.request(ref)
-        return null
-    }
+    override fun analysis(ref: String): BlendAnalysis? = SonarApp.blend.forPlayback(ref)
 
     // «После вокала»: только уже загруженный текст — сеть ради сведения не трогаем
     override fun vocals(ref: String, durationMs: Double): BlendVocalSnapshot? =
@@ -94,9 +89,9 @@ internal class ServiceDeckHost(
 
     override fun warmUp(current: Track, next: Track?) {
         val hub = SonarApp.blend
-        if (hub.peek(current.ref) == null) hub.request(current.ref)
+        hub.forPlayback(current.ref)
         if (next == null) return
-        if (hub.peek(next.ref) == null) hub.request(next.ref)
+        hub.forPlayback(next.ref)
         // анализ следующего уже был, а склеенного файла нет — склеить, чтобы дек играл файл, а не HLS
         hub.prefetchStitch(next)
     }
