@@ -1778,6 +1778,11 @@ struct QueueSheet: View {
     @Environment(\.dismiss) private var dismiss
     /// Сохранённая из шторки очередь (COMMUNITY Э10): строка «Очередь сохранена · Открыть» сверху списка.
     @State private var savedQueue: String?
+    @State private var choosing = false
+    @State private var selected = Set<QueueUpcomingSelection>()
+    @State private var pendingUndo: QueueBatchEdit?
+    @State private var clearSelection = Set<QueueUpcomingSelection>()
+    @State private var confirmingClear = false
 
     private var textAccent: Color {
         let prefs = PlayerSurfacePreferences.current(settings)
@@ -1839,7 +1844,35 @@ struct QueueSheet: View {
                             row(current, playing: true, automatic: engine.isInAuto).id("current").listRowInsets(trackInsets)
                         }
                     }
-                    if autoAt > 0 {
+                    if choosing {
+                        Section(t("Далее")) {
+                            let entries = upcoming.indices.compactMap { engine.upcomingSelection(at: $0) }
+                            ForEach(Array(entries.enumerated()), id: \.element) { offset, entry in
+                                if upcoming.indices.contains(offset) {
+                                    Button {
+                                        if !selected.insert(entry).inserted { selected.remove(entry) }
+                                    } label: {
+                                        HStack {
+                                            SonarIcon(.check, size: 16)
+                                                .foregroundStyle(selected.contains(entry) ? Theme.accent : Theme.textTertiary)
+                                            row(upcoming[offset], automatic: engine.autoIndices.contains(entry.trackIndex))
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityAddTraits(selected.contains(entry) ? .isSelected : [])
+                                    .disabled(engine.holdsNextForEdit && offset == 0)
+                                    .moveDisabled(engine.holdsNextForEdit && offset == 0)
+                                    .listRowInsets(trackInsets)
+                                }
+                            }
+                            .onMove { offsets, destination in
+                                let dragged = Set(offsets.compactMap { entries.indices.contains($0) ? entries[$0] : nil })
+                                let group = dragged.isDisjoint(with: selected) ? dragged : selected
+                                let target = entries.dropFirst(destination).first { !group.contains($0) }
+                                apply(group, target.map { .before($0.trackIndex) } ?? .last)
+                            }
+                        }
+                    } else if autoAt > 0 {
                         Section("Далее") {
                             ForEach(Array(upcoming[..<autoAt].enumerated()), id: \.offset) { index, track in
                                 upcomingRow(track, offset: index, automatic: automatic(at: engine.pos + 1 + index))
@@ -1859,20 +1892,37 @@ struct QueueSheet: View {
                         }
                         .tint(Theme.accent)
                         .listRowBackground(Color.clear)
-                        ForEach(Array(upcoming[autoAt...].enumerated()), id: \.offset) { index, track in
-                            upcomingRow(track, offset: autoAt + index)
-                                .coverPrefetch(Array(upcoming), from: autoAt + index)
+                        if !choosing {
+                            ForEach(Array(upcoming[autoAt...].enumerated()), id: \.offset) { index, track in
+                                upcomingRow(track, offset: autoAt + index)
+                                    .coverPrefetch(Array(upcoming), from: autoAt + index)
+                            }
                         }
                     }
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .environment(\.queueTextAccent, textAccent)
+                .environment(\.editMode, .constant(choosing ? .active : .inactive))
+                .safeAreaInset(edge: .bottom) { editBar }
+                .onChange(of: engine.order) { _, _ in pruneSelection() }
+                .onChange(of: engine.pos) { _, _ in pruneSelection() }
+                .onChange(of: AccountStore.shared.sessionStamp) { _, _ in
+                    pendingUndo = nil
+                    stopChoosing()
+                }
                 .onAppear { proxy.scrollTo("current", anchor: .top) }
             }
             .navigationTitle(engine.contextLabel)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    if !engine.inRoom && (choosing || !engine.upNext.isEmpty) {
+                        Button(choosing ? t("Готово") : t("Выбрать треки")) {
+                            if choosing { stopChoosing() } else { choosing = true }
+                        }
+                    }
+                }
                 // ⊕ «Сохранить очередь» (COMMUNITY Э10): слева сверху свободно; вся сессия — сыгранные, текущий, следующие
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
@@ -1894,6 +1944,73 @@ struct QueueSheet: View {
                     .accessibilityValue(RepeatUI.value(of: t(RepeatUI.shuffleKey(engine.shuffle))))
                 }
             }
+        }
+    }
+
+    private var editable: Set<QueueUpcomingSelection> {
+        Set(engine.upNext.indices.dropFirst(engine.holdsNextForEdit ? 1 : 0).compactMap { engine.upcomingSelection(at: $0) })
+    }
+
+    private func pruneSelection() {
+        guard choosing else { return }
+        let live = editable
+        selected.formIntersection(live)
+        if live.isEmpty { stopChoosing() }
+    }
+
+    private func stopChoosing() {
+        choosing = false
+        selected = []
+        clearSelection = []
+        confirmingClear = false
+    }
+
+    private func apply(_ group: Set<QueueUpcomingSelection>, _ action: QueueBatchEdit.Action) {
+        guard let edit = engine.editUpcoming(group, action: action) else { return }
+        pendingUndo = edit
+        stopChoosing()
+    }
+
+    @ViewBuilder private var editBar: some View {
+        if choosing {
+            HStack(spacing: Sp.s3) {
+                Button(selected == editable ? t("Снять выбор") : t("Выбрать все")) {
+                    selected = selected == editable ? [] : editable
+                }
+                Spacer()
+                Text(String(selected.count)).monospacedDigit()
+                Menu {
+                    Button(t("Следующими")) { apply(selected, .first) }.disabled(selected.isEmpty)
+                    Button(t("В конец очереди")) { apply(selected, .last) }.disabled(selected.isEmpty)
+                    if !selected.isEmpty && selected != editable {
+                        Button(t("Убрать из очереди"), role: .destructive) { apply(selected, .remove) }
+                    }
+                    Button(t("Очистить очередь"), role: .destructive) {
+                        clearSelection = editable
+                        confirmingClear = true
+                    }
+                } label: {
+                    SonarIcon(.more, size: 20).frame(width: Ctl.m, height: Ctl.m)
+                }
+                .accessibilityLabel(t("Очередь"))
+            }
+            .confirmationDialog(t("Очистить очередь?"), isPresented: $confirmingClear, titleVisibility: .visible) {
+                Button(t("Очистить очередь"), role: .destructive) { apply(clearSelection, .remove) }
+                Button(t("Отмена"), role: .cancel) {}
+            }
+            .padding(.horizontal, Sp.s4)
+            .background(.regularMaterial)
+        } else if let edit = pendingUndo, edit.queue == engine.roomQueueGeneration {
+            HStack {
+                Text(t("Очередь изменена")).sonarFont(.small)
+                Spacer()
+                Button(t("Отменить")) {
+                    pendingUndo = nil
+                    engine.undoUpcoming(edit)
+                }
+            }
+            .padding(Sp.s4)
+            .background(.regularMaterial)
         }
     }
 

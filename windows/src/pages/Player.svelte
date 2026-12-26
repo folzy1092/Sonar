@@ -6,6 +6,9 @@
   import PlayPause from '../components/PlayPause.svelte'
   import { pulse } from '../lib/pulse'
   import { glide, rise, xfade, slide } from '../lib/motion'
+  import QueueTools from '../components/QueueTools.svelte'
+  import QueueEditRow from '../components/QueueEditRow.svelte'
+  import { QueueSelection } from '../player/queue-selection.svelte'
   import { growLimit, QUEUE_WINDOW, queueItems, queueView } from '../player/queue-view'
   import { isPartyContext, partyBase } from '../player/blend/party-core'
   import { nearEnd } from '../lib/near-end'
@@ -60,6 +63,7 @@
   // очередь: «Ранее» (последние сыгранные), «Сейчас играет», «Далее» как в SoundCloud — своя очередь,
   // ниже тумблер «Авто похожие» и похожие автоплея. Ключ строки — стабильный id элемента очереди:
   // при «вперёд / назад» строки переезжают (animate:glide), а не появляются заново
+  const editor = new QueueSelection()
   const queue = $derived(
     queueView({ tracks: player.tracks, order: player.order, pos: player.pos, ids: player.entryIds, autoRefs: player.autoRefs, autoIndices: player.autoIndices, manualIndices: player.manualIndices }),
   )
@@ -239,9 +243,10 @@
 </div>
 
 {#if settings.get('queue.show')}
-<section class="panel queue player-material player-material-layer" class:compact={settings.get('queue.view') === 'normal'} transition:slide={{ duration: 260 }}>
+<section data-queue-scroll class="panel queue player-material player-material-layer" class:compact={settings.get('queue.view') === 'normal'} transition:slide={{ duration: 260 }}>
   <button class="chip player-material" onclick={openContext} title={t('Открыть источник очереди')}><Icon name={contextIcon} size={14} filled={contextIcon === 'heart'} /> {chipTitle}{#if player.shuffle}<Icon name="shuffle" size={14} />{/if}</button>
 
+  <QueueTools {editor} />
   <!-- одна лента на все разделы: трек из «Далее» переезжает в «Сейчас играет», оттуда в «Ранее»;
        каскад — только при открытии очереди, дальше строки двигаются сами -->
   <div class="rows">
@@ -257,7 +262,7 @@
           {:else if row.section === 'now'}
             <TrackRow track={entry.track} variant="queue" queueEntry={entry} onplay={() => void player.command('toggle')} />
           {:else}
-            <TrackRow track={entry.track} variant="queue" queueEntry={entry} queueAt={entry.pos - player.pos - 1} onplay={() => player.playPos(entry.pos, entry.id)} />
+            <QueueEditRow {entry} {editor} />
           {/if}
           </div>
         {:else if row.kind === 'switch'}

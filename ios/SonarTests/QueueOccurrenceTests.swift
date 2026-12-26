@@ -3,6 +3,22 @@ import XCTest
 @testable import Sonar
 
 final class QueueOccurrenceTests: XCTestCase {
+    func testBatchMoveAndUndoAfterCurrentChanges() throws {
+        let edit = try XCTUnwrap(QueueBatchEdit(queue: 5, order: [0,1,2,3,4,5], pos: 0, hold: false,
+                                               selected: [4,1], action: .before(5)))
+        XCTAssertEqual(edit.updated, [0,2,3,1,4,5])
+        XCTAssertEqual(edit.undo(queue: 5, order: edit.updated, pos: 1, hold: false) { _ in true }, [0,2,1,3,4,5])
+        XCTAssertNil(edit.undo(queue: 6, order: edit.updated, pos: 1, hold: false) { _ in true })
+    }
+
+    func testClearHoldsIncomingDeckAndSkipsUnavailableDuringUndo() throws {
+        let edit = try XCTUnwrap(QueueBatchEdit(queue: 1, order: [0,1,2,3,4], pos: 0, hold: true,
+                                               selected: [2,3,4], action: .remove))
+        XCTAssertEqual(edit.updated, [0,1])
+        XCTAssertEqual(edit.undo(queue: 1, order: [0,1,5], pos: 1, hold: false) { $0 != 3 }, [0,1,2,4,5])
+        XCTAssertNil(QueueBatchEdit(queue: 1, order: [0,1,2], pos: 0, hold: true, selected: [1,2], action: .remove))
+    }
+
     func testAutoThenManualCopyAsNextAndDisable() {
         // X в хвосте пришёл от подбора. Тот же X человек попросил следующим.
         let refs = ["a", "x", "x"]

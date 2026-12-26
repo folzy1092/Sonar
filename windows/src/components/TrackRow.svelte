@@ -358,6 +358,11 @@
     grid-template-columns: auto minmax(0, 1fr) auto;
     padding: 6px 6px 6px 6px;
   }
+  .row.queue.selecting {
+    grid-template-columns: 20px auto minmax(0, 1fr);
+    gap: var(--sp-2);
+  }
+  .row.queue.selecting .end { display: none; }
   .row.queue.numbered,
   .row.top.numbered {
     grid-template-columns: auto auto minmax(0, 1fr) auto;

@@ -2015,6 +2015,39 @@ final class PlaybackEngine {
     }
 
     /// Убрать трек «Далее» (offset 0 — ближайший) — жест «Удалить» в очереди.
+    var holdsNextForEdit: Bool { blend.phase == .prerolling || blend.phase == .running }
+
+    func editUpcoming(_ selected: Set<QueueUpcomingSelection>, action: QueueBatchEdit.Action) -> QueueBatchEdit? {
+        guard !inRoom, !playbackBlocked, selected.allSatisfy({ $0.queue == queueId }),
+              let edit = QueueBatchEdit(queue: queueId, order: order, pos: pos, hold: holdsNextForEdit,
+                                        selected: Set(selected.map { $0.trackIndex }), action: action) else { return nil }
+        applyUpcoming(edit.updated)
+        for item in selected {
+            if edit.deleted.contains(item.trackIndex) { BlendPartyStore.shared.removed(item.trackIndex) }
+            else { BlendPartyStore.shared.picked(item.trackIndex) }
+        }
+        return edit
+    }
+
+    func undoUpcoming(_ edit: QueueBatchEdit) {
+        guard !inRoom, !playbackBlocked,
+              let restored = edit.undo(queue: queueId, order: order, pos: pos, hold: holdsNextForEdit, available: { index in
+                  guard tracks.indices.contains(index) else { return false }
+                  let track = tracks[index]
+                  return track.available && !RemovedTracks.shared.refs.contains(track.ref) &&
+                      (!OfflineFlag.isOn || Self.isLocal(track.ref))
+              }), restored != order else { return }
+        applyUpcoming(restored)
+    }
+
+    private func applyUpcoming(_ next: [Int]) {
+        touch()
+        tempoQueueRevision &+= 1
+        if !holdsNextForEdit { dropPreload() }
+        order = next
+        saveSnapshot(force: true)
+    }
+
     func removeUpcoming(_ offset: Int) {
         guard !(offset == 0 && protectingPartyNext) else { return }
         let next = QueueMath.removeUpcoming(order: order, pos: pos, offset: offset)

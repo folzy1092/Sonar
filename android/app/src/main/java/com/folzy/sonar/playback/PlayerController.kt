@@ -288,6 +288,9 @@ class PlayerController internal constructor(
     }
 
     /** Убрать трек «Далее». */
+    internal fun editUpcoming(batch: QueueBatch) = PlaybackService.commands.editUpcoming(batch)
+    internal fun undoUpcoming(epoch: Long, owner: Long) = PlaybackService.commands.undoUpcoming(epoch, owner)
+
     internal fun removeUpcoming(row: UpcomingRowTarget) = PlaybackService.commands.removeUpcoming(row)
 
     /** Трек «Далее» — сразу следующим или в конец очереди. */

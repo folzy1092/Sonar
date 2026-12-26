@@ -12,6 +12,9 @@
   import { glide, reducedMotion, rise, xfade, fly, slide } from '../lib/motion'
   import { t } from '../lib/i18n.svelte'
   import { player } from '../player/player.svelte'
+  import QueueTools from '../components/QueueTools.svelte'
+  import QueueEditRow from '../components/QueueEditRow.svelte'
+  import { QueueSelection } from '../player/queue-selection.svelte'
   import { growLimit, QUEUE_WINDOW, queueItems, queueView } from '../player/queue-view'
   import { isPartyContext } from '../player/blend/party-core'
   import { nearEnd } from '../lib/near-end'
@@ -33,6 +36,7 @@
     hasText = untrack(() => knownLyrics(a, hasText))
   })
   const modes: PaneMode[] = ['lyrics', 'queue']
+  const editor = new QueueSelection()
   const queue = $derived(
     queueView({ tracks: player.tracks, order: player.order, pos: player.pos, ids: player.entryIds, autoRefs: player.autoRefs, autoIndices: player.autoIndices, manualIndices: player.manualIndices }),
   )
@@ -77,7 +81,7 @@
   {#key mode}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (the named queue is keyboard-scrollable) -->
     <div
-      class="body"
+      class="body" data-queue-scroll
       role={mode === 'queue' ? 'region' : undefined}
       aria-label={mode === 'queue' ? t('Очередь') : undefined}
       tabindex={mode === 'queue' ? 0 : undefined}
@@ -87,6 +91,7 @@
       {:else}
         {#if player.tracks.length}
           <!-- ⊕ «Сохранить очередь» (COMMUNITY Э10): вся сессия — сыгранные, текущий, следующие и похожие -->
+          <QueueTools {editor} />
           <div class="q-tools">
             <button class="save press" disabled={saving} onclick={save}><Icon name="addCircle" size={15} />{t('Сохранить очередь')}</button>
           </div>
@@ -101,8 +106,10 @@
                 <div class="dim" class:on={row.section === 'earlier'}>
                   {#if row.section === 'now'}
                     <TrackRow track={entry.track} variant="queue" queueEntry={entry} onplay={() => void player.command('toggle')} />
+                  {:else if row.section === 'earlier'}
+                    <TrackRow track={entry.track} variant="queue" queueEntry={entry} onplay={() => player.playPos(entry.pos, entry.id)} />
                   {:else}
-                    <TrackRow track={entry.track} variant="queue" queueEntry={entry} queueAt={entry.pos > player.pos ? entry.pos - player.pos - 1 : undefined} onplay={() => player.playPos(entry.pos, entry.id)} />
+                    <QueueEditRow {entry} {editor} />
                   {/if}
                 </div>
               {:else if row.kind === 'divider'}

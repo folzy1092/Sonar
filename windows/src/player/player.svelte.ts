@@ -39,6 +39,7 @@ import { Clock } from '../lyrics/core/clock'
 import { account } from '../lib/account.svelte'
 import { privateSession } from '../lib/private-session.svelte'
 import { accountChange, accountKeyOf, buildSnapshot, orderOf, pickSnapshot, restorableQueue, SnapshotWriter, SNAPSHOT_INTERVAL_MS, useLegacyRestore, type SnapshotBody } from './snapshot'
+import { editTail, undoTail, type EditRow, type QueueChange } from './queue-edit'
 import { countsAsPlay, dropUpcoming, insertBatch, upcomingIndex, fallbackSkipPos, makeOrder, nextPos, nextRepeat, prevPos, queueExtra, restoreQueue, uniqueAutoIndices } from './queue'
 import { toast } from '../lib/toast.svelte'
 import { trackBackfill } from '../lib/track-backfill-run'
@@ -900,12 +901,82 @@ class Player {
     if (at > this.pos) this.removeUpcoming(at - this.pos - 1, id)
   }
 
+  /** Во время передачи управление второй декой остаётся у Blend. */
+  get firstEditable() {
+    return this.pos + (this.crossing || this.blend.phase === 'prerolling' || this.blend.started() ? 2 : 1)
+  }
+
+  get editableEntries() {
+    if (!this.current || this.entryIds.length !== this.tracks.length || isRoomContext(this.context)) return []
+    return this.order.slice(this.firstEditable).map(i => this.entryIds[i])
+  }
+
+  private editableRows(): EditRow[] {
+    return this.order.slice(this.firstEditable).map(i => ({
+      id: this.entryIds[i], track: this.tracks[i], manual: this.manualIndices.has(i), auto: this.autoIndices.has(i),
+    }))
+  }
+
+  // Перестраиваем только будущие позиции. Состояние аудио и указатель на текущий трек не трогаем.
+  private installTail(rows: EditRow[]) {
+    const head = this.order.slice(0, this.firstEditable)
+    const ids = this.entryIds.slice()
+    const byID = new Map(ids.map((id, i) => [id, i]))
+    const tracks = this.tracks.slice()
+    const manual = new Set(this.manualIndices)
+    const auto = new Set(this.autoIndices)
+    const order = head.concat(rows.map(row => {
+      const found = byID.get(row.id)
+      if (found !== undefined) return found
+      const i = tracks.length
+      if (row.manual) manual.add(i)
+      if (row.auto) auto.add(i)
+      tracks.push(row.track)
+      ids.push(row.id)
+      return i
+    }))
+    this.touch()
+    if (tracks.length !== this.tracks.length) {
+      this.tracks = tracks
+      this.entryIds = ids
+      this.manualIndices = manual
+      this.autoIndices = auto
+    }
+    this.order = order
+    this.saveState()
+  }
+
+  editUpcoming(selection: ReadonlySet<number>, action: QueueChange) {
+    if (!this.editableEntries.length) return false
+    const edit = editTail(this.entryIds[this.order[this.pos]], this.editableRows(), selection, action)
+    if (!edit) return false
+    const owner = account.sessionGeneration, context = this.context, scope = this.snapScope
+    if (action === 'remove') {
+      this.touch()
+      this.dropEntries((_, i) => selection.has(this.entryIds[i]), this.firstEditable - this.pos - 1)
+      this.saveState()
+    } else this.installTail(edit.result)
+    const undo = () => {
+      if (owner !== account.sessionGeneration || context !== this.context || scope !== this.snapScope) return
+      const head = this.order.slice(0, this.firstEditable).map(i => this.entryIds[i])
+      const result = undoTail(edit, head, this.editableRows(), track =>
+        track.available && !removedTracks.refs.has(track.ref) && offline.allows(track))
+      if (result) this.installTail(result)
+    }
+    toast.show(t('Очередь изменена'), 8000, { label: t('Отменить'), run: undo })
+    return true
+  }
+
   /** Убрать трек из «Далее» (номер в upNext) — меню трека в очереди. */
   removeUpcoming(upNextIndex: number, id?: number) {
     if (this.partyEntryHeld(upNextIndex, id)) return
     const idx = id === undefined ? this.order[this.pos + 1 + upNextIndex]
       : upcomingIndex(this.order, this.pos, this.entryIds, id)
     if (idx === undefined) return
+    if (this.entryIds[idx] !== undefined && !isRoomContext(this.context)) {
+      this.editUpcoming(new Set([this.entryIds[idx]]), 'remove')
+      return
+    }
     this.touch()
     this.dropEntries((_, i) => i === idx)
     this.saveState()

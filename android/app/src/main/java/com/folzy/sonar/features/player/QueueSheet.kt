@@ -30,6 +30,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import com.folzy.sonar.core.rooms.RoomContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.res.painterResource
@@ -86,6 +89,9 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
     val tagged = origins.manual.isNotEmpty() || origins.automatic.isNotEmpty()
     fun title(label: String, position: Int): String =
         if (tagged) label + " · " + t(origins.labelAt(position)) else label
+    val edit = remember(state.queueLayoutEpoch, state.accountGeneration, state.pos, state.keepPartyHead) {
+        QueueSelection(state, player)
+    }
     val history = state.queue.take(state.pos.coerceAtLeast(0))
     val upcoming = state.upcoming
     val current = state.current
@@ -117,9 +123,12 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = Sp.gutter, vertical = Sp.s2),
             )
+            if (!state.isRecap && !RoomContext.isRoom(state.context) && current != null) BatchTools(state, player, edit)
+            val marker = Theme.accent
+            val firstUpcoming = QueueLogic.currentSectionIndex(history.size) + 3
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().then(queueDrag(edit, listState, firstUpcoming, state.pos + 1)),
                 contentPadding = PaddingValues(horizontal = if (dense) Sp.s3 else 0.dp),
             ) {
                 if (history.isNotEmpty()) {
@@ -139,7 +148,19 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
                     itemsIndexed(upcoming, key = { index, _ -> upcomingKeys[index] }) { index, track ->
                         val position = state.pos + 1 + index
                         if (index > 0 && origins.startsGroup(position)) SectionTitle(t(origins.labelAt(position)))
-                        key(state.queueLayoutEpoch, state.pos, state.keepPartyHead && index == 0) {
+                        if (edit.choosing && position >= edit.start) {
+                            Box(Modifier.drawWithContent {
+                                drawContent()
+                                val y = when (edit.target) {
+                                    position -> 0f
+                                    edit.end -> if (position == edit.end - 1) size.height else return@drawWithContent
+                                    else -> return@drawWithContent
+                                }
+                                drawLine(marker, Offset(0f, y), Offset(size.width, y), 4.dp.toPx())
+                            }) {
+                                SelectableQueueRow(track, position, edit, dense, colors)
+                            }
+                        } else key(state.queueLayoutEpoch, state.pos, state.keepPartyHead && index == 0) {
                             UpcomingRow(
                                 track = track,
                                 colors = colors,

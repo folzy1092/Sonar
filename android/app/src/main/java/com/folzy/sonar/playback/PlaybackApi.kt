@@ -53,8 +53,9 @@ data class PlaybackState(
     val accountGeneration: Long = 0,
     /** Источники в порядке строк экрана, обновляются вместе с queueLayoutEpoch. */
     val queueOrigins: QueueOrigins = QueueOrigins(),
-    /** B уже принят в стык автосета. Изменять очередь можно только после него. */
+    /** B уже принят в переход. Изменять очередь можно только после него. */
     val keepPartyHead: Boolean = false,
+    val canUndoQueue: Boolean = false,
     val lyricsTarget: LyricsTarget? = null,
     val lyricsLoop: LyricsLoop? = null,
 ) {
@@ -342,6 +343,9 @@ object PlaybackCommands {
     }
 
     /** Убрать трек «Далее». */
+    internal fun editUpcoming(batch: QueueBatch) = postQueueEdit { it.editUpcoming(batch) }
+    internal fun undoUpcoming(epoch: Long, owner: Long) = postQueueEdit { it.undoUpcoming(epoch, owner) }
+
     internal fun removeUpcoming(row: UpcomingRowTarget) = postQueueEdit { it.removeUpcoming(row) }
 
     /** Трек «Далее» — сразу следующим или в конец очереди. */

@@ -920,7 +920,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** При принятом B новая команда меняет только продолжение после стыка. */
     private val keepPartyHead: Boolean get() {
-        if (!SonarApp.blendParty.isActive || !(decks.blend.isActive || decks.blend.phase == BlendPhase.PREROLLING)) return false
+        if (!decks.blend.isActive && decks.blend.phase != BlendPhase.PREROLLING) return false
         val pair = decks.blend.next ?: return false
         val head = order.getOrNull(pos + 1) ?: return false
         return pair.from == currentTrack?.ref && pair.to == tracks[head].ref
@@ -1006,6 +1006,42 @@ class PlaybackService : MediaLibraryService() {
 
     internal fun endRecap() = recap.end()
 
+    private var queueUndo: QueueBatchResult<Track>? = null
+
+    private fun acceptsEdit(epoch: Long, owner: Long): Boolean =
+        !inRoom && !recap.isActive && owner == playbackOwner && owner == PlaybackCommands.accountGeneration &&
+            PlaybackCommands.forwarder?.isActive != true && queueLayoutEpoch.accepts(epoch)
+
+    internal fun editUpcoming(batch: QueueBatch) {
+        if (!acceptsEdit(batch.epoch, batch.owner)) return
+        val before = QueueModel(tracks, order, pos, origins)
+        val result = batch.apply(before, keepPartyHead) ?: return
+        touched()
+        val party = SonarApp.blendParty
+        val next = when {
+            result.deleted.isNotEmpty() -> {
+                result.deleted.forEach { party.removed(tracks[it].ref) }
+                result.after
+            }
+            party.isActive -> {
+                result.moved.forEach { party.picked(tracks[it].ref) }
+                result.after.copy(origins = origins.copy(manual = origins.manual + result.moved))
+            }
+            else -> result.after
+        }
+        installQueue(next, result)
+    }
+
+    internal fun undoUpcoming(epoch: Long, owner: Long) {
+        if (!acceptsEdit(epoch, owner)) return
+        val missing = SonarApp.removedTracks.refs.value
+        val restored = queueUndo?.undo(QueueModel(tracks, order, pos, origins), keepPartyHead) {
+            it.available && it.ref !in missing && (!OfflineFlag.isOn || AppLocalSources.isLocal(it.ref))
+        } ?: return
+        touched()
+        installQueue(restored, null)
+    }
+
     internal fun removeUpcoming(row: UpcomingRowTarget) {
         if (inRoom) return
         val offset = row.offset(pos, queueLayoutEpoch.current, order.size) ?: return
@@ -1041,12 +1077,17 @@ class PlaybackService : MediaLibraryService() {
         val before = QueueModel(tracks, order, pos, origins)
         val after = edit(before)
         if (after == before) return
+        installQueue(after, null)
+    }
+
+    private fun installQueue(after: QueueModel<Track>, undo: QueueBatchResult<Track>?) {
         val plannedBefore = preloadTargetRef()
         tracks = after.items
         origins = after.origins
         order = after.order
         pos = after.pos
         rebuildQueueView()
+        queueUndo = undo
         val plannedAfter = preloadTargetRef()
         val loaded = if (loading || exo.mediaItemCount < 2) null else exo.getMediaItemAt(1).mediaId
         val stale = PreloadSync.isStale(plannedBefore, plannedAfter, loaded) || exo.repeatMode != exoRepeatMode()
@@ -1072,6 +1113,7 @@ class PlaybackService : MediaLibraryService() {
     internal fun rebuildQueueView() {
         queueView = order.mapNotNull { tracks.getOrNull(it) }
         visibleOrigins = origins.inOrder(order)
+        queueUndo = null
         queueLayoutEpoch.replace()
     }
 
@@ -1625,6 +1667,7 @@ class PlaybackService : MediaLibraryService() {
             queueLayoutEpoch = queueLayoutEpoch.current,
             queueOrigins = visibleOrigins,
             keepPartyHead = keepPartyHead,
+            canUndoQueue = queueUndo != null,
             accountGeneration = playbackOwner,
             audioQuality = actualAudioQuality(track),
             nextTrackPreview = QueueMath.nextPreviewPos(pos, queueView.size, repeat, sleep.isEndOfTrack)
