@@ -51,7 +51,11 @@ class AccountAPI(private val client: ApiClient) {
 
     // --- профиль и безопасность
 
+    internal fun currentBase(): String? = client.currentBase()
+
     suspend fun me(): AccountUser = client.send("GET", "me", AccountUser.serializer())
+    internal suspend fun meForSession(session: String): AccountUser =
+        client.sendForSession("GET", "me", AccountUser.serializer(), session)
 
     /** `old == null` — пароля ещё не было (вход через Telegram): поле `old_password` не шлём. */
     suspend fun changePassword(old: String?, new: String) {
