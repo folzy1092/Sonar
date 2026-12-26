@@ -176,9 +176,8 @@ final class RenderOutputTests: XCTestCase {
         output.stop()
     }
 
-    private func fixture(_ dir: URL, frames: Int = 144_000) throws -> RenderStream.File {
+    private func fixture(_ dir: URL, frames: Int = 144_000, ref: String = "sc:123") throws -> RenderStream.File {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let ref = "sc:123"
         let track = Track(ref: ref, title: ref, artist: "test", artists: [], album: nil, durationMs: frames / 48,
                           coverURL: nil, url: nil, explicit: false, available: true, plays: nil, tags: nil)
         let name = DownloadStore.fileName(ref: ref, ext: "wav")
@@ -237,6 +236,89 @@ final class RenderOutputTests: XCTestCase {
         }
         XCTAssertEqual(clips, 0)
         XCTAssertLessThan(maxGap, 3)
+    }
+
+    /// TRIAL02. Окно в 480 кадров по обе стороны передачи — все отмены на границе,
+    /// выход читается из нативного микшера, часы продвигает только renderOffline.
+    func testThirtyLocalTransfersWithEQAndR128() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let files = try (0..<3).map { i in
+            try fixture(dir.appendingPathComponent("file-\(i)"), frames: 48_000, ref: "sc:\(200+i)")
+        }
+        let params = AudioTapParams()
+        var gains = Equalizer.flat
+        gains[4] = 4
+        params.update(gains: gains, eqEnabled: true, normalize: true)
+        let levels = [-8.0, -14.0, -11.0]
+        func prepare(_ i: Int) async throws -> RenderBus.Input {
+            let stream = try await RenderStream.prepare(files[i], seconds: 0)
+            let voice = RenderVoice(leveler: false, params: params)
+            voice.gain.store(Float(Loudness.gain(lufs: levels[i], enabled: true)), ordering: .releasing)
+            voice.playing.store(true, ordering: .releasing)
+            return .init(voice, stream)
+        }
+        func levelsOfBlock() throws -> SIMD2<Float> {
+            let data = try pull(2048)
+            return SIMD2(data.map { abs($0.x) }.max() ?? 0, data.map { abs($0.y) }.max() ?? 0)
+        }
+        try start()
+        defer { output.stop() }
+        var current = try await prepare(0)
+        output.bus.install(current, at: 0)
+        _ = try pull(4096)
+        let first = try levelsOfBlock()
+        let reference = first / current.voice.gain.load(ordering: .acquiring)
+        var before = 0, after = 0
+        for i in 1...30 {
+            let slot = i % 2
+            if i % 3 == 1 {
+                let cancelled = try await prepare(i % 3)
+                cancelled.voice.fadeIn(frames: 4096)
+                output.bus.install(cancelled, at: slot)
+                _ = try pull(480)
+                output.bus.install(nil, at: slot)
+                let at = cancelled.stream.position.load(ordering: .acquiring)
+                _ = try pull(480)
+                XCTAssertEqual(cancelled.stream.position.load(ordering: .acquiring), at)
+                before += 1
+            }
+            let next = try await prepare(i % 3)
+            output.bus.install(next, at: slot)
+            current.voice.fadeOut(frames: 4096)
+            next.voice.fadeIn(frames: 4096)
+            _ = try pull(480)
+            if i % 3 == 2 {
+                next.voice.finishFadeIn()
+                after += 1
+            } else { _ = try pull(3616) }
+            output.bus.install(nil, at: 1-slot)
+            let retired = current.stream.position.load(ordering: .acquiring)
+            _ = try pull(1024)
+            let gain = Float(pow(10.0, (-14.0 - levels[i % 3]) / 20))
+            let expected = reference * gain
+            let actual = try levelsOfBlock()
+            next.voice.dsp.ramp(.gain(0.5, seconds: 0.01))
+            _ = try pull(1024)
+            let dipped = try levelsOfBlock()
+            next.voice.dsp.start(nil, echoDelaySec: 0)
+            let restored = try levelsOfBlock()
+            for ch in 0...1 {
+                XCTAssertEqual(actual[ch], expected[ch], accuracy: 0.002)
+                XCTAssertEqual(dipped[ch], expected[ch] / 2, accuracy: 0.002)
+                XCTAssertEqual(restored[ch], expected[ch], accuracy: 0.002)
+            }
+            XCTAssertEqual(current.stream.position.load(ordering: .acquiring), retired)
+            XCTAssertEqual(next.stream.underruns.load(ordering: .acquiring), 0)
+            current = next
+        }
+        XCTAssertEqual(before, 10)
+        XCTAssertEqual(after, 10)
+        XCTAssertGreaterThan(reference.x, 0.25)
+        XCTAssertGreaterThan(reference.y, 0.14)
+        XCTAssertEqual(clips, 0)
+        XCTAssertLessThan(maxGap, 3)
+        print("TRIAL02 frames=\(clock) before=\(before) after=\(after) normalized=\(reference) peaks=\(peaks) clip=\(clips) maxGap=\(maxGap)")
     }
 
     func testPauseSeekAndStaleReleaseOnReusedSlot() async throws {
