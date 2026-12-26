@@ -77,11 +77,45 @@ with sync_playwright() as pw:
     assert page.evaluate('audit.next.plan.bassSwapBar === 4 + 1/256 && audit.next.plan.outMs === 84500')
     assert page.evaluate('JSON.stringify(localStorage)') == before
     assert page.evaluate('audit.render()') == [seconds,channels,finite]
+    # Импорт целых меток включает привязку. Отмена возвращает прежний шаг и точную позицию.
+    snap = page.get_by_role('switch', name='Привязка к долям')
+    undo = page.get_by_role('button', name='Отмена')
+    whole = json.dumps({**json.loads(recipe), 'swap': 17}, separators=(',', ':'))
+    field.fill(whole)
+    field.press('Enter')
+    page.get_by_text('Рецепт применён к пробе B.').wait_for()
+    assert snap.get_attribute('aria-checked') == 'true'
+    assert float(swap.get_attribute('aria-valuenow')) == 17
+    undo.click()
+    assert float(swap.get_attribute('aria-valuenow')) == 17 + 1/64
+    assert snap.get_attribute('aria-checked') == 'false'
+    swap.press('ArrowRight')
+    assert float(swap.get_attribute('aria-valuenow')) == 17 + 2/64
+    undo.click()
+    snap.press('Space')
+    assert float(swap.get_attribute('aria-valuenow')) == 17
+    undo.click()
+    assert float(swap.get_attribute('aria-valuenow')) == 17 + 1/64
+    assert snap.get_attribute('aria-checked') == 'false'
     page.evaluate('window.blockCopy = true')
     page.get_by_role('button',name='Копировать рецепт').click()
     page.get_by_text('Скопируй выделенный рецепт вручную.').wait_for()
     assert field.evaluate('el=>document.activeElement===el && el.selectionStart===0 && el.selectionEnd===el.value.length')
     page.screenshot(path=out/'recipe.png',animations='disabled',full_page=True)
+    assert json.loads(field.input_value())['swap'] == 17 + 1/64
+    # После правки нельзя скопировать старый результат. Введённый вручную текст не стирается.
+    swap.press('ArrowRight')
+    assert field.input_value() == ''
+    assert page.get_by_role('button',name='Применить к пробе B').is_disabled()
+    field.fill(whole)
+    swap.press('ArrowLeft')
+    assert field.input_value() == whole
+    page.get_by_role('button',name='Копировать рецепт').click()
+    page.get_by_text('Скопируй выделенный рецепт вручную.').wait_for()
+    assert field.input_value() != whole
+    swap.press('ArrowRight')
+    assert field.input_value() == whole
+    assert page.evaluate('JSON.stringify(localStorage)') == before
     for lang in ('de','pl','uk','es','en'):
         page.evaluate("l => audit.settings.set('general.language',l)",lang)
         assert page.evaluate("document.body.scrollWidth <= innerWidth && [...document.querySelectorAll('button')].every(b=>b.scrollWidth<=b.clientWidth+1)")

@@ -19,26 +19,30 @@
   const tools = $derived(editor(original))
   type Draft = Record<Marker, number>
   let draft = $state<Draft | null>(null)
-  let previous = $state<Draft | null>(null)
+  let previous = $state<{ draft: Draft | null; snap: boolean } | null>(null)
   let snap = $state(true)
   let expanded = $state(false)
   let pending = $state(false)
   let message = $state('')
   let stored = $state(false)
   let request: AbortController | undefined
+  // При отказе буфера показываем код текущих меток, не затирая введённый рецепт.
+  let typed = $state('')
+  let generated = $state('')
+  const text = $derived(generated || typed)
   function cancel() {
     request?.abort()
     request = undefined
     pending = false
     message = ''
+    generated = ''
   }
   let sharing = $state(false)
-  let text = $state('')
   let field = $state<HTMLInputElement>()
   function closeRecipe() {
     cancel()
     sharing = false
-    text = ''
+    typed = ''
   }
   const unbind = onImportScopeChange(closeRecipe)
   onDestroy(() => { unbind(); cancel() })
@@ -63,10 +67,9 @@
       if (!result) message = t('Запись или переход изменились.')
       else if (write) { stored = true; message = t('Проба сохранена на этом устройстве.') }
       else {
-        snap = Object.values(result).every(Number.isInteger)
-        request = undefined
         // Старые пробы записывались линейкой с округлением до четырёх знаков.
-        change({ start: exact(result.start), end: exact(result.end), swap: exact(result.swap) })
+        const markers = { start: exact(result.start), end: exact(result.end), swap: exact(result.swap) }
+        change(markers, Object.values(markers).every(Number.isInteger))
       }
     } catch {
       if (!op.signal.aborted) message = t('Не удалось открыть пробу.')
@@ -84,6 +87,7 @@
     message = ''
     try {
       if (copy) {
+        generated = ''
         const code = await shareRecipe(pair, original, coordinates, op.signal)
         if (!fresh()) return
         try {
@@ -91,7 +95,7 @@
           if (fresh()) message = t('Скопировано')
         } catch {
           if (!fresh()) return
-          text = code
+          generated = code
           pending = false
           message = t('Скопируй выделенный рецепт вручную.')
           await tick()
@@ -100,9 +104,8 @@
       } else {
         const markers = await openRecipe(text, pair, original, op.signal)
         if (!fresh()) return
-        snap = Object.values(markers).every(Number.isInteger)
-        change(markers)
-        text = ''
+        change(markers, Object.values(markers).every(Number.isInteger))
+        typed = ''
         message = t('Рецепт применён к пробе B.')
       }
     } catch (error) {
@@ -123,11 +126,15 @@
   const coordinates = $derived(draft ?? tools?.original)
   const limits = $derived(tools && coordinates && tools.bounds(coordinates))
   const time = (ms: number) => t('{n} с', { n:(ms / 1000).toLocaleString(lang(), {maximumFractionDigits:3}) })
-  function change(next: Draft | null) {
+  function change(next: Draft | null, nextSnap = snap) {
     cancel()
-    previous = draft
+    previous = { draft, snap }
     draft = next
+    snap = nextSnap
     onchange(proposed, !!draft && !proposed)
+  }
+  function undo() {
+    if (previous) change(previous.draft, previous.snap)
   }
   // Шаг линейки 1/64, четыре десятичных знака не сохраняют его точно.
   const exact = (value: number) => Math.round(value * 64) / 64
@@ -137,8 +144,8 @@
     change({ ...coordinates, [key]: Math.max(lo, Math.min(hi,exact(value))) })
   }
   function toggleSnap(enabled: boolean) {
-    snap = enabled
-    if (enabled && draft) change({start:Math.round(draft.start),end:Math.round(draft.end),swap:Math.round(draft.swap)})
+    if (enabled && draft) change({start:Math.round(draft.start),end:Math.round(draft.end),swap:Math.round(draft.swap)}, true)
+    else snap = enabled
   }
   function polyline(gain: [number,number][], base: number) {
     return gain.map(([x,y]) => (x*300).toFixed(2) + ',' + (base - Math.min(1,Math.max(0,y))*25).toFixed(2)).join(' ')
@@ -200,7 +207,7 @@
             <label class="code">
               <small>{t('Вставь рецепт')}</small>
               <input bind:this={field} type="text" autocomplete="off" spellcheck="false" value={text} disabled={pending}
-                oninput={e => { text = e.currentTarget.value; message = '' }}
+                oninput={e => { typed = e.currentTarget.value; generated = ''; message = '' }}
                 onkeydown={e => { if (e.key === 'Enter' && text.trim() && text.length <= MAX_CODE) void recipe(false) }} />
             </label>
             {#if text.length > MAX_CODE}<small role="status">{t('Проверь версию рецепта и границы перехода.')}</small>{/if}
@@ -209,7 +216,7 @@
           <small role="status">{pending ? t('считается…') : message}</small>
         {/if}
         <div class="line">
-          <button class="btn ghost press" disabled={!draft && !previous} onclick={()=>change(previous)}>{t('Отмена')}</button>
+          <button class="btn ghost press" disabled={!previous} onclick={undo}>{t('Отмена')}</button>
           <button class="btn ghost press" disabled={!draft} onclick={()=>change(null)}>{t('Как было')}</button>
         </div>
       {/if}
