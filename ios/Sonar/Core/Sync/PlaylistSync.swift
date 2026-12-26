@@ -101,18 +101,76 @@ final class PlaylistSyncAdapter: SyncAdapter {
     }
 
     private struct Item {
-        var key: String
-        var value: JSONValue
-        var foreign: Bool
+        let key: String
+        let value: JSONValue
+        let foreign: Bool
+        let ref: String
+        let original: Bool
+        let repeated: Bool
         var position: Double { value["position"].number ?? 0 }
+
+        init(key: String, value: JSONValue, foreign: Bool, ref: String, playlist: String) {
+            self.key = key
+            self.value = value
+            self.foreign = foreign
+            self.ref = ref
+            let base = PlaylistOrder.itemId(playlist: playlist, ref: ref)
+            original = key == base
+            // Только наш префикс и десятичный номер от двух, без нулей слева.
+            let prefix = base + "_r"
+            let number = key.utf8.dropFirst(prefix.utf8.count)
+            repeated = key.hasPrefix(prefix) && !number.isEmpty && number.first != 48
+                && !(number.count == 1 && number.first == 49) && number.allSatisfy { (48...57).contains($0) }
+        }
+    }
+
+    /// Произвольные дубли с ПК по-прежнему не присваиваем. У намеренных повторов
+    /// свои ключи, они могут прийти раньше первого вхождения и пережить его удаление.
+    private static func visible(_ items: [Item]) -> [Item] {
+        let sorted = items.sorted {
+            ($0.position, $0.value["added_at"].int64 ?? 0, $0.key) < ($1.position, $1.value["added_at"].int64 ?? 0, $1.key)
+        }
+        var primary: [String: Item] = [:]
+        for item in sorted where !item.repeated {
+            if let old = primary[item.ref] {
+                if item.foreign != old.foreign {
+                    if item.foreign { continue }
+                } else if old.original || !item.original { continue }
+            }
+            primary[item.ref] = item
+        }
+        return sorted.filter { $0.repeated || primary[$0.ref]?.key == $0.key }
+    }
+
+    private func previous(_ tracks: [Track], in known: [Item]) -> [Item?] {
+        // Удаление из A, Б, A первого A должно оставить Б и вторую A. У соседних
+        // повторов могут различаться подписи, поэтому сравниваем ещё и карточки.
+        if tracks.count < known.count && !known.contains(where: { $0.foreign }) {
+            var cursor = 0
+            var keep: [Item?] = []
+            for track in tracks {
+                while cursor < known.count {
+                    let item = known[cursor]
+                    cursor += 1
+                    guard item.ref == track.ref, item.value["track"] == card(track) else { continue }
+                    keep.append(item)
+                    break
+                }
+            }
+            if keep.count == tracks.count { return keep }
+        }
+        var byRef: [String: [Item]] = [:]
+        for item in known.reversed() where item.foreign { byRef[item.ref, default: []].append(item) }
+        for item in known.reversed() where !item.foreign { byRef[item.ref, default: []].append(item) }
+        return tracks.map { byRef[$0.ref]?.popLast() }
     }
 
     /// Живые элементы журнала по плейлистам.
     private static func items(_ journal: SyncJournal) -> [String: [Item]] {
         var out: [String: [Item]] = [:]
         for (key, row) in journal.rows where key.type == "playlist_item" && !row.value.isNull {
-            guard let playlist = row.value["playlist_id"].string, row.value["ref"].string != nil else { continue }
-            out[playlist, default: []].append(Item(key: key.key, value: row.value, foreign: row.foreign))
+            guard let playlist = row.value["playlist_id"].string, let ref = row.value["ref"].string else { continue }
+            out[playlist, default: []].append(Item(key: key.key, value: row.value, foreign: row.foreign, ref: ref, playlist: playlist))
         }
         return out
     }
@@ -132,18 +190,28 @@ final class PlaylistSyncAdapter: SyncAdapter {
                 "owner": playlist.owner.map { JSONValue.object(["username": .string($0)]) } ?? .null,
                 "collaborators": .array((playlist.collaborators ?? []).map { .object(["username": .string($0)]) }),
             ])
-            // id элемента по ref: своё (уже отправленное) важнее «чужого» дубля
-            var byRef: [String: Item] = [:]
-            for item in (items[playlist.id] ?? []).sorted(by: { $0.key < $1.key }) {
-                guard let ref = item.value["ref"].string else { continue }
-                if let have = byRef[ref], !have.foreign || item.foreign { continue }
-                byRef[ref] = item
-            }
-            let known = playlist.tracks.map { byRef[$0.ref].map(\.position) }
-            let positions = PlaylistOrder.positions(known)
-            for (track, position) in zip(playlist.tracks, positions) {
-                let prev = byRef[track.ref]
-                let id = prev?.key ?? PlaylistOrder.itemId(playlist: playlist.id, ref: track.ref)
+            let known = previous(playlist.tracks, in: Self.visible(items[playlist.id] ?? []))
+            let positions = PlaylistOrder.positions(known.map { $0?.position })
+            var nextNumber: [String: Int] = [:]
+            for (index, track) in playlist.tracks.enumerated() {
+                let position = positions[index]
+                let prev = known[index]
+                let id: String
+                var number = nextNumber[track.ref] ?? 1
+                if let prev {
+                    id = prev.key
+                } else {
+                    let base = PlaylistOrder.itemId(playlist: playlist.id, ref: track.ref)
+                    if number == 1 {
+                        id = base
+                    } else {
+                        // Не занимать номера ранее удалённых или ещё не принятых повторов.
+                        while journal.value("playlist_item", base + "_r" + String(number)) != nil { number += 1 }
+                        id = base + "_r" + String(number)
+                        number += 1
+                    }
+                }
+                nextNumber[track.ref] = max(2, number)
                 let at = prev?.value["added_at"].int64 ?? journal.value("playlist_item", id)?["added_at"].int64 ?? now()
                 out[SyncKey("playlist_item", id)] = .object([
                     "playlist_id": .string(playlist.id),
@@ -202,14 +270,17 @@ final class PlaylistSyncAdapter: SyncAdapter {
             let existing = store.playlist(id)
             let known = Dictionary((existing?.tracks ?? []).map { ($0.ref, $0) }, uniquingKeysWith: { a, _ in a })
             var tracks: [Track] = []
-            var seen = Set<String>()
-            let sorted = (items[id] ?? []).sorted {
-                ($0.position, $0.value["added_at"].int64 ?? 0, $0.key) < ($1.position, $1.value["added_at"].int64 ?? 0, $1.key)
+            var cards: [String: Track] = [:]
+            let usable = (items[id] ?? []).filter { item in
+                if let card = item.value["track"].decode(Track.self), card.ref == item.ref {
+                    cards[item.key] = card
+                } else {
+                    cards[item.key] = known[item.ref]
+                }
+                return cards[item.key] != nil
             }
-            for item in sorted {
-                guard let ref = item.value["ref"].string, !seen.contains(ref),
-                      let track = item.value["track"].decode(Track.self) ?? known[ref] else { continue }
-                seen.insert(ref)
+            for item in Self.visible(usable) {
+                guard let track = cards[item.key] else { continue }
                 tracks.append(track)
                 adopted.insert(SyncKey("playlist_item", item.key))
             }

@@ -170,6 +170,86 @@ final class PlaylistSyncTests: XCTestCase {
         XCTAssertEqual(item, .null)
     }
 
+    func testRepeatedSetCopyKeepsKeysAfterRestartAndDeletingFirstOccurrence() async throws {
+        let server = MemorySyncServer()
+        let phone = Phone("first")
+        let a = makeTrack("sc:1", "A")
+        let b = makeTrack("sc:2", "B")
+        let id = try XCTUnwrap(phone.store.create(name: "Сет", tracks: [a, b, a], preserveOccurrences: true))
+        let first = PlaylistOrder.itemId(playlist: id, ref: a.ref)
+        XCTAssertEqual(PlaylistOrder.itemId(playlist: "pl_1", ref: a.ref), "pi_3b27cfa0e90d7434")
+        XCTAssertEqual(phone.refs, [a.ref, b.ref, a.ref])
+        try await phone.sync(server)
+        let copy = Phone("other")
+        try await copy.sync(server)
+        XCTAssertEqual(copy.refs, [a.ref, b.ref, a.ref])
+        let restored = Phone("other", dir: copy.dir)
+        XCTAssertEqual(restored.refs, copy.refs)
+        let repeatSync = try await restored.sync(server)
+        XCTAssertEqual(repeatSync.pushed, 0)
+        restored.tick()
+        let removed = restored.store.removeAt([PlaylistSpot(index: 0, track: a)], from: id)
+        XCTAssertEqual(removed.count, 1)
+        try await restored.sync(server)
+        let original = await server.value("playlist_item", first)
+        let second = await server.value("playlist_item", first + "_r2")
+        XCTAssertEqual(original, .null)
+        XCTAssertEqual(second?["ref"].string, a.ref)
+        try await phone.sync(server)
+        XCTAssertEqual(phone.refs, [b.ref, a.ref])
+        let idle = try await phone.sync(server)
+        XCTAssertEqual(idle.pushed, 0)
+    }
+
+    func testAdjacentCopiesWithDifferentTitlesAndReorder() async throws {
+        let server = MemorySyncServer()
+        let phone = Phone("first")
+        let a = makeTrack("sc:1", "A", title: "Первое")
+        let again = makeTrack("sc:1", "A", title: "Другое")
+        let b = makeTrack("sc:2", "B")
+        let id = try XCTUnwrap(phone.store.create(name: "Сет", tracks: [a, again, b], preserveOccurrences: true))
+        phone.store.setOrder([b.ref, a.ref, a.ref, a.ref, "sc:3"], in: id)
+        XCTAssertEqual(phone.store.playlist(id)?.tracks, [b, a, again])
+        try await phone.sync(server)
+        phone.tick()
+        _ = phone.store.removeAt([PlaylistSpot(index: 1, track: a)], from: id)
+        try await phone.sync(server)
+        let key = PlaylistOrder.itemId(playlist: id, ref: a.ref)
+        let second = await server.value("playlist_item", key + "_r2")
+        XCTAssertEqual(second?["track"].decode(Track.self)?.title, "Другое")
+        let other = Phone("other")
+        try await other.sync(server)
+        XCTAssertEqual(other.store.playlist(id)?.tracks, [b, again])
+        XCTAssertEqual(PlaylistMath.reorder([a, b], to: [a.ref, a.ref]), [a])
+    }
+
+    func testCanonicalRepetitionBeforeFirstAndArbitraryTwins() async throws {
+        let server = MemorySyncServer()
+        let phone = Phone("ios")
+        let id = "pl_1"
+        let first = PlaylistOrder.itemId(playlist: id, ref: "sc:1")
+        func item(_ suffix: String, _ position: Double) -> SyncOp {
+            var op = PC.item(1, in: id, position: position)
+            op.key = first + suffix
+            op.opId = "pc:playlist_item:" + op.key + ":1"
+            return op
+        }
+        _ = try await server.push([PC.playlist(id, name: "Сет"), item("_r10", 10), item("_r2", 3)])
+        try await phone.sync(server)
+        XCTAssertEqual(phone.refs, ["sc:1", "sc:1"])
+        var more = [item("", 0), PC.item(2, in: id, position: 1)]
+        for suffix in ["_r0", "_r1", "_r02", "_r+2", "_r٢", "_r2x", "x_r2"] {
+            more.append(item(suffix, 20))
+        }
+        _ = try await server.push(more)
+        try await phone.sync(server)
+        XCTAssertEqual(phone.refs, ["sc:1", "sc:2", "sc:1", "sc:1"])
+        let quiet = try await phone.sync(server)
+        XCTAssertEqual(quiet.pushed, 0)
+        let foreign = await server.value("playlist_item", first + "_r02")
+        XCTAssertEqual(foreign?["ref"].string, "sc:1")
+    }
+
     func testDuplicateOnPCIsShownOnceAndNotDeleted() async throws {
         let server = MemorySyncServer()
         var twin = PC.item(1, in: "pl_pc", position: 5)

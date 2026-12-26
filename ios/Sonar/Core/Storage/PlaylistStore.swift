@@ -94,13 +94,10 @@ enum PlaylistMath {
 
     /// Новый порядок по ref: чего нет в order — убрано, неизвестные ref — пропущены.
     static func reorder(_ list: [Track], to order: [String]) -> [Track] {
-        let byRef = Dictionary(list.map { ($0.ref, $0) }, uniquingKeysWith: { a, _ in a })
-        var seen = Set<String>()
-        return order.compactMap { ref in
-            guard !seen.contains(ref), let track = byRef[ref] else { return nil }
-            seen.insert(ref)
-            return track
-        }
+        // Каждый элемент можно взять один раз, включая повтор с собственной подписью.
+        var byRef: [String: [Track]] = [:]
+        for track in list.reversed() { byRef[track.ref, default: []].append(track) }
+        return order.compactMap { byRef[$0]?.popLast() }
     }
 
     /// Убрать треки по местам: чужие копии того же ref остаются. Место, где теперь лежит другой трек (список
@@ -218,13 +215,13 @@ final class PlaylistStore {
     /// Новый плейлист; пустое название — nil. Возвращает id.
     @discardableResult
     func create(name: String, tracks: [Track] = [], sourceRef: String? = nil,
-                canCommit: @MainActor () -> Bool = { true }) -> String? {
+                preserveOccurrences: Bool = false, canCommit: @MainActor () -> Bool = { true }) -> String? {
         guard let clean = PlaylistMath.cleanName(name) else { return nil }
         // Sonar Deep: без подписки при включённых пределах (и в тесте Free) — до 5 своих; имеющиеся не трогаем
         guard SonarDeep.roomForPlaylist(count: playlists.count) else { return nil }
         let stamp = now()
         let id = "pl_" + String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16)).lowercased()
-        let list = PlaylistMath.add(tracks, to: [], atStart: false).list
+        let list = preserveOccurrences ? tracks : PlaylistMath.add(tracks, to: [], atStart: false).list
         // Последняя проверка владельца импорта непосредственно перед изменением списка.
         // Вставка, атомарная запись и уведомление синка синхронны на главном акторе.
         guard canCommit() else { return nil }
