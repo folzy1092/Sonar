@@ -256,6 +256,52 @@ describe('плеер под комнату: не трогаем чужое', () 
     expect(h.player.seek).not.toHaveBeenCalled()
   })
 
+  it('поздний ответ из прежней комнаты не меняет плеер новой комнаты даже при том же ref', async () => {
+    let release!: () => void
+    const delayed = new Promise<void>(done => { release = done })
+    resolve.mockImplementationOnce(async ref => {
+      await delayed
+      return { ref, title: 'old' } as never
+    })
+    h.player.playList.mockImplementationOnce(async (list: { ref: string }[], _i: number, ctx: string) => {
+      Object.assign(h.player, { context: ctx, current: list[0], positionMs: 2000, playing: true })
+    })
+    follower.follow(room({ rev: 8 }))
+    follower.follow(room({ id: 'r2', rev: 1 }))
+    await flush()
+    expect(resolve).toHaveBeenCalledTimes(2)
+    expect(h.player.context).toBe('room:r2')
+    h.player.setRoomRate.mockClear()
+    release()
+    await flush()
+    expect(h.player.playList).toHaveBeenCalledTimes(1)
+    expect(h.player.setRoomRate).not.toHaveBeenCalled()
+    expect(h.player.seek).not.toHaveBeenCalled()
+    expect(h.player.pause).not.toHaveBeenCalled()
+    expect(h.player.context).toBe('room:r2')
+  })
+
+  it('временный отказ источника и явный повтор не снимают общую паузу', async () => {
+    resolve.mockRejectedValueOnce(new Error('fixture unavailable'))
+    follower.follow(room())
+    await flush()
+    follower.follow(room({ playing: false, rev: 2 }))
+    await flush()
+    expect(resolve).toHaveBeenCalledTimes(1)
+    expect(h.player.playList).not.toHaveBeenCalled()
+    h.player.playList.mockImplementationOnce(async (list: { ref: string }[], _i: number, ctx: string) => {
+      Object.assign(h.player, { context: ctx, current: list[0], positionMs: 0, playing: false })
+    })
+    follower.resyncNow()
+    await flush()
+    expect(resolve).toHaveBeenCalledTimes(2)
+    expect(h.player.playList).toHaveBeenCalledTimes(1)
+    expect(h.player.play).not.toHaveBeenCalled()
+    follower.follow(room({ playing: true, rev: 3 }))
+    await flush()
+    expect(h.player.play).toHaveBeenCalledTimes(1)
+  })
+
   it('resyncNow до follow и после stop — ничего не трогает', async () => {
     Object.assign(h.player, { context: 'room:r1', current: { ref: 'sc:1' }, positionMs: 2100, playing: true })
     follower.resyncNow()
