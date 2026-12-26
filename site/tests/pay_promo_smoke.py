@@ -4,6 +4,7 @@ Run after npm run build: SONAR_CHROMIUM=/usr/bin/chromium python tests/pay_promo
 import asyncio
 import mimetypes
 import os
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 from uuid import UUID
@@ -22,6 +23,9 @@ async def test_checkout():
             page = await context.new_page()
             errors, creates, quotes = [], [], []
             state = {"enabled": True, "session": True, "price": 125, "reject": False, "recovery": None}
+            order = "p_abcdefghijklmnopqrstuv"
+            future = round(time.time() * 1000) + 86_400_000
+            receipt = {"id": order, "status": "paid", "username": "bob", "deep_until": future}
             old_quote = asyncio.Event()
             page.on("pageerror", lambda e: errors.append(str(e)))
 
@@ -52,7 +56,7 @@ async def test_checkout():
                     return await route.fulfill(json=quote)
                 if u.path.startswith("/api/pay/orders/p_"):
                     return await route.fulfill(status=200 if state["session"] else 404,
-                        json={"status": "paid", "username": "bob"} if state["session"] else {})
+                        json=receipt if state["session"] else {})
                 if u.path in ("/api/web/pay/promo/orders", "/api/pay/orders"):
                     body = route.request.post_data_json
                     creates.append((u.path, body))
@@ -74,6 +78,31 @@ async def test_checkout():
                 return await route.fulfill(path=f, content_type=mimetypes.guess_type(str(f))[0] or "application/octet-stream")
 
             await page.route("**/*", serve)
+            state["session"] = False
+            await page.goto("https://sonar.test/en/pay/?order=" + order)
+            await expect(page.locator("[data-pay-result]")).to_contain_text("Sign in to your Sonar account")
+            assert "order=" + order in page.url
+            await page.locator("[data-cookie-ok]").click()
+            state["session"] = True
+            await page.reload()
+            result = page.locator("[data-pay-result]")
+            await expect(result).to_contain_text("@bob has Sonar Deep until")
+            # Квитанция за старый заказ сама по себе не подтверждает активный Deep.
+            for status, until, expected in (("paid", None, "receipt"), ("paid", 1, "receipt"),
+                                            ("disputed", None, "disputed"), ("refunded", None, "returned"),
+                                            ("failed", None, "failed"), ("mismatch", None, "support")):
+                receipt.update(status=status, deep_until=until)
+                await page.reload()
+                await expect(result).to_have_attribute("data-state", expected)
+                await expect(result).not_to_contain_text("has Sonar Deep")
+            # Неверная квитанция не раскрывает имя и не показывает успех. Повтор проверяет исходный номер.
+            receipt.update(id="p_bcdefghijklmnopqrstuvw", status="paid", username="other", deep_until=future)
+            await page.reload()
+            await expect(result).to_have_attribute("data-state", "unknown")
+            await expect(result).not_to_contain_text("@other")
+            receipt.update(id=order, username="bob")
+            await page.locator("[data-pay-recheck]").click()
+            await expect(result).to_contain_text("@bob has Sonar Deep until")
             await page.goto("https://sonar.test/en/pay/?plan=ping&period=1m")
             field = page.locator("[data-promo-input]")
             apply = page.locator("[data-promo-apply]")
@@ -157,14 +186,6 @@ async def test_checkout():
             await page.goto("https://sonar.test/en/pay/")
             await expect(page.locator("[data-pay-methods]")).to_be_visible()
             await expect(field).not_to_be_visible()
-            state["session"] = False
-            order = "p_abcdefghijklmnopqrstuv"
-            await page.goto("https://sonar.test/en/pay/?order=" + order)
-            await expect(page.locator("[data-pay-result]")).to_contain_text("Sign in to your Sonar account")
-            assert "order=" + order in page.url
-            state["session"] = True
-            await page.reload()
-            await expect(page.locator("[data-pay-result]")).to_contain_text("has Sonar Deep")
             assert not errors, errors
             await context.close()
             print(f"Offline checkout smoke passed at {width}px", flush=True)

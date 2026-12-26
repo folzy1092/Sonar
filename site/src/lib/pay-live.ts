@@ -45,36 +45,33 @@ export function readPayments(config: unknown): PaymentsLive {
   return methods.length ? { enabled: true, methods } : PAYMENTS_OFF
 }
 
-/** `returned` — возврат или оспаривание после оплаты, `support` — платёж пришёл, но сумма не сошлась
- *  или аккаунта уже нет: разбирает владелец вручную. */
-export type OrderState = 'paid' | 'pending' | 'failed' | 'returned' | 'support'
+// Оплаченный заказ остаётся в истории и после окончания подписки.
+// Только у действующего Deep есть подтверждённый получатель и срок.
+export type OrderView =
+  | { readonly state: 'paid'; readonly username: string; readonly until: number }
+  | { readonly state: 'receipt' | 'disputed' | 'pending' | 'failed' | 'returned' | 'support' | 'unknown' | 'login' }
 
-export interface OrderView {
-  readonly state: OrderState
-  readonly username: string
-  readonly until: number | null
-}
-
-const STATES: Readonly<Record<string, OrderState>> = {
-  paid: 'paid',
-  disputed: 'paid',
-  canceled: 'failed',
-  failed: 'failed',
-  refunded: 'returned',
-  chargeback: 'returned',
-  mismatch: 'support',
-}
-
-/** Ответ `GET /api/pay/orders/<id>` → что показать. Неизвестный статус — ждём (`pending`). */
-export function readOrder(raw: unknown): OrderView | null {
+/** Ответ GET /api/pay/orders/<id>. В ссылке может быть заказ в подарок, поэтому сверяем номер, а не ник покупателя. */
+export function readOrder(raw: unknown, order: string, now = Date.now()): OrderView | null {
   if (!raw || typeof raw !== 'object') return null
   const o = raw as Record<string, unknown>
   if (typeof o.status !== 'string') return null
-  const state: OrderState = STATES[o.status] ?? 'pending'
-  return {
-    state,
-    username: typeof o.username === 'string' ? o.username : '',
-    until: typeof o.deep_until === 'number' ? o.deep_until : null,
+  if (o.id !== order) return { state: 'unknown' }
+  switch (o.status) {
+    case 'paid': {
+      const username = typeof o.username === 'string' ? normalizeUsername(o.username) : ''
+      const until = o.deep_until
+      if (!username || typeof until !== 'number' || !Number.isSafeInteger(until) ||
+          until <= now || !Number.isFinite(new Date(until).getTime())) return { state: 'receipt' }
+      return { state: 'paid', username, until }
+    }
+    case 'disputed': return { state: 'disputed' }
+    case 'canceled':
+    case 'failed': return { state: 'failed' }
+    case 'refunded':
+    case 'chargeback': return { state: 'returned' }
+    case 'mismatch': return { state: 'support' }
+    default: return { state: 'pending' }
   }
 }
 
