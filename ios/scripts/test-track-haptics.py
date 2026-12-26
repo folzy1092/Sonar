@@ -16,7 +16,7 @@ haptics = (ios / "DesignSystem/Haptics.swift").read_text().replace("import UIKit
 engine = (ios / "Playback/PlaybackEngine.swift").read_text()
 router = (ios / "App/Router.swift").read_text()
 root_view = (ios / "App/RootView.swift").read_text()
-assert "BottomChrome(bottomInset: bottomInset) { router.openPlayerFromMini() }" in root_view
+assert "BottomChrome(bottomInset: bottomInset, sidebar: sidebarWidth > 0) { router.openPlayerFromMini() }" in root_view
 assert "MiniPlayer(compact: collapsed, open: openPlayer)" in root_view
 assert ".onTapGesture(perform: open)" in mini
 assert ".onAppear { Haptics.preparePlayer() }" in full and ".onAppear { Haptics.preparePlayer() }" in mini
