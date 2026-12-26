@@ -24,6 +24,20 @@ if '    func suspendForRemoteControl()' in s:
 methods=[]
 for name in names:
     start=s.index(name); end=s.index('\n    }',start)+6; methods.append(s[start:end])
+# Адаптеры имитируют уведомления. Решения о паузе, маршруте и возврате берём из движка.
+route=s.split("AVAudioSession.routeChangeNotification",1)[1].split("MainActor.assumeIsolated {",1)[1].split('\n            }',1)[0]
+methods.append('''func route(_ reason:AVAudioSession.RouteChangeReason?,previous:String="A2DP"){
+let handler = { [weak self] in
+''' + route + '''
+}
+handler()
+}''')
+for signature in ('    func renderRouteChanged(', '    func pause()'):
+    start=s.index(signature)
+    methods.append(s[start:s.index('\n    }',start)+6].replace('func pause()', 'func pauseEngine()'))
+output=(r/'ios/Sonar/Playback/RenderOutput.swift').read_text()
+start=output.index('    enum Action {')
+action=output[start:output.index('\n    }',output.index('    static func routeAction(',start))+6]
 # Including the queued guard: the old logical item can still outlive its native slot.
 attach=s.split("private func attach(_ item:",1)[1]
 gate=attach.split('MainActor.assumeIsolated {',1)[1].split('if let trace =',1)[0]
@@ -66,7 +80,7 @@ import Foundation
 struct Tag { init(_ s:StaticString,_ n:Int){}; init(_ s:StaticString,fixed:StaticString){} }
 struct Trace { var generation=0 }
 @MainActor final class Journal {
- enum A {case next,play};static let shared=Journal();func action(_ a:A){}
+ enum A {case next,play,pause};static let shared=Journal();func action(_ a:A){}
  func trace(_ t:Trace,_ action:StaticString,_ fields:[Tag]=[]){}
 }
 enum FallbackGate { static func isNetwork(_ e:Error)->Bool { e is URLError } }
@@ -81,7 +95,7 @@ struct CMTime {let seconds:Double;static let zero=Self(seconds:0)}
 typealias AVPlayerItem = Item
 struct Sleep {var isEndOfTrack=false;func isDue(now:Date)->Bool {false}}
 struct Track {let ref:String;var durationMs=1000}
-enum Phase {case idle,prerolling}
+enum Phase {case idle,prerolling,promoting}
 enum Status {case readyToPlay, failed}
 @MainActor final class Item {
  var requests=[Double](), callbacks=[@Sendable (Bool)->Void]()
@@ -96,14 +110,27 @@ enum Status {case readyToPlay, failed}
     var isActive=false,phase=Phase.idle,finishes=0
     func finishNow(naturalEnd:Bool=false)->Bool {finishes+=1;return true}
     func resume(){};func invalidateHandoff(_ s:String){};func onDeckError(_ d:Deck)->Bool {false}
-    func abort(){isActive=false;phase = .idle}
+    func pause(){};func abort(){isActive=false;phase = .idle}
 }
 @MainActor struct Pre {var forBlend=false,onStandby=false,withoutOverlap=false,pos=1;var item=Item()}
 enum Fades {static func overlapSpan(seconds:Double,outgoing:Double,incoming:Double)->Double{seconds}}
 enum Autoplay {static func needsLastCall(left:Int,remaining:Double)->Bool{false};static let retrySec=1.0}
 struct Lease {var isActive=false}
 struct RateReturn {func settle(){};func cancel(){}}
-enum AVAudioSession {enum InterruptionType {case began,ended}}
+enum AVAudioSession {
+ enum InterruptionType {case began,ended}
+ enum RouteChangeReason:UInt {case newDeviceAvailable,oldDeviceUnavailable}
+ enum Port {case builtInSpeaker,builtInReceiver,bluetoothA2DP}
+ struct Output {var portType=Port.bluetoothA2DP}
+ struct Route {var outputs=[Output()]}
+ struct Session {var currentRoute=Route()}
+ static func sharedInstance()->Session{.init()}
+}
+struct RenderOutput {
+ ACTION
+ struct Graph{var isRunning=true}
+ var engine=Graph()
+}
 @MainActor enum InterruptionMode {case pause,duck,none;static var selected=Self.none;static func current(_ settings:SettingsStore)->Self{selected}}
 struct SettingsStore {static let shared=Self()}
 struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {counter=0}}
@@ -115,6 +142,9 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
 @MainActor final class Engine {
  var currentRoom: RoomProbe?
  var rendered:Int?
+ var renderRevision=0, output:RenderOutput?, privateRoute=true, renderTail:Int?
+ func cancelPlain(){};func rememberRoute(){}
+ func noteAudioOutput(reason:String,routeReason:AVAudioSession.RouteChangeReason?,previous:String){}
  func resumeRender(){};func pauseRender(){};func checkRenderInventory(){}
  func revokeRenderAccess(){pause();rendered=nil}
  var order=[0,1,2],tracks=[Track(ref:"A"),Track(ref:"B"),Track(ref:"C")],pos=0,loadToken=0,active=0
@@ -158,7 +188,7 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  func applyVolumes(){player.volume=1}
  func saveSnapshot(force:Bool=false){snapshotCount+=1}
  func dropPreload(){preloaded=nil}
- func pause(){paused.append(current!.ref);loadIntent = .paused;isPlaying=false}
+ func pause(){paused.append(current!.ref);pauseEngine();isPlaying=false}
  func finishPlay(skipped:Bool){}
  func load(autoplay:Bool,fresh:Bool=false,userSelection:Bool=false){loadToken+=1;loaded.append(current!.ref);BEGIN_LOAD;isPlaying=false;player.currentItem=Item();currentItem=player.currentItem}
  func handoffToRollingB(){loadToken+=1;player.currentItem=Item();currentItem=player.currentItem;player.timeControlStatus = .playing;HANDOFF_SAMPLE;isPlaying=true}
@@ -232,6 +262,28 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
      test("denied resumption parks a delayed end instead of starting B", !e.loadIntent.autoplay && e.loaded.isEmpty && e.pos==0)
      e.resume()
      test("explicit Play after denied resumption consumes the end exactly once", e.loaded==["B"] && e.pos==1) }
+   for graph in [false,true] {
+     for manual in [false,true] {
+       for unplug in [false,true] {
+         let e=Engine(); if graph {e.output=RenderOutput()}
+         e.emitControl(.playing)
+         // Экран заблокирован, KVO системной паузы опережает начало звонка.
+         e.player.timeControlStatus = .paused;e.emitControl(.paused)
+         e.beginInterruption();e.beginInterruption()
+         if manual {e.pause()}
+         if unplug {
+           let before=e.paused.count
+           e.route(.oldDeviceUnavailable)
+           test("A2DP removed once, graph=\(graph), manual=\(manual)", e.paused.count==before+1)
+         }
+         e.endInterruption(allow:true);e.endInterruption(allow:true)
+         e.route(.newDeviceAvailable)
+         let shouldPlay = !manual && !unplug
+         test("KVO, call, A2DP, graph=\(graph), manual=\(manual), unplug=\(unplug)",
+              e.loadIntent.autoplay==shouldPlay && e.player.starts==(shouldPlay ? 1 : 0))
+       }
+     }
+   }
    do { let e=Engine(),a=e.currentItem!;InterruptionMode.selected = .pause
      e.beginInterruption();e.endInterruption(allow:true);e.emitEnded(a)
      test("remain-paused preference survives a delayed natural end", e.loaded.isEmpty && !e.loadIntent.autoplay)
@@ -404,7 +456,7 @@ remote_tests = r'''
      test("system interruption end cannot reclaim remote-owned local output", !e.loadIntent.autoplay && e.player.starts==0)
      RemoteControl.shared.isActive=false }
 ''' if '    func suspendForRemoteControl()' in s else ''
-(o/'sim.swift').write_text(swift.replace('REMOTE_TESTS',remote_tests).replace(' METHODS','\n'.join(methods)).replace('BEGIN_LOAD',beginLoad).replace('HANDOFF_SAMPLE',handoff)+'\n'+q)
+(o/'sim.swift').write_text(swift.replace(' ACTION',action).replace('REMOTE_TESTS',remote_tests).replace(' METHODS','\n'.join(methods)).replace('BEGIN_LOAD',beginLoad).replace('HANDOFF_SAMPLE',handoff)+'\n'+q)
 subprocess.run([swiftc,'-swift-version','6','-module-cache-path',str(o/'module-cache'),'-parse-as-library',str(o/'sim.swift'),str(r/'ios/Sonar/Playback/Queue.swift'),str(r/'ios/Sonar/Playback/PreloadMiss.swift'),str(r/'ios/Sonar/Playback/PlaybackNaturalEndGate.swift'),str(r/'ios/Sonar/Playback/PlaybackSessionActivation.swift'),*([str(render_access)] if render_access.exists() else []),str(r/'ios/Sonar/Playback/PlaybackLegacyOwnership.swift'),'-o',str(o/'sim')],check=True)
 # The existing CI step also covers the pure seek/slot ownership policy and source integration.
 subprocess.run([swiftc,'-swift-version','6','-module-cache-path',str(o/'module-cache'),'-parse-as-library',

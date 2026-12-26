@@ -934,10 +934,12 @@ final class PlaybackEngine {
                 .map { Self.traceRouteFamily($0.outputs.map(\.portType)) }
             MainActor.assumeIsolated {
                 self?.blend.invalidateHandoff("смена_выхода")
-                self?.renderRouteChanged(reason)
+                let paused = self?.renderRouteChanged(reason) == true
                 self?.noteAudioOutput(reason: "смена выхода \(reason?.rawValue ?? 0)", routeReason: reason,
                                       previous: previous)
-                // наушники вынули — пауза, как у всех плееров
+                // При потере наушников граф уже вызвал общую паузу. Не повторять команду
+                // и не перезапускать проверку вывода на остановленной деке.
+                guard !paused else { return }
                 if reason == .oldDeviceUnavailable { self?.pause() } else { self?.armOutputWatch() }
             }
         })
@@ -4746,9 +4748,10 @@ private extension PlaybackEngine {
         }
     }
 
-    func renderRouteChanged(_ reason: AVAudioSession.RouteChangeReason?) {
+    @discardableResult
+    func renderRouteChanged(_ reason: AVAudioSession.RouteChangeReason?) -> Bool {
         renderRevision &+= 1
-        guard let output else { return }
+        guard let output else { return false }
         blend.invalidateHandoff("смена_конфигурации")
         cancelPlain()
         let ports = AVAudioSession.sharedInstance().currentRoute.outputs
@@ -4757,11 +4760,14 @@ private extension PlaybackEngine {
             speaker: speaker, interrupted: sessionActivation.interrupted, allowed: loadIntent.autoplay && !playbackBlocked,
             playing: isPlaying, running: output.engine.isRunning)
         switch action {
-        case .pause: pause()
+        case .pause:
+            pause()
+            return true
         case .suspend: pauseRender()
         case .restart: resumeRender()
         case .keep: rememberRoute()
         }
+        return false
     }
 
     func checkRenderInventory() {
