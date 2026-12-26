@@ -1612,6 +1612,7 @@ class PlaybackService : MediaLibraryService() {
             repeat = ownRepeat,
             shuffle = shuffle,
             isLoading = loading,
+            waitingForAudio = exo.playWhenReady && exo.playbackState == Player.STATE_BUFFERING,
             error = failure?.let(TrackFailure::text) ?: waveDriver.notice,
             context = context,
             isRecap = recap.isActive,

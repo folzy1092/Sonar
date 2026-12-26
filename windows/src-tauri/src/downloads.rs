@@ -49,6 +49,8 @@ struct Queue {
   order: VecDeque<String>,
   jobs: HashMap<String, (Track, Job)>,
   active: usize,
+  limited: bool,
+  next_ref: Option<String>,
   paused: bool,
   /// Скачано в текущей пачке (обнуляется, когда очередь опустела и пришла новая пачка).
   done: u64,
@@ -88,8 +90,15 @@ impl Queue {
 
   /// Следующий трек в работу, если есть место и не пауза.
   fn take(&mut self, offline: bool) -> Option<Track> {
-    if self.paused || offline || self.active >= PARALLEL {
+    let slots = if self.limited { 1 } else { PARALLEL };
+    if self.paused || offline || self.active >= slots {
       return None;
+    }
+    // Только внутри уже подтверждённого набора. При отмене не добавляем трек обратно.
+    if let Some(next) = self.next_ref.as_ref().filter(|r| matches!(self.jobs.get(*r), Some((_, Job::Queued)))) {
+      if let Some(index) = self.order.iter().position(|r| r == next) {
+        if let Some(r) = self.order.remove(index) { self.order.push_front(r); }
+      }
     }
     while let Some(r) = self.order.pop_front() {
       if let Some((t, job @ Job::Queued)) = self.jobs.get_mut(&r) {
@@ -261,6 +270,18 @@ pub fn download_tracks(app: AppHandle, db: State<'_, Db>, tracks: Vec<Track>) ->
 }
 
 #[tauri::command]
+pub fn downloads_schedule(app: AppHandle, limited: bool, next_ref: Option<String>) {
+  let wake = {
+    let mut q = queue();
+    let wake = q.limited && !limited && !q.order.is_empty();
+    q.limited = limited;
+    q.next_ref = next_ref;
+    wake
+  };
+  if wake { pump(&app) }
+}
+
+#[tauri::command]
 pub fn downloads_state() -> Snapshot {
   queue().snapshot()
 }
@@ -366,6 +387,28 @@ mod tests {
 
   fn take_all(q: &mut Queue) -> Vec<String> {
     std::iter::from_fn(|| q.take(false)).map(|t| t.ref_).collect()
+  }
+
+  #[test]
+  fn limited_downloads_only_prioritize_pending_tracks() {
+    let mut q = Queue { limited: true, next_ref: Some("c".into()), ..Queue::default() };
+    q.add(vec![tr("a"),tr("b"),tr("c"),tr("d")]);
+    assert_eq!(take_all(&mut q), ["c"]);
+    q.next_ref = Some("e".into());
+    q.finish("c", Outcome::Done);
+    assert_eq!(take_all(&mut q), ["a"]);
+    q.limited = false;
+    q.next_ref = Some("d".into());
+    q.cancel(&["d".into()]);
+    assert_eq!(take_all(&mut q), ["b"]);
+    assert!(!q.jobs.contains_key("e"));
+    assert_eq!(q.active, 2);
+    q.limited = true;
+    q.add(vec![tr("f")]);
+    q.finish("a", Outcome::Done);
+    assert!(q.take(false).is_none());
+    q.finish("b", Outcome::Done);
+    assert_eq!(take_all(&mut q), ["f"]);
   }
 
   #[test]

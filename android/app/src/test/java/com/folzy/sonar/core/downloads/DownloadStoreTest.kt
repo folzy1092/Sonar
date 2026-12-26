@@ -70,6 +70,7 @@ class DownloadStoreTest {
     ) : DownloadFetcher {
         val running = AtomicInteger()
         val peak = AtomicInteger()
+        val requested = java.util.concurrent.ConcurrentLinkedQueue<String>()
         val entered = AtomicInteger()
         val aborted = AtomicInteger()
         val sources = AtomicInteger()
@@ -86,6 +87,7 @@ class DownloadStoreTest {
         val coverFailures = AtomicInteger()
 
         override suspend fun source(track: Track): DownloadSource {
+            requested.add(track.ref)
             sources.incrementAndGet()
             return DownloadSource("https://example.com/${track.ref}", extension, "MP3 320")
         }
@@ -204,6 +206,44 @@ class DownloadStoreTest {
         store.download(track("ym:1"))
         poll { store.isDownloaded("ym:1") }
         assertEquals("ym_1.flac", store.localFile("ym:1")?.name)
+    }
+
+    @Test
+    fun constrainedQueueSelectsOnlyRequestedNextAndRestoresSlots() {
+        val fetcher = FakeFetcher(gated = true)
+        val allowed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val store = store(fetcher, mayStart = allowed::get)
+        store.schedule(true, "sc:4")
+        store.download(listOf(track("sc:1"), track("sc:2"), track("sc:3")))
+        allowed.set(true)
+        store.schedule(true, "sc:3")
+        poll { fetcher.entered.get() == 1 }
+        assertEquals(listOf("sc:3"), fetcher.requested.toList())
+        assertFalse(store.isQueued("sc:4"))
+        store.schedule(true, "sc:1")
+        assertEquals(1, fetcher.entered.get())
+        store.schedule(false, "sc:1")
+        poll { fetcher.entered.get() == 2 }
+        fetcher.open = true
+        poll { store.downloaded.value.size == 3 }
+        assertEquals(3, fetcher.sources.get())
+        assertEquals(2, fetcher.peak.get())
+    }
+
+    @Test
+    fun reviewedBatchRepairsTruncatedAudioAndDoesNotDuplicateValidTracks() {
+        val fetcher = FakeFetcher()
+        val store = store(fetcher)
+        val songs = listOf(track("sc:1"), track("sc:2"))
+        store.download(songs)
+        poll { store.downloaded.value.size == 2 && store.states.value.isEmpty() }
+        store.localFile("sc:1")!!.writeText("I")
+        settle()
+        assertEquals(1, store.enqueueReviewed(songs + songs))
+        store.resume()
+        poll { store.localFile("sc:1")?.length() == 3L }
+        assertEquals(3, fetcher.sources.get())
+        assertEquals(2, store.downloaded.value.size)
     }
 
     @Test

@@ -889,6 +889,8 @@ export const api = {
    *  что скачано, пауза, повтор упавших, отмена, удалить скачанное, удалить всё, открыть папку, свободно на диске. */
   travelPlaylists: (scopeToken: string, ids: string[], removed: string[], stamp: string | null) =>
     call<TravelPreview>('travel_playlists', { scopeToken, ids, removed, stamp }),
+  downloadsSchedule: (limited: boolean, nextRef: string | null) =>
+    call<void>('downloads_schedule', { limited, nextRef }),
   downloadTracks: (tracks: Track[]) => call<number>('download_tracks', { tracks }),
   downloadsState: () => call<DownloadsSnapshot>('downloads_state'),
   downloadedRefs: () => call<string[]>('downloaded_refs'),

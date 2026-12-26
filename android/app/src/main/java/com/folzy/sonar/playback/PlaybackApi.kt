@@ -46,6 +46,7 @@ data class PlaybackState(
     val timelineEpoch: Long = 0,
     val audioQuality: String? = null,
     val nextTrackPreview: Track? = null,
+    val waitingForAudio: Boolean = false,
     /** Identity of the ordered queue, independent of automatic playback advancement. */
     val queueLayoutEpoch: Long = 0,
     /** Владелец воспроизведения с момента построения очереди, без id аккаунта. */

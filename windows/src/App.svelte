@@ -92,6 +92,7 @@
   import { floating } from './lib/floating'
   import { offline } from './lib/offline.svelte'
   import { downloads } from './lib/downloads.svelte'
+  import { observeDownloadLink } from './lib/download-link'
   import { sharedLive } from './lib/list-share-live.svelte'
   import { dmLive } from './lib/dm/dm-live.svelte'
   import { groups } from './lib/groups/groups-live.svelte'
@@ -136,6 +137,15 @@
 
   let accessView = $state<InstalledAccessView>(isTauri ? { kind: 'checking' } : { kind: 'disabled' })
   const hasBuildAccess = $derived(admitsInstalledBuild(accessView))
+  let limitedLink = $state(false)
+  onMount(() => observeDownloadLink(navigator, limited => { limitedLink = limited }))
+  const limitedDownloads = $derived(limitedLink || player.loading)
+  const nextDownload = $derived(player.nextDownloadRef)
+  $effect(() => {
+    if (isTauri && hasBuildAccess) {
+      void api.downloadsSchedule(limitedDownloads, nextDownload).catch(() => console.warn('Не обновлён порядок скачивания'))
+    }
+  })
   const accessText = $derived(installedBuildText[lang()])
   let accessStarted = $state(false)
   let startWorkspace: (() => void) | undefined

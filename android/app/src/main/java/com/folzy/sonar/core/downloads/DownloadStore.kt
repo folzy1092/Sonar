@@ -133,6 +133,17 @@ class DownloadStore(
 
     /** Ждут своей очереди (уже в `progress` с 0). */
     private val pending = ArrayList<Track>()
+    private var limited = false
+    private var nextRef: String? = null
+
+    /** Меняем только порядок уже заказанных файлов. Активную загрузку не начинаем заново. */
+    internal fun schedule(constrained: Boolean, next: String?) {
+        synchronized(lock) {
+            limited = constrained
+            nextRef = next
+        }
+        pump()
+    }
 
     /** Качаются сейчас. */
     private val active = HashSet<String>()
@@ -341,8 +352,10 @@ class DownloadStore(
     private fun pump() {
         while (true) {
             val job = synchronized(lock) {
-                if (active.size >= DownloadPlan.PARALLEL || pending.isEmpty() || isOffline() || !mayStart()) return
-                val track = pending.removeAt(0)
+                val slots = if (limited) 1 else DownloadPlan.PARALLEL
+                if (active.size >= slots || pending.isEmpty() || isOffline() || !mayStart()) return
+                val priority = nextRef?.let { ref -> pending.indexOfFirst { it.ref == ref } } ?: -1
+                val track = pending.removeAt(priority.coerceAtLeast(0))
                 active.add(track.ref)
                 scope.launch(io, start = CoroutineStart.LAZY) {
                     try {

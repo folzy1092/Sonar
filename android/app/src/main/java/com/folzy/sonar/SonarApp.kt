@@ -939,6 +939,7 @@ class SonarApp : Application() {
             try {
                 // первым делом — оба хранилища: `load()` читает диск (индекс, `exists` по записям, чистка `.part`)
                 val store = downloads
+                store.schedule(networkStatus.state.value.limited, null)
                 store.load()
                 waveCache
                 val offline = offlineMode
@@ -946,6 +947,16 @@ class SonarApp : Application() {
                 network.start()
                 launch {
                     network.state.map { it.isOnline }.distinctUntilChanged().collect { offline.networkChanged(it) }
+                }
+                launch {
+                    val playback = PlaybackService.state.map {
+                        (it.isLoading || it.waitingForAudio) to it.nextTrackPreview?.ref.takeIf { _ -> it.lyricsLoop == null }
+                    }.distinctUntilChanged()
+                    combine(network.state, playback) { route, player ->
+                        (route.limited || player.first) to player.second
+                    }.distinctUntilChanged().collect { (limited, next) ->
+                        store.schedule(limited, next)
+                    }
                 }
                 launch {
                     network.state.map { it.isUnmetered }.distinctUntilChanged().collect {

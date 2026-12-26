@@ -13,7 +13,8 @@ import kotlinx.coroutines.flow.asStateFlow
 // (`mayStart`), автоскачивание Любимых и плашка «Сеть пропала».
 
 /** Снимок сети: есть ли выход в интернет и безлимитна ли она. Безлимитная — только когда сеть есть. */
-data class NetworkState(val isOnline: Boolean, val isUnmetered: Boolean) {
+data class NetworkState(val isOnline: Boolean, val isUnmetered: Boolean, val slow: Boolean = false) {
+    val limited: Boolean get() = slow || !isUnmetered
     companion object {
         fun of(hasInternet: Boolean, notMetered: Boolean) = NetworkState(hasInternet, hasInternet && notMetered)
     }
@@ -66,5 +67,5 @@ class NetworkStatus(context: Context) {
     private fun of(capabilities: NetworkCapabilities): NetworkState = NetworkState.of(
         hasInternet = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
         notMetered = capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
-    )
+    ).copy(slow = capabilities.linkDownstreamBandwidthKbps in 1..1_500)
 }
