@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Annotation } from './core/annotations'
 import type { Lyrics, LyricsSnapshot } from './core/types'
 import { LyricsLookup, sameTexts } from './core/lookup'
 
@@ -176,6 +177,28 @@ describe('команда «Найти текст заново»', () => {
     expect(fake.annotations).toHaveBeenCalledTimes(1)
     expect(fake.translate).toHaveBeenCalledTimes(1)
     expect(fake.lyrics.mock.calls.map((args) => args[1])).toEqual([false, true, true, true])
+  })
+
+  it('поздние аннотации старого текста не затирают новые при повторном открытии', async () => {
+    const old = deferred<Annotation[]>()
+    const note = { lines: ['новая строка'], body: 'пояснение', reviewed: true }
+    fake.annotations.mockReturnValueOnce(old.promise).mockResolvedValueOnce([note])
+    fake.lyrics.mockResolvedValueOnce(snapshot('исходная строка', 1)).mockResolvedValueOnce(snapshot('B', 1))
+    const { lyrics } = await import('./lyrics.svelte')
+    lyrics.init()
+    track(lyrics, 'sc:a')
+    await settle()
+    fake.event?.({ payload: { ref: 'sc:a', snapshot: snapshot('новая строка', 2) } })
+    await settle()
+    expect(lyrics.notes.get(0)).toEqual(note)
+    old.resolve([])
+    await settle()
+    track(lyrics, 'sc:b')
+    await settle()
+    track(lyrics, 'sc:a')
+    await settle()
+    expect(lyrics.notes.get(0)).toEqual(note)
+    expect(fake.annotations).toHaveBeenCalledTimes(3)
   })
 
   it('при A → B → A принимает последний поиск и сохраняет перевод при улучшении только тайминга', async () => {

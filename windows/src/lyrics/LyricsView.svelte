@@ -8,7 +8,7 @@
   import { Clock } from './core/clock'
   import { findLine } from './core/find'
   import { progress } from './core/progress'
-  import { scrollsSmoothly, shouldAutoScroll, shouldPaint } from './core/follow'
+  import { scrollsSmoothly, shouldAutoScroll, shouldPaint, USER_SCROLL_PAUSE } from './core/follow'
   import { holdLook, lineLook, synthWords, wordLook, type TextAnim, type TextStyle } from './core/motion'
   import { reducedMotion } from '../lib/motion'
   import { lyrics, sizeRem } from './lyrics.svelte'
@@ -49,7 +49,7 @@
   let scroller: HTMLDivElement | undefined = $state()
   const els: HTMLElement[] = $state([])
   /** Пользователь крутил колесо — автопрокрутка ждёт пару секунд. */
-  let userScrollAt = 0
+  let userScrollAt = $state<number | null>(null)
 
   const clock = new Clock()
   const reduced = reducedMotion()
@@ -67,7 +67,8 @@
   $effect(() => {
     data
     active = -1
-    userScrollAt = 0
+    cancelAnimationFrame(glideRaf)
+    userScrollAt = null
     const a = player.media
     if (a) clock.seek(a.currentTime)
     void tick().then(() => scroller?.scrollTo({ top: 0 }))
@@ -95,7 +96,7 @@
     lastActive = i
     // открыт свиток аннотации — текст не уезжает из-под курсора; свиток закрыли — эффект перезапустится
     // (noteOpen читается всегда) и прокрутка «примагнитится» к текущей строке
-    const follow = shouldAutoScroll({ synced, sinceUserScroll: performance.now() - userScrollAt, noteOpen })
+    const follow = shouldAutoScroll({ synced, sinceUserScroll: userScrollAt === null ? Infinity : performance.now() - userScrollAt, noteOpen })
     // выбирают строки для карточки — текст не уезжает из-под курсора
     const picking = lyricPick.on
     if (!follow || !scroller || picking) return
@@ -190,7 +191,7 @@
 
   function seekTo(time: number) {
     if (!synced) return
-    userScrollAt = 0
+    userScrollAt = null
     player.seek(Math.max(0, (time - lyrics.offset) * 1000))
     if (!player.playing) void player.play()
   }
@@ -301,6 +302,9 @@
       raf = requestAnimationFrame(frame)
       // аннотацию Genius читают — подсветка строк и слов идёт дальше, стоит только прокрутка (core/follow.ts)
       if (!shouldPaint({ synced, lineCount: lines.length, hidden: document.hidden })) return
+      // Длинная строка может не смениться после ручной прокрутки. Вернёмся к ней
+      // на первом подходящем кадре воспроизведения, на паузе оставим место чтения.
+      if (userScrollAt !== null && player.playing && ts - userScrollAt >= USER_SCROLL_PAUSE) userScrollAt = null
       const t = clock.read(ts) + lyrics.offset
       const i = findLine(lines, t, active)
       if (i !== active) active = i
@@ -311,6 +315,7 @@
 
     return () => {
       cancelAnimationFrame(raf)
+      cancelAnimationFrame(glideRaf)
     }
   })
 </script>
