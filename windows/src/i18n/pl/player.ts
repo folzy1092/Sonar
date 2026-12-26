@@ -1,5 +1,11 @@
 // Польский словарь (player): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Проводные наушники': 'Słuchawki przewodowe',
+  'Динамик': 'Głośnik',
+  'Другой выход': 'Inne wyjście',
+  'Обработка звука подтверждена': 'Potwierdzono przetwarzanie dźwięku',
+  'Обработка звука не подтверждена': 'Nie potwierdzono przetwarzania dźwięku',
+  'Этот поток HLS идёт мимо эквалайзера': 'Ten strumień HLS omija korektor',
   'трек|трека|треков': 'utwór|utwory|utworów',
   'Текста нет': 'Brak tekstu',
   'Трек|Трека|Треков': 'Utwór|Utwory|Utworów',

@@ -1,5 +1,11 @@
 // Испанский словарь (player): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Проводные наушники': 'Auriculares con cable',
+  'Динамик': 'Altavoz',
+  'Другой выход': 'Otra salida',
+  'Обработка звука подтверждена': 'Procesamiento de audio confirmado',
+  'Обработка звука не подтверждена': 'Procesamiento de audio sin confirmar',
+  'Этот поток HLS идёт мимо эквалайзера': 'Este flujo HLS omite el ecualizador',
   'трек|трека|треков': 'canción|canciones',
   'Текста нет': 'Sin letra',
   'Трек|Трека|Треков': 'Canción|Canciones',

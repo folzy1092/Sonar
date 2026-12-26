@@ -1,5 +1,11 @@
 // Английский словарь (player): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Проводные наушники': 'Wired headphones',
+  'Динамик': 'Speaker',
+  'Другой выход': 'Other output',
+  'Обработка звука подтверждена': 'Audio processing confirmed',
+  'Обработка звука не подтверждена': 'Audio processing unconfirmed',
+  'Этот поток HLS идёт мимо эквалайзера': 'This HLS stream bypasses the equalizer',
   // Числа и даты (lib/format.ts, plural() → tn())
   'трек|трека|треков': 'track|tracks',
   'Текста нет': 'No lyrics',

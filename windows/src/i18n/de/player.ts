@@ -1,5 +1,11 @@
 // Немецкий словарь (player): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Проводные наушники': 'Kabelkopfhörer',
+  'Динамик': 'Lautsprecher',
+  'Другой выход': 'Anderer Ausgang',
+  'Обработка звука подтверждена': 'Audioverarbeitung bestätigt',
+  'Обработка звука не подтверждена': 'Audioverarbeitung nicht bestätigt',
+  'Этот поток HLS идёт мимо эквалайзера': 'Dieser HLS-Stream umgeht den Equalizer',
   'трек|трека|треков': 'Titel|Titel',
   'Текста нет': 'Kein Songtext',
   'Трек|Трека|Треков': 'Titel|Titel',
