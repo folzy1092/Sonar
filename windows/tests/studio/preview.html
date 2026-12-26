@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' ws://127.0.0.1:*; script-src 'self' 'unsafe-inline' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<title>Sonar · Локальная проба баса</title>
+<div id="app"></div>
+<script type="module">
+  import { mount } from 'svelte'
+  import '@fontsource-variable/manrope/index.css'
+  import '@fontsource-variable/golos-text/index.css'
+  import '../../src/app.css'
+  import Feedback from './Feedback.svelte'
+  import { api } from '../../src/lib/api'
+  import { settings } from '../../src/lib/settings.svelte'
+  if (location.hostname !== '127.0.0.1' || window.__TAURI_INTERNALS__) throw new Error('local fixture')
+  api.allSettings = async () => ({'general.language':'ru'})
+  await settings.load()
+  mount(Feedback, {target:document.getElementById('app')})
+</script>
+</html>

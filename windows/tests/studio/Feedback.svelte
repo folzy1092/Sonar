@@ -55,6 +55,20 @@
   player.blendHost.vocals = () => undefined
   player.blendHost.sound = async () => ({rate:1,pitch:0,linked:false})
   player.tracks = ['Стеклянный берег', 'Летний дождь'].map((title,i)=>({ref:'sc:'+(i+1),title,artist:'Студия',duration_ms:122000,available:true}))
+  if (q.has('preview')) {
+    player.tracks = player.tracks.map((track,i) => {
+      const ref='local:'+(i+1)
+      analyses[ref] = {...analyses[track.ref],ref}
+      return {...track,ref}
+    })
+    player.audio = new Audio()
+    player.ctx = new AudioContext()
+    player.mix = player.ctx.createGain()
+    player.mix.connect(player.ctx.destination)
+    // Файлы для /file отдаёт локальный сценарий Playwright.
+    api.blendSource = async ref => ({url:location.origin+'/file?ref='+encodeURIComponent(ref),temp:false})
+    window.cancelPreview = () => player.audio.dispatchEvent(new Event('seeking'))
+  }
   player.order=[0,1]
   player.pos=0
   const deckA = {el:{currentTime:60}}
@@ -62,7 +76,7 @@
     const a=player.current, b=player.upNext[0]
     player.blend.consider({a,b,deckA,posMs:60000,durMs:122000,enabled:player.blendOn,rateA:1,linkedA:false})
     const next=player.blend.next
-    if (next && !blendRatings.ask && !privateSession.active) {
+    if (next && !q.has('preview') && !blendRatings.ask && !privateSession.active) {
       const feedback=q.get('baseline')==='yes' ? undefined : next.feedback
       blendRatings.open({ from:a,to:b,kind:next.plan.kind,feedback })
     }
