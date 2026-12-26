@@ -353,6 +353,7 @@ pub fn run() {
       blend::blend_rate,
       blend::blend_balance,
       downloads::download_tracks,
+      downloads::travel::travel_playlists,
       downloads::downloads_state,
       downloads::downloaded_refs,
       downloads::downloads_pause,

@@ -9,6 +9,7 @@
   import CountUp from '../../components/CountUp.svelte'
   import Switch from '../../components/settings/Switch.svelte'
   import Choice from '../../components/settings/Choice.svelte'
+  import TravelPlaylists from './TravelPlaylists.svelte'
   import MusicFolders from '../../components/settings/MusicFolders.svelte'
   import { searchHistory } from '../../lib/search-history.svelte'
   import { settings } from '../../lib/settings.svelte'
@@ -276,6 +277,14 @@
         <button class="pill" disabled={offline.on || packing} onclick={() => pack(h)}>{t('{n} ч', { n: h })}</button>
       {/each}
     </div>
+    <TravelPlaylists>
+      {#snippet action({title, hint, label, disabled, onclick})}
+        <div class="set-row">
+          <span class="set-text"><b>{title}</b>{#if hint}<small>{hint}</small>{/if}</span>
+          <div class="set-ctl"><button type="button" class="pill" {disabled} {onclick}>{label}</button></div>
+        </div>
+      {/snippet}
+    </TravelPlaylists>
     {#if queueShown}
       <div class="queue" transition:slide>
         <div class="qline">

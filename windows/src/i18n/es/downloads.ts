@@ -1,5 +1,10 @@
 // Испанский словарь (скачивание, docs/OFFLINE.md §8): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Плейлисты в дорогу': 'Listas para el viaje',
+  'Не хватает места для загрузки': 'No hay espacio para la descarga',
+  'Список или настройки изменились. Проверь оценку ещё раз.': 'La lista o los ajustes han cambiado. Revisa la estimación.',
+  'Не удалось рассчитать размер загрузки': 'No se pudo calcular el tamaño de la descarga',
+  'Выбери списки для оценки. Загрузка начнётся после подтверждения.': 'Elige listas para ver el tamaño. La descarga empezará cuando confirmes.',
   'Уже скачано': 'Ya descargado',
   'Нечего скачивать': 'Nada que descargar',
   'Скачивание: {n}': 'Descargando: {n}',

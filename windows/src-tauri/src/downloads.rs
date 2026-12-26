@@ -2,6 +2,7 @@
 //! (`track_cache`), не вытесняется и играет в офлайне; к нему — обложка (`stream::pin_cover`) и текст
 //! (`lyrics_cache`, чистка его не трогает). Качает по `PARALLEL` штук; пауза, офлайн-режим и отмена обрывают
 //! начатое, и оно встаёт в начало очереди. Очередь живёт до закрытия Sonar.
+pub mod travel;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
@@ -346,7 +347,7 @@ fn free_bytes(_dir: &std::path::Path) -> Option<u64> {
 mod tests {
   use super::*;
 
-  fn tr(r: &str) -> Track {
+  pub(super) fn tr(r: &str) -> Track {
     Track {
       ref_: r.into(),
       title: r.into(),

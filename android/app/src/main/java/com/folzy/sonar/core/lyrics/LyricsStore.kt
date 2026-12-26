@@ -343,6 +343,10 @@ class LyricsStore(
         }
     }
 
+    /** Для оценки в Хранилище, на IO. Сроки кэша не продлеваем, поиск не запускаем. */
+    internal fun hasLocalText(ref: String): Boolean =
+        nonempty(pinned?.snapshot(ref)) != null || nonempty(cache.snapshot(ref)) != null
+
     /**
      * Трек скачан — текст рядом с ним. Текста нет — пустая запись: найдётся позже — поиск её обновит. Сеть упала — ничего
      * не пишем.

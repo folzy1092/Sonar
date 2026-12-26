@@ -167,6 +167,16 @@ export interface PlaylistMember {
   avatar_url: string | null
 }
 
+export interface TravelPreview {
+  stamp: string
+  count: number
+  bytes: number
+  covers: number
+  lyrics: number
+  free: number | null
+  added: number
+}
+
 export interface Playlist {
   id: string
   name: string
@@ -877,6 +887,8 @@ export const api = {
   offlineMixSignals: (refs: string[]) => call<MixSignals>('offline_mix_signals', { refs }),
   /** Скачивание (`downloads.rs`, `docs/OFFLINE.md` §8): поставить в очередь (вернёт, сколько добавлено), очередь,
    *  что скачано, пауза, повтор упавших, отмена, удалить скачанное, удалить всё, открыть папку, свободно на диске. */
+  travelPlaylists: (scopeToken: string, ids: string[], removed: string[], stamp: string | null) =>
+    call<TravelPreview>('travel_playlists', { scopeToken, ids, removed, stamp }),
   downloadTracks: (tracks: Track[]) => call<number>('download_tracks', { tracks }),
   downloadsState: () => call<DownloadsSnapshot>('downloads_state'),
   downloadedRefs: () => call<string[]>('downloaded_refs'),

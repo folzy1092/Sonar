@@ -1,5 +1,10 @@
 // Английский словарь (скачивание, docs/OFFLINE.md §8): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Плейлисты в дорогу': 'Playlists for your trip',
+  'Не хватает места для загрузки': 'Not enough space to download',
+  'Список или настройки изменились. Проверь оценку ещё раз.': 'The list or settings changed. Review the estimate again.',
+  'Не удалось рассчитать размер загрузки': 'Could not estimate the download size',
+  'Выбери списки для оценки. Загрузка начнётся после подтверждения.': 'Choose playlists for an estimate. Downloads start after you confirm.',
   'Уже скачано': 'Already downloaded',
   'Нечего скачивать': 'Nothing to download',
   'Скачивание: {n}': 'Downloading: {n}',

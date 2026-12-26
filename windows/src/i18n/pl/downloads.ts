@@ -1,5 +1,10 @@
 // Польский словарь (скачивание, docs/OFFLINE.md §8): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Плейлисты в дорогу': 'Playlisty na podróż',
+  'Не хватает места для загрузки': 'Za mało miejsca na pobranie',
+  'Список или настройки изменились. Проверь оценку ещё раз.': 'Lista lub ustawienia uległy zmianie. Sprawdź ponownie szacowany rozmiar.',
+  'Не удалось рассчитать размер загрузки': 'Nie udało się oszacować rozmiaru pobierania',
+  'Выбери списки для оценки. Загрузка начнётся после подтверждения.': 'Wybierz playlisty, aby oszacować rozmiar. Pobieranie zacznie się po potwierdzeniu.',
   'Уже скачано': 'Już pobrane',
   'Нечего скачивать': 'Nie ma czego pobierać',
   'Скачивание: {n}': 'Pobieranie: {n}',

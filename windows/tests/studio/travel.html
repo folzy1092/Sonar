@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sonar · Хранилище</title>
+<main></main>
+<script type="module">
+import '../../src/app.css'
+import '../../src/components/settings/settings-row.css'
+import { mockIPC } from '@tauri-apps/api/mocks'
+import { mount } from 'svelte'
+window.audit = { calls: [], free: 2000000000, changed: false }
+mockIPC(async (cmd, args)=>{
+  if (cmd === 'all_settings') return {'general.language':'ru','appearance.mode':'dark'}
+  if (cmd === 'storage_usage') return {covers:0,covers_bytes:0,tracks:0,tracks_bytes:0,lyrics:0,lyrics_bytes:0,db_bytes:131072,downloaded:0,downloaded_bytes:0,recent_bytes:0,blend:0,blend_bytes:0,track_prefs:0}
+  if (cmd === 'search_history_count') return 0
+  if (cmd === 'local_tracks' || cmd === 'local_choices') return []
+  if (cmd === 'playlists') return ['Alpine','Lagoon','Glass','Hidden'].map((name,i)=>({id:name,name,hidden:i===3,track_count:i===2?0:8}))
+  if (cmd === 'travel_playlists') {
+    audit.calls.push(args)
+    if (args.stamp && audit.changed) throw 'playlist_changed'
+    const both = args.ids.length === 2
+    if (audit.hold && !both) await new Promise(r=>audit.release=r)
+    return {stamp:both?'two':'one',count:both?15:8,bytes:both?160000000:80000000,covers:both?2:1,lyrics:3,free:audit.free,added:args.stamp?8:0}
+  }
+  return null
+},{shouldMockEvents:true})
+const {settings}=await import('../../src/lib/settings.svelte')
+const {default:Storage}=await import('../../src/pages/settings/Storage.svelte')
+const {theme}=await import('../../src/theme/theme.svelte')
+const {invalidateImportScope}=await import('../../src/lib/import-scope')
+await settings.load()
+settings.set('general.language','ru')
+settings.replaceProfileOverrides({scopeToken:'demo-A',values:[]})
+theme.init()
+audit.settings=settings
+audit.change=invalidateImportScope
+mount(Storage,{target:document.querySelector('main')})
+</script>
+<style>body{overflow:auto}main{max-width:840px;margin:auto;color:var(--text);padding:14px;box-sizing:border-box}</style>
+</html>

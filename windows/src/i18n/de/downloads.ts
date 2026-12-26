@@ -1,5 +1,10 @@
 // Немецкий словарь (скачивание, docs/OFFLINE.md §8): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Плейлисты в дорогу': 'Playlists für unterwegs',
+  'Не хватает места для загрузки': 'Nicht genug Speicherplatz für den Download',
+  'Список или настройки изменились. Проверь оценку ещё раз.': 'Liste oder Einstellungen geändert. Prüfe die Schätzung erneut.',
+  'Не удалось рассчитать размер загрузки': 'Downloadgröße konnte nicht geschätzt werden',
+  'Выбери списки для оценки. Загрузка начнётся после подтверждения.': 'Wähle Playlists für die Schätzung. Der Download beginnt nach deiner Bestätigung.',
   'Уже скачано': 'Bereits heruntergeladen',
   'Нечего скачивать': 'Nichts zum Herunterladen',
   'Скачивание: {n}': 'Wird heruntergeladen: {n}',

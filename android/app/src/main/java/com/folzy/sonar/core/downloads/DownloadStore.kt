@@ -296,6 +296,32 @@ class DownloadStore(
         pump()
     }
 
+    /** Проверенный набор добавляем одной публикацией. Вызывать на IO после load(), затем resume(). */
+    internal fun enqueueReviewed(tracks: List<Track>): Int = synchronized(lock) {
+        if (!loaded || isOffline()) return@synchronized 0
+        var count = 0
+        val stale = mutableSetOf<String>()
+        for (track in tracks) {
+            val ref = track.ref
+            if (ref in progress || ref in active) continue
+            val old = entries[ref]
+            if (old != null) {
+                if (readableFile(old) != null) continue
+                entries.remove(ref)
+                stale.add(ref)
+            }
+            failed.remove(ref)
+            quiet.remove(ref)
+            cancelled.remove(ref)
+            progress[ref] = 0.0
+            pending.add(track)
+            count++
+        }
+        if (stale.isNotEmpty()) downloadedList = downloadedList.filterNot { it.ref in stale }
+        if (count > 0) publish()
+        count
+    }
+
     fun download(tracks: List<Track>, silent: Boolean = false) {
         if (afterLoad { download(tracks, silent) }) return
         for (track in tracks) download(track, silent)
