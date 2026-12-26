@@ -21,7 +21,12 @@ api.addSearchHistory = async e => written.push(e.query)
 api.localSearch = async () => []
 offline.pool = async () => []
 const track = (q, i) => ({ref:'sc:'+i,title:q+' '+i,artist:'Artist',artists:[],duration_ms:145000,available:true,cover_url:null})
-api.search = async (q, src) => { calls.push([q, src]); return [] }
+api.preferredTwins = async () => ({})
+api.search = async (q, src) => {
+  calls.push([q, src])
+  if (q === 'cachalot' && ['ym','sp'].includes(src)) return [{...track(q,1),ref:src+':1'}]
+  return []
+}
 api.searchMore = async (q, src) => { calls.push([q, src]); return {artists:[],albums:[],playlists:[]} }
 let fail = true
 api.searchPage = async (q, kind, cursor) => {
@@ -34,6 +39,7 @@ api.searchPage = async (q, kind, cursor) => {
   for (let i=cursor+1; i<=stop; i++) {
     items[kind].push(kind === 'tracks' ? track(q,i) : {ref:'sca:'+i,name:i<=2?'onda andar':'Artist '+i})
   }
+  if (q === 'cachalot' && kind === 'tracks' && !cursor) items.tracks[1].title = 'cachalot #2016'
   return {items, nextCursor:stop<total ? stop : null, exhausted:stop===total}
 }
 search.source = 'sc'

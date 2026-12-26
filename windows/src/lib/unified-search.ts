@@ -124,3 +124,35 @@ export function mergeMore(byService: Partial<Record<ServiceId, SearchMore>>, ord
     playlists: mergeBy<ServicePlaylist>(lists.map((m) => m?.playlists), (p) => p.ref),
   }
 }
+
+/** В выдаче сохраняем все ref. Учитываем полные имена и версии, не отбрасывая feat., ремикс и год. */
+export function recordingGroups(rows: Track[], order: ServiceId[]): Track[][] {
+  const groups: Track[][] = []
+  const index = new Map<string, Track[][]>()
+  const normalized = (s: string) => s.normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ')
+  for (const row of rows) {
+    const service = serviceOfRef(row.ref)
+    const name = normalized(row.artist), title = normalized(row.title)
+    if (!service || !name || !title || !(row.duration_ms > 0)) {
+      groups.push([row])
+      continue
+    }
+    const key = JSON.stringify([name, title, !!row.explicit])
+    const matches = index.get(key) ?? []
+    const match = matches.find(list => list.every(t =>
+      serviceOfRef(t.ref) !== service && Math.abs(t.duration_ms - row.duration_ms) <= 1500))
+    if (match) match.push(row)
+    else {
+      const list = [row]
+      groups.push(list)
+      matches.push(list)
+      index.set(key, matches)
+    }
+  }
+  const rank = (row: Track) => {
+    const id = serviceOfRef(row.ref)
+    return id && order.includes(id) ? order.indexOf(id) : order.length
+  }
+  for (const group of groups) group.sort((a, b) => rank(a) - rank(b))
+  return groups
+}

@@ -1,6 +1,6 @@
 <script lang="ts" module>
   // последний открытый из поиска код ссылки на плейлист — живёт дольше страницы поиска
-  let saved: { key: string; items: SearchItems; local: Track[]; jobs: SearchRequest[]; tab: string; top: number } | null = null
+  let saved: { key: string; items: SearchItems; local: Track[]; jobs: SearchRequest[]; tab: string; top: number; picks: string[] } | null = null
   let openedListCode: string | null = null
 </script>
 
@@ -24,9 +24,10 @@
   import { playStation } from '../player/autoplay.svelte'
   import { settings } from '../lib/settings.svelte'
   import { searchHistory } from '../lib/search-history.svelte'
-  import { t } from '../lib/i18n.svelte'
-  import { byId } from '../lib/services'
-  import { searchOrder } from '../lib/unified-search'
+  import { t, tn } from '../lib/i18n.svelte'
+  import { byId, serviceOf } from '../lib/services'
+  import SonarSelect from '../components/SonarSelect.svelte'
+  import { recordingGroups, searchOrder, upgradeCandidates } from '../lib/unified-search'
   import { account } from '../lib/account.svelte'
   import { requests, appendUnique, readPage, emptyItems, withTimeout, type SearchRequest } from '../lib/search-pages'
   import { offline } from '../lib/offline.svelte'
@@ -50,7 +51,15 @@
   const categories = { Треки: 'tracks', Артисты: 'artists', Альбомы: 'albums', Плейлисты: 'playlists' } as const
   const kind = $derived(view === 'Все' ? null : categories[view])
   let more = $state.raw<SearchItems>(emptyItems())
-  const results = $derived(more.tracks)
+  let picks = $state.raw<string[]>([])
+  const priority = $derived(searchOrder(settings.get('search.preferred'), settings.get('audio.fallback_order')))
+  const groups = $derived(search.source === 'all' && !offline.on
+    ? recordingGroups(more.tracks, priority) : more.tracks.map(track => [track]))
+  const results = $derived(groups.map(group => group.find(track => picks.includes(track.ref)) ?? group[0]))
+
+  function choose(group: Track[], ref: string) {
+    picks = [...picks.filter(pick => !group.some(track => track.ref === pick)), ref]
+  }
   let localHits = $state.raw<Track[]>([])
   let jobs = $state<SearchRequest[]>([])
   const visible = $derived(jobs.filter(job => !kind || job.kind === kind || (kind !== 'tracks' && job.kind === 'more')))
@@ -95,6 +104,7 @@
     const my = ++seq
     const cached = saved?.key === key ? saved : null
     saved = null
+    picks = cached?.picks ?? []
     jobs = []
     localHits = []
     more = emptyItems()
@@ -124,7 +134,19 @@
       const order = src === 'all' ? searchOrder(settings.get('search.preferred'), settings.get('audio.fallback_order')) : [src]
       jobs = requests(order)
       await Promise.all(jobs.map(job => fetchPage(job)))
-      if (current()) loading = false
+      if (!current()) return
+      loading = false
+      const preferred = byId(settings.get('search.preferred'))?.id
+      if (src !== 'all' || !preferred || !jobs.some(job => job.src === preferred && job.kind === 'tracks' && !job.error)) return
+      const candidates = upgradeCandidates(results, preferred)
+      if (!candidates.length) return
+      const twins = await api.preferredTwins(candidates, preferred).catch(() => null)
+      if (!current() || !twins) return
+      const exact = candidates.flatMap(row => {
+        const twin = twins[row.ref]
+        return twin && recordingGroups([row, twin], order).length === 1 ? [twin] : []
+      })
+      if (exact.length) more = { ...more, tracks: appendUnique(more.tracks, exact) }
     }, 350)
     return () => {
       ++seq
@@ -132,7 +154,7 @@
       clearTimeout(historyTimer)
       historyTimer = undefined
       if (!off && !loading && jobs.length && !jobs.some(job => job.busy) && identity === key)
-        saved = { key, items: more, local: localHits, jobs: $state.snapshot(jobs), tab, top: scroller?.scrollTop ?? 0 }
+        saved = { key, picks, items: more, local: localHits, jobs: $state.snapshot(jobs), tab, top: scroller?.scrollTop ?? 0 }
     }
   })
 
@@ -167,7 +189,7 @@
         artists.sort((a, b) => Number(b.name.toLowerCase() === exact) - Number(a.name.toLowerCase() === exact))
       }
       more = {
-        tracks: appendUnique(results, incoming.tracks),
+        tracks: appendUnique(more.tracks, incoming.tracks),
         artists,
         albums: appendUnique(more.albums, incoming.albums),
         playlists: appendUnique(more.playlists, incoming.playlists),
@@ -252,8 +274,16 @@
   {#if (all || view === 'Треки') && results.length}
     <h2>{t('Треки')} {#if all && results.length > 5}<button class="more" onclick={() => (tab = 'Треки')}>{t('Показать все')}</button>{/if}</h2>
     <div class="list">
-      {#each all ? results.slice(0, 5) : results as t, i (t.ref)}
-        <TrackRow track={t} index={i} onplay={() => playTrack(i)} />
+      {#each all ? results.slice(0, 5) : results as track, i (groups[i][0].ref)}
+        {@const group = groups[i]}
+        <TrackRow {track} index={i} onplay={() => playTrack(i)} />
+        {#if group.length > 1}
+          <div class="variants">
+            <SonarSelect label={group.length + ' ' + tn(group.length, ['источник', 'источника', 'источников'])}
+              value={track.ref} options={group.map(row => ({ id: row.ref, label: t(byId(serviceOf(row.ref))?.name ?? row.ref) }))}
+              onchange={(ref) => choose(group, ref)} />
+          </div>
+        {/if}
       {/each}
     </div>
   {/if}
@@ -378,6 +408,10 @@
   }
   .grid :global(.tile) {
     width: auto;
+  }
+  .variants {
+    width: min(100%, 24rem);
+    align-self: flex-end;
   }
   .list {
     display: flex;
