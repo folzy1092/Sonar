@@ -14,6 +14,7 @@ import type { BlendEventInfo, BlendHost, BlendSettings, BlendVocalSnapshot, OwnS
 import { restDeck } from './automation'
 import type { DeckChain } from './deck-chain'
 import { blendRatings } from './ratings.svelte'
+import { pairNotes } from './pair-notes.svelte'
 import { blendSettings } from './settings'
 import { type DeckSnap, formatEvent, writeTrace } from './trace'
 
@@ -213,6 +214,14 @@ export function createBlendHost(side: HostSide): BlendHost<Track, PlayerDeck> {
       return (side.ctx()?.sampleRate ?? 48_000) / 2
     },
     settings: currentBlendSettings,
+    // Если вычисление отпечатка задерживается, играем обычный план без уточнения.
+    async feedback(a, b) {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const skip = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 100) })
+      try { return await Promise.race([pairNotes.bind(a, b), skip]) }
+      finally { clearTimeout(timer) }
+    },
+    feedbackRevision: () => pairNotes.version,
     analysis: (ref) => side.analysis(ref),
     vocals: (ref) => side.vocals?.(ref),
     sound: async (ref) => {

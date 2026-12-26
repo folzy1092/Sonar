@@ -12,6 +12,7 @@ import type { VocalTiming } from './tail'
 import { fixedTempoRate, pitchAtUserRate, type FixedTempoTarget } from './fixed-tempo'
 import { barMs, type BlendKind, type BlendTiming, type BlendType, plan as planTransitions, type TransitionPlan } from './planner'
 import { newTraceId } from './trace'
+import { preferForPair, type PairBinding, type PairFeedback } from './pair-feedback'
 
 /** То, что контроллер трогает у `<audio>`. */
 export interface MediaLike {
@@ -64,6 +65,8 @@ export interface BlendHost<T extends { ref: string }, D extends BlendDeck> {
   now(): number
   nyquist: number
   settings(): BlendSettings
+  feedback?(a: BlendAnalysis, b: BlendAnalysis): Promise<PairBinding | undefined>
+  feedbackRevision?(): string
   /** Готовый анализ или `null` (тогда попросить посчитать). */
   analysis(ref: string): BlendAnalysis | null
   vocals?(ref: string): BlendVocalSnapshot | undefined
@@ -167,6 +170,7 @@ interface Pair<T, D> {
   rateA: number
   soundB: OwnSound
   fixedTempo: boolean
+  feedback?: PairFeedback
   plan: TransitionPlan
   curves: BlendCurves
   gainMul: number
@@ -178,6 +182,7 @@ type PairBase<T, D> = Omit<Pair<T, D>, 'plan' | 'curves' | 'gainMul' | 'bStartBa
 
 /** Запланированный переход для карточки «Следующий переход»: место плана в топе планировщика. */
 export interface NextPlan<T> {
+  feedback?: PairFeedback
   from: T
   to: T
   plan: TransitionPlan
@@ -256,7 +261,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   /** Последняя ошибка фазы, мс (отладка). */
   phaseErrMs = $state(0)
   /** Последний доведённый переход (B стал текущим) — его просят оценить 👍/👎. Новый объект на каждый переход. */
-  done = $state.raw<{ from: T; to: T; kind: BlendKind; stat: TransitionStat } | null>(null)
+  done = $state.raw<{ from: T; to: T; kind: BlendKind; stat: TransitionStat; feedback?: PairFeedback } | null>(null)
   /** Переход не состоялся — обычный кроссфейд (плана нет или B не успел загрузиться): сводка для обучения (lib/telemetry.ts). */
   onFallback: ((stat: TransitionStat) => void) | null = null
 
@@ -302,7 +307,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     // После начала загрузки B меняем стык только по команде слушателя.
     if (this.phase === 'prerolling' && this.pair?.key.startsWith(intent)) return true
     const vocalsB = settings.timing?.mode === 'auto' ? this.host.vocals?.(c.b.ref) : undefined
-    const key = intent + JSON.stringify([vocals?.revision, vocalsB?.revision, ratings])
+    const key = intent + JSON.stringify([vocals?.revision, vocalsB?.revision, ratings, this.host.feedbackRevision?.()])
     if (this.noPlan?.key === key) return false
     if (this.noPlan) this.noPlan = null
     if ((this.pair && this.pair.key !== key) || (this.preparing && this.preparing !== key)) this.drop()
@@ -432,27 +437,27 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     if (!anA || !anB) return false
     this.preparing = key
     const token = this.token
-    void this.host
-      .sound(b.ref)
-      .catch(() => NO_SOUND)
-      .then((soundB) => {
-        if (token !== this.token || this.preparing !== key) return
-        this.preparing = null
-        const pair = this.choose({ ...c, b }, key, anA, anB, soundB, settings, vocalsA, vocalsB)
-        this.setPair(pair)
-        if (pair) this.phase = 'planned'
-        else {
-          this.noPlan = { pair: pairKey, key }
-          this.onFallback?.(statOf(null, anA, anB))
-        }
-      })
+    void Promise.all([
+      this.host.sound(b.ref).catch(() => NO_SOUND),
+      this.host.feedback?.(anA, anB).catch(() => undefined),
+    ]).then(([soundB, binding]) => {
+      if (token !== this.token || this.preparing !== key) return
+      this.preparing = null
+      const pair = this.choose({ ...c, b }, key, anA, anB, soundB, settings, vocalsA, vocalsB, binding?.current() ? binding : undefined)
+      this.setPair(pair)
+      if (pair) this.phase = 'planned'
+      else {
+        this.noPlan = { pair: pairKey, key }
+        this.onFallback?.(statOf(null, anA, anB))
+      }
+    })
     return true
   }
 
   /** Первый из топа, у которого старт B ещё впереди (§7.1), или момент, выбранный «Другим моментом». */
   private choose(
     c: Consider<T, D> & { b: T }, key: string, anA: BlendAnalysis, anB: BlendAnalysis,
-    soundB: OwnSound, settings: BlendSettings, vocalsA?: VocalTiming, vocalsB?: VocalTiming,
+    soundB: OwnSound, settings: BlendSettings, vocalsA?: VocalTiming, vocalsB?: VocalTiming, binding?: PairBinding,
   ) {
     if (c.tempoTarget) {
       const rate = fixedTempoRate(c.tempoTarget, anB)
@@ -478,9 +483,14 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     this.options = plans
     const prefer = this.prefer
     const want = prefer?.pairKey === `${c.a.ref}>${c.b.ref}` ? fits.find((plan) => sameMoment(plan, prefer.plan)) : undefined
-    const plan = want ?? fits[0]
-    if (!plan) return null
-    return this.build({ a: c.a, b: c.b, deckA: c.deckA, anA, anB, vocalsA, vocalsB, key, rateA: c.rateA, soundB, fixedTempo: !!c.tempoTarget }, plan)
+    const baseline = fits[0]
+    if (!baseline) return null
+    const manual = !!want || !!c.tempoTarget || settings.type !== 'auto' || settings.timing?.mode === 'startBefore'
+    const plan = !manual && binding?.note ? preferForPair(fits, binding.note, anA, anB, candidate =>
+      plannedWallMs(candidate, candidate.inAtBar, curvesFor(candidate, this.host.nyquist).promoteBar, false))
+      : want ?? baseline
+    const feedback = binding && { binding, baseline, plan, manual }
+    return this.build({ a: c.a, b: c.b, deckA: c.deckA, anA, anB, vocalsA, vocalsB, key, rateA: c.rateA, soundB, fixedTempo: !!c.tempoTarget, feedback }, plan)
   }
 
   private build(base: PairBase<T, D>, plan: TransitionPlan): Pair<T, D> {
@@ -491,6 +501,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   private setPair(pair: Pair<T, D> | null) {
     this.pair = pair
     this.next = pair && {
+      feedback: pair.feedback,
       from: pair.a,
       to: pair.b,
       plan: pair.plan,
@@ -531,7 +542,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
       this.prefer = { pairKey: `${p.a.ref}>${p.b.ref}`, plan }
       // B уже грузится под прежний момент — забыть пару, следующий `consider` соберёт её с новым
       if (this.live) this.drop()
-      else this.setPair(this.build(p, plan))
+      else this.setPair(this.build({ ...p, feedback: p.feedback && { ...p.feedback, plan, manual: true } }, plan))
       return true
     }
     return false
@@ -954,7 +965,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     live.promoted = true
     live.promotedRate = live.deckB!.el.playbackRate
     this.phase = 'promoting'
-    this.done = { from: p.a, to: p.b, kind: p.plan.kind, stat: statOf(p.plan, p.anA, p.anB) }
+    this.done = { feedback: p.feedback, from: p.a, to: p.b, kind: p.plan.kind, stat: statOf(p.plan, p.anA, p.anB) }
     // B уже звучит: снимок до передачи показывает, в каком виде дек уходит плееру
     this.emit(live, 'PROMOTE_NEW_DECK_ACTIVATED', '', { active: ['A', 'A'] })
     const t0 = performance.now()

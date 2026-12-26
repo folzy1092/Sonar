@@ -6,6 +6,9 @@ import type { BlendAnalysis } from './analysis'
 import { BEATS_PER_BAR, type Phrase } from './structure'
 import { BLEND_KINDS, ECHO_DRY_FADE_BARS, kindsFor, lengthBars, plan, type PlanOpts, shapeOf, TOP_PLANS } from './planner'
 import { curvesFor, paramsAt } from './curves'
+import { plannedWallMs } from './controller.svelte'
+import { preferForPair, type Issue } from './pair-feedback'
+import type { TransitionPlan } from './planner'
 import { BLEND_LENGTHS } from './settings'
 
 interface TrackSpec {
@@ -359,5 +362,56 @@ describe('Автоматическое сведение по общей шкал
     expect(paramsAt(mix, 7.9).a.low).toBe(0)
     expect(paramsAt(mix, 8.1).b.low).toBe(0)
     expect(paramsAt(mix, 8.1).a.low).toBe(-40)
+  })
+})
+
+describe('F07 • влияние замечаний на варианты «Авто»', () => {
+  const overlap = (p: TransitionPlan) => plannedWallMs(p, p.inAtBar, curvesFor(p, 24_000).promoteBar, false)
+  function example(reason: Issue, energy = 0.5, bpm = 128, mid = 0.3) {
+    const a = track('a', { energy }), b = track('b', { energy, bpm })
+    a.bars.mid.fill(mid)
+    b.bars.mid.fill(mid)
+    if (reason === 'bass' || reason === 'length') a.bars.low.fill(0, 56, 62)
+    const fits = plan(a, b, { ...OPTS, timing: { mode: 'auto' }, lengthSec: 10, cutSec: 16 })
+    const first = fits[0]
+    const note = { reason, outMs: first.outMs, inMs: first.inMs }
+    const choose = (choices = fits) => preferForPair(choices, note, a, b, overlap)
+    const result = choose()
+    expect(fits).toContain(result)
+    expect(fits[0]).toBe(first)
+    return { first, result, choose }
+  }
+
+  it('неудачный вход меняет точку B', () => {
+    const { first, result } = example('entry')
+    expect(first.inMs).toBe(0)
+    expect(result.inMs).toBe(1875)
+  })
+  it('голос выбирает меньшее пересечение', () => {
+    const { first, result } = example('voice', 0.6, 128, 0.6)
+    expect(result.parts.vocal).toBeGreaterThan(first.parts.vocal)
+  })
+  it('бас выбирает переход с меньшим одновременным низом', () => {
+    const { first, result } = example('bass', 0.3, 126)
+    expect(first.kind).toBe('smooth')
+    expect(result.kind).toBe('bass')
+    expect(result.outMs).toBe(105000)
+    expect(overlap(result)).toBeGreaterThan(10_000)
+  })
+  it('скачок темпа выбирает стык без изменения скорости B', () => {
+    const { first, result } = example('tempo', 0.9, 124)
+    expect(first.sync).toBe(true)
+    expect(result.sync).toBe(false)
+  })
+  it('длина уменьшает реальное наложение', () => {
+    const { first, result } = example('length', 0.3, 126)
+    expect(result.kind).toBe('echo')
+    expect(overlap(result)).toBeLessThan(overlap(first))
+  })
+  it('не заменяет план при другой причине тайминга или большой потере баллов', () => {
+    const { first, result, choose } = example('entry')
+    expect(choose([first])).toBe(first)
+    expect(choose([first, { ...result, score: first.score - 0.09 }])).toBe(first)
+    expect(choose([first, { ...result, timingReason: 'requestedStart' }])).toBe(first)
   })
 })

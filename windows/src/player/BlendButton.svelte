@@ -6,6 +6,9 @@
   import { boundsFor, watchMenuAnchor } from './anchored-menu'
   import Icon from '../components/Icon.svelte'
   import BlendRate from './BlendRate.svelte'
+  import PairFeedback from './blend/PairFeedback.svelte'
+  import { pairNotes } from './blend/pair-notes.svelte'
+  import { confirm } from '../lib/confirm.svelte'
   import BlendLanes from './BlendLanes.svelte'
   import type { LaneChoice } from './blend/lanes'
   import Ruler from '../components/Ruler.svelte'
@@ -34,6 +37,16 @@
   import { deepLocked } from '../lib/subscription'
   import { toast } from '../lib/toast.svelte'
 
+  async function clearNotes() {
+    const shelf = pairNotes.active
+    if (!shelf || !await confirm.ask({
+      title: t('Очистить уточнения переходов?'),
+      text: t('Удалятся уточнения для всех пар этого аккаунта на этом ПК. Оценки видов останутся.'),
+      yes: t('Очистить'), no: t('Отмена'), danger: true,
+    })) return
+    if (shelf.current() && !pairNotes.clear(shelf)) toast.show(t('Не удалось записать уточнение на этом ПК.'))
+  }
+
   const uid = $props.id()
   let open = $state(false)
   let root: HTMLDivElement | undefined = $state()
@@ -47,6 +60,9 @@
   const offNote = $derived(t('Сведение временно отключено. Ваша настройка сохранится.'))
   $effect(() => {
     if (blendOff) open = false
+  })
+  $effect(() => {
+    if (open) void pairNotes.open()
   })
   const on = $derived(player.blendOn)
   const opts = $derived(
@@ -184,6 +200,7 @@
   function closeKey(e: KeyboardEvent) {
     // Первый Escape обрабатывает вложенный SonarSelect и возвращает фокус на строку.
     if (!open || timingOpen || e.key !== 'Escape' || e.defaultPrevented) return
+    if (root?.querySelector('[data-select="blend-feedback"][aria-expanded="true"]')) return
     e.preventDefault()
     e.stopImmediatePropagation()
     open = false
@@ -331,6 +348,9 @@
                   <div class="track"><span class="title">{a?.title}</span><span class="time">{formatTime(card.outMs)}–{formatTime(card.endAMs)}</span></div>
                   <div class="track"><span class="title">{b?.title}</span><span class="time">{t('с {time}', { time: formatTime(card.inMs) })}</span></div>
                 </div>
+                {#if player.blend.next?.feedback}
+                  <PairFeedback next feedback={player.blend.next.feedback} />
+                {/if}
                 <button class="more" aria-expanded={more} aria-controls="{uid}-more" onclick={() => (more = !more)}>
                   {t('Подробнее')}<Icon name="chevronDown" size={14} />
                 </button>
@@ -390,6 +410,9 @@
             </button>
           </div>
         </div>
+      {/if}
+      {#if pairNotes.count}
+        <button class="more press" onclick={clearNotes}>{t('Очистить уточнения переходов')}</button>
       {/if}
     </div>
   {/if}

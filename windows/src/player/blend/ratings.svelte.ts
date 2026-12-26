@@ -5,6 +5,8 @@
 import { untrack } from 'svelte'
 import { api } from '../../lib/api'
 import type { BlendKind } from './planner'
+import type { PairFeedback } from './pair-feedback'
+import { captureLibraryScope, onLibraryScopeChange } from '../../lib/library-scope'
 
 /** Сколько висит вопрос после перехода. */
 export const RATE_WINDOW_MS = 60_000
@@ -16,6 +18,7 @@ export interface DoneTransition {
   from: { ref: string }
   to: { ref: string }
   kind: BlendKind
+  feedback?: PairFeedback
 }
 
 class BlendRatings {
@@ -29,6 +32,15 @@ class BlendRatings {
   onRated: ((d: DoneTransition, score: 1 | -1) => void) | null = null
   #timer: ReturnType<typeof setTimeout> | null = null
   #started = false
+  #read = 0
+
+  constructor() {
+    onLibraryScopeChange(changed => {
+      this.close()
+      if (changed) this.balance = {}
+      if (this.#started) void this.load()
+    })
+  }
 
   /** `done` — последний доведённый переход контроллера (`player.blend.done`). */
   init(done: () => DoneTransition | null) {
@@ -45,6 +57,7 @@ class BlendRatings {
 
   /** Новый переход — новый вопрос на {@link RATE_WINDOW_MS}. */
   open(d: DoneTransition) {
+    if (d.feedback && !d.feedback.binding.current()) return
     if (this.#timer) clearTimeout(this.#timer)
     this.ask = d
     this.answer = null
@@ -62,22 +75,28 @@ class BlendRatings {
   async rate(score: 1 | -1) {
     const d = this.ask
     if (!d || this.answer !== null) return
+    const current = captureLibraryScope()
     this.answer = score
     try {
       await api.blendRate(d.from.ref, d.to.ref, d.kind, score)
     } catch (e) {
       // не записалось — даём ответить ещё раз
+      if (!current()) return
       if (this.ask === d) this.answer = null
       console.warn('сведение: оценка перехода не записалась', e)
       return
     }
+    if (!current()) return
     this.onRated?.(d, score)
     await this.load()
   }
 
   async load() {
+    const current = captureLibraryScope()
+    const read = ++this.#read
     try {
-      this.balance = await api.blendBalance(Date.now() - RATE_DAYS * DAY_MS)
+      const balance = await api.blendBalance(Date.now() - RATE_DAYS * DAY_MS)
+      if (current() && read === this.#read) this.balance = balance
     } catch (e) {
       // без перевеса «Авто» просто выбирает как без оценок
       console.warn('сведение: оценки переходов не прочитались', e)

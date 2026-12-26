@@ -5,6 +5,7 @@
   import { t } from '../lib/i18n.svelte'
   import { slide } from '../lib/motion'
   import { blendRatings } from './blend/ratings.svelte'
+  import PairFeedback from './blend/PairFeedback.svelte'
   import { KIND_TEXT } from './blend/view'
 
   const ask = $derived(blendRatings.ask)
@@ -38,6 +39,9 @@
       <Icon name="dislike" size={16} filled={answer === -1} />
     </button>
   </div>
+  {#if ask.feedback}
+    {#key ask}<PairFeedback feedback={ask.feedback} />{/key}
+  {/if}
 {/if}
 
 <style>
