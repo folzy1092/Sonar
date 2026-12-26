@@ -55,6 +55,7 @@ internal class ServiceSnapshot(
     private val isLocal: (String) -> Boolean,
     private val offline: () -> Boolean,
     private val now: () -> Long = System::currentTimeMillis,
+    private val warn: (String) -> Unit = { Log.w(TAG, it) },
 ) {
     private class Pending(
         val generation: Int,
@@ -126,7 +127,7 @@ internal class ServiceSnapshot(
                 try {
                     task()
                 } catch (e: Exception) {
-                    Log.w(TAG, "снимок очереди: ${e.javaClass.simpleName}")
+                    warn("снимок очереди: ${e.javaClass.simpleName}")
                 }
             }
             true
@@ -155,7 +156,7 @@ internal class ServiceSnapshot(
                 snapshot = readForRestore(id, restoreMode)
             } catch (e: Exception) {
                 // аккаунт не определился (хранилище сессии) или диск не прочитался — очереди нет, но команды ждать не должны
-                Log.w(TAG, "снимок очереди: чтение не удалось (${e.javaClass.simpleName})")
+                warn("снимок очереди: чтение не удалось (${e.javaClass.simpleName})")
             } finally {
                 val readFor = id
                 val picked = snapshot
@@ -182,7 +183,7 @@ internal class ServiceSnapshot(
         try {
             account()
         } catch (e: Exception) {
-            Log.w(TAG, "снимок очереди: аккаунт не определился (${e.javaClass.simpleName})")
+            warn("снимок очереди: аккаунт не определился (${e.javaClass.simpleName})")
             null
         }
 

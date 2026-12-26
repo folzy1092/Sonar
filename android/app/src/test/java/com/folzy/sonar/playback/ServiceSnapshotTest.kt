@@ -45,6 +45,7 @@ class ServiceSnapshotTest {
     private lateinit var store: PlaybackSnapshotStore
     private val host = FakeHost()
     private val created = mutableListOf<ServiceSnapshot>()
+    private val warnings = CopyOnWriteArrayList<String>()
 
     @Before
     fun setUp() {
@@ -59,7 +60,10 @@ class ServiceSnapshotTest {
     }
 
     private fun service(mode: RestoreMode = RestoreMode.QUEUE, account: () -> String = { "u1" }) =
-        ServiceSnapshot(host, store, CoroutineScope(Dispatchers.Unconfined), account, { mode }, { false }, { false }).also { created += it }
+        ServiceSnapshot(
+            host, store, CoroutineScope(Dispatchers.Unconfined), account, { mode }, { false }, { false },
+            warn = { warnings += it },
+        ).also { created += it }
 
     private fun saveSnapshot() {
         val tracks = listOf(Track(ref = "sc:1", title = "a", artist = "x", durationMs = 100_000), Track(ref = "sc:2", title = "b", artist = "x", durationMs = 100_000))
@@ -118,6 +122,7 @@ class ServiceSnapshotTest {
         restore(service(account = { throw IllegalStateException("keystore") }))
 
         assertEquals(listOf("attach"), host.events)
+        assertTrue(warnings.single().contains("IllegalStateException"))
     }
 
     @Test
