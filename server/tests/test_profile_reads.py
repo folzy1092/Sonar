@@ -1,4 +1,6 @@
 """X04. Считаем обращения к SQLite отдельно от времени загруженного хоста."""
+import sqlite3
+
 import pytest
 
 from scripts.profile_reads import NOW, cold, populate, reads, trace_read
@@ -115,3 +117,30 @@ def test_friend_pages_beyond_one_batch(con):
         assert [r["now_playing"]["ref"] for r in items] == [f"sc:{i}" for i in range(1, 252)]
     finally:
         cold()
+
+
+@pytest.mark.parametrize("plan, slots", [("ping", 0), ("echo", 1), ("pod", 2), ("fleet", 3)])
+def test_deep_ids_use_full_seat_order_and_current_plan(library, plan, slots):
+    con = library
+    owner = "u051"
+    ids = ["u001", "u002", "u003", "u004"]
+    # Время одинаково. Участника u001 нет на странице, но он занимает первое место.
+    con.executemany("UPDATE sub_seats SET owner_id=?, added_at=? WHERE member_id=?",
+                    [(owner, NOW-1, uid) for uid in reversed(ids)])
+    con.execute("UPDATE subscriptions SET plan=?, ends_at=? WHERE user_id=?", (plan, NOW+1, owner))
+    con.execute("INSERT INTO subscriptions (user_id,plan,kind,source,started_at,ends_at,created_at)"
+                " VALUES (?, 'fleet', 'renew', 'fixture', ?, ?, ?)", (owner, NOW+1, NOW+3, NOW))
+    assert subs.valid_seats(con, owner, NOW) == set(ids[:slots])
+    for now in (NOW, NOW+1, NOW+3):
+        valid = subs.valid_seats(con, owner, now)
+        assert subs.deep_ids(con, ids, now) == valid
+        assert subs.deep_ids(con, ids[1:], now) == valid.intersection(ids[1:])
+
+
+def test_device_join_is_unique(library):
+    con = library
+    insert = ("INSERT INTO sessions (id,user_id,token_hash,device_id,device_name,platform,created_at,last_seen_at)"
+              " VALUES (?, 'u001', ?, 'phone', 'test', ?, ?, 1)")
+    con.execute(insert, ("first", "fixture-first", "android", 1))
+    with pytest.raises(sqlite3.IntegrityError, match=r"sessions\.user_id, sessions\.device_id"):
+        con.execute(insert, ("second", "fixture-next", "ios", 2))
