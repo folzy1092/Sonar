@@ -55,6 +55,7 @@ internal object BlendSetTime {
         energy: SetEnergy? = null,
         horizon: Int = 0,
         pins: Set<Int> = emptySet(),
+        frozenCount: Int? = null,
         checkActive: () -> Unit = {},
     ): TimedSet {
         require(minutes > 0 && minutes in lengths)
@@ -113,6 +114,11 @@ internal object BlendSetTime {
             if (length > target) {
                 next = minOf(next ?: length, length)
                 continue
+            }
+            // При точечной замене не добавляем другой трек из хвоста, даже если он теперь влезает.
+            if (rows.size == frozenCount) {
+                next = null
+                break
             }
             // Добавление целого трека меняет следующую пару. Старый прогноз перебора уже неприменим.
             next = null

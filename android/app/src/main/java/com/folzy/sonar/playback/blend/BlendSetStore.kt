@@ -60,7 +60,10 @@ data class BlendSetState(
     /** Видимый порядок после пересборки и в конце кандидаты за границей выбранного времени. */
     val order: List<Int>? = null,
     val pinsDoNotFit: Boolean = false,
+    /** Исходное вхождение для проверки списка и отмены замены. Не сохраняется вместе с копией. */
+    val offlineOriginal: Pair<Int, Track>? = null,
 ) {
+    val replacedSlot: Int? get() = offlineOriginal?.first
     /** Для повторных вхождений достаточно одного анализа файла. */
     val total: Int = tracks.mapTo(HashSet()) { it.ref }.size
     val analyzing: Boolean get() = tracks.isNotEmpty() && done < total
@@ -75,20 +78,24 @@ internal enum class SetIssue(val message: String) {
 
 /** До нажатия и повторно в момент действия проверяем именно показанные вхождения. */
 internal fun BlendSetState.issue(
-    result: SetResult?, current: List<Track>, shuffle: Boolean, allowed: (String) -> Boolean,
+    result: SetResult?, current: List<Track>, shuffle: Boolean, offline: Boolean = false, allowed: (String) -> Boolean,
 ): SetIssue? {
     if (result == null) return null
     for (row in result.rows) {
         val slot = row.slot ?: return SetIssue.ORDER
         val live = current.getOrNull(slot) ?: return SetIssue.ORDER
-        val original = tracks.getOrNull(slot) ?: return SetIssue.ORDER
-        if (live.ref != row.ref || original.ref != row.ref || original.title != live.title || original.artist != live.artist) {
+        val draft = tracks.getOrNull(slot) ?: return SetIssue.ORDER
+        val original = if (slot == replacedSlot) requireNotNull(offlineOriginal).second else draft
+        if (draft.ref != row.ref || original.ref != live.ref || original.title != live.title || original.artist != live.artist) {
             return SetIssue.ORDER
         }
     }
-    if (pins.isEmpty()) return null
-    if (shuffle) return SetIssue.SHUFFLE
-    if (result.rows.any { !current[requireNotNull(it.slot)].available || !allowed(it.ref) }) return SetIssue.UNAVAILABLE
+    if (pins.isNotEmpty() && shuffle) return SetIssue.SHUFFLE
+    if (offline || pins.isNotEmpty()) for (row in result.rows) {
+        val slot = requireNotNull(row.slot)
+        val actual = if (slot == replacedSlot) tracks[slot] else current[slot]
+        if (!actual.available || !allowed(actual.ref)) return SetIssue.UNAVAILABLE
+    }
     return null
 }
 
@@ -215,16 +222,7 @@ class BlendSetStore(
                     task.ensureActive()
                     if (snapshot !== stateFlow.value) throw CancellationException()
                 }
-                val rows = snapshot.tracks.map { track ->
-                    current()
-                    val a = snapshot.found[track.ref]
-                    // Новый сет запускается startQueue → Attempt.Plain. Даже у первого трека
-                    // скорость сбрасывается, а связь тона, как в ServiceDeckHost, остаётся.
-                    TimedTrack(
-                        track.ref, track.durationMs.toDouble(), a, rate = 1.0, linked = linked,
-                        vocals = a?.let { vocals(track.ref, it.durationMs) },
-                    )
-                }
+                val rows = snapshot.timeline(linked, vocals, ::current)
                 val base = Baseline(rows, settings, crossfadeSec, snapshot.curve, snapshot.pins, snapshot.order)
                 fun build(energy: SetEnergy? = null, count: Int = 0) = BlendSetTime.build(
                     rows, snapshot.curve, snapshot.minutes, settings, crossfadeSec,
@@ -270,6 +268,70 @@ class BlendSetStore(
     private fun BlendSetState.inputs() = tracks.map { track ->
         val a = found[track.ref]
         SetInput(track.ref, a?.bpm, a?.key, a?.loudness)
+    }
+
+    /** Новый сет сбрасывает скорость как Attempt.Plain. Связь тона, как в ServiceDeckHost, остаётся. */
+    private fun BlendSetState.timeline(
+        linked: Boolean, vocals: (String, Double) -> BlendVocalTiming?, active: () -> Unit,
+    ) = tracks.map { track ->
+        active()
+        val a = found[track.ref]
+        TimedTrack(track.ref, track.durationMs.toDouble(), a, rate = 1.0, linked = linked,
+            vocals = a?.let { vocals(track.ref, it.durationMs) })
+    }
+
+    /** Нулевая замена отменяет предыдущую. Ни файл, ни очередь, ни исходный список не меняются. */
+    internal suspend fun replaceOffline(
+        snapshot: BlendSetState, slot: Int, replacement: LocalSetTrack?, offline: BlendSetOffline,
+        settings: BlendSettings, crossfadeSec: Double, linked: Boolean,
+        active: () -> Boolean, vocals: (String, Double) -> BlendVocalTiming?,
+    ): SetSwap {
+        if (snapshot !== stateFlow.value || !active()) return SetSwap.STALE
+        val before = result()?.rows?.map { requireNotNull(it.slot) } ?: return SetSwap.STALE
+        if (slot in snapshot.pins) return SetSwap.PINNED
+        val old = snapshot.tracks.getOrNull(slot) ?: return SetSwap.STALE
+        val newTrack = if (replacement == null) {
+            snapshot.offlineOriginal?.takeIf { it.first == slot }?.second ?: return SetSwap.STALE
+        } else {
+            if (slot !in before || snapshot.offlineOriginal != null ||
+                snapshot.tracks.any { it.ref == replacement.track.ref }) return SetSwap.STALE
+            replacement.track
+        }
+        val tracks = snapshot.tracks.toMutableList().apply { set(slot, newTrack) }
+        val found = if (replacement == null) snapshot.found - old.ref
+            else snapshot.found + (newTrack.ref to replacement.analysis?.takeIf { it.matches(newTrack) })
+        val draft = snapshot.copy(
+            tracks = tracks, found = found, done = tracks.distinctBy { it.ref }.size,
+            revision = snapshot.revision + 1, pending = null, timeFailed = false, pinsDoNotFit = false,
+            offlineOriginal = if (replacement == null) null else slot to old,
+        )
+        val timed = if (snapshot.minutes == 0) null else withContext(Dispatchers.Default) {
+            val job = currentCoroutineContext()
+            fun current() {
+                job.ensureActive()
+                if (snapshot !== stateFlow.value) throw CancellationException()
+            }
+            val tail = (snapshot.order ?: tracks.indices.toList()).filterNot { it in before }
+            BlendSetTime.build(
+                draft.timeline(linked, vocals, ::current), draft.curve, draft.minutes, settings, crossfadeSec,
+                order = before + tail, preserveOccurrences = true, frozenCount = before.size, checkActive = ::current,
+            )
+        }
+        val after = timed?.result ?: SetSlots.rank(draft.inputs(), before)
+        if (after.rows.map { it.slot } != before) return SetSwap.TOO_LONG
+        if (replacement != null && !withContext(Dispatchers.IO) { offline.available(newTrack) && !offline.available(old) }) {
+            return SetSwap.STALE
+        }
+        if (!active()) return SetSwap.STALE
+        synchronized(lock) {
+            if (snapshot !== stateFlow.value) return SetSwap.STALE
+            val next = draft.copy(timed = timed)
+            cached = next to after
+            previous = null
+            baselines.clear()
+            stateFlow.value = next
+        }
+        return SetSwap.APPLIED
     }
 
     private fun resultOf(snapshot: BlendSetState): SetResult? {

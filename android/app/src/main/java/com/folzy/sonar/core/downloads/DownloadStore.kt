@@ -247,10 +247,12 @@ class DownloadStore(
     /** Состояние в очереди; нет в очереди — null (скачан — `isDownloaded`). */
     fun state(ref: String): DownloadState? = statesFlow.value[ref]
 
-    /** Файл скачанного трека, если он на месте. */
+    /** Сверяем и после загрузки индекса. Укороченный файл не должен перекрывать целый из кэша волны. */
     fun localFile(ref: String): File? {
         val entry = synchronized(lock) { entries[ref] } ?: return null
-        return File(directory, entry.file).takeIf { it.exists() }
+        return File(directory, entry.file).takeIf {
+            entry.bytes > 0 && it.extension != PART_EXTENSION && it.isFile && it.canRead() && it.length() == entry.bytes
+        }
     }
 
     /** Качество скачанного — для плашки в плеере. */

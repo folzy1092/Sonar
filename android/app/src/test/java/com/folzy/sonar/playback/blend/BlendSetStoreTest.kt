@@ -451,17 +451,17 @@ class BlendSetStoreTest {
         store.start(list, "Север")
         access.answers.keys.toList().forEach { access.answer(it) }
         val result = requireNotNull(store.result())
-        assertNull(store.state.value.issue(result, list, shuffle = true) { false })
+        assertNull(store.state.value.issue(result, list, shuffle = true, offline = false) { false })
         store.toggle(3)
         val state = store.state.value
-        assertEquals(SetIssue.ORDER, state.issue(result, list.dropLast(1), false) { true })
-        assertEquals(SetIssue.ORDER, state.issue(result, list.reversed(), false) { true })
-        assertEquals(SetIssue.ORDER, state.issue(result, list.dropLast(1) + list.first(), false) { true })
-        assertEquals(SetIssue.SHUFFLE, state.issue(result, list, true) { true })
-        assertEquals(SetIssue.UNAVAILABLE, state.issue(result, list, false) { it != "sc:1" })
+        assertEquals(SetIssue.ORDER, state.issue(result, list.dropLast(1), false, offline = false) { true })
+        assertEquals(SetIssue.ORDER, state.issue(result, list.reversed(), false, offline = false) { true })
+        assertEquals(SetIssue.ORDER, state.issue(result, list.dropLast(1) + list.first(), false, offline = false) { true })
+        assertEquals(SetIssue.SHUFFLE, state.issue(result, list, true, offline = false) { true })
+        assertEquals(SetIssue.UNAVAILABLE, state.issue(result, list, false, offline = false) { it != "sc:1" })
         val removed = list.map { it.copy(available = it.ref != "sc:2") }
-        assertEquals(SetIssue.UNAVAILABLE, state.issue(result, removed, false) { true })
-        assertNull(state.issue(result, list, false) { true })
+        assertEquals(SetIssue.UNAVAILABLE, state.issue(result, removed, false, offline = false) { true })
+        assertNull(state.issue(result, list, false, offline = false) { true })
         assertSame(state, store.state.value)
         assertSame(result, store.result())
     }
