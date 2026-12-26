@@ -146,10 +146,25 @@ def effective(con: sqlite3.Connection, user_id: str, now: int | None = None) -> 
     if own is not None:
         return Deep(own.plan, own.ends_at, "own")
     row = con.execute("SELECT owner_id FROM sub_seats WHERE member_id = ?", (user_id,)).fetchone()
-    if row is None or user_id not in valid_seats(con, row[0], now):
+    if row is None:
         return None
-    owner = active(con, row[0], now)
-    return Deep(owner.plan, owner.ends_at, "seat", row[0]) if owner else None
+    owner_id = row[0]
+    owner = active(con, owner_id, now)
+    if owner is None:
+        return None
+    members = seat_members(con, owner_id)[:seats_of(owner.plan)]
+    if user_id not in members:
+        return None
+    # После временного повышения тарифа остаток прежнего может не покрывать это место.
+    # Срок владельца и места с меньшим номером при этом не меняются.
+    rank = members.index(user_id) + 1
+    end = owner.ends_at
+    for plan, start in con.execute("SELECT plan, started_at FROM subscriptions WHERE user_id = ?"
+                                   " AND started_at > ? AND started_at < ends_at ORDER BY started_at", (owner_id, now)):
+        if seats_of(plan) < rank:
+            end = start
+            break
+    return Deep(owner.plan, end, "seat", owner_id)
 
 
 def deep_ids(con: sqlite3.Connection, user_ids, now: int | None = None) -> set[str]:
