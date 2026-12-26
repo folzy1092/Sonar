@@ -102,8 +102,8 @@ struct EqualizerBars: View {
     }
 }
 
-/// Строка трека, компактный вид (IOS_COMPACT Э3, макет `design/ios-compact/`): высота 56, обложка 44, название `body`
-/// medium, исполнитель `small`, длительность `meta` простым текстом, «⋯» 36×44. Играющий — название акцентом, вместо
+/// Строка трека, компактный вид (IOS_COMPACT Э3, макет `design/ios-compact/`): обычная высота 56, обложка 44, название `body`
+/// medium, исполнитель `small`, длительность `meta` простым текстом, «⋯» 44×44. Играющий — название акцентом, вместо
 /// длительности — столбики. «⋯» и долгое нажатие — лист трека, свайп вбок — действие из «Жестов» (`gestures.library.*`).
 struct TrackRow: View {
     /// Сторона обложки строки (под неё же подгрузка заранее, `coverPrefetch`).
@@ -121,6 +121,7 @@ struct TrackRow: View {
     let action: @MainActor () -> Void
     @Environment(PlaybackEngine.self) private var engine
     @Environment(Router.self) private var router
+    @Environment(\.libraryDensity) private var density
 
     var body: some View {
         HStack(spacing: Sp.s3) {
@@ -147,6 +148,7 @@ struct TrackRow: View {
                     }
                     Spacer(minLength: Sp.s1)
                 }
+                .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle(scale: 0.98, haptic: false))
@@ -165,13 +167,13 @@ struct TrackRow: View {
             Button(action: open) {
                 SonarIcon(.more, size: 20)
                     .foregroundStyle(Theme.textSecondary)
-                    .frame(width: 36, height: 44)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle(scale: 0.85))
             .accessibilityLabel(t("Меню трека"))
         }
-        .frame(minHeight: 56)
+        .frame(minHeight: density.minHeight)
         // свайпы из Профиль → Жесты → Медиатека (по умолчанию — «Играть следующим»)
         .modifier(OptionalTrackSwipe(on: swipes, track: track, remove: remove))
         .opacity(track.available ? 1 : 0.4)

@@ -225,6 +225,7 @@ struct PlaylistScreen: View {
             .padding(.horizontal, Theme.gutter)
             .padding(.bottom, BottomChrome.nestedListInset)
         }
+        .modifier(LibraryList<PlaylistSpot>())
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.immediately)
         .scrollDisabled(dragIndex != nil)
@@ -493,6 +494,7 @@ struct PlaylistScreen: View {
             Picker("Сервис", selection: $filter) {
                 ForEach(LibraryView.SourceFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
+            LibraryDensityPicker()
         } label: {
             SonarIcon(.filter, filled: filter != .all, size: 22)
                 .foregroundStyle(filter == .all ? Theme.text : Theme.accent)
@@ -738,6 +740,7 @@ struct PlaylistScreen: View {
                     .coverPrefetch(list, from: index)
                 }
             }
+            .scrollTargetLayout()
             if list.isEmpty {
                 Text("Ничего не нашлось")
                     .font(.system(size: 15))

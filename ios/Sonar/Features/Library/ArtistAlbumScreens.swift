@@ -630,12 +630,14 @@ struct ArtistTracksScreen: View {
                             .coverPrefetch(list, from: index)
                         }
                     }
+                    .scrollTargetLayout()
                     .padding(.top, Sp.s3)
                 }
             }
             .padding(.horizontal, Theme.gutter)
             .padding(.bottom, BottomChrome.nestedListInset)
         }
+        .modifier(LibraryList<String>())
         .scrollIndicators(.hidden)
         .pinnedTopBar {
             HStack(spacing: Sp.s3) {
@@ -692,13 +694,14 @@ struct AlbumScreen: View {
                 )
                 if let page {
                     LazyVStack(spacing: 4) {
-                        ForEach(Array(page.tracks.enumerated()), id: \.element.ref) { index, track in
+                        ForEach(Array(page.tracks.enumerated()), id: \.offset) { index, track in
                             TrackRow(track: track, playing: engine.current?.ref == track.ref) {
                                 engine.play(page.tracks, at: index, context: page.album.title, tapped: true)
                             }
                             .coverPrefetch(page.tracks, from: index)
                         }
                     }
+                    .scrollTargetLayout()
                     .padding(.top, 22)
                 } else if let failed {
                     HintCard(icon: .info, text: failed).padding(.top, 30)
@@ -709,6 +712,7 @@ struct AlbumScreen: View {
             .padding(.horizontal, Theme.gutter)
             .padding(.bottom, BottomChrome.nestedListInset)
         }
+        .modifier(LibraryList<Int>())
         .scrollIndicators(.hidden)
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, offset in
             chrome.scrolled(to: offset)

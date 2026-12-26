@@ -56,13 +56,14 @@ struct SharedListScreen: View {
                     }
                     let list = tracks
                     LazyVStack(spacing: 0) {
-                        ForEach(Array(list.enumerated()), id: \.element.ref) { index, track in
+                        ForEach(Array(list.enumerated()), id: \.offset) { index, track in
                             TrackRow(track: track, playing: engine.current?.ref == track.ref) {
                                 engine.play(list, at: index, context: snap.name, tapped: true)
                             }
                             .coverPrefetch(list, from: index)
                         }
                     }
+                    .scrollTargetLayout()
                     .padding(.top, Sp.s4)
                 } else {
                     PinnedBarSlot(width: nil)
@@ -78,6 +79,7 @@ struct SharedListScreen: View {
             .padding(.bottom, BottomChrome.nestedListInset)
             .animation(Motion.quick, value: opened)
         }
+        .modifier(LibraryList<Int>())
         .scrollIndicators(.hidden)
         // «‹» и название закреплены поверх прокрутки: из длинного списка выйти, не мотая наверх
         .pinnedTopBar {
