@@ -49,4 +49,7 @@ export default {
   'Освободится до {size}': 'Free up to {size}',
   'Освобождено {size}': 'Freed {size}',
   'Все файлы сейчас используются': 'All files are in use',
+  'Выбрать плейлисты': 'Choose playlists',
+  'Не хватает обложек: {covers}. Текстов: {lyrics}': 'Missing covers: {covers}. Missing lyrics: {lyrics}',
+  'Оценка загрузки': 'Estimated download size',
 } satisfies Record<string, string>
