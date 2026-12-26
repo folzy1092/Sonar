@@ -476,3 +476,115 @@ def test_prune_30_days(client, con, tok, clock):
 
 def test_requires_login(client):
     assert client.get("/api/groups").status_code == 401
+
+
+@pytest.mark.parametrize("change", ["lost_access", "relinked", "muted", "quiet", "blocked", "read", "online",
+                                    "deleted", "edited", "removed_mention", "mentions_off", "banned"])
+def test_delayed_group_notice(con, monkeypatch, clock, change):
+    import asyncio
+    from types import SimpleNamespace
+    from sonar.api import groups as api
+    from sonar.live import Hub
+
+    for i, name in enumerate(("mira", "kostya"), 1):
+        con.execute("INSERT INTO users(id,number,username,login,display_name,created_at,tg_id) VALUES (?,?,?,?,?,1,?)",
+                    (name, i, name, name, name, i))
+        give_deep(con, name)
+    if change == "quiet":
+        con.execute("INSERT INTO sync_rows(user_id,type,key,value_json,rev,client_ts)"
+                    " VALUES ('kostya','setting','notify.group_chats','true',1,0)")
+    waiting, sent = [], []
+
+    async def hook(tg, chat, msg, mention):
+        sent.append((tg, chat, msg["text"], mention))
+
+    state = SimpleNamespace(con=con, on_group=hook, hub=Hub(), settings=SimpleNamespace(owner_tg_id=None))
+    req = SimpleNamespace(app=SimpleNamespace(state=state))
+    monkeypatch.setattr(api, "_keep", lambda request, task: waiting.append(task))
+    monkeypatch.setattr(api, "_mentions", {})
+    monkeypatch.setattr(api, "_pushed", {})
+    text = "до" if change == "quiet" else "@kostya до"
+    msg, _ = groups.send(con, "mira", "deep", {"text": text}, None)
+    api._publish(req, "deep", {"type": "group.message", "message": msg}, "mira", push=True)
+    assert len(waiting) == 1
+    if change == "lost_access":
+        con.execute("DELETE FROM subscriptions WHERE user_id='kostya'")
+    elif change == "relinked":
+        con.execute("UPDATE users SET tg_id=33 WHERE id='kostya'")
+    elif change == "muted":
+        con.execute("INSERT INTO group_mutes(user_id) VALUES ('mira')")
+    elif change == "quiet":
+        con.execute("DELETE FROM sync_rows")
+    elif change == "blocked":
+        con.execute("INSERT INTO user_blocks(user_id,blocked_id,created_at) VALUES ('kostya','mira',1)")
+    elif change == "read":
+        groups.read(con, "kostya", "deep", msg["sent_at"], None)
+    elif change == "online":
+        state.hub.users["kostya"] = {object()}
+    elif change == "deleted":
+        groups.delete(con, "mira", "deep", msg["id"], None)
+    elif change in ("edited", "removed_mention"):
+        clock.t += 3
+        groups.edit(con, "mira", "deep", msg["id"], "@kostya после" if change == "edited" else "после", None)
+    elif change == "mentions_off":
+        con.execute("INSERT INTO sync_rows(user_id,type,key,value_json,rev,client_ts)"
+                    " VALUES ('kostya','setting','notify.messages','false',1,0)")
+    elif change == "banned":
+        con.execute("UPDATE users SET banned=1 WHERE id='kostya'")
+    asyncio.run(waiting.pop())
+    assert sent == ([(2, "deep", "@kostya после", True)] if change == "edited" else [])
+    if not sent:
+        assert not api._pushed and not api._mentions
+
+
+def test_concurrent_group_retry(tmp_path, clock):
+    from sonar.db import connect
+    path = tmp_path / "group.sqlite"
+    con, other = connect(path), connect(path)
+    try:
+        con.execute("INSERT INTO users(id,number,username,login,display_name,created_at)"
+                    " VALUES ('mira',1,'mira','mira','mira',1)")
+        data = {"id": "m_repeat01", "text": "один раз"}
+        first = []
+
+        def competing(sql):
+            if sql == "BEGIN IMMEDIATE" and not first:
+                clock.t += 3
+                first.append(groups.send(other, "mira", "public", data, None))
+
+        con.set_trace_callback(competing)
+        msg, fresh = groups.send(con, "mira", "public", data, None)
+        assert not fresh and first == [(msg, True)]
+        assert groups.messages(con, "mira", "public", None) == [msg]
+    finally:
+        con.close()
+        other.close()
+
+
+@pytest.mark.parametrize("action", ["send", "edit", "read", "mute"])
+def test_delayed_group_write_after_logout(client, con, tok, clock, monkeypatch, action):
+    from sonar import sessions
+    from sonar.api import groups as api
+    who = "owner" if action == "mute" else "mira"
+    session = sessions.app_session(con, tok[who])
+    original = api.small_body
+    mid = send(client, clock, tok, "mira", text="до").json()["id"]
+    clock.t += 3
+
+    async def delayed(request):
+        data = await original(request)
+        sessions.drop(con, session.id)
+        return data
+
+    def snapshot():
+        return [[tuple(row) for row in con.execute(f"SELECT * FROM {table} ORDER BY 1")]
+                for table in ("group_messages", "group_reads", "group_mutes")]
+
+    before = snapshot()
+    monkeypatch.setattr(api, "small_body", delayed)
+    routes = {"send": "public/messages", "edit": f"public/messages/{mid}", "read": "public/read", "mute": "mute"}
+    call = client.patch if action == "edit" else client.post
+    r = call("/api/groups/" + routes[action], headers=h(tok[who]),
+             json={"text": "после", "username": "kostya", "minutes": 5})
+    assert r.status_code == 401
+    assert snapshot() == before

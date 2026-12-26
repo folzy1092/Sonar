@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from .. import groups
 from ..sessions import Session
 from .auth import body as small_body
-from .deps import _keep, session
+from .deps import _keep, session, session_write
 from .errors import ApiError
 
 router = APIRouter()
@@ -44,22 +44,34 @@ def _publish(request: Request, chat: str, event: dict, author_id: str, push: boo
         return
     msg = event["message"]
     for user, mention in groups.push_targets(con, chat, msg["text"], author_id, online, _owner(request)):
-        key = (chat, user["id"], mention)
-        last = _pushed.get(key)
-        if last is not None and time.monotonic() - last < PUSH_GAP_S:
-            continue
-        if mention:
-            now = time.monotonic()
-            log = [t for t in _mentions.get(author_id, []) if now - t < PUSH_GAP_S]
-            if len(log) >= MENTION_MAX:
-                continue
-            _mentions[author_id] = log + [now]
-            if len(_mentions) > 5000:
-                _mentions.clear()
-        _pushed[key] = time.monotonic()
-        if len(_pushed) > 5000:
-            _pushed.clear()
-        _keep(request, hook(user["tg_id"], chat, msg, mention))
+        _keep(request, _deliver_notice(request.app.state, chat, msg["id"], author_id,
+                                       user["id"], user["tg_id"], mention))
+
+
+async def _deliver_notice(state, chat: str, mid: str, author_id: str, uid: str, tg_id: int, mention: bool) -> None:
+    hook = getattr(state, "on_group", None)
+    if hook is None or state.hub.online(uid):
+        return
+    key = (chat, uid, mention)
+    now = time.monotonic()
+    last = _pushed.get(key)
+    if last is not None and now - last < PUSH_GAP_S:
+        return
+    msg = groups.notice_message(state.con, chat, mid, author_id, uid, tg_id, mention, state.settings.owner_tg_id)
+    if msg is None:
+        return
+    # Отменённые уведомления не расходуют лимит автора и интервал получателя.
+    if mention:
+        log = [t for t in _mentions.get(author_id, []) if now - t < PUSH_GAP_S]
+        if len(log) >= MENTION_MAX:
+            return
+        if len(_mentions) >= 5000 and author_id not in _mentions:
+            del _mentions[min(_mentions, key=lambda author: _mentions[author][-1])]
+        _mentions[author_id] = log + [now]
+    if len(_pushed) >= 5000 and key not in _pushed:
+        del _pushed[min(_pushed, key=_pushed.get)]
+    _pushed[key] = now
+    await hook(tg_id, chat, msg, mention)
 
 
 @router.get("/groups")
@@ -73,8 +85,9 @@ async def list_chats(request: Request, s: Session = Depends(session)):
 async def mute(request: Request, s: Session = Depends(session)):
     data = await small_body(request)
     try:
-        return groups.mute(request.app.state.con, s.user_id, _owner(request), data.get("username"),
-                           data.get("minutes"), data.get("reason"))
+        with session_write(request, s) as con:
+            return groups.mute(con, s.user_id, _owner(request), data.get("username"),
+                               data.get("minutes"), data.get("reason"))
     except groups.GroupError as e:
         raise _err(e) from None
 
@@ -101,7 +114,8 @@ async def list_messages(chat: str, request: Request, before: int | None = None, 
 async def send(chat: str, request: Request, response: Response, s: Session = Depends(session)):
     data = await small_body(request)
     try:
-        msg, fresh = groups.send(request.app.state.con, s.user_id, chat, data, _owner(request))
+        with session_write(request, s) as con:
+            msg, fresh = groups.send(con, s.user_id, chat, data, _owner(request))
     except groups.GroupError as e:
         raise _err(e) from None
     if fresh:
@@ -114,7 +128,8 @@ async def send(chat: str, request: Request, response: Response, s: Session = Dep
 async def edit(chat: str, message_id: str, request: Request, s: Session = Depends(session)):
     data = await small_body(request)
     try:
-        msg = groups.edit(request.app.state.con, s.user_id, chat, message_id, data.get("text"), _owner(request))
+        with session_write(request, s) as con:
+            msg = groups.edit(con, s.user_id, chat, message_id, data.get("text"), _owner(request))
     except groups.GroupError as e:
         raise _err(e) from None
     _publish(request, chat, {"type": "group.edit", "message": msg}, _author_id(request, message_id))
@@ -135,7 +150,8 @@ async def delete(chat: str, message_id: str, request: Request, s: Session = Depe
 async def read(chat: str, request: Request, s: Session = Depends(session)):
     data = await small_body(request)
     try:
-        return {"at": groups.read(request.app.state.con, s.user_id, chat, data.get("at"), _owner(request))}
+        with session_write(request, s) as con:
+            return {"at": groups.read(con, s.user_id, chat, data.get("at"), _owner(request))}
     except groups.GroupError as e:
         raise _err(e) from None
 
