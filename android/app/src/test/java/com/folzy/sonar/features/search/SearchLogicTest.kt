@@ -14,6 +14,19 @@ import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 class SearchLogicTest {
+    @Test
+    fun lateSearchFrameCannotEraseNewTyping() {
+        val input = "SonarStudioExample0123456789"
+        for (index in 1..input.length) {
+            val typed = input.take(index)
+            assertFalse(applySearchQuery(typed, input.take(index - 1), typed))
+            assertFalse(applySearchQuery(typed, typed, typed))
+        }
+        assertFalse(applySearchQuery("", "Alpine", ""))
+        assertTrue(applySearchQuery("Al", "Alpine", "Alpine"))
+        assertTrue(applySearchQuery("Alpine", "", ""))
+    }
+
     private val none = MusicCore.Status()
     private val sc = MusicCore.Status(soundCloud = ServiceAccount(name = "a"))
     private val both = MusicCore.Status(soundCloud = ServiceAccount(name = "a"), yandex = ServiceAccount(name = "b"))

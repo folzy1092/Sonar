@@ -102,3 +102,8 @@ object SearchHistory {
 
     fun decode(raw: String?): List<String> = raw.orEmpty().split('\n').map { it.trim() }.filter { it.isNotEmpty() }
 }
+
+// Между композицией и запуском эффекта поле уже могло принять следующий символ.
+// Устаревший кадр не должен перезаписывать новый ввод или сбрасывать курсор.
+internal fun applySearchQuery(field: String, composed: String, current: String): Boolean =
+    composed == current && field != composed

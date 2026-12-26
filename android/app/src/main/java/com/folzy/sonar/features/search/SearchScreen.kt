@@ -116,6 +116,7 @@ fun SearchScreen(
         ) {
             SearchField(
                 query = state.query,
+                currentQuery = { controller.state.value.query },
                 onQuery = { controller.setQuery(it) },
                 onSubmit = {
                     controller.submit()
@@ -160,6 +161,7 @@ private fun serviceIcon(service: Service): Int = when (service) {
 @Composable
 private fun SearchField(
     query: String,
+    currentQuery: () -> String,
     onQuery: (String) -> Unit,
     onSubmit: () -> Unit,
     onFocus: (Boolean) -> Unit,
@@ -169,7 +171,9 @@ private fun SearchField(
     val requester = remember { FocusRequester() }
     // текст изменился снаружи (подсказка, «Недавнее»): поле берёт его и ставит курсор в конец
     LaunchedEffect(query) {
-        if (value.text != query) value = TextFieldValue(query, TextRange(query.length))
+        if (applySearchQuery(value.text, query, currentQuery())) {
+            value = TextFieldValue(query, TextRange(query.length))
+        }
     }
     Row(
         modifier
