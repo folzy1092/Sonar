@@ -31,6 +31,22 @@ export function matcher(query: string, whole = false) {
   const tokens = words(raw)
   const text = tokens.join(' ')
   const variants = raw.length >= 2 && raw.length <= 120 ? altLayouts(query).map(words).filter(v => v.length) : []
+  // Для одной буквы нет транслита и опечаток. Достаточно проверить саму
+  // букву и границы поля. Не выделяем массивы всех слов во всех названиях.
+  if (raw.length === 1 && tokens.length === 1) {
+    const exact = new RegExp('^[^\\p{L}\\p{N}]*' + raw + '[^\\p{L}\\p{N}]*$', 'u')
+    return (fields: readonly string[]) => {
+      let best = NO_MATCH
+      for (let i = 0; i < fields.length; i++) {
+        if (!fields[i]) continue
+        const name = fields[i].toLowerCase().replace(/ё/g, 'е')
+        if (!name.includes(raw)) continue
+        if (exact.test(name)) return i === 0 ? 0 : 1
+        if (!whole) best = 2
+      }
+      return best
+    }
+  }
   const roman = tokens.map(latin)
   return (fields: readonly string[]): number => {
     if (!tokens.length) return raw && fields.some(f => normalize(f) === raw) ? 0 : NO_MATCH

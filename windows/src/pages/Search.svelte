@@ -30,7 +30,7 @@
   import { mergeMore, mergeTracks, orderMore, searchOrder, upgradeCandidates, upgradeToPreferred } from '../lib/unified-search'
   import { offline } from '../lib/offline.svelte'
   import { matcher, orderMatches, trackFields } from '../lib/search-match'
-  import { searchOffline } from '../lib/offline-core'
+  import { searchOfflineAsync } from '../lib/offline-core'
 
   /** Сколько файлов с компьютера показать в поиске. */
   const LOCAL_LIMIT = 20
@@ -111,7 +111,7 @@
   })
   const link = $derived(!artistLookup && !offline.on && !listCode && looksLikeLink(search.query) ? search.query.trim() : null)
 
-  // Поиск с задержкой 350 мс после ввода; устаревшие ответы отбрасываются.
+  // Офлайн ждём 160 мс, перед обращением к провайдерам 350 мс; устаревшие ответы отбрасываются.
   $effect(() => {
     const q = search.query.trim()
     const src = search.source
@@ -161,7 +161,7 @@
       } finally {
         if (my === seq) loading = false
       }
-    }, 350)
+    }, off ? 160 : 350)
     return () => { ++seq; clearTimeout(timer) }
   })
 
@@ -173,7 +173,10 @@
     const current = files ??= api.localTracks()
     try {
       const pool = await current
-      if (my === seq && files === current) localHits = searchOffline([...direct, ...pool], q, LOCAL_LIMIT)
+      const active = () => my === seq && files === current
+      if (!active()) return
+      const hits = await searchOfflineAsync([...direct, ...pool], q, LOCAL_LIMIT, active)
+      if (hits && active()) localHits = hits
     } catch {
       if (files === current) files = null
     }
@@ -239,8 +242,9 @@
     localHits = []
     more = { artists: [], albums: [], playlists: [] }
     try {
-      const found = searchOffline(await offline.pool(), q, OFFLINE_LIMIT)
-      if (my === seq) results = found
+      const active = () => my === seq && offline.on
+      const found = await searchOfflineAsync(await offline.pool(), q, OFFLINE_LIMIT, active)
+      if (found && active()) results = found
     } catch (e) {
       if (my === seq) {
         results = []

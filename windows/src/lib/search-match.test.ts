@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { searchOffline } from './offline-core'
+import { searchOffline, searchOfflineAsync, uniqueByRef } from './offline-core'
+import { orderMatches, trackFields } from './search-match'
 import { suggest } from './autocomplete'
 
 const tr = (ref: string, title: string, artist = 'Синтетика', album = '') => ({ ref, title, artist, album: { title: album } })
@@ -38,4 +39,32 @@ it('точное название в хвосте 10 000 результатов 
   const large = Array.from({ length: 10_000 }, (_, i) => tr(String(i), 'Северный берег ' + i))
   large.push(tr('exact', 'Северный берег'))
   expect(searchOffline(large, 'Северный берег', 20)[0]?.ref).toBe('exact')
+})
+
+describe('Большая медиатека', () => {
+  it('прерывает вычисление при смене запроса даже в середине списка', async () => {
+    let current = true, yields = 0
+    const data = Array.from({length: 10000}, (_, i) => tr('sc:'+i,'Берег '+i))
+    const answer = await searchOfflineAsync(data, 'бере', 20, () => current, async () => {
+      yields++
+      current = false
+    })
+    expect(answer).toBeUndefined()
+    expect(yields).toBe(1)
+  })
+  it('сохраняет сортировку, неодинаковые дубли, лимит и последнюю точную запись', async () => {
+    const source = ['Аврора','Аврора!','Авроар','А','…а…','A','!Ё','ё','Ёж','12','Avrora','Север','Ветер','Море','']
+    const data = Array.from({length: 11071}, (_, i) =>
+      tr('sc:' + (i % 39), source[i%source.length], source[i%7], source[i%11]))
+    data.push(tr('sc:11111','Северный ветер'))
+    for (const q of ['Северный ветер','авроар','!','а','ё','е','A','12','Avrora','fdhjhf','ветер','се','море']) {
+      const expected = uniqueByRef(orderMatches(data,q,trackFields,true)).slice(0,17)
+      expect(searchOffline(data,q,17)).toEqual(expected)
+      expect(await searchOfflineAsync(data,q,17,()=>true,async()=>{})).toEqual(expected)
+    }
+  })
+  it('одна буква учитывает знаки, ё и точный порядок', () => {
+    const data = [tr('1','Ёж'),tr('2','Фонарь','ё'),tr('3','…Е!'),tr('4','🕯е'),tr('5','Это','Тьма')]
+    expect(searchOffline(data,'е',10).map(t=>t.ref)).toEqual(['3','4','2','1'])
+  })
 })

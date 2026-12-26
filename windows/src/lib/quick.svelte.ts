@@ -12,7 +12,7 @@ import { settings } from './settings.svelte'
 import { library } from './library.svelte'
 import { toast } from './toast.svelte'
 import { captureLibraryScope, onLibraryScopeChange } from './library-scope'
-import { searchOffline } from './offline-core'
+import { searchOfflineAsync } from './offline-core'
 import { orderMatches, trackFields } from './search-match'
 import { offline } from './offline.svelte'
 import { t } from './i18n.svelte'
@@ -403,7 +403,9 @@ class Quick {
     try {
       if (offline.on) {
         const rows = await offline.pool()
-        if (my === this.seq && offline.on) this.tracks = searchOffline(rows, q, MAX_TRACKS)
+        const current = () => my === this.seq && offline.on
+        const hits = await searchOfflineAsync(rows, q, MAX_TRACKS, current)
+        if (hits && current()) this.tracks = hits
         return
       }
       const services = connected(await api.servicesList()).filter((s) => s.caps.search)

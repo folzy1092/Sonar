@@ -1,7 +1,7 @@
 // Офлайн-режим (`docs/OFFLINE.md`): чистые помощники для экранов и плеера — без Tauri, проверяются тестами.
 // Что доступно, знает Rust (`offline_refs`: кэш треков, локальные файлы, двойники из кэша); здесь только фильтры.
 
-import { orderMatches, trackFields } from './search-match'
+import { matcher, NO_MATCH, trackFields } from './search-match'
 import { sizedCover } from './cover-size'
 
 interface TrackLike {
@@ -27,10 +27,61 @@ export function uniqueByRef<T extends { ref: string }>(tracks: readonly T[]): T[
   return tracks.filter((t) => !seen.has(t.ref) && (seen.add(t.ref), true))
 }
 
-/** Весь доступный пул сравнивается до применения лимита, чтобы не потерять точное название. */
+/** Для каждого ранга достаточно первых limit разных ref. Более точное название
+ * того же ref может встретиться в конце и должно вытеснить старую версию. */
+function offlineMatches<T extends TrackLike>(query: string, limit: number) {
+  const score = matcher(query)
+  const groups: Map<string,T>[] = []
+  return {
+    add(item: T) {
+      const rank = score(trackFields(item))
+      if (rank === NO_MATCH) return false
+      const group = groups[rank] ??= new Map()
+      if (group.size < limit && !group.has(item.ref)) group.set(item.ref, item)
+      return rank === 0 && group.size >= limit
+    },
+    done() {
+      const found = new Map<string,T>()
+      for (const group of groups) {
+        if (!group) continue
+        for (const [ref, item] of group) {
+          if (!found.has(ref)) found.set(ref, item)
+          if (found.size >= limit) return [...found.values()]
+        }
+      }
+      return [...found.values()]
+    },
+  }
+}
+
 export function searchOffline<T extends TrackLike>(pool: readonly T[], query: string, limit: number): T[] {
-  if (!query.trim() || limit <= 0) return []
-  return uniqueByRef(orderMatches(pool, query, trackFields, true)).slice(0, limit)
+  if (!query.trim() || !(limit >= 1)) return []
+  const rank = offlineMatches<T>(query, Math.floor(limit))
+  for (const t of pool) if (rank.add(t)) break
+  return rank.done()
+}
+
+// В WebView с приоритетной очередью не накапливаем задержку вложенных таймеров.
+function releaseUi(): Promise<void> {
+  const { scheduler } = globalThis as typeof globalThis & { scheduler?: { yield?: () => Promise<void> } }
+  return scheduler?.yield?.() ?? new Promise<void>(resolve => setTimeout(resolve, 0))
+}
+
+/** Даём обработать ввод и смену профиля до следующей части большой библиотеки. */
+export async function searchOfflineAsync<T extends TrackLike>(pool: readonly T[], query: string, limit: number,
+  current: () => boolean, yieldUi = releaseUi): Promise<T[] | undefined> {
+  if (!current()) return
+  if (pool.length < 2048 || !query.trim() || !(limit >= 1)) return searchOffline(pool,query,limit)
+  const rank = offlineMatches<T>(query, Math.floor(limit))
+  let started = performance.now()
+  for (let i = 0; i < pool.length; i++) {
+    if (rank.add(pool[i])) break
+    if ((i & 511) !== 511 || ((i & 4095) !== 4095 && performance.now() - started < 6)) continue
+    await yieldUi()
+    if (!current()) return
+    started = performance.now()
+  }
+  return rank.done()
 }
 
 /** Автопродолжение без сети: случайные доступные треки, которых нет в очереди и которые не «не нравится». */
