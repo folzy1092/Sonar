@@ -197,7 +197,10 @@ object SetBuilder {
     }
 
     /** Порядок сета. Вход — в порядке списка на экране; одинаковые ref — один раз. */
-    fun build(input: List<SetInput>, curve: SetCurve, ranking: Ranking = Ranking.CHAIN): SetResult {
+    fun build(
+        input: List<SetInput>, curve: SetCurve, ranking: Ranking = Ranking.CHAIN,
+        targets: ((Int) -> Double)? = null, offset: Int = 0,
+    ): SetResult {
         val seen = HashSet<String>()
         val items = ArrayList<Item>()
         val without = ArrayList<SetRow>()
@@ -223,7 +226,7 @@ object SetBuilder {
             sum += it.energy
         }
         val mean = sum / n.toDouble()
-        fun target(i: Int): Double = curveTarget(curve, i, n, lo, hi, mean)
+        fun target(i: Int): Double = targets?.invoke(i + offset) ?: curveTarget(curve, i, n, lo, hi, mean)
 
         // старт — ближе всех к кривой в начале
         var first = items[0]

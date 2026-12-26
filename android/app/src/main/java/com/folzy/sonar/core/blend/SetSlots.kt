@@ -15,7 +15,10 @@ internal object SetSlots {
 
     /** Закреплённые вхождения разделяют независимые промежутки. При явной пересборке
      * меняем приоритет равных кандидатов, сохраняя порядок хвоста без анализа. */
-    fun order(input: List<SetInput>, slots: List<Int>, pins: Set<Int>, curve: SetCurve, rebuild: Boolean): List<Int> {
+    fun order(
+        input: List<SetInput>, slots: List<Int>, pins: Set<Int>, curve: SetCurve, rebuild: Boolean,
+        targets: ((Int) -> Double)? = null, offset: Int = 0,
+    ): List<Int> {
         val next = ArrayList<Int>(slots.size)
         val group = ArrayList<SetInput>()
         fun commitGap() {
@@ -24,7 +27,7 @@ internal object SetSlots {
                 val first = group.indexOfFirst { it.bpm != null && it.loudness != null }
                 if (first >= 0) group.add(group.removeAt(first))
             }
-            SetBuilder.build(group, curve).rows.mapTo(next) { it.ref.toInt() }
+            SetBuilder.build(group, curve, targets = targets, offset = offset + next.size).rows.mapTo(next) { it.ref.toInt() }
             group.clear()
         }
         for (slot in slots.distinct()) {
