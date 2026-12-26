@@ -13,8 +13,8 @@
   import SourceIcon from '../components/SourceIcon.svelte'
   import LogoMark from '../components/LogoMark.svelte'
   import type { IconName } from '../components/icons'
-  import { playlistMenu } from '../lib/playlist-menu.svelte'
-  import { api, errorText, type Playlist, type ServicePlaylist, type Track } from '../lib/api'
+  import { playlistMenu, withOwn, withFav } from '../lib/playlist-menu.svelte'
+  import { api, errorText, type ServicePlaylist, type Track } from '../lib/api'
   import { library } from '../lib/library.svelte'
   import { toast } from '../lib/toast.svelte'
   import { tracksText } from '../lib/format'
@@ -119,37 +119,6 @@
         if (done) toast.show(done)
       })
       .catch((e) => { if (epoch === importScopeEpoch()) toast.show(errorText(e)) })
-  }
-
-  /** То же для своего плейлиста: треки берутся из базы при каждом действии (список мог поменяться). */
-  function withOwn(fn: (tracks: Track[], pl: Playlist) => unknown, done?: string) {
-    const pl = own
-    if (!pl) return
-    playlistMenu.close()
-    api
-      .playlist(pl.id)
-      .then((full) => {
-        const tracks = full.tracks ?? []
-        if (!tracks.length) return toast.show(t('В плейлисте нет треков'))
-        return Promise.resolve(fn(tracks, full)).then((r) => {
-          if (typeof r === 'string') toast.show(r)
-          else if (done) toast.show(done)
-        })
-      })
-      .catch((e) => toast.show(errorText(e)))
-  }
-
-  /** Действие с Любимыми: треки берутся из базы при каждом действии. */
-  function withFav(fn: (tracks: Track[]) => unknown, done?: string) {
-    playlistMenu.close()
-    api
-      .favorites()
-      .then((tracks) => {
-        if (!tracks.length) return toast.show(t('В Любимых пока пусто'))
-        fn(tracks)
-        if (done) toast.show(done)
-      })
-      .catch((e) => toast.show(errorText(e)))
   }
 
   /** Очистить Любимые — два вопроса подряд, во втором «Да» доступна через 3 секунды. */

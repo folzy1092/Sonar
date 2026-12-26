@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { onPlaylistEdited, type Playlist, type Track } from './api'
 import { invalidateImportScope } from './import-scope'
 import { library } from './library.svelte'
+import { playlistMenu, withOwn, withFav } from './playlist-menu.svelte'
 import { saveToMine } from './save-mine.svelte'
 
 const io = vi.hoisted(() => ({ invoke: vi.fn(), toast: vi.fn() }))
@@ -93,4 +94,53 @@ it('явная копия в текущем аккаунте не меняет �
   expect(io.invoke.mock.calls.map(([cmd]) => cmd)).toEqual(['create_playlist', 'playlists'])
   expect(library.playlists).toEqual([old, duplicate])
   expect(edited).not.toHaveBeenCalled()
+})
+
+it('«Сделать копию» не передаёт треки старого аккаунта в новый', async () => {
+  playlistMenu.openOwn(old, 0, 0)
+  io.invoke.mockResolvedValueOnce({ ...old, tracks: draft.tracks })
+  const pending = withOwn((tracks, pl) => saveToMine({ name: pl.name, tracks }))
+  invalidateImportScope()
+  library.playlists = [fresh]
+  await pending
+  expect(io.invoke.mock.calls.map(([cmd]) => cmd)).toEqual(['playlist'])
+  expect(library.playlists).toEqual([fresh])
+  expect(io.toast).not.toHaveBeenCalled()
+})
+
+it('«В очередь» не добавляет Любимые после повторного входа', async () => {
+  playlistMenu.openFav(0, 0)
+  io.invoke.mockResolvedValueOnce(draft.tracks)
+  const queue = vi.fn()
+  const pending = withFav(queue, 'Добавлено')
+  invalidateImportScope()
+  invalidateImportScope()
+  await pending
+  expect(io.invoke).toHaveBeenCalledWith('favorites', undefined)
+  expect(queue).not.toHaveBeenCalled()
+  expect(io.toast).not.toHaveBeenCalled()
+})
+
+it.each(['own', 'fav'])('меню %s не показывает ошибку предыдущей сессии', async kind => {
+  if (kind === 'own') playlistMenu.openOwn(old, 0, 0)
+  else playlistMenu.openFav(0, 0)
+  io.invoke.mockRejectedValueOnce(new Error('Сбой чтения'))
+  const pending = kind === 'own' ? withOwn(vi.fn()) : withFav(vi.fn())
+  invalidateImportScope()
+  await pending
+  expect(io.toast).not.toHaveBeenCalled()
+})
+
+it.each(['own', 'fav'])('меню %s проверяет сессию после действия', async kind => {
+  if (kind === 'own') playlistMenu.openOwn(old, 0, 0)
+  else playlistMenu.openFav(0, 0)
+  io.invoke.mockResolvedValueOnce(kind === 'own' ? { ...old, tracks: draft.tracks } : draft.tracks)
+  const action = vi.fn(async () => {
+    await Promise.resolve()
+    invalidateImportScope()
+    return 'Готово'
+  })
+  await (kind === 'own' ? withOwn(action) : withFav(action, 'Добавлено'))
+  expect(action).toHaveBeenCalledOnce()
+  expect(io.toast).not.toHaveBeenCalled()
 })
