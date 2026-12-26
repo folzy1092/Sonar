@@ -733,15 +733,17 @@ pub async fn service_playlist(core: State<'_, Arc<Core>>, db: State<'_, Db>, pl_
 }
 
 /// Перенести плейлист сервиса в Sonar (`POST /services/{svc}/playlists/{id}/import`).
-/// Уже перенесённый — обновляется до текущего состава сервиса не создаётся второй раз.
+/// Уже перенесённый дополняется новыми треками с сохранением пользовательского порядка.
 #[tauri::command]
-pub async fn import_playlist(core: State<'_, Arc<Core>>, db: State<'_, Db>, pl_ref: String, name: Option<String>) -> Res<Playlist> {
+pub async fn import_playlist(
+  core: State<'_, Arc<Core>>, db: State<'_, Db>, pl_ref: String, name: Option<String>, scope_token: String,
+) -> Res<Playlist> {
   crate::offline::guard()?;
+  let reviews = &crate::settings_profile::PROFILE_REVIEWS;
+  reviews.with_expected_owner(&scope_token, |_| Ok(())).map_err(|e| e.code().to_owned())?;
   let page = core.service_playlist(&pl_ref).await.map_err(err)?;
   let title = name.filter(|n| !n.trim().is_empty()).unwrap_or(page.playlist.title);
-  let mut store = db.0.lock().unwrap();
-  let id = crate::import_link::save_import(&mut store, &pl_ref, &title, &page.tracks).map_err(err)?;
-  store.playlist(&id).map_err(err)?.ok_or_else(|| "плейлист пропал".into())
+  crate::import_link::commit_import(reviews, &db, &scope_token, &pl_ref, &title, &page.tracks)
 }
 
 // ——— медиатека: лайки и плейлисты Sonar ———
