@@ -71,10 +71,11 @@ final class SettingsProfileInbox {
     func read(_ url: URL, for intent: Intent, router: Router) -> Task<Void, Never>? {
         guard current(intent) else { return nil }
         return Task {
+            guard !Task.isCancelled, current(intent) else { return }
             let profile = await Task.detached(priority: .userInitiated) {
                 try? SettingsProfile.readLocal(from: url)
             }.value
-            guard current(intent) else { return }
+            guard !Task.isCancelled, current(intent) else { return }
             if let profile {
                 review = Review(profile: profile, intent: intent)
             } else {
