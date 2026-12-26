@@ -1,6 +1,6 @@
 <script lang="ts" module>
   // последний открытый из поиска код ссылки на плейлист — живёт дольше страницы поиска
-  let saved: { key: string; items: SearchItems; local: Track[]; jobs: SearchRequest[]; tab: string; top: number; artist: string | null; picks: string[] } | null = null
+  let saved: { key: string; items: SearchItems; local: Track[]; jobs: SearchRequest[]; tab: string; top: number; left: number; resultKey: string | null; picks: string[] } | null = null
   let openedListCode: string | null = null
 </script>
 
@@ -99,10 +99,16 @@
   }))
 
   let error = $state<string | null>(null)
-  let departure: { artist: string; top: number } | null = null
+  let departure: { resultKey: string; top: number; left: number } | null = null
+
+  function rememberResult(event: MouseEvent) {
+    const tile = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-search-key]') : null
+    if (!tile?.dataset.searchKey) return
+    departure = { resultKey: tile.dataset.searchKey, top: tile.closest('.scroll')?.scrollTop ?? 0,
+      left: tile.parentElement?.scrollLeft ?? 0 }
+  }
 
   function openArtist(artist: SearchItems['artists'][number]) {
-    departure = { artist: artist.ref, top: chips?.closest('.scroll')?.scrollTop ?? 0 }
     searchHistory.add({ kind: 'artist', query: search.query, ref: artist.ref, title: artist.name, cover_url: artist.avatar_url })
     openRef(artist.ref)
   }
@@ -162,8 +168,11 @@
       void tick().then(() => {
         if (!current() || !scroller) return
         scroller.scrollTop = cached.top
-        if (cached.artist) {
-          const tile = scroller.querySelector<HTMLButtonElement>(`[data-result-ref="${CSS.escape(cached.artist)}"]`)
+        if (cached.resultKey) {
+          const tile = scroller.querySelector<HTMLElement>(`[data-search-key="${CSS.escape(cached.resultKey)}"]`)
+          // Фокус возвращает обработчик кэша. Сохранённый сдвиг нужен до focusin,
+          // иначе навигация запомнит только что созданную полку в начале списка.
+          if (tile?.parentElement) tile.parentElement.scrollLeft = cached.left
           tile?.focus({ preventScroll: true })
         }
       })
@@ -206,7 +215,7 @@
       clearTimeout(historyTimer)
       historyTimer = undefined
       if (!off && !loading && jobs.length && !jobs.some(job => job.busy) && identity === key)
-        saved = { key, picks, items: more, local: localHits, jobs: $state.snapshot(jobs), tab, artist: departure?.artist ?? null, top: departure?.top ?? scroller?.scrollTop ?? 0 }
+        saved = { key, picks, items: more, local: localHits, jobs: $state.snapshot(jobs), tab, resultKey: departure?.resultKey ?? null, left: departure?.left ?? 0, top: departure?.top ?? scroller?.scrollTop ?? 0 }
     }
   })
 
@@ -347,7 +356,7 @@
   <EmptyState icon="search" title={t('Ничего не нашлось')} text={t('По запросу «{query}» в {source} пусто.', { query: search.query.trim(), source: sourceName })} />
 {:else}
   {@const all = view === 'Все'}
-  {#key view}<div class="tab-in" use:searchResults={navigation}>
+  {#key view}<div class="tab-in" use:searchResults={navigation} onclickcapture={rememberResult}>
   {#if all && exactArtist}
     <h2>{t('Артисты')}</h2>
     {@render rowOrGrid(all, artistsTiles)}

@@ -64,6 +64,8 @@ jobs:
           python -u tests/studio/party.py ../evidence/party
           python -u tests/studio/party_menu.py ../evidence/party
           python -u tests/studio/large_cover.py ../evidence/large_cover
+          SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/library_density.py ../evidence/library_density
+          SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/settings-profile-v2/smoke.py
           python -u tests/studio/search_edges.py ../evidence/search_edges
           python -u tests/studio/search.py ../evidence/search
           python -u tests/studio/import_page.py ../evidence/import
