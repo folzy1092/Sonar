@@ -8,6 +8,22 @@ import org.junit.Test
 
 /** Общие с Windows local-key.test.ts и planner.test.ts распределения энергии, без аудиозаписей. */
 class BlendLocalKeyTest {
+    @Test fun oneAudibleBarOfTheFilterCannotConfirmAKeyShift() {
+        fun dense(ref: String, bpm: Double, key: Int): BlendAnalysis {
+            val t = BlendFixtures.track(ref, bpm = bpm, key = key, energy = 0.9)
+            val values = t.bars.energy
+            return t.copy(version = 2, bars = t.bars.copy(
+                low = values, onsets = values, kicks = values.map { 0x1111 },
+                localKey = values.map { key }, localKeyConf = values.map { 70 },
+            ))
+        }
+        val opts = BlendFixtures.opts.copy(lengthSec = 10.0, cutSec = 0.0, timing = BlendTiming.Auto)
+        val plan = BlendPlanner.plan(dense("a", 100.0, 0), dense("b", 71.0, 1), opts).first()
+        assertEquals(BlendKind.FILTER, plan.kind)
+        assertEquals(1, plan.bars - plan.inAtBar)
+        assertEquals(0.0, plan.shift)
+    }
+
     @Test fun tonalChangeAtTheEndAndUnknownTail() {
         val c = floatArrayOf(5f, 2f, 3.5f, 2f, 4.5f, 4f, 2f, 4.5f, 2f, 3.5f, 1.5f, 4f)
         val d = FloatArray(12) { c[(it + 10) % 12] }

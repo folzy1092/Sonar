@@ -131,7 +131,6 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
     val energyB = mean(b.bars.energy, entry, entry + EDGE_BARS)
     val midA = mean(a.bars.mid, outBar, anchor)
     val midB = mean(b.bars.mid, entry, entry + overlapB)
-    val key = keyFor(p, kind, sync, outBar, entry, shape.bars)
     val endAMs = barTime(a, anchor)
     val inMs = barTime(b, entry)
     val auto = p.opts.type == BlendType.AUTO && p.opts.timing == BlendTiming.Auto
@@ -139,6 +138,7 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
     if (p.opts.type == BlendType.AUTO && p.firstWord != null && inMs > p.firstWord) return null
     val tight = auto && !sync && BlendArrangement.denseAt(a, anchor - 2) && BlendArrangement.denseAt(b, entry)
     if (tight && kind == BlendKind.FILTER) shape = shape.copy(inAtBar = shape.bars - 1)
+    val key = keyFor(p, kind, sync, outBar + shape.inAtBar, entry, shape.bars - shape.inAtBar)
     val cutOutMs = max(0.0, a.endMs - endAMs)
     val cutInMs = max(0.0, inMs - b.startMs)
     val cutMs = maxOf(0.0, p.opts.cutSec.takeIf(Double::isFinite) ?: 0.0) * 1000
