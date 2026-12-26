@@ -718,6 +718,7 @@ def test_block_with_host_after_invite_forbids_join(client, tok):
     url = f"/api/rooms/{room['id']}/invite"
     assert client.post(url, headers=h(tok["kostya"]), json={"username": "dasha"}).json()["sent"] is True
     client.post("/api/users/dasha/block", headers=h(tok["mira"]))                  # приглашение уже лежит — потом блок с хостом
+    assert client.get("/api/rooms", headers=h(tok["dasha"])).json()["invites"] == []
     wd = open_ws(client, tok, "dasha")
     assert join(wd, room["id"]) == {"type": "room.error", "room": room["id"], "code": "not_member"}   # тот же ответ, без причины
     quiet(wd)
@@ -726,6 +727,7 @@ def test_block_with_host_after_invite_forbids_join(client, tok):
 def test_join_after_unfriend_is_refused(client, tok):
     room = make_room(client, tok, ["kostya"])
     assert client.delete("/api/friends/kostya", headers=h(tok["mira"])).status_code == 204
+    assert client.get("/api/rooms", headers=h(tok["kostya"])).json()["invites"] == []
     wk = open_ws(client, tok, "kostya")
     assert join(wk, room["id"])["code"] == "not_member"
 
@@ -733,6 +735,7 @@ def test_join_after_unfriend_is_refused(client, tok):
 def test_join_after_closing_room_invites_is_refused(client, tok, con):
     room = make_room(client, tok, ["kostya", "lev"])
     put_setting(con, "kostya", "privacy.room_invites", "nobody")
+    assert client.get("/api/rooms", headers=h(tok["kostya"])).json()["invites"] == []
     wk = open_ws(client, tok, "kostya")
     assert join(wk, room["id"])["code"] == "not_member"
     put_setting(con, "lev", "privacy.room_invites", "friends")                    # открытые приглашения входу не мешают
@@ -1118,3 +1121,30 @@ def test_host_checks_lost_pause_then_retries_with_guest_listening(client, tok, m
     assert changed["room"]["anchor"]["position_ms"] == paused["room"]["anchor"]["position_ms"]
     assert not changed["room"]["playing"]
     assert commit(host, changed, type="play")["room"]["playing"]
+
+
+@pytest.mark.parametrize("op", [{"type": "queue.remove", "index": 1}, {"type": "queue.move", "from": 1, "to": 2}])
+@pytest.mark.parametrize("revision", [None, 0, "old"])
+def test_indexed_edit_requires_the_queue_that_was_shown(client, tok, con, op, revision):
+    rid = make_room(client, tok)["id"]
+    ws = open_ws(client, tok, "mira")
+    join(ws, rid)
+    for ref in ("sc:1", "sc:2", "sc:2"):
+        send_op(ws, rid, type="queue.add", ref=ref)
+        seen = ws.receive_json()["room"]
+    # Другой пульт поменял местами два вхождения с одной ссылкой.
+    current = ok(rooms.apply(con, rid, uid(con, "mira"), {"type": "queue.move", "from": 2, "to": 1},
+                             client_rev=seen["rev"]))
+    assert current["queue"][1]["entry_id"] == seen["queue"][2]["entry_id"]
+    request = {"type": "room.op", "room": rid, "op": op}
+    if revision is not None:
+        request["client_rev"] = seen["rev"] if revision == "old" else revision
+    ws.send_json(request)
+    assert ws.receive_json() == {"type": "room.error", "room": rid, "code": "stale"}
+    assert ws.receive_json() == {"type": "room.state", "room": current}
+    assert rooms.load(con, rid) == current
+    ws.send_json({**request, "client_rev": current["rev"]})
+    accepted = ws.receive_json()["room"]
+    assert accepted["queue"][1] == seen["queue"][1]
+    assert accepted["rev"] == current["rev"] + 1
+    quiet(ws)

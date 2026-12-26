@@ -77,7 +77,8 @@ def test_create_whole_queue_once_in_play_order(client, db, tmp_path, monkeypatch
     with closing(connect(tmp_path / "rooms.db")) as reopened:
         assert rooms.load(reopened, room["id"]) == room
     if n > 36:
-        moved, error = rooms.apply(db, room["id"], "mira", {"type": "queue.move", "from": 36, "to": 2})
+        moved, error = rooms.apply(db, room["id"], "mira", {"type": "queue.move", "from": 36, "to": 2},
+                                   client_rev=room["rev"])
         assert error is None
         assert moved["pos"] == 2
         assert rooms.load(db, room["id"])["queue"][2] == room["queue"][36]
@@ -167,9 +168,11 @@ def test_upgrade_old_queue_preserves_duplicate_identity(db, tmp_path):
     db.execute("ALTER TABLE room_queue DROP COLUMN entry_id")
     db.executemany("INSERT INTO room_queue VALUES (?,?,?,?)", [(rid, i, "sc:22", "mira") for i in range(2)])
     with closing(connect(tmp_path / "rooms.db")) as upgraded:
-        first, second = rooms.load(upgraded, rid)["queue"]
+        room = rooms.load(upgraded, rid)
+        first, second = room["queue"]
         assert first["entry_id"] != second["entry_id"]
-        moved, error = rooms.apply(upgraded, rid, "mira", {"type": "queue.move", "from": 1, "to": 0})
+        moved, error = rooms.apply(upgraded, rid, "mira", {"type": "queue.move", "from": 1, "to": 0},
+                                   client_rev=room["rev"])
         assert error is None
         assert moved["queue"] == [second, first]
         assert rooms.load(upgraded, rid) == moved
