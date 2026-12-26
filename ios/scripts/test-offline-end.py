@@ -97,7 +97,9 @@ struct Sleep {var isEndOfTrack=false;func isDue(now:Date)->Bool {false}}
 struct Track {let ref:String;var durationMs=1000}
 enum Phase {case idle,prerolling,promoting}
 enum Status {case readyToPlay, failed}
+struct AVURLAsset {let url:URL}
 @MainActor final class Item {
+ var asset:Any?
  var requests=[Double](), callbacks=[@Sendable (Bool)->Void]()
  func seek(to time:CMTime,toleranceBefore:CMTime,toleranceAfter:CMTime,completionHandler:@escaping @Sendable (Bool)->Void){
     precondition(toleranceBefore.seconds==0 && toleranceAfter.seconds==0)
@@ -218,6 +220,17 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
       let deadline=ContinuousClock.now.advanced(by:.seconds(5))
       while e.paused.isEmpty, ContinuousClock.now < deadline {try? await Task.sleep(for:.milliseconds(5))}
       precondition(!e.paused.isEmpty,"no pause within timeout")
+   }
+   do {let e=Engine();OfflineFlag.isOn=true
+     e.currentItem!.asset=AVURLAsset(url:URL(fileURLWithPath:"/stitched.m4a"))
+     e.offlineChanged()
+     test("offline preserves an open local stitch after cache eviction", e.offlineFadeTask==nil && e.isPlaying && e.player.pauses==0)
+   }
+   do {let e=Engine();OfflineFlag.isOn=true;e.pos=1
+     e.currentItem!.asset=AVURLAsset(url:URL(string:"https://example.invalid/stream")!)
+     e.offlineChanged()
+     test("a newly cached ref cannot waive offline stop for its open network item",e.offlineFadeTask != nil)
+     e.offlineFadeTask?.cancel()
    }
    do {let e=stream(),a=e.currentItem!;try? await Task.sleep(for:.milliseconds(200));e.player.currentItem=nil;e.emitEnded(a);e.emitEnded(a);test("stream A ended during fade; no B, A stays paused", e.pos==0 && !e.isPlaying && e.loaded.isEmpty)}
    do {let e=stream();e.finalTick();test("no blend planning or preloading during forced stop", e.considers==0 && e.preloads==0)}

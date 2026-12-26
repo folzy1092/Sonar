@@ -1956,28 +1956,32 @@ final class PlaybackEngine {
     /// (`BlendStitchCache`, BLEND §13) — тогда звук идёт через `AudioTap` и в переходе слышны фильтры и эхо.
     private static func source(for track: Track, fresh: Bool, safe: Bool = false, broken: Bool = false,
                                blend: Bool = false, trace: PlaybackTrace.Attempt? = nil) async throws -> MusicCore.Playable {
-        // офлайн: AVPlayer ходит в сеть мимо сторожа — поэтому только файл, остальное не играет (OFFLINE.md §5)
-        let offline = OfflineFlag.isOn
-        if offline || (!fresh && !safe), let local = DownloadStore.shared.localURL(track.ref) {
-            return .init(source: .file(url: local, quality: DownloadStore.shared.quality(track.ref) ?? "Скачан"), via: nil)
+        @MainActor func onDevice() throws -> MusicCore.Playable? {
+            // офлайн: AVPlayer ходит в сеть мимо сторожа — поэтому только файл, остальное не играет (OFFLINE.md §5)
+            let offline = OfflineFlag.isOn
+            if offline || (!fresh && !safe), let local = DownloadStore.shared.localURL(track.ref) {
+                return .init(source: .file(url: local, quality: DownloadStore.shared.quality(track.ref) ?? "Скачан"), via: nil)
+            }
+            if offline || (!fresh && !safe), let cached = WaveCache.shared.localURL(track.ref) {
+                return .init(source: .file(url: cached, quality: WaveCache.shared.quality(track.ref) ?? "Офлайн"), via: nil)
+            }
+            // кэш прослушанных (`storage.cache_tracks`, TrackCache): лежит на диске — играет с него, в офлайне тоже
+            if offline || (!fresh && !safe), let cached = TrackCache.shared.use(track.ref) {
+                return .init(source: .file(url: cached.url, quality: cached.quality), via: nil)
+            }
+            // короткая память последних треков (COMMUNITY Э8): «назад» — с телефона; в офлайне тоже играет, если лежит
+            if offline || (!fresh && !safe), let recent = RecentCache.shared.localURL(track.ref) {
+                return .init(source: .file(url: recent, quality: RecentCache.shared.quality(track.ref) ?? ""), via: nil)
+            }
+            let stitched = blend ? BlendStitchCache.shared.localURL(track.ref, touch: true) : nil
+            if let file = BlendStitchPlan.source(ref: track.ref, blendOn: blend, fresh: !offline && (fresh || safe),
+                                                 stitched: stitched) {
+                return .init(source: file, via: nil)
+            }
+            if offline { throw ServiceError(message: t("Нет в офлайне — скачай трек, пока есть сеть")) }
+            return nil
         }
-        if offline || (!fresh && !safe), let cached = WaveCache.shared.localURL(track.ref) {
-            return .init(source: .file(url: cached, quality: WaveCache.shared.quality(track.ref) ?? "Офлайн"), via: nil)
-        }
-        // кэш прослушанных (`storage.cache_tracks`, TrackCache): лежит на диске — играет с него, в офлайне тоже
-        if offline || (!fresh && !safe), let cached = TrackCache.shared.use(track.ref) {
-            return .init(source: .file(url: cached.url, quality: cached.quality), via: nil)
-        }
-        // короткая память последних треков (COMMUNITY Э8): «назад» — с телефона; в офлайне тоже играет, если лежит
-        if offline || (!fresh && !safe), let recent = RecentCache.shared.localURL(track.ref) {
-            return .init(source: .file(url: recent, quality: RecentCache.shared.quality(track.ref) ?? ""), via: nil)
-        }
-        let stitched = blend ? BlendStitchCache.shared.localURL(track.ref, touch: true) : nil
-        if let file = BlendStitchPlan.source(ref: track.ref, blendOn: blend, fresh: !offline && (fresh || safe),
-                                             stitched: stitched) {
-            return .init(source: file, via: nil)
-        }
-        if offline { throw ServiceError(message: t("Нет в офлайне — скачай трек, пока есть сеть")) }
+        if let local = try onDevice() { return local }
         let observer: (@Sendable (HTTP.PlaybackObservation) -> Void)?
         if let trace {
             observer = { event in
@@ -1988,10 +1992,21 @@ final class PlaybackEngine {
                 Journal.shared.trace(trace, event.stage, fields)
             }
         } else { observer = nil }
-        return try await HTTP.$playbackObserver.withValue(observer) {
-            try await MusicCore.shared.playable(track, fresh: fresh, safe: safe, broken: broken,
-                                                pin: LibraryStore.shared.source(for: track.ref))
+        let response: Result<MusicCore.Playable, Error>
+        do {
+            let resolved = try await HTTP.$playbackObserver.withValue(observer) {
+                try await MusicCore.shared.playable(track, fresh: fresh, safe: safe, broken: broken,
+                                                    pin: LibraryStore.shared.source(for: track.ref))
+            }
+            response = .success(resolved)
+        } catch {
+            response = .failure(error)
         }
+        try Task.checkCancellation()
+        // Пока разрешалась ссылка, мог включиться офлайн и завершиться скачивание. Даже
+        // при отмене сетевой операции берём актуальный местный файл или ошибку офлайна.
+        if OfflineFlag.isOn, let local = try onDevice() { return local }
+        return try response.get()
     }
 
     /// Офлайн включили (`OfflineMode`, OFFLINE.md §9): из «Далее» уходит недоступное; играет недоступный —
@@ -2019,7 +2034,12 @@ final class PlaybackEngine {
         order = pruned.order
         pos = pruned.pos
         saveSnapshot(force: true)
-        guard let current, !Self.isLocal(current.ref), let item = currentItem else { return }
+        guard let current, let item = currentItem else { return }
+        // Склейка или недавно воспроизведённый файл может уже отсутствовать в индексе,
+        // но открытая локальная дека остаётся доступной. Сетевой URL проверяем по самому item.
+        if let url = (item.asset as? AVURLAsset)?.url {
+            if url.isFileURL { return }
+        } else if Self.isLocal(current.ref) { return }
         // Сохраняем намерение независимо от таймера: ended может прийти уже после fade или удаления A из AVQueuePlayer.
         offlineStop = .init(generation: loadToken, item: ObjectIdentifier(item))
         blend.abort()
@@ -2045,7 +2065,8 @@ final class PlaybackEngine {
 
     /// Трек есть на телефоне — сыграет без сети.
     private static func isLocal(_ ref: String) -> Bool {
-        DownloadStore.shared.localURL(ref) != nil || WaveCache.shared.localURL(ref) != nil || TrackCache.shared.localURL(ref) != nil
+        DownloadStore.shared.localURL(ref) != nil || WaveCache.shared.localURL(ref) != nil ||
+            TrackCache.shared.localURL(ref) != nil || RecentCache.shared.localURL(ref) != nil
     }
 
     private static func streamsHLS(_ source: StreamSource) -> Bool {
@@ -2143,7 +2164,7 @@ final class PlaybackEngine {
             .init("prepared", prepared?.ref == track.ref), .init("offlineMode", OfflineFlag.isOn)])
         Task {
             do {
-                let incoming = prepared.flatMap { $0.ref == track.ref ? $0 : nil }
+                let incoming = prepared.flatMap { $0.ref == track.ref && (!OfflineFlag.isOn || $0.local) ? $0 : nil }
                 let playable: MusicCore.Playable
                 if let incoming { playable = incoming.playable }
                 else { playable = try await Self.source(for: track, fresh: fresh, safe: safe, broken: broken, blend: self.blendOn, trace: trace) }
