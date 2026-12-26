@@ -9,6 +9,14 @@ export const RATE = 24000
 const BEFORE = 12
 const AFTER = 15
 
+/** Стенд может подставить кривые предыдущей версии, сохраняя единый тракт. */
+interface PreviewFormat {
+  before: number
+  after: number
+  curves: typeof curvesFor
+}
+const standard: PreviewFormat = { before: BEFORE, after: AFTER, curves: curvesFor }
+
 
 export interface PreviewChoice {
   plan: TransitionPlan
@@ -19,10 +27,10 @@ export interface PreviewChoice {
 }
 
 /** Нулевая точка обеих версий — начало автоматизации. Вход B может быть существенно позже. */
-export function previewClock({ plan, bpmA, bpmB }: PreviewChoice, end: number, keys: number[]) {
+export function previewClock({ plan, bpmA, bpmB }: PreviewChoice, end: number, keys: number[], before = BEFORE) {
   const points = new Set([0, plan.inAtBar, end, ...keys])
   for (let bar = 1 / 64; bar < end; bar += 1 / 64) points.add(bar)
-  let time = BEFORE
+  let time = before
   let prev = 0
   return [...points].sort((a, b) => a - b).map(bar => {
     const bpm = tempoAt(plan, bar) ?? plan.tempoA
@@ -33,8 +41,8 @@ export function previewClock({ plan, bpmA, bpmB }: PreviewChoice, end: number, k
   })
 }
 
-export function renderPreview(choice: PreviewChoice, a: AudioBuffer, b: AudioBuffer): Promise<AudioBuffer> {
-  return render(choice, a, b, false)
+export function renderPreview(choice: PreviewChoice, a: AudioBuffer, b: AudioBuffer, format = standard): Promise<AudioBuffer> {
+  return render(choice, a, b, false, format)
 }
 
 /** Обе версии из одного прохода. У двух независимых контекстов даже сухие
@@ -49,16 +57,18 @@ export async function renderBassPair(choice: PreviewChoice, a: AudioBuffer, b: A
   return [version(0), version(2)]
 }
 
-async function render(choice: PreviewChoice, a: AudioBuffer, b: AudioBuffer, compare: boolean) {
+async function render(choice: PreviewChoice, a: AudioBuffer, b: AudioBuffer, compare: boolean, format = standard) {
+  const { before, after } = format
+  if (!(before > 0 && after > 0 && before + after <= 90)) throw new Error('Недопустимые границы пробы')
   const { plan } = choice
-  const curves = curvesFor(plan, RATE / 2)
-  const points = previewClock(choice, curves.endBar, keyBars(curves, 0, curves.endBar))
-  const length = points.at(-1)!.time + AFTER
-  const offset = plan.outMs / 1000 - BEFORE * points[0].a
+  const curves = format.curves(plan, RATE / 2)
+  const points = previewClock(choice, curves.endBar, keyBars(curves, 0, curves.endBar), before)
+  const length = points.at(-1)!.time + after
+  const offset = plan.outMs / 1000 - before * points[0].a
   const cue = points.find(p => p.bar === plan.inAtBar)!
   if (!(offset >= 0 && length <= 150 && plan.endAMs / 1000 <= a.duration && plan.inMs >= 0))
     throw new Error('Недостаточно записи A')
-  let needB = plan.inMs / 1000 + AFTER * points.at(-1)!.b
+  let needB = plan.inMs / 1000 + after * points.at(-1)!.b
   for (let i = 1; i < points.length; i++) {
     const x = points[i - 1], y = points[i]
     if (x.bar >= plan.inAtBar) needB += (y.time - x.time) * (x.b + y.b) / 2
@@ -97,13 +107,13 @@ async function render(choice: PreviewChoice, a: AudioBuffer, b: AudioBuffer, com
     for (const field of DECK_PARAMS) {
       if (!curves[side][field]?.length && field !== 'gain') continue
       const param = paramOf(chain, field)
-      param.setValueAtTime(deckValue(curves, side, field, 0, trim), BEFORE)
+      param.setValueAtTime(deckValue(curves, side, field, 0, trim), before)
       for (const p of points) if (p.bar > 0)
         param.linearRampToValueAtTime(deckValue(curves, side, field, p.bar, trim), p.time)
     }
     if (side === 'a') {
       source.start(0, offset)
-      source.stop(length - AFTER)
+      source.stop(length - after)
     } else source.start(cue.time, plan.inMs / 1000)
   }
   const rendered = await ctx.startRendering()
