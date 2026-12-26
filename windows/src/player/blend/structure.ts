@@ -4,6 +4,7 @@
 // явный пик — граница там. Метки считаются от медианы энергии без крайних фраз, иначе тихое интро и
 // аутро тянут её вниз и «дроп» не отличить от тела трека.
 
+import { kickMasks } from './groove'
 import { type Frames, frameAt } from './features'
 import { type Grid, beatTime } from './tempo'
 
@@ -17,6 +18,7 @@ export interface Bars {
   low: number[]
   mid: number[]
   onsets: number[]
+  kicks?: number[]
 }
 
 export const BEATS_PER_BAR = 4
@@ -70,7 +72,7 @@ export function barFeatures(f: Frames, starts: number[], barMs: number): { bars:
     chroma.push(c)
   }
   return {
-    bars: { energy: normalized(raw.energy), low: normalized(raw.low), mid: normalized(raw.mid), onsets: normalized(raw.onsets) },
+    bars: { energy: normalized(raw.energy), low: normalized(raw.low), mid: normalized(raw.mid), onsets: normalized(raw.onsets), kicks: kickMasks(f,starts,barMs) },
     chroma,
   }
 }

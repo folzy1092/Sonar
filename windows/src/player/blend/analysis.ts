@@ -9,7 +9,7 @@ import { keyOf } from './key'
 import { loudnessOf } from './loudness'
 
 /** Поменяли алгоритм — поднять: старые результаты пересчитаются при следующем проигрывании. */
-export const ANALYSIS_VERSION = 1
+export const ANALYSIS_VERSION = 2
 
 export interface BlendAnalysis {
   version: number

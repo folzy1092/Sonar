@@ -1,3 +1,4 @@
+import { guidedSwap } from './groove'
 // Зеркала BlendPlanner+Score.swift и BlendPlannerScore.kt. Все времена в миллисекундах записи.
 // v1 знает только целые такты. Внутри такта точку удара не угадываем.
 import type { BlendAnalysis } from './analysis'
@@ -59,10 +60,12 @@ export function denseAt(a: BlendAnalysis, index: number) {
 /** Не сдвигаем штатный обмен ради одиночного всплеска. Нужны два устойчивых такта B.
  *  При непрерывном басе B ищем спад A рядом с серединой. */
 export function bassTransfer(a: BlendAnalysis, b: BlendAnalysis, out: number, entry: number, n: number, ratio: number) {
+  if (!a.gridStable || !b.gridStable) return
+  if (a.bars.kicks && b.bars.kicks) return guidedSwap(a.bars, b.bars, out, entry, n, ratio)
   const middle = n / 2
   const first = b.bars.low.findIndex((low, j) => j >= entry && low >= 0.4 && b.bars.onsets[j] >= 0.35 &&
     b.bars.low[j + 1] >= 0.4 && b.bars.onsets[j + 1] >= 0.35)
-  if (first < 0 || !a.gridStable || !b.gridStable) return
+  if (first < 0) return
   const attack = (first - entry) / ratio
   if (attack > middle && a.bars.low[out + Math.floor(middle)] >= 0.4) return Math.min(n - 0.25, attack)
   for (let i = Math.max(1, Math.ceil(middle - 1), Math.ceil(attack)); i <= Math.min(n - 1, middle + 1); i++) {
