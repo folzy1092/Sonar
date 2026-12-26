@@ -104,7 +104,7 @@ extension BlendPlanner {
     static func evaluate(_ p: BlendPair, kind: BlendKind, anchor: Int, entry: Int) -> TransitionPlan? {
         let a = p.a
         let b = p.b
-        let shape = shapeOf(kind, base: p.base)
+        var shape = shapeOf(kind, base: p.base)
         let outBar = anchor - shape.lead
         let outMs = barTime(a, outBar)
         if outBar < 0 || outMs < a.startMs { return nil }
@@ -121,6 +121,10 @@ extension BlendPlanner {
         let key = keyFor(p, kind, sync: sync)
         let endAMs = barTime(a, anchor)
         let inMs = barTime(b, entry)
+        let automatic = p.opts.type == .auto && p.opts.timing == .auto
+        if p.opts.type == .auto, let first = p.firstWord, inMs > first { return nil }
+        let tight = automatic && !sync && denseAt(a, anchor - 2) && denseAt(b, entry)
+        if tight && kind == .filter { shape.inAtBar = shape.bars - 1 }
         let cutOutMs = max(0, a.endMs - endAMs)
         let cutInMs = max(0, inMs - b.startMs)
         let cutMs = max(0, p.opts.cutSec.isFinite ? p.opts.cutSec : 0) * 1000
@@ -147,7 +151,7 @@ extension BlendPlanner {
             spectrumGap: lowGap > spectrumGap
         )
         let rating = BlendMath.clamp(p.opts.ratings[kind] ?? 0, -1, 1)
-        let parts: [ScorePart: Double] = [
+        var parts: [ScorePart: Double] = [
             .tempo: p.tempoScore,
             .key: key.term,
             .energy: 1 - abs(energyA - energyB),
@@ -158,8 +162,9 @@ extension BlendPlanner {
             .fit: kindFit(kind, facts),
             .rating: 1 + min(0, rating),
         ]
-        let total = ScorePart.allCases.reduce(0.0) { $0 + $1.weight * (parts[$1] ?? 0) }
-        return TransitionPlan(
+        if tight && kind == .filter { parts[.fit] = 1 }
+        if tight && kind == .smooth { parts[.fit] = 0 }
+        var result = TransitionPlan(
             kind: kind,
             sync: sync,
             bars: shape.bars,
@@ -174,8 +179,98 @@ extension BlendPlanner {
             gainDb: p.gainDb,
             cutOutMs: BlendMath.jsRound(cutOutMs),
             cutInMs: BlendMath.jsRound(cutInMs),
-            score: BlendMath.round(total / weightSum, 4),
-            parts: parts
+            score: 0, parts: parts
         )
+        if automatic && sync && kind == .bass {
+            result.bassSwapBar = bassTransfer(a, b, out: outBar, entry: entry, bars: shape.bars, ratio: p.beatRatio)
+        }
+        if automatic && !p.voicesA.isEmpty && !p.voicesB.isEmpty {
+            let conflict = vocalOverlap(result, p)
+            result.parts[.vocal] = 1 / (1 + 2 * conflict)
+        }
+        let total = ScorePart.allCases.reduce(0.0) { $0 + $1.weight * (result.parts[$1] ?? 0) }
+        result.score = BlendMath.round(total / weightSum, 4)
+        return result
+    }
+}
+
+// Зеркало windows/src/player/blend/arrangement.ts. Для карты v1 доступны только целые такты.
+extension BlendPlanner {
+    static func reliableSpans(_ cues: BlendVocalTiming?, duration: Double) -> [BlendVocalTiming.Span] {
+        guard let cues, (0.75...1).contains(cues.confidence) else { return [] }
+        return cues.spans.filter { $0.startMs >= 0 && $0.startMs < $0.endMs && $0.endMs <= duration }
+            .sorted { $0.startMs < $1.startMs }
+    }
+
+    /// Секунды наложения с весом реальных кривых громкости, включая поправку уровня между треками.
+    static func vocalOverlap(_ plan: TransitionPlan, _ pair: BlendPair) -> Double {
+        let join = Double(plan.inAtBar)
+        let until = plan.kind == .echo ? join + echoDryFadeBars : Double(plan.bars)
+        guard join < until, plan.tempoA > 0, plan.tempoB > 0 else { return 0 }
+        let barA = barMs(pair.a)
+        let ratio = plan.sync ? plan.beatRatio : plan.tempoB / plan.tempoA
+        let spanB = ratio * barMs(pair.b)
+        func timeB(_ bar: Double) -> Double { plan.inMs + (bar - join) * spanB }
+        let curves = BlendMix.curvesFor(plan, nyquist: 24_000)
+        let gain = pow(10, plan.gainDb / 20)
+        var seconds = 0.0
+        for left in pair.voicesA {
+            let start = max(join, (left.startMs - plan.outMs) / barA)
+            if start >= until { break }
+            let end = min(until, (left.endMs - plan.outMs) / barA)
+            guard start < end else { continue }
+            for right in pair.voicesB {
+                if right.startMs >= timeB(end) { break }
+                if right.endMs <= timeB(start) { continue }
+                var from = max(start, join + (right.startMs - plan.inMs) / spanB)
+                let hi = min(end, join + (right.endMs - plan.inMs) / spanB)
+                let weight = (left.role == .main ? 1.0 : 0.25) * (right.role == .main ? 1.0 : 0.25)
+                while from < hi {
+                    let width = min(0.125, hi - from)
+                    let at = from + width / 2
+                    let levelA = BlendTimeline.deckValue(curves, side: .a, .gain, bar: at, gainMul: gain)
+                    let levelB = BlendTimeline.deckValue(curves, side: .b, .gain, bar: at, gainMul: gain)
+                    let tempo = pair.opts.heldTempo ? plan.tempoA : (BlendMix.tempoAt(plan, bar: at) ?? plan.tempoA)
+                    seconds += width * 240 / tempo * (levelA * levelB) * weight
+                    from += 0.125
+                }
+            }
+        }
+        return seconds
+    }
+
+    private static func denseAt(_ track: BlendAnalysis, _ index: Int) -> Bool {
+        let bars = track.bars
+        func strong(_ i: Int) -> Bool {
+            bars.low.indices.contains(i) && bars.onsets.indices.contains(i) && bars.energy.indices.contains(i) &&
+            bars.low[i] >= 0.6 && bars.onsets[i] >= 0.6 && bars.energy[i] >= 0.6
+        }
+        return track.gridStable && strong(index) && strong(index + 1)
+    }
+
+    /// Два устойчивых такта B, затем ближайший спад баса A. Один всплеск ничего не меняет.
+    private static func bassTransfer(_ a: BlendAnalysis, _ b: BlendAnalysis, out: Int, entry: Int,
+                                     bars: Int, ratio: Double) -> Double? {
+        guard a.gridStable, b.gridStable else { return nil }
+        let middle = Double(bars) / 2
+        func bass(_ i: Int) -> Bool {
+            b.bars.low.indices.contains(i) && b.bars.onsets.indices.contains(i) &&
+            b.bars.low[i] >= 0.4 && b.bars.onsets[i] >= 0.35
+        }
+        guard let first = b.bars.low.indices.first(where: { $0 >= entry && bass($0) && bass($0 + 1) }) else { return nil }
+        let attack = Double(first - entry) / ratio
+        let middleIndex = out + Int(middle)
+        if attack > middle, a.bars.low.indices.contains(middleIndex), a.bars.low[middleIndex] >= 0.4 {
+            return min(Double(bars) - 0.25, attack)
+        }
+        let lo = max(1, Int(ceil(middle - 1)), Int(ceil(attack)))
+        let hi = min(bars - 1, Int(middle + 1))
+        guard lo <= hi else { return nil }
+        for i in lo...hi {
+            let j = entry + Int(Double(i) * ratio)
+            if a.bars.low.indices.contains(out + i), b.bars.low.indices.contains(j),
+               a.bars.low[out + i - 1] - a.bars.low[out + i] > 0.3, b.bars.low[j] >= 0.4 { return Double(i) }
+        }
+        return nil
     }
 }

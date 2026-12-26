@@ -102,6 +102,23 @@ final class LyricsStoreTests: XCTestCase {
         XCTAssertNil(after.lyrics)
     }
 
+    func testBlendReadsBothLoadedTracksWithoutInvalidatingA() async throws {
+        let provider = FakeLyricsProvider()
+        let store = makeStore(provider, dir: tempDirectory())
+        let a = makeTrack("sc:1", "A"), b = makeTrack("sc:2", "B")
+        provider.byTitle[a.title] = sample(Array(repeating: "Тестовая строка", count: 9))
+        provider.byTitle[b.title] = sample(Array(repeating: "Вторая строка", count: 9))
+        await store.load(for: b)
+        await store.load(for: a)
+        let calls = provider.calls("find")
+        let left = try XCTUnwrap(store.blendVocals(a.ref, durationMs: 10_000))
+        let right = try XCTUnwrap(store.blendVocals(b.ref, durationMs: 10_000))
+        XCTAssertNotEqual(left.revision, right.revision)
+        XCTAssertEqual(store.blendVocals(a.ref, durationMs: 10_000), left)
+        XCTAssertNil(store.blendVocals("sc:3", durationMs: 10_000))
+        XCTAssertEqual(provider.calls("find"), calls)
+    }
+
     func testLoadUsesMemoryThenCache() async {
         let dir = tempDirectory()
         let provider = FakeLyricsProvider()

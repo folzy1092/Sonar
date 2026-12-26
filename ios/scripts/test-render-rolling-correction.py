@@ -47,6 +47,10 @@ enum BlendTrace { static func newId() -> String { "synthetic-trace" } }
 ''' + stats + '\n' + vocal)
     # Linux Foundation does not re-export these CoreFoundation symbols, unlike Apple's SDK.
     (tmp / 'BlendSettings.swift').write_text('import CoreFoundation\n' + (blend / 'BlendSettings.swift').read_text())
+    tests = root / 'ios/SonarTests'
+    fixture = declaration((tests / 'BlendFixtures.swift').read_text(), 'enum BlendFixtures {')
+    arrangement = declaration((tests / 'BlendPlannerTests.swift').read_text(), 'enum BlendArrangementChecks {')
+    (tmp / 'Arrangement.swift').write_text('import Foundation\n' + fixture + '\n' + arrangement)
     rate = declaration(deck, 'static func settledRollingRate(')
     (tmp / 'Runner.swift').write_text('''import Foundation
 struct RatePolicy { ''' + rate + ''' }
@@ -77,7 +81,8 @@ struct RatePolicy { ''' + rate + ''' }
     check(RatePolicy.settledRollingRate(actual: 0.935,target: 0.935), "settled fractional rate accepted")
     check(!RatePolicy.settledRollingRate(actual: 0.9675,target: 1), "in-flight return not reset")
     check(!RatePolicy.settledRollingRate(actual: .nan,target: 1), "unknown rate rejected")
-    print("\\(count)/11 actual Swift policy checks passed; native renderer tests not run here")
+    for (title, ok) in BlendArrangementChecks.run() { check(ok, title) }
+    print("\\(count) actual Swift policy and arrangement checks passed; native renderer tests not run here")
   }
 }
 ''')
@@ -86,6 +91,6 @@ struct RatePolicy { ''' + rate + ''' }
              'BlendTailAnalysis BlendFFT BlendFeatures').split()
     subprocess.run(['swiftc','-swift-version','6','-module-cache-path',str(tmp/'modules'),
                     *map(str, (blend/(n+'.swift') for n in names)),
-                    str(tmp/'Support.swift'), str(tmp/'BlendSettings.swift'), str(tmp/'Runner.swift'),
+                    str(tmp/'Support.swift'), str(tmp/'BlendSettings.swift'), str(tmp/'Arrangement.swift'), str(tmp/'Runner.swift'),
                     '-o',str(tmp/'check')], check=True)
     subprocess.run([str(tmp/'check')], check=True)

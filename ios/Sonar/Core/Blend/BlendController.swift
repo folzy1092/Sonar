@@ -603,7 +603,9 @@ final class BlendController {
             type: settings.type, lengthSec: settings.lengthSec, cutSec: settings.cutSec,
             tempoTolPct: settings.tempoTolPct, keyShift: settings.keyShift,
             rateA: c.rateA, rateB: soundB.rate, linkedA: c.linkedA, linkedB: soundB.linked, ratings: settings.ratings,
-            timing: settings.timing, vocalsA: vocalsA
+            timing: settings.timing, vocalsA: vocalsA,
+            vocalsB: settings.timing == .auto ? host.vocals(b, durationMs: anB.durationMs)?.timing : nil,
+            heldTempo: true
         )
         options = BlendPlanner.plan(anA, anB, opts: opts)
         let pairKey = "\(c.a)>\(b)"

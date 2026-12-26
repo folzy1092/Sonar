@@ -70,6 +70,9 @@ struct PlanOpts: Hashable, Sendable {
     var ratings: [BlendKind: Double] = [:]
     var timing: BlendTiming? = nil
     var vocalsA: BlendVocalTiming? = nil
+    var vocalsB: BlendVocalTiming? = nil
+    /// Реальный плеер телефона держит темп A. Общие векторы по умолчанию сравнивают ход темпа ПК.
+    var heldTempo = false
 }
 
 struct TransitionPlan: Codable, Hashable, Sendable {
@@ -102,6 +105,7 @@ struct TransitionPlan: Codable, Hashable, Sendable {
     var score: Double
     var parts: [ScorePart: Double]
     var timingReason: BlendTimingReason? = nil
+    var bassSwapBar: Double? = nil
 }
 
 enum BlendPlanner {
@@ -310,6 +314,9 @@ struct BlendPair {
     let a: BlendAnalysis
     let b: BlendAnalysis
     let opts: PlanOpts
+    let voicesA: [BlendVocalTiming.Span]
+    let voicesB: [BlendVocalTiming.Span]
+    let firstWord: Double?
     let tempoA: Double
     let tempoB: Double
     let beatRatio: Double
@@ -328,6 +335,9 @@ struct BlendPair {
         self.a = a
         self.b = b
         self.opts = opts
+        voicesA = BlendPlanner.reliableSpans(opts.vocalsA, duration: a.durationMs)
+        voicesB = BlendPlanner.reliableSpans(opts.vocalsB, duration: b.durationMs)
+        firstWord = voicesB.first { $0.role == .main }?.startMs
         tempoA = a.bpm * opts.rateA
         tempoB = b.bpm * opts.rateB
         beatRatio = BlendPlanner.beatRatioOf(tempoB / tempoA)
