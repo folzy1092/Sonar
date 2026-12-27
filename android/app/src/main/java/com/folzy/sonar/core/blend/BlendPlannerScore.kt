@@ -134,7 +134,7 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
     val midA = mean(a.bars.mid, outBar, anchor)
     val midB = mean(b.bars.mid, entry, entry + overlapB)
     val endAMs = barTime(a, anchor)
-    val inMs = if (p.vocalPickup) max(0.0, min(b.startMs, (p.firstWord ?: 0.0) - 250.0 * p.opts.rateB)) else barTime(b, entry)
+    val inMs = if (p.vocalPickup) max(0.0, min(b.startMs, (p.firstWord ?: b.startMs) - 250.0 * p.opts.rateB)) else barTime(b, entry)
     val auto = p.opts.type == BlendType.AUTO && p.opts.timing == BlendTiming.Auto
     // При позднем возврате к CutLimit первое слово всё ещё нельзя срезать.
     if (p.opts.type == BlendType.AUTO && p.firstWord != null && inMs > p.firstWord) return null

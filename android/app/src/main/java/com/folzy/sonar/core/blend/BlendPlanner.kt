@@ -380,7 +380,12 @@ class BlendPair(val a: BlendAnalysis, val b: BlendAnalysis, val opts: PlanOpts) 
     val lastWordEnd = wordsA.filter { it.role == BlendVocalTiming.Role.MAIN }.maxOfOrNull { it.endMs } ?: 0.0
     val firstWord = wordsB.firstOrNull { it.role == BlendVocalTiming.Role.MAIN }?.startMs
     // Затакт раньше первой сильной доли. Оставляем до слова минимум 250 мс, если они есть, без привязки к ритму.
-    val vocalPickup = opts.type == BlendType.AUTO && firstWord != null && firstWord - BlendPlanner.barTime(b, 0) < 250.0 * opts.rateB
+    // Сохраняем вступление до сетки, не создавая фиктивные тайминги голоса.
+    private val pickup = opts.timing == BlendTiming.Auto && b.version >= 2 &&
+        BlendPlanner.barTime(b, 0) - b.startMs >= 250.0 * opts.rateB &&
+        (0..1).all { (b.bars.mid.getOrNull(it) ?: 0.0) >= 0.62 && (b.bars.energy.getOrNull(it) ?: 0.0) >= 0.25 }
+    val vocalPickup = opts.type == BlendType.AUTO &&
+        (firstWord?.let { it - BlendPlanner.barTime(b, 0) < 250.0 * opts.rateB } ?: pickup)
     val tempoA: Double = a.bpm * opts.rateA
     val tempoB: Double = b.bpm * opts.rateB
     val beatRatio: Double = BlendPlanner.beatRatioOf(tempoB / tempoA)

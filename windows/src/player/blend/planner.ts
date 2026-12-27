@@ -196,6 +196,10 @@ function pairOf(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Pair {
   const syncRateB = (tempoA * beatRatio) / b.bpm
   const keyOpts = (rateB: number, allowShift: boolean) => ({ driftA, driftB: drift(opts.linkedB, rateB), allowShift })
   const firstWord = voicesB.find(s => s.role === 'main')?.startMs
+  // Сохраняем затакт без подстановки вымышленных таймингов слов.
+  const pickup = opts.timing?.mode === 'auto' && b.version >= 2 &&
+    barTime(b, 0) - b.startMs >= 250 * opts.rateB &&
+    [0, 1].every(i => b.bars.mid[i] >= .62 && b.bars.energy[i] >= .25)
   const silent = a.loudness <= SILENT_LUFS || b.loudness <= SILENT_LUFS
   return {
     a,
@@ -206,7 +210,7 @@ function pairOf(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Pair {
     lastWordEnd: voicesA.reduce((end,s) => s.role === 'main' ? Math.max(end, s.endMs) : end, 0),
     firstWord,
     // Затакт раньше первой сильной доли. Оставляем до слова минимум 250 мс, если они есть, без привязки к ритму.
-    vocalPickup: opts.type === 'auto' && firstWord !== undefined && firstWord - barTime(b, 0) < 250 * opts.rateB,
+    vocalPickup: opts.type === 'auto' && (firstWord === undefined ? pickup : firstWord - barTime(b, 0) < 250 * opts.rateB),
     tempoA,
     tempoB,
     beatRatio,
@@ -357,7 +361,7 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
   const midA = mean(a.bars.mid, outBar, c.anchor)
   const midB = mean(b.bars.mid, c.entry, c.entry + overlapB)
   const endAMs = barTime(a, c.anchor)
-  const inMs = p.vocalPickup ? Math.max(0, Math.min(b.startMs, (p.firstWord ?? 0) - 250 * opts.rateB)) : barTime(b, c.entry)
+  const inMs = p.vocalPickup ? Math.max(0, Math.min(b.startMs, (p.firstWord ?? b.startMs) - 250 * opts.rateB)) : barTime(b, c.entry)
   const auto = opts.type === 'auto' && opts.timing?.mode === 'auto'
   if (opts.type === 'auto' && p.firstWord !== undefined && inMs > p.firstWord) return null
   const tight = p.vocalPickup || (auto && !sync && denseAt(a, c.anchor - 2) && denseAt(b, c.entry))

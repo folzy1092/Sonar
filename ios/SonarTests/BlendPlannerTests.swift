@@ -240,6 +240,17 @@ enum BlendArrangementChecks {
         var pickup = right
         pickup.firstBeatMs = 370
         pickup.downbeat = 1
+        var unmarked = dense("b", 100)
+        unmarked.version = 2
+        unmarked.bars.mid = unmarked.bars.mid.map { _ in 0.93 }
+        unmarked.firstBeatMs = 370
+        unmarked.downbeat = 1
+        let intro = BlendPlanner.plan(a, unmarked, opts: automatic)
+        check("TRIAL03 сохраняет затакт и без разметки", !intro.isEmpty && intro.allSatisfy {
+            $0.inMs == 0 && $0.vocalPickup == true && !$0.sync
+        })
+        unmarked.bars.mid[0] = 0.05
+        check("тихая середина не подтверждает затакт", !BlendPair(a, unmarked, opts: automatic).vocalPickup)
         var early = voice
         for cut in [0.0, 8.0] {
             early.cutSec = cut

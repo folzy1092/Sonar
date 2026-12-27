@@ -390,7 +390,12 @@ struct BlendPair {
         let first = wordsB.first { $0.role == .main }?.startMs
         firstWord = first
         // До первого слова нужно 250 мс на часах. При ускорении B запас в файле больше.
-        vocalPickup = opts.type == .auto && (first.map { $0 - BlendPlanner.barTime(b, 0) < 250 * opts.rateB } ?? false)
+        // Сохраняем слышимое вступление без подстановки вымышленных слов.
+        let pickup = opts.timing == .auto && b.version >= 2 &&
+            BlendPlanner.barTime(b, 0) - b.startMs >= 250 * opts.rateB &&
+            b.bars.mid.count >= 2 && b.bars.energy.count >= 2 &&
+            (0..<2).allSatisfy { b.bars.mid[$0] >= 0.62 && b.bars.energy[$0] >= 0.25 }
+        vocalPickup = opts.type == .auto && (first.map { $0 - BlendPlanner.barTime(b, 0) < 250 * opts.rateB } ?? pickup)
         tempoA = a.bpm * opts.rateA
         tempoB = b.bpm * opts.rateB
         beatRatio = BlendPlanner.beatRatioOf(tempoB / tempoA)

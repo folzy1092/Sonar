@@ -137,7 +137,7 @@ extension BlendPlanner {
         let midA = mean(a.bars.mid, outBar, anchor)
         let midB = mean(b.bars.mid, entry, entry + overlapB)
         let endAMs = barTime(a, anchor)
-        let inMs = p.vocalPickup ? max(0, min(b.startMs, (p.firstWord ?? 0) - 250 * p.opts.rateB)) : barTime(b, entry)
+        let inMs = p.vocalPickup ? max(0, min(b.startMs, (p.firstWord ?? b.startMs) - 250 * p.opts.rateB)) : barTime(b, entry)
         let automatic = p.opts.type == .auto && p.opts.timing == .auto
         if p.opts.type == .auto, let first = p.firstWord, inMs > first { return nil }
         let tight = p.vocalPickup || (automatic && !sync && denseAt(a, anchor - 2) && denseAt(b, entry))

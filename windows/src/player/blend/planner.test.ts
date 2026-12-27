@@ -432,6 +432,69 @@ describe('Автоматическое сведение по общей шкал
       .toEqual(plan(a, b, { ...settings, vocalsB: undefined }))
   })
 
+  it('TRIAL03 · плотный куплет и затакт, с разметкой и без неё', () => {
+    const a = dense('a', 100), b = dense('b', 100)
+    for (const t of [a, b]) {
+      t.version = 2
+      t.bars.mid.fill(.93)
+    }
+    b.firstBeatMs = 370
+    b.downbeat = 1
+    const left = [{ startMs:a.endMs-24_000, endMs:a.endMs-2200, role:'main' as const }]
+    const right = [{ startMs:100, endMs:12_000, role:'main' as const }]
+    const timing = { vocalsA:{confidence:.96,spans:left}, vocalsB:{confidence:.98,spans:right} }
+    for (const timed of [true, false]) {
+      const p = plan(a,b,{...opts, cutSec:8, ...(timed ? timing : {})})[0]
+      expect(p).toBeDefined()
+      const mix = curvesFor(p,24_000)
+      const weighted = vocalOverlap(p,voiceContext(left,right),2400,2400)
+      let measured = 0
+      for (let ms = 0; ms < p.bars * 2400; ms++) {
+        const at = ms / 2400
+        const aMs = p.outMs + ms, bMs = p.inMs + (at - p.inAtBar) * 2400
+        if (aMs >= left[0].startMs && aMs < left[0].endMs && bMs >= right[0].startMs && bMs < right[0].endMs) {
+          const frame = paramsAt(mix,at)
+          measured += frame.a.gain * frame.b.gain / 1000
+        }
+      }
+      console.info('TRIAL03', { timed, measured, weighted, cutA:p.cutOutMs, cueB:p.inMs })
+      expect(Math.abs(weighted - measured)).toBeLessThan(.04)
+      expect(p.inMs).toBe(0)
+      expect(paramsAt(mix,p.inAtBar+(right[0].startMs-p.inMs)/2400).b.gain).toBeGreaterThan(.9)
+      expect(paramsAt(mix,(left[0].endMs-p.outMs)/2400).a.gain).toBeGreaterThan(.05)
+    }
+  })
+
+  it('TRIAL04 · момент полной передачи низа относительно атаки на первой доле и после интро', () => {
+    for (const adaptive of [false,true]) for (const entry of [0,8]) {
+      const a = dense('a',128), b = dense('b',126)
+      for (const t of [a,b]) {
+        if (adaptive) {
+          t.version = 2
+          t.bars.kicks = t.bars.low.map(() => 0x1111)
+        }
+      }
+      b.bars.kicks?.fill(0,0,entry)
+      b.bars.low.fill(.04,0,entry)
+      const p = plan(a,b,{...opts,lengthSec:22,cutSec:0}).find(x => x.kind === 'bass')!
+      expect(p.sync).toBe(true)
+      const target = Math.max(entry,p.bars/2)
+      const template = curvesFor({...p,bassSwapBar:undefined},24_000)
+      const guided = curvesFor(p,24_000)
+      const errorMs = (mix: typeof guided) => {
+        const full = mix.b.low?.find(k => k.v === 0)?.bar
+        if (full === undefined) throw new Error('Низ B не открылся')
+        return plannedWallMs(p,Math.min(full,target),Math.max(full,target),false)
+      }
+      console.info('TRIAL04', {adaptive,entry, template:errorMs(template), guided:errorMs(guided)})
+      expect(errorMs(guided)).toBeLessThan(entry || adaptive ? .1 : 5)
+      if (entry) {
+        if (!adaptive) expect(errorMs(template)).toBeGreaterThan(3500)
+        expect(paramsAt(guided,7.99).a.low).toBe(0)
+      }
+    }
+  })
+
   it('128 → 126: при восьми тактах без низа бас A остаётся до девятого такта B', () => {
     const a = dense('a', 128), b = dense('b', 126)
     b.bars.low.fill(0.04, 0, 8)
@@ -512,6 +575,12 @@ describe('Локальная надёжность и двойной темп', (
       const choices = plan(a,b,OPTS)
       expect(choices.length).toBeGreaterThan(0)
       expect(choices.some(p => p.sync), JSON.stringify([bpmA,bpmB,maskA,maskB])).toBe(expected)
+      // TRIAL05. Отношение сеток не должно попадать в скорость воспроизведения.
+      for (const p of choices) for (const at of [0, p.bars / 2, p.bars]) {
+        const tempo = tempoAt(p, at)
+        const rate = tempo == null ? OPTS.rateB : tempo * p.beatRatio / b.bpm
+        expect(rate).toBeCloseTo(1, 5)
+      }
       if (!expected) expect(choices.every(p => p.kind !== 'bass' && p.kind !== 'drop')).toBe(true)
     }
   })

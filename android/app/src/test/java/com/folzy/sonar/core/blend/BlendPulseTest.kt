@@ -115,6 +115,11 @@ class BlendPulseTest {
             assertTrue(choices.isNotEmpty())
             val expected = v[4].boolean
             assertEquals(expected, choices.any { it.sync }, v.toString())
+            for (plan in choices) for (bar in listOf(0.0, plan.bars / 2.0, plan.bars.toDouble())) {
+                val bpm = BlendMix.tempoAt(plan, bar)
+                val rate = bpm?.let { it * plan.beatRatio / b.bpm } ?: BlendFixtures.opts.rateB
+                assertEquals(1.0, rate, 0.00001)
+            }
             if (!expected) assertTrue(choices.none { it.kind == BlendKind.BASS || it.kind == BlendKind.DROP })
         }
     }

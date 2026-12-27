@@ -95,6 +95,13 @@ class BlendArrangementTest {
             assertEquals(0.0, BlendTimeline.deckValue(curves, BlendSide.A, DeckParam.GAIN, cue + 0.25))
             assertEquals(1.0, BlendTimeline.deckValue(curves, BlendSide.B, DeckParam.GAIN, cue + 0.015 * early.tempoA / 240.0))
         }
+        val denseB = dense("b", 100.0)
+        val unmarked = denseB.copy(version = 2, firstBeatMs = 370.0, downbeat = 1,
+            bars = denseB.bars.copy(mid = denseB.bars.mid.map { 0.93 }))
+        val intro = BlendPlanner.plan(dense("a", 100.0), unmarked, opts)
+        assertTrue(intro.isNotEmpty() && intro.all { it.inMs == 0.0 && it.vocalPickup == true && !it.sync })
+        val quiet = unmarked.copy(bars = unmarked.bars.copy(mid = unmarked.bars.mid.map { 0.05 }))
+        assertTrue(BlendPlanner.plan(dense("a", 100.0), quiet, opts).none { it.vocalPickup == true })
         val pickup = b.copy(firstBeatMs = 370.0, downbeat = 1)
         for (cut in listOf(0.0, 8.0)) {
             val early = BlendPlanner.plan(a, pickup, options.copy(cutSec = cut))
