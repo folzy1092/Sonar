@@ -16,11 +16,14 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.playback.fx.EqMath
 import com.folzy.sonar.ui.theme.Theme
 
 // Кривая эквалайзера над полосами — порт `EqualizerCurveView` iPhone (`ios/Sonar/Features/Settings/Player/
-// EqualizerCurveView.swift`): настоящая АЧХ фильтров (`EqualizerLogic.curve`), линия 0 дБ и ±6, заливка к нулю, точки
+// EqualizerCurveView.swift`): настоящая АЧХ фильтров (`EqualizerLogic.response`), линия 0 дБ и ±6, заливка к нулю, точки
 // полос; тянутая полоса подсвечена. **Менять в обоих местах: iOS, Android.**
 
 private val CurveHeight = 120.dp
@@ -42,7 +45,15 @@ private const val CURVE_TOP = 0.07f
 
 @Composable
 fun EqualizerCurve(gains: List<Double>, active: Int?, enabled: Boolean, modifier: Modifier = Modifier) {
-    val points = remember(gains) { EqualizerLogic.curve(gains) }
+    val curve = remember(gains, enabled) { EqualizerLogic.response(if (enabled) gains else EqMath.flat, null) }
+    EqualizerCurve(curve, active, enabled, modifier)
+}
+
+@Composable
+internal fun EqualizerCurve(curve: EqualizerLogic.Response, active: Int?, enabled: Boolean, modifier: Modifier) {
+    val points = curve.points
+    val label = t("Суммарная кривая эквалайзера") + ". " + t("Максимальное усиление") + " " +
+        t("{gain} дБ", mapOf("gain" to EqualizerLogic.gainLabel(curve.peak)))
     val accent = Theme.accent
     val dot = Theme.text
     val line = Theme.line
@@ -50,11 +61,12 @@ fun EqualizerCurve(gains: List<Double>, active: Int?, enabled: Boolean, modifier
         modifier
             .fillMaxWidth()
             .height(CurveHeight)
+            .semantics { contentDescription = label }
             .padding(horizontal = CurveInset)
             .alpha(if (enabled) 1f else DISABLED_ALPHA),
     ) {
         val width = size.width
-        fun y(db: Double): Float = size.height * (0.5f - (db / (2 * EqMath.MAX_DB)).toFloat()) * CURVE_SPAN + size.height * CURVE_TOP
+        fun y(db: Double): Float = size.height * (0.5f - (db / (2 * curve.span)).toFloat()) * CURVE_SPAN + size.height * CURVE_TOP
         fun x(part: Double): Float = width * part.toFloat()
 
         // сетка: 0 дБ сплошной, ±6 пунктиром
@@ -81,12 +93,13 @@ fun EqualizerCurve(gains: List<Double>, active: Int?, enabled: Boolean, modifier
         }
         drawPath(stroke, accent, style = Stroke(LineWidth.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
         // точки полос
-        EqMath.frequencies.forEachIndexed { i, frequency ->
+        curve.bands.forEachIndexed { i, point ->
+            if (point == null) return@forEachIndexed
             val on = active == i
             drawCircle(
                 color = if (on) accent else dot,
                 radius = (if (on) ActiveDotRadius else DotRadius).toPx(),
-                center = Offset(x(EqualizerLogic.position(frequency)), y(gains.getOrElse(i) { 0.0 })),
+                center = Offset(x(point.first), y(point.second)),
             )
         }
     }

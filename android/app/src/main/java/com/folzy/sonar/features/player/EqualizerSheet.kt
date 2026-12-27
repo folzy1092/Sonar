@@ -42,6 +42,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -58,6 +59,10 @@ import com.folzy.sonar.playback.SharedPrefsSoundStore
 import com.folzy.sonar.playback.SoundPrefs
 import com.folzy.sonar.core.share.LocalSettings
 import com.folzy.sonar.playback.fx.EqMath
+import com.folzy.sonar.playback.PlaybackService
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import java.util.Locale
 import com.folzy.sonar.ui.components.MenuItem
 import com.folzy.sonar.ui.components.NameDialog
 import com.folzy.sonar.ui.components.PopupMenu
@@ -115,6 +120,9 @@ internal fun EqualizerContent() {
     val gains = sound.eqGains
     val enabled = sound.eqEnabled
     val current = EqualizerLogic.matching(gains, mine)
+    val rate by remember { PlaybackService.state.map { it.audioSignal?.sampleRate }.distinctUntilChanged() }
+        .collectAsState(initial = PlaybackService.state.value.audioSignal?.sampleRate)
+    val curve = remember(gains, enabled, rate) { EqualizerLogic.response(if (enabled) gains else EqMath.flat, rate) }
 
     fun saveMine(list: List<EqMath.Preset>) {
         mine = list
@@ -137,7 +145,17 @@ internal fun EqualizerContent() {
             },
             modifier = Modifier.padding(horizontal = Sp.gutter),
         )
-        EqualizerCurve(gains = gains, active = active, enabled = enabled, modifier = Modifier.padding(horizontal = Sp.gutter))
+        Column(Modifier.padding(horizontal = Sp.gutter)) {
+            EqualizerCurve(curve, active, enabled, Modifier.fillMaxWidth())
+            val hz = if (curve.estimate) t("Расчёт для {rate} Гц", mapOf("rate" to curve.rate.toString()))
+                else t("{f} Гц", mapOf("f" to curve.rate.toString()))
+            val gain = t("{gain} дБ", mapOf("gain" to String.format(Locale.getDefault(), "%.1f", curve.headroom)))
+            Text(t("Нужный запас") + " " + gain + " · " + hz, style = TypeScale.small.style(), color = Theme.textSecondary)
+            if (curve.unavailable.isNotEmpty()) {
+                val muted = curve.unavailable.joinToString(", ") { EqMath.label(EqMath.frequencies[it]) }
+                Text(t("Недоступные полосы") + " · " + muted, style = TypeScale.small.style(), color = Theme.textSecondary)
+            }
+        }
         val selected = selectedCommunity?.takeIf { it.gains == gains }
         CommunityPresets(
             presets = fromCommunity,
@@ -174,6 +192,7 @@ internal fun EqualizerContent() {
         ) {
             Bands(
                 gains = gains,
+                response = curve,
                 active = active,
                 enabled = enabled,
                 onActive = { active = it },
@@ -356,7 +375,7 @@ private fun Chip(label: String, on: Boolean, enabled: Boolean, onClick: () -> Un
 }
 
 @Composable
-private fun Bands(gains: List<Double>, active: Int?, enabled: Boolean, onActive: (Int?) -> Unit, onGain: (Int, Double) -> Unit) {
+private fun Bands(gains: List<Double>, response: EqualizerLogic.Response, active: Int?, enabled: Boolean, onActive: (Int?) -> Unit, onGain: (Int, Double) -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -366,8 +385,9 @@ private fun Bands(gains: List<Double>, active: Int?, enabled: Boolean, onActive:
     ) {
         EqMath.frequencies.forEachIndexed { band, frequency ->
             val gain = gains.getOrElse(band) { 0.0 }
-            val on = active == band
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Sp.s3)) {
+            val available = response.bands[band] != null
+            val on = available && active == band
+            Row(Modifier.alpha(if (available) 1f else DISABLED_ALPHA), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Sp.s3)) {
                 Text(
                     text = EqMath.label(frequency),
                     style = TypeScale.small.style(FontWeight.SemiBold, mono = true),
@@ -378,7 +398,7 @@ private fun Bands(gains: List<Double>, active: Int?, enabled: Boolean, onActive:
                 BandSlider(
                     gain = gain,
                     active = on,
-                    enabled = enabled,
+                    enabled = enabled && available,
                     description = EqMath.label(frequency),
                     onActive = { onActive(if (it) band else null) },
                     onGain = { onGain(band, it) },
@@ -418,7 +438,10 @@ private fun BandSlider(
     Canvas(
         modifier
             .height(BandRowHeight)
-            .semantics { contentDescription = description }
+            .semantics {
+                contentDescription = description
+                if (!enabled) disabled()
+            }
             .pointerInput(Unit) {
                 detectTapGestures { offset -> if (currentEnabled) currentOnGain(EqualizerLogic.gainAt((offset.x / size.width).toDouble())) }
             }
