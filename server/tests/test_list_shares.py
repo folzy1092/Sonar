@@ -32,7 +32,11 @@ def site(tmp_path):
     root = tmp_path / "site"
     for d in ("p", "en/p", "t", "en/t"):
         (root / d).mkdir(parents=True)
-        (root / d / "index.html").write_text(HEAD, encoding="utf-8")
+        section = d.split("/")[-1]
+        switch = (f'<a href="/{section}" data-lang-link="ru">RU</a>'
+                  f'<a href="/en/{section}" hreflang="en" data-lang-link="en">EN</a>'
+                  f'<a href="/{section}">Home</a>')
+        (root / d / "index.html").write_text(HEAD.replace("</body>", switch + "</body>"), encoding="utf-8")
     (root / "index.html").write_text("<h1>главная</h1>", encoding="utf-8")
     (root / "404.html").write_text("<h1>нет такой</h1>", encoding="utf-8")
     return root
@@ -46,6 +50,18 @@ def api(con, tmp_path, site, monkeypatch):
     c = TestClient(create_app(con, Settings(data_dir=data), site=site), base_url="http://testserver")
     token = c.post("/api/auth/register", json={"login": "mira", "password": "secret-pass", "device": PC}).json()["session"]
     return c, {"Authorization": f"Bearer {token}"}
+
+
+def test_switch_language_keeps_the_snapshot_not_the_query(api):
+    c, h = api
+    code = c.post("/api/share", headers=h, json=snap()).json()["code"]
+    for path in (f"/p/{code}", f"/t/{code}/ym:123"):
+        for base in ("", "/en"):
+            page = c.get(base + path + "?private=discard")
+            assert page.status_code == 200
+            assert f'href="{path}" data-lang-link="ru"' in page.text
+            assert f'href="/en{path}" hreflang="en"' in page.text
+            assert "discard" not in page.text and f'<a href="{path[:2]}">Home</a>' in page.text
 
 
 def test_public_snapshot_track_is_compact_stable_and_scoped(api, con):
