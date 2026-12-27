@@ -55,6 +55,14 @@ describe('curvesFor', () => {
     for (const bar of sample(plan.inAtBar)) expect(paramsAt(c, bar).b.gain).toBe(0)
   })
 
+  it('при точном ударе закрывает низ A до подъёма B, к удару B открыт', () => {
+    const c = curvesFor(planOf('bass', { bassSwapBar: 5.375 }), NYQUIST)
+    expect(c.a.low![1].bar).toBeCloseTo(c.b.low![0].bar, 10)
+    expect(c.b.low![1].bar).toBeCloseTo(5.375, 10)
+    expect(c.b.low![1].v).toBe(0)
+    expect(c.a.low![1].v).toBe(ISO_MIN_DB)
+  })
+
   it('бас-свап: всегда ровно один бас на 0 дБ, свап на середине', () => {
     for (const bars of [4, 8, 16]) {
       const c = curvesFor(planOf('bass', { bars }), NYQUIST)

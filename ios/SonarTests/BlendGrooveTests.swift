@@ -56,6 +56,14 @@ final class BlendGrooveTests: XCTestCase {
         XCTAssertEqual(BlendGroove.groove([0x1113], from: 0, until: 0.75), [0, 4, 8])
     }
 
+    func testNoBassAndIncompleteMapAreDifferent() {
+        let a = track(starts.map { _ in four })
+        var b = track(starts.map { _ in 0 })
+        for i in b.bars.low.indices { b.bars.low[i] = 0.05 }
+        XCTAssertEqual(BlendPlanner.bassTransfer(a, b, out: 0, entry: 0, bars: 8, ratio: 1), 7.75)
+        XCTAssertNil(BlendPlanner.bassTransfer(a, b, out: 0, entry: 1, bars: 8, ratio: 1))
+    }
+
     func testIncomingSeriesAndTempoRatio() {
         let a = track(starts.map { _ in four })
         var b = track(mask)
@@ -89,6 +97,12 @@ final class BlendGrooveTests: XCTestCase {
         let swap = try XCTUnwrap(plans.first { $0.kind == .bass })
         XCTAssertEqual(swap.bars, 8)
         XCTAssertEqual(swap.bassSwapBar, 5.375)
+        let c = BlendMix.curvesFor(swap, nyquist: BlendFixtures.nyquist)
+        let left = try XCTUnwrap(c.a[.low])
+        let right = try XCTUnwrap(c.b[.low])
+        XCTAssertEqual(left[1].bar, right[0].bar, accuracy: 1e-10)
+        XCTAssertEqual(right[1].bar, 5.375, accuracy: 1e-10)
+        XCTAssertEqual(right[1].v, 0)
         XCTAssertTrue(plans.allSatisfy { ($0.sync && $0.kind == .bass) || $0.bassSwapBar == nil })
         var manual = auto
         manual.type = .bass

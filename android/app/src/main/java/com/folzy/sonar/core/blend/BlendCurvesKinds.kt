@@ -29,12 +29,13 @@ internal fun BlendMix.step(plan: TransitionPlan, bar: Double, from: Double, to: 
 internal fun BlendMix.bass(plan: TransitionPlan): Pair<BlendDeckCurves, BlendDeckCurves> {
     val n = plan.bars.toDouble()
     val swap = plan.bassSwapBar ?: n / 2
+    val lead = if (plan.bassSwapBar == null) 0.0 else barsOf(plan, SWAP_SEC) / 2
     // «такт» перехода: на длинных — один такт, на коротких — меньше
     val d = minOf(1.0, n / 8, swap / 2, (n - swap) / 2)
     val fadeFrom = swap + (n - swap) / 2
     val a: BlendDeckCurves = mapOf(
         DeckParam.GAIN to listOf(key(swap, 1.0), key(swap + d, BASS_HOLD), key(fadeFrom, BASS_HOLD), key(n, 0.0, Shape.EQ)),
-        DeckParam.LOW to step(plan, swap, 0.0, OFF_DB, SWAP_SEC),
+        DeckParam.LOW to step(plan, swap - 3 * lead, 0.0, OFF_DB, SWAP_SEC),
         DeckParam.HIGH to listOf(key(swap, 0.0), key(swap + d, BASS_HIGH_DB), key(fadeFrom, OFF_DB)),
     )
     // B входит без низа и без верха — одна середина, верх подтягивается ко второй половине разгона
@@ -42,7 +43,7 @@ internal fun BlendMix.bass(plan: TransitionPlan): Pair<BlendDeckCurves, BlendDec
         DeckParam.GAIN to listOf(
             key(0.0, 0.0), key(d, 0.2), key(swap / 2, BASS_HOLD, Shape.EQ), key(swap, BASS_HOLD), key(swap + d, 1.0),
         ),
-        DeckParam.LOW to step(plan, swap, OFF_DB, 0.0, SWAP_SEC),
+        DeckParam.LOW to step(plan, swap - lead, OFF_DB, 0.0, SWAP_SEC),
         DeckParam.HIGH to listOf(key(swap / 2, OFF_DB), key(swap, BASS_HIGH_DB), key(swap + d, 0.0)),
     )
     return a to b

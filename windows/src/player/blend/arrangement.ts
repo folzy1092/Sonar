@@ -117,7 +117,11 @@ export function denseAt(a: BlendAnalysis, index: number) {
 /** Не сдвигаем штатный обмен ради одиночного всплеска. Нужны два устойчивых такта B.
  *  При непрерывном басе B ищем спад A рядом с серединой. */
 export function bassTransfer(a: BlendAnalysis, b: BlendAnalysis, out: number, entry: number, n: number, ratio: number) {
-  if (!a.gridStable || !b.gridStable) return
+  if (!a.gridStable || !b.gridStable || !(ratio > 0)) return
+  // Полная карта без низа B. Оставляем A до последних 1/4 такта для плавного выхода.
+  const end = entry + Math.ceil(n * ratio)
+  if (entry >= 0 && n > 0 && end <= b.bars.low.length && a.bars.low[out + Math.floor(n / 2)] >= .4 &&
+      b.bars.low.slice(entry, end).every((v, i) => v < .15 && !b.bars.kicks?.[entry + i])) return n - .25
   if (a.bars.kicks && b.bars.kicks) return guidedSwap(a.bars, b.bars, out, entry, n, ratio)
   const middle = n / 2
   const first = b.bars.low.findIndex((low, j) => j >= entry && low >= 0.4 && b.bars.onsets[j] >= 0.35 &&

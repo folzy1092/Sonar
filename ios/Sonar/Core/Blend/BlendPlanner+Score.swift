@@ -382,6 +382,12 @@ extension BlendPlanner {
     static func bassTransfer(_ a: BlendAnalysis, _ b: BlendAnalysis, out: Int, entry: Int,
                              bars: Int, ratio: Double) -> Double? {
         guard a.gridStable, b.gridStable, ratio > 0, ratio.isFinite else { return nil }
+        let span = ceil(Double(bars) * ratio)
+        if entry >= 0, bars > 0, span > 0, span <= Double(b.bars.low.count - entry),
+           a.bars.low.indices.contains(out + bars / 2), a.bars.low[out + bars / 2] >= 0.4,
+           (entry..<(entry + Int(span))).allSatisfy({ i in
+               b.bars.low[i] < 0.15 && (b.bars.kicks.map { $0.indices.contains(i) && $0[i] != 0 } != true)
+           }) { return Double(bars) - 0.25 }
         if a.bars.kicks != nil, b.bars.kicks != nil {
             return BlendGroove.guidedSwap(a.bars, b.bars, out: out, entry: entry, bars: bars, ratio: ratio)
         }

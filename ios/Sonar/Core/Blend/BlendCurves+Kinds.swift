@@ -24,18 +24,19 @@ extension BlendMix {
     static func bass(_ plan: TransitionPlan) -> (BlendDeckCurves, BlendDeckCurves) {
         let n = Double(plan.bars)
         let swap = plan.bassSwapBar ?? n / 2
+        let lead = plan.bassSwapBar == nil ? 0 : barsOf(plan, swapSec) / 2
         // «такт» перехода: на длинных — один такт, на коротких — меньше
         let d = min(1, n / 8, swap / 2, (n - swap) / 2)
         let fadeFrom = swap + (n - swap) / 2
         let a: BlendDeckCurves = [
             .gain: [key(swap, 1), key(swap + d, bassHold), key(fadeFrom, bassHold), key(n, 0, .eq)],
-            .low: step(plan, swap, 0, offDb, swapSec),
+            .low: step(plan, swap - 3 * lead, 0, offDb, swapSec),
             .high: [key(swap, 0), key(swap + d, bassHighDb), key(fadeFrom, offDb)],
         ]
         // B входит без низа и без верха — одна середина, верх подтягивается ко второй половине разгона
         let b: BlendDeckCurves = [
             .gain: [key(0, 0), key(d, 0.2), key(swap / 2, bassHold, .eq), key(swap, bassHold), key(swap + d, 1)],
-            .low: step(plan, swap, offDb, 0, swapSec),
+            .low: step(plan, swap - lead, offDb, 0, swapSec),
             .high: [key(swap / 2, offDb), key(swap, bassHighDb), key(swap + d, 0)],
         ]
         return (a, b)

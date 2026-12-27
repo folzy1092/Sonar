@@ -91,19 +91,21 @@ function step(plan: TransitionPlan, bar: number, from: number, to: number, sec: 
 function bass(plan: TransitionPlan): Pick<BlendCurves, 'a' | 'b'> {
   const n = plan.bars
   const swap = plan.bassSwapBar ?? n / 2
+  // Ведём две рампы последовательно. К атаке B низ уже открыт, встречный сигнал A убран.
+  const lead = plan.bassSwapBar == null ? 0 : barsOf(plan, SWAP_SEC) / 2
   // «такт» перехода: на длинных — один такт, на коротких — меньше
   const d = Math.min(1, n / 8, swap / 2, (n - swap) / 2)
   const fadeFrom = swap + (n - swap) / 2
   return {
     a: {
       gain: [k(swap, 1), k(swap + d, BASS_HOLD), k(fadeFrom, BASS_HOLD), k(n, 0, 'eq')],
-      low: step(plan, swap, 0, OFF_DB, SWAP_SEC),
+      low: step(plan, swap - 3 * lead, 0, OFF_DB, SWAP_SEC),
       high: [k(swap, 0), k(swap + d, BASS_HIGH_DB), k(fadeFrom, OFF_DB)],
     },
     b: {
       // B входит без низа и без верха — одна середина, верх подтягивается ко второй половине разгона
       gain: [k(0, 0), k(d, 0.2), k(swap / 2, BASS_HOLD, 'eq'), k(swap, BASS_HOLD), k(swap + d, 1)],
-      low: step(plan, swap, OFF_DB, 0, SWAP_SEC),
+      low: step(plan, swap - lead, OFF_DB, 0, SWAP_SEC),
       high: [k(swap / 2, OFF_DB), k(swap, BASS_HIGH_DB), k(swap + d, 0)],
     },
   }

@@ -613,14 +613,13 @@ private struct SearchSession: View {
                     link = item
                     if case let .track(track) = item { tracks = [track] } else { tracks = [] }
                 } else {
+                    let request = SearchSeed(text: text, owner: owner, offlineRevision: revision)
                     async let found = Self.findTracks(text, in: service)
                     async let extra: SearchResults? = wantsMore ? (try? await Self.findMore(text, in: service)) : nil
                     let list = try await found
                     let rest = await extra
-                    guard current() else { return }
-                    var answer = rest ?? SearchResults()
-                    answer.tracks = list
-                    let ordered = SearchMatch(text).ordered(answer)
+                    guard current(), let ordered = request.results(list, more: rest, owner: RemoteLibraryScope.ownerKey,
+                                                                  offlineRevision: offline.revision) else { return }
                     tracks = ordered.tracks
                     more = ordered
                 }

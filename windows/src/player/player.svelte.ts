@@ -14,6 +14,7 @@ import { restDeck } from './blend/automation'
 import { DeckChain } from './blend/deck-chain'
 import type { BlendAnalysis } from './blend/analysis'
 import { BlendController, type BlendVocalSnapshot } from './blend/controller.svelte'
+import { addLowCorrection } from './blend/low-mix'
 import { createBlendHost, type PlayerDeck } from './blend/player-host'
 import { fixedTempoRate, makeFixedTempoTarget, pitchAtUserRate, type FixedTempoTarget } from './blend/fixed-tempo'
 import { partyNext } from './blend/party-next'
@@ -640,6 +641,10 @@ class Player {
         ctx.createMediaElementSource(d).connect(chain.gain)
         chain.output.connect(mix)
         this.chains.set(d, chain)
+      }
+      const [first, second] = this.decks.map(d => this.chains.get(d)!.output)
+      if (ctx.audioWorklet && first && second) {
+        void addLowCorrection(ctx, first, second, mix).catch(() => { /* Деки уже подключены напрямую. */ })
       }
       const analyser = ctx.createAnalyser()
       analyser.fftSize = 2048

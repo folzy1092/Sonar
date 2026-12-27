@@ -904,6 +904,84 @@ final class PlaylistImportTests: XCTestCase {
         XCTAssertEqual(changes, 1)
     }
 
+    func testLateImportAndSearchAfterSwitchInEitherOrder() async throws {
+        for searchFirst in [true, false] {
+            let folder = tempDirectory()
+            let catalog = folder.appendingPathComponent("playlists.json")
+            let listening = folder.appendingPathComponent("listening.json")
+            let library = PlaylistStore(file: catalog)
+            let history = PlayHistory(file: listening)
+            let before = history.taste(liked: [])
+            let suite = "search-switch-\(UUID())"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            var active = (owner: "A|1", scope: SearchHistory.Scope.account("A"))
+            let recent = SearchHistory(defaults: defaults) { active }
+            let stub = Stub(), model = ImportModel(backend: stub)
+            let old = makeTrack("sc:1", "Private")
+            let own = makeTrack("sc:2", "Own")
+            stub.playlists["scpl:1"] = (servicePlaylist("scpl:1", tracks: 1), [old])
+            stub.playlists["scpl:2"] = (servicePlaylist("scpl:2", tracks: 1), [own])
+            stub.results[.sc] = [old]
+            let (entered, start) = AsyncStream<Void>.makeStream()
+            let (finished, done) = AsyncStream<Void>.makeStream()
+            let (search, unlockSearch) = AsyncStream<Void>.makeStream()
+            let (read, unlockRead) = AsyncStream<Void>.makeStream()
+            stub.beforeSearch = {
+                start.yield(())
+                for await _ in search { break }
+            }
+            stub.beforeRead = { ref in
+                guard ref == "scpl:1" else { return }
+                // Запрос дошёл до сервиса. Даже отменённая задача получит ответ.
+                let delayed = Task.detached { for await _ in read { break } }
+                start.yield(())
+                await delayed.value
+                done.yield(())
+            }
+            let request = SearchSeed(text: "Private", owner: active.owner, offlineRevision: 1)
+            var visible: [Track] = []
+            let pending = Task { @MainActor in
+                let tracks = try await stub.search(request.text, in: .sc)
+                guard let result = request.results(tracks, more: nil, owner: active.owner, offlineRevision: 1) else { return }
+                visible = result.tracks
+                recent.remember(request.text, owner: request.owner)
+                if let first = visible.first { history.record(first) }
+            }
+            model.start("scpl:1")
+            var signals = entered.makeAsyncIterator()
+            _ = await signals.next()
+            _ = await signals.next()
+            active = ("B|2", .account("B"))
+            model.accountChanged()
+            model.start("scpl:2")
+            while model.running { await Task.yield() }
+            let id = try XCTUnwrap(model.create(name: "B", in: library))
+            let ownRequest = SearchSeed(text: "Own", owner: active.owner, offlineRevision: 1)
+            visible = try XCTUnwrap(ownRequest.results([own], more: nil, owner: active.owner, offlineRevision: 1)).tracks
+            recent.remember("Own", owner: active.owner)
+            let bytes = try Data(contentsOf: catalog)
+            for isSearch in [searchFirst, !searchFirst] {
+                if isSearch {
+                    unlockSearch.yield(())
+                    try await pending.value
+                } else {
+                    unlockRead.yield(())
+                    for await _ in finished { break }
+                    await Task.yield()
+                }
+                XCTAssertEqual(visible.map(\.ref), ["sc:2"])
+                XCTAssertEqual(model.savedID, id)
+                XCTAssertEqual(model.state.tracks.map(\.ref), ["sc:2"])
+                XCTAssertEqual(try Data(contentsOf: catalog), bytes)
+            }
+            XCTAssertEqual(PlaylistStore(file: catalog).playlist(id)?.tracks.map(\.ref), ["sc:2"])
+            XCTAssertEqual(SearchHistory(defaults: defaults) { active }.items(owner: active.owner), ["Own"])
+            XCTAssertTrue(history.recent.isEmpty)
+            XCTAssertEqual(PlayHistory(file: listening).taste(liked: []), before)
+        }
+    }
+
     func testAccountChangeForgetsDraftAndIgnoresDelayedReadAfterRelogin() async throws {
         let api = FakeAPI()
         api.on("POST /auth/login", 200, #"{"session":"test","user":\#(userJSON)}"#)
