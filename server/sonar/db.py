@@ -472,6 +472,10 @@ CREATE TABLE IF NOT EXISTS payments (
   paid_at       INTEGER
 );
 CREATE INDEX IF NOT EXISTS payments_user ON payments(user_id, created_at);
+CREATE TABLE IF NOT EXISTS payment_checkout_attempts (
+  checkout_id TEXT PRIMARY KEY,
+  order_id TEXT NOT NULL UNIQUE REFERENCES payments(id) ON DELETE CASCADE
+);
 CREATE INDEX IF NOT EXISTS payments_status ON payments(status, created_at);
 -- Merchant identity only, no API credentials. Empty means legacy cashier unknown after rotation.
 CREATE TABLE IF NOT EXISTS payment_merchant_bindings (

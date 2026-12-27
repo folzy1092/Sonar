@@ -23,6 +23,8 @@ async def test_checkout():
             errors, creates, quotes = [], [], []
             state = {"enabled": True, "session": True, "price": 125, "reject": False, "recovery": None}
             old_quote = asyncio.Event()
+            received = asyncio.Event()
+            disconnect = asyncio.Event()
             page.on("pageerror", lambda e: errors.append(str(e)))
 
             async def serve(route):
@@ -56,6 +58,12 @@ async def test_checkout():
                 if u.path in ("/api/web/pay/promo/orders", "/api/pay/orders"):
                     body = route.request.post_data_json
                     creates.append((u.path, body))
+                    if u.path == "/api/pay/orders" and body["username"] == "alice":
+                        if not received.is_set():
+                            received.set()
+                            await disconnect.wait()
+                            return await route.abort("connectionreset")
+                        return await route.fulfill(status=409, json={"error": {"code": "checkout_exists"}})
                     if u.path.endswith("promo/orders"):
                         assert body["agree"] is True
                         UUID(body["request_id"])
@@ -140,11 +148,28 @@ async def test_checkout():
             # Gift hides code, then ordinary purchase has no promo or price fields.
             await fill_input(page.locator("[data-user]"), "alice")
             await expect(field).not_to_be_visible()
-            await pay.click()
+            before = len(creates)
+            await pay.evaluate("btn => {btn.click(); btn.dispatchEvent(new Event('click'))}")
+            await asyncio.wait_for(received.wait(), timeout=5)
+            await expect(pay).to_be_disabled()
+            assert len(creates) == before + 1
+            disconnect.set()
             await expect(page.locator("[data-pay-error]")).not_to_have_attribute("hidden", "")
+            await pay.click()
+            await expect(page.locator("[data-pay-error]")).to_contain_text("Order already submitted")
             route, body = creates[-1]
+            UUID(body["checkout_id"])
+            assert len(creates) == before + 2 and creates[-2][1] == body
             assert route == "/api/pay/orders" and body["username"] == "alice"
             assert not {"promo_code", "expected_amount", "request_id"}.intersection(body)
+            await page.reload()
+            # Способ оплаты в URL не сохраняется. Другая касса — отдельная попытка.
+            await page.locator('[data-method="crypto"]').click()
+            await page.locator("[data-agree]").check()
+            await pay.click()
+            await expect(page.locator("[data-pay-error]")).to_contain_text("Order already submitted")
+            assert creates[-1][1] == body
+            assert "alice" not in await page.evaluate("JSON.stringify(sessionStorage)")
             state["session"] = True
             recovered_id = "650556e5-ce44-4f90-b2d0-429c35657a99"
             state["recovery"] = recovered_id

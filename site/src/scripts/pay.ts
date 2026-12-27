@@ -299,6 +299,23 @@ function enableForm(
   let promoMessage = ''
   let promoKey = ''
   let shownPromo = false
+  // В хранилище вкладки остаются только случайный номер и отпечаток параметров,
+  // без адреса кассы, ника, суммы и промокода. Изменение языка не меняет попытку.
+  const ordinaryAttempts = new Map<string, string>()
+  async function ordinaryAttempt(username: string, plan: string, period: string, method: number) {
+    const bytes = new TextEncoder().encode(JSON.stringify([username.toLowerCase(), plan, period, method]))
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+    const key = 'sonar.checkout.' + Array.from(digest, n => n.toString(16).padStart(2, '0')).join('')
+    let id = ordinaryAttempts.get(key)
+    try { id ??= sessionStorage.getItem(key) ?? undefined } catch { /* доступна память страницы */ }
+    id ??= crypto.randomUUID()
+    ordinaryAttempts.set(key, id)
+    try { sessionStorage.setItem(key, id) } catch { /* см. выше */ }
+    return { id, clear() {
+      ordinaryAttempts.delete(key)
+      try { sessionStorage.removeItem(key) } catch { /* хранилище недоступно */ }
+    } }
+  }
   let attemptKey = ''
   let attemptId = ''
   let frozen: HTMLInputElement[] = []
@@ -444,6 +461,7 @@ function enableForm(
     const lang = strings.locale
     const req = { username: sel.username, plan: sel.plan, period: sel.period, method, lang }
     try {
+      const attempt = quote ? null : await ordinaryAttempt(req.username, req.plan, req.period, req.method)
       let body = orderBody(req)
       if (quote) {
         const base = promoBody(req, promoCode, quote)
@@ -452,6 +470,10 @@ function enableForm(
           attemptId = quote.request_id ?? crypto.randomUUID()
         }
         body = JSON.stringify({ ...JSON.parse(base), request_id: attemptId })
+      } else {
+        // Если ответ потерялся после создания заказа, повторяем ту же попытку.
+        // Промокод имеет собственный request_id и отдельный обработчик.
+        body = JSON.stringify({ ...JSON.parse(body), checkout_id: attempt?.id })
       }
       const { ok, status, data } = await getJson(quote ? '/api/web/pay/promo/orders' : '/api/pay/orders', { method: 'POST', credentials: 'same-origin', body, headers: { 'Content-Type': 'application/json' } })
       const url = ok && data && typeof data === 'object' ? (data as { url?: unknown }).url : null
@@ -463,6 +485,8 @@ function enableForm(
       // An unknown provider result may already have reserved a code. Keep the
       // confirmed quote and attempt ID on transport/5xx/pending errors so the
       // next click repeats the same request instead of creating another invoice.
+      // Касса отказала до выдачи ссылки, сервер уже пометил заказ failed.
+      if (status === 502 && code === 'provider_error') attempt?.clear()
       const uncertain = status >= 500 || code === 'promo_pending' || ok
       if (quote && !uncertain) {
         promo.invalidate()

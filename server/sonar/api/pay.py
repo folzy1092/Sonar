@@ -147,7 +147,8 @@ async def _create_order(request: Request, fields: dict):
         raise ApiError(503, "payments_off", "Оплата пока не подключена")
     try:
         order = payments.create(st.con, user["id"], plan, period, method, allowed,
-                                sbp_fee=st.settings.platega_sbp_buyer_fee_percent)
+                                sbp_fee=st.settings.platega_sbp_buyer_fee_percent,
+                                checkout_id=data.get("checkout_id"))
     except PayError as err:
         raise _pay_error(err) from None
     platega_live.bind(st, order, platega)

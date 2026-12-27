@@ -147,6 +147,47 @@ def test_order_created_with_server_price(client, app, con):
     assert payments.get(con, body["order_id"]).status == "pending"
 
 
+def test_one_checkout_after_delayed_provider_lost_response_and_reordered_events(client, app, con, monkeypatch):
+    """TRIAL20. Вторая попытка уже во время ожидания кассы, затем потерянный ответ."""
+    uid = add_user(con, "bob")
+    checkout = "017b37a9-390d-4cf6-bcd3-099af817365b"
+    provider = app.state.platega
+    create = provider.create
+
+    async def delayed(**kw):
+        # До первого ответа ключ уже должен быть записан вместе с заказом.
+        with pytest.raises(payments.PayError) as conflict:
+            payments.create(con, uid, "echo", "3m", 2, (2,), checkout_id=checkout)
+        assert conflict.value.code == "checkout_exists"
+        return await create(**kw)
+
+    monkeypatch.setattr(provider, "create", delayed)
+    assert order(client, checkout_id=checkout).status_code == 201
+    retry = order(client, checkout_id=checkout)
+    assert retry.status_code == 409 and retry.json()["error"]["code"] == "checkout_exists"
+    assert "url" not in retry.json()
+    assert len(provider.created) == con.execute("SELECT COUNT(*) FROM payments").fetchone()[0] == 1
+    oid = provider.created[0]["order_id"]
+    assert payments.get(con, oid).status == "pending"
+    assert subs.effective(con, uid) is None
+    for status in ("CANCELED", "CONFIRMED", "CONFIRMED"):
+        provider.states["tx-1"]["status"] = status
+        hook = {"id": "tx-1", "status": status, "payload": oid}
+        assert client.post("/api/pay/platega/callback", json=hook, headers=HOOK).status_code == 200
+    assert payments.get(con, oid).status == "paid"
+    assert con.execute("SELECT COUNT(*) FROM subscriptions WHERE user_id=?", (uid,)).fetchone()[0] == 1
+    assert order(client, checkout_id=checkout).status_code == 409
+    assert len(provider.created) == 1
+
+
+@pytest.mark.parametrize("key", ["", [], "unknown", False])
+def test_bad_checkout_rejected_without_order(client, app, con, key):
+    add_user(con, "bob")
+    assert order(client, checkout_id=key).status_code == 400
+    assert not app.state.platega.created
+    assert con.execute("SELECT COUNT(*) FROM payments").fetchone()[0] == 0
+
+
 def test_order_provider_down_marks_failed(client, app, con):
     add_user(con, "bob")
     app.state.platega.fail = True

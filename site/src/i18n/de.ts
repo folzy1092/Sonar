@@ -665,6 +665,7 @@ const de: Dict = {
   "Не удалось проверить промокод. Попробуй ещё раз": "Aktionscode konnte nicht geprüft werden. Versuche es erneut",
   "Примени промокод снова или убери его": "Wende den Aktionscode erneut an oder entferne ihn",
   "Цена изменилась. Проверь промокод снова": "Der Preis hat sich geändert. Prüfe den Aktionscode erneut",
+  "Заказ уже отправлен. Проверь его статус перед повторной оплатой": "Bestellung bereits gesendet. Prüfe den Status, bevor du erneut bezahlst.",
   "Уже есть незавершённый заказ с этим промокодом": "Es gibt bereits eine offene Bestellung mit diesem Aktionscode",
   "Промокод": "Aktionscode",
   "Применить код": "Code anwenden",
