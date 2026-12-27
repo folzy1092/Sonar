@@ -7,6 +7,13 @@ import com.folzy.sonar.core.blend.BlendBars
 import com.folzy.sonar.core.blend.BlendKind
 import com.folzy.sonar.core.blend.TransitionPlan
 import com.folzy.sonar.playback.PlaybackService
+import com.folzy.sonar.core.blend.BlendDone
+import com.folzy.sonar.core.blend.BlendMix
+import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.playback.PrivateListening
+import com.folzy.sonar.playback.blend.SetMap
+import com.folzy.sonar.playback.blend.SetPairFiles
+import com.folzy.sonar.playback.blend.setQueueOrigins
 import com.folzy.sonar.playback.blend.ClipOutput
 import com.folzy.sonar.playback.blend.ClipComparison
 import com.folzy.sonar.playback.blend.MediaCodecBlendDecoder
@@ -32,7 +39,30 @@ internal suspend fun checkTransitionClip(context: Context, directory: File): Str
     )
     val plan = TransitionPlan(BlendKind.BASS, true, 8, 14000.0, 29000.0, 0.0, 0, 128.0, 128.0,
         1.0, 0.0, 0.0, 0.0, 0.0, 1.0, emptyMap(), bassSwapBar = 5.375)
-    val clip = TransitionClip(plan, map("a"), map("b"))
+    val privacy = PrivateListening()
+    val pairs = SetMap(privacy)
+    val slots = setQueueOrigins(null, listOf(2, 0), null, privacy.mark()).setRows
+    val tracks = listOf(Track("sc:441", "Left", "Studio"), Track("sc:442", "Right", "Studio"))
+    val a = map(tracks[0].ref)
+    val b = map(tracks[1].ref)
+    val curves = BlendMix.curvesFor(plan, rate / 2.0)
+    pairs.begin(slots.getValue(0))
+    pairs.ended(slots[1])
+    check(pairs.finished.value == null)
+    pairs.accept(slots, tracks, 0, 1, BlendDone(a.ref, b.ref, plan.kind), plan, a, b, curves)
+    pairs.ended(slots[1])
+    check(pairs.finished.value == slots[0]?.session)
+    val pairFiles = java.nio.file.Files.createTempDirectory(directory.toPath(), "set-map-").toFile()
+    val saved = try {
+        val files = SetPairFiles(pairFiles, "local", "demo")
+        files.toggle(pairs.pairs.value.single(), true) { true }
+        check(SetPairFiles(pairFiles, "local", null).list().isEmpty())
+        SetPairFiles(pairFiles, "local", "demo").list().single()
+    } finally {
+        pairFiles.deleteRecursively()
+    }
+    val clip = TransitionClip(saved.plan, saved.from.analysis, saved.to.analysis, saved.curves)
+    check(clip.points == TransitionClip(plan, a, b, curves).points)
     val state = PlaybackService.state.value
     val pcm = FloatArray(clip.frames * 2)
     val file = File.createTempFile("test-pair", ".wav", directory)
@@ -61,7 +91,7 @@ internal suspend fun checkTransitionClip(context: Context, directory: File): Str
         output.cancelAndJoin()
         val after = PlaybackService.state.value
         check(state.queue == after.queue && state.positionMs == after.positionMs && state.isPlaying == after.isPlaying)
-        "12+15 stereo, frames=${clip.frames}, L=${peak(10,0)}, R=${peak(40,1)}, cancelled"
+        "G08 saved set pair 2→0, original curves, 12+15 stereo, frames=${clip.frames}, L=${peak(10,0)}, R=${peak(40,1)}, cancelled"
     } finally {
         file.delete()
     }
