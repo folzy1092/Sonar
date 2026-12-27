@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { playlistRows } from '../player/playlist-queue'
   // Меню плейлиста (правый клик по плитке в медиатеке): открыть, слушать, перемешать, следующими, в
   // очередь, скопировать название. У плейлиста сервиса ещё ⊕ «В мои плейлисты» и сайт сервиса, у своего
   // плейлиста Sonar — ⊕ «Сделать копию», «Переименовать», «Лайкнуть все треки» и внизу «Скрыть плейлист» / «Показать плейлист»
@@ -407,8 +408,8 @@
         {@render item('shuffle', t('Слушать вперемешку'), () => withPlayableOwn((list, pl) => player.playShuffled(list, ctx, pl.name)))}
         {@render item('waveform', t('Собрать сет'), () => withPlayableOwn((list, pl) => setBuilder.start(list, pl.name, pl.id)))}
         <hr />
-        {@render item('playNext', t('Следующими'), () => withPlayableOwn((list) => player.addToQueue(list, true), t('Треки будут играть следующими')))}
-        {@render item('queue', t('В очередь'), () => withPlayableOwn((list) => player.addToQueue(list, false), t('Треки добавлены в очередь')))}
+        {@render item('playNext', t('Следующими'), () => withPlayableOwn((list, pl) => player.addToQueue(playlistRows(list, pl.id), true), t('Треки будут играть следующими')))}
+        {@render item('queue', t('В очередь'), () => withPlayableOwn((list, pl) => player.addToQueue(playlistRows(list, pl.id), false), t('Треки добавлены в очередь')))}
         <hr />
         {@render item('heart', t('Лайкнуть все треки'), () =>
           withOwn(async (list) => {

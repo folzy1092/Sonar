@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { playlistRows } from '../player/playlist-queue'
   // Панель режима выбора треков (кнопка «Выбрать треки» в плейлисте / Любимых): стоит на месте строки
   // «Слушать · В очередь», пока выбираешь. Слева — выйти и «Выбрано: N», справа — действия над отмеченным.
   // Меню «в плейлист» открывается и закрывается только кликом (правило владельца).
@@ -86,7 +87,7 @@
 
   function queue(next: boolean) {
     if (!playable.length) return
-    void player.addToQueue(playable, next)
+    void player.addToQueue(playlistRows(playable, fromPlaylist), next)
     toast.show(next ? t('Треки будут играть следующими') : t('Треки добавлены в очередь'))
   }
 

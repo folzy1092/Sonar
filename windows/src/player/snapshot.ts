@@ -1,6 +1,7 @@
 // Локальный снимок очереди для восстановления после аварии (docs/RELIABILITY_7.md п.7): чистая логика без плеера и Tauri.
 // Хранилище — Rust (`player_snapshot_*`, две ячейки cur / prev с контрольной суммой, счётчик попыток восстановления).
 // Менять во всех местах: Windows (этот файл), iOS (`Playback/PlaybackSnapshot.swift`), Android (`playback/PlaybackService.kt`).
+import { saveOrigins, validOrigins, type SavedOrigin } from './playlist-queue'
 import type { Repeat, Track } from '../lib/api'
 
 export const SNAPSHOT_VERSION = 2
@@ -30,6 +31,7 @@ export interface SnapshotBody {
   auto?: string[]
   auto_indices?: number[]
   manual_indices?: number[]
+  playlist_entries?: SavedOrigin[]
 }
 
 /** Ответ `player_snapshot_load`: ячейки с битой контрольной суммой Rust уже отдал как null, `attempts` — до увеличения. */
@@ -146,6 +148,8 @@ export function buildSnapshot(input: SnapshotInput): SnapshotBody | null {
     context: input.context,
     context_title: input.contextTitle,
   }
+  const origins = saveOrigins([...remap.keys()].map(i => tracks[i]))
+  if (origins.length) body.playlist_entries = origins
   if (!isIdentity(newOrder)) body.shuffle_order = newOrder
   if (auto.length) body.auto = auto
   const project = (indices: ReadonlySet<number>) => {
@@ -248,6 +252,10 @@ export function parseSnapshot(raw: string | null | undefined, account: string): 
     repeat: data.repeat,
     context: data.context as string | null,
     context_title: data.context_title as string | null,
+  }
+  if (data.playlist_entries !== undefined) {
+    if (!validOrigins(data.playlist_entries, tracks)) return null
+    body.playlist_entries = data.playlist_entries
   }
   if (order) body.shuffle_order = order as number[]
   if (auto) body.auto = auto as string[]

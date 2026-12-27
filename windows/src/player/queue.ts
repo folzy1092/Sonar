@@ -1,6 +1,7 @@
 // Очередь без побочных эффектов: порядок (обычный или перемешанный) и переходы.
 // Отдельно от движка, чтобы проверять тестами (queue.test.ts).
 // Менять во всех местах: Windows (этот файл), iOS (`Playback/Queue.swift`), Android (`playback/Queue.kt`).
+import { saveOrigins, type SavedOrigin } from './playlist-queue'
 import type { Repeat } from '../lib/api'
 
 /** Порядок индексов треков. При перемешивании текущий трек остаётся первым. */
@@ -50,6 +51,7 @@ export interface QueueExtra {
   /** Настройка и player_state могут приходить по отдельности. Сверяем и индекс, и ref. */
   auto_entries?: [number, string][]
   manual_entries?: [number, string][]
+  playlist_entries?: SavedOrigin[]
 }
 
 export const QUEUE_EXTRA_KEY = 'player.queue_extra'
@@ -69,6 +71,8 @@ export function queueExtra(
   manual?: ReadonlySet<number>,
 ): QueueExtra {
   const extra: QueueExtra = { order: [...order], auto: [...autoRefs] }
+  const origins = tracks && saveOrigins(tracks)
+  if (origins?.length) extra.playlist_entries = origins
   if (tracks && indices) {
     extra.auto_entries = []
     for (const i of indices) if (tracks[i]) extra.auto_entries.push([i, tracks[i].ref])

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { playlistRow } from '../player/playlist-queue'
   // Меню трека по pc/Screenshot_29. Открывается и закрывается только кликом (правило владельца):
   // клик мимо, Esc или выбор пункта. «Добавить в плейлист ›» — тоже по клику, список внутри меню.
   import Cover from '../components/Cover.svelte'
@@ -443,13 +444,13 @@
           <span>{t('Трек уже участвует в переходе.')}</span>
         </div>
       {:else}
-        {@render item('playNext', t('Следующим'), () => player.playNextFromMenu(opened.track, opened.queueAt === undefined ? undefined : opened.queueId))}
+        {@render item('playNext', t('Следующим'), () => player.playNextFromMenu(playlistRow(opened.track, opened.playlistId), opened.queueAt === undefined ? undefined : opened.queueId))}
         {#if opened.queueAt !== undefined}
           {@const at = opened.queueAt}
           {@const id = opened.queueId}
           {@render item('trash', t('Убрать из очереди'), () => player.removeUpcoming(at, id))}
         {:else}
-          {@render item('queue', t('В очередь'), () => player.addToQueue([opened.track], false))}
+          {@render item('queue', t('В очередь'), () => player.addToQueue([playlistRow(opened.track, opened.playlistId)], false))}
         {/if}
       {/if}
       {#if activeRoom && shareableTrack(opened.track)}

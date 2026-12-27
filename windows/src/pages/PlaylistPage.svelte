@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { playlistRows } from '../player/playlist-queue'
   import ScrollStick from '../components/ScrollStick.svelte'
   import { growLimit, LIST_WINDOW } from '../lib/list-window'
   import { nearEnd } from '../lib/near-end'
@@ -487,7 +488,7 @@
   disabledReason={onlyLocked ? t('За лимитом этого плейлиста') : undefined}
   onplay={() => play()}
   onshuffle={() => playable.length && player.playShuffled(playable, context, heading)}
-  onqueue={() => playable.length && player.addToQueue(playable, false)}
+  onqueue={() => playable.length && player.addToQueue(playlistRows(playable, kind === 'own' ? id : undefined), false)}
   selection={selecting ? selectionBar : undefined}
 >
   {#snippet subtitle()}

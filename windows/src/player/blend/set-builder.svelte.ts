@@ -3,7 +3,8 @@
 // (`set-builder.ts`) под выбранную кривую энергии. «Играть со сведением» — очередь в порядке сета и включённое
 // Сведение, ⊕ «В мои плейлисты» — свой плейлист «Сет · <имя> (копия)» (COMMUNITY Э10).
 
-import { api, type SetFile, type Track, type TrackSound } from '../../lib/api'
+import { playlistRow } from '../playlist-queue'
+import { api, type ListTrack, type SetFile, type Track, type TrackSound } from '../../lib/api'
 import { onLibraryScopeChange } from '../../lib/library-scope'
 import { isMissingLocal, playableQueue } from '../../lib/local'
 import { offline } from '../../lib/offline.svelte'
@@ -475,6 +476,13 @@ class SetBuilderStore {
       if ((offline.on || this.swap || this.pins.size) && playableQueue(list, 0, offline.allows).tracks.length !== list.length) {
         this.notice = t('Не все треки доступны. Собери сет заново.')
         return
+      }
+      if (open.playlist) {
+        const slots = this.rows
+        list = list.map((row, i) => {
+          const source = open.tracks[Number(slots[i].slot)] as Partial<ListTrack>
+          return playlistRow(row, open.playlist, source.item_id, source.ref)
+        })
       }
       settings.set('audio.blend', true)
       this.close()
