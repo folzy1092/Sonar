@@ -7,6 +7,8 @@
   //   favorites — свои лайки; pl_… — плейлист Sonar (правка, скрыть, удалить, порядок перетаскиванием);
   //   scpl:… / ympl:… — плейлист сервиса «фантомом», с кнопкой ⊕ «В мои плейлисты» (COMMUNITY Э10);
   //   local — файлы из «Папок с музыкой» (Система → Хранилище), обновляется сам после скана.
+  import LibraryBatch from './LibraryBatch.svelte'
+  import { removedTracks } from '../lib/removed-tracks.svelte'
   import PlaylistCompare from './PlaylistCompare.svelte'
   import CollectionHeader from '../components/CollectionHeader.svelte'
   import EmptyState from '../components/EmptyState.svelte'
@@ -259,6 +261,11 @@
   if (kind === 'local') onDestroy(onLocalFilesChanged(() => void load()))
 
   const playable = $derived(sourceReady ? (access?.queue(visible) ?? visible) : [])
+  let repairing = $state(false)
+  const broken = $derived(sourceReady && (kind === 'own' || kind === 'favorites')
+    ? items.filter(row => row.ref.startsWith('sc:') && removedTracks.refs.has(row.ref)) : [])
+  const repairable = $derived(access?.queue(broken) ?? broken)
+  const brokenCount = $derived(new Set(broken.map(row=>row.ref)).size)
   const limited = $derived(access && access.playableCount < items.length)
   const onlyLocked = $derived(sourceReady && limited && visible.length > 0 && !playable.length)
   const limitNote = $derived(limited ? t('В этом плейлисте можно слушать первые {n} треков', { n: FREE_ROWS }) : '')
@@ -499,6 +506,13 @@
     {:else if kind === 'offline'}{owner ? `${owner} · ` : ''}{group?.kind === 'artist' ? t('Исполнитель · офлайн') : t('Альбом · офлайн')}
     {:else if kind === 'own'}{t('Плейлист Sonar')}{#if isCollab(members)} · <span class="collab" title={[members.owner, ...members.collaborators].map((m) => m?.display_name || m?.username).filter(Boolean).join(', ')}>{t('Совместный')}</span>{/if}{#if hidden} · {t('скрыт')}{/if}
     {:else}{owner ? `${owner} · ` : ''}{t(byId(serviceOf(id))?.name ?? 'Яндекс Музыка')}{/if}
+    {#if brokenCount && !selecting}
+      · <button class="playlist-btn small press" onclick={() => repairing = true} disabled={!repairable.length || offline.on}>
+        <Icon name="link" size={16} /> {t('Недоступные ссылки: {n}',{n:brokenCount})}
+      </button>
+      {#if !repairable.length}<small>{t('За лимитом этого плейлиста')}</small>
+      {:else if offline.on}<small>{t('Недоступно в офлайне')}</small>{/if}
+    {/if}
   {/snippet}
   {#snippet actions()}
     {#if kind === 'service' || kind === 'own'}
@@ -639,6 +653,7 @@
   {/if}
 </div>
 
+{#if repairing}<LibraryBatch repair tracks={repairable} excluded={broken.length-repairable.length} onclose={() => repairing=false}/>{/if}
 {#if comparing}<PlaylistCompare first={id} onclose={() => comparing = false} />{/if}
 
 <style>

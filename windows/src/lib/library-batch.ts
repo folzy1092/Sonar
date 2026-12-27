@@ -6,6 +6,7 @@ import { selKey } from './track-select'
 export type BatchAction =
   | { kind:'tag'; tag:MoodKey; add:boolean }
   | { kind:'source'; target:ServiceId | null }
+  | { kind:'repair' }
   | { kind:'save' | 'drop' }
 
 export type BatchState = 'ready' | 'done' | 'queued' | 'failed' | 'same' | 'missing' | 'changed'
@@ -53,9 +54,14 @@ export async function previewRow(port: BatchPort, row: BatchRow, action: BatchAc
     return {...base,state:'ready',before:old.join(','),after:moods.join(','),moods}
   }
   if (ref.startsWith('local:')) return {...base,state:'missing'}
-  if (action.kind === 'source') {
+  if (action.kind === 'source' || action.kind === 'repair') {
     const {services,pinned} = await port.trackSources(ref,track)
-    const target = action.target
+    // track_sources может вернуть уже закреплённый сервис, даже если его двойник не найден.
+    // Ни он, ни исходный сервис с подтверждённым отказом не считаются новой заменой.
+    const target = action.kind === 'repair'
+      ? services.find(id=>id!==serviceOf(ref) && id!==pinned && sources.some(s=>s.id===id))
+      : action.target
+    if (target === undefined) return {...base,state:'missing'}
     if (target === pinned) return {...base,state:'same'}
     if (target && (!services.includes(target) || !sources.some(s=>s.id===target))) return {...base,state:'missing'}
     return {...base,state:'ready',target,before:pinned ?? 'auto',after:target ?? 'auto'}
@@ -78,6 +84,7 @@ export async function applyRow(port:BatchPort, row:BatchRow, action:BatchAction,
       const saved = await port.setTrackMoods(ref, next.moods!)
       return normalizeMoods(saved).join(',') === row.after ? 'done' : 'failed'
     }
+    case 'repair':
     case 'source':
       await port.setTrackSource(ref,next.target!)
       return 'done'

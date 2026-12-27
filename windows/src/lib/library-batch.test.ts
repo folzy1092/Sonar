@@ -69,3 +69,20 @@ it('N04 · не закрепляет пропавший источник, не �
   const drop = {kind:'drop'} as const
   expect(await applyRow(api,await previewRow(api,row,drop),drop,current)).toBe('failed')
 })
+
+it('N08 · закреплённый, исходный и недоступный сервисы не считаются новыми кандидатами',async()=>{
+  const api = port()
+  const task = {kind:'repair'} as const
+  api.trackSources=async()=>({services:['sc','ym','local'],pinned:'ym'})
+  expect((await previewRow(api,row,task)).state).toBe('missing')
+  api.trackSources=async()=>({services:['sc','ym'],pinned:null})
+  const preview = await previewRow(api,row,task)
+  expect(preview.target).toBe('ym')
+  expect(api.setTrackSource).not.toHaveBeenCalled()
+  api.trackSources=async()=>({services:['sc'],pinned:null})
+  expect(await applyRow(api,preview,task,current)).toBe('changed')
+  expect(api.setTrackSource).not.toHaveBeenCalled()
+  api.trackSources=async()=>({services:['sc','ym'],pinned:null})
+  expect(await applyRow(api,preview,task,current)).toBe('done')
+  expect(api.setTrackSource).toHaveBeenCalledExactlyOnceWith('sc:1','ym')
+})

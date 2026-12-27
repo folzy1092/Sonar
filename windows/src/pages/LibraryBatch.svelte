@@ -20,7 +20,7 @@
   import { sourceName, sourceValue, type SourceChoice } from '../lib/track-source'
   import { player } from '../player/player.svelte'
 
-  let { tracks, excluded, onclose }: { tracks:Track[]; excluded:number; onclose:()=>void } = $props()
+  let { tracks, excluded, repair=false, onclose }: { tracks:Track[]; excluded:number; repair?:boolean; onclose:()=>void } = $props()
   const uid = $props.id()
   let dialog: HTMLDialogElement
   const identity = $derived(JSON.stringify([account.server,account.user?.id,account.sessionGeneration,
@@ -38,12 +38,12 @@
   let source = $state<SourceChoice>('auto')
   let size = $state('')
   let rows = $state.raw<BatchRow[]>(untrack(() => batchRows(tracks)))
-  const action:BatchAction = $derived(mode === 'add' || mode === 'remove' ? {kind:'tag',tag:mood,add:mode==='add'} :
+  const action:BatchAction = $derived(repair ? {kind:'repair'} : mode === 'add' || mode === 'remove' ? {kind:'tag',tag:mood,add:mode==='add'} :
     mode === 'source' ? {kind:'source',target:sourceValue(source)} : {kind:mode})
-  const title = $derived(mode === 'source' ? t('Играть из: {service}',{service:sourceName(source)}) :
+  const title = $derived(repair ? t('Подобрать другой источник') : mode === 'source' ? t('Играть из: {service}',{service:sourceName(source)}) :
     mode === 'add' || mode === 'remove' ? (mode === 'add'?t('Добавить тег'):t('Снять тег')) + ' · ' + moodLabel(mood) :
     mode === 'save' ? t('Скачать') : t('Удалить из скачанного'))
-  const noNetwork = $derived(offline.on && (mode === 'source' || mode === 'save'))
+  const noNetwork = $derived(offline.on && (repair || mode === 'source' || mode === 'save'))
   const current = () => mounted && stamp === identity
   const states = $derived(rows.map(row=>stateOf(row)))
   const ready = $derived(states.filter(s=>s==='ready').length)
@@ -57,7 +57,9 @@
     return actual === 'done' ? 'done' : 'queued'
   }
 
-  function label(state:BatchState) {
+  function label(state:BatchState, row:BatchRow) {
+    if (repair && row.target && (state==='done' || state==='ready'))
+      return sourceName((row.before ?? 'auto') as SourceChoice) + ' → ' + sourceName(row.target) + (state==='done'?' · '+t('Готово'):'')
     switch (state) {
       case 'ready': return title
       case 'same': return t('Без изменений')
@@ -134,13 +136,15 @@
 <dialog class="playlist-dialog" bind:this={dialog} aria-labelledby={uid}
   oncancel={event=>{ event.preventDefault(); onclose() }} onkeydown={event=>event.stopPropagation()}>
   <header>
-    <h2 id={uid}>{t('Изменить выбранные треки')}</h2>
+    <h2 id={uid}>{repair?t('Недоступные ссылки: {n}',{n:rows.length}):t('Изменить выбранные треки')}</h2>
     <IconButton icon="x" label={t('Закрыть')} onclick={onclose}/>
   </header>
   <div class="body">
     <p>{tracksText(tracks.length)} · {t('Повторы одной записи изменятся вместе.')}</p>
     {#if excluded}<p>{t('За лимитом этого плейлиста')} · {tracksText(excluded)}</p>{/if}
-    {#if !checked && !busy}
+    {#if repair}
+      <p>{t('Ссылка останется прежней. Проверим новый источник при воспроизведении.')}</p>
+    {:else if !checked && !busy}
       <Choice wide title={t('Изменить')} value={mode} onchange={value=>mode=value} options={[
         {id:'add', label:t('Добавить тег')},{id:'remove',label:t('Снять тег')},
         {id:'source',label:t('Играть из')},{id:'save',label:t('Скачать')},{id:'drop',label:t('Удалить из скачанного')}
@@ -161,7 +165,7 @@
         {#each rows.slice(0,limit) as row,i (row.track.ref)}
           <li>
             <div><b>{row.track.title}{row.count>1?' × '+row.count:''}</b><small>{row.track.artist}</small></div>
-            <span>{label(states[i])}</span>
+            <span>{label(states[i],row)}</span>
           </li>
         {/each}
       </ol>
@@ -173,14 +177,14 @@
       <span role="status">{busy==='read'?t('Проверяю…'):t('Сохраняю…')} {count}/{rows.length}</span>
       <button class="playlist-btn press" onclick={onclose}>{t('Отмена')}</button>
     {:else if !checked}
-      <button class="playlist-btn primary press" disabled={noNetwork || !rows.length} onclick={()=>process(false)}>{t('Проверить список')}</button>
+      <button class="playlist-btn primary press" disabled={noNetwork || !rows.length} onclick={()=>process(false)}>{repair?t('Подобрать другой источник'):t('Проверить список')}</button>
     {:else}
       <span role="status">
         {#if !finished}{t('К изменению: {n}',{n:ready})}{size?' · '+size:''}{/if}
         {#if finished || failed || done}<small>{t('Готово: {done} · Ошибок: {failed}',{done,failed})}</small>{/if}
         {#if confirmDrop}<small>{t('Без сети эти треки могут стать недоступны.')}</small>{/if}
       </span>
-      <button class="playlist-btn ghost press" onclick={reset}>{t('Изменить')}</button>
+      {#if !repair}<button class="playlist-btn ghost press" onclick={reset}>{t('Изменить')}</button>{/if}
       {#if !finished && ready}
         <button class="playlist-btn primary press" disabled={noNetwork} onclick={()=>process(true)}>{confirmDrop?t('Удалить'):t('Применить')}</button>
       {:else if failed}
