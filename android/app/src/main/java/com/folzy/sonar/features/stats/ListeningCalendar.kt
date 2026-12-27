@@ -16,6 +16,8 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -26,6 +28,8 @@ import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.nav.PageEnv
+import com.folzy.sonar.core.history.Credit
+import com.folzy.sonar.core.history.PlayRow
 import com.folzy.sonar.core.history.PlayLog
 import com.folzy.sonar.core.storage.PlaylistStore
 import com.folzy.sonar.app.nav.PageScrollEffects
@@ -60,7 +64,10 @@ import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private data class CalendarLoad(val report: ListeningReport, val tracks: Map<String, Track>, val revision: Int)
+internal data class CalendarLoad(
+    val report: ListeningReport, val tracks: Map<String, Track>, val revision: Int,
+    val rows: List<PlayRow>, val credits: List<Credit>,
+)
 
 @Composable
 internal fun CalendarEntry(open: () -> Unit) {
@@ -100,30 +107,35 @@ internal fun ListeningCalendar(
     val dayLabel = remember(locale) { DateTimeFormatter.ofPattern("d MMM y", locale) }
     val clock = remember(zone, locale) { DateTimeFormatter.ofPattern("HH:mm", locale).withZone(zone) }
     fun at(millis: Long) = clock.format(Instant.ofEpochMilli(millis))
-    val load = key(owner, date, days, zone, revision) {
-        produceState<CalendarLoad?>(null) {
+    val load = key(owner, date, days, zone) {
+        produceState<CalendarLoad?>(null, revision) {
             value = withContext(Dispatchers.Default) {
                 val (rows, tracks) = log.snapshot()
                 val report = ListeningHistory.report(rows, zone, date, days, System.currentTimeMillis())
                 if (owner == SonarApp.account.ownerGeneration.value && revision == log.revision.value) {
-                    CalendarLoad(report, tracks, revision)
+                    CalendarLoad(report, tracks, revision, rows, report.period.credits(tracks))
                 } else null
             }
         }.value
     }
+    var editing by remember(owner, revision) { mutableStateOf<Int?>(null) }
+    editing?.let { index ->
+        if (load != null) EditListening(load, index, owner, log) { editing = null }
+    }
     if (zonePicker) ZonePicker(onDismiss = { zonePicker = false }) { customZone = it }
-    BackHandler(!zonePicker, onBack = close)
+    BackHandler(!zonePicker && editing == null, onBack = close)
     val listState = rememberLazyListState()
     PageScrollEffects(listState, env)
     LazyColumn(
-        state = listState, modifier = env.modifier,
+        state = listState,
+        modifier = env.modifier.padding(top = env.padding.calculateTopPadding(), bottom = env.padding.calculateBottomPadding()),
         contentPadding = PaddingValues(
             horizontal = Theme.gutter, vertical = Sp.s2,
         ),
         verticalArrangement = Arrangement.spacedBy(Sp.s3),
     ) {
         item("calendar") {
-            Column(Modifier.fillMaxWidth().padding(top = env.padding.calculateTopPadding())) {
+            Column(Modifier.fillMaxWidth()) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     CircleButton(R.drawable.ic_arrow_left, t("Статистика"), close)
                     Title(t("Календарь"), Modifier.weight(1f).padding(start = Sp.s2))
@@ -155,12 +167,15 @@ internal fun ListeningCalendar(
                     Title(t("Сессия") + " ${index + 1} · ${at(session.start)}–${at(session.end)} · " + formatDuration(session.ms.toInt()))
                 }
                 items(session.plays) { play ->
+                    val row = load.rows[play.index]
                     val detail = listOfNotNull(
                         "${at(play.start)}–${at(play.end)}",
                         if (play.estimated) t("Время указано примерно") else null,
                         if (play.overlapMs > 0 && !play.estimated) t("Треки звучали одновременно") + " · " + formatDuration(play.overlapMs.toInt()) else null,
+                        if (row.originalMs != null) t("Исправлено на этом устройстве") else null,
+                        if (row.excluded) t("Исключено из рекомендаций") else null,
                     ).joinToString(" · ")
-                    HistoryTrack(load.tracks[play.ref], detail)
+                    HistoryTrack(load.tracks[play.ref], detail) { editing = play.index }
                 }
             }
             item("comparison") {
@@ -172,6 +187,13 @@ internal fun ListeningCalendar(
                     })
                     for (sample in report.samples) Sample(sample, dayLabel)
                     Note(t("Первое прослушивание определено по истории на этом устройстве."))
+                }
+            }
+            item("details") {
+                key(owner, date, days, zone, revision) {
+                    PeriodDetails(load, dayLabel) {
+                        owner == SonarApp.account.ownerGeneration.value && load.revision == log.revision.value
+                    }
                 }
             }
             if (report.rediscoveries.isNotEmpty()) {
@@ -187,7 +209,7 @@ internal fun ListeningCalendar(
                 item("save") { PrivatePlaylist(load, owner, log, store, hide) }
             }
         }
-        item("end") { Spacer(Modifier.height(env.padding.calculateBottomPadding())) }
+
     }
 }
 
@@ -272,7 +294,7 @@ private fun Sample(sample: ListeningSample, label: DateTimeFormatter) {
 }
 
 @Composable
-private fun HistoryTrack(track: Track?, detail: String) {
+internal fun HistoryTrack(track: Track?, detail: String, edit: (() -> Unit)? = null) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Sp.s3)) {
         CoverImage(track?.coverUrl, 44.dp, 10.dp)
         Column(Modifier.weight(1f)) {
@@ -280,6 +302,7 @@ private fun HistoryTrack(track: Track?, detail: String) {
             if (track != null) Note(track.artist)
             Note(detail)
         }
+        if (edit != null) CircleButton(R.drawable.ic_edit, t("Изменить прослушивание"), edit)
     }
 }
 
@@ -344,18 +367,24 @@ private fun ZonePicker(onDismiss: () -> Unit, change: (ZoneId?) -> Unit) {
 }
 
 @Composable
-private fun Title(text: String, modifier: Modifier = Modifier) {
+internal fun Title(text: String, modifier: Modifier = Modifier) {
     Text(text, modifier, color = Theme.text, style = TypeScale.body.style(FontWeight.Bold))
 }
 
 @Composable
-private fun Note(text: String) {
+internal fun Note(text: String) {
     Text(text, color = Theme.textSecondary, style = TypeScale.small.style())
 }
 
 @Composable
-private fun Action(text: String, modifier: Modifier = Modifier, click: () -> Unit) {
-    Box(modifier.heightIn(min = 48.dp).pressable(onClick = click), contentAlignment = Alignment.CenterStart) {
+internal fun Action(text: String, modifier: Modifier = Modifier, click: () -> Unit) {
+    var focused by remember { mutableStateOf(false) }
+    Box(
+        modifier.heightIn(min = 48.dp).onFocusChanged { focused = it.isFocused }
+            .background(if (focused) Theme.accent.copy(alpha = 0.18f) else Color.Transparent, RoundedCornerShape(12.dp))
+            .pressable(onClick = click),
+        contentAlignment = Alignment.CenterStart,
+    ) {
         Text(text, color = Theme.accent, style = TypeScale.body.style(FontWeight.SemiBold))
     }
 }
