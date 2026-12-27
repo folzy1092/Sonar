@@ -1205,6 +1205,7 @@ struct FullPlayerView: View {
         return PlayerSlider(style: .current(settings), fraction: fraction, playing: engine.isPlaying,
                             seed: engine.current?.ref ?? "", scrubbing: scrubbing != nil,
                             extraThickness: showLyrics ? 0 : PlayerMetrics.Bottom.coverBarExtra,
+                            showsWaveform: settings.bool("player.waveform"),
                             touch: .init(playback: { timelinePlayback },
                                          preview: { scrubbing = $0 },
                                          seek: { position, key in

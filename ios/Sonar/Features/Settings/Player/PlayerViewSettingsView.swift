@@ -67,6 +67,11 @@ struct PlayerViewSettingsView: View {
                 ForEach(SliderStyle.allCases) { slider in
                     sliderRow(slider)
                 }
+                PlayerRowDivider()
+                PlayerToggleRow(icon: .chartBar, title: t("Волна на полосе перемотки"),
+                                subtitle: t("Показывать пики звука для локальных файлов. Без анализа останется обычная полоса."),
+                                isOn: Binding(get: { settings.bool("player.waveform") },
+                                              set: { settings.set("player.waveform", $0) }))
             }
             .cascade(4)
 
@@ -174,7 +179,8 @@ private struct PlayerPreview: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: frame)
-                PlayerSlider(style: .current(settings), fraction: fraction, playing: engine.isPlaying, seed: track?.ref ?? "sonar")
+                PlayerSlider(style: .current(settings), fraction: fraction, playing: engine.isPlaying, seed: track?.ref ?? "sonar",
+                             showsWaveform: settings.bool("player.waveform"))
                     .allowsHitTesting(false)
                 playButton
                     .frame(maxWidth: .infinity, alignment: frame)

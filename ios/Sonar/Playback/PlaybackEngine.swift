@@ -894,6 +894,16 @@ final class PlaybackEngine {
                 .init("why", tag: playable.via?.reason.rawValue)]
     }
 
+    /// Берём только источник звучащей деки. Файл из библиотеки с тем же ref
+    /// не является источником, если сейчас играет поток или подготавливается другой item.
+    func timelineWaveformSource() -> (url: URL, authorization: DownloadStore.SingleOutputAuthorization?)? {
+        guard !isLoading, !isHLS, duration > 0, let ref = current?.ref else { return nil }
+        if let rendered { return rendered.file.ref == ref ? (rendered.file.url, rendered.file) : nil }
+        guard let item = currentItem, item === player.currentItem, item.status == .readyToPlay,
+              provisionalItem == nil, let url = (item.asset as? AVURLAsset)?.url, url.isFileURL else { return nil }
+        return (url, nil)
+    }
+
     /// Даже повторный запуск того же ref не принимает жест предыдущей загрузки.
     var timelineGeneration: Int { loadToken }
     @ObservationIgnored private var loadIntent: PlaybackLoadIntent = .paused

@@ -40,6 +40,7 @@ extension SettingsDefaults {
             "player.background": .string(PlayerBackground.fallback.rawValue),
             "player.title_align": .string(TitleAlign.fallback.rawValue),
             "player.slider": .string(SliderStyle.fallback.rawValue),
+            "player.waveform": .bool(false),
             "player.play_button": .string(PlayButtonStyle.fallback.rawValue),
             "player.artist_avatars": .bool(true),
             // Очередь
