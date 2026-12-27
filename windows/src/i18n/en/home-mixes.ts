@@ -1,6 +1,10 @@
 // Английский словарь (home-mixes): подборки «Для тебя» на Главной, страница подборки, выбор трека.
 // Ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Дальше в Sonar Mix': 'Up next in Sonar Mix',
+  'Предварительный подбор': 'Mix preview',
+  'Быстрый выбор': 'Quick picks',
+  'Обновить подборку': 'Refresh mix',
   'Выбери трек, соберу похожее': 'Pick a track and I’ll find similar ones',
   'Пока пусто. Слушай и лайкай': 'Empty for now. Keep listening and liking',
   'Подборка Sonar': 'Sonar mix',
