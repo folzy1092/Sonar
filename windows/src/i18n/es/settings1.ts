@@ -1,5 +1,12 @@
 // Испанский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Непросмотренные': 'Sin ver',
+  'Только треки': 'Solo canciones',
+  'Отметить все просмотренными': 'Marcar todo como visto',
+  'Отметить просмотренным': 'Marcar como visto',
+  'Пропущенные релизы': 'Lanzamientos pendientes',
+  'Отметить прочитанным': 'Marcar como leído',
+  'Объект больше недоступен': 'Este elemento ya no está disponible',
   'Скорость или переходы изменились. Проверь длительность ещё раз.': 'Han cambiado la velocidad o las transiciones. Revisa la duración.',
   'Открыть ссылку?': '¿Abrir enlace?',
   'Ссылка получена до входа в аккаунт.': 'Recibiste el enlace antes de iniciar sesión.',

@@ -1,5 +1,12 @@
 // Немецкий словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Непросмотренные': 'Ungesehen',
+  'Только треки': 'Nur Titel',
+  'Отметить все просмотренными': 'Alle als gesehen markieren',
+  'Отметить просмотренным': 'Als gesehen markieren',
+  'Пропущенные релизы': 'Verpasste Neuerscheinungen',
+  'Отметить прочитанным': 'Als gelesen markieren',
+  'Объект больше недоступен': 'Dieser Eintrag ist nicht mehr verfügbar',
   'Скорость или переходы изменились. Проверь длительность ещё раз.': 'Tempo oder Übergänge haben sich geändert. Prüfe die Dauer erneut.',
   'Открыть ссылку?': 'Link öffnen?',
   'Ссылка получена до входа в аккаунт.': 'Der Link wurde vor der Anmeldung empfangen.',

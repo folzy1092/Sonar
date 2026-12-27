@@ -1,5 +1,12 @@
 // Польский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Непросмотренные': 'Nieprzejrzane',
+  'Только треки': 'Tylko utwory',
+  'Отметить все просмотренными': 'Oznacz wszystkie jako obejrzane',
+  'Отметить просмотренным': 'Oznacz jako obejrzane',
+  'Пропущенные релизы': 'Pominięte wydania',
+  'Отметить прочитанным': 'Oznacz jako przeczytane',
+  'Объект больше недоступен': 'Ten element nie jest już dostępny',
   'Скорость или переходы изменились. Проверь длительность ещё раз.': 'Zmieniono prędkość lub przejścia. Sprawdź ponownie czas trwania.',
   'Открыть ссылку?': 'Otworzyć link?',
   'Ссылка получена до входа в аккаунт.': 'Link odebrano przed zalogowaniem.',

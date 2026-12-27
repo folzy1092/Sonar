@@ -1,5 +1,12 @@
 // Английский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Непросмотренные': 'Not viewed',
+  'Только треки': 'Tracks only',
+  'Отметить все просмотренными': 'Mark all as seen',
+  'Отметить просмотренным': 'Mark as seen',
+  'Пропущенные релизы': 'Missed releases',
+  'Отметить прочитанным': 'Mark as read',
+  'Объект больше недоступен': 'This item is no longer available',
   'Скорость или переходы изменились. Проверь длительность ещё раз.': 'Speed or transitions changed. Check the duration again.',
   'Открыть ссылку?': 'Open link?',
   'Ссылка получена до входа в аккаунт.': 'This link arrived before you signed in.',
