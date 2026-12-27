@@ -50,9 +50,10 @@ struct HomeView: View {
             }
             .padding(.horizontal, Sp.gutter)
             .padding(.bottom, BottomChrome.rootListInset)
+            .homeContent()
         }
         .scrollIndicators(.hidden)
-        .scrollPosition($scroll)
+        .homeReadingPosition($scroll)
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, offset in
             if active { chrome.scrolled(to: offset) }
         }
@@ -124,19 +125,21 @@ struct HomeView: View {
                 .onboardingTip("mix", active: active && router.depth(.home) == 0)
                 .padding(.top, 6)
             ForEach(HomeSectionLayout(savedLayout).visible, id: \.self) { section in
-                switch section {
-                case .recap: RecapInvite()
-                case .friends: FriendsNowStrip().padding(.top, 24)
-                case .community: CommunityEntry().padding(.top, Sp.s4)
-                case .server: HomeServerSection().padding(.top, 24)
-                case .resume: HomeResumeRow()
-                case .mixes: mixes.padding(.top, largeType ? Sp.s5 : 34)
-                case .recent: recent.padding(.top, largeType ? Sp.s5 : 34)
-                case .releases: releases.padding(.top, largeType ? Sp.s5 : 30)
+                VStack(alignment: .leading, spacing: 0) {
+                    switch section {
+                    case .recap: RecapInvite()
+                    case .friends: FriendsNowStrip().padding(.top, 24)
+                    case .community: CommunityEntry().padding(.top, Sp.s4)
+                    case .server: HomeServerSection().padding(.top, 24)
+                    case .resume: HomeResumeRow()
+                    case .mixes: mixes.padding(.top, largeType ? Sp.s5 : 34)
+                    case .recent: recent.padding(.top, largeType ? Sp.s5 : 34)
+                    case .releases: releases.padding(.top, largeType ? Sp.s5 : 30)
+                    }
                 }
+                .homeSection(section)
             }
         }
-        .scrollTargetLayout()
     }
 
     // MARK: - Шапка и волна
