@@ -39,10 +39,11 @@ final class FixedTempoGuardTests: XCTestCase {
         XCTAssertEqual(verdict(changed(ref: "sc:1")), .ok)
     }
 
-    /// Вместо счётчика всех действий с плеером в снимок входит только узкое поколение ручной правки очереди.
+    /// Счётчик пауз нужен только при запуске с другой записи. Ручная правка очереди учитывается отдельно.
     func testSnapshotHoldsNarrowQueueRevision() {
         let labels = Mirror(reflecting: start).children.compactMap(\.label)
-        XCTAssertEqual(labels, ["account", "ref", "context", "inRoom", "isRecap", "remote", "rate", "queueRevision"])
+        XCTAssertEqual(labels, ["account", "ref", "context", "inRoom", "isRecap", "remote", "rate", "queueRevision", "pauseSequence"])
+        XCTAssertNil(start.pauseSequence)
     }
 
     func testCancelledTaskIsSilentEvenIfEverythingChanged() {
