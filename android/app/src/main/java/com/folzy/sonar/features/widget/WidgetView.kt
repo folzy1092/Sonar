@@ -1,5 +1,6 @@
 package com.folzy.sonar.features.widget
 
+import com.folzy.sonar.playback.privateListening
 import com.folzy.sonar.features.shortcuts.PlayTarget
 import com.folzy.sonar.playback.PlaybackState
 
@@ -34,7 +35,7 @@ data class WidgetView(
         /** Вид по состоянию плеера. Трек итогов — не «сейчас играет» (как в `NowPush`): виджет его не показывает. */
         fun from(state: PlaybackState): WidgetView {
             val track = state.current
-            if (track == null || state.isRecap) return WidgetView()
+            if (track == null || state.isRecap || !privateListening.publicSince(state.visibilityMark)) return WidgetView()
             return WidgetView(
                 title = track.title,
                 artist = track.artist,

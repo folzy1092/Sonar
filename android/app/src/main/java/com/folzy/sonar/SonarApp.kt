@@ -1,5 +1,7 @@
 package com.folzy.sonar
 
+import com.folzy.sonar.playback.privateListening
+import com.folzy.sonar.playback.PlaybackCommands
 import com.folzy.sonar.core.share.LocalSettings
 
 import com.folzy.sonar.core.onboarding.starterWire
@@ -446,7 +448,7 @@ class SonarApp : Application() {
             file = TelemetryLive.fileInside(filesDir),
             scope = telemetryScope,
             enabled = { privacy.improveMix() },
-            signedIn = { accountStore.signedIn },
+            signedIn = { accountStore.signedIn && !privateListening.active },
             offline = { OfflineFlag.isOn },
             version = BuildConfig.VERSION_NAME,
             send = { body -> apiClient.call("POST", "telemetry/daily", body.toJson()) },
@@ -1184,6 +1186,9 @@ class SonarApp : Application() {
 
     /** «Сейчас играет» на сервер — только когда вошли в аккаунт Sonar (A4) и не в офлайне. */
     private fun pushNowPlaying(state: PlaybackState) {
+        fun valid() = privateListening.publicSince(state.visibilityMark) &&
+            state.accountGeneration == PlaybackCommands.accountGeneration && !OfflineFlag.isOn
+        if (!valid()) return
         val send = NowPushGate.sender ?: return
         val deviceId = NowPushGate.deviceId ?: return
         if (OfflineFlag.isOn) return
@@ -1194,7 +1199,11 @@ class SonarApp : Application() {
         val played = NowPush.played(ref, ref?.let { musicCore.fallbackState.route(it) })
         val body = NowPush.state(state, deviceId, now, played)
         // отправка не держит сбор состояний: пока идёт запрос, `NowPusher` копит и шлёт только последнее
-        appScope.launch { nowPusher.submit(body, send) }
+        appScope.launch {
+            if (valid()) nowPusher.submit(body) {
+                if (valid() && NowPushGate.sender === send && deviceId == NowPushGate.deviceId) send(it)
+            }
+        }
     }
 
     // Настроек сервера на Android ещё нет (A7: `server.enabled`, `server.url`) — пока сервер включён, адрес по умолчанию.

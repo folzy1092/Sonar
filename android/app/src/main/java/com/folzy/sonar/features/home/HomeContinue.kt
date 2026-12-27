@@ -1,5 +1,6 @@
 package com.folzy.sonar.features.home
 
+import com.folzy.sonar.playback.privateListening
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -57,7 +58,7 @@ private fun resolve(state: PlaybackState): HomeResume? = HomeResume.resolve(
 
 @Composable
 internal fun HomeContinue(player: PlayerController, active: Boolean) {
-    if (!active) return
+    if (!active || privateListening.state.collectAsState().value.active) return
     val paused = remember(player) {
         player.state.map { it.takeUnless { state -> state.isPlaying || state.current == null } }.distinctUntilChanged()
     }

@@ -1,5 +1,6 @@
 package com.folzy.sonar.features.settings
 
+import com.folzy.sonar.playback.privateListening
 import android.os.SystemClock
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -41,7 +42,9 @@ import kotlinx.coroutines.launch
 internal fun HandoffSection(account: AccountStore, generation: Long, devices: List<AccountDevice>) {
     val app = LocalContext.current.applicationContext as SonarApp
     val user = account.user?.id ?: return
-    val host = remember(generation, user) { AndroidHandoff(app, generation, user) }
+    val privacy by privateListening.state.collectAsState()
+    if (privacy.active) return
+    val host = remember(generation, user, privacy) { AndroidHandoff(app, generation, user) }
     val scope = rememberCoroutineScope()
     val playback by PlaybackService.state.collectAsState()
     val targets = devices.filter { it.canReceive() }

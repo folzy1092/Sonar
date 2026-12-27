@@ -18,6 +18,7 @@ internal data class RecapSnapshot(
     val shuffle: Boolean,
     val positionMs: Long,
     val origins: QueueOrigins = QueueOrigins(),
+    val visibilityMark: Long? = privateListening.mark(),
 ) {
     /** Что-то играло (есть текущий трек). */
     val hasCurrent: Boolean get() = order.getOrNull(pos)?.let { it in tracks.indices } == true

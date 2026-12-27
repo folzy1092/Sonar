@@ -1,5 +1,6 @@
 package com.folzy.sonar.features.home
 
+import com.folzy.sonar.playback.privateListening
 import com.folzy.sonar.core.model.RefKind
 import com.folzy.sonar.core.model.ServiceRegistry
 import com.folzy.sonar.core.model.Track
@@ -31,7 +32,7 @@ internal data class HomeResume(
         ): HomeResume? {
             val track = state.current ?: return null
             val duration = state.durationMs.takeIf { it > 0 } ?: track.durationMs.toLong()
-            if (blocked || owner != state.accountGeneration || state.isRecap || state.isPlaying ||
+            if (blocked || !privateListening.publicSince(state.visibilityMark) || owner != state.accountGeneration || state.isRecap || state.isPlaying ||
                 state.isLoading || state.waitingForAudio || state.failedRef != null || state.error != null ||
                 state.positionMs !in 1 until duration || !track.available || track.ref in removed ||
                 state.queue.getOrNull(state.pos)?.ref != track.ref || RoomContext.isRoom(state.context) ||

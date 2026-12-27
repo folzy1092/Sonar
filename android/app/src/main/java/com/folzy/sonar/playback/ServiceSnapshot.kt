@@ -70,6 +70,7 @@ internal class ServiceSnapshot(
         val repeat: RepeatMode,
         val context: String?,
         val origins: QueueOrigins,
+        val visibility: Long,
     )
 
     private val pacer = SnapshotPacer()
@@ -87,6 +88,7 @@ internal class ServiceSnapshot(
     fun flush() = write(force = true)
 
     private fun write(force: Boolean) {
+        val visibility = privateListening.mark() ?: return
         if (!host.snapshotAllowed) return
         if (mode() == RestoreMode.NONE) return
         val tracks = host.tracks
@@ -99,7 +101,7 @@ internal class ServiceSnapshot(
         submit(
             Pending(
                 generation, host.snapshotOwner ?: account(), at, tracks, order, host.pos, host.snapshotPositionMs(),
-                host.shuffle, host.ownRepeat, host.context, host.origins,
+                host.shuffle, host.ownRepeat, host.context, host.origins, visibility,
             ),
         )
     }
@@ -117,7 +119,7 @@ internal class ServiceSnapshot(
                 pending.positionMs, pending.shuffle, pending.repeat, pending.context, origins = pending.origins,
             ) ?: return@onIo
             val body = PlaybackSnapshot.encode(snapshot)
-            if (owner != generation) return@onIo
+            if (owner != generation || !privateListening.publicSince(pending.visibility)) return@onIo
             if (!store.save(pending.account, seq, body)) {
                 // номер запоздал (часы откатились или записал другой запуск): следующий — больше лежащего
                 store.currentSeq(pending.account)?.let(pacer::seed)

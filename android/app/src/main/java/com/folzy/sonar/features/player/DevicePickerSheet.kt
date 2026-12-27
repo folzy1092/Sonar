@@ -1,5 +1,6 @@
 package com.folzy.sonar.features.player
 
+import com.folzy.sonar.playback.privateListening
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -137,6 +138,11 @@ fun DevicePickerSheet(onDismiss: () -> Unit) {
 private fun DevicePickerBody(ui: RemoteUiState, localNetworkDenied: Boolean) {
     val controller = RemoteGraph.controller
     DeviceRowView(R.drawable.ic_cellphone, DevicePickerLogic.phoneRow(ui)) { controller.useThisPhone() }
+    if (privateListening.state.collectAsState().value.active) {
+        Text(t("Приватный сеанс"), style = TypeScale.small.style(), color = Theme.textSecondary)
+        DevicePickerCards(ui.phase)
+        return
+    }
     Row(Modifier.padding(top = Sp.s3), horizontalArrangement = Arrangement.spacedBy(Sp.s2), verticalAlignment = Alignment.CenterVertically) {
         Text(t("Компьютеры в сети"), style = TypeScale.small.style(FontWeight.SemiBold), color = Theme.textSecondary)
         if (!ui.browseFailed && !localNetworkDenied) {

@@ -207,6 +207,7 @@ data class RestoredQueue(
     val repeat: RepeatMode,
     val context: String?,
     val origins: QueueOrigins = QueueOrigins(),
+    val visibilityMark: Long? = privateListening.mark(),
 )
 
 object QueueRestore {

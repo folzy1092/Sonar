@@ -126,6 +126,34 @@ class ServiceSnapshotTest {
     }
 
     @Test
+    fun privatePlaybackDoesNotReplacePublicSnapshotOrPublishDeferredWrites() {
+        saveSnapshot()
+        val player = service()
+        val release = CountDownLatch(1)
+        val complete = CountDownLatch(1)
+        store.enqueue { release.await(5, TimeUnit.SECONDS) }
+        try {
+            host.tracks = listOf(Track("sc:8", "До", "A", durationMs = 100_000))
+            host.order = listOf(0)
+            player.flush()
+            privateListening.set(true)
+            host.tracks = listOf(Track("sc:9", "Скрыто", "B", durationMs = 100_000))
+            player.onPublish()
+            player.flush()
+            privateListening.set(false)
+            release.countDown()
+            store.enqueue { complete.countDown() }
+            assertTrue(complete.await(5, TimeUnit.SECONDS))
+            assertEquals(1L, store.currentSeq("u1"))
+            val before = PlaybackSnapshot.parse(store.load("u1").cur, "u1")!!
+            assertEquals("sc:2", before.tracks[before.order[before.pos]].ref)
+        } finally {
+            release.countDown()
+            privateListening.set(false)
+        }
+    }
+
+    @Test
     fun queuedWriteAndRestoreCannotCrossAnAccountSwitch() {
         saveSnapshot()
         var owner = "u1"

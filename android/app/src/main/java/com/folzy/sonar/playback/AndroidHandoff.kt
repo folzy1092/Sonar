@@ -37,9 +37,10 @@ internal data class HandoffAnchor(
 }
 
 internal class AndroidHandoff(private val app: SonarApp, private val generation: Long, private val user: String) {
+    private val privacy = privateListening.mark()
     private val account = SonarApp.account
     private fun owner() = account.ownerGeneration.value == generation && account.user?.id == user
-    private fun allowed() = owner() && !OfflineFlag.isOn && PlaybackCommands.forwarder?.isActive != true &&
+    private fun allowed() = owner() && privateListening.publicSince(privacy) && !OfflineFlag.isOn && PlaybackCommands.forwarder?.isActive != true &&
         SonarApp.buildPlaybackAllowed() && PrivacyKey.audience(SonarApp.privacy.value("privacy.now_playing")) != Audience.Nobody
 
     val exchange = HandoffExchange(call = { request ->
@@ -59,7 +60,7 @@ internal class AndroidHandoff(private val app: SonarApp, private val generation:
         if (!allowed() || !device.canReceive() || device !in account.devices.value || device.id == account.deviceId) return null
         val service = PlaybackCommands.handoffService() ?: return null
         val item = service.currentTrack ?: return null
-        if (!item.available || service.handoffBlocked || SonarApp.music.fallbackState.route(item.ref) != null) return null
+        if (!privateListening.publicSince(PlaybackService.state.value.visibilityMark) || !item.available || service.handoffBlocked || SonarApp.music.fallbackState.route(item.ref) != null) return null
         val source = service.exo
         val card = HandoffCard(item.ref, item.title, item.artist, item.durationMs, item.explicit)
         val token = anchor()

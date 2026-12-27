@@ -1,5 +1,6 @@
 package com.folzy.sonar.playback.blend
 
+import com.folzy.sonar.playback.privateListening
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
@@ -184,7 +185,19 @@ internal class BlendPlayerDeck(
 
     override val isPaused: Boolean get() = !exo.playWhenReady
 
-    override fun play() { if (canPlay()) exo.play() }
+    // B мог начать звучать до переключения режима и до передачи основной деки.
+    var playPrivacy: Long? = null
+        private set
+    private var started = false
+    private fun playDeck() {
+        if (!started) {
+            started = true
+            playPrivacy = privateListening.mark()
+        }
+        exo.play()
+    }
+
+    override fun play() { if (canPlay()) playDeck() }
 
     override fun pause() = exo.pause()
 
@@ -205,7 +218,7 @@ internal class BlendPlayerDeck(
             armOutput(baseline, seek || waitingOnFlush != null)
         }
         if (seek) currentTime = checkNotNull(startMs) / MS_IN_SEC
-        exo.play()
+        playDeck()
     }
 
     private fun armOutput(position: Long, seek: Boolean) {
@@ -291,6 +304,8 @@ internal class BlendPlayerDeck(
      * называем сразу — он возьмёт его на первом же блоке.
      */
     fun load(item: MediaItem, startMs: Long) {
+        started = false
+        playPrivacy = null
         outputProbe = null
         overlapMuted = false
         outputBlockedUntilSeek = false

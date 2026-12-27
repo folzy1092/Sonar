@@ -61,6 +61,8 @@ data class PlaybackState(
     val lyricsLoop: LyricsLoop? = null,
     /** Только текущий запуск, без записи причины в файл очереди. */
     val restoredAfter: PlaybackExit? = null,
+    /** Только процесс. После приватной границы старое прослушивание нельзя сделать публичным задним числом. */
+    val visibilityMark: Long? = privateListening.mark(),
 ) {
     /** Подпись источника очереди для плашки: в комнате — «Комната», а не служебный `room:<id>` (`contextLabel` iPhone). */
     val contextLabel: String? get() = if (RoomContext.isRoom(context)) t("Комната")
@@ -452,18 +454,27 @@ object PlaybackCommands {
     /** Приложение ушло в фон: снимок очереди — на диск сейчас. Сервис не поднят — ничего (ждать его не нужно). */
     fun flushSnapshot() = poster { service?.flushSnapshot() }
 
+    internal fun setPrivateSession(active: Boolean) {
+        if (active == privateListening.active) return
+        privateListening.set(active)
+        handoffService()?.privacyChanged()
+    }
+
     /** Вход из «без аккаунта». Без сервиса переносим уже записанные ячейки в том же порядке. */
     fun adoptAccount(ifDetached: () -> Unit = {}) {
+        val publicGuest = privateListening.mark()
         val boundary = accountEpoch.incrementAndGet()
+        privateListening.changeOwner()
         poster {
             discardOlderThan(boundary)
-            if (boundary == accountGeneration) service?.adoptAccount() ?: ifDetached()
+            if (boundary == accountGeneration) service?.adoptAccount(publicGuest) ?: ifDetached()
         }
     }
 
     /** Выход из аккаунта. Одна очистка после уже поставленных записей, в том числе без сервиса. */
     fun forgetQueue(ifDetached: () -> Unit = {}) {
         val boundary = accountEpoch.incrementAndGet()
+        privateListening.changeOwner()
         poster {
             discardOlderThan(boundary)
             service?.forgetForSignOut() ?: ifDetached()

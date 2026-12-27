@@ -1,5 +1,6 @@
 package com.folzy.sonar.core.account
 
+import com.folzy.sonar.playback.privateListening
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.AlbumRef
 import com.folzy.sonar.core.model.ServiceRegistry
@@ -174,6 +175,7 @@ class NowPushTrigger(
 
     /** Нужно ли слать это состояние; `true` запоминает его как отправленное. Звать из одного потока. */
     fun shouldPush(state: PlaybackState, nowMs: Long): Boolean {
+        if (!privateListening.publicSince(state.visibilityMark)) return false
         val next = Key(
             state.current?.ref, state.isPlaying, state.isLoading, state.pos, state.shuffle, state.repeat, state.context,
         )

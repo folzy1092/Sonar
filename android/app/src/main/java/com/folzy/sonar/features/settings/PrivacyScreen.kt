@@ -1,5 +1,7 @@
 package com.folzy.sonar.features.settings
 
+import com.folzy.sonar.playback.privateListening
+import com.folzy.sonar.playback.PlaybackCommands
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -32,6 +34,7 @@ import com.folzy.sonar.ui.theme.Theme
 
 @Composable
 fun PrivacyScreen(onOpenFriends: () -> Unit, onOpenRooms: () -> Unit, contentPadding: PaddingValues, modifier: Modifier = Modifier) {
+    val session by privateListening.state.collectAsState()
     val privacy = SonarApp.privacy
     val values by privacy.values.collectAsState()
     val reliability by SonarApp.reliabilityConsent.state.collectAsState()
@@ -46,6 +49,24 @@ fun PrivacyScreen(onOpenFriends: () -> Unit, onOpenRooms: () -> Unit, contentPad
         ),
         verticalArrangement = Arrangement.spacedBy(Sp.s5),
     ) {
+        item {
+            SettingsSection(
+                title = t("Приватный сеанс"),
+                footer = t("Только на этом устройстве, до выключения режима или выхода из аккаунта. При закрытии приложения режим выключится.") +
+                    " " + t("Комнаты, лайки, музыкальные сервисы и системный плеер работают как обычно. После выключения учёт возобновится со следующего трека."),
+            ) {
+                ToggleRow(
+                    icon = R.drawable.ic_shield,
+                    title = t("Скрывать прослушивание"),
+                    subtitle = t("Sonar не считает прослушивания и не сохраняет очередь. Новые треки не видны в профиле и на пульте. В профиле может остаться прошлый трек."),
+                    checked = session.active,
+                    onChange = {
+                        if (it) com.folzy.sonar.app.RemoteGraph.controller.useThisPhone()
+                        PlaybackCommands.setPrivateSession(it)
+                    },
+                )
+            }
+        }
         item {
             SettingsSection(title = t("Друзья"), footer = t("Кто может звать в друзья, что видят друзья в «Сейчас слушают друзья»")) {
                 ChoiceRow(

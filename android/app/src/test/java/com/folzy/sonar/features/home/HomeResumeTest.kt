@@ -54,6 +54,23 @@ class HomeResumeTest {
         assertNull(target(state))
     }
 
+    @Test fun privatePauseCannotResurfaceAfterTurningModeOff() {
+        val public = paused()
+        val privacy = com.folzy.sonar.playback.privateListening
+        try {
+            privacy.set(true)
+            val hidden = paused()
+            assertNull(target(hidden))
+            assertNull(target(public))
+            privacy.set(false)
+            assertNull(target(hidden))
+            assertNull(target(public))
+            assertNotNull(target(paused()))
+        } finally {
+            privacy.set(false)
+        }
+    }
+
     @Test fun quotaIsByOriginalOccurrenceEvenAfterShuffle() {
         val entries = List(501) { song }
         val list = store.createSetCopy("Длинный", entries)!!

@@ -185,6 +185,16 @@ class PlaybackService : MediaLibraryService() {
     private var likeShownFor: String? = null
 
     // история и журнал прослушиваний (A6): правила — `core/history/ListeningMeter.kt`; открывается при первом тике
+    internal var playPrivacy = privateListening.mark()
+        private set
+
+    internal fun privacyChanged() {
+        listening.discardFailure()
+        publish()
+    }
+
+    private val publicListening get() = privateListening.publicSince(playPrivacy)
+
     private val listening by lazy {
         ListeningRecorder(SonarApp.history, { SonarApp.library.isLiked(it) }, { SonarApp.library.isDisliked(it) })
     }
@@ -467,7 +477,7 @@ class PlaybackService : MediaLibraryService() {
         SonarApp.blendParty.isActive
 
     /** Accept only after Exo has actually prepared the expected recording; do not throw away the old queue on failure. */
-    internal val handoffBlocked: Boolean get() = sharedSessionProtected || decks.transferBlocked ||
+    internal val handoffBlocked: Boolean get() = privateListening.active || sharedSessionProtected || decks.transferBlocked ||
         shared != null || hasLyricsLoop || loading || playbackOwner != PlaybackCommands.accountGeneration ||
         playbackAccount != accountKey()
 
@@ -535,7 +545,7 @@ class PlaybackService : MediaLibraryService() {
             if (snapshotHost.snapshotAllowed && currentTrack != null) {
                 personalTempo = scopedFixedTempo
                 room.remember(accountKey(), PlaybackCommands.accountGeneration, RestoredQueue(
-                    tracks, order, pos, snapshotPositionMs(), shuffle, ownRepeat, context, origins,
+                    tracks, order, pos, snapshotPositionMs(), shuffle, ownRepeat, context, origins, playPrivacy,
                 ))
                 snapshots.flush()
             }
@@ -717,7 +727,7 @@ class PlaybackService : MediaLibraryService() {
                 // тот же трек открываем заново: скорость не сбрасываем
                 beginUserLoad()
                 // очередь, поднятая из снимка, открывается с сохранённой секунды
-                loadCurrent(autoplay = true, newAttempt = Attempt.Plain, startMs = restoredPositionMs, resetRate = false)
+                loadCurrent(autoplay = true, newAttempt = Attempt.Plain, startMs = restoredPositionMs, resetRate = false, privacy = playPrivacy)
             }
             exo.playWhenReady -> exo.pause()
             else -> exo.play()
@@ -1264,10 +1274,12 @@ class PlaybackService : MediaLibraryService() {
         startMs: Long,
         resetRate: Boolean = !newAttempt.fresh,
         prepared: SharedAudio? = null,
+        privacy: Long? = privateListening.mark(),
     ) {
         if (!refreshPlaylist(allowFinish = false)) return
         waveCache.skipTarget(newAttempt.fresh)?.let { pos = it }
         val track = currentTrack ?: return
+        if (newAttempt == Attempt.Plain) playPrivacy = privacy
         restoredPositionMs = 0
         replaceTimeline()
         loadGen += 1
@@ -1494,6 +1506,7 @@ class PlaybackService : MediaLibraryService() {
                 if (!refreshPlaylist(allowFinish = false, autoTransition = true)) return
                 replaceTimeline()
                 endListening(manualSkip = false)
+                playPrivacy = privateListening.mark()
             }
             if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) return
             val target = QueueMath.nextPos(pos, order.size, repeat, manual = false) ?: return
@@ -1692,9 +1705,11 @@ class PlaybackService : MediaLibraryService() {
      */
     internal fun onDecksPromoted(deck: BlendPlayerDeck, listenedMs: Long = 0) {
         replaceTimeline()
+        val publicTransition = publicListening && privateListening.publicSince(deck.playPrivacy)
+        playPrivacy = deck.playPrivacy
         // сведение дошло до B — спросить «Как прошлый переход?» (кроссфейд и обычный переход оценок не открывают)
         val blendPromote = decks.blend.phase == BlendPhase.PROMOTING
-        if (blendPromote) {
+        if (blendPromote && publicTransition) {
             decks.blend.done?.let {
                 SonarApp.blendRatings.open(it)
                 SonarApp.telemetry.blendDone(it)
@@ -1759,7 +1774,7 @@ class PlaybackService : MediaLibraryService() {
         try {
             val account = SonarApp.account
             account.withCurrentOwner(account.ownerGeneration.value) {
-                if (playbackOwner != PlaybackCommands.accountGeneration || playbackAccount != accountKey()) null else action()
+                if (!publicListening || playbackOwner != PlaybackCommands.accountGeneration || playbackAccount != accountKey()) null else action()
             }
         } catch (e: Exception) {
             Log.w(TAG, "история прослушиваний: ${e.javaClass.simpleName}")
@@ -1794,6 +1809,7 @@ class PlaybackService : MediaLibraryService() {
         }
         mutableState.value = PlaybackState(
             current = track,
+            visibilityMark = playPrivacy.takeIf { publicListening },
             lyricsTarget = target,
             lyricsLoop = lyricsLoop,
             isPlaying = isWantingToPlay(),
@@ -1895,7 +1911,7 @@ class PlaybackService : MediaLibraryService() {
 
         // итоги играют чужой трек, комната ведёт очередь сама: в снимок идёт то, что было до них (прежний файл остаётся)
         override val snapshotAllowed: Boolean
-            get() = playbackOwner == PlaybackCommands.accountGeneration && playbackAccount == accountKey() &&
+            get() = publicListening && playbackOwner == PlaybackCommands.accountGeneration && playbackAccount == accountKey() &&
                 shared == null && !recap.isActive && !inRoom
         override val snapshotOwner: String? get() = playbackAccount
         override val wantsToPlay: Boolean get() = isWantingToPlay()
@@ -1913,6 +1929,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** Поставить очередь из снимка на паузу: без загрузки потока, без записи прослушивания и без «играет» на сервер. */
     private fun restoreQueue(queue: RestoredQueue, tempo: FixedTempo? = null, exit: PlaybackExit? = null) {
+        playPrivacy = queue.visibilityMark
         restoredAfter = exit
         fixedTempo = tempo?.takeIf { it.scope == queue.context && it.owner == accountKey() }
         tracks = queue.tracks
@@ -1973,8 +1990,10 @@ class PlaybackService : MediaLibraryService() {
     internal fun flushSnapshot() = snapshots.flush()
 
     /** Вход из «без аккаунта» (`SessionHooks.adoptPlayback`): снимок `local` — прочь, очередь пишется под новым id. */
-    internal fun adoptAccount() {
+    internal fun adoptAccount(publicGuest: Long?) {
         listening.discardFailure()
+        if (currentTrack != null && (publicGuest == null || playPrivacy != publicGuest)) clearQueueForSignOut()
+        playPrivacy = privateListening.mark()
         playbackOwner = PlaybackCommands.accountGeneration
         playbackAccount = accountKey()
         if (origins.playlists.isNotEmpty()) {
