@@ -15,6 +15,10 @@ class PrefsSearchStore(context: Context, private val owner: String) : SearchStor
         get() = SearchHistory.decode(prefs.getString("$owner.$HISTORY_KEY", null))
         set(value) = prefs.edit { putString("$owner.$HISTORY_KEY", SearchHistory.encode(value)) }
 
+    override var saved: List<SavedSearch>
+        get() = SavedSearch.decode(prefs.getString("$owner.search.saved", null))
+        set(value) = prefs.edit { putString("$owner.search.saved", SavedSearch.encode(value)) }
+
     override var source: Service?
         get() = prefs.getString("$owner.$SOURCE_KEY", null)?.let { raw -> Service.entries.firstOrNull { it.raw == raw } }
         set(value) = prefs.edit { if (value == null) remove("$owner.$SOURCE_KEY") else putString("$owner.$SOURCE_KEY", value.raw) }

@@ -44,6 +44,7 @@ class MusicSearchBackend(private val music: MusicCore) : SearchBackend {
 interface SearchStore {
     var history: List<String>
     var source: Service?
+    var saved: List<SavedSearch>
 }
 
 class SearchController(
@@ -58,9 +59,54 @@ class SearchController(
     private val withOwner: (() -> Unit) -> Unit = { it() },
 ) {
     private val mutable = MutableStateFlow(
-        SearchState(history = store.history, offline = offline.value, kind = if (offline.value) SearchKind.Tracks else SearchKind.All),
+        SearchState(history = store.history, saved = store.saved, offline = offline.value, kind = if (offline.value) SearchKind.Tracks else SearchKind.All),
     )
     val state: StateFlow<SearchState> = mutable.asStateFlow()
+
+    internal var position = SearchPosition()
+        private set
+
+    internal fun savePosition(shown: SearchState, value: SearchPosition) = withOwner {
+        if (shown.viewKey() == mutable.value.viewKey() && value.index >= 0 && value.offset >= 0) position = value
+    }
+
+    internal fun current(shown: SearchState): Boolean {
+        var result = false
+        withOwner { result = shown === mutable.value && shown.offline == offline.value }
+        return result
+    }
+
+    fun applyFilters(shown: SearchState, filters: SearchFilters, service: Service, save: Boolean) = withOwner {
+        if (shown.viewKey() != mutable.value.viewKey() || shown.offline != offline.value || !filters.valid) return@withOwner
+        val now = mutable.value
+        val kind = if (filters.active) SearchKind.Tracks else now.kind
+        val request = SavedSearch(now.query.trim(), service, kind, now.offline, filters)
+        if (!now.offline && service != now.service && service !in now.available) return@withOwner
+        if (save && !request.valid) return@withOwner
+        val saved = if (save) (listOf(request) + now.saved).distinct() else now.saved
+        if (save) store.saved = saved
+        if (!now.offline) store.source = service
+        if (filters != now.filters) position = SearchPosition()
+        mutable.update { it.copy(filters = filters, service = service, kind = kind, saved = saved) }
+        if (now.service != service || now.kind != kind && now.kind != SearchKind.All) search(immediately = true)
+    }
+
+    fun restore(request: SavedSearch) = withOwner {
+        val now = mutable.value
+        if (request !in now.saved || now.offline != offline.value || !request.available(now)) return@withOwner
+        if (!now.offline) store.source = request.service
+        mutable.update { it.copy(query = request.query, kind = request.kind, filters = request.filters,
+            service = if (now.offline) now.service else request.service) }
+        search(immediately = true)
+    }
+
+    fun remove(request: SavedSearch) = withOwner {
+        val saved = mutable.value.saved
+        if (request !in saved) return@withOwner
+        val next = saved - request
+        store.saved = next
+        mutable.update { it.copy(saved = next) }
+    }
 
     private var job: Job? = null
     private var revision = 0L
@@ -157,7 +203,7 @@ class SearchController(
         // По возвращении в сеть поисковая строка, введённая локально, не уходит сервису.
         mutable.update {
             it.copy(
-                offline = localOnly, query = if (localOnly) it.query else "",
+                filters = SearchFilters(), offline = localOnly, query = if (localOnly) it.query else "",
                 kind = if (localOnly) SearchKind.Tracks else SearchKind.All,
                 tracks = emptyList(), more = SearchResults(), error = null, loading = false,
             )
@@ -166,6 +212,7 @@ class SearchController(
     }
 
     private fun search(immediately: Boolean) {
+        position = SearchPosition()
         val request = ++revision
         job?.cancel()
         val s = mutable.value

@@ -118,6 +118,7 @@ class DownloadStore(
         val bytes: Long,
         /** Обложка в `covers/` (null — не скачалась или у трека её нет). */
         val cover: String? = null,
+        val releaseYear: Int? = null,
     )
 
     private val lock = Any()
@@ -243,7 +244,10 @@ class DownloadStore(
             directory.listFiles { file -> file.extension == PART_EXTENSION }?.forEach { it.delete() }
             coversDirectory.listFiles { file -> file.extension == PART_EXTENSION }?.forEach { it.delete() }
             // файл пропал (чистка, восстановление без загрузок) — трек больше не скачан
-            val present = readIndex().filter { readableFile(it) != null }
+            val present = readIndex().filter { readableFile(it) != null }.map { entry ->
+                val year = entry.releaseYear?.takeIf { it in 1000..9999 }
+                if (year == null) entry else entry.copy(track = entry.track.copy(releaseYear = year))
+            }
             val covers = present.mapNotNull { it.cover }.filter { File(coversDirectory, it).exists() }
             synchronized(lock) {
                 downloadedList = present.map { it.track }
@@ -650,7 +654,7 @@ class DownloadStore(
             beforeCommit?.invoke(ref)
             synchronized(lock) {
                 if (cancelled.remove(ref)) return false
-                val candidate = Entry(track, target.name, quality, target.length())
+                val candidate = Entry(track, target.name, quality, target.length(), releaseYear = track.releaseYear)
                 if (readableFile(candidate) == null) throw IOException("incomplete_download")
                 val next = listOf(track) + downloadedList.filter { it.ref != ref }
                 accountChanged()

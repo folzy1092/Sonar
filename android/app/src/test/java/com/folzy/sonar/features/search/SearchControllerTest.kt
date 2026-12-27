@@ -70,7 +70,68 @@ class SearchControllerTest {
         }
     }
 
-    private class MemoryStore(override var history: List<String> = emptyList(), override var source: Service? = null) : SearchStore
+    private class MemoryStore(override var history: List<String> = emptyList(), override var source: Service? = null, override var saved: List<SavedSearch> = emptyList()) : SearchStore
+
+    @Test
+    fun savedFiltersAndPositionSurviveReturnButNeverFollowAnotherQueryOrOwner() = runTest {
+        val backend = FakeBackend()
+        val store = MemoryStore()
+        var active = true
+        val search = SearchController(backgroundScope, backend, store, MutableStateFlow(both), withOwner = { if (active) it() })
+        search.setQuery("Туман", immediately = true)
+        runCurrent()
+        val filters = SearchFilters(year = 2022, key = 0)
+        search.applyFilters(search.state.value, filters, Service.Yandex, save = true)
+        runCurrent()
+        val saved = store.saved.single()
+        val state = search.state.value
+        assertEquals(SearchKind.Tracks, state.kind)
+        assertEquals(saved, state.viewKey())
+        assertEquals("tracks:Туман:Yandex", backend.calls.last())
+        val position = SearchPosition(2, 70, 4)
+        search.savePosition(state, position)
+        assertEquals(position, search.position)
+        search.setQuery("Свет", immediately = true)
+        search.savePosition(state, position)
+        assertEquals(SearchPosition(), search.position)
+        search.restore(saved)
+        runCurrent()
+        assertEquals(saved, search.state.value.viewKey())
+        active = false
+        search.remove(saved)
+        search.applyFilters(search.state.value, SearchFilters(), Service.Soundcloud, save = true)
+        search.savePosition(search.state.value, position)
+        assertTrue(!search.current(search.state.value))
+        assertEquals(listOf(saved), store.saved)
+        assertEquals(SearchPosition(), search.position)
+        active = true
+        search.remove(saved)
+        assertTrue(store.saved.isEmpty())
+    }
+
+    @Test
+    fun localSavedQueryCannotBeRestoredOverNetworkOrAfterRemoval() = runTest {
+        val store = MemoryStore()
+        val backend = FakeBackend()
+        val offline = MutableStateFlow(true)
+        val search = SearchController(backgroundScope, backend, store, MutableStateFlow(sc), offline = offline)
+        search.setQuery("Только здесь", immediately = true)
+        runCurrent()
+        search.applyFilters(search.state.value, SearchFilters(localService = "sc"), Service.Soundcloud, true)
+        val saved = store.saved.single()
+        offline.value = false
+        search.restore(saved)
+        runCurrent()
+        search.restore(saved)
+        runCurrent()
+        assertEquals("", search.state.value.query)
+        assertTrue(backend.calls.isEmpty())
+        offline.value = true
+        runCurrent()
+        search.remove(saved)
+        search.restore(saved)
+        assertEquals("", search.state.value.query)
+    }
 
     private val sc = MusicCore.Status(soundCloud = ServiceAccount(name = "a"))
     private val both = MusicCore.Status(soundCloud = ServiceAccount(name = "a"), yandex = ServiceAccount(name = "b"))

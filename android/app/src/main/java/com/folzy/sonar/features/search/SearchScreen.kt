@@ -20,7 +20,17 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
+import android.view.KeyEvent
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.semantics.selected
+import com.folzy.sonar.ui.components.LocalTrackMenu
+import com.folzy.sonar.ui.components.TrackMenuOpener
+import com.folzy.sonar.SonarApp
+import com.folzy.sonar.core.net.OfflineFlag
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
@@ -101,10 +111,24 @@ fun SearchScreen(
     onOpenAlbum: (Album) -> Unit,
     onOpenServices: () -> Unit,
     onPlay: (tracks: List<Track>, index: Int) -> Unit,
+    onNext: (Track) -> Unit,
 ) {
-    val state by controller.state.collectAsState()
-    val listState = rememberLazyListState()
-    PageScrollEffects(listState, env)
+    val state = controller.state.collectAsState().value
+    val key = state.viewKey()
+    val listState = remember(controller, key) { LazyListState(controller.position.index, controller.position.offset) }
+    val selected = remember(controller, key) { mutableStateOf(controller.position.selected) }
+    val shown = rememberSearchMatching(state)
+    // Каркас на время чтения анализа не должен обрезать позицию выдачи до первой строки.
+    val placeholder = remember { LazyListState() }
+    val visibleState = if (shown.displayed.loading) placeholder else listState
+    DisposableEffect(controller, key) {
+        onDispose {
+            controller.savePosition(state, SearchPosition(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, selected.value))
+        }
+    }
+    var options by remember { mutableStateOf(false) }
+    if (options) SearchFilterSheet(controller, state) { options = false }
+    PageScrollEffects(visibleState, env)
     var focused by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
 
@@ -125,6 +149,8 @@ fun SearchScreen(
                 onFocus = { focused = it },
                 modifier = Modifier.weight(1f),
             )
+            CircleButton(if (state.filters.active) R.drawable.ic_filter_fill else R.drawable.ic_filter,
+                t("Фильтры поиска"), onClick = { focus.clearFocus(); options = true })
             if (!state.offline) CircleButton(
                 icon = serviceIcon(state.service),
                 contentDescription = t("Искать в: {service}", mapOf("service" to t(state.service.info.name))),
@@ -140,11 +166,11 @@ fun SearchScreen(
         }
         if (!state.offline) KindChips(state.kind, controller::setKind, Modifier.padding(top = 14.dp))
         LazyColumn(
-            state = listState,
+            state = visibleState,
             modifier = env.modifier.fillMaxSize(),
             contentPadding = PaddingValues(top = 10.dp, bottom = env.padding.calculateBottomPadding()),
         ) {
-            body(state, controller, onOpenArtist, onOpenAlbum, onOpenServices, onPlay, { focus.clearFocus() })
+            body(state, shown, selected, controller, onOpenArtist, onOpenAlbum, onOpenServices, onPlay, onNext, { focus.clearFocus() })
         }
     }
 }
@@ -261,8 +287,7 @@ private fun KindChips(kind: SearchKind, onKind: (SearchKind) -> Unit, modifier: 
 }
 
 /** Названия чипов — литералами, чтобы их видел сборщик словарей. */
-@Composable
-private fun kindTitle(kind: SearchKind): String = when (kind) {
+internal fun kindTitle(kind: SearchKind): String = when (kind) {
     SearchKind.All -> t("Всё")
     SearchKind.Tracks -> t("Треки")
     SearchKind.Albums -> t("Альбомы")
@@ -277,22 +302,28 @@ private val SideGutter = Modifier.padding(horizontal = Sp.gutter)
 
 private fun LazyListScope.body(
     state: SearchState,
+    shown: SearchMatching,
+    selectedRow: MutableState<Int?>,
     controller: SearchController,
     onOpenArtist: (Artist) -> Unit,
     onOpenAlbum: (Album) -> Unit,
     onOpenServices: () -> Unit,
     onPlay: (List<Track>, Int) -> Unit,
+    onNext: (Track) -> Unit,
     dismissKeyboard: () -> Unit,
 ) {
-    when (val body = state.body) {
+    when (val body = shown.displayed.body) {
         SearchBody.Idle -> idle(state, controller, onOpenServices, dismissKeyboard)
         SearchBody.Loading -> item(key = "loading") { TrackRowsSkeleton(SideGutter) }
         is SearchBody.Failed -> item(key = "failed") { HintCard(R.drawable.ic_info, body.message, SideGutter.padding(top = Sp.s2)) }
         SearchBody.Empty -> item(key = "empty") {
-            if (state.offline) OfflineHint() else NothingFound()
+            if (state.filters.active && state.tracks.isNotEmpty()) {
+                HintCard(R.drawable.ic_filter, t("Нет совпадений с фильтрами"), SideGutter.padding(top = Sp.s2))
+            } else if (state.offline) OfflineHint() else NothingFound()
         }
         SearchBody.Results -> results(
-            state, onPlay = { list, index ->
+            shown.displayed, SearchActions(shown.original, selectedRow, onNext) { controller.current(state) },
+            onPlay = { list, index ->
                 controller.openResult(state) {
                     dismissKeyboard()
                     onPlay(list, index)
@@ -388,21 +419,22 @@ private fun HistoryRow(text: String, onPick: () -> Unit, onForget: () -> Unit) {
 
 private fun LazyListScope.results(
     state: SearchState,
+    actions: SearchActions,
     onPlay: (List<Track>, Int) -> Unit,
     onOpenArtist: (Artist) -> Unit,
     onOpenAlbum: (Album) -> Unit,
 ) {
     when (state.kind) {
         SearchKind.All -> {
-            trackRows(state.tracks.take(TOP_TRACKS), 0, state.tracks, onPlay)
+            trackRows(state.tracks.take(TOP_TRACKS), 0, state.tracks, actions, onPlay)
             if (state.more.artists.isNotEmpty()) artistsShelf(state.more.artists, onOpenArtist)
             if (state.more.albums.isNotEmpty()) albumsShelf(state.more.albums, onOpenAlbum)
             if (state.tracks.size > TOP_TRACKS) {
                 item(key = "more-title") { SectionTitle(t("Ещё треки"), SideGutter) }
-                trackRows(state.tracks.drop(TOP_TRACKS), TOP_TRACKS, state.tracks, onPlay)
+                trackRows(state.tracks.drop(TOP_TRACKS), TOP_TRACKS, state.tracks, actions, onPlay)
             }
         }
-        SearchKind.Tracks -> trackRows(state.tracks, 0, state.tracks, onPlay)
+        SearchKind.Tracks -> trackRows(state.tracks, 0, state.tracks, actions, onPlay)
         SearchKind.Albums -> grid(state.more.albums, key = { it.ref }) { album, side ->
             GridTile(album.title, album.artist, album.coverUrl, side, round = false, onClick = { onOpenAlbum(album) })
         }
@@ -412,9 +444,51 @@ private fun LazyListScope.results(
     }
 }
 
-private fun LazyListScope.trackRows(list: List<Track>, offset: Int, all: List<Track>, onPlay: (List<Track>, Int) -> Unit) {
-    items(list.size, key = { "track-${list[it].ref}-${it + offset}" }) { index ->
-        TrackRow(list[index], onClick = { onPlay(all, index + offset) }, modifier = SideGutter)
+private class SearchActions(
+    val original: List<Int>, val selectedRow: MutableState<Int?>,
+    val onNext: (Track) -> Unit, val current: () -> Boolean,
+)
+
+private fun LazyListScope.trackRows(
+    list: List<Track>, offset: Int, all: List<Track>, actions: SearchActions, onPlay: (List<Track>, Int) -> Unit,
+) {
+    items(list.size, key = { "track-${list[it].ref}-${actions.original[it + offset]}" }) { index ->
+        val track = list[index]
+        val row = actions.original[index + offset]
+        val chosen = row == actions.selectedRow.value
+        val menu = LocalTrackMenu.current
+        fun select() { if (actions.current()) actions.selectedRow.value = row }
+        fun open() {
+            if (!actions.current()) return
+            select()
+            menu?.openChecked(track, null, actions.current, null)
+        }
+        val opener = menu?.let { TrackMenuOpener { _, _ -> open() } }
+        CompositionLocalProvider(LocalTrackMenu provides opener) {
+            TrackRow(track, onClick = { select(); onPlay(all, index + offset) },
+                modifier = SideGutter
+                    .background(if (chosen) Theme.raised else androidx.compose.ui.graphics.Color.Transparent,
+                        androidx.compose.foundation.shape.RoundedCornerShape(Sp.s3))
+                    .semantics { selected = chosen }
+                    .onFocusChanged { if (it.hasFocus) select() }
+                    .onPreviewKeyEvent { event ->
+                        val key = event.nativeKeyEvent
+                        val action = searchShortcut(key.keyCode, key.isShiftPressed, key.isCtrlPressed)
+                            ?: return@onPreviewKeyEvent false
+                        if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0 && actions.current()) {
+                            select()
+                            when (action) {
+                                SearchShortcut.Menu -> open()
+                                SearchShortcut.Next -> if (track.available &&
+                                    !SonarApp.removedTracks.isMarked(track.ref) &&
+                                    (!OfflineFlag.isOn || SonarApp.offline.isAvailable(track.ref))
+                                ) actions.onNext(track)
+                            }
+                        }
+                        true
+                    },
+            )
+        }
     }
 }
 

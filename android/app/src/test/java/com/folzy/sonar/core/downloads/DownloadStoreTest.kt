@@ -198,7 +198,7 @@ class DownloadStoreTest {
     fun downloadsTrackToFileAndPersistsNewestFirst() {
         val fetcher = FakeFetcher()
         val first = store(fetcher)
-        first.download(track("sc:1"))
+        first.download(track("sc:1").copy(releaseYear = 2018))
         poll { first.isDownloaded("sc:1") }
         first.download(track("sc:2"))
         poll { first.isDownloaded("sc:2") }
@@ -213,6 +213,7 @@ class DownloadStoreTest {
         val reloaded = store(FakeFetcher())
         assertEquals(listOf("sc:2", "sc:1"), reloaded.downloaded.value.map { it.ref })
         assertNotNull(reloaded.localFile("sc:1"))
+        assertEquals(listOf(null, 2018), reloaded.downloaded.value.map { it.releaseYear })
     }
 
     @Test

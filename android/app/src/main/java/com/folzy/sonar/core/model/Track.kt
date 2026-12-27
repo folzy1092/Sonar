@@ -29,6 +29,8 @@ data class Track(
     val tags: String? = null,
     /** Громкость EBU R128, LUFS (Яндекс `r128.i`) — для нормализации; SoundCloud не отдаёт. */
     val loudness: Double? = null,
+    /** Метаданные выдачи. В обмен и снимок очереди не входят, загрузки хранят год отдельно. */
+    @kotlinx.serialization.Transient val releaseYear: Int? = null,
 ) {
     val id: String get() = ref
 

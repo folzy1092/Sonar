@@ -11,6 +11,7 @@ import com.folzy.sonar.features.settings.connectedServices
 // (`ios/Sonar/Features/Search/SearchView.swift`): какой сервис ищет, что показать под полем, история запросов.
 
 /** Чипы выдачи: Всё · Треки · Альбомы · Артисты (плейлистов и ссылок на Android пока нет). */
+@kotlinx.serialization.Serializable
 enum class SearchKind { All, Tracks, Albums, Artists }
 
 /** Какой сервис ищет. Показываем и переключаем только подключённые; пока нет ни одного, ищет SoundCloud с публичным ключом. */
@@ -64,6 +65,8 @@ data class SearchState(
     val error: String? = null,
     val history: List<String> = emptyList(),
     val offline: Boolean = false,
+    val filters: SearchFilters = SearchFilters(),
+    val saved: List<SavedSearch> = emptyList(),
 ) {
     /** Сколько позиций есть в выбранной выдаче. */
     fun count(kind: SearchKind = this.kind): Int = when (kind) {

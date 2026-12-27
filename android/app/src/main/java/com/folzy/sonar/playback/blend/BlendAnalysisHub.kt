@@ -124,6 +124,11 @@ class BlendAnalysisHub(
         tickFlow.update { it + 1 }
     }
 
+    /** Поиск только читает локальные карты, не запускает загрузку трека или анализ. */
+    internal suspend fun readForSearch(refs: List<String>) = kotlinx.coroutines.withContext(io) {
+        queue.warm(refs)
+    }
+
     override fun peek(ref: String): BlendAnalysis? = queue.peek(ref)
 
     /** Прочитать без ожидания. Устаревшая карта не должна мешать обновлению, когда вернулась сеть. */

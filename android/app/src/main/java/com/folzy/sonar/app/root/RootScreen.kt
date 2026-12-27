@@ -608,6 +608,7 @@ private fun RootContent(
                         onOpenAlbum = { nav.push(tab, Route.Album(it.ref, it.title)) },
                         onOpenServices = { nav.push(tab, Route.Services) },
                         onPlay = { tracks, index -> player.play(tracks, index, searchContext) },
+                        onNext = player::playNext,
                     )
                     is Route.Artist -> ArtistScreen(
                         model = remember(entry.id) { pages.cache.artist(entry.id, route.ref) },
