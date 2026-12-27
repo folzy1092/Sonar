@@ -35,7 +35,7 @@ def signal(index):
 
 def respond(route):
     url = route.request.url
-    if url.startswith(base + '/lab-tone?'):
+    if url.startswith((base + '/lab-tone?', base + '/preview?')):
         index = int(parse_qs(urlsplit(url).query)['ref'][0].split(':')[1])
         assert 1 <= index <= 40
         return route.fulfill(status=200, content_type='audio/wav', body=signal(index))
@@ -92,7 +92,15 @@ with sync_playwright() as pw:
         return sources.get(ref)
       }
       api.streamUrl = async ref=>({url:await url(ref),kind:'file',quality:'PCM',via:null,source:null})
-      api.blendPreviewSource = api.blendSource = async ref=>({url:await url(ref),temp:false})
+      api.blendSource = async ref=>({url:await url(ref),temp:false})
+      api.blendPreviewSource = async ref=>({url:location.origin+'/preview?ref='+encodeURIComponent(ref),temp:false})
+      window.rendered = []
+      const render = OfflineAudioContext.prototype.startRendering
+      OfflineAudioContext.prototype.startRendering = async function(...args) {
+        const buffer = await render.apply(this,args)
+        rendered.push({ms:buffer.duration*1000,signal:buffer.getChannelData(0).some(x=>Math.abs(x)>.001)})
+        return buffer
+      }
       api.trackSoundRefs = async()=>[]
       api.trackSound = async()=>null
       for (const key of ['mediaUpdate','savePlayerState','recordPlay','recentKeep','obsClock']) api[key]=async()=>{}
@@ -141,6 +149,8 @@ with sync_playwright() as pw:
     last = -1
     while True:
         sample = run("""()=>({pos:p.pos,ref:p.current?.ref,ms:p.positionMs,phase:p.blend.phase,
+          entry:p.entryIds[p.order[p.pos]],rate:p.media?.playbackRate,
+          phaseMs:p.blend.phase==='running' && p.blend.next?.plan.sync ? p.blend.phaseErrMs : null,
           played:p.setMap.played.length,playing:p.playing,ended:p.ended,error:p.error})""")
         sample['elapsed'] = round(time.monotonic() - started, 2)
         with (args.out/'timeline.jsonl').open('a') as log:
@@ -159,8 +169,12 @@ with sync_playwright() as pw:
             dialog = page.get_by_role('dialog', name='Переходы сета')
             dialog.get_by_role('button', name='Повторить переход').first.click()
             dialog.get_by_role('button', name='Остановить').first.wait_for()
+            page.wait_for_function('rendered.length>0', timeout=20000)
+            render = run('rendered.at(-1)')
+            assert render['signal'] and render['ms'] > 27000, render
+            print('replay',render,flush=True)
             assert run('p.ended && !p.playing && p.pos') == last
             break
         assert sample['elapsed'] < (80 if args.smoke else 2800)
-        page.wait_for_timeout(1000 if args.smoke else 5000)
+        page.wait_for_timeout(1000 if args.smoke else 2000)
     browser.close()
