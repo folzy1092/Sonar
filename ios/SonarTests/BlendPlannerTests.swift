@@ -17,6 +17,66 @@ final class BlendPlannerTests: XCTestCase {
         BlendPlanner.plan(a, b, opts: opts)
     }
 
+    func testOnlyHighAttacksYieldToVoice() {
+        let a = F.track("sc:a", bpm: 120)
+        var b = F.track("ym:b", bpm: 120)
+        b.bars.highAttack = b.bars.energy.map { _ in 0.8 }
+        b.bars.energy = b.bars.energy.map { _ in 0.8 }
+        b.bars.onsets = b.bars.energy
+        var raw = F.planOf(.smooth)
+        raw.bars = 8
+        raw.inAtBar = 0
+        raw.inMs = 0
+        raw.outMs = 104000
+        raw.sync = false
+        var opts = F.opts
+        opts.vocalsA = .init(confidence: 0.9, spans: [.init(startMs: 113000, endMs: 116000, role: .main)])
+        let result = BlendPlanner.protectVoice(raw, a, b, opts)
+        XCTAssertNil(result.highTrimA)
+        XCTAssertEqual(result.highTrimB?[20], -4.5)
+        for hz in [22050.0, 24000.0] {
+            let dry = BlendMix.curvesFor(raw, nyquist: hz)
+            let wet = BlendMix.curvesFor(result, nyquist: hz)
+            let base = BlendMix.paramsAt(dry, bar: 5)
+            let line = BlendMix.paramsAt(wet, bar: 5)
+            XCTAssertEqual(base.b.high - 4.5, line.b.high, accuracy: 1e-6)
+            XCTAssertEqual(base.b.mid, line.b.mid)
+            XCTAssertEqual(BlendMix.paramsAt(wet, bar: 8).b.high, 0)
+        }
+        opts.vocalsA?.confidence = 0.5
+        XCTAssertNil(BlendPlanner.protectVoice(raw, a, b, opts).highTrimB)
+    }
+
+    func testLongTransitionWithoutReliableGrid() throws {
+        var a = F.track("sc:a", bpm: 120, gridStable: false)
+        a.version = 2
+        a.localLufs = Array(repeating: -30, count: 134)
+        var b = a
+        b.ref = "ym:b"
+        b.localLufs?[8] = -24
+        var opts = F.opts
+        opts.timing = .auto
+        opts.cutSec = 0
+        let p = try XCTUnwrap(plan(a, b, opts).first { $0.ambientTrim != nil })
+        XCTAssertFalse(p.sync)
+        var raw = F.planOf(.smooth)
+        raw.sync = false
+        raw.bars = 8
+        raw.tempoA = 120
+        raw.tempoB = 120
+        raw.inMs = 0
+        raw.inAtBar = 0
+        raw.outMs = 104000
+        raw.endAMs = 120000
+        raw.gainDb = 0
+        let mix = BlendMix.curvesFor(BlendPlanner.balanceAmbient(raw, a, b), nyquist: 24000)
+        let v = BlendMix.paramsAt(mix, bar: 4)
+        XCTAssertEqual(v.a.gain * v.a.gain + pow(10.0, 0.6) * v.b.gain * v.b.gain, 1, accuracy: 0.001)
+        XCTAssertEqual(BlendMix.paramsAt(mix, bar: 8).b.gain, 1)
+        b.localLufs = nil
+        XCTAssertNil(BlendPlanner.balanceAmbient(raw, a, b).ambientTrim)
+    }
+
     func testLastLineProtectsMidBandUntilEnd() throws {
         var a = F.track("sc:a", energy: 0.15)
         var b = F.track("ym:b", energy: 0.15)

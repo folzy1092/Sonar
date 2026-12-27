@@ -11,8 +11,8 @@ final class BlendAnalysisStoreTests: XCTestCase {
         BlendAnalysis(
             version: blendAnalysisVersion, ref: ref, durationMs: 180_000, startMs: 120, endMs: 179_500,
             bpm: 124, bpmConf: 0.8, beatMs: 60000.0 / 124, firstBeatMs: 120, downbeat: 0, gridStable: true,
-            key: 9, keyConf: 0.6, loudness: -9.5,
-            bars: BlendBars(energy: [0.2, 0.9], low: [0.1, 0.8], mid: [0.3, 0.5], onsets: [0.4, 0.7], kicks: [0, 65535]),
+            key: 9, keyConf: 0.6, loudness: -9.5, localLufs: Array(repeating: -9.5, count: 180),
+            bars: BlendBars(energy: [0.2, 0.9], low: [0.1, 0.8], mid: [0.3, 0.5], onsets: [0.4, 0.7], kicks: [0, 65535], highAttack: [0.2, 0.7]),
             phrases: [BlendPhrase(bar: 0, kind: .intro), BlendPhrase(bar: 1, kind: .drop)]
         )
     }
@@ -135,7 +135,13 @@ final class BlendAnalysisStoreTests: XCTestCase {
         invalid.bars.mid.removeLast()
         try reject(invalid)
         invalid = sample(ref)
-        invalid.version = 3
+        invalid.localLufs = []
+        try reject(invalid)
+        invalid = sample(ref)
+        invalid.bars.highAttack = [-0.1, 1]
+        try reject(invalid)
+        invalid = sample(ref)
+        invalid.version = blendAnalysisVersion + 1
         try reject(invalid)
         invalid = sample(ref)
         invalid.bpm = .greatestFiniteMagnitude

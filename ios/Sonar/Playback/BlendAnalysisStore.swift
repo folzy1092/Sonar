@@ -84,7 +84,7 @@ enum BlendAnalysisFiles {
 
         func encode(to encoder: Encoder) throws {
             try analysis.encode(to: encoder)
-            if analysis.version == 2, analysis.key == nil {
+            if analysis.version >= 2, analysis.key == nil {
                 var fields = encoder.container(keyedBy: Field.self)
                 try fields.encodeNil(forKey: .key)
             }

@@ -46,16 +46,19 @@ enum BlendStructure {
         var low: [Double] = []
         var mid: [Double] = []
         var onsets: [Double] = []
+        var highAttack: [Double] = []
         var chroma: [[Float]] = []
         for t in starts {
             let a = max(0, BlendMath.jsRoundInt(BlendFeatures.frameAt(t)))
             let b = min(f.count, max(a + 1, BlendMath.jsRoundInt(BlendFeatures.frameAt(t + barMs))))
+            var high = 0.0
             var sums = (rms: 0.0, low: 0.0, mid: 0.0, onsets: 0.0)
             var c = [Float](repeating: 0, count: 12)
             for i in stride(from: a, to: b, by: 1) {
                 sums.rms += Double(f.rms[i])
                 sums.low += Double(f.low[i])
                 sums.mid += Double(f.mid[i])
+                high += Double(f.fluxHigh[i])
                 sums.onsets += Double(f.fluxLow[i]) + Double(f.fluxMid[i]) + Double(f.fluxHigh[i])
                 for k in 0..<12 { c[k] = Float(Double(c[k]) + Double(f.chroma[i * 12 + k])) }
             }
@@ -64,6 +67,7 @@ enum BlendStructure {
             low.append(sums.low / n)
             mid.append(sums.mid / n)
             onsets.append(sums.onsets / n)
+            highAttack.append(sums.onsets > 1e-8 ? high / sums.onsets : 0)
             chroma.append(c)
         }
         let kicks = BlendGroove.kickMasks(f, starts: starts, barMs: barMs)
@@ -72,7 +76,7 @@ enum BlendStructure {
         let bars = BlendBars(
             energy: normalized(energy), low: normalized(low), mid: normalized(mid), onsets: normalized(onsets),
             kicks: kicks, pulse: rhythm.pulse, accents: rhythm.accents,
-            localKey: keys.localKey, localKeyConf: keys.localKeyConf
+            localKey: keys.localKey, localKeyConf: keys.localKeyConf, highAttack: highAttack
         )
         return (bars, chroma)
     }

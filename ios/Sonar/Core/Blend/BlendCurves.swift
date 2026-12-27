@@ -175,6 +175,18 @@ enum BlendMix {
         case .drop: drop(plan)
         }
         let n = Double(plan.bars)
+        if plan.kind == .smooth, !plan.sync, plan.phraseEndBar == nil, let trim = plan.ambientTrim,
+           (3...65).contains(trim.count), trim.first == 1, trim.last == 1, trim.allSatisfy({ (0.5...1).contains($0) }) {
+            var left = [BlendCurveKey]()
+            var right = [BlendCurveKey]()
+            for (i, value) in trim.enumerated() {
+                let t = Double(i) / Double(trim.count - 1)
+                left.append(key(n * t, t == 1 ? 0 : value * cos(t * .pi / 2)))
+                right.append(key(n * t, value * sin(t * .pi / 2)))
+            }
+            a = [.gain: left]
+            b = [.gain: right]
+        }
         if plan.kind == .smooth, let end = plan.phraseEndBar, end >= 0.25, end + 0.25 <= n {
             a[.mid] = [key(0, 0), key(end, 0), key(end + 0.25, -12)]
             b[.mid] = [key(0, -18), key(end, -18), key(end + 0.25, 0)]
@@ -187,6 +199,18 @@ enum BlendMix {
             a[.feedback] = nil
             a[.gain] = [key(0, 1), key(n, 1), key(n + barsOf(plan, dropSec), 0)]
         }
+        func protect(_ curve: [BlendCurveKey]?, _ mask: [Double]?) -> [BlendCurveKey]? {
+            guard let mask, (2...32).contains(plan.bars), mask.count == plan.bars * 4 + 1,
+                  mask.first == 0, mask.last == 0, mask.allSatisfy({ (-4.5...0).contains($0) }) else { return curve }
+            let atten = mask.enumerated().map { key(Double($0.offset) / 4, $0.element) }
+            let times = Set((curve ?? []).map(\.bar) + atten.map(\.bar))
+            return times.sorted().map { t in
+                let base = valueAt(curve, rest: 0, bar: t)
+                return key(t, max(-40, base + valueAt(atten, rest: 0, bar: t)))
+            }
+        }
+        a[.high] = protect(a[.high], plan.highTrimA)
+        b[.high] = protect(b[.high], plan.highTrimB)
         let lastKey = [a, b].flatMap { $0.values.flatMap { $0.map(\.bar) } }.max() ?? -.infinity
         return BlendCurves(
             a: a,

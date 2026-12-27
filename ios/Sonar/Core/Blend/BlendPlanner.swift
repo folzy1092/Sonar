@@ -110,6 +110,9 @@ struct TransitionPlan: Codable, Hashable, Sendable {
     var vocalPickup: Bool? = nil
     var phraseEndBar: Double? = nil
     var naturalBreak: Bool? = nil
+    var ambientTrim: [Double]? = nil
+    var highTrimA: [Double]? = nil
+    var highTrimB: [Double]? = nil
 }
 
 enum BlendPlanner {
@@ -172,6 +175,68 @@ enum BlendPlanner {
         return [kind]
     }
 
+    /// Избыток локальной мощности на длинном стыке. Не усиливаем паузы и фон.
+    static func balanceAmbient(_ p: TransitionPlan, _ a: BlendAnalysis, _ b: BlendAnalysis) -> TransitionPlan {
+        let seconds = Double(p.bars) * 240 / p.tempoA
+        guard p.kind == .smooth, !p.sync, p.phraseEndBar == nil, p.inAtBar == 0,
+              let left = a.localLufs, let right = b.localLufs, seconds.isFinite, seconds >= 8 else { return p }
+        let count = Int(min(64, ceil(seconds)))
+        let spanB = Double(p.bars) * (p.tempoB / p.tempoA) * barMs(b)
+        func at(_ bins: [Double], _ ms: Double, _ gain: Double = 0) -> Double? {
+            guard ms >= 0, ms < Double(bins.count) * 1000 else { return nil }
+            let value = bins[Int(ms / 1000)] + gain
+            return value > -60 && value < 12 ? value : nil
+        }
+        guard let start = at(left, p.outMs), let finish = at(right, p.inMs + spanB - 0.01) else { return p }
+        var trim = [1.0]
+        for i in 1..<count {
+            let t = Double(i) / Double(count)
+            guard let x = at(left, p.outMs + (p.endAMs - p.outMs) * t, -max(0, p.gainDb) * t),
+                  let y = at(right, p.inMs + spanB * t, min(0, p.gainDb) * (1 - t)) else { return p }
+            let weight = pow(sin(t * .pi / 2), 2)
+            let mixed = 10 * log10((1 - weight) * pow(10, x / 10) + weight * pow(10, y / 10))
+            let target = start + (finish - start) * t
+            trim.append(pow(10, BlendMath.clamp(target - mixed, -6, 0) / 20))
+        }
+        var result = p
+        result.ambientTrim = trim + [1]
+        return result
+    }
+
+    /// Подтверждённая основная строка на одной деке и плотные верхние атаки на другой.
+    static func protectVoice(_ p: TransitionPlan, _ a: BlendAnalysis, _ b: BlendAnalysis, _ opts: PlanOpts) -> TransitionPlan {
+        guard p.inAtBar == 0, (2...32).contains(p.bars), [.smooth, .filter, .bass].contains(p.kind) else { return p }
+        let av = reliableSpans(opts.vocalsA, duration: a.durationMs)
+        let bv = reliableSpans(opts.vocalsB, duration: b.durationMs)
+        guard !av.isEmpty || !bv.isEmpty else { return p }
+        func active(_ lines: [BlendVocalTiming.Span], _ start: Double, _ length: Double) -> Bool {
+            lines.contains { $0.role == .main && $0.startMs < start + length && $0.endMs > start }
+        }
+        func hats(_ t: BlendAnalysis, _ ms: Double) -> Bool {
+            let pos = ((ms - t.firstBeatMs) / t.beatMs - Double(t.downbeat)) / 4
+            guard let high = t.bars.highAttack, pos >= 0, pos < Double(high.count) else { return false }
+            let i = Int(pos)
+            return t.bars.onsets.indices.contains(i) && t.bars.energy.indices.contains(i) &&
+                (0.35...1).contains(high[i]) && t.bars.onsets[i] >= 0.45 && t.bars.energy[i] >= 0.15
+        }
+        let stepA = barMs(a) / 4
+        let stepB = (p.sync ? p.beatRatio : p.tempoB / p.tempoA) * barMs(b) / 4
+        var left = [0.0]
+        var right = [0.0]
+        for i in 1..<(p.bars * 4) {
+            let ams = p.outMs + stepA * Double(i)
+            let bms = p.inMs + stepB * Double(i)
+            let va = active(av, ams - stepA / 2, stepA)
+            let vb = active(bv, bms - stepB / 2, stepB)
+            left.append(!va && vb && hats(a, ams) ? -4.5 : 0)
+            right.append(!vb && va && hats(b, bms) ? -4.5 : 0)
+        }
+        var result = p
+        if left.contains(-4.5) { result.highTrimA = left + [0] }
+        if right.contains(-4.5) { result.highTrimB = right + [0] }
+        return result
+    }
+
     /// Лучшие варианты перехода A → B, лучший первым; пусто — свести нечем (обычный кроссфейд).
     static func plan(_ a: BlendAnalysis, _ b: BlendAnalysis, opts: PlanOpts) -> [TransitionPlan] {
         let required = [a.bpm, b.bpm, a.beatMs, b.beatMs, a.durationMs, b.durationMs, opts.rateA, opts.rateB]
@@ -218,7 +283,10 @@ enum BlendPlanner {
             }
         }
         choices.sort(by: byRank)
-        guard adaptive, choices.count > topPlans else { return choices.prefix(topPlans).map(\.plan) }
+        func finish(_ x: Ranked) -> TransitionPlan {
+            adaptive ? protectVoice(balanceAmbient(x.plan, a, b), a, b, opts) : x.plan
+        }
+        guard adaptive, choices.count > topPlans else { return choices.prefix(topPlans).map(finish) }
         // После трёх лучших сохраняем в «Другом моменте» доступные длины и заполняем остаток по оценке.
         var selected = Set(0..<3)
         for length in standardLengths {
@@ -230,7 +298,7 @@ enum BlendPlanner {
             guard selected.count < topPlans else { break }
             selected.insert(i)
         }
-        return selected.sorted().map { choices[$0].plan }
+        return selected.sorted().map { finish(choices[$0]) }
     }
 
     private static let standardLengths = [1, 2, 4, 8, 16]

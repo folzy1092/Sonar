@@ -215,7 +215,8 @@ final class BlendAnalysisTests: XCTestCase {
     func testResultShapeAndJsonRoundTrip() throws {
         let a = BlendAnalyzer.analyze(Synth.clicks(seconds: 20, bpm: 128), ref: "ym:42")
         XCTAssertEqual(a.version, blendAnalysisVersion)
-        XCTAssertEqual(a.version, 2)
+        XCTAssertEqual(a.version, 3)
+        XCTAssertEqual(a.localLufs?.count, 20)
         XCTAssertTrue(a.usable(for: "ym:42"))
         XCTAssertEqual(a.bars.kicks?.count, a.bars.low.count)
         XCTAssertEqual(a.sections?.map(\.bar), a.phrases.map(\.bar))
@@ -233,7 +234,7 @@ final class BlendAnalysisTests: XCTestCase {
         }
         let bars = try XCTUnwrap(object["bars"] as? [String: Any])
         XCTAssertEqual(Set(bars.keys), ["energy", "low", "mid", "onsets", "kicks", "pulse", "accents",
-                                        "localKey", "localKeyConf"])
+                                        "localKey", "localKeyConf", "highAttack"])
     }
 
     func testDecodesPcJson() throws {
