@@ -81,7 +81,13 @@ enum RoomWire {
             out["from"] = from
             out["to"] = to
         case let .leaderSet(username): out["username"] = username
-        case let .djSet(username, on):
+        case let .queueVote(entryID, on):
+            out["entry_id"] = entryID
+            out["on"] = on
+        case let .queueReady(entryID, ready):
+            out["entry_id"] = entryID
+            if let ready { out["ready"] = ready } else { out["ready"] = NSNull() }
+        case let .djSet(username, on), let .queueEditorSet(username, on):
             out["username"] = username
             out["on"] = on
         case .join, .leave, .next, .prev, .queueClear, .close: break
@@ -522,6 +528,7 @@ final class RoomLive {
     /// Показать комнату (снимок сервера или предсказание), подтянуть карточки треков, плеер — под комнату.
     private func adopt(_ room: Room) {
         self.room = room
+        if room.closed || !RoomCore.canEditQueue(room, me) { suggestions = [] }
         let refs = room.queue.map(\.ref)
         Task { await fillTracks(refs) }
         if room.closed {
@@ -597,7 +604,7 @@ final class RoomLive {
     }
 
     private func onSuggested(room id: String, by: String, ref: String) {
-        guard id == roomId else { return }
+        guard id == roomId, let room, !room.closed, RoomCore.canEditQueue(room, me), RoomSeed.catalogRef(ref) else { return }
         if suggestions.contains(where: { $0.by == by && $0.ref == ref }) { return }
         suggestions = Array((suggestions + [RoomSuggestion(by: by, ref: ref)]).suffix(Self.suggestionsMax))
         Task { await fillTracks([ref]) }
@@ -946,19 +953,23 @@ final class RoomLive {
 
     /// Действие участника: предсказание сразу, отправка — сервер скажет `room.state` или `room.error`.
     func op(_ operation: RoomOp) {
-        guard let cur = room, let id = roomId else { return }
+        guard let cur = room, let id = roomId, owner == me else { return }
         if case let .suggest(ref) = operation {
-            Task { await suggest(ref) }
+            let epoch = roomEpoch
+            Task {
+                guard roomEpoch == epoch, roomId == id else { return }
+                await suggest(ref)
+            }
             return
         }
         if case .leave = operation { return leave() }
-        if case .speedSet = operation, !queueConfirmed {
-            say(t("Дождись подтверждения очереди."))
-            return
-        }
-        if operation == .queueClear, !queueConfirmed {
-            say(t("Дождись подтверждения очереди."))
-            return
+        switch operation {
+        case .speedSet, .queueClear, .queueEditorSet, .queueVote, .queueReady:
+            guard queueConfirmed else {
+                say(t("Дождись подтверждения очереди."))
+                return
+            }
+        default: break
         }
         switch RoomCore.apply(cur, by: me, operation, serverNow: now(), maxMembers: Int.max) {
         case let .failure(error):
@@ -1039,19 +1050,49 @@ final class RoomLive {
         op(.next)
     }
 
-    /// Предложить трек лидеру и диджеям (состояние комнаты не меняет).
+    /// Снято при показе меню. Отзыв права не превращает добавление в предложение и наоборот.
+    struct TrackAction: Equatable {
+        fileprivate let roomID, account, ref: String
+        fileprivate let epoch: Int
+        let edit: Bool
+    }
+
+    func trackAction(_ track: Track) -> TrackAction? {
+        guard usable, owner == me, let room, room.id == roomId, !room.closed,
+              room.isMember(me), RoomSeed.shareable(track) else { return nil }
+        let edit = RoomCore.canEditQueue(room, me)
+        guard !edit || room.queue.count < RoomCore.maxQueue else { return nil }
+        return TrackAction(roomID: room.id, account: me, ref: track.ref, epoch: roomEpoch, edit: edit)
+    }
+
+    @discardableResult
+    func submitTrack(_ track: Track, using action: TrackAction) -> Bool {
+        guard trackAction(track) == action else {
+            say(t("Состояние комнаты изменилось. Попробуй ещё раз."))
+            return false
+        }
+        op(action.edit ? .queueAdd(ref: track.ref) : .suggest(ref: track.ref))
+        return true
+    }
+
+    /// Приглашение редакторам очереди. Локальные адреса другим участникам не передаются.
     func suggest(_ ref: String) async {
-        guard let id = roomId else { return }
+        guard let id = roomId, let room, owner == me, !room.closed, room.isMember(me),
+              RoomSeed.catalogRef(ref) else { return }
+        let epoch = roomEpoch
         do {
             try await deps.send(RoomWire.suggest(id, ref: ref))
+            guard roomEpoch == epoch, owner == me else { return }
             say(t("Предложение отправлено"))
         } catch {
+            guard roomEpoch == epoch, owner == me else { return }
             say(Self.failText(error))
         }
     }
 
     /// Предложение разобрано: в очередь (если могу) или просто убрать.
     func resolveSuggestion(_ suggestion: RoomSuggestion, toQueue: Bool) {
+        guard suggestions.contains(suggestion), let room, RoomCore.canEditQueue(room, me) else { return }
         suggestions.removeAll { $0 == suggestion }
         if toQueue { op(.queueAdd(ref: suggestion.ref)) }
     }

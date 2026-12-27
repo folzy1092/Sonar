@@ -1075,6 +1075,79 @@ final class RoomLiveTests: XCTestCase {
 
     // MARK: предложения, часы, прочее
 
+    func testChoiceWireIsRevisionBoundWithoutLocalMetadata() throws {
+        for (op, expected) in [
+            (RoomOp.queueVote(entryID: "q2", on: true), #"{"entry_id":"q2","on":true,"type":"queue.vote"}"#),
+            (.queueReady(entryID: "q1", ready: true), #"{"entry_id":"q1","ready":true,"type":"queue.ready"}"#),
+            (.queueReady(entryID: "q1", ready: false), #"{"entry_id":"q1","ready":false,"type":"queue.ready"}"#),
+            (.queueReady(entryID: "q1", ready: nil), #"{"entry_id":"q1","ready":null,"type":"queue.ready"}"#),
+            (.queueEditorSet(username: "guest", on: false), #"{"on":false,"type":"queue.editor.set","username":"guest"}"#)
+        ] {
+            XCTAssertEqual(RoomWire.opMessage(room: "r1", op: op, clientRev: 11),
+                           #"{"client_rev":11,"op":\#(expected),"room":"r1","type":"room.op"}"#)
+        }
+        let fields = #"{"username":"guest","queue_editor":false,"vote_entry":"q1","next_ready":false}"#
+        let member = try JSONDecoder().decode(RoomMember.self, from: event(fields))
+        XCTAssertEqual(member, RoomMember(username: "guest", queueEditor: false, voteEntry: "q1", nextReady: false))
+        XCTAssertEqual(try JSONDecoder().decode(RoomMember.self, from: event(#"{"username":"guest"}"#)).queueEditor, nil)
+    }
+
+    func testRoomAnswerDoesNotChangePlayingOrAcceptAnotherPersonAsLocal() async {
+        var source = room(host: "ann", members: ["host"], playing: true, rev: 23)
+        source.members[0].queueEditor = false
+        source.members[1].queueEditor = false
+        let rig = await joined(source)
+        let op = RoomOp.queueReady(entryID: "q1", ready: false)
+        rig.live.op(op)
+        rig.live.op(.queueVote(entryID: "q1", on: true))
+        await settle()
+        XCTAssertTrue(rig.sent.contains(RoomWire.opMessage(room: "r1", op: op, clientRev: 23)))
+        XCTAssertEqual(rig.live.room?.members[1].nextReady, false)
+        XCTAssertNil(rig.live.room?.members[1].voteEntry)
+        XCTAssertEqual(rig.live.room?.playing, true)
+        source.rev = 24
+        source.members[0].nextReady = true
+        rig.live.receive(state(source))
+        XCTAssertNil(rig.live.room?.members[1].nextReady)
+        XCTAssertEqual(rig.live.room?.members[0].nextReady, true)
+        XCTAssertTrue(rig.live.queueConfirmed)
+        rig.live.receive(state(source))
+        XCTAssertEqual(rig.live.room, source)
+    }
+
+    func testQueuePermissionRevocationInvalidatesMenuAndSuggestions() async throws {
+        var source = room(host: "ann", members: ["host"], rev: 11)
+        source.members[0].queueEditor = false
+        source.members[1].queueEditor = true
+        let rig = await joined(source)
+        let track = makeTrack("sc:5", "A")
+        let old = try XCTUnwrap(rig.live.trackAction(track))
+        XCTAssertTrue(old.edit)
+        let offer = event(#"{"type":"room.suggested","room":"r1","by":"ann","ref":"sc:5"}"#)
+        rig.live.receive(offer)
+        let suggestion = try XCTUnwrap(rig.live.suggestions.first)
+        XCTAssertNil(rig.live.trackAction(makeTrack("local:secret", "A")))
+        source.members[1].queueEditor = false
+        source.rev += 1
+        rig.live.receive(state(source))
+        rig.live.receive(offer)
+        XCTAssertTrue(rig.live.suggestions.isEmpty)
+        rig.live.resolveSuggestion(suggestion, toQueue: true)
+        XCTAssertFalse(rig.live.submitTrack(track, using: old))
+        rig.live.op(.queueAdd(ref: track.ref))
+        XCTAssertEqual(rig.live.room, source)
+        let action = try XCTUnwrap(rig.live.trackAction(track))
+        XCTAssertFalse(action.edit)
+        XCTAssertTrue(rig.live.submitTrack(track, using: action))
+        await rig.live.suggest("file:///test")
+        await settle()
+        XCTAssertEqual(rig.sent.filter { $0.contains("room.suggest") }, [RoomWire.suggest("r1", ref: "sc:5")])
+        XCTAssertFalse(rig.sent.contains { $0.contains("queue.add") })
+        rig.me = "other"
+        XCTAssertFalse(rig.live.submitTrack(track, using: action))
+        XCTAssertNil(rig.live.trackAction(track))
+    }
+
     func testSuggestionsAreDedupedAndLimitedToMyRoom() async {
         let rig = await joined()
         let json = #"{"type":"room.suggested","room":"r1","by":"ann","ref":"sc:5"}"#

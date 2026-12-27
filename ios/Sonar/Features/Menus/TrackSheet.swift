@@ -114,6 +114,20 @@ struct TrackSheet: View {
         }
     }
 
+    private var roomTrackRow: some View {
+        let live = RoomLive.shared
+        return Group {
+            if !PrivateSession.shared.active, !RemovedTracks.shared.refs.contains(track.ref),
+               let action = live.trackAction(track) {
+                SheetMenuRow(icon: .queue, title: action.edit ? t("В очередь комнаты") : t("Предложить в комнату")) {
+                    guard permitted(), !PrivateSession.shared.active, !RemovedTracks.shared.refs.contains(track.ref),
+                          live.submitTrack(track, using: action) else { return }
+                    done(nil)
+                }
+            }
+        }
+    }
+
     /// Only in the playing track's overflow. Keep the sheet open so a second tap can timestamp
     /// recovery without seeking, restarting, switching the audio route, or sending the log.
     @ViewBuilder
@@ -153,6 +167,7 @@ struct TrackSheet: View {
                     }
                     VStack(spacing: 4) {
                         if fromFullPlayer, isCurrent { outputMarkerRows }
+                        roomTrackRow
                         if engine.canReduceWave(track) {
                             SheetMenuRow(icon: .minusCircle, title: t("Меньше такого"),
                                          subtitle: t("В этом миксе будет меньше треков этого артиста.")) {

@@ -193,6 +193,10 @@ struct SocialPreviewView: View {
         let manage = RoomCore.canManageRoles(room, me)
         return SystemSection(title: "\(t("Участники")) · \(room.members.count) / \(capacity(room))",
                              footer: t("Эквалайзер, эффекты и громкость у каждого свои.")) {
+            if room.hasChoices, let next = room.nextEntry, let id = next.entryID, !id.isEmpty {
+                readiness(room, next: next, id: id)
+                RowDivider()
+            }
             ForEach(Array(room.members.enumerated()), id: \.element.username) { index, member in
                 if index > 0 { RowDivider() }
                 memberRow(room, member, manage: manage)
@@ -202,6 +206,31 @@ struct SocialPreviewView: View {
                 SystemButtonRow(icon: .close, title: t("Закрыть комнату"), tint: Theme.danger) { act(.close) }
             } else {
                 SystemButtonRow(icon: .close, title: t("Выйти из комнаты"), tint: Theme.danger) { live.leave() }
+            }
+        }
+    }
+
+    private func readiness(_ room: Room, next: RoomItem, id: String) -> some View {
+        let current = room.members.first { $0.username == me }?.nextReady
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(t("Следующий трек")).font(.caption).foregroundStyle(Theme.textSecondary)
+            Text(live.tracks[next.ref]?.title ?? "…").font(.body.weight(.medium))
+                .foregroundStyle(Theme.text).lineLimit(2)
+            ViewThatFits(in: .horizontal) {
+                HStack { answers(room, id: id, current: current) }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading) { answers(room, id: id, current: current) }
+            }
+            .disabled(!live.queueConfirmed)
+            Text(t("Твой ответ видят участники. Если кто-то не может слушать, остальные продолжают."))
+                .font(.footnote).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+    }
+
+    @ViewBuilder private func answers(_ room: Room, id: String, current: Bool?) -> some View {
+        ForEach([true, false], id: \.self) { answer in
+            chip(answer ? t("Готов слушать") : t("Не могу слушать"), on: current == answer) {
+                act(.queueReady(entryID: id, ready: current == answer ? nil : answer), from: room)
             }
         }
     }
@@ -221,6 +250,15 @@ struct SocialPreviewView: View {
                     Text(name).font(.system(size: 16, weight: .medium)).foregroundStyle(Theme.text)
                     Text(handedOver ? "\(role) · \(t("пульт отдан"))" : role)
                         .font(.system(size: 13)).foregroundStyle(Theme.textTertiary)
+                    if room.hasChoices {
+                        if member.queueEditor == true && RoomCore.mainRole(room, member.username) == .listener {
+                            Text(t("Правка очереди")).font(.caption).foregroundStyle(Theme.textSecondary)
+                        }
+                        if room.nextEntry?.entryID != nil, let ready = member.nextReady {
+                            Text(ready ? t("Готов слушать") : t("Не могу слушать"))
+                                .font(.caption).foregroundStyle(Theme.textSecondary)
+                        }
+                    }
                 }
                 Spacer(minLength: 0)
                 if manage && live.canRemoveMembers && member.username != room.host {
@@ -236,13 +274,23 @@ struct SocialPreviewView: View {
                     .accessibilityValue(member.username)
                 }
             }
-            if manage && member.username != room.leader {
+            if manage {
                 HStack(spacing: 8) {
-                    chip(t("Отдать пульт"), on: false) { act(.leaderSet(username: member.username)) }
+                    if member.username != room.leader {
+                        chip(t("Отдать пульт"), on: false) { act(.leaderSet(username: member.username)) }
+                    }
                     if member.username != room.host {
                         let dj = room.djs.contains(member.username)
                         chip(t("Диджей"), on: dj) { act(.djSet(username: member.username, on: !dj)) }
                     }
+                }
+                if room.hasChoices, member.username != room.host,
+                   member.queueEditor == true || RoomCore.mainRole(room, member.username) == .listener {
+                    chip(t("Правка очереди"), on: member.queueEditor == true) {
+                        act(.queueEditorSet(username: member.username, on: member.queueEditor != true), from: room)
+                    }
+                    .accessibilityLabel(t("Правка очереди для {name}", ["name": name]))
+                    .disabled(!live.queueConfirmed)
                 }
             }
         }
@@ -290,10 +338,12 @@ struct SocialPreviewView: View {
                                 tint: Theme.danger, enabled: live.queueConfirmed) { clearTarget = room }
                 RowDivider()
             }
+            let current = engine.current
+            let action = current.flatMap { live.trackAction($0) }
             SystemButtonRow(icon: .plus, title: edit ? t("Добавить, что играет у меня") : t("Предложить, что играет у меня"),
-                            enabled: engine.current.map(RoomSeed.shareable) == true && (!edit || room.queue.count < RoomCore.maxQueue)) {
-                guard let ref = engine.current?.ref else { return }
-                act(edit ? .queueAdd(ref: ref) : .suggest(ref: ref))
+                            enabled: !PrivateSession.shared.active && action != nil) {
+                guard !PrivateSession.shared.active, let action, let current, engine.current?.ref == current.ref else { return }
+                if live.submitTrack(current, using: action) { Haptics.select() }
             }
             ForEach(live.suggestions, id: \.self) { suggestion in
                 RowDivider()
@@ -302,8 +352,41 @@ struct SocialPreviewView: View {
             ForEach(Array(room.queue.enumerated()), id: \.offset) { index, item in
                 RowDivider()
                 queueRow(room, index: index, item: item, edit: edit, control: control)
+                if room.hasChoices, index > room.pos, let id = item.entryID, !id.isEmpty {
+                    voteRow(room, index: index, id: id, edit: edit)
+                }
             }
         }
+    }
+
+    private func voteRow(_ room: Room, index: Int, id: String, edit: Bool) -> some View {
+        let count = room.members.filter { $0.voteEntry == id }.count
+        let voted = room.members.first { $0.username == me }?.voteEntry == id
+        let title = live.tracks[room.queue[index].ref]?.title ?? String(index + 1)
+        return HStack(spacing: 12) {
+            Button {
+                act(.queueVote(entryID: id, on: !voted), from: room)
+            } label: {
+                HStack(spacing: 6) {
+                    SonarIcon(.heart, filled: voted, size: 16)
+                    Text(String(count)).font(.subheadline.monospacedDigit())
+                }
+                .foregroundStyle(voted ? Theme.accent : Theme.textSecondary)
+                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(PressableStyle())
+            .accessibilityLabel(t("Голос за следующий трек «{track}». Всего голосов {count}",
+                                  ["track": title, "count": String(count)]))
+            .accessibilityAddTraits(voted ? .isSelected : [])
+            if edit && index > room.pos + 1 {
+                chip(t("Поставить следующим"), on: false) {
+                    act(.queueMove(from: index, to: room.pos + 1), from: room)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .disabled(!live.queueConfirmed)
     }
 
     private func suggestionRow(_ suggestion: RoomSuggestion, edit: Bool) -> some View {
@@ -331,7 +414,7 @@ struct SocialPreviewView: View {
         let track = live.tracks[item.ref]
         return HStack(spacing: 12) {
             Button {
-                act(.jump(index: index))
+                act(.jump(index: index), from: room)
             } label: {
                 HStack(spacing: 12) {
                     CoverImage(url: track?.coverURL, cornerRadius: 8).frame(width: 40, height: 40)
@@ -347,7 +430,7 @@ struct SocialPreviewView: View {
             .buttonStyle(PressableStyle(scale: 0.99))
             .disabled(!control || index == room.pos)
             if edit && index != room.pos {
-                Button { act(.queueRemove(index: index)) } label: {
+                Button { act(.queueRemove(index: index), from: room) } label: {
                     SonarIcon(.close, size: 16).foregroundStyle(Theme.textTertiary).frame(width: 32, height: 32)
                 }
                 .buttonStyle(PressableStyle(scale: 0.85))
@@ -366,14 +449,18 @@ struct SocialPreviewView: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(on ? Theme.text : Theme.textSecondary)
                 .padding(.horizontal, 12)
-                .frame(height: 30)
+                .padding(.vertical, 6)
+                .frame(minHeight: 30)
                 .background(on ? Theme.accentSoft : .clear, in: Capsule())
                 .overlay(Capsule().strokeBorder(on ? .clear : Theme.line))
+                .frame(minHeight: 44).contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle(scale: 0.95))
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 
-    private func act(_ op: RoomOp) {
+    private func act(_ op: RoomOp, from snapshot: Room? = nil) {
+        if let snapshot, snapshot.id != live.room?.id || snapshot.rev != live.room?.rev { return }
         live.op(op)
         Haptics.select()
     }

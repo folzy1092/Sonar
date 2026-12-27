@@ -9,11 +9,18 @@ struct RoomMember: Codable, Hashable, Sendable {
     var username: String
     var displayName: String?
     var avatarURL: String?
+    /// Отсутствует на прежних серверах. Только явный true даёт право.
+    var queueEditor: Bool?
+    var voteEntry: String?
+    var nextReady: Bool?
 
     enum CodingKeys: String, CodingKey {
         case username
         case displayName = "display_name"
         case avatarURL = "avatar_url"
+        case queueEditor = "queue_editor"
+        case voteEntry = "vote_entry"
+        case nextReady = "next_ready"
     }
 }
 
@@ -61,6 +68,12 @@ struct Room: Codable, Hashable, Sendable {
     /// На старом сервере играем на 1× без возможности менять общий темп.
     var sharedSpeed: Double { speed.flatMap { RoomCore.validSpeed($0) ? $0 : nil } ?? 1 }
 
+    var hasChoices: Bool { !members.isEmpty && members.allSatisfy { $0.queueEditor != nil } }
+    var nextEntry: RoomItem? {
+        guard queue.indices.contains(pos), queue.indices.contains(pos + 1) else { return nil }
+        return queue[pos + 1]
+    }
+
     func isMember(_ username: String) -> Bool { members.contains { $0.username == username } }
 }
 
@@ -92,6 +105,9 @@ enum RoomOp: Equatable, Sendable {
     case queueClear
     case queueRemove(index: Int)
     case queueMove(from: Int, to: Int)
+    case queueVote(entryID: String, on: Bool)
+    case queueReady(entryID: String, ready: Bool?)
+    case queueEditorSet(username: String, on: Bool)
     case leaderSet(username: String)
     case djSet(username: String, on: Bool)
     case suggest(ref: String)
@@ -113,6 +129,9 @@ enum RoomOp: Equatable, Sendable {
         case .queueClear: "queue.clear"
         case .queueRemove: "queue.remove"
         case .queueMove: "queue.move"
+        case .queueVote: "queue.vote"
+        case .queueReady: "queue.ready"
+        case .queueEditorSet: "queue.editor.set"
         case .leaderSet: "leader.set"
         case .djSet: "dj.set"
         case .suggest: "suggest"
@@ -169,7 +188,9 @@ enum RoomCore {
     }
 
     static func canEditQueue(_ room: Room, _ username: String) -> Bool {
-        room.isMember(username) && (room.host == username || room.leader == username || room.djs.contains(username))
+        guard let member = room.members.first(where: { $0.username == username }) else { return false }
+        return room.host == username || room.leader == username || room.djs.contains(username)
+            || (member.queueEditor == true && room.hasChoices)
     }
 
     static func canManageRoles(_ room: Room, _ username: String) -> Bool {
@@ -186,6 +207,8 @@ enum RoomCore {
         case .speedSet: return room.host == username || room.djs.contains(username)
         case .seek, .next, .prev, .jump: return canControl(room, username)
         case .queueAdd, .queueRemove, .queueMove: return canEditQueue(room, username)
+        case .queueVote, .queueReady: return room.hasChoices
+        case .queueEditorSet: return room.hasChoices && canManageRoles(room, username)
         case .leaderSet, .djSet: return canManageRoles(room, username)
         case .close, .queueClear: return room.host == username
         }
@@ -226,7 +249,9 @@ enum RoomCore {
             if member.username != by { return .failure(.forbidden) }
             if room.isMember(by) { return .failure(.noop) }
             if room.members.count >= maxMembers { return .failure(.full) }
-            return done(room) { $0.members.append(member) }
+            let newcomer = RoomMember(username: member.username, displayName: member.displayName,
+                                      avatarURL: member.avatarURL, queueEditor: room.hasChoices ? false : nil)
+            return done(room) { $0.members.append(newcomer) }
         }
         guard room.isMember(by) else { return .failure(.notMember) }
         guard can(room, by, op) else { return .failure(.forbidden) }
@@ -300,6 +325,22 @@ enum RoomCore {
                 r.queue.insert(item, at: to)
                 r.pos = movedPos(r.pos, from: from, to: to)
             }
+        case let .queueEditorSet(username, on):
+            guard username != room.host else { return .failure(.forbidden) }
+            guard let index = room.members.firstIndex(where: { $0.username == username }) else { return .failure(.noUser) }
+            guard room.members[index].queueEditor != on else { return .failure(.noop) }
+            return done(room) { $0.members[index].queueEditor = on }
+        case let .queueVote(entryID, on):
+            guard !entryID.isEmpty, room.queue.indices.contains(room.pos),
+                  room.queue.dropFirst(room.pos + 1).contains(where: { $0.entryID == entryID }) else { return .failure(.badIndex) }
+            guard let index = room.members.firstIndex(where: { $0.username == by }) else { return .failure(.notMember) }
+            guard (room.members[index].voteEntry == entryID) != on else { return .failure(.noop) }
+            return done(room) { $0.members[index].voteEntry = on ? entryID : nil }
+        case let .queueReady(entryID, ready):
+            guard !entryID.isEmpty, room.nextEntry?.entryID == entryID else { return .failure(.badIndex) }
+            guard let index = room.members.firstIndex(where: { $0.username == by }) else { return .failure(.notMember) }
+            guard room.members[index].nextReady != ready else { return .failure(.noop) }
+            return done(room) { $0.members[index].nextReady = ready }
         case let .leaderSet(username):
             guard room.isMember(username) else { return .failure(.noUser) }
             if room.leader == username { return .failure(.noop) }
@@ -353,6 +394,22 @@ enum RoomCore {
     private static func done(_ room: Room, _ patch: (inout Room) -> Void) -> Result<Room, RoomError> {
         var next = room
         patch(&next)
+        if room.hasChoices {
+            if next.closed {
+                for i in next.members.indices {
+                    next.members[i].queueEditor = false
+                    next.members[i].voteEntry = nil
+                    next.members[i].nextReady = nil
+                }
+            } else if next.pos != room.pos || next.queue != room.queue {
+                let future = Set(next.queue.dropFirst(next.pos + 1).compactMap(\.entryID))
+                let changed = room.nextEntry?.entryID != next.nextEntry?.entryID
+                for i in next.members.indices {
+                    if let vote = next.members[i].voteEntry, !future.contains(vote) { next.members[i].voteEntry = nil }
+                    if changed { next.members[i].nextReady = nil }
+                }
+            }
+        }
         next.rev = room.rev + 1
         return .success(next)
     }
