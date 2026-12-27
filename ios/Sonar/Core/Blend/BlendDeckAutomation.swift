@@ -23,9 +23,9 @@ struct BlendBarMap: Hashable, Sendable {
         BlendBarMap(bar0: 0, ms0: plan.outMs, msPerBar: BlendPlanner.barMs(anA))
     }
 
-    /// B: на такте `inAtBar` играет `inMs`, такт B длиннее или короче в `beatRatio` раз (как `expectedB`).
+    /// B: на такте `inAtBar` играет `inMs`, дальше идём по тем же часам, что и в `expectedB`.
     static func b(_ plan: TransitionPlan, _ anB: BlendAnalysis) -> BlendBarMap {
-        BlendBarMap(bar0: Double(plan.inAtBar), ms0: plan.inMs, msPerBar: plan.beatRatio * BlendPlanner.barMs(anB))
+        BlendBarMap(bar0: Double(plan.inAtBar), ms0: plan.inMs, msPerBar: BlendTimeline.fileBarB(plan, barMs: BlendPlanner.barMs(anB)))
     }
 }
 
@@ -75,6 +75,8 @@ struct BlendDeckAutomation: Sendable {
     private var rampFrom: DeckValues?
     private var rampElapsed = 0.0
     private var held = false
+    private(set) var echoReturn = 1.0
+    private var startReturn = 1.0
 
     /// Ничего не меняет звук: без программы, без рамп и в нейтрали.
     var isIdle: Bool {
@@ -94,10 +96,15 @@ struct BlendDeckAutomation: Sendable {
     mutating func step(ms: Double?, dt: Double) -> DeckValues {
         if let ramp = ramps.first {
             let from = rampFrom ?? current
+            if rampFrom == nil { startReturn = echoReturn }
             rampFrom = from
             rampElapsed += dt
             let x = ramp.seconds > 0 ? min(1, rampElapsed / ramp.seconds) : 1
-            current = Self.mix(from, ramp.target(from: from), x)
+            let target = ramp.target(from: from)
+            if target.gain == 0 || (target.echoSend == 0 && target.feedback == 0) {
+                echoReturn = startReturn * (1 - x)
+            }
+            current = Self.mix(from, target, x)
             if x >= 1 {
                 ramps.removeFirst()
                 rampFrom = nil

@@ -16,6 +16,9 @@ internal enum class WaveDiscovery(private val tenths: Int) {
 
     private fun target(count: Int): Int = count / 10 * tenths + ((count % 10) * tenths + 5) / 10
 
+    /** Считаем долю по фактически выбранным записям, в том числе для неполной порции. */
+    fun shortage(count: Int, unknown: Int): Boolean = unknown < target(count)
+
     data class Choice(
         val reference: String,
         val artist: String,

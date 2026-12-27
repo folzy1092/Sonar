@@ -1,5 +1,8 @@
 package com.folzy.sonar.features.player
 
+import com.folzy.sonar.ui.components.CoverPoint
+import com.folzy.sonar.ui.components.LocalCoverMotion
+import com.folzy.sonar.ui.components.coverEnd
 import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -21,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -134,6 +138,15 @@ private fun LocalFullPlayerScreen(
     LaunchedEffect(track == null) { if (track == null) onClose() }
     if (track == null) return
 
+    val togglePlayback = remember(player) { player::toggle }
+    var focusArtwork by rememberSaveable { mutableStateOf(false) }
+    val transportScroll = rememberScrollState()
+    // Только один обработчик Back. Из крупной обложки возвращаемся к управлению этого же плеера.
+    if (focusArtwork) {
+        PlayerArtworkFocus(track, state.isPlaying, room, togglePlayback, onReturn = { focusArtwork = false }, modifier = modifier)
+        return
+    }
+
     val lyricsOpen = lyrics.open
     val grid = LocalTypeGrid.current.enabled
     val gradientTop = if (lyricsOpen) Theme.tint else playerSurfaceTint(PlayerSurfaceRole.Queue)
@@ -141,7 +154,6 @@ private fun LocalFullPlayerScreen(
     val headerZone = with(density) { WindowInsets.statusBars.getTop(density) + HEADER_ZONE_DP.dp.toPx() }
     val closeDrag = rememberCloseDrag(if (lyricsOpen) headerZone else Float.MAX_VALUE, onClose)
     val openMenu: () -> Unit = { trackMenu?.openPlayer(track) }
-    val togglePlayback = remember(player) { player::toggle }
     val upNext = state.nextTrackPreview
 
     PlayerPullSurface(
@@ -164,7 +176,13 @@ private fun LocalFullPlayerScreen(
             }
             val split = splitPlayer(width.value, height.value)
             val backdrop = playerBackdrop(split, grid, lyricsOpen)
-            if (backdrop == PlayerBackdropKind.Artwork) PlayerLargeBackdrop(track.coverUrl, Modifier.fillMaxSize())
+            if (backdrop == PlayerBackdropKind.Artwork) {
+                val motion = LocalCoverMotion.current
+                val end = remember(motion, track.ref, track.coverUrl) {
+                    if (motion == null) null else CoverPoint(track.ref, 0.dp)
+                }
+                PlayerLargeBackdrop(track.coverUrl, Modifier.fillMaxSize().coverEnd(motion, end))
+            }
             ProvidePlayerBackdrop(backdrop) {
                 val short = height < 520.dp || density.fontScale >= 1.35f
                 val compactArt = (height * 0.36f).coerceIn(148.dp, 300.dp)
@@ -211,10 +229,21 @@ private fun LocalFullPlayerScreen(
                                 track.ref, state.durationMs, epoch = state.timelineEpoch, queuePosition = state.pos, context = state.context,
                             ),
                             enabled = !state.isLoading && room?.canSeek != false,
+                            waveform = rememberPlayerWaveform(state),
                             timelineCenter = if (room?.pauseNote != null) ({
                                 Text(room.pauseNote.orEmpty(), color = Theme.textSecondary, style = TypeScale.small.style())
                             }) else if (upNext == null) null else ({
-                                PlayerQueueFooter(upNext, onOpenQueue = { showQueue = true })
+                                val blend by player.blend.collectAsState()
+                                val plan = blend.next
+                                val cue by remember(plan, blend.phase, blend.on, blend.failed, blendOff, track.ref,
+                                    upNext.ref, state.durationMs, position) {
+                                    derivedStateOf {
+                                        if (plan == null || !blend.on || blendOff || blend.failed) null
+                                        else PlayerTime.blendCue(blend.phase, track.ref, upNext.ref, plan.from,
+                                            plan.to, plan.plan.outMs, position.value, state.durationMs)
+                                    }
+                                }
+                                PlayerQueueFooter(upNext, onOpenQueue = { showQueue = true }, cue = cue)
                             }),
                             onSeek = { source, ms ->
                                 val current = player.state.value
@@ -238,6 +267,7 @@ private fun LocalFullPlayerScreen(
                             onToggle = togglePlayback,
                             onNext = player::next,
                             onRepeat = { player.setRepeat(state.repeat.next) },
+                            onStopLyricsLoop = state.lyricsLoop?.let { loop -> { player.setLyricsLoop(loop, false) } },
                         )
                         PlayerBottomRow(
                             lyricsOpen = lyricsOpen,
@@ -268,6 +298,7 @@ private fun LocalFullPlayerScreen(
                             hasTrack = true,
                             onClose = onClose,
                             onQueue = { showQueue = true },
+                            onExpandCover = { focusArtwork = true },
                             onMenu = openMenu,
                             modifier = Modifier.padding(horizontal = HeaderInset, vertical = Sp.s1),
                         )
@@ -275,11 +306,11 @@ private fun LocalFullPlayerScreen(
                     if (split) {
                         Row(Modifier.fillMaxWidth().weight(1f), verticalAlignment = Alignment.CenterVertically) {
                             artwork(Modifier.weight(1f).fillMaxHeight())
-                            Column(Modifier.weight(1.1f).verticalScroll(rememberScrollState())) { transport() }
+                            Column(Modifier.weight(1.1f).verticalScroll(transportScroll)) { transport() }
                         }
                     } else if (grid && !lyricsOpen && short) {
                         // На коротком экране сохраняем место для обложки и даём прокрутить до нижних кнопок.
-                        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                        Column(Modifier.weight(1f).verticalScroll(transportScroll)) {
                             artwork(Modifier.fillMaxWidth().height(compactArt))
                             transport()
                         }
@@ -293,6 +324,11 @@ private fun LocalFullPlayerScreen(
     }
 
     if (showQueue) QueueSheet(player) { showQueue = false }
+    val completedSet by com.folzy.sonar.playback.blend.playedSet.finished.collectAsState()
+    if (completedSet != null && !state.isPlaying && !showQueue && !blendOff && visiblePanel == PlayerQuickPanel.Closed &&
+        !lyricsOpen && com.folzy.sonar.playback.PlaybackCommands.forwarder?.isActive != true) {
+        com.folzy.sonar.features.player.blend.CompletedSet()
+    }
     when (visiblePanel) {
         PlayerQuickPanel.Closed -> Unit
         PlayerQuickPanel.Speed -> speedSheet(

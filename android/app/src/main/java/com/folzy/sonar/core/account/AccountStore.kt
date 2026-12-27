@@ -285,7 +285,7 @@ class AccountStore(
         signedOut()
     }
 
-    private fun signedIn(result: AuthResult) {
+    private fun signedIn(result: AuthResult) = synchronized(lock) {
         if (user?.id != result.user.id) com.folzy.sonar.Actions.clear()
         vault.save(result.session, result.user, AccountUser.serializer())
         // ожидание первого обмена — до «вошёл»: поток первого запуска читает его, как только увидит вход (не из асинхронного сборщика событий)
@@ -293,6 +293,7 @@ class AccountStore(
         change(newSession = true) { it.copy(user = result.user, banned = null, signingIn = false) }
         onProfile(result.user)
         _events.tryEmit(SessionEvent.SignedIn(result.user))
+        Unit
     }
 
     /** Сессия закончилась (выход, 401, завершили с другого устройства). */
@@ -308,7 +309,7 @@ class AccountStore(
         end(ban = BanInfo.from(error))
     }
 
-    private fun end(ban: BanInfo?) {
+    private fun end(ban: BanInfo?) = synchronized(lock) {
         com.folzy.sonar.Actions.clear()
         vault.clear()
         val before = change(newSession = true) { it.copy(user = null, banned = ban ?: it.banned) }
@@ -318,6 +319,7 @@ class AccountStore(
         _pendingApproval.value = null
         // `logout` после 401 и `sessionEnded` — одно и то же завершение: событие одно
         if (before.user != null || ban != null) _events.tryEmit(SessionEvent.SignedOut(ban))
+        Unit
     }
 
     // --- подтверждение чужого входа (BOT.md §3)
@@ -353,12 +355,18 @@ class AccountStore(
     // --- профиль, безопасность
 
     suspend fun refreshMe() {
-        val me = api().me()
-        // пока шёл запрос, могли выйти: чужой профиль выходом не воскрешаем
-        if (vault.token == null) return
-        change { it.copy(user = me) }
-        vault.saveUser(me, AccountUser.serializer())
-        onProfile(me)
+        val request = api()
+        val (generation, session, base) = synchronized(lock) {
+            Triple(ownerGeneration.value, vault.token ?: return, request.currentBase())
+        }
+        val me = request.meForSession(session)
+        // Совпадения ID недостаточно при выходе и повторном входе в тот же профиль.
+        withCurrentOwner(generation) {
+            if (!enabled() || request.currentBase() != base || vault.token != session) return@withCurrentOwner
+            vault.saveUser(me, AccountUser.serializer())
+            change { it.copy(user = me) }
+            onProfile(me)
+        }
     }
 
     suspend fun changePassword(old: String?, new: String) {
@@ -405,7 +413,9 @@ class AccountStore(
     // --- устройства
 
     suspend fun loadDevices() {
-        _devices.value = DeviceRules.sorted(api().devices())
+        val generation = ownerGeneration.value
+        val devices = DeviceRules.sorted(api().devices())
+        withCurrentOwner(generation) { _devices.value = devices }
     }
 
     suspend fun renameDevice(id: String, name: String) {

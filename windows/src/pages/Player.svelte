@@ -2,10 +2,14 @@
   import { repeatIcon, repeatLabel, shuffleLabel } from '../player/repeat-ui'
   // Страница «Сейчас играет» обложка слева, справа название
   // по центру, ползунок на всю ширину, волна по звуку, блок кнопок, строка громкости; ниже — очередь.
+  import SignalDetails from '../player/SignalDetails.svelte'
   import Icon from '../components/Icon.svelte'
   import PlayPause from '../components/PlayPause.svelte'
   import { pulse } from '../lib/pulse'
   import { glide, rise, xfade, slide } from '../lib/motion'
+  import QueueTools from '../components/QueueTools.svelte'
+  import QueueEditRow from '../components/QueueEditRow.svelte'
+  import { QueueSelection } from '../player/queue-selection.svelte'
   import { growLimit, QUEUE_WINDOW, queueItems, queueView } from '../player/queue-view'
   import { isPartyContext, partyBase } from '../player/blend/party-core'
   import { nearEnd } from '../lib/near-end'
@@ -60,6 +64,7 @@
   // очередь: «Ранее» (последние сыгранные), «Сейчас играет», «Далее» как в SoundCloud — своя очередь,
   // ниже тумблер «Авто похожие» и похожие автоплея. Ключ строки — стабильный id элемента очереди:
   // при «вперёд / назад» строки переезжают (animate:glide), а не появляются заново
+  const editor = new QueueSelection()
   const queue = $derived(
     queueView({ tracks: player.tracks, order: player.order, pos: player.pos, ids: player.entryIds, autoRefs: player.autoRefs, autoIndices: player.autoIndices, manualIndices: player.manualIndices }),
   )
@@ -97,6 +102,7 @@
     else if (c.startsWith('album:')) openRef(c.slice(6))
     else if (c.startsWith('artist:')) openRef(c.slice(7))
   }
+  let details = $state(false)
 </script>
 
 <div class="layout q-{settings.get('queue.position')}" class:with-queue={settings.get('queue.show')}>
@@ -168,7 +174,7 @@
           <OwnSoundChip onopen={() => speed?.show()} />
           {#if player.quality}
             {#key qualityLabel(player.quality, player.via, player.source)}
-              <span class="quality" title={player.source ? t('Выбрано в меню трека: «Играть из»') : t('Что реально играет')}>{qualityLabel(player.quality, player.via, player.source)}</span>
+              <button class="quality press" title={t('Что реально играет')} aria-haspopup="dialog" onclick={() => details = true}>{qualityLabel(player.quality, player.via, player.source)}</button>
             {/key}
           {/if}
           <span>{formatTime(duration)}</span>
@@ -239,9 +245,14 @@
 </div>
 
 {#if settings.get('queue.show')}
-<section class="panel queue player-material player-material-layer" class:compact={settings.get('queue.view') === 'normal'} transition:slide={{ duration: 260 }}>
-  <button class="chip player-material" onclick={openContext} title={t('Открыть источник очереди')}><Icon name={contextIcon} size={14} filled={contextIcon === 'heart'} /> {chipTitle}{#if player.shuffle}<Icon name="shuffle" size={14} />{/if}</button>
+<section data-queue-scroll class="panel queue player-material player-material-layer" class:compact={settings.get('queue.view') === 'normal'} transition:slide={{ duration: 260 }}>
+  <button class="chip player-material" onclick={openContext} title="{t('Открыть источник очереди')} · {chipTitle}">
+    <Icon name={contextIcon} size={14} filled={contextIcon === 'heart'} />
+    <span>{chipTitle}</span>
+    {#if player.shuffle}<Icon name="shuffle" size={14} />{/if}
+  </button>
 
+  <QueueTools {editor} />
   <!-- одна лента на все разделы: трек из «Далее» переезжает в «Сейчас играет», оттуда в «Ранее»;
        каскад — только при открытии очереди, дальше строки двигаются сами -->
   <div class="rows">
@@ -257,7 +268,7 @@
           {:else if row.section === 'now'}
             <TrackRow track={entry.track} variant="queue" queueEntry={entry} onplay={() => void player.command('toggle')} />
           {:else}
-            <TrackRow track={entry.track} variant="queue" queueEntry={entry} queueAt={entry.pos - player.pos - 1} onplay={() => player.playPos(entry.pos, entry.id)} />
+            <QueueEditRow {entry} {editor} />
           {/if}
           </div>
         {:else if row.kind === 'switch'}
@@ -282,6 +293,10 @@
 </section>
 {/if}
 </div>
+
+{#if details}
+  <SignalDetails onclose={() => details = false} />
+{/if}
 
 <style>
   /* ---- стиль плеера (Плеер → Вид, player.style) ---- */
@@ -549,6 +564,8 @@
     color: var(--text-3);
   }
   .quality {
+    min-height: var(--ctl-s);
+    background: transparent;
     flex-shrink: 0;
     animation: tab-in var(--normal) var(--ease);
     padding: 0 6px;
@@ -651,6 +668,7 @@
   }
   .chip {
     display: inline-flex;
+    max-width: 100%;
     align-items: center;
     gap: 8px;
     height: 32px;
@@ -661,6 +679,11 @@
     color: var(--text-2);
     background: var(--material-bg);
     backdrop-filter: var(--material-backdrop);
+  }
+  .chip > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   h3 {
     margin: 16px 6px 6px;

@@ -12,7 +12,7 @@ from .. import public_profile, taste_match
 from ..db import now_ms
 from ..sessions import Session
 from .auth import body as small_body
-from .deps import session
+from .deps import session, session_write
 from .errors import ApiError
 
 router = APIRouter()
@@ -125,7 +125,9 @@ async def list_blocks(request: Request, s: Session = Depends(session)):
 @router.post("/users/{username}/block", status_code=204)
 async def block(username: str, request: Request, s: Session = Depends(session)):
     try:
-        F.block(request.app.state.con, s.user_id, username)
+        with session_write(request, s) as con:
+            change = F.block(con, s.user_id, username)
+        await change.publish(con, request.app.state.hub)
     except F.FriendError as e:
         raise _err(e) from None
     return Response(status_code=204)

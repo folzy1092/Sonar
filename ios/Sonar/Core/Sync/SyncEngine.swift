@@ -19,6 +19,10 @@ protocol SyncAdapter: AnyObject {
     /// (они перестают быть «чужими»). Так делают плейлисты: элементы приходят раньше самого плейлиста, а 400
     /// треков пишутся в файл один раз. Остальным адаптерам не нужно.
     func finishApply(journal: SyncJournal) -> Set<SyncKey>
+    /// Параллельное изменение ожидающей отправки записи. Серверную
+    /// версию можно сохранить для сравнения, не подменяя локальную.
+    func conflicting(_ change: SyncChange, journal: SyncJournal)
+    var failedApply: Bool { get }
     /// Строку больше не держим ни у себя, ни в журнале и не шлём на её месте удаление: у журнала волны — старше
     /// срока хранения. Остальным адаптерам не нужно.
     func isExpired(_ key: SyncKey, value: JSONValue) -> Bool
@@ -32,6 +36,8 @@ extension SyncAdapter {
         changes.reduce(0) { $0 + (apply($1, journal: journal) ? 1 : 0) }
     }
     func finishApply(journal: SyncJournal) -> Set<SyncKey> { [] }
+    func conflicting(_ change: SyncChange, journal: SyncJournal) {}
+    var failedApply: Bool { false }
     func isExpired(_ key: SyncKey, value: JSONValue) -> Bool { false }
     var canScan: Bool { true }
 }
@@ -95,6 +101,7 @@ final class SyncEngine {
     private(set) var journal: SyncJournal
     /// Идёт применение пришедшего — уведомления хранилищ в это время не свои изменения.
     private(set) var isApplying = false
+    private var failedApply = false
     private let adapters: [SyncAdapter]
     private let file: URL?
     private let now: () -> Int64
@@ -259,6 +266,7 @@ final class SyncEngine {
                 present.formUnion(page.changes.map { SyncKey($0.type, $0.key) })
                 // Обрыв или выгрузка между страницами не должны пропустить параллельное удаление.
                 applied += apply(page.changes, moveCursor: false)
+                if failedApply { throw CocoaError(.fileWriteUnknown) }
                 guard page.more else { break }
                 guard page.next > after else { throw SyncError.badPaging }
                 after = page.next
@@ -283,6 +291,12 @@ final class SyncEngine {
             .filter { !present.contains($0.key) && !$0.value.value.isNull }
             .map { SyncChange(type: $0.key.type, key: $0.key.key, value: .null, rev: 0) }
         applied += apply(missing.sorted { SyncKey($0.type, $0.key) < SyncKey($1.type, $1.key) })
+        if failedApply {
+            takingFrom = nil
+            journal.restorePushed(keptPushed)
+            journal.pulledRev = keptPulled
+            throw CocoaError(.fileWriteUnknown)
+        }
         journal.pulledRev = max(keptPulled, firstRev)
         takingFrom = nil
         save()
@@ -444,12 +458,19 @@ final class SyncEngine {
         isApplying = true
         defer { isApplying = false }
         var applied = 0
+        failedApply = false
+        let before = journal
         var touched: [SyncKey: SyncAdapter] = [:]
         for change in changes.sorted(by: { $0.rev < $1.rev }) {
             let key = SyncKey(change.type, change.key)
             // новая версия строки снимает старое ожидание картинки (повтор с rev 0 — не новая версия)
             if change.rev > 0 || change.value.isNull { journal.clearBlob(key) }
-            if journal.isPending(key) { continue }
+            if journal.isPending(key) {
+                if journal.value(key) != change.value {
+                    adapters.first { $0.types.contains(change.type) }?.conflicting(change, journal: journal)
+                }
+                continue
+            }
             if let ref = Self.blobRef(change) {
                 journal.setBlob(key, ref) // значение придёт отдельно (`fetchBlobs`), строку не трогаем
                 continue
@@ -462,7 +483,13 @@ final class SyncEngine {
             applied += 1
         }
         for adapter in adapters {
-            for key in adapter.finishApply(journal: journal).sorted() where !journal.isPending(key) {
+            let adopted = adapter.finishApply(journal: journal)
+            if adapter.failedApply {
+                failedApply = true
+                journal.restore(adapter.types, from: before)
+                continue
+            }
+            for key in adopted.sorted() where !journal.isPending(key) {
                 journal.adopt(key)
                 if touched[key] == nil { applied += 1 }
                 touched[key] = adapter
@@ -475,7 +502,7 @@ final class SyncEngine {
             if snapshots[id] == nil { snapshots[id] = adapter.snapshot(journal: journal) }
             journal.settle(key, value: snapshots[id]?[key])
         }
-        if moveCursor, let max = changes.map(\.rev).max(), max > journal.pulledRev { journal.pulledRev = max }
+        if moveCursor, !failedApply, let max = changes.map(\.rev).max(), max > journal.pulledRev { journal.pulledRev = max }
         save()
         return applied
     }
@@ -498,62 +525,83 @@ final class SyncEngine {
         try await syncOnce(transport, allowMassDelete: explicit, start: exchange)
     }
 
-    private func syncOnce(_ transport: SyncTransport, allowMassDelete explicit: Bool, start: Exchange) async throws -> SyncReport {
+    enum PendingGroup { case library, plays }
+
+    var pendingPlays: Int {
+        let start = exchange
+        let owner = start.session?.owner.accountKey
+        guard start.session == nil || owner != nil else { return 0 }
+        return playsSource?(journal.playsCursor(owner)).count ?? 0
+    }
+
+    func retry(_ group: PendingGroup, on transport: SyncTransport) async throws {
+        _ = try await syncOnce(transport, allowMassDelete: false, start: exchange, only: group)
+    }
+
+    private func syncOnce(_ transport: SyncTransport, allowMassDelete explicit: Bool, start: Exchange,
+                          only: PendingGroup? = nil) async throws -> SyncReport {
         guard start == exchange, !Task.isCancelled else { throw CancellationError() }
         var report = SyncReport()
-        scan(allowMassDelete: explicit)
-        while true {
-            let plan = pendingOps()
-            if plan.ops.isEmpty {
-                markPushed(plan.upto)
-                break
-            }
-            // тело ≤ 16 КБ: пачка режется по размеру, курсор сдвигается по каждой отправленной части
-            let parts = Self.chunks(plan.ops)
-            for (index, part) in parts.enumerated() {
-                let reply = try await checkedReply(for: start) {
-                    try await transport.push(part, allowMassDelete: explicit || massDeleteWindowIsOpen)
-                }
-                let applied = Set(reply.applied)
-                // сервер подтверждает каждую операцию; не все — курсор не сдвигаем, повторим позже
-                if part.contains(where: { !applied.contains($0.opId) }) {
-                    throw SyncError.partial(applied: reply.applied.count, sent: part.count)
-                }
-                report.pushed += part.count
-                if index + 1 < parts.count, let next = parts[index + 1].first {
-                    markPushed(next.rev - 1)
-                } else {
-                    markPushed(plan.upto)
-                }
-            }
-            if plan.ops.count < Self.pushBatch { break }
-        }
-        let owner = start.session?.owner.accountKey
-        // Гостевые прослушивания и строки до подтверждения профиля серверу не принадлежат.
-        // В автономном движке без сессий прежний источник и курсор сохраняют свой контракт.
-        if let playsSource, transport.sendsPlays, start.session == nil || owner != nil {
+        if only != .plays {
+            scan(allowMassDelete: explicit)
             while true {
-                guard start == exchange, !Task.isCancelled else { throw CancellationError() }
-                let all = playsSource(journal.playsCursor(owner))
-                let candidates = Array(all.prefix(Self.playsBatch))
-                guard var batch = Self.chunks(candidates).first else { break }
-                // курсор — `playedAt` последнего, источник отдаёт строго позже: резать можно только между разными
-                // `playedAt`, иначе второе прослушивание с той же меткой потеряется (UNIQUE на сервере повтор не удвоит)
-                if batch.count < all.count, all[batch.count].playedAt == batch[batch.count - 1].playedAt {
-                    var cut = batch.count
-                    while cut > 0, all[cut].playedAt == all[cut - 1].playedAt { cut -= 1 }
-                    if cut > 0 { batch = Array(batch.prefix(cut)) } // иначе вся пачка с одной меткой — шлём как есть
+                let plan = pendingOps()
+                if plan.ops.isEmpty {
+                    markPushed(plan.upto)
+                    break
                 }
-                guard let last = batch.last?.playedAt else { break }
-                _ = try await checkedReply(for: start) { try await transport.plays(batch) }
-                report.plays += batch.count
-                journal.confirmPlays(owner, through: last)
-                save()
-                if batch.count == all.count { break }
+                // тело ≤ 16 КБ: пачка режется по размеру, курсор сдвигается по каждой отправленной части
+                let parts = Self.chunks(plan.ops)
+                for (index, part) in parts.enumerated() {
+                    let reply = try await checkedReply(for: start) {
+                        try await transport.push(part, allowMassDelete: explicit || massDeleteWindowIsOpen)
+                    }
+                    let applied = Set(reply.applied)
+                    // сервер подтверждает каждую операцию; не все — курсор не сдвигаем, повторим позже
+                    if part.contains(where: { !applied.contains($0.opId) }) {
+                        throw SyncError.partial(applied: reply.applied.count, sent: part.count)
+                    }
+                    report.pushed += part.count
+                    if index + 1 < parts.count, let next = parts[index + 1].first {
+                        markPushed(next.rev - 1)
+                    } else {
+                        markPushed(plan.upto)
+                    }
+                }
+                if plan.ops.count < Self.pushBatch { break }
             }
         }
+        if only != .library {
+            let owner = start.session?.owner.accountKey
+            // Гостевые прослушивания и строки до подтверждения профиля серверу не принадлежат.
+            // В автономном движке без сессий прежний источник и курсор сохраняют свой контракт.
+            if let playsSource, transport.sendsPlays, start.session == nil || owner != nil {
+                while true {
+                    guard start == exchange, !Task.isCancelled else { throw CancellationError() }
+                    let all = playsSource(journal.playsCursor(owner))
+                    let candidates = Array(all.prefix(Self.playsBatch))
+                    guard var batch = Self.chunks(candidates).first else { break }
+                    // курсор — `playedAt` последнего, источник отдаёт строго позже: резать можно только между разными
+                    // `playedAt`, иначе второе прослушивание с той же меткой потеряется (UNIQUE на сервере повтор не удвоит)
+                    if batch.count < all.count, all[batch.count].playedAt == batch[batch.count - 1].playedAt {
+                        var cut = batch.count
+                        while cut > 0, all[cut].playedAt == all[cut - 1].playedAt { cut -= 1 }
+                        if cut > 0 { batch = Array(batch.prefix(cut)) } // иначе вся пачка с одной меткой — шлём как есть
+                    }
+                    guard let last = batch.last?.playedAt else { break }
+                    _ = try await checkedReply(for: start) { try await transport.plays(batch) }
+                    report.plays += batch.count
+                    journal.confirmPlays(owner, through: last)
+                    save()
+                    if batch.count == all.count { break }
+                }
+            }
+        }
+        // Кнопка повтора не трогает входящие изменения и соседнюю категорию.
+        if only != nil { return report }
         let reply = try await checkedReply(for: start) { try await transport.pull(since: journal.pulledRev) }
         report.pulled = apply(reply.changes)
+        if failedApply { throw CocoaError(.fileWriteUnknown) }
         if reply.rev > journal.pulledRev {
             journal.pulledRev = reply.rev
             save()

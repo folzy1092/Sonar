@@ -187,6 +187,18 @@ describe('плеер под комнату: не трогаем чужое', () 
     h.player.setRoomRate.mockClear()
   })
 
+  it('R6 недоступная A отклоняет предложение даже после неудачной прошлой загрузки', async () => {
+    const answer = vi.fn()
+    follower = new RoomPlayback({resolve:async () => null,serverNow:()=>12000,blendReady:answer})
+    follower.follow(room())
+    await flush()
+    const next = room({rev:2,blend:{id:'b2',stage:'preparing'} as Room['blend']})
+    follower.follow(next)
+    await flush()
+    expect(answer).toHaveBeenCalledWith(next, false)
+    follower.stop()
+  })
+
   it('комната пустая, у человека играет своя музыка — ни паузы, ни скорости, ни загрузки', async () => {
     Object.assign(h.player, { context: 'favorites', current: { ref: 'sc:7' }, playing: true })
     follower.follow(room({ queue: [], pos: 0 }))

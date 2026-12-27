@@ -147,6 +147,47 @@ def test_order_created_with_server_price(client, app, con):
     assert payments.get(con, body["order_id"]).status == "pending"
 
 
+def test_one_checkout_after_delayed_provider_lost_response_and_reordered_events(client, app, con, monkeypatch):
+    """TRIAL20. Вторая попытка уже во время ожидания кассы, затем потерянный ответ."""
+    uid = add_user(con, "bob")
+    checkout = "017b37a9-390d-4cf6-bcd3-099af817365b"
+    provider = app.state.platega
+    create = provider.create
+
+    async def delayed(**kw):
+        # До первого ответа ключ уже должен быть записан вместе с заказом.
+        with pytest.raises(payments.PayError) as conflict:
+            payments.create(con, uid, "echo", "3m", 2, (2,), checkout_id=checkout)
+        assert conflict.value.code == "checkout_exists"
+        return await create(**kw)
+
+    monkeypatch.setattr(provider, "create", delayed)
+    assert order(client, checkout_id=checkout).status_code == 201
+    retry = order(client, checkout_id=checkout)
+    assert retry.status_code == 409 and retry.json()["error"]["code"] == "checkout_exists"
+    assert "url" not in retry.json()
+    assert len(provider.created) == con.execute("SELECT COUNT(*) FROM payments").fetchone()[0] == 1
+    oid = provider.created[0]["order_id"]
+    assert payments.get(con, oid).status == "pending"
+    assert subs.effective(con, uid) is None
+    for status in ("CANCELED", "CONFIRMED", "CONFIRMED"):
+        provider.states["tx-1"]["status"] = status
+        hook = {"id": "tx-1", "status": status, "payload": oid}
+        assert client.post("/api/pay/platega/callback", json=hook, headers=HOOK).status_code == 200
+    assert payments.get(con, oid).status == "paid"
+    assert con.execute("SELECT COUNT(*) FROM subscriptions WHERE user_id=?", (uid,)).fetchone()[0] == 1
+    assert order(client, checkout_id=checkout).status_code == 409
+    assert len(provider.created) == 1
+
+
+@pytest.mark.parametrize("key", ["", [], "unknown", False])
+def test_bad_checkout_rejected_without_order(client, app, con, key):
+    add_user(con, "bob")
+    assert order(client, checkout_id=key).status_code == 400
+    assert not app.state.platega.created
+    assert con.execute("SELECT COUNT(*) FROM payments").fetchone()[0] == 0
+
+
 def test_order_provider_down_marks_failed(client, app, con):
     add_user(con, "bob")
     app.state.platega.fail = True
@@ -951,3 +992,53 @@ def test_no_fee_refund_on_poll_once(client, app, con):
     assert asyncio.run(check_order(app.state, paid)) == "noop"
     assert not subs.effective(con, uid) and payments.balance(con, ref) == 0
     assert con.execute("SELECT count(*) FROM balance_ledger WHERE payment_id=?", (oid,)).fetchone()[0] == 2
+
+
+def test_access_follows_the_request_even_on_the_same_device(client, con, monkeypatch):
+    """SVC-11. Один device_id, три независимые сессии и управляемое время подписки."""
+    owner = add_user(con, "studioowner", token="studio-own")
+    member = add_user(con, "studiomember", token="studio-seat")
+    dev = add_user(con, "studiodev", token="studio-dev")
+    con.execute("UPDATE users SET dev = 1 WHERE id = ?", (dev,))
+    befriend(con, owner, member)
+    start = 1_800_000_000_000
+    now = start
+    monkeypatch.setattr(subs, "now_ms", lambda: now)
+
+    def auth(key):
+        return {"Authorization": "Bearer studio-" + key}
+
+    def check(key, uid, via=None, developer=False):
+        response = client.get("/api/me", headers=auth(key))
+        assert response.status_code == 200
+        profile = response.json()
+        assert profile["id"] == uid
+        state = profile["subscription"]
+        assert state["limits"] is False
+        assert state["dev"] is developer
+        assert state["via"] == via and state["deep"] is (via is not None)
+        assert ("dev" in profile["build_channels"]) is developer
+        assert state["plan"] == ("echo" if via else None)
+        assert state["until"] == (start + subs.DAY_MS if via else None)
+
+    assert client.get("/api/me").status_code == 401
+    check("own", owner)
+    check("dev", dev, developer=True)
+    check("seat", member)
+    subs.grant(con, owner, "echo", 1)
+    subs.add_seat(con, owner, member)
+    check("own", owner, "own")
+    check("seat", member, "seat")
+    path = "/api/me/subscription/seats/studiomember"
+    assert client.delete(path, headers=auth("dev")).status_code == 404
+    check("seat", member, "seat")
+    assert client.delete(path, headers=auth("own")).is_success
+    check("seat", member)
+    subs.add_seat(con, owner, member)
+    now = start + subs.DAY_MS - 1
+    check("seat", member, "seat")
+    now += 1
+    check("seat", member)
+    check("own", owner)
+    check("dev", dev, developer=True)
+    assert client.get("/api/me").status_code == 401

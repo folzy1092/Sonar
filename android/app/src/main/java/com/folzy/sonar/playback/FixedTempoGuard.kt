@@ -16,10 +16,15 @@ data class FixedTempoSnapshot(
     val forwarding: Boolean,
     val rate: Double,
     val queueRevision: Long,
+    val timeline: Long = 0,
+    val accountGeneration: Long = 0,
+    val options: Long = 0,
+    val seedRef: String? = null,
 ) {
     companion object {
         fun of(state: PlaybackState, account: String?, forwarding: Boolean, rate: Double, queueRevision: Long) =
-            FixedTempoSnapshot(account, state.current?.ref, state.context, state.isRecap, forwarding, rate, queueRevision)
+            FixedTempoSnapshot(account, state.current?.ref, state.context, state.isRecap, forwarding, rate, queueRevision,
+                state.timelineEpoch, state.accountGeneration)
     }
 }
 
@@ -49,9 +54,11 @@ object FixedTempoGuard {
     fun check(initial: FixedTempoSnapshot, now: FixedTempoSnapshot, taskActive: Boolean, offline: Boolean): FixedTempoVerdict = when {
         !taskActive -> FixedTempoVerdict.Cancelled
         offline -> FixedTempoVerdict.Offline
-        initial.account != now.account || initial.currentRef != now.currentRef || initial.context != now.context ||
+        initial.seedRef != now.seedRef || initial.accountGeneration != now.accountGeneration ||
+            (initial.currentRef != null && initial.timeline != now.timeline) ||
+            initial.account != now.account || initial.currentRef != now.currentRef || initial.context != now.context ||
             now.isRecap || RoomContext.isRoom(now.context) || now.forwarding -> FixedTempoVerdict.Changed
-        initial.queueRevision != now.queueRevision -> FixedTempoVerdict.QueueEdited
+        initial.queueRevision != now.queueRevision || initial.options != now.options -> FixedTempoVerdict.QueueEdited
         abs(initial.rate - now.rate) >= RATE_EPSILON -> FixedTempoVerdict.Unsafe
         else -> FixedTempoVerdict.Ok
     }

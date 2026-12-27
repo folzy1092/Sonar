@@ -21,7 +21,8 @@ class ProductIcons(unittest.TestCase):
         self.assertIn("SonarIcon(.lyrics,", button)
         self.assertNotIn(".letterT", button)
         self.assertIn("showLyrics.toggle()", button)
-        self.assertIn("showLyricsMenu = true", button)
+        self.assertIn("openLyricsMenu()", button)
+        self.assertIn("present(.lyrics(track), from: .lyrics)", view)
         self.assertIn('accessibilityLabel(t("Текст песни"))', button)
         self.assertIn("static let button: CGFloat = 44", source("Features/Player/PlayerMetrics.swift"))
 

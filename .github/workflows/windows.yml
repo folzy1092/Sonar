@@ -362,7 +362,7 @@ jobs:
         timeout-minutes: 7
         run: |
           set -eu
-          python -m pip install --disable-pip-version-check playwright==1.62.0
+          python -m pip install --disable-pip-version-check playwright==1.62.0 psutil==7.0.0
           python -X utf8 scripts/installed-smoke.py
 
       - uses: actions/upload-artifact@v5

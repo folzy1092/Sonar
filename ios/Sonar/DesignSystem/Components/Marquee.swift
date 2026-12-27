@@ -13,6 +13,7 @@ struct MarqueeText: View {
     /// На время жеста текст остается в текущей позиции относительно обложки, без покадровой перерисовки.
     var pausedAt: Date? = nil
 
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var textWidth: CGFloat = 0
     @State private var boxWidth: CGFloat = 0
@@ -29,7 +30,7 @@ struct MarqueeText: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { boxWidth = $0 }
             .overlay(alignment: .leading) {
                 if overflows, !reduceMotion {
-                    TimelineView(.animation(paused: pausedAt != nil)) { context in
+                    TimelineView(.animation(paused: scenePhase != .active || pausedAt != nil)) { context in
                         let cycle = Double(textWidth + gap) / speed
                         let t = (pausedAt ?? context.date).timeIntervalSince(start)
                             .truncatingRemainder(dividingBy: cycle + initialPause)

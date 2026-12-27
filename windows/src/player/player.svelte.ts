@@ -4,18 +4,22 @@
 // Два элемента для бесшовности и кроссфейда, GainNode нормализации — позже (W5).
 import { action } from '../lib/actions'
 import Hls from 'hls.js'
-import { mountFile, playEl, recoverMse, releaseMse } from './mse/mse-stream'
+import { decodedHeader, mountFile, playEl, recoverMse, releaseMse } from './mse/mse-stream'
 import { untrack } from 'svelte'
 import { removedTracks, isRemovedError } from '../lib/removed-tracks.svelte'
-import { api, errorText, rawError, onMediaControl, type PlayerState, type Repeat, type StreamUrl, type Track, type TrackSound } from '../lib/api'
+import { api, errorText, rawError, onMediaControl, onPlaylistEdited, onSyncApplied, type PlayerState, type Repeat, type StreamUrl, type Track, type TrackSound } from '../lib/api'
 import { eq } from './eq.svelte'
 import { Leveler } from './leveler'
 import { restDeck } from './blend/automation'
 import { DeckChain } from './blend/deck-chain'
+import { fallbackOverlapMs } from './blend/tail'
 import type { BlendAnalysis } from './blend/analysis'
 import { BlendController, type BlendVocalSnapshot } from './blend/controller.svelte'
+import { addLowCorrection } from './blend/low-mix'
+import type { RoomDeckPair } from './blend/room-decks'
 import { createBlendHost, type PlayerDeck } from './blend/player-host'
 import { fixedTempoRate, makeFixedTempoTarget, pitchAtUserRate, type FixedTempoTarget } from './blend/fixed-tempo'
+import { BUILT_SET, SetMap } from './blend/set-map.svelte'
 import { partyNext } from './blend/party-next'
 import { isPartyContext } from './blend/party-core'
 import { Effects } from './effects'
@@ -24,7 +28,10 @@ import { headphones } from './headphones.svelte'
 import { pitchRatio, tempo } from './tempo.svelte'
 import { GLIDE_MS, GLIDE_STEP_MS, glideRate, planSpeed, syncSpeedFlags } from './rate-glide'
 import { withSpaceReverb } from './space'
-import { mySubscription } from '../lib/my-subscription.svelte'
+import { OutputDevice } from './output-device.svelte'
+import { albumRow } from './continue-context'
+import { bindLegacySegment, ownList, playlistRows, PlaylistProjection, PlaylistRank, restoreOrigins, sourceOf, validOrigins, type QueueSlice, type SavedOrigin } from './playlist-queue'
+import { myQuotasOn, mySubscription } from '../lib/my-subscription.svelte'
 import { deepLocked, gatedReverb, gatedSpace } from '../lib/subscription'
 import { settings } from '../lib/settings.svelte'
 import { profileRestoreMode } from '../lib/settings-profile-v2-live'
@@ -39,6 +46,11 @@ import { Clock } from '../lyrics/core/clock'
 import { account } from '../lib/account.svelte'
 import { privateSession } from '../lib/private-session.svelte'
 import { accountChange, accountKeyOf, buildSnapshot, orderOf, pickSnapshot, restorableQueue, SnapshotWriter, SNAPSHOT_INTERVAL_MS, useLegacyRestore, type SnapshotBody } from './snapshot'
+import { queueOwner, rememberQueue, recallQueue } from './queue-shelf'
+import { orderWithPins } from './queue-pins'
+import { plannedSlot, type Placement } from './queue-plan'
+import { queueWallMs } from './queue-time'
+import { editTail, undoTail, type EditRow, type QueueChange } from './queue-edit'
 import { countsAsPlay, dropUpcoming, insertBatch, upcomingIndex, fallbackSkipPos, makeOrder, nextPos, nextRepeat, prevPos, queueExtra, restoreQueue, uniqueAutoIndices } from './queue'
 import { toast } from '../lib/toast.svelte'
 import { trackBackfill } from '../lib/track-backfill-run'
@@ -98,6 +110,8 @@ async function mountStream(el: HTMLAudioElement, s: StreamUrl, atSec: number): P
 
 /** Снимок очереди плеера (`snapshotQueue` / `restoreQueue`). */
 export interface QueueSnapshot {
+  hiddenTrack?: boolean
+  hiddenQueue?: boolean
   tracks: Track[]
   order: number[]
   pos: number
@@ -107,6 +121,7 @@ export interface QueueSnapshot {
   contextTitle: string | null
   autoIndices: Set<number>
   manualIndices: Set<number>
+  pinnedIndices?: Set<number>
   autoRefs: Set<string>
 }
 
@@ -117,7 +132,7 @@ function loadIntent(autoplay: boolean, startMs: number) {
 }
 type LoadIntent = ReturnType<typeof loadIntent>
 type TrackEndHook = (t: Track, listenedMs: number, skipped: boolean, technical: boolean) => void
-type Fade = { el: HTMLAudioElement; hls: Hls | null; timer: ReturnType<typeof setTimeout> | null }
+type Fade = { fromId?: number; el: HTMLAudioElement; hls: Hls | null; timer: ReturnType<typeof setTimeout> | null }
 
 class Player {
   tracks = $state<Track[]>([])
@@ -128,6 +143,167 @@ class Player {
    *  при «вперёд / назад» строка переезжает, а не появляется заново — player/queue-view.ts). */
   entryIds = $state<number[]>([])
   private lastEntryId = 0
+  // Права на вхождения читаем только из локальной библиотеки, только при действующем ограничении.
+  private playlistRanks = $state.raw(new Map<string, PlaylistRank>())
+  private projection = new PlaylistProjection()
+  private playlistEpoch = 0
+  // Команда пульта может ждать метаданные весь цикл «личное → комната → личное».
+  // Не используем playlistEpoch: несколько явных команд к своей очереди идут по порядку.
+  private roomEpoch = 0
+  get remoteEpoch() { return this.roomEpoch }
+  private playlistRequest = 0
+  private playlistRevisions = new Map<string, number>()
+  private accessPending: Promise<boolean> | null = null
+  private heardEntry: number | null = null
+  private finishingEntry = $state<number | null>(null)
+  private offPlaylist: (() => void) | null = null
+  private offPlaylistSync: (() => void) | null = null
+
+  private permits(row: Track | null | undefined, limited?: boolean) {
+    const source = sourceOf(row)
+    return !row || !source || !(limited ?? myQuotasOn()) || !!this.playlistRanks.get(source.playlist)?.permits(source.item, source.original)
+  }
+
+  private queueSlice(): QueueSlice {
+    return { tracks: this.tracks, entryIds: this.entryIds, pos: this.pos, order: this.order,
+      autoIndices: this.autoIndices, manualIndices: this.manualIndices }
+  }
+
+  private async readRanks(rows: Track[]) {
+    const epoch = this.playlistEpoch, session = account.sessionGeneration
+    const ids = new Set(rows.map(row => sourceOf(row)?.playlist).filter((id): id is string => !!id))
+    const requests = [...ids].map(id => ({ id, revision: this.playlistRevisions.get(id) }))
+    const loaded = await Promise.all(requests.map(async ({ id }) => {
+      try {
+        const full = await api.playlist(id)
+        return full.id === id ? full : null
+      } catch { return null }
+    }))
+    if (epoch !== this.playlistEpoch || session !== account.sessionGeneration || !myQuotasOn() ||
+        requests.some(({ id, revision }) => revision !== this.playlistRevisions.get(id))) return false
+    const next = new Map(this.playlistRanks)
+    requests.forEach(({ id }, i) => {
+      const list = loaded[i]
+      if (list) {
+        bindLegacySegment(rows, list)
+        next.set(id, new PlaylistRank(list))
+      } else next.delete(id)
+    })
+    this.playlistRanks = next
+    return true
+  }
+
+  private releaseSource() {
+    this.leaveOffline(false)
+    this.loadToken++
+    this.playEpoch++
+    this.forgetPendingLoad()
+    this.blend.abort()
+    this.endFade()
+    this.stopLyricLoop()
+    this.rateSource = null
+    this.hls?.destroy()
+    this.hls = null
+    const deck = this.audio
+    if (deck) {
+      deck.pause()
+      releaseMse(deck)
+      deck.removeAttribute('src')
+      deck.load()
+    }
+    this.heardEntry = null
+    this.loading = false
+    this.loadProgress = null
+    this.playing = false
+  }
+
+  /** B ещё без звука, A не успел затухнуть. Оставляем A на его реальной позиции, без нового play(). */
+  private keepAudibleDeck() {
+    const fade = this.fading
+    if (!fade || fade.timer !== null || fade.fromId === undefined || fade.el.paused || fade.el.ended) return false
+    const pos = this.order.indexOf(this.entryIds.indexOf(fade.fromId))
+    if (pos < 0) return false
+    this.fading = null
+    this.releaseSource()
+    this.audio = fade.el
+    this.hls = fade.hls
+    this.pos = pos
+    this.heardEntry = fade.fromId
+    this.rateSource = { el: fade.el, ref: this.current!.ref }
+    this.durationMs = this.current!.duration_ms
+    this.lastTick = fade.el.currentTime * 1000
+    this.place(this.lastTick)
+    this.freshDeck(fade.el, 1)
+    this.setPlaying(true)
+    return true
+  }
+
+  private projectPlaylist(continuous = false) {
+    const before = this.entryIds[this.order[this.pos]]
+    const denied = !this.permits(this.current)
+    const finish = denied && continuous && before !== undefined
+    const limited = myQuotasOn()
+    const view = this.projection.apply(this.queueSlice(), row => !sourceOf(row) ||
+      (this.permits(row, limited) && offline.allows(row)), finish)
+    const changed = before !== view.entryIds[view.order[view.pos]]
+    if (changed && before !== undefined) {
+      this.finishPlay()
+      this.releaseSource()
+    }
+    this.finishingEntry = finish ? before : null
+    if (finish) this.stopLyricLoop()
+    this.tracks = view.tracks
+    this.entryIds = view.entryIds
+    this.order = view.order
+    this.pos = view.pos
+    this.autoIndices = view.autoIndices
+    this.manualIndices = view.manualIndices
+    if (changed) {
+      this.durationMs = this.current?.duration_ms ?? 0
+      this.place(0)
+      this.setPlaying(false)
+    }
+    return changed
+  }
+
+  private async refreshPlaylistAccess(edited?: string) {
+    if (edited && !myQuotasOn()) return
+    if (edited) this.playlistRevisions.set(edited, (this.playlistRevisions.get(edited) ?? 0) + 1)
+    else this.playlistEpoch++
+    const rows = this.projection.complete(this.queueSlice()).tracks
+    const affected = (row: Track) => {
+      const origin = sourceOf(row)
+      return origin && (!edited || origin.playlist === edited)
+    }
+    if (!rows.some(affected)) return
+    const epoch = edited ? ++this.playlistEpoch : this.playlistEpoch
+    if (myQuotasOn() && this.current && affected(this.current) && this.crossing) this.keepAudibleDeck()
+    const before = this.entryIds[this.order[this.pos]]
+    const continuous = !!this.audio && !this.audio.paused && this.heardEntry === before
+    if (myQuotasOn()) {
+      const ranks = edited ? new Map(this.playlistRanks) : new Map<string, PlaylistRank>()
+      if (edited) ranks.delete(edited)
+      this.playlistRanks = ranks
+      this.warmedFor = null
+      this.blend.abort()
+      if (!continuous && this.current && affected(this.current) && (this.pendingLoad || this.playing || this.fading)) {
+        this.releaseSource()
+        this.setPlaying(false)
+      }
+      const pending = this.readRanks(rows.filter(row => !ranks.has(sourceOf(row)?.playlist ?? '')))
+      this.accessPending = pending
+      try {
+        if (!await pending) return
+      } finally {
+        if (this.accessPending === pending) this.accessPending = null
+      }
+    } else this.playlistRanks = new Map()
+    if (this.playlistEpoch !== epoch) return
+    this.projectPlaylist(continuous && !this.audio?.paused && before === this.entryIds[this.order[this.pos]])
+    this.saveState()
+  }
+
+
   context = $state<string | null>(null)
   /** Название контекста для очереди («Любимые», имя плейлиста, альбома, исполнителя). */
   contextTitle = $state<string | null>(null)
@@ -166,6 +342,25 @@ class Player {
   durationMs = $state(0)
   /** Реальный формат потока для плашки: «AAC 160», «MP3 320», «FLAC». */
   quality = $state<string | null>(null)
+  private streamInfo = $state.raw<Pick<StreamUrl, 'signal' | 'kind' | 'preview'> | null>(null)
+
+  signalSnapshot() {
+    const deck = this.speedDeck
+    if (!deck || deck.error || this.error || !this.streamInfo || !this.quality || !this.current) return null
+    const context = this.ctx && this.chains.has(deck) && this.ctx.state !== 'closed' ? this.ctx : null
+    const sink = (context ?? deck) as { sinkId?: unknown }
+    return {
+      ...this.streamInfo, quality: this.quality, ref: this.current.ref, via: this.via, source: this.source,
+      header: decodedHeader(deck),
+      graphRate: context?.sampleRate ?? null, systemDefault: sink.sinkId == null || sink.sinkId === '',
+      rate: deck.playbackRate,
+      effects: context ? {
+        headphones: headphones.active, eq: eq.enabled && eq.gains.some(gain => Math.abs(gain) > 0.001),
+        leveler: this.leveler?.enabled, pitch: this.chains.get(deck)?.usingPitch,
+        reverb: this.effects?.usingReverb, space: this.effects?.usingSpace, blend: this.blend.started(),
+      } : null,
+    }
+  }
 
   volume = $state(0.8)
   repeat = $state<Repeat>('off')
@@ -176,6 +371,44 @@ class Player {
    *  отдельным блоком под тумблером, свои «В очередь» встают перед ними. Новая очередь — пусто. */
   autoIndices = $state(new Set<number>())
   manualIndices = $state(new Set<number>())
+  pinnedIds = $state.raw(new Set<number>())
+  readonly pinRanks = $derived.by(() => {
+    const ranks = new Map<number, number>()
+    if (this.pinnedIds.size) for (let p = this.pos + 1; p < this.order.length; p++) {
+      const id = this.entryIds[this.order[p]]
+      if (this.pinnedIds.has(id)) ranks.set(id, ranks.size + 1)
+    }
+    return ranks
+  })
+
+  private pinIndices(queue: QueueSlice) {
+    const indices = new Set<number>()
+    if (this.pinnedIds.size) for (let p = queue.pos + 1; p < queue.order.length; p++) {
+      const i = queue.order[p]
+      if (this.pinnedIds.has(queue.entryIds[i])) indices.add(i)
+    }
+    return indices
+  }
+
+  pinUpcoming(selection: ReadonlySet<number>, on: boolean) {
+    if (!selection.size || isRoomContext(this.context) || isPartyContext(this.context)) return false
+    const entries = new Set(this.editableEntries)
+    if ([...selection].some(id => !entries.has(id))) return false
+    const pins = new Set(this.pinnedIds)
+    for (const id of selection) {
+      if (on) pins.add(id)
+      else pins.delete(id)
+    }
+    this.touch()
+    this.pinnedIds = pins
+    if (on) {
+      const tail = this.order.slice(this.firstEditable)
+      const pinned = (i: number) => pins.has(this.entryIds[i])
+      this.order = [...this.order.slice(0, this.firstEditable), ...tail.filter(pinned), ...tail.filter(i => !pinned(i))]
+    }
+    this.saveState()
+    return true
+  }
   /** Обратная совместимость и подбор похожих. Не исключать ручные повторы из числа исходных треков. */
   autoRefs = $derived.by(() => {
     const refs = new Set<string>()
@@ -225,7 +458,32 @@ class Player {
   private explicitPreview = false
   private listenedMs = 0
   private startedAt = 0
-  private playPrivacy = privateSession.mark()
+  private playPrivacy = $state<number | null>(privateSession.mark())
+  private privacyEntry: number | undefined
+  // После выхода новый трек публичен, соседи из приватной очереди остаются на устройстве.
+  private hiddenQueue = $state(false)
+  get privateQueue() { return this.hiddenQueue || this.privatePlayback }
+
+  get privatePlayback() {
+    return privateSession.active || (!!this.current && !privateSession.publicSince(this.playPrivacy))
+  }
+
+  private bindPrivacy(mark: number | null) {
+    const entry = this.entryIds[this.order[this.pos]]
+    if (entry == null || this.privacyEntry !== entry || !privateSession.publicSince(mark)) this.playPrivacy = mark
+    this.privacyEntry = entry
+  }
+
+  /** Главная продолжает тот же слот деки без повторной сборки очереди. */
+  get canContinueAtHome() {
+    if (this.playing || this.loading || this.ended || this.error || this.installedBuildBlocked ||
+        this.sharedSessionProtected || this.privateQueue || !this.current ||
+        !this.current.available || !this.permits(this.current) || !offline.allows(this.current) ||
+        removedTracks.refs.has(this.current.ref) || !this.context || !/^(album:|playlist:pl_)/.test(this.context)) return false
+    const index = this.order[this.pos]
+    return !!this.entryIds[index] && !this.manualIndices.has(index) && !this.autoIndices.has(index) &&
+      this.positionMs > 0 && (!this.durationMs || this.positionMs < this.durationMs)
+  }
   private lastTick = 0
   private heartbeat: ReturnType<typeof setInterval> | null = null
   /** Снимок очереди для восстановления после аварии (`snapshot.ts`): запись по таймеру, на смене состояния и в фон. */
@@ -262,6 +520,33 @@ class Player {
   private offBackfill: (() => void) | null = null
   private ctx: AudioContext | null = null
   private mix: GainNode | null = null
+
+  readonly setMap = new SetMap()
+
+  get setOwner() {
+    return settings.verifiedProfileStamp() && !this.privateQueue && !isRoomContext(this.context)
+      ? queueOwner(account.server, this.accountKey()) : null
+  }
+
+  syncSetMap() {
+    this.setMap.enter(this.setOwner, JSON.stringify([account.sessionGeneration, privateSession.mark(), settings.verifiedProfileStamp()]))
+  }
+
+  get setPreviewBus() {
+    if (!this.setOwner || !this.blendOn || this.transitioning || this.installedBuildBlocked || this.provisionalRef ||
+        !this.audio?.paused || this.audio.muted || this.playing || this.loading) return null
+    return isPartyContext(this.context) ? this.mix : this.previewBus
+  }
+
+  canRepeatPair(rows: Track[]) {
+    return !!this.setPreviewBus && rows.every(row => row.available && this.permits(row) &&
+      !removedTracks.refs.has(row.ref) && offline.allows(row))
+  }
+
+  async checkPair(rows: Track[]) {
+    if (rows.some(sourceOf) && myQuotasOn() && !await this.readRanks(rows)) return false
+    return this.canRepeatPair(rows)
+  }
 
   get previewBus() {
     if (!this.ctx || !this.audio?.paused || this.audio.muted || this.playing || this.loading || this.sharedSessionProtected) return null
@@ -336,6 +621,65 @@ class Player {
   /** Сведение (DJ-переходы, docs/BLEND.md): ведёт переход вместо кроссфейда, когда есть анализ обоих треков. */
   readonly blend = new BlendController<Track, PlayerDeck>(this.blendHost)
 
+  private releaseRoomMix: (() => void) | null = null
+
+  /** Только для подтверждённой очереди комнаты. Источник B запрашивает этот клиент. */
+  async loadRoomPair(context: string, aRef: string, track: Track, cueMs: number): Promise<RoomDeckPair | null> {
+    const el = this.audio, chain = el && this.chains.get(el)
+    if (!el || !chain || this.context !== context || !isRoomContext(context) || this.current?.ref !== aRef ||
+        this.installedBuildBlocked || this.error || this.via || this.explicitPreview || !this.streamInfo || this.streamInfo.preview ||
+        (this.streamInfo.kind === 'hls' && !this.hls) ||
+        !track.available || !offline.allows(track) || !this.permits(track) || remoteFlags.off('blend')) return null
+    this.releaseRoomMix?.()
+    const token = this.loadToken, owner = account.sessionGeneration
+    const current = () => token === this.loadToken && owner === account.sessionGeneration &&
+      this.context === context && this.audio === el && this.current?.ref === aRef
+    const b = await this.blendHost.load(track, cueMs / 1000)
+    if (!b) return null
+    if (!current() || !b.fullSource || !offline.allows(track) || !this.permits(track)) {
+      this.blendHost.release(b)
+      return null
+    }
+    const a = { el, chain }
+    const release = () => {
+      if (this.releaseRoomMix !== release) return
+      this.releaseRoomMix = null
+      this.blendHost.release(b)
+      if (current()) this.freshDeck(el, 1)
+    }
+    this.releaseRoomMix = release
+    const valid = () => current() && this.releaseRoomMix === release && !this.installedBuildBlocked &&
+      offline.allows(track) && !this.error && !this.via && !b.el.error && !remoteFlags.off('blend')
+    return {
+      a, b, valid, release,
+      firstPlay: () => this.blendHost.firstPlay?.(b),
+      promote: listened => {
+        if (!valid() || !this.current || b.el.paused) return false
+        const previous = this.current, id = this.entryIds[this.order[this.pos]]
+        this.tracks = [previous, track]
+        this.order = [0, 1]
+        this.pos = 0
+        this.entryIds = [id, ...this.freshIds(1)]
+        this.blendHost.promote(b, listened, { rate: 1, pitch: 0, linked: false })
+        if (this.audio !== b.el) {
+          this.tracks = [previous]
+          this.order = [0]
+          this.entryIds = [id]
+          return false
+        }
+        this.releaseRoomMix = null
+        this.blendHost.release(a)
+        this.tracks = [track]
+        this.order = [0]
+        this.entryIds = [this.entryIds[1]]
+        this.pos = 0
+        tempo.enterRoom()
+        this.applySpeed()
+        return true
+      },
+    }
+  }
+
   /** Движок подстраивается к общей скорости. В меню при этом остаётся значение с сервера. */
   private roomRate = $state<number | null>(null)
   private roomBaseRate = $state<number | null>(null)
@@ -353,7 +697,38 @@ class Player {
 
   /** Повтор с учётом комнаты: там очередь общая, и «повтор» её не зацикливает. */
   private get repeatMode(): Repeat {
+    if (this.finishingEntry !== null) return 'off'
     return repeatIn(this.context, this.repeat)
+  }
+
+  get queueUnbounded() {
+    return this.context === 'wave' || this.context === 'artist-walk' || !!this.lyricLoop || this.repeatMode !== 'off'
+  }
+
+  private get overlapMs() {
+    const cf = Math.max(0, Number(settings.get('audio.crossfade')) || 0)
+    return cf > 0 ? cf * 1000 : this.blendOn ? BLEND_FALLBACK_MS : settings.get('audio.gapless') ? 250 : 0
+  }
+
+  // Позиция текущей песни меняется чаще порядка. Суммируем только при изменении входных данных.
+  queueWallTime = $derived.by(() => {
+    if (!this.current || this.queueUnbounded) return null
+    const pair = this.blend.current ?? this.blend.next
+    const plan = this.blendOn && pair && pair.from.ref === this.current.ref && pair.to.ref === this.upNext[0]?.ref
+      ? pair.plan : undefined
+    return queueWallMs([this.durationMs || this.current.duration_ms, ...this.upNext.map(t => t.duration_ms)],
+      this.speedTarget, this.overlapMs, plan)
+  })
+
+  get nextTrackPreview(): Track | null {
+    if (!this.current || this.lyricLoop || this.repeatMode === 'one') return null
+    const p = nextPos(this.pos, this.order.length, this.repeatMode, false)
+    const row = p == null || p === this.pos ? null : this.tracks[this.order[p]]
+    return row && this.permits(row) ? row : null
+  }
+
+  get nextDownloadRef(): string | null {
+    return this.nextTrackPreview?.ref ?? null
   }
 
   /** Сам <audio> — тексту нужны его события для своих часов (lyrics/LyricsView). */
@@ -445,6 +820,7 @@ class Player {
       if (this.loadProgress === null) this.stage(-1)
     })
     addEventListener('playing', () => {
+      if (this.speedDeck === a && !a.paused) this.heardEntry = this.entryIds[this.order[this.pos]] ?? null
       this.loading = false
       if (this.loadProgress !== null) this.stage(1)
     })
@@ -496,27 +872,53 @@ class Player {
     })
   }
 
-  private initRest() {
-    this.offMedia = onMediaControl((action) => {
-      if (action === 'play') void this.command('play')
-      else if (action === 'pause' || action === 'stop') void this.command('pause')
-      else if (action === 'toggle') void this.command('toggle')
-      else if (action === 'next') void this.command('next')
-      else if (action === 'previous') void this.command('prev')
-      else if (action.startsWith('seek:')) this.seek(Number(action.slice(5)))
-    })
+  /** Одна точка входа для SMTC, трея и горячих клавиш. Старое событие не должно двигать скрытую деку. */
+  mediaControl(action: string) {
+    switch (action) {
+      case 'stop': return this.command('pause')
+      case 'previous': return this.command('prev')
+      case 'play': case 'pause': case 'next': case 'prev': case 'toggle': return this.command(action)
+    }
+    if (!/^seek:[0-9]+$/.test(action) || this.installedBuildBlocked || this.mediaPlayingHook?.() != null) return
+    const ms = Number(action.slice(5))
+    if (Number.isSafeInteger(ms)) this.seek(ms)
+  }
 
-    this.offOffline = offline.onChange((on) => on && this.goOffline())
+  private initRest() {
+    this.offMedia = onMediaControl(action => { void this.mediaControl(action) })
+
+    this.offPlaylist = onPlaylistEdited(id => { void this.refreshPlaylistAccess(id) })
+    this.offPlaylistSync = onSyncApplied(() => { if (myQuotasOn()) void this.refreshPlaylistAccess() })
+    this.offOffline = offline.onChange(on => on ? this.goOffline() : this.leaveOffline())
     this.offBackfill = trackBackfill.subscribe((fresh) => this.applyBackfill(fresh))
     document.addEventListener('visibilitychange', this.onVisibility)
     window.addEventListener('pagehide', this.onPageHide)
     this.initialQueue = this.restore().finally(() => { this.initialQueue = null })
     void eq.load()
+    $effect.root(() => {
+      $effect(() => {
+        const owner = this.accountKey(), server = account.server, epoch = account.sessionGeneration
+        const sink = this.output.supported && this.output.issue !== 'lost' ? this.output.current : null
+        untrack(() => eq.devices.sync(server, owner, epoch, sink))
+      })
+    })
     // нормализация громкости — включается и выключается сразу, без перезапуска трека
     $effect.root(() => {
       $effect(() => {
         const on = settings.get('audio.normalize')
-        untrack(() => this.leveler?.setEnabled(on))
+        const compensate = settings.get('audio.eq_headroom')
+        untrack(() => {
+          this.leveler?.setEnabled(on)
+          eq.updateHeadroom(compensate, on)
+        })
+      })
+      let limited = myQuotasOn()
+      $effect(() => {
+        const enabled = myQuotasOn()
+        if (enabled !== limited) {
+          limited = enabled
+          untrack(() => { void this.refreshPlaylistAccess() })
+        }
       })
       // другой аккаунт или выход: очередь прошлого не остаётся следующему
       $effect(() => {
@@ -528,7 +930,7 @@ class Player {
       // управление и локальное воспроизведение приватность не влияет.
       let hiddenFor: string | undefined
       $effect(() => {
-        const hide = privateSession.active
+        const hide = this.privatePlayback
         untrack(() => {
           this.updateMedia()
           if (!hide && hiddenFor && hiddenFor === this.snapScope && hiddenFor === settings.verifiedProfileStamp()) this.saveState()
@@ -545,10 +947,13 @@ class Player {
 
   /** Полная остановка: при подмене модуля в dev (HMR), иначе старый <audio> играет «вторым потоком». */
   destroy() {
+    this.leaveOffline(false)
+    this.stopLyricLoop()
     ++this.loadToken
     this.forgetPendingLoad()
     this.endFade()
     this.fixedTempo = null
+    this.releaseRoomMix?.()
     this.blend.abort()
     this.hls?.destroy()
     this.hls = null
@@ -571,6 +976,10 @@ class Player {
     this.offMedia?.()
     this.offOffline?.()
     this.offBackfill?.()
+    this.offPlaylist?.()
+    this.offPlaylistSync?.()
+    this.playlistEpoch++
+    this.output.detach()
     void this.ctx?.close()
   }
 
@@ -585,6 +994,10 @@ class Player {
         ctx.createMediaElementSource(d).connect(chain.gain)
         chain.output.connect(mix)
         this.chains.set(d, chain)
+      }
+      const [first, second] = this.decks.map(d => this.chains.get(d)!.output)
+      if (ctx.audioWorklet && first && second) {
+        void addLowCorrection(ctx, first, second, mix).catch(() => { /* Деки уже подключены напрямую. */ })
       }
       const analyser = ctx.createAnalyser()
       analyser.fftSize = 2048
@@ -603,6 +1016,7 @@ class Player {
       analyser.connect(ctx.destination)
       this.leveler = leveler
       this.ctx = ctx
+      this.output.attach(ctx, navigator.mediaDevices)
       this.mix = mix
       this.analyser = analyser
     } catch {
@@ -627,9 +1041,23 @@ class Player {
   /** `startMs` — с какой секунды начать первый трек («Продолжить с …» — сразу с позиции, без начала трека). */
   async playList(all: Track[], start: number, context: string | null, title: string | null = null, startMs = 0, prepared?: { ref: string; stream: StreamUrl }) {
     // пропавшие файлы с компьютера в очередь не идут — на них плеер встал бы с ошибкой; в офлайне — и то, чего нет на диске
-    const { tracks, index } = playableQueue(all, start, offline.allows)
+    const request = ++this.playlistRequest
+    const privacy = privateSession.mark()
+    const rows = context?.startsWith('album:') ? all.map((row, i) => albumRow(row, context, i + 1))
+      : playlistRows(all, ownList(context))
+    const limited = rows.some(sourceOf) && myQuotasOn()
+    if (limited) {
+      const generation = this.intentGeneration
+      if (!await this.readRanks(rows) || request !== this.playlistRequest || generation !== this.intentGeneration) return
+      if (!this.permits(rows[start])) return toast.show(t('За лимитом этого плейлиста'))
+    }
+    const { tracks, index } = playableQueue(rows, start, offline.allows)
     if (!tracks.length) return
     const inRoom = isRoomContext(context)
+    if (inRoom !== isRoomContext(this.context) || (inRoom && this.context !== context)) {
+      this.roomEpoch++
+      if (!inRoom) this.setRoomRate(null)
+    }
     if (inRoom) {
       // Снимаем очередь только после успешного поиска, до первого изменения дек.
       if (!isRoomContext(this.context)) {
@@ -647,8 +1075,15 @@ class Player {
       else this.touch()
       this.finishPlay()
     }
+    this.playlistEpoch++
+    this.accessPending = null
+    this.projection.reset()
+    this.finishingEntry = null
+    if (context === BUILT_SET || isPartyContext(context)) this.setMap.reset()
     this.tracks = tracks
+    this.pinnedIds = new Set()
     this.entryIds = this.freshIds(tracks.length)
+    this.hiddenQueue = !privateSession.publicSince(privacy)
     // Временная очередь проверки источника не завершает прежний подбор.
     // При отказе restoreQueue вернёт его контекст, если пользователь сам не вышел.
     if (!prepared && this.fixedTempo?.scope !== context) this.fixedTempo = null
@@ -658,9 +1093,10 @@ class Player {
     this.manualIndices = new Set()
     this.order = makeOrder(tracks.length, index, this.shuffle)
     this.pos = this.shuffle ? 0 : index
+    if (limited && tracks.some(row => !this.permits(row, true))) this.projectPlaylist()
     void api.cacheTracks(tracks).catch(() => {})
     // Даже на мгновение не запускаем общую паузу или ещё не наступивший якорь.
-    await this.load(!inRoom, startMs, false, 0, prepared)
+    await this.load(!inRoom, startMs, false, 0, prepared, privacy)
   }
 
   private beforeRoom: {
@@ -682,6 +1118,7 @@ class Player {
       this.context = context
       return
     }
+    this.roomEpoch++
     const personal = this.beforeRoom
     this.beforeRoom = null
     if (!personal || personal.session !== account.sessionGeneration) return
@@ -701,21 +1138,56 @@ class Player {
   }
 
   /** Only a user action changes intentGeneration. Internal install/restore cannot invalidate a newer URL. */
-  async playShared(track: Track, stream: StreamUrl, scope: () => string | null, latest: () => boolean): Promise<boolean> {
+  get canShareMoment() {
+    return !!this.current && !this.loading && !this.error && !this.via && !this.explicitPreview &&
+      !this.provisionalRef && (!this.source || this.current.ref.startsWith(this.source + ':'))
+  }
+
+  async playShared(track: Track, stream: StreamUrl, scope: () => string | null, latest: () => boolean, at = 0): Promise<boolean> {
     if (!this.audio || !offline.allows(track) || !track.available || this.sharedSessionProtected) return false
-    return this.playPrepared(track, stream, scope, latest)
+    if (at && (stream.via || stream.preview || !Number.isSafeInteger(at) || at < 0 || at >= track.duration_ms)) return false
+    return this.playPrepared(track, stream, scope, latest, undefined, at)
+  }
+
+  get transferAvailable() {
+    return !this.privatePlayback && !this.inCall && !offline.on && !this.sharedSessionProtected && !this.loading &&
+      !this.transitioning && !this.provisionalRef && !this.explicitPreview && !this.via && !this.lyricLoop &&
+      (this.blend.phase === 'idle' || this.blend.phase === 'fallback') && !this.installedBuildBlocked
+  }
+
+  // Не принимать запоздалое подтверждение за команду пользователя.
+  transferPause() {
+    const media = this.audio
+    const intent = this.intentGeneration
+    if (!media || media.paused || !this.playing || !this.transferAvailable) return
+    this.pause()
+    const epoch = this.playEpoch
+    return () => {
+      if (this.audio === media && media.paused && this.playEpoch === epoch && this.intentGeneration === intent &&
+          !this.installedBuildBlocked && !this.inCall) void this.play(false)
+    }
+  }
+
+  async receiveTransfer(track: Track, stream: StreamUrl, position: number, valid: () => boolean) {
+    if (!this.audio || this.playing || !this.transferAvailable || !valid() || stream.via || stream.preview) return false
+    return this.playPrepared(track, stream, () => String(account.sessionGeneration), valid, () => {
+      const media = this.audio
+      return !!media && !media.paused && !media.error && media.readyState >= 2 && !this.via &&
+        Math.abs(media.currentTime * 1000 - position) < 2000
+    }, position, 7000)
   }
 
   private async playPrepared(track: Track, stream: StreamUrl, scope: () => string | null, latest: () => boolean,
-    commit?: () => boolean): Promise<boolean> {
+    commit?: () => boolean, position = 0, timeout = 15_000): Promise<boolean> {
     const owner = scope(), gen = this.intentGeneration, before = this.snapshotQueue(), wasPlaying = this.playing
+    const pauseAtStart = this.pauseGeneration
     const owns = () => gen === this.intentGeneration && owner === scope()
     this.provisionalRef = track.ref
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       const accepted = await Promise.race([
-        this.playList([track], 0, null, null, 0, { ref: track.ref, stream }).then(() => true, () => false),
-        new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), 15_000) }),
+        this.playList([track], 0, null, null, position, { ref: track.ref, stream }).then(() => true, () => false),
+        new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), timeout) }),
       ])
       if (!owns() || this.current?.ref !== track.ref) return false
       if (accepted && latest() && !this.error && !this.fallbackNeeded && offline.allows(track) && (!commit || commit())) {
@@ -725,7 +1197,7 @@ class Player {
       }
       if (before) {
         await this.restoreQueue(before, false)
-        if (wasPlaying && owns() && this.current?.ref === before.tracks[before.order[before.pos]]?.ref) await this.play(false)
+        if (wasPlaying && pauseAtStart === this.pauseGeneration && owns() && this.current?.ref === before.tracks[before.order[before.pos]]?.ref) await this.play(false)
       } else this.resetQueueAudio()
       return false
     } finally { clearTimeout(timer); this.provisionalRef = null }
@@ -756,7 +1228,9 @@ class Player {
     this.blend.cancel()
     this.endFade()
     const currentEntryId = this.syncedIds()[this.order[this.pos]]
+    this.projection.reset()
     this.tracks = [this.current!, ...tracks.slice(1)]
+    this.pinnedIds = new Set()
     this.entryIds = [currentEntryId, ...this.freshIds(tracks.length - 1)]
     this.order = this.tracks.map((_, i) => i)
     this.pos = 0
@@ -778,10 +1252,25 @@ class Player {
   /** «Следующим» (`next`) или «В очередь» (в конец, но перед похожими автоплея). Пустая очередь —
    *  сразу играет. `auto` — обычный автоплей с отметкой; `atTail` — фоновая порция Mix/темпа
    *  без отметки автоплея и без изменения последнего явного запроса подбора. */
-  async addToQueue(all: Track[], next: boolean, auto = false, atTail = false) {
-    const { tracks } = playableQueue(all, 0, offline.allows)
+  async addToQueue(all: Track[], next: boolean | 'album' | 'manual', auto = false, atTail = false,
+    added?: (undo?: () => void) => void) {
+    const anchor = this.entryIds[this.order[this.pos]], session = account.sessionGeneration
+    const limited = all.some(sourceOf) && myQuotasOn()
+    if (limited) {
+      const request = this.playlistRequest
+      if (!await this.readRanks(all) || request !== this.playlistRequest) return
+    }
+    if (session !== account.sessionGeneration) return
+    const planned = typeof next === 'string'
+    if (planned && (anchor === undefined || anchor !== this.entryIds[this.order[this.pos]] || !this.canPlan(next))) return
+    const { tracks } = playableQueue(all, 0, row => this.permits(row, limited) && offline.allows(row))
     if (!tracks.length) return
-    if (!this.current) return this.playList(tracks, 0, 'queue')
+    if (!this.current) {
+      await this.playList(tracks, 0, 'queue')
+      if (session === account.sessionGeneration && this.current) added?.()
+      return
+    }
+    if (this.privatePlayback) this.hiddenQueue = true
     this.touch(!auto && !atTail)
     void api.cacheTracks(tracks).catch(() => {})
     const order = this.order
@@ -790,19 +1279,26 @@ class Player {
     const ids = this.syncedIds()
     if (next && !auto && !atTail && isPartyContext(this.context)) {
       const hold = this.protectPartyNext
-      const edit = partyNext(list, order, pos, this.manualIndices, this.autoIndices, tracks, hold)
+      // Одинаковая песня в другом источнике не заменяет заказанное вхождение.
+      const key = myQuotasOn() ? (row: Track) => {
+        const from = sourceOf(row)
+        return from ? JSON.stringify([from.playlist, from.item, row.ref]) : row.ref
+      } : undefined
+      const edit = partyNext(list, order, pos, this.manualIndices, this.autoIndices, tracks, hold, key)
       this.manualIndices = edit.marked
       if (edit.added.length) this.tracks = [...list, ...edit.added]
       this.entryIds = [...ids, ...this.freshIds(edit.added.length)]
       this.order = edit.order
       this.saveState()
+      added?.()
       return
     }
     // первое ещё не игравшее похожее автоплея — свои треки встают перед ним
     // Mix и режим темпа считают стык по хвосту очереди, включая восстановленные отметки автоплея.
     const firstAuto = next || auto || atTail ? -1 : order.findIndex((i, k) => k > pos && this.autoIndices.has(i))
     const first = list.length
-    const at = next ? pos + 1 : firstAuto >= 0 ? firstAuto : order.length
+    const at = next ? plannedSlot(this, order, next === true ? 'next' : next) : firstAuto >= 0 ? firstAuto : order.length
+    if (at === null) return
     const marked = new Set(auto ? this.autoIndices : this.manualIndices)
     for (const t of tracks) {
       if (auto || !atTail) marked.add(list.length)
@@ -815,6 +1311,29 @@ class Player {
     this.entryIds = ids
     this.order = insertBatch(order, at, first, tracks.length)
     this.saveState()
+    if (added) {
+      const inserted = new Set(ids.slice(first))
+      const scope = this.snapScope, epoch = this.playlistEpoch
+      // Исходный индекс после перестановки ненадёжен. Удаляем лишь добавленные
+      // вхождения, оставляя принятые деки, историю и последующие добавления.
+      added(isRoomContext(this.context) ? undefined : () => {
+        if (session !== account.sessionGeneration || scope !== this.snapScope || epoch !== this.playlistEpoch) return
+        if (!this.dropEntries((_, i) => inserted.has(this.entryIds[i]), this.firstEditable - this.pos - 1).length) return
+        this.touch()
+        this.saveState()
+      })
+    }
+    if (next && this.repeatMode === 'one') this.explainRepeat()
+  }
+
+  canPlan(where: Placement, id?: number) {
+    if (!this.current || isRoomContext(this.context) || isPartyContext(this.context) || this.context === RECAP_CONTEXT) return false
+    const order = id === undefined ? this.order : this.order.filter(i => this.entryIds[i] !== id)
+    return plannedSlot(this, order, where) !== null
+  }
+
+  private explainRepeat() {
+    toast.show(t('Повтор трека включён. Для перехода нажми «Далее».'))
   }
 
   /** Принимаем B до конца передачи дек. В promoting она уже текущая. */
@@ -828,15 +1347,17 @@ class Player {
     return head !== undefined && (id === undefined ? at === 0 : id === this.entryIds[head])
   }
 
-  /** В меню очереди уже есть точное место. Вне сета сохраняем прежнее добавление. */
-  playNextFromMenu(track: Track, id?: number) {
-    if (id === undefined) return this.addToQueue([track], true)
+  /** Внутри очереди переносим точное вхождение. Вне очереди добавляем новое. */
+  playNextFromMenu(track: Track, id?: number, where: Placement = 'next') {
+    if (id === undefined) return this.addToQueue([track], where === 'next' ? true : where)
     const i = upcomingIndex(this.order, this.pos, this.entryIds, id)
     if (i === undefined || this.tracks[i].ref !== track.ref || this.partyEntryHeld(0, id)) return
-    if (!isPartyContext(this.context)) return this.addToQueue([track], true)
-    if (!offline.allows(this.tracks[i])) return
-    const at = this.pos + (this.protectPartyNext ? 2 : 1)
+    const party = isPartyContext(this.context)
+    if (!party && (!this.canPlan(where, id) || this.order.indexOf(i) < this.firstEditable)) return
+    if (!offline.allows(this.tracks[i]) || !this.permits(this.tracks[i])) return
     const order = this.order.filter(index => index !== i)
+    const at = party ? this.pos + (this.protectPartyNext ? 2 : 1) : plannedSlot(this, order, where)
+    if (at === null) return
     order.splice(at, 0, i)
     this.touch()
     if (this.autoIndices.has(i)) {
@@ -847,6 +1368,7 @@ class Player {
     this.manualIndices = new Set(this.manualIndices).add(i)
     this.order = order
     this.saveState()
+    if (this.repeatMode === 'one') this.explainRepeat()
   }
 
   /** Пока меню открыто, строка могла сдвинуться, уйти в «Ранее» или исчезнуть. */
@@ -857,12 +1379,83 @@ class Player {
     if (at > this.pos) this.removeUpcoming(at - this.pos - 1, id)
   }
 
+  /** Во время передачи управление второй декой остаётся у Blend. */
+  get firstEditable() {
+    return this.pos + (this.crossing || this.blend.phase === 'prerolling' || this.blend.phase === 'running' ? 2 : 1)
+  }
+
+  get editableEntries() {
+    if (!this.current || this.entryIds.length !== this.tracks.length || isRoomContext(this.context)) return []
+    return this.order.slice(this.firstEditable).map(i => this.entryIds[i])
+  }
+
+  private editableRows(): EditRow[] {
+    return this.order.slice(this.firstEditable).map(i => ({
+      id: this.entryIds[i], track: this.tracks[i], manual: this.manualIndices.has(i), auto: this.autoIndices.has(i),
+    }))
+  }
+
+  // Перестраиваем только будущие позиции. Состояние аудио и указатель на текущий трек не трогаем.
+  private installTail(rows: EditRow[]) {
+    rows = rows.filter(row => this.permits(row.track))
+    const head = this.order.slice(0, this.firstEditable)
+    const ids = this.entryIds.slice()
+    const byID = new Map(ids.map((id, i) => [id, i]))
+    const tracks = this.tracks.slice()
+    const manual = new Set(this.manualIndices)
+    const auto = new Set(this.autoIndices)
+    const order = head.concat(rows.map(row => {
+      const found = byID.get(row.id)
+      if (found !== undefined) return found
+      const i = tracks.length
+      if (row.manual) manual.add(i)
+      if (row.auto) auto.add(i)
+      tracks.push(row.track)
+      ids.push(row.id)
+      return i
+    }))
+    this.touch()
+    if (tracks.length !== this.tracks.length) {
+      this.tracks = tracks
+      this.entryIds = ids
+      this.manualIndices = manual
+      this.autoIndices = auto
+    }
+    this.order = order
+    this.saveState()
+  }
+
+  editUpcoming(selection: ReadonlySet<number>, action: QueueChange) {
+    if (!this.editableEntries.length) return false
+    const edit = editTail(this.entryIds[this.order[this.pos]], this.editableRows(), selection, action)
+    if (!edit) return false
+    const owner = account.sessionGeneration, context = this.context, scope = this.snapScope
+    if (action === 'remove') {
+      this.touch()
+      this.dropEntries((_, i) => selection.has(this.entryIds[i]), this.firstEditable - this.pos - 1)
+      this.saveState()
+    } else this.installTail(edit.result)
+    const undo = () => {
+      if (owner !== account.sessionGeneration || context !== this.context || scope !== this.snapScope) return
+      const head = this.order.slice(0, this.firstEditable).map(i => this.entryIds[i])
+      const result = undoTail(edit, head, this.editableRows(), track =>
+        track.available && !removedTracks.refs.has(track.ref) && offline.allows(track))
+      if (result) this.installTail(result)
+    }
+    toast.show(t('Очередь изменена'), 8000, { label: t('Отменить'), run: undo })
+    return true
+  }
+
   /** Убрать трек из «Далее» (номер в upNext) — меню трека в очереди. */
   removeUpcoming(upNextIndex: number, id?: number) {
     if (this.partyEntryHeld(upNextIndex, id)) return
     const idx = id === undefined ? this.order[this.pos + 1 + upNextIndex]
       : upcomingIndex(this.order, this.pos, this.entryIds, id)
     if (idx === undefined) return
+    if (this.entryIds[idx] !== undefined && !isRoomContext(this.context)) {
+      this.editUpcoming(new Set([this.entryIds[idx]]), 'remove')
+      return
+    }
     this.touch()
     this.dropEntries((_, i) => i === idx)
     this.saveState()
@@ -873,7 +1466,7 @@ class Player {
     const auto = this.autoIndices
     if (!auto.size) return
     // dropEntries уже перенёс метки оставшихся строк. История и текущая не меняют происхождение.
-    if (!this.dropEntries((_, i) => auto.has(i)).length) return
+    if (!this.dropEntries((_, i) => auto.has(i) && !this.pinnedIds.has(this.entryIds[i])).length) return
     this.touch()
     this.saveState()
   }
@@ -897,14 +1490,60 @@ class Player {
 
   /** Включили офлайн-режим: из «Далее» уходит то, чего нет на диске; текущий такой трек затухает и встаёт
    *  на паузу (следующий сам не включается — `docs/OFFLINE.md` §15). */
+  private offlineFade: ReturnType<typeof setTimeout> | null = null
+
+  private leaveOffline(restore = true) {
+    if (this.offlineFade === null) return
+    clearTimeout(this.offlineFade)
+    this.offlineFade = null
+    if (restore) {
+      this.hls?.startLoad()
+      this.gainTo(this.audio, 1, 0.12)
+    }
+  }
+
   private goOffline() {
+    this.leaveOffline()
+    const from = this.fading?.fromId
+    const prev = from === undefined ? undefined : this.tracks[this.entryIds.indexOf(from)]
+    if (prev && offline.allows(prev) && this.permits(prev) && this.current && !offline.allows(this.current)) {
+      this.keepAudibleDeck()
+    }
+    if (this.fading && (!prev || !offline.allows(prev))) this.endFade()
+    const next = this.tracks[this.order[this.pos + 1]]
+    if (next && !offline.allows(next)) this.blend.abort()
+    this.warmedFor = null
     this.dropUpNextImpl(0, (t) => !offline.allows(t), false)
     const cur = this.current
-    if (!cur || offline.allows(cur) || !this.playing) return
+    if (!cur) return
+    if (offline.allows(cur)) {
+      // Запрос старого источника мог уйти до смены режима. Открываем уже
+      // скачанное по тому же вхождению, сохраняя паузу и последнюю перемотку.
+      const pending = this.pendingLoad
+      if (pending && !pending.issued && !isLocalRef(cur.ref) && !this.streamInfo?.signal?.cached) {
+        void this.load(pending.autoplay, pending.startMs)
+      }
+      return
+    }
+    this.blend.abort()
+    this.stopLyricLoop()
+    if (this.pendingLoad || !this.playing || this.audio?.paused) return this.finishOffline()
+    this.hls?.stopLoad()
+    const token = this.loadToken
     this.gainTo(this.audio, 0, OFFLINE_FADE_SEC)
-    setTimeout(() => {
-      if (this.current === cur) this.pause()
+    this.offlineFade = setTimeout(() => {
+      this.offlineFade = null
+      if (token !== this.loadToken || this.current !== cur) return
+      if (offline.allows(cur)) this.gainTo(this.audio, 1, 0.12)
+      else this.finishOffline()
     }, OFFLINE_FADE_SEC * 1000)
+  }
+
+  private finishOffline() {
+    this.leaveOffline(false)
+    this.pause()
+    this.releaseSource()
+    this.setPlaying(false)
   }
 
   /** Новые id для `n` элементов очереди. */
@@ -942,6 +1581,7 @@ class Player {
   async playPos(p: number, expectedId?: number) {
     if (!Number.isInteger(p) || p < 0 || p >= this.order.length) return
     if (expectedId !== undefined && this.entryIds[this.order[p]] !== expectedId) return
+    if (!this.permits(this.tracks[this.order[p]])) return
     this.touch()
     this.finishPlay(true)
     this.pos = p
@@ -950,6 +1590,11 @@ class Player {
 
   async next(manual = true) {
     if (manual && this.routeRoomCommand('next')) return
+    const privacy = privateSession.mark()
+    if (this.accessPending) {
+      const generation = this.intentGeneration, id = this.entryIds[this.order[this.pos]]
+      if (!await this.accessPending || generation !== this.intentGeneration || id !== this.entryIds[this.order[this.pos]]) return
+    }
     action('next')
     this.touch(manual)
     // идёт сведение и B уже звучит — он сразу становится текущим (§6.4)
@@ -958,6 +1603,16 @@ class Player {
     const p = nextPos(this.pos, this.order.length, this.repeatMode, manual)
     const last = this.current
     this.finishPlay(manual)
+    if (p === null && this.finishingEntry !== null) {
+      this.pause()
+      return
+    }
+    // Похожее может начать следующую очередь сразу, до состояния ended.
+    if ((this.context === BUILT_SET || isPartyContext(this.context)) && !this.autoIndices.has(this.order[this.pos]) &&
+        (p === null || this.autoIndices.has(this.order[p]))) {
+      this.syncSetMap()
+      this.setMap.finish()
+    }
     if (p === null && last && !this.fixedTempoActive && this.onQueueEnd?.(last)) return
     if (p === null) {
       this.pause()
@@ -966,13 +1621,13 @@ class Player {
       return
     }
     this.pos = p
-    await this.load(true)
+    await this.load(true, 0, false, 0, undefined, privacy)
   }
 
   async prev() {
     if (this.routeRoomCommand('prev')) return
     this.touch()
-    if (this.positionMs > 3000) return this.seek(0)
+    if (this.finishingEntry === null && this.positionMs > 3000) return this.seek(0)
     // на первой позиции — только в начало трека: без перезагрузки, «пропуска» и разворота на конец
     if (this.pos <= 0) {
       this.seek(0)
@@ -988,8 +1643,16 @@ class Player {
     this.touch()
     this.shuffle = !this.shuffle
     const cur = this.order[this.pos] ?? 0
-    this.order = makeOrder(this.tracks.length, cur, this.shuffle)
-    this.pos = this.shuffle ? 0 : cur
+    if (this.pinRanks.size) {
+      const front = this.order.slice(this.pos + 1).filter((i, n) =>
+        this.pos + 1 + n < this.firstEditable || this.pinRanks.has(this.entryIds[i]))
+      const next = orderWithPins(this.tracks, cur, front, this.shuffle)
+      this.order = next.order
+      this.pos = next.pos
+    } else {
+      this.order = makeOrder(this.tracks.length, cur, this.shuffle)
+      this.pos = this.shuffle ? 0 : cur
+    }
     this.saveState()
   }
 
@@ -1005,13 +1668,17 @@ class Player {
   async sourceChanged(ref: string) {
     action('source')
     if (this.current?.ref !== ref) return
-    await this.load(!isRoomContext(this.context) && (this.playing || this.loading), this.positionMs)
+    // Пока ищем ссылку, повторный выбор сохраняет последнюю паузу и перемотку.
+    const pending = this.pendingLoad
+    await this.load(!isRoomContext(this.context) && (pending?.autoplay ?? (this.playing || this.loading)),
+      pending?.startMs ?? this.positionMs)
   }
 
   async play(user = true) {
     if (this.installedBuildBlocked || (user && this.routeRoomCommand('play'))) return
+    if (this.current && !offline.allows(this.current)) return
     action('play')
-    if (!this.audio || !this.current) return
+    if (!this.audio || !this.current || !this.permits(this.current)) return
     if (user) this.touch()
     const pending = this.pendingLoad
     if (pending) {
@@ -1022,7 +1689,7 @@ class Player {
     const a = this.audio
     if (!a.src) return this.load(true, this.positionMs)
     const epoch = ++this.playEpoch, token = this.loadToken
-    const owns = () => this.playEpoch === epoch && this.loadToken === token && this.audio === a && !this.installedBuildBlocked
+    const owns = () => this.playEpoch === epoch && this.loadToken === token && this.audio === a && !this.installedBuildBlocked && this.permits(this.current)
     try {
       await playEl(a, owns)
       if (owns()) this.blend.resume()
@@ -1036,6 +1703,7 @@ class Player {
     if (this.installedBuildBlocked === blocked) return
     this.installedBuildBlocked = blocked
     if (!blocked || !this.audio) return
+    this.stopLyricLoop()
     this.loadToken++
     this.loading = false
     this.loadProgress = null
@@ -1053,7 +1721,10 @@ class Player {
     for (const deck of this.decks) deck.pause()
   }
 
+  // Пауза запрещает автозапуск выбранного B, даже если подготовка завершилась позже.
+  pauseGeneration = 0
   pause() {
+    ++this.pauseGeneration
     action('pause')
     ++this.playEpoch
     const pausedBeforeStart = !!this.pendingLoad && this.audio?.paused
@@ -1064,6 +1735,7 @@ class Player {
     this.audio?.pause()
     // B мог еще ни разу не играть: pause-события от него не будет, а playing оставался от A.
     if (pausedBeforeStart && this.playing) this.setPlaying(false)
+    if (this.finishingEntry !== null) this.projectPlaylist()
   }
 
   toggle() {
@@ -1075,10 +1747,10 @@ class Player {
   /** Крючок режима клипа (`lib/clips/session.svelte.ts`): пока источник — видео, команды пользователя
    *  (медиаклавиши, пульт, мини-плеер, быстрое окно) идут ему, а не музыке. `true` — команду забрали. */
   commandHook: ((cmd: PlayerCommand) => boolean) | null = null
-  roomCommandHook: ((context: string, cmd: PlayerCommand | 'seek', ms?: number) => void) | null = null
+  roomCommandHook: ((context: string, cmd: PlayerCommand | 'seek' | 'output-lost', ms?: number) => void) | null = null
 
   /** Служебные паузы, автопереходы и подстройка к якорю не меняют общий транспорт. */
-  private routeRoomCommand(cmd: PlayerCommand | 'seek', ms?: number): boolean {
+  private routeRoomCommand(cmd: PlayerCommand | 'seek' | 'output-lost', ms?: number): boolean {
     const context = this.context
     if (!context || !isRoomContext(context)) return false
     if (ms === undefined) this.roomCommandHook?.(context, cmd)
@@ -1107,11 +1779,71 @@ class Player {
     }
   }
 
+  /** Повтор фрагмента текста принадлежит конкретному вхождению и деку, не очереди. */
+  lyricLoop = $state.raw<{
+    startMs: number; endMs: number; entry: number; ref: string; deck: HTMLAudioElement
+  } | null>(null)
+
+  /** Закладки принадлежат фактически звучащей версии и подтверждённому владельцу на этом устройстве. */
+  get bookmarkSource() {
+    const owner = this.setOwner, row = this.current, deck = this.speedDeck
+    const entry = this.entryIds[this.order[this.pos]]
+    if (!owner || !row || !deck || !entry || !this.canLoopLyrics || !this.permits(row) ||
+        this.explicitPreview || this.provisionalRef || this.error || !Number.isFinite(this.durationMs)) return null
+    return {owner,entry,deck,ref:this.via?.ref ?? row.ref,duration:Math.round(this.durationMs)}
+  }
+
+  get canLoopLyrics() {
+    return !!this.speedDeck && !this.loading && !this.transitioning && !isRoomContext(this.context)
+      && !this.installedBuildBlocked && this.mediaPlayingHook?.() == null && this.durationMs > 0
+  }
+
+  startLyricLoop(startMs: number, endMs: number) {
+    if (!this.permits(this.current)) return false
+    const deck = this.speedDeck
+    const ref = this.current?.ref
+    if (!deck || !ref || !this.canLoopLyrics || !Number.isFinite(startMs) || !Number.isFinite(endMs)
+        || startMs < 0 || endMs - startMs < 100 || endMs > this.durationMs) return false
+    this.lyricLoop = { startMs, endMs, entry: this.entryIds[this.order[this.pos]], ref, deck }
+    this.seek(startMs)
+    if (!this.playing) void this.play()
+    return true
+  }
+
+  stopLyricLoop() {
+    this.lyricLoop = null
+  }
+
+  /** Смотрим на дек, а не на прогноз часов. В фоне вместо кадров остаётся timeupdate.
+   *  Финальный ended иногда приходит после pause, поэтому возвращаем воспроизведение. */
+  private repeatLyrics() {
+    const loop = this.lyricLoop
+    if (!loop) return false
+    const a = loop.deck
+    if (a !== this.speedDeck || this.entryIds[this.order[this.pos]] !== loop.entry
+        || this.current?.ref !== loop.ref || this.mediaPlayingHook?.() != null
+        || loop.endMs > this.durationMs || (a.ended && a.currentTime * 1000 + 50 < loop.endMs)
+        || isRoomContext(this.context)) {
+      this.stopLyricLoop()
+      return false
+    }
+    const ended = a.ended
+    if (!ended && (a.paused || a.seeking || a.currentTime * 1000 < loop.endMs)) return false
+    // Не сохраняем очередь и не создаём новое прослушивание на каждом обороте.
+    a.currentTime = loop.startMs / 1000
+    this.lastTick = loop.startMs
+    this.place(loop.startMs)
+    if (ended) void this.play(false)
+    return true
+  }
+
   seek(ms: number, user = true) {
+    if (!this.permits(this.current)) return
     if ((user && this.routeRoomCommand('seek', ms)) || !this.audio) return
     this.touch(user)
     const max = this.durationMs || this.current?.duration_ms || 0
     const t = Math.max(0, Math.min(ms, max))
+    if (this.lyricLoop && (t < this.lyricLoop.startMs || t >= this.lyricLoop.endMs)) this.stopLyricLoop()
     if (this.pendingLoad) this.pendingLoad.startMs = t
     this.blend.cancel()
     this.endFade()
@@ -1130,16 +1862,19 @@ class Player {
     void api.setSetting('player.volume', next).catch(() => {})
   }
 
-  /** Устройство вывода (`audio.output_device`): звук идёт через Web Audio, поэтому меняем выход
-   *  у AudioContext (`setSinkId`, Chromium 110+). Пустая строка — системное устройство. */
-  async setOutput(deviceId: string) {
-    const ctx = this.ctx as (AudioContext & { setSinkId?: (id: string) => Promise<void> }) | null
-    try {
-      await ctx?.setSinkId?.(deviceId)
-    } catch {
-      // устройство пропало — остаёмся на текущем
-    }
-  }
+  readonly output = new OutputDevice(() => {
+    // Даже при остановленных деках могут ждать ответа запуск плейлиста и Next.
+    this.intentGeneration++
+    this.recommendationIntentGeneration++
+    this.playlistRequest++
+    // Останавливаем и повторное выравнивание комнаты, даже если B ещё загружается.
+    this.routeRoomCommand('output-lost')
+    if (!this.playing && !this.loading && !this.pendingLoad?.autoplay && this.decks.every(d => d.paused)) return
+    this.commandHook?.('pause')
+    this.pause()
+    for (const deck of this.decks) deck.pause()
+    toast.show(t('Аудиовыход изменился. Проверь громкость перед воспроизведением.'))
+  })
 
   // ——— внутреннее ———
 
@@ -1167,16 +1902,20 @@ class Player {
   /** Снимок очереди — чтобы после итогов вернуть то, что играло (`restoreQueue`). Пустой плеер — null. */
   snapshotQueue(): QueueSnapshot | null {
     if (!this.current) return null
+    const q = this.projection.complete(this.queueSlice())
     return {
-      tracks: this.tracks.slice(),
-      order: this.order.slice(),
-      pos: this.pos,
-      entryIds: this.entryIds.slice(),
+      ...(this.privatePlayback && { hiddenTrack: true }),
+      ...(this.privateQueue && { hiddenQueue: true }),
+      tracks: q.tracks.slice(),
+      order: q.order.slice(),
+      pos: q.pos,
+      entryIds: q.entryIds.slice(),
       positionMs: this.positionMs,
       context: this.context,
       contextTitle: this.contextTitle,
-      autoIndices: new Set(this.autoIndices),
-      manualIndices: new Set(this.manualIndices),
+      autoIndices: new Set(q.autoIndices),
+      manualIndices: new Set(q.manualIndices),
+      pinnedIndices: this.pinIndices(q),
       autoRefs: new Set(this.autoRefs),
     }
   }
@@ -1189,8 +1928,14 @@ class Player {
   /** Вернуть очередь из снимка: тот же трек, позиция и порядок, всегда на паузе. */
   async restoreQueue(snap: QueueSnapshot, user = true) {
     if (user) this.touch()
+    const privacy = snap.hiddenTrack ? null : privateSession.mark()
+    const request = ++this.playlistRequest
     try {
+      const limited = snap.tracks.some(sourceOf) && myQuotasOn()
+      if (limited && (!await this.readRanks(snap.tracks) || request !== this.playlistRequest)) return
       this.finishPlay()
+      this.projection.reset()
+      this.finishingEntry = null
       this.tracks = snap.tracks.slice()
       this.entryIds = snap.entryIds.length === snap.tracks.length ? snap.entryIds.slice() : this.freshIds(snap.tracks.length)
       this.order = snap.order.slice()
@@ -1200,7 +1945,11 @@ class Player {
       this.contextTitle = snap.contextTitle
       this.autoIndices = new Set(snap.autoIndices)
       this.manualIndices = new Set(snap.manualIndices)
-      await this.load(false, snap.positionMs)
+      this.pinnedIds = new Set([...(snap.pinnedIndices ?? [])].map(i => this.entryIds[i]))
+      const moved = limited && snap.tracks.some(row => !this.permits(row, true)) && this.projectPlaylist()
+      this.hiddenQueue = !!snap.hiddenQueue || !privateSession.publicSince(privacy)
+      this.bindPrivacy(privacy)
+      if (this.current) await this.load(false, moved ? 0 : snap.positionMs, false, 0, undefined, privacy)
     } finally {
       this.setRecapFade(1)
     }
@@ -1291,7 +2040,7 @@ class Player {
   /** Короткая память последних треков (docs/COMMUNITY.md Э8, `recent_cache.rs`): сообщить Rust очередь, позицию и
    *  сыгранные — он держит на диске текущий, 2 сыгранных до него и 2 следующих, остальное удаляет. */
   private keepRecent(ref: string) {
-    if (privateSession.active) return
+    if (this.privatePlayback) return
     if (this.played[this.played.length - 1] !== ref) this.played = [...this.played, ref].slice(-RECENT_HISTORY)
     // окно вокруг текущего, а не вся очередь: правилу кольца больше не нужно (`recent-window.ts`)
     const win = recentWindow(this.order.map((i) => this.tracks[i]?.ref ?? ''), this.pos, this.played)
@@ -1300,8 +2049,14 @@ class Player {
 
   /** `crossfade` — зовёт кроссфейд: старый дек ещё затухает, громкость нового выставит сам переход.
    *  `fallbackSkips` — сколько треков подряд уже пропущено из-за «нужен резервный сервис». */
-  private async load(autoplay: boolean, startMs = 0, crossfade = false, fallbackSkips = 0, prepared?: { ref: string; stream: StreamUrl }) {
-    if (this.installedBuildBlocked) return
+  private async load(autoplay: boolean, startMs = 0, crossfade = false, fallbackSkips = 0, prepared?: { ref: string; stream: StreamUrl }, privacy = privateSession.mark()) {
+    this.releaseRoomMix?.()
+    this.leaveOffline(false)
+    this.stopLyricLoop()
+    if (this.installedBuildBlocked || !this.permits(this.current)) return
+    if (this.current && !offline.allows(this.current)) return this.finishOffline()
+    if (this.finishingEntry !== null) this.projectPlaylist()
+    this.heardEntry = null
     if (!crossfade) {
       this.blend.abort()
       this.endFade()
@@ -1314,6 +2069,7 @@ class Player {
     const a = this.audio
     const track = this.current
     if (!a || !track) return
+    this.bindPrivacy(privacy)
     // до запроса потока: файл трека должен лечь уже в кольцо, а не мимо него
     this.keepRecent(track.ref)
     const token = ++this.loadToken
@@ -1333,6 +2089,7 @@ class Player {
     this.hls?.destroy()
     this.hls = null
     this.quality = null
+    this.streamInfo = null
     releaseMse(a) // старый MSE не должен привязать свой источник, пока ждем новую ссылку
     a.removeAttribute('src')
     this.updateMedia()
@@ -1342,7 +2099,7 @@ class Player {
     action(`load ${token}`)
     try {
       const s = prepared?.ref === track.ref ? prepared.stream : await api.streamUrl(track.ref, track)
-      if (token !== this.loadToken) return action(`cancel ${token}`)
+      if (token !== this.loadToken || !this.permits(track)) return action(`cancel ${token}`)
       this.stage(0.35)
       this.announce(s, track.ref)
       await this.attach(s, track.ref, token, intent)
@@ -1375,7 +2132,7 @@ class Player {
     // обработчики hls.js вешаются сразу после loadSource — события идут асинхронно, ничего не теряется
     const startMs = intent.startMs
     const hls = await mountStream(a, s, startMs / 1000)
-    if (token !== this.loadToken || this.pendingLoad !== intent) {
+    if (token !== this.loadToken || this.pendingLoad !== intent || !this.permits(this.current)) {
       hls?.destroy()
       return
     }
@@ -1395,14 +2152,13 @@ class Player {
       this.place(intent.startMs)
     }
     this.listenedMs = 0
-    this.playPrivacy = privateSession.mark()
     this.startedAt = Date.now()
     this.lastTick = 0
     if (intent.startMs !== startMs) a.currentTime = intent.startMs / 1000
     if (intent.autoplay) {
       intent.issued = true
       const epoch = ++this.playEpoch
-      const owns = () => this.playEpoch === epoch && token === this.loadToken && this.pendingLoad === intent
+      const owns = () => this.playEpoch === epoch && token === this.loadToken && this.pendingLoad === intent && this.permits(this.current)
       try {
         await playEl(a, owns)
       } catch (e) {
@@ -1422,6 +2178,7 @@ class Player {
   private announce(s: StreamUrl, ref: string) {
     this.explicitPreview = s.preview === true
     this.quality = s.quality
+    this.streamInfo = { signal: s.signal, kind: s.kind, preview: s.preview }
     this.via = s.via
     this.source = s.source ?? null
     const notice = fallbackNotice(s.via, ref, this.fallbackShown)
@@ -1449,6 +2206,8 @@ class Player {
   private async onMediaError(message: string, orNext = false) {
     const track = this.current
     this.rateSource = null
+    if (track && !offline.allows(track)) return this.finishOffline()
+    if (!this.permits(track)) return this.pause()
     if (track && this.provisionalRef === track.ref) return this.onError(message)
     const token = this.loadToken
     const tries = this.fallbackTried === token ? this.fallbackCount : 0
@@ -1511,7 +2270,7 @@ class Player {
     if (this.playing && delta > 0 && delta < 2000) this.listenedMs += delta
     this.lastTick = ms
     this.positionMs = ms
-    this.maybeCrossfade(a, ms)
+    if (!this.repeatLyrics()) this.maybeCrossfade(a, ms)
   }
 
   /** Дек под новый трек: ручки сведения в покое (фильтр, эхо, сдвиг тона от оборванного перехода не
@@ -1536,12 +2295,13 @@ class Player {
   /** Конец трека близко — кроссфейд (`audio.crossfade`, с) или бесшовная стыковка (`audio.gapless`).
    *  За 6 с до перехода поток следующего трека запрашивается заранее, чтобы старт был мгновенным. */
   private maybeCrossfade(a: HTMLAudioElement, ms: number) {
-    if (this.crossing || this.loading || !this.playing || !this.ctx || this.repeatMode === 'one') return
+    if (this.offlineFade !== null || this.lyricLoop || this.crossing || this.loading || !this.playing || !this.ctx || this.repeatMode === 'one') return
     // До метаданных нельзя планировать по длине карточки. Отрывок слушаем до ended даже без резерва.
     const dur = a.duration * 1000
     if (streamExtent(this.current?.duration_ms ?? 0, dur, this.explicitPreview) !== 'full' || dur < 20_000) return
     const p = nextPos(this.pos, this.order.length, this.repeatMode, false)
     const next = p === null ? null : (this.tracks[this.order[p]] ?? null)
+    if (this.finishingEntry !== null || !this.permits(next) || !this.permits(this.current)) return
     const blendOn = this.blendOn
     const chain = this.chains.get(a)
     const cur = this.current
@@ -1553,12 +2313,16 @@ class Player {
       // A still owns playback. A failed late start must use its single normal ended → next path, not load B again here.
       if (next && this.blend.needsStraightHandoff(cur.ref, next.ref)) return
     }
-    const cf = Math.max(0, Number(settings.get('audio.crossfade')) || 0)
-    const span = cf > 0 ? cf * 1000 : blendOn ? BLEND_FALLBACK_MS : settings.get('audio.gapless') ? 250 : 0
-    if (!span || p === null || !next) return
+    const requested = this.overlapMs
+    if (!requested || p === null || !next) return
     // Prefetch and gain automation are in wall time, even at a manual speed or during a return glide.
     const rate = a.playbackRate
     const heard = Number.isFinite(rate) && rate > 0 ? rate : 1
+    // Как на телефонах, короткая запись не должна целиком уйти на кроссфейд.
+    // До загрузки личной скорости B учитываем максимум 2×. Краевую тишину не считаем музыкой.
+    const analysis = this.blendAnalysisOf(next.ref)
+    const span = fallbackOverlapMs(requested, dur, heard, next.duration_ms, analysis)
+    if (!span) return // очень короткая вставка переходит по штатному ended
     const left = (dur - ms) / heard
     if (left < span + 6000 && this.warmedFor !== next.ref) {
       this.warmedFor = next.ref
@@ -1571,17 +2335,19 @@ class Player {
   /** Переход на следующий трек внахлёст: он стартует на втором деке с нуля громкости, громкости
    *  плавно меняются местами, старый дек останавливается. Для приложения это обычный «следующий». */
   private async crossfade(p: number, span: number) {
+    if (!this.permits(this.tracks[this.order[p]]) || !this.permits(this.current)) return
     const old = this.audio
     const neu = this.decks.find((d) => d !== old)
     if (!old || !neu) return
     this.endFade()
     this.finishPlay(false)
     const oldHls = this.hls
+    const fromId = this.entryIds[this.order[this.pos]]
     this.hls = null
     this.freshDeck(neu, 0)
     this.audio = neu
     this.pos = p
-    const fade: Fade = { el: old, hls: oldHls, timer: null }
+    const fade: Fade = { fromId, el: old, hls: oldHls, timer: null }
     this.fading = fade
     try {
       await this.load(true, 0, true)
@@ -1620,12 +2386,22 @@ class Player {
   /** Сведение довело B до «текущего» (§6.5): плеер принимает уже играющий дек без `load()` — без щелчка,
    *  без сброса позиции. Возвращает hls.js прежнего дека — его освободит контроллер вместе с деком. */
   private adoptDeck(el: HTMLAudioElement, hls: Hls | null, s: StreamUrl, track: Track, listenedMs: number, savedSound?: TrackSound | null, privacy: number | null = null): Hls | null {
+    this.stopLyricLoop()
     this.finishPlay(false)
     const oldHls = this.hls
     this.audio = el
     this.rateSource = { el, ref: track.ref }
     this.hls = hls
+    const from = this.current, first = this.entryIds[this.order[this.pos]]
+    const showPair = from && !this.privateQueue && (isPartyContext(this.context) || this.context === BUILT_SET) &&
+      !this.via && !s.via && !s.preview && !this.explicitPreview && !this.autoIndices.has(this.order[this.pos])
     this.pos = this.posOf(track)
+    this.heardEntry = this.entryIds[this.order[this.pos]] ?? null
+    this.bindPrivacy(privacy)
+    if (showPair && this.current && !this.privateQueue && !this.autoIndices.has(this.order[this.pos])) {
+      this.syncSetMap()
+      this.setMap.accept(from, this.current, [first, this.entryIds[this.order[this.pos]]], this.blend.done)
+    }
     this.keepRecent(track.ref)
     ++this.loadToken
     this.forgetPendingLoad()
@@ -1639,7 +2415,6 @@ class Player {
     this.durationMs = Number.isFinite(el.duration) && el.duration > 0 ? el.duration * 1000 : track.duration_ms
     this.announce(s, track.ref)
     this.listenedMs = listenedMs
-    this.playPrivacy = privacy
     this.startedAt = Date.now() - listenedMs
     this.lastTick = el.currentTime * 1000
     this.place(this.lastTick)
@@ -1661,8 +2436,9 @@ class Player {
     // Конец старого декодера может уже стоять в очереди событий при передаче клипу (или смене src).
     // Очередь продвигает только настоящий конец текущего источника.
     if (!this.audio?.ended || this.mediaPlayingHook?.() != null) return
+    if (this.current && !offline.allows(this.current)) return this.finishOffline()
     if (this.pendingLoad && !this.pendingLoad.issued) return
-    if (this.cutShortAtEnd()) return
+    if (this.finishingEntry === null && (this.repeatLyrics() || this.cutShortAtEnd())) return
     void this.next(false)
   }
 
@@ -1726,16 +2502,18 @@ class Player {
   private syncFrames() {
     const v = this.frameMs()
     for (const fn of this.frameSubs) fn(v)
-    if (!this.raf && this.frameSubs.size && this.clock.mode === 'running') this.raf = requestAnimationFrame(this.frame)
+    if (!this.raf && (this.frameSubs.size || this.lyricLoop) && this.clock.mode === 'running') this.raf = requestAnimationFrame(this.frame)
   }
 
   private frame = (ts: number) => {
-    if (!this.frameSubs.size || this.clock.mode !== 'running') {
+    if ((!this.frameSubs.size && !this.lyricLoop) || this.clock.mode !== 'running') {
       this.raf = 0
       return
     }
-    const v = this.frameMs(ts)
-    for (const fn of this.frameSubs) fn(v)
+    if (!this.repeatLyrics()) {
+      const v = this.frameMs(ts)
+      for (const fn of this.frameSubs) fn(v)
+    }
     this.raf = requestAnimationFrame(this.frame)
   }
 
@@ -1772,8 +2550,10 @@ class Player {
     // прослушивание трека итогов в статистику не пишем — иначе итоги накручивают сами себя
     if (this.context !== RECAP_CONTEXT && countsAsPlay(listened, t.duration_ms) &&
       this.snapAccount && this.snapScope && this.sameSession(this.snapAccount, this.snapScope)) {
+      // При передаче между деками Web Audio даёт дробные миллисекунды.
+      // Сохраняем точность часов до отправки, обе метки Play у хранилища целочисленные.
       void api
-        .recordPlay({ ref: t.ref, artist: t.artist, context: this.context, played_at: this.startedAt, listened_ms: listened }, this.snapAccount, this.snapScope)
+        .recordPlay({ ref: t.ref, artist: t.artist, context: this.context, played_at: Math.round(this.startedAt), listened_ms: listened }, this.snapAccount, this.snapScope)
         .catch(() => {})
     }
     this.startedAt = 0
@@ -1797,7 +2577,8 @@ class Player {
   }
 
   private saveState() {
-    if (privateSession.active) return
+    // Выключение режима не превращает предыдущий трек в публичное продолжение.
+    if (this.privateQueue) return
     // очередь итогов не сохраняем: закрыли приложение посреди итогов — вернётся то, что играло до них
     if (this.provisionalRef || !this.current || this.context === RECAP_CONTEXT || isRoomContext(this.context)) return
     this.snap.schedule()
@@ -1864,7 +2645,7 @@ class Player {
               rate: this.audio?.playbackRate ?? 1,
             }
           : { active: false, playing: false },
-        privateSession.active,
+        this.privatePlayback,
       )
       .catch(() => {})
   }
@@ -1878,30 +2659,32 @@ class Player {
 
   /** Тело снимка из текущего состояния; итоги и пустой плеер не пишем (как `saveState`). */
   private snapshotBody(acc: string, seq: number): SnapshotBody | null {
-    if (privateSession.active) return null
+    if (this.privateQueue) return null
     if (settings.get('general.restore') === 'none') return null // «При запуске: ничего» — снимков не ведём
     if (isRoomContext(this.context)) {
       // Отложенная запись может начаться уже после смены контекста. Общий трек не подменяет личный снимок.
       const saved = this.beforeRoom
-      if (!saved || saved.session !== account.sessionGeneration) return null
+      if (!saved || saved.snap.hiddenQueue || saved.session !== account.sessionGeneration) return null
       return buildSnapshot({ ...saved.snap, account: acc, seq, savedAt: Date.now(), shuffle: saved.shuffle, repeat: saved.repeat })
     }
     if (this.provisionalRef || !this.current || this.context === RECAP_CONTEXT) return null
+    const q = this.projection.complete(this.queueSlice())
     return buildSnapshot({
       account: acc,
       seq,
       savedAt: Date.now(),
-      tracks: this.tracks,
-      order: this.order,
-      pos: this.pos,
+      tracks: q.tracks,
+      order: q.order,
+      pos: q.pos,
       positionMs: this.positionMs,
       shuffle: this.shuffle,
       repeat: this.repeat,
       context: this.context,
       contextTitle: this.contextTitle,
       autoRefs: this.autoRefs,
-      autoIndices: this.autoIndices,
-      manualIndices: this.manualIndices,
+      autoIndices: q.autoIndices,
+      manualIndices: q.manualIndices,
+      pinnedIndices: this.pinIndices(q),
     })
   }
 
@@ -1963,12 +2746,26 @@ class Player {
     if (this.snapTimer) clearInterval(this.snapTimer)
     this.snapTimer = null
     this.snapAccount = next
+    this.roomEpoch++
+    this.roomRate = this.roomBaseRate = null
+    this.repeat = 'off'
+    this.shuffle = false
+    tempo.leaveAccount()
     this.beforeRoom = null
     this.resetQueueAudio()
     if (this.snapScope) void this.resumeWriter(next, this.snapScope)
   }
 
   private resetQueueAudio() {
+    this.releaseRoomMix?.()
+    ++this.playlistEpoch
+    ++this.playlistRequest
+    this.playlistRanks = new Map()
+    this.playlistRevisions.clear()
+    this.accessPending = null
+    this.projection.reset()
+    this.heardEntry = this.finishingEntry = null
+    this.stopLyricLoop()
     this.fixedTempo = null
     this.blend.abort()
     this.endFade()
@@ -1989,11 +2786,18 @@ class Player {
     this.tracks = []
     this.order = []
     this.entryIds = []
+    this.pinnedIds = new Set()
+    this.hiddenQueue = false
     this.pos = 0
     this.autoIndices = new Set()
     this.manualIndices = new Set()
     this.context = null
     this.contextTitle = null
+    this.via = null
+    this.source = null
+    this.quality = null
+    this.streamInfo = null
+    this.explicitPreview = false
     this.lastExtra = ''
     this.positionMs = 0
     this.durationMs = 0
@@ -2019,7 +2823,7 @@ class Player {
         api.getSetting<RestoreMode>('general.restore'),
         api.getSetting<string>('audio.output_device'),
       ])
-      if (output) void this.setOutput(output)
+      if (output && this.output.revision === 0) void this.output.choose(output)
       if (!settings.hasProfileOverride('player.volume') && typeof volume === 'number') this.volume = volume
       this.applyVolume()
       this.applySpeed()
@@ -2077,41 +2881,94 @@ class Player {
     }
   }
 
+  get queueShelf() {
+    if (!settings.verifiedProfileStamp() || this.privateQueue || isRoomContext(this.context) ||
+        isPartyContext(this.context) || this.context === RECAP_CONTEXT || this.fixedTempoActive) return null
+    return queueOwner(account.server, this.accountKey())
+  }
+
+  async remember(name: string) {
+    const owner = this.queueShelf, key = this.accountKey()
+    const snap = this.snapshotQueue()
+    if (!owner || !key || !snap || snap.hiddenQueue || snap.hiddenTrack || this.provisionalRef) return false
+    const body = buildSnapshot({ ...snap, account: key, seq: 0, savedAt: Date.now(),
+      repeat: this.repeat, shuffle: this.shuffle }, true)
+    if (!body) return false
+    await rememberQueue(owner, name, body)
+    return owner === this.queueShelf
+  }
+
+  async recall(name: string) {
+    const owner = this.queueShelf, key = this.accountKey()
+    if (!owner || !key) return false
+    const session = account.sessionGeneration, intent = this.intentGeneration
+    const request = ++this.playlistRequest, scope = settings.verifiedProfileStamp()
+    const valid = () => owner === this.queueShelf && session === account.sessionGeneration &&
+      request === this.playlistRequest && intent === this.intentGeneration &&
+      scope === settings.verifiedProfileStamp() && !this.transitioning && !this.provisionalRef
+    const body = await recallQueue(owner, name, key)
+    if (!body || !valid() || isRoomContext(body.context) || isPartyContext(body.context) ||
+      body.context === RECAP_CONTEXT) return false
+    return !!await this.applySnapshot(body, 'queue', valid)
+  }
+
   /** Поднять очередь из снимка на паузе: недоступный текущий — ближайший доступный, остальная очередь цела. */
-  private async applySnapshot(body: SnapshotBody, mode: RestoreMode | null | undefined) {
+  private async applySnapshot(body: SnapshotBody, mode: RestoreMode | null | undefined, replace?: () => boolean) {
     const scope = this.snapScope
     // в офлайне играет только то, что есть на диске (зеркало `offline` ещё может не прогрузиться)
     const offRefs = (await api.offlineState()) ? new Set(await api.offlineRefs()) : null
-    if (this.current || !this.sameSession(body.account, scope)) return
+    const ready = replace ?? (() => !this.current && this.sameSession(body.account, scope))
+    if (!ready()) return
     const { order, pos } = orderOf(body)
     const playable = (t: Track) => (offRefs ? offRefs.has(t.ref) : t.available !== false)
-    const q = restorableQueue(body.tracks, order, pos, !!offRefs, playable)
+    const saved = body.auto_indices ?? [...uniqueAutoIndices(body.tracks.map(t => t.ref), body.auto ?? [])]
+    const rows = restoreOrigins(body.tracks, body.context, body.playlist_entries, new Set(body.manual_indices), new Set(saved))
+    const limited = rows.some(sourceOf) && myQuotasOn()
+    if (limited && (!await this.readRanks(rows) || !ready())) return
+    const available = (row: Track) => playable(row) && !removedTracks.refs.has(row.ref) && this.permits(row)
+    if (replace && !rows.some(available)) return
+    const q = restorableQueue(rows, order, pos, !!offRefs, replace && !offRefs ? available : playable)
     if (!q) return
+    if (replace) {
+      // Только после всех проверок завершаем реальное прослушивание. Новому
+      // вхождению до нажатия Play не назначаем время старта и не монтируем поток.
+      const ranks = this.playlistRanks
+      this.touch()
+      this.finishPlay()
+      this.resetQueueAudio()
+      this.playlistRanks = ranks
+    }
     // «При запуске: трек» — только сам трек, без очереди
     const only = mode === 'track'
     this.tracks = only ? [q.tracks[q.order[q.pos]]] : q.tracks
     this.entryIds = this.freshIds(this.tracks.length)
+    this.hiddenQueue = false
     this.order = only ? [0] : q.order
     this.pos = only ? 0 : q.pos
+    this.bindPrivacy(privateSession.mark())
     this.context = body.context
     this.contextTitle = body.context_title
     this.repeat = body.repeat
     this.shuffle = body.shuffle
     // parseSnapshot создаёт отдельный объект для каждого вхождения. В офлайне часть строк отфильтрована.
-    const saved = body.auto_indices ?? [...uniqueAutoIndices(body.tracks.map(t => t.ref), body.auto ?? [])]
     const restoreMarks = (indices: number[]) => {
       if (only || !indices.length) return new Set<number>()
-      const marked = new Set(indices.map(i => body.tracks[i]))
+      const marked = new Set(indices.map(i => rows[i]))
       return new Set(q.tracks.flatMap((t, i) => marked.has(t) ? [i] : []))
     }
     this.autoIndices = restoreMarks(saved)
     this.manualIndices = restoreMarks(body.manual_indices ?? [])
+    this.pinnedIds = new Set([...restoreMarks(body.pinned_indices ?? [])].map(i => this.entryIds[i]))
+    this.restoredUntouched = true
+    const removed = limited && this.tracks.some(row => !this.permits(row, true)) && this.projectPlaylist()
+    if (!this.current) return
     this.lastExtra = JSON.stringify(queueExtra(this.order, this.autoRefs, this.tracks, this.autoIndices, this.manualIndices))
     this.durationMs = this.tracks[this.order[this.pos]]?.duration_ms ?? 0
-    this.place(q.moved ? 0 : body.position_ms)
-    this.restoredUntouched = true
+    this.place(q.moved || removed ? 0 : body.position_ms)
     this.updateMedia()
     trackBackfill.enqueue([], this.current)
+    if (replace) this.snap.schedule()
+    return true
   }
 
   /** Первый запуск после обновления (снимков ещё не было): прежний путь через `player_state` и `queue_extra`. */
@@ -2124,13 +2981,31 @@ class Player {
     const offRefs = (await api.offlineState()) ? new Set(await api.offlineRefs()) : null
     // Пользователь мог выбрать трек или сменить аккаунт, пока читали офлайн-кэш.
     if (this.current || !this.sameSession(account, scope)) return
-    let tracks = offRefs ? saved.tracks.filter((t) => offRefs.has(t.ref)) : saved.tracks
+    const refs = state.queue.map(ref => ({ ref }))
+    const origins = validOrigins(extra?.playlist_entries, refs) ? extra.playlist_entries : undefined
+    const byIndex = new Map(origins?.map(([i, ref, playlist, item, original]) => [i, { playlist, item, original: original ?? ref }]))
+    const aligned: SavedOrigin[] = []
+    let cursor = 0
+    for (let i = 0; i < refs.length; i++) {
+      if (saved.tracks[cursor]?.ref !== refs[i].ref) continue
+      const source = byIndex.get(i)
+      if (source) aligned.push([cursor, refs[i].ref, source.playlist, source.item, source.original])
+      cursor++
+    }
+    const markers = restoreQueue(saved.tracks, state.queue, state.queue_index, false, extra)
+    const rows = restoreOrigins(saved.tracks, state.context, origins ? aligned : undefined,
+      markers.manualIndices, markers.autoIndices)
+    const limited = rows.some(sourceOf) && myQuotasOn()
+    if (limited && (!await this.readRanks(rows) || this.current || !this.sameSession(account, scope))) return
+    let tracks = offRefs ? rows.filter((t) => offRefs.has(t.ref)) : rows
     if (mode === 'track') tracks = tracks.filter((t) => t.ref === state.ref).slice(0, 1)
     if (!tracks.length) return
     const found = tracks.findIndex((t) => t.ref === state.ref)
-    const index = Math.max(0, found)
     this.tracks = tracks
+    this.pinnedIds = new Set()
     this.entryIds = this.freshIds(tracks.length)
+    this.hiddenQueue = false
+    this.bindPrivacy(privateSession.mark())
     this.context = state.context
     this.repeat = state.repeat
     this.shuffle = state.shuffle
@@ -2139,10 +3014,12 @@ class Player {
     this.pos = q.pos
     this.autoIndices = q.autoIndices
     this.manualIndices = q.manualIndices
-    this.lastExtra = JSON.stringify(queueExtra(this.order, this.autoRefs, this.tracks, this.autoIndices, this.manualIndices))
-    this.durationMs = tracks[index].duration_ms
-    this.place(found >= 0 ? state.position_ms : 0)
     this.restoredUntouched = true
+    const removed = limited && tracks.some(row => !this.permits(row, true)) && this.projectPlaylist()
+    if (!this.current) return
+    this.lastExtra = JSON.stringify(queueExtra(this.order, this.autoRefs, this.tracks, this.autoIndices, this.manualIndices))
+    this.durationMs = this.tracks[this.order[this.pos]].duration_ms
+    this.place(found >= 0 && !removed ? state.position_ms : 0)
     this.updateMedia()
     trackBackfill.enqueue([], this.current)
   }

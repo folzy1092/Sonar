@@ -137,6 +137,20 @@ struct StorageSettingsView: View {
                 SystemRow(icon: .download, title: t("Скачанные треки"),
                           subtitle: "\(downloads.downloaded.count) \(tn(downloads.downloaded.count, "трек", "трека", "треков")), \(bytesText(usage?.downloadsBytes ?? 0))")
                 RowDivider()
+                if !downloads.noSpace.isEmpty {
+                    SystemButtonRow(icon: .download, title: t("Повторить скачивание"),
+                                    subtitle: t("Не хватает места для загрузки"),
+                                    enabled: !OfflineMode.shared.isOn) { downloads.retryAfterCleanup() }
+                    RowDivider()
+                }
+                if downloads.paused || downloads.queuedCount > 0 {
+                    SystemButtonRow(icon: downloads.paused ? .play : .pause,
+                                    title: downloads.paused ? t("Продолжить") : t("Пауза"),
+                                    subtitle: t("Скачивание: {n}", ["n": tracksCount(downloads.queuedCount)])) {
+                        downloads.setPaused(!downloads.paused)
+                    }
+                    RowDivider()
+                }
                 SystemToggle(icon: .cellphone, title: t("Только по Wi‑Fi"),
                              subtitle: t("По сотовой сети загрузки ждут Wi‑Fi"), isOn: wifiOnly)
                 RowDivider()

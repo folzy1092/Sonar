@@ -65,6 +65,19 @@ final class SetSlotsTests: XCTestCase {
         XCTAssertEqual(next.sorted(), slots)
     }
 
+    func testSeparateRepeatsWithoutMovingStartsBoundariesOrUnknownTail() {
+        let repeated = [input[0], input[0], input[1], input[2], input[3], input[3], input[4],
+                        SetInput(ref: "tail", bpm: nil, key: nil, loudness: nil)]
+        let slots = Array(repeated.indices)
+        let order = SetSlots.order(repeated, slots: slots, pins: [3], curve: .flat, rebuild: false)
+        // До закрепления обмен задел бы последний стык. После него такой же промежуток свободен.
+        XCTAssertEqual(order, [0, 1, 2, 3, 4, 6, 5, 7])
+        let result = SetSlots.rank(repeated, slots: order)
+        XCTAssertEqual(result.rows.compactMap(\.slot), order)
+        XCTAssertEqual(result.rows.map(\.ref), order.map { repeated[$0].ref })
+        XCTAssertEqual(result.jumps, 0)
+    }
+
     func testTimedSetUsesExactOrderAndPerOccurrenceSpeed() throws {
         var tracks = slots.map { SetTimeTrack(ref: "sc:\($0)", durationMs: 180_000, analysis: nil, rate: 1) }
         tracks[6] = SetTimeTrack(ref: "sc:9", durationMs: 180_000, analysis: nil, rate: 2)

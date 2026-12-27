@@ -11,6 +11,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import com.folzy.sonar.core.downloads.DownloadPlan
+import com.folzy.sonar.core.downloads.DownloadStore
+import com.folzy.sonar.core.storage.PlaylistStore
+import com.folzy.sonar.core.storage.TravelPlaylists
+import com.folzy.sonar.features.offline.rememberDownloadSettings
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -94,6 +104,8 @@ internal fun TravelSetRow() {
                 }
             }
         }
+        val owner by SonarApp.account.ownerGeneration.collectAsState()
+        key(owner) { PlaylistPack(owner, offline) }
     }
 }
 
@@ -117,6 +129,104 @@ private suspend fun packToast(hours: Int, context: android.content.Context): Str
                 "Качаю {n}, примерно {h} ч музыки",
                 mapOf("n" to tracksCount(plan.tracks.size), "h" to TravelSet.hoursText(plan.hours)),
             )
+        }
+    }
+}
+
+@Composable
+internal fun PlaylistPack(
+    owner: Long,
+    offline: Boolean,
+    store: DownloadStore = SonarApp.downloads,
+    playlists: PlaylistStore = SonarApp.playlists,
+) {
+    var open by remember { mutableStateOf(false) }
+    ActionRow(t(if (open) "Закрыть" else "Выбрать плейлисты"), onClick = { open = !open })
+    if (!open) return
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val settings = rememberDownloadSettings()
+    val all by playlists.playlists.collectAsState()
+    val lists = remember(all) { all.filter { !it.hidden && it.tracks.isNotEmpty() } }
+    var ids by remember { mutableStateOf(emptySet<String>()) }
+    val selected = remember(lists, ids) { lists.filter { it.id in ids } }
+    var revision by remember { mutableStateOf(0) }
+    var preview by remember(selected, revision) { mutableStateOf<TravelPlaylists?>(null) }
+    var error by remember(selected, revision) { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+
+    suspend fun estimate(): TravelPlaylists = withContext(Dispatchers.IO) {
+        store.load()
+        TravelPlaylists.estimate(owner, selected, settings.quality, DownloadPlan.freeBytes(store.directory),
+            have = { store.isQueued(it) || store.localFile(it) != null },
+            hasCover = { store.localCover(it)?.let { file -> file.isFile && file.length() > 0 } == true },
+            hasLyrics = SonarApp.lyrics::hasLocalText)
+    }
+
+    LaunchedEffect(selected, revision) {
+        if (selected.isNotEmpty()) {
+            try {
+                preview = estimate()
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                error = t("Не удалось рассчитать размер загрузки")
+            }
+        }
+    }
+    InfoRow(R.drawable.ic_list_check, t("Плейлисты в дорогу"),
+        if (lists.isEmpty()) t("Своих плейлистов пока нет")
+        else t("Выбери списки для оценки. Загрузка начнётся после подтверждения."))
+    for (list in lists) {
+        ToggleRow(R.drawable.ic_list_check, list.name, tracksCount(list.tracks.size), list.id in ids, { on ->
+            if (!saving) ids = if (on) ids + list.id else ids - list.id
+        })
+    }
+    val plan = preview
+    when {
+        error != null -> {
+            InfoRow(R.drawable.ic_download, error.orEmpty(), null)
+            ActionRow(t("Повторить"), onClick = { revision++ })
+        }
+        selected.isEmpty() -> Unit
+        plan == null -> InfoRow(R.drawable.ic_download, t("Загрузка…"), null)
+        plan.pending.isEmpty() -> InfoRow(R.drawable.ic_download, t("Нечего скачивать"), null)
+        else -> {
+            val missing = t("Не хватает обложек: {covers}. Текстов: {lyrics}",
+                mapOf("covers" to plan.covers.toString(), "lyrics" to plan.lyrics.toString()))
+            val reason = when {
+                !plan.batch.fits -> t("Не хватает места для загрузки")
+                offline -> t("Нет доступа к сети: включён офлайн-режим")
+                else -> null
+            }
+            InfoRow(R.drawable.ic_download, t("Оценка загрузки"), listOfNotNull(plan.batch.summary, missing, reason).joinToString("\n"))
+            ActionRow(t("Скачать"), enabled = !saving && reason == null, busy = saving, onClick = {
+                saving = true
+                scope.launch {
+                    try {
+                        val now = estimate()
+                        val count = withContext(Dispatchers.IO) {
+                            SonarApp.account.withCurrentOwner(owner) {
+                                val current = playlists.playlists.value.filter { !it.hidden && it.id in ids }
+                                if (current != plan.source || !plan.accepts(now) || settings.quality != plan.quality) null
+                                else store.enqueueReviewed(now.pending)
+                            }?.also { if (it > 0) store.resume() }
+                        }
+                        if (count != null && count > 0) {
+                            toast(context, t("Скачивание: {n}", mapOf("n" to tracksCount(count))))
+                            open = false
+                        } else {
+                            error = t("Список или настройки изменились. Проверь оценку ещё раз.")
+                        }
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (_: Exception) {
+                        error = t("Не удалось рассчитать размер загрузки")
+                    } finally {
+                        saving = false
+                    }
+                }
+            })
         }
     }
 }

@@ -129,7 +129,8 @@ object ChromeLayout {
 
     /** Сколько панель занимает снизу (без отступа от края) — для нижнего отступа списков. */
     fun visibleHeight(hasMini: Boolean, collapsed: Boolean, nested: Boolean = false): Float = when {
-        nested -> if (hasMini) MINI_HEIGHT else 0f
+        // Со звуком на вложенном экране видны и вкладки, и мини-плеер над ними.
+        nested -> if (hasMini) TOTAL_HEIGHT else 0f
         !hasMini -> BAR_HEIGHT
         collapsed -> CIRCLE
         else -> BAR_HEIGHT + GAP + MINI_HEIGHT

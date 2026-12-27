@@ -137,7 +137,7 @@ extension BlendPlanner {
         let midA = mean(a.bars.mid, outBar, anchor)
         let midB = mean(b.bars.mid, entry, entry + overlapB)
         let endAMs = barTime(a, anchor)
-        let inMs = p.vocalPickup ? max(0, min(b.startMs, (p.firstWord ?? 0) - 250 * p.opts.rateB)) : barTime(b, entry)
+        let inMs = p.vocalPickup ? max(0, min(b.startMs, (p.firstWord ?? b.startMs) - 250 * p.opts.rateB)) : barTime(b, entry)
         let automatic = p.opts.type == .auto && p.opts.timing == .auto
         if p.opts.type == .auto, let first = p.firstWord, inMs > first { return nil }
         let tight = p.vocalPickup || (automatic && !sync && denseAt(a, anchor - 2) && denseAt(b, entry))
@@ -148,6 +148,8 @@ extension BlendPlanner {
         let ratio = sync ? p.beatRatio : p.tempoB / p.tempoA
         let usedB = Double(kind == .drop ? 2 : keyBarsA) * ratio * barMs(b)
         guard inMs + usedB <= b.durationMs - endSafeMs else { return nil }
+        guard BlendTailAnalysis.fitsMaterial(a, b, outMs: outMs, endAMs: endAMs, inMs: inMs,
+                                             usedB: usedB, automatic: automatic) else { return nil }
         let spanB = ceil(Double(keyBarsA) * ratio)
         guard let keyBarsB = Int(exactly: max(1, spanB)) else { return nil }
         let key = keyFor(p, kind, sync: sync, out: outBar + shape.inAtBar, entry: entry,
@@ -190,7 +192,7 @@ extension BlendPlanner {
             .rating: 1 + min(0, rating),
         ]
         if automatic {
-            let factor = BlendSections.cutFactor(a.sections, anchor: anchor, end: nA)
+            let factor = anchor < p.climaxEndBar ? 0.15 : BlendSections.cutFactor(a.sections, anchor: anchor, end: nA)
             parts[.cut] = p.lastWordEnd > endAMs ? 0 : (parts[.cut] ?? 0) * factor
         }
         if length != nil {
@@ -202,7 +204,12 @@ extension BlendPlanner {
             }
             let speech = p.lastWordEnd > outMs && (p.firstWord.map { $0 < inMs + usedB } ?? false)
             let scale = p.opts.lengthSec <= 6 ? 0.5 : p.opts.lengthSec >= 16 ? 2.0 : 1.0
-            let target = speech ? 2 * scale : facts.calm ? 8 * scale : Double(p.base)
+            let boundary = Int(exactly: Double(entry) + Double(shape.bars) * p.beatRatio)
+            let whole = sync && (p.phrasesA[anchor] != nil || anchor == nA) &&
+                p.phrasesA[outBar] == .outro && p.phrasesB[entry] == .intro &&
+                boundary.flatMap { p.phrasesB[$0] } != nil
+            let calmLength = whole ? Double(shape.bars) : 8 * scale
+            let target = speech ? 2 * scale : facts.calm ? calmLength : Double(p.base)
             let fit = 1 / (1 + abs(log2(Double(shape.bars) / target)))
             let kindFit = (parts[.fit] ?? 0) * (facts.calm && kind == .bass ? 0.6 : 1)
             parts[.fit] = kindFit * 0.45 + fit * 0.55
@@ -230,9 +237,20 @@ extension BlendPlanner {
             result.bassSwapBar = bassTransfer(a, b, out: outBar, entry: entry, bars: shape.bars, ratio: p.beatRatio)
         }
         if p.vocalPickup { result.vocalPickup = true }
+        if automatic && kind == .smooth && shape.bars >= 2 && p.lastWordEnd > outMs {
+            let end = (p.lastWordEnd - outMs) / barMs(a)
+            let word = p.firstWord.map { ($0 - inMs) / (ratio * barMs(b)) } ?? Double.infinity
+            if end >= 0.25 && end + 0.25 <= min(Double(shape.bars), word) { result.phraseEndBar = end }
+        }
+        if automatic && kind == .drop && sync && facts.dropB && anchor >= 2 &&
+            anchor <= a.bars.energy.count && entry < b.bars.energy.count && entry < b.bars.onsets.count &&
+            a.bars.energy[anchor - 1] <= 0.08 && a.bars.energy[anchor - 2] >= 0.35 &&
+            b.bars.energy[entry] >= 0.55 && b.bars.onsets[entry] >= 0.45 && p.lastWordEnd <= endAMs - barMs(a) {
+            result.naturalBreak = true
+        }
         if automatic && !p.voiceA.spans.isEmpty && !p.voiceB.spans.isEmpty {
             let conflict = vocalOverlap(result, p, cache: &voiceCurves)
-            result.parts[.vocal] = 1 / (1 + 2 * conflict)
+            result.parts[.vocal] = 1 - p.voiceWeight * (1 - 1 / (1 + 2 * conflict))
         }
         let total = ScorePart.allCases.reduce(0.0) { $0 + $1.weight * (result.parts[$1] ?? 0) }
         result.score = BlendMath.round(total / weightSum, 4)
@@ -242,6 +260,26 @@ extension BlendPlanner {
 
 // Зеркало windows/src/player/blend/arrangement.ts. Для карты v1 доступны только целые такты.
 extension BlendPlanner {
+    /// Середина может быть инструментом. Только вес в оценке, границы слов по ней не режем.
+    static func acousticSpans(_ t: BlendAnalysis) -> [BlendVocalTiming.Span] {
+        let b = t.bars
+        guard t.version >= 2, t.beatMs > 0 else { return [] }
+        let n = min(b.mid.count, b.energy.count, b.low.count, b.onsets.count)
+        var first = 0
+        var spans: [BlendVocalTiming.Span] = []
+        for i in 0...n {
+            if i < n && b.mid[i] >= 0.62 && b.energy[i] >= 0.25 &&
+                b.mid[i] >= b.low[i] + 0.12 && b.onsets[i] <= 0.82 { continue }
+            if i - first >= 2 {
+                let start = max(0, t.startMs, barTime(t, first))
+                let end = min(t.durationMs, t.endMs, barTime(t, i))
+                if end > start { spans.append(.init(startMs: start, endMs: end, role: .main)) }
+            }
+            first = i + 1
+        }
+        return spans
+    }
+
     static func reliableSpans(_ cues: BlendVocalTiming?, duration: Double) -> [BlendVocalTiming.Span] {
         guard let cues, (0.75...1).contains(cues.confidence) else { return [] }
         return cues.spans.filter { $0.startMs >= 0 && $0.startMs < $0.endMs && $0.endMs <= duration }
@@ -281,6 +319,7 @@ extension BlendPlanner {
         let join: Int
         let swap: Double?
         let vocalPickup: Bool
+        let phraseEndBar: Double?
     }
 
     static func vocalOverlap(_ plan: TransitionPlan, _ pair: BlendPair) -> Double {
@@ -305,7 +344,7 @@ extension BlendPlanner {
         guard ai < a.count, first < b.count, a[ai].startMs < plan.outMs + until * barA,
               b[first].startMs < timeB(until) else { return 0 }
         let id = VocalShape(kind: plan.kind, bars: plan.bars, join: plan.inAtBar,
-                            swap: plan.bassSwapBar, vocalPickup: plan.vocalPickup == true)
+                            swap: plan.bassSwapBar, vocalPickup: plan.vocalPickup == true, phraseEndBar: plan.phraseEndBar)
         let curves: BlendCurves
         if let previous = cache[id] {
             curves = previous
@@ -362,6 +401,12 @@ extension BlendPlanner {
     static func bassTransfer(_ a: BlendAnalysis, _ b: BlendAnalysis, out: Int, entry: Int,
                              bars: Int, ratio: Double) -> Double? {
         guard a.gridStable, b.gridStable, ratio > 0, ratio.isFinite else { return nil }
+        let span = ceil(Double(bars) * ratio)
+        if entry >= 0, bars > 0, span > 0, span <= Double(b.bars.low.count - entry),
+           a.bars.low.indices.contains(out + bars / 2), a.bars.low[out + bars / 2] >= 0.4,
+           (entry..<(entry + Int(span))).allSatisfy({ i in
+               b.bars.low[i] < 0.15 && (b.bars.kicks.map { $0.indices.contains(i) && $0[i] != 0 } != true)
+           }) { return Double(bars) - 0.25 }
         if a.bars.kicks != nil, b.bars.kicks != nil {
             return BlendGroove.guidedSwap(a.bars, b.bars, out: out, entry: entry, bars: bars, ratio: ratio)
         }

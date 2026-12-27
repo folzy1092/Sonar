@@ -85,6 +85,7 @@ enum BlendView {
     }
 
     struct PlanCard: Hashable {
+        var variant: String? = nil
         var kind: BlendKind
         var sync: Bool
         /// Длина перехода, с (одна цифра после запятой).
@@ -152,6 +153,7 @@ enum BlendView {
     private static func planCard(_ n: BlendNext, _ anA: BlendAnalysis, _ anB: BlendAnalysis, rateA: Double) -> PlanCard {
         let p = n.plan
         return PlanCard(
+            variant: p.phraseEndBar != nil ? "Последняя фраза" : (p.naturalBreak == true ? "Пауза и удар" : (p.ambientTrim != nil ? "Длинный переход" : nil)),
             kind: p.kind,
             sync: p.sync,
             sec: BlendMath.jsRound((n.durationMs ?? (Double(p.bars) * BlendPlanner.barMs(anA) / max(rateA, 0.01))) / 100) / 10,

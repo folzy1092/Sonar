@@ -1,5 +1,7 @@
 package com.folzy.sonar.features.menus
 
+import com.folzy.sonar.playback.QueuePlacement
+import com.folzy.sonar.playback.canPlace
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -26,6 +28,10 @@ import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.AlbumRef
 import com.folzy.sonar.core.model.ArtistRef
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.rooms.RoomContext
+import com.folzy.sonar.core.rooms.RoomCore
+import com.folzy.sonar.core.rooms.RoomOp
+import com.folzy.sonar.core.rooms.RoomSeedPreview
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.share.CoverSave
 import com.folzy.sonar.core.share.QuickLink
@@ -39,20 +45,33 @@ import com.folzy.sonar.features.library.AddToPlaylistSheet
 import com.folzy.sonar.features.offline.DownloadMenuLogic
 import com.folzy.sonar.features.player.DevicePickerSheet
 import com.folzy.sonar.features.player.SleepButtonSetting
+import com.folzy.sonar.features.player.BookmarkSource
+import com.folzy.sonar.features.player.TrackBookmarkSheet
 import com.folzy.sonar.features.player.SleepTimerSheet
 import com.folzy.sonar.features.player.blend.BlendSheet
 import com.folzy.sonar.playback.PlayerController
 import com.folzy.sonar.playback.PlaybackService
+import com.folzy.sonar.playback.PlaylistOrigin
 import com.folzy.sonar.playback.SleepStore
 import com.folzy.sonar.ui.components.LocalTrackMenu
 import com.folzy.sonar.ui.components.TrackMenuOpener
+import com.folzy.sonar.features.offline.DownloadRow
+import com.folzy.sonar.features.offline.StoredAudio
+import com.folzy.sonar.playback.blend.BlendAnalysisHub
+import com.folzy.sonar.playback.blend.BlendStitchCache
+import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // Один хост меню трека на всё приложение (корень, над вкладками): строки списков открывают его через `LocalTrackMenu`,
 // а он держит состояние «меню для трека X, а убрать из списка — вот так» и показывает `TrackSheet` или
 // `AddToPlaylistSheet`. Переходы к артисту и альбому — через навигацию корня.
 
-private class TrackMenuRequest(val track: Track, val remove: (() -> Unit)?, val fromPlayer: Boolean = false)
+private class TrackMenuRequest(
+    val track: Track, val remove: (() -> Unit)?, val fromPlayer: Boolean = false, val valid: () -> Boolean = { true },
+    val origin: PlaylistOrigin? = null,
+)
 
 @Composable
 fun TrackMenuHost(
@@ -70,7 +89,8 @@ fun TrackMenuHost(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var request by remember { mutableStateOf<TrackMenuRequest?>(null) }
-    var adding by remember { mutableStateOf<Track?>(null) }
+    var adding by remember { mutableStateOf<TrackMenuRequest?>(null) }
+    var bookmarks by remember { mutableStateOf<BookmarkSource?>(null) }
     var sleepOpen by remember { mutableStateOf(false) }
     var devicesOpen by remember { mutableStateOf(false) }
     var blendOpen by remember { mutableStateOf(false) }
@@ -81,6 +101,10 @@ fun TrackMenuHost(
         object : TrackMenuOpener {
             override fun open(track: Track, remove: (() -> Unit)?) {
                 request = TrackMenuRequest(track, remove)
+            }
+
+            override fun openChecked(track: Track, remove: (() -> Unit)?, valid: () -> Boolean, origin: PlaylistOrigin?) {
+                if (valid()) request = TrackMenuRequest(track, remove, valid = valid, origin = origin)
             }
 
             override fun openPlayer(track: Track) {
@@ -124,7 +148,7 @@ fun TrackMenuHost(
         }
     }
 
-    val anyOpen = request != null || adding != null || sleepOpen || devicesOpen || blendOpen
+    val anyOpen = bookmarks != null || request != null || adding != null || sleepOpen || devicesOpen || blendOpen
     LaunchedEffect(anyOpen) { onOpenChanged(anyOpen) }
     // хост ушёл из композиции с открытым листом — не оставляем корню «открыто»
     DisposableEffect(Unit) { onDispose { onOpenChanged(false) } }
@@ -138,39 +162,91 @@ fun TrackMenuHost(
         // строка «Скачать» живёт состоянием очереди и списком скачанного: прогресс идёт, пока лист открыт
         val states by downloads.states.collectAsState()
         val downloaded by downloads.downloaded.collectAsState()
-        val downloadRow = remember(track, states, downloaded) {
-            DownloadMenuLogic.row(track, downloads.isDownloaded(track.ref), states[track.ref])
+        val state = states[track.ref]
+        var stored by remember(open, downloaded, state) { mutableStateOf<StoredAudio?>(null) }
+        LaunchedEffect(open, downloaded, state) {
+            val row = DownloadMenuLogic.row(track, false, state)
+            if (row != DownloadRow.Download && row !is DownloadRow.Retry) return@LaunchedEffect
+            stored = withContext(Dispatchers.IO) {
+                StoredAudio.status(downloads.localFile(track.ref), { SonarApp.waveCache.localFile(track.ref) }) {
+                    BlendStitchCache(File(context.cacheDir, BlendAnalysisHub.STITCH_DIR)).localFile(track.ref)
+                }
+            }
         }
+        val downloadRow = DownloadMenuLogic.row(track, stored == StoredAudio.Downloaded, state)
         // таймер сна — только у играющего трека и с настройкой `player.sleep_button` (как на iPhone)
         val playing by PlaybackService.state.collectAsState()
+        val tempoActive = playing.fixedTempoTitle != null && (open.fromPlayer || track.ref == playing.current?.ref)
+        val guide = remember(track.ref) {
+            com.folzy.sonar.playback.FixedTempoSelection.of(SonarApp.blend.peek(track.ref), track.ref)
+        }
         val sleepSetting = SleepButtonSetting.rememberIsOn()
         val sleep by SleepStore.state.collectAsState()
         val sleepRow: Boolean? = if (sleepSetting && playing.current?.ref == track.ref) sleep != null else null
         // действия закрывают лист и только потом делают дело: переход или тост поверх открытого листа не нужен
         fun closing(action: () -> Unit): () -> Unit = {
             request = null
-            action()
+            if (open.valid()) action() else say(t("Сессия сменилась — повтори"))
+        }
+        val live = SonarApp.existingRooms
+        val activeRoom = live?.room?.collectAsState()?.value
+        val removed by SonarApp.removedTracks.refs.collectAsState()
+        val roomEdit = live != null && activeRoom != null && RoomCore.canEditQueue(activeRoom, live.me)
+        val roomAction = if (live != null && activeRoom != null && live.usable && !activeRoom.closed &&
+            activeRoom.isMember(live.me) && RoomCore.supportsChoices(activeRoom) && RoomSeedPreview.shareable(track, removed) &&
+            (!roomEdit || activeRoom.queue.size < RoomCore.MAX_QUEUE)) {
+            val session = live.session
+            closing {
+                if (session == live.session && RoomSeedPreview.shareable(track, SonarApp.removedTracks.refs.value)) {
+                    live.queueRowOp(activeRoom, if (roomEdit) RoomOp.QueueAdd(track.ref) else RoomOp.Suggest(track.ref))
+                }
+            }
+        } else null
+        val choices = remember(playing.queueLayoutEpoch, playing.pos, playing.accountGeneration, playing.isRecap, playing.context) {
+            listOf(QueuePlacement.Album, QueuePlacement.Manual).filter { playing.canPlace(it) }
+        }
+        fun planned(place: QueuePlacement): (() -> Unit)? {
+            if (place !in choices || !track.available || SonarApp.blendParty.isActive ||
+                PlaybackService.commands.forwarder?.isActive == true) return null
+            return closing {
+                if (PlaybackService.commands.planInsertion(playing, track, place, open.origin)) say(t("Добавлено в очередь"))
+                else say(t("Не получилось"))
+            }
         }
         TrackSheet(
             track = track,
             liked = track.ref in liked,
             canRemove = open.remove != null,
             download = downloadRow,
+            storageLabel = when (stored) {
+                StoredAudio.Downloaded -> t("Скачано")
+                StoredAudio.Temporary -> t("Временный кэш")
+                StoredAudio.Prepared -> t("Подготовлено для сведения")
+                StoredAudio.Online -> t("Только онлайн")
+                null -> null
+            },
             sleepTimerOn = sleepRow,
             isCurrent = playing.current?.ref == track.ref,
             fromPlayer = open.fromPlayer,
+            audioSignal = playing.audioSignal.takeIf { open.fromPlayer && playing.current?.ref == track.ref },
             audioQuality = playing.audioQuality.takeIf { open.fromPlayer && playing.current?.ref == track.ref },
-            tempoPending = tempoJob != null, tempoActive = playing.fixedTempoTitle != null,
-            tempoBpm = playing.fixedTempoBpm,
+            tempoPending = tempoJob != null && tempoRef == track.ref, tempoActive = tempoActive,
+            tempoBpm = if (tempoActive) playing.fixedTempoBpm else guide?.bpm,
             actions = TrackSheetActions(
-                onToggleLike = { library.toggleLike(track) },
-                onAddToPlaylist = closing { adding = track },
+                roomPlaying = RoomContext.isRoom(playing.context),
+                roomEdit = roomEdit,
+                onRoom = roomAction,
+                onToggleLike = { if (open.valid()) library.toggleLike(track) },
+                onAddToPlaylist = closing { adding = open },
                 onAddToQueue = closing {
-                    onAddToQueue(track)
+                    if (open.origin != null) player.enqueueFromPlaylist(track, false, open.origin) else onAddToQueue(track)
                     say(t("Добавлено в очередь"))
                 },
+                onAfterAlbum = planned(QueuePlacement.Album),
+                onAfterManual = planned(QueuePlacement.Manual),
+                repeatOne = playing.repeat == com.folzy.sonar.playback.RepeatMode.One,
                 onPlayNext = closing {
-                    onPlayNext(track)
+                    if (open.origin != null) player.enqueueFromPlaylist(track, true, open.origin) else onPlayNext(track)
                     say(t("Сыграет следующим"))
                 },
                 onOpenArtist = closing { TrackMenuLogic.artist(track)?.let(onOpenArtist) },
@@ -188,18 +264,22 @@ fun TrackMenuHost(
                 onShare = closing { prepareLink { share(context, track, ::say) } },
                 onCopyLink = closing { prepareLink { say(copyLink(context, track)) } },
                 onSaveCover = closing { saveCover(track.coverUrl) },
+                onBookmarks = if (open.fromPlayer && BookmarkSource.allowed(playing, track.ref)) closing {
+                    bookmarks = BookmarkSource.capture(context.applicationContext as SonarApp, playing)
+                } else null,
                 onSleepTimer = closing { sleepOpen = true },
                 onDevices = closing { devicesOpen = true },
                 onTempo = {
                     when {
-                        playing.fixedTempoTitle != null -> { player.endFixedTempo(); request = null }
-                        tempoJob != null -> { tempoJob?.cancel(); tempoJob = null }
+                        !open.valid() -> request = null
+                        tempoJob != null && tempoRef == track.ref -> { tempoJob?.cancel(); tempoJob = null }
+                        tempoActive -> { tempoJob?.cancel(); player.endFixedTempo(); request = null }
                         else -> {
                             var cancelPreparation: () -> Unit = {}
                             val start = player.fixedTempoSnapshot(track)
                             val ticket = player.beginTempoPreparation { cancelPreparation() }
                             val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
-                                val result = player.prepareFixedTempo(track, ticket, start)
+                                val result = player.prepareFixedTempo(track, ticket, start, open.valid, open.origin)
                                 // итог говорим всегда, даже если меню уже закрыли; молчит только отмена подбора
                                 result.text?.let(::say)
                                 if (result.started && request === open) request = null
@@ -227,12 +307,14 @@ fun TrackMenuHost(
             },
         )
     }
+    bookmarks?.let { TrackBookmarkSheet(it, player) { bookmarks = null } }
     if (sleepOpen) SleepTimerSheet(onDismiss = { sleepOpen = false })
     if (devicesOpen) DevicePickerSheet(onDismiss = { devicesOpen = false })
     if (blendOpen) BlendSheet(player, onDismiss = { blendOpen = false })
-    adding?.let { track ->
+    adding?.let { source ->
         AddToPlaylistSheet(
-            track = track,
+            track = source.track,
+            valid = source.valid,
             store = playlists,
             onDone = { message ->
                 adding = null
@@ -261,9 +343,19 @@ private suspend fun quickLink(context: Context, track: Track): QuickLink? {
 private suspend fun share(context: Context, track: Track, say: (String) -> Unit) {
     val link = quickLink(context, track)
     TrackMenuLogic.shareFailureToast(link?.kind)?.let(say)
-    val text = TrackMenuLogic.shareText(track, link?.url) ?: return
-    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
-    context.startActivity(Intent.createChooser(send, t("Поделиться")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    val send = trackShareIntent(track, link?.url) ?: return say(t("Нет ссылки на трек. Открой меню другой версии."))
+    try {
+        context.startActivity(Intent.createChooser(send, t("Поделиться")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    } catch (_: android.content.ActivityNotFoundException) {
+        say(t("Не удалось открыть меню отправки. Скопируй ссылку."))
+    } catch (_: SecurityException) {
+        say(t("Не удалось открыть меню отправки. Скопируй ссылку."))
+    }
+}
+
+internal fun trackShareIntent(track: Track, link: String?): Intent? {
+    val text = TrackMenuLogic.shareText(track, link) ?: return null
+    return Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
 }
 
 /** «Копировать ссылку»: ссылка Sonar в буфер; текст тоста — по факту (см. [TrackMenuLogic.copyLinkToast]). */

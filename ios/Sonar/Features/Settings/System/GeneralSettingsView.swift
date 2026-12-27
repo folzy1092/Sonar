@@ -21,7 +21,7 @@ struct GeneralSettingsView: View {
 
     private var syncState: SyncCardState {
         SyncCardState.of(signedIn: account.signedIn, syncing: sync.syncing, lastSyncAt: sync.lastSyncAt, lastError: sync.lastError,
-                         pending: sync.pending, target: sync.activeTarget, lastTarget: sync.target, storageBroken: sync.storageDegraded)
+                         pending: sync.pending + (sync.activeTarget == .server ? sync.pendingPlays : 0), target: sync.activeTarget, lastTarget: sync.target, storageBroken: sync.storageDegraded)
     }
 
     /// Синхронизация через сервер Sonar: лайки, плейлисты и настройки едут сами, как только вошёл (обмен раз в пару минут);
@@ -42,8 +42,12 @@ struct GeneralSettingsView: View {
             if state == .signedOut {
                 SystemButtonRow(icon: .user, title: t("Войти или создать аккаунт"), chevron: true) { showSignIn = true }
             } else {
-                SystemButtonRow(icon: .refresh, title: t("Синхронизировать сейчас"), enabled: state.canSyncNow) {
-                    Task { await sync.syncNow() }
+                PendingSyncRows(state: state, date: sync.lastSyncAt, active: sync.activeTarget, previous: sync.target,
+                                library: sync.pending, plays: sync.pendingPlays) { group in
+                    Task {
+                        if let group { await sync.retry(group) }
+                        else { await sync.syncNow() }
+                    }
                 }
                 // целиком — только с сервером: у ПК по Wi‑Fi снимка нет (`SyncTransport.snapshot`)
                 if sync.activeTarget == .server {
@@ -86,7 +90,7 @@ struct GeneralSettingsView: View {
         case .signedOut: t("Лайки, плейлисты и настройки на всех твоих устройствах")
         case .syncing: t("Синхронизирую…")
         case let .failed(message):
-            message == APIError.routeMessage ? t(message) + " " + t("Проверить подключение: раздел «Сеть» выше.") : t(message)
+            message == APIError.routeMessage ? t(message) + " " + t("Проверить подключение: раздел «Сеть» выше.") : t("Не удалось синхронизировать. Попробуй ещё раз.")
         case .storageBroken: t("Лайки или плейлисты не синхронизируются: файл повреждён")
         case .noTarget: t("Не с кем синхронизировать")
         case let .pending(count): t("Не отправлено: {count}", ["count": String(count)])
@@ -288,5 +292,44 @@ private struct NetworkSection: View {
         let count = offline.availableTracks.count
         return "\(t("Доступно офлайн")): \(count) \(tn(count, "трек", "трека", "треков")) · "
             + t("Запросов заблокировано с включения: {n}", ["n": "\(OfflineFlag.blocked)"])
+    }
+}
+
+/// Дата и очереди относятся только к последнему получателю. Повтор не меняет цель обмена.
+struct PendingSyncRows: View {
+    let state: SyncCardState
+    let date: Date?
+    let active: SyncTarget
+    let previous: SyncTarget
+    let library: Int
+    let plays: Int
+    let send: @MainActor (SyncEngine.PendingGroup?) -> Void
+
+    var body: some View {
+        let ready = active != .none && state.canSyncNow
+        if active == previous, active != .none {
+            if !state.isDone, let date {
+                SystemRow(icon: .clock, title: t("Последний обмен: {time}",
+                          ["time": date.formatted(date: .abbreviated, time: .shortened)]))
+                RowDivider()
+            }
+            if library > 0 {
+                SystemButtonRow(icon: .refresh, title: t("Повторить синхронизацию медиатеки"),
+                                value: String(library), enabled: ready) { send(.library) }
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                RowDivider()
+            }
+            if active == .server, plays > 0 {
+                SystemButtonRow(icon: .history, title: t("Повторить синхронизацию прослушиваний"),
+                                value: String(plays), enabled: ready) { send(.plays) }
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                RowDivider()
+            }
+        }
+        SystemButtonRow(icon: .refresh, title: t("Синхронизировать сейчас"), enabled: ready) {
+            send(nil)
+        }
     }
 }

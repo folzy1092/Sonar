@@ -32,7 +32,11 @@ def site(tmp_path):
     root = tmp_path / "site"
     for d in ("p", "en/p", "t", "en/t"):
         (root / d).mkdir(parents=True)
-        (root / d / "index.html").write_text(HEAD, encoding="utf-8")
+        section = d.split("/")[-1]
+        switch = (f'<a href="/{section}" data-lang-link="ru">RU</a>'
+                  f'<a href="/en/{section}" hreflang="en" data-lang-link="en">EN</a>'
+                  f'<a href="/{section}">Home</a>')
+        (root / d / "index.html").write_text(HEAD.replace("</body>", switch + "</body>"), encoding="utf-8")
     (root / "index.html").write_text("<h1>главная</h1>", encoding="utf-8")
     (root / "404.html").write_text("<h1>нет такой</h1>", encoding="utf-8")
     return root
@@ -46,6 +50,18 @@ def api(con, tmp_path, site, monkeypatch):
     c = TestClient(create_app(con, Settings(data_dir=data), site=site), base_url="http://testserver")
     token = c.post("/api/auth/register", json={"login": "mira", "password": "secret-pass", "device": PC}).json()["session"]
     return c, {"Authorization": f"Bearer {token}"}
+
+
+def test_switch_language_keeps_the_snapshot_not_the_query(api):
+    c, h = api
+    code = c.post("/api/share", headers=h, json=snap()).json()["code"]
+    for path in (f"/p/{code}", f"/t/{code}/ym:123"):
+        for base in ("", "/en"):
+            page = c.get(base + path + "?private=discard")
+            assert page.status_code == 200
+            assert f'href="{path}" data-lang-link="ru"' in page.text
+            assert f'href="/en{path}" hreflang="en"' in page.text
+            assert "discard" not in page.text and f'<a href="{path[:2]}">Home</a>' in page.text
 
 
 def test_public_snapshot_track_is_compact_stable_and_scoped(api, con):
@@ -229,3 +245,48 @@ def test_normalize_matches_clients_snapshot(case):
 @pytest.mark.parametrize("case", FIXTURE["urls"], ids=lambda c: c["lang"])
 def test_url_matches_clients(case):
     assert list_shares.url(case["code"], case["lang"]) == case["url"]
+
+
+@pytest.mark.parametrize("reason,status", [("closed", 403), ("deleted", 404), ("expired", 410)])
+def test_retired_snapshot_and_republish(api, con, reason, status):
+    from sonar import community
+    c, h = api
+    raw = snap(source="pl:evening")
+    assert c.post("/api/share", headers=h, json={**raw, "update": True}).status_code == 400
+    if reason == "expired":
+        raw["lifetime_ms"] = 60_000
+    code = c.post("/api/share", headers=h, json=raw).json()["code"]
+    url = f"/api/share/p/{code}"
+    assert c.post("/api/share", headers=h, json={**raw, "update": True}).json()["code"] == code
+    lookup = "/api/share/p/lookup"
+    payload = {"source": raw["source"]}
+    assert c.post(lookup, json=payload).status_code == 401
+    assert c.post(lookup, json=payload, headers=h).json() == {"code": code}
+    assert c.post(lookup, json={"source": "pl:another"}, headers=h).json() == {"code": None}
+    assert c.head(url).status_code == 200
+    assert con.execute("SELECT opens FROM list_shares WHERE code=?", (code,)).fetchone()[0] == 0
+    assert c.get(url).headers["cache-control"] == "private, no-store"
+    assert "Star Shopping" in c.get(f"/t/{code}/ym:123").text
+    assert not list_shares.retire(con, "another", code, "closed")
+    assert c.delete(url).status_code == 401
+    if reason == "expired":
+        con.execute("UPDATE list_shares SET expires_at = 1 WHERE code=?", (code,))
+    else:
+        assert c.delete(url, headers=h, params={"reason": reason}).status_code == 200
+    assert c.post(lookup, json=payload, headers=h).json() == {"code": None}
+    assert c.head(url).status_code == status
+    denied = c.get(url)
+    assert denied.status_code == status and denied.json()["error"]["code"] == "share_" + reason
+    assert c.get(url + "/track/ym:123").status_code == 404
+    assert c.get(f"/t/{code}/ym:123").status_code == 404
+    assert c.post(url + "/saved", headers=h).status_code == 404
+    assert "Вечер" not in str(community.playlists(con, period="all"))
+    for prefix in ["", "/en"]:
+        page = c.get(f"{prefix}/p/{code}")
+        assert page.status_code == status and "страница плейлиста" in page.text
+        for value in ("Вечер", "Star Shopping", COVER, "mira"):
+            assert value not in denied.text + page.text
+    assert c.post("/api/share", headers=h, json=raw).status_code == 400
+    second = c.post("/api/share", headers=h, json={**raw, "publish": True}).json()["code"]
+    assert second != code and c.get(url).status_code == status
+    assert c.get(f"/api/share/p/{second}").json()["name"] == "Вечер"

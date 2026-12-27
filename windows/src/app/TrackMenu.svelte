@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { focusLayer, ownsLayer } from '../lib/focus-layer'
+  import { playlistRow } from '../player/playlist-queue'
   // Меню трека по pc/Screenshot_29. Открывается и закрывается только кликом (правило владельца):
   // клик мимо, Esc или выбор пункта. «Добавить в плейлист ›» — тоже по клику, список внутри меню.
   import Cover from '../components/Cover.svelte'
@@ -103,6 +105,21 @@
   const canPickSource = $derived(!!target && !isLocalRef(target.track.ref) && !offline.on)
   const choices = $derived(target && sourcesFor === target.track.ref ? sourceChoices(target.track.ref, sources) : [])
   /** Скачивание (`docs/OFFLINE.md` §8): файлу с компьютера не нужно — он и так на диске. */
+  let storage = $state<Awaited<ReturnType<typeof api.trackAudioStorage>>>()
+  $effect(() => {
+    storage = undefined
+    const opened = target
+    const state = dl
+    if (!opened || state === undefined || state === 'active' || state === 'queued') return
+    const ref = opened.track.ref
+    let alive = true
+    void api.trackAudioStorage(ref).then(kind => {
+      if (!alive || target !== opened || dl !== state || !kind) return
+      storage = kind
+      downloads.reconcileFile(ref, kind === 'downloaded')
+    }).catch(() => { /* При ошибке IPC статус неизвестен. */ })
+    return () => { alive = false }
+  })
   const dl = $derived(target && !isLocalRef(target.track.ref) ? downloads.stateOf(target.track.ref) : undefined)
 
   const canTrackFile = $derived(dl === 'done' || dl === 'active' || dl === 'queued' || (dl !== undefined && dl !== 'unsupported' && !offline.on))
@@ -111,6 +128,7 @@
   const canDownload = $derived(canTrackFile || canCover || artists.length > 0)
 
   function focusFirst() {
+    if (!el || !ownsLayer(el)) return
     el?.querySelector<HTMLElement>('.back, .scroll button:not(:disabled), .scroll input:not([hidden])')?.focus({ preventScroll: true })
   }
 
@@ -186,6 +204,7 @@
   }
 
   function onPointerDown(e: PointerEvent) {
+    if (e.button > 2 || !el || !ownsLayer(el)) return
     // нажатие по той же ⋮ не закрываем здесь — её клик сам закроет меню (иначе оно закрылось бы и открылось снова)
     if (trackMenu.useAnchorRect && trackMenu.anchor?.contains(e.target as Node)) return
     if (target && el && !el.contains(e.target as Node)) trackMenu.close()
@@ -193,26 +212,24 @@
 
   function onKey(e: KeyboardEvent) {
     if (!target || !el) return
-    if (e.key === 'Escape' || (e.key === 'ArrowLeft' && view !== 'main' && !(e.target instanceof HTMLInputElement))) {
+    if (e.key === 'ArrowLeft' && view !== 'main' && !(e.target instanceof HTMLInputElement)) {
       e.preventDefault(); e.stopImmediatePropagation()
-      if (view !== 'main') back(); else closeToOpener()
+      back()
       return
     }
     if (!el.contains(document.activeElement)) return
     if (e.key === 'ArrowRight' && document.activeElement instanceof HTMLElement && document.activeElement.dataset.open) {
       e.preventDefault(); e.stopImmediatePropagation(); document.activeElement.click(); return
     }
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'Tab'].includes(e.key) || (e.target instanceof HTMLInputElement && e.key !== 'Tab')) return
-    const rows = [...el.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled):not([hidden])')]
-    if (!rows.length) return
-    const index = rows.indexOf(document.activeElement as HTMLElement)
-    const n = e.key === 'Home' ? 0 : e.key === 'End' ? rows.length - 1 :
-      (index + (e.key === 'ArrowUp' || (e.key === 'Tab' && e.shiftKey) ? -1 : 1) + rows.length) % rows.length
-    e.preventDefault(); e.stopImmediatePropagation(); rows[n].focus()
   }
+
+  $effect(() => {
+    if (target?.canAct && !target.canAct()) untrack(closeToOpener)
+  })
 
   function run(fn: () => unknown) {
     if (acted || !target) return
+    if (target.canAct && !target.canAct()) return closeToOpener()
     acted = true
     // Restore before the action: a confirmation dialog or route may take focus itself.
     if (opener?.isConnected) opener.focus({preventScroll:true})
@@ -233,6 +250,7 @@
     else if (status === 'no-matches') toast.show(t('Нет треков, которые подходят по темпу'))
     else if (status === 'unsafe') toast.show(t('Сейчас режим не включился. Попробуй ещё раз.'))
     else if (status === 'changed') toast.show(t('Подбор по темпу отменён: сменился трек'))
+    else if (status === 'network') toast.show(t('Не удалось загрузить подборку. Проверь подключение к сети'))
     else if (status === 'failed') toast.show(t('Не удалось запустить подбор по темпу'))
     else if (status === 'active') toast.show(fixedTempoWave.bpm == null ? t('Подбор по звучанию') :
       t('От {bpm} BPM', {bpm: Math.round(fixedTempoWave.bpm)}))
@@ -348,13 +366,26 @@
 
   async function createWithTrack() {
     if (!target || !newName.trim()) return
+    if (target.canAct && !target.canAct()) return closeToOpener()
     const tracks = [target.track]
     trackMenu.close()
     await library.createPlaylist(newName.trim(), tracks)
   }
+  import TrackBookmarks from '../player/TrackBookmarks.svelte'
+  let bookmarks = $state(false)
+  $effect(() => { if (bookmarks && !player.bookmarkSource) bookmarks = false })
+  import SignalDetails from '../player/SignalDetails.svelte'
+  let audioDetails = $state(false)
 </script>
 
-<svelte:window onpointerdown={onPointerDown} onkeydowncapture={onKey} onblur={() => { if (view !== 'localVideo') trackMenu.close() }} />
+{#if bookmarks && player.bookmarkSource}
+  <TrackBookmarks onclose={() => bookmarks = false} />
+{/if}
+{#if audioDetails}
+  <SignalDetails onclose={() => audioDetails = false} />
+{/if}
+
+<svelte:window onpointerdown={onPointerDown} onblur={() => { if (view !== 'localVideo') trackMenu.close() }} />
 
 {#snippet item(icon: IconName, label: string, fn: () => unknown, filled = false)}
   <button class="item" class:selected={filled} role="menuitem" title={label} onclick={() => run(fn)}>
@@ -373,6 +404,7 @@
   <div
     class="menu"
     role="menu"
+    use:focusLayer={{kind:'menu', back:() => view !== 'main' ? back() : closeToOpener(), keys:onKey}}
     tabindex="-1"
     bind:this={el}
     aria-label={t('Меню трека')}
@@ -383,6 +415,10 @@
       <div class="meta">
         <b title={opened.track.title}>{opened.track.title}</b>
         <span title={opened.track.artist}>{opened.track.artist}</span>
+        {#if storage}
+          <small>{storage === 'downloaded' ? t('Скачано') : storage === 'temporary' ? t('Временный кэш')
+            : storage === 'prepared' ? t('Подготовлено для сведения') : t('Только онлайн')}</small>
+        {/if}
         {#if added}<small>{t('Добавлен')} <b>{added}</b></small>{/if}
       </div>
       {#if svc && ICONS[svc]}<span class="svc"><SourceIcon service={svc} size={20} plain /></span>{/if}
@@ -412,13 +448,19 @@
           <span>{t('Трек уже участвует в переходе.')}</span>
         </div>
       {:else}
-        {@render item('playNext', t('Следующим'), () => player.playNextFromMenu(opened.track, opened.queueAt === undefined ? undefined : opened.queueId))}
+        {@render item('playNext', t('Следующим'), () => player.playNextFromMenu(playlistRow(opened.track, opened.playlistId), opened.queueAt === undefined ? undefined : opened.queueId))}
+        {#if player.canPlan('album', opened.queueAt === undefined ? undefined : opened.queueId)}
+          {@render item('playNext', t('После этого альбома'), () => player.playNextFromMenu(playlistRow(opened.track, opened.playlistId), opened.queueAt === undefined ? undefined : opened.queueId, 'album'))}
+        {/if}
+        {#if player.canPlan('manual', opened.queueAt === undefined ? undefined : opened.queueId)}
+          {@render item('queue', t('После ручных'), () => player.playNextFromMenu(playlistRow(opened.track, opened.playlistId), opened.queueAt === undefined ? undefined : opened.queueId, 'manual'))}
+        {/if}
         {#if opened.queueAt !== undefined}
           {@const at = opened.queueAt}
           {@const id = opened.queueId}
           {@render item('trash', t('Убрать из очереди'), () => player.removeUpcoming(at, id))}
         {:else}
-          {@render item('queue', t('В очередь'), () => player.addToQueue([opened.track], false))}
+          {@render item('queue', t('В очередь'), () => player.addToQueue([playlistRow(opened.track, opened.playlistId)], false))}
         {/if}
       {/if}
       {#if activeRoom && shareableTrack(opened.track)}
@@ -443,6 +485,9 @@
       {/if}
       <hr />
       {@render item('heart', liked ? t('Удалить из Любимых') : t('В Любимые'), () => library.toggleLike(opened.track), liked)}
+      {#if wave.canReduce(opened.track)}
+        {@render item('minus', t('Меньше такого'), () => wave.lessLike(opened.track))}
+      {/if}
       {@render item('dislike', wave.isDisliked(opened.track.ref) ? t('Убрать из «Не нравится»') : t('Не нравится'), () => wave.dislike(opened.track), wave.isDisliked(opened.track.ref))}
       {#if main.key}
         <!-- вкус по артисту (у совместного трека — по главному): Чаще · Реже · Никогда -->
@@ -452,12 +497,16 @@
         </div>
       {/if}
       {@render sub('playlists', 'playlistAdd', t('Добавить в плейлист'), () => enter('playlists'))}
-      {#if opened.playlistId && opened.itemId}
-        {@const pid = opened.playlistId}
-        {@const iid = opened.itemId}
-        {@render item('trash', t('Убрать из плейлиста'), () => library.removeFromPlaylist(pid, [iid]))}
+      {#if opened.remove}
+        {@render item('trash', t('Убрать из плейлиста'), opened.remove)}
       {/if}
       {@render sub('mood', 'hash', t('Настроение трека'), () => opened && openMoods(opened.track))}
+      {#if opened.track.ref === player.current?.ref && player.bookmarkSource}
+        {@render item('bookmark', t('Закладки трека'), () => { bookmarks = true })}
+      {/if}
+      {#if opened.track.ref === player.current?.ref && player.quality}
+        {@render item('equalizer', t('Что реально играет'), () => { audioDetails = true })}
+      {/if}
       {#if showVideo}
         {#if !remoteFlags.off('clips')}
           {@render sub('localVideo', 'video', t('Локальный видеофон'), () => enter('localVideo'))}
@@ -604,7 +653,14 @@
       </form>
       <div class="lists">
         {#each playlists as p (p.id)}
-          {@render item('music', p.name, () => library.addToPlaylist(p, [opened.track]))}
+          {@const reason = library.additionIssue(p, 1)}
+          {#if reason}
+            <button class="item unavailable" role="menuitem" disabled title={p.name}>
+              <Icon name="lock" size={17} /><span>{p.name}<small>{reason}</small></span>
+            </button>
+          {:else}
+            {@render item('music', p.name, () => library.addToPlaylist(p, [opened.track], opened.canAct))}
+          {/if}
         {:else}
           <p class="none">{t('Своих плейлистов пока нет')}</p>
         {/each}
@@ -743,6 +799,17 @@
   .item:disabled {
     opacity: 0.45;
     cursor: default;
+  }
+  .item.unavailable {
+    opacity: 1;
+    height: auto;
+    padding-block: var(--sp-2);
+  }
+  .item.unavailable small {
+    display: block;
+    color: var(--text-2);
+    white-space: normal;
+    font-size: var(--fs-meta);
   }
   .item span.src {
     flex: none;

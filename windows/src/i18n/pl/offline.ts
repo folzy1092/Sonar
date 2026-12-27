@@ -1,5 +1,7 @@
 // Польский словарь (офлайн-режим, docs/OFFLINE.md): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Из кэша сведения удалятся только неиспользуемые файлы. Скачанные треки останутся.': 'Usuniemy tylko nieużywane pliki z pamięci podręcznej miksowania. Pobrane utwory pozostaną.',
+  'Состав кэша изменился. Проверь новый расчёт.': 'Zawartość pamięci podręcznej się zmieniła. Sprawdź nowe wyliczenie.',
   'Сеть': 'Sieć',
   'Офлайн-режим': 'Tryb offline',
   'Sonar не выходит в интернет и показывает только скачанные и локальные треки. Для роуминга и слабой сети': 'Sonar nie łączy się z internetem i pokazuje tylko pobrane i lokalne utwory. Na roaming i słabą sieć',

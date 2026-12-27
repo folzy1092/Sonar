@@ -27,6 +27,7 @@ final class Item {
  func currentTime()->(seconds:Double,valid:Bool){(t,true)}
 }
 final class Player {
+ var isMuted=false
  var currentItem:Item?; var volume:Float=1 {didSet {writes+=1}}
  var defaultRate:Float=1,writes=0
  func items()->[Item] {currentItem.map{[$0]} ?? []}
@@ -36,9 +37,11 @@ protocol BlendDeckControl: AnyObject {}
  let item=Item(),player:Player,dsp=1;var hls=false,baseGain=1.0,hlsGain=1.0,rate=1.0
  init(_ p:Player){player=p;p.currentItem=item}
 }
-struct Track {let ref:String;var durationMs=101000}
+struct Track {let ref:String;var durationMs=101000;var loudness:Double?=nil}
+enum Loudness {static func gain(lufs:Double?,enabled:Bool)->Double{enabled ? 0.8 : 1}}
+struct Frame {let aGain:Double;let bGain:Double}
 struct Via {enum Service:String {case other};var service:Service}
-struct Preloaded {var pos=1, ref="B";let item:Item;var onStandby=true,hls=false,forBlend=true,quality="",via:Via?;var blendOwner:Int?=1}
+struct Preloaded {var pos=1, ref="B",preview=false;let item:Item;var onStandby=true,hls=false,forBlend=true,quality="",via:Via?;var blendOwner:Int?=1}
 enum Lane {case promoted};struct Trace {let id=2}
 struct Intent {var autoplay=true;static let play=Intent()}
 struct Blend {var traceId="t";var done:Int?}
@@ -63,6 +66,8 @@ enum AudioTap {struct Params{func updateEffects(pitchRatio:Double,reverb:Double,
 struct Sleep {func factor(now:Date,position:Double,duration:Double)->Double{0.25};var isEndOfTrack=false}
 struct Fades {static func crossOut(_ v:Double)->Double{1-v}}
 @MainActor final class Engine {
+ var roomDeck:(output:Player,frame:Frame?,track:Track)?
+ var normalize=true
  func promoteRender(_ d:any BlendDeckControl,listened:Double,accepted:()->Void)->Bool{false}
  func settleRender()->Bool{false}
  final class Gain {func store(_ v:Float,ordering:Order){};enum Order{case releasing}}
@@ -75,7 +80,7 @@ struct Fades {static func crossOut(_ v:Double)->Double{1-v}}
  init(_ oldSlot:Int=0){active=oldSlot;a=BlendPlayerDeck(decks[oldSlot]);b=BlendPlayerDeck(decks[1-oldSlot])
  currentItem=a.item;preloaded=Preloaded(item:b.item);blendDecks[ObjectIdentifier(b.item)]=b}
  var currentTrace:Trace?;var flightOldItem:Item?,flightNextItem:Item?,flightOldOp=0,flightOldHLS=false,isHLS=false
- var loadIntent=Intent.play,blend=Blend(),rateReturn=BlendRateReturn(),nowPlaying=NowPlaying()
+ var playingPreview=false,loadIntent=Intent.play,blend=Blend(),rateReturn=BlendRateReturn(),nowPlaying=NowPlaying()
  var blendHold=true,userRateInHold=false,blendPromoted=false,isPlaying=true, listenedMs=0.0
  var sessionActivation=(interrupted:false,id:1),holdsOfflineStop=false
  func blendOwner(at target:Int)->Int?{1}
@@ -84,15 +89,17 @@ struct Fades {static func crossOut(_ v:Double)->Double{1-v}}
  var endCap:Double?,endCapHit=false,duration=10.0,flightStarted:(Int,Double,Int)?
  var rate:Float=1,effectiveRate:Float=1,space=0,spaceLast=0,currentTempoRate:Double?,pitchLinked=false,pitch=0.0,reverb=0.0,inRoom=false
  var pitchAlgorithm:Pitch {pitchLinked ? .varispeed : .timeDomain}
- var snapshots=[Double](),handed=0
+ var snapshots=[Double](),handed=0,visiblePlayback=true
+ // LISTENING_INTERVALS
  var current:Track? {Track(ref:pos==0 ? "A":"B")}
  var sleep:Sleep?,recapGain=1.0,gain=1.0,blendDecks:[ObjectIdentifier:BlendPlayerDeck]=[:]
  var outgoing:(deck:Player,start:Date,span:Double,gain:Double)?,fadeIn:Int?,rampStart:Date?
  var fadeTask:Task<Void,Never>?,fadeBusy=false
+ var fadeDelay:TimeInterval?{sleep == nil ? nil : 0.05}
  func checkSleep(){};func stopOutgoing(){outgoing=nil};func fadeFactor(now:Date)->Double{gain}
  func currentSeconds()->Double{player.currentItem?.t ?? 0}
  func preloadTargetMatches(_ p:Int,ref:String)->Bool {p==1 && ref=="B"}
- func finishPlay(skipped:Bool){};func resetListening(){};func refreshHeldDeckRate(){};func applyRate(_ r:Float){}
+ func finishPlay(skipped:Bool){};func resetListening(){};func advancePrivacy(){};func refreshHeldDeckRate(){};func applyRate(_ r:Float){}
  func traceAttempt(_ l:Lane,ref:String)->Trace{Trace()};func beginClockTrace(_ t:Trace){};func expectClock(_ t:Trace){}
  static func traceItem(_ i:Item)->[PlaybackTrace.Field]{[]};func announce(_ v:Via?,ref:String){}
  func applyTrackSound(for ref:String){applyTempo()};func attach(_ item:Item){currentItem=item}
@@ -114,6 +121,7 @@ var failures=0,total=0
 for slot in 0...1 {
  let e=Engine(slot);e.a.item.audioTimePitchAlgorithm = .varispeed;e.a.item.writes=0
  e.handoff()
+ // CHECK_INTERVALS
  check("committed from slot \(slot)",e.handed==1 && e.currentItem === e.b.item && e.active==1-slot)
  check("retiring A receives no new pitch / slot \(slot)",e.a.item.writes==0 && e.a.item.audioTimePitchAlgorithm == .varispeed)
  check("playing B receives no equivalent volume or pitch / slot \(slot)",e.b.player.writes==0 && e.b.item.writes==0)
@@ -121,6 +129,14 @@ for slot in 0...1 {
  check("later preference callback still cannot reconfigure A / slot \(slot)", e.a.item.writes==0)
  check("snapshot has actual position / slot \(slot)",e.snapshots==[21.03] && e.position==21.03)
 }
+let room=Engine()
+room.roomDeck=(room.standby,Frame(aGain:0.6,bGain:0.8),Track(ref:"B"))
+room.player.isMuted=true
+room.applyVolumes()
+check("room gains use their own output and preserve mute",room.player.volume==Float(0.6) && room.standby.volume==Float(0.64) && room.standby.isMuted)
+room.sleep=Sleep()
+room.applyVolumes()
+check("room sleep fade scales both decks",room.player.volume==Float(0.15) && room.standby.volume==Float(0.16))
 let volume=Engine();volume.gain=0.62;volume.handoff()
 check("different normalization writes once",volume.b.player.writes==1 && volume.b.player.volume==Float(0.62))
 volume.updateFades();check("identical recomputation adds no writes",volume.b.player.writes==1)
@@ -139,6 +155,12 @@ check("negative native position not persisted",negative.snapshots==[0])
 print("\(total-failures)/\(total) checks; \(failures) failures")
 exit(failures == 0 ? 0 : 1)
 """
+# Старые версии для сравнения ещё не сохраняли интервалы второй деки.
+intervals = root / "ios/Sonar/Core/Stats/ListeningIntervals.swift"
+if intervals.exists():
+    swift = intervals.read_text() + "\n" + swift.replace("// LISTENING_INTERVALS", "var intervals = ListeningIntervals()")
+    swift = swift.replace("// CHECK_INTERVALS", ' check("heard part of B", e.intervals.spans.count == 1 && abs(e.intervals.spans[0].end.timeIntervalSince(e.intervals.spans[0].start) - 10) < 0.001)')
+
 with tempfile.TemporaryDirectory(prefix="sonar-dj-handoff-") as directory:
     d = Path(directory)
     source = d / "main.swift"

@@ -58,7 +58,7 @@ object RoomRest {
         val block = config["room_limit"] as? JsonObject ?: return null
         val free = number(block["free"]) ?: return null
         val deep = number(block["deep"]) ?: return null
-        return RoomLimit(free, deep)
+        return RoomLimit(free, deep, number(config["room_blend_version"]) == 1)
     }
 
     /** Целое число из JSON; строка «4» — не число (как `Int?` в Swift). */
@@ -71,6 +71,9 @@ object RoomRest {
     fun invitePath(room: String): String = "rooms/${SocialErrors.pathId(room)}/invite"
 
     fun inviteBody(username: String): JsonObject = ApiClient.obj("username" to JsonPrimitive(username))
+
+    fun removeBody(username: String, rev: Int): JsonObject =
+        ApiClient.obj("username" to JsonPrimitive(username), "rev" to JsonPrimitive(rev))
 
     fun createBody(invite: List<String>): JsonObject = ApiClient.obj("invite" to JsonArray(invite.map(::JsonPrimitive)))
 }
@@ -187,10 +190,16 @@ class RoomLiveDepsLive(
             RoomAccess.serializer(), session, body = body)
     }
 
-    override suspend fun enter(id: String, password: String): Room {
+    override suspend fun removeMember(id: String, username: String, rev: Int): Room {
+        val session = sessionToken() ?: throw SocialErrors.signedOut()
+        return client().sendForSession("POST", "rooms/${SocialErrors.pathId(id)}/remove",
+            Room.serializer(), session, body = RoomRest.removeBody(username, rev))
+    }
+
+    override suspend fun enter(id: String, password: String, blend: Boolean): Room {
         val session = sessionToken() ?: throw SocialErrors.signedOut()
         return client().sendForSession("POST", "rooms/${SocialErrors.pathId(id)}/enter",
-            Room.serializer(), session, body = entryBody(password))
+            Room.serializer(), session, body = entryBody(password, blend))
     }
 
     override suspend fun invite(room: String, username: String): Boolean {

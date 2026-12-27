@@ -14,6 +14,60 @@ import kotlin.test.assertTrue
 import org.junit.Test
 
 class SocialLogicTest {
+    @Test
+    fun retypedEqualTextSurvivesLateAnswer() {
+        for (next in listOf("Привет", "Привет ")) {
+            val draft = MessageDraft()
+            draft.text = "Привет"
+            val request = checkNotNull(draft.begin())
+            draft.text = ""
+            draft.text = next
+            draft.finish(request, true)
+            assertEquals(next, draft.text)
+            check(checkNotNull(draft.begin()).id != request.id)
+        }
+    }
+
+    @Test
+    fun draftLivesAcrossThreadNavigationButNotAfterOwnerChange() {
+        val drafts = ConversationDrafts()
+        val first = drafts.open("a", 1, "dm:1")
+        first.text = "один"
+        val pending = checkNotNull(first.begin())
+        assertEquals("", drafts.open("a", 1, "group:1").text)
+        assertEquals("", drafts.open("a", 1, "dm:2").text)
+        val back = drafts.open("a", 1, "dm:1", MessageDraft().apply { text = "старое" })
+        assertTrue(back === first)
+        assertNull(back.begin())
+        first.finish(pending, false)
+        val retry = checkNotNull(back.begin())
+        assertEquals(pending.id, retry.id)
+        back.text = "два"
+        first.finish(retry, true)
+        assertEquals("два", back.text)
+        assertEquals("", drafts.open("b", 2, "dm:1").text)
+        assertEquals("", drafts.open("a", 3, "dm:1").text)
+    }
+
+    @Test
+    fun editingWhileSendingKeepsNewTextAndDoesNotReuseTheOldId() {
+        val draft = MessageDraft()
+        draft.text = "раз"
+        val first = checkNotNull(draft.begin())
+        draft.text = "два"
+        draft.finish(first, false)
+        assertEquals("два", draft.text)
+        val second = checkNotNull(draft.begin())
+        assertTrue(first.id != second.id)
+        draft.text = "три"
+        draft.finish(second, true)
+        assertEquals("три", draft.text)
+        val third = checkNotNull(draft.begin())
+        draft.finish(third, false)
+        draft.track = Track(ref = "sc:1", title = "T", artist = "A")
+        assertTrue(draft.begin()?.id != third.id)
+    }
+
     private val track = Track(ref = "sc:1", title = "Песня", artist = "Артист", coverUrl = "http://c/1.jpg")
 
     private fun msg(id: String, from: String = "ann", text: String = "привет", at: Long = 1_000, replyTo: String? = null, deleted: Boolean = false) =

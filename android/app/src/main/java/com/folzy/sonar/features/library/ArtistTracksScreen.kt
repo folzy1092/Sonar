@@ -28,6 +28,7 @@ import com.folzy.sonar.core.providers.ArtistTrack
 import com.folzy.sonar.ui.components.ChipPill
 import com.folzy.sonar.ui.components.SkeletonHost
 import com.folzy.sonar.ui.components.TrackRow
+import com.folzy.sonar.ui.theme.LocalLibraryDensity
 import com.folzy.sonar.ui.components.TrackRowsSkeleton
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
@@ -80,6 +81,7 @@ fun ArtistTracksScreen(
                         list[index],
                         onClick = { onPlay(list, index) },
                         playing = list[index].ref == playing,
+                        libraryDensity = LocalLibraryDensity.current.choice,
                         modifier = Modifier.padding(horizontal = PageGutter),
                     )
                 }

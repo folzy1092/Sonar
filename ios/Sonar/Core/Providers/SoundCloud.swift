@@ -375,7 +375,8 @@ struct SoundCloud: Sendable {
             explicit: json["publisher_metadata"]["explicit"].bool ?? false,
             available: json["policy"].string != "BLOCK",
             plays: json["playback_count"].int,
-            tags: tags(json)
+            tags: tags(json),
+            releaseYear: json["release_year"].int ?? json["release_date"].string.flatMap { Int($0.prefix(4)) }
         )
     }
 

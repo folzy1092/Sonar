@@ -8,6 +8,24 @@ final class PlaylistStoreTests: XCTestCase {
         PlaylistStore(file: dir.appendingPathComponent("collections.json"))
     }
 
+    func testPrivatePlaylistIsHiddenBeforeObserversSeeIt() throws {
+        let dir = tempDirectory()
+        let store = store(dir)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "private-playlist-" + UUID().uuidString))
+        let settings = SettingsStore(storage: defaults)
+        var observed = false
+        store.onChange = { [weak store] in
+            if let id = store?.playlists.first?.id { observed = HiddenPlaylists.isHidden(id, in: settings) }
+        }
+        let tracks = [makeTrack("sc:1", "A")]
+        XCTAssertNil(store.createPrivate(name: "Local", tracks: tracks, settings: settings, canCommit: { false }))
+        XCTAssertTrue(store.playlists.isEmpty)
+        let id = try XCTUnwrap(store.createPrivate(name: "Local", tracks: tracks, settings: settings, canCommit: { true }))
+        XCTAssertTrue(observed)
+        XCTAssertTrue(HiddenPlaylists.isHidden(id, in: settings))
+        XCTAssertEqual(self.store(dir).playlist(id)?.tracks, tracks)
+    }
+
     func testCreateAddRemoveAndPersist() {
         let dir = tempDirectory()
         let s = store(dir)

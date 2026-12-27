@@ -1,0 +1,15 @@
+export default {
+  "Изменить выбранные треки": "Editar las pistas seleccionadas",
+  "Добавить тег": "Añadir etiqueta",
+  "Снять тег": "Quitar etiqueta",
+  "Повторы одной записи изменятся вместе.": "Todas las copias de una grabación cambiarán a la vez.",
+  "К изменению: {n}": "Por cambiar: {n}",
+  "Готово: {done} · Ошибок: {failed}": "Listas: {done} · Errores: {failed}",
+  "Повторить ошибки": "Reintentar fallidas",
+  "Данные изменились. Проверь список ещё раз.": "Los datos han cambiado. Revisa la lista de nuevo.",
+  "Без сети эти треки могут стать недоступны.": "Estas pistas podrían dejar de estar disponibles sin conexión.",
+  "Нет подходящей записи": "No hay una grabación coincidente",
+  "Недоступные ссылки: {n}": "Enlaces no disponibles: {n}",
+  "Подобрать другой источник": "Buscar otra fuente",
+  "Ссылка останется прежней. Проверим новый источник при воспроизведении.": "El enlace no cambia. La nueva fuente se comprobará al reproducir.",
+}

@@ -1,5 +1,7 @@
 package com.folzy.sonar.features.player
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,6 +16,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.draw.rotate
+import com.folzy.sonar.core.lyrics.LyricMark
+import com.folzy.sonar.core.lyrics.LyricsDrift
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -45,7 +54,7 @@ private val TextButtonHeight = 44.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun LyricsMenuSheet(track: Track, store: LyricsStore, onReload: () -> Unit, onDismiss: () -> Unit) {
+fun LyricsMenuSheet(track: Track, store: LyricsStore, position: () -> Double, onReload: () -> Unit, onDismiss: () -> Unit) {
     val offsets by store.offsets.collectAsState()
     val state by store.state.collectAsState()
     val trackRef by store.trackRef.collectAsState()
@@ -56,7 +65,7 @@ fun LyricsMenuSheet(track: Track, store: LyricsStore, onReload: () -> Unit, onDi
 
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = Theme.background) {
         Column(
-            Modifier.navigationBarsPadding().padding(start = Sp.gutter, end = Sp.gutter, bottom = Sp.s5),
+            Modifier.navigationBarsPadding().verticalScroll(rememberScrollState()).padding(start = Sp.gutter, end = Sp.gutter, bottom = Sp.s5),
             verticalArrangement = Arrangement.spacedBy(Sp.s3),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -96,6 +105,11 @@ fun LyricsMenuSheet(track: Track, store: LyricsStore, onReload: () -> Unit, onDi
                     TextAction(t("Сбросить"), Theme.text) { store.setOffset(0.0, track.ref) }
                 }
             }
+            if (trackRef == track.ref) {
+                (state as? LyricsState.Found)?.let { found ->
+                    DriftControls(found, position, offset) { store.calibrate(track.ref, found.original, it) }
+                }
+            }
             TextAction(t("Найти текст заново"), Theme.textSecondary, Modifier.fillMaxWidth(), onReload)
             if (own) {
                 Text(
@@ -117,10 +131,61 @@ private fun TextAction(text: String, color: Color, modifier: Modifier = Modifier
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text, style = TypeScale.small.style(FontWeight.Medium), color = color, maxLines = 1)
+        Text(text, style = TypeScale.small.style(FontWeight.Medium), color = color, textAlign = TextAlign.Center)
     }
 }
 
 /** Деления линейки сдвига: среднее — каждые 100 мс, подпись — каждую секунду (шаг 10 мс). */
 private const val MEDIUM_STEPS = 10
 private const val MAJOR_STEPS = 100
+
+@Composable
+private fun DriftControls(
+    found: LyricsState.Found,
+    position: () -> Double,
+    offset: Double,
+    apply: (LyricsDrift?) -> Boolean,
+) {
+    val source = found.original
+    if (!source.synced) return
+    val rows = remember(source) { source.lines.filter { !it.isBackground && it.text.isNotBlank() } }
+    if (rows.size < 2 || rows.last().start - rows.first().start < 5) return
+    var selected by remember(found) { mutableIntStateOf(-1) }
+    var first by remember(found) { mutableStateOf<LyricMark?>(null) }
+    var error by remember(found) { mutableStateOf("") }
+    val row = rows.getOrNull(selected)
+    val wide = Modifier.fillMaxWidth()
+    if (found.lyrics != source) {
+        TextAction(t("Вернуть исходное время строк"), Theme.text, wide) {
+            if (!apply(null)) error = t("Не удалось сохранить")
+        }
+    } else if (row == null) {
+        TextAction(t("Настроить по двум отметкам"), Theme.text, wide) {
+            val now = position() + offset
+            selected = rows.indexOfFirst { it.start >= now }.takeIf { it >= 0 } ?: rows.lastIndex
+        }
+    } else {
+        val anchor = first
+        val minimum = anchor?.let { a -> rows.indexOfFirst { it.start - source.lines[a.line].start >= 5 } } ?: 0
+        Text(t("Выбери строку и нажми в момент её начала."), color = Theme.textSecondary, style = TypeScale.small.style())
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CircleButton(R.drawable.ic_chevron_right, t("Предыдущая строка"), { selected--; error = "" },
+                modifier = Modifier.rotate(180f), enabled = selected > minimum, size = NudgeSide, iconSize = NudgeIcon)
+            Text(row.text, Modifier.weight(1f), color = Theme.text, textAlign = TextAlign.Center, style = TypeScale.small.style())
+            CircleButton(R.drawable.ic_chevron_right, t("Следующая строка"), { selected++; error = "" },
+                enabled = selected < rows.lastIndex, size = NudgeSide, iconSize = NudgeIcon)
+        }
+        TextAction(if (anchor == null) t("Первая отметка") else t("Вторая отметка"), Theme.text, wide) {
+            val point = LyricMark(row.id, position())
+            if (anchor == null) {
+                val next = rows.indexOfFirst { it.start >= row.start + 5 }
+                if (next < 0) error = t("Для первой отметки выбери строку ближе к началу.")
+                else { first = point; selected = next; error = "" }
+            } else if (apply(LyricsDrift(anchor, point))) {
+                first = null; selected = -1; error = ""
+            } else error = t("Не удалось применить отметки. Проверь строки и время.")
+        }
+        TextAction(t("Отмена"), Theme.textSecondary, wide) { first = null; selected = -1; error = "" }
+    }
+    if (error.isNotEmpty()) Text(error, color = Theme.textSecondary, style = TypeScale.small.style())
+}

@@ -48,6 +48,7 @@ import com.folzy.sonar.core.importer.rows
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.providers.ServiceLink
 import com.folzy.sonar.core.storage.PlaylistStore
+import com.folzy.sonar.core.storage.PlaylistCopySize
 import com.folzy.sonar.ui.components.HintCard
 import com.folzy.sonar.ui.components.ListenCapsule
 import com.folzy.sonar.ui.components.TrackRowsSkeleton
@@ -76,6 +77,7 @@ fun ImportScreen(
     val context = LocalContext.current
     val progress = session.importer.progress.collectAsState().value
     val link by session.link.collectAsState()
+    val previous by session.recoverable.collectAsState()
     val screen = ImportLogic.state(link, progress)
     val input by session.input.collectAsState()
     val name by session.name.collectAsState()
@@ -83,9 +85,19 @@ fun ImportScreen(
     val offline by OfflineFlag.state.collectAsState()
     var sourceOffset by rememberSaveable(session, link) { mutableIntStateOf(0) }
     var missingOffset by rememberSaveable(session, link) { mutableIntStateOf(0) }
-    val repeats = remember(progress.state, progress.running) {
-        if (progress.running) emptyMap() else progress.state.rows().repeats
+    var keepRepeats by remember(session, link, progress.state.head) { mutableStateOf(false) }
+    val rows = remember(progress.state, progress.running, keepRepeats) {
+        if (progress.running) null else progress.state.rows(keepRepeats)
     }
+    val state by SonarApp.account.state.collectAsState()
+    val testing by FreeTestMode.owner.collectAsState()
+    val preview = remember(rows, state, testing) {
+        val user = SonarApp.account.user
+        val quotas = FreeTestMode.quotasOn(user)
+        val n = rows?.tracks?.size ?: 0
+        PlaylistCopySize(n, quotas, DeepAccess.importCap(n, SonarDeep.mine(user), quotas))
+    }
+    var confirming by remember(session, ownerGeneration, progress, preview, keepRepeats) { mutableStateOf(false) }
     val export = rememberReportExport(session)
     val listState = rememberLazyListState()
     PageScrollEffects(listState, env)
@@ -94,14 +106,17 @@ fun ImportScreen(
 
     fun save() {
         if (!session.isCurrent() || session.importer.progress.value !== progress) return
-        // Sonar Deep: без подписки при включённых пределах (и в «Тест Free») — до 2000 треков за раз и до 5 своих плейлистов
+        // Повторно сверяем и объём операции, и вместимость плейлиста перед записью.
         val user = SonarApp.account.user
         val sub = SonarDeep.mine(user)
-        var total = 0
-        var kept = 0
+        val total = rows?.tracks?.size ?: 0
         val quotas = FreeTestMode.quotasOn(user)
         val saved = SonarApp.account.withCurrentOwner(ownerGeneration) {
-            session.importer.save(store, name) { n -> DeepAccess.importCap(n, sub, quotas).also { total = n; kept = it } }
+            if (progress !== session.importer.progress.value ||
+                preview != PlaylistCopySize(total, quotas, DeepAccess.importCap(total, sub, quotas)) ||
+                store.limited() != preview.limited
+            ) return@withCurrentOwner null
+            session.importer.save(store, name, keepRepeats) { preview.count }
         }
         if (!session.isCurrent()) return
         if (saved == null) {
@@ -110,14 +125,13 @@ fun ImportScreen(
             return
         }
         val title = store.playlist(saved.id)?.name.orEmpty().take(SAVED_LABEL_MAX)
-        if (kept < total) {
-            val text = t("Перенесено {n} из {total}: без Sonar Deep — до {n} треков за раз", mapOf("n" to "$kept", "total" to "$total"))
-            say(if (FreeTestMode.activeFor(user?.id)) t("Режим тестирования Free") + ". " + text + " " + FreeTestMode.quotaTestNote() else text)
-        } else {
-            say(t("Плейлист «{name}» теперь в медиатеке", mapOf("name" to title)))
-        }
+        say(t("Плейлист «{name}» теперь в медиатеке", mapOf("name" to title)))
     }
 
+    if (confirming) PlaylistCopyConfirmation(name.ifBlank { progress.state.head?.title.orEmpty() }, preview) { confirmed ->
+        confirming = false
+        if (confirmed) save()
+    }
     LazyColumn(
         state = listState,
         modifier = env.modifier,
@@ -143,7 +157,24 @@ fun ImportScreen(
         }
         when (screen) {
             ImportScreenState.Ask -> item(key = "ask") {
-                AskLink(input, { session.input.value = it }, { session.start(input) }, Modifier.padding(horizontal = PageGutter))
+                val draft = previous
+                if (draft == null) {
+                    AskLink(input, { session.input.value = it }, { session.start(input) }, Modifier.padding(horizontal = PageGutter))
+                } else {
+                    Column(Modifier.padding(horizontal = PageGutter, vertical = Sp.s4), verticalArrangement = Arrangement.spacedBy(Sp.s3)) {
+                        Text(draft.head?.title.orEmpty(), style = TypeScale.sub.style(), color = Theme.text)
+                        Text(t("Сохранён предыдущий список. Продолжить с места остановки?"), style = TypeScale.body.style(), color = Theme.textSecondary)
+                        if (offline) Text(t("Выйди из офлайна, чтобы продолжить поиск."), style = TypeScale.small.style(), color = Theme.textSecondary)
+                        ListenCapsule(
+                            t("Продолжить импорт"), R.drawable.ic_play, { if (!OfflineFlag.isOn) session.recover(draft) },
+                            modifier = Modifier.fillMaxWidth(), enabled = !offline, wrapLabel = true,
+                        )
+                        Text(
+                            t("Начать заново"), style = TypeScale.body.style(), color = Theme.text,
+                            modifier = Modifier.pressable(role = Role.Button, onClick = session::reset).padding(vertical = Sp.s3),
+                        )
+                    }
+                }
             }
             ImportScreenState.Reading -> item(key = "reading") {
                 Reading({ session.cancel(progress.activeRun) }, Modifier.padding(horizontal = PageGutter))
@@ -161,7 +192,11 @@ fun ImportScreen(
                 missingPage = ImportPage.at(screen.summary.missing.size, missingOffset),
                 showSource = { sourceOffset = it },
                 showMissing = { missingOffset = it },
-                repeats = repeats,
+                repeats = rows?.repeats.orEmpty(),
+                ambiguous = rows?.ambiguous.orEmpty(),
+                keepRepeats = keepRepeats,
+                previewCount = preview.count,
+                toggleRepeats = { keepRepeats = !keepRepeats },
                 offline = offline,
                 onResume = {
                     if (session.isCurrent() && !OfflineFlag.isOn && session.importer.progress.value === progress) {
@@ -177,7 +212,7 @@ fun ImportScreen(
                     }
                 },
                 onExport = export,
-                onSave = ::save,
+                onSave = { if (preview.needsConfirmation) confirming = true else save() },
                 onOpenSaved = { id -> if (session.isCurrent()) onOpenPlaylist(id, store.playlist(id)?.name.orEmpty()) },
                 onChoose = { index -> selection = session.importer.selection(index) },
                 onSearch = { track -> if (session.isCurrent()) onSearch(PlaylistImport.manualQuery(track)) },
@@ -250,6 +285,10 @@ private fun androidx.compose.foundation.lazy.LazyListScope.loaded(
     showSource: (Int) -> Unit,
     showMissing: (Int) -> Unit,
     repeats: Map<Int, Int>,
+    ambiguous: Set<Int>,
+    keepRepeats: Boolean,
+    previewCount: Int,
+    toggleRepeats: () -> Unit,
     offline: Boolean,
     onResume: () -> Unit,
     onRetryMissing: () -> Unit,
@@ -263,6 +302,29 @@ private fun androidx.compose.foundation.lazy.LazyListScope.loaded(
     val gutter = Modifier.padding(horizontal = PageGutter)
     item(key = "head") { ImportHeader(screen.head, gutter) }
     item(key = "summary") { SummaryBlock(screen, onStop, gutter) }
+    if (progress.sourceChanged) item(key = "source-changed") {
+        Text(
+            t("Источник изменился. Проверь список перед импортом."), style = TypeScale.body.style(),
+            color = Theme.text, modifier = gutter.padding(top = Sp.s3),
+        )
+    }
+    if (!screen.running && screen.savedId == null) item(key = "preview") {
+        Column(gutter.padding(top = Sp.s3), verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
+            if (ambiguous.isNotEmpty()) Text(
+                t("Проверь совпадения — {n}", mapOf("n" to ambiguous.size.toString())),
+                style = TypeScale.small.style(), color = Theme.textSecondary,
+            )
+            if (repeats.size > ambiguous.size) Text(
+                if (keepRepeats) t("Убрать повторы из источника") else t("Оставить повторы из источника"),
+                style = TypeScale.small.style(FontWeight.SemiBold), color = Theme.accent,
+                modifier = Modifier.pressable(role = Role.Button, onClick = toggleRepeats).padding(vertical = Sp.s3),
+            )
+            Text(
+                t("Будет добавлено треков — {n}", mapOf("n" to previewCount.toString())),
+                style = TypeScale.small.style(), color = Theme.textSecondary,
+            )
+        }
+    }
     item(key = "save") { SaveForm(screen, name, onName, onSave, onOpenSaved, gutter) }
     if (!screen.running) item(key = "report") {
         ImportReportActions(
@@ -300,6 +362,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.loaded(
             state.tracks[index], step, screen.running, gutter,
             number = index + 1,
             repeatOf = repeats[index]?.plus(1),
+            ambiguous = index in ambiguous,
             manual = index in state.choices,
             onChoose = if (editable) ({ onChoose(index) }) else null,
         )

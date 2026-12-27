@@ -18,6 +18,8 @@ sealed interface DownloadRow {
     data object Hidden : DownloadRow
 
     data object Download : DownloadRow
+    data class Retry(val reason: String) : DownloadRow
+    data object Queued : DownloadRow
 
     /** Качается или ждёт очереди: подпись «N %», нажать нельзя. */
     data class Downloading(val percent: Int) : DownloadRow
@@ -29,9 +31,10 @@ object DownloadMenuLogic {
     fun row(track: Track, isDownloaded: Boolean, state: DownloadState?): DownloadRow = when {
         ServiceRegistry.serviceOf(track.ref) == ServiceID.Local -> DownloadRow.Hidden
         state is DownloadState.Downloading -> DownloadRow.Downloading((state.progress * PERCENT).toInt().coerceIn(0, PERCENT))
-        state is DownloadState.Queued -> DownloadRow.Downloading(0)
+        state is DownloadState.Queued -> DownloadRow.Queued
         isDownloaded -> DownloadRow.Remove
-        else -> DownloadRow.Download // сорвалась загрузка (Failed) — «Скачать» повторит
+        state is DownloadState.Failed -> DownloadRow.Retry(state.reason)
+        else -> DownloadRow.Download
     }
 
     fun percentText(percent: Int): String = "$percent %"
@@ -57,7 +60,7 @@ object DownloadMenuLogic {
 
 /** Что делать по «Скачать всё» (`downloadAll` iOS). */
 sealed interface DownloadAllPlan {
-    /** Всё уже скачано или стоит в очереди. */
+    data object Queued : DownloadAllPlan
     data object AllDone : DownloadAllPlan
 
     /** Не хватит места: [summary] — «120 треков · ~1.4 ГБ · свободно 300 МБ». */
@@ -69,7 +72,32 @@ sealed interface DownloadAllPlan {
     data class Start(val tracks: List<Track>) : DownloadAllPlan
 }
 
+internal data class DownloadSummary(
+    val total: Int, val ready: Int, val active: Int, val queued: Int, val failed: List<Track>,
+) {
+    fun text(wifi: Boolean, offline: Boolean, paused: Boolean = false): String = buildList {
+        add(t("Скачано {ready} из {total}", mapOf("ready" to ready.toString(), "total" to total.toString())))
+        if (active > 0) add(t("Скачивается…") + " " + active)
+        if (queued > 0) add(when {
+            paused -> t("Пауза")
+            offline -> t("В очереди на скачивание")
+            wifi -> t("Ждёт Wi-Fi")
+            else -> t("В очереди")
+        } + " " + queued)
+        if (failed.isNotEmpty()) add(t("Не скачалось") + " " + failed.size)
+    }.joinToString(" · ")
+}
+
 object DownloadAllLogic {
+    internal fun summary(tracks: List<Track>, ready: Set<String>, states: Map<String, DownloadState>): DownloadSummary {
+        val items = tracks.distinctBy { it.ref }.filter { ServiceRegistry.serviceOf(it.ref) != ServiceID.Local }
+        val pending = items.filterNot { it.ref in ready }
+        return DownloadSummary(items.size, items.size - pending.size,
+            pending.count { states[it.ref] is DownloadState.Downloading },
+            pending.count { states[it.ref] is DownloadState.Queued },
+            pending.filter { states[it.ref] is DownloadState.Failed })
+    }
+
     fun plan(
         tracks: List<Track>,
         isDownloaded: (String) -> Boolean,
@@ -77,8 +105,10 @@ object DownloadAllLogic {
         quality: String,
         free: Long?,
     ): DownloadAllPlan {
-        val missing = tracks.filter { !isDownloaded(it.ref) && !isQueued(it.ref) }
-        if (missing.isEmpty()) return DownloadAllPlan.AllDone
+        val pending = tracks.distinctBy { it.ref }.filter { ServiceRegistry.serviceOf(it.ref) != ServiceID.Local && !isDownloaded(it.ref) }
+        if (pending.isEmpty()) return DownloadAllPlan.AllDone
+        val missing = pending.filterNot { isQueued(it.ref) }
+        if (missing.isEmpty()) return DownloadAllPlan.Queued
         val batch = DownloadPlan.Batch(missing, quality, free)
         return when {
             !batch.fits -> DownloadAllPlan.NoSpace(batch.summary)
@@ -88,6 +118,7 @@ object DownloadAllLogic {
     }
 
     fun toast(plan: DownloadAllPlan): String? = when (plan) {
+        DownloadAllPlan.Queued -> t("В очереди на скачивание")
         DownloadAllPlan.AllDone -> t("Уже скачано")
         is DownloadAllPlan.NoSpace -> t("Не хватит места: {n}", mapOf("n" to plan.summary))
         is DownloadAllPlan.Confirm, is DownloadAllPlan.Start -> null

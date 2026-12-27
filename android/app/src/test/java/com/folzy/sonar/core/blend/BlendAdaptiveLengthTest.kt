@@ -66,6 +66,11 @@ class BlendAdaptiveLengthTest {
             val choices = BlendPlanner.plan(a, b, opts.copy(lengthSec = 10.0))
             val matched = choices.first { it.inAtBar == 0 && it.bars == intro }
             assertTrue(matched.parts.getValue(ScorePart.PHRASES) >= 0.95)
+            assertEquals(matched, choices.first())
+            assertTrue(matched.sync)
+            assertEquals((64 - intro) * 2000.0, matched.outMs)
+            assertEquals(0.0, matched.inMs)
+            assertTrue(matched.score > choices.first { it.kind == matched.kind && it.bars != intro }.score)
         }
     }
 

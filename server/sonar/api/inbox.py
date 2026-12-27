@@ -35,7 +35,13 @@ def _err(e: inbox.InboxError) -> ApiError:
 
 
 def _deliver(request: Request, to_id: str, item: dict) -> None:
-    _keep(request, request.app.state.hub.to_users([to_id], {"type": "inbox.item", "item": item}))
+    async def send():
+        con = request.app.state.con
+        row = con.execute("SELECT from_id FROM inbox WHERE id=? AND to_id=?", (item["id"], to_id)).fetchone()
+        if row and not F.either_blocked(con, row["from_id"], to_id):
+            await request.app.state.hub.to_users([to_id], {"type": "inbox.item", "item": item})
+
+    _keep(request, send())
 
 
 def _push_reaction(request: Request, from_id: str, to_id: str, item: dict) -> None:
@@ -55,7 +61,12 @@ def _push_reaction(request: Request, from_id: str, to_id: str, item: dict) -> No
     _pushed[key] = time.monotonic()
     if len(_pushed) > 5000:
         _pushed.clear()
-    _keep(request, hook(to["tg_id"], item))
+
+    async def notify():
+        if not F.either_blocked(con, from_id, to_id):
+            await hook(to["tg_id"], item)
+
+    _keep(request, notify())
 
 
 @router.post("/reactions", status_code=201)
@@ -87,6 +98,16 @@ async def answer(item_id: str, request: Request, s: Session = Depends(session)):
     data = await small_body(request)
     try:
         item, _ = inbox.answer(request.app.state.con, s.user_id, item_id, data.get("action"))
+    except inbox.InboxError as e:
+        raise _err(e) from None
+    _deliver(request, s.user_id, item)
+    return item
+
+
+@router.post("/inbox/{item_id}/read")
+async def mark_read(item_id: str, request: Request, s: Session = Depends(session)):
+    try:
+        item = inbox.mark_read(request.app.state.con, s.user_id, item_id)
     except inbox.InboxError as e:
         raise _err(e) from None
     _deliver(request, s.user_id, item)

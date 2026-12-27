@@ -58,6 +58,81 @@ final class RenderOutputTests: XCTestCase {
         return input
     }
 
+    /// IOS-03. На выходе одного и того же микшера различаем стерео, моно,
+    /// выключенную громкость и поток из нулей, у которого всё равно идёт время.
+    func testStereoIdentityBeforeAndAfterDSPAndTransfer() throws {
+        try start()
+        defer { output.stop() }
+        func install(_ slot: Int, eq: Bool, mono: Bool = false, zero: Bool = false) -> RenderBus.Input {
+            let params = AudioTapParams()
+            var gains = Equalizer.flat
+            gains[4] = 4
+            params.update(gains: gains, eqEnabled: eq, normalize: false)
+            let stream = RenderStream(origin: 0, end: 48_000)
+            XCTAssertTrue(stream.append(48_000) { i in
+                if zero { return SIMD2<Float>.zero }
+                let t = Double(i) * 2 * .pi / 48_000
+                let l = Float(0.28 * sin(400 * t))
+                return SIMD2(l, mono ? l : Float(0.16 * cos(600 * t)))
+            })
+            let voice = RenderVoice(leveler: false, params: params)
+            voice.playing.store(true, ordering: .releasing)
+            let input = RenderBus.Input(voice, stream)
+            output.bus.install(input, at: slot)
+            return input
+        }
+        func inspect(_ tag: String, mono: Bool = false) throws -> SIMD2<Float> {
+            _ = try pull(2400)
+            let frames = try pull(2400)
+            var peak = SIMD2<Float>.zero
+            var left = 0.0, right = 0.0, cross = 0.0
+            var frequency = SIMD2<Int>.zero
+            for (i, f) in frames.enumerated() {
+                let x = Double(f.x), y = Double(f.y)
+                left += x * x
+                right += y * y
+                cross += x * y
+                for k in 0..<2 {
+                    peak[k] = max(peak[k], abs(f[k]))
+                    if i > 0 && frames[i-1][k] <= 0 && f[k] > 0 { frequency[k] += 20 }
+                }
+            }
+            let correlation = cross / sqrt(left * right)
+            print("IOS-03 \(tag) hz=\(frequency) peaks=\(peak) corr=\(correlation)")
+            XCTAssertEqual(frequency.x, 400, accuracy: 20)
+            XCTAssertEqual(frequency.y, mono ? 400 : 600, accuracy: 20)
+            XCTAssertEqual(correlation, mono ? 1 : 0, accuracy: 0.005)
+            XCTAssertGreaterThan(peak.x, 0.05)
+            XCTAssertGreaterThan(peak.y, 0.05)
+            return peak
+        }
+
+        let a = install(0, eq: false)
+        let dry = try inspect("dry")
+        XCTAssertEqual(dry.x, 0.28, accuracy: 0.005)
+        XCTAssertEqual(dry.y, 0.16, accuracy: 0.005)
+        let b = install(1, eq: true)
+        a.voice.fadeOut(frames: 1920)
+        b.voice.fadeIn(frames: 1920)
+        _ = try pull(1920)
+        output.bus.install(nil, at: 0)
+        let wet = try inspect("eq")
+        XCTAssertGreaterThan(wet.x, dry.x * 1.05)
+        XCTAssertGreaterThan(wet.y, dry.y * 1.05)
+        b.voice.gain.store(0, ordering: .releasing)
+        let muted = try pull(2400)
+        XCTAssertTrue(muted.allSatisfy { $0 == .zero })
+        XCTAssertEqual(b.stream.position.load(ordering: .acquiring), 9120)
+        output.bus.install(nil, at: 1)
+        _ = install(0, eq: true, mono: true)
+        _ = try inspect("mono", mono: true)
+        let silent = install(0, eq: true, zero: true)
+        let zeros = try pull(2400)
+        XCTAssertTrue(zeros.allSatisfy { $0 == .zero })
+        XCTAssertEqual(silent.stream.position.load(ordering: .acquiring), 2400)
+        XCTAssertEqual(clips, 0)
+    }
+
     func testAlternatingMixerWithStarvationAnd63msReuse() throws {
         try start()
         defer { output.stop() }
@@ -297,6 +372,83 @@ final class RenderOutputTests: XCTestCase {
         try JSONEncoder().encode([entry]).write(to: dir.appendingPathComponent("downloads.json"))
         let store = DownloadStore(fetcher: CoreDownloadFetcher(), directory: dir)
         return try XCTUnwrap(store.singleOutputAuthorization(ref: ref))
+    }
+
+    func testOneClockDuringRapidComparison() throws {
+        let a = [SIMD2<Float>](repeating: SIMD2(0.2, 0), count: 9600)
+        let b = [SIMD2<Float>](repeating: SIMD2(0, 0.7), count: 9600)
+        let mix = try ClipComparison(a, b)
+        var left = [Float](repeating: 0, count: 96), right = left
+        for i in 0..<100 {
+            mix.selected.store((1...10).contains(i) ? 1 : i % 2, ordering: .releasing)
+            mix.read(&left, &right, count: 96)
+            if i < 98 {
+                for j in left.indices { XCTAssertEqual(left[j] + right[j], 0.2, accuracy: 1e-6) }
+            }
+            if i == 8 { XCTAssertEqual(right[0], 0.2, accuracy: 1e-6) }
+            XCTAssertEqual(mix.finished.load(ordering: .acquiring), i == 99)
+        }
+        let longer = try ClipComparison(a, Array(b.prefix(480)))
+        for _ in 0..<20 { longer.read(&left, &right, count: 96) }
+        XCTAssertFalse(longer.finished.load(ordering: .acquiring))
+        longer.selected.store(1, ordering: .releasing)
+        longer.read(&left, &right, count: 96)
+        XCTAssertTrue(longer.finished.load(ordering: .acquiring))
+        XCTAssertThrowsError(try ClipComparison(a, [.zero]))
+    }
+
+    @MainActor
+    func testRapidComparisonThroughSourceNode() throws {
+        let clip = try ClipComparison(Array(repeating: SIMD2(0.2, 0), count: 24_000),
+                                      Array(repeating: SIMD2(0, 0.7), count: 24_000))
+        let engine = try TransitionClipSession.makeEngine(clip)
+        XCTAssertEqual(engine.attachedNodes.filter { $0 is AVAudioSourceNode }.count, 1)
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: Double(TransitionClip.rate), channels: 2))
+        try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 240)
+        let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 240))
+        try engine.start()
+        defer { engine.stop() }
+        for i in 0..<100 {
+            clip.selected.store((i / 2) % 2, ordering: .releasing)
+            let status = try engine.renderOffline(240, to: pcm)
+            XCTAssertEqual(status, .success)
+            XCTAssertEqual(pcm.frameLength, 240)
+            let channels = try XCTUnwrap(pcm.floatChannelData)
+            if i < 99 {
+                for j in 0..<240 {
+                    XCTAssertEqual(channels[0][j] + channels[1][j], 0.2, accuracy: 1e-5)
+                }
+                if !i.isMultiple(of: 2) { XCTAssertEqual(channels[(i / 2) % 2][239], 0.2, accuracy: 1e-5) }
+            }
+            XCTAssertEqual(clip.finished.load(ordering: .acquiring), i == 99)
+        }
+    }
+
+    func testIndependentTransitionClip() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = try fixture(dir, frames: 48_000 * 40)
+        let plan = BlendFixtures.planOf(.bass) { $0.outMs = 14_000; $0.endAMs = 29_000 }
+        let a = BlendFixtures.track("a"), b = BlendFixtures.track("b")
+        let clip = try TransitionClip(plan, a: a, b: b)
+        XCTAssertEqual(clip.cue, 12 * TransitionClip.rate)
+        XCTAssertEqual(clip.frames, 42 * TransitionClip.rate)
+        let data = try await clip.render(file, file)
+        XCTAssertEqual(data.count, clip.frames)
+        XCTAssertEqual(data.first, .zero)
+        XCTAssertEqual(data.last, .zero)
+        for sec in [10, 40] {
+            let part = data[(sec * TransitionClip.rate)..<((sec + 1) * TransitionClip.rate)]
+            XCTAssertGreaterThan(part.map { abs($0.x) }.max() ?? 0, 0.18)
+            XCTAssertGreaterThan(part.map { abs($0.y) }.max() ?? 0, 0.08)
+            XCTAssertGreaterThan(part.map { abs($0.x - $0.y) }.max() ?? 0, 0.25)
+        }
+        XCTAssertThrowsError(try TransitionClip(BlendFixtures.planOf(.bass) { $0.outMs = 1000 }, a: a, b: b))
+        try FileManager.default.removeItem(at: file.url)
+        do {
+            _ = try await clip.render(file, file)
+            XCTFail("удалённый файл не должен начать воспроизведение")
+        } catch TransitionClip.Failure.missing {}
     }
 
     func testTwoLocalFilesThroughR128AndEQOnIndependentChannels() async throws {

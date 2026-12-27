@@ -305,6 +305,52 @@ class MusicCoreTest {
     // Починка 401
 
     @Test
+    fun guestRequestsShareInitialLookupAndRenewalAfterConcurrent401s() = runBlocking<Unit> {
+        seedSoundCloud(SoundCloudCreds(oldId, "personal"))
+        val asked = AtomicInteger()
+        val first = AtomicInteger()
+        val waiting = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val core = core(clients(publicId = {
+            delay(10)
+            if (asked.getAndIncrement() == 0) oldId else newId
+        }))
+        val results = (1..8).map {
+            async {
+                var attempts = 0
+                core.withPublicSoundCloud { sc ->
+                    attempts++
+                    if (sc.clientId == oldId) {
+                        if (first.incrementAndGet() == 8) waiting.complete(Unit)
+                        withTimeout(5000) { waiting.await() }
+                        throw ServiceError("SoundCloud: HTTP 401")
+                    }
+                    sc.clientId to attempts
+                }
+            }
+        }.map { it.await() }
+        assertEquals(List(8) { newId to 2 }, results)
+        assertEquals(2, asked.get())
+        assertEquals("personal", core.soundCloudToken())
+    }
+
+    @Test
+    fun guestDoesNotRepeatRejectedIdOrRefreshAgainImmediately() = runBlocking<Unit> {
+        val asked = AtomicInteger()
+        val core = core(clients(publicId = { asked.incrementAndGet(); oldId }))
+        var attempts = 0
+        repeat(3) {
+            assertFailsWith<ServiceError> {
+                core.withPublicSoundCloud<Unit> {
+                    attempts++
+                    throw ServiceError("SoundCloud: HTTP 401")
+                }
+            }
+        }
+        assertEquals(3, attempts)
+        assertEquals(2, asked.get())
+    }
+
+    @Test
     fun publicClientId401IsRenewed() = runBlocking<Unit> {
         val asked = AtomicInteger()
         handler = { hit -> if (hit.clientId == oldId) reply(401, "{}") else ok(collection(scTrack(1))) }

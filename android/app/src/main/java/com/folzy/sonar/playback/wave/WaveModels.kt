@@ -133,7 +133,9 @@ data class WaveFilter(
     /** Артисты «Никогда» (экран «Вкус»): ни их треков, ни соавторских — даже в ослабленном проходе. */
     val neverArtists: Set<String> = emptySet(),
 ) {
-    fun isNever(track: Track): Boolean = neverArtists.isNotEmpty() && track.artistKeys.any { it in neverArtists }
+    private val forbidden = neverArtists.mapTo(hashSetOf(), com.folzy.sonar.core.text.TitleSplit::fold)
+    fun isNever(track: Track): Boolean = forbidden.isNotEmpty() &&
+        (track.artistKeys.any { it in forbidden } || WaveRepeats.keys(track).all.any { it in forbidden })
 }
 
 /** Серия ранних пропусков (`skip-series.ts`): две подряд — «Далее» подобрано не под настроение. */
@@ -240,4 +242,7 @@ data class WaveState(
     val mode: WaveMode = WaveMode.Own,
     val seed: Track? = null,
     val loading: Boolean = false,
+    val reasons: Map<String, WaveReason> = emptyMap(),
+    val lastReduced: String? = null,
+    val shortage: Boolean = false,
 )

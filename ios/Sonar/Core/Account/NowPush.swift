@@ -212,6 +212,18 @@ actor NowPusher {
         return { await MainActor.run { BackgroundHold.shared.end(token) } }
     }
 
+    /// Погасить отложенные отправки прошлого сеанса. Более новый кадр,
+    /// уже принятый актором, всегда принадлежит последующему прослушиванию.
+    func cancelPending(through sequence: Int64) {
+        guard latestCaptureSequence < sequence else { return }
+        latestCaptureSequence = sequence
+        retryId += 1
+        retry?.cancel()
+        retry = nil
+        pending = nil
+        attempt = 0
+    }
+
     func submit(_ state: NowPush.State, client: APIClient, captureSequence: Int64? = nil) async {
         guard let sequence = captureSequence else {
             await submit(state) { try await client.call("PUT", "player/state", body: $0) }
@@ -280,10 +292,12 @@ actor NowPusher {
         defer { sending = false }
         while let (next, send) = pending {
             pending = nil
+            let capture = latestCaptureSequence
             do {
                 try await send(next)
                 succeeded()
             } catch {
+                guard capture == latestCaptureSequence else { continue }
                 failed(error)
                 guard Self.retryable(error) else { continue }
                 // пока шёл запрос, пришло новое — уйдёт следующим шагом цикла; нет — повтор этого же

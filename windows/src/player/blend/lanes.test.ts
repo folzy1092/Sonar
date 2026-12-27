@@ -104,6 +104,16 @@ describe('Сохранённая проба для конкретной пары
       {indices:[2,3] as [number,number]}]) expect(await previewKey({...address,...change})).not.toBe(key)
   })
 
+  it('правка следует за записью списка при сдвиге, но не переходит к её копии на старом месте', async () => {
+    const {binding,store,signal,draft} = fixture()
+    const saved = {...binding.address, occurrences:[['pl:7','a'], ['pl:7','b']] as const}
+    const original = {...binding,address:saved}
+    await savedPreview(original,pair(),signal,store,draft)
+    expect(await savedPreview({...binding,address:{...saved,indices:[4,5]}},pair(),signal,store)).toEqual(draft)
+    const clone = {...saved,occurrences:[['pl:7','another'],['pl:7','b']] as const}
+    expect(await savedPreview({...binding,address:clone},pair(),signal,store)).toBeNull()
+  })
+
   it('заменённый файл, смена входа и повреждённые границы не применяются',async()=>{
     const {db,store,binding,signal,draft} = fixture()
     await savedPreview(binding,pair(),signal,store,draft)

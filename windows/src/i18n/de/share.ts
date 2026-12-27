@@ -1,5 +1,15 @@
 // Немецкий словарь (share): «Поделиться» треком ссылкой на сайт (app/TrackMenu.svelte, lib/share.ts) — ключ — русская строка.
 export default {
+  'Публичная карточка': 'Öffentliche Vorschau',
+  'Отозвать ссылку': 'Link widerrufen',
+  'Отозвать ссылку?': 'Link widerrufen?',
+  'По старой ссылке плейлист больше не откроется.': 'Der alte Link öffnet die Playlist nicht mehr.',
+  'Ссылка отозвана': 'Link widerrufen',
+  'Не удалось отозвать ссылку': 'Link konnte nicht widerrufen werden',
+  'По ссылке будут видны название, автор и треки.': 'Über den Link sind Titel, Autor und Songs sichtbar.',
+  'Состав будет обновляться вместе с плейлистом.': 'Änderungen der Playlist sind über den Link sichtbar.',
+  'Нет ссылки на трек. Открой меню другой версии.': 'Kein Titellink. Öffne das Menü einer anderen Version.',
+  'Не удалось открыть меню отправки. Скопируй ссылку.': 'Teilen nicht möglich. Kopiere den Link.',
   'Ссылка на {service}': 'Link zu {service}',
   'Готовим ссылку…': 'Link wird vorbereitet…',
   'Ссылка на трек скопирована': 'Track-Link kopiert',

@@ -129,6 +129,7 @@ export const DEFAULTS = {
   'appearance.font': 'Manrope Variable' as string,
   /** Размер шрифта: 16 — как задумано, остальные — множитель n / 16 ко всему тексту. */
   'appearance.font_size': 16 as number,
+  'appearance.library_density': 'normal' as import('../theme/library-density').LibraryDensity,
   /** Жирность обычного текста; заголовки и выделенное — как в вёрстке. */
   'appearance.font_weight': 'auto' as 'auto' | '400' | '500' | '600' | '700',
   'appearance.corner_radius': 'soft' as 'none' | 'soft' | 'rounded' | 'pill',
@@ -197,6 +198,7 @@ export const DEFAULTS = {
   'audio.yt_quality': 'high' as 'normal' | 'high',
   /** Нормализация громкости (player/leveler.ts) — выравнивание тихих и громких треков. */
   'audio.normalize': false,
+  'audio.eq_headroom': false,
   /** Пространство 0…16 (0 — выкл), меню скорости (player/space.ts); пишет и читает `tempo.svelte.ts`. */
   'audio.space': 0 as number,
   /** Коррекция наушников AutoEq (player/headphones.ts): модель и фильтры с сервера; только это устройство. */
@@ -296,6 +298,7 @@ export const DEFAULTS = {
   /** Перезаливы (TITLE_SPLIT «Показ»): в плеере — настоящий артист и чистое название, мелко «залил …». */
   'lyrics.reupload_display': true,
   /** Тип ползунка прогресса (Плеер → Вид). */
+  'player.waveform': false,
   'player.slider': 'normal' as 'normal' | 'thin' | 'smooth' | 'wavy' | 'wave_bars',
   /** Маленькая копия обложки в углу большой. */
   'player.pip_cover': false,
@@ -342,6 +345,8 @@ export const DEFAULTS = {
   } as Record<string, string>,
   /** Быстрое окно (Ctrl+K) — только внутри окна Sonar, от `hotkeys.scope` не зависит; пусто — выключено. */
   'hotkeys.quick': 'Ctrl+KeyK',
+  /** Только идентификаторы действий, без запросов, имён и истории. */
+  'hotkeys.favorites': [] as string[],
   'system.tray': true,
   /** Новинки исполнителей: колокольчик справа сверху и тост «У … вышел …» (lib/new-releases.svelte.ts). */
   'notify.releases': true,
@@ -368,6 +373,7 @@ export const DEFAULTS = {
   'stats.recap_seen': '' as string,
   /** Музыка итогов: с первого слайда играет трек №1 периода (`lib/recap-music-run.svelte.ts`). */
   'stats.recap_music': true,
+  'home.sections': { order: [] as string[], hidden: [] as string[] },
   /** Трек-затравка подборки «Похоже на трек» на Главной (`lib/home-mixes.ts` `SeedTrack`); пусто — последний прослушанный. */
   'home.similar_seed': null as { ref: string; title: string; artist: string; cover_url: string | null } | null,
   'obs.style': 'card' as 'card' | 'island' | 'strip',
@@ -399,6 +405,7 @@ function mirrorSplashSound(on: boolean) {
 }
 
 class Settings {
+  primaryLibrary = false
   private values = $state<Record<string, unknown>>({})
   private profileOverrides = $state<Record<string, ProfileV2RuntimeValue>>({})
   private profileListDrafts = $state<Record<string, ProfileV2RuntimeValue[]>>({})
@@ -430,7 +437,9 @@ class Settings {
       .then((all) => {
         if (revision !== this.readRevision) return
         this.loadFailed = false
-        this.values = { ...migrateSettings(all), ...this.early }
+        const { __primary_library, ...values } = all
+        this.primaryLibrary = __primary_library === true
+        this.values = { ...migrateSettings(values), ...this.early }
         this.early = {}
         this.observeWaveSettings()
         mirrorSplashSound(this.get('audio.splash_sound'))
@@ -560,12 +569,22 @@ class Settings {
     return true
   }
 
+  async saveMusicFolders(folders: string[]) {
+    const key = 'storage.music_folders'
+    await api.setSetting(key, folders)
+    this.values = { ...this.values, [key]: folders }
+  }
+
   set<K extends SettingKey>(key: K, value: Value<K>, source: 'user' | 'system' = 'user') {
     if (source === 'user' && this.editProfileOverride(key, value)) return
     if (!this.loaded) this.early[key] = value
     this.values = { ...this.values, [key]: value }
     if (key === 'wave.mode' || key === 'wave.discovery' || key === 'wave.track_language' || key === 'wave.genre') this.observeWaveSettings()
-    void api.setSetting(key, value).catch(() => {})
+    if (key === 'notify.releases_seen' || key === 'notify.releases_toasted') {
+      void api.setSetting(key, value, this.profileScopeToken).catch(() => {})
+    } else {
+      void api.setSetting(key, value).catch(() => {})
+    }
     if (key === 'audio.splash_sound') mirrorSplashSound(value as boolean)
   }
 
@@ -600,6 +619,7 @@ class Settings {
 
   /** Нативная смена медиатеки произошла до события. Не переносим черновики старого владельца в новую. */
   changeLibrary(): Promise<void> {
+    this.primaryLibrary = false
     this.loaded = false
     this.loadFailed = false
     this.values = {}

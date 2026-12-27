@@ -67,6 +67,62 @@ def test_repeat_op_not_applied_twice(client, devices):
     assert client.get("/api/sync/pull", headers=h(pc)).json()["changes"][0]["value"] is not None
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_reconnect_after_lost_push_ack_and_truncated_pull_preserves_item_ids(client, devices, monkeypatch, reverse):
+    """SVC-01. Обрыв ответа между страницами, перемещение уже прочитанного дубля с другого устройства."""
+    first, second = devices[::-1] if reverse else devices
+    monkeypatch.setattr(sync, "PULL_BUDGET", 300)
+
+    def row(name, position, ts=1):
+        value = {"playlist_id": "p", "ref": "sc:1", "position": position, "added_at": 1}
+        return op(f"{ts}-{name}", "playlist_item", name, value, ts)
+
+    def send(token, batch):
+        response = client.post("/api/sync/push", headers=h(token), json={"ops": batch})
+        assert response.status_code == 200
+        assert response.json()["applied"] == [entry["op_id"] for entry in batch]
+        return response.json()["rev"]
+
+    def read(token, cursor):
+        response = client.get("/api/sync/pull", params={"since": cursor}, headers=h(token))
+        assert response.status_code == 200
+        return response.content
+
+    def accept(rows, payload):
+        page = json.loads(payload)
+        for change in page["changes"]:
+            if change["type"] == "playlist_item":
+                if change["value"] is None:
+                    rows.pop(change["key"], None)
+                else:
+                    rows[change["key"]] = change["value"]["position"]
+        return page["rev"], page["more"]
+
+    batch = [op("list", "playlist", "p", {"name": "List"})] + [row(str(i), i) for i in range(12)]
+    send(first, batch)  # отправитель не успел зафиксировать подтверждение
+    partial, cursor = {}, 0
+    while "1" not in partial:
+        cursor, more = accept(partial, read(second, cursor))
+        assert more and cursor > 0
+    wire = read(second, cursor)
+    saved = partial.copy()
+    with pytest.raises(json.JSONDecodeError):
+        accept(partial, wire[:len(wire) // 2])
+    assert partial == saved
+    revision = send(second, [row("1", 20, 2), op("remove", "playlist_item", "0", None, 2), row("new", -1, 2)])
+    assert send(first, batch) == revision
+    for token, rows, since in [(first, {}, 0), (second, partial, cursor)]:
+        for _ in range(20):
+            prev = since
+            since, more = accept(rows, read(token, since))
+            assert since > prev
+            if not more:
+                break
+        assert not more and since == revision
+        assert sorted(rows, key=rows.get) == ["new", *map(str, range(2, 12)), "1"]
+        assert json.loads(read(token, since))["changes"] == []
+
+
 def test_later_setting_wins_and_loser_gets_winner(client, devices):
     pc, phone = devices
     client.post("/api/sync/push", headers=h(pc), json={"ops": [op("p1", "setting", "theme", "dark", 200)]})
@@ -460,6 +516,106 @@ def test_malformed_sync_row_rejects_entire_batch_then_allows_retry(client, devic
     assert len(client.get("/api/sync/pull", headers=h(phone)).json()["changes"]) == 2
 
 
+def test_native_playlist_exchange_after_restart(client, devices, con):
+    """TRIAL15. Штатные клиенты записывают свои пачки в SONAR_TRIAL15_DIR и читают answers.json."""
+    from itertools import permutations
+    import os
+    from pathlib import Path
+
+    from sonar import playlist_quota
+
+    fixtures = Path(__file__).resolve().parents[2] / "docs" / "fixtures"
+    seed = json.loads((fixtures / "trial15.json").read_text(encoding="utf-8"))
+    folder = os.getenv("SONAR_TRIAL15_DIR")
+    if folder:
+        packets = {key: json.loads((Path(folder) / f"{key}.json").read_text(encoding="utf-8"))
+                   for key in ("pc", "ios", "android")}
+    else:
+        packets = json.loads((fixtures / "trial15-push.json").read_text(encoding="utf-8"))
+    added, = [row["key"] for row in packets["android"] if row["type"] == "playlist_item"]
+    deleted, middle, repeat = (row["key"] for row in seed[1:])
+    pc, phone = devices
+    android = client.post("/api/auth/login", json={"login": "mira", "password": "secret-pass",
+                          "device": {"id": "droid-1", "name": "test", "platform": "android"}}).json()["session"]
+    uid = con.execute("SELECT id FROM users WHERE login='mira'").fetchone()[0]
+    tokens = {"pc": pc, "ios": phone, "android": android}
+
+    def send(name, batch, turn):
+        ops = [dict(row, op_id=f"{turn}-{row['op_id']}") for row in batch]
+        response = client.post("/api/sync/push", headers=h(tokens[name]), json={"ops": ops})
+        assert response.status_code == 200, response.text
+        assert response.json()["applied"] == [row["op_id"] for row in ops]
+        return response.json()["rev"]
+
+    answers = []
+    for turn, order in enumerate(permutations(tokens)):
+        start = [op("seed-" + row["key"], row["type"], row["key"], row["value"]) for row in seed]
+        if turn:
+            start.append(op("clear", "playlist_item", added, None))
+        before = send("pc", start, turn)
+        assert playlist_quota.access(con, uid, "pl_1").ordered_ids == (deleted, middle, repeat)
+        for name in order:
+            final = send(name, packets[name], turn)
+        for name in reversed(order):
+            assert send(name, packets[name], turn) == final
+            body = client.get("/api/sync/pull", headers=h(tokens[name]), params={"since": before}).json()
+            assert body["rev"] == final and not body["more"]
+            if name == order[-1]:
+                answers.append(body["changes"])
+            assert body["changes"] == answers[-1]
+        assert playlist_quota.access(con, uid, "pl_1").ordered_ids == (repeat, middle, added)
+    assert len(answers) == 6
+    if folder:
+        (Path(folder) / "answers.json").write_text(json.dumps(answers), encoding="utf-8")
+
+
+def test_offline_reorder_does_not_restore_deleted_duplicate(client, devices, con):
+    """TRIAL15. ПК переносит в том числе копию, удалённую на iPhone без сети."""
+    from itertools import permutations
+
+    from sonar import playlist_quota
+
+    pc, phone = devices
+    android = client.post("/api/auth/login", json={"login": "mira", "password": "secret-pass",
+                           "device": {"id": "droid-1", "name": "test", "platform": "android"}}).json()["session"]
+    uid = con.execute("SELECT id FROM users WHERE login='mira'").fetchone()[0]
+    playlist = "pl_1"
+    first, b = "pi_3b27cfa0e90d7434", "pi_3b27d2a0e90d794d"
+    second = first + "_r2"
+
+    def item(action, key, ref, index):
+        return op(f"{n}-{action}-{key}", "playlist_item", key,
+                  {"playlist_id": playlist, "ref": ref, "position": index, "added_at": 1})
+
+    def send(token, ops):
+        response = client.post("/api/sync/push", headers=h(token), json={"ops": ops})
+        assert response.status_code == 200
+        assert response.json()["applied"] == [o["op_id"] for o in ops]
+        return response.json()["rev"]
+
+    # Одинаковые ключи во всех раундах. Явное восстановление должно по-прежнему работать.
+    for n, order in enumerate(permutations((pc, phone, android))):
+        before = send(pc, [op(f"{n}-name", "playlist", playlist, {"name": "Сет"}),
+                           item("add", first, "sc:1", 0), item("add", b, "sc:2", 1),
+                           item("add", second, "sc:1", 2), op(f"{n}-clean", "playlist_item", "new", None)])
+        assert playlist_quota.access(con, uid, playlist).ordered_ids == (first, b, second)
+        changes = {
+            pc: [{**item("move", second, "sc:1", 0), "move_only": True},
+                 {**item("move", first, "sc:1", 2), "move_only": True}],
+            phone: [op(f"{n}-del", "playlist_item", first, None)],
+            android: [item("add", "new", "sc:3", 3)],
+        }
+        for token in order:
+            last = send(token, changes[token])
+        for token in reversed(order):
+            assert send(token, changes[token]) == last
+            response = client.get("/api/sync/pull", params={"since": before}, headers=h(token)).json()
+            assert not response["more"] and response["rev"] == last
+            items = {row["key"]: row["value"] for row in response["changes"] if row["type"] == "playlist_item"}
+            assert items == {first: None, second: changes[pc][0]["value"], "new": changes[android][0]["value"]}
+        assert playlist_quota.access(con, uid, playlist).ordered_ids == (second, b, "new")
+
+
 def test_offline_playlist_occurrences_converge_in_all_delivery_orders(client, devices, con):
     """P01/TRIAL15. Три независимых журнала до обмена, одно и то же аудио в разных строках."""
     from itertools import permutations
@@ -574,3 +730,99 @@ def test_lost_ack_utf8_pages_keep_whole_rows_and_replay(client, devices):
         assert page["more"] == (i < len(ops)-1)
         cursor = page["rev"]
     assert cursor == expected["rev"]
+
+
+def test_playback_transfer_requires_both_sides(client, devices):
+    pc, phone = devices
+
+    def send(token, action, status=200, **data):
+        r = client.post("/api/player/handoff", headers=h(token), json=dict(action=action, **data))
+        assert r.status_code == status, r.text
+        return r.json()
+
+    offer = dict(target=PHONE["id"], track=TRACK, position_ms=10)
+    send(pc, "offer", 409, **dict(offer, track=dict(TRACK, ref="local:abc")))
+    send(pc, "offer", 409, **dict(offer, target=PC["id"]))
+    send(pc, "offer", 409, **dict(offer, target="unknown"))
+    key = send(pc, "offer", **offer)["id"]
+    assert send(pc, "inbox") == {"phase": "none"}
+    assert send(phone, "inbox")["id"] == key
+    assert "url" not in send(phone, "inbox")["track"]
+    send(pc, "offer", 409, **offer)
+    send(phone, "playing", 409, id=key)
+    send(pc, "release", 409, id=key, ref="sc:1", position_ms=12)
+    ready = dict(id=key, ref="sc:1", duration_ms=1000)
+    send(pc, "ready", 409, **ready)
+    send(phone, "ready", 409, **dict(ready, ref="sc:2"))
+    send(phone, "ready", 409, **dict(ready, duration_ms=9999))
+    assert send(pc, "status", id=key)["phase"] == "offered"
+    assert send(phone, "ready", **ready)["phase"] == "ready"
+    assert send(phone, "ready", **ready)["phase"] == "ready"
+    send(phone, "release", 409, id=key, ref="sc:1", position_ms=12)
+    assert send(pc, "release", id=key, ref="sc:1", position_ms=12)["position_ms"] == 12
+    assert send(pc, "release", id=key, ref="sc:1", position_ms=24)["position_ms"] == 12
+    assert send(pc, "cancel", id=key)["phase"] == "released"
+    send(pc, "playing", 409, id=key)
+    for _ in range(2):
+        assert send(phone, "playing", id=key)["phase"] == "playing"
+    assert send(pc, "cancel", id=key)["phase"] == "playing"
+
+
+@pytest.mark.parametrize("stop", ["offered", "ready", "released"])
+def test_handoff_expiry_and_session_replacement(client, devices, monkeypatch, stop):
+    from sonar.api import handoff
+    pc, phone = devices
+    clock = [50_000]
+    monkeypatch.setattr(handoff, "now_ms", lambda: clock[0])
+    def send(token, action, **data):
+        return client.post("/api/player/handoff", headers=h(token), json=dict(action=action, **data))
+    offer = dict(target=PHONE["id"], track=TRACK, position_ms=10)
+    key = send(pc, "offer", **offer).json()["id"]
+    if stop != "offered":
+        send(phone, "ready", id=key, ref="sc:1", duration_ms=1000)
+    if stop == "released":
+        send(pc, "release", id=key, ref="sc:1", position_ms=15)
+    assert send(phone, "status", id=key).json()["phase"] == stop
+    clock[0] += 60_001
+    assert send(phone, "playing", id=key).json()["phase"] == "expired"
+    assert send(pc, "status", id=key).json()["phase"] == "expired"
+    new = send(pc, "offer", **offer).json()["id"]
+    assert send(phone, "cancel", id=key).status_code == 409
+    assert send(phone, "cancel", id=new).json()["phase"] == "cancelled"
+    send(pc, "offer", **offer)
+    phone = client.post("/api/auth/login", json={"login": "mira", "password": "secret-pass", "device": PHONE}).json()["session"]
+    assert send(phone, "inbox").json() == {"phase": "none"}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_independent_folder_move_and_rename_survive_reconnect(client, devices, reverse, monkeypatch):
+    pc, phone = devices
+    a = "11111111-2222-4333-8444-555555555555"
+    b = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+    prefix = "library.folders.v1."
+    initial = {f"name.{a}": "Дорога", f"name.{b}": "Вечер", "playlist.list-1": a}
+
+    def push(token, key, value, ts):
+        entry = op(f"folder:{key}:{ts}", "setting", prefix + key, value, ts)
+        response = client.post("/api/sync/push", headers=h(token), json={"ops": [entry]})
+        assert response.status_code == 200
+        assert response.json()["applied"] == [entry["op_id"]]
+
+    for key, value in initial.items():
+        push(pc, key, value, 1)
+    changes = [(phone, f"name.{a}", "Утром", 3), (pc, f"parent.{a}", b, 2)]
+    for edit in changes[::(-1 if reverse else 1)]:
+        push(*edit)
+    # Ответ потерян. При повторе той же операции связь с подборкой и имя не теряются.
+    push(*changes[1])
+    monkeypatch.setattr(sync, "PULL_BUDGET", 128)
+    for token in devices:
+        values, since = {}, 0
+        while True:
+            page = client.get(f"/api/sync/pull?since={since}", headers=h(token)).json()
+            assert page["rev"] > since
+            since = page["rev"]
+            values.update({row["key"].removeprefix(prefix): row["value"] for row in page["changes"]})
+            if not page["more"]:
+                break
+        assert values == {**initial, f"name.{a}": "Утром", f"parent.{a}": b}

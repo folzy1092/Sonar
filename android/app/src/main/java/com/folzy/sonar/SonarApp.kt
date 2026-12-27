@@ -1,5 +1,7 @@
 package com.folzy.sonar
 
+import com.folzy.sonar.playback.privateListening
+import com.folzy.sonar.playback.PlaybackCommands
 import com.folzy.sonar.core.share.LocalSettings
 
 import com.folzy.sonar.core.onboarding.starterWire
@@ -70,6 +72,7 @@ import com.folzy.sonar.core.update.PackageSignerCheck
 import com.folzy.sonar.core.update.PrefsBuildChannels
 import com.folzy.sonar.core.update.SignedUpdateVerifier
 import com.folzy.sonar.core.flags.FeatureFlags
+import com.folzy.sonar.core.account.SonarDeep
 import com.folzy.sonar.core.flags.FileFlagsStorage
 import com.folzy.sonar.core.flags.RemoteFlags
 import kotlinx.serialization.json.JsonObject
@@ -98,6 +101,8 @@ import com.folzy.sonar.core.providers.Journal
 import com.folzy.sonar.core.providers.MusicCore
 import com.folzy.sonar.core.providers.playable
 import com.folzy.sonar.core.rooms.RoomLive
+import com.folzy.sonar.core.rooms.RoomSelection
+import com.folzy.sonar.core.rooms.RoomSelectionOwner
 import com.folzy.sonar.core.rooms.RoomPlayback
 import com.folzy.sonar.core.rooms.RoomToast
 import com.folzy.sonar.core.storage.FileLibraryBackup
@@ -120,6 +125,8 @@ import com.folzy.sonar.playback.wave.WaveOptionsStore
 import com.folzy.sonar.core.sync.ProfileLookSyncAdapter
 import com.folzy.sonar.core.account.ProfileLookStore
 import com.folzy.sonar.core.sync.SyncAdapter
+import com.folzy.sonar.core.sync.FolderStore
+import com.folzy.sonar.core.sync.FolderSync
 import com.folzy.sonar.core.sync.SyncEngine
 import com.folzy.sonar.core.sync.SyncService
 import com.folzy.sonar.core.sync.SyncTransport
@@ -154,6 +161,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import com.folzy.sonar.core.update.BuildAccessState
 import com.folzy.sonar.core.update.InstalledBuildGate
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.StateFlow
@@ -200,7 +208,12 @@ class SonarApp : Application() {
      * греет его на IO, чтобы экран не ждал диск.
      */
     val playlists: PlaylistStore by lazy {
-        PlaylistStore(File(filesDir, COLLECTIONS_FILE)).also { it.roomFor = { count -> FreeTestMode.roomForPlaylist(count, accountStore.user) } }
+        PlaylistStore(File(filesDir, COLLECTIONS_FILE)).also {
+            it.roomFor = { count -> FreeTestMode.roomForPlaylist(count, accountStore.user) }
+            it.importProfile = { (accountStore.state.value as? AccountState.SignedIn)?.user?.id }
+            it.ownerGeneration = { accountStore.ownerGeneration.value }
+            it.limited = { FreeTestMode.quotasOn((accountStore.state.value as? AccountState.SignedIn)?.user) }
+        }
     }
 
     /** Умные плейлисты (`smart.json`): правила, не треки; в синк не ходят — как на iPhone. */
@@ -208,6 +221,25 @@ class SonarApp : Application() {
 
     /** Настройки `privacy.*` (Аккаунт → Приватность): в `SharedPreferences` "settings", с сервером едут синком (`PrivacySyncAdapter`). */
     val privacy: PrivacyStore by lazy { PrivacyStore(PrefsPrivacyPersistence(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE))) }
+    @Volatile private var folderChange: (() -> Unit)? = null
+    private val folderStores = mutableMapOf<String, FolderStore>()
+
+    /** Папки относятся к медиатеке. Сброс внешнего вида и локальных настроек их не удаляет. */
+    internal fun foldersFor(server: String?, user: String?): FolderStore {
+        val owner = com.folzy.sonar.playback.eqLocalId(server.orEmpty() + "\u0000" + (user?.let { "u:$it" } ?: "guest"))
+        return synchronized(folderStores) {
+            folderStores.getOrPut(owner) {
+                val prefs = getSharedPreferences("library-folders-v1.$owner", Context.MODE_PRIVATE)
+                val rows = prefs.all.mapNotNull { (key, value) -> (value as? String)?.let { key to it } }.toMap()
+                FolderStore(rows, { changes ->
+                    val edit = prefs.edit()
+                    for ((key, value) in changes) edit.putString(key, value)
+                    edit.commit()
+                }, { folderChange?.invoke() })
+            }
+        }
+    }
+
     private val waveOptions: WaveOptionsStore by lazy { WaveOptionsStore(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)) }
 
     /** Оформление профиля с ПК (`profile.background`, `profile.color`): только читаем, едет синком (`ProfileLookSyncAdapter`). */
@@ -240,6 +272,11 @@ class SonarApp : Application() {
         ApiClient(sessionVault, baseUrl = ::serverBaseUrl, noActiveNetwork = { networkStatus.hasNoActiveNetwork() }, onSessionEnded = { accountStore.sessionEnded(it) })
     }
 
+    private val publicPlaylistPrefs by lazy { getSharedPreferences("public_playlists", Context.MODE_PRIVATE) }
+    internal val playlistLinks by lazy {
+        com.folzy.sonar.core.share.PlaylistLinks.create(apiClient, playlists, accountStore, publicPlaylistPrefs)
+    }
+
     private val communityEqApi by lazy { CommunityEqApi(apiClient) }
 
     private val communityEqShelf by lazy {
@@ -258,6 +295,7 @@ class SonarApp : Application() {
 
     private fun selectLocalSettings(id: String?) {
         LocalSettings.select(this, id)
+        com.folzy.sonar.playback.SoundPrefs.of(this).profiles.owner(serverBaseUrl(), id)
         refreshLocalSettings()
     }
 
@@ -279,6 +317,8 @@ class SonarApp : Application() {
             selectLocalSettings = ::selectLocalSettings,
             onSessionBoundary = {
                 accountEpoch.incrementAndGet()
+                com.folzy.sonar.features.widget.WidgetLaunch.invalidate(this)
+                publicPlaylistPrefs.edit().clear().apply()
                 if (updateCheckerDelegate.isInitialized()) updateChecker.invalidateSource()
                 com.folzy.sonar.core.share.SettingsProfileInbox.invalidate()
                 if (BuildConfig.SONAR_INSTALLED_BUILD_GATE) installedBuild.invalidate()
@@ -355,7 +395,9 @@ class SonarApp : Application() {
             fetcher = CoreDownloadFetcher(musicCore),
             directory = downloadsDir,
             scope = downloadScope,
+            limitedSlot = limitedDownloadSlot,
             mayStart = { !downloadSettings.wifiOnly || networkStatus.isUnmetered },
+            owner = { accountStore.ownerGeneration.value },
         ).also { store ->
             store.onSaved = { track -> downloadScope.launch { lyricsStore.pin(track) } }
             store.onRemoved = { ref -> lyricsStore.unpin(ref) }
@@ -371,6 +413,7 @@ class SonarApp : Application() {
             fetcher = CoreDownloadFetcher(musicCore),
             directory = File(filesDir, WAVE_CACHE_DIR),
             scope = downloadScope,
+            limitedSlot = limitedDownloadSlot,
             mayStart = { networkStatus.isUnmetered },
         ).also { downloadScope.launch(Dispatchers.IO) { it.load() } }
         WaveCache(
@@ -434,7 +477,7 @@ class SonarApp : Application() {
             file = TelemetryLive.fileInside(filesDir),
             scope = telemetryScope,
             enabled = { privacy.improveMix() },
-            signedIn = { accountStore.signedIn },
+            signedIn = { accountStore.signedIn && !privateListening.active },
             offline = { OfflineFlag.isOn },
             version = BuildConfig.VERSION_NAME,
             send = { body -> apiClient.call("POST", "telemetry/daily", body.toJson()) },
@@ -555,8 +598,23 @@ class SonarApp : Application() {
      * Журнал прослушиваний для «Статистики» (`plays.json`) и история с сигналами вкуса (`history.json`) — A6. Файлы читает
      * первое обращение: `connectPlayer` греет их на IO. Пишет плеер (`PlaybackService`, `ListeningRecorder`).
      */
-    val playLog: PlayLog by lazy { PlayLog(File(filesDir, PlayLog.FILE_NAME)) }
-    val playHistory: PlayHistory by lazy { PlayHistory(File(filesDir, PlayHistory.FILE_NAME), log = playLog) }
+    val playLog: PlayLog by lazy {
+        PlayLog(File(filesDir, PlayLog.FILE_NAME), owner = {
+            PlayLog.profileKey(serverBaseUrl(), (accountStore.state.value as? AccountState.SignedIn)?.user?.id)
+        })
+    }
+    val playHistory: PlayHistory by lazy {
+        PlayHistory(File(filesDir, PlayHistory.FILE_NAME), log = playLog, generation = { accountStore.ownerGeneration.value })
+            .also { history ->
+                syncScope.launch {
+                    combine(accountStore.state, playLog.editVersion) { _, _ -> suggestionSource() }
+                        .distinctUntilChanged().collect {
+                            history.refreshOwner()
+                            invalidateSuggestions()
+                        }
+                }
+            }
+    }
 
     /** Уровни артистов «Чаще / Реже / Никогда» (`wave.artist_prefs`); синка настроек на Android пока нет — только локально. */
     val artistPrefs: ArtistPrefsStore by lazy {
@@ -567,23 +625,49 @@ class SonarApp : Application() {
     /** Серверные блоки Главной: чарты Sonar и «Продолжить с другого устройства». */
     val homeServer: HomeServer by lazy { HomeServer(apiClient, signedIn = { sessionVault.token != null }) }
 
-    /** Подборки Главной «Для вас», «Открытия», «Релизы» — кэш `home.json`, сеть не чаще раза в 6 ч. */
-    val homeFeed: HomeFeed by lazy {
-        HomeFeed(
-            source = musicCore.homeSource(),
-            liked = { library.liked.value },
-            recent = { playHistory.recent.value },
-            disliked = library.disliked,
-            taste = { playHistory.taste(it) },
-            scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
-            file = File(filesDir, "home.json"),
-        )
+    /** Один активный профиль и отдельные файлы его подборок. Старые общие кэши не имеют владельца. */
+    private class Suggestions(
+        val source: PlayLog.Source, val scope: CoroutineScope, val feed: HomeFeed, val capsule: CapsuleStore,
+    )
+
+    private val suggestionsLock = Any()
+    private var suggestions: Suggestions? = null
+
+    private fun suggestionSource() = playLog.source(accountStore.ownerGeneration.value)
+
+    private fun invalidateSuggestions() = synchronized(suggestionsLock) {
+        val old = suggestions ?: return@synchronized
+        if (old.source == suggestionSource()) return@synchronized
+        old.feed.invalidate()
+        old.capsule.invalidate()
+        old.scope.cancel()
+        suggestions = null
     }
 
-    /** Капсула дня на Главной. */
-    val capsule: CapsuleStore by lazy {
-        capsuleStore(File(filesDir, "capsule.json"), library, homeFeed, playHistory, playLog, artistPrefs)
+    private fun activeSuggestions(): Suggestions = synchronized(suggestionsLock) {
+        invalidateSuggestions()
+        suggestions?.let { return it }
+        val source = suggestionSource()
+        val current = { source == suggestionSource() }
+        val key = com.folzy.sonar.playback.eqLocalId(requireNotNull(source.profile))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val feed = HomeFeed(
+            source = musicCore.homeSource(),
+            liked = { library.liked.value },
+            recent = { playHistory.recommendationRecent() },
+            disliked = library.disliked,
+            taste = { playHistory.taste(it) },
+            scope = scope,
+            file = File(filesDir, "home.$key.json"), edits = source.edits, current = current,
+        )
+        val capsule = capsuleStore(
+            File(filesDir, "capsule.$key.json"), library, feed, playHistory, playLog, artistPrefs, source.edits, current,
+        )
+        Suggestions(source, scope, feed, capsule).also { suggestions = it }
     }
+
+    val homeFeed: HomeFeed get() = activeSuggestions().feed
+    val capsule: CapsuleStore get() = activeSuggestions().capsule
 
     /**
      * Обновления (A8): настройки `update.*`, проверка ленты сервера и установка APK. Проверку запускает `connectAccount`:
@@ -734,6 +818,7 @@ class SonarApp : Application() {
     }
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val limitedDownloadSlot = com.folzy.sonar.core.downloads.DownloadSlots()
     private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val telemetryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -775,12 +860,14 @@ class SonarApp : Application() {
                 playlists.onChange = onChange
                 privacy.onChange = onChange
                 waveOptions.onChange = onChange
+                folderChange = onChange
             },
             detach = {
                 library.onChange = null
                 playlists.onChange = null
                 privacy.onChange = null
                 waveOptions.onChange = null
+                folderChange = null
             },
             log = appJournal,
         )
@@ -812,7 +899,8 @@ class SonarApp : Application() {
             DislikesSyncAdapter(library, artist, now),
             TrackPrefsSyncAdapter(library),
             PlaylistSyncAdapter(playlists, now),
-            WaveOptionsSyncAdapter(waveOptions, PrivacySyncAdapter(privacy)),
+            FolderSync(foldersFor(apiClient.currentBase(), accountStore.user?.id),
+                WaveOptionsSyncAdapter(waveOptions, PrivacySyncAdapter(privacy))),
             ProfileLookSyncAdapter(profileLook),
         )
         return SyncEngine(
@@ -844,6 +932,16 @@ class SonarApp : Application() {
         }
     }
 
+    /** Подборка доступна после обмена с сервером в том же открытом профиле. */
+    private fun roomAccessOwner(): RoomSelectionOwner? {
+        val user = (accountStore.state.value as? AccountState.SignedIn)?.user ?: return null
+        val sync = syncService.status.value
+        if (OfflineFlag.isOn || !accountStore.reachable.value || sync.target != "server" ||
+            sync.lastSyncAt == null || sync.lastError != null) return null
+        return RoomSelectionOwner(user.username, accountStore.ownerGeneration.value, privacy.roomMark() ?: return null,
+            privateListening.mark() ?: return null, serverBaseUrl() ?: return null)
+    }
+
     /** Друзья, входящие, ЛС, «Сообщество», группы — в одном месте (`app/SocialGraph`). */
     private val social: SocialGraph by lazy {
         SocialGraph(
@@ -861,7 +959,20 @@ class SonarApp : Application() {
             music = { musicCore },
             library = { library },
             roomFollower = { live ->
+                live.selection = RoomSelection(
+                    access = ::roomAccessOwner,
+                    removed = { removedTracks.refs.value },
+                    cached = { library.liked.value + downloads.downloaded.value },
+                    save = { owner, title, tracks ->
+                        accountStore.withCurrentOwner(owner.generation) {
+                            roomAccessOwner() == owner && tracks.none { it.ref in removedTracks.refs.value } &&
+                                playlists.createPrivate(title, tracks, privacy::toggleHiddenPlaylist) != null
+                        } == true
+                    },
+                )
+                live.hostBlendAllowed = { !remoteFlags.isOff(FeatureFlags.BLEND) && SonarDeep.mine(account.user).deep }
                 RoomPlayback(
+                    blendReady = live::blendReady,
                     player = ServiceRoomPlayer(ensureService = PlayerController::ensureService),
                     resolve = live::track,
                     serverNow = live::now,
@@ -934,6 +1045,7 @@ class SonarApp : Application() {
             try {
                 // первым делом — оба хранилища: `load()` читает диск (индекс, `exists` по записям, чистка `.part`)
                 val store = downloads
+                store.schedule(networkStatus.state.value.limited, null)
                 store.load()
                 waveCache
                 val offline = offlineMode
@@ -942,12 +1054,35 @@ class SonarApp : Application() {
                 launch {
                     network.state.map { it.isOnline }.distinctUntilChanged().collect { offline.networkChanged(it) }
                 }
+                val heldForAudio = kotlinx.coroutines.flow.MutableStateFlow(false)
+                launch {
+                    PlaybackService.state.map { it.isLoading || it.waitingForAudio }.distinctUntilChanged().collectLatest { waiting ->
+                        if (waiting) delay(750)
+                        store.audioWaiting(waiting)
+                        heldForAudio.value = waiting
+                    }
+                }
+                launch {
+                    combine(heldForAudio, store.paused) { audio, paused -> audio || paused }
+                        .distinctUntilChanged().collect { waveCache.audioWaiting(it) }
+                }
+                launch {
+                    val playback = PlaybackService.state.map {
+                        (it.isLoading || it.waitingForAudio) to it.nextTrackPreview?.ref.takeIf { _ -> it.lyricsLoop == null }
+                    }.distinctUntilChanged()
+                    combine(network.state, playback) { route, player ->
+                        (route.limited || player.first) to player.second
+                    }.distinctUntilChanged().collect { (limited, next) ->
+                        store.schedule(limited, next)
+                    }
+                }
                 launch {
                     network.state.map { it.isUnmetered }.distinctUntilChanged().collect {
                         store.resume()
                         fillLikedDownloads()
                     }
                 }
+                launch { accountStore.ownerGeneration.collect { store.accountChanged() } }
                 launch { library.liked.collect { fillLikedDownloads() } }
                 store.resume()
             } catch (cancel: CancellationException) {
@@ -1044,6 +1179,7 @@ class SonarApp : Application() {
                         }
                     }
                 }
+                appScope.launch(Dispatchers.IO) { playlistLinks.observe(playlists, store) }
                 store.start()
                 // профиль свежий (`build_channels`) — можно спрашивать ленту обновлений
                 updateChecker.startAutomatic(appScope)
@@ -1119,7 +1255,7 @@ class SonarApp : Application() {
         PlaybackService.resolve = { track, fresh, safe, broken ->
             val playable = musicCore.playable(track, fresh = fresh, safe = safe, broken = broken, pin = library.source(track.ref))
             announcer.resolved(track.ref, playable.via)?.let(::showToast)
-            playable.source
+            playable.playbackSource
         }
         // хуки `isLiked` и `resolve` зовут не с IO, а `removedTracks` читает TrackRow на главном потоке: открываем и читаем
         // заранее, а не по первому вызову оттуда
@@ -1150,6 +1286,9 @@ class SonarApp : Application() {
 
     /** «Сейчас играет» на сервер — только когда вошли в аккаунт Sonar (A4) и не в офлайне. */
     private fun pushNowPlaying(state: PlaybackState) {
+        fun valid() = privateListening.publicSince(state.visibilityMark) &&
+            state.accountGeneration == PlaybackCommands.accountGeneration && !OfflineFlag.isOn
+        if (!valid()) return
         val send = NowPushGate.sender ?: return
         val deviceId = NowPushGate.deviceId ?: return
         if (OfflineFlag.isOn) return
@@ -1160,7 +1299,11 @@ class SonarApp : Application() {
         val played = NowPush.played(ref, ref?.let { musicCore.fallbackState.route(it) })
         val body = NowPush.state(state, deviceId, now, played)
         // отправка не держит сбор состояний: пока идёт запрос, `NowPusher` копит и шлёт только последнее
-        appScope.launch { nowPusher.submit(body, send) }
+        appScope.launch {
+            if (valid()) nowPusher.submit(body) {
+                if (valid() && NowPushGate.sender === send && deviceId == NowPushGate.deviceId) send(it)
+            }
+        }
     }
 
     // Настроек сервера на Android ещё нет (A7: `server.enabled`, `server.url`) — пока сервер включён, адрес по умолчанию.
@@ -1314,6 +1457,7 @@ class SonarApp : Application() {
 
         /** Комнаты — совместное прослушивание: создаётся лениво, при первом обращении (экран или приглашение). */
         val rooms: RoomLive get() = instance.social.rooms
+        internal val existingRooms: RoomLive? get() = if (instance.social.roomsCreated) instance.social.rooms else null
 
         /** Последний тост комнат («зовёт тебя в комнату» с «Войти», ошибки); корень показывает и закрывает его. */
         val roomToasts: StateFlow<RoomToast?> get() = instance.social.roomToasts

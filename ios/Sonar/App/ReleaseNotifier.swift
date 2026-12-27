@@ -1,4 +1,5 @@
 import BackgroundTasks
+import CryptoKit
 import Foundation
 import Observation
 // UNNotificationSettings не Sendable, а `notificationSettings()` зовём из nonisolated-метода — без
@@ -37,17 +38,25 @@ final class ReleaseNotifier {
     @ObservationIgnored private var checking = false
     @ObservationIgnored private var afterPageAt: Date?
     @ObservationIgnored private let defaults = UserDefaults.standard
-    @ObservationIgnored private let file: URL = {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        return base.appendingPathComponent("Sonar/releases.json")
-    }()
-
-    private init() {
-        if let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode([ReleaseItem].self, from: data) {
-            feed = saved
-        }
+    @ObservationIgnored private var activeScope = ""
+    private var scope: String {
+        let owner = SettingsStore.shared.releaseOwner
+        return SHA256.hash(data: Data(owner.utf8)).map { String(format: "%02x", $0) }.joined()
     }
+    private func file(_ id: String) -> URL {
+        let root = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        return root.appendingPathComponent("Sonar/releases-" + id + ".json")
+    }
+    private func loadOwner() {
+        let id = scope
+        guard activeScope != id else { return }
+        activeScope = id
+        afterPageAt = nil
+        feed = (try? JSONDecoder().decode([ReleaseItem].self, from: Data(contentsOf: file(id)))) ?? []
+    }
+
+    private init() {}
 
     /// Из `SonarApp.init`: делегат ставится до конца запуска — иначе тап по уведомлению,
     /// которое разбудило Sonar с нуля, потеряется.
@@ -71,7 +80,7 @@ final class ReleaseNotifier {
     func checkIfStale(now: Date = Date()) async {
         schedule()
         await askQuietly()
-        let last = defaults.double(forKey: Self.checkedKey)
+        let last = defaults.double(forKey: Self.checkedKey + scope)
         guard now.timeIntervalSince1970 - last >= Self.interval else { return }
         await check(now: now)
     }
@@ -102,14 +111,18 @@ final class ReleaseNotifier {
     /// странице исполнителя (COMMUNITY Э9): мимо `URLCache`, чтобы выложенное минуту назад сразу попало в ленту.
     func check(now: Date = Date(), fresh bypass: Bool = false) async {
         guard SettingsStore.shared.bool(Self.key), !checking, !OfflineFlag.isOn else { return }
+        let stamp = AccountStore.shared.sessionStamp
+        let id = scope
         checking = true
         defer { checking = false }
         let artists = Self.artistRefs()
         guard !artists.isEmpty else { return }
         let fresh = await HTTP.$fresh.withValue(bypass) { await MusicCore.shared.releaseFeed(artists: artists) }
         // сеть не ответила (или Keychain заперт в фоне) — проверка не считается сделанной
-        guard !fresh.isEmpty else { return }
-        defaults.set(now.timeIntervalSince1970, forKey: Self.checkedKey)
+        guard !fresh.isEmpty, !Task.isCancelled, stamp == AccountStore.shared.sessionStamp,
+              id == scope, SettingsStore.shared.bool(Self.key), !OfflineFlag.isOn, Set(artists) == Set(Self.artistRefs()) else { return }
+        loadOwner()
+        defaults.set(now.timeIntervalSince1970, forKey: Self.checkedKey + id)
         feed = fresh
         save()
         migrateLegacyMemory()
@@ -123,13 +136,32 @@ final class ReleaseNotifier {
         guard !pending.isEmpty else { return }
         // «увидел» телефон не пишет — это колокольчик ПК; «уведомили» — только то, что реально отправлено: без
         // разрешения на уведомления или при сбое запись остаётся новой, и ПК не теряет свой колокольчик и тост
-        let sent = await post(pending)
-        guard !sent.isEmpty else { return }
+        let sent = await post(pending, stamp: stamp, id: id)
+        guard stamp == AccountStore.shared.sessionStamp, id == scope, !sent.isEmpty else { return }
         setMemory(ReleaseMemory.toastedKey, ReleaseMath.toastedAfter(sent: sent, toasted: memory(ReleaseMemory.toastedKey),
                                                                      limit: ReleaseMemory.limit))
     }
 
     /// Память «увидел / уведомили» — настройка, общая с ПК (`notify.releases_seen` / `_toasted`, JSON-массив строкой).
+    /// Лента открывается вручную и не запрашивает разрешения на уведомления.
+    func missed() async -> [ReleaseGroup] {
+        let stamp = AccountStore.shared.sessionStamp
+        let artists = Self.artistRefs()
+        guard !artists.isEmpty, !OfflineFlag.isOn else { return [] }
+        let rows = await MusicCore.shared.releaseFeed(artists: artists)
+        guard !OfflineFlag.isOn, stamp == AccountStore.shared.sessionStamp, Set(artists) == Set(Self.artistRefs()), !Task.isCancelled else { return [] }
+        let now = Date()
+        return ReleaseMath.group(rows.filter { ReleaseMath.isFresh($0.released, now: now) })
+    }
+
+    var viewed: Set<String> { Set(memory(ReleaseMemory.seenKey)) }
+
+    func markViewed(_ groups: [ReleaseGroup]) {
+        guard !groups.isEmpty else { return }
+        let keys = groups.flatMap(ReleaseMath.groupMarks)
+        setMemory(ReleaseMemory.seenKey, ReleaseMath.remember(keys, in: memory(ReleaseMemory.seenKey), limit: ReleaseMemory.limit))
+    }
+
     private func memory(_ key: String) -> [String] {
         ReleaseMemory.decode(SettingsStore.shared.string(key))
     }
@@ -142,7 +174,7 @@ final class ReleaseNotifier {
     /// Один раз: прежняя память из `UserDefaults` (`sonar.releases.seen`) переезжает в настройки как «уведомили» (раньше
     /// она писалась ровно при уведомлении; «увидел» — это колокольчик ПК, телефон его не пишет) — и стирается.
     private func migrateLegacyMemory() {
-        guard let old = defaults.stringArray(forKey: ReleaseMemory.legacySeenKey) else { return }
+        guard SettingsStore.shared.releaseOwner == "guest", let old = defaults.stringArray(forKey: ReleaseMemory.legacySeenKey) else { return }
         setMemory(ReleaseMemory.toastedKey, ReleaseMath.remember(old, in: memory(ReleaseMemory.toastedKey), limit: ReleaseMemory.limit))
         defaults.removeObject(forKey: ReleaseMemory.legacySeenKey)
     }
@@ -150,6 +182,7 @@ final class ReleaseNotifier {
     /// После «потянуть вниз» на странице исполнителя (COMMUNITY Э9): лента мимо кэшей, но не чаще раза в 5 минут —
     /// это запросы ко всем любимым исполнителям.
     func checkAfterPage(now: Date = Date()) async {
+        loadOwner()
         guard ReleaseMath.afterPageDue(last: afterPageAt, now: now) else { return }
         afterPageAt = now
         await check(now: now, fresh: true)
@@ -157,7 +190,8 @@ final class ReleaseNotifier {
 
     /// Трек из последней ленты — сыграть по тапу на уведомление.
     func track(_ ref: String) -> Track? {
-        feed.first { $0.ref == ref }?.track
+        loadOwner()
+        return feed.first { $0.ref == ref }?.track
     }
 
     /// Ссылка уведомления: альбом — открыть, трек — сыграть.
@@ -200,14 +234,14 @@ final class ReleaseNotifier {
     private static func artistRefs() -> [String] {
         let prefs = SettingsStore.shared.artistPrefs
         let log = PlayLog.shared
-        let src = TasteSources.build(rows: log.rows, tracks: log.tracks, liked: LibraryStore.shared.liked,
-                                     signals: PlayHistory.shared.signals, now: Date())
+        let src = TasteSources.build(rows: log.recommendationRows, tracks: log.tracks, liked: LibraryStore.shared.liked,
+                                     signals: PlayHistory.shared.recommendationSignals, now: Date())
         let view = TasteShades.view(src.artists, src.edges, prefs: prefs)
         if view.total >= TasteShades.minPlays {
             let allow = TasteShades.releaseKeys(view, prefs: prefs, follows: [])
             let block = Set(prefs.filter { $0.value.level == .less || $0.value.level == .never }.keys)
             var counts: [String: Int] = [:]
-            for row in log.rows { counts[row.ref, default: 0] += 1 }
+            for row in log.recommendationRows { counts[row.ref, default: 0] += 1 }
             let heard = log.tracks.values.sorted { (counts[$0.ref] ?? 0) > (counts[$1.ref] ?? 0) }
             return TasteShades.releaseRefs(saved: PlaylistStore.shared.artists.map { ($0.artist.ref, $0.artist.name) },
                                            tracks: heard + LibraryStore.shared.liked, allow: allow, block: block,
@@ -232,12 +266,14 @@ final class ReleaseNotifier {
 
     /// Одно уведомление на запись (альбом из 8 треков — одно); `groups` — уже не больше `maxNotices`
     /// (`ReleaseMath.groupsToNotify`). Возвращает записи, по которым уведомление реально добавлено.
-    private func post(_ groups: [ReleaseGroup]) async -> [ReleaseGroup] {
+    private func post(_ groups: [ReleaseGroup], stamp: AccountStore.SessionStamp, id: String) async -> [ReleaseGroup] {
         let center = UNUserNotificationCenter.current()
         let status = await center.notificationSettings().authorizationStatus
         guard status == .authorized || status == .provisional || status == .ephemeral else { return [] }
         var sent: [ReleaseGroup] = []
         for group in groups {
+            guard stamp == AccountStore.shared.sessionStamp, id == scope, !Task.isCancelled,
+                  SettingsStore.shared.bool(Self.key), !OfflineFlag.isOn else { break }
             let content = UNMutableNotificationContent()
             content.title = t("Новинки")
             content.body = Self.text(group)
@@ -245,7 +281,12 @@ final class ReleaseNotifier {
             content.threadIdentifier = "releases"
             if let url = Self.link(group) { content.userInfo = ["url": url.absoluteString] }
             do {
-                try await center.add(UNNotificationRequest(identifier: "release-\(group.key)", content: content, trigger: nil))
+                let identifier = "release-" + id + "-" + group.key
+                try await center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: nil))
+                guard stamp == AccountStore.shared.sessionStamp, scope == id else {
+                    center.removeDeliveredNotifications(withIdentifiers: [identifier])
+                    break
+                }
                 sent.append(group)
             } catch {
                 CrashLog.note("новинки: уведомление не показано — \(error.localizedDescription)")
@@ -255,6 +296,7 @@ final class ReleaseNotifier {
     }
 
     private func save() {
+        let file = file(activeScope)
         guard let data = try? JSONEncoder().encode(feed) else { return }
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)

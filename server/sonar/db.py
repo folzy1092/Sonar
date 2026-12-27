@@ -162,6 +162,11 @@ CREATE TABLE IF NOT EXISTS room_members (
   PRIMARY KEY (room_id, user_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS room_members_user ON room_members(user_id);
+-- Общий план действует только в своей комнате. Ссылки на потоки сюда не попадают.
+CREATE TABLE IF NOT EXISTS room_blends (
+  room_id TEXT PRIMARY KEY REFERENCES rooms(id) ON DELETE CASCADE,
+  plan TEXT NOT NULL
+) WITHOUT ROWID;
 -- Один голос и один ответ на участника, независимо от числа его подключений.
 CREATE TABLE IF NOT EXISTS room_participation (
   room_id       TEXT NOT NULL,
@@ -400,6 +405,18 @@ CREATE TABLE IF NOT EXISTS player_streams (
   nonce         TEXT NOT NULL,
   seq           INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
+-- Одна передача на владельца. Новый вход отзывает согласие старой сессии.
+CREATE TABLE IF NOT EXISTS playback_handoffs (
+  user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  id TEXT NOT NULL,
+  sender TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  receiver TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  phase TEXT NOT NULL,
+  expires INTEGER NOT NULL,
+  track TEXT NOT NULL,
+  position_ms INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS handoff_expiry ON playback_handoffs(expires);
 -- События клиентов для дашборда (API.md «POST /events», DB.md «events»): open — открыл плеер, play — включил трек.
 CREATE TABLE IF NOT EXISTS events (
   id            INTEGER PRIMARY KEY,
@@ -460,6 +477,10 @@ CREATE TABLE IF NOT EXISTS payments (
   paid_at       INTEGER
 );
 CREATE INDEX IF NOT EXISTS payments_user ON payments(user_id, created_at);
+CREATE TABLE IF NOT EXISTS payment_checkout_attempts (
+  checkout_id TEXT PRIMARY KEY,
+  order_id TEXT NOT NULL UNIQUE REFERENCES payments(id) ON DELETE CASCADE
+);
 CREATE INDEX IF NOT EXISTS payments_status ON payments(status, created_at);
 -- Merchant identity only, no API credentials. Empty means legacy cashier unknown after rotation.
 CREATE TABLE IF NOT EXISTS payment_merchant_bindings (
@@ -928,6 +949,8 @@ COLUMNS = [
     ("list_shares", "saves", "INTEGER NOT NULL DEFAULT 0"),
     # живая ссылка на плейлист: id плейлиста на клиенте (`pl:<id>`), NULL — обычный снимок (list_shares.create)
     ("list_shares", "source", "TEXT"),
+    ("list_shares", "retired", "TEXT"),
+    ("list_shares", "expires_at", "INTEGER"),
     # адрес вебхука (в нём токен Discord) — Fernet, как secret_enc; открытый `url` обнуляется в Webhooks.encrypt_old_urls
     ("webhooks", "url_enc", "TEXT"),
     # обращения с сайта (support_store.py): тема, откуда пришло, код журнала; вложения сообщений

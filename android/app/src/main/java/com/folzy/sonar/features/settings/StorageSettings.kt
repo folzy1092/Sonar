@@ -100,6 +100,7 @@ fun StorageScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier) 
     val store = SonarApp.downloads
     val downloaded by store.downloaded.collectAsState()
     val states by store.states.collectAsState()
+    val paused by store.paused.collectAsState()
     val liked by SonarApp.library.liked.collectAsState()
     var confirmClear by remember { mutableStateOf(false) }
     var likedBatch by remember { mutableStateOf<DownloadPlan.Batch?>(null) }
@@ -122,13 +123,12 @@ fun StorageScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier) 
         ),
         verticalArrangement = Arrangement.spacedBy(Sp.s5),
     ) {
+        item("audio-usage") { AudioStorageSection() }
         item {
             SettingsSection(
                 title = t("Скачанные"),
                 footer = t("Играют без сети. Удалить отдельный трек можно в его меню."),
             ) {
-                InfoRow(R.drawable.ic_download, t("Скачанные треки"), StorageLogic.downloadedLine(downloaded.size, bytes))
-                RowDivider()
                 ToggleRow(
                     icon = R.drawable.ic_cellphone,
                     title = t("Только по Wi‑Fi"),
@@ -172,6 +172,13 @@ fun StorageScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier) 
                 }
                 RowDivider()
                 TravelSetRow()
+                if (paused || states.values.any { it !is com.folzy.sonar.core.downloads.DownloadState.Failed }) {
+                    RowDivider()
+                    ActionRow(
+                        title = t("В очереди на скачивание") + " · " + if (paused) t("Продолжить") else t("Пауза"),
+                        onClick = { store.pauseByUser(!paused) },
+                    )
+                }
                 RowDivider()
                 ActionRow(
                     title = t("Удалить все скачанные"),

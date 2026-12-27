@@ -191,6 +191,8 @@ pub async fn search(
 
 #[derive(Serialize)]
 pub struct StreamUrl {
+  /// Только сведения о звуке для плеера. Не передаём исходный URL или путь к файлу.
+  signal: StreamSignal,
   preview: bool,
   kind: &'static str,
   url: String,
@@ -201,6 +203,29 @@ pub struct StreamUrl {
   /// Откуда играет — только когда у трека выбран «Играть из» (в «Авто» плашка как раньше): плашка пишет
   /// сервис и у своего. Из кэша — выбранный: при смене выбора копия в кэше удаляется.
   source: Option<ServiceId>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StreamSignal {
+  cached: bool,
+  service: Option<ServiceId>,
+  container: Option<&'static str>,
+  requested_kbps: Option<u32>,
+  youtube_high: Option<bool>,
+}
+
+fn audio_container(mime: &str) -> Option<&'static str> {
+  match mime.split(';').next()?.trim().to_ascii_lowercase().as_str() {
+    "audio/x-flac" | "audio/flac" => Some("FLAC"),
+    "audio/aac" | "audio/aacp" => Some("AAC"),
+    "audio/mpeg" => Some("MPEG Audio"),
+    "audio/mp4" | "audio/x-m4a" => Some("MP4"),
+    "audio/webm" => Some("WebM"),
+    "audio/ogg" | "application/ogg" => Some("Ogg"),
+    "audio/wav" | "audio/x-wav" => Some("WAV"),
+    _ => None,
+  }
 }
 
 /// Адрес на локальном аудио-сервере для `<audio>` (file) или hls.js (hls). Свой сервис трек не
@@ -238,7 +263,14 @@ pub(crate) fn cached_stream(db: &Db, port: u16, track_ref: &str, offline: bool) 
   // /file читает кэш по одному ref без базы. Исходный ref остаётся в очереди и настройках.
   let url = crate::stream::track_url(port, "file", &cached_ref);
   let source = db.0.lock().unwrap().track_source(track_ref).unwrap_or(None);
-  Some(StreamUrl { preview: false, kind: "file", url, quality: quality.into(), via: None, source })
+  let service = if cached_ref != track_ref {
+    crate::providers::registry::parse_ref(&cached_ref).map(|(i, _)| i.id)
+  } else {
+    // Кэш под исходным ref мог быть получен из резерва. Без сохранённого источника не угадываем сервис.
+    source
+  };
+  let signal = StreamSignal { cached: true, service, container: audio_container(&mime), requested_kbps: None, youtube_high: None };
+  Some(StreamUrl { signal, preview: false, kind: "file", url, quality: quality.into(), via: None, source })
 }
 
 /// В офлайне проигранная ранее замена может лежать под собственным ref.
@@ -332,6 +364,8 @@ async fn playable_url(
   };
   core.fallback.remember(&known);
   // YouTube Music не открылся — ещё раз с новой visitorData, причина — в журнал ошибок
+  let ceiling = core.max_kbps.load(Ordering::Relaxed);
+  let high = core.yt_high.load(Ordering::Relaxed);
   let played = match ended_preview {
     Some(ended) => core.after_preview(track_ref, meta.as_ref(), ended).await,
     None => core.resolve_playable(track_ref, meta.as_ref(), broken, pin).await,
@@ -352,6 +386,11 @@ async fn playable_url(
       }
     }
   }
+  let local_container = match &played.source {
+    Source::File { url, .. } if crate::local::is_local_ref(track_ref) =>
+      audio_container(crate::local::audio_mime(std::path::Path::new(url))),
+    _ => None,
+  };
   let (kind, path, quality) = match played.source {
     Source::File { quality, .. } => ("file", "file", quality),
     Source::Hls { quality, .. } => ("hls", "hls", quality),
@@ -361,7 +400,13 @@ async fn playable_url(
   let mut url = crate::stream::track_url(port, path, track_ref);
   // Под исходным ref уже мог лежать прослушанный отрывок.
   if ended_preview.is_some() { url.push_str("&continuation=true"); }
-  Ok(StreamUrl { preview: played.preview, kind, url, quality, via: played.via, source })
+  let service = played.via.as_ref().map(|v| v.service).or(own);
+  let signal = StreamSignal {
+    cached: false, service, container: local_container,
+    requested_kbps: matches!(service, Some(ServiceId::Ym | ServiceId::Sp)).then_some(ceiling),
+    youtube_high: (service == Some(ServiceId::Yt)).then_some(high),
+  };
+  Ok(StreamUrl { signal, preview: played.preview, kind, url, quality, via: played.via, source })
 }
 
 #[derive(Serialize)]
@@ -580,6 +625,19 @@ pub fn record_play(db: State<'_, Db>, play: Play, account: String, scope_token: 
 }
 
 #[tauri::command]
+pub fn collection_folders(db: State<'_, Db>, scope_token: String, expected: Option<HashMap<String, String>>,
+                          changes: Option<HashMap<String, String>>) -> Res<(bool, HashMap<String, String>)> {
+  search_write(&crate::settings_profile::PROFILE_REVIEWS, &db, &scope_token, |store, _| {
+    let ok = match (expected, changes) {
+      (Some(old), Some(edits)) => store.edit_collection_folders(&old, &edits).map_err(err)?,
+      (None, None) => true,
+      _ => false,
+    };
+    Ok((ok, store.collection_folders().map_err(err)?))
+  })
+}
+
+#[tauri::command]
 pub fn get_setting(db: State<'_, Db>, key: String) -> Res<Option<serde_json::Value>> {
   db.0.lock().unwrap().setting(&key).map_err(err)
 }
@@ -623,7 +681,12 @@ pub fn set_setting(
   db: State<'_, Db>,
   key: String,
   value: serde_json::Value,
+  scope_token: Option<String>,
 ) -> Res<()> {
+  if matches!(key.as_str(), "notify.releases_seen" | "notify.releases_toasted") {
+    return search_write(&crate::settings_profile::PROFILE_REVIEWS, &db, scope_token.as_deref().unwrap_or(""),
+      |store, _| store.set_setting(&key, &value).map_err(err));
+  }
   if key == "sync.server" {
     // Смена origin инвалидирует уже показанное подтверждение и идет под тем же
     // замком, что нативный commit профиля. Обычная запись настроек не меняется.
@@ -706,8 +769,10 @@ pub fn offline_state() -> bool {
 
 /// Что играет без сети: ref'ы кэша, локальных файлов и треков, чей двойник в кэше. Меняется — событие `offline-index-changed`.
 #[tauri::command]
-pub fn offline_refs(db: State<'_, Db>) -> Res<Vec<String>> {
-  db.0.lock().unwrap().offline_refs().map_err(err)
+pub fn offline_refs(db: State<'_, Db>, core: State<'_, Arc<Core>>) -> Res<Vec<String>> {
+  let mut refs = db.0.lock().unwrap().offline_refs().map_err(err)?;
+  refs.extend(core.local.queue_refs());
+  Ok(refs)
 }
 
 /// Треки из кэша (снимки) — офлайн-поиск и списки; локальные файлы — `local_tracks`.
@@ -1319,6 +1384,7 @@ pub struct WaveRequest {
   #[serde(default)]
   mode: Option<String>,
   discovery: Option<String>,
+  source: Option<ServiceId>,
   track_language: Option<String>,
   genre: Option<String>,
   /// Смещение часового пояса (`Date.getTimezoneOffset()`) — для времени суток.
@@ -1692,7 +1758,7 @@ pub async fn wave_portion(
           }
         }
         if fresh.is_empty() {
-          fresh = seedable(store.recent_play_refs(10).map_err(err)?);
+          fresh = seedable(store.recent_recommendation_refs(10).map_err(err)?);
         }
         // настроение — больше сидов, чтобы было из чего выбрать подходящее
         let wide = req.mode.as_deref().is_some_and(|m| m != "own");
@@ -1758,7 +1824,11 @@ pub async fn wave_portion(
     .into_iter()
     .filter(|r| (has_ym || !is_kind(r, ServiceId::Ym, RefKind::Track)) && !is_kind(r, ServiceId::Vk, RefKind::Track))
     .collect();
-  let platform = platform_service(platform.as_deref(), has_ym);
+  let source = req.source;
+  if matches!(source, Some(ServiceId::Local | ServiceId::Vk)) || (source == Some(ServiceId::Ym) && !has_ym) {
+    return Err("wave_provider_unavailable".into());
+  }
+  let platform = source.unwrap_or_else(|| platform_service(platform.as_deref(), has_ym));
   let mut taste = taste;
   taste.starter_refs.extend(starter_known);
   let mut starter_pool = Vec::new();
@@ -1911,7 +1981,7 @@ pub async fn wave_portion(
   filter.fresh = fresh.iter().map(|t| t.ref_.clone()).collect();
   // свои забытые лайки (docs/WAVE.md 4.1): «Обычное» — 3 из 10, настроение — до 2, на места 2, 5, 8
   let k = crate::wave::liked_share(&mode, req.seed.is_some());
-  let pool = if k > 0 {
+  let mut pool = if k > 0 {
     scope.store(|store| {
       let mut pool = store.forgotten_likes(30, 40).unwrap_or_default();
       // треки со своим тегом под это настроение — туда же, даже если не в Любимых (кроме недавно игравших)
@@ -1922,10 +1992,13 @@ pub async fn wave_portion(
       Ok(pool)
     })?
   } else { Vec::new() };
+  let allowed_source = |track: &Track| source.is_none_or(|s| is_kind(&track.ref_, s, RefKind::Track));
+  pool.retain(allowed_source);
+  cands.retain(allowed_source);
   if style.active() {
     // A selected track remains a related-only seed, and "fresh" remains release-date based.
     let can_widen = req.seed.is_none() && mode != "fresh";
-    let sources = wave_style_sources(platform, has_ym);
+    let sources = source.map_or_else(|| wave_style_sources(platform, has_ym), |s| vec![s]);
     if can_widen {
       let cached = scope.store(|store| {
         Ok(sources.iter().flat_map(|source| store.wave_style_reserve(source.as_str()).unwrap_or_default()).collect::<Vec<_>>())
@@ -1975,8 +2048,11 @@ pub async fn wave_portion(
     filter.forgotten = liked.iter().map(|p| p.track.ref_.clone()).collect();
     cands.extend(liked.into_iter().map(|p| p.track));
   }
+  // Добор из соседей и резерва тоже подчиняется явному выбору сервиса.
+  cands.retain(allowed_source);
+  let constrained = style.active() || source.is_some();
   let (mut out, mut repeats) = pick_with_stats(cands.clone(), &taste, &origin, &session, &filter, Some(prefer), &mode, n, false, &mut rng);
-  let minimum = if style.active() { n } else { n.min(3) };
+  let minimum = if constrained { n } else { n.min(3) };
   if out.len() < minimum && mode != "fresh" {
     let relaxed = pick_with_stats(cands, &taste, &origin, &session, &filter, Some(prefer), &mode, n, true, &mut rng);
     if relaxed.0.len() > out.len() { (out, repeats) = relaxed; }
@@ -1985,8 +2061,10 @@ pub async fn wave_portion(
   if repeats.relaxed_gap + repeats.relaxed_cap > 0 {
     log::info!("волна: повторы ослаблены — интервал {}, лимит {}, нехватка {}, не пустили правила {}", repeats.relaxed_gap, repeats.relaxed_cap, repeats.short, repeats.blocked);
   }
-  let shortage = (style.active() && out.len() < n).then_some(if provider_failed { "provider" } else { "matches" });
-  if out.is_empty() && style.active() {
+  let unknown = out.iter().filter(|p| !crate::wave::is_known(&p.track, &taste)).count();
+  let discovery_short = filter.discovery.is_some_and(|d| d.short(out.len(), unknown));
+  let shortage = (constrained && out.len() < n).then_some(if provider_failed { "provider" } else { "matches" });
+  if out.is_empty() && constrained {
     return Err(if provider_failed { "wave_provider_unavailable" } else { "Мало совпадений. Попробуй другой язык или жанр" }.into());
   }
   let tracks: Vec<Track> = out.iter().map(|p| p.track.clone()).collect();
@@ -2034,6 +2112,7 @@ pub async fn wave_portion(
         v["why"] = why;
         if index == 0 {
           if let Some(reason) = shortage { v["wave_shortage"] = reason.into(); }
+          if discovery_short { v["wave_discovery_short"] = true.into(); }
         }
         v
       })
@@ -2261,7 +2340,7 @@ mod wave_scope_tests {
   fn track() -> Track {
     Track {
       ref_: "sc:42".into(), title: "Тест".into(), artist: "A".into(), artists: vec![], album: None,
-      duration_ms: 180_000, cover_url: None, url: None, explicit: false, available: true, plays: None, tags: None,
+      duration_ms: 180_000, cover_url: None, url: None, explicit: false, available: true, plays: None, tags: None, release_year: None,
     }
   }
   fn served() -> Option<(&'static str, Vec<ServedEvent>)> {
@@ -2517,6 +2596,28 @@ pub fn stats(db: State<'_, Db>, period: String, tz_min: Option<i64>) -> Res<crat
   db.0.lock().unwrap().stats(&period, tz_min.unwrap_or(0)).map_err(err)
 }
 
+#[tauri::command]
+pub(crate) async fn listening_page(db: State<'_, Db>, scope_token: String, after: i64, through: Option<i64>)
+  -> Res<crate::store::listening::ListeningPage> {
+  search_write(&crate::settings_profile::PROFILE_REVIEWS, &db, &scope_token, |store, _| {
+    store.listening_page(after, through).map_err(err)
+  })
+}
+
+#[tauri::command]
+pub(crate) async fn edit_listening(db: State<'_, Db>, scope_token: String, edit: crate::store::listening::ListeningEdit) -> Res<()> {
+  search_write(&crate::settings_profile::PROFILE_REVIEWS, &db, &scope_token, |store, _| {
+    store.edit_listening(&edit).map_err(err)
+  })
+}
+
+#[tauri::command]
+pub(crate) async fn save_returns(db: State<'_, Db>, scope_token: String, name: String, refs: Vec<String>) -> Res<String> {
+  search_write(&crate::settings_profile::PROFILE_REVIEWS, &db, &scope_token, |store, _| {
+    store.save_returns(&name, &refs).map_err(err)
+  })
+}
+
 /// Итоги месяца (`kind` = `month`, `month` 1–12) или года (`year`) — карточки итогов (этап 11).
 #[tauri::command]
 pub fn recap(db: State<'_, Db>, kind: String, year: i64, month: Option<u32>, tz_min: Option<i64>) -> Res<crate::store::Recap> {
@@ -2540,7 +2641,11 @@ pub fn stream_port(port: State<'_, StreamPort>) -> u16 {
 
 #[tauri::command]
 pub fn all_settings(db: State<'_, Db>) -> Res<std::collections::HashMap<String, serde_json::Value>> {
-  db.0.lock().unwrap().all_settings().map_err(err)
+  let store = db.0.lock().unwrap();
+  let mut values = store.all_settings().map_err(err)?;
+  // Только исходная медиатека может унаследовать отметки из старого WebView.
+  values.insert("__primary_library".to_owned(), serde_json::json!(store.primary_library_active()));
+  Ok(values)
 }
 
 #[tauri::command]
@@ -2567,6 +2672,10 @@ pub fn reset_settings(app: tauri::AppHandle, core: State<'_, Arc<Core>>, db: Sta
 
 #[derive(Serialize)]
 pub struct StorageUsage {
+  covers_free: u64,
+  lyrics_clearable: i64,
+  tracks_free: u64,
+  blend_audio_bytes: u64,
   covers: u64,
   covers_bytes: u64,
   tracks: u64,
@@ -2585,31 +2694,19 @@ pub struct StorageUsage {
   db_bytes: u64,
 }
 
-fn dir_usage(dir: &std::path::Path) -> (u64, u64) {
-  let mut n = 0;
-  let mut bytes = 0;
-  if let Ok(rd) = std::fs::read_dir(dir) {
-    for e in rd.flatten() {
-      if let Ok(m) = e.metadata() {
-        if m.is_file() {
-          n += 1;
-          bytes += m.len();
-        }
-      }
-    }
-  }
-  (n, bytes)
-}
-
 /// Экран «Хранилище»: сколько занято обложками, текстами, базой.
 #[tauri::command]
-pub fn storage_usage(app: tauri::AppHandle, db: State<'_, Db>) -> Res<StorageUsage> {
+pub async fn storage_usage(app: tauri::AppHandle, db: State<'_, Db>, protected_refs: Option<Vec<String>>) -> Res<StorageUsage> {
   use tauri::Manager;
-  let (covers, covers_bytes) = crate::stream::cover_dir().map(|d| dir_usage(d)).unwrap_or((0, 0));
-  let (tracks, tracks_bytes) = crate::track_cache::usage(false);
-  let (downloaded, downloaded_bytes) = crate::track_cache::usage(true);
+  let crate::track_cache::storage_map::Usage {
+    covers, covers_bytes, covers_free, tracks, tracks_bytes, tracks_free,
+    downloaded, downloaded_bytes, recent_bytes, blend_audio_bytes,
+  } = tauri::async_runtime::spawn_blocking(move || {
+    crate::track_cache::storage_map::usage(protected_refs.as_deref().unwrap_or_default())
+  }).await.map_err(err)?;
   let store = db.0.lock().unwrap();
   let (lyrics, lyrics_bytes) = store.lyrics_usage().map_err(err)?;
+  let lyrics_clearable = store.lyrics_clearable().map_err(err)?;
   let (blend, blend_bytes) = store.blend_usage().map_err(err)?;
   let db_bytes = app
     .path()
@@ -2618,37 +2715,29 @@ pub fn storage_usage(app: tauri::AppHandle, db: State<'_, Db>) -> Res<StorageUsa
     .and_then(|d| std::fs::metadata(d.join("sonar.db")).ok())
     .map(|m| m.len())
     .unwrap_or(0);
-  Ok(StorageUsage { covers, covers_bytes, tracks, tracks_bytes, downloaded, downloaded_bytes, recent_bytes: crate::recent_cache::usage_bytes(), lyrics, lyrics_bytes, track_prefs: store.track_prefs_count().map_err(err)?, blend, blend_bytes, db_bytes })
+  Ok(StorageUsage { covers, covers_bytes, tracks, tracks_bytes, downloaded, downloaded_bytes, recent_bytes, blend_audio_bytes, covers_free, tracks_free, lyrics_clearable, lyrics, lyrics_bytes, track_prefs: store.track_prefs_count().map_err(err)?, blend, blend_bytes, db_bytes })
 }
 
 /// Очистить: `covers` | `tracks` | `lyrics` | `track_prefs` | `blend` | `all` (обложки, треки и тексты).
 #[tauri::command]
-pub fn clear_storage(db: State<'_, Db>, kind: String) -> Res<()> {
-  let clear_covers = || {
-    if let Some(d) = crate::stream::cover_dir() {
-      if let Ok(rd) = std::fs::read_dir(d) {
-        // обложки локальных файлов не кэш, а часть индекса папок с музыкой — их не трогаем
-        for e in rd.flatten().filter(|e| !crate::local::is_cover_file(&e.file_name().to_string_lossy())) {
-          let _ = std::fs::remove_file(e.path());
-        }
-      }
-    }
-  };
+pub async fn clear_storage(db: State<'_, Db>, kind: String, protected_refs: Option<Vec<String>>) -> Res<u64> {
+  let tracks = matches!(kind.as_str(), "all" | "tracks");
+  let covers = matches!(kind.as_str(), "all" | "covers");
+  let freed = if tracks || covers {
+    tauri::async_runtime::spawn_blocking(move || {
+      crate::track_cache::storage_map::clear(protected_refs.as_deref().unwrap_or_default(), tracks, covers)
+    }).await.map_err(err)?
+  } else { 0 };
+  // Удаление строк не уменьшает физический размер SQLite до переупаковки.
   let store = db.0.lock().unwrap();
   match kind.as_str() {
-    "covers" => clear_covers(),
-    "tracks" => crate::track_cache::clear(),
-    "lyrics" => store.clear_lyrics_cache().map_err(err)?,
+    "covers" | "tracks" => (),
+    "lyrics" | "all" => store.clear_lyrics_cache().map_err(err)?,
     "track_prefs" => store.reset_track_prefs().map_err(err)?,
     "blend" => store.blend_clear().map_err(err)?,
-    "all" => {
-      clear_covers();
-      crate::track_cache::clear();
-      store.clear_lyrics_cache().map_err(err)?;
-    }
     _ => return Err(format!("неизвестно, что чистить: {kind}")),
   }
-  Ok(())
+  Ok(freed)
 }
 
 /// История поиска: записать запрос или открытый из поиска результат.
@@ -2759,6 +2848,24 @@ pub fn set_zoom(window: tauri::WebviewWindow, kind: String, percent: f64) {
   crate::zoom::set(&window, &kind, percent);
 }
 
+/// Фоновое обслуживание после первого интерактивного кадра. Очистка относится
+/// к подтверждённой библиотеке и не нужна, если музыку слушают без сети.
+#[tauri::command]
+pub async fn prune_old_lyrics(window: tauri::WebviewWindow, scope_token: String) -> Res<()> {
+  if window.label() != "main" || crate::offline::is_on() { return Ok(()) }
+  let app = window.app_handle().clone();
+  tauri::async_runtime::spawn_blocking(move || {
+    let db = app.state::<Db>();
+    search_write(&crate::settings_profile::PROFILE_REVIEWS, &db, &scope_token, |store, _| {
+      if !crate::offline::is_on() {
+        let n = store.prune_lyrics(crate::store::now_ms()).map_err(err)?;
+        if n > 0 { log::info!("[lyrics] удалено старых текстов: {n}"); }
+      }
+      Ok(())
+    })
+  }).await.map_err(err)?
+}
+
 /// Заставка нарисовала первый кадр — можно показать главное окно (tray.rs `show_first`).
 #[tauri::command]
 pub fn first_paint(app: tauri::AppHandle) {
@@ -2787,6 +2894,19 @@ pub fn set_tray_mode(on: bool) {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn signal_uses_only_known_audio_types() {
+    assert_eq!(audio_container("audio/mp4; codecs=mp4a.40.2"), Some("MP4"));
+    assert_eq!(audio_container(" Audio/X-FLAC "), Some("FLAC"));
+    assert_eq!(audio_container("audio/ogg"), Some("Ogg"));
+    assert_eq!(audio_container("application/octet-stream"), None);
+    let signal = StreamSignal { cached: true, service: None, container: None, requested_kbps: None, youtube_high: None };
+    let payload = serde_json::to_value(signal).unwrap();
+    assert!(payload["cached"].as_bool().unwrap());
+    assert!(payload["requestedKbps"].is_null());
+    assert!(payload.get("url").is_none());
+  }
 
   #[test]
   fn home_releases_filters_before_dedup_and_limit() {

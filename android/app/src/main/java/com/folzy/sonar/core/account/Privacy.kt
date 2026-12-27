@@ -194,6 +194,17 @@ class PrefsPrivacyPersistence(private val prefs: SharedPreferences) : PrivacyPer
 class PrivacyStore(private val persistence: PrivacyPersistence) {
     private val lock = Any()
     private val flow = MutableStateFlow(parse(persistence.load()))
+    private val roomRevision = MutableStateFlow(0L)
+    internal val roomGeneration = roomRevision.asStateFlow()
+
+    /** Изменение туда и обратно тоже отменяет просмотр прежней комнаты. */
+    internal fun roomMark(): Long? = synchronized(lock) {
+        fun visible(key: String): Boolean {
+            val value = flow.value[key] ?: return true
+            return value == JsonPrimitive("everyone") || value == JsonPrimitive("friends") || value == JsonPrimitive(true)
+        }
+        roomRevision.value.takeIf { visible("privacy.room_visible") && visible("privacy.now_playing") }
+    }
 
     /** Текущие значения: ключ → значение; нет ключа — настройка не менялась. */
     val values: StateFlow<Map<String, JsonElement>> = flow.asStateFlow()
@@ -265,6 +276,8 @@ class PrivacyStore(private val persistence: PrivacyPersistence) {
     }
 
     private fun write(next: Map<String, JsonElement>) {
+        if (next["privacy.room_visible"] != flow.value["privacy.room_visible"] ||
+            next["privacy.now_playing"] != flow.value["privacy.now_playing"]) roomRevision.value++
         flow.value = next
         persistence.save(SonarJson.encodeToString(JsonObject.serializer(), JsonObject(next)))
     }

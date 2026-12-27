@@ -155,9 +155,94 @@ enum DownloadBody {
 @MainActor
 @Observable
 final class DownloadStore {
+    /// На слабой сети у трёх очередей один слот. Независимые хранилища
+    /// (перенос, тесты) не входят в группу автоматически.
+    @MainActor final class Group {
+        static let shared = Group()
+        enum Priority: Int { case downloads, wave, recent }
+        private var members = [Int: WeakStore]()
+        private final class WeakStore {
+            weak var store: DownloadStore?
+            init(_ store: DownloadStore) { self.store = store }
+        }
+        private var stores: [DownloadStore] { members.keys.sorted().compactMap { members[$0]?.store } }
+        private var paused = false
+        private var buffering = false
+        private var recovery: Task<Void, Never>?
+        private var limited: Bool { recovery != nil || stores.contains { $0.scheduling().limited } }
+
+        func attach(_ store: DownloadStore, as priority: Priority) {
+            members[priority.rawValue] = WeakStore(store)
+            store.group = self
+            store.paused = paused
+        }
+
+        fileprivate var count: Int { stores.reduce(0) { $0 + $1.progress.count } }
+
+        fileprivate func pause(_ value: Bool) {
+            paused = value
+            for store in stores {
+                store.paused = value
+                if value { store.suspendForOffline() }
+            }
+            resume()
+        }
+
+        fileprivate func waitForAudio(_ value: Bool) {
+            guard buffering != value else { return }
+            buffering = value
+            recovery?.cancel()
+            recovery = nil
+            if !value {
+                recovery = Task { [weak self] in
+                    do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                    self?.recovery = nil
+                    self?.resume()
+                }
+            }
+            resume()
+        }
+
+        fileprivate func resume() {
+            let stores = stores
+            guard !paused, !buffering, !OfflineFlag.isOn, !stores.contains(where: { !$0.noSpace.isEmpty }) else {
+                for store in stores { store.suspendForOffline() }
+                return
+            }
+            let available = stores.filter {
+                guard $0.mayStart() else { $0.suspendForOffline(); return false }
+                return !$0.active.isEmpty || !$0.pending.isEmpty
+            }
+            guard !available.isEmpty else { return }
+            guard limited else {
+                for store in available { store.start(slots: DownloadPlan.parallel, next: store.scheduling().next) }
+                return
+            }
+            // Сначала следующая песня, если её уже запросили. Затем ручная очередь.
+            let next = stores.lazy.compactMap { $0.scheduling().next }.first
+            let priority = next.flatMap { ref in available.first { $0.progress[ref] != nil } }
+            let selected = priority ?? available[0]
+            let keep = priority == nil ? selected.mostComplete : next
+            for store in available {
+                for (ref, task) in store.tasks where store !== selected || ref != keep { task.cancel() }
+            }
+            // Отмена асинхронная. Ждём освобождения и только потом открываем новый поток.
+            guard stores.allSatisfy({ $0.active.isEmpty }) else { return }
+            selected.start(slots: 1, next: next)
+            if selected.active.isEmpty, selected.pending.isEmpty { resume() }
+        }
+    }
+
+    @ObservationIgnored private var group: Group?
+    private var mostComplete: String? { active.max { (progress[$0] ?? -1) < (progress[$1] ?? -1) } }
+    var queuedCount: Int { group?.count ?? progress.count }
     private(set) var downloaded: [Track] = []
     /// ref → 0…1, пока качается.
     private(set) var progress: [String: Double] = [:]
+    /// Ручная пауза и нехватка места независимы от Wi-Fi, офлайна и ожидания плеера.
+    private(set) var paused = false
+    private(set) var noSpace: [String: Track] = [:]
+    @ObservationIgnored var waitForDisk = true
     /// Последняя ошибка — для тоста.
     var message: String?
 
@@ -205,6 +290,9 @@ final class DownloadStore {
     @ObservationIgnored private var active: Set<String> = []
     /// Можно ли сейчас начинать (сеть подходит).
     @ObservationIgnored private let mayStart: @MainActor () -> Bool
+    /// Ожидание звука — признак слабой сети даже на безлимитном Wi-Fi.
+    @ObservationIgnored private var limitedUntil: ContinuousClock.Instant?
+    private var recoveringAudio: Bool { limitedUntil.map { $0 > .now } ?? false }
     /// Очередь приложения может дать один слот вместо двух и поднять уже запрошенный следующий трек.
     /// У независимых очередей волны и короткой памяти свои правила сети.
     @ObservationIgnored var scheduling: @MainActor () -> (limited: Bool, next: String?) = { (false, nil) }
@@ -369,27 +457,105 @@ final class DownloadStore {
             if !silent { message = t("Нет доступа к сети: включён офлайн-режим") }
             return
         }
+        if silent, noSpace[ref] != nil { return }
+        noSpace[ref] = nil
         failed.remove(ref)
         if silent { quiet.insert(ref) }
         progress[ref] = 0
         // Отменили и тут же передумали — прежняя задача вернёт трек в начало очереди.
         if cancelled.remove(ref) != nil, active.contains(ref) { return }
         pending.append(track)
-        pump()
+        if !active.isEmpty, scheduling().next == ref { resume() } else { pump() }
+    }
+
+    /// Отменяем именно текущие задачи, до асинхронных уведомлений URLSession.
+    /// Обычная ветка Task.isCancelled в run оставит незавершённый трек в очереди.
+    func suspendForOffline() {
+        for task in tasks.values { task.cancel() }
     }
 
     /// Сеть вернулась / офлайн выключили / сняли «только Wi‑Fi» — продолжить очередь.
     func resume() {
+        if let group { group.resume(); return }
+        if !active.isEmpty {
+            let policy = scheduling()
+            if OfflineFlag.isOn || !mayStart() {
+                suspendForOffline()
+            } else if policy.limited || recoveringAudio {
+                // Уже идущие загрузки тоже подчиняются новой сети. Оставляем следующую
+                // песню либо наиболее полную копию, если следующую не запрашивали.
+                let priority = policy.next.flatMap { progress[$0] != nil ? $0 : nil }
+                let keep = priority ?? mostComplete
+                for (ref, task) in tasks where ref != keep { task.cancel() }
+            }
+        }
         pump()
     }
 
+    func setPaused(_ value: Bool) {
+        if let group { group.pause(value); return }
+        guard paused != value else { return }
+        paused = value
+        if value { for task in tasks.values { task.cancel() } }
+        else { pump() }
+    }
+
+    /// Возвращаем только не записанные ранее файлы. Остальным достаточно снять
+    /// ограничение очереди. Автовозврат сети никогда не подтверждает этот повтор.
+    func retryAfterCleanup() {
+        guard !OfflineFlag.isOn, !noSpace.isEmpty else { return }
+        let retry = noSpace.values.sorted { $0.ref < $1.ref }
+        noSpace.removeAll()
+        for track in retry.reversed() {
+            let ref = track.ref
+            failed.remove(ref)
+            guard progress[ref] == nil, localURL(ref) == nil else { continue }
+            progress[ref] = 0
+            pending.insert(track, at: 0)
+        }
+        pump()
+    }
+
+    nonisolated static func diskFull(_ error: Error) -> Bool {
+        var cause: NSError? = error as NSError
+        // Cocoa, FileDownloader и HLS могут обернуть исходную ошибку файловой системы.
+        for _ in 0..<8 {
+            guard let value = cause else { return false }
+            if value.domain == NSPOSIXErrorDomain, value.code == Int(POSIXErrorCode.ENOSPC.rawValue) { return true }
+            if value.domain == NSCocoaErrorDomain, value.code == CocoaError.Code.fileWriteOutOfSpace.rawValue { return true }
+            cause = value.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
+    }
+
+    @ObservationIgnored private var buffering = false
+
+    /// Слоты освобождаются через обычную отмену. Неопубликованные файлы возвращаются в очередь.
+    func audioWaiting(_ waiting: Bool) {
+        if let group { group.waitForAudio(waiting); return }
+        guard waiting != buffering else { return }
+        buffering = waiting
+        if waiting {
+            for task in tasks.values { task.cancel() }
+        } else {
+            limitedUntil = .now.advanced(by: .seconds(30))
+            pump()
+        }
+    }
+
     private func pump() {
-        guard !pending.isEmpty, active.count < DownloadPlan.parallel, !OfflineFlag.isOn, mayStart() else { return }
+        if let group { group.resume(); return }
+        guard !paused, noSpace.isEmpty, !buffering, !pending.isEmpty,
+              active.count < DownloadPlan.parallel, !OfflineFlag.isOn, mayStart() else { return }
         let policy = scheduling()
-        let slots = policy.limited ? 1 : DownloadPlan.parallel
+        start(slots: policy.limited || recoveringAudio ? 1 : DownloadPlan.parallel, next: policy.next)
+    }
+
+    private func start(slots: Int, next: String?) {
         while active.count < slots, !pending.isEmpty {
-            let position = policy.next.flatMap { ref in pending.firstIndex { $0.ref == ref } } ?? 0
+            let position = next.flatMap { ref in pending.firstIndex { $0.ref == ref } } ?? 0
             let track = pending.remove(at: position)
+            if localURL(track.ref) != nil { progress[track.ref] = nil; continue }
             active.insert(track.ref)
             tasks[track.ref] = Task {
                 await run(track)
@@ -403,9 +569,12 @@ final class DownloadStore {
     private func run(_ track: Track) async {
         let ref = track.ref
         do {
+            try Task.checkCancellation()
+            guard !OfflineFlag.isOn, mayStart() else { throw CancellationError() }
             // ссылку — прямо перед загрузкой: подписанные ссылки Яндекса протухают
             let source = try await fetcher.source(for: track)
             try Task.checkCancellation()
+            guard !OfflineFlag.isOn, mayStart() else { throw CancellationError() }
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             // Разные ref могут совпасть после нормализации имени. У каждого запроса свой временный файл.
             let part = directory.appendingPathComponent(UUID().uuidString + ".part")
@@ -416,6 +585,7 @@ final class DownloadStore {
                     self.progress[ref] = min(1, max(0, value))
                 }
             }
+            guard !OfflineFlag.isOn, mayStart() else { throw CancellationError() }
             try save(track, part: part, fallbackExtension: source.fileExtension, quality: source.quality)
             progress[ref] = nil
             await finishSaved(track)
@@ -428,6 +598,14 @@ final class DownloadStore {
                     progress[ref] = 0
                     pending.insert(track, at: 0)
                 }
+            } else if Self.diskFull(error) {
+                progress[ref] = nil
+                failed.insert(ref)
+                if waitForDisk {
+                    noSpace[ref] = track
+                    for (other, task) in tasks where other != ref && progress[other] != nil { task.cancel() }
+                }
+                if !quiet.contains(ref) { message = t("Не хватает места для загрузки") }
             } else if OfflineFlag.isOn || !mayStart() {
                 // оборвал офлайн или ушли с Wi‑Fi — ждать в начале очереди, без ошибки
                 progress[ref] = 0
@@ -451,6 +629,9 @@ final class DownloadStore {
         }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try save(track, part: part, fallbackExtension: Self.fileExtension(mime: mime), quality: quality)
+        failed.remove(ref)
+        quiet.remove(ref)
+        if noSpace.removeValue(forKey: ref) != nil { pump() }
         await finishSaved(track)
     }
 
@@ -551,6 +732,19 @@ final class DownloadStore {
 
     /// Удалить скачанный (или прервать загрузку).
     func remove(_ ref: String) {
+        _ = removeFile(ref, verified: nil)
+    }
+
+    /// Для подтверждённого пакета ошибка диска должна оставить строку доступной для повтора.
+    func removeVerified(_ ref: String, stamp: AudioFileStamp) -> Bool {
+        removeFile(ref, verified: stamp)
+    }
+
+    private func removeFile(_ ref: String, verified: AudioFileStamp?) -> Bool {
+        if let verified {
+            guard progress[ref] == nil, let file = localURL(ref), AudioFileStamp(path: file.path) == verified else { return false }
+            do { try FileManager.default.removeItem(at: file) } catch { return false }
+        }
         if progress[ref] != nil {
             if active.contains(ref) {
                 cancelled.insert(ref)
@@ -559,10 +753,11 @@ final class DownloadStore {
             pending.removeAll { $0.ref == ref }
             progress[ref] = nil
         }
+        if noSpace.removeValue(forKey: ref) != nil { pump() }
         failed.remove(ref)
         quiet.remove(ref)
-        guard let entry = entries.removeValue(forKey: ref) else { return }
-        try? FileManager.default.removeItem(at: directory.appendingPathComponent(entry.file))
+        guard let entry = entries.removeValue(forKey: ref) else { return false }
+        if verified == nil { try? FileManager.default.removeItem(at: directory.appendingPathComponent(entry.file)) }
         // обложку — только если она больше ни у кого из скачанных
         if let cover = entry.cover, !entries.values.contains(where: { $0.cover == cover }) {
             try? FileManager.default.removeItem(at: coversDirectory.appendingPathComponent(cover))
@@ -571,11 +766,14 @@ final class DownloadStore {
         downloaded.removeAll { $0.ref == ref }
         save()
         onRemoved?(ref)
+        return true
     }
 
     /// Удалить все загрузки (Хранилище).
     func removeAll() {
-        for ref in Array(entries.keys) + Array(progress.keys) { remove(ref) }
+        let stalled = Array(noSpace.keys)
+        noSpace.removeAll()
+        for ref in Array(entries.keys) + Array(progress.keys) + stalled { remove(ref) }
     }
 
     /// `sc:123` → `sc_123.mp3`: только буквы, цифры, «-» и «_».
@@ -630,6 +828,7 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
     static let segments = FileDownloader(background: nil)
 
     private struct Job {
+        let task: URLSessionTask
         let destination: URL
         let maxBytes: Int64?
         let progress: @Sendable (Double) -> Void
@@ -674,8 +873,13 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 lock.lock()
+                guard !Task.isCancelled, !OfflineFlag.isOn else {
+                    lock.unlock()
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
                 let task = session.downloadTask(with: request)
-                jobs[task.taskIdentifier] = Job(destination: destination, maxBytes: maxBytes,
+                jobs[task.taskIdentifier] = Job(task: task, destination: destination, maxBytes: maxBytes,
                                                 progress: progress, continuation: continuation)
                 lock.unlock()
                 task.resume()
@@ -711,7 +915,9 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
 
     /// Оборвать всё, что качается.
     func cancelAll() {
-        session.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
+        // Асинхронный getAllTasks мог зацепить уже перезапущенную загрузку.
+        let active = lock.withLock { jobs.values.map(\.task) }
+        for task in active { task.cancel() }
     }
 
     /// Офлайн включили — обе сессии (`OfflineMode`).

@@ -264,6 +264,28 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(album?["kind"].string, "album")
     }
 
+    func testRetryOnlyUploadsChosenPendingCategory() async throws {
+        let a = Device("a")
+        let server = MemorySyncServer()
+        a.library.toggleLike(makeTrack("sc:1", "A"))
+        a.engine.scan()
+        let date = Date(timeIntervalSince1970: Double(a.clock) / 1000 - 7200)
+        a.plays = [PlayRow(ref: "sc:1", artist: "A", at: date, ms: 200_000)]
+        let pending = a.engine.journal.pendingCount
+        XCTAssertGreaterThan(pending, 0)
+        XCTAssertEqual(a.engine.pendingPlays, 1)
+        try await a.engine.retry(.plays, on: server)
+        XCTAssertEqual(a.engine.pendingPlays, 0)
+        XCTAssertEqual(a.engine.journal.pendingCount, pending)
+        a.plays.append(PlayRow(ref: "sc:2", artist: "B", at: date.addingTimeInterval(120), ms: 180_000))
+        try await a.engine.retry(.library, on: server)
+        XCTAssertEqual(a.engine.journal.pendingCount, 0)
+        XCTAssertEqual(a.engine.pendingPlays, 1)
+        XCTAssertEqual(a.engine.journal.pulledRev, 0)
+        let total = await server.playsCount
+        XCTAssertEqual(total, 1)
+    }
+
     func testPlaysUploadOnceAndHoldBackPlaying() async throws {
         let server = MemorySyncServer()
         let a = Device("a")

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { focusLayer } from '../lib/focus-layer'
   // Окно подтверждения (lib/confirm.svelte.ts): затемнение с размытием, карточка по центру. «Нет» —
   // в фокусе по умолчанию; «Да» с `delay` — недоступна, на ней отсчёт и полоса, которая тает за это время.
   import { fade } from 'svelte/transition'
@@ -7,7 +8,6 @@
 
   const q = $derived(confirm.current)
   let left = $state(0)
-  let noBtn: HTMLButtonElement | undefined = $state()
 
   // отсчёт зависит только от окна: `left` здесь лишь пишется — иначе каждое «−1» перезапускало бы эффект
   // и он снова ставил полную задержку (на кнопке навсегда висело «3»)
@@ -24,52 +24,54 @@
     }, 1000)
     return () => clearInterval(timer)
   })
-
-  $effect(() => {
-    if (q) queueMicrotask(() => noBtn?.focus())
-  })
-
-  function onKey(e: KeyboardEvent) {
-    if (q && e.key === 'Escape') {
-      e.stopPropagation()
-      confirm.answer(false)
-    }
-  }
 </script>
 
-<svelte:window onkeydowncapture={onKey} />
-
-{#if q}
-  <div class="back" transition:fade={{ duration: 200 }} onclick={() => confirm.answer(false)} role="presentation"></div>
-  {#key q.id}
-    <div class="wrap" role="presentation">
-      <div class="card" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" in:pop={{ y: 10, scale: 0.94, duration: 240 }} out:pop={{ y: 6 }}>
-        <h2 id="confirm-title">{q.title}</h2>
-        {#if q.text}<p>{q.text}</p>{/if}
-        <div class="actions">
-          <button class="btn no" bind:this={noBtn} onclick={() => confirm.answer(false)}>{q.no}</button>
-          <button
-            class="btn yes"
-            class:danger={q.danger}
-            disabled={left > 0}
-            style:--wait="{q.delay ?? 0}s"
-            class:waiting={left > 0}
-            onclick={() => confirm.answer(true)}
-          >
-            <span class="drain" aria-hidden="true"></span>
-            <span class="label">{q.yes}{#if left > 0}&nbsp;<span class="count">{#key left}<span class="digit" in:pop={{ y: -6, duration: 220 }}>{left}</span>{/key}</span>{/if}</span>
-          </button>
+{#each q ? [q] : [] as request (request.id)}
+  <div class="back" transition:fade={{ duration: 200 }} onclick={() => confirm.answer(false, request.id)} role="presentation"></div>
+  <div class="wrap" role="presentation">
+    <div class="card" class:preview={!!request.preview} role="alertdialog" use:focusLayer={{kind:'confirm', back:() => confirm.answer(false, request.id), first:'[data-cancel]'}} aria-modal="true" aria-labelledby="confirm-title-{request.id}" in:pop={{ y: 10, scale: 0.94, duration: 240 }} out:pop={{ y: 6 }}>
+      <h2 id="confirm-title-{request.id}">{request.title}</h2>
+      {#if request.text}<p>{request.text}</p>{/if}
+      {#if request.preview}
+        <div class="details">
+          <strong>{request.preview.title}</strong>
+          {#if request.preview.scroll}
+            <!-- svelte-ignore a11y_no_noninteractive_tabindex (список файлов прокручивается и с клавиатуры) -->
+            <div class="files" tabindex="0" role="region" aria-label={request.preview.title}>
+              {#each request.preview.lines as line}<div>{line}</div>{/each}
+            </div>
+          {:else}
+            {#each request.preview.lines as line}<div>{line}</div>{/each}
+          {/if}
         </div>
+        {#if request.preview.revoke}
+          {@const action = request.preview.revoke}
+          <button class="btn no revoke" onclick={() => { if (q?.id === request.id) action.choose() }}>{action.label}</button>
+        {/if}
+      {/if}
+      <div class="actions">
+        <button class="btn no" data-cancel onclick={() => confirm.answer(false, request.id)}>{request.no}</button>
+        <button
+          class="btn yes"
+          class:danger={request.danger}
+          disabled={left > 0}
+          style:--wait="{request.delay ?? 0}s"
+          class:waiting={left > 0}
+          onclick={() => confirm.answer(true, request.id)}
+        >
+          <span class="drain" aria-hidden="true"></span>
+          <span class="label">{request.yes}{#if left > 0}&nbsp;<span class="count">{#key left}<span class="digit" in:pop={{ y: -6, duration: 220 }}>{left}</span>{/key}</span>{/if}</span>
+        </button>
       </div>
     </div>
-  {/key}
-{/if}
+  </div>
+{/each}
 
 <style>
   .back {
     position: fixed;
     inset: 0;
-    z-index: 70;
+    z-index: 72;
     background: rgba(0, 0, 0, 0.45);
     backdrop-filter: blur(14px) saturate(1.1);
     -webkit-backdrop-filter: blur(14px) saturate(1.1);
@@ -77,7 +79,7 @@
   .wrap {
     position: fixed;
     inset: 0;
-    z-index: 71;
+    z-index: 73;
     display: grid;
     place-items: center;
     pointer-events: none;
@@ -105,6 +107,13 @@
     color: var(--text-2);
     line-height: 1.45;
   }
+  .preview { max-height: calc(100dvh - 32px); overflow-y: auto; overflow-wrap: anywhere; }
+  .details { display: grid; gap: var(--sp-1); margin-top: var(--sp-3); text-align: start; line-height: 1.45; }
+  .files { display: grid; gap: var(--sp-1); max-height: min(34dvh, 300px); overflow-y: auto; }
+  .details div { color: var(--text-2); font-size: calc(var(--fs-2) * var(--fs, 1)); }
+  .preview .btn { height: auto; min-height: 40px; white-space: normal; padding: var(--sp-2) var(--sp-3); }
+  .revoke { margin-top: var(--sp-3); }
+  @media (max-width: 480px) { .preview .actions { grid-template-columns: 1fr; } }
   .actions {
     display: grid;
     grid-template-columns: 1fr 1fr;

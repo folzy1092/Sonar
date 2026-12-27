@@ -36,6 +36,35 @@ def fulfill(route):
     return route.fulfill(path=file, content_type=mimetypes.guess_type(str(file))[0] or "application/octet-stream")
 
 
+def blocked_launch(context):
+    """Имитируем отсутствие обработчика протокола. Нативное приложение не запускается."""
+    context.add_init_script("""window.attempts = []
+      document.addEventListener('click', event => {
+        const link = event.target.closest('[data-open]')
+        if (link) {
+          event.preventDefault()
+          attempts.push(link.href)
+        }
+      }, true)
+    """)
+
+
+def unsupported(browser, ua):
+    context = browser.new_context(user_agent=ua, viewport={"width":320,"height":700})
+    context.route("**/*", fulfill)
+    blocked_launch(context)
+    page = context.new_page()
+    page.goto(f"{ORIGIN}/en/t/{CODE}", wait_until="domcontentloaded")
+    page.locator("[data-unsupported]").wait_for()
+    assert not page.locator("[data-open]").get_attribute("href")
+    assert not page.locator("[data-open]").is_visible()
+    assert not page.locator("[data-actions]").is_visible()
+    assert page.locator(".hero + [data-where] a").first.is_visible()
+    assert page.evaluate("attempts") == []
+    assert page.url == f"{ORIGIN}/en/t/{CODE}"
+    context.close()
+
+
 def preview_handoff(context, service, *, playing):
     """The provider frame must not keep playing when the listener hands off to the app."""
     track_id = "123" if service == "sc" else "AbCdEf_1234"
@@ -67,7 +96,13 @@ parent.postMessage({method:'ready'}, '*');
         assert "is-playing" in (listen.get_attribute("class") or "")
     else:
         assert listen.is_disabled()
+    page.set_viewport_size({"width":320,"height":720})
+    assert page.locator("[data-actions]").evaluate("""el=>[...el.querySelectorAll('.btn:not([hidden])')].every(b=>{
+      const r=b.getBoundingClientRect()
+      return r.x>=0 && r.right<=innerWidth && r.height>=44 && b.scrollWidth<=b.clientWidth+1
+    })""")
     app.click()
+    assert page.evaluate("attempts") == [app.get_attribute("href")]
     assert not page.locator("iframe").count(), "preview survived the application handoff"
     assert listen.is_enabled() and listen.is_visible()
     assert not page.locator("[data-live]").is_visible()
@@ -82,10 +117,19 @@ parent.postMessage({method:'ready'}, '*');
 if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("SONAR_CHROMIUM"), headless=True)
-        for ua in ("Mozilla/5.0 (Windows NT 10.0; Win64; x64)", "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)",
-                   "Mozilla/5.0 (Linux; Android 15)"):
-            context = browser.new_context(user_agent=ua)
+        for ua in ("Mozilla/5.0 (X11; Linux x86_64)", "Mozilla/5.0 (Macintosh; Intel Mac OS X)", "Other"):
+            unsupported(browser, ua)
+        for platform, ua, touch in (
+            ("windows", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", False),
+            ("ios", "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)", True),
+            ("ios", "Mozilla/5.0 (Macintosh; Intel Mac OS X)", True),
+            ("android", "Mozilla/5.0 (Linux; Android 15)", True),
+        ):
+            context = browser.new_context(user_agent=ua, has_touch=touch)
+            if touch:
+                context.add_init_script("Object.defineProperty(navigator,'maxTouchPoints',{value:5})")
             context.route("**/*", fulfill)
+            blocked_launch(context)
             for suffix in (LEGACY, CODE, f"{CODE}/sc:123", CODE + UNRELATED, f"{CODE}/sc:123" + UNRELATED):
                 page = context.new_page()
                 page.goto(f"{ORIGIN}/en/t/{suffix}", wait_until="domcontentloaded")
@@ -95,8 +139,14 @@ if __name__ == "__main__":
                 assert not page.locator("[data-listen]").is_visible()
                 assert not page.locator("[data-open-help]").is_visible()
                 assert not page.locator("iframe").count()
-                button.click()
+                assert page.evaluate("attempts") == []
+                assert page.locator("[data-install]").first.evaluate("e=>e.href") == f"{ORIGIN}/en/download#{platform}"
+                button.press("Enter")
                 assert page.locator("[data-open-help]").is_visible()
+                assert page.locator("[data-open-help] a").evaluate("e=>e.href") == f"{ORIGIN}/en/download#{platform}"
+                page.evaluate("dispatchEvent(new Event('pageshow'));document.dispatchEvent(new Event('visibilitychange'))")
+                assert page.evaluate("attempts") == ["sonar://track/sc:123"]
+                assert page.url == f"{ORIGIN}/en/t/{suffix}"
                 assert page.locator("[data-title]").inner_text() == TRACK["t"]
                 print(ua.split("(")[1].split(";")[0], "legacy" if suffix.startswith("#") else suffix, "OK")
                 page.close()

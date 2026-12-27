@@ -69,6 +69,7 @@ fun PageHeader(
     modifier: Modifier = Modifier,
     followed: Boolean? = null,
     onFollow: () -> Unit = {},
+    onShuffle: (() -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val side = if (avatar) AvatarSide else AlbumSide
@@ -120,7 +121,7 @@ fun PageHeader(
             CircleButton(
                 icon = R.drawable.ic_shuffle,
                 contentDescription = t("Перемешать"),
-                onClick = { if (tracks.isNotEmpty()) onPlay(tracks.shuffled(), 0) },
+                onClick = { if (tracks.isNotEmpty()) onShuffle?.invoke() ?: onPlay(tracks.shuffled(), 0) },
                 size = Ctl.l,
             )
             if (followed != null) FollowCapsule(followed, onFollow, Modifier.weight(FOLLOW_WEIGHT, fill = false))

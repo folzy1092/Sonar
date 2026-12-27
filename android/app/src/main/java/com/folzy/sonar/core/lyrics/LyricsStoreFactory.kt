@@ -3,6 +3,7 @@ package com.folzy.sonar.core.lyrics
 import android.content.SharedPreferences
 import com.folzy.sonar.core.account.ApiClient
 import com.folzy.sonar.core.net.OfflineFlag
+import com.folzy.sonar.core.model.SonarJson
 import com.folzy.sonar.core.providers.Journal
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -31,6 +32,14 @@ object LyricsStoreFactory {
             prefs.edit().putString(LyricsOffsets.PREFS_KEY, LyricsOffsets.save(saved)).apply()
         }
         return LyricsStore(provider, LyricsCache(cacheDir), offsets, scope, isLiked, journal = journal,
-            pinned = pinnedDir?.let(::LyricsCache), accountID = accountID)
+            pinned = pinnedDir?.let(::LyricsCache), accountID = accountID,
+            readDrift = { key ->
+                prefs.getString(key, null)?.let {
+                    runCatching { SonarJson.decodeFromString(LyricsDrift.serializer(), it) }.getOrNull()
+                }
+            },
+            writeDrift = { key, drift ->
+                prefs.edit().putString(key, drift?.let { SonarJson.encodeToString(LyricsDrift.serializer(), it) }).apply()
+            })
     }
 }

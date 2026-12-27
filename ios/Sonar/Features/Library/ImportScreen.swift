@@ -14,6 +14,16 @@ final class ImportModel {
     private(set) var runID = UUID()
     private(set) var state = ImportState.empty
     private(set) var report = ImportReport(.empty)
+    private(set) var keepRepeats = false
+    var selectedTracks: [Track] { keepRepeats ? report.includingRepeats : report.tracks }
+    var previewCount: Int {
+        SonarDeep.importCap(selectedTracks.count, SonarDeep.mine(), quotas: SonarDeep.myQuotasOn)
+    }
+
+    func toggleRepeats() {
+        guard !running, savedID == nil, hasLiveImport else { return }
+        keepRepeats.toggle()
+    }
     private var checked = 0
     private var matched = 0
     var summary: ImportSummary {
@@ -35,15 +45,107 @@ final class ImportModel {
     @ObservationIgnored private let backend: any ImportBackend
 
     /// Один импорт на приложение: экран берёт его, а не заводит свой.
-    static let shared = ImportModel()
+    static let shared = ImportModel(checkpoint: {
+        ListeningOwner.current.directory(in: ListeningOwner.root).map {
+            ImportCheckpoint(folder: $0.appendingPathComponent("import-v1", isDirectory: true))
+        }
+    })
 
     /// Есть что показать при входе без ссылки: идёт импорт или готов несохранённый.
     var hasLiveImport: Bool {
         sourceScope?.isCurrent() == true && (running || (state.head != nil && savedID == nil && error == nil))
     }
 
-    init(backend: any ImportBackend = CoreImportBackend()) {
+    private(set) var pending: ImportState?
+    private(set) var sourceChanged = false
+    @ObservationIgnored private let checkpoint: @MainActor () -> ImportCheckpoint?
+    @ObservationIgnored private var journal: ImportCheckpoint?
+    @ObservationIgnored private var snapshotID = UUID()
+    @ObservationIgnored private var committed = 0
+    @ObservationIgnored private var updatedPages: Set<Int> = []
+
+    init(backend: any ImportBackend = CoreImportBackend(), checkpoint: @escaping @MainActor () -> ImportCheckpoint? = { nil }) {
         self.backend = backend
+        self.checkpoint = checkpoint
+    }
+
+    /// Возврат к текущей задаче не перечитывает источник. После перезапуска
+    /// предлагаем только снимок этого владельца и явно выбранного списка.
+    func prepare(_ requested: String?) async {
+        if hasLiveImport {
+            if let requested { start(requested) }
+            return
+        }
+        let run = runID
+        let owner = accountEpoch
+        let file = checkpoint()
+        let saved = await file?.load()
+        guard !Task.isCancelled, owner == accountEpoch, run == runID,
+              file?.folder == checkpoint()?.folder else { return }
+        if let saved, let head = saved.head,
+           requested == nil || PlaylistImport.target(requested ?? "") == .collection(head.source),
+           let scope = RemoteLibraryScope.capture(soundCloud: head.service == .sc) {
+            reset()
+            journal = file
+            sourceScope = scope
+            pending = saved
+            link = head.source
+        } else if let requested {
+            start(requested)
+        } else {
+            reset()
+        }
+    }
+
+    func resume(run: UUID) {
+        guard run == runID, !running, let saved = pending, let head = saved.head,
+              let scope = sourceScope, scope.isCurrent(), !OfflineFlag.isOn else { return }
+        running = true
+        error = nil
+        task = Task { [weak self, backend] in
+            do {
+                let source = try await PlaylistImport.source(head.source, backend: backend)
+                guard !Task.isCancelled, let self, self.runID == run else { return }
+                guard scope.isCurrent(), self.journal?.folder == self.checkpoint()?.folder else { self.reset(); return }
+                let restored = saved.resuming(source)
+                self.pending = nil
+                self.sourceChanged = restored.changed
+                self.state = restored.state
+                self.beginSnapshot()
+                self.finish()
+                self.retry(.unchecked, run: run)
+            } catch {
+                guard !Task.isCancelled, let self, self.runID == run else { return }
+                guard scope.isCurrent() else { self.reset(); return }
+                self.running = false
+                self.error = error.localizedDescription
+                self.task = nil
+            }
+        }
+    }
+
+    func discard() {
+        if sourceScope?.isCurrent() == true { journal?.remove() }
+        reset()
+    }
+
+    private func beginSnapshot() {
+        guard let journal else { return }
+        snapshotID = UUID()
+        committed = 0
+        journal.begin(state, id: snapshotID)
+        journal.saveDecisions(state, id: snapshotID)
+        saveCompletePages()
+    }
+
+    private func saveCompletePages() {
+        guard let journal else { return }
+        while committed < state.steps.count {
+            let range = ImportReport.page(total: state.steps.count, offset: committed)
+            guard state.steps[range].allSatisfy({ $0 != nil }) else { return }
+            journal.save(state.steps[range].compactMap { $0 }, id: snapshotID)
+            committed = range.upperBound
+        }
     }
 
     /// Начать импорт `raw`; прежний останавливается (оставшиеся его треки не ищутся). Та же ссылка, что уже открыта,
@@ -61,6 +163,7 @@ final class ImportModel {
         }
         guard let scope = RemoteLibraryScope.capture(soundCloud: soundCloud) else { return }
         sourceScope = scope
+        journal = checkpoint()
         consume(PlaylistImport.events(link, backend: backend), scope: scope)
     }
 
@@ -100,6 +203,11 @@ final class ImportModel {
 
     private func finish() {
         task = nil
+        for start in updatedPages {
+            let range = ImportReport.page(total: state.steps.count, offset: start)
+            journal?.save(state.steps[range].compactMap { $0 }, id: snapshotID)
+        }
+        updatedPages.removeAll()
         report = ImportReport(state)
         running = false
     }
@@ -111,9 +219,15 @@ final class ImportModel {
         running = false
         runID = UUID()
         sourceScope = nil
+        journal = nil
+        pending = nil
+        sourceChanged = false
+        committed = 0
+        updatedPages.removeAll()
         link = ""
         state = .empty
         report = ImportReport(.empty)
+        keepRepeats = false
         error = nil
         savedID = nil
         capped = nil
@@ -128,6 +242,7 @@ final class ImportModel {
     func chooseVersion(_ ref: String?, at index: Int, run: UUID) {
         guard run == runID, !running, hasLiveImport else { return }
         state = state.choosing(ref, at: index)
+        journal?.saveDecisions(state, id: snapshotID)
         report = ImportReport(state)
     }
 
@@ -147,6 +262,17 @@ final class ImportModel {
             break
         }
         state.apply(event)
+        switch event {
+        case .head:
+            beginSnapshot()
+        case let .step(step):
+            if step.index < committed {
+                updatedPages.insert(step.index / ImportReport.pageSize * ImportReport.pageSize)
+            } else if step.index < committed + ImportReport.pageSize {
+                saveCompletePages()
+            }
+        default: break
+        }
     }
 
     /// Сохранить найденное смешанным плейлистом (источник — `sourceRef`, как на ПК). Нечего сохранять — nil.
@@ -156,17 +282,18 @@ final class ImportModel {
         let epoch = accountEpoch
         if let savedID { return savedID }
         guard !running, let head = state.head else { return nil }
-        let all = report.tracks
+        let all = selectedTracks
         guard !all.isEmpty else { return nil }
         let sub = SonarDeep.mine()
         let tracks = Array(all.prefix(SonarDeep.importCap(all.count, sub, quotas: SonarDeep.myQuotasOn)))
         let typed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = typed.isEmpty ? head.title : typed
-        let id = store.create(name: title.isEmpty ? t("Плейлист") : title, tracks: tracks, sourceRef: head.source) {
+        let id = store.create(name: title.isEmpty ? t("Плейлист") : title, tracks: tracks, sourceRef: head.source, preserveOccurrences: keepRepeats, importRun: runID) {
             epoch == accountEpoch && scope == sourceScope && scope.isCurrent()
         }
         guard epoch == accountEpoch, scope == sourceScope, scope.isCurrent() else { return nil }
         savedID = id
+        if id != nil { journal?.remove() }
         if savedID != nil, tracks.count < all.count {
             let text = t("Перенесено {n} из {total}: без Sonar Deep — до {n} треков за раз",
                          ["n": String(tracks.count), "total": String(all.count)])
@@ -215,6 +342,7 @@ struct ImportScreen: View {
     @State private var name = ""
     @State private var sourceOffset = 0
     @State private var missingOffset = 0
+    @State private var undo: ImportUndo?
     @State private var exporting = false
     @State private var document: ImportCSV?
     @FocusState private var inputFocused: Bool
@@ -225,13 +353,21 @@ struct ImportScreen: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 topBar
-                if model.link.isEmpty {
+                if let saved = model.pending, let head = saved.head {
+                    restorePanel(head)
+                } else if model.link.isEmpty {
                     ask
                 } else if let error = model.error {
                     failed(error)
                 } else if let head = model.state.head {
                     header(head)
                     summaryBlock
+                    if model.sourceChanged {
+                        Text(t("Источник изменился. Проверь список перед импортом."))
+                            .sonarFont(.small, weight: .semibold)
+                            .foregroundStyle(Theme.text)
+                            .padding(.top, Sp.s3)
+                    }
                     saveForm(head)
                     if !model.running, summary.total > 0 { reportActions }
                     if !summary.missing.isEmpty, !model.running { missingBlock }
@@ -254,6 +390,9 @@ struct ImportScreen: View {
             sourceOffset = 0
             missingOffset = 0
         }
+        .confirmImportUndo($undo) { plan in
+            if model.savedID == plan.playlist.id, model.runID == plan.receipt.run { anotherLink() }
+        }
         .fileExporter(isPresented: $exporting, document: document, contentType: .commaSeparatedText,
                       defaultFilename: "sonar-import") { result in
             document = nil
@@ -261,13 +400,34 @@ struct ImportScreen: View {
         }
         .task {
             guard accountEpoch == model.accountEpoch else { return }
-            if let link {
-                model.start(link)
-            } else if !model.hasLiveImport {
-                model.reset()
-                inputFocused = true
+            await model.prepare(link)
+            inputFocused = model.link.isEmpty
+        }
+    }
+
+    private func restorePanel(_ head: ImportHead) -> some View {
+        let run = model.runID
+        return VStack(alignment: .leading, spacing: Sp.s3) {
+            Text(head.title).sonarFont(.sub).foregroundStyle(Theme.text)
+            Text(t("Сохранён предыдущий список. Продолжить с места остановки?"))
+                .sonarFont(.body).foregroundStyle(Theme.textSecondary)
+            if model.running {
+                reading
+            } else if OfflineMode.shared.isOn {
+                Text(t("Выйди из офлайна, чтобы продолжить поиск."))
+                    .sonarFont(.small).foregroundStyle(Theme.textSecondary)
+            } else {
+                if let error = model.error {
+                    Text(t(error)).sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                }
+                AccentCapsuleButton(icon: .transfer, title: t("Продолжить импорт")) { model.resume(run: run) }
+                SecondaryButton(title: t("Начать заново")) {
+                    guard accountEpoch == model.accountEpoch, run == model.runID else { return }
+                    model.start(head.source)
+                }
             }
         }
+        .padding(.top, Sp.s5)
     }
 
     // MARK: - Верх и ввод
@@ -294,7 +454,7 @@ struct ImportScreen: View {
 
     /// «Другая ссылка»: прежний импорт останавливается, снова поле ввода.
     private func anotherLink() {
-        model.reset()
+        model.discard()
         input = ""
         name = ""
     }
@@ -438,7 +598,12 @@ struct ImportScreen: View {
     }
 
     private func saveForm(_ head: ImportHead) -> some View {
-        VStack(spacing: Sp.s3) {
+        let revision = model.report.revision
+        let keep = model.keepRepeats
+        let count = model.previewCount
+        let limit = SonarDeep.myPlaylistLimit
+        let fits = PlaylistAccess.fits(count, limit: limit)
+        return VStack(spacing: Sp.s3) {
             TextField(head.title, text: $name)
                 .autocorrectionDisabled()
                 .foregroundStyle(Theme.text)
@@ -447,12 +612,40 @@ struct ImportScreen: View {
                 .frame(height: 48)
                 .background(Theme.raised.opacity(0.92), in: Capsule())
                 .accessibilityLabel(t("Название"))
-            if model.savedID != nil {
+            if let id = model.savedID {
                 AccentCapsuleButton(icon: .check, title: t("Открыть плейлист")) { openSaved() }
+                if let plan = PlaylistStore.shared.importUndo(id), plan.receipt.run == model.runID {
+                    SecondaryButton(title: t("Отменить импорт")) { undo = plan }
+                }
             } else {
-                AccentCapsuleButton(icon: .transfer, title: t("Создать плейлист")) { save() }
-                    .disabled(model.running || summary.matched == 0)
-                    .opacity(model.running || summary.matched == 0 ? 0.5 : 1)
+                if !model.running {
+                    if !model.report.ambiguous.isEmpty {
+                        Text(t("Проверь совпадения — {n}", ["n": String(model.report.ambiguous.count)]))
+                            .sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                    }
+                    if model.report.includingRepeats.count > model.report.tracks.count {
+                        SecondaryButton(title: keep ? t("Убрать повторы из источника") : t("Оставить повторы из источника")) {
+                            model.toggleRepeats()
+                        }
+                    }
+                    if !fits, let limit {
+                        Text(t("В плейлисте поместится до {n} треков", ["n": String(limit)]))
+                            .sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                    } else {
+                        Text(t("Будет добавлено треков — {n}", ["n": String(count)]))
+                            .sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                    }
+                }
+                AccentCapsuleButton(icon: .transfer, title: t("Создать плейлист")) {
+                    guard revision == model.report.revision, keep == model.keepRepeats, count == model.previewCount,
+                          limit == SonarDeep.myPlaylistLimit, fits else {
+                        router.say(t("Источник изменился. Проверь список перед импортом."))
+                        return
+                    }
+                    save()
+                }
+                    .disabled(model.running || summary.matched == 0 || !fits)
+                    .opacity(model.running || summary.matched == 0 || !fits ? 0.5 : 1)
             }
         }
         .padding(.top, Sp.s4)
@@ -461,7 +654,9 @@ struct ImportScreen: View {
     private func save() {
         guard model.create(name: name) != nil else {
             // отказ Sonar Deep (предел плейлистов) уже показан тостом `DeepAccess.notice`
-            if DeepAccess.shared.notice == nil { router.say(t("Переносить нечего: ни один трек не нашёлся")) }
+            if DeepAccess.shared.notice == nil {
+                router.say(summary.matched == 0 ? t("Переносить нечего: ни один трек не нашёлся") : t("Не удалось сохранить плейлист"))
+            }
             return
         }
         let title = name.trimmingCharacters(in: .whitespaces).isEmpty ? (model.state.head?.title ?? "") : name
@@ -547,6 +742,8 @@ struct ImportScreen: View {
     }
 
     private var missingBlock: some View {
+        let run = model.runID
+        let tracks = model.state.tracks
         let missing = summary.missing
         let page = ImportReport.page(total: missing.count, offset: missingOffset)
         return LazyVStack(alignment: .leading, spacing: Sp.s2) {
@@ -555,18 +752,19 @@ struct ImportScreen: View {
                 .foregroundStyle(Theme.text)
             pager(page, total: missing.count, offset: $missingOffset)
             ForEach(missing[page], id: \.self) { index in
-                let track = model.state.tracks[index]
+                let track = tracks[index]
                 HStack(spacing: Sp.s3) {
                     number(index)
                     CoverImage(url: track.coverURL, cornerRadius: 8).frame(width: 40, height: 40)
                     names(track)
                     if !OfflineMode.shared.isOn {
                         CircleButton(icon: .search, size: Ctl.l, label: t("Искать вручную")) {
+                            guard run == model.runID else { return }
                             searchManually(track)
                         }
                     }
                 }
-                versionChoice(index)
+                if run == model.runID { versionChoice(index) }
             }
         }
         .padding(.top, Sp.s6)
@@ -589,7 +787,10 @@ struct ImportScreen: View {
     }
 
     private func tracksBlock(_ head: ImportHead) -> some View {
-        let total = model.state.tracks.count
+        // LazyVStack может запросить строку уже после сброса модели при отмене импорта.
+        let run = model.runID
+        let tracks = model.state.tracks
+        let total = tracks.count
         let page = ImportReport.page(total: total, offset: sourceOffset)
         return LazyVStack(alignment: .leading, spacing: Sp.s2) {
             Text(head.album ? t("Треки альбома") : t("Треки плейлиста"))
@@ -597,7 +798,7 @@ struct ImportScreen: View {
                 .foregroundStyle(Theme.text)
             pager(page, total: total, offset: $sourceOffset)
             ForEach(page, id: \.self) { index in
-                row(index, model.state.tracks[index])
+                if run == model.runID { row(index, tracks[index]) }
             }
         }
         .padding(.top, Sp.s6)
@@ -615,7 +816,10 @@ struct ImportScreen: View {
                     if model.state.manual[index] != nil {
                         Text(t("Выбрано вручную")).sonarFont(.meta, weight: .semibold).foregroundStyle(Theme.text)
                     }
-                    if !model.running, let first = model.report.repeats[index] {
+                    if !model.running, model.report.ambiguous.contains(index) {
+                        Text(t("Для разных треков выбрана одна версия. Проверь совпадение."))
+                            .sonarFont(.meta).foregroundStyle(Theme.textSecondary)
+                    } else if !model.running, let first = model.report.repeats[index] {
                         Text(t("Повтор строки {n}", ["n": String(first + 1)]))
                             .sonarFont(.meta).foregroundStyle(Theme.textSecondary)
                     }
@@ -773,5 +977,54 @@ private struct ImportVersionChoice: View {
         }
         .buttonStyle(PressableStyle())
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private struct ConfirmImportUndo: ViewModifier {
+    @Binding var plan: ImportUndo?
+    let applied: @MainActor (ImportUndo) -> Void
+    @Environment(Router.self) private var router
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: ImportModel.shared.accountEpoch) { _, _ in plan = nil }
+            .alert(t("Отменить импорт?"), isPresented: Binding(
+                get: { plan != nil }, set: { if !$0 { plan = nil } }
+            ), presenting: plan) { request in
+                Button(t("Отмена"), role: .cancel) {}
+                Button(t("Отменить импорт"), role: .destructive) {
+                    if PlaylistStore.shared.undoImport(request) {
+                        applied(request)
+                        router.say(request.conflicts.isEmpty ? t("Импорт отменён")
+                                   : t("Проверь изменённые песни. Мы оставили их в плейлисте."))
+                    } else {
+                        router.say(t("Не удалось отменить импорт"))
+                    }
+                }
+            } message: { request in
+                Text(verbatim: message(request))
+            }
+    }
+
+    private func message(_ request: ImportUndo) -> String {
+        var lines = [request.playlist.name]
+        if request.deletePlaylist {
+            lines.append(t("Треки останутся в Любимых и сервисах — удалится только список"))
+        } else {
+            lines.append(t("Из плейлиста исчезнут только песни из этого импорта."))
+            let conflicts = request.conflicts
+            if !conflicts.isEmpty {
+                lines.append(t("В плейлисте есть ручные правки"))
+                lines += conflicts.prefix(3).map { "«\($0.title)»" }
+                if conflicts.count > 3 { lines.append(t("и ещё {count}", ["count": String(conflicts.count - 3)])) }
+            }
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+extension View {
+    func confirmImportUndo(_ plan: Binding<ImportUndo?>, applied: @escaping @MainActor (ImportUndo) -> Void) -> some View {
+        modifier(ConfirmImportUndo(plan: plan, applied: applied))
     }
 }

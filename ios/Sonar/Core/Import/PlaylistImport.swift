@@ -12,7 +12,7 @@ import Foundation
 // «Apple Music: перенос плейлиста по ссылке пока только на ПК», запись в docs/PLATFORMS.md.
 
 /// Откуда переносим: шапка экрана (`ImportHead` в `services/import.rs`; Apple Music на iPhone нет).
-struct ImportHead: Sendable, Equatable {
+struct ImportHead: Codable, Sendable, Equatable {
     var service: ServiceID
     var album: Bool
     var title: String
@@ -31,7 +31,7 @@ struct ImportSource: Sendable, Equatable {
 }
 
 /// Что вышло с треком (`StepStatus`).
-enum ImportStatus: String, Sendable, Equatable {
+enum ImportStatus: String, Codable, Sendable, Equatable {
     /// Трек сервиса, который сам играет в Sonar, — без поиска.
     case kept
     /// Нашлась пара в другом сервисе.
@@ -41,7 +41,7 @@ enum ImportStatus: String, Sendable, Equatable {
 }
 
 /// Шаг сверки: трек `index` источника и что с ним.
-struct ImportStep: Sendable, Equatable {
+struct ImportStep: Codable, Sendable, Equatable {
     var index: Int
     var status: ImportStatus
     /// Что попадёт в плейлист: сам трек (`kept`) или найденная пара (`found`).
@@ -136,12 +136,17 @@ struct ImportReport: Sendable {
     let summary: ImportSummary
     let tracks: [Track]
     let repeats: [Int: Int]
+    let ambiguous: Set<Int>
+    let includingRepeats: [Track]
+    let revision = UUID()
 
     init(_ state: ImportState) {
         var checked = 0
         var missing: [Int] = []
         var tracks: [Track] = []
         var repeats: [Int: Int] = [:]
+        var ambiguous = Set<Int>()
+        var includingRepeats = [Track]()
         var first: [String: Int] = [:]
         for i in state.steps.indices {
             guard let step = state.resolvedStep(at: i) else { continue }
@@ -150,11 +155,19 @@ struct ImportReport: Sendable {
             guard let track = step.track else { continue }
             if let earlier = first[track.ref] {
                 repeats[i] = earlier
+                guard state.tracks.indices.contains(i), state.tracks.indices.contains(earlier),
+                      state.tracks[i].ref == state.tracks[earlier].ref else {
+                    ambiguous.insert(i)
+                    continue
+                }
             } else {
                 first[track.ref] = i
                 tracks.append(track)
             }
+            includingRepeats.append(track)
         }
+        self.ambiguous = ambiguous
+        self.includingRepeats = includingRepeats
         self.tracks = tracks
         self.repeats = repeats
         summary = ImportSummary(checked: checked, matched: checked - missing.count, total: state.tracks.count,

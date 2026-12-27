@@ -21,6 +21,9 @@ with sync_playwright() as pw:
         assert bounds[1]["width"] > 10, bounds
         plaque.locator("button.play").click()
         assert p.evaluate("fixture.commands") == ["toggle"]
+        plaque.locator("button.play").press("Enter")
+        expect(plaque.locator("button.play")).to_be_focused()
+        assert p.evaluate("fixture.commands") == ["toggle", "toggle"]
         assert not errors, errors
         print(mode,width,height,scale,"OK")
         p.close()

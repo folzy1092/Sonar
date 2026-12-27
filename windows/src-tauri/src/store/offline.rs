@@ -63,6 +63,16 @@ impl Store {
     Ok(())
   }
 
+  /// Для явной загрузки событие кэша не является подтверждением записи индекса.
+  pub(crate) fn confirm_pinned(&self, track_ref: &str, file: &str, mime: &str, bytes: u64) -> Result<()> {
+    let indexed: bool = self.db.query_row(
+      "SELECT EXISTS(SELECT 1 FROM offline_tracks WHERE ref=?1 AND file=?2 AND mime=?3 AND bytes=?4 AND kind=?5)",
+      params![track_ref, file, mime, bytes as i64, KIND_PINNED], |row| row.get(0),
+    )?;
+    if !indexed { self.offline_put(track_ref, file, mime, bytes, KIND_PINNED)?; }
+    Ok(())
+  }
+
   /// Скачанные руками треки.
   pub fn offline_pinned_refs(&self) -> Result<Vec<String>> {
     let mut st = self.db.prepare("SELECT ref FROM offline_tracks WHERE kind = ?1")?;
@@ -131,7 +141,7 @@ impl Store {
     let wanted: HashSet<&str> = refs.iter().map(String::as_str).collect();
     let mut plays: HashMap<String, (u32, i64)> = HashMap::new();
     {
-      let mut st = self.db.prepare("SELECT ref, COUNT(*), MAX(played_at) FROM plays WHERE user_id = ?1 GROUP BY ref")?;
+      let mut st = self.db.prepare("SELECT ref, COUNT(*), MAX(played_at) FROM recommendation_plays WHERE user_id = ?1 GROUP BY ref")?;
       let rows = st.query_map([LOCAL_USER], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?, r.get::<_, i64>(2)?)))?;
       for row in rows {
         let (r, n, last) = row?;
@@ -183,7 +193,7 @@ impl Store {
   /// Теги последних `RECENT_PLAYS` прослушиваний (с повторами).
   fn recent_play_tags(&self) -> Result<Vec<String>> {
     let mut st = self.db.prepare(
-      "SELECT t.tags, t.artist, t.artists_json FROM plays p JOIN tracks t ON t.ref = p.ref
+      "SELECT t.tags, t.artist, t.artists_json FROM recommendation_plays p JOIN tracks t ON t.ref = p.ref
        WHERE p.user_id = ?1 AND t.tags IS NOT NULL ORDER BY p.played_at DESC LIMIT ?2",
     )?;
     let rows = st.query_map(params![LOCAL_USER, RECENT_PLAYS], |r| {
@@ -250,11 +260,32 @@ mod tests {
       available: true,
       plays: None,
       tags: None,
+      release_year: None,
     }
   }
 
   fn key(r: &str) -> String {
     crate::track_cache::key(r)
+  }
+
+  #[test]
+  fn sqlite_full_during_download_can_repair_the_index_without_reopening() {
+    let mut s = Store::memory().unwrap();
+    let source = track("sc:1", &"a".repeat(256 * 1024));
+    s.upsert_tracks(&[source]).unwrap();
+    let pages: i64 = s.db.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+    let limit = |n| s.db.query_row(&format!("PRAGMA max_page_count={n}"), [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(limit(pages), pages);
+    let confirm = || s.confirm_pinned("sc:1", "sc_1.audio", "audio/wav", 9000);
+    let error = confirm().unwrap_err();
+    assert_eq!(crate::downloads::index_failure(error), "no_space");
+    assert!(s.offline_pinned_refs().unwrap().is_empty());
+    assert!(limit(pages + 512) > pages);
+    confirm().unwrap();
+    let writes = s.db.total_changes();
+    confirm().unwrap();
+    assert_eq!(s.db.total_changes(), writes);
+    assert_eq!(s.offline_pinned_refs().unwrap(), ["sc:1"]);
   }
 
   #[test]
@@ -293,6 +324,36 @@ mod tests {
     s.offline_put("ym:9", "ym_9.audio", "audio/mpeg", 10, KIND_CACHE).unwrap();
     let refs: HashSet<String> = s.offline_refs().unwrap().into_iter().collect();
     assert_eq!(refs, HashSet::from(["sc:1".to_owned(), "ym:9".to_owned()]));
+  }
+
+  #[test]
+  #[ignore = "Создаёт 50 тысяч файлов в отдельном временном каталоге"]
+  fn recover_fifty_thousand_downloads() {
+    use std::{fs, time::{Instant, SystemTime}};
+    let dir = std::env::temp_dir().join(format!("sonar-restore-{}-{}", std::process::id(),
+      SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos()));
+    fs::create_dir(&dir).unwrap();
+    let mut s = Store::memory().unwrap();
+    let mut tracks = Vec::with_capacity(50_000);
+    for i in 0..50_000 {
+      tracks.push(track(&format!("sc:{i}"), "Локальная запись"));
+      fs::write(dir.join(format!("sc_{i}.audio")), b"abc").unwrap();
+    }
+    s.upsert_tracks(&tracks).unwrap();
+    fs::write(dir.join("incomplete.part"), b"abc").unwrap();
+    let start = Instant::now();
+    let files = crate::track_cache::disk_files_in(&dir).unwrap();
+    assert_eq!(files.len(), 50_000);
+    assert!(s.offline_reconcile(&files, key, KIND_PINNED).unwrap());
+    assert_eq!(s.offline_pinned_refs().unwrap().len(), 50_000);
+    eprintln!("O08 50000 файлов, восстановление {:?}",start.elapsed());
+    assert!(!s.offline_reconcile(&files, key, KIND_PINNED).unwrap());
+    fs::remove_file(dir.join("sc_9.audio")).unwrap();
+    fs::write(dir.join("sc_10.audio"), b"").unwrap();
+    let files = crate::track_cache::disk_files_in(&dir).unwrap();
+    assert!(s.offline_reconcile(&files, key, KIND_PINNED).unwrap());
+    assert_eq!(s.offline_pinned_refs().unwrap().len(), 49_998);
+    fs::remove_dir_all(dir).unwrap();
   }
 
   #[test]

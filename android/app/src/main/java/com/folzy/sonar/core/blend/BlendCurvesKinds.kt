@@ -26,15 +26,15 @@ internal fun BlendMix.step(plan: TransitionPlan, bar: Double, from: Double, to: 
     return listOf(key(bar - half, from), key(bar + half, to))
 }
 
-internal fun BlendMix.bass(plan: TransitionPlan): Pair<BlendDeckCurves, BlendDeckCurves> {
-    val n = plan.bars.toDouble()
+internal fun BlendMix.bass(plan: TransitionPlan, n: Double = plan.bars.toDouble()): Pair<BlendDeckCurves, BlendDeckCurves> {
     val swap = plan.bassSwapBar ?: n / 2
+    val lead = if (plan.bassSwapBar == null) 0.0 else barsOf(plan, SWAP_SEC) / 2
     // «такт» перехода: на длинных — один такт, на коротких — меньше
-    val d = minOf(1.0, n / 8, swap / 2, (n - swap) / 2)
+    val d = minOf(1.0, n / 8, swap / 4, (n - swap) / 4)
     val fadeFrom = swap + (n - swap) / 2
     val a: BlendDeckCurves = mapOf(
         DeckParam.GAIN to listOf(key(swap, 1.0), key(swap + d, BASS_HOLD), key(fadeFrom, BASS_HOLD), key(n, 0.0, Shape.EQ)),
-        DeckParam.LOW to step(plan, swap, 0.0, OFF_DB, SWAP_SEC),
+        DeckParam.LOW to step(plan, swap - 3 * lead, 0.0, OFF_DB, SWAP_SEC),
         DeckParam.HIGH to listOf(key(swap, 0.0), key(swap + d, BASS_HIGH_DB), key(fadeFrom, OFF_DB)),
     )
     // B входит без низа и без верха — одна середина, верх подтягивается ко второй половине разгона
@@ -42,14 +42,13 @@ internal fun BlendMix.bass(plan: TransitionPlan): Pair<BlendDeckCurves, BlendDec
         DeckParam.GAIN to listOf(
             key(0.0, 0.0), key(d, 0.2), key(swap / 2, BASS_HOLD, Shape.EQ), key(swap, BASS_HOLD), key(swap + d, 1.0),
         ),
-        DeckParam.LOW to step(plan, swap, OFF_DB, 0.0, SWAP_SEC),
+        DeckParam.LOW to step(plan, swap - lead, OFF_DB, 0.0, SWAP_SEC),
         DeckParam.HIGH to listOf(key(swap / 2, OFF_DB), key(swap, BASS_HIGH_DB), key(swap + d, 0.0)),
     )
     return a to b
 }
 
-internal fun BlendMix.filter(plan: TransitionPlan, nyquist: Double): Pair<BlendDeckCurves, BlendDeckCurves> {
-    val n = plan.bars.toDouble()
+internal fun BlendMix.filter(plan: TransitionPlan, nyquist: Double, n: Double = plan.bars.toDouble()): Pair<BlendDeckCurves, BlendDeckCurves> {
     if (plan.inAtBar > 0) {
         // Два несовместимых плотных ритма: A освобождает бас до начала B.
         val cue = plan.inAtBar.toDouble()
@@ -62,10 +61,11 @@ internal fun BlendMix.filter(plan: TransitionPlan, nyquist: Double): Pair<BlendD
             return a to mapOf(DeckParam.GAIN to listOf(key(cue, 0.0), key(cue + 0.015 * plan.tempoA / 240.0, 1.0, Shape.EQ)))
         }
         val a: BlendDeckCurves = mapOf(
+            DeckParam.LOW to listOf(key(cue - BEAT, 0.0), key(cue, -16.0)),
             DeckParam.GAIN to listOf(key(cue, 1.0), key(cue + BEAT, 0.18), key(n, 0.0)),
             DeckParam.HP_HZ to listOf(key(cue - BEAT, HP_FROM), key(cue, FILTER_BASS_HANDOFF_HZ, Shape.EXP), key(n, FILTER_HP_TO, Shape.EXP)),
         )
-        return a to mapOf(DeckParam.GAIN to listOf(key(cue, 0.0), key(cue + BEAT, 1.0, Shape.EQ)))
+        return a to mapOf(DeckParam.GAIN to listOf(key(cue, 0.0), key(cue + 0.045 * plan.tempoA / 240.0, 1.0, Shape.EQ)))
     }
     // такт, где экспонента HPF у A проходит 150 Гц (≈ середина), — оттуда бас B за такт выходит в 0 дБ
     val handoff = (n * ln(FILTER_BASS_HANDOFF_HZ / HP_FROM)) / ln(FILTER_HP_TO / HP_FROM)
@@ -104,8 +104,21 @@ internal fun BlendMix.echo(plan: TransitionPlan): Pair<BlendDeckCurves, BlendDec
     return a to b
 }
 
-internal fun BlendMix.smooth(plan: TransitionPlan): Pair<BlendDeckCurves, BlendDeckCurves> {
-    val n = plan.bars.toDouble()
+internal fun BlendMix.smooth(plan: TransitionPlan, n: Double = plan.bars.toDouble()): Pair<BlendDeckCurves, BlendDeckCurves> {
+    val end = plan.phraseEndBar
+    val trim = plan.ambientTrim
+    if (!plan.sync && end == null && trim != null && trim.size in 3..65 &&
+        trim.first() == 1.0 && trim.last() == 1.0 && trim.all { it in 0.5..1.0 }) {
+        val left = trim.mapIndexed { i, v ->
+            val t = i.toDouble() / trim.lastIndex
+            key(n * t, if (i == trim.lastIndex) 0.0 else v * kotlin.math.cos(t * kotlin.math.PI / 2))
+        }
+        val right = trim.mapIndexed { i, v ->
+            val t = i.toDouble() / trim.lastIndex
+            key(n * t, v * kotlin.math.sin(t * kotlin.math.PI / 2))
+        }
+        return mapOf(DeckParam.GAIN to left) to mapOf(DeckParam.GAIN to right)
+    }
     val a: BlendDeckCurves = mapOf(
         DeckParam.GAIN to listOf(key(0.0, 1.0), key(n, 0.0, Shape.EQ)),
         DeckParam.LOW to listOf(key((3 * n) / 8, 0.0), key(n / 2, SMOOTH_MEET_DB), key((3 * n) / 4, OFF_DB)),
@@ -118,12 +131,29 @@ internal fun BlendMix.smooth(plan: TransitionPlan): Pair<BlendDeckCurves, BlendD
         DeckParam.MID to listOf(key(0.0, SMOOTH_FADE_DB), key(n, 0.0)),
         DeckParam.HIGH to listOf(key(0.0, SMOOTH_FADE_DB), key(n, 0.0)),
     )
+    if (end != null && end >= 0.25 && end + 0.25 <= n) {
+        return (a + mapOf(
+            DeckParam.MID to listOf(key(0.0, 0.0), key(end, 0.0), key(end + 0.25, -12.0)),
+            DeckParam.GAIN to listOf(key(0.0, 1.0), key(end, 0.87), key(n, 0.0, Shape.EQ)),
+        )) to (b + mapOf(
+            DeckParam.MID to listOf(key(0.0, -18.0), key(end, -18.0), key(end + 0.25, 0.0)),
+            DeckParam.GAIN to listOf(key(0.0, 0.0), key(end, 0.48, Shape.EQ), key(n, 1.0, Shape.EQ)),
+            DeckParam.HIGH to listOf(key(0.0, -6.0), key(end, -2.0), key(end + 0.25, 0.0)),
+        ))
+    }
     return a to b
 }
 
 internal fun BlendMix.drop(plan: TransitionPlan): Pair<BlendDeckCurves, BlendDeckCurves> {
     val n = plan.bars.toDouble()
     val cut = barsOf(plan, DROP_SEC)
+    if (plan.naturalBreak == true) {
+        return mapOf(
+            DeckParam.GAIN to listOf(key(0.0, 1.0), key(n, 1.0), key(n + cut, 0.0)),
+            DeckParam.HP_HZ to listOf(key(0.0, HP_FROM), key(n, DROP_HP_TO, Shape.EXP)),
+            DeckParam.MID to listOf(key(n - 1, 0.0), key(n, DROP_MID_DB)),
+        ) to mapOf(DeckParam.GAIN to listOf(key(n, 0.0), key(n + cut, 1.0)))
+    }
     val tail = n + 2
     val a: BlendDeckCurves = mapOf(
         DeckParam.GAIN to listOf(key(0.0, 1.0), key(n, dropGain), key(n + cut, 0.0)),

@@ -1,5 +1,8 @@
 package com.folzy.sonar.playback
 
+import com.folzy.sonar.playback.fx.EqAudition
+import com.folzy.sonar.playback.blend.playedSet
+import com.folzy.sonar.playback.waveform.WaveformSource
 import com.folzy.sonar.Action
 import com.folzy.sonar.Actions
 
@@ -31,22 +34,22 @@ import com.folzy.sonar.core.blend.BlendTrace
 import com.folzy.sonar.core.account.AccountSwitch
 import com.folzy.sonar.core.i18n.I18n
 import com.folzy.sonar.core.history.ListeningRecorder
-import com.folzy.sonar.core.library.ArtistLevel
-import com.folzy.sonar.core.library.ArtistPrefs
 import com.folzy.sonar.core.model.Service
+import com.folzy.sonar.core.model.ServiceID
+import com.folzy.sonar.core.model.ServiceRegistry
 import com.folzy.sonar.core.model.StreamSource
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.Http
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.providers.GVideo
-import com.folzy.sonar.core.providers.playable
+import com.folzy.sonar.core.rooms.Room
+import com.folzy.sonar.core.rooms.RoomOverlap
 import com.folzy.sonar.core.rooms.RoomContext
 import com.folzy.sonar.core.rooms.RoomCommand
 import com.folzy.sonar.core.rooms.RoomControl
 import com.folzy.sonar.core.rooms.RoomCore
 import com.folzy.sonar.core.rooms.RoomRules
 import com.folzy.sonar.core.blend.BlendPhase
-import com.folzy.sonar.core.blend.BlendFixedTempoTarget
 import com.folzy.sonar.playback.blend.BlendPlayerDeck
 import com.folzy.sonar.playback.blend.BlendUiState
 import com.folzy.sonar.playback.blend.DecksPrefs
@@ -66,6 +69,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -127,6 +132,10 @@ class PlaybackService : MediaLibraryService() {
     internal var order: List<Int> = emptyList()
     internal var origins = QueueOrigins()
     private var visibleOrigins = QueueOrigins()
+    private var checkedOrigins: QueueOrigins? = null
+    private var queueLibrary: QueueLibrary? = null
+    private var finishing: String? = null
+    private var checkingPlaylist = false
     private var queueView: List<Track> = emptyList()
     private val queueLayoutEpoch = PlaybackTimelineEpoch()
     private var playbackOwner = PlaybackCommands.accountGeneration
@@ -182,6 +191,16 @@ class PlaybackService : MediaLibraryService() {
     private var likeShownFor: String? = null
 
     // история и журнал прослушиваний (A6): правила — `core/history/ListeningMeter.kt`; открывается при первом тике
+    internal var playPrivacy = privateListening.mark()
+        private set
+
+    internal fun privacyChanged() {
+        listening.discardFailure()
+        publish()
+    }
+
+    private val publicListening get() = privateListening.publicSince(playPrivacy)
+
     private val listening by lazy {
         ListeningRecorder(SonarApp.history, { SonarApp.library.isLiked(it) }, { SonarApp.library.isDisliked(it) })
     }
@@ -219,8 +238,10 @@ class PlaybackService : MediaLibraryService() {
      * сервер не шлём — иначе восстановленное затёрло бы то, что играет на другом устройстве (`PlaybackState.fromSnapshot`).
      */
     private var fromSnapshot = false
+    private var restoredAfter: PlaybackExit? = null
 
     private fun touched() {
+        if (shared?.handoff == true) exo.pause()
         shared?.result?.complete(false)
         shared = null
         PlaybackCommands.userActed()
@@ -234,6 +255,7 @@ class PlaybackService : MediaLibraryService() {
             account = { accountKey() },
             mode = { restoreMode(this) },
             isLocal = AppLocalSources::isLocal, offline = { OfflineFlag.isOn },
+            previousExit = { PlaybackExit.previous(this, it) },
         )
     }
 
@@ -268,8 +290,26 @@ class PlaybackService : MediaLibraryService() {
         deckHost = ServiceDeckHost(this, scope, DecksPrefs.of(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)))
         decks = ServiceDecks(
             deckHost, scope,
-            BlendPlayerDeck(first, firstFx.dsp, scope), BlendPlayerDeck(second, secondFx.dsp, scope),
+            BlendPlayerDeck(first, firstFx.dsp, scope, canPlay = { exo === first || canPrepareNext() }),
+            BlendPlayerDeck(second, secondFx.dsp, scope, canPlay = { exo === second || canPrepareNext() }),
         )
+        for ((player, fx) in fxByPlayer) {
+            fx.route.changed = { if (player === exo && player.isPlaying) updateEqOutput() }
+            player.addListener(object : Player.Listener {
+                override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                    if (mediaItem != null) fx.applyEqualizer(soundFor(player, heardSound()))
+                }
+            })
+        }
+        scope.launch {
+            eqProfiles.state.collect {
+                // Изменение слоя под активным треком не трогает скорость, но может повлиять на дек B.
+                val sound = heardSound()
+                fxByPlayer.forEach { (player, fx) ->
+                    if (player !== exo) fx.applyEqualizer(soundFor(player, sound))
+                }
+            }
+        }
         // скорость, тон и эквалайзер — из `SoundPrefs`: сразу как сохранены, потом на каждое изменение
         scope.launch { SoundPrefs.of(this@PlaybackService).state.collect { applySound(it) } }
         session = MediaLibrarySession.Builder(this, queuePlayers.getValue(first), AutoLibraryCallback(SessionEvents(this), this, scope))
@@ -283,7 +323,26 @@ class PlaybackService : MediaLibraryService() {
                 if (!SonarApp.buildPlaybackAllowed()) pauseForBuildAccess()
             }
         }
-        scope.launch { SonarApp.offline.queuePrune.collect { offlineGuard.onOffline() } }
+        scope.launch {
+            combine(SonarApp.waveMixOptions.choices, com.folzy.sonar.playback.wave.WaveSources.state,
+                SonarApp.artistPrefs.prefs) { options, source, artists -> Triple(options, source, artists) }
+                .drop(1).collect {
+                    if (waveState.value.active && !waveState.value.loading && playbackOwner == PlaybackCommands.accountGeneration &&
+                        playbackAccount == accountKey()) waveDriver.retune()
+                }
+        }
+        scope.launch {
+            var previous = false
+            SonarApp.offline.state.collect { on ->
+                if (previous != on) offlineGuard.onModeChanged(on)
+                previous = on
+            }
+        }
+        // Действует и при погашенном экране, без открытой страницы плейлиста.
+        scope.launch { SonarApp.playlists.playlists.collect { refreshPlaylist() } }
+        scope.launch { SonarApp.playlists.versionRevision.collect { refreshPlaylist() } }
+        scope.launch { com.folzy.sonar.core.account.FreeTestMode.owner.collect { refreshPlaylist(); applySound() } }
+        scope.launch { SonarApp.account.state.collect { refreshPlaylist(); applySound() } }
         ContextCompat.registerReceiver(
             this, noisyRoute, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY), ContextCompat.RECEIVER_NOT_EXPORTED,
         )
@@ -305,7 +364,7 @@ class PlaybackService : MediaLibraryService() {
             .build()
 
     private data class FixedTempo(
-        val scope: String, val title: String, val target: BlendFixedTempoTarget,
+        val scope: String, val title: String, val guide: FixedTempoSelection, var options: Long,
         val owner: String, val refill: FixedTempoRefill,
     )
     private var tempoRefillJob: Job? = null
@@ -317,20 +376,9 @@ class PlaybackService : MediaLibraryService() {
             tempoRefillJob?.cancel()
             tempoRefillJob = null
         }
-    private var restoreUserTempoOnRelease = false
-
     private val scopedFixedTempo: FixedTempo? get() = fixedTempo?.takeIf { it.scope == context && !inRoom }
-    private val fixedTempoRate: Double? get() {
-        val target = scopedFixedTempo?.target ?: return null
-        return currentTrack?.ref?.let { SonarApp.blend.peek(it) }?.let(target::rate)
-    }
-    internal val fixedTempoTarget: BlendFixedTempoTarget? get() = if (fixedTempoRate != null) scopedFixedTempo?.target else null
 
-    private fun effectiveSound(own: SoundState): SoundState {
-        val fixedRate = fixedTempoRate ?: return RoomSound.effective(own, inRoom, room.rate)
-        return own.copy(deckRate = fixedRate, pitchLinked = false,
-            pitch = BlendFixedTempoTarget.userPitch(own.pitchLinked, own.rate, own.pitch))
-    }
+    private fun effectiveSound(own: SoundState): SoundState = RoomSound.effective(own, inRoom, room.rate)
 
     // Скорость и тон дека после сведения: B играет на временном коэффициенте перехода и после передачи дека плавно
     // возвращается к цели (`BlendHoldSound` — решает, `BlendRateReturn` — ведёт возврат); в `SoundPrefs` коэффициент не идёт
@@ -338,23 +386,67 @@ class PlaybackService : MediaLibraryService() {
     private val rateReturn = BlendRateReturn()
     private var rateReturnJob: Job? = null
 
+    private val eqProfiles by lazy { SoundPrefs.of(this).profiles }
+
+    private var comparison: EqAudition? = null
+
+    private fun canMeasureEq(continuing: Boolean = false): Boolean {
+        // Краткая буферизация неизменённой записи не равна паузе. Новое сравнение ждёт живых PCM.
+        val running = exo.isPlaying || (continuing && exo.playWhenReady && exo.playbackState == Player.STATE_BUFFERING &&
+            exo.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE && exo.playerError == null)
+        return running && !loading && !inRoom && !recap.isActive &&
+            (!decks.transferBlocked || decks.blend.phase == BlendPhase.PLANNED) && !hasLyricsLoop &&
+            !keepWaveHead && currentTrack?.ref == exo.currentMediaItem?.mediaId && PlaybackCommands.forwarder?.isActive != true
+    }
+
+    internal fun startEqComparison(timeline: Long, gains: List<Double>): EqAudition? {
+        if (!canMeasureEq() || state.value.timelineEpoch != timeline || heardSound().eqGains != gains) return null
+        val processor = fxByPlayer[exo]?.equalizer?.takeIf { it.isProcessing } ?: return null
+        val check = EqAudition()
+        processor.audition(check)
+        comparison = check
+        return check
+    }
+
+    private fun stopEqComparison() {
+        if (comparison == null) return
+        comparison?.ended = true
+        comparison = null
+        fxByPlayer[exo]?.equalizer?.audition(null)
+    }
+
+    private fun updateEqOutput() {
+        val output = fxByPlayer[exo]?.route?.current()
+        if (output != eqProfiles.state.value.output) stopEqComparison()
+        eqProfiles.route(output)
+    }
+
+    private fun soundFor(player: ExoPlayer, requested: SoundState): SoundState {
+        val sound = if (requested.space < 3 && requested.reverb == 0.0) requested else requested.gated(
+            com.folzy.sonar.core.account.DeepAccess.locked(com.folzy.sonar.core.account.SonarDeep.mine(SonarApp.account.user)),
+        )
+        val ref = player.currentMediaItem?.mediaId ?: return sound
+        val gains = eqProfiles.forDeck(ref)
+        return if (sound.eqGains == gains) sound else sound.copy(eqGains = gains)
+    }
+
     /** Эквалайзер — у обоих плееров, скорость и тон — только у главного (уходящий доигрывает со своей). */
     private fun applySound(own: SoundState = SoundPrefs.of(this).state.value) {
         val state = effectiveSound(own)
-        fxByPlayer.values.forEach { it.applyEqualizer(state) }
+        fxByPlayer.forEach { (player, fx) -> fx.applyEqualizer(soundFor(player, state)) }
         // скоростью дека правит сведение: пока идёт переход — не трогаем, потом `holdRate(false)` решает, что делать
         if (decks.holdingRate || (scopedFixedTempo != null && exo.currentMediaItem?.mediaId != currentTrack?.ref)) return
         // возврат после сведения ещё идёт и человек звук не менял — скоростью правит возврат
         if (!holdSound.shouldWrite(state)) return
         stopRateReturn()
-        fxByPlayer.getValue(exo).apply(exo, state)
+        fxByPlayer.getValue(exo).apply(exo, soundFor(exo, state))
     }
 
-    /** Новый трек — скорость 1×; возврат скорости прошлого дека больше не действует. */
+    /** Обычная очередь сбрасывает скорость, подбор по звучанию сохраняет выбор слушателя. */
     private fun resetTrackRate() {
         holdSound.onNewTrack()
         stopRateReturn()
-        if (!inRoom) SoundPrefs.of(this).resetRate()
+        if (!inRoom) SoundPrefs.of(this).resetRate(tempoSelection = scopedFixedTempo != null)
     }
 
     private fun nowSec(): Double = android.os.SystemClock.elapsedRealtime() / 1000.0
@@ -394,7 +486,7 @@ class PlaybackService : MediaLibraryService() {
     /** Скорость [speed] главному деку с тоном по звуку пользователя (связанный идёт за скоростью, свой — держится). */
     private fun writeDeckSpeed(speed: Double) {
         val sound = heardSound()
-        fxByPlayer.getValue(exo).apply(exo, sound.copy(deckRate = speed))
+        fxByPlayer.getValue(exo).apply(exo, soundFor(exo, sound.copy(deckRate = speed)))
     }
 
     /**
@@ -414,9 +506,7 @@ class PlaybackService : MediaLibraryService() {
         }
         val params = exo.playbackParameters
         val own = SoundPrefs.of(this).state.value
-        // Explicit session exit is immediate. A normal promoted B glides, including to a fixed-tempo target.
-        val result = holdSound.release(own, inRoom, params.speed, params.pitch, effectiveSound(own), restoreUserTempoOnRelease)
-        restoreUserTempoOnRelease = false
+        val result = holdSound.release(own, inRoom, params.speed, params.pitch, effectiveSound(own))
         if (result.pitchMismatch) {
             decks.note("PITCH_MISMATCH", "reason=pitch_mismatch speed=${BlendTrace.fmt("%.3f", result.speed)} deck_pitch=${BlendTrace.fmt("%.3f", params.pitch.toDouble())}")
         }
@@ -433,6 +523,9 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        offlineGuard.cancelFade()
+        stopEqComparison()
+        clearLyricsLoop()
         unregisterReceiver(noisyRoute)
         shared?.result?.complete(false)
         shared = null
@@ -446,6 +539,9 @@ class PlaybackService : MediaLibraryService() {
         loadLock.release()
         session?.release()
         session = null
+        fxByPlayer.values.forEach { it.route.close() }
+        eqProfiles.playing(null)
+        eqProfiles.route(null)
         queuePlayers.keys.forEach { it.release() }
         mutableHeardRate.value = null
         mutableBlend.value = BlendUiState()
@@ -456,7 +552,9 @@ class PlaybackService : MediaLibraryService() {
     // Команды (главный поток)
 
     private class PendingShared(val audio: SharedAudio, val before: RecapSnapshot, val resume: Boolean,
-        val result: kotlinx.coroutines.CompletableDeferred<Boolean>, val decoder: SharedDecoderGate = SharedDecoderGate())
+        val result: kotlinx.coroutines.CompletableDeferred<Boolean>, val handoff: Boolean,
+        val intent: Long = PlaybackCommands.intentGeneration, val decoder: SharedDecoderGate = SharedDecoderGate(),
+        val tempoStart: Boolean = false, val previousTempo: FixedTempo? = null)
     private var shared: PendingShared? = null
     internal fun hasProvisional(ref: String) = shared?.audio?.ref == ref
     internal val sharedSessionProtected: Boolean get() = inRoom || recap.isActive ||
@@ -465,18 +563,34 @@ class PlaybackService : MediaLibraryService() {
         SonarApp.blendParty.isActive
 
     /** Accept only after Exo has actually prepared the expected recording; do not throw away the old queue on failure. */
-    internal fun startShared(track: Track, audio: SharedAudio, result: kotlinx.coroutines.CompletableDeferred<Boolean>) {
+    internal val handoffBlocked: Boolean get() = privateListening.active || sharedSessionProtected || decks.transferBlocked ||
+        shared != null || hasLyricsLoop || loading || playbackOwner != PlaybackCommands.accountGeneration ||
+        playbackAccount != accountKey()
+
+    internal fun startShared(
+        track: Track, audio: SharedAudio, result: kotlinx.coroutines.CompletableDeferred<Boolean>, transferMs: Long? = null,
+    ) {
         shared?.let { finishShared(it.result, false) }
         if (sharedSessionProtected || PlaybackCommands.forwarder?.isActive == true) { result.complete(false); return }
         val old = ServiceRecapHost(this).capture()
         val resume = isWantingToPlay()
-        shared = PendingShared(audio, old, resume, result)
-        startQueue(listOf(track), 0, null, audio)
+        shared = PendingShared(audio, old, resume, result, handoff = transferMs != null)
+        startQueue(listOf(track), 0, null, audio, startMs = transferMs ?: 0)
     }
 
-    internal fun finishShared(result: kotlinx.coroutines.CompletableDeferred<Boolean>, success: Boolean) {
+    internal fun ownsHandoff(result: kotlinx.coroutines.CompletableDeferred<Boolean>): Boolean =
+        shared?.result === result && shared?.handoff == true
+
+    internal fun finishShared(
+        result: kotlinx.coroutines.CompletableDeferred<Boolean>, success: Boolean, confirmed: Boolean = false,
+    ) {
         val request = shared?.takeIf { it.result === result } ?: return
+        if (request.handoff && success && !confirmed) {
+            if (exo.isPlaying && exo.currentMediaItem?.mediaId == request.audio.ref) result.complete(true)
+            return
+        }
         shared = null
+        if (request.handoff && !success) exo.pause()
         if (SonarApp.account.user?.id != request.audio.owner || currentTrack?.ref != request.audio.ref) {
             result.complete(false)
             return
@@ -484,19 +598,27 @@ class PlaybackService : MediaLibraryService() {
         val playable = success && request.audio.allowed(request.audio.ref, SonarApp.account.user?.id, OfflineFlag.isOn)
         if (!playable) {
             if (request.before.hasCurrent) {
-                val resume = pendingLoad.resumePrevious(request.resume, loading, exo.playWhenReady)
-                ServiceRecapHost(this).load(request.before, resume)
+                val resume = if (request.handoff) request.resume && request.intent == PlaybackCommands.intentGeneration
+                    else pendingLoad.resumePrevious(request.resume, loading, exo.playWhenReady)
+                val host = ServiceRecapHost(this)
+                if (request.tempoStart) {
+                    fixedTempo = request.previousTempo
+                    host.restore(request.before, resume, resetRate = false)
+                } else host.load(request.before, resume)
             } else clearQueueForSignOut()
-        } else SonarApp.announceShared(request.audio.ref, request.audio.via)
-        result.complete(playable)
+        } else if (!request.handoff && !request.tempoStart) SonarApp.announceShared(request.audio.ref, request.audio.via)
+        if (request.tempoStart && !playable) result.completeExceptionally(TempoUnavailable())
+        else result.complete(playable)
     }
 
     internal fun startQueue(
         newTracks: List<Track>, index: Int, newContext: String?, prepared: SharedAudio? = null,
-        firstSuggestion: Int = newTracks.size,
+        firstSuggestion: Int = newTracks.size, startMs: Long = 0,
+        sources: QueueOrigins = QueueOrigins(),
     ) {
         if (!SonarApp.buildPlaybackAllowed()) return
         if (index !in newTracks.indices) return
+        sources.playlists[index]?.let { if (!liveLibrary().allows(it, newTracks[index])) return }
         if (!RoomContext.isRoom(newContext)) {
             // Прямые запуски (в том числе Android Auto) могут миновать очередь команд телефона.
             PlaybackCommands.personalQueueChosen()
@@ -506,12 +628,12 @@ class PlaybackService : MediaLibraryService() {
         } else if (!inRoom) {
             room.forget()
             personalTempo = null
-            if (snapshotHost.snapshotAllowed && currentTrack != null) {
+            if (personalQueueAvailable && currentTrack != null) {
                 personalTempo = scopedFixedTempo
                 room.remember(accountKey(), PlaybackCommands.accountGeneration, RestoredQueue(
-                    tracks, order, pos, snapshotPositionMs(), shuffle, ownRepeat, context, origins,
+                    tracks, order, pos, snapshotPositionMs(), shuffle, ownRepeat, context, origins, playPrivacy,
                 ))
-                snapshots.flush()
+                if (publicListening) snapshots.flush()
             }
         }
         if (prepared == null) touched() else fromSnapshot = false
@@ -520,7 +642,9 @@ class PlaybackService : MediaLibraryService() {
         endListening(manualSkip = true, toWave = false)
         waveDriver.queueReplaced()
         tracks = newTracks.toList()
-        origins = QueueOrigins(automatic = (firstSuggestion until tracks.size).toSet())
+        origins = sources.copy(automatic = (firstSuggestion until tracks.size).toSet())
+        origins.setRows[index]?.let { playedSet.begin(it) }
+        finishing = null
         order = QueueMath.makeOrder(tracks.size, index, shuffle)
         pos = maxOf(0, order.indexOf(index))
         context = newContext
@@ -528,58 +652,84 @@ class PlaybackService : MediaLibraryService() {
         beginUserLoad()
         rebuildQueueView()
         // Даже при мгновенном открытии файла старт комнаты определяет только её якорь.
-        loadCurrent(autoplay = !inRoom, newAttempt = Attempt.Plain, startMs = 0, prepared = prepared)
+        loadCurrent(autoplay = !inRoom, newAttempt = Attempt.Plain, startMs = startMs, prepared = prepared)
     }
 
-    /** Скорость, с которой играет сид «В темпе трека». Во время возврата после сведения — его цель: временный коэффициент
-     *  перехода не становится темпом сессии. */
-    internal fun tempoSeedRate(ref: String): Double =
-        if (currentTrack?.ref == ref && exo.currentMediaItem?.mediaId == ref && exo.playbackState != Player.STATE_ENDED)
-            (if (rateReturn.active) heardSound().exactRate else exo.playbackParameters.speed.toDouble()) else 1.0
+    /** Простой кроссфейд не управляет темпом. На старте B уже играет с личной скоростью и тоном. */
+    internal fun prepareCrossfadeSound(player: ExoPlayer) {
+        if (scopedFixedTempo != null) fxByPlayer.getValue(player).apply(player, soundFor(player, heardSound()))
+    }
 
-    /** Candidate analysis belongs to the Wave caller; the service rechecks it before altering the queue. */
-    internal fun launchFixedTempo(seed: Track, candidates: List<Track>, title: String, refill: FixedTempoRefill): Boolean {
-        if (loading || inRoom || recap.isActive || OfflineFlag.isOn || decks.holdingRate || decks.blend.isActive ||
-            PlaybackCommands.forwarder?.isActive == true || !seed.available) return false
-        val a = SonarApp.blend.peek(seed.ref) ?: return false
-        if (currentTrack?.ref != seed.ref || exo.currentMediaItem?.mediaId != seed.ref || exo.playbackState != Player.STATE_READY || exo.playerError != null || shared != null) return false
-        val target = BlendFixedTempoTarget.of(a, tempoSeedRate(seed.ref)) ?: return false
+    internal fun launchFixedTempo(
+        start: TempoStart.Ready, origin: PlaylistOrigin?, title: String, result: kotlinx.coroutines.CompletableDeferred<Boolean>,
+    ): Boolean {
+        val seed = start.seed
+        if (loading || inRoom || recap.isActive || !SonarApp.blend.canPrepareTempo() || !SonarApp.buildPlaybackAllowed() ||
+            decks.holdingRate || decks.blend.isActive || shared != null || SonarApp.blendParty.isActive ||
+            PlaybackCommands.forwarder?.isActive == true || !tempoEligible(seed) || start.guide.seedRef != seed.ref) return false
+        val same = start.prepared == null
+        if (!refreshPlaylist() || (same && finishing != null)) return false
+        if (same) {
+            if (currentTrack?.ref != seed.ref || exo.currentMediaItem?.mediaId != seed.ref ||
+                exo.playbackState != Player.STATE_READY || exo.playerError != null) return false
+        } else if (!start.prepared.allowed(seed.ref, SonarApp.account.user?.id, OfflineFlag.isOn)) return false
+        val row = origin ?: if (same) order.getOrNull(pos)?.let { origins.playlists[it] } else null
+        if (row != null && !liveLibrary().allows(row, seed)) return false
         val seen = hashSetOf(seed.ref)
-        val upcoming = candidates.filter { it.available && seen.add(it.ref) && SonarApp.blend.peek(it.ref)?.let(target::rate) != null }
+        val upcoming = start.tracks.filter { tempoEligible(it) && seen.add(it.ref) }
         if (upcoming.isEmpty()) return false
-        val tempo = FixedTempo("tempo:" + java.util.UUID.randomUUID(), title, target, accountKey(), refill)
+        val tempo = FixedTempo("tempo:" + java.util.UUID.randomUUID(), title, start.guide,
+            SonarApp.waveMixOptions.revision(), accountKey(), start.refill)
+        val sources = QueueOrigins(playlists = if (row == null) emptyMap() else mapOf(0 to row))
+        val previous = if (same) null else ServiceRecapHost(this).capture()
+        val previousTempo = scopedFixedTempo
         fixedTempo = tempo
         shuffle = false
         touched()
+        if (!same) {
+            // До READY основного дека действует откат. Предыдущую очередь не перезаписываем на диске.
+            shared = PendingShared(checkNotNull(start.prepared), checkNotNull(previous), isWantingToPlay(), result,
+                handoff = false, tempoStart = true, previousTempo = previousTempo)
+            startQueue(listOf(seed) + upcoming, 0, tempo.scope, prepared = start.prepared, firstSuggestion = 1, sources = sources)
+            return true
+        }
+        PlaybackCommands.personalQueueChosen()
         waveDriver.queueReplaced()
+        decks.onLoadCurrent()
         tracks = listOf(currentTrack ?: seed) + upcoming
-        origins = QueueOrigins(automatic = (1 until tracks.size).toSet())
+        origins = sources.copy(automatic = (1 until tracks.size).toSet())
         order = tracks.indices.toList()
         pos = 0
         context = tempo.scope
         rebuildQueueView()
-        // Leave the active media item and its clock/listening record in place.
-        holdSound.onNewTrack()
-        applySound()
+        // Активный MediaItem, позиция, пользовательская скорость и счётчик прослушивания остаются на месте.
         resyncPreloaded()
         return true
     }
 
     private fun maybeRefillFixedTempo(tempo: FixedTempo) {
         val hub = SonarApp.blend
+        val options = SonarApp.waveMixOptions.revision()
+        if (tempo.options != options) {
+            tempoRefillJob?.cancel()
+            tempo.refill.changeOptions()
+            tempo.options = options
+        }
+        val timeline = timelineEpoch.current
+        val queue = queueLayoutEpoch.current
+        val revision = PlaybackCommands.tempoQueueRevision()
+        val generation = PlaybackCommands.accountGeneration
         fun stillCurrent() = scopedFixedTempo === tempo && tempo.owner == accountKey() &&
-            !recap.isActive && SonarApp.buildPlaybackAllowed() && hub.canPrepareTempo() &&
-            PlaybackCommands.forwarder?.isActive != true
+            !recap.isActive && shared == null && SonarApp.buildPlaybackAllowed() && hub.canPrepareTempo() &&
+            PlaybackCommands.forwarder?.isActive != true && timelineEpoch.accepts(timeline) &&
+            queueLayoutEpoch.accepts(queue) && revision == PlaybackCommands.tempoQueueRevision() &&
+            generation == PlaybackCommands.accountGeneration && options == SonarApp.waveMixOptions.revision()
         if (!stillCurrent() || !isWantingToPlay() || repeat == RepeatMode.One || sleep.isEndOfTrack) return
 
-        fun eligible(track: Track): Boolean = track.available && tracks.none { it.ref == track.ref } &&
-            track.ref !in SonarApp.library.disliked.value &&
-            ArtistPrefs.level(SonarApp.artistPrefs.prefs.value, track) != ArtistLevel.Never
-
+        fun eligible(track: Track) = tempoEligible(track) && tracks.none { it.ref == track.ref }
         val left = order.size - pos - 1
-        // editQueue сообщает декам об изменениях. Готовая порция подождёт, пока текущий переход отпустит деки.
         if (!decks.holdingRate && !decks.blend.isActive && decks.blend.phase != BlendPhase.PREROLLING) {
-            val ready = tempo.refill.takeReady(left) { eligible(it) && hub.peek(it.ref)?.let(tempo.target::rate) != null }
+            val ready = tempo.refill.takeReady(left, ::eligible)
             if (ready.isNotEmpty()) {
                 editQueue { it.appended(ready) }
                 return
@@ -588,19 +738,15 @@ class PlaybackService : MediaLibraryService() {
 
         val now = SystemClock::elapsedRealtime
         if (tempoRefillJob?.isActive == true || !tempo.refill.canSearch(left, now())) return
+        val previous = order.lastOrNull()?.let { tracks[it].ref }?.let { FixedTempoSelection.of(hub.peek(it), it) }
+        val picker = FixedTempoPicker(tempo.guide, previous, hub::peek, {
+            prepareSharedAudio(it, SonarApp.account.user?.id).ref == it.ref
+        }, hub::prepareTempo)
         val job = scope.launch(start = CoroutineStart.LAZY) {
-            tempo.refill.search(tempo.refill.missing(left), now, ::stillCurrent, ::eligible) { track ->
-                val analysis = hub.prepareTempo(track)
-                if (analysis == null || tempo.target.rate(analysis) == null || !stillCurrent()) return@search false
-                try {
-                    SonarApp.music.playable(track, pin = SonarApp.library.source(track.ref))
-                    true
-                } catch (cancel: CancellationException) {
-                    throw cancel
-                } catch (_: Exception) {
-                    false
-                }
+            tempo.refill.search(tempo.refill.missing(left), now, ::stillCurrent, ::eligible, picker) { track ->
+                picker.prepare(track, ::stillCurrent)
             }
+            if (!stillCurrent()) tempo.refill.discardReady()
         }
         tempoRefillJob = job
         job.start()
@@ -609,11 +755,16 @@ class PlaybackService : MediaLibraryService() {
     internal fun endFixedTempo() {
         val wasActive = scopedFixedTempo != null
         fixedTempo = null
-        if (!wasActive) return
-        restoreUserTempoOnRelease = decks.holdingRate
-        holdSound.onNewTrack()
-        applySound()
-        resyncPreloaded()
+        if (wasActive) publish()
+    }
+
+    /** Домашняя карточка относится к конкретной паузе, включая повтор одного ref. */
+    internal fun resumeFromHome(shown: PlaybackState) {
+        if (handoffBlocked || PlaybackCommands.forwarder?.isActive == true || exo.playbackState == Player.STATE_ENDED ||
+            shown !== mutableState.value || isWantingToPlay() || !refreshPlaylist(allowFinish = false)) return
+        if (timelineEpoch.current != shown.timelineEpoch || queueLayoutEpoch.current != shown.queueLayoutEpoch ||
+            shown.pos != pos || shown.current?.ref != currentTrack?.ref || shown.accountGeneration != playbackOwner) return
+        resume()
     }
 
     internal fun toggleIfCurrent(ref: String, epoch: Long) {
@@ -637,6 +788,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun toggle() {
+        if (!refreshPlaylist()) return
         if (!SonarApp.buildPlaybackAllowed()) return
         if (isWantingToPlay()) cancelPendingPlayback()
         touched()
@@ -662,7 +814,7 @@ class PlaybackService : MediaLibraryService() {
                 // тот же трек открываем заново: скорость не сбрасываем
                 beginUserLoad()
                 // очередь, поднятая из снимка, открывается с сохранённой секунды
-                loadCurrent(autoplay = true, newAttempt = Attempt.Plain, startMs = restoredPositionMs, resetRate = false)
+                loadCurrent(autoplay = true, newAttempt = Attempt.Plain, startMs = restoredPositionMs, resetRate = false, privacy = playPrivacy)
             }
             exo.playWhenReady -> exo.pause()
             else -> exo.play()
@@ -688,6 +840,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun pause() {
+        if (!refreshPlaylist(allowFinish = false)) return
         // флаг «из снимка» не снимаем: пауза (в том числе офлайн-чистка очереди, блокировка) — не действие человека, как на Windows и iPhone
         Actions.note(Action.PAUSE)
         if (loading) {
@@ -709,6 +862,41 @@ class PlaybackService : MediaLibraryService() {
 
     internal fun livePositionMs(): Long? = if (loading || currentTrack == null) null else exo.currentPosition.coerceAtLeast(0)
 
+    internal suspend fun prepareRoomBlend(snapshot: Room, track: Track, stale: () -> Boolean): RoomOverlap? {
+        val plan = snapshot.blend ?: return null
+        val ref = snapshot.queue.getOrNull(snapshot.pos)?.ref ?: return null
+        val a = exo
+        val owner = PlaybackCommands.roomGeneration
+        // Решает метка загруженного MediaItem, даже если через резерв тот же ref открывается ещё раз.
+        fun original(player: ExoPlayer): Boolean =
+            (player.currentMediaItem?.localConfiguration?.tag as? AudioSignal)?.original == true
+        fun usable() = owner == PlaybackCommands.roomGeneration && PlaybackCommands.handoffService() === this &&
+            context == RoomContext.of(snapshot.id) && !loading && exo === a && currentTrack?.ref == ref &&
+            a.currentMediaItem?.mediaId == ref && a.playerError == null && canPrepareNext() &&
+            SonarApp.buildPlaybackAllowed() && !deckHost.blendDisabledRemotely &&
+            ref !in SonarApp.removedTracks.refs.value && track.ref !in SonarApp.removedTracks.refs.value
+        if (!usable() || stale() || !original(a) || currentTrack?.available != true || !track.available) return null
+        while (a.playbackState == Player.STATE_BUFFERING) {
+            if (!usable() || stale()) return null
+            delay(50)
+        }
+        if (a.playbackState != Player.STATE_READY || a.duration <= 0 ||
+            kotlin.math.abs(a.duration - plan.aEnd) > 100) return null
+        return decks.prepareRoom(track, plan.bIn, stale, ::usable, canRun = {
+            !room.pausedOutside && a.playWhenReady && a.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+                (a.isPlaying || a.playbackState == Player.STATE_ENDED)
+        }, beforePlay = { deck ->
+            val player = (deck as BlendPlayerDeck).exo
+            if (!original(player)) return@prepareRoom false
+            fxByPlayer.getValue(player).applyEqualizer(soundFor(player, heardSound()))
+            true
+        }, promote = { deck, heard ->
+            tracks = listOf(track)
+            rebuildQueueView()
+            onDecksPromoted(deck as BlendPlayerDeck, heard)
+        })
+    }
+
     /** Скорость комнаты (подтяжка к часам сервера); null — 1×. Свои скорость и тон в комнате не действуют (`RoomSound`). */
     internal fun setRoomRate(rate: Float?) {
         if (room.setRate(rate)) applySound()
@@ -717,8 +905,8 @@ class PlaybackService : MediaLibraryService() {
     /** Пауза по воле комнаты (лидер остановил, трек ещё не стартовал): это не «пауза не от комнаты». */
     internal fun pauseForRoom() {
         room.pauseForRoom {
-            // В том числе когда новый источник ещё открывается, а звук идёт со старой деки.
-            decks.onLoadCurrent()
+            // Общая и личная пауза останавливают обе деки, не отзывая подготовленный план.
+            if (inRoom) decks.onPause() else decks.onLoadCurrent()
             pendingLoad.wantsPlay = false
             exo.pause()
         }
@@ -743,6 +931,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun next() {
+        if (!refreshPlaylist()) return
         touched()
         Actions.note(Action.NEXT)
         // идёт сведение — «Следующий» сразу переводит на B
@@ -766,17 +955,21 @@ class PlaybackService : MediaLibraryService() {
 
     /** Тап по треку в очереди: позиция [target] в `PlaybackState.queue`. На текущем — ничего. */
     internal fun jumpToQueueRow(target: Int, epoch: Long) {
+        if (!refreshPlaylist()) return
         if (!QueueRowSelection.accepts(target, epoch, queueLayoutEpoch.current, order.size)) return
         jumpTo(target)
     }
 
     internal fun jumpTo(target: Int) {
+        val epoch = queueLayoutEpoch.current
+        if (!refreshPlaylist() || !queueLayoutEpoch.accepts(epoch)) return
         touched()
         if (target !in order.indices || target == pos) return
         goTo(target)
     }
 
     internal fun previous() {
+        if (!refreshPlaylist()) return
         // До открытия трека ExoPlayer ещё пуст или показывает прежний элемент. Берём секунду текущей строки.
         when (val action = PlaybackPlan.previous(snapshotPositionMs(), pos, order.size, repeat)) {
             PreviousAction.Restart -> {
@@ -794,6 +987,54 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    private var lyricsLoop: LyricsLoop? = null
+    private var lyricsMessage: androidx.media3.exoplayer.PlayerMessage? = null
+    internal val hasLyricsLoop: Boolean get() = lyricsLoop != null
+
+    private fun replaceTimeline() {
+        offlineGuard.cancelFade()
+        stopEqComparison()
+        playedSet.dismiss()
+        clearLyricsLoop()
+        tempoRefillJob?.cancel()
+        scopedFixedTempo?.refill?.discardReady()
+        timelineEpoch.replace()
+    }
+
+    private fun clearLyricsLoop() {
+        lyricsLoop = null
+        lyricsMessage?.cancel()
+        lyricsMessage = null
+    }
+
+    private fun lyricsTarget(): LyricsTarget? {
+        val track = currentTrack ?: return null
+        if (finishing != null || loading || inRoom || recap.isActive || fromSnapshot || SonarApp.blendParty.isActive ||
+            PlaybackCommands.forwarder?.isActive == true || playbackOwner != PlaybackCommands.accountGeneration ||
+            playbackAccount != accountKey() || exo.currentMediaItem?.mediaId != track.ref ||
+            exo.playbackState == Player.STATE_IDLE || !exo.isCurrentMediaItemSeekable) return null
+        return LyricsTarget(track.ref, pos, context, playbackDurationMs(track), timelineEpoch.current, playbackOwner)
+    }
+
+    internal fun setLyricsLoop(loop: LyricsLoop, enabled: Boolean) {
+        if (!enabled) {
+            if (lyricsLoop !== loop) return
+            clearLyricsLoop()
+            resyncPreloaded()
+            return
+        }
+        if (!refreshPlaylist() || hasLyricsLoop || !loop.validFor(lyricsTarget())) return
+        lyricsLoop = loop
+        decks.onLoadCurrent()
+        resyncPreloaded()
+        if (lyricsLoop !== loop) return
+        // Сообщение идёт по временной шкале файла, в том числе при смене скорости и после перемотки.
+        lyricsMessage = exo.createMessage { _, _ ->
+            loop.rewind(lyricsLoop, lyricsTarget(), exo.playWhenReady, exo.currentPosition, exo::seekTo)
+        }.setLooper(exo.applicationLooper).setPosition(loop.endMs).setDeleteAfterDelivery(false).send()
+        exo.seekTo(loop.startMs)
+    }
+
     internal fun seekTimeline(
         positionMs: Long, ref: String, queuePosition: Int, context: String?, durationMs: Long, epoch: Long,
     ) {
@@ -806,6 +1047,8 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun seek(positionMs: Long) {
+        if (!refreshPlaylist() || finishing != null) return
+        lyricsLoop?.let { if (positionMs !in it.startMs until it.endMs) setLyricsLoop(it, false) }
         touched()
         if (currentTrack == null) return
         if (loading) {
@@ -825,18 +1068,23 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun setRepeat(mode: RepeatMode) {
+        if (!refreshPlaylist()) return
         touched()
         repeat = mode
         resyncPreloaded()
     }
 
     internal fun setShuffle(on: Boolean) {
+        if (!refreshPlaylist()) return
         touched()
         if (on == shuffle) return
+        val previousId = nextPlaylistId()
         shuffle = on
-        val (newOrder, newPos) = PlaybackPlan.reorder(order, pos, on)
+        if (origins.pinned.isNotEmpty()) origins = origins.copy(pinned = origins.pinned.intersect(order.drop(pos + 1).toSet()))
+        val (newOrder, newPos) = QueueModel(tracks, order, pos, origins).reorderPinned(on, keepWaveHead)
         order = newOrder
         pos = newPos
+        if (queueLibrary?.limited == true && previousId != nextPlaylistId()) decks.onLoadCurrent()
         rebuildQueueView()
         resyncPreloaded()
     }
@@ -844,9 +1092,29 @@ class PlaybackService : MediaLibraryService() {
     // Правка очереди
 
     /** «Следующим» / «В очередь». В пустую очередь трек становится текущим и играет. */
-    internal fun enqueue(track: Track, next: Boolean) {
-        if (SonarApp.blendParty.isActive) return addManualToParty(listOf(track), next)
-        appendQueueEdit { it.enqueue(track, next) }
+    internal fun enqueue(track: Track, next: Boolean, source: PlaylistOrigin? = null) {
+        if (source != null && !liveLibrary().allows(source, track)) return
+        if (SonarApp.blendParty.isActive) return addManualToParty(listOf(track), next, source)
+        appendQueueEdit {
+            if (next && keepWaveHead && it.current != null) it.planned(track, QueuePlacement.Next, true, source)
+            else it.enqueue(track, next, source)
+        }
+    }
+
+    internal fun planInsertion(shown: PlaybackState, track: Track, placement: QueuePlacement, source: PlaylistOrigin?): Boolean {
+        if (!refreshPlaylist() || inRoom || recap.isActive || SonarApp.blendParty.isActive ||
+            shown.accountGeneration != playbackOwner || playbackOwner != PlaybackCommands.accountGeneration ||
+            shown.timelineEpoch != state.value.timelineEpoch || shown.current?.ref != currentTrack?.ref ||
+            !track.available || SonarApp.removedTracks.isMarked(track.ref) ||
+            OfflineFlag.isOn && !AppLocalSources.isLocal(track.ref) ||
+            source != null && !liveLibrary().allows(source, track)) return false
+        // Порция Mix могла дописаться между открытием меню и выбором. Берём свежую границу и сохраняем её хвост.
+        val before = QueueModel(tracks, order, pos, origins)
+        val next = before.planned(track, placement, keepWaveHead, source)
+        if (next === before) return false
+        touched()
+        installQueue(next, null)
+        return true
     }
 
     internal fun appendTracks(tracks: List<Track>) {
@@ -855,19 +1123,21 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /** При принятом B новая команда меняет только продолжение после стыка. */
+    internal val keepWaveHead get() = keepPartyHead || decks.probingNext
+
     private val keepPartyHead: Boolean get() {
-        if (!SonarApp.blendParty.isActive || !(decks.blend.isActive || decks.blend.phase == BlendPhase.PREROLLING)) return false
+        if (!decks.blend.isActive && decks.blend.phase != BlendPhase.PREROLLING) return false
         val pair = decks.blend.next ?: return false
         val head = order.getOrNull(pos + 1) ?: return false
         return pair.from == currentTrack?.ref && pair.to == tracks[head].ref
     }
 
-    private fun addManualToParty(tracks: List<Track>, next: Boolean) {
+    private fun addManualToParty(tracks: List<Track>, next: Boolean, source: PlaylistOrigin? = null) {
         val party = SonarApp.blendParty
         val allowed = tracks.filter(party::allowed)
         if (allowed.isEmpty() || inRoom) return
         val queued = party.queued
-        appendQueueEdit { it.partyManual(allowed, next, queued, keepPartyHead) }
+        appendQueueEdit { it.partyManual(allowed, next, queued, keepPartyHead, source) }
         if (queued != null && allowed.any { it.ref == queued }) party.picked(queued)
     }
 
@@ -903,7 +1173,7 @@ class PlaybackService : MediaLibraryService() {
         touched()
         editQueue { it.droppingUpcoming(hit) }
         val playing = order.getOrNull(pos)
-        if (playing != null && playing !in origins.manual) currentTrack?.takeIf(hit)?.let { next() }
+        if (playing != null && playing !in origins.manual && playing !in origins.pinned) currentTrack?.takeIf(hit)?.let { next() }
         if (!inRoom) waveDriver.topUpIfNeeded()
     }
 
@@ -920,17 +1190,20 @@ class PlaybackService : MediaLibraryService() {
 
     /** «Свести сейчас» / «Другой момент» / предпросмотр с экрана сведения — правила в [ServiceDecks]. */
     internal fun blendFinishNow() {
+        if (!refreshPlaylist()) return
         if (inRoom) return
         decks.finishNow()
     }
 
     internal fun blendAnother() {
+        if (!refreshPlaylist()) return
         if (inRoom) return
         decks.another()
     }
 
     internal fun blendPreview() {
-        if (inRoom) return
+        if (!refreshPlaylist()) return
+        if (inRoom || hasLyricsLoop) return
         val ms = decks.previewAtMs() ?: return
         seek(ms.toLong())
         if (!exo.playWhenReady) exo.play()
@@ -942,7 +1215,54 @@ class PlaybackService : MediaLibraryService() {
 
     internal fun endRecap() = recap.end()
 
+    private var queueUndo: QueueBatchResult<Track>? = null
+
+    private fun acceptsEdit(epoch: Long, owner: Long): Boolean =
+        refreshPlaylist() && !inRoom && !recap.isActive && owner == playbackOwner && owner == PlaybackCommands.accountGeneration &&
+            PlaybackCommands.forwarder?.isActive != true && queueLayoutEpoch.accepts(epoch)
+
+    internal fun pinUpcoming(batch: QueueBatch, on: Boolean, current: Int) {
+        if (!acceptsEdit(batch.epoch, batch.owner) || current != pos || SonarApp.blendParty.isActive) return
+        val before = QueueModel(tracks, order, pos, origins)
+        val pinned = before.pin(batch.positions, on, keepWaveHead)
+        if (pinned == before) return
+        touched()
+        installQueue(pinned, null)
+        snapshots.flush()
+    }
+
+    internal fun editUpcoming(batch: QueueBatch) {
+        if (!acceptsEdit(batch.epoch, batch.owner)) return
+        val before = QueueModel(tracks, order, pos, origins)
+        val result = batch.apply(before, keepPartyHead) ?: return
+        touched()
+        val party = SonarApp.blendParty
+        val next = when {
+            result.deleted.isNotEmpty() -> {
+                result.deleted.forEach { party.removed(tracks[it].ref) }
+                result.after
+            }
+            party.isActive -> {
+                result.moved.forEach { party.picked(tracks[it].ref) }
+                result.after.copy(origins = origins.copy(manual = origins.manual + result.moved))
+            }
+            else -> result.after
+        }
+        installQueue(next, result)
+    }
+
+    internal fun undoUpcoming(epoch: Long, owner: Long) {
+        if (!acceptsEdit(epoch, owner)) return
+        val missing = SonarApp.removedTracks.refs.value
+        val restored = queueUndo?.undo(QueueModel(tracks, order, pos, origins), keepPartyHead) {
+            it.available && it.ref !in missing && (!OfflineFlag.isOn || AppLocalSources.isLocal(it.ref))
+        } ?: return
+        touched()
+        installQueue(restored, null)
+    }
+
     internal fun removeUpcoming(row: UpcomingRowTarget) {
+        if (!refreshPlaylist()) return
         if (inRoom) return
         val offset = row.offset(pos, queueLayoutEpoch.current, order.size) ?: return
         if (offset == 0 && keepPartyHead) return
@@ -953,6 +1273,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal fun moveUpcoming(row: UpcomingRowTarget, toEnd: Boolean) {
+        if (!refreshPlaylist()) return
         if (inRoom) return
         val offset = row.offset(pos, queueLayoutEpoch.current, order.size) ?: return
         val keep = keepPartyHead
@@ -977,15 +1298,24 @@ class PlaybackService : MediaLibraryService() {
         val before = QueueModel(tracks, order, pos, origins)
         val after = edit(before)
         if (after == before) return
+        installQueue(after, null)
+    }
+
+    private fun installQueue(after: QueueModel<Track>, undo: QueueBatchResult<Track>?) {
+        val previousId = nextPlaylistId()
         val plannedBefore = preloadTargetRef()
         tracks = after.items
         origins = after.origins
         order = after.order
         pos = after.pos
         rebuildQueueView()
+        queueUndo = undo
+        if (!refreshPlaylist()) return
+        val differentRow = previousId != nextPlaylistId()
+        if (differentRow && queueLibrary?.limited == true) decks.onLoadCurrent()
         val plannedAfter = preloadTargetRef()
         val loaded = if (loading || exo.mediaItemCount < 2) null else exo.getMediaItemAt(1).mediaId
-        val stale = PreloadSync.isStale(plannedBefore, plannedAfter, loaded) || exo.repeatMode != exoRepeatMode()
+        val stale = (differentRow && queueLibrary?.limited == true) || PreloadSync.isStale(plannedBefore, plannedAfter, loaded) || exo.repeatMode != exoRepeatMode()
         decks.onQueueChanged()
         if (stale) resyncPreloaded() else publish()
         waveCache.refresh()
@@ -996,6 +1326,83 @@ class PlaybackService : MediaLibraryService() {
         PlaybackPlan.preloadPos(pos, order.size, repeat)?.let { order.getOrNull(it) }?.let { tracks.getOrNull(it)?.ref }
 
     // Очередь
+
+    private fun nextPlaylistId(): String? = PlaybackPlan.preloadPos(pos, order.size, repeat)
+        ?.let(order::getOrNull)?.let { origins.playlists[it]?.queueId }
+
+    private fun liveLibrary() = QueueLibrary(SonarApp.playlists, OfflineFlag.isOn, SonarApp.offline::isAvailable)
+
+    /** Перед таймером Blend ничего не перестраиваем под его стеком. Устаревший B не получит play. */
+    internal fun canPrepareNext(): Boolean = !mustStopOffline() && !checkingPlaylist && finishing == null &&
+        (origins.playlists.isEmpty() || (checkedOrigins === origins && queueLibrary?.current() == true))
+
+    /** false — запрошенное вхождение уже исчезло. Нельзя переносить команду на соседнюю строку. */
+    private fun refreshPlaylist(allowFinish: Boolean = true, autoTransition: Boolean = false): Boolean {
+        if (checkingPlaylist) return false
+        if (origins.playlists.isEmpty() && origins.tail == null) {
+            checkedOrigins = null
+            queueLibrary = null
+            finishing = null
+            return true
+        }
+        val currentId = order.getOrNull(pos)?.let { origins.playlists[it]?.queueId }
+        if (checkedOrigins === origins && queueLibrary?.current() == true &&
+            (finishing == null || (allowFinish && finishing == currentId && exo.isPlaying))
+        ) return true
+        val audible = allowFinish && !loading && !fromSnapshot && exo.isPlaying && exo.currentMediaItemIndex == 0 &&
+            exo.currentMediaItem?.mediaId == currentTrack?.ref
+        val before = QueueModel(tracks, order, pos, origins)
+        val library = liveLibrary()
+        val result = before.checked(library, currentId.takeIf { audible }, shuffle)
+        val changed = result.queue !== before || finishing != result.finishing
+        queueLibrary = library
+        checkedOrigins = result.queue.origins
+        if (!changed) return true
+
+        checkingPlaylist = true
+        try {
+            val previousNext = nextPlaylistId()
+            val lostCurrent = result.currentRemoved
+            finishing = result.finishing
+            if (result.queue.order.isEmpty()) {
+                clearActiveQueue(null)
+                return false
+            }
+            if (lostCurrent) endListening(manualSkip = true, toWave = false)
+            tracks = result.queue.items
+            order = result.queue.order
+            origins = result.queue.origins
+            pos = result.queue.pos
+            rebuildQueueView()
+            // Аннулируем даже совпадающий ref. У подготовленной деки мог смениться item_id.
+            invalidatePreload()
+            preloadFailedFor = null
+            decks.onLoadCurrent()
+            if (finishing != null) clearLyricsLoop()
+            if (lostCurrent || (autoTransition && previousNext != nextPlaylistId())) {
+                replaceTimeline()
+                loadGen++
+                resolveJob?.cancel()
+                pendingLoad.clear()
+                restoredPositionMs = 0
+                loading = true
+                exo.playWhenReady = false
+                exo.stop()
+                exo.clearMediaItems()
+                loading = false
+                loadLock.release()
+                beginUserLoad()
+                publish()
+                return false
+            }
+            if (!loading && !autoTransition && exo.mediaItemCount > 1) exo.removeMediaItems(1, exo.mediaItemCount)
+            exo.repeatMode = exoRepeatMode()
+            publish()
+            return true
+        } finally {
+            checkingPlaylist = false
+        }
+    }
 
     internal val currentTrack: Track? get() = order.getOrNull(pos)?.let { tracks.getOrNull(it) }
 
@@ -1008,6 +1415,9 @@ class PlaybackService : MediaLibraryService() {
     internal fun rebuildQueueView() {
         queueView = order.mapNotNull { tracks.getOrNull(it) }
         visibleOrigins = origins.inOrder(order)
+        queueUndo = null
+        tempoRefillJob?.cancel()
+        scopedFixedTempo?.refill?.discardReady()
         queueLayoutEpoch.replace()
     }
 
@@ -1021,11 +1431,14 @@ class PlaybackService : MediaLibraryService() {
         startMs: Long,
         resetRate: Boolean = !newAttempt.fresh,
         prepared: SharedAudio? = null,
+        privacy: Long? = privateListening.mark(),
     ) {
+        if (!refreshPlaylist(allowFinish = false)) return
         waveCache.skipTarget(newAttempt.fresh)?.let { pos = it }
         val track = currentTrack ?: return
+        if (newAttempt == Attempt.Plain) playPrivacy = privacy
         restoredPositionMs = 0
-        timelineEpoch.replace()
+        replaceTimeline()
         loadGen += 1
         val gen = loadGen
         resolveJob?.cancel()
@@ -1080,19 +1493,20 @@ class PlaybackService : MediaLibraryService() {
             // обложка — с диска, на IO; поколение сверяем уже после неё (за это время могли открыть другой трек)
             val cover = AppLocalSources.coverOffMain(track)
             // со сведением SoundCloud играет склеенный файл, если он уже есть (звук идёт через фильтры и эхо перехода)
-            val source = deckHost.withStitch(track, resolved, newAttempt.fresh)
-            if (gen != loadGen) return@launch
+            val source = if (prepared != null && (shared?.handoff == true || scopedFixedTempo != null)) resolved
+                else deckHost.withStitch(track, resolved, newAttempt.fresh)
+            if (gen != loadGen || !refreshPlaylist(allowFinish = false)) return@launch
             SonarApp.removedTracks.onStreamResolved(track.ref)
             if (prepared != null && !prepared.allowed(track.ref, SonarApp.account.user?.id, OfflineFlag.isOn)) {
-                shared?.let { finishShared(it.result, false) }
+                shared?.let { finishShared(it.result, false) } ?: stopAtCurrent()
                 return@launch
             }
-            val item = mediaItemOf(track, source, cover)
+            val item = mediaWithSignal(track, source, cover, newAttempt.safe)
             val gate = shared?.takeIf { it.audio === prepared }?.decoder
             exo.setMediaItem(if (gate == null) item else item.buildUpon().setTag(gate.tag).build(), loadStartMs)
             exo.repeatMode = exoRepeatMode()
             exo.prepare()
-            if (gen != loadGen) return@launch // a synchronous decoder error may have rolled the queue back
+            if (gen != loadGen || !refreshPlaylist(allowFinish = false)) return@launch
             applySound()
             exo.playWhenReady = pendingLoad.wantsPlay && SonarApp.buildPlaybackAllowed()
             loading = false
@@ -1105,6 +1519,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** Трек не открылся: пропустить на следующий; если все подряд не играют — остановиться. */
     private fun failCurrent(cause: Throwable) {
+        if (!refreshPlaylist(allowFinish = false)) return
         shared?.let { finishShared(it.result, false); return }
         failures += 1
         discardFailedListening()
@@ -1136,7 +1551,26 @@ class PlaybackService : MediaLibraryService() {
         resyncPreloaded()
     }
 
-    /** Встать на текущем треке без загрузки: ExoPlayer в IDLE — «играть» с уведомления откроет текущий трек заново (`QueuePlayer`), а не прежний. */
+    internal val offlineTimeline: Long get() = timelineEpoch.current
+
+    internal fun mustStopOffline(): Boolean =
+        OfflineFlag.isOn && currentTrack?.let { !AppLocalSources.isLocal(it.ref) } == true
+
+    internal fun hideOfflinePreload() {
+        invalidatePreload()
+        clearLyricsLoop()
+        decks.onLoadCurrent()
+        exo.repeatMode = Player.REPEAT_MODE_OFF
+        if (exo.mediaItemCount > 1) exo.removeMediaItems(1, exo.mediaItemCount)
+    }
+
+    internal fun stopOfflineSource() {
+        offlineGuard.cancelFade()
+        hideOfflinePreload()
+        stopAtCurrent()
+    }
+
+    /** Сохранить позицию, чтобы при следующем Play открыть текущую строку заново. */
     private fun stopAtCurrent() {
         shared?.let { finishShared(it.result, false); return }
         loadGen += 1
@@ -1153,7 +1587,7 @@ class PlaybackService : MediaLibraryService() {
     /** «Вперёд» на уже подгруженный трек: убрать текущий из ExoPlayer — он сам перейдёт на следующий, без паузы на сеть. */
     private fun advanceToPreloaded(target: Int) {
         // Удаление первого элемента меняет список вручную. Здесь нет автоматического перехода, который сменит эпоху.
-        timelineEpoch.replace()
+        replaceTimeline()
         pos = target
         attempt = Attempt.Plain
         preloadFailedFor = null
@@ -1169,7 +1603,7 @@ class PlaybackService : MediaLibraryService() {
 
     // таймер «до конца трека» важнее повтора одного трека: круг не начинаем, трек доигрывает и встаёт
     private fun exoRepeatMode(): Int =
-        if (!sleep.isEndOfTrack && PlaybackPlan.loopsCurrent(pos, order.size, repeat)) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        if (finishing == null && !hasLyricsLoop && !sleep.isEndOfTrack && PlaybackPlan.loopsCurrent(pos, order.size, repeat)) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
 
     // Подгрузка следующего
 
@@ -1192,6 +1626,9 @@ class PlaybackService : MediaLibraryService() {
 
     /** Пора подгружать следующий (`PlaybackPlan.shouldPreload`): зовётся из тикера и когда трек сменился или заиграл. */
     private fun maybePreload() {
+        if (mustStopOffline()) return
+        if (!refreshPlaylist() || finishing != null) return
+        if (hasLyricsLoop || shared?.handoff == true) return
         // в комнате очередь общая: Волна и «похожие» к ней не дописываются
         if (!recap.isActive && !inRoom) {
             val tempo = scopedFixedTempo
@@ -1224,8 +1661,8 @@ class PlaybackService : MediaLibraryService() {
                 return@launch
             }
             val cover = AppLocalSources.coverOffMain(track)
-            if (gen != preloadGen || loading || exo.mediaItemCount != 1) return@launch
-            exo.addMediaItem(mediaItemOf(track, source, cover))
+            if (!canPrepareNext() || gen != preloadGen || loading || exo.mediaItemCount != 1) return@launch
+            exo.addMediaItem(mediaWithSignal(track, source, cover))
         }
     }
 
@@ -1243,8 +1680,11 @@ class PlaybackService : MediaLibraryService() {
             if (loading || mediaItem != exo.currentMediaItem) return
             // доиграл сам (в том числе круг повтора одного трека) — не пропуск
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
-                timelineEpoch.replace()
+                if (mustStopOffline()) return stopOfflineSource()
+                if (!refreshPlaylist(allowFinish = false, autoTransition = true)) return
+                replaceTimeline()
                 endListening(manualSkip = false)
+                playPrivacy = privateListening.mark()
             }
             if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) return
             val target = QueueMath.nextPos(pos, order.size, repeat, manual = false) ?: return
@@ -1279,8 +1719,13 @@ class PlaybackService : MediaLibraryService() {
                     maybePreload()
                 }
                 Player.STATE_ENDED -> {
+                    if (mustStopOffline()) return stopOfflineSource()
                     // Перемотка в конец на паузе или запоздалый конец A не запускают B.
-                    if (!exo.playWhenReady) return
+                    if (!refreshPlaylist(allowFinish = false) || !exo.playWhenReady) return
+                    // У последней строки ENDED может обогнать доставку сообщения с границы.
+                    lyricsLoop?.let {
+                        if (it.rewind(lyricsLoop, lyricsTarget(), true, playbackDurationMs(currentTrack), exo::seekTo)) return
+                    }
                     // A доиграл посреди сведения — сразу на B
                     if (decks.onItemEnded()) return
                     endListening(manualSkip = false)
@@ -1290,6 +1735,7 @@ class PlaybackService : MediaLibraryService() {
                     }
                     // дошёл до конца своего плейлиста: следующий не успел подгрузиться — берём обычным путём
                     val target = QueueMath.nextPos(pos, order.size, repeat, manual = false)
+                    if (target == null && publicListening) playedSet.ended(order.getOrNull(pos)?.let(origins.setRows::get))
                     if (target != null && target != pos) {
                         pos = target
                         loadCurrent(autoplay = true, newAttempt = Attempt.Plain, startMs = 0)
@@ -1299,7 +1745,7 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            if (consumeSharedDecoder(false) || loading) return
+            if (consumeSharedDecoder(false) || loading || !refreshPlaylist(allowFinish = false)) return
             Log.w(TAG, "ошибка воспроизведения ${currentTrack?.ref}", error)
             if (decks.onDeckError(decks.main)) return
             if (exo.mediaItemCount > 1) {
@@ -1328,9 +1774,12 @@ class PlaybackService : MediaLibraryService() {
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying != exo.isPlaying) return
+            if (!loading && !refreshPlaylist(allowFinish = false)) return
+            if (isPlaying) updateEqOutput()
+            if (isPlaying && shared?.handoff == true) consumeSharedDecoder(true)
             ticker?.cancel()
             if (!isPlaying) return
-            if (!loading) decks.onResume()
+            if (!loading && !hasLyricsLoop) decks.onResume()
             failedListening = false
             startTicker()
         }
@@ -1343,6 +1792,13 @@ class PlaybackService : MediaLibraryService() {
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (playWhenReady != exo.playWhenReady) return
+            // При постоянной потере фокуса Media3 останавливает дек самостоятельно. Поздний
+            // ответ от подбора не должен возобновить звук. Временное подавление обрабатывается отдельно.
+            if (TransportInterruption.blocksAutoplay(playWhenReady, reason)) {
+                cancelPendingPlayback()
+                if (loading) pendingLoad.wantsPlay = false
+            }
+            if (!loading && !refreshPlaylist(allowFinish = false)) return
             if (playWhenReady && !SonarApp.buildPlaybackAllowed()) { pauseForBuildAccess(); return }
             if (playWhenReady && inRoom && !SonarApp.rooms.canPlay(context, currentTrack?.ref)) {
                 pauseForRoom()
@@ -1358,6 +1814,8 @@ class PlaybackService : MediaLibraryService() {
             newPosition: Player.PositionInfo,
             reason: Int,
         ) {
+            if (oldPosition.mediaItem != newPosition.mediaItem || reason == Player.DISCONTINUITY_REASON_SEEK ||
+                reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) stopEqComparison()
             if (!loading && reason == Player.DISCONTINUITY_REASON_SEEK) decks.onSeek(newPosition.positionMs)
         }
 
@@ -1379,6 +1837,9 @@ class PlaybackService : MediaLibraryService() {
                 val fast = decksNeedFastTick()
                 val stepMs = if (fast) FAST_TICK_MS else POSITION_TICK_MS
                 delay(stepMs)
+                if (!refreshPlaylist()) return@launch
+                // Страховка при паузе ровно на границе или запоздалом сообщении плеера.
+                lyricsLoop?.let { it.rewind(lyricsLoop, lyricsTarget(), exo.isPlaying, exo.currentPosition, exo::seekTo) }
                 sinceSlowMs += stepMs
                 if (sinceSlowMs >= POSITION_TICK_MS) {
                     sinceSlowMs = 0
@@ -1400,12 +1861,12 @@ class PlaybackService : MediaLibraryService() {
     private fun heardSound(): SoundState = effectiveSound(SoundPrefs.of(this).state.value)
 
     private fun decksNeedFastTick(): Boolean {
-        if (loading || recap.isActive) return false
+        if (!canPrepareNext() || loading || recap.isActive || hasLyricsLoop || shared?.handoff == true) return false
         return decks.needsFastTick(heardSound().exactRate)
     }
 
     private fun tickDecks() {
-        if (loading || recap.isActive) return
+        if (loading || recap.isActive || hasLyricsLoop || shared?.handoff == true) return
         val sound = heardSound()
         decks.tick(sound.exactRate, sound.pitchLinked)
         // «Свести в сет»: следующий из пула ставит сет сам; звук на ПК — телефон очередь не ведёт
@@ -1426,11 +1887,18 @@ class PlaybackService : MediaLibraryService() {
      * новый уже сыграл (сведение): счёт прослушанного идёт от них; прошлый трек к этому моменту уже записан (`finishPlay`).
      */
     internal fun onDecksPromoted(deck: BlendPlayerDeck, listenedMs: Long = 0) {
-        timelineEpoch.replace()
+        replaceTimeline()
+        val publicTransition = publicListening && privateListening.publicSince(deck.playPrivacy)
+        playPrivacy = deck.playPrivacy
         // сведение дошло до B — спросить «Как прошлый переход?» (кроссфейд и обычный переход оценок не открывают)
         val blendPromote = decks.blend.phase == BlendPhase.PROMOTING
-        if (blendPromote) {
+        if (blendPromote && publicTransition) {
             decks.blend.done?.let {
+                val after = QueueMath.nextPos(pos, order.size, repeat, manual = false)
+                val pair = decks.blend.pair
+                if (pair != null && after != null) {
+                    playedSet.accept(origins.setRows, tracks, order[pos], order[after], it, pair.plan, pair.anA, pair.anB, pair.curves)
+                }
                 SonarApp.blendRatings.open(it)
                 SonarApp.telemetry.blendDone(it)
             }
@@ -1447,6 +1915,7 @@ class PlaybackService : MediaLibraryService() {
         old.removeListener(events)
         old.setAudioAttributes(MUSIC_ATTRIBUTES, false)
         exo = deck.exo
+        if (exo.isPlaying) updateEqOutput()
         exo.addListener(events)
         exo.setAudioAttributes(MUSIC_ATTRIBUTES, true)
         exo.repeatMode = exoRepeatMode()
@@ -1490,9 +1959,12 @@ class PlaybackService : MediaLibraryService() {
     }
 
     // сбой диска или истории не должен ронять плеер
-    private inline fun <T> guardHistory(action: () -> T): T? =
+    private fun <T> guardHistory(action: () -> T): T? =
         try {
-            action()
+            val account = SonarApp.account
+            account.withCurrentOwner(account.ownerGeneration.value) {
+                if (!publicListening || playbackOwner != PlaybackCommands.accountGeneration || playbackAccount != accountKey()) null else action()
+            }
         } catch (e: Exception) {
             Log.w(TAG, "история прослушиваний: ${e.javaClass.simpleName}")
             null
@@ -1509,6 +1981,24 @@ class PlaybackService : MediaLibraryService() {
         )
     }
 
+    internal fun retuneWave(mode: WaveMode) {
+        if (playbackOwner == PlaybackCommands.accountGeneration && playbackAccount == accountKey()) waveDriver.retune(mode)
+    }
+
+    internal fun waveFeedback(expected: WaveState, epoch: Long, undo: Boolean) {
+        if (waveState.value !== expected || !expected.active || expected.loading || !publicListening ||
+            timelineEpoch.current != epoch || playbackOwner != PlaybackCommands.accountGeneration ||
+            playbackAccount != accountKey() || PlaybackCommands.forwarder?.isActive == true) return
+        if (undo) {
+            val key = expected.lastReduced ?: return
+            waveDriver.retune(undo = key)
+        } else {
+            val current = order.getOrNull(pos) ?: return
+            if (current !in origins.automatic || current in origins.manual) return
+            waveDriver.retune(reduce = currentTrack ?: return)
+        }
+    }
+
     internal fun cancelPendingWave() {
         if (waveState.value.loading) waveDriver.cancelPendingStart()
     }
@@ -1516,11 +2006,21 @@ class PlaybackService : MediaLibraryService() {
     // Состояние для приложения
 
     internal fun publish() {
+        if (comparison != null && (comparison?.ended == true || !canMeasureEq(continuing = true))) stopEqComparison()
         // Player.Listener.onEvents includes playback-parameter changes; promotion publishes immediately as well.
         publishHeardRate()
         val track = currentTrack
+        eqProfiles.playing(track?.ref?.takeUnless { recap.isActive })
+        val target = lyricsTarget()
+        if (hasLyricsLoop && lyricsLoop?.target != target) {
+            clearLyricsLoop()
+            exo.repeatMode = exoRepeatMode()
+        }
         mutableState.value = PlaybackState(
             current = track,
+            visibilityMark = playPrivacy.takeIf { publicListening },
+            lyricsTarget = target,
+            lyricsLoop = lyricsLoop,
             isPlaying = isWantingToPlay(),
             positionMs = snapshotPositionMs(),
             durationMs = playbackDurationMs(track),
@@ -1529,25 +2029,65 @@ class PlaybackService : MediaLibraryService() {
             repeat = ownRepeat,
             shuffle = shuffle,
             isLoading = loading,
+            waitingForAudio = exo.playWhenReady && exo.playbackState == Player.STATE_BUFFERING,
             error = failure?.let(TrackFailure::text) ?: waveDriver.notice,
             context = context,
             isRecap = recap.isActive,
             failedRef = if (failure != null && !loading) track?.ref else null,
             pausedOutsideRoom = room.pausedOutside,
             fromSnapshot = fromSnapshot,
-            fixedTempoBpm = fixedTempoTarget?.bpm,
+            restoredAfter = if (fromSnapshot) restoredAfter else null,
+            fixedTempoBpm = scopedFixedTempo?.guide?.bpm,
             fixedTempoTitle = scopedFixedTempo?.title,
             timelineEpoch = timelineEpoch.current,
             queueLayoutEpoch = queueLayoutEpoch.current,
             queueOrigins = visibleOrigins,
             keepPartyHead = keepPartyHead,
+            canUndoQueue = queueUndo != null,
             accountGeneration = playbackOwner,
             audioQuality = actualAudioQuality(track),
+            audioSignal = actualSignal(track),
             nextTrackPreview = QueueMath.nextPreviewPos(pos, queueView.size, repeat, sleep.isEndOfTrack)
                 ?.let(queueView::getOrNull),
         )
         if (track?.ref != likeShownFor) refreshLikeButton()
         snapshots.onPublish()
+    }
+
+    // Сведения привязаны к самому MediaItem, включая подгруженный дек. Общие ссылки сохраняют свой тег подтверждения.
+    internal fun mediaWithSignal(track: Track, source: StreamSource, cover: android.net.Uri?, safe: Boolean = false): androidx.media3.common.MediaItem {
+        val item = mediaItemOf(track, source, cover)
+        val local = item.localConfiguration?.uri?.scheme in setOf("file", "content")
+        val core = (application as SonarApp).musicCore
+        val service = if (local) null else core.fallbackState.route(track.ref)?.service ?: ServiceRegistry.serviceOf(track.ref)
+        val ceiling = if (service == ServiceID.Ym) core.streamMaxKbps.coerceAtMost(if (safe) 320 else Int.MAX_VALUE) else null
+        val high = if (service == ServiceID.Yt) core.streamYouTubeHigh else null
+        return item.buildUpon().setTag(AudioSignal(local, service, ceiling, high, source is StreamSource.Hls, original = source.original)).build()
+    }
+
+    /** Только на главном потоке, до и после фонового чтения. Путь не попадает в снимок плеера. */
+    internal fun waveformFile(source: WaveformSource): java.io.File? {
+        if (source.owner != PlaybackCommands.accountGeneration || source.owner != playbackOwner ||
+            playbackAccount != accountKey() || !timelineEpoch.accepts(source.epoch) || loading ||
+            currentTrack?.ref != source.ref || playbackDurationMs(currentTrack) != source.durationMs ||
+            exo.playbackState != Player.STATE_READY || exo.playerError != null ||
+            PlaybackCommands.forwarder?.isActive == true || finishing != null) return null
+        val item = exo.currentMediaItem?.takeIf { it.mediaId == source.ref } ?: return null
+        val uri = item.localConfiguration?.uri ?: return null
+        if (uri.scheme != "file" || !uri.authority.isNullOrEmpty()) return null
+        return java.io.File(uri.path ?: return null).takeIf { it.isAbsolute }
+    }
+
+    private fun actualSignal(track: Track?): AudioSignal? {
+        if (loading || track == null || exo.playerError != null || exo.playbackState != Player.STATE_READY) return null
+        val item = exo.currentMediaItem?.takeIf { it.mediaId == track.ref } ?: return null
+        val format = exo.audioFormat ?: return null
+        val initial = item.localConfiguration?.tag as? AudioSignal ?: AudioSignal(
+            item.localConfiguration?.uri?.scheme in setOf("file", "content"), null, null, null, false)
+        val sound = heardSound()
+        return initial.decoded(format.sampleRate, format.containerMimeType, exo.playbackParameters.speed,
+            exo.playbackParameters.pitch != 1f, sound.eqEnabled && sound.eqGains.any { it != 0.0 }, decks.blend.isActive)
+            .copy(effectChannels = fxByPlayer[exo]?.equalizer?.supportedChannels)
     }
 
     private fun actualAudioQuality(track: Track?): String? {
@@ -1569,6 +2109,11 @@ class PlaybackService : MediaLibraryService() {
         else -> exo.currentPosition.coerceAtLeast(0)
     }
 
+    /** Личную очередь можно вернуть в память этого же аккаунта даже в приватном сеансе. */
+    private val personalQueueAvailable: Boolean
+        get() = playbackOwner == PlaybackCommands.accountGeneration && playbackAccount == accountKey() &&
+            shared == null && !recap.isActive && !inRoom
+
     /** Что `ServiceSnapshot` берёт у сервиса (главный поток). */
     private val snapshotHost = object : SnapshotHost {
         override val tracks: List<Track> get() = this@PlaybackService.tracks
@@ -1581,21 +2126,25 @@ class PlaybackService : MediaLibraryService() {
 
         // итоги играют чужой трек, комната ведёт очередь сама: в снимок идёт то, что было до них (прежний файл остаётся)
         override val snapshotAllowed: Boolean
-            get() = playbackOwner == PlaybackCommands.accountGeneration && playbackAccount == accountKey() &&
-                shared == null && !recap.isActive && !inRoom
+            get() = publicListening && personalQueueAvailable
         override val snapshotOwner: String? get() = playbackAccount
         override val wantsToPlay: Boolean get() = isWantingToPlay()
         override val isIdleAndEmpty: Boolean get() = order.isEmpty() && !loading
 
         override fun snapshotPositionMs(): Long = this@PlaybackService.snapshotPositionMs()
 
-        override fun applyRestored(queue: RestoredQueue) = restoreQueue(queue)
+        override fun applyRestored(queue: RestoredQueue, exit: PlaybackExit) {
+            restoreQueue(queue, exit = exit)
+            if (com.folzy.sonar.BuildConfig.DEBUG) Log.i(TAG, "restore exit=$exit paused=${!isWantingToPlay()}")
+        }
 
         override fun clearQueueForSignOut() = this@PlaybackService.clearQueueForSignOut()
     }
 
     /** Поставить очередь из снимка на паузу: без загрузки потока, без записи прослушивания и без «играет» на сервер. */
-    private fun restoreQueue(queue: RestoredQueue, tempo: FixedTempo? = null) {
+    private fun restoreQueue(queue: RestoredQueue, tempo: FixedTempo? = null, exit: PlaybackExit? = null) {
+        playPrivacy = queue.visibilityMark
+        restoredAfter = exit
         fixedTempo = tempo?.takeIf { it.scope == queue.context && it.owner == accountKey() }
         tracks = queue.tracks
         origins = queue.origins
@@ -1607,7 +2156,7 @@ class PlaybackService : MediaLibraryService() {
         restoredPositionMs = queue.positionMs
         fromSnapshot = true
         rebuildQueueView()
-        publish()
+        if (refreshPlaylist(allowFinish = false)) publish()
     }
 
     /** Выход из аккаунта: очередь прежнего пользователя — прочь (звук, очередь, подгрузка), экран пустой. */
@@ -1624,7 +2173,7 @@ class PlaybackService : MediaLibraryService() {
         recap.takenOver()
         endListening(manualSkip = true, toWave = false)
         waveDriver.queueReplaced()
-        timelineEpoch.replace()
+        replaceTimeline()
         loadGen += 1
         resolveJob?.cancel()
         invalidatePreload()
@@ -1639,6 +2188,9 @@ class PlaybackService : MediaLibraryService() {
         fromSnapshot = false
         tracks = emptyList()
         origins = QueueOrigins()
+        finishing = null
+        checkedOrigins = null
+        queueLibrary = null
         order = emptyList()
         pos = 0
         context = nextContext
@@ -1652,15 +2204,64 @@ class PlaybackService : MediaLibraryService() {
     internal fun flushSnapshot() = snapshots.flush()
 
     /** Вход из «без аккаунта» (`SessionHooks.adoptPlayback`): снимок `local` — прочь, очередь пишется под новым id. */
-    internal fun adoptAccount() {
+    internal fun adoptAccount(publicGuest: Long?) {
+        waveDriver.reset()
+        listening.discardFailure()
+        if (currentTrack != null && (publicGuest == null || playPrivacy != publicGuest)) clearQueueForSignOut()
+        playPrivacy = privateListening.mark()
         playbackOwner = PlaybackCommands.accountGeneration
         playbackAccount = accountKey()
+        if (origins.playlists.isNotEmpty()) {
+            val generation = SonarApp.account.ownerGeneration.value
+            origins = origins.copy(playlists = origins.playlists.mapValues { it.value.copy(generation = generation) })
+            rebuildQueueView()
+            refreshPlaylist()
+        }
         snapshots.adoptFrom(LOCAL_ACCOUNT)
         publish()
     }
 
+    private fun shelfVisible(source: QueueOrigins): Boolean {
+        val hidden = SonarApp.privacy.hiddenPlaylists().toHashSet()
+        SonarApp.playlists.playlists.value.filter { it.hidden }.mapTo(hidden) { it.id }
+        return source.visibleInShelf(hidden)
+    }
+
+    private fun shelfCurrent(shown: PlaybackState): Boolean =
+        SonarApp.buildPlaybackAllowed() && snapshotHost.snapshotAllowed && !privateListening.active &&
+            privateListening.publicSince(shown.visibilityMark) && !SonarApp.blendParty.isActive &&
+            PlaybackCommands.forwarder?.isActive != true && scopedFixedTempo == null && !loading && finishing == null &&
+            (!decks.transferBlocked || decks.blend.phase == BlendPhase.PLANNED) && !keepWaveHead && shelfVisible(origins) && shown.accountGeneration == playbackOwner &&
+            queueLayoutEpoch.accepts(shown.queueLayoutEpoch) && shown.pos == pos &&
+            shown.timelineEpoch == state.value.timelineEpoch && shown.current?.ref == currentTrack?.ref
+
+    internal fun captureQueue(shown: PlaybackState): QueueCapture? {
+        if (!shelfCurrent(shown) || !refreshPlaylist(allowFinish = false) || !shelfCurrent(shown)) return null
+        return QueueCapture(tracks, order, pos, snapshotPositionMs(), shuffle, ownRepeat, context, origins)
+    }
+
+    internal fun openQueue(shown: PlaybackState, queue: RestoredQueue): Boolean {
+        if (!shelfCurrent(shown) || !privateListening.publicSince(queue.visibilityMark) || !shelfVisible(queue.origins)) return false
+        val checked = QueueModel(queue.tracks, queue.order, queue.pos, queue.origins)
+            .checked(liveLibrary(), null, queue.shuffle)
+        val model = checked.queue
+        val removed = SonarApp.removedTracks.refs.value
+        val target = nearestAvailable(model.ordered, model.pos) { track ->
+            track.available && track.ref !in removed && (!OfflineFlag.isOn || AppLocalSources.isLocal(track.ref))
+        } ?: return false
+        val prepared = queue.copy(tracks = model.items, order = model.order, origins = model.origins, pos = target,
+            positionMs = if (checked.currentRemoved || target != model.pos) 0 else queue.positionMs)
+        PlaybackCommands.pauseRequested()
+        PlaybackCommands.personalQueueChosen()
+        clearActiveQueue(null)
+        restoreQueue(prepared)
+        snapshots.flush()
+        return true
+    }
+
     /** Выход из аккаунта (`SessionHooks.resetPlayback`). */
     internal fun forgetForSignOut() {
+        listening.discardFailure()
         playbackOwner = PlaybackCommands.accountGeneration
         playbackAccount = accountKey()
         snapshots.forgetForSignOut()
@@ -1706,6 +2307,7 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onUserPause() = cancelPendingPlayback()
+        override fun canStart() = refreshPlaylist(allowFinish = false)
 
         override fun stopCurrent() {
             pauseByUser()

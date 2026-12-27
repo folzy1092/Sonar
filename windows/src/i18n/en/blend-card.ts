@@ -1,4 +1,9 @@
 export default {
+  "Начало": "Start",
+  "Конец": "End",
+  'Следующий трек идёт потоком HLS и начнётся без наложения': 'The next track uses HLS and will start without overlap',
+  'Следующий трек не удалось подготовить для сведения. Переход без наложения.': 'The next track couldn’t be prepared for mixing. No overlap this time.',
+  'Сохраняем паузу в конце трека. Переход без наложения.': 'Keeping the pause at the end of the track. No overlap this time.',
   "Начало перехода": "Transition start",
   "Конец перехода": "Transition end",
   "Передача баса": "Bass swap",

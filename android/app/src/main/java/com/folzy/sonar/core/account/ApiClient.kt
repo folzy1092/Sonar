@@ -205,6 +205,7 @@ class ApiClient(
     private val onSessionEnded: (ApiError) -> Unit = {},
 ) {
     private val endLock = Any()
+    internal fun currentBase(): String? = baseUrl()
 
     /** Отвечает ли сервер (`GET /health`, без сессии). Ворота входа встают только когда да: упавший сервер не запирает приложение. */
     suspend fun ping(): Boolean = healthFailure() == null

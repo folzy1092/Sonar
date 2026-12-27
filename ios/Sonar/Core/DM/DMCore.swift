@@ -176,3 +176,47 @@ enum DMCore {
         return runs
     }
 }
+
+/// Тот же формат, что в windows/src/lib/dm/moment.ts. В сообщении нет адреса потока.
+struct TrackMoment: Hashable {
+    let ref: String
+    let at: Int
+    let duration: Int
+
+    init?(ref: String, at: Int, duration: Int) {
+        let parts = ref.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 2, ref.utf8.allSatisfy({ $0 < 128 }),
+              ShareLinkCodec.validID(String(parts[0]), String(parts[1])),
+              at > 0, at < duration, duration <= Int32.max else { return nil }
+        self.ref = ref
+        self.at = at
+        self.duration = duration
+    }
+
+    var link: String { "sonar://track/\(ref)?at=\(at)&duration=\(duration)" }
+    var time: String { String(format: "%d:%02d", at / 60000, at / 1000 % 60) }
+
+    static func parse(_ text: String) -> [Self] {
+        var seen = Set<Self>()
+        return text.split(whereSeparator: \.isWhitespace).compactMap { token -> Self? in
+            guard let match = token.wholeMatch(of: #/sonar://track/([a-z]{2}:[A-Za-z0-9_-]+)\?at=([1-9][0-9]{0,9})&duration=([1-9][0-9]{0,9})/#),
+                  let at = Int(match.2), let duration = Int(match.3),
+                  let moment = Self(ref: String(match.1), at: at, duration: duration),
+                  seen.insert(moment).inserted else { return nil }
+            return moment
+        }
+    }
+
+    static func body(_ text: String, moments: [Self]) -> String {
+        guard !moments.isEmpty else { return text }
+        let links = Set(moments.map(\.link))
+        return text.replacing(#/\S+/#) { hit in
+            let token = String(hit.output)
+            return links.contains(token) ? "" : token
+        }.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func matches(_ ref: String, durationMs: Int, alternate: Bool) -> Bool {
+        ref == self.ref && !alternate && at < durationMs && abs(durationMs - duration) <= 1000
+    }
+}

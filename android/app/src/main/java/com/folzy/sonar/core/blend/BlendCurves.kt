@@ -44,6 +44,7 @@ object BlendChain {
 enum class DeckParam { GAIN, LOW, MID, HIGH, HP_HZ, HP_Q, LP_HZ, ECHO_SEND, FEEDBACK }
 
 /** Значения всех ручек дека. */
+@kotlinx.serialization.Serializable
 data class DeckValues(
     val gain: Double,
     val low: Double,
@@ -89,6 +90,7 @@ data class DeckValues(
 /** Как прийти к точке от предыдущей: по прямой, по экспоненте (частоты), с равной мощностью (громкость). */
 enum class BlendCurveShape { LIN, EXP, EQ }
 
+@kotlinx.serialization.Serializable
 data class BlendCurveKey(val bar: Double, val v: Double, val shape: BlendCurveShape)
 
 /** Какой дек: уходящий A или входящий B. */
@@ -96,6 +98,7 @@ enum class BlendSide { A, B }
 
 typealias BlendDeckCurves = Map<DeckParam, List<BlendCurveKey>>
 
+@kotlinx.serialization.Serializable
 data class BlendCurves(
     val a: BlendDeckCurves,
     val b: BlendDeckCurves,
@@ -161,23 +164,53 @@ object BlendMix {
             lpHz = nyquist, echoSend = 0.0, feedback = 0.0,
         )
 
-    fun curvesFor(plan: TransitionPlan, nyquist: Double): BlendCurves {
-        val (a, b) = when (plan.kind) {
-            BlendKind.BASS -> bass(plan)
-            BlendKind.FILTER -> filter(plan, nyquist)
+    internal fun echoInterval(bpm: Double, leadBars: Int): Double {
+        if (!bpm.isFinite() || bpm <= 0) return 0.0
+        val beat = 60 / bpm
+        val space = minOf(if (leadBars > 1) 0.5 else 0.4, (4.0 * leadBars - 1) * beat / 3)
+        for (division in doubleArrayOf(1.0, 0.75, 0.5, 0.25, 0.125)) {
+            if (beat * division <= space + 1e-9) return beat * division
+        }
+        return 0.0
+    }
+
+    fun curvesFor(plan: TransitionPlan, nyquist: Double): BlendCurves =
+        buildCurves(plan, nyquist, plan.bars.toDouble())
+
+    /** Точная длина только у несохранённой пробы. План целых тактов в очереди не меняется. */
+    internal fun previewCurves(plan: TransitionPlan, nyquist: Double, length: Double): BlendCurves {
+        require(plan.kind in setOf(BlendKind.BASS, BlendKind.FILTER, BlendKind.SMOOTH) && length in 1.0..36.0)
+        return buildCurves(plan, nyquist, length)
+    }
+
+    private fun buildCurves(plan: TransitionPlan, nyquist: Double, length: Double): BlendCurves {
+        val (left, right) = when (plan.kind) {
+            BlendKind.BASS -> bass(plan, length)
+            BlendKind.FILTER -> filter(plan, nyquist, length)
             BlendKind.ECHO -> echo(plan)
-            BlendKind.SMOOTH -> smooth(plan)
+            BlendKind.SMOOTH -> smooth(plan, length)
             BlendKind.DROP -> drop(plan)
         }
+        fun protect(deck: BlendDeckCurves, mask: List<Double>?): BlendDeckCurves {
+            if (mask == null || plan.bars !in 2..32 || mask.size != plan.bars * 4 + 1 ||
+                mask.first() != 0.0 || mask.last() != 0.0 || !mask.all { it in -4.5..0.0 }) return deck
+            val curve = deck[DeckParam.HIGH]
+            val atten = mask.mapIndexed { i, v -> key(i / 4.0, v) }
+            val times = (curve.orEmpty() + atten).map { it.bar }.toSortedSet()
+            val high = times.map { t -> key(t, maxOf(-40.0, valueAt(curve, 0.0, t) + valueAt(atten, 0.0, t))) }
+            return deck + (DeckParam.HIGH to high)
+        }
+        val a = protect(left, plan.highTrimA)
+        val b = protect(right, plan.highTrimB)
         val lastKey = (listOf(a, b).flatMap { d -> d.values.flatMap { c -> c.map { it.bar } } }).maxOrNull()
             ?: Double.NEGATIVE_INFINITY
         return BlendCurves(
             a = a,
             b = b,
             // A играет, пока не замолк: у «Эха» — ещё полтакта затухания после «раз»
-            promoteBar = if (plan.kind == BlendKind.ECHO) plan.inAtBar.toDouble() + BlendPlanner.ECHO_DRY_FADE_BARS else plan.bars.toDouble(),
-            endBar = max(plan.bars.toDouble(), lastKey),
-            echoDelaySec = (0.75 * 60) / plan.tempoA,
+            promoteBar = if (plan.kind == BlendKind.ECHO) plan.inAtBar.toDouble() + BlendPlanner.ECHO_DRY_FADE_BARS else length,
+            endBar = max(length, lastKey),
+            echoDelaySec = if (plan.kind == BlendKind.ECHO) echoInterval(plan.tempoA, plan.inAtBar) else (0.75 * 60) / plan.tempoA,
             rest = restValues(nyquist),
         )
     }

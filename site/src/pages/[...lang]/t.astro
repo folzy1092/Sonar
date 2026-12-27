@@ -76,6 +76,7 @@ const strings = {
           <h1 class="title" data-title></h1>
           <p class="artist" data-artist></p>
           <p class="dur muted" data-dur></p>
+          <p class="fine muted" data-unsupported hidden>{t('На этой платформе нет приложения Sonar. Выбери сервис для прослушивания.')}</p>
           <div class="actions" data-actions>
             <a class="btn btn--primary btn--big" data-open hidden>{t('Слушать в Sonar')}</a>
             <button class="btn btn--big" type="button" data-listen hidden>
@@ -83,12 +84,15 @@ const strings = {
               <span class="ic-pause"><Icon name="mc:pause-fill" size={22} /></span>
               <span data-listen-label>{t('Слушать здесь')}</span>
             </button>
-            <a class="btn btn--big" href={href(lang, '/download')}>
+            <a class="btn btn--big" data-install href={href(lang, '/download')} aria-label={t('Скачать Sonar')} title={t('Скачать Sonar')}>
               <Icon name="mc:download-2-line" size={20} />
               <span>{t('Скачать')}</span>
             </a>
+            <p class="fine muted" data-open-help role="status" hidden>
+              {t('Если Sonar не открылся, разреши браузеру открыть приложение или выбери сервис ниже.')}
+              <a data-install href={href(lang, '/download')}>{t('Скачать Sonar')}</a>
+            </p>
           </div>
-          <p class="fine muted" data-open-help role="status" hidden>{t('Если Sonar не открылся, разреши браузеру открыть приложение или выбери сервис ниже.')}</p>
         </div>
       </header>
 
@@ -156,7 +160,7 @@ const strings = {
           <p class="muted">{t('SoundCloud, Яндекс Музыка и другие сервисы в одном плеере: свои лайки, смешанные плейлисты и скачивание.')}</p>
         </div>
         <div class="app__btns">
-          <a class="btn" href={href(lang, '/download')}>{t('Скачать Sonar')}</a>
+          <a class="btn" data-install href={href(lang, '/download')}>{t('Скачать Sonar')}</a>
         </div>
       </section>
     </div>
@@ -190,6 +194,8 @@ const strings = {
     transition: opacity 900ms var(--ease);
   }
   .backdrop img.is-loaded { opacity: 0.45; }
+  /* Подвал не занимает первый экран, пока загружается содержимое ссылки. */
+  :global(.js) .track { min-height: calc(100svh - var(--header-h)); }
   .track {
     position: relative;
     z-index: 1;
@@ -243,7 +249,20 @@ const strings = {
     text-transform: uppercase;
   }
   .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
-  .btn--big { min-height: 48px; padding-inline: 22px; font-size: 16px; gap: 8px; }
+  .btn--big {
+    min-height: 48px;
+    min-width: 0;
+    padding: 6px 22px;
+    font-size: 16px;
+    gap: 8px;
+    white-space: normal;
+    text-align: center;
+    overflow-wrap: anywhere;
+  }
+  .actions [data-open-help] { flex: 1 0 100%; }
+  .actions [data-open-help] a { text-decoration: underline; text-underline-offset: .16em; }
+  .actions:not(:has(> :not([hidden]))) { display: none; }
+  .where { scroll-margin-top: 96px; }
   .btn--big > span { display: inline-grid; }
   .ic-pause, [data-listen].is-playing .ic-play { display: none !important; }
   [data-listen].is-playing .ic-pause { display: inline-grid !important; }
@@ -354,6 +373,7 @@ const strings = {
 
   @media (max-width: 560px) {
     .track { padding-bottom: calc(112px + env(safe-area-inset-bottom)); }
+    .track:has([data-open-help]:not([hidden])) { padding-bottom: calc(210px + env(safe-area-inset-bottom)); }
     .hero { grid-template-columns: 1fr; }
     /* нижний лист с кнопками: всегда под пальцем */
     .actions {
@@ -362,14 +382,22 @@ const strings = {
       z-index: 20;
       margin: 0;
       padding: 14px var(--gutter) calc(14px + env(safe-area-inset-bottom));
-      flex-wrap: nowrap;
+      gap: 8px;
       background: color-mix(in srgb, var(--bg) 82%, transparent);
       backdrop-filter: blur(20px) saturate(1.4);
       border-top: 1px solid var(--border);
       border-radius: var(--r-xl) var(--r-xl) 0 0;
       animation: sheet-in 420ms var(--ease) both;
     }
-    .actions > * { flex: 1; justify-content: center; }
+    .actions .btn--big {
+      flex: 1 1 0;
+      padding-inline: 8px;
+      line-height: 1.22;
+      font-size: 15px;
+      gap: 4px;
+    }
+    .actions:has([data-listen]:not([hidden])) [data-install].btn { flex: 0 0 48px; }
+    .actions:has([data-listen]:not([hidden])) [data-install].btn > span { display: none; }
     .cover { max-width: 280px; }
     .player__live { grid-template-columns: auto 1fr; }
     .player__live .seek { grid-column: 1 / -1; grid-row: 2; }

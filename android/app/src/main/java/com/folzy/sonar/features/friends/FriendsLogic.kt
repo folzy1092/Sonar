@@ -2,6 +2,9 @@ package com.folzy.sonar.features.friends
 
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.account.ApiError
+import com.folzy.sonar.core.account.Audience
+import com.folzy.sonar.core.social.ServerTaste
+import kotlinx.serialization.json.JsonElement
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.social.FriendMember
@@ -18,9 +21,23 @@ import kotlinx.coroutines.delay
 // `moreLikes`) и `FriendSocial.swift`. Тексты возвращаются ключами словаря (русская строка), на экран — `t(key)`.
 
 /** Что показать справа от человека в результатах поиска. */
-enum class FoundState { Friend, Requested, Add }
+enum class FoundState { Friend, Requested, Blocked, Add }
 
 object FriendsLogic {
+    /** Дополнительное ограничение, пока локальная правка приватности ещё не дошла до сервера.
+     * Если ответ содержит закрытый источник, его процент тоже использовать нельзя. */
+    fun allowedTaste(
+        result: ServerTaste?,
+        profile: FriendProfile?,
+        privacy: Map<String, JsonElement>,
+    ): ServerTaste? {
+        if (result == null || profile == null || result.percent !in 0..100) return null
+        val artists = profile.stats != null && Audience.of(privacy["privacy.stats"]).visibleToFriend(true)
+        val likes = profile.likes != null && Audience.of(privacy["privacy.likes"]).visibleToFriend(true)
+        if ((!artists && result.artists.isNotEmpty()) || (!likes && result.tracks.isNotEmpty())) return null
+        return result.takeIf { artists || likes }
+    }
+
     /** Поиск начинается с двух знаков ника (iPhone `cleanNick(query).count >= 2`). */
     const val SEARCH_MIN = 2
 
@@ -52,6 +69,7 @@ object FriendsLogic {
         friends.orEmpty().mapTo(HashSet()) { it.username } + outgoing.map { it.user.username } + sent
 
     fun foundState(member: FriendMember, friends: List<FriendMember>?, known: Set<String>): FoundState = when {
+        member.blocked -> FoundState.Blocked
         member.username !in known -> FoundState.Add
         friends.orEmpty().any { it.username == member.username } -> FoundState.Friend
         else -> FoundState.Requested
@@ -61,6 +79,7 @@ object FriendsLogic {
     fun foundLabel(state: FoundState): String? = when (state) {
         FoundState.Friend -> "В друзьях"
         FoundState.Requested -> "Запрос отправлен"
+        FoundState.Blocked -> "Разблокировать"
         FoundState.Add -> null
     }
 

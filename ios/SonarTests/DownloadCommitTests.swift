@@ -25,6 +25,42 @@ final class DownloadCommitTests: XCTestCase {
         return try XCTUnwrap(store.localURL(first.ref))
     }
 
+    #if os(macOS)
+    func testProcessExitOnEitherSideOfRename() async throws {
+        let env = ProcessInfo.processInfo.environment
+        if let path = env["SONAR_TEST_SWIFT_RENAME"] {
+            let dir = URL(fileURLWithPath: path)
+            let after = env["SONAR_TEST_SWIFT_STAGE"] == "after"
+            let io = DownloadStore.CommitIO(move: { part, final in
+                if after { try FileManager.default.moveItem(at: part, to: final) }
+                Darwin._exit(72)
+            })
+            let store = DownloadStore(fetcher: FakeFetcher(body: new), directory: dir, commitIO: io)
+            store.download(second)
+            try await wait { !store.isQueued(second.ref) }
+            XCTFail("Точка переноса не достигнута")
+            return
+        }
+        for stage in ["before", "after"] {
+            let dir = tempDirectory()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let original = try await seed(dir)
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+            process.arguments = ["xctest", "-XCTest", "SonarTests.DownloadCommitTests/testProcessExitOnEitherSideOfRename",
+                                 Bundle(for: DownloadCommitTests.self).bundlePath]
+            process.environment = env.merging(["SONAR_TEST_SWIFT_RENAME": dir.path, "SONAR_TEST_SWIFT_STAGE": stage]) { _, new in new }
+            try process.run()
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 72)
+            let cold = DownloadStore(fetcher: FakeFetcher(body: new), directory: dir)
+            XCTAssertEqual(cold.downloaded, [first])
+            XCTAssertNil(cold.localURL(second.ref))
+            XCTAssertEqual(try Data(contentsOf: original), old)
+        }
+    }
+    #endif
+
     func testMoveAndIndexFailuresPreserveFilesAndIndexUntilRetry() async throws {
         let dir = tempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -78,6 +114,80 @@ final class DownloadCommitTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: original), old)
     }
 
+    func testOutOfSpaceStopsTheBatchAndReturnsOnlyMissingSongsWithoutUnpausing() async throws {
+        let root = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let previous = try await seed(root)
+        let cause = NSError(domain: NSCocoaErrorDomain, code: NSFileWriteUnknownError,
+                            userInfo: [NSUnderlyingErrorKey: POSIXError(.ENOSPC)])
+        XCTAssertTrue(DownloadStore.diskFull(cause))
+        XCTAssertTrue(DownloadStore.diskFull(CocoaError(.fileWriteOutOfSpace)))
+        XCTAssertFalse(DownloadStore.diskFull(POSIXError(.EACCES)))
+        XCTAssertFalse(DownloadStore.diskFull(URLError(.notConnectedToInternet)))
+        let full = root.appendingPathComponent("full")
+        try Data([1]).write(to: full)
+        let io = DownloadStore.CommitIO(writeIndex: { bytes, url in
+            if FileManager.default.fileExists(atPath: full.path) { throw cause }
+            try bytes.write(to: url, options: .atomic)
+        })
+        let store = DownloadStore(fetcher: FakeFetcher(body: new), directory: root, commitIO: io)
+        store.fetchesCovers = false
+        store.scheduling = { (true, nil) }
+        let last = makeTrack("sc:last", "Last")
+        store.download(first)
+        store.download(second)
+        store.download(last)
+        try await wait { store.isFailed(self.second.ref) }
+        XCTAssertEqual(Set(store.noSpace.keys), [second.ref])
+        XCTAssertTrue(store.isQueued(last.ref))
+        XCTAssertEqual(store.message, t("Не хватает места для загрузки"))
+        XCTAssertNil(store.localURL(second.ref))
+        XCTAssertEqual(try Data(contentsOf: previous), old)
+        store.resume()
+        store.audioWaiting(true)
+        store.audioWaiting(false)
+        XCTAssertEqual(store.downloaded, [first])
+        store.setPaused(true)
+        try FileManager.default.removeItem(at: full)
+        store.retryAfterCleanup()
+        store.resume()
+        XCTAssertTrue(store.paused)
+        XCTAssertEqual(Set(store.progress.keys), [second.ref, last.ref])
+        XCTAssertEqual(store.downloaded, [first])
+        store.setPaused(false)
+        try await wait { store.progress.isEmpty }
+        XCTAssertEqual(store.downloaded, [last, second, first])
+        XCTAssertTrue(store.noSpace.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: previous), old)
+    }
+
+    func testAdoptionClearsDiskErrorAndResumesOnlyRemainingTracks() async throws {
+        let root = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let full = root.appendingPathComponent("full")
+        try Data([1]).write(to: full)
+        let io = DownloadStore.CommitIO(writeIndex: { bytes, url in
+            if FileManager.default.fileExists(atPath: full.path) { throw POSIXError(.ENOSPC) }
+            try bytes.write(to: url, options: .atomic)
+        })
+        let store = DownloadStore(fetcher: FakeFetcher(body: new), directory: root, commitIO: io)
+        store.fetchesCovers = false
+        store.scheduling = { (true, nil) }
+        store.download(first)
+        store.download(second)
+        try await wait { store.isFailed(self.first.ref) }
+        XCTAssertTrue(store.isQueued(second.ref))
+        try FileManager.default.removeItem(at: full)
+        let part = root.appendingPathComponent("adopt.part")
+        try old.write(to: part)
+        try await store.adopt(first, part: part, mime: "audio/mpeg", quality: "PC")
+        XCTAssertTrue(store.noSpace.isEmpty)
+        XCTAssertFalse(store.isFailed(first.ref))
+        try await wait { store.progress.isEmpty }
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(store.localURL(first.ref))), old)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(store.localURL(second.ref))), new)
+    }
+
     func testRestartBetweenRenameAndIndexIgnoresOrphan() async throws {
         let dir = tempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -117,6 +227,24 @@ final class DownloadCommitTests: XCTestCase {
         }
     }
 
+    func testBatchRemovalRequiresTheReviewedCopy() async throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let original = try await seed(dir)
+        let store = DownloadStore(fetcher: FakeFetcher(body: new), directory: dir)
+        let stamp = try XCTUnwrap(AudioFileStamp(path: original.path))
+        let replacement = Data(repeating: 1, count: old.count)
+        try replacement.write(to: original, options: .atomic)
+        XCTAssertFalse(store.removeVerified(first.ref, stamp: stamp))
+        XCTAssertEqual(try Data(contentsOf: original), replacement)
+        XCTAssertTrue(store.isDownloaded(first.ref))
+        let current = try XCTUnwrap(AudioFileStamp(path: original.path))
+        XCTAssertTrue(store.removeVerified(first.ref, stamp: current))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: original.path))
+        let restarted = DownloadStore(fetcher: FakeFetcher(body: new), directory: dir)
+        XCTAssertFalse(restarted.isDownloaded(first.ref))
+    }
+
     func testStorageStatusRequiresAReadableFileAndRetryReplacesStaleRow() async throws {
         let dir = tempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -145,6 +273,28 @@ final class DownloadCommitTests: XCTestCase {
         let restored = DownloadStore(fetcher: FakeFetcher(body: new), directory: dir)
         XCTAssertEqual(restored.downloaded, [first])
         XCTAssertEqual(try Data(contentsOf: try XCTUnwrap(restored.localURL(first.ref))), new)
+    }
+
+    func testOfflineThenImmediateReconnectAtLastBytesIgnoresLateSuccess() async throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let original = try await seed(dir)
+        let delayed = LateDownload(body: new)
+        let store = DownloadStore(fetcher: delayed, directory: dir)
+        store.download(second)
+        try await wait { await delayed.isWaiting }
+        store.suspendForOffline()
+        store.resume()
+        XCTAssertTrue(store.isQueued(second.ref))
+        XCTAssertEqual(store.downloaded, [first])
+        await delayed.finish()
+        try await wait { store.isDownloaded(second.ref) }
+        let calls = await delayed.calls
+        XCTAssertEqual(calls, 2)
+        XCTAssertNil(store.message)
+        XCTAssertEqual(try Data(contentsOf: try XCTUnwrap(store.localURL(second.ref))), new)
+        XCTAssertEqual(try Data(contentsOf: original), old)
+        XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: dir.path).contains { $0.hasSuffix(".part") })
     }
 
     func testCancelAtLastBytesAndRetryIgnoresLateSuccess() async throws {

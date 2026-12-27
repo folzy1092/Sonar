@@ -6,7 +6,7 @@ import Foundation
 
 /// Поменяли алгоритм — поднять: старые результаты пересчитаются при следующем проигрывании.
 /// Совпадает с `ANALYSIS_VERSION` на ПК: алгоритм тот же.
-let blendAnalysisVersion = 2
+let blendAnalysisVersion = 3
 
 enum PhraseKind: String, Codable, Sendable, CaseIterable {
     case intro, body, build, drop, outro
@@ -42,6 +42,7 @@ struct BlendBars: Codable, Hashable, Sendable {
     /// Окно около этого такта. −1 — тональность не определяется.
     var localKey: [Int]? = nil
     var localKeyConf: [Int]? = nil
+    var highAttack: [Double]? = nil
 }
 
 struct BlendAnalysis: Codable, Hashable, Sendable {
@@ -65,6 +66,7 @@ struct BlendAnalysis: Codable, Hashable, Sendable {
     var keyConf: Double
     /// ~LUFS.
     var loudness: Double
+    var localLufs: [Double]? = nil
     var bars: BlendBars
     var phrases: [BlendPhrase]
     var sections: [BlendSection]? = nil
@@ -86,7 +88,12 @@ struct BlendAnalysis: Codable, Hashable, Sendable {
             return bars.kicks == nil && bars.pulse == nil && bars.accents == nil &&
                 bars.localKey == nil && bars.localKeyConf == nil && sections == nil
         }
-        guard version == blendAnalysisVersion, let kicks = bars.kicks, kicks.count == count else { return false }
+        if version == blendAnalysisVersion {
+            guard let localLufs, !localLufs.isEmpty, abs(Double(localLufs.count) - ceil(durationMs / 1000)) <= 1,
+                  localLufs.allSatisfy({ (-70...60).contains($0) }),
+                  let high = bars.highAttack, high.count == count, high.allSatisfy({ (0...1).contains($0) }) else { return false }
+        }
+        guard version == 2 || version == blendAnalysisVersion, let kicks = bars.kicks, kicks.count == count else { return false }
         if let sections {
             guard sections.count == phrases.count, sections.indices.allSatisfy({ i in
                 sections[i].bar == phrases[i].bar && (0...1).contains(sections[i].confidence)

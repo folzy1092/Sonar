@@ -9,10 +9,12 @@ import com.folzy.sonar.core.model.Track
 /** Музыка итогов: снимок очереди, возврат, громкость, пауза, закрытие прослушивания. */
 internal class ServiceRecapHost(private val service: PlaybackService) : RecapHost {
     override fun capture() = with(service) {
-        RecapSnapshot(tracks, order, pos, context, ownRepeat, shuffle, snapshotPositionMs(), origins)
+        RecapSnapshot(tracks, order, pos, context, ownRepeat, shuffle, snapshotPositionMs(), origins, playPrivacy)
     }
 
-    override fun load(snapshot: RecapSnapshot, autoplay: Boolean) = with(service) {
+    override fun load(snapshot: RecapSnapshot, autoplay: Boolean) = restore(snapshot, autoplay, resetRate = true)
+
+    fun restore(snapshot: RecapSnapshot, autoplay: Boolean, resetRate: Boolean) = with(service) {
         tracks = snapshot.tracks
         origins = snapshot.origins
         order = snapshot.order
@@ -22,7 +24,7 @@ internal class ServiceRecapHost(private val service: PlaybackService) : RecapHos
         shuffle = snapshot.shuffle
         beginUserLoad()
         rebuildQueueView()
-        loadCurrent(autoplay, Attempt.Plain, snapshot.positionMs)
+        loadCurrent(autoplay, Attempt.Plain, snapshot.positionMs, resetRate = resetRate, privacy = snapshot.visibilityMark)
     }
 
     override fun setVolume(volume: Float) {
@@ -36,6 +38,8 @@ internal class ServiceRecapHost(private val service: PlaybackService) : RecapHos
 
 /** Волна: размер и позиция очереди, замена, порция в конец, обрезка «Далее». */
 internal class ServiceWaveHost(private val service: PlaybackService, private val recap: RecapSession) : WaveHost {
+    override val keepNext: Boolean get() = service.keepWaveHead
+    override val canRetune: Boolean get() = !recap.isActive && !service.inRoom
     override val size: Int get() = service.order.size
     override val position: Int get() = service.pos
 

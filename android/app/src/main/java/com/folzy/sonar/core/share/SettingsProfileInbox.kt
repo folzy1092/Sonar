@@ -7,7 +7,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 /** UI and account events can run on different threads. Never revive a pre-restart chooser ticket. */
 internal object SettingsProfileInbox {
-    class Preview(val values: Map<String, String>)
+    class Preview(val values: Map<String, String>, val portable: PortableProfile? = null)
     private var ticket: String? = null
     private val flow = MutableStateFlow<Preview?>(null)
     val preview = flow.asStateFlow()
@@ -31,9 +31,11 @@ internal object SettingsProfileInbox {
             true
         } == true
 
-    @Synchronized fun offer(t: String?, values: Map<String, String>?): Boolean {
+    fun offer(t: String?, values: Map<String, String>?): Boolean = offerPreview(t, values?.let { Preview(it) })
+
+    @Synchronized fun offerPreview(t: String?, next: Preview?): Boolean {
         if (!current(t)) return false
-        flow.value = values?.let(::Preview)
+        flow.value = next
         return true
     }
 

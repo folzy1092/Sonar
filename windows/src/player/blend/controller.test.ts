@@ -289,6 +289,7 @@ function setup(over: Setup = {}) {
     toPreroll,
     consider,
     clock,
+    analysis: (ref: string) => analyses.get(ref)!,
     /** Время файла дека встало (`waiting` на ровном месте) — для `DECK_STALL`. */
     freeze: (d: Deck, on: boolean) => (on ? frozen.add(d) : frozen.delete(d)),
     setEnabled: (v: boolean) => (enabled = v),
@@ -345,6 +346,8 @@ describe('BlendController', () => {
     expect(listenedMs).toBeGreaterThan(1000)
     // доведённый переход просят оценить
     expect(s.ctl.done?.kind).toBe(plan.kind)
+    expect(s.ctl.done?.choice.plan).toBe(plan)
+    expect(s.ctl.done?.stat).not.toHaveProperty('choice')
     expect(s.ctl.done?.to).toBe(s.ctl.current?.to)
     // сведения для суточной сводки: вид, длина, «бит в бит», темп и тон A/B, сдвиг тона — без названий и ref
     const stat = s.ctl.done!.stat
@@ -1040,6 +1043,8 @@ describe('Windows handoff waits for the incoming media clock after the final see
     await s.advance(0.6)
     expect(s.ctl.phase).toBe('fallback')
     expect(s.ctl.failedFor('a', 'b')).toBe(true)
+    expect(s.ctl.straightReason('a', 'b')).toBe('output')
+    expect(s.ctl.straightReason('a', 'c')).toBeNull()
     expect(s.ctl.needsStraightHandoff('a', 'b')).toBe(true)
     expect(s.ctl.needsStraightHandoff('a', 'c')).toBe(false)
     expect(fallback).toHaveBeenCalledTimes(1)
@@ -1271,4 +1276,22 @@ describe('F07 • уточнения по паре', () => {
       expect(s.ctl.next?.plan).toBe(s.ctl.next?.feedback?.baseline)
     }
   })
+})
+
+it('не заменяет защищённую паузу выбором CutLimit или запасным кроссфейдом', async () => {
+  const s = setup({ settings: { type: 'auto', timing: { mode: 'auto' } } })
+  const a = s.analysis('a')
+  a.sections = [
+    { bar: 55, role: 'break', confidence: 0.8 },
+    { bar: 63, role: 'outro', confidence: 0.8 },
+  ]
+  s.deckA.el.currentTime = 60
+  await s.advance(STEP)
+  expect(s.ctl.next).toBeNull()
+  expect(s.ctl.straightReason('a', 'b')).toBe('pause')
+  expect(s.ctl.needsStraightHandoff('a', 'b')).toBe(true)
+  expect(s.ctl.needsStraightHandoff('a', 'c')).toBe(false)
+  s.setEnabled(false)
+  expect(s.consider()).toBe(false)
+  expect(s.ctl.needsStraightHandoff('a', 'b')).toBe(false)
 })

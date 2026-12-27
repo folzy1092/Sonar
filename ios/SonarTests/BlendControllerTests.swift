@@ -202,10 +202,11 @@ private final class FakeDeck: BlendDeckControl {
         } else if frozen > 0 {
             frozen = max(0, frozen - dt)
         } else if !isPaused {
-            if startWait > 1e-9 {
-                startWait -= dt
-            } else {
-                time += dt * rate * speedError
+            // Учитываем сыгранную часть первого тика при неполной задержке запуска.
+            let playing = max(0, dt - startWait)
+            startWait = max(0, startWait - dt)
+            if playing > 1e-9 {
+                time += playing * rate * speedError
                 renderedThisTick = true
             }
         }
@@ -279,7 +280,7 @@ private final class Rig: BlendHost {
     private var ticks = 0
     private var timers: [Int: (at: Double, run: @MainActor () -> Void)] = [:]
     private var timerSeq = 0
-    private var currentDeck: FakeDeck
+    private(set) var currentDeck: FakeDeck
 
     init(_ setup: Setup = Setup()) {
         self.setup = setup
@@ -464,6 +465,20 @@ private final class Rig: BlendHost {
 
 @MainActor
 final class BlendControllerTests: XCTestCase {
+    func testPauseSurvivesCutLimitRetryAndFallback() {
+        let rig = Rig(.init(type: .auto, timing: .auto))
+        rig.analyses["a"]?.sections = [.init(bar: 55, role: .pause, confidence: 0.8),
+                                       .init(bar: 63, role: .outro, confidence: 0.8)]
+        rig.deckA.currentTime = 60
+        rig.consider()
+        XCTAssertNil(rig.ctl.next)
+        XCTAssertTrue(rig.ctl.needsSingleDeckFallback("a", "b", on: rig.deckA))
+        XCTAssertFalse(rig.ctl.needsSingleDeckFallback("a", "c", on: rig.deckA))
+        rig.enabled = false
+        XCTAssertFalse(rig.consider())
+        XCTAssertFalse(rig.ctl.needsSingleDeckFallback("a", "b", on: rig.deckA))
+    }
+
     func testFixedTempoKeepsOneTargetAcrossCandidatesAndHandoff() throws {
         let target = try XCTUnwrap(BlendFixedTempoTarget(BlendFixtures.track("a", bpm: 150), effectiveRate: 1))
         for bpm in [145.0, 156, 149.7, 152, 144, 158, 143, 148, 155, 151] {
@@ -565,7 +580,13 @@ final class BlendControllerTests: XCTestCase {
     }
 
     func testFilter100To71AtUnityKeepsBRunningAfterRetirement() throws {
-        let rig = Rig(.init(type: .filter, timing: .cutLimit, lengthSec: 9.6, bpmA: 100, bpmB: 71))
+        try checkFilterHandoff(extraLatency: 0)
+        try checkFilterHandoff(extraLatency: 0.096)
+    }
+
+    private func checkFilterHandoff(extraLatency: Double) throws {
+        let rig = Rig(.init(type: .filter, timing: .cutLimit, lengthSec: 9.6, bpmA: 100, bpmB: 71,
+                            startDelaySec: BlendController.playLeadSec + extraLatency))
         try rig.toPreroll()
         let plan = try XCTUnwrap(rig.ctl.current).plan
         XCTAssertEqual(plan.kind, .filter)
@@ -575,7 +596,21 @@ final class BlendControllerTests: XCTestCase {
         let b = try XCTUnwrap(rig.deckB)
         XCTAssertTrue(rig.promoted.first?.deck === b)
         let atHandoff = b.currentTime
-        rig.advance(23.15)
+        XCTAssertEqual(atHandoff, 9.6 - extraLatency, accuracy: 0.001)
+        let seeks = b.seeks
+        var ticks = 0
+        for ms in [421, 1174, 2427, 23135] {
+            // Стенд идёт по 50 мс. Берём первый тик на отметке или после неё.
+            let end = Int(ceil(Double(ms) / (1000 * step)))
+            rig.advance(Double(end - ticks) * step)
+            ticks = end
+            XCTAssertFalse(b.isPaused)
+            XCTAssertEqual(b.rate, 1)
+            XCTAssertEqual(b.seeks, seeks)
+            XCTAssertTrue(rig.currentDeck === b)
+            XCTAssertEqual(b.currentTime - atHandoff, Double(ticks) * step, accuracy: 0.001)
+            print("TRIAL01 Filter 100/71 ms=\(ms) handoff=\(atHandoff) time=\(b.currentTime) rate=\(b.rate)")
+        }
         XCTAssertEqual(rig.released.filter { $0 === rig.deckA }.count, 1)
         XCTAssertTrue(rig.deckA.isPaused)
         XCTAssertFalse(b.isPaused)
@@ -895,6 +930,17 @@ final class BlendControllerTests: XCTestCase {
         XCTAssertTrue(s.deckA.isPaused)
     }
 
+    func testDirectHLSDoesNotAdvertiseAnOverlappingTransition() throws {
+        let s = Rig(.init(loadDelaySec: 12))
+        try s.toPreroll()
+        s.ctl.invalidateHandoff("нет_PCM_HLS")
+        XCTAssertEqual(s.ctl.plainTransitionHint("a", "b"), "Следующий трек идёт потоком HLS и начнётся без наложения")
+        XCTAssertNil(s.ctl.plainTransitionHint("a", "c"))
+        XCTAssertTrue(s.ctl.needsSingleDeckFallback("a", "b", on: s.deckA))
+        XCTAssertEqual(s.deckA.gain, 1)
+        XCTAssertTrue(s.promoted.isEmpty)
+    }
+
     func testClockMovesWithoutOutputKeepsAAndFallsBackOnce() throws {
         let s = Rig()
         try s.toPreroll()
@@ -911,6 +957,7 @@ final class BlendControllerTests: XCTestCase {
 
         try s.until(maxSec: 2) { !s.plainNext.isEmpty }
         XCTAssertEqual(s.ctl.phase, .fallback)
+        XCTAssertEqual(s.ctl.plainTransitionHint("a", "b"), "Следующий трек не удалось подготовить для сведения. Переход без наложения.")
         XCTAssertEqual(s.plainNext.count, 1)
         XCTAssertTrue(s.plainNext.first === b)
         XCTAssertTrue(b.isPaused)

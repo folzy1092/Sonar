@@ -243,6 +243,21 @@ final class PlaylistImportTests: XCTestCase {
         XCTAssertEqual(near?.track?.ref, "sc:4")
     }
 
+    func testCommonImportVersionPairs() async throws {
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../docs/fixtures/import-versions.tsv")
+        let stub = Stub()
+        for row in try String(contentsOf: source, encoding: .utf8).split(separator: "\n") {
+            let parts = row.split(separator: "\t")
+            let original = makeTrack(spotifyRef, "A", title: String(parts[0]), durationMs: 180_000)
+            let candidate = makeTrack("ym:1", "A", title: String(parts[1]), durationMs: 180_000)
+            stub.results[.ym] = [candidate]
+            let step = await ImportMatcher.match(original, index: 0, order: [.ym], backend: stub)
+            XCTAssertEqual(step?.status, parts[2] == "1" ? .found : .missing, String(row))
+            XCTAssertEqual(TrackMatch.sameTrack(original, candidate), parts[2] == "1", String(row))
+        }
+    }
+
     func testImportVersionsBeforeTitleCleanup() async {
         let long = "Everything We Shared Underneath The Northern Lights"
         let different = [
@@ -376,6 +391,18 @@ final class PlaylistImportTests: XCTestCase {
         XCTAssertEqual(PlaylistImport.importTracks(state).map(\.ref), ["ym:7", "ym:8"])
     }
 
+    func testReviewSeparatesIntentionalRepeatFromSharedMatch() {
+        let a = makeTrack("sc:1", "A"), b = makeTrack("sc:2", "B")
+        var state = ImportState.empty.applying(.head(importHead, [a, b, a, makeTrack("sc:3", "C")]))
+        for i in [3, 0, 1, 2] {
+            state = state.applying(.step(ImportStep(index: i, status: .found, track: i == 1 ? b : a)))
+        }
+        let report = ImportReport(state)
+        XCTAssertEqual(report.tracks, [a, b])
+        XCTAssertEqual(report.includingRepeats, [a, b, a])
+        XCTAssertEqual(report.ambiguous, [3])
+    }
+
     func testUnreadManualQueryAndPair() {
         var state = ImportState.empty.applying(.head(importHead, (1 ... 3).map { makeTrack("sc:\($0)", "A") }))
         XCTAssertEqual(PlaylistImport.unreadCount(state), 1, "источник заявил 4 трека, прочитано 3")
@@ -453,6 +480,103 @@ final class PlaylistImportTests: XCTestCase {
         XCTAssertEqual(stub.searches.count, PlaylistImport.parallel + 2 * 12)
     }
 
+    func testRestoreOnlyWholePagesThenUseFreshSourceOrder() async throws {
+        let file = ImportCheckpoint(folder: tempDirectory())
+        defer { file.remove() }
+        let gate = SearchGate()
+        let stub = Stub()
+        let link = "sppl:abc"
+        let own = (0..<53).map { makeTrack("sc:\($0)", "Артист") }
+        let tracks = own + Array(repeating: wanted(), count: PlaylistImport.parallel)
+        stub.playlists[link] = (servicePlaylist(link, tracks: tracks.count), tracks)
+        stub.searchOrder = [.ym]
+        stub.beforeSearch = { await gate.enter() }
+        let first = ImportModel(backend: stub, checkpoint: { file })
+        first.start(link)
+        try await waitUntil { await gate.count == PlaylistImport.parallel && first.summary.checked == own.count }
+        first.stop(run: first.runID)
+        await gate.release()
+        let recovered = ImportModel(backend: stub, checkpoint: { file })
+        await recovered.prepare(nil)
+        let previous = try XCTUnwrap(recovered.pending)
+        XCTAssertEqual(previous.steps.compactMap { $0 }.count, 50)
+        XCTAssertEqual(previous.tracks, tracks)
+        XCTAssertEqual(previous.resuming(.init(head: try XCTUnwrap(previous.head), tracks: tracks)).state, previous)
+        let fresh = Array(own.reversed()) + [own[0], makeTrack("sc:500", "Артист")]
+        stub.playlists[link] = (servicePlaylist(link, tracks: fresh.count), fresh)
+        recovered.resume(run: first.runID)
+        XCTAssertFalse(recovered.running, "Запоздалое нажатие от прошлого переноса")
+        recovered.resume(run: recovered.runID)
+        try await waitUntil { !recovered.running }
+        XCTAssertTrue(recovered.sourceChanged)
+        XCTAssertEqual(recovered.state.tracks, fresh)
+        XCTAssertEqual(recovered.report.tracks, Array(own.reversed()) + [fresh.last!])
+        XCTAssertEqual(recovered.report.repeats[own.count], own.count - 1)
+        let store = PlaylistStore(file: tempDirectory().appendingPathComponent("collections.json"))
+        let id = try XCTUnwrap(recovered.create(name: "", in: store))
+        XCTAssertEqual(store.playlist(id)?.tracks, recovered.report.tracks)
+        let empty = await file.load()
+        XCTAssertNil(empty)
+    }
+
+    func testRecoveryStopsAtCorruptPageAndNeverJoinsTwoAttempts() async throws {
+        let file = ImportCheckpoint(folder: tempDirectory())
+        defer { file.remove() }
+        let stub = Stub()
+        let link = "scpl:1"
+        let source = (0..<103).map { makeTrack("sc:\($0)", "A") }
+        stub.playlists[link] = (servicePlaylist(link, tracks: source.count), source)
+        let model = ImportModel(backend: stub, checkpoint: { file })
+        model.start(link)
+        try await waitUntil { !model.running }
+        let saved = await file.load()
+        XCTAssertEqual(saved, model.state)
+        try Data("broken".utf8).write(to: file.folder.appendingPathComponent("page-50"))
+        let partial = await file.load()
+        XCTAssertEqual(partial?.steps.compactMap { $0 }.count, 50)
+        file.begin(model.state, id: UUID())
+        let newRun = await file.load()
+        XCTAssertEqual(newRun?.steps.compactMap { $0 }.count, 0)
+        let otherFile = ImportCheckpoint(folder: tempDirectory())
+        defer { otherFile.remove() }
+        let other = ImportModel(backend: stub, checkpoint: { otherFile })
+        await other.prepare(nil)
+        XCTAssertNil(other.pending)
+        await model.prepare(nil)
+        XCTAssertEqual(model.state.tracks, source)
+        model.accountChanged()
+        await model.prepare(link)
+        let previousRun = model.runID
+        model.accountChanged()
+        model.resume(run: previousRun)
+        XCTAssertNil(model.state.head)
+        XCTAssertFalse(model.running)
+    }
+
+    func testManualVersionSurvivesPartialPageAndMovesOnlyToMatchingSong() async throws {
+        let file = ImportCheckpoint(folder: tempDirectory())
+        defer { file.remove() }
+        let head = ImportHead(service: .sp, album: false, title: "Название", owner: "A", coverURL: nil, total: 2, source: "sppl:abc")
+        let a = wanted(), b = makeTrack("sc:2", "B")
+        let manual = makeTrack("ym:23", "Artist", title: "Song (Live)")
+        let step = ImportStep(index: 0, status: .missing, track: nil, alternatives: [manual])
+        let snapshot = ImportState.empty.applying(.head(head, [a, b])).applying(.step(step)).choosing(manual.ref, at: 0)
+        let id = UUID()
+        file.begin(snapshot, id: id)
+        file.saveDecisions(snapshot, id: id)
+        let value = await file.load()
+        let saved = try XCTUnwrap(value)
+        XCTAssertEqual(saved, snapshot)
+        let moved = saved.resuming(.init(head: head, tracks: [b, a])).state
+        XCTAssertEqual(moved.manual, [1: manual])
+        XCTAssertEqual(moved.steps[1]?.status, .missing)
+        XCTAssertEqual(moved.resolvedStep(at: 1)?.track, manual)
+        var changed = a
+        changed.explicit.toggle()
+        XCTAssertTrue(saved.resuming(.init(head: head, tracks: [changed, b])).state.manual.isEmpty)
+        XCTAssertTrue(saved.resuming(.init(head: head, tracks: [b, b])).state.manual.isEmpty)
+    }
+
     func testRetryOnlyMissingExcludesManualAndCompletedOccurrences() async throws {
         let link = "sppl:abc"
         let stub = Stub()
@@ -514,6 +638,120 @@ final class PlaylistImportTests: XCTestCase {
         XCTAssertEqual(ImportReport.page(total: 49, offset: 100), 0..<49)
         XCTAssertEqual(ImportReport.page(total: 51, offset: 100), 50..<51)
         XCTAssertEqual(ImportReport.page(total: 0, offset: 20), 0..<0)
+    }
+
+    func testUndoKeepsOnlyTheEditedOccurrenceAcrossRestart() throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("collections.json")
+        let store = PlaylistStore(file: url)
+        let a = makeTrack("sc:1", "A"), b = makeTrack("sc:2", "B")
+        let id = try XCTUnwrap(store.create(name: "Set", tracks: [a, b, a], sourceRef: "scpl:1",
+                                           preserveOccurrences: true, importRun: UUID()))
+        let last = try XCTUnwrap(store.playlist(id).map { PlaylistVersion.keys($0)[2] })
+        var changed = a
+        changed.title = "Изменённый повтор"
+        store.applyEditedTracks([a, b, changed], in: id)
+        let restored = PlaylistStore(file: url)
+        let plan = try XCTUnwrap(restored.importUndo(id))
+        XCTAssertEqual(plan.conflicts, [changed])
+        XCTAssertTrue(restored.undoImport(plan))
+        let result = try XCTUnwrap(restored.playlist(id))
+        XCTAssertEqual(result.tracks, [changed])
+        XCTAssertEqual(PlaylistVersion.keys(result), [last])
+    }
+
+    func testUndoTargetsOneImportAndKeepsSubsequentEditsAfterReopen() async throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("collections.json")
+        let store = PlaylistStore(file: url)
+        let stub = Stub()
+        let link = "scpl:1"
+        let tracks = (0..<6).map { makeTrack("sc:\($0)", "A") }
+        stub.playlists[link] = (servicePlaylist(link, tracks: tracks.count), tracks)
+        let model = ImportModel(backend: stub)
+        model.start(link)
+        try await waitUntil { !model.running }
+        let first = try XCTUnwrap(model.create(name: "Одинаковый", in: store))
+        let stale = try XCTUnwrap(store.importUndo(first))
+        XCTAssertEqual(stale.receipt.run, model.runID)
+        model.start(link)
+        try await waitUntil { !model.running }
+        let second = try XCTUnwrap(model.create(name: "Одинаковый", in: store))
+        XCTAssertNotEqual(first, second)
+        let manual = makeTrack("ym:99", "B")
+        store.rename(first, to: "Переименован")
+        store.setHidden(first, true)
+        store.remove([tracks[1].ref], from: first)
+        XCTAssertEqual(store.add([manual, tracks[1]], to: first, atStart: true), 2)
+        var edit = try XCTUnwrap(store.playlist(first)?.tracks)
+        edit[3].title = "Моя правка"
+        edit.swapAt(4, 5)
+        store.applyEditedTracks(edit, in: first)
+        let restored = PlaylistStore(file: url)
+        let plan = try XCTUnwrap(restored.importUndo(first))
+        XCTAssertFalse(plan.deletePlaylist)
+        XCTAssertEqual(plan.conflicts, [tracks[1], edit[3], tracks[4], tracks[3]])
+        XCTAssertFalse(restored.undoImport(stale))
+        var changes = 0
+        restored.onChange = { changes += 1 }
+        XCTAssertTrue(restored.undoImport(plan))
+        XCTAssertFalse(restored.undoImport(plan))
+        let result = try XCTUnwrap(restored.playlist(first))
+        XCTAssertTrue(result.hidden)
+        XCTAssertNil(result.sourceRef)
+        XCTAssertEqual(result.name, "Переименован")
+        XCTAssertEqual(result.tracks, [manual, tracks[1], edit[3], tracks[4], tracks[3]])
+        XCTAssertEqual(restored.playlist(second)?.tracks, tracks)
+        XCTAssertNil(restored.importUndo(first))
+        let clean = try XCTUnwrap(restored.importUndo(second))
+        XCTAssertTrue(clean.deletePlaylist)
+        XCTAssertTrue(restored.undoImport(clean))
+        XCTAssertEqual(changes, 2)
+        XCTAssertEqual(PlaylistStore(file: url).playlists, [result])
+    }
+
+    func testUndoFailsClosedOnChangedSyncAndKeepsEditedCopy() throws {
+        let url = tempDirectory().appendingPathComponent("collections.json")
+        let store = PlaylistStore(file: url)
+        let tracks = [makeTrack("sc:1", "A"), makeTrack("sc:2", "B")]
+        let id = try XCTUnwrap(store.create(name: "Перенос", tracks: tracks, sourceRef: "scpl:1", importRun: UUID()))
+        let stale = try XCTUnwrap(store.importUndo(id))
+        var synced = stale.playlist
+        synced.tracks[0].title = "Другая версия"
+        store.applySynced(upsert: [synced])
+        XCTAssertFalse(store.undoImport(stale))
+        let fresh = try XCTUnwrap(store.importUndo(id))
+        XCTAssertEqual(fresh.conflicts, [synced.tracks[0]])
+        XCTAssertTrue(store.undoImport(fresh))
+        XCTAssertEqual(store.playlist(id)?.tracks, [synced.tracks[0]])
+        let plain = try XCTUnwrap(store.create(name: "Копия", tracks: tracks, sourceRef: "scpl:1"))
+        XCTAssertNil(store.importUndo(plain))
+    }
+
+    func testUndoDoesNotPublishOnFailedWriteOrCollaborativeList() throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("collections.json")
+        let store = PlaylistStore(file: url)
+        let id = try XCTUnwrap(store.create(name: "Перенос", tracks: [makeTrack("sc:1", "A")],
+                                            sourceRef: "scpl:1", importRun: UUID()))
+        let request = try XCTUnwrap(store.importUndo(id))
+        try FileManager.default.removeItem(at: url)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        var writes = 0
+        store.onChange = { writes += 1 }
+        XCTAssertFalse(store.undoImport(request))
+        XCTAssertEqual(writes, 0)
+        XCTAssertEqual(store.importUndo(id), request)
+        try FileManager.default.removeItem(at: url)
+        var joined = request.playlist
+        joined.collaborators = ["второй"]
+        store.applySynced(upsert: [joined])
+        XCTAssertNil(store.importUndo(id))
+        XCTAssertFalse(store.undoImport(request))
+        XCTAssertEqual(store.playlist(id), joined)
     }
 
     func testManualVersionIsBoundToRunAndSavedOnce() async throws {
@@ -679,6 +917,84 @@ final class PlaylistImportTests: XCTestCase {
         XCTAssertEqual(restored.playlists.map(\.id), [created, keptID])
         XCTAssertEqual(restored.playlist(created)?.tracks.map(\.ref), ["sc:2"])
         XCTAssertEqual(changes, 1)
+    }
+
+    func testLateImportAndSearchAfterSwitchInEitherOrder() async throws {
+        for searchFirst in [true, false] {
+            let folder = tempDirectory()
+            let catalog = folder.appendingPathComponent("playlists.json")
+            let listening = folder.appendingPathComponent("listening.json")
+            let library = PlaylistStore(file: catalog)
+            let history = PlayHistory(file: listening)
+            let before = history.taste(liked: [])
+            let suite = "search-switch-\(UUID())"
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+            defer { defaults.removePersistentDomain(forName: suite) }
+            var active = (owner: "A|1", scope: SearchHistory.Scope.account("A"))
+            let recent = SearchHistory(defaults: defaults) { active }
+            let stub = Stub(), model = ImportModel(backend: stub)
+            let old = makeTrack("sc:1", "Private")
+            let own = makeTrack("sc:2", "Own")
+            stub.playlists["scpl:1"] = (servicePlaylist("scpl:1", tracks: 1), [old])
+            stub.playlists["scpl:2"] = (servicePlaylist("scpl:2", tracks: 1), [own])
+            stub.results[.sc] = [old]
+            let (entered, start) = AsyncStream<Void>.makeStream()
+            let (finished, done) = AsyncStream<Void>.makeStream()
+            let (search, unlockSearch) = AsyncStream<Void>.makeStream()
+            let (read, unlockRead) = AsyncStream<Void>.makeStream()
+            stub.beforeSearch = {
+                start.yield(())
+                for await _ in search { break }
+            }
+            stub.beforeRead = { ref in
+                guard ref == "scpl:1" else { return }
+                // Запрос дошёл до сервиса. Даже отменённая задача получит ответ.
+                let delayed = Task.detached { for await _ in read { break } }
+                start.yield(())
+                await delayed.value
+                done.yield(())
+            }
+            let request = SearchSeed(text: "Private", owner: active.owner, offlineRevision: 1)
+            var visible: [Track] = []
+            let pending = Task { @MainActor in
+                let tracks = try await stub.search(request.text, in: .sc)
+                guard let result = request.results(tracks, more: nil, owner: active.owner, offlineRevision: 1) else { return }
+                visible = result.tracks
+                recent.remember(request.text, owner: request.owner)
+                if let first = visible.first { history.record(first) }
+            }
+            model.start("scpl:1")
+            var signals = entered.makeAsyncIterator()
+            _ = await signals.next()
+            _ = await signals.next()
+            active = ("B|2", .account("B"))
+            model.accountChanged()
+            model.start("scpl:2")
+            while model.running { await Task.yield() }
+            let id = try XCTUnwrap(model.create(name: "B", in: library))
+            let ownRequest = SearchSeed(text: "Own", owner: active.owner, offlineRevision: 1)
+            visible = try XCTUnwrap(ownRequest.results([own], more: nil, owner: active.owner, offlineRevision: 1)).tracks
+            recent.remember("Own", owner: active.owner)
+            let bytes = try Data(contentsOf: catalog)
+            for isSearch in [searchFirst, !searchFirst] {
+                if isSearch {
+                    unlockSearch.yield(())
+                    try await pending.value
+                } else {
+                    unlockRead.yield(())
+                    for await _ in finished { break }
+                    await Task.yield()
+                }
+                XCTAssertEqual(visible.map(\.ref), ["sc:2"])
+                XCTAssertEqual(model.savedID, id)
+                XCTAssertEqual(model.state.tracks.map(\.ref), ["sc:2"])
+                XCTAssertEqual(try Data(contentsOf: catalog), bytes)
+            }
+            XCTAssertEqual(PlaylistStore(file: catalog).playlist(id)?.tracks.map(\.ref), ["sc:2"])
+            XCTAssertEqual(SearchHistory(defaults: defaults) { active }.items(owner: active.owner), ["Own"])
+            XCTAssertTrue(history.recent.isEmpty)
+            XCTAssertEqual(PlayHistory(file: listening).taste(liked: []), before)
+        }
     }
 
     func testAccountChangeForgetsDraftAndIgnoresDelayedReadAfterRelogin() async throws {

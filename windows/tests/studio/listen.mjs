@@ -15,10 +15,16 @@ try {
   for (const name of ['planner','curves','analysis','camelot','structure','features','tempo','tail','key','loudness','fft']) {
     await writeFile(join(tmp,name+'.ts'),git('show',old+':windows/src/player/blend/'+name+'.ts'))
   }
-  if (git('show',old+':windows/src/player/blend/deck-chain.ts') !==
-      (await readFile(local('../../src/player/blend/deck-chain.ts'),'utf8')).trim())
-    throw Error('Цепь дек изменилась. Проверь константы кривых 1.1.1 перед сравнением.')
-  await writeFile(join(tmp,'deck-chain.ts'), 'export { HP_REST_HZ, ISO_MIN_DB } from '+JSON.stringify(local('../../src/player/blend/deck-chain.ts')))
+  // Старые curves.ts импортируют только эти два числа. Берём их с того же SHA,
+  // чтобы образец 1.1.1 не зависел от реализации новых эффектов и их настроек.
+  const original = git('show',old+':windows/src/player/blend/deck-chain.ts')
+  const constants = ['HP_REST_HZ','ISO_MIN_DB'].map(name => {
+    const lines = original.split('\n').filter(line => line.startsWith('export const '+name+' = '))
+    if (lines.length !== 1 || !/^export const \w+ = -?\d+(\.\d+)?$/.test(lines[0]))
+      throw Error('Нельзя прочитать константу 1.1.1: '+name)
+    return lines[0]
+  })
+  await writeFile(join(tmp,'deck-chain.ts'), constants.join('\n')+'\n')
   const result = await build({ configFile:false, resolve:{alias:{'sonar-430':tmp}},
     build:{write:false,lib:{entry:local('listen.ts'),name:'SonarListen',formats:['iife']}} })
   const chunks = (Array.isArray(result) ? result[0] : result).output.filter(f=>f.type==='chunk')

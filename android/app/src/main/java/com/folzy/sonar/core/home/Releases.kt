@@ -69,6 +69,7 @@ data class ReleaseGroup(
     /** Сколько треков в записи (у альбома без треков в ленте — 0). */
     val count: Int,
     val items: List<ReleaseItem>,
+    val aliases: List<String> = emptyList(),
 ) {
     enum class Kind(val raw: String) {
         /** Альбом (по тапу — его страница). */
@@ -134,11 +135,30 @@ object ReleaseMath {
     /** Лента → записи; порядок — как у первой строки записи в ленте (новые первыми). Как ПК `groupReleases`. */
     fun group(items: List<ReleaseItem>): List<ReleaseGroup> {
         val byKey = LinkedHashMap<String, MutableList<ReleaseItem>>()
+        val aliases = mutableMapOf<String, MutableList<String>>()
+        val primary = mutableListOf<ReleaseItem>()
         for (item in items) {
+            val match = primary.firstOrNull { sameRelease(it, item) }
+            if (match != null) {
+                aliases.getOrPut(releaseKey(match)) { mutableListOf() }.add(item.ref)
+                continue
+            }
+            primary.add(item)
             val list = byKey.getOrPut(releaseKey(item)) { mutableListOf() }
             if (list.none { it.ref == item.ref }) list += item
         }
-        return byKey.mapNotNull { (key, list) -> toGroup(key, list) }
+        return byKey.mapNotNull { (key, list) -> toGroup(key, list)?.copy(aliases = aliases[key].orEmpty().distinct()) }
+    }
+
+    // Совпадение названия само по себе недостаточно. Треки альбома остаются при своём альбоме.
+    private fun sameRelease(a: ReleaseItem, b: ReleaseItem): Boolean {
+        if (a.kind != b.kind || a.ref.substringBefore(':') == b.ref.substringBefore(':') ||
+            a.released.isBlank() || a.released != b.released || a.title.isBlank() || a.artist.isBlank() ||
+            a.title.trim().lowercase() != b.title.trim().lowercase() ||
+            a.artist.trim().lowercase() != b.artist.trim().lowercase()) return false
+        if (a.kind == ReleaseItem.Kind.Album) return !a.coverUrl.isNullOrBlank() && a.coverUrl == b.coverUrl
+        return a.track?.album == null && b.track?.album == null &&
+            (a.track?.durationMs ?: 0) > 0 && a.track?.durationMs == b.track?.durationMs
     }
 
     private fun toGroup(key: String, list: List<ReleaseItem>): ReleaseGroup? {
@@ -166,10 +186,10 @@ object ReleaseMath {
 
     /** Запись уже знакома, если знаком её ключ — или (память до группировки) все её строки. Как ПК `groupKnown`. */
     fun groupKnown(group: ReleaseGroup, known: Set<String>): Boolean =
-        group.key in known || group.items.all { it.ref in known }
+        group.key in known || (group.items.size == 1 && group.aliases.any { it in known }) || group.items.all { it.ref in known }
 
     /** Что запомнить о записи: ключ и все её строки (старая память по ref тоже узнаёт). Как ПК `groupMarks`. */
-    fun groupMarks(group: ReleaseGroup): List<String> = listOf(group.key) + group.items.map { it.ref }
+    fun groupMarks(group: ReleaseGroup): List<String> = listOf(group.key) + group.items.map { it.ref } + group.aliases
 
     /** Свежие записи, о которых ещё не знали, — порядок ленты (новые первыми). Свежесть — по самой новой дате записи. */
     fun unseenGroups(items: List<ReleaseItem>, seen: Set<String>, now: Instant, zone: ZoneId = ZoneId.systemDefault()): List<ReleaseGroup> =

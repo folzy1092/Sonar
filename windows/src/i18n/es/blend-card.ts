@@ -1,4 +1,9 @@
 export default {
+  "Начало": "Inicio",
+  "Конец": "Fin",
+  'Следующий трек идёт потоком HLS и начнётся без наложения': 'La siguiente pista usa HLS y empezará sin superposición',
+  'Следующий трек не удалось подготовить для сведения. Переход без наложения.': 'No se pudo preparar la siguiente pista para la mezcla. La transición será sin superposición.',
+  'Сохраняем паузу в конце трека. Переход без наложения.': 'Se conserva la pausa al final de la pista. La transición será sin superposición.',
   "Начало перехода": "Inicio de la transición",
   "Конец перехода": "Fin de la transición",
   "Передача баса": "Cambio de graves",

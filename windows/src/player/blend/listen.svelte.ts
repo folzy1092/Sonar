@@ -1,7 +1,8 @@
-import { api } from '../../lib/api'
+import { api, type Track } from '../../lib/api'
 import { onImportScopeChange } from '../../lib/import-scope'
 import { offline } from '../../lib/offline.svelte'
 import { player } from '../player.svelte'
+import { withAudioFile } from './file-use.svelte'
 import { decodeLocal } from './analyze.svelte'
 import { RATE, PreviewOutput, renderBassPair, renderPreview, type PreviewChoice } from './preview'
 
@@ -30,13 +31,23 @@ export class ListeningSession {
     if (owner === this) owner = null
   }
 
-  async select(index: number, choices: PreviewChoice[]) {
+  async select(index: number, choices: PreviewChoice[], replay?: {from:Track; to:Track; current:() => boolean}) {
     if (index === this.index) return this.stop()
-    const next = player.blend.next
-    const bus = player.previewBus
+    const next = replay ?? player.blend.next
+    const bus = replay ? player.setPreviewBus : player.previewBus
+    const epoch = player.remoteEpoch
+    const order = player.order
+    const pos = player.pos
+    const entry = player.entryIds[order[pos]]
+    const following = player.entryIds[order[pos + 1]]
+    const current = () => epoch === player.remoteEpoch && (replay
+      ? replay.current() && bus === player.setPreviewBus && player.canRepeatPair([replay.from,replay.to])
+      : next === player.blend.next && bus === player.previewBus && player.blend.phase === 'planned' &&
+        player.blend.next?.plan === choices[0]?.plan && player.pos === pos &&
+        player.entryIds[player.order[pos]] === entry && player.entryIds[player.order[pos + 1]] === following)
     const media = player.media
-    if (!bus || !media || !next || player.blend.phase !== 'planned' || next.plan !== choices[0]?.plan ||
-      !choices[index] || ![next.from, next.to].every(t => t.ref.startsWith('local:') && t.available &&
+    if (!bus || !media || !next || !current() ||
+      !choices[index] || ![next.from, next.to].every(t => t.available &&
         t.duration_ms > 0 && t.duration_ms <= 600_000 && offline.allows(t))) return this.stop()
     if (owner !== this) owner?.stop()
     owner = this
@@ -55,23 +66,36 @@ export class ListeningSession {
     this.off = onImportScopeChange(this.stop)
     for (const event of ['play', 'seeking', 'emptied', 'volumechange']) media.addEventListener(event, this.stop, { signal })
     window.addEventListener('pagehide', this.stop, { signal })
+    const stale = () => {
+      signal.throwIfAborted()
+      if (current() && player.media === media) return false
+      this.stop()
+      return true
+    }
     const previous = rendering
     let release!: () => void
     rendering = new Promise<void>(resolve => { release = resolve })
     try {
       await previous
-      signal.throwIfAborted()
+      if (stale()) return
       const ctx = bus.context as AudioContext
       if (ctx.state === 'suspended') {
         await Promise.race([ctx.resume(), new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))])
-        signal.throwIfAborted()
+        if (stale()) return
       }
       const read = async (ref: string) => {
         signal.throwIfAborted()
-        return decodeLocal(ref, await api.blendSource(ref), signal, RATE)
+        return withAudioFile(ref, async () => {
+          const source = ref.startsWith('local:') ? await api.blendSource(ref) : await api.blendPreviewSource(ref)
+          if (stale()) throw new Error('Пара сменилась')
+          if (!source) throw new Error('Нет локальной записи')
+          return decodeLocal(ref, source, signal, RATE)
+        })
       }
       const a = await read(next.from.ref)
+      if (stale()) return
       const b = next.from.ref === next.to.ref ? a : await read(next.to.ref)
+      if (stale()) return
       const versions: AudioBuffer[] = []
       if (choices.length === 2 && choices[1].balanceBass && choices[1].plan === choices[0].plan) {
         versions.push(...await renderBassPair(choices[0], a, b))
@@ -79,10 +103,10 @@ export class ListeningSession {
       } else {
         for (const choice of choices) {
           versions.push(await renderPreview(choice, a, b))
-          signal.throwIfAborted()
+          if (stale()) return
         }
       }
-      if (next !== player.blend.next || player.previewBus !== bus || player.media !== media) return this.stop()
+      if (stale()) return
       this.output = new PreviewOutput(bus, versions, this.stop)
       this.loading = false
       this.output.switchTo(this.index, volume)

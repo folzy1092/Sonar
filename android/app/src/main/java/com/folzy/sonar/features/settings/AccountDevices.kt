@@ -21,6 +21,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -59,6 +60,7 @@ private const val ICON_BOX_ALPHA = 0.8f
 @Composable
 internal fun DevicesSections(account: AccountStore) {
     val devices by account.devices.collectAsState()
+    val generation by account.ownerGeneration.collectAsState()
     val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -79,13 +81,14 @@ internal fun DevicesSections(account: AccountStore) {
             loading = false
         }
     }
-    LaunchedEffect(Unit) { load() }
+    LaunchedEffect(generation) { load() }
 
     val canRevokeOthers = account.canRevokeOthers()
     val (current, others) = DeviceText.split(devices)
     val now = remember(devices) { System.currentTimeMillis() }
 
     Column(verticalArrangement = Arrangement.spacedBy(Sp.s5)) {
+        key(generation) { HandoffSection(account, generation, others) }
         when {
             loading && devices.isEmpty() -> SettingsSection(title = t("Устройства")) {
                 Box(Modifier.fillMaxWidth().height(LoadingHeight), contentAlignment = Alignment.Center) {

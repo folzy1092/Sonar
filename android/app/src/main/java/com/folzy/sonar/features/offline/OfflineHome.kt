@@ -1,5 +1,8 @@
 package com.folzy.sonar.features.offline
 
+import com.folzy.sonar.features.home.HomeContinue
+import com.folzy.sonar.features.home.HomeSection
+import com.folzy.sonar.features.home.rememberHomeLayout
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -74,6 +77,7 @@ fun OfflineHome(
     onOpenDownloaded: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val hidden = rememberHomeLayout().first.hidden
     val grid = LocalTypeGrid.current.enabled
     val downloaded by SonarApp.downloads.downloaded.collectAsState()
     val recent by SonarApp.history.recent.collectAsState()
@@ -88,6 +92,20 @@ fun OfflineHome(
     val mixContext = t("Sonar Mix офлайн")
     val allContext = t("Всё доступное")
     val listState = rememberLazyListState()
+    val keys = remember(content, hidden, grid) {
+        buildList {
+            add("header")
+            if (HomeSection.resume !in hidden) add("resume")
+            add("actions")
+            if (content.isEmpty) add("empty") else {
+                if (content.albums.isNotEmpty()) add("albums")
+                if (!grid && content.artists.isNotEmpty()) add("artists")
+                content.shelves.mapTo(this) { "shelf-${it.kind}" }
+                if (grid && content.artists.isNotEmpty()) add("artists")
+            }
+        }
+    }
+    com.folzy.sonar.features.home.KeepHomeReading(listState, keys, env.active)
     PageScrollEffects(listState, env)
 
     LazyColumn(
@@ -101,6 +119,7 @@ fun OfflineHome(
                 Text(OfflineHomeLogic.subtitle(content.all.size), style = TypeScale.small.style(), color = Theme.textSecondary)
             }
         }
+        if (HomeSection.resume !in hidden) item(key = "resume") { HomeContinue(player, env.active) }
         item(key = "actions") {
             Column(Modifier.padding(horizontal = Sp.gutter).padding(top = Sp.s4), verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
                 if (content.hasMix) {
@@ -113,7 +132,7 @@ fun OfflineHome(
                                 all = content.all,
                                 liked = liked,
                                 signals = SonarApp.history.signals,
-                                recent = recent,
+                                recent = SonarApp.history.recommendationRecent(),
                                 now = System.currentTimeMillis(),
                                 rand = { Random.nextDouble() },
                             )

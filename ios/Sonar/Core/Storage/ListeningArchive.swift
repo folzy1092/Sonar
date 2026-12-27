@@ -101,14 +101,16 @@ final class ListeningArchive<Snapshot: AnyObject & Codable> {
         return cached
     }
 
-    func save(_ value: Snapshot, encoder: JSONEncoder) {
-        guard value === cached, let file, file == path(), let data = try? encoder.encode(value) else { return }
+    @discardableResult
+    func save(_ value: Snapshot, encoder: JSONEncoder) -> Bool {
+        guard value === cached, let file, file == path(), let data = try? encoder.encode(value) else { return false }
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try data.write(to: file, options: .atomic)
             existed = true
+            return true
         } catch {
-            // Изменения остаются в памяти текущей области до следующей записи.
+            return false
         }
     }
 

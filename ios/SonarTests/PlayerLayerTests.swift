@@ -90,6 +90,32 @@ final class PlayerLayerTests: XCTestCase {
     }
 
     @MainActor
+    func testTrackLineSupportsLongNamesAndAlignedTimesOnSmallDisplays() {
+        let track = makeTrack("sc:304", "Северный берег и оркестр вечернего побережья",
+                              title: "Donaudampfschifffahrtsgesellschaftskapitän im Abendlicht (Konzertaufnahme)")
+        XCTAssertEqual(TrackRow.time(7_425_000), "123:45")
+        XCTAssertGreaterThanOrEqual(TrackLine.touch, 44)
+        XCTAssertNil(TrackLine.lines(for: .accessibility3))
+        for size in [DynamicTypeSize.large, .accessibility3, .accessibility4] {
+            func measure(_ time: String) -> CGSize {
+                let text = Text(time).font(TrackLine.time).fixedSize().dynamicTypeSize(size)
+                return UIHostingController(rootView: text).sizeThatFits(in: CGSize(width: 320, height: 320))
+            }
+            XCTAssertEqual(measure("111:11").width, measure("888:88").width, accuracy: 0.5)
+            for width: CGFloat in [240, 280, 350] {
+                for largeType in [false, true] {
+                    let row = QueueTrackRow(track: track, extended: true, current: false, running: false, largeType: largeType)
+                    let host = UIHostingController(rootView: row.dynamicTypeSize(size))
+                    let measured = host.sizeThatFits(in: CGSize(width: width, height: 3000))
+                    XCTAssertLessThanOrEqual(measured.width, width + 1)
+                    XCTAssertGreaterThanOrEqual(measured.height, TrackLine.touch)
+                    if size.isAccessibilitySize { XCTAssertGreaterThan(measured.height, 3 * TrackLine.touch) }
+                }
+            }
+        }
+    }
+
+    @MainActor
     func testTypePreviewRendersNativeHomePlayerAndQueue() throws {
         let song = makeTrack("sc:302", "Северный берег", title: "Вечерний рейс")
         let next = makeTrack("sc:303", "Полдень", title: "Цвет холодного неба")
@@ -143,5 +169,88 @@ final class PlayerLayerTests: XCTestCase {
         context.draw(crop, in: CGRect(x: 0, y: 0, width: 1, height: 1))
         let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
         return Array(UnsafeBufferPointer(start: bytes, count: 4))
+    }
+}
+
+private struct Spot: Hashable {
+    let index: Int
+    var ref: Int { index % 7 }
+}
+
+@MainActor private final class Observations {
+    var scroll: ScrollViewProxy?
+    var rows: [Spot: CGRect] = [:]
+    var first: Spot? {
+        rows.filter { $0.value.maxY > 1 && $0.value.minY < 320 }.keys.min { $0.index < $1.index }
+    }
+}
+
+private struct Tracks: View {
+    let log: Observations
+    @Environment(\.libraryDensity) var density
+    var body: some View {
+        VStack(spacing: 0) {
+            Color.blue.frame(height: 180)
+            LazyVStack(spacing: Sp.s1) {
+                ForEach((0..<300).map(Spot.init), id: \.self) { spot in
+                    Text("Трек \(spot.ref)")
+                        .frame(maxWidth: .infinity, minHeight: density.minHeight)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { log.rows[spot] = $0 }
+                        .onDisappear { log.rows.removeValue(forKey: spot) }
+                }
+            }
+            .scrollTargetLayout()
+        }
+    }
+}
+
+private struct Screen: View {
+    let log: Observations
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView { Tracks(log: log) }
+                .modifier(LibraryList<Spot>())
+                .onAppear { log.scroll = proxy }
+        }
+    }
+}
+
+extension PlayerLayerTests {
+    @MainActor
+    func testLibraryDensityPreservesScrolledOccurrence() async throws {
+        let log = Observations()
+        let name = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let host = UIHostingController(rootView: Screen(log: log).defaultAppStorage(defaults))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 320)
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        func check(_ index: Int, _ density: LibraryDensity, top: CGFloat = 0) async throws {
+            let spot = Spot(index: index)
+            for _ in 0..<100 {
+                try await Task.sleep(for: .milliseconds(20))
+                if log.first == spot, let row = log.rows[spot],
+                   abs(row.height - density.minHeight) < 1, abs(row.minY - top) < 1 { return }
+            }
+            XCTFail("Строка \(index), \(density). Получено \(String(describing: log.first)), \(String(describing: log.rows[spot]))")
+            return
+        }
+        try await check(0, .regular, top: 180)
+        try await Task.sleep(for: .milliseconds(250))
+        let proxy = try XCTUnwrap(log.scroll)
+        for index in [102, 11, 262] {
+            proxy.scrollTo(Spot(index: index), anchor: .top)
+            try await check(index, .regular)
+            for density in [LibraryDensity.compact, .spacious, .regular] {
+                XCTAssertGreaterThanOrEqual(density.minHeight, 44)
+                defaults.set(density.rawValue, forKey: LookKey.libraryDensity)
+                try await check(index, density)
+            }
+        }
     }
 }

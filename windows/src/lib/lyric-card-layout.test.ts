@@ -2,6 +2,16 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { LYRIC_TEXT_WIDTH, layoutLyricCard, wrapLyric, type LyricCardFormat, type LyricCardLayout } from './lyric-card-layout'
 
+it('сохраняет составные знаки при переносе длинного слова и смешанном письме', () => {
+  const symbol = 'a\u0308'
+  const rows = wrapLyric(symbol.repeat(6), 10, 3, text => text.length)
+  expect(rows).toEqual(Array(6).fill(symbol))
+  const mixed = '123 العربية 測試'.repeat(6)
+  const lines = wrapLyric(mixed, 10, 7, text => text.length)
+  expect(lines.join('').replace(/\s/g, '')).toBe(mixed.replace(/\s/g, ''))
+  expect(lines.every(row => row.length <= 7)).toBe(true)
+})
+
 interface Fixture {
   measure: { cjk: number; space: number; other: number }
   cases: { name: string; format: LyricCardFormat; lines: string[]; expect: LyricCardLayout }[]

@@ -9,6 +9,7 @@ export interface ConfirmAsk {
   no: string
   danger?: boolean
   delay?: number
+  preview?: { title: string; lines: string[]; scroll?: boolean; revoke?: { label: string; choose: () => void } }
 }
 
 class Confirm {
@@ -22,7 +23,9 @@ class Confirm {
     return new Promise((r) => (this.resolve = r))
   }
 
-  answer(v: boolean) {
+  answer(v: boolean, id?: number) {
+    // Кнопка уходящей карточки может получить событие после открытия следующей.
+    if (id !== undefined && this.current?.id !== id) return
     const r = this.resolve
     this.resolve = null
     this.current = null

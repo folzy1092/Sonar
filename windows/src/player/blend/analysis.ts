@@ -10,7 +10,7 @@ import { keyOf } from './key'
 import { loudnessOf } from './loudness'
 
 /** Поменяли алгоритм — поднять: старые результаты пересчитаются при следующем проигрывании. */
-export const ANALYSIS_VERSION = 2
+export const ANALYSIS_VERSION = 3
 
 export interface BlendAnalysis {
   version: number
@@ -33,6 +33,7 @@ export interface BlendAnalysis {
   keyConf: number
   /** ~LUFS. */
   loudness: number
+  localLufs?: number[]
   /** По тактам, 0…1. */
   bars: Bars
   phrases: Phrase[]
@@ -52,6 +53,7 @@ const round = (x: number, digits: number) => Math.round(x * 10 ** digits) / 10 *
 
 export function analyze(mono: Float32Array, ref: string): BlendAnalysis {
   const durationMs = Math.round((mono.length / SAMPLE_RATE) * 1000)
+  const localLufs: number[] = []
   const frames = frameFeatures(mono)
   const { startMs, endMs } = silenceBounds(frames, durationMs)
   const grid = tempoGrid(frames, startMs, endMs)
@@ -74,7 +76,8 @@ export function analyze(mono: Float32Array, ref: string): BlendAnalysis {
     gridStable: grid.gridStable,
     key,
     keyConf,
-    loudness: loudnessOf(mono),
+    loudness: loudnessOf(mono, localLufs),
+    localLufs,
     bars,
     phrases,
     sections: sectionsOf(bars, chroma, phrases),

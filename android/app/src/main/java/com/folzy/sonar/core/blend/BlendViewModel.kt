@@ -84,6 +84,7 @@ object BlendView {
     data class PlanCard(
         val kind: BlendKind,
         val sync: Boolean,
+        val variant: String? = null,
         /** Длина перехода, с (одна цифра после запятой). */
         val sec: Double,
         val rank: Int,
@@ -156,6 +157,12 @@ object BlendView {
     private fun planCard(n: BlendNext, anA: BlendAnalysis, anB: BlendAnalysis, rateA: Double): PlanCard {
         val p = n.plan
         return PlanCard(
+            variant = when {
+                p.phraseEndBar != null -> "Последняя фраза"
+                p.naturalBreak == true -> "Пауза и удар"
+                p.ambientTrim != null -> "Длинный переход"
+                else -> null
+            },
             kind = p.kind,
             sync = p.sync,
             sec = BlendMath.jsRound((n.durationMs ?: (p.bars.toDouble() * BlendPlanner.barMs(anA) / maxOf(rateA, 0.01))) / 100) / 10,

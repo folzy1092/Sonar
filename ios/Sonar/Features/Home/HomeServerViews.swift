@@ -26,7 +26,7 @@ struct HomeServerSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Sp.s5) {
-            if let e = store.elsewhere, e.updatedAt > store.dismissedAt,
+            if !PrivateSession.shared.active, let e = store.elsewhere, e.updatedAt > store.dismissedAt,
                HomeServerMath.shouldOffer(e, currentRef: engine.current?.ref, now: Int64(Date().timeIntervalSince1970 * 1000)) {
                 resume(e)
             }
@@ -91,13 +91,13 @@ struct HomeServerSection: View {
 
     /// Очередь с другого устройства (до 200 треков, `QueueHandoff`) с того же места; не влезло — тост «и ещё N».
     private func continueFrom(_ e: Elsewhere, device name: String) async {
-        guard !resuming else { return }
+        guard !resuming, let mark = PrivateSession.shared.mark else { return }
         resuming = true
         defer { resuming = false }
         let playing = engine.current?.ref
         let q = await store.handoffQueue(e)
         // пока ждали сервисы, включили своё (в том числе запустили Sonar Mix) или скрыли плашку — чужая очередь не перебивает
-        guard engine.current?.ref == playing, !engine.waveLoading, store.dismissedAt < e.updatedAt else { return }
+        guard PrivateSession.shared.publicSince(mark), engine.current?.ref == playing, !engine.waveLoading, store.dismissedAt < e.updatedAt else { return }
         engine.play(q.tracks, at: q.index, context: t("Продолжено с {device}", ["device": name]))
         store.dismissedAt = e.updatedAt
         if q.plan.more > 0 {
@@ -111,7 +111,7 @@ struct HomeServerSection: View {
         for _ in 0 ..< 60 where engine.current?.ref == ref && (engine.isLoading || !engine.isPlaying) {
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
-        guard engine.current?.ref == ref else { return }
+        guard PrivateSession.shared.publicSince(mark), engine.current?.ref == ref else { return }
         engine.seek(to: Double(pos) / 1000)
     }
 

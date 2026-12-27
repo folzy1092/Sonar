@@ -111,6 +111,13 @@ final class BlendPulseTests: XCTestCase {
             let plans = BlendPlanner.plan(a, b, opts: BlendFixtures.opts)
             XCTAssertFalse(plans.isEmpty)
             XCTAssertEqual(plans.contains(where: \.sync), p.sync, "\(p)")
+            for plan in plans {
+                for bar in [0, Double(plan.bars) / 2, Double(plan.bars)] {
+                    let bpm = BlendMix.tempoAt(plan, bar: bar)
+                    let rate = bpm.map { $0 * plan.beatRatio / b.bpm } ?? BlendFixtures.opts.rateB
+                    XCTAssertEqual(rate, 1, accuracy: 0.00001)
+                }
+            }
             if !p.sync { XCTAssertTrue(plans.allSatisfy { $0.kind != .bass && $0.kind != .drop }) }
         }
     }

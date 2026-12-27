@@ -166,3 +166,33 @@ def test_import_with_bad_signature_from_trusted_key_is_rejected(con, tmp_path, g
     with pytest.raises(builds.BuildError, match="invalid_artifact_signature"):
         pub(con, tmp_path, gh, TAGS[1])
     assert con.execute("SELECT COUNT(*) FROM update_artifacts").fetchone()[0] == 0
+
+
+def test_cached_signed_reply_checks_both_signatures_and_exact_expiration(client, con, tmp_path, gh, signed_releases):
+    add, ci, server = signed_releases
+    add(TAGS[0], 1000)
+    pub(con, tmp_path, gh, TAGS[0])
+    installed = "0.1.9"
+    known_build(con, "windows", f"windows-v{installed}", 500, installed)
+    response = client.get(f"/api/updates/signed/windows/release.json?installed={installed}")
+    assert response.status_code == 200
+    body = response.json()
+    cached = {name: body[name] for name in ("artifact", "decision")}
+
+    def verify(manifest, at):
+        return update_signing.verify_manifest(
+            manifest, ci, server, now_ms=at, expected_platform="windows", expected_channel="release",
+            expected_audience=_update_scope("windows", "release", None, installed),
+            download_origin="https://try-sonar.ru",
+        )
+
+    expires = verify(cached, now_ms())[1]["expires_at"]
+    assert verify(cached, expires - 1)[0]["id"] == TAGS[0]
+    for field in cached:
+        content, signature = cached[field].rsplit(".", 1)
+        changed = ("B" if signature[0] == "A" else "A") + signature[1:]
+        with pytest.raises(update_signing.SigningError, match="Неверная подпись"):
+            verify({**cached, field: content + "." + changed}, expires - 1)
+    for at in (expires, expires + 1):
+        with pytest.raises(update_signing.SigningError, match="истёк"):
+            verify(cached, at)

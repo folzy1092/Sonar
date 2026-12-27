@@ -28,6 +28,7 @@ describe('G01 · время звучания сета', () => {
     expect(result.durationMs).toBe(144_000 * n - 6_000 * (n - 1))
     expect(result.remainingMs).toBe(minutes * 60_000 - result.durationMs)
     expect(result.fallbacks).toBe(n - 1)
+    expect(result.points[0]).toEqual({ from: 'sc:0', to: 'sc:1', kind: 'crossfade', outMs: 172500, inMs: 0, overlapMs: 6000 })
     expect(result.overlapMs).toBe(6_000 * (n - 1))
     expect(result.dryMs).toBe(144_000 * n)
     expect(result.analyzed).toBe(0)
@@ -38,6 +39,7 @@ describe('G01 · время звучания сета', () => {
     expect(p.sync).toBe(true)
     const end = curvesFor(p, 24_000).promoteBar
     const result = await timeSet([a,b], 'flat', 20, options)
+    expect(result.points).toEqual([{ from:a.ref, to:b.ref, kind:p.kind, outMs:p.outMs, inMs:p.inMs, overlapMs:result.overlapMs }])
     expect(result.durationMs).toBeCloseTo(
       p.outMs + plannedWallMs(p, 0, end, false) + (b.durationMs - expectedB(p, b.analysis!, end)) / b.rate, 3)
     expect(result.overlapMs).toBeCloseTo(plannedWallMs(p, Math.max(0, p.inAtBar), end, false), 3)
@@ -166,4 +168,17 @@ it('G05 · замена считает превышение, не добавля
       expect(result.nextMs).toBe(initial.nextMs)
     } else expect(result.nextMs).toBeNull()
   }
+})
+
+it('G07 · резервные точки не срезают авторскую паузу и не перекрывают весь джингл', async () => {
+  const a = row(1, 180000, 1, 120)
+  const b = row(2, 30000)
+  const predict = (x: TimedTrack, y: TimedTrack) => timeSet([x,y], 'flat', 0, { ...options, order:[x.ref,y.ref] })
+  a.analysis!.sections = [{ bar:80, role:'break', confidence:.9 }, { bar:87, role:'outro', confidence:.9 }]
+  const kept = await predict(a,b)
+  expect(kept.overlapMs).toBe(0)
+  expect(kept.points[0]).toMatchObject({ kind:'crossfade', outMs:180000, inMs:0, overlapMs:0 })
+  expect((await predict(row(1), row(2,400))).overlapMs).toBe(0)
+  expect((await predict(row(1), row(2,1200))).overlapMs).toBe(200)
+  expect((await predict(row(1), row(2,30000))).overlapMs).toBe(5000)
 })

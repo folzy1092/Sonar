@@ -1,12 +1,13 @@
 // Планировщик сведения (docs/BLEND.md §7, §14) на синтетическом анализе: детерминизм, откат на «Эхо» вне
 // допуска темпа и без устойчивой сетки, срез не больше настройки, топ-8 без повторов.
 
+import { acousticSpans, voiceContext, vocalOverlap } from './arrangement'
 import pulseVectors from './pulse.fixture.json'
 import { describe, expect, it } from 'vitest'
 import type { BlendAnalysis } from './analysis'
-import { BEATS_PER_BAR, type Phrase } from './structure'
+import { BEATS_PER_BAR, phrasesOf, type Phrase } from './structure'
 import { BLEND_KINDS, ECHO_DRY_FADE_BARS, kindsFor, lengthBars, plan, type PlanOpts, shapeOf, TOP_PLANS } from './planner'
-import { curvesFor, paramsAt } from './curves'
+import { curvesFor, paramsAt, tempoAt } from './curves'
 import { plannedWallMs } from './controller.svelte'
 import { preferForPair, type Issue } from './pair-feedback'
 import type { TransitionPlan } from './planner'
@@ -321,6 +322,58 @@ describe('Автоматическое сведение по общей шкал
     return a
   }
 
+  it('D02 · совпадает с проходом по часам воспроизведения при разных cue, темпе и нормализации', () => {
+    const base = plan(track('a'), track('b'), { ...opts, type:'smooth' })[0]
+    for (const sync of [false, true]) for (const held of [false, true]) for (const gainDb of [-6, 0, 6]) {
+      const p = { ...base, kind:'smooth' as const, bars:4, inAtBar:0, outMs:60_000, inMs:3200,
+        tempoA:110, tempoB:sync ? 114 : 71, sync, beatRatio:1, gainDb }
+      const curve = curvesFor(p, 24_000)
+      const context = voiceContext([{startMs:62_320,endMs:65_740,role:'main'}],
+        [{startMs:4300,endMs:7140,role:'main'}])
+      // Независимый отсчёт с шагом в 1 мс. A записан в 100 BPM, B в 90 BPM.
+      let a = p.outMs, b = p.inMs, seconds = 0
+      while (a < p.outMs + 4 * 2400) {
+        const at = (a - p.outMs) / 2400
+        const bpm = held ? p.tempoA : (tempoAt(p, at) ?? p.tempoA)
+        if (a >= 62320 && a < 65740 && b >= 4300 && b < 7140) {
+          const level = paramsAt(curve, at)
+          const trim = gainDb > 0 ? -gainDb * at / 4 : gainDb * (1 - at / 4)
+          seconds += level.a.gain * level.b.gain * 10 ** (trim / 20) / 1000
+        }
+        a += bpm / 100
+        b += (sync ? bpm : p.tempoB) / 90
+      }
+      const actual = vocalOverlap(p,context,2400,240000/90,held)
+      expect(seconds).toBeGreaterThan(0)
+      expect(Math.abs(actual - seconds)).toBeLessThan(0.003)
+      expect(vocalOverlap({...p,inMs:7140},context,2400,240000/90,held)).toBe(0)
+    }
+  })
+
+  it('C05 · середина даёт интервалы без права обрезать первые слова', () => {
+    const t = track('v', { bpm:120, nBars:8 })
+    t.startMs = 130
+    t.bars.mid = [0.9, 0.9, 0.3, 0.94, 0.1, 0.8, 0.8, 0.9]
+    t.bars.low = [0.1, 0.1, 0.1, 0.1, 0.1, 0.2, 0.2, 0.89]
+    t.bars.onsets.fill(0.4)
+    expect(acousticSpans(t)).toEqual([])
+    t.version = 2
+    expect(acousticSpans(t)).toEqual([
+      {startMs:130, endMs:4000, role:'main'}, {startMs:10000, endMs:14000, role:'main'},
+    ])
+    const left = track('a'), right = track('b')
+    for (const side of [left, right]) {
+      side.version = 2
+      side.bars.mid.fill(0.86)
+      side.bars.low.fill(0.2)
+    }
+    const proposals = plan(left, right, opts)
+    expect(proposals.some(p => p.sync && p.parts.vocal < 1)).toBe(true)
+    expect(proposals.every(p => !p.vocalPickup && p.parts.vocal >= 0.84 - 1e-9)).toBe(true)
+    const main = { confidence:0.9, spans:[{ startMs:0, endMs:left.endMs, role:'main' as const }] }
+    expect(plan(left,right,{...opts,vocalsA:main}).some(p => p.parts.vocal < 0.84)).toBe(true)
+  })
+
   it('100 → 71: плотные барабаны расходятся, тихое интро и ручной фильтр не сокращаются', () => {
     const a = dense('a', 100), b = dense('b', 71)
     const best = plan(a, b, opts)[0]
@@ -329,6 +382,8 @@ describe('Автоматическое сведение по общей шкал
     expect(best.inAtBar).toBe(best.bars - 1)
     const curves = curvesFor(best, 24_000)
     expect(paramsAt(curves, best.inAtBar).a.hpHz).toBeCloseTo(150)
+    expect(paramsAt(curves, best.inAtBar).a.low).toBe(-16)
+    expect(paramsAt(curves, best.inAtBar + 0.045 * best.tempoA / 240).b.gain).toBe(1)
     expect(paramsAt(curves, best.inAtBar + 0.25).a.gain).toBeCloseTo(0.18)
     expect(paramsAt(curves, best.inAtBar + 0.25).b.gain).toBe(1)
     expect(plan(a, b, { ...opts, type: 'filter' })[0].inAtBar).toBe(0)
@@ -375,6 +430,69 @@ describe('Автоматическое сведение по общей шкал
 
     expect(plan(a, b, { ...settings, vocalsB: { ...vocalsB, confidence: 0.2 } }))
       .toEqual(plan(a, b, { ...settings, vocalsB: undefined }))
+  })
+
+  it('TRIAL03 · плотный куплет и затакт, с разметкой и без неё', () => {
+    const a = dense('a', 100), b = dense('b', 100)
+    for (const t of [a, b]) {
+      t.version = 2
+      t.bars.mid.fill(.93)
+    }
+    b.firstBeatMs = 370
+    b.downbeat = 1
+    const left = [{ startMs:a.endMs-24_000, endMs:a.endMs-2200, role:'main' as const }]
+    const right = [{ startMs:100, endMs:12_000, role:'main' as const }]
+    const timing = { vocalsA:{confidence:.96,spans:left}, vocalsB:{confidence:.98,spans:right} }
+    for (const timed of [true, false]) {
+      const p = plan(a,b,{...opts, cutSec:8, ...(timed ? timing : {})})[0]
+      expect(p).toBeDefined()
+      const mix = curvesFor(p,24_000)
+      const weighted = vocalOverlap(p,voiceContext(left,right),2400,2400)
+      let measured = 0
+      for (let ms = 0; ms < p.bars * 2400; ms++) {
+        const at = ms / 2400
+        const aMs = p.outMs + ms, bMs = p.inMs + (at - p.inAtBar) * 2400
+        if (aMs >= left[0].startMs && aMs < left[0].endMs && bMs >= right[0].startMs && bMs < right[0].endMs) {
+          const frame = paramsAt(mix,at)
+          measured += frame.a.gain * frame.b.gain / 1000
+        }
+      }
+      console.info('TRIAL03', { timed, measured, weighted, cutA:p.cutOutMs, cueB:p.inMs })
+      expect(Math.abs(weighted - measured)).toBeLessThan(.04)
+      expect(p.inMs).toBe(0)
+      expect(paramsAt(mix,p.inAtBar+(right[0].startMs-p.inMs)/2400).b.gain).toBeGreaterThan(.9)
+      expect(paramsAt(mix,(left[0].endMs-p.outMs)/2400).a.gain).toBeGreaterThan(.05)
+    }
+  })
+
+  it('TRIAL04 · момент полной передачи низа относительно атаки на первой доле и после интро', () => {
+    for (const adaptive of [false,true]) for (const entry of [0,8]) {
+      const a = dense('a',128), b = dense('b',126)
+      for (const t of [a,b]) {
+        if (adaptive) {
+          t.version = 2
+          t.bars.kicks = t.bars.low.map(() => 0x1111)
+        }
+      }
+      b.bars.kicks?.fill(0,0,entry)
+      b.bars.low.fill(.04,0,entry)
+      const p = plan(a,b,{...opts,lengthSec:22,cutSec:0}).find(x => x.kind === 'bass')!
+      expect(p.sync).toBe(true)
+      const target = Math.max(entry,p.bars/2)
+      const template = curvesFor({...p,bassSwapBar:undefined},24_000)
+      const guided = curvesFor(p,24_000)
+      const errorMs = (mix: typeof guided) => {
+        const full = mix.b.low?.find(k => k.v === 0)?.bar
+        if (full === undefined) throw new Error('Низ B не открылся')
+        return plannedWallMs(p,Math.min(full,target),Math.max(full,target),false)
+      }
+      console.info('TRIAL04', {adaptive,entry, template:errorMs(template), guided:errorMs(guided)})
+      expect(errorMs(guided)).toBeLessThan(entry || adaptive ? .1 : 5)
+      if (entry) {
+        if (!adaptive) expect(errorMs(template)).toBeGreaterThan(3500)
+        expect(paramsAt(guided,7.99).a.low).toBe(0)
+      }
+    }
   })
 
   it('128 → 126: при восьми тактах без низа бас A остаётся до девятого такта B', () => {
@@ -457,6 +575,12 @@ describe('Локальная надёжность и двойной темп', (
       const choices = plan(a,b,OPTS)
       expect(choices.length).toBeGreaterThan(0)
       expect(choices.some(p => p.sync), JSON.stringify([bpmA,bpmB,maskA,maskB])).toBe(expected)
+      // TRIAL05. Отношение сеток не должно попадать в скорость воспроизведения.
+      for (const p of choices) for (const at of [0, p.bars / 2, p.bars]) {
+        const tempo = tempoAt(p, at)
+        const rate = tempo == null ? OPTS.rateB : tempo * p.beatRatio / b.bpm
+        expect(rate).toBeCloseTo(1, 5)
+      }
       if (!expected) expect(choices.every(p => p.kind !== 'bass' && p.kind !== 'drop')).toBe(true)
     }
   })
@@ -512,6 +636,39 @@ describe('Сдвиг тона в самом стыке', () => {
 describe('Защита концовки в «Авто»', () => {
   const opts: PlanOpts = { ...OPTS, timing:{mode:'auto'}, cutSec:8 }
   const outgoing = (a: BlendAnalysis, options: PlanOpts) => plan(a, track('b'), options)
+  it('принимает кульминацию от анализатора после четырёх тихих тактов без метки припева', async () => {
+    const { climaxEnd } = await import('./sections')
+    const a = track('a')
+    const bands = Array.from({length:64}, (_,i) => i < 56 ? .55 : i < 60 ? .12 : .95)
+    const chroma = bands.map((_,i) => {
+      const c = new Float32Array(12)
+      c[i < 56 ? 0 : i < 60 ? 3 : 7] = 1
+      return c
+    })
+    a.bars = {energy:bands,low:bands,mid:bands,onsets:bands}
+    a.phrases = phrasesOf(a.bars, chroma)
+    expect(a.phrases).toContainEqual({bar:60,kind:'drop'})
+    expect(climaxEnd(bands,a.phrases,true)).toBe(62)
+    expect(climaxEnd(bands,a.phrases,false)).toBe(0)
+    const choices = outgoing(a,opts)
+    expect(choices[0].endAMs).toBeGreaterThanOrEqual(62 * 4 * a.beatMs)
+    for (const p of choices.filter(p=>p.endAMs < 62 * 4 * a.beatMs)) expect(p.parts.cut).toBeLessThanOrEqual(.15)
+  })
+
+  it('бережёт одиночную инструментальную кульминацию до конца двух сильных тактов', () => {
+    const a = track('a')
+    a.bars.energy.fill(.3)
+    a.bars.energy.fill(.95, 62)
+    a.phrases = [{bar:0,kind:'body'}, {bar:62,kind:'drop'}]
+    const top = outgoing(a, opts)
+    expect(top.some(p=>p.cutOutMs>0)).toBe(true)
+    for (const p of top.filter(p=>p.cutOutMs>0)) expect(p.parts.cut).toBeLessThanOrEqual(.15)
+    expect(top[0].cutOutMs).toBe(0)
+    expect(top[0].parts.cut).toBeGreaterThan(.15)
+    a.bars.energy[63] = .3
+    expect(outgoing(a, opts).some(p=>p.cutOutMs>0 && p.parts.cut>.15)).toBe(true)
+  })
+
   it('понижает оценку среза припева, паузы и последней строки', () => {
     const a = track('a')
     const baseline = outgoing(a, opts)
@@ -613,6 +770,10 @@ describe('Длина стыка по доступной записи и по г�
       a.phrases = [{bar:0,kind:'body'},{bar:64-intro,kind:'outro'}]
       const choices = plan(a,b,{...opts,lengthSec:10})
       const matched = choices.find(p => p.inAtBar === 0 && p.bars === intro)
+      expect(choices[0]).toMatchObject({bars:intro, outMs:(64-intro)*2000, inMs:0, sync:true})
+      const offset = choices.find(p => p.kind === choices[0].kind && p.bars !== intro)
+      expect(offset).toBeDefined()
+      expect(choices[0].score).toBeGreaterThan(offset!.score)
       expect(matched).toBeDefined()
       expect(matched!.parts.phrases).toBeGreaterThanOrEqual(.95)
     }
@@ -636,4 +797,93 @@ it('один поздний фильтр отображается раз, даж
   expect(filters[0].score).toBeCloseTo(.7419, 5)
   expect(filters[0]).toMatchObject({bars:2, inAtBar:1, outMs:148800, endAMs:153600, inMs:0})
   expect(plan(a,b,{...options,type:'filter'})[0].bars).toBe(4)
+})
+
+it('конец достоверной строки A освобождает середину перед голосом B', () => {
+  const a = track('sc:a', { energy: .15 }), b = track('ym:b', { energy: .15 })
+  a.version = b.version = 2
+  const opts: PlanOpts = { ...OPTS, timing: { mode:'auto' }, cutSec: 0,
+    vocalsA:{ confidence:.9, spans:[{ startMs:a.endMs - 7200, endMs:a.endMs - 2500, role:'main' }] },
+    vocalsB:{ confidence:.9, spans:[{ startMs:29000, endMs:32000, role:'main' }] } }
+  const variant = plan(a,b,opts).find(x => x.phraseEndBar !== undefined)!
+  expect(variant?.kind).toBe('smooth')
+  const end = variant.phraseEndBar!, curves = curvesFor(variant, 22050)
+  const line = paramsAt(curves,end)
+  expect([line.a.mid,line.b.mid]).toEqual([0,-18])
+  expect(line.b.high).toBeGreaterThan(line.b.mid)
+  expect(paramsAt(curves,end+.25).b.mid).toBe(0)
+  expect(plan(a,b,{...opts, vocalsA:{ ...opts.vocalsA!, confidence:.3 }}).some(x => x.phraseEndBar)).toBe(false)
+  expect(plan(a,b,{...opts, vocalsB:{ confidence:1, spans:[{startMs:300,endMs:2000,role:'main'}] }}).some(x => x.phraseEndBar)).toBe(false)
+})
+
+it('записанная пауза перед ударом остаётся без эха, активный такт не заглушаем', () => {
+  const a = track('sc:a', {energy:.8}), b = track('ym:b', {energy:.85})
+  a.version = b.version = 2
+  b.phrases = [{bar:0,kind:'drop'}]
+  const opts: PlanOpts = {...OPTS, timing:{mode:'auto'},cutSec:0}
+  expect(plan(a,b,opts).some(x => x.naturalBreak)).toBe(false)
+  a.bars.energy[63] = .02
+  const variant = plan(a,b,opts).find(x => x.naturalBreak)!
+  expect(variant?.kind).toBe('drop')
+  const curves = curvesFor(variant,24000)
+  expect(curves.a.feedback).toBeUndefined()
+  expect(curves.a.echoSend).toBeUndefined()
+  expect(paramsAt(curves,variant.bars-.5).a.gain).toBe(1)
+  expect(paramsAt(curves,curves.endBar).b.gain).toBe(1)
+})
+
+it('длинный стык без синка снижает избыток локальной громкости относительно equal-power', async () => {
+  const { loudnessOf } = await import('./loudness')
+  const { balanceAmbient } = await import('./planner')
+  const local: number[] = []
+  const signal = Float32Array.from({length:11025*16}, (_, i) =>
+    (.01 + .009 * Math.sin(Math.PI*i/(11025*16))) * Math.sin(2*Math.PI*440*i/11025))
+  loudnessOf(signal,local)
+  expect(local).toHaveLength(16)
+  const a = track('sc:a', {gridStable:false,bpm:120}), b = track('ym:b', {gridStable:false,bpm:120})
+  a.version = b.version = 2
+  a.localLufs = [...Array(104).fill(-45), ...local, ...Array(8).fill(-45)]
+  b.localLufs = [...local,...Array(112).fill(-45)]
+  const rows = plan(a,b,{...OPTS,timing:{mode:'auto'},cutSec:0})
+  expect(rows.some(x=>x.ambientTrim && !x.sync)).toBe(true)
+  const raw: TransitionPlan = {...rows[0],kind:'smooth',sync:false,bars:8,outMs:104000,endAMs:120000,inAtBar:0,inMs:0}
+  delete raw.ambientTrim
+  const aligned = balanceAmbient(raw,a,b)
+  const mix = curvesFor(aligned,22050)
+  let base = 0, actual = 0
+  for (let i=1;i<16;i++) {
+    const {a:left,b:right} = paramsAt(mix,i/2)
+    const target = local[0] + (local[15]-local[0])*i/16
+    base += Math.abs(local[i]-target)
+    actual += Math.abs(local[i]+10*Math.log10(left.gain**2+right.gain**2)-target)
+  }
+  expect(actual).toBeLessThan(.2*base)
+  expect(paramsAt(mix,0).a.gain).toBe(1)
+  expect(paramsAt(mix,8).b.gain).toBe(1)
+  delete b.localLufs
+  expect(balanceAmbient(raw,a,b)).toBe(raw)
+})
+
+it('верхние атаки уступают основной строке другой деки, без меток и после окончания всё как прежде', async () => {
+  const { protectVoice } = await import('./planner')
+  const a = track('sc:a', {bpm:120}), b = track('ym:b', {bpm:120})
+  b.bars.highAttack = b.bars.energy.map(() => .75)
+  b.bars.energy.fill(.75)
+  b.bars.onsets.fill(.75)
+  const options = {...OPTS, vocalsA:{confidence:.9, spans:[{startMs:113000,endMs:116000,role:'main' as const}]}}
+  const raw: TransitionPlan = {...plan(a,b,OPTS)[0],kind:'smooth',sync:false,bars:8,outMs:104000,endAMs:120000,inAtBar:0,inMs:0}
+  const guarded = protectVoice(raw,a,b,options)
+  expect(guarded.highTrimB?.[20]).toBe(-4.5)
+  expect(guarded.highTrimA).toBeUndefined()
+  for (const hz of [22050,24000]) {
+    const original = curvesFor(raw,hz), next = curvesFor(guarded,hz)
+    const v = paramsAt(original,5), actual = paramsAt(next,5)
+    expect(actual.b.high).toBeCloseTo(v.b.high - 4.5)
+    expect(actual.a).toEqual(v.a)
+    expect(actual.b.mid).toBe(v.b.mid)
+    expect(paramsAt(next,8)).toEqual(paramsAt(original,8))
+  }
+  expect(protectVoice(raw,a,b,{...options,vocalsA:{...options.vocalsA,confidence:.5}})).toBe(raw)
+  delete b.bars.highAttack
+  expect(protectVoice(raw,a,b,options)).toBe(raw)
 })

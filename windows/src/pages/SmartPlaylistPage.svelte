@@ -142,7 +142,7 @@
 </CollectionHeader>
 
 <ScrollStick target={tracksEl} />
-<div class="tracks" bind:this={tracksEl}>
+<div data-library-rows class="tracks" bind:this={tracksEl}>
   {#if error}
     <EmptyState icon="key" title={t('Не получилось открыть')} text={error} />
   {:else if loading}

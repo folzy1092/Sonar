@@ -1,0 +1,25 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><title>Sonar · Фокус и возврат</title>
+<body><div id="app"></div><script type="module">
+  import './screens'
+  import { privateSession } from '../../src/lib/private-session.svelte'
+  import { BUILT_SET } from '../../src/player/blend/set-map.svelte'
+  import { account } from '../../src/lib/account.svelte'
+  import { confirm } from '../../src/lib/confirm.svelte'
+  import { trackMenu } from '../../src/lib/menu.svelte'
+  import { playlistMenu } from '../../src/lib/playlist-menu.svelte'
+  import { quick } from '../../src/lib/quick.svelte'
+  import { blendAnalysis } from '../../src/player/blend/analyze.svelte'
+  import { setBuilder } from '../../src/player/blend/set-builder.svelte'
+  import { settingsPanel } from '../../src/pages/settings-section.svelte'
+  if (location.hostname !== '127.0.0.1' || window.__TAURI_INTERNALS__) throw new Error('local fixture')
+  window.layers = {
+    blendAnalysis, privateSession, BUILT_SET, account, trackMenu, playlistMenu, quick, setBuilder, settingsPanel,
+    ask(delay=0) {
+      void confirm.ask({title:'Подтвердить действие', yes:'Согласен', no:'Отмена', delay}).then(answer=>window.answer=answer)
+    },
+    back() {
+      for (const type of ['pointerdown','mousedown','mouseup'])
+        window.dispatchEvent(new PointerEvent(type, {button:3,cancelable:true}))
+    },
+  }
+</script></body></html>

@@ -1,5 +1,6 @@
 // Английский словарь (сведение, docs/BLEND.md): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Blend в {time}': 'Blend at {time}',
   'Анализ для сведения': 'Blend analysis',
   'доли, тональность и фразы; посчитается заново, когда понадобится': 'beats, key and phrases; recalculated when needed',
   'Анализ для сведения очищен': 'Blend analysis cleared',

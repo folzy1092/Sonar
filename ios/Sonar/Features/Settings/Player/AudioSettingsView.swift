@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import AVFoundation
 
 /// Профиль → Аудио (по ПК `pages/settings/Audio.svelte`, SETTINGS.md «Аудио»): качество, SoundCloud через
 /// Яндекс, качество YouTube Music, нормализация, бесшовность, кроссфейд, эквалайзер, что делать после звонка. Всё применяется
@@ -36,7 +37,7 @@ struct AudioSettingsView: View {
 
     private var equalizerSummary: String {
         guard settings.bool(Equalizer.enabledKey) else { return "Выключен" }
-        let gains = Equalizer.parse(settings.string(Equalizer.gainsKey))
+        let gains = engine.eqGains
         if Equalizer.isFlat(gains) { return "Ровно" }
         let user = EqualizerUserPresets.parse(settings.string(EqualizerUserPresets.key))
         return EqualizerUserPresets.matching(gains, user: user)?.name ?? "Своя кривая"
@@ -114,6 +115,8 @@ struct AudioSettingsView: View {
                 .foregroundStyle(Theme.textTertiary)
                 .padding(.horizontal, 6)
                 .cascade(6)
+            StereoCheckCard()
+                .cascade(7)
         }
         .animation(Motion.spring, value: mode)
         .choiceSheet(item: $picker, height: { _ in ChoiceSheet.height(InterruptionMode.allCases.count, subtitles: true) }) { _ in
@@ -141,10 +144,7 @@ struct AudioSettingsView: View {
     }
 
     private var transitionsFooter: String {
-        "Эквалайзер и выравнивание на лету слышны на файлах: Яндекс, SoundCloud через Яндекс, скачанные треки. Потоки HLS "
-            + "SoundCloud iPhone проигрывает мимо обработки звука, там тембр как есть. Громкость R128 Яндекса работает везде. "
-            + "Кроссфейд: две деки, как на ПК, треки накладываются; выключен: бесшовно, без тишины между треками. "
-            + t("Сведение слушает доли и тональность треков; у потоков HLS в переходе работает только громкость, фильтры и эхо только у файлов.")
+        t("Сведение слушает доли и тональность треков; у потоков HLS в переходе работает только громкость, фильтры и эхо только у файлов.")
     }
 
     private var transitionPicker: some View {
@@ -204,6 +204,47 @@ struct AudioSettingsView: View {
     }
 }
 
+/// Проверку включаем только при открытой панели на активном экране.
+struct PlaybackRouteHint: View {
+    var reportRate: ((Double) -> Void)? = nil
+    @Environment(PlaybackEngine.self) private var engine
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var route: PlaybackRoute?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let route { HintCard(icon: .info, text: text(route)) }
+        }
+        .task(id: scenePhase) {
+            route = nil
+            guard scenePhase == .active else { return }
+            var monitor = PlaybackRoute.Monitor()
+            while !Task.isCancelled {
+                reportRate?(engine.equalizerSampleRate)
+                let next = engine.processingRoute(&monitor)
+                if next != route { route = next }
+                do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            }
+        }
+    }
+
+    private func text(_ route: PlaybackRoute) -> String {
+        let name = switch route.family {
+        case .wired: t("Проводные наушники")
+        case .bluetooth: "Bluetooth"
+        case .airPlay: "AirPlay"
+        case .speaker: t("Динамик")
+        case .other: t("Другой выход")
+        }
+        let status = switch route.processing {
+        case .confirmed: t("Обработка звука подтверждена")
+        case .unknown: t("Обработка звука не подтверждена")
+        case .hls: t("Этот поток HLS идёт мимо эквалайзера")
+        }
+        return name + " · " + status
+    }
+}
+
 /// Эквалайзер (как на ПК, `EqButton.svelte`): 12 полос ±12 дБ — тянуть пальцем вверх-вниз, звучит сразу;
 /// сверху — кривая (настоящая АЧХ фильтров), затем пресеты сообщества и личные `audio.eq_presets`.
 /// «+» открывает каталог. Сохранение личной кривой — отдельное действие. Кривая одна на
@@ -214,6 +255,7 @@ struct EqualizerSheet: View {
 
     @Environment(SettingsStore.self) private var settings
     @Environment(PlaybackEngine.self) private var engine
+    @State private var sampleRate = EqualizerCurve.sampleRate
     @State private var gains: [Double]
     @State private var dragging: Int?
     @State private var naming = false
@@ -228,6 +270,8 @@ struct EqualizerSheet: View {
     @State private var peek: Equalizer.Preset?
     @State private var gate = HoldGate()
     @State private var pressed: String?
+    @State private var mix: EqualizerBlend?
+    @Environment(\.scenePhase) private var phase
 
     init(initialGains: [Double], embeddedInSoundPanel: Bool = false) {
         self._gains = State(initialValue: initialGains)
@@ -236,7 +280,7 @@ struct EqualizerSheet: View {
 
     private var enabled: Bool { settings.bool(Equalizer.enabledKey) }
     /// Что рисуем: предпросмотр, пока он звучит, иначе рабочая кривая.
-    private var shown: [Double] { EqualizerPeek.shown(peek: peek?.gains, working: gains) }
+    private var shown: [Double] { EqualizerPeek.shown(peek: peek?.gains, working: mix?.gains ?? gains) }
     private var userPresets: [Equalizer.Preset] { EqualizerUserPresets.parse(settings.string(EqualizerUserPresets.key)) }
 
     var body: some View {
@@ -246,14 +290,32 @@ struct EqualizerSheet: View {
         }
         .scrollIndicators(.hidden)
         .scrollDisabled(dragging != nil)
+        .onChange(of: engine.equalizer.revision) { _, _ in cancelEditing() }
+        .onChange(of: engine.eqGains) { _, _ in cancelEditing() }
+        .onChange(of: enabled) { _, _ in cancelEditing() }
+        .onChange(of: settings.bool("audio.normalize")) { _, _ in engine.equalizer.audition = nil }
+        .onChange(of: phase) { _, next in if next != .active { cancelEditing() } }
+        .onChange(of: mix?.gains) { _, curve in
+            if let curve, mix?.revision == engine.equalizer.revision { push(curve) }
+        }
+        .onChange(of: engine.current?.ref, initial: true) { old, new in
+            if old != new { cancelEditing() }
+            updateRate(engine.equalizerSampleRate)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification).receive(on: RunLoop.main)) { _ in
+            cancelEditing()
+            updateRate(engine.equalizerSampleRate)
+        }
         .animation(Motion.spring, value: enabled)
         .onAppear {
+            engine.refreshEqualizerScope()
+            gains = engine.eqGains
             if !editorOpened {
                 editorOwner = CommunityEQSettingsView.owner(account)
                 editorOpened = true
             }
         }
-        .onDisappear { handle(gate.cancel(), nil) }
+        .onDisappear { cancelEditing() }
         .sheet(isPresented: $showCommunityEQ) {
             CommunityEQSettingsView(fromEqualizer: true, draft: publicationDraft)
                 .presentationDetents([.large])
@@ -273,21 +335,28 @@ struct EqualizerSheet: View {
         }
     }
 
+    private func cancelEditing() {
+        dragging = nil
+        pressed = nil
+        _ = gate.cancel()
+        peek = nil
+        mix = nil
+        engine.equalizer.resetPreview()
+        gains = engine.eqGains
+    }
+
     private var contents: some View {
         // Отложить полосы ниже видимой области: шторка не должна ждать их раскладки.
         LazyVStack(alignment: .leading, spacing: 18) {
             profileCard
 
-            if engine.hasTrackSound {
+            if engine.eqLayer == .track {
                 HintCard(icon: .sliders, text: t("У этого трека свой звук: кривая сохранится только для него"))
             }
 
-            if engine.isHLS, engine.current != nil {
-                HintCard(icon: .info, text: "Сейчас играет поток HLS SoundCloud. iPhone проигрывает его мимо эквалайзера. "
-                    + "Треки Яндекса, SoundCloud через Яндекс и скачанные звучат с ним.")
-            }
+            if engine.current != nil { PlaybackRouteHint(reportRate: updateRate) }
 
-            bands
+            bands.disabled(mix != nil)
         }
         .padding(.horizontal, Theme.gutter)
         .padding(.top, embeddedInSoundPanel ? 16 : 22)
@@ -312,13 +381,17 @@ struct EqualizerSheet: View {
                 .overlay(Theme.line)
                 .padding(.horizontal, 14)
 
-            EqualizerCurveView(gains: shown, active: dragging, enabled: enabled)
+            EqualizerCurveView(gains: shown, active: dragging, enabled: enabled, sampleRate: sampleRate, showSummary: true)
                 .padding(.horizontal, 14)
 
+            EqualizerControls(mix: $mix, enabled: enabled, enabledToEdit: dragging == nil && peek == nil) { curve in
+                gains = curve
+                save()
+            }
             communityPresetRow
             presets
                 .opacity(enabled ? 1 : 0.4)
-                .allowsHitTesting(enabled)
+                .disabled(!enabled)
         }
         .padding(.vertical, 14)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
@@ -335,11 +408,23 @@ struct EqualizerSheet: View {
         .padding(.vertical, 10)
         .padding(.horizontal, 14)
         .opacity(enabled ? 1 : 0.4)
-        .allowsHitTesting(enabled)
+        .disabled(!enabled)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
     }
 
+    private func updateRate(_ rate: Double) {
+        guard rate != sampleRate else { return }
+        if let dragging, !Equalizer.supports(Equalizer.frequencies[dragging], sampleRate: rate) {
+            // Полоса исчезла посреди жеста. Не записываем незавершённую правку.
+            self.dragging = nil
+            gains = engine.eqGains
+            engine.equalizer.resetPreview()
+        }
+        sampleRate = rate
+    }
+
     private func row(_ i: Int) -> some View {
+        let available = Equalizer.supports(Equalizer.frequencies[i], sampleRate: sampleRate)
         let gain = i < shown.count ? shown[i] : 0
         let active = dragging == i
         return HStack(spacing: 12) {
@@ -369,6 +454,7 @@ struct EqualizerSheet: View {
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { drag in
+                            guard Equalizer.supports(Equalizer.frequencies[i], sampleRate: sampleRate) else { return }
                             if dragging != i {
                                 dragging = i
                                 Haptics.select()
@@ -380,22 +466,46 @@ struct EqualizerSheet: View {
                             guard stepped != gains[i] else { return }
                             gains[i] = stepped
                             // звучит сразу, сохраняется, когда отпустил
-                            AudioTap.params.update(gains: gains, eqEnabled: true, normalize: settings.bool("audio.normalize"))
+                            push(gains)
                         }
                         .onEnded { _ in
+                            guard dragging == i else { return }
                             withAnimation(Motion.spring) { dragging = nil }
                             save()
                         }
                 )
             }
             .frame(height: 36)
-            Text(gain == 0 ? "0" : String(format: "%+.1f", gain))
+            Text(!available ? "—" : gain == 0 ? "0" : String(format: "%+.1f", gain))
                 .font(.system(size: 14, weight: .semibold).monospacedDigit())
                 .foregroundStyle(active ? Theme.text : Theme.textSecondary)
                 .contentTransition(.numericText(value: gain))
                 .frame(width: 44, alignment: .trailing)
         }
         .animation(Motion.quick, value: active)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(t("{f} Гц", ["f": String(Int(Equalizer.frequencies[i]))]))
+        .accessibilityValue(available ? t("{gain} дБ", ["gain": gain.formatted(.number.precision(.fractionLength(0...1)))]) : t("Недоступные полосы"))
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: adjust(i, step: 1)
+            case .decrement: adjust(i, step: -1)
+            @unknown default: break
+            }
+        }
+        .accessibilityAction(named: t("Сбросить")) { adjust(i, step: 0) }
+        .disabled(!enabled || peek != nil || !available)
+        .allowsHitTesting(available)
+        .opacity(available ? 1 : 0.45)
+    }
+
+    private func adjust(_ index: Int, step: Int) {
+        guard Equalizer.supports(Equalizer.frequencies[index], sampleRate: sampleRate),
+              let updated = VoiceOverEditing.adjust(gains, band: index, step: step, enabled: enabled,
+                                                   busy: peek != nil || dragging != nil) else { return }
+        gains = updated
+        save()
+        Haptics.select()
     }
 
     private var communityPresetRow: some View {
@@ -411,7 +521,7 @@ struct EqualizerSheet: View {
                     .foregroundStyle(Theme.textSecondary)
                 Spacer()
                 Button {
-                    handle(gate.cancel(), nil)
+                    cancelEditing()
                     if let editorOwner, editorOwner == CommunityEQSettingsView.owner(account) {
                         publicationDraft = CommunityEQDraft(owner: editorOwner, gains: gains)
                     } else {
@@ -467,21 +577,23 @@ struct EqualizerSheet: View {
 
     private var presets: some View {
         let mine = userPresets
-        let current = EqualizerUserPresets.matching(gains, user: mine)?.name
+        let current = EqualizerUserPresets.matching(shown, user: mine)?.name
         return ScrollView(.horizontal) {
             LazyHStack(spacing: 8) {
-                Button {
-                    newName = ""
-                    naming = true
-                } label: {
-                    Text(t("Сохранить текущий"))
-                        .sonarFont(.small, weight: .semibold)
-                        .foregroundStyle(Theme.text)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 44)
-                        .background(Theme.plate, in: Capsule())
+                if mix == nil {
+                    Button {
+                        newName = ""
+                        naming = true
+                    } label: {
+                        Text(t("Сохранить текущий"))
+                            .sonarFont(.small, weight: .semibold)
+                            .foregroundStyle(Theme.text)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 44)
+                            .background(Theme.plate, in: Capsule())
+                    }
+                    .buttonStyle(PressableStyle(scale: 0.9))
                 }
-                .buttonStyle(PressableStyle(scale: 0.9))
                 ForEach(mine) { preset in
                     presetChip(preset, on: preset.name == current, builtin: false)
                         .contextMenu {
@@ -507,7 +619,14 @@ struct EqualizerSheet: View {
     /// Свои держать нельзя: долгое нажатие на них уже открывает меню «Удалить».
     @ViewBuilder
     private func presetChip(_ preset: Equalizer.Preset, on: Bool, builtin: Bool) -> some View {
-        if builtin {
+        if mix != nil {
+            Button {
+                let name = builtin ? t(preset.name) : preset.name
+                mix?.pick(.init(name: name, gains: preset.gains))
+                Haptics.select()
+            } label: { chipLabel(preset, on: on, builtin: builtin) }
+            .buttonStyle(PressableStyle(scale: 0.94))
+        } else if builtin {
             chipLabel(preset, on: on, builtin: true)
                 .overlay {
                     if peek?.name == preset.name {
@@ -553,6 +672,7 @@ struct EqualizerSheet: View {
     }
 
     private func apply(_ preset: Equalizer.Preset) {
+        if mix != nil { mix?.pick(preset); return }
         withAnimation(Motion.spring) { gains = preset.gains }
         save()
         Haptics.select()
@@ -568,17 +688,75 @@ struct EqualizerSheet: View {
             Haptics.select()
         case .end:
             withAnimation(Motion.spring) { peek = nil }
-            push(gains)
+            engine.equalizer.resetPreview()
         case nil:
             break
         }
     }
 
     private func push(_ curve: [Double]) {
-        AudioTap.params.update(gains: curve, eqEnabled: true, normalize: settings.bool("audio.normalize"))
+        engine.equalizer.audition = nil
+        engine.equalizer.preview = curve
     }
 
     private func save() {
-        engine.saveEq(gains)
+        if !engine.saveEq(gains) { gains = engine.eqGains }
+    }
+}
+
+
+private struct StereoCheckCard: View {
+    @Environment(PlaybackEngine.self) private var engine
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var outputVolume = AVAudioSession.sharedInstance().outputVolume
+
+    private var check: StereoCheckPlayer { engine.stereoCheck }
+    private var access: StereoCheck.Access { outputVolume > 0 ? engine.stereoCheckAccess : .muted }
+
+    private var hint: String {
+        if check.running { return t("Два тихих сигнала за 2 секунды. Сначала слева, затем справа.") }
+        switch access {
+        case .busy: return t("Приостанови воспроизведение перед проверкой.")
+        case .muted: return t("Звук выключен")
+        case .ready:
+            return check.failed ? t("Не удалось проверить каналы") : t("Два тихих сигнала за 2 секунды. Сначала слева, затем справа.")
+        }
+    }
+
+    var body: some View {
+        PlayerCard(title: t("Проверка стереоканалов"), footer: hint) {
+            HStack {
+                marker(.left, t("Левый канал"))
+                marker(.right, t("Правый канал"))
+            }
+            .padding(.horizontal, Sp.s3)
+            .padding(.vertical, Sp.s2)
+            SecondaryButton(title: check.running ? t("Остановить") : t("Проверить")) {
+                if check.running { check.stop() }
+                else if scenePhase == .active { engine.startStereoCheck() }
+            }
+            .disabled(!check.running && (access == .busy || access == .muted))
+            .padding(.horizontal, Sp.s2)
+        }
+        .onDisappear { check.stop() }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { check.stop() } }
+        .onReceive(AVAudioSession.sharedInstance().publisher(for: \.outputVolume).receive(on: RunLoop.main)) { level in
+            outputVolume = level
+            if level <= 0 { check.stop() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification).receive(on: RunLoop.main)) { _ in check.stop() }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification).receive(on: RunLoop.main)) { _ in check.stop() }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereLostNotification).receive(on: RunLoop.main)) { _ in check.stop() }
+    }
+
+    private func marker(_ channel: StereoCheck.Channel, _ title: String) -> some View {
+        let active = channel == check.channel
+        return HStack(spacing: Sp.s1) {
+            SonarIcon(.volume, size: 20).opacity(active ? 1 : 0).accessibilityHidden(true)
+            Text(title).sonarFont(.small, weight: .medium).fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(active ? Theme.accent : Theme.textSecondary)
+        .frame(maxWidth: .infinity)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 }

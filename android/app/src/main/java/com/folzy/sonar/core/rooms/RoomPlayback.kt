@@ -3,6 +3,7 @@ package com.folzy.sonar.core.rooms
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.playback.RepeatMode
 import com.folzy.sonar.playback.SoundMath
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -150,6 +151,8 @@ interface RoomPlayer {
      */
     fun open(track: Track, inRoom: String): RoomOpen
 
+    suspend fun prepareBlend(room: Room, track: Track, stale: () -> Boolean): RoomOverlap? = null
+
     fun syncRate(rate: Double?)
 
     fun seek(toMs: Long)
@@ -182,6 +185,7 @@ class RoomPlayback(
     private val resolve: suspend (String) -> Track?,
     private val serverNow: () -> Long,
     private val scope: CoroutineScope,
+    blendReady: (Room, Boolean) -> Unit = { _, _ -> },
 ) : RoomFollower {
     private var room: Room? = null
     private var ticker: Job? = null
@@ -191,6 +195,12 @@ class RoomPlayback(
     private var selectionEpoch = 0L
     private var owner: RoomGeneration? = null
     private var localPaused = false
+    private val blend = RoomBlendPlayback(scope, player, resolve, serverNow,
+        current = { owner == player.generation },
+        held = { localPaused || player.pausedOutsideRoom },
+        failed = { missing == it || player.lastFailedRef == it },
+        ready = blendReady,
+    )
     /** Последний применённый план для диагностики. Ссылку на трек не сохраняем. */
     var lastPlan: RoomPlan? = null
         private set
@@ -201,8 +211,9 @@ class RoomPlayback(
     /** Ref, который не удалось найти: не долбим сервис каждую секунду, пока трек в комнате не сменится. */
     private var missing: String? = null
 
-    /** Трек в плеере не открылся (404): повторяем только когда комната дала новое состояние (rev), а не каждую секунду. */
-    private var stalled: Pair<String, Int>? = null
+    /** Отдельно от ревизии состава, голосов и ответов. После ошибки повторяем только по новому пуску. */
+    private var playEpoch = 0L
+    private var stalled: Pair<String, Long>? = null
 
     /** Следовать за комнатой; новый снимок — сразу сверка. */
     override fun follow(room: Room) {
@@ -214,20 +225,27 @@ class RoomPlayback(
             stop()
             return
         }
-        if (known != null && known.rev != room.rev && !localPaused && owner == player.generation) player.releaseRoomHold()
+        val changed = known != null && !sameEntry(known, room)
+        val promoted = changed && blend.promote(room)
+        if (changed) blend.stop()
+        if (changed || (known?.playing == false && room.playing)) {
+            playEpoch++
+            if (!localPaused && owner == player.generation) player.releaseRoomHold()
+        }
         val empty = RoomPlan.currentRef(room) == null
-        if (known != null && !sameEntry(known, room)) {
+        if (changed) {
             selectionEpoch++
             clearStart()
             missing = null
             stalled = null
             forceSeek = false
             // Не ждём очередного тика или открытия старого потока. Даже у соседних копий ref может совпадать.
-            if (RoomPlan.currentRef(known) != null) player.stopRoom(room.id, leaving = false)
+            if (!promoted && RoomPlan.currentRef(known) != null) player.stopRoom(room.id, leaving = false)
         } else if (empty && player.local(room.id)?.ref != null) {
             // После переподключения первый снимок уже может быть пустым, пока сервис открывает прежний поток.
             player.stopRoom(room.id, leaving = false)
         }
+        blend.follow(room)
         if (empty) {
             ticker?.cancel()
             ticker = null
@@ -263,6 +281,7 @@ class RoomPlayback(
     override fun pauseLocally() {
         val current = room ?: return
         localPaused = true
+        blend.pause()
         selectionEpoch++
         clearStart()
         forceSeek = false
@@ -281,6 +300,7 @@ class RoomPlayback(
             owner = current
             stalled = null
         }
+        playEpoch++
         // Автоматический тик не долбит каталог, но явная просьба повторяет даже неудачный поиск.
         missing = null
         // нажатие — явное желание вернуться в комнату: чужую паузу (наушники, звонок) снимаем, как при новом состоянии комнаты
@@ -293,6 +313,7 @@ class RoomPlayback(
     override fun stop() {
         val id = room?.id ?: return
         room = null
+        blend.stop()
         localPaused = false
         lastPlan = null
         selectionEpoch++
@@ -335,9 +356,16 @@ class RoomPlayback(
         if (RoomPlan.currentRef(room) == null) return
         if (player.isOpening) return
         val local = player.local(room.id)
+        // Не прерываем B в последние 300 мс A, пока ведущий ждёт ответ на blend.finish.
+        val mix = room.blend?.takeIf { blend.active }
+        if (mix != null && room.playing) {
+            val target = RoomCore.anchorPosition(room, serverNow())
+            if (target >= mix.aEnd || (local != null && !local.playing && local.durationMs > 0 &&
+                local.positionMs >= local.durationMs && target >= mix.aEnd - 350)) return
+        }
         val plan = RoomPlan.make(
             room,
-            local = local ?: RoomLocal(ref = null, positionMs = 0, durationMs = 0, playing = false),
+            local = local?.let { if (mix != null) it.copy(durationMs = 0) else it } ?: RoomLocal(ref = null, positionMs = 0, durationMs = 0, playing = false),
             serverNow = serverNow(),
             force = forceSeek,
         )
@@ -351,7 +379,7 @@ class RoomPlayback(
             return
         }
         clearStart()
-        player.syncRate(plan.rate)
+        player.syncRate(if (mix == null) plan.rate else 1.0)
         plan.seekMs?.let { player.seek(it) }
         plan.startInMs?.let { startIn ->
             player.pauseForRoom()
@@ -363,14 +391,14 @@ class RoomPlayback(
         }
         val playing = local?.playing ?: false
         if (plan.play && !playing) {
-            if (mayResume(local, room)) player.resume()
+            if (mayResume(local)) player.resume()
         } else if (!plan.play && playing) {
             player.pauseForRoom()
         }
     }
 
     /** Можно ли включать плеер: не стоит ли на нём чужая пауза и не лежит ли трек, который только что не открылся. */
-    private fun mayResume(local: RoomLocal?, room: Room): Boolean {
+    private fun mayResume(local: RoomLocal?): Boolean {
         if (player.pausedOutsideRoom) return false
         val ref = local?.ref
         if (ref == null || ref != player.lastFailedRef) {
@@ -378,9 +406,8 @@ class RoomPlayback(
             return true
         }
         val known = stalled
-        stalled = ref to room.rev
-        // первый провал уже показан тостом; повтор — только на новом состоянии комнаты
-        return known != null && known.first == ref && known.second != room.rev
+        stalled = ref to playEpoch
+        return known != null && known.first == ref && known.second != playEpoch
     }
 
     private suspend fun load(ref: String, room: Room) {
@@ -390,7 +417,13 @@ class RoomPlayback(
             return
         }
         val epoch = selectionEpoch
-        val track = resolve(ref)
+        val track = try {
+            resolve(ref)?.takeIf { it.ref == ref }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
         if (selectionEpoch != epoch || localPaused || owner != player.generation) return
         if (track == null) {
             missing = ref

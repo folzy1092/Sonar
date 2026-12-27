@@ -4,7 +4,7 @@
 import logoRaw from '../assets/logo-mark.svg?raw'
 import { oklchToRgb, pickAccent, rgbToOklch, type RGB } from '../theme/palette'
 import { fontFamily, loadFonts, loadImage } from './recap-draw'
-import { LYRIC_CARD, LYRIC_TEXT_WIDTH, layoutLyricCard, type LyricCardFormat } from './lyric-card-layout'
+import { LYRIC_CARD, LYRIC_TEXT_WIDTH, cardCharacters, layoutLyricCard, type LyricCardFormat } from './lyric-card-layout'
 
 export interface LyricCardInput {
   lines: string[]
@@ -77,7 +77,7 @@ function coverFill(g: Ctx, img: HTMLImageElement, x: number, y: number, w: numbe
 /** Обрезать по ширине с «…». */
 function fit(g: Ctx, text: string, max: number): string {
   if (g.measureText(text).width <= max) return text
-  const chars = Array.from(text)
+  const chars = cardCharacters(text)
   while (chars.length && g.measureText(chars.join('').trimEnd() + '…').width > max) chars.pop()
   return chars.join('').trimEnd() + '…'
 }
@@ -89,17 +89,22 @@ function blockHeight(verses: string[][], size: number): number {
 
 function quote(g: Ctx, font: string, verses: string[][], size: number, top: number) {
   g.font = `${TEXT_WEIGHT} ${size}px ${font}`
+  g.save()
   g.textBaseline = 'alphabetic'
+  g.textAlign = 'left'
   g.fillStyle = '#fff'
   let y = top
   for (const verse of verses) {
     for (const row of verse) {
       y += size * ROW_LINE
       // базовая линия: середина строки минус пол-высоты знаков
+      const first = row.match(/\p{Letter}/u)?.[0] ?? ''
+      g.direction = /[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}]/u.test(first) ? 'rtl' : 'ltr'
       g.fillText(row, PAD, y - (size * (ROW_LINE - 0.8)) / 2 - size * 0.02)
     }
     y += size * VERSE_GAP
   }
+  g.restore()
 }
 
 /** Знак Sonar высотой `MARK`, правым краем в `right`, верхом в `y`. */

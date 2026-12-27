@@ -116,7 +116,7 @@ describe('очередь анализа', () => {
   })
 
   it('warm принимает только совместимые версии без запуска анализа', async () => {
-    const { deps } = manual({ a: result('a'), old: result('old', 1), newer: result('newer', 3) })
+    const { deps } = manual({ a: result('a'), old: result('old', 1), newer: result('newer', ANALYSIS_VERSION + 1) })
     const q = new AnalyzeQueue(deps)
     await q.warm(['a', 'old', 'none', 'newer'])
     expect(q.peek('a')).toBeDefined()
@@ -157,8 +157,8 @@ describe('Смена версии и области анализа', () => {
     const retry = q.request('old')
     await tick()
     finish.get('old')!.ok()
-    expect((await retry)?.version).toBe(2)
-    expect(q.peek('old')?.version).toBe(2)
+    expect((await retry)?.version).toBe(ANALYSIS_VERSION)
+    expect(q.peek('old')?.version).toBe(ANALYSIS_VERSION)
   })
 
   it('после сброса повтор того же ref не присоединяется к старому расчёту', async () => {
@@ -179,7 +179,7 @@ describe('Смена версии и области анализа', () => {
     expect(deps.save).toHaveBeenCalledTimes(1)
   })
 
-  it('задержавшийся прогрев не затирает уже готовую вторую версию', async () => {
+  it('задержавшийся прогрев не затирает уже готовую новую версию', async () => {
     const { deps, finish } = manual()
     const q = new AnalyzeQueue(deps)
     let answer!: (value: Record<string, BlendAnalysis>) => void
@@ -191,7 +191,7 @@ describe('Смена версии и области анализа', () => {
     await job
     answer({same: result('same',1)})
     await pending
-    expect(q.peek('same')?.version).toBe(2)
+    expect(q.peek('same')?.version).toBe(ANALYSIS_VERSION)
   })
 })
 

@@ -16,7 +16,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,6 +34,7 @@ import com.folzy.sonar.features.social.Composer
 import com.folzy.sonar.features.social.LockNote
 import com.folzy.sonar.features.social.MessageBubble
 import com.folzy.sonar.features.social.SocialLogic
+import com.folzy.sonar.features.social.rememberMessageDraft
 import com.folzy.sonar.features.social.chatBottomInset
 import com.folzy.sonar.features.social.chatScope
 import com.folzy.sonar.playback.PlayerController
@@ -77,8 +77,8 @@ fun GroupChatScreen(
     val nameOf: (String) -> String = remember(authors) { { username -> groups.name(username) } }
     val lock = remember(state, chat) { groups.lock(chat) }
     val me = groups.me
-    var draft by rememberSaveable(chat) { mutableStateOf("") }
-    var attach by rememberSaveable(chat) { mutableStateOf(false) }
+    val generation by SonarApp.account.ownerGeneration.collectAsState()
+    val composer = rememberMessageDraft(SonarApp.account.user?.id, generation, "group:" + chat.raw)
 
     DisposableEffect(chat) {
         groups.setOpenChat(chat)
@@ -95,16 +95,18 @@ fun GroupChatScreen(
     }
 
     fun submit() {
-        val attachments = SocialLogic.attachments(attach, playback.current)
-        val text = SocialLogic.textToSend(draft, attachments) ?: return
+        val request = composer.begin() ?: return
+        val session = generation
         groups.clearError()
-        val kept = draft
-        draft = ""
-        attach = false
         chatScope.launch {
-            // не ушло (слишком часто, ссылка, мут) — вернуть набранное, если человек не начал новое
-            val sent = groups.send(chat, text, attachments)
-            if (!sent && draft.isEmpty()) draft = kept
+            var sent = false
+            try {
+                if (session == SonarApp.account.ownerGeneration.value) {
+                    sent = groups.send(chat, request.text, request.attachments, id = request.id)
+                }
+            } finally {
+                composer.finish(request, sent)
+            }
         }
     }
 
@@ -127,13 +129,14 @@ fun GroupChatScreen(
             !groups.hasChat(chat) -> LockNote(t("Этот чат сейчас недоступен."))
             lock != null -> LockNote(CommunityLogic.lockText(lock, Locale.forLanguageTag(I18n.lang.code)))
             else -> Composer(
-                draft = draft,
-                onDraft = { draft = it },
+                draft = composer.text,
+                sending = composer.sending,
+                onDraft = { composer.text = it },
                 onSend = ::submit,
                 error = error,
-                attachable = playback.current,
-                attached = attach,
-                onToggleAttach = { attach = !attach },
+                attachable = composer.track ?: playback.current,
+                attached = composer.track != null,
+                onToggleAttach = { composer.track = if (composer.track == null) playback.current else null },
             )
         }
     }

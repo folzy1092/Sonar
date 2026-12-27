@@ -1,6 +1,8 @@
 package com.folzy.sonar.core.sync
 
+import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.providers.Journal
+import com.folzy.sonar.core.remote.RemoteSyncError
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -31,6 +33,8 @@ data class SyncStatus(
     val lastError: String? = null,
     /** С кем был последний обмен (`SyncTransport.target`): `"server"` или `"lan:<id>"`; пока обменов не было — `null`. */
     val target: String? = null,
+    val libraryPending: Int = 0,
+    val playsPending: Int = 0,
 )
 
 class SyncService(
@@ -135,6 +139,39 @@ class SyncService(
         true
     }
 
+    fun refreshPending() {
+        val current = synchronized(lock) { engine } ?: return
+        val count = current.pendingCount
+        val plays = try {
+            current.pendingPlays
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            // Сбой чтения счётчика не меняет исход обмена.
+            log.warn("синк: история временно недоступна")
+            statusFlow.value.playsPending
+        }
+        ifCurrent(current) { statusFlow.update { it.copy(libraryPending = count, playsPending = plays) } }
+    }
+
+    suspend fun retry(group: SyncEngine.PendingGroup): Boolean {
+        val current = synchronized(lock) { engine } ?: return false
+        if (!exchange.tryLock()) return false
+        try {
+            val server = transport() ?: return false
+            // Смена адресата сбрасывает курсоры. Её выполняет только полный обмен.
+            if (statusFlow.value.target != server.target ||
+                (group == SyncEngine.PendingGroup.Plays && !server.sendsPlays)) {
+                server.close()
+                return false
+            }
+            return exchangeOnce(current, server, group)
+        } finally {
+            exchange.unlock()
+            if (again.getAndSet(false)) scheduleSoon()
+        }
+    }
+
     /**
      * Обмен сейчас (кнопка «Синхронизировать», «потянуть вниз» своего плейлиста). `false` — именно этот обмен не удался (не
      * прошлая ошибка); не с кем или уже идёт — `true`, показывать нечего. Просьба, пришедшая посреди идущего обмена (своя правка
@@ -147,6 +184,7 @@ class SyncService(
             val server = transport() ?: return true
             if (!exchange.tryLock()) {
                 again.set(true)
+                server.close()
                 return ok
             }
             try {
@@ -159,9 +197,14 @@ class SyncService(
         return ok
     }
 
-    private suspend fun exchangeOnce(current: SyncEngine, server: SyncTransport): Boolean {
+    private suspend fun exchangeOnce(current: SyncEngine, server: SyncTransport, only: SyncEngine.PendingGroup? = null): Boolean {
         try {
             if (!ifCurrent(current) { statusFlow.update { it.copy(syncing = true, target = server.target) } }) return true
+            if (only != null) {
+                current.retry(only, server)
+                ifCurrent(current) { statusFlow.update { it.copy(syncing = false) } }
+                return true
+            }
             current.use(server.target)
             val report = current.syncOnce(server)
             // вышли из аккаунта посреди обмена: «синхронизировано только что» показывать нельзя (статус уже сброшен)
@@ -181,6 +224,7 @@ class SyncService(
             return false
         } finally {
             server.close()
+            refreshPending()
         }
     }
 
@@ -220,12 +264,14 @@ class SyncService(
         } finally {
             exchange.unlock()
             server.close()
+            refreshPending()
         }
     }
 
     private fun failed(error: Exception) {
-        val text = error.message?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
-        log.warn("синк: обмен не прошёл: $text")
+        val text = (error as? RemoteSyncError)?.message?.let { t(it) }
+            ?: t("Не удалось синхронизировать. Попробуй ещё раз.")
+        log.warn("синк: обмен не прошёл: ${error.javaClass.simpleName}")
         statusFlow.update { it.copy(syncing = false, lastError = text) }
     }
 
@@ -288,9 +334,10 @@ class SyncService(
             val changed = try {
                 current.scan()
             } catch (error: Exception) {
-                log.warn("синк: сверка с журналом не прошла: ${error.message}")
+                log.warn("синк: сверка с журналом не прошла: ${error.javaClass.simpleName}")
                 0
             }
+            refreshPending()
             if (!onlyIfChanged || changed > 0) scheduleSoon()
         }
     }

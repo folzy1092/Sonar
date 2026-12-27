@@ -21,6 +21,7 @@ android {
 
     defaultConfig {
         applicationId = "com.folzy.sonar"
+        testInstrumentationRunner = "com.folzy.sonar.core.importer.ImportRecoveryCheck"
         minSdk = 26
         targetSdk = 37
         // Номер сборки задаёт CI (`SONAR_BUILD`): по нему сервер находит дату выпуска установленной сборки

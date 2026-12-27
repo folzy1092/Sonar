@@ -25,6 +25,19 @@ class PlayerTimelineGestureTest {
     }
 
     @Test
+    fun verticalDistanceChangesOnlyNewMovementAtAnyDensity() {
+        for (density in listOf(1f, 2f, 3f)) {
+            val drag = PlayerTimelineGesture(60_000, 120_000, 200f, 30f, 12f, 8f, 500L, density)
+            assertEquals(72_000L, drag.move(50f, 12f))
+            assertEquals(72_000L, drag.move(50f, 12f - 32 * density))
+            assertEquals(78_000L, drag.move(90f, 12f - 32 * density))
+            assertEquals(76_800L, drag.move(70f, 12f + 76 * density))
+            assertEquals(76_800L, drag.release(70f, 12f, 900))
+            assertNull(drag.release(70f, 12f, 950))
+        }
+    }
+
+    @Test
     fun previewUsesTotalTranslationEvenAfterClamping() {
         val drag = gesture(x = 100f)
         assertEquals(120_000L, drag.move(400f, 12f))

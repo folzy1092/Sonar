@@ -10,6 +10,7 @@
   import { tempo } from '../../src/player/tempo.svelte'
   import { blendAnalysis } from '../../src/player/blend/analyze.svelte'
   import { setBuilder } from '../../src/player/blend/set-builder.svelte'
+  import { account } from '../../src/lib/account.svelte'
   import { accountScopeChanged } from '../../src/lib/library-scope'
   const q = new URLSearchParams(location.search)
   const style = STYLES.find(s => s.id === q.get('theme')) ?? STYLES[0]
@@ -25,12 +26,14 @@
   settings.mirror('audio.blend_tempo', 8)
   settings.mirror('audio.blend_key', true)
   settings.mirror('audio.crossfade', 6)
+  account.checked = true
+  account.server = 'https://example.invalid'
   settings.verifiedProfileStamp = () => 'fixture'
   tempo.rate = Number(q.get('rate') || 1)
   tempo.keep = !q.has('once')
   const names = ['Медленный свет','Точка на карте','Долина','Северный берег','Шаг за шагом','Мост','Вечерний трамвай','Первая звезда']
   const tracks = Array.from({length:Number(q.get('n') || 48)}, (_,i) => ({
-    ref:'sc:'+(q.has('dupes') && [3,8].includes(i) ? 1 : i+1), item_id:'item-'+(i+1), title:names[i%names.length]+' · '+(i+1), artist:'Синтетика', artists:[],
+    ref:'sc:'+(q.has('adjacent') ? 1+Math.floor(i/2) : q.has('dupes') && [3,8].includes(i) ? 1 : i+1), item_id:'item-'+(i+1), title:names[i%names.length]+' · '+(i+1), artist:'Синтетика', artists:[],
     duration_ms:q.has('unknown') ? 0 : q.has('huge') ? 1270000 : 180000, available:true, album:null, cover_url:null, url:null, explicit:false,
   }))
   if (q.has('queue')) {

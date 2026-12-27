@@ -71,7 +71,16 @@ final class SettingsStore {
     ]
 
     private static let storageKey = "sonar.settings"
-    private var values: [String: SettingValue]
+    private var values: [String: SettingValue] {
+        didSet {
+            if values["privacy.room_visible"] != oldValue["privacy.room_visible"] ||
+                values["privacy.now_playing"] != oldValue["privacy.now_playing"] {
+                roomVisibilityRevision? &+= 1
+            }
+        }
+    }
+    /// При первом запуске действуют умолчания. Нечитаемые настройки не подтверждают видимость комнаты.
+    private(set) var roomVisibilityRevision: UInt64? = 0
     // Отмечаем и краткий уход с сервера A на B с последующим возвратом на A.
     @ObservationIgnored private(set) var serverRevision: UInt64 = 0
     private func serverSetting(_ key: String) -> Bool {
@@ -85,7 +94,9 @@ final class SettingsStore {
     @ObservationIgnored private let owner: @MainActor () -> String
     @ObservationIgnored private var cachedScope = ""
     @ObservationIgnored private var cachedOverrides: [String: SettingValue] = [:]
+    @ObservationIgnored private var portable = SettingsFileV3.Record()
     private var overlayRevision = 0
+    private var folderRevision = 0
 
     init(storage: UserDefaults = .standard, owner: @escaping @MainActor () -> String = { "guest" }) {
         self.owner = owner
@@ -95,6 +106,7 @@ final class SettingsStore {
             values = saved
         } else {
             values = [:]
+            if storage.object(forKey: Self.storageKey) != nil { roomVisibilityRevision = nil }
         }
         // При создании shared ещё может инициализироваться AccountStore.
         wavePickRevision.observe((["wave.mode"] + MixOptions.keys).map { key in
@@ -112,11 +124,45 @@ final class SettingsStore {
                 try? JSONDecoder().decode([String: SettingValue].self, from: $0)
             }?.filter { SettingsFileV2.valid($0.key, $0.value) } ?? [:]
             cachedOverrides = SettingsFileV2.normalizeSurfaceAliases(saved)
+            portable = storage.data(forKey: scope + ".portable").flatMap {
+                try? JSONDecoder().decode(SettingsFileV3.Record.self, from: $0)
+            } ?? .init()
         }
         return cachedOverrides
     }
 
-    var hasLocalProfile: Bool { !overrides.isEmpty }
+    var hasLocalProfile: Bool { !overrides.isEmpty || !portable.extras.retained.isEmpty }
+
+    var portableExtras: SettingsFileV3.Extras {
+        _ = overrides
+        return portable.extras
+    }
+
+    var canUndoPortable: Bool {
+        _ = overrides
+        return portable.undo != nil
+    }
+
+    private func savePortable(_ record: SettingsFileV3.Record) {
+        portable = record
+        let key = cachedScope + ".portable"
+        if record.undo == nil, record.extras == .init() { storage.removeObject(forKey: key) }
+        else if let data = try? JSONEncoder().encode(record) { storage.set(data, forKey: key) }
+        overlayRevision &+= 1
+    }
+
+    /// Явная правка после импорта имеет приоритет над отменой. Значения
+    /// из других аккаунтов не читаем даже при повторном открытии настроек.
+    func undoPortable() {
+        var next = overrides
+        guard let undo = portable.undo else { return }
+        for (key, value) in undo.applied where SettingsFileV3.applicableKeys.contains(key) && next[key] == value {
+            if let previous = undo.before[key], SettingsFileV2.valid(key, previous) { next[key] = previous }
+            else { next[key] = nil }
+        }
+        savePortable(.init(extras: undo.extras))
+        saveOverrides(next)
+    }
 
     private func saveOverrides(_ next: [String: SettingValue]) {
         guard let data = try? JSONEncoder().encode(next) else { return }
@@ -127,7 +173,8 @@ final class SettingsStore {
     }
 
     func clearProfile() {
-        guard hasLocalProfile else { return }
+        guard hasLocalProfile || canUndoPortable else { return }
+        savePortable(.init())
         saveOverrides([:])
         observeWaveSettings()
     }
@@ -136,11 +183,22 @@ final class SettingsStore {
         wavePickRevision.observe((["wave.mode"] + MixOptions.keys).map { string($0) }.joined(separator: ":"))
     }
 
+    // Синк видит только обычные имена двух ключей текущего владельца. Старый
+    // неподписанный снимок не переносим в первый вошедший аккаунт.
+    private static let releasePrefix = "local.releases.v2."
+    private static let releaseKeys: Set<String> = ["notify.releases_seen", "notify.releases_toasted"]
+    var releaseOwner: String { owner() }
+    private func localKey(_ key: String) -> String {
+        guard Self.releaseKeys.contains(key) else { return key }
+        let scope = owner()
+        return scope == "guest" ? key : Self.releasePrefix + scope + "." + key
+    }
+
     /// Явное эффективное значение: локальный профиль выше основного хранилища, без умолчаний.
     /// `storedValues` по-прежнему только основное хранилище для синхронизации.
     func explicitValue(_ key: String) -> SettingValue? {
         if SettingsFileV2.keys.contains(key), let local = overrides[key] { return local }
-        return values[key]
+        return values[localKey(key)]
     }
 
     func value(_ key: String) -> SettingValue? {
@@ -176,7 +234,7 @@ final class SettingsStore {
             }
         }
         if serverSetting(key), values[key] != value { serverRevision &+= 1 }
-        values[key] = value
+        values[localKey(key)] = value
         if key == "wave.mode" || MixOptions.keys.contains(key) { observeWaveSettings() }
         if let data = try? JSONEncoder().encode(values) {
             storage.set(data, forKey: Self.storageKey)
@@ -185,15 +243,28 @@ final class SettingsStore {
     }
 
     /// Импорт изменяет снимок целиком до уведомления синка. Несвязанные ключи не переписываем.
-    func apply(_ profile: SettingsProfile) {
+    @discardableResult
+    func apply(_ profile: SettingsProfile) -> Bool {
         if let local = profile.local {
-            saveOverrides(overrides.merging(local) { _, new in new })
+            let prior = overrides
+            if var extras = profile.portable {
+                var retained = portable.extras.retained
+                if SettingsFileV3.appearance.contains(where: { extras.retained[$0] != nil || extras.preferred.contains($0) }) {
+                    for key in SettingsFileV3.appearance { retained[key] = nil }
+                }
+                extras.retained = retained.merging(extras.retained) { _, new in new }
+                guard extras.retained.count + extras.preferred.count <= SettingsFileV3.countLimit else { return false }
+                let undo = SettingsFileV3.Undo(before: prior.filter { local[$0.key] != nil },
+                                                applied: local, extras: portable.extras)
+                savePortable(.init(extras: extras, undo: undo))
+            }
+            saveOverrides(prior.merging(local) { _, new in new })
             observeWaveSettings()
-            return
+            return true
         }
         if hasLocalProfile { saveOverrides(overrides.filter { profile.updates[$0.key] == nil }) }
         let changed = profile.updates.filter { value($0.key) != $0.value }
-        guard !changed.isEmpty else { return }
+        guard !changed.isEmpty else { return true }
         if changed.keys.contains(where: { serverSetting($0) }) { serverRevision &+= 1 }
         values.merge(changed) { _, next in next }
         observeWaveSettings()
@@ -201,12 +272,14 @@ final class SettingsStore {
             storage.set(data, forKey: Self.storageKey)
         }
         for key in changed.keys.sorted() { onChange?(key) }
+        return true
     }
 
     /// «Сбросить настройки»: все значения — к умолчаниям (ключи без умолчания — тоже стираются).
     func reset() {
         clearProfile()
         if values.keys.contains(where: { serverSetting($0) }) { serverRevision &+= 1 }
+        if roomVisibilityRevision == nil { roomVisibilityRevision = 0 }
         values = [:]
         observeWaveSettings()
         storage.removeObject(forKey: Self.storageKey)
@@ -222,17 +295,56 @@ final class SettingsStore {
     @ObservationIgnored var onChange: (@MainActor (String) -> Void)?
 
     /// Явно заданные значения, без умолчаний — то, что едет в синк.
-    var storedValues: [String: SettingValue] { values }
+    var storedValues: [String: SettingValue] {
+        var snapshot = values.filter { !$0.key.hasPrefix(Self.releasePrefix) }
+        for key in Self.releaseKeys { snapshot[key] = values[localKey(key)] }
+        return snapshot
+    }
 
     /// Убрать значение (пришло удаление) — снова действует умолчание.
     func remove(_ key: String) {
-        guard values[key] != nil else { return }
+        guard values[localKey(key)] != nil else { return }
         if serverSetting(key) { serverRevision &+= 1 }
-        values[key] = nil
+        values[localKey(key)] = nil
         if key == "wave.mode" || MixOptions.keys.contains(key) { observeWaveSettings() }
         if let data = try? JSONEncoder().encode(values) {
             storage.set(data, forKey: Self.storageKey)
         }
         onChange?(key)
+    }
+}
+
+extension SettingsStore {
+    // Вне общих настроек: сброс интерфейса и перенос аудиопрофиля не затрагивают организацию библиотеки.
+    var folderOwner: String { owner() }
+    private var folderStorageKey: String { "sonar.library.folders.v1." + folderOwner }
+
+    var folderRows: [String: String] {
+        _ = folderRevision
+        guard let data = storage.data(forKey: folderStorageKey),
+              let rows = try? JSONDecoder().decode([String: String].self, from: data) else { return [:] }
+        return rows.filter { LibraryFolders.Field($0.key)?.accepts($0.value) == true }
+    }
+
+    @discardableResult
+    private func storeFolders(_ rows: [String: String], changes: [String]) -> Bool {
+        guard let data = try? JSONEncoder().encode(rows) else { return false }
+        storage.set(data, forKey: folderStorageKey)
+        folderRevision &+= 1
+        for key in changes { onChange?(key) }
+        return true
+    }
+
+    func applyFolderEdit(_ edit: LibraryFolders.Edit, owner: String) -> Bool {
+        guard owner == folderOwner, let updated = LibraryFolders(folderRows).applying(edit) else { return false }
+        return storeFolders(updated, changes: edit.after.keys.map(\.key).sorted())
+    }
+
+    func applyFolderSync(_ key: String, value: String?, owner: String) -> Bool {
+        guard owner == folderOwner, let field = LibraryFolders.Field(key), field.accepts(value ?? "") else { return false }
+        var rows = folderRows
+        if rows[key] == value { return true }
+        rows[key] = value
+        return storeFolders(rows, changes: [key])
     }
 }

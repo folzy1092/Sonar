@@ -170,11 +170,12 @@ class ChromeStateTest {
     }
 
     @Test
-    fun visibleHeightMatchesIos() {
+    fun visibleHeightMatchesVisibleTabsAndMiniPlayer() {
         assertEquals(52f, ChromeLayout.visibleHeight(hasMini = false, collapsed = false))
         assertEquals(114f, ChromeLayout.visibleHeight(hasMini = true, collapsed = false))
         assertEquals(52f, ChromeLayout.visibleHeight(hasMini = true, collapsed = true))
-        assertEquals(56f, ChromeLayout.visibleHeight(hasMini = true, collapsed = false, nested = true))
+        assertEquals(114f, ChromeLayout.visibleHeight(hasMini = true, collapsed = false, nested = true))
+        assertEquals(114f, ChromeLayout.visibleHeight(hasMini = true, collapsed = true, nested = true))
         assertEquals(0f, ChromeLayout.visibleHeight(hasMini = false, collapsed = false, nested = true))
         assertEquals(114f, ChromeLayout.TOTAL_HEIGHT)
     }

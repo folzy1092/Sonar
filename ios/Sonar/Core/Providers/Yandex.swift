@@ -309,7 +309,8 @@ struct Yandex: Sendable {
             available: json["available"].bool ?? true,
             plays: nil,
             tags: album["genre"].string.flatMap { $0.isEmpty ? nil : $0.lowercased() },
-            loudness: json["r128"]["i"].number
+            loudness: json["r128"]["i"].number,
+            releaseYear: album["year"].int ?? album["releaseDate"].string.flatMap { Int($0.prefix(4)) }
         )
     }
 }

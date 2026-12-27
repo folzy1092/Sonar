@@ -52,10 +52,14 @@ struct PlaylistScreen: View {
     @State private var setSession: BlendSetStore.Session?
     /// «Найти дубли» — лист для своего плейлиста.
     @State private var showDupes = false
+    @State private var libraryBatch: LibraryBatchSheet.Request?
+    @State private var editions: SongEditionsSheet.Request?
+    @State private var comparison: PlaylistCompareSheet.Request?
     /// «Удалить скачанное» — подтверждение с числом треков и местом.
     @State private var confirmClearDownloads = false
     @State private var renaming = false
     @State private var nameDraft = ""
+    @State private var versions: PlaylistVersionsSheet.Request?
     @State private var confirmDelete = false
     private struct RecoAction: Equatable {
         let origin: String
@@ -72,10 +76,16 @@ struct PlaylistScreen: View {
     @State private var recoDelete: RecoDelete?
     /// «Скачать всё» больше 50 треков или 1 ГБ — сначала спросить (`docs/OFFLINE.md` §8.2).
     @State private var batch: DownloadPlan.Batch?
+    @State private var batchOwner: ListeningSession?
+    @State private var batchSource: SonarPlaylist?
     @State private var addAllToPlaylist = false
     @FocusState private var searchFocused: Bool
 
     // режим выбора
+    private enum EditFocus: Hashable { case row(Int), done }
+    @AccessibilityFocusState(for: .voiceOver) private var editFocus: EditFocus?
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @State private var pendingEditFocus: EditFocus?
     @State private var editing = false
     @State private var draft = PlaylistDraft()
     @State private var editOwner: ListeningSession?
@@ -121,6 +131,22 @@ struct PlaylistScreen: View {
         offline.isOn ? offline.filter.tracks(allTracks) : allTracks
     }
 
+    private func setSource(_ tracks: [Track]) -> SetVersion.Source {
+        let key: String
+        var ids: [String]?
+        switch source {
+        case .liked: key = "liked"
+        case .downloaded: key = "downloaded"
+        case .recent: key = "recent"
+        case .mix(let mix): key = "mix:" + mix.rawValue
+        case .service(let list): key = "service:" + list.ref
+        case .sonar(let id):
+            key = "sonar:\(id):\(own?.createdAt ?? 0)"
+            ids = own.map(PlaylistVersion.keys)
+        }
+        return .init(key: key, tracks: tracks, itemIds: ids)
+    }
+
     private var allTracks: [Track] {
         switch source {
         case .liked: library.liked
@@ -134,10 +160,39 @@ struct PlaylistScreen: View {
         }
     }
 
+    // Индекс видимой строки меняется при поиске. Ранг вхождения берём до него.
+    private var allowedIndices: Set<Int>? {
+        own?.allowedIndices(limit: SonarDeep.myPlaylistLimit)
+    }
+
+    private var limitHint: String? {
+        guard allowedIndices != nil else { return nil }
+        return t("В этом плейлисте можно слушать первые {n} треков", ["n": String(PlaylistCompare.freeRows)])
+    }
+
+    private func excluded(_ count: Int) -> String {
+        t("В очередь не попадут {n}", ["n": tracksCount(count)])
+    }
+
+    private func enqueueList(next: Bool) {
+        let available = offline.filter
+        let rows = PlaylistRows(allTracks, allowed: allowedIndices, playlist: own) { available.isAvailable($0.ref) }
+        let selected = rows.visible.filter { rows.position(of: $0) != nil }
+        guard !selected.isEmpty else { router.say(excluded(rows.visible.count)); return }
+        engine.enqueue(next ? Array(selected.reversed()) : selected, from: own, next: next)
+        router.say(next ? t("Треки будут играть следующими") : t("Треки добавлены в очередь"))
+    }
+
+    private var availableQueue: [Track] {
+        guard let allowed = allowedIndices else { return tracks }
+        let available = offline.filter
+        return PlaylistRows(allTracks, allowed: allowed) { available.isAvailable($0.ref) }.playable
+    }
+
     private var shown: PlaylistRows {
         let q = query.trimmingCharacters(in: .whitespaces)
         let available = offline.filter
-        return PlaylistRows(allTracks) { track in
+        return PlaylistRows(allTracks, allowed: allowedIndices, playlist: own) { track in
             filter.keeps(track.ref) && available.isAvailable(track.ref)
                 && (q.isEmpty || track.title.localizedCaseInsensitiveContains(q) || track.artist.localizedCaseInsensitiveContains(q))
         }
@@ -172,7 +227,9 @@ struct PlaylistScreen: View {
 
     /// «Слушать» ⇄ «Пауза»: играет эта подборка — пауза, на паузе — продолжить с места.
     private var listen: ListenAction {
-        .resolve(page: title, context: engine.contextTitle, isWave: engine.isWave, hasCurrent: engine.current != nil, isPlaying: engine.isPlaying, ended: engine.queueEnded)
+        if let bound = engine.playlistContextID, bound != own?.id { return .start }
+        if let own, own.owner == nil, !own.isCollab, engine.playlistContextID != own.id, SonarDeep.myQuotasOn { return .start }
+        return .resolve(page: title, context: engine.contextTitle, isWave: engine.isWave, hasCurrent: engine.current != nil, isPlaying: engine.isPlaying, ended: engine.queueEnded)
     }
 
     // MARK: - Вид
@@ -214,7 +271,14 @@ struct PlaylistScreen: View {
                     .foregroundStyle(Theme.textSecondary)
                     .contentTransition(.numericText())
                     .padding(.top, hasBigTitle ? 2 : 20)
+                if let hint = limitHint {
+                    Text(hint)
+                        .sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, Sp.s1)
+                }
                 if !editing {
+                    brokenLinks
                     actions
                         .padding(.top, 20)
                         .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
@@ -225,6 +289,7 @@ struct PlaylistScreen: View {
             .padding(.horizontal, Theme.gutter)
             .padding(.bottom, BottomChrome.nestedListInset)
         }
+        .modifier(LibraryList<PlaylistSpot.Anchor>())
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.immediately)
         .scrollDisabled(dragIndex != nil)
@@ -245,7 +310,17 @@ struct PlaylistScreen: View {
         .pageBackground()
         .overlay(alignment: .bottom) {
             if editing {
-                selectionPanel
+                VStack(spacing: Sp.s1) {
+                    let skipped = draft.selected.count - liveSelection.queue.count
+                    if skipped > 0 {
+                        Text(excluded(skipped))
+                            .sonarFont(.small).foregroundStyle(Theme.text)
+                            .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, Sp.s3).padding(.vertical, Sp.s1)
+                            .background(Theme.raised, in: RoundedRectangle(cornerRadius: 12))
+                    }
+                    selectionPanel
+                }
                     .padding(.horizontal, Theme.gutter)
                     .padding(.bottom, 6)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -254,7 +329,17 @@ struct PlaylistScreen: View {
     }
 
     private var observedPlaylist: some View {
-        playlistContent
+        ScrollViewReader { proxy in
+            playlistContent
+                .task(id: pendingEditFocus) {
+                    guard let target = pendingEditFocus, editing, voiceOver else { return }
+                    if case .row = target { proxy.scrollTo(target, anchor: .center) }
+                    await Task.yield()
+                    guard !Task.isCancelled, editing, pendingEditFocus == target else { return }
+                    editFocus = target
+                    pendingEditFocus = nil
+                }
+        }
         .animation(reduceMotion ? nil : Motion.spring, value: editing)
         .animation(reduceMotion ? nil : Motion.spring, value: searching)
         .animation(Motion.spring, value: tracks.count)
@@ -296,7 +381,15 @@ struct PlaylistScreen: View {
         }
         .alert(t("Скачать всё?"), isPresented: Binding(get: { batch != nil }, set: { if !$0 { batch = nil } }), presenting: batch) { batch in
             Button(t("Отмена"), role: .cancel) {}
-            Button(t("Скачать")) { startDownloads(batch.tracks) }
+            Button(t("Скачать")) {
+                guard batchOwner == .current, !offline.isOn, batchSource == own else { return }
+                let available = availableQueue.filter { !downloads.isDownloaded($0.ref) && !downloads.isQueued($0.ref) }
+                guard available == batch.tracks else {
+                    router.say(t("Состав изменился. Сравни версии ещё раз."))
+                    return
+                }
+                startDownloads(available)
+            }
         } message: { batch in
             Text(batch.summary + "\n" + t("Не закрывай Sonar, пока качается"))
         }
@@ -357,6 +450,13 @@ struct PlaylistScreen: View {
             .presentationCornerRadius(30)
             .presentationBackground(Theme.background)
         }
+        .sheet(item: $versions) { request in
+            PlaylistVersionsSheet(request: request)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(30)
+                .presentationBackground(Theme.background)
+        }
         .sheet(isPresented: $addAllToPlaylist) {
             let scope = loadedRemoteScope
             AddToPlaylistSheet(tracks: tracks, stillCurrent: {
@@ -377,6 +477,27 @@ struct PlaylistScreen: View {
                 .presentationCornerRadius(30)
                 .presentationBackground(Theme.background)
         }
+        .sheet(item: $libraryBatch) { request in
+            LibraryBatchSheet(request: request)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(30)
+                .presentationBackground(Theme.background)
+        }
+        .sheet(item: $editions) { request in
+            SongEditionsSheet(request: request)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(30)
+                .presentationBackground(Theme.background)
+        }
+        .sheet(item: $comparison) { request in
+            PlaylistCompareSheet(request: request)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(30)
+                .presentationBackground(Theme.background)
+        }
         .sheet(isPresented: $showDupes) {
             if let dupes = dupesSource {
                 DupesSheet(source: dupes, title: title)
@@ -387,7 +508,11 @@ struct PlaylistScreen: View {
             }
         }
         .sheet(item: $setSession) { session in
-            SetBuilderSheet(session: session) { Array(allTracks.prefix(SetBuilder.maxTracks)) }
+            SetBuilderSheet(session: session, currentSource: { setSource(allTracks) }) {
+                let list = allTracks
+                guard setSource(list) == session.source else { return [] }
+                return Array(list.prefix(SetBuilder.maxTracks))
+            }
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(30)
@@ -409,6 +534,7 @@ struct PlaylistScreen: View {
                     .transition(.scale.combined(with: .opacity))
                 Spacer()
                 CircleButton(icon: .check, label: "Готово") { finishEditing(apply: true) }
+                    .accessibilityFocused($editFocus, equals: .done)
                     .transition(.scale.combined(with: .opacity))
             } else {
                 CircleButton(icon: .back, label: "Назад") { dismiss() }
@@ -427,13 +553,17 @@ struct PlaylistScreen: View {
     private func openMenu() {
         let id = UUID()
         menuID = id
+        let owner = ListeningSession.current
         playlistMenu.present(id: id) {
             PlaylistSheet(
                 title: title, count: tracks.count, canEdit: editable,
                 canDownload: source != .downloaded && !offline.isOn,
-                play: { play(shuffle: false) }, shuffle: { play(shuffle: true) },
-                download: downloadAll, edit: startEditing, convert: { showConvert = true },
-                rows: menuRows, menuID: id
+                play: { if owner == .current { play(shuffle: false) } },
+                shuffle: { if owner == .current { play(shuffle: true) } },
+                download: { if owner == .current { downloadAll() } },
+                edit: { if owner == .current { startEditing() } },
+                convert: { if owner == .current { showConvert = true } },
+                rows: menuRows, hint: limitHint, menuID: id
             )
         }
     }
@@ -493,6 +623,7 @@ struct PlaylistScreen: View {
             Picker("Сервис", selection: $filter) {
                 ForEach(LibraryView.SourceFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
+            LibraryDensityPicker()
         } label: {
             SonarIcon(.filter, filled: filter != .all, size: 22)
                 .foregroundStyle(filter == .all ? Theme.text : Theme.accent)
@@ -566,9 +697,14 @@ struct PlaylistScreen: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { actionsWidth = $0 }
     }
 
+    // Удаление последней песни не должно заодно спрятать отзыв действующей ссылки.
+    private var canShareList: Bool {
+        !tracks.isEmpty || (ListShare.liveSource(ownPlaylistID) != nil && !offline.isOn && AccountStore.shared.signedIn)
+    }
+
     /// Сколько круглых кнопок в `secondaryActions` (условия — те же, что там).
     private var circleCount: Int {
-        1 + (editable ? 1 : 0) + (canSaveMine ? 1 : 0) + (tracks.isEmpty ? 0 : 1)
+        1 + (editable ? 1 : 0) + (canSaveMine ? 1 : 0) + (canShareList ? 1 : 0)
     }
 
     private var listenButton: some View {
@@ -579,13 +715,13 @@ struct PlaylistScreen: View {
             case .start: play(shuffle: false)
             }
         }
-        .disabled(tracks.isEmpty)
+        .disabled(tracks.isEmpty || (allowedIndices != nil && shown.playable.isEmpty))
     }
 
     @ViewBuilder
     private var secondaryActions: some View {
         CircleButton(icon: .shuffle, label: t("Перемешать")) { play(shuffle: true) }
-            .disabled(tracks.isEmpty)
+            .disabled(tracks.isEmpty || (allowedIndices != nil && shown.playable.isEmpty))
         if editable {
             CircleButton(icon: .edit, label: "Редактировать", action: startEditing)
                 .disabled(tracks.isEmpty)
@@ -601,7 +737,7 @@ struct PlaylistScreen: View {
             .disabled(tracks.isEmpty || (isRecommendation && recoSource == nil))
             .transition(.scale.combined(with: .opacity))
         }
-        if !tracks.isEmpty {
+        if canShareList {
             ListShareButton(kind: "playlist", name: exportName, tracks: tracks, fallback: shareText,
                             playlistID: ownPlaylistID)
         }
@@ -728,16 +864,28 @@ struct PlaylistScreen: View {
             let rows = shown
             let list = rows.visible.map(\.track)
             let owner = ListeningSession.current
+            let playlist = own
             LazyVStack(spacing: 4) {
-                ForEach(Array(rows.visible.enumerated()), id: \.element) { index, spot in
+                ForEach(Array(rows.visible.enumerated()), id: \.element.anchor) { index, spot in
                     let track = spot.track
-                    TrackRow(track: track, playing: engine.current?.ref == track.ref, remove: removal(for: spot, in: rows, owner: owner),
-                             note: note(for: track)) {
-                        engine.play(list, at: index, context: title, tapped: true, mix: isMixSource)
+                    let locked = rows.position(of: spot) == nil
+                    TrackRow(track: track, playing: !locked && engine.current?.ref == track.ref,
+                             remove: removal(for: spot, in: rows, owner: owner), swipes: !locked,
+                             note: note(for: track), locked: locked,
+                             occurrence: PlaylistOccurrence(playlist, spot, session: owner)) {
+                        guard owner == .current else { return }
+                        let current = shown
+                        guard let position = current.position(of: spot) else {
+                            router.say(t("За лимитом этого плейлиста"))
+                            return
+                        }
+                        engine.play(current.playable, at: position, context: title, tapped: true, mix: isMixSource,
+                                    playlist: current.provenance(limited: SonarDeep.myQuotasOn))
                     }
                     .coverPrefetch(list, from: index)
                 }
             }
+            .scrollTargetLayout()
             if list.isEmpty {
                 Text("Ничего не нашлось")
                     .font(.system(size: 15))
@@ -785,31 +933,53 @@ struct PlaylistScreen: View {
                     router.say(t("Нечего убирать — список уже поменялся"))
                     return
                 }
-                router.say(t("Убрано {tracks}", ["tracks": tracksCount(1)]), seconds: 8, actions: [
-                    Router.ToastAction(label: t("Отменить")) { [router] in
-                        guard owner == .current else { return }
-                        let back = withAnimation(Motion.spring) { undo() }
-                        router.say(back > 0 ? t("Вернул {tracks}", ["tracks": tracksCount(back)]) : t("Нечего возвращать"))
-                    },
-                ])
+                showUndo(1, owner: owner, undo: undo)
             }
         default:
             return nil
         }
     }
 
+    private func showUndo(_ count: Int, owner: ListeningSession, undo: @escaping @MainActor () -> Int) {
+        router.say(t("Убрано {tracks}", ["tracks": tracksCount(count)]), seconds: 8, actions: [
+            Router.ToastAction(label: t("Отменить")) { [router] in
+                guard owner == .current else { return }
+                let back = withAnimation(Motion.spring) { undo() }
+                router.say(back > 0 ? t("Вернул {tracks}", ["tracks": tracksCount(back)]) : t("Нечего возвращать"))
+            },
+        ])
+    }
+
     // MARK: - Режим выбора
 
+    private var liveSelection: (queue: [PlaylistSpot], locked: Set<Int>) {
+        let filter = offline.filter
+        return draft.selection(in: own, limit: SonarDeep.myPlaylistLimit) { filter.isAvailable($0) }
+    }
+
     private var editList: some View {
-        VStack(spacing: 0) {
-            ForEach(draft.rows, id: \.index) { spot in
+        let locks = liveSelection.locked
+        return VStack(spacing: 0) {
+            ForEach(Array(draft.rows.enumerated()), id: \.element.index) { position, spot in
                 let track = spot.track
+                let locked = locks.contains(spot.index)
                 let isSelected = draft.selected.contains(spot.index)
                 let isDragged = dragIndex == spot.index
                 HStack(spacing: 14) {
                     CoverImage(url: track.coverURL, cornerRadius: 10)
                         .frame(width: 50, height: 50)
-                    TrackTitle(track: track, playing: engine.current?.ref == track.ref)
+                        .opacity(locked ? 0.3 : 1)
+                    VStack(alignment: .leading, spacing: Sp.s1) {
+                        TrackTitle(track: track, playing: !locked && engine.current?.ref == track.ref)
+                            .opacity(locked ? 0.7 : 1)
+                        if locked {
+                            HStack(spacing: Sp.s1) {
+                                SonarIcon(.lock, size: TrackLine.statusIcon)
+                                Text(t("За лимитом этого плейлиста")).sonarFont(.meta)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }.foregroundStyle(Theme.textSecondary)
+                        }
+                    }
                     Spacer(minLength: 8)
                     ZStack {
                         if isSelected {
@@ -827,13 +997,33 @@ struct PlaylistScreen: View {
                     }
                     .frame(width: 52, height: Self.editRowHeight)
                 }
-                .frame(height: Self.editRowHeight)
+                .frame(minHeight: Self.editRowHeight)
                 .contentShape(Rectangle())
                 .onTapGesture {
                     draft.toggle(spot.index)
                     Haptics.select()
                 }
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .id(EditFocus.row(spot.index))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel([track.title, track.artist, locked ? t("За лимитом этого плейлиста") : ""]
+                    .filter { !$0.isEmpty }.joined(separator: ", "))
+                .accessibilityValue(t("{n} из {total}", ["n": String(position + 1), "total": String(draft.rows.count)]))
+                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+                .accessibilityAction {
+                    guard editing, editOwner == ListeningSession.current else { return }
+                    draft.toggle(spot.index)
+                    Haptics.select()
+                }
+                .accessibilityFocused($editFocus, equals: .row(spot.index))
+                .accessibilityActions {
+                    if reorderable, position > 0 {
+                        Button(t("Выше")) { moveInEditor(spot.index, by: -1) }
+                    }
+                    if reorderable, position + 1 < draft.rows.count {
+                        Button(t("Ниже")) { moveInEditor(spot.index, by: 1) }
+                    }
+                    Button(t("Удалить"), role: .destructive) { removeInEditor([spot.index]) }
+                }
                 .background(
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .fill(Theme.raised)
@@ -850,6 +1040,23 @@ struct PlaylistScreen: View {
         }
         .animation(Motion.spring, value: draft.rows.map(\.index))
         .animation(Motion.quick, value: draft.selected)
+    }
+
+    private func moveInEditor(_ index: Int, by step: Int) {
+        guard editing, editOwner == ListeningSession.current, editable, reorderable, dragIndex == nil,
+              draft.move(index, by: step) != 0 else { return }
+        Haptics.select()
+        if voiceOver { pendingEditFocus = .row(index) }
+    }
+
+    private func removeInEditor(_ indices: Set<Int>) {
+        guard editing, editOwner == ListeningSession.current, editable, dragIndex == nil, !indices.isEmpty else { return }
+        if voiceOver {
+            let focused: Int? = if case let .row(index) = editFocus { index } else { nil }
+            let next = VoiceOverEditing.afterRemoval(draft.rows.map(\.index), removing: indices, focused: focused)
+            pendingEditFocus = next.map(EditFocus.row) ?? .done
+        }
+        draft.remove(indices)
     }
 
     /// Тянем за ≡: строка едет за пальцем, соседи расступаются, когда она проходит половину строки.
@@ -884,9 +1091,24 @@ struct PlaylistScreen: View {
         let selected = draft.selected
         let none = selected.isEmpty
         let chosen = draft.chosen
+        let canEnqueue = !liveSelection.queue.isEmpty
         let allLiked = !chosen.isEmpty && (source == .liked || chosen.allSatisfy { library.isLiked($0) })
         return HStack(spacing: 4) {
-            Text(none ? "Нажмите на треки, чтобы выбрать" : "Выбрано " + tracksCount(selected.count))
+            Button {
+                openBatch()
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    if !none, dupesSource != nil {
+                        Text(t("Изменить")).font(.subheadline).foregroundStyle(Theme.accent)
+                    }
+                    Text(none ? "Нажмите на треки, чтобы выбрать" : "Выбрано " + tracksCount(selected.count))
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+                .buttonStyle(.plain)
+                .disabled(none || dupesSource == nil)
+                .accessibilityHint(t("Изменить выбранные треки"))
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
@@ -897,21 +1119,23 @@ struct PlaylistScreen: View {
             panelButton(.listCheck, label: selected.count == draft.rows.count ? "Снять выбор" : "Выбрать все", enabled: !draft.rows.isEmpty) {
                 draft.toggleAll()
             }
-            panelButton(.queue, label: "В очередь", enabled: !none) {
-                for track in chosen { engine.enqueue(track, next: false) }
-                router.say("В очереди: " + tracksCount(chosen.count))
+            panelButton(.queue, label: "В очередь", enabled: canEnqueue) {
+                let queued = liveSelection.queue
+                guard !queued.isEmpty else { router.say(excluded(draft.selected.count)); return }
+                engine.enqueue(queued, from: own, next: false)
+                router.say("В очереди: " + tracksCount(queued.count))
             }
             panelButton(.heart, filled: allLiked, label: allLiked ? "Убрать из Любимых" : "В Любимые", enabled: !none) {
                 if source == .liked {
                     // Like the trash button, defer removal from this list until Done; × cancels it.
-                    draft.removeSelection()
+                    removeInEditor(draft.selected)
                 } else {
                     if allLiked { SyncService.shared.allowMassDelete(removing: chosen.count) }
                     for track in chosen where library.isLiked(track) == allLiked { library.toggleLike(track) }
                 }
             }
             panelButton(.trash, label: "Удалить", tint: Theme.danger, enabled: !none) {
-                draft.removeSelection()
+                removeInEditor(draft.selected)
             }
             .padding(.trailing, 8)
         }
@@ -939,12 +1163,54 @@ struct PlaylistScreen: View {
         .accessibilityLabel(label)
     }
 
+    @ViewBuilder private var brokenLinks: some View {
+        if let source = dupesSource, !RemovedTracks.shared.refs.isEmpty {
+            let marks = RemovedTracks.shared.refs
+            let tracks = allTracks
+            let limit = SonarDeep.myPlaylistLimit
+            let result = RemovedTracks.Broken(tracks: tracks, removed: marks, indices: allowedIndices)
+            if result.count > 0 {
+                let key = source.scanKey
+                Button(t("Недоступные ссылки: {n}", ["n": String(result.count)])) {
+                    guard key == source.scanKey, !offline.isOn else { return }
+                    libraryBatch = .init(owner: key.session, tracks: result.allowed, excluded: result.excluded, repair: true) {
+                        source.scanKey == key && SonarDeep.myPlaylistLimit == limit &&
+                            result.allowed.allSatisfy { RemovedTracks.shared.refs.contains($0.ref) }
+                    }
+                }
+                .foregroundStyle(Theme.accent).frame(minHeight: 44)
+                .disabled(offline.isOn || result.allowed.isEmpty)
+                if result.allowed.isEmpty || offline.isOn {
+                    Text(result.allowed.isEmpty ? t("За лимитом этого плейлиста") : t("Недоступно в офлайне"))
+                        .sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                }
+            }
+        }
+    }
+
+    private func openBatch() {
+        guard editOwner == ListeningSession.current, let source = dupesSource else { return }
+        let key = source.scanKey
+        let limit = SonarDeep.myPlaylistLimit
+        let selection = draft.selection(in: own, limit: limit) { _ in true }
+        let locked = selection.locked.intersection(draft.selected).count
+        guard selection.queue.count + locked == draft.selected.count,
+              own != nil || Set(draft.chosen).isSubset(of: Set(key.tracks ?? [])) else {
+            router.say(t("Данные изменились. Проверь список ещё раз."))
+            return
+        }
+        guard !selection.queue.isEmpty else { router.say(t("За лимитом этого плейлиста")); return }
+        libraryBatch = .init(owner: key.session, tracks: selection.queue.map(\.track), excluded: locked) {
+            source.scanKey == key && SonarDeep.myPlaylistLimit == limit
+        }
+    }
+
     private func startEditing() {
         guard editable else { return }
         searching = false
         query = ""
         editOwner = .current
-        draft = PlaylistDraft(tracks)
+        draft = own.map { PlaylistDraft($0) } ?? PlaylistDraft(tracks)
         editing = true
         chrome.barHidden = true
     }
@@ -952,7 +1218,10 @@ struct PlaylistScreen: View {
     /// ✓ — удалить убранные и сохранить порядок; ✕ — всё как было.
     private func finishEditing(apply: Bool) {
         let live = tracks
-        if apply, editable, editOwner == ListeningSession.current, let plan = draft.merge(current: live) {
+        let plan: PlaylistEditPlan?
+        if case .sonar = source { plan = own.flatMap { draft.merge(current: $0) } }
+        else { plan = draft.merge(current: live) }
+        if apply, editable, editOwner == ListeningSession.current, let plan {
             switch source {
             case .liked:
                 if !plan.removedRefs.isEmpty { SyncService.shared.allowMassDelete(removing: plan.removedRefs.count) }
@@ -960,14 +1229,17 @@ struct PlaylistScreen: View {
             case .downloaded:
                 for ref in plan.removedRefs { downloads.remove(ref) }
             case let .sonar(id):
-                store.applyEditedTracks(plan, in: id)
+                if let undo = store.applyEditedTracks(plan, in: id) {
+                    showUndo(plan.removedCount, owner: .current, undo: undo)
+                }
             default:
                 break
             }
-            if plan.removedCount > 0 { router.say("Удалено: " + tracksCount(plan.removedCount)) }
+            if own == nil, plan.removedCount > 0 { router.say("Удалено: " + tracksCount(plan.removedCount)) }
         }
         editOwner = nil
         editing = false
+        pendingEditFocus = nil
         draft = PlaylistDraft()
         dragIndex = nil
         dragOffset = 0
@@ -978,10 +1250,15 @@ struct PlaylistScreen: View {
     // MARK: - Действия
 
     private func play(shuffle: Bool) {
-        let list = shown.visible.map(\.track)
-        guard !list.isEmpty else { return }
+        let rows = shown
+        let list = rows.playable
+        guard !list.isEmpty else {
+            if let hint = limitHint { router.say(hint) }
+            return
+        }
         if shuffle != engine.shuffle { engine.toggleShuffle() }
-        engine.play(list, at: shuffle ? Int.random(in: 0 ..< list.count) : 0, context: title, mix: isMixSource)
+        engine.play(list, at: shuffle ? Int.random(in: 0 ..< list.count) : 0, context: title, mix: isMixSource,
+                    playlist: rows.provenance(limited: SonarDeep.myQuotasOn))
     }
 
     private var isMixSource: Bool {
@@ -999,7 +1276,7 @@ struct PlaylistScreen: View {
     }
 
     private func downloadAll() {
-        let missing = tracks.filter { !downloads.isDownloaded($0.ref) && !downloads.isQueued($0.ref) }
+        let missing = availableQueue.filter { !downloads.isDownloaded($0.ref) && !downloads.isQueued($0.ref) }
         guard !missing.isEmpty else {
             router.say(t("Уже скачано"))
             return
@@ -1011,6 +1288,8 @@ struct PlaylistScreen: View {
             return
         }
         if plan.needsConfirm {
+            batchOwner = .current
+            batchSource = own
             batch = plan
         } else {
             startDownloads(missing)
@@ -1035,18 +1314,21 @@ struct PlaylistScreen: View {
         let list = tracks
         let remoteScope = loadedRemoteScope
         if !list.isEmpty {
-            rows.append(.init(icon: .next, title: t("Следующими"), subtitle: t("Сыграют после текущего")) {
-                // каждый встаёт сразу за текущим — идём с конца, чтобы порядок сохранился
-                for track in list.reversed() { engine.enqueue(track, next: true) }
-                router.say(t("Треки будут играть следующими"))
+            let owner = ListeningSession.current
+            let skipped = list.count - availableQueue.count
+            let note = skipped > 0 ? excluded(skipped) : nil
+            rows.append(.init(icon: .next, title: t("Следующими"), subtitle: note ?? t("Сыграют после текущего")) {
+                guard owner == .current else { return }
+                enqueueList(next: true)
             })
-            rows.append(.init(icon: .queue, title: t("В очередь"), subtitle: t("В конец очереди")) {
-                for track in list { engine.enqueue(track, next: false) }
-                router.say(t("Треки добавлены в очередь"))
+            rows.append(.init(icon: .queue, title: t("В очередь"), subtitle: note ?? t("В конец очереди")) {
+                guard owner == .current else { return }
+                enqueueList(next: false)
             })
             if source != .liked {
                 rows.append(.init(icon: .heart, title: t("Лайкнуть все треки"), subtitle: t("Все — в Любимые")) {
                     if case .service = source, remoteScope?.isCurrent() != true { return }
+                    guard owner == .current else { return }
                     let missing = list.filter { !library.isLiked($0) }
                     guard !missing.isEmpty else {
                         router.say(t("Все треки уже в Любимых"))
@@ -1059,7 +1341,15 @@ struct PlaylistScreen: View {
             }
             rows.append(.init(icon: .listCheck, title: t("Добавить в плейлист"), subtitle: t("Все треки списка")) {
                 if case .service = source, remoteScope?.isCurrent() != true { return }
+                guard owner == .current else { return }
                 addAllToPlaylist = true
+            })
+        }
+        if case let .sonar(id) = source, let own, own.owner == nil, !own.isCollab {
+            let session = ListeningSession.current
+            rows.append(.init(icon: .history, title: t("Версии плейлиста"), subtitle: t("Сохранить версию")) {
+                guard session == .current else { return }
+                versions = .init(id: id, session: session)
             })
         }
         // У проверки сета должны остаться исходные места даже без сети.
@@ -1068,7 +1358,22 @@ struct PlaylistScreen: View {
             let owner = ListeningSession.current
             rows.append(.init(icon: .crossfade, title: t("Собрать сет"), subtitle: t("Кривая энергии")) {
                 if case .service = source, remoteScope?.isCurrent() != true { return }
-                setSession = BlendSetStore.shared.start(sourceTracks, name: title, owner: owner, service: remoteScope)
+                let tracks = allTracks
+                setSession = BlendSetStore.shared.start(tracks, name: title, owner: owner, service: remoteScope,
+                                                       source: setSource(tracks))
+            })
+        }
+        if let first = dupesSource {
+            let owner = ListeningSession.current
+            if allTracks.count > 1 {
+                rows.append(.init(icon: .copy, title: t("Версии песен"), subtitle: tracksCount(allTracks.count)) {
+                    guard owner == .current else { return }
+                    editions = SongEditionsSheet.Request(source: first, owner: owner)
+                })
+            }
+            rows.append(.init(icon: .copy, title: t("Сравнить плейлисты"), subtitle: t("Общие треки")) {
+                guard owner == .current else { return }
+                comparison = PlaylistCompareSheet.Request(first: first, owner: owner)
             })
         }
         // «Найти дубли» (как ПК `PlaylistMenu.svelte`): свои плейлисты и Любимые, не в офлайне (`editable`)
@@ -1238,6 +1543,7 @@ struct PlaylistSheet: View {
     let edit: @MainActor () -> Void
     let convert: @MainActor () -> Void
     var rows: [Row] = []
+    var hint: String?
     let menuID: UUID
     @Environment(PlaylistMenuPresenter.self) private var presenter
 
@@ -1267,6 +1573,10 @@ struct PlaylistSheet: View {
                 .font(.system(size: 17))
                 .foregroundStyle(Theme.textSecondary)
                 .padding(.top, 4)
+            if let hint {
+                Text(hint).sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             IconCapsuleRow(items: [
                 .init(icon: .play, label: "Слушать") { close(play) },
                 .init(icon: .shuffle, label: "Перемешать") { close(shuffle) },

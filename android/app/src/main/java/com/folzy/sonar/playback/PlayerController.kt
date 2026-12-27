@@ -7,7 +7,11 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
 import android.widget.Toast
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -37,10 +41,8 @@ import com.folzy.sonar.playback.wave.WaveState
 import com.folzy.sonar.playback.wave.WaveStore
 import com.google.common.util.concurrent.ListenableFuture
 import java.util.concurrent.atomic.AtomicBoolean
-import com.folzy.sonar.core.blend.BlendFixedTempoTarget
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.net.OfflineFlag
-import com.folzy.sonar.core.providers.playable
 import com.folzy.sonar.core.rooms.RoomContext
 import com.folzy.sonar.core.rooms.RoomControl
 import com.folzy.sonar.features.player.roomControls
@@ -50,8 +52,6 @@ import com.folzy.sonar.playback.wave.SonarWaveSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -73,9 +73,43 @@ private const val KEY_ASKED_NOTIFICATIONS = "asked_notifications"
 internal fun shouldRequestNotifications(sdkInt: Int, granted: Boolean, alreadyAsked: Boolean): Boolean =
     sdkInt >= Build.VERSION_CODES.TIRAMISU && !granted && !alreadyAsked
 
+/**
+ * Восстановленная пауза держится только на привязке к сервису. Разрыв при повороте
+ * сбрасывал очередь на мгновение и закрывал плеер. Храним лишь связь, без Activity и её launcher.
+ */
+internal class PlayerBinding : ViewModel() {
+    private var connection: ListenableFuture<MediaController>? = null
+
+    fun connect(context: Context) {
+        if (connection != null) return
+        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+        val future = MediaController.Builder(context, token).buildAsync()
+        connection = future
+        future.addListener(
+            {
+                // плеер управляется нашими командами, контроллер нужен, чтобы сервис поднялся и жил; не подключился —
+                // в лог и забыть подключение: следующий `play` переподключится
+                runCatching { future.get() }.onFailure {
+                    Log.w("SonarPlayer", "MediaController не подключился", it)
+                    if (connection === future) connection = null
+                }
+            },
+            ContextCompat.getMainExecutor(context),
+        )
+    }
+
+    fun disconnect() {
+        connection?.let(MediaController::releaseFuture)
+        connection = null
+    }
+
+    override fun onCleared() = disconnect()
+}
+
 @Stable
 class PlayerController internal constructor(
     private val context: Context,
+    private val binding: PlayerBinding,
     private val requestNotifications: () -> Unit,
 ) {
     /** Состояние плеера (то же, что `PlaybackService.state`). */
@@ -84,19 +118,19 @@ class PlayerController internal constructor(
     /** Ссылки треков в Любимых — для ♥ в мини-плеере. */
     val liked: StateFlow<Set<String>> get() = SonarApp.library.likedRefs
 
-    private var connection: ListenableFuture<MediaController>? = null
-
     init {
         WaveStore.loadMode(context)
         active = this
     }
 
     /** Играть [tracks] с [index]; [context] — подпись, откуда очередь («Поиск», название альбома). */
-    fun play(tracks: List<Track>, index: Int, context: String?) {
+    fun play(tracks: List<Track>, index: Int, context: String?) = playPlaylist(tracks, index, context, QueueOrigins())
+
+    internal fun playPlaylist(tracks: List<Track>, index: Int, context: String?, sources: QueueOrigins) {
         if (index !in tracks.indices) return
         connect()
         askNotificationsOnce()
-        PlaybackService.commands.play(tracks, index, context)
+        PlaybackService.commands.play(tracks, index, context, sources)
     }
 
     internal suspend fun playShared(track: Track, audio: SharedAudio, intent: Long): Boolean {
@@ -110,73 +144,60 @@ class PlayerController internal constructor(
 
     internal fun fixedTempoSnapshot(seed: Track): FixedTempoSnapshot = FixedTempoSnapshot.of(
         state.value, PlaybackService.accountKey(), PlaybackCommands.forwarder?.isActive == true,
-        PlaybackCommands.tempoSeedRate(seed.ref), PlaybackCommands.tempoQueueRevision(),
-    )
+        sound.value.rate, PlaybackCommands.tempoQueueRevision(),
+    ).copy(seedRef = seed.ref, options = SonarApp.waveMixOptions.revision(), accountGeneration = PlaybackCommands.accountGeneration)
 
     /**
      * Снимок делается на главном потоке по нажатию, до запуска корутины. Новая очередь не затирается старым подбором.
      * Итог всегда с текстом, кроме отмены корутины (человек нажал «Отменить подбор по темпу» или запустил новый подбор).
      */
     internal suspend fun prepareFixedTempo(
-        seed: Track, ticket: PlaybackModeStart.Ticket, initial: FixedTempoSnapshot,
+        seed: Track, ticket: PlaybackModeStart.Ticket, initial: FixedTempoSnapshot, current: () -> Boolean = { true },
+        origin: PlaylistOrigin? = null,
     ): FixedTempoResult {
         val task = currentCoroutineContext()
-        val rate = initial.rate
         val hub = SonarApp.blend
         fun verdict() = FixedTempoGuard.check(
-            initial, fixedTempoSnapshot(seed), task.isActive && PlaybackCommands.ownsModeStart(ticket), OfflineFlag.isOn,
+            initial, fixedTempoSnapshot(seed),
+            task.isActive && PlaybackCommands.ownsModeStart(ticket, startsAudio = seed.ref != initial.currentRef) && current(),
+            OfflineFlag.isOn,
         )
         fun valid() = verdict() == FixedTempoVerdict.Ok
         fun stopped(): FixedTempoResult = FixedTempoResult(FixedTempoGuard.message(verdict())?.let { t(it) })
         fun failed(key: String) = FixedTempoResult(t(key))
         if (OfflineFlag.isOn) return failed("Нет сети для подбора по темпу")
-        if (initial.currentRef != seed.ref) return failed("Сначала включи этот трек, затем выбери режим темпа.")
         if (!valid()) return stopped()
         if (!hub.canPrepareTempo()) return failed("Подбор по темпу работает только по Wi-Fi")
         return try {
-            val analysis = hub.prepareTempo(seed) ?: return if (valid()) failed("Не удалось определить ритм трека") else stopped()
-            val target = BlendFixedTempoTarget.of(analysis, rate) ?: return failed("Не удалось определить ритм трека")
+            val source = TempoWaveSource(SonarWaveSource())
+            val wave = MyWave(source, SonarWaveInputs())
+            val owner = SonarApp.account.user?.id
+            val start = FixedTempoStart(
+                hub::peek, hub::prepareTempo, { prepareSharedAudio(it, owner) },
+                { track, audio -> confirmTempoSource(context, track, audio) },
+                { wave.start(it, WaveMode.Own) }, wave::more, { source.failure },
+            ).prepare(seed, initial.currentRef, { valid() && hub.canPrepareTempo() }, ::tempoEligible)
             if (!valid()) return stopped()
-            val wave = MyWave(SonarWaveSource(), SonarWaveInputs())
-            val pool = wave.start(seed, WaveStore.storedMode(context))
-                .filter { it.available && it.ref != seed.ref }.distinctBy { it.ref }
-            val ready = mutableListOf<Track>()
-            var inspected = 0
-            for (candidate in pool.take(12)) {
-                inspected += 1
-                if (!valid()) return stopped()
-                if (!hub.canPrepareTempo()) return failed("Подбор по темпу работает только по Wi-Fi")
-                if (candidate.ref in SonarApp.library.disliked.value) continue
-                val probe = hub.prepareTempo(candidate) ?: continue
-                if (target.rate(probe) == null) continue
-                ready += candidate
-                if (ready.size == 3) break
+            if (!hub.canPrepareTempo()) return failed("Подбор по темпу работает только по Wi-Fi")
+            when (start) {
+                is TempoStart.Failed -> return failed(start.reason.key)
+                TempoStart.Cancelled -> return stopped()
+                is TempoStart.Ready -> Unit
             }
-            if (!valid()) return stopped()
-            val next = ready.firstOrNull() ?: return failed("Нет треков, которые подходят по темпу")
-            for (track in listOf(seed, next)) {
-                if (!valid()) return stopped()
-                if (initial.currentRef != track.ref) SonarApp.music.playable(track, pin = SonarApp.library.source(track.ref))
-            }
-            if (!valid()) return stopped()
+            val label = start.guide.bpm?.let { t("От {bpm} BPM", mapOf("bpm" to kotlin.math.round(it).toInt().toString())) }
+                ?: t("Подбор по звучанию")
             connect()
             askNotificationsOnce()
-            val refill = FixedTempoRefill(pool.drop(inspected), wave::more)
-            val started = suspendCancellableCoroutine<Boolean> { result ->
-                PlaybackCommands.fixedTempo(seed, ready, t("В темпе трека"), ticket, refill, { result.isActive && valid() }) {
-                    if (result.isActive) result.resume(it)
-                }
-            }
+            val started = PlaybackCommands.fixedTempo(start, origin, label, ticket, ::valid)
             when {
-                started && PlaybackCommands.ownsModeStart(ticket) -> FixedTempoResult(
-                    t("В темпе трека · {bpm} BPM", mapOf("bpm" to kotlin.math.round(target.bpm).toInt().toString())),
-                    started = true,
-                )
+                started && PlaybackCommands.ownsModeStart(ticket) -> FixedTempoResult(label, started = true)
                 valid() -> failed("Сейчас режим не включился. Попробуй ещё раз.")
                 else -> stopped()
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (_: TempoUnavailable) {
+            failed(TempoFailure.SOURCE.key)
         } catch (_: Exception) {
             if (valid()) failed("Не удалось запустить подбор по темпу") else stopped()
         }
@@ -204,6 +225,9 @@ class PlayerController internal constructor(
     internal fun seekTimeline(
         positionMs: Long, ref: String, queuePosition: Int, context: String?, durationMs: Long, epoch: Long,
     ) = PlaybackService.commands.seekTimeline(positionMs, ref, queuePosition, context, durationMs, epoch)
+
+    internal fun setLyricsLoop(loop: LyricsLoop, enabled: Boolean) =
+        PlaybackService.commands.setLyricsLoop(loop, enabled)
 
     fun setRepeat(mode: RepeatMode) = PlaybackService.commands.setRepeat(mode)
 
@@ -256,15 +280,13 @@ class PlayerController internal constructor(
         PlaybackService.commands.startWave(seed, mode)
     }
 
-    /**
-     * Сменить режим волны и запомнить; волна играет или ещё грузится — перезапустить в новом режиме (по тому же треку, если
-     * была «по треку»; пока грузится, `wave.seed` — сид идущего старта).
-     */
+    /** Играющий или приостановленный Mix меняет только будущие предложения. */
     fun setWaveMode(mode: WaveMode) {
         if (mode == waveMode) return
         WaveStore.saveMode(context, mode)
         val wave = waveState.value
-        if (wave.loading || wave.active) startWave(wave.seed, mode)
+        if (wave.active) PlaybackCommands.handoffService()?.retuneWave(mode)
+        else if (wave.loading) startWave(wave.seed, mode)
     }
 
     // Очередь (экран очереди): `state.queue` — в порядке игры, `state.upcoming` — «Далее»
@@ -280,11 +302,17 @@ class PlayerController internal constructor(
     /** «В очередь». В пустую очередь — начать играть. */
     fun addToQueue(track: Track) = enqueue { it.addToQueue(track) }
 
+    internal fun enqueueFromPlaylist(track: Track, next: Boolean, origin: PlaylistOrigin) =
+        enqueue { it.enqueue(track, next, origin) }
+
     fun appendTracks(tracks: List<Track>) {
         if (tracks.isNotEmpty()) enqueue { it.appendTracks(tracks) }
     }
 
     /** Убрать трек «Далее». */
+    internal fun editUpcoming(batch: QueueBatch) = PlaybackService.commands.editUpcoming(batch)
+    internal fun undoUpcoming(epoch: Long, owner: Long) = PlaybackService.commands.undoUpcoming(epoch, owner)
+
     internal fun removeUpcoming(row: UpcomingRowTarget) = PlaybackService.commands.removeUpcoming(row)
 
     /** Трек «Далее» — сразу следующим или в конец очереди. */
@@ -349,9 +377,8 @@ class PlayerController internal constructor(
     }
 
     /** Отпустить `MediaController`; сервис сам решает, жить ли дальше (играет — живёт). */
-    fun release() {
-        connection?.let(MediaController::releaseFuture)
-        connection = null
+    internal fun release(rotating: Boolean) {
+        if (!rotating) binding.disconnect()
         if (active === this) active = null
     }
 
@@ -364,8 +391,8 @@ class PlayerController internal constructor(
 
     /**
      * Запуск процесса: есть снимок очереди и режим не «Ничего» — поднять сервис, он восстановит очередь на паузе (до первых
-     * команд). Привязка (`MediaController`), а не foreground-сервис: без воспроизведения тот с Android 12 не стартует. Проверка
-     * файлов — на фоне; один раз на окно: пересозданное окно отпустило прежнее подключение (`release`), сервис мог умереть — снимок проверяется заново.
+     * команд). Привязка (`MediaController`), а не foreground-сервис: без воспроизведения тот с Android 12 не стартует. Проверка файлов идёт на фоне
+     * один раз на окно. При повороте действующая привязка остаётся у Activity в ViewModel.
      */
     suspend fun restoreAtLaunch() {
         val need = withContext(Dispatchers.IO) {
@@ -381,23 +408,7 @@ class PlayerController internal constructor(
     /** Проверка «поднять сервис ради снимка» сделана этим окном: новое окно (поворот, тема, язык) проверяет заново. */
     private val launchChecked = AtomicBoolean(false)
 
-    private fun connect() {
-        if (connection != null) return
-        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
-        val future = MediaController.Builder(context, token).buildAsync()
-        future.addListener(
-            {
-                // плеер управляется нашими командами, контроллер нужен, чтобы сервис поднялся и жил; не подключился —
-                // в лог и забыть подключение: следующий `play` переподключится
-                runCatching { future.get() }.onFailure {
-                    Log.w(TAG, "MediaController не подключился", it)
-                    if (connection === future) connection = null
-                }
-            },
-            ContextCompat.getMainExecutor(context),
-        )
-        connection = future
-    }
+    private fun connect() = binding.connect(context)
 
     private fun askNotificationsOnce() {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -409,8 +420,6 @@ class PlayerController internal constructor(
     }
 
     companion object {
-        private const val TAG = "SonarPlayer"
-
         /** Последний открытый плеер окна: через него комната поднимает сервис (`ServiceRoomPlayer.ensureService`). */
         private var active: PlayerController? = null
 
@@ -441,10 +450,15 @@ class PlayerController internal constructor(
 fun rememberPlayer(): PlayerController {
     val context = LocalContext.current
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
-    val controller = remember {
-        PlayerController(context.applicationContext) { launcher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+    val activity = LocalActivity.current
+    val owner = activity as? ViewModelStoreOwner
+    val controller = remember(owner) {
+        val binding = owner?.let { ViewModelProvider(it)[PlayerBinding::class.java] } ?: PlayerBinding()
+        PlayerController(context.applicationContext, binding) { launcher.launch(Manifest.permission.POST_NOTIFICATIONS) }
     }
-    DisposableEffect(controller) { onDispose { controller.release() } }
+    DisposableEffect(controller) {
+        onDispose { controller.release(rotating = owner != null && activity.isChangingConfigurations) }
+    }
     LaunchedEffect(controller) { controller.restoreAtLaunch() }
     val playback by controller.state.collectAsState()
     val error = playback.error

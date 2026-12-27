@@ -228,6 +228,47 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn strict_offline_never_reaches_rejecting_transport() {
+    let _lock = FLAG.lock().unwrap_or_else(|p| p.into_inner());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let hits = Arc::new(AtomicUsize::new(0));
+    let count = hits.clone();
+    let endpoint = tokio::spawn(async move {
+      while let Ok((mut socket, _)) = listener.accept().await {
+        count.fetch_add(1, Ordering::SeqCst);
+        let mut buf = [0; 2048];
+        socket.read(&mut buf).await.unwrap();
+        socket.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+      }
+    });
+    let (live, dead, update) = (client(false), client(true), update_client());
+    let routes = ["cover", "lyrics", "telemetry", "update", "queue", "blend"];
+    for offline in [false, true, false] {
+      hits.store(0, Ordering::SeqCst);
+      set_on(offline);
+      for route in routes {
+        let url = format!("{base}/{route}");
+        let http = pick(&live, &dead);
+        let result = match route {
+          "telemetry" => http.post(url),
+          "blend" => http.get(url).header("Range", "bytes=0-2047"),
+          "update" => update.get(url),
+          _ => http.get(url),
+        }.send().await;
+        if offline {
+          let error = result.unwrap_err();
+          assert!(why(&error).contains(crate::offline::MESSAGE), "{route}: {error:?}");
+        } else {
+          assert_eq!(result.unwrap().status(), reqwest::StatusCode::FORBIDDEN, "{route}");
+        }
+      }
+      assert_eq!(hits.load(Ordering::SeqCst), if offline { 0 } else { routes.len() });
+    }
+    endpoint.abort();
+  }
+
+  #[tokio::test]
   async fn offline_opens_no_connections_even_over_keep_alive() {
     let _lock = FLAG.lock().unwrap_or_else(|p| p.into_inner());
     let (url, accepted) = counting_server().await;

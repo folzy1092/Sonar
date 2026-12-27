@@ -67,6 +67,13 @@ class TrackSheetActions(
     val onDevices: () -> Unit,
     val onBlend: () -> Unit,
     val onTempo: () -> Unit,
+    val onAfterAlbum: (() -> Unit)? = null,
+    val onAfterManual: (() -> Unit)? = null,
+    val repeatOne: Boolean = false,
+    val onBookmarks: (() -> Unit)? = null,
+    val roomPlaying: Boolean = false,
+    val roomEdit: Boolean = false,
+    val onRoom: (() -> Unit)? = null,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -76,12 +83,14 @@ fun TrackSheet(
     liked: Boolean,
     canRemove: Boolean,
     download: DownloadRow,
+    storageLabel: String? = null,
     /** «Таймер сна»: `null` — строки нет (трек не играет или настройка выключена), иначе — идёт ли таймер. */
     sleepTimerOn: Boolean?,
     /** Трек играет сейчас — есть строка «Устройства» (куда играть: этот телефон или ПК). */
     isCurrent: Boolean,
     fromPlayer: Boolean = false,
     audioQuality: String? = null,
+    audioSignal: com.folzy.sonar.playback.AudioSignal? = null,
     tempoPending: Boolean,
     tempoActive: Boolean,
     tempoBpm: Double?,
@@ -94,11 +103,12 @@ fun TrackSheet(
             verticalArrangement = Arrangement.spacedBy(Sp.s1),
         ) {
             Header(track, Modifier.padding(bottom = Sp.s3))
+            actions.onBookmarks?.let { SheetMenuRow(R.drawable.ic_pin, t("Закладки трека"), it) }
             if (!fromPlayer) TempoMenuRow(tempoPending, tempoActive, tempoBpm, actions.onTempo)
             val menu = TrackMenuLogic.actions(
                 track, canRemove, CoverSaveAction.available(track.coverUrl),
                 sleepTimer = sleepTimerOn != null, devices = isCurrent, blend = isCurrent,
-                audioQuality = fromPlayer && !audioQuality.isNullOrBlank(), tempo = fromPlayer,
+                audioQuality = fromPlayer && (audioSignal != null || !audioQuality.isNullOrBlank()), tempo = fromPlayer,
             )
             for (action in menu) {
                 // «Чаще · Реже · Никогда» — перед «Удалить из плейлиста», как на iPhone
@@ -111,19 +121,21 @@ fun TrackSheet(
                         onClick = actions.onToggleLike,
                     )
                     TrackMenuAction.AddToPlaylist -> SheetMenuRow(R.drawable.ic_plus, t("Добавить в плейлист"), actions.onAddToPlaylist)
-                    TrackMenuAction.AddToQueue -> SheetMenuRow(R.drawable.ic_queue, t("В очередь"), actions.onAddToQueue)
-                    TrackMenuAction.PlayNext -> SheetMenuRow(
-                        icon = R.drawable.ic_next,
-                        title = t("Следующим"),
-                        subtitle = t("Сыграет после текущего"),
-                        onClick = actions.onPlayNext,
-                    )
-                    TrackMenuAction.AudioQuality -> SheetMenuRow(
-                        icon = R.drawable.ic_equalizer,
-                        title = t("Качество аудио"),
-                        subtitle = audioQuality,
-                        onClick = null,
-                    )
+                    TrackMenuAction.AddToQueue -> {
+                        actions.onRoom?.let { action ->
+                            SheetMenuRow(R.drawable.ic_queue,
+                                if (actions.roomEdit) t("В очередь комнаты") else t("Предложить в комнату"), action)
+                        }
+                        if (!actions.roomPlaying) SheetMenuRow(R.drawable.ic_queue, t("В очередь"), actions.onAddToQueue)
+                    }
+                    TrackMenuAction.PlayNext -> if (!actions.roomPlaying) {
+                        val notice = if (actions.repeatOne) t("Повтор трека включён. Для перехода нажми «Далее».") else null
+                        SheetMenuRow(R.drawable.ic_next, t("Следующим"), actions.onPlayNext,
+                            subtitle = notice ?: t("Сыграет после текущего"))
+                        actions.onAfterAlbum?.let { SheetMenuRow(R.drawable.ic_queue, t("После этого альбома"), it) }
+                        actions.onAfterManual?.let { SheetMenuRow(R.drawable.ic_queue, t("После ручных"), it) }
+                    }
+                    TrackMenuAction.AudioQuality -> AudioSignalRow(track.ref, audioQuality, audioSignal)
                     TrackMenuAction.Tempo -> TempoMenuRow(tempoPending, tempoActive, tempoBpm, actions.onTempo)
                     TrackMenuAction.GoToArtist -> SheetMenuRow(
                         icon = R.drawable.ic_user,
@@ -137,7 +149,7 @@ fun TrackSheet(
                         subtitle = TrackMenuLogic.album(track)?.title,
                         onClick = actions.onOpenAlbum,
                     )
-                    TrackMenuAction.Download -> DownloadMenuRow(download, actions)
+                    TrackMenuAction.Download -> DownloadMenuRow(download, actions, storageLabel)
                     TrackMenuAction.SaveCover -> SheetMenuRow(
                         icon = R.drawable.ic_image_plus,
                         title = t("Скачать обложку"),
@@ -183,26 +195,41 @@ private fun TempoMenuRow(pending: Boolean, active: Boolean, bpm: Double?, onClic
     SheetMenuRow(
         icon = R.drawable.ic_crossfade,
         title = t(when {
-            active -> "Выйти из режима темпа"
             pending -> "Отменить подбор по темпу"
+            active -> "Выйти из режима темпа"
             else -> "В темпе трека"
         }),
-        subtitle = bpm?.let { t("В темпе трека · {bpm} BPM", mapOf("bpm" to kotlin.math.round(it).toInt().toString())) }
-            ?: if (active) t("В темпе трека") else if (pending) t("Ищу треки в этом темпе…") else t("Подборка похожего"),
+        subtitle = when {
+            pending -> t("Ищу треки в этом темпе…")
+            bpm != null -> t("От {bpm} BPM", mapOf("bpm" to kotlin.math.round(bpm).toInt().toString()))
+            else -> t("Подбор по звучанию")
+        },
         onClick = onClick,
     )
 }
 
 /** «Скачать» / «Скачивается… N %» / «Удалить загрузку» — `downloadRow` iPhone; в офлайне «Удалить загрузку» остаётся. */
 @Composable
-private fun DownloadMenuRow(row: DownloadRow, actions: TrackSheetActions) {
+private fun DownloadMenuRow(row: DownloadRow, actions: TrackSheetActions, storageLabel: String?) {
     when (row) {
         DownloadRow.Hidden -> Unit
         DownloadRow.Download -> SheetMenuRow(
             icon = R.drawable.ic_download,
             title = t("Скачать"),
-            subtitle = t("В файл на телефоне — играет без интернета"),
+            subtitle = storageLabel ?: t("В файл на телефоне — играет без интернета"),
             onClick = actions.onDownload,
+        )
+        is DownloadRow.Retry -> SheetMenuRow(
+            icon = R.drawable.ic_download,
+            title = t("Повторить скачивание"),
+            subtitle = listOfNotNull(storageLabel, row.reason).joinToString(" · "),
+            onClick = actions.onDownload,
+        )
+        DownloadRow.Queued -> SheetMenuRow(
+            icon = R.drawable.ic_download,
+            title = t("В очереди на скачивание"),
+            onClick = {},
+            enabled = false,
         )
         is DownloadRow.Downloading -> SheetMenuRow(
             icon = R.drawable.ic_download,
@@ -214,7 +241,7 @@ private fun DownloadMenuRow(row: DownloadRow, actions: TrackSheetActions) {
         DownloadRow.Remove -> SheetMenuRow(
             icon = R.drawable.ic_trash,
             title = t("Удалить загрузку"),
-            subtitle = t("Освободит место на телефоне"),
+            subtitle = storageLabel ?: t("Освободит место на телефоне"),
             onClick = actions.onRemoveDownload,
         )
     }

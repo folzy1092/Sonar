@@ -26,6 +26,7 @@ impl Owner {
 }
 
 pub(crate) enum Action {
+  Portable(Box<crate::settings_portable::Plan>),
   Apply { values: Pairs, before: Pairs },
   Clear { before: Pairs, base: Pairs },
 }

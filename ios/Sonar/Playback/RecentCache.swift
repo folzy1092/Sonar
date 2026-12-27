@@ -82,7 +82,15 @@ enum RecentCachePlan {
 /// Качает только по правилу «Только по Wi‑Fi» и не в офлайне. Строки «Временно» в Хранилище на iPhone нет (только ПК).
 @MainActor
 final class RecentCache {
-    static let shared = RecentCache()
+    static let shared: RecentCache = {
+        let cache = RecentCache {
+            // Пока звучит поток, на ограниченной сети оставляем полосу звуку и явной загрузке.
+            NetworkStatus.shared.isOnline && (NetworkStatus.shared.isUnmetered ||
+                (!PlaybackEngine.shared.isPlaying && !PlaybackEngine.shared.isLoading))
+        }
+        DownloadStore.Group.shared.attach(cache.store, as: .recent)
+        return cache
+    }()
 
     /// Сколько секунд трек должен отыграть, чтобы лечь в память.
     static let fetchAfterSeconds: Double = 12
@@ -104,12 +112,15 @@ final class RecentCache {
     }
 
     init(directory: URL = RecentCache.storageDirectory,
-         fetcher: DownloadFetcher = CoreDownloadFetcher()) {
+         fetcher: DownloadFetcher = CoreDownloadFetcher(),
+         canFetch: @escaping @MainActor () -> Bool = { true }) {
         // прошлая сессия ушла — её треки не нужны
         try? FileManager.default.removeItem(at: directory)
         store = DownloadStore(fetcher: fetcher, directory: directory) {
-            !SettingsStore.shared.bool(DownloadStore.wifiOnlyKey) || NetworkStatus.shared.isUnmetered
+            canFetch() && (!SettingsStore.shared.bool(DownloadStore.wifiOnlyKey) || NetworkStatus.shared.isUnmetered)
         }
+        store.waitForDisk = false
+        store.scheduling = { (!NetworkStatus.shared.isUnmetered, nil) }
         store.fetchesCovers = false
     }
 
@@ -140,6 +151,10 @@ final class RecentCache {
     }
 
     /// Wi‑Fi вернулся — ждущая загрузка продолжает.
+    func suspendForOffline() { store.suspendForOffline() }
+
+    func audioWaiting(_ waiting: Bool) { store.audioWaiting(waiting) }
+
     func resume() {
         store.resume()
     }

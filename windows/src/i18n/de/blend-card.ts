@@ -1,4 +1,9 @@
 export default {
+  "Начало": "Anfang",
+  "Конец": "Ende",
+  'Следующий трек идёт потоком HLS и начнётся без наложения': 'Der nächste Titel wird über HLS gestreamt und beginnt ohne Überblendung',
+  'Следующий трек не удалось подготовить для сведения. Переход без наложения.': 'Der nächste Titel konnte für den Mix nicht vorbereitet werden. Der Übergang erfolgt ohne Überblendung.',
+  'Сохраняем паузу в конце трека. Переход без наложения.': 'Die Pause am Titelende bleibt erhalten. Der Übergang erfolgt ohne Überblendung.',
   "Начало перехода": "Übergangsbeginn",
   "Конец перехода": "Übergangsende",
   "Передача баса": "Basswechsel",

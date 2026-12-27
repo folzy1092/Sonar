@@ -370,6 +370,7 @@ class Yandex(
                 plays = null,
                 tags = album["genre"].string?.takeIf { it.isNotEmpty() }?.lowercase(),
                 loudness = json["r128"]["i"].number,
+                releaseYear = (album["year"].int ?: album["releaseDate"].string?.take(4)?.toIntOrNull())?.takeIf { it in 1000..9999 },
             )
         }
     }

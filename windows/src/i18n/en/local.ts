@@ -1,6 +1,7 @@
 // Английский словарь (local): локальные файлы — «Папки с музыкой», «На этом компьютере», «Файл не найден».
 // Ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Треки из «{folder}» исчезнут из медиатеки. Файлы на диске останутся.': 'Tracks from “{folder}” will leave your library. Files will stay on disk.',
   'На этом компьютере': 'On this computer',
   'Все файлы': 'All files',
   'Файлы': 'Files',

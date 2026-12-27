@@ -11,6 +11,7 @@ extension MusicCore {
     struct Playable: Sendable {
         let source: StreamSource
         let via: FallbackVia?
+        var preview = false
     }
 
     /// Сколько пар держать в памяти, дальше — начать заново.
@@ -22,6 +23,7 @@ extension MusicCore {
     /// (и после свежей ссылки): сразу искать замену. pin — «Играть из» этого трека (`TrackSourcePlan`, nil — «Авто»).
     func playable(_ track: Track, fresh: Bool = false, safe: Bool = false, broken: Bool = false,
                   pin: ServiceID? = nil) async throws -> Playable {
+        try Task.checkCancellation()
         let ref = track.ref
         guard let from = ServiceRegistry.service(of: ref), from != .local else {
             return Playable(source: try await stream(ref, fresh: fresh, safe: safe), via: nil)
@@ -44,7 +46,7 @@ extension MusicCore {
                 do {
                     let source = try await stream(via.ref, fresh: fresh, safe: safe)
                     return Playable(source: FallbackPlan.labeled(source, via.service), via: via)
-                } catch where FallbackGate.keepsCurrent(error) {
+                } catch where Task.isCancelled || FallbackGate.keepsCurrent(error) {
                     throw error // a temporary outage does not disprove the known track match
                 } catch { /* Retry a different route below. */ }
             }
@@ -78,6 +80,7 @@ extension MusicCore {
                 failure = error
             }
         }
+        try Task.checkCancellation()
         if FallbackGate.keepsCurrent(failure) { throw failure }
         let reason = Unplayable.reason(of: failure)
         let network = FallbackGate.isNetwork(failure)
@@ -90,7 +93,7 @@ extension MusicCore {
                                                allowOriginFetch: !(failure is SoundCloudRepair.ResourceDenied) && !(failure is SoundCloudRepair.PublicAdmissionDenied)) { return played }
             }
         }
-        if let preview = Unplayable.preview(of: failure) { return Playable(source: preview, via: nil) }
+        if let preview = Unplayable.preview(of: failure) { return Playable(source: preview, via: nil, preview: true) }
         throw failure
     }
 
@@ -156,13 +159,15 @@ extension MusicCore {
     /// Тот же трек в `service` и его поток; нет или не играет — nil.
     private func tryAlias(_ track: Track, from: ServiceID, in service: ServiceID, reason: FallbackReason, fresh: Bool,
                           allowOriginFetch: Bool = true) async -> Playable? {
-        guard let wanted = await fallbackMatch(ref: track.ref, meta: track, allowOriginFetch: allowOriginFetch),
+        guard !Task.isCancelled, let wanted = await fallbackMatch(ref: track.ref, meta: track, allowOriginFetch: allowOriginFetch),
               let alias = await aliasRef(track.ref, wanted: wanted, in: service) else { return nil }
         guard let source = try? await stream(alias, fresh: fresh) else {
+            guard !Task.isCancelled else { return nil }
             // найденное перестало играть — в следующий раз искать заново
             forget(track.ref, service)
             return nil
         }
+        guard !Task.isCancelled else { return nil }
         let via = FallbackVia(ref: alias, service: service, from: from, reason: reason, url: aliasURLs[alias])
         routed[track.ref] = via
         return Playable(source: FallbackPlan.labeled(source, service), via: via)
@@ -176,6 +181,7 @@ extension MusicCore {
             let json: JSONValue? = if let cached { cached }
                 else if allowOriginFetch { try? await withPublicSoundCloud { try await $0.trackJSON(id) } }
                 else { nil }
+            guard !Task.isCancelled else { return nil }
             if let json {
                 soundCloudRaw[ref] = json
                 return TrackMatch.soundCloud(
@@ -197,8 +203,10 @@ extension MusicCore {
         var failed = false
         var found: String?
         for query in wanted.queries {
+            guard !Task.isCancelled else { return nil }
             do {
                 let candidates = try await search(query, in: target, limit: Self.aliasSearchLimit)
+                guard !Task.isCancelled else { return nil }
                 if let match = wanted.best(candidates, reuploads: service == .sc) {
                     found = match.ref
                     if let url = match.url, !url.isEmpty { aliasURLs[match.ref] = url }

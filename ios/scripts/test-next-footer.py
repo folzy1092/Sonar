@@ -17,7 +17,10 @@ class NextFooterTests(unittest.TestCase):
         self.assertIn("Text(Self.time(position))", row)
         self.assertIn("Text(Self.time(engine.duration))", row)
         self.assertIn("if let next", row)
-        self.assertIn("showQueue = true", row)
+        self.assertIn("openQueue(from: .footer)", row)
+        self.assertIn("present(.queue, from: source)", source)
+        self.assertIn("swipeIntent.canPresentPlayerSheet(", source)
+        self.assertIn("dialogs.present(content, from: source)", source)
 
     def test_title_artist_and_accessibility(self):
         footer = read("Features/Player/PlayerNextFooter.swift")

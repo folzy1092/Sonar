@@ -46,7 +46,10 @@ extension RoomLiveDeps {
             var deep: Int?
         }
         var roomLimit: Limit?
-        enum CodingKeys: String, CodingKey { case roomLimit = "room_limit" }
+        var blendVersion: Int?
+        enum CodingKeys: String, CodingKey {
+            case roomLimit = "room_limit", blendVersion = "room_blend_version"
+        }
     }
 
     @MainActor
@@ -77,6 +80,30 @@ extension RoomLiveDeps {
         return out
     }
 
+    @MainActor
+    private static func selectionAccess() -> RoomSelection.Access? {
+        let account = AccountStore.shared, settings = SettingsStore.shared
+        guard !OfflineMode.shared.isOn, !OfflineFlag.isOn, account.signedIn, account.reachable,
+              account.banned == nil, account.smartPlaylistScope != .device,
+              let me = account.user?.username, !me.isEmpty,
+              let privacy = PrivateSession.shared.mark, let revision = settings.roomVisibilityRevision,
+              RoomSelection.visible(room: settings.string("privacy.room_visible"),
+                                    playing: settings.string("privacy.now_playing")) else { return nil }
+        let stamp = account.sessionStamp
+        return RoomSelection.Access(username: me, session: stamp.epoch, server: stamp.serverRevision,
+                                    privacy: privacy, visibility: revision, offline: OfflineFlag.revision)
+    }
+
+    /// Только уже полученные карточки этого сеанса и изменения на самом устройстве.
+    @MainActor
+    private static func selectionCards(_ cached: [String: Track]) -> [String: Track] {
+        var current = cached
+        for track in PlaybackEngine.shared.tracks where cached[track.ref] != nil { current[track.ref] = track }
+        for track in LibraryStore.shared.liked where cached[track.ref] != nil { current[track.ref] = track }
+        let removed = RemovedTracks.shared.refs
+        return current.filter { !removed.contains($0.key) }
+    }
+
     static var live: RoomLiveDeps {
         RoomLiveDeps(
             me: { AccountStore.shared.user?.username ?? "" },
@@ -91,15 +118,16 @@ extension RoomLiveDeps {
             limits: {
                 let reply = try await client().send("GET", "config", as: ConfigReply.self)
                 guard let free = reply.roomLimit?.free, let deep = reply.roomLimit?.deep else { return nil }
-                return RoomLimit(free: free, deep: deep)
+                return RoomLimit(free: free, deep: deep, blend: reply.blendVersion == 1)
             },
             postPart: { try await client().stageRoomQueue($0) },
             create: { try await client().createRoom($0) },
             invite: { room, username in
                 try await client().send("POST", "rooms/\(segment(room))/invite", body: InviteBody(username: username), as: InviteReply.self).sent
             },
-            enter: { try await client().enterRoom($0, password: $1) },
+            enter: { try await client().enterRoom($0, password: $1, blend: $2) },
             access: { try await client().roomAccess($0, change: $1) },
+            remove: { try await client().removeRoomMember($0, username: $1, rev: $2) },
             after: { ms, work in
                 let task = Task {
                     try? await Task.sleep(for: .milliseconds(ms))
@@ -110,9 +138,13 @@ extension RoomLiveDeps {
             },
             pause: { ms in try? await Task.sleep(for: .milliseconds(ms)) },
             fetchTracks: { await lookUp($0) },
+            selectionAccess: { selectionAccess() },
+            selectionCards: { selectionCards($0) },
             keepSocket: { RoomSocketKeeper.shared.keep($0) },
             connected: { DMStore.shared.isLive },
-            say: { text, actions in RoomLive.sayHook?(text, actions) })
+            say: { text, actions in RoomLive.sayHook?(text, actions) },
+            session: { AccountStore.shared.buildAccessSessionEpoch },
+            blendAccess: { (!RemoteFlags.shared.isOff(RemoteFlags.blend), SonarDeep.mine().deep) })
     }
 }
 
@@ -120,10 +152,12 @@ struct RoomAccess: Decodable, Equatable, Sendable {
     let version: Int
     let paused: Bool
     let passwordRequired: Bool
+    var canRemove: Bool? = nil
 
     enum CodingKeys: String, CodingKey {
         case version, paused
         case passwordRequired = "password_required"
+        case canRemove = "can_remove"
     }
 
     enum Change: Encodable, Sendable {
@@ -166,15 +200,20 @@ struct RoomAccess: Decodable, Equatable, Sendable {
 }
 
 extension APIClient {
+    func removeRoomMember(_ id: String, username: String, rev: Int) async throws -> Room {
+        struct Body: Encodable { let username: String; let rev: Int }
+        return try await send("POST", "rooms/\(RoomLiveDeps.segment(id))/remove", body: Body(username: username, rev: rev))
+    }
+
     func roomAccess(_ id: String, change: RoomAccess.Change?) async throws -> RoomAccess {
         try await send(change == nil ? "GET" : "POST", "rooms/\(RoomLiveDeps.segment(id))/access", body: change)
     }
 
-    func enterRoom(_ id: String, password: String) async throws -> Room {
+    func enterRoom(_ id: String, password: String, blend: Bool = false) async throws -> Room {
         struct Body: Encodable {
             let password: String
-            let transport_version = 2
+            let transport_version: Int
         }
-        return try await send("POST", "rooms/\(RoomLiveDeps.segment(id))/enter", body: Body(password: password))
+        return try await send("POST", "rooms/\(RoomLiveDeps.segment(id))/enter", body: Body(password: password, transport_version: blend ? 3 : 2))
     }
 }

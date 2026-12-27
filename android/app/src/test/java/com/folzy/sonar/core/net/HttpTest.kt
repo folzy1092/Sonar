@@ -95,6 +95,38 @@ class HttpTest {
     }
 
     @Test
+    fun strictOfflineNeverReachesTransportForAnyPlaybackRequest() = runBlocking {
+        val routes = listOf("cover", "lyrics", "telemetry", "update", "queue", "blend")
+        val hits = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val transport = Http.client.newBuilder().addInterceptor { chain ->
+            hits.add(chain.request().url.encodedPath)
+            throw IOException("test transport")
+        }.build()
+        val lyrics = com.folzy.sonar.core.lyrics.HttpLyricsTransport(transport)
+        for (offline in listOf(false, true, false)) {
+            OfflineFlag.set(offline)
+            hits.clear()
+            for (route in routes) {
+                val url = base("/$route")
+                val request = when (route) {
+                    "telemetry" -> Http.post(url, Http.form(emptyList()))
+                    "blend" -> Http.get(url, headers = mapOf("Range" to "bytes=0-2047"))
+                    else -> Http.get(url)
+                }
+                val error = assertFailsWith<IOException> {
+                    if (route == "lyrics") lyrics.send(request, 2_000)
+                    else Http.data(request, transport)
+                }
+                if (offline) assertIs<OfflineException>(error)
+                else assertEquals("test transport", error.message)
+            }
+            assertEquals(if (offline) emptyList() else routes.map { "/$it" }, hits.toList())
+            assertEquals(if (offline) routes.size else 0, OfflineFlag.blocked)
+            assertEquals(0, server.requestCount)
+        }
+    }
+
+    @Test
     fun offlineGuardBlocksRequestBeforeNetwork() {
         server.enqueue(MockResponse.Builder().body("{}").build())
         OfflineFlag.set(true)

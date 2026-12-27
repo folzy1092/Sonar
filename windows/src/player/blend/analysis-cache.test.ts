@@ -4,15 +4,19 @@ import { decodeAnalysis } from './analysis-cache'
 import { SAMPLE_RATE } from './features'
 
 const current = analyze(new Float32Array(SAMPLE_RATE * 20), 'local:1')
-const load = (value: unknown, version = 2) => decodeAnalysis('local:1', version, JSON.stringify(value))
+const load = (value: unknown, version = current.version) => decodeAnalysis('local:1', version, JSON.stringify(value))
 describe('Формат карты трека', () => {
-  it('обе версии делят основные признаки и проверяют соответствие идентификатора', () => {
+  it('старые и новые версии делят основные признаки и проверяют соответствие идентификатора', () => {
     expect(load(current)).toEqual(current)
     const old = {...current,version:1,bars:{...current.bars, kicks:undefined}}
     expect(load(old,1)?.bpm).toBe(current.bpm)
     expect(load(old)).toBeUndefined()
     expect(load({...current,ref:'local:2'})).toBeUndefined()
-    expect(load({...current,version:3},3)).toBeUndefined()
+    expect(load({...current,version:4},4)).toBeUndefined()
+    expect(load({...current,version:2},2)?.localLufs).toBeUndefined()
+    expect(load({...current,version:2},2)?.bars.kicks).toEqual(current.bars.kicks)
+    expect(load({...current,localLufs:[]})).toBeUndefined()
+    expect(load({...current,bars:{...current.bars,highAttack:[2]}})).toBeUndefined()
   })
   it('читает раннюю v2, отклоняет частичные данные о надёжности и акцентах', () => {
     const { pulse, accents, ...bars } = current.bars

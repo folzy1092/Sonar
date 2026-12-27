@@ -23,7 +23,7 @@ import {
 } from '../lib/account'
 import { readProfileExtras, seatsLabel, subscriptionCard, telegramLabel, type ProfileExtras, type SubscriptionTemplates } from '../lib/account-profile'
 import { afterMe, decideLinkEntry, readBotLogin, readLoginToken, readMeUsername, type MeKind } from '../lib/account-bot-login'
-import { parseSupportHash } from '../lib/account-support'
+import { parseSupportHash, supportHash } from '../lib/account-support'
 import { readWho } from '../lib/header-session'
 import { readPayments } from '../lib/pay-live'
 import { initDownload } from './account-download'
@@ -44,6 +44,7 @@ interface AccountStrings {
   signIn: string
   telegram: Record<'failed' | 'denied' | 'expired' | 'lost', string>
   botLogin: Record<'signedIn' | 'expired' | 'close' | 'confirm' | 'confirmYes' | 'confirmStay', string>
+  expired: string
   logoutFailed: string
   loggingOut: string
   logout: string
@@ -95,6 +96,13 @@ function setError(el: HTMLElement | null, message: string): void {
   el.hidden = !message
 }
 
+/** Ник можно переименовать и занять заново. Только ID из подтверждённого ответа сессии. */
+function accountId(data: unknown): string | null {
+  const user = data && typeof data === 'object' && 'user' in data ? data.user : null
+  const id = user && typeof user === 'object' && 'id' in user ? user.id : null
+  return typeof id === 'string' && id.trim() ? id : null
+}
+
 export function initAccount(root: HTMLElement): void {
   const raw = root.querySelector('[data-account-strings]')?.textContent
   if (!raw) return
@@ -109,11 +117,36 @@ export function initAccount(root: HTMLElement): void {
 
   const signedNote = initSignedNote(root)
 
-  /** Сессии нет (или кончилась): вход, и из памяти уходит всё, что относилось к прошлому человеку. */
-  const toLogin = (message = '', tone: 'error' | 'note' = 'error') => {
+  let owner: string | null = null
+  let epoch = 0
+  let scrollTarget: { tab: TabId; top: number } | null = null
+  // Только оперативная память этой страницы. Никаких данных формы в истории или хранилище.
+  let resume: {
+    owner: string
+    tab: TabId
+    top: number
+    support: ReturnType<typeof support.snapshot>
+    subscription: ReturnType<typeof subscription.snapshot>
+  } | null = null
+
+  const toLogin = (message = '', tone: 'error' | 'note' = 'error', reason: 'expired' | 'logout' | 'switch' = 'logout') => {
+    epoch++
+    const tab = parseTabHash(location.hash)
+    resume = reason === 'expired' && owner ? {
+      owner, tab, top: scrollTarget?.tab === tab ? scrollTarget.top : window.scrollY,
+      support: support.snapshot(), subscription: subscription.snapshot(),
+    } : null
+    if (!views.get('app')?.hidden) {
+      history.replaceState(history.state, '', location.pathname + location.search)
+      tabs.select('profile', false)
+    }
+    owner = null
+    scrollTarget = null
     signedNote.hide()
+    const confirmation = pick('[data-confirm-text]')
+    if (confirmation) confirmation.textContent = ''
     // шапка не должна и дальше показывать кружок человека, которого уже нет
-    clearWhoCookie()
+    if (reason !== 'switch') clearWhoCookie()
     applyWho(null)
     profile.reset()
     ownerTopup.reset()
@@ -123,7 +156,9 @@ export function initAccount(root: HTMLElement): void {
     purchases.reset()
     support.reset()
     download.reset()
+    pick<HTMLFormElement>('[data-login]')?.reset()
     setView('login')
+    window.scrollTo({ top: 0, behavior: 'instant' })
     setError(pick('[data-login-error]'), tone === 'error' ? message : '')
     setError(pick('[data-login-note]'), tone === 'note' ? message : '')
   }
@@ -134,28 +169,78 @@ export function initAccount(root: HTMLElement): void {
 
   // ---- профиль ----
 
-  const profile = initProfile(root, s, () => toLogin())
+  const lost = () => {
+    if (!views.get('app')?.hidden) toLogin(s.expired, 'note', 'expired')
+  }
+  const profile = initProfile(root, s, lost)
   const ownerTopup = initOwnerTopup(root, api)
-  const referral = initReferral(root, () => toLogin())
-  const subscription = initSubscription(root, () => toLogin())
-  const security = initSecurity(root, { onSessionLost: (message) => toLogin(message, 'note') })
-  const purchases = initPurchases(root, () => toLogin())
-  const support = initSupport(root, () => toLogin())
-  const download = initDownload(root, () => toLogin())
+  const referral = initReferral(root, lost)
+  const subscription = initSubscription(root, lost)
+  const security = initSecurity(root, {
+    onSessionLost: lost,
+    onSignedOut: (message) => toLogin(message, 'note'),
+  })
+  const purchases = initPurchases(root, lost)
+  const support = initSupport(root, lost)
+  const download = initDownload(root, lost)
 
-  async function enterApp(): Promise<void> {
-    // после входа сервер поставил `sonar_who`: кружок в шапке — «Войти» заменяется на аватар
+  async function enterApp(data: unknown): Promise<void> {
+    const current = ++epoch
+    owner = accountId(data)
+    const draft = owner && resume?.owner === owner ? resume : null
+    resume = null
     applyWho(readWho(document.cookie))
     setView('app')
-    void subscription.load()
-    void security.load()
-    void purchases.load()
-    void support.load()
-    void download.load()
+    if (draft) {
+      scrollTarget = { tab: draft.tab, top: draft.top }
+      const hash = draft.tab === 'support' ? supportHash(draft.support?.id ?? null) : tabHash(draft.tab)
+      history.replaceState(history.state, '', location.pathname + location.search + hash)
+      tabs.select(draft.tab, false)
+    }
+    const loading = {
+      profile: profile.load(),
+      subscription: subscription.load(draft?.subscription),
+      security: security.load(),
+      purchases: purchases.load(),
+      support: support.load(draft?.support),
+      download: download.load(),
+    }
     void referral.load()
     void ownerTopup.load()
-    await profile.load()
+    if (draft) {
+      await loading[draft.tab]
+      if (current !== epoch) return
+      scrollTarget = null
+      if (parseTabHash(location.hash) === draft.tab) {
+        window.scrollTo({ top: draft.top, behavior: 'instant' })
+      }
+    } else await loading.profile
   }
+
+  // В соседней вкладке могли выйти или войти под другим аккаунтом.
+  let checking = false
+  async function recheck() {
+    if (checking || document.hidden || views.get('app')?.hidden) return
+    if (!owner) return support.refresh()
+    checking = true
+    const current = epoch
+    try {
+      const res = await api('/me')
+      if (current !== epoch) return
+      if (res.status === 401) return lost()
+      if (res.status === 403) return toLogin(s.loginErrors.banned)
+      if (res.ok && accountId(res.data) !== owner) {
+        toLogin('', 'note', 'switch')
+        if (accountId(res.data)) await enterApp(res.data)
+      } else if (res.ok) support.refresh()
+    } catch {
+      // Ошибка связи сама по себе не завершает сессию.
+    } finally {
+      checking = false
+    }
+  }
+  document.addEventListener('visibilitychange', recheck)
+  window.addEventListener('pageshow', event => { if (event.persisted) void recheck() })
 
   // ---- вход ----
 
@@ -170,6 +255,8 @@ export function initAccount(root: HTMLElement): void {
     const labelled = !btn.hasAttribute('data-logout-icon')
     btn.addEventListener('click', async () => {
       logoutBtns.forEach((b) => (b.disabled = true))
+      // Ответ об оплате может прийти раньше подтверждения выхода.
+      ownerTopup.reset()
       if (labelled) btn.textContent = s.loggingOut
       setError(logoutError, '')
       try {
@@ -179,6 +266,7 @@ export function initAccount(root: HTMLElement): void {
       } catch (err) {
         console.warn('account: выход не удался', err)
         setError(logoutError, s.logoutFailed)
+        void ownerTopup.load()
       } finally {
         logoutBtns.forEach((b) => (b.disabled = false))
         if (labelled) btn.textContent = s.logout
@@ -203,7 +291,7 @@ export function initAccount(root: HTMLElement): void {
     if (result.kind === 'banned') toLogin(s.loginErrors.banned)
     else {
       signedNote.show(s.botLogin.signedIn.replace('{username}', result.username), result.username !== '')
-      await enterApp()
+      await enterApp(res.data)
     }
     return 'done'
   }
@@ -239,8 +327,9 @@ export function initAccount(root: HTMLElement): void {
     try {
       const byCode = token ? await loginByCode(token) : 'fallback'
       if (byCode === 'done') return
-      const next = afterMe(byCode === 'expired', readMeKind(await api('/me')))
-      if (next === 'app') return await enterApp()
+      const res = await api('/me')
+      const next = afterMe(byCode === 'expired', readMeKind(res))
+      if (next === 'app') return await enterApp(res.data)
       if (next === 'banned') return toLogin(s.loginErrors.banned)
       toLogin(next === 'login-expired' ? s.botLogin.expired : '', next === 'login-expired' ? 'note' : 'error')
     } catch (err) {
@@ -292,7 +381,10 @@ export function initAccount(root: HTMLElement): void {
 function initSignedNote(root: HTMLElement): { show: (text: string, on: boolean) => void; hide: () => void } {
   const box = root.querySelector<HTMLElement>('[data-signed-note]')
   const label = root.querySelector<HTMLElement>('[data-signed-note-text]')
-  const hide = () => show(box, false)
+  const hide = () => {
+    show(box, false)
+    if (label) label.textContent = ''
+  }
   root.querySelector('[data-signed-note-close]')?.addEventListener('click', hide)
   return {
     show: (text, on) => {
@@ -354,7 +446,7 @@ function initTabs(root: HTMLElement): { select: (id: TabId, writeHash: boolean) 
 
 // ---- вход: пароль и Telegram ----
 
-function initLogin(root: HTMLElement, s: AccountStrings, onSignedIn: () => Promise<void>): void {
+function initLogin(root: HTMLElement, s: AccountStrings, onSignedIn: (data: unknown) => Promise<void>): void {
   const form = root.querySelector<HTMLFormElement>('[data-login]')
   const submit = root.querySelector<HTMLButtonElement>('[data-login-submit]')
   const submitText = root.querySelector<HTMLElement>('[data-login-submit-text]')
@@ -394,8 +486,9 @@ function initLogin(root: HTMLElement, s: AccountStrings, onSignedIn: () => Promi
     try {
       const res = await api('/login', { method: 'POST', body: { login, password } })
       if (res.ok) {
+        stopTelegram()
         form.reset()
-        await onSignedIn()
+        await onSignedIn(res.data)
         return
       }
       setError(error, errorText(res.status, res.data))
@@ -413,6 +506,7 @@ function initLogin(root: HTMLElement, s: AccountStrings, onSignedIn: () => Promi
 
   const stopTelegram = (message = '') => {
     run++
+    tgLink?.removeAttribute('href')
     show(tgWait, false)
     show(tgStart, true)
     if (tgStart) tgStart.disabled = false
@@ -427,13 +521,14 @@ function initLogin(root: HTMLElement, s: AccountStrings, onSignedIn: () => Promi
       if (Date.now() > expiresAt) return stopTelegram(s.telegram.expired)
       try {
         const res = await api(`/telegram/poll/${encodeURIComponent(requestId)}`, { method: 'POST' })
+        if (run !== me) return
         if (res.status === 404) return stopTelegram(s.telegram.expired)
         if (res.ok) {
           fails = 0
           const status = readTelegramPoll(res.data)
           if (status === 'approved') {
             stopTelegram()
-            return await onSignedIn()
+            return await onSignedIn(res.data)
           }
           if (status === 'denied') return stopTelegram(s.telegram.denied)
           if (status === 'expired') return stopTelegram(s.telegram.expired)
@@ -607,11 +702,13 @@ function initProfile(root: HTMLElement, s: AccountStrings, onSessionLost: () => 
 
   /** Запрос к ключу: на время запроса кнопки заперты; 401 — вход, другая ошибка — строка под блоком. */
   async function changeKey(request: () => Promise<ApiResult>, apply: (res: ApiResult) => boolean): Promise<void> {
+    const me = run
     const buttons = [toggleBtn, copyBtn, replaceBtn, revokeBtn, createBtn, keyConfirmYes]
     buttons.forEach((b) => b && (b.disabled = true))
     setError(keyError, '')
     try {
       const res = await request()
+      if (me !== run) return
       if (apiErrorKind(res.status, res.data) === 'unauthorized' && !res.ok) return onSessionLost()
       if (res.ok && apply(res)) {
         pending = null
@@ -620,10 +717,11 @@ function initProfile(root: HTMLElement, s: AccountStrings, onSessionLost: () => 
       }
       setError(keyError, s.keyFailed)
     } catch (err) {
+      if (me !== run) return
       console.warn('account: ключ API не изменён', err)
       setError(keyError, s.keyFailed)
     } finally {
-      buttons.forEach((b) => b && (b.disabled = false))
+      if (me === run) buttons.forEach((b) => b && (b.disabled = false))
     }
   }
 
@@ -713,6 +811,15 @@ function initProfile(root: HTMLElement, s: AccountStrings, onSessionLost: () => 
     key = null
     revealed = false
     pending = null
+    for (const b of [toggleBtn, copyBtn, replaceBtn, revokeBtn, createBtn, keyConfirmYes]) if (b) b.disabled = false
+    for (const node of root.querySelectorAll('[data-name],[data-head-nick],[data-avatar-letter],[data-stat-nick],[data-stat-telegram],[data-stat-seats],[data-stat-since],[data-plan-line],[data-key-value],[data-key-date]')) {
+      node.textContent = ''
+    }
+    loadImage(q('[data-avatar-img]'), null, q('[data-avatar-img]'))
+    loadImage(q('[data-banner-img]'), null, q('[data-banner]'))
+    if (keyValue) delete keyValue.dataset.revealed
+    closeConfirm()
+    renderKey()
     showState('loading')
   }
 

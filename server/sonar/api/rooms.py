@@ -25,8 +25,15 @@ def _invite_event(request: Request, room_id: str, from_id: str, to_ids: list[str
     if not to_ids:
         return
     me = F.user_row(request.app.state.con, from_id)
-    _keep(request, request.app.state.hub.to_users(to_ids, {"type": "room.invite", "room_id": room_id,
-                                                           "from": me["username"] if me else ""}))
+
+    async def deliver():
+        con = request.app.state.con
+        active = [uid for uid in to_ids if rooms.invited(con, room_id, uid, now_ms())]
+        if active and me:
+            await request.app.state.hub.to_users(active, {"type": "room.invite", "room_id": room_id,
+                                                          "from": me["username"]})
+
+    _keep(request, deliver())
 
 
 @router.post("/rooms", status_code=201)
@@ -125,7 +132,33 @@ def _host_access(con, room_id: str, user_id: str) -> dict:
                        (room_id, user_id)).fetchone():
         raise ApiError(404, "not_found", "Такой комнаты нет")
     version, paused, password_hash = rooms.access(con, room_id)
-    return {"version": version, "paused": paused, "password_required": password_hash is not None}
+    return {"version": version, "paused": paused, "password_required": password_hash is not None, "can_remove": True}
+
+
+@router.post("/rooms/{room_id}/remove")
+async def remove_member(room_id: str, request: Request, s: Session = Depends(session)):
+    data = await small_body(request)
+    name, rev = data.get("username"), data.get("rev")
+    if type(rev) is not int or not isinstance(name, str) or not name or _invalid_text(name):
+        raise ApiError(400, "bad_request", "Нужны участник и версия комнаты")
+    with session_write(request, s) as con:
+        _host_access(con, room_id, s.user_id)
+        current = rooms.load(con, room_id)
+        if current["rev"] != rev:
+            raise ApiError(409, "stale", "Состав комнаты изменился")
+        target = con.execute("SELECT m.user_id FROM room_members m JOIN users u ON m.user_id=u.id"
+                             " WHERE m.room_id=? AND u.username=? AND m.user_id<>?",
+                             (room_id, name, s.user_id)).fetchone()
+        if not target:
+            raise ApiError(409, "not_member", "Нужен другой участник комнаты")
+        # Уход лидера возвращает пульт хосту. Вместе с членством снимаются голос и права.
+        user_id = target["user_id"]
+        room, err = rooms.apply(con, room_id, user_id, {"type": "leave"})
+        if room is None:
+            raise ApiError(409, err or "not_member", "Состав комнаты изменился")
+        con.execute("DELETE FROM room_invites WHERE room_id=? AND user_id=?", (room_id, user_id))
+    await rooms.publish(request.app.state.hub, room, left=user_id)
+    return room
 
 
 @router.get("/rooms/{room_id}/access")
@@ -190,7 +223,8 @@ async def enter(room_id: str, request: Request, s: Session = Depends(session)):
     with session_write(request, s) as con:
         transport = data.get("transport_version")
         room, err, changed = rooms.join(con, room_id, s.user_id, verified_version=verified,
-                                        speed_supported=type(transport) is int and transport >= 2)
+                                        speed_supported=type(transport) is int and transport >= 2,
+                                        blend_supported=type(transport) is int and transport >= 3)
         if room is None:
             raise ApiError(404 if err == "not_member" else 409, err or "not_member", "Не удалось войти в комнату")
     if changed:

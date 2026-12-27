@@ -34,6 +34,7 @@
         class="card"
         class:on={value === o.id}
         class:off={o.soon}
+        aria-pressed={value === o.id}
         disabled={soon || o.soon}
         onclick={() => onchange?.(o.id)}
         title={o.soon ? t('{label}: скоро', { label: o.label }) : o.label}

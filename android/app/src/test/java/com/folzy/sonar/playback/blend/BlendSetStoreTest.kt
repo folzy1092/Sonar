@@ -402,6 +402,36 @@ class BlendSetStoreTest {
         assertTrue(store.state.value.pins.isEmpty())
     }
 
+    @Test fun changedEffectOrFadeRebuildsTimedSetBeforeStartingAndKeepsItsPins() = runBlocking {
+        val access = FakeAccess()
+        val store = BlendSetStore(access) { error("playback must wait") }
+        store.start(tracks(8).map { it.copy(durationMs = 180_000) }, "Проба")
+        access.answers.keys.toList().forEach { access.answer(it, bpm = null) }
+        store.setMinutes(20)
+        store.forecast(store.state.value, BlendSettings.defaults, 6.0, false) { _, _ -> null }
+        val original = requireNotNull(store.state.value.timed)
+        val inputs = requireNotNull(original.inputs)
+        store.toggle(requireNotNull(original.result.rows.first().slot))
+        val pinned = store.state.value
+        assertTrue(store.confirmTiming(pinned, inputs))
+        assertFalse(store.confirmTiming(pinned, inputs.copy(crossfadeSec = 10.0)))
+        assertNull(store.result())
+        assertEquals(original, store.state.value.pending)
+        store.forecast(store.state.value, BlendSettings.defaults, 10.0, false) { _, _ -> null }
+        val second = store.state.value
+        assertEquals(pinned.pins, second.pins)
+        assertEquals(10.0, second.timed?.inputs?.crossfadeSec)
+        assertFalse(store.confirmTiming(pinned, inputs))
+        assertSame(second, store.state.value)
+        assertFalse(store.confirmTiming(second, inputs.copy(crossfadeSec = 10.0, linked = true)))
+        assertNull(store.result())
+        store.forecast(store.state.value, BlendSettings.defaults, 10.0, true) { _, _ -> null }
+        val third = store.state.value
+        val settings = BlendSettings.defaults.copy(lengthSec = 16.0)
+        assertFalse(store.confirmTiming(third, requireNotNull(third.timed?.inputs).copy(settings = settings)))
+        assertNull(store.result())
+    }
+
     @Test fun timedRebuildKeepsHiddenTailAfterTheVisibleOrderAndPinsSurviveASecondCalculation() = runBlocking {
         val access = FakeAccess()
         val store = BlendSetStore(access) { error("preview changed settings") }

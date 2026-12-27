@@ -218,6 +218,7 @@ fn names(artists: &[ArtistRef]) -> String {
 /// Что подставить треку, если в строке этого нет (на странице альбома у треков пусто).
 #[derive(Default, Clone)]
 pub struct Fallback {
+  pub year: Option<u32>,
   pub artists: Vec<ArtistRef>,
   pub album: Option<AlbumRef>,
   pub cover: Option<String>,
@@ -262,6 +263,7 @@ pub fn track_from_item(item: &Value, fb: &Fallback) -> Option<Track> {
     available: item["musicItemRendererDisplayPolicy"].as_str() != Some(GREY_OUT),
     plays,
     tags: None,
+    release_year: fb.year,
   })
 }
 
@@ -286,6 +288,7 @@ pub fn track_from_panel(p: &Value) -> Option<Track> {
     available: true,
     plays: None,
     tags: None,
+    release_year: None,
   })
 }
 
@@ -511,7 +514,7 @@ pub fn album_page(v: &Value, browse_id: &str) -> Result<(Album, Vec<Track>)> {
   let artist = Some(text(&h["straplineTextOne"])).filter(|t| !t.is_empty()).unwrap_or_else(|| names(&artists));
   let cover = best_thumb(&h["thumbnail"]);
   let album_ref = AlbumRef { ref_: format!("ytalb:{browse_id}"), title: title.clone() };
-  let fb = Fallback { artists: artists.clone(), album: Some(album_ref), cover: cover.clone() };
+  let fb = Fallback { year: last_year(&text(&h["subtitle"])), artists: artists.clone(), album: Some(album_ref), cover: cover.clone() };
   let tracks: Vec<Track> = find_all(v, "musicShelfRenderer").into_iter().flat_map(|s| tracks_in(&s["contents"], &fb)).collect();
   let album = Album {
     ref_: format!("ytalb:{browse_id}"),
@@ -740,6 +743,7 @@ mod tests {
     let (album, tracks) = album_page(&fx("album"), "MPREb_onqktzsmdxw").unwrap();
     assert_eq!(album.title, "The Way I See Things");
     assert_eq!((album.artist.as_str(), album.year, album.track_count), ("Lil Peep", Some(2015), 1));
+    assert_eq!(tracks[0].release_year, Some(2015));
     assert_eq!(album.artists[0].ref_, "yta:UCxcyWcW0kZFGRyetDHr3UuA");
     let t = &tracks[0];
     assert_eq!((t.ref_.as_str(), t.duration_ms, t.artist.as_str()), ("yt:C4gVlt46voo", 131_000, "Lil Peep"));

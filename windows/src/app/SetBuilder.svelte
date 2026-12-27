@@ -1,7 +1,10 @@
 <script lang="ts">
+  import { focusLayer } from '../lib/focus-layer'
   // Шторка сет-билдера (docs/PACK_2.md §1, player/blend/set-builder.svelte.ts): кривая энергии, прогресс
   // анализа, порядок с темпом и тональностью у каждой строки, «гладкий / есть скачки» и действия.
   // Закрывается кликом мимо, Esc или «Отмена» — как окно подтверждения.
+  import SetVersions from './SetVersions.svelte'
+  import { tick } from 'svelte'
   import { fade } from 'svelte/transition'
   import SetEnergyEditor from './SetEnergyEditor.svelte'
   import Cover from '../components/Cover.svelte'
@@ -61,25 +64,32 @@
     buttons[index]?.closest('li')?.scrollIntoView({ block: 'nearest' })
   }
 
-  function onKey(e: KeyboardEvent) {
-    if (open && e.key === 'Escape') {
-      e.stopPropagation()
-      setBuilder.close()
-    }
+  let historyFor = $state.raw<typeof open>(null)
+  let versionsButton: HTMLButtonElement | undefined = $state()
+  const history = $derived(!!open && open === historyFor)
+  function back() {
+    historyFor = null
+    void tick().then(() => versionsButton?.focus())
   }
 </script>
-
-<svelte:window onkeydowncapture={onKey} />
 
 {#if open}
   <div class="back" transition:fade={{ duration: 200 }} onclick={() => setBuilder.close()} role="presentation"></div>
   <div class="wrap" role="presentation">
-    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="set-title" in:pop={{ y: 14, scale: 0.97, duration: 260 }} out:pop={{ y: 8 }}>
+    <div class="sheet" role="dialog" use:focusLayer={{kind:'sheet', back:() => history ? back() : setBuilder.close()}} aria-modal="true" aria-labelledby="set-title" in:pop={{ y: 14, scale: 0.97, duration: 260 }} out:pop={{ y: 8 }}>
       <header>
-        <h2 id="set-title">{t('Сет · {name}', { name: open.name })}</h2>
+        <h2 id="set-title">{history ? t('Версии сета') : t('Сет · {name}', { name: open.name })}</h2>
+        {#if !history}
+          <button class="btn ghost versions" bind:this={versionsButton} disabled={!enabled} onclick={() => historyFor = open}>
+            <Icon name="history" size={15}/>{t('Версии сета')}
+          </button>
+        {/if}
         <button class="close" aria-label={t('Отмена')} title={t('Отмена')} onclick={() => setBuilder.close()}><Icon name="x" size={16} /></button>
       </header>
 
+      {#if history}
+        <div class="rows versions-list"><SetVersions {back}/></div>
+      {:else}
       {#if setBuilder.cut > 0}
         <p class="cut">{t('В сет берутся первые {max} треков, ещё {count} не вошли', { max: SET_MAX, count: setBuilder.cut })}</p>
       {/if}
@@ -252,11 +262,14 @@
           <Icon name="vinyl" size={16} />{t('Играть со сведением')}
         </button>
       </footer>
+      {/if}
     </div>
   </div>
 {/if}
 
 <style>
+  .versions { min-height: var(--ctl-s); height: auto; font-size: calc(var(--fs-2) * var(--fs, 1)); white-space: normal; }
+  .versions-list { gap: var(--sp-3); padding: var(--sp-1); }
   .build {
     display: flex;
     justify-content: space-between;
@@ -525,7 +538,7 @@
     gap: var(--sp-2);
     padding-top: var(--sp-2);
   }
-  .btn {
+  .btn, .versions-list :global(.btn) {
     display: inline-flex;
     align-items: center;
     gap: var(--sp-2);
@@ -538,21 +551,21 @@
       opacity var(--fast) var(--ease),
       transform var(--fast) var(--ease);
   }
-  .btn:active:not(:disabled) {
+  .btn:active:not(:disabled), .versions-list :global(.btn:active:not(:disabled)) {
     transform: scale(0.96);
   }
-  .btn:disabled {
+  .btn:disabled, .versions-list :global(.btn:disabled) {
     opacity: 0.5;
     cursor: default;
   }
-  .ghost {
+  .ghost, .versions-list :global(.ghost) {
     background: var(--hover);
     color: var(--text);
   }
-  .ghost:hover:not(:disabled) {
+  .ghost:hover:not(:disabled), .versions-list :global(.ghost:hover:not(:disabled)) {
     background: var(--press);
   }
-  .main {
+  .main, .versions-list :global(.main) {
     background: var(--text);
     color: var(--bg, #000);
   }

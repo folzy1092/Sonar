@@ -8,6 +8,9 @@ import UIKit
 struct RootView: View {
     /// Открыта клавиатура — нижняя панель спрятана.
     @State private var keyboardUp = false
+    @State private var windowWidth: CGFloat = 0
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var textSize
     @Environment(ChromeState.self) private var chrome
     @Environment(UpdateChecker.self) private var checker
     @Environment(PlaybackEngine.self) private var engine
@@ -112,8 +115,24 @@ struct RootView: View {
         appSheets(appLifecycle(appPresented(appEvents(appChrome))))
     }
 
-    /// Фон, вкладки, всплывашки над нижней панелью и сама панель.
+    private var sidebarWidth: CGFloat {
+        TabletLayout.sidebarWidth(window: windowWidth, tablet: UIDevice.current.userInterfaceIdiom == .pad,
+                                  regular: sizeClass == .regular, largeText: textSize.isAccessibilitySize)
+    }
+
     private var appStack: some View {
+        TabletColumns(width: sidebarWidth, selection: chrome.tab, activate: { tab in
+            guard !chrome.barHidden, !router.playerOpen, playlistMenu.entry == nil else { return }
+            if chrome.tab == tab { withAnimation(Motion.spring) { router.goToTop(tab) } }
+            else { chrome.select(tab) }
+        }) {
+            tabContent
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
+    }
+
+    /// Фон, вкладки, всплывашки над нижней панелью и сама панель.
+    private var tabContent: some View {
         ZStack(alignment: .bottom) {
             // фон приложения (Интерфейс → Вид → Фон): тема, цвет обложки, сама обложка или своя картинка
             AppBackdrop().ignoresSafeArea()
@@ -167,7 +186,7 @@ struct RootView: View {
             }
 
             // с клавиатурой панель прячется целиком, мини-плеер тоже (FIXES Э5б §3.1); клавиатура ушла — вернулась
-            BottomChrome(bottomInset: bottomInset) { router.openPlayerFromMini() }
+            BottomChrome(bottomInset: bottomInset, sidebar: sidebarWidth > 0) { router.openPlayerFromMini() }
                 .padding(.bottom, BottomChrome.edgePadding)
                 .offset(y: barGone ? 190 : 0)
                 .opacity(barGone ? 0 : 1)
@@ -194,7 +213,7 @@ struct RootView: View {
     /// Сколько нижняя панель занимает сейчас — по тому же правилу сворачивания, что и сама панель.
     private var chromeHeight: CGFloat {
         let hasMini = engine.current != nil || RemoteControl.shared.isActive
-        let nested = router.depth(chrome.tab) > 0
+        let nested = sidebarWidth > 0 || router.depth(chrome.tab) > 0
         let collapsed = BottomChrome.isCollapsed(chrome.collapsed, hasMini: hasMini, nested: nested,
                                                  allowed: settings.bool(LookKey.tabsCollapse))
         return BottomChrome.visibleHeight(hasMini: hasMini, collapsed: collapsed, nested: nested)
@@ -285,6 +304,10 @@ struct RootView: View {
                 engine.message = nil
             }
         }
+        .onChange(of: AccountStore.shared.sessionStamp) { _, _ in
+            InboxStore.shared.resetIfOtherAccount()
+            Task { await InboxStore.shared.load() }
+        }
         .onChange(of: InboxStore.shared.toast?.id) { _, _ in
             // реакция друга на мой трек (PACK_2 §12) — тостом; выключается «Реакции друзей на твой трек»
             if let item = InboxStore.shared.toast {
@@ -301,8 +324,13 @@ struct RootView: View {
         }
         .onChange(of: DownloadStore.shared.message) { _, message in
             if let message {
-                router.say(message)
-                DownloadStore.shared.message = nil
+                let downloads = DownloadStore.shared
+                if !downloads.noSpace.isEmpty && message == t("Не хватает места для загрузки") {
+                    router.say(message, seconds: 8, actions: [Router.ToastAction(label: t("Повторить скачивание")) {
+                        downloads.retryAfterCleanup()
+                    }])
+                } else { router.say(message) }
+                downloads.message = nil
             }
         }
     }
@@ -325,10 +353,10 @@ struct RootView: View {
         }
         .playerLayer(isPresented: router.playerOpen, animations: settings.bool(LookKey.animations)) {
             FullPlayerView()
-                .accessibilityAction(.escape) { router.playerOpen = false }
                 .onAppear { Journal.shared.action(.screen, .player) }
                 .settingsProfileReview(enabled: router.playerOpen)
         }
+        .modifier(CoverFlightLayer(open: router.playerOpen, enabled: settings.bool(LookKey.animations)))
         .crashReportSheet()
         .approveLoginOverlay()
         .settingsProfileReview(enabled: !router.playerOpen && router.trackMenu == nil && !showUpdate && !SoundCloudRelogin.shared.signingIn)
@@ -340,7 +368,15 @@ struct RootView: View {
         .onChange(of: NetworkStatus.shared.isOnline) { _, online in
             withAnimation(Motion.spring) { offline.networkChanged(online: online) }
             // При возврате мобильной сети isUnmetered может остаться false.
-            if online { DownloadStore.shared.resume() }
+            DownloadStore.shared.resume()
+            RecentCache.shared.resume()
+        }
+        .onChange(of: engine.isPlaying || engine.isLoading) { _, _ in
+            DownloadStore.shared.resume()
+            RecentCache.shared.resume()
+        }
+        .onChange(of: engine.nextTrackPreview?.ref) { _, _ in
+            DownloadStore.shared.resume()
         }
         .onChange(of: NetworkStatus.shared.isUnmetered) { _, _ in
             // Wi‑Fi вернулся — очередь «Скачать» продолжает (только Wi‑Fi — `storage.download_wifi_only`)
@@ -461,7 +497,16 @@ extension UINavigationController: @retroactive UIGestureRecognizerDelegate {
     }
 
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        viewControllers.count > 1
+        SwipeIntent.canPop(depth: viewControllers.count, transitioning: transitionCoordinator != nil,
+                           presented: presentedViewController != nil || topViewController?.presentedViewController != nil)
+    }
+
+    /// У вложенной карусели и строк первым получает шанс системный свайп.
+    /// Вне зоны края системный распознаватель сразу отказывает.
+    public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                                  shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        gestureRecognizer === interactivePopGestureRecognizer && other is UIPanGestureRecognizer
+            && other !== interactivePopGestureRecognizer && viewControllers.count > 1
     }
 }
 
@@ -478,6 +523,7 @@ extension UINavigationController: @retroactive UIGestureRecognizerDelegate {
 /// стандартная во всю ширину у края, закруглённая сверху, компактная узкая капсула. Сворачивается — во всех.
 struct BottomChrome: View {
     var bottomInset: CGFloat = 0
+    var sidebar = false
     let openPlayer: @MainActor () -> Void
     @Environment(ChromeState.self) private var chrome
     @Environment(PlaybackEngine.self) private var engine
@@ -517,7 +563,7 @@ struct BottomChrome: View {
     var body: some View {
         let style = TabBarStyle(rawValue: settings.string(LookKey.tabStyle)) ?? .floating
         let hasMini = engine.current != nil || RemoteControl.shared.isActive
-        let nested = router.depth(chrome.tab) > 0
+        let nested = sidebar || router.depth(chrome.tab) > 0
         let collapsed = Self.isCollapsed(chrome.collapsed, hasMini: hasMini, nested: nested,
                                          allowed: settings.bool(LookKey.tabsCollapse))
         let adapted = settings.bool(LookKey.tabsAdapt)
@@ -582,19 +628,22 @@ struct BottomChrome: View {
                     let selected = chrome.tab == tab
                     let toRight = collapsed && tab == .search && !selected
                     let visible = !collapsed || selected || toRight
-                    TabIcon(tab: tab, selected: selected, title: titles, small: style == .compact || titles)
-                        .frame(width: collapsed ? Self.circle : cell, height: collapsed ? Self.circle : barH)
-                        .contentShape(Rectangle())
+                    Button { tapped(tab, collapsed: collapsed) } label: {
+                        TabIcon(tab: tab, selected: selected, title: titles, small: style == .compact || titles)
+                            .frame(width: collapsed ? Self.circle : cell, height: collapsed ? Self.circle : barH)
+                            .contentShape(Rectangle())
+                    }
+                        .buttonStyle(.plain)
+                        .keyboardShortcut(sidebar ? nil : KeyboardShortcut(tab.shortcut, modifiers: .command))
                         // подсказка первого запуска: значок виден (не спрятан в круг) и панель не ушла вниз
                         .onboardingTip(tab.tipID, active: visible && !nested)
-                        .onTapGesture { tapped(tab, collapsed: collapsed) }
                         .scaleEffect(visible ? 1 : 0.5)
                         .opacity(visible ? 1 : 0)
                         .position(collapsed
                             ? CGPoint(x: toRight ? rightX : leftX, y: rowCenterY)
                             : CGPoint(x: barLeft + cell * (CGFloat(index) + 0.5), y: barCenterY))
                         .allowsHitTesting(visible)
-                        .accessibilityLabel(tab.title)
+                        .accessibilityLabel(t(tab.title))
                         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
                         .zIndex(selected ? 2 : 1)
                 }
@@ -607,6 +656,7 @@ struct BottomChrome: View {
                 if hasMini {
                     MiniPlayer(compact: collapsed, open: openPlayer)
                         .frame(width: max(0, miniRight - miniLeft), height: miniHeight)
+                        .contentShape(MiniPlayerHitArea(inset: nested ? max(0, SwipeIntent.edgeWidth - miniLeft) : 0))
                         .onboardingTip("player")
                         .position(x: (miniLeft + miniRight) / 2, y: miniY)
                         .transition(.offset(y: 40).combined(with: .opacity))
@@ -634,6 +684,15 @@ struct BottomChrome: View {
             // левый круг свёрнутой панели — только развернуть, без перехода и прокрутки
             chrome.expand()
         }
+    }
+}
+
+/// Оставить краю стека тот же отступ для свайпа, что и у строк.
+private struct MiniPlayerHitArea: Shape {
+    let inset: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        Path(CGRect(x: rect.minX + inset, y: rect.minY, width: max(0, rect.width - inset), height: rect.height))
     }
 }
 
@@ -674,7 +733,7 @@ private struct TabIcon: View {
         VStack(spacing: 3) {
             SonarIcon(tab.icon, filled: selected, size: small ? 24 : 27)
             if title {
-                Text(tab.title)
+                Text(t(tab.title))
                     .font(.system(size: 10, weight: .semibold))
                     .lineLimit(1)
                     .transition(.opacity.combined(with: .scale(scale: 0.8, anchor: .top)))

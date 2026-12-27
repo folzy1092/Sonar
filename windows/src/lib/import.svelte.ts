@@ -1,11 +1,13 @@
 // Текущий импорт по ссылке (экран pages/ImportPage). Живёт вне страницы: «Искать вручную» уводит в
 // поиск, а «назад» возвращает к тому же импорту — с найденным, без нового чтения источника.
 // Новый импорт останавливает прежний (оставшиеся треки прежнего не ищутся).
-import { api, errorText, onImportProgress, type Playlist, type Track } from './api'
+import { api, errorText, onImportProgress, type Playlist, type Track, type ImportPreview } from './api'
+import { restoreImport, type Draft, type Checkpoint, type SavedRow } from './import-checkpoint'
 import { settings } from './settings.svelte'
+import { offline } from './offline.svelte'
 import { bindImportScope } from './import-scope'
 import { router } from '../app/router.svelte'
-import { EMPTY_IMPORT, applyProgress, fromResult, importSummary, importTracks, newJobId, type ImportState } from './import'
+import { EMPTY_IMPORT, IMPORT_PAGE, applyProgress, fromResult, importSummary, importSelection, newJobId, type ImportState } from './import'
 import { library } from './library.svelte'
 import { myQuotasOn, mySubscription, quotaTestNote, testFreeOn } from './my-subscription.svelte'
 import { importCap } from './subscription'
@@ -22,6 +24,43 @@ class ImportJob {
   /** Сохранён не весь перенос (предел бесплатного): что сказать человеку; `null` — всё. */
   capped = $state<string | null>(null)
   retryError = $state<string | null>(null)
+  recovered = $state.raw<Draft | null>(null)
+  changed = $state(false)
+  keepRepeats = $state(false)
+  toggleRepeats() {
+    if (!this.canEdit()) return
+    this.keepRepeats = !this.keepRepeats
+    this.review = null
+  }
+
+  review = $state.raw<(ImportPreview & { included: Set<number>; additions: Set<number> }) | null>(null)
+  get reviewIssue() {
+    if (!this.review?.added.length) return null
+    const destination = this.review.playlist ? library.playlists.find(p => p.id === this.review?.playlist) : null
+    return destination === undefined ? null : library.additionIssue(destination, this.review.added.length)
+  }
+
+  async preview() {
+    if (!this.canEdit() || !this.state.head) return
+    const epoch = this.revision
+    const selection = importSelection(this.state, this.keepRepeats)
+    const all = selection.tracks
+    const tracks = all.slice(0,importCap(all.length,mySubscription(),myQuotasOn()))
+    if (!tracks.length) return
+    this.savingEpoch = epoch
+    try {
+      const plan = await api.importPreview(this.state.head.source,tracks,this.owner,this.keepRepeats)
+      if (epoch !== this.revision) return
+      this.review = { ...plan, included:new Set(selection.indices.slice(0, tracks.length)),
+        additions:new Set(plan.added.map(i => selection.indices[i])) }
+    } finally {
+      if (this.savingEpoch === epoch) this.savingEpoch = null
+    }
+  }
+  checkpointError = $state(false)
+  private draftId = ''
+  private dirty = new Set<number>()
+  private writes = Promise.resolve()
   private checked = $state(0)
   private matched = $state(0)
 
@@ -41,6 +80,62 @@ class ImportJob {
   private job: string | null = null
   private off: (() => void) | null = null
 
+  // Очередь сохраняет порядок begin → страницы → clear при запоздалых ответах IPC.
+  private write(op: Checkpoint) {
+    const send = api.importCheckpoint
+    const { owner, revision } = this
+    if (!send || !owner) return
+    this.writes = this.writes.then(async () => { await send(owner, op) }).catch(() => {
+      if (revision === this.revision) this.checkpointError = true
+    })
+  }
+
+  private beginDraft() {
+    if (!api.importCheckpoint || !this.state.head || !this.link) return
+    this.draftId = newJobId()
+    this.write({kind:'begin', link:this.link, id:this.draftId, head:this.state.head, tracks:this.state.tracks})
+  }
+
+  private flushDraft(all = false) {
+    if (!this.draftId || !this.state.head) return
+    if (all) this.state.steps.forEach((step, i) => { if (step) this.dirty.add(i) })
+    let rows: SavedRow[] = []
+    for (const i of this.dirty) {
+      const step = this.state.steps[i]
+      if (step) rows.push([step, this.state.manual?.[i] ?? null])
+      if (rows.length === IMPORT_PAGE) {
+        this.write({kind:'page', id:this.draftId, rows})
+        rows = []
+      }
+    }
+    if (rows.length) this.write({kind:'page', id:this.draftId, rows})
+    this.dirty.clear()
+  }
+
+  async recover() {
+    const draft = this.recovered
+    if (!draft || !this.link || this.running) return
+    const epoch = this.revision
+    this.running = true
+    this.retryError = null
+    try {
+      const [head,tracks] = await api.importRefresh(this.link,this.owner)
+      if (epoch !== this.revision) return
+      const { state, changed } = restoreImport(draft,head,tracks)
+      this.state = state
+      this.changed = changed
+      this.recovered = null
+      this.beginDraft()
+      this.flushDraft(true)
+    } catch (e) {
+      if (epoch === this.revision) this.retryError = errorText(e)
+      return
+    } finally {
+      if (epoch === this.revision) this.running = false
+    }
+    await this.resume()
+  }
+
   /** Начать импорт `link`; тот же, что уже открыт, — ничего не делать. */
   async start(link: string, force = false) {
     if (!force && link === this.link && !this.error) return
@@ -53,6 +148,24 @@ class ImportJob {
     this.error = this.retryError = null
     this.saved = null
     this.capped = null
+    this.recovered = null
+    this.review = null
+    this.keepRepeats = false
+    this.changed = this.checkpointError = false
+    this.draftId = ''
+    if (!force && api.importCheckpoint && this.owner) {
+      const epoch = this.revision
+      await this.writes
+      if (epoch !== this.revision) return
+      try {
+        const draft = await api.importCheckpoint(this.owner, {kind:'read',link})
+        if (epoch !== this.revision) return
+        if (draft) { this.recovered = draft; return }
+      } catch {
+        if (epoch !== this.revision) return
+        this.checkpointError = true
+      }
+    }
     await this.run(link, false)
   }
 
@@ -73,7 +186,9 @@ class ImportJob {
     if (track === null) delete manual[index]
     else if (track.available && track.ref) manual[index] = track
     else return
+    this.review = null
     this.state = { ...this.state, manual }
+    if (this.draftId) { this.dirty.add(index); this.flushDraft() }
   }
 
   async retryMissing() {
@@ -82,7 +197,14 @@ class ImportJob {
   }
 
   private async run(link: string, resume: boolean, missing = false) {
+    this.review = null
     this.retryError = null
+    if (offline.on) {
+      const reason = t('Выйди из офлайна, чтобы продолжить поиск.')
+      if (resume || this.state.head) this.retryError = reason
+      else this.error = reason
+      return
+    }
     const { checked, matched } = importSummary(this.state)
     this.checked = checked
     this.matched = matched
@@ -105,23 +227,41 @@ class ImportJob {
         if (ev.step.status !== 'missing') this.matched++
         const steps = this.state.steps as (typeof ev.step | null)[]
         steps[index] = ev.step
-      } else this.state = applyProgress(this.state, ev)
+        if (this.draftId) {
+          this.dirty.add(index)
+          if (this.dirty.size >= IMPORT_PAGE) this.flushDraft()
+        }
+      } else {
+        this.state = applyProgress(this.state, ev)
+        this.beginDraft()
+      }
     })
     this.off = sub.off
     try {
       await sub.ready
       if (this.job !== job || !this.running) return
+      if (offline.on) throw new Error(t('Выйди из офлайна, чтобы продолжить поиск.'))
       this.dispatched = true
       if (!resume) {
         const result = await api.importLink(link, job, this.owner)
-        if (this.job === job) this.state = fromResult(result)
+        if (this.job === job) {
+          this.state = fromResult(result)
+          if (!this.draftId) this.beginDraft()
+          if (this.draftId && this.checked !== result.steps.length) {
+            for (const step of result.steps) this.dirty.add(step.index)
+          }
+        }
       } else {
         const rows: [number, Track][] = Array.from(requested, i => [i, this.state.tracks[i]])
         const found = await api.importRetry(job, this.owner, rows)
         if (this.job !== job) return
         const merged = Array.from(this.state.steps)
-        for (const step of found) if (requested.has(step.index)) merged[step.index] = step
+        for (const step of found) if (pending.delete(step.index)) {
+          merged[step.index] = step
+          if (this.draftId) this.dirty.add(step.index)
+        }
         this.state = { ...this.state, steps: merged }
+        if (pending.size) this.retryError = t('Получена только часть ответа. Сохранили готовые строки. Повтори поиск для остальных.')
       }
     } catch (e) {
       if (this.job === job) {
@@ -139,6 +279,11 @@ class ImportJob {
     this.draftEpoch++
     this.stop()
     this.owner = ''
+    this.draftId = ''
+    this.recovered = null
+    this.review = null
+    this.keepRepeats = false
+    this.changed = this.checkpointError = false
     this.link = null
     this.state = EMPTY_IMPORT
     this.error = this.retryError = null
@@ -158,16 +303,33 @@ class ImportJob {
     const head = this.state.head
     if (!head) throw new Error('Переносить нечего: ни один трек не нашёлся')
     // Страница могла открыться заново, пока прежний экземпляр сохраняет тот же черновик.
-    if (this.running || this.saved || this.savingEpoch === this.draftEpoch || !library.roomForPlaylist()) return null
-    const all = importTracks(this.state)
-    const cap = importCap(all.length, mySubscription(), myQuotasOn())
+    if (this.running || this.saved || this.savingEpoch === this.draftEpoch) return null
+    const selection = importSelection(this.state, this.keepRepeats)
+    const all = selection.tracks
     const epoch = this.draftEpoch
     let p: Playlist
+    let cap: number
     this.savingEpoch = epoch
     try {
-      p = await api.importCreate(name, head.source, all.slice(0, cap), this.owner)
+      // Предел операции ограничивает проверенную выборку. Место в списке занимают только новые вхождения.
+      const review = this.review
+      if (review?.playlist && myQuotasOn() && review.added.length) {
+        const destination = await api.playlist(review.playlist)
+        if (epoch !== this.draftEpoch || review !== this.review || destination.id !== review.playlist) return null
+        const issue = library.additionIssue(destination, review.added.length)
+        if (issue) throw new Error(issue)
+      }
+      cap = importCap(all.length, mySubscription(), myQuotasOn())
+      if (review && review.included.size !== cap) {
+        throw new Error(t('Источник изменился. Проверь список перед импортом.'))
+      }
+      if (!review?.playlist && !library.roomForPlaylist(review?.added.length ?? cap)) return null
+      p = review
+        ? await api.importCreate(name, head.source, all.slice(0, cap), this.owner, review.stamp, this.keepRepeats)
+        : await api.importCreate(name, head.source, all.slice(0, cap), this.owner)
     } catch (e) {
       if (epoch !== this.draftEpoch) return null
+      this.review = null
       throw e
     } finally {
       if (this.savingEpoch === epoch) this.savingEpoch = null
@@ -175,10 +337,14 @@ class ImportJob {
     if (epoch !== this.draftEpoch) return null
     this.capped = cap < all.length ? cappedText(cap, all.length) : null
     this.saved = p
+    if (this.draftId) this.write({kind:'clear',id:this.draftId})
+    this.draftId = ''
     return p
   }
 
   private finish() {
+    this.flushDraft()
+    this.dirty.clear()
     // После отмены уже отправленные шаги и итог команды могут прийти позднее.
     this.job = null
     this.dispatched = false

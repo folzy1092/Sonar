@@ -33,7 +33,10 @@ let package = Package(name: "SonarRenderHost", platforms: [.macOS(.v15)],
     build_snapshots(files, tests)
     if '--snapshots-only' in sys.argv:
         return
-    for name in ('PlayerDSP AudioTap BlendDeckDSP Space SoundFX SingleOutputLocalDecoder SingleOutputM4AAdmission RenderStream').split():
+    shutil.copyfile(src / 'Core/Settings/EqualizerExtras.swift', files / 'EqualizerExtras.swift')
+    shutil.copyfile(ios / 'SonarTests/EqualizerResponseTests.swift', tests / 'EqualizerResponseTests.swift')
+    shutil.copyfile(ios / 'SonarTests/EqualizerStudioTests.swift', tests / 'EqualizerStudioTests.swift')
+    for name in ('AudioTap EqualizerStudio EqualizerMonitor BlendDeckDSP Space SoundFX SingleOutputLocalDecoder SingleOutputM4AAdmission RenderStream').split():
         shutil.copyfile(playback / f'{name}.swift', files / f'{name}.swift')
     for name in ('BlendAnalysis BlendCamelot BlendCurves+Kinds BlendCurves BlendDeckAutomation '
                  'BlendFixedTempo BlendLoudness BlendPlanner+Score BlendPlanner BlendTempo BlendTimeline '
@@ -80,8 +83,23 @@ let package = Package(name: "SonarRenderHost", platforms: [.macOS(.v15)],
 def build_snapshots(files, tests):
     # Формат снимка и очередь — те же исходники. Свойство отображения сервиса и
     # иконки настроек не нужны для записи, восстановления и фильтрации.
-    for n in ["Queue", "PlaybackLegacyOwnership", "PlaybackSnapshot", "PlaybackSnapshotStore", "SnapshotWriter"]:
+    for n in ["QueueShelf", "QueuePlan", "PlayerDSP", "QueueTime", "Queue", "PlaybackLegacyOwnership", "PlaybackSnapshot", "PlaybackSnapshotStore", "SnapshotWriter"]:
         shutil.copyfile(src / f"Playback/{n}.swift", files / f"{n}.swift")
+    # Тот же расчёт и русская строка длительности. На стенде нет языка UI.
+    screen = (src / 'Features/Player/FullPlayerView.swift').read_text()
+    label = between(screen, 'extension QueueTime {', '\n}') + '\n}\n'
+    fades = between((playback / 'PlayerExtras.swift').read_text(), 'extension Fades {', '\n}') + '\n}\n'
+    (files / 'QueueTimeLabel.swift').write_text('import Foundation\n' + fades + label + """
+private func t(_ key: String, _ args: [String: String] = [:]) -> String {
+    args.reduce(key) { $0.replacingOccurrences(of: "{" + $1.key + "}", with: $1.value) }
+}
+""")
+    # Для снимка нужны поля PlaylistQueue, valid и remapped. Инициализаторы
+    # от живой библиотеки и refresh проверяет test-import-versions.py целиком.
+    queue = (playback / 'PlaylistQueue.swift').read_text().split('    struct Update {')[0] + '}\n'
+    queue = queue.replace(between(queue, '        init(_ list: SonarPlaylist,', '\n    }'), '')
+    queue = queue.replace(between(queue, '    init?(_ list: SonarPlaylist?', '    func valid(count:'), '')
+    (files / 'PlaylistQueue.swift').write_text(queue)
     # В тестах SnapshotWriter все предупреждения получает локальный наблюдатель.
     (files / "CrashLog.swift").write_text("enum CrashLog { static func warn(_ message: String) {} }\n")
     track = (src / "Core/Models/Track.swift").read_text().split("struct Album:")[0]
@@ -93,6 +111,8 @@ def build_snapshots(files, tests):
     swift = (ios / "SonarTests/PlaybackSnapshotTests.swift").read_text().split("/// Выход из аккаунта сообщает плееру")[0]
     assert 'final class SnapshotWriterTests' in swift
     (tests / "PlaybackSnapshotTests.swift").write_text(swift)
+    shutil.copyfile(ios / "SonarTests/QueuePlanTests.swift", tests / "QueuePlanTests.swift")
+    shutil.copyfile(ios / "SonarTests/QueueShelfTests.swift", tests / "QueueShelfTests.swift")
     shutil.copyfile(ios / "SonarTests/QueueOccurrenceTests.swift", tests / "QueueOccurrenceTests.swift")
 
 

@@ -10,6 +10,7 @@ import { privateSession } from './private-session.svelte'
 import { remotePairLimit } from './access'
 import { mySubscription } from './my-subscription.svelte'
 import { captureLibraryScope, onLibraryScopeChange } from './library-scope'
+import { isRoomContext } from './rooms/room-context'
 import { library } from './library.svelte'
 import { toast } from './toast.svelte'
 import { t } from './i18n.svelte'
@@ -33,6 +34,7 @@ class Remote {
   private timer: ReturnType<typeof setInterval> | null = null
   /** Команды по очереди: «играть» и следом 49 «в очередь» с телефона не должны обгонять друг друга. */
   private chain: Promise<void> = Promise.resolve()
+  private commandEpoch = 0
   private read = 0
   private policyRevision = $state(0)
   private pairPolicy: Promise<void> = Promise.resolve()
@@ -44,6 +46,7 @@ class Remote {
       // Команды нового владельца не должны ждать старый запрос карточек.
       this.chain = Promise.resolve()
       this.sent = null
+      this.sentEntries = []
       if (changed) this.status = null
       if (this.timer) clearInterval(this.timer)
       this.timer = null
@@ -51,7 +54,11 @@ class Remote {
     })
     onRemoteCommand((raw) => {
       const cmd = parseCommand(raw)
-      if (!cmd || privateSession.active) return
+      if (!cmd || player.privatePlayback) return
+      if (this.commandEpoch !== player.remoteEpoch) {
+        this.commandEpoch = player.remoteEpoch
+        this.chain = Promise.resolve()
+      }
       const entries = this.sentEntries
       const current = captureCommand()
       this.chain = this.chain
@@ -133,10 +140,11 @@ class Remote {
   }
 
   private snapshot(): RemoteState {
-    if (privateSession.active) return buildState({
+    if (player.privatePlayback) return buildState({
       current: null, positionMs: 0, durationMs: 0, playing: false, volume: 0, repeat: 'off',
       shuffle: false, liked: false, upNext: [], contextTitle: null,
     }, Date.now())
+    const shared = isRoomContext(player.context)
     return buildState(
       {
         current: player.current,
@@ -144,11 +152,11 @@ class Remote {
         durationMs: player.durationMs,
         playing: player.playing,
         volume: player.volume,
-        repeat: player.repeat,
-        shuffle: player.shuffle,
+        repeat: shared ? 'off' : player.repeat,
+        shuffle: !shared && player.shuffle,
         liked: library.isLiked(player.current?.ref),
-        upNext: player.upNext,
-        contextTitle: player.contextTitle,
+        upNext: shared || player.privateQueue ? [] : player.upNext,
+        contextTitle: shared || player.privateQueue ? null : player.contextTitle,
       },
       Date.now(),
     )
@@ -171,7 +179,10 @@ class Remote {
   }
 
   async run(cmd: RemoteCommand, entries = this.sentEntries) {
-    if (this.buildBlocked || privateSession.active) return
+    if (this.buildBlocked || player.privatePlayback) return
+    // Команды транспорта передаёт roomCommandHook. Личная очередь и
+    // перемешивание недоступны, пока проигрывателем владеет комната.
+    if (isRoomContext(player.context) && (cmd.type === 'play' || cmd.type.startsWith('queue_'))) return
     const current = captureCommand()
     switch (cmd.type) {
       case 'toggle':
@@ -219,7 +230,8 @@ class Remote {
 function captureCommand() {
   const account = captureLibraryScope()
   const privacy = privateSession.mark()
-  return () => account() && privateSession.publicSince(privacy)
+  const epoch = player.remoteEpoch
+  return () => epoch === player.remoteEpoch && account() && privateSession.publicSince(privacy)
 }
 
 export const remote = new Remote()

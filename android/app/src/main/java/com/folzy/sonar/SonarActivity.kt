@@ -31,6 +31,7 @@ import com.folzy.sonar.features.account.ApproveLoginLogic
 import com.folzy.sonar.features.settings.SoundCloudRelogin
 import com.folzy.sonar.features.shortcuts.AppShortcuts
 import com.folzy.sonar.features.shortcuts.PlayLinkInbox
+import com.folzy.sonar.features.widget.WidgetLaunch
 import com.folzy.sonar.features.shortcuts.PlayTarget
 import com.folzy.sonar.features.widget.WidgetUpdater
 import com.folzy.sonar.playback.rememberPlayer
@@ -121,7 +122,13 @@ class SonarActivity : ComponentActivity() {
         RemotePairLink.parse(uri.toString())?.let { RemoteGraph.controller.pair(it); return }
         val code = ApproveLoginLogic.codeFromLink(uri.scheme, uri.host, uri.path)
         if (code == null) {
-            PlayTarget.fromLink(uri.scheme, uri.host, uri.path)?.let { PlayLinkInbox.offer(it); return }
+            PlayTarget.fromLink(uri.scheme, uri.host, uri.path)?.let { target ->
+                val ticket = uri.getQueryParameter(WidgetLaunch.PARAMETER)
+                if (ticket == null || WidgetLaunch.generation(applicationContext).value == ticket) {
+                    PlayLinkInbox.offer(target, ticket)
+                }
+                return
+            }
             // тап по уведомлению о новинке: `sonar://album/<ref>` открывает альбом, `sonar://track/<ref>` играет трек
             ReleaseNotices.parseLink(uri.toString())?.let { ReleaseLinkInbox.offer(it); return }
             SharedList.codeFromLink(uri.toString())?.let(SharedListInbox::offer)

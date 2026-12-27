@@ -12,6 +12,7 @@ data class RoomAccess(
     val version: Long,
     val paused: Boolean,
     @SerialName("password_required") val passwordRequired: Boolean,
+    @SerialName("can_remove") val canRemove: Boolean = false,
 ) {
     init { require(version >= 0) }
 
@@ -32,8 +33,8 @@ fun validRoomPassword(value: String): Boolean =
     value.isNotBlank() && value.codePointCount(0, value.length) <= 128 &&
         value.codePoints().noneMatch { it in 0xD800..0xDFFF }
 
-internal fun entryBody(password: String): JsonObject = buildJsonObject {
+internal fun entryBody(password: String, blend: Boolean = false): JsonObject = buildJsonObject {
     require(validRoomPassword(password))
     put("password", password)
-    put("transport_version", 2)
+    put("transport_version", if (blend) 3 else 2)
 }

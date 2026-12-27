@@ -28,6 +28,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.nav.PageEnv
@@ -54,6 +57,7 @@ import com.folzy.sonar.ui.theme.TypeScale
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonElement
 
 // «Плейлист по ссылке» — порт `SharedListScreen.swift` iPhone (на ПК — `pages/SharedListPage.svelte`): снимок
 // `try-sonar.ru/p/<код>` — обложка, название, «Слушать» и треки, ⊕ «В мои плейлисты». Открывается из `sonar://playlist/<код>`
@@ -87,20 +91,61 @@ fun SharedListScreen(
     onOpenPlaylist: (id: String, name: String) -> Unit,
 ) {
     val offline by OfflineFlag.state.collectAsState()
+    SharedListScreen(code, ownerGeneration, store, offline, currentRef, env, onPlay, onOpenPlaylist,
+        fetch = { api.fetchSharedList(it) }, head = { api.call("HEAD", "share/p/$it") },
+        savedLink = { api.markSharedSaved(it) })
+}
+
+@Composable
+internal fun SharedListScreen(
+    code: String,
+    ownerGeneration: Long,
+    store: PlaylistStore,
+    offline: Boolean,
+    currentRef: Flow<String?>,
+    env: PageEnv,
+    onPlay: (tracks: List<Track>, index: Int, context: String) -> Unit,
+    onOpenPlaylist: (id: String, name: String) -> Unit,
+    fetch: suspend (String) -> JsonElement,
+    head: suspend (String) -> Unit,
+    savedLink: suspend (String) -> Unit,
+) {
     var attempt by remember { mutableIntStateOf(0) }
-    var opened by remember(code) { mutableStateOf<SharedOpened?>(null) }
-    // выключили офлайн-режим — ссылка открывается сама (текст на экране это обещает); уже открытый плейлист офлайн не трогает
-    LaunchedEffect(code, offline, attempt) {
-        if (opened is SharedOpened.Ready) return@LaunchedEffect
-        opened = null
-        opened = SharedList.open(code, offline) { api.fetchSharedList(it) }
+    var opened by remember(code, ownerGeneration, offline, attempt) { mutableStateOf<SharedOpened?>(null) }
+    LaunchedEffect(code, ownerGeneration, offline, attempt) {
+        var saved: SharedOpened? = null
+        var supportsHead = true
+        ProcessLifecycleOwner.get().lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val previous = saved.takeIf { supportsHead }
+            val result = previous ?: SharedList.open(code, offline, fetch).also { saved = it }
+            if (result !is SharedOpened.Ready) {
+                opened = result
+                return@repeatOnLifecycle
+            }
+            try {
+                if (!supportsHead) {
+                    opened = result
+                    kotlinx.coroutines.awaitCancellation()
+                }
+                val stopped = SharedList.watch(code, resume = previous != null, show = { opened = result }, head = head)
+                if (stopped == null) {
+                    supportsHead = false
+                    kotlinx.coroutines.awaitCancellation()
+                }
+                saved = stopped
+                opened = stopped
+            } finally {
+                // После фона не показываем даже на один кадр старую карточку до проверки ссылки.
+                if (saved === result) opened = null
+            }
+        }
     }
     val ready = (opened as? SharedOpened.Ready)?.snapshot
     if (ready == null) {
         SharedListNotice(opened, env, onRetry = { attempt++ })
         return
     }
-    SharedListContent(code, ownerGeneration, ready, store, api, currentRef, env, onPlay, onOpenPlaylist)
+    SharedListContent(code, ownerGeneration, ready, store, savedLink, currentRef, env, onPlay, onOpenPlaylist)
 }
 
 /** Загрузка или причина, почему плейлиста нет: тексты — как `SharedListScreen.notice` iPhone. */
@@ -129,7 +174,7 @@ private fun SharedListContent(
     ownerGeneration: Long,
     snapshot: SharedSnapshot,
     store: PlaylistStore,
-    api: ApiClient,
+    savedLink: suspend (String) -> Unit,
     currentRef: Flow<String?>,
     env: PageEnv,
     onPlay: (tracks: List<Track>, index: Int, context: String) -> Unit,
@@ -161,7 +206,7 @@ private fun SharedListContent(
             null -> Unit
             is SharedSaved.Created -> {
                 showCreated(saved)
-                scope.launch { api.markSharedSaved(code) }
+                scope.launch { savedLink(code) }
             }
             is SharedSaved.Already -> notice = Notice(
                 alreadyText,

@@ -65,6 +65,7 @@ export async function hiddenFiles(
 // наличии записи, но только decodeAnalysis может подтвердить пригодность самой карты.
 export async function replacement(
   missing: OfflineSlot, source: readonly Track[], original: ReadonlySet<string>, stamp: string, current: () => boolean,
+  wanted?: { ref: string; durationMs: number; stamp: string; bytes: number },
 ): Promise<Replacement | undefined> {
   const excluded = [...new Set(source.map(t => t.ref))]
   const duration = Math.max(0, Math.round(missing.track.duration_ms || 0))
@@ -89,6 +90,8 @@ export async function replacement(
       const f = files[i + excluded.length]
       if (!track.available || !(track.duration_ms > 0) || original.has(track.ref) ||
           !f?.direct || !f.stamp || f.bytes <= 0 || f.duration_ms !== track.duration_ms || used.has(f.file) || hidden.has(f.identity)) continue
+      if (wanted && (track.ref !== wanted.ref || track.duration_ms !== wanted.durationMs ||
+          f.stamp !== wanted.stamp || f.bytes !== wanted.bytes)) continue
       const a = analysis && decodeAnalysis(track.ref, analysis.version, analysis.data)
       if (full(track, a)) return { slot: missing.slot, track, checked: f, analysis: a ?? null }
       if (!fallback || distance(track) < distance(fallback.track) ||

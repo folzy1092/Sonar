@@ -535,5 +535,10 @@
  "Ждём подтверждения": "Warte auf Bestätigung",
  "В комнате личная скорость и тон отключены.": "Deine Einstellungen für Tempo und Tonhöhe sind im Raum deaktiviert.",
  "Эквалайзер и эффекты остаются на твоём устройстве.": "Equalizer und Effekte bleiben auf deinem Gerät.",
- "Сервер не подтвердил паузу. Комната продолжает играть.": "Der Server hat die Pause nicht bestätigt. Die Wiedergabe im Raum läuft weiter."
+ "Сервер не подтвердил паузу. Комната продолжает играть.": "Der Server hat die Pause nicht bestätigt. Die Wiedergabe im Raum läuft weiter.",
+ "Пространство работает только в стерео.": "Raumklang erfordert Stereo.",
+ "Этот формат не поддерживает обработку звука.": "Dieses Format unterstützt keine Audiobearbeitung.",
+ "Реверберация и пространство от 3D доступны с Deep.": "3D-Hall und Raumklang sind mit Deep verfügbar.",
+ "Заменить сохранённую пробу?": "Gespeicherte Vorschau ersetzen?",
+ "Доля {n}": "Schlag {n}"
 }

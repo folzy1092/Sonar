@@ -1,6 +1,27 @@
 import Foundation
 import Observation
 
+/// Раньше home.json и capsule.json лежали вне области журнала. У этих файлов
+/// нет проверяемого владельца, поэтому не принимаем их за рекомендации нового входа.
+struct RecommendationScope: Equatable, Sendable {
+    let session: ListeningSession?
+    let file: URL?
+    let version: UUID?
+
+    @MainActor init(name: String, file: URL?, owner: (() -> ListeningOwner)?, log: PlayLog?) {
+        let scoped = file == nil || owner != nil
+        let source = file ?? ListeningOwner.root.appendingPathComponent(name)
+        session = scoped ? .current : nil
+        version = log?.recommendationVersion
+        if scoped {
+            let active = owner?() ?? ListeningOwner.current
+            self.file = active.directory(in: source.deletingLastPathComponent())?.appendingPathComponent(source.lastPathComponent)
+        } else {
+            self.file = source
+        }
+    }
+}
+
 // Android — core/home/HomeFeed.kt, менять в обоих местах.
 /// Подборки Главной на телефоне (считаются на устройстве, как Windows `home-data.svelte.ts` и
 /// `commands.rs` `home_releases`):
@@ -24,7 +45,8 @@ final class HomeFeed {
     }
     /// «Релизы», свежие первыми.
     var releases: [Album] { displayed.releases }
-    private(set) var loading = false
+    private var job: UUID?
+    var loading: Bool { job != nil && loaded == scope }
     /// Когда подборки обновлялись последний раз.
     var updatedAt: Date? { displayed.at }
 
@@ -37,6 +59,7 @@ final class HomeFeed {
         var at: Date?
         /// Под какие правила собран (`HomeMath.rulesVersion`): старый снимок (подборки по 20, без добора) освежается сразу.
         var version: Int?
+        var correction: UUID?
 
         init(forYou: [Track] = [], discoveries: [Track] = [], releases: [Album] = [], reasons: [String: [String]] = [:], at: Date? = nil) {
             self.forYou = forYou
@@ -55,6 +78,7 @@ final class HomeFeed {
             reasons = try c.decodeIfPresent([String: [String]].self, forKey: .reasons) ?? [:]
             at = try c.decodeIfPresent(Date.self, forKey: .at)
             version = try c.decodeIfPresent(Int.self, forKey: .version)
+            correction = try c.decodeIfPresent(UUID.self, forKey: .correction)
         }
 
         var isEmpty: Bool { forYou.isEmpty && discoveries.isEmpty && releases.isEmpty }
@@ -63,7 +87,12 @@ final class HomeFeed {
     private var snapshot = Snapshot()
     // Не сохраняем подборки стартовых артистов в общий файловый кэш: при смене аккаунта сразу видна обычная Главная.
     private var starterSnapshot: (key: String, snapshot: Snapshot)?
+    var scope: RecommendationScope {
+        RecommendationScope(name: "home.json", file: file, owner: owner, log: history.log)
+    }
+    private var loaded: RecommendationScope?
     private var displayed: Snapshot {
+        guard let loaded, loaded == scope else { return Snapshot() }
         if let starterSnapshot, starterSnapshot.key == starter?.selectedKey { return starterSnapshot.snapshot }
         return snapshot
     }
@@ -71,23 +100,35 @@ final class HomeFeed {
     @ObservationIgnored private let source: MusicSource
     @ObservationIgnored private let library: LibraryStore
     @ObservationIgnored private let history: PlayHistory
-    @ObservationIgnored private let file: URL
+    @ObservationIgnored private let file: URL?
+    @ObservationIgnored private let owner: (() -> ListeningOwner)?
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private let random: () -> Double
 
     init(source: MusicSource, library: LibraryStore, history: PlayHistory, file: URL? = nil,
          now: @escaping () -> Date = Date.init, random: @escaping () -> Double = { Double.random(in: 0 ..< 1) },
-         starter: FirstArtistsStore? = nil) {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+         starter: FirstArtistsStore? = nil, owner: (() -> ListeningOwner)? = nil) {
+        self.owner = owner
         self.source = source
         self.library = library
         self.history = history
-        self.file = file ?? base.appendingPathComponent("Sonar/home.json")
+        self.file = file
         self.now = now
         self.random = random
         self.starter = starter
-        if let data = try? Data(contentsOf: self.file), let saved = try? JSONDecoder().decode(Snapshot.self, from: data) {
+        select(scope)
+    }
+
+    func selectCurrent() { select(scope) }
+
+    private func select(_ state: RecommendationScope) {
+        guard loaded != state else { return }
+        job = nil
+        loaded = state
+        starterSnapshot = nil
+        snapshot = Snapshot()
+        if let file = state.file, let data = try? Data(contentsOf: file),
+           let saved = try? JSONDecoder().decode(Snapshot.self, from: data), saved.correction == state.version {
             snapshot = saved
         }
     }
@@ -95,10 +136,12 @@ final class HomeFeed {
     /// Обновить подборки. Без force — только если кэш старше 6 ч или пуст. Нет ни Любимых, ни истории —
     /// пустые ряды (не ошибка). Сеть не ответила совсем — остаётся старое.
     func refresh(force: Bool = false) async {
-        guard !loading else { return }
+        let state = scope
+        select(state)
+        guard state.file != nil, !loading else { return }
         let startKey = starter?.selectedKey
         let liked = library.liked
-        let recent = history.recent
+        let recent = history.recommendationRecent
         let recentArtists = Set(recent.flatMap(\.artists).map(\.ref).filter { !$0.isEmpty })
         let missing = max(0, 3 - recentArtists.count)
         let prefs = starter == nil ? [:] : SettingsStore.shared.artistPrefs
@@ -114,11 +157,15 @@ final class HomeFeed {
             save()
             return
         }
-        loading = true
-        defer { loading = false }
+        let token = UUID()
+        job = token
+        defer { if job == token { job = nil } }
+        func current() -> Bool {
+            !Task.isCancelled && job == token && scope == state && startKey == starter?.selectedKey
+        }
 
         let chosen = await starter?.samples(for: selected, disliked: library.disliked) ?? []
-        guard !Task.isCancelled, startKey == starter?.selectedKey else { return }
+        guard current() else { return }
         let baseSeeds = HomeMath.seeds(liked: liked, recent: recent, random: random)
         let seeds = chosen.map { $0.track.ref } + baseSeeds.filter { ref in !chosen.contains { $0.track.ref == ref } }
         let baseArtists = WaveMath.favoriteArtistRefs(liked: liked, recent: recent, limit: HomeMath.topArtists)
@@ -130,6 +177,7 @@ final class HomeFeed {
         async let topLists = concurrentMap(artists, limit: HomeMath.parallel) { try await source.artistTop($0, limit: HomeMath.topPerArtist) }
         async let albumLists = concurrentMap(releaseArtists, limit: HomeMath.parallel) { try await source.artistAlbums($0) }
         let (rawSimilar, tops, albums) = await (similarLists, topLists, albumLists)
+        guard current() else { return }
         // хвост выдачи (перезаливы, треки на десяток прослушиваний) — не вкус, чистим до отбора
         let similar = rawSimilar.map { $0.map { HomeMath.cleanPool($0.filter { ArtistPrefs.level(prefs, track: $0) != .never }) } }
 
@@ -148,7 +196,7 @@ final class HomeFeed {
         if fresh.count < 4, let more = try? await source.newReleases(limit: 16) {
             fresh = HomeMath.mergeReleases(fresh, more)
         }
-        guard !Task.isCancelled, startKey == starter?.selectedKey else { return }
+        guard current() else { return }
         var next = Snapshot(forYou: split.forYou, discoveries: split.discoveries, releases: fresh, reasons: split.reasons, at: now())
         next.version = HomeMath.rulesVersion
         if let startKey, !chosen.isEmpty {
@@ -166,6 +214,8 @@ final class HomeFeed {
     }
 
     private func save() {
+        guard let loaded, loaded == scope, let file = loaded.file else { return }
+        snapshot.correction = loaded.version
         guard let data = try? JSONEncoder().encode(snapshot) else { return }
         try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: file, options: .atomic)

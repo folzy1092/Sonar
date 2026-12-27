@@ -137,7 +137,7 @@ mod tests {
   }
 
   fn phone_op(id: &str, kind: &str, key: &str, value: Option<Value>, ts: i64) -> Op {
-    Op { op_id: id.into(), kind: kind.into(), key: key.into(), value, client_ts: ts, rev: 0 }
+    Op { op_id: id.into(), kind: kind.into(), key: key.into(), value, client_ts: ts, rev: 0, move_only: false }
   }
 
   fn push(db: &Mutex<Store>, ops: Vec<Op>) -> Answer {

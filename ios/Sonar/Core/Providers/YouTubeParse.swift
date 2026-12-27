@@ -213,6 +213,7 @@ enum YTParse {
         var artists: [ArtistRef] = []
         var album: AlbumRef?
         var cover: String?
+        var year: Int?
     }
 
     // MARK: треки
@@ -238,7 +239,7 @@ enum YTParse {
             album: albumIn(other) ?? fb.album, durationMs: duration,
             coverURL: bestThumb(item["thumbnail"]) ?? fb.cover, url: trackURL(videoID),
             explicit: hasExplicit(item), available: item["musicItemRendererDisplayPolicy"].string != greyOut,
-            plays: plays, tags: nil
+            plays: plays, tags: nil, releaseYear: fb.year
         )
     }
 
@@ -386,7 +387,7 @@ enum YTParse {
         let artists = artistsIn(h["straplineTextOne"]["runs"].items)
         let strap = text(h["straplineTextOne"])
         let cover = bestThumb(h["thumbnail"])
-        let fallback = Fallback(artists: artists, album: AlbumRef(ref: "ytalb:\(browseID)", title: title), cover: cover)
+        let fallback = Fallback(artists: artists, album: AlbumRef(ref: "ytalb:\(browseID)", title: title), cover: cover, year: lastYear(text(h["subtitle"])))
         let list = findAll(v, "musicShelfRenderer").flatMap { tracks(in: $0["contents"], fallback: fallback) }
         let album = Album(
             ref: "ytalb:\(browseID)", title: title, artist: strap.isEmpty ? names(artists) : strap, artists: artists,

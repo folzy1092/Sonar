@@ -62,6 +62,7 @@
   /** Рамка монитора (`.tile` border) — рабочая область внутри неё сдвигается на столько. */
   const BORDER = 1.5
 
+  const positionId = $props.id()
   let boxW = $state(0)
   let el = $state<HTMLDivElement>()
 
@@ -120,9 +121,13 @@
   const ARROWS: Record<string, [-1 | 0 | 1, -1 | 0 | 1]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }
   function key(e: KeyboardEvent) {
     const step = ARROWS[e.key]
-    if (!step || !selected) return
+    if (!selected || e.altKey || e.metaKey || e.ctrlKey) return
+    const cell = e.key === 'Home' ? OVERLAY_ANCHORS[0] : e.key === 'End' ? OVERLAY_ANCHORS.at(-1)
+      : step && stepAnchor(anchor, step[0], step[1])
+    if (!cell) return
     e.preventDefault()
-    onplace(selected.m, stepAnchor(anchor, step[0], step[1]))
+    e.stopPropagation()
+    onplace(selected.m, cell)
   }
 
   const title = (m: MonitorInfo) => m.name || t('Монитор {n}', { n: m.number })
@@ -165,7 +170,10 @@
             style:width="{tile.work.w}px"
             style:height="{tile.work.h}px"
           ></span>
-          <span class="label">
+          <!-- Точка в центре и сама плашка не должны закрывать имя и номер. -->
+          <span class="label"
+            class:split={!fullscreen && dotsTile === tile && !compact(tile) && tile.work.h >= 126}
+            style:--space="{Math.max(24, sizeFor(tile).h + 16)}px">
             <b class="num">{tile.m.number}</b>
             {#if !compact(tile)}
               <span class="name">{title(tile.m)}</span>
@@ -200,18 +208,22 @@
               style:--dot-x="{p.dot.x - p.x}px"
               style:--dot-y="{p.dot.y - p.y}px"
               aria-label={cellName(cell)}
+              aria-pressed={dotsTile === selected && cell === anchor}
               onclick={() => onplace(dotsTile.m, cell)}
               in:pop={{ duration: 220, y: 0, scale: 1, delay: i * 18 }}
             ></button>
           {/each}
         </span>
       {/key}
+      <!-- В Chromium ползунок отдаёт диктору числовое значение. Дублируем его словами. -->
+      <span id={positionId} hidden>{cellName(anchor)}</span>
       <span
         class="plaque"
         class:dragging={!!drag}
         role="slider"
         tabindex="0"
         aria-label={t('Положение на экране')}
+        aria-describedby={positionId}
         aria-valuetext={cellName(anchor)}
         aria-valuemin={0}
         aria-valuemax={OVERLAY_ANCHORS.length - 1}
@@ -313,6 +325,9 @@
     text-align: center;
     pointer-events: none;
   }
+  .label.split .num {
+    margin-bottom: var(--space);
+  }
   .num {
     font-size: calc(26px * var(--fs, 1));
     font-weight: 700;
@@ -336,14 +351,14 @@
   }
   .spec {
     font-size: calc(10.5px * var(--fs, 1));
-    color: var(--text-3);
+    color: var(--text-2);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
   .tag {
     position: absolute;
     top: 6px;
-    right: 6px;
+    right: 24px;
     padding: 2px 7px;
     border-radius: 999px;
     background: color-mix(in srgb, var(--accent) 22%, transparent);
@@ -377,13 +392,16 @@
     max-width: 100%;
     max-height: 100%;
     border-radius: 50%;
-    background: var(--text-3);
-    opacity: 0.5;
+    background: var(--text-2);
     pointer-events: none;
     transition:
       opacity 0.2s var(--ease),
       scale 0.25s var(--ease),
       background 0.2s var(--ease);
+  }
+  .dot:focus-visible {
+    z-index: 2;
+    outline-offset: -2px;
   }
   .dot:hover::before,
   .dot:focus-visible::before {
@@ -416,7 +434,8 @@
       filter 0.2s var(--ease);
   }
   .plaque:focus-visible {
-    filter: drop-shadow(0 0 0 var(--accent)) drop-shadow(0 0 3px var(--accent));
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
   }
   .plaque.dragging {
     cursor: grabbing;

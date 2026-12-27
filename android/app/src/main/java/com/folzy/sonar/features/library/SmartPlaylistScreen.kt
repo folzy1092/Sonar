@@ -92,7 +92,7 @@ private fun smartStates(store: SmartPlaylistStore, id: String): Flow<SmartState>
     return combine(def, inputs) { found, _ -> found }
         .onStart { store.ready.first { it } }
         .mapLatest { found ->
-            if (found == null) SmartState(null, null) else SmartState(found, withContext(Dispatchers.Default) { SmartRunner.run(found, library, playlists, log) })
+            if (found == null) SmartState(null, null) else SmartState(found, withContext(Dispatchers.Default) { SmartRunner.run(found, library, playlists, log, SonarApp.history.signals) })
         }
 }
 

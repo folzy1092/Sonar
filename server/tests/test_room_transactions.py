@@ -1,7 +1,7 @@
 """Два независимых соединения SQLite и один последний слот комнаты."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from itertools import combinations
+from itertools import combinations, permutations
 from threading import Event
 
 import pytest
@@ -68,6 +68,37 @@ def test_concurrent_queue_appends_keep_both_rows_and_revisions(people):
     assert state["rev"] == 3
     assert [item["ref"] for item in state["queue"]] == ["sc:1", "sc:2"]
     assert rooms.load(db, rid) == state
+
+
+def test_every_queue_order_and_replayed_commands_keep_current_occurrence(people, playing_queue):
+    db, second = people
+    rid = playing_queue["id"]
+    state = playing_queue
+
+    def once(op):
+        nonlocal state
+        rev = state["rev"]
+        writer, retry = (db, second) if rev % 2 else (second, db)
+        state, error = rooms.apply(writer, rid, "mira", op, client_rev=rev)
+        assert error is None and state["rev"] == rev + 1
+        assert rooms.apply(retry, rid, "mira", op, client_rev=rev) == (None, "stale")
+        assert rooms.load(retry, rid) == state
+        assert state["playing"] and state["anchor"] == playing_queue["anchor"]
+        assert state["queue"][state["pos"]] == playing_queue["queue"][0]
+
+    once({"type": "queue.add", "ref": "sc:1"})
+    initial = state["queue"]
+    assert len({row["entry_id"] for row in initial}) == 4
+    for order in permutations(initial):
+        for target, row in enumerate(order):
+            source = state["queue"].index(row)
+            if source != target:
+                once({"type": "queue.move", "from": source, "to": target})
+        assert state["queue"] == list(order)
+
+    for row in initial[1:]:
+        once({"type": "queue.remove", "index": state["queue"].index(row)})
+    assert state["queue"] == initial[:1] and state["pos"] == 0
 
 
 def test_departed_inviter_cannot_leave_open_invitations(people):

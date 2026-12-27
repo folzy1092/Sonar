@@ -1,5 +1,6 @@
 """Exercise the Windows file entry, real Svelte dialog, theme and Player; only native IPC is mocked."""
 import json, os, re
+from pathlib import Path
 from playwright.sync_api import expect, sync_playwright
 
 url = os.getenv('SONAR_FIXTURE', 'http://127.0.0.1:5189').rstrip('/') + '/tests/settings-profile-v2/smoke.html'
@@ -106,6 +107,19 @@ with sync_playwright() as pw:
     assert shelves=={'normalStyle':['Account theme'],'style':['Imported theme','New local theme','Second local theme'],
                      'normalEq':['Account curve'],'eq':['Imported curve','New local curve'],
                      'fixed':'notch','original':'compact','writes':['tabs.titlebar_switched']}, shelves
+    # Отдельный запуск после сценария со сменой аккаунта в нативном окне.
+    page.reload(wait_until='domcontentloaded')
+    page.get_by_role('button',name='На другие устройства',exact=True).click()
+    page.wait_for_function('fixture.calls.includes("portable")')
+    upload((Path(__file__).resolve().parents[3]/'shared/studio/portable-profile.json').read_bytes())
+    expect(dialog.get_by_text('x.future.mode',exact=True)).to_be_visible()
+    expect(dialog.get_by_text('Сохранится для других устройств',exact=True)).to_be_visible()
+    page.keyboard.press('Escape')
+    expect(dialog).to_have_count(0)
+    page.get_by_role('button',name='Отменить применение профиля',exact=True).click()
+    expect(dialog).to_be_visible()
+    assert page.evaluate('fixture.calls.includes("undo-preview")')
+    page.keyboard.press('Escape')
     assert not errors, errors
     print('PASS: actual Windows profile entry, cancellation without apply, backup, light/vinyl live, no playback, A/B/A, reset and late result isolation, V1 confirmation and stale clipboard rejection.')
     browser.close()

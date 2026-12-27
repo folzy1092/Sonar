@@ -17,10 +17,12 @@ o = Path(scratch.name)
 s=(r/'ios/Sonar/Playback/PlaybackEngine.swift').read_text()
 q=(r/'ios/Sonar/Core/Offline/OfflineFilter.swift').read_text().split('enum OfflineQueue {',1)[1].split('/// Предложить',1)[0]
 q='enum OfflineQueue {'+q
-names=['    private func seekWatchingOutput(', '    func offlineChanged()', '    private func tick(', '    private func itemEnded(', '    func next()', '    func resume()', '    private func interrupted(']
+names=['    func release(_ deck: any BlendDeckControl)', '    private func seekWatchingOutput(', '    func offlineChanged()', '    private func tick(', '    private func itemEnded(', '    func next()', '    func resume()', '    private func interrupted(']
 render_access = r/'ios/Sonar/Playback/PlaybackRenderAccess.swift'
 if '    func suspendForRemoteControl()' in s:
     names.append('    func suspendForRemoteControl()')
+if 'private func keepLyricLoop(' in s:
+    names.append('    private func keepLyricLoop(')
 methods=[]
 for name in names:
     start=s.index(name); end=s.index('\n    }',start)+6; methods.append(s[start:end])
@@ -111,13 +113,24 @@ struct AVURLAsset {let url:URL}
  }
  var status=Status.readyToPlay;var error:Error?;var seconds=0.0;func currentTime()->CMTime{.init(seconds:seconds)}}
 @MainActor final class Deck {var rate=1.0;var volume=Float(1);var currentItem:Item?=Item();var starts=0,pauses=0,defaultRate:Float=1;var timeControlStatus=Control.playing,reasonForWaitingToPlay:Reason?;func removeAllItems(){currentItem=nil};func pause(){pauses+=1;timeControlStatus = .paused};func playImmediately(atRate:Float){starts+=1};func advanceToNextItem(){}}
+protocol BlendDeckControl: AnyObject {}
+@MainActor final class BlendPlayerDeck: BlendDeckControl {
+ let item:Item, player:Deck
+ let hls=false
+ var stops=0
+ init(_ item:Item,_ player:Deck){self.item=item;self.player=player}
+ func stop(cancelPendingPositioning:Bool){stops+=1}
+}
+extension Deck {func remove(_ item:Item){if currentItem === item {currentItem=nil}}}
+enum ReleasePhase {case retiring}
 @MainActor final class Blend {
+ let traceActive=false
     var isActive=false,phase=Phase.idle,finishes=0
     func finishNow(naturalEnd:Bool=false)->Bool {finishes+=1;return true}
-    func resume(){};func invalidateHandoff(_ s:String){};func onDeckError(_ d:Deck)->Bool {false}
+    func resume(){};func invalidateHandoff(_ s:String){};func onDeckError(_ d:BlendPlayerDeck)->Bool {false}
     func pause(){};func abort(){isActive=false;phase = .idle}
 }
-@MainActor struct Pre {var forBlend=false,onStandby=false,withoutOverlap=false,pos=1;var item=Item()}
+@MainActor struct Pre {var ref="B";var forBlend=false,onStandby=false,withoutOverlap=false,pos=1;var item=Item()}
 enum Fades {static func overlapSpan(seconds:Double,outgoing:Double,incoming:Double)->Double{seconds}}
 enum Autoplay {static func needsLastCall(left:Int,remaining:Double)->Bool{false};static let retrySec=1.0}
 struct Lease {var isActive=false}
@@ -125,7 +138,7 @@ struct RateReturn {func settle(){};func cancel(){}}
 enum AVAudioSession {
  enum InterruptionType {case began,ended}
  enum RouteChangeReason:UInt {case newDeviceAvailable,oldDeviceUnavailable,categoryChange}
- enum Port {case builtInSpeaker,builtInReceiver,bluetoothA2DP,bluetoothLE,bluetoothHFP,headphones}
+ enum Port {case builtInSpeaker,builtInReceiver,bluetoothA2DP,bluetoothLE,bluetoothHFP,headphones,airPlay}
  struct Output {var portType=Port.bluetoothA2DP}
  struct Route {var outputs=[Output()]}
  struct Session {var currentRoute=Route()}
@@ -147,7 +160,23 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  var commands: [Intent] = []
  func transport(_ intent:Intent) { commands.append(intent) }
 }
+@MainActor final class EqProbe {
+ var active = true
+ func resetPreview() { active = false }
+}
 @MainActor final class Engine {
+ var roomDeck:(a:Item,frame:Double?,output:Deck)?
+ func discardRoomBlend(){roomDeck?.output.pause();roomDeck=nil}
+ let equalizer = EqProbe()
+ var eqScopeUpdates = 0
+ func refreshEqualizerScope() {
+    precondition(!equalizer.active)
+    eqScopeUpdates += 1
+ }
+ var finishingPlaylistSlot:Int?
+ @discardableResult func refreshPlaylistQueue(continuous:Bool=true)->Bool {true}
+ func endPlaylistPass()->Bool {false}
+ func preloadTargetMatches(_ target:Int,ref:String)->Bool { order.indices.contains(target) && tracks[order[target]].ref == ref }
  var currentRoom: RoomProbe?
  var rendered:Int?
  var renderRevision=0, output:RenderOutput?, privateRoute=true, renderTail:Int?
@@ -158,12 +187,15 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  var order=[0,1,2],tracks=[Track(ref:"A"),Track(ref:"B"),Track(ref:"C")],pos=0,loadToken=0,active=0
  var current:Track?{tracks[order[pos]]};let player=Deck();var decks:[Deck]{[player]};var currentItem:Item?;let blend=Blend()
  var legacySelection:PlaybackLegacyOwnership.Selection?{current.map{.init(generation:loadToken,slot:active,queue:0,trackIndex:order[pos],ref:$0.ref)}}
+ var lyricLoopOwner:PlaybackLegacyOwnership.Selection?, lyricLoop:Range<Double>?
+ func stopLyricLoop(){lyricLoopOwner=nil;lyricLoop=nil}
+ func seek(to:Double, internalLoop:Bool){seeks+=1;position=to}
  var readies=0
  var item:Item { currentItem! }
  var seekToken=1
  func staleCue() -> Bool {cueIsCurrent(0)}
  var tracedSeconds:Double?
- var outputSeekSequence=0, outputSeekPending:Int?
+ var handoffPauseSequence=0, outputSeekSequence=0, outputSeekPending:Int?
  func requestSeek(_ t:Double) {
     if seekWatchingOutput(to:.init(seconds:t),item:currentItem!,generation:loadToken,slot:active) {
        naturalEndGate.didSeek(generation:loadToken,autoplay:loadIntent.autoplay)
@@ -179,7 +211,14 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  var startPushPending=false,autoplayLoading=false,waveMoreLoading=false
  var pendingStart:PlaybackLegacyOwnership.PendingSeek?,itemStatus:Int?
  var playbackBlocked=false,pausedOutsideRoom=false,blendHold=false,playingBeforeInterruption=false,rampStart:Date?,rateReturn=RateReturn()
- var retried=false,safeRetried=false,safeNext=false,brokenTried=false,brokenNext=false,loadHold=0,provisionalItem:Item?,lastFailedRef:String?,blendDecks:[ObjectIdentifier:Deck]=[:]
+ var retried=false,safeRetried=false,safeNext=false,brokenTried=false,brokenNext=false,loadHold=0,provisionalItem:Item?,lastFailedRef:String?,blendDecks:[ObjectIdentifier:BlendPlayerDeck]=[:]
+ let standby=Deck()
+ var flightOldItem:Item?,flightNextItem:Item?,flightOldOp=0,traceDeckA=0,traceReleased=[false,false]
+ func now()->Double {0}
+ func releaseRender(_ deck:any BlendDeckControl)->Bool {false}
+ func recordFlight(_ trace:Trace,_ phase:ReleasePhase,item:Item,deck:BlendPlayerDeck,hls:Bool,oldOp:Int){}
+ func blendEvent(_ name:String,_ data:String){}
+ func outputSnapshot(_ event:String){}
  let sessionActivation=PlaybackSessionActivation(), nowPlaying=NowPlaying()
  var lastPlayingGeneration:Int?, interruptionOwner:Int?
  var privateBeforeInterruption=false
@@ -205,7 +244,9 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  func needsSingleDeckFallback(to:String)->Bool{false}
  func advance(to next:Pre){pos=next.pos;load(autoplay:true)}
  func activateSession()->Bool{!sessionActivation.interrupted}
- func updateFades(){}
+ func updateFades(){};func armTrackFade(){}
+ var downloadPriorityUpdates=0
+ func updateDownloadPriority(){downloadPriorityUpdates+=1}
  func topUpFixedTempo(){}
  func considerBlend(seconds:Double)->Bool{considers+=1;return false}
  func topUpAutoplay(){}
@@ -223,14 +264,25 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
    var failures=0
    func test(_ name:String,_ ok:Bool){print(ok ? "PASS":"FAIL",name);if !ok{failures+=1}}
    func stream()->Engine{OfflineFlag.isOn=true;let e=Engine();e.offlineChanged();return e}
+   do {let e=Engine(), b=Deck()
+     OfflineFlag.isOn=false
+     e.roomDeck=(e.currentItem!,0.9,b)
+     e.emitEnded(e.currentItem!)
+     test("room deck waits for the leader at EOF",e.loaded.isEmpty && e.paused.isEmpty)
+     e.pause()
+     test("manual hold pauses the room deck",b.pauses==1)
+   }
    func waitForFade(_ e:Engine) async {
       let deadline=ContinuousClock.now.advanced(by:.seconds(5))
       while e.paused.isEmpty, ContinuousClock.now < deadline {try? await Task.sleep(for:.milliseconds(5))}
       precondition(!e.paused.isEmpty,"no pause within timeout")
    }
    do {let e=Engine();OfflineFlag.isOn=true
+     let b=Deck()
+     e.roomDeck=(e.currentItem!,0.5,b)
      e.currentItem!.asset=AVURLAsset(url:URL(fileURLWithPath:"/stitched.m4a"))
      e.offlineChanged()
+     test("offline drops the network room deck even when the first file is local", e.roomDeck == nil && b.pauses == 1)
      test("offline preserves an open local stitch after cache eviction", e.offlineFadeTask==nil && e.isPlaying && e.player.pauses==0)
    }
    do {let e=Engine();OfflineFlag.isOn=true;e.pos=1
@@ -239,6 +291,7 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
      test("a newly cached ref cannot waive offline stop for its open network item",e.offlineFadeTask != nil)
      e.offlineFadeTask?.cancel()
    }
+   LYRIC_CHECKS
    do {let e=stream(),a=e.currentItem!;try? await Task.sleep(for:.milliseconds(200));e.player.currentItem=nil;e.emitEnded(a);e.emitEnded(a);test("stream A ended during fade; no B, A stays paused", e.pos==0 && !e.isPlaying && e.loaded.isEmpty)}
    do {let e=stream();e.finalTick();test("no blend planning or preloading during forced stop", e.considers==0 && e.preloads==0)}
    do {let e=stream(),a=e.currentItem!;e.blend.isActive=true;e.emitEnded(a);test("late blend cannot finishNow",e.blend.finishes==0 && !e.isPlaying && e.pos==0)}
@@ -274,8 +327,10 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
    do { let e=Engine();e.player.timeControlStatus = .paused;e.emitControl(.paused,sender:Deck())
      test("an old player from the same slot cannot publish even a matching pause", e.isPlaying && e.snapshotCount==0 && e.nowPlaying.calls==0) }
    do { let e=Engine();e.player.timeControlStatus = .paused;e.emitControl(.paused,slot:1)
+     test("an old slot cannot change download priority",e.downloadPriorityUpdates==0)
      test("an inactive slot cannot publish state", e.isPlaying && e.nowPlaying.calls==0) }
    do { let e=Engine();e.player.timeControlStatus = .paused;e.emitControl(.paused)
+     test("live pause recomputes download priority once",e.downloadPriorityUpdates==1)
      test("live pause still records the user state", !e.isPlaying && e.snapshotCount==1 && e.nowPlaying.calls==1) }
    do { let e=Engine(),a=e.currentItem!
      e.beginInterruption();e.endInterruption(allow:false);e.emitEnded(a)
@@ -303,6 +358,14 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
               e.loadIntent.autoplay==shouldPlay && e.player.starts==(shouldPlay ? 1 : 0))
        }
      }
+   }
+   for port in [AVAudioSession.Port.airPlay, .headphones, .bluetoothLE, .bluetoothHFP] {
+     AVAudioSession.ports=[port]
+     let e=Engine();e.emitControl(.playing);e.beginInterruption()
+     AVAudioSession.ports=[.builtInSpeaker]
+     e.route(.categoryChange);e.endInterruption(allow:true)
+     test("смена выхода закрывает сравнение до выбора профиля", !e.equalizer.active && e.eqScopeUpdates == 1)
+     test("interruption cannot resume from \(port) on speaker", !e.loadIntent.autoplay && e.player.starts==0)
    }
    for manual in [false,true] {
      for restored in [false,true] {
@@ -477,6 +540,50 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
      }
      test("30 ordered late event pairs leave B and its pending seek alone",passed==30)
    }
+   do {
+     let e=Engine(),first=e.currentItem!
+     e.requestSeek(0.91)
+     let retired=BlendPlayerDeck(first,e.standby)
+     e.blendDecks[ObjectIdentifier(first)]=retired
+     e.standby.currentItem=first
+     e.next()
+     let b=e.currentItem!
+     e.requestSeek(0.78)
+     e.pos=0
+     e.load(autoplay:true,userSelection:true)
+     let again=e.currentItem!
+     e.requestSeek(0.63)
+     e.loopMode = .one
+     e.load(autoplay:true)
+     let active=e.currentItem!
+     e.requestSeek(0.12)
+     e.standby.currentItem=again
+     let armed=BlendPlayerDeck(again,e.standby)
+     e.blendDecks[ObjectIdentifier(again)]=armed
+     e.preloaded=Pre(item:again)
+     e.release(retired)
+     e.release(BlendPlayerDeck(again,e.standby))
+     test("legacy A-B-A and repeat: late release cannot retire another item or its current owner",
+        e.preloaded?.item===again && e.standby.currentItem===again && e.standby.pauses==0 &&
+        e.blendDecks[ObjectIdentifier(again)]===armed && retired.stops==0 && armed.stops==0)
+     e.beginInterruption()
+     e.pause()
+     AVAudioSession.ports=[.builtInSpeaker]
+     e.route(.oldDeviceUnavailable)
+     for prior in [again,b,first] { prior.callbacks[0](true); await Task.yield() }
+     e.endInterruption(allow:true)
+     test("legacy A-B-A and repeat: old seeks and route change preserve user pause and current seek",
+        e.currentItem===active && e.outputSeekPending==4 && e.position==0.12 && !e.loadIntent.autoplay && e.player.starts==0)
+     active.seconds=0.13
+     active.callbacks[0](true)
+     for _ in 0..<50 where e.outputSeekPending != nil {await Task.yield()}
+     test("legacy A-B-A current seek can still complete while paused",
+        e.outputSeekPending==nil && e.position==0.13 && e.player.starts==0)
+     e.release(armed)
+     e.release(armed)
+     test("legacy release of the actual standby owner clears it exactly once",
+        e.standby.currentItem==nil && e.preloaded==nil && e.standby.pauses==1 && armed.stops==1)
+   }
    REMOTE_TESTS
    do { let e=Engine();e.handoffToRollingB();e.endCap=0.5
      // A's queued periodic callback now carries no time; model B's actual frame near its start.
@@ -502,7 +609,29 @@ remote_tests = r'''
      test("system interruption end cannot reclaim remote-owned local output", !e.loadIntent.autoplay && e.player.starts==0)
      RemoteControl.shared.isActive=false }
 ''' if '    func suspendForRemoteControl()' in s else ''
-(o/'sim.swift').write_text(swift.replace(' ACTION',action).replace('REMOTE_TESTS',remote_tests).replace(' METHODS','\n'.join(methods)).replace('BEGIN_LOAD',beginLoad).replace('HANDOFF_SAMPLE',handoff)+'\n'+q)
+lyric_checks = r'''
+   do { OfflineFlag.isOn=false
+     let e=Engine()
+     e.lyricLoopOwner=e.legacySelection;e.lyricLoop=0.15..<0.8
+     e.queuedWake(actual:0.79)
+     test("lyrics block automatic preparation", e.seeks==0 && e.considers==0 && e.preloads==0)
+     e.finalTick()
+     test("lyrics wrap at upper bound without changing entry", e.seeks==1 && e.position==0.15 && e.pos==0 && e.considers==0)
+     e.loadIntent = .paused;e.finalTick()
+     test("pause blocks lyrics wrap", e.seeks==1 && e.player.starts==0)
+     e.loadIntent = .play;e.loadToken+=1;e.finalTick()
+     test("same ref after reload cannot inherit loop", e.lyricLoop==nil && e.seeks==1 && e.considers==1)
+   }
+   do { let e=Engine();e.lyricLoopOwner=e.legacySelection;e.lyricLoop=0.3..<1
+     e.item.seconds=1;e.emitEnded(e.item)
+     test("last line repeats on end without starting B", e.loaded.isEmpty && e.position==0.3 && e.player.starts==1)
+   }
+   do { let e=Engine();e.lyricLoopOwner=e.legacySelection;e.lyricLoop=0.3..<1
+     e.item.seconds=0.4;e.emitEnded(e.item)
+     test("real early end drops unreachable loop", e.lyricLoop==nil && e.seeks==0)
+   }
+''' if 'private func keepLyricLoop(' in s else ''
+(o/'sim.swift').write_text(swift.replace('LYRIC_CHECKS',lyric_checks).replace(' ACTION',action).replace('REMOTE_TESTS',remote_tests).replace(' METHODS','\n'.join(methods)).replace('BEGIN_LOAD',beginLoad).replace('HANDOFF_SAMPLE',handoff)+'\n'+q)
 subprocess.run([swiftc,'-swift-version','6','-module-cache-path',str(o/'module-cache'),'-parse-as-library',str(o/'sim.swift'),str(r/'ios/Sonar/Playback/Queue.swift'),str(r/'ios/Sonar/Playback/PreloadMiss.swift'),str(r/'ios/Sonar/Playback/PlaybackNaturalEndGate.swift'),str(r/'ios/Sonar/Playback/PlaybackSessionActivation.swift'),*([str(render_access)] if render_access.exists() else []),str(r/'ios/Sonar/Playback/PlaybackLegacyOwnership.swift'),'-o',str(o/'sim')],check=True)
 # The existing CI step also covers the pure seek/slot ownership policy and source integration.
 subprocess.run([swiftc,'-swift-version','6','-module-cache-path',str(o/'module-cache'),'-parse-as-library',

@@ -15,7 +15,7 @@ import kotlinx.coroutines.coroutineScope
 // модели — `WaveModels.kt`), на ПК — `wave.rs` + `my-wave.svelte.ts`. Волна Sonar Mix: сессия + подбор порций из «похожих»
 // SoundCloud и Яндекса от сидов и популярного привычных артистов; три «забытых любимых» на места 2, 5, 8.
 // Сводка для обучения (RELEASE_1.0 §Д, `core/telemetry/`): выдача и исходы треков — в [TelemetrySink], как `MyWave.telemetry` iOS.
-// Не перенесено с iOS: журнал выдач на сервер (`WaveEventLog`), «почему этот трек» (`WaveReason`), офлайн-кэш волны.
+// Не перенесено с iOS: журнал выдач на сервер (`WaveEventLog`), офлайн-кэш волны.
 
 /** Что волне нужно от сервисов; `SonarWaveSource` — настоящая, в тестах — своя. */
 interface WaveSource {
@@ -64,6 +64,8 @@ interface WaveInputs {
 
     fun optionRevision(): Long = 0L
 
+    fun catalog(): WaveSourceChoice = WaveSourceChoice()
+
     fun ownerId(): String? = null
 
     suspend fun waveOriginals(refs: Set<String>): Map<String, List<String>> = emptyMap()
@@ -91,6 +93,17 @@ class MyWave(
         private set
 
     private var generation = 0
+    internal var shortage = false
+        private set
+    internal var feedback = WaveFeedback()
+        private set
+
+    internal fun retune(mode: WaveMode) {
+        generation++
+        shortage = false
+        session = session.copy(mode = mode)
+    }
+
     private val styleMemo = WaveStyle.Memo()
 
     /** «Свежее»: новинки исполнителей держатся полчаса — не обходить всех на каждой порции. */
@@ -115,6 +128,8 @@ class MyWave(
 
     /** Новая сессия и первая порция. [seed] — «Волна по треку»: он играет первым; [mode] — режим волны. */
     suspend fun start(seed: Track?, mode: WaveMode = WaveMode.Own): List<Track> {
+        shortage = false
+        feedback = WaveFeedback()
         session = WaveSession(seed = seed, mode = mode)
         generation += 1
         freshNoted = false
@@ -159,6 +174,7 @@ class MyWave(
 
     /** Выданные треки так и не прозвучали — вернуть в пул. */
     fun unserve(tracks: List<Track>) {
+        feedback.discard(tracks)
         for (track in tracks) session = session.unserve(track)
         if (tracks.isNotEmpty()) telemetry?.mixServed(statMode, -tracks.size)
     }
@@ -180,11 +196,20 @@ class MyWave(
         val gen = generation
         val optionsRevision = inputs.optionRevision()
         val owner = inputs.ownerId()
+        val catalog = inputs.catalog()
         val starterDecision = inputs.starterArtists()
         val liked = inputs.liked()
-        val likeRefs = liked.map { it.ref }
+        val selectedLikes = liked.filter { catalog.accepts(it.ref) }
+        val likeRefs = selectedLikes.map { it.ref }
         val mode = session.mode
         val prefs = inputs.artistPrefs()
+        val never = prefs.never + feedback.excluded
+        val disliked = inputs.disliked()
+        fun checkSelection() {
+            if (gen != generation || optionsRevision != inputs.optionRevision() || owner != inputs.ownerId() ||
+                catalog != inputs.catalog() || prefs != inputs.artistPrefs() || disliked != inputs.disliked() ||
+                starterDecision != inputs.starterArtists()) throw CancellationException("Настройки волны изменились")
+        }
         // «Свежее»: хватает новинок — только они; мало — добор похожими, которых нет в прослушиваниях
         val played = if (mode == WaveMode.Fresh) inputs.allPlayedRefs() else emptySet()
         var fresh = emptyList<Track>()
@@ -193,32 +218,35 @@ class MyWave(
             // уже выданные в этой сессии — не «свежие кандидаты»: иначе, когда новинки кончились, порог FRESH_MIN
             // всё равно проходил и волна вставала вместо добора незнакомым
             fresh = WaveMath.freshPool(
-                dated, WaveMath.today(now()), played + session.served,
-                WaveFilter(banned = inputs.disliked(), neverArtists = prefs.never),
+                dated.filter { catalog.accepts(it.track.ref) }, WaveMath.today(now()), played + session.served,
+                WaveFilter(banned = disliked, neverArtists = never),
             )
         }
         val freshOnly = fresh.size >= WaveMath.FRESH_MIN
-        val recent = inputs.recent()
+        val recent = inputs.recent().filter { catalog.accepts(it.ref) }
         val seedRefs = if (freshOnly) {
             emptyList()
         } else {
             WaveMath.seeds(
-                session.seed, session.good, likeRefs, inputs.finishedRefs(FINISHED_SEEDS), recent.map { it.ref }, mode, random,
+                session.seed?.takeIf { catalog.accepts(it.ref) }, session.good.filter { catalog.accepts(it.ref) }, likeRefs,
+                inputs.finishedRefs(FINISHED_SEEDS).filter(catalog::accepts), recent.map { it.ref }, mode, random,
             )
         }
         val starters = if (session.seed == null && mode == WaveMode.Own) starterDecision
-            .filterNot { it.second.trim().lowercase() in prefs.never }.map { it.first }.distinct().take(2) else emptyList()
+            .filter { catalog.accepts(it.first) }.filterNot { it.second.trim().lowercase() in never }.map { it.first }.distinct().take(2) else emptyList()
         val onboarding = if (starters.isEmpty()) emptyList() else StarterWavePool.candidates(
-            source, starters, liked, inputs.allPlayedRefs().size, inputs.disliked(), prefs.never, session.served)
-        if (seedRefs.isEmpty() && !freshOnly && onboarding.isEmpty()) {
+            source, starters, liked, inputs.allPlayedRefs().size, disliked, never, session.served)
+        checkSelection()
+        if (seedRefs.isEmpty() && fresh.isEmpty() && onboarding.isEmpty()) {
+            if (catalog.service != null) throw WaveError(WaveSources.EMPTY)
             throw WaveError("Sonar Mix пока не от чего оттолкнуться — лайкни или послушай пару треков.")
         }
         // знакомое в котёл: популярное 1–2 привычных артистов (у волны по треку — его артиста)
         val artists: List<String> = when {
             freshOnly -> emptyList()
-            session.seed != null -> listOfNotNull(session.seed?.mainArtistRef)
+            session.seed?.let { catalog.accepts(it.ref) } == true -> listOfNotNull(session.seed?.mainArtistRef)
             else -> WaveMath.sample(
-                WaveMath.favoriteArtistRefs(liked, recent, FAVORITE_ARTISTS), if (mode == WaveMode.Own || mode == WaveMode.Popular) 2 else 1, random,
+                WaveMath.favoriteArtistRefs(selectedLikes, recent, FAVORITE_ARTISTS), if (mode == WaveMode.Own || mode == WaveMode.Popular) 2 else 1, random,
             )
         }
         val selectedDiscovery = inputs.discovery()
@@ -229,7 +257,7 @@ class MyWave(
             similarLists.await() to topLists.await()
         }
         // пока шёл подбор, волну запустили заново — эта порция уже не нужна
-        if (gen != generation || optionsRevision != inputs.optionRevision() || owner != inputs.ownerId() || starterDecision != inputs.starterArtists()) throw CancellationException("волна перезапущена")
+        checkSelection()
 
         var origin = WaveOrigin()
         val candidates = onboarding.toMutableList()
@@ -244,12 +272,16 @@ class MyWave(
             origin = origin.addArtist(artist, list)
             candidates += list
         }
-        val pool = if (mode == WaveMode.Fresh) {
+        val pool = (if (mode == WaveMode.Fresh) {
             // добор — только то, чего нет в прослушиваниях; свежие — первыми
             fresh + candidates.filter { it.ref !in played }
         } else {
             candidates
+        }).filter { catalog.accepts(it.ref) }
+        if (pool.isEmpty() && (similar.any { it == null } || tops.any { it == null })) {
+            throw WaveError("Не удалось проверить все источники Sonar Mix. Попробуй ещё раз")
         }
+        if (pool.isEmpty() && catalog.service != null) throw WaveError(WaveSources.EMPTY)
         if (pool.isEmpty()) throw WaveError("Похожих треков не нашлось — попробуй лайкнуть что-нибудь ещё.")
 
         val taste = inputs.taste(liked).copy(starterRefs = starterDecision.mapTo(HashSet()) { it.first }, artistPref = prefs.pref, ownMoods = inputs.moods())
@@ -257,13 +289,13 @@ class MyWave(
         val familiar = WaveMath.familiarity(mode, bySeed)
         var filter = WaveFilter(
             recent = inputs.playedRefs(RECENT_DAYS),
-            banned = inputs.disliked(),
+            banned = disliked,
             exclude = session.served + listOfNotNull(session.seed?.ref),
             pausedArtists = session.paused,
             discovery = selectedDiscovery,
             fresh = fresh.mapTo(HashSet()) { it.ref },
             minPlaysUnknown = familiar.minPlays,
-            neverArtists = prefs.never,
+            neverArtists = never,
         )
         val share = WaveMath.likedShare(mode, bySeed)
         var likedPool: List<Track> = emptyList()
@@ -274,7 +306,7 @@ class MyWave(
             val extra = recent.filter { it.ref in tagged && it.ref !in likedRefs }
             // свои теги ограничены только недельным «недавно» (внутри ownMoodRefs), не месяцем
             playedMonth = inputs.playedRefs(FORGOTTEN_DAYS) - tagged
-            likedPool = liked + extra
+            likedPool = selectedLikes + extra
         }
         val style = inputs.style()
         if (style.active) {
@@ -282,7 +314,8 @@ class MyWave(
                 it.available && it.ref !in filter.banned && it.ref !in filter.exclude && !filter.isNever(it)
             }.distinctBy { it.ref }.toList()
             val originals = if (style.needsLyrics) inputs.waveOriginals(possible.mapTo(HashSet()) { it.ref }) else emptyMap()
-            if (gen != generation || optionsRevision != inputs.optionRevision() || owner != inputs.ownerId() || starterDecision != inputs.starterArtists() || style != inputs.style() || selectedDiscovery != inputs.discovery()) throw CancellationException("настройки волны изменились")
+            checkSelection()
+            if (style != inputs.style() || selectedDiscovery != inputs.discovery()) throw CancellationException("настройки волны изменились")
             val evidence = possible.mapNotNull { track ->
                 val original = originals[track.ref]?.let { styleMemo.assess(track.ref, it) } ?: WaveStyle.Language.Unknown
                 style.rank(track.ref, track.tags.orEmpty(), original)?.let { track.ref to it }
@@ -293,7 +326,12 @@ class MyWave(
         filter = filter.copy(forgotten = forgotten.mapTo(HashSet()) { it.ref })
         val rankedPool = pool + forgotten
         val out = WaveMath.portion(rankedPool, taste, origin, session, filter, noise = random) { repeatStats = it }
+        checkSelection()
+        if (out.isEmpty() && catalog.service != null) throw WaveError(WaveSources.EMPTY)
         if (out.isEmpty() && style.active) throw WaveError(WaveOptionsStore.NO_MATCH)
+        shortage = WaveDiscovery.fromSetting(selectedDiscovery).shortage(out.size, out.count { !taste.isKnown(it) })
+        feedback.accountFor(out, origin, filter.fresh, filter.forgotten.intersect(likeRefs.toSet()),
+            onboarding.mapTo(hashSetOf()) { it.ref })
         for (track in out) session = session.serve(track)
         if (out.isNotEmpty()) telemetry?.mixServed(statMode, out.size)
         freshShort = if (mode == WaveMode.Fresh) {

@@ -12,9 +12,41 @@ struct PlayRow: Codable, Equatable, Sendable {
     /// Реально прослушано, мс (перемотка не считается). Сначала — порог засчитывания, при смене трека —
     /// итог (`PlayLog.ended`).
     var ms: Int
+    var spans: [PlaySpan]? = nil
+
+    var occurrence: UUID? = nil
+    var correctedMs: Int? = nil
+    var excluded: Bool? = nil
+
+    var start: Date { spans?.first?.start ?? at }
+    var latestAnchor: Date {
+        guard let spans, let last = spans.last else { return at }
+        return last.start.addingTimeInterval(-spans.dropLast().reduce(0) { $0 + max(0, $1.end.timeIntervalSince($1.start)) })
+    }
+
+    /// Сохраняем паузы. Дописать время можно только в конце последнего отрезка.
+    var effective: Self {
+        guard let correctedMs, correctedMs > 0 else { return self }
+        var copy = self
+        copy.ms = correctedMs
+        if let spans, !spans.isEmpty {
+            var remaining = correctedMs
+            var result = [PlaySpan]()
+            for (i, span) in spans.enumerated() where remaining > 0 {
+                let duration = max(0, Int((span.end.timeIntervalSince(span.start) * 1000).rounded()))
+                let length = i == spans.count - 1 ? remaining : min(duration, remaining)
+                guard length > 0 else { continue }
+                result.append(PlaySpan(start: span.start, end: span.start.addingTimeInterval(Double(length) / 1000)))
+                remaining -= length
+            }
+            copy.spans = result
+        }
+        return copy
+    }
 
     enum CodingKeys: String, CodingKey {
-        case ref = "r", artist = "a", at = "t", ms = "m"
+        case occurrence = "id", correctedMs = "c", excluded = "x"
+        case ref = "r", artist = "a", at = "t", ms = "m", spans = "s"
     }
 }
 
@@ -30,7 +62,41 @@ final class PlayLog {
     /// Строк не больше — старые уходят (≈ 3–4 МБ JSON).
     static let rowLimit = 50_000
 
-    var rows: [PlayRow] { snapshot?.rows ?? [] }
+    var originalRows: [PlayRow] { snapshot?.rows ?? [] }
+    var recommendationVersion: UUID? { snapshot?.version }
+    @ObservationIgnored private var projected: (revision: Int, rows: [PlayRow], included: [PlayRow])?
+    var rows: [PlayRow] {
+        guard let value = snapshot, value.version != nil else { return originalRows }
+        let revision = revision
+        if let projected, projected.revision == revision { return projected.rows }
+        let rows = value.rows.map(\.effective)
+        projected = (revision, rows, rows.filter { $0.excluded != true })
+        return rows
+    }
+    var recommendationRows: [PlayRow] {
+        let all = rows
+        return projected?.revision == revision ? projected?.included ?? all : all
+    }
+
+    /// Проверяем не только песню, но и конкретную строку прежнего снимка (повторы).
+    @discardableResult func correct(index: Int, expected: Read, ms: Int?, excluded: Bool, now: Date = Date()) -> Bool {
+        guard let value = snapshot, expected == read, value.rows.indices.contains(index) else { return false }
+        let old = value.rows[index]
+        let version = value.version
+        if let ms, ms != old.ms {
+            guard ms > 0, Double(ms) <= max(Double(old.ms), now.timeIntervalSince(old.latestAnchor) * 1000) else { return false }
+        }
+        value.rows[index].correctedMs = ms == old.ms ? nil : ms
+        value.rows[index].excluded = excluded ? true : nil
+        value.version = UUID()
+        guard archive.save(value, encoder: Self.encoder) else {
+            value.rows[index] = old
+            value.version = version
+            return false
+        }
+        edits &+= 1
+        return true
+    }
     var tracks: [String: Track] { snapshot?.tracks ?? [:] }
     /// При смене области экраны статистики должны пересчитаться даже между двумя пустыми журналами.
     var revision: Int {
@@ -58,6 +124,7 @@ final class PlayLog {
     var read: Read { Read(session: .current, revision: revision) }
 
     private final class Snapshot: Codable {
+        var version: UUID?
         var rows: [PlayRow] = []
         var tracks: [String: Track] = [:]
     }
@@ -74,9 +141,9 @@ final class PlayLog {
     }
 
     /// Прослушивание засчитано (порог min(30 с, половины трека)).
-    func started(_ track: Track, at date: Date, listenedMs: Int) {
+    func started(_ track: Track, at date: Date, listenedMs: Int, spans: [PlaySpan]? = nil, occurrence: UUID? = nil) {
         guard let value = snapshot else { return }
-        value.rows.append(PlayRow(ref: track.ref, artist: Self.mainArtist(track), at: date, ms: max(0, listenedMs)))
+        value.rows.append(PlayRow(ref: track.ref, artist: Self.mainArtist(track), at: date, ms: max(0, listenedMs), spans: spans, occurrence: occurrence))
         value.tracks[track.ref] = track
         if value.rows.count > Self.rowLimit {
             value.rows.removeFirst(value.rows.count - Self.rowLimit)
@@ -87,10 +154,11 @@ final class PlayLog {
     }
 
     /// Трек сменился: итоговое время у последней записи этого трека (если она засчитана недавно).
-    func ended(_ track: Track, listenedMs: Int, now: Date) {
+    func ended(_ track: Track, listenedMs: Int, now: Date, spans: [PlaySpan]? = nil) {
         guard let value = snapshot, let i = value.rows.lastIndex(where: { $0.ref == track.ref }),
               now.timeIntervalSince(value.rows[i].at) < 6 * 3600, listenedMs > value.rows[i].ms else { return }
         value.rows[i].ms = listenedMs
+        if let spans { value.rows[i].spans = spans }
         changed(value)
     }
 
@@ -107,7 +175,7 @@ final class PlayLog {
             let done = finished.contains("\(signal.ref)@\(hour)") || finished.contains("\(signal.ref)@\(hour + 1)")
             let ms = duration > 0 ? (done ? duration : min(30_000, duration / 2)) : 30_000
             let artist = track.map(Self.mainArtist) ?? signal.artists.first ?? ""
-            value.rows.append(PlayRow(ref: signal.ref, artist: artist, at: signal.at, ms: ms))
+            value.rows.append(PlayRow(ref: signal.ref, artist: artist, at: signal.at, ms: ms, occurrence: signal.occurrence))
             if let track { value.tracks[track.ref] = track }
         }
         value.rows.sort { $0.at < $1.at }
@@ -116,6 +184,7 @@ final class PlayLog {
 
     func clear() {
         guard let value = snapshot else { return }
+        value.version = UUID()
         value.rows = []
         value.tracks = [:]
         changed(value)

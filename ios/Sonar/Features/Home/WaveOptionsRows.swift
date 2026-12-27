@@ -4,6 +4,8 @@ enum MixOptions {
     static let discovery = "wave.discovery"
     static let language = "wave.track_language"
     static let genre = "wave.genre"
+    static let service = "service"
+    static let noSourceMatch = "Мало совпадений. Попробуй другой сервис или сбрось фильтры"
     static let noMatch = "Мало совпадений. Попробуй другой язык или жанр"
     static let keys = [discovery, language, genre]
 
@@ -17,6 +19,7 @@ enum MixOptions {
     }
 
     @MainActor static func resetFilters(_ store: SettingsStore = .shared) {
+        WaveSourceChoice.shared.select(nil)
         store.set(language, .string("any"))
         store.set(genre, .string("any"))
     }
@@ -48,9 +51,16 @@ struct WaveOptionsRows: View {
             Text(t(discoveryHint))
                 .font(.footnote)
                 .foregroundStyle(Theme.textSecondary)
+            if PlaybackEngine.shared.isWave, PlaybackEngine.shared.waveShortage {
+                Text(t(WaveDiscovery.shortage))
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             row("Язык треков", MixOptions.language, [("any", "Любой язык"), ("en", "Английский"), ("ru", "Русский")])
             row("Жанр", MixOptions.genre, [("any", "Любой жанр"), ("rap", "Рэп и хип-хоп")])
-            if choice(MixOptions.language) != "any" || choice(MixOptions.genre) != "any" {
+            row("Источник", MixOptions.service, [("any", "Любой сервис")] + Service.allCases.map { ($0.rawValue, $0.title) })
+            if choice(MixOptions.language) != "any" || choice(MixOptions.genre) != "any" || WaveSourceChoice.shared.service != nil {
                 Text(t("Фильтры сработают при следующем подборе."))
                     .font(.footnote)
                     .foregroundStyle(Theme.textSecondary)
@@ -62,7 +72,8 @@ struct WaveOptionsRows: View {
     }
 
     private func choice(_ key: String) -> String {
-        MixOptions.normalize(key, settings.string(key))
+        if key == MixOptions.service { return WaveSourceChoice.shared.service?.rawValue ?? "any" }
+        return MixOptions.normalize(key, settings.string(key))
     }
 
     private var discoveryHint: String {
@@ -91,7 +102,8 @@ struct WaveOptionsRows: View {
             let (value, label) = options[i]
             let active = current == value
             Button {
-                settings.set(key, .string(value))
+                if key == MixOptions.service { WaveSourceChoice.shared.select(Service(rawValue: value)) }
+                else { settings.set(key, .string(value)) }
             } label: {
                 Text(t(label))
                     .foregroundStyle(Theme.text)

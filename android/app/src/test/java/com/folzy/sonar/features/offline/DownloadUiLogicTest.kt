@@ -24,9 +24,9 @@ class DownloadUiLogicTest {
     }
 
     @Test
-    fun rowShowsProgressInPercentAndQueuedAsZero() {
+    fun rowDistinguishesProgressAndQueue() {
         assertEquals(DownloadRow.Downloading(42), DownloadMenuLogic.row(track("sc:1"), false, DownloadState.Downloading(0.426)))
-        assertEquals(DownloadRow.Downloading(0), DownloadMenuLogic.row(track("sc:1"), false, DownloadState.Queued))
+        assertEquals(DownloadRow.Queued, DownloadMenuLogic.row(track("sc:1"), false, DownloadState.Queued))
         assertEquals(DownloadRow.Downloading(100), DownloadMenuLogic.row(track("sc:1"), false, DownloadState.Downloading(1.7)))
         assertEquals("42 %", DownloadMenuLogic.percentText(42))
     }
@@ -38,7 +38,7 @@ class DownloadUiLogicTest {
 
     @Test
     fun failedDownloadCanBeRetried() {
-        assertEquals(DownloadRow.Download, DownloadMenuLogic.row(track("sc:1"), false, DownloadState.Failed("нет сети")))
+        assertEquals(DownloadRow.Retry("нет сети"), DownloadMenuLogic.row(track("sc:1"), false, DownloadState.Failed("нет сети")))
     }
 
     @Test
@@ -46,13 +46,26 @@ class DownloadUiLogicTest {
         assertEquals("Скачиваю «T-sc:1»", DownloadMenuLogic.startedToast(track("sc:1")))
     }
 
+    @Test
+    fun summaryCountsDistinctFilesAndRetriesOnlyFailures() {
+        val tracks = listOf("sc:1", "sc:2", "sc:3", "sc:4", "sc:2", "local:10").map { track(it) }
+        val states = mapOf("sc:2" to DownloadState.Failed("HTTP 400"), "sc:3" to DownloadState.Queued,
+            "sc:4" to DownloadState.Downloading(0.7))
+        val summary = DownloadAllLogic.summary(tracks, setOf("sc:1"), states)
+        assertEquals(DownloadSummary(4, 1, 1, 1, listOf(tracks[1])), summary)
+        assertTrue("Wi-Fi" in summary.text(wifi = true, offline = false))
+        assertTrue("Wi-Fi" !in summary.text(wifi = true, offline = true))
+        assertEquals(4, assertIs<DownloadAllPlan.Start>(plan(tracks)).tracks.size)
+    }
+
     private fun plan(tracks: List<Track>, downloaded: Set<String> = emptySet(), queued: Set<String> = emptySet(), free: Long? = null) =
         DownloadAllLogic.plan(tracks, { it in downloaded }, { it in queued }, quality = "high", free = free)
 
     @Test
-    fun allDoneWhenEverythingIsDownloadedOrQueued() {
+    fun queueIsNotAllDone() {
         val list = listOf(track("sc:1"), track("sc:2"))
-        assertEquals(DownloadAllPlan.AllDone, plan(list, downloaded = setOf("sc:1"), queued = setOf("sc:2")))
+        assertEquals(DownloadAllPlan.Queued, plan(list, downloaded = setOf("sc:1"), queued = setOf("sc:2")))
+        assertEquals(DownloadAllPlan.AllDone, plan(list, downloaded = setOf("sc:1","sc:2")))
         assertEquals("Уже скачано", DownloadAllLogic.toast(DownloadAllPlan.AllDone))
     }
 

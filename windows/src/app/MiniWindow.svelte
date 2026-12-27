@@ -1,7 +1,7 @@
 <script lang="ts">
   // Содержимое мини-окна и оверлея (mini.rs): обложка, название, артист, лайк, назад / пауза / вперёд.
   // Тянется мышью за любое место, кроме кнопок; перемотки нет. Двойной клик по обложке — открыть
-  // Sonar, крестик при наведении — закрыть. Оверлей (Интерфейс → Оверлей) рисуется по виду из главного
+  // Sonar, крестик — закрыть. Оверлей (Интерфейс → Оверлей) рисуется по виду из главного
   // окна (`overlay:look`): Карточка — та же плашка, Остров — капсула, Полноэкранный — затемнение и большая
   // карточка по центру (клик мимо или Esc — закрыть). Мини-окно тянется мышью по ширине и высоте (mini.rs):
   // содержимое растёт пропорционально (`miniScale`), обложка — квадрат по высоте, текст занимает свободную ширину.
@@ -23,7 +23,25 @@
   /** Мини-окно — всегда карточка, непрозрачность как раньше. */
   const MINI_LOOK: OverlayLook = { mode: 'card', shape: 'rounded', opacity: 94, scale: 100 }
 
-  let s = $state<MiniState>({ title: null, artist: null, cover_url: null, playing: false, liked: false, has: false })
+  let s = $state<MiniState>({ title: null, artist: null, cover_url: null, playing: false, liked: false, has: false, next: null })
+  // mini.rs создаёт каждое новое окно закреплённым. Меняем индикатор только после ответа ОС.
+  let pinned = $state(true)
+  let pinPending = $state(false)
+  let pinFailed = $state(false)
+  async function togglePin() {
+    if (pinPending || kind !== 'mini') return
+    pinPending = true
+    pinFailed = false
+    try {
+      await getCurrentWindow().setAlwaysOnTop(!pinned)
+      pinned = !pinned
+    } catch {
+      pinFailed = true
+    } finally {
+      pinPending = false
+    }
+  }
+
   let look = $state<OverlayLook | null>(null)
   const shown = $derived(kind === 'mini' ? MINI_LOOK : (look ?? MINI_LOOK))
   // размер окна: мини-окно подгоняет вёрстку под него, оверлей задаётся настройками
@@ -146,9 +164,23 @@
         <b data-tauri-drag-region title={s.title ?? undefined}>{s.title ?? t('Ничего не играет')}</b>
         {#if !island || overlayTall}<small title={s.artist ?? undefined} data-tauri-drag-region>{s.artist ?? 'Sonar'}</small>{/if}
       {/key}
+      {#if fit && (s.next || pinFailed)}
+        {@const line = pinFailed ? t('Не удалось изменить закрепление окна') : t('Далее · {track}', { track: s.next ?? '' })}
+        <small class="following" class:failed={pinFailed} title={line} data-tauri-drag-region>{line}</small>
+      {/if}
     </div>
     {@render controls(false, !island)}
-    <button class="x" aria-label={kind === 'mini' ? t('Закрыть мини-плеер') : t('Закрыть оверлей')} title={t('Закрыть')} onclick={close}><Icon name="x" size={11} /></button>
+    {#if fit}
+      <div class="window-actions">
+        <button class="ic" aria-label={t('Закрыть мини-плеер')} title={t('Закрыть')} onclick={close}><Icon name="x" size={13} /></button>
+        <button class="ic" class:on={pinned} disabled={pinPending} aria-pressed={pinned}
+          aria-label={t('Поверх других окон')} title={t('Поверх других окон')} onclick={togglePin}>
+          <Icon name="pin" size={15} filled={pinned} />
+        </button>
+      </div>
+    {:else}
+      <button class="x" aria-label={t('Закрыть оверлей')} title={t('Закрыть')} onclick={close}><Icon name="x" size={11} /></button>
+    {/if}
     {#if fit}
       <!-- уголок для растягивания: края окна тоже тянутся, но они тонкие -->
       <button class="grip" tabindex="-1" aria-label={t('Изменить размер')} title={t('Изменить размер')} onpointerdown={resize}></button>
@@ -187,9 +219,19 @@
   }
   /* Мини-окно с растягиванием: обложка — квадрат по высоте плашки, название и артист — на всю свободную ширину */
   .mini.fit {
-    --size: calc(100vh / var(--k, 1) - 20px);
-    gap: 12px;
+    gap: 5px;
+    padding-right: 7px;
+    --size: min(calc(100vh / var(--k, 1) - 20px), calc(100vw / var(--k, 1) - 285px));
   }
+  .window-actions {
+    display: grid;
+    flex: none;
+  }
+  .window-actions .ic { width: 25px; height: 25px; }
+  .window-actions .on { color: var(--accent); }
+  .mini.fit .meta { grid-template-columns: minmax(0, 1fr); line-height: 1.2; }
+  .mini.fit .following { color: var(--text-2); font-size: calc(11px * var(--fs, 1)); }
+  .mini.fit .failed { color: var(--danger); }
   .mini.fit.tall .meta b {
     display: -webkit-box;
     -webkit-box-orient: vertical;

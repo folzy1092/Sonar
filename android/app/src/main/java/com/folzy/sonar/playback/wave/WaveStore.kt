@@ -31,7 +31,7 @@ object WaveStore {
         flow.value = flow.value.let { if (it.active || it.loading) it else it.copy(mode = mode) }
     }
 
-    /** Запомнить режим; в покое — показать его сразу. Играющую волну перезапускает вызывающий (`PlayerController.setWaveMode`). */
+    /** Запомнить режим; в покое — показать его сразу. Дальнейший подбор меняет вызывающий (`PlayerController.setWaveMode`). */
     fun saveMode(context: Context, mode: WaveMode) {
         LocalSettings.drop(KEY_MODE)
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_MODE, mode.raw).apply()

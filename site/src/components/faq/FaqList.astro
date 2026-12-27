@@ -4,6 +4,7 @@ import { LINKS } from '../../config'
 import { FAQ } from '../../content/faq'
 import { useT, type Lang } from '../../i18n'
 import { normalize, plainText } from '../../lib/faq'
+import ServiceCheck from './ServiceCheck.astro'
 import Icon from '../Icon.astro'
 import RichText from '../RichText.astro'
 
@@ -20,7 +21,9 @@ const groups = FAQ.map((g) => ({
   items: g.items.map((item) => {
     const q = t(item.q)
     const a = item.a.map((p) => t(p))
-    return { id: item.id, q, a, search: normalize([q, ...a.map(plainText)].join(' ')) }
+    const keywords = [q, ...a.map(plainText)]
+    if (item.id === 'connect') keywords.push(t('Разобраться с подключением'))
+    return { id: item.id, q, a, search: normalize(keywords.join(' ')) }
   }),
 }))
 
@@ -52,6 +55,7 @@ const strings = { copied: t('Ссылка скопирована'), copy: t('С�
           {group.items.map((item) => (
             <article class="qa" id={item.id} data-qa data-search={item.search} data-reveal>
               <h3 class="qa__q">
+                <noscript>{item.q}</noscript>
                 <button type="button" aria-expanded="true" aria-controls={`${item.id}-a`} data-qa-toggle>
                   <span>{item.q}</span>
                   <span class="qa__chev" aria-hidden="true">
@@ -64,6 +68,7 @@ const strings = { copied: t('Ссылка скопирована'), copy: t('С�
                   {item.a.map((p) => (
                     <RichText lang={lang} text={p} />
                   ))}
+                  {item.id === 'connect' && <ServiceCheck lang={lang} />}
                   <button class="qa__copy" type="button" data-qa-copy aria-label={strings.copy}>
                     <Icon name="mc:link-line" />
                     <span data-qa-copy-label>#{item.id}</span>
@@ -90,6 +95,9 @@ const strings = { copied: t('Ссылка скопирована'), copy: t('С�
 </div>
 
 <style>
+  :global(html:not(.js)) .faq__search,
+  :global(html:not(.js)) .qa button { display: none; }
+  :global(html:not(.js)) .qa__q { padding-block: 16px; }
   .faq { display: grid; gap: clamp(32px, 5vw, 48px); }
 
   .faq__search {
@@ -179,11 +187,13 @@ const strings = { copied: t('Ссылка скопирована'), copy: t('С�
     color: var(--text-2);
     transition: opacity 280ms var(--ease), padding 360ms var(--ease);
   }
-  .qa.is-open .qa__inner, html:not(.js) .qa__inner { padding-bottom: 16px; }
+  .qa.is-open .qa__inner, :global(html:not(.js)) .qa__inner { padding-bottom: 16px; }
   :global(.js) .qa:not(.is-open) .qa__inner { opacity: 0; }
 
   .qa__inner :global(p) { max-width: 70ch; }
 
+  .qa__inner.checking > :global(p),
+  .qa__inner.checking > .qa__copy { display: none; }
   .qa__copy {
     justify-self: start;
     display: inline-flex;

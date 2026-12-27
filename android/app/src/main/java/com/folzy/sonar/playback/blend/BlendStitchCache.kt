@@ -81,7 +81,7 @@ class BlendStitchCache(val directory: File, val limit: Long = BlendStitchPlan.LI
 
     /** Положить склеенный файл (переносом) и вытеснить лишнее. Возвращает новое место файла. */
     @Throws(IOException::class)
-    fun put(ref: String, file: File): File {
+    fun put(ref: String, file: File): File = synchronized(StitchReaders) {
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException("нет папки ${directory.path}")
         val stem = BlendAnalysisFiles.stem(ref)
         for (old in entries()) if (old.stem == stem) old.file.delete()
@@ -89,8 +89,8 @@ class BlendStitchCache(val directory: File, val limit: Long = BlendStitchPlan.LI
         val target = File(directory, "$stem.$ext")
         move(file, target)
         mark(target)
-        for (entry in BlendStitchPlan.evict(entries(), limit, protect = setOf(stem))) entry.file.delete()
-        return target
+        for (entry in BlendStitchPlan.evict(entries(), limit, protect = StitchReaders.active() + stem)) entry.file.delete()
+        target
     }
 
     fun remove(ref: String) {

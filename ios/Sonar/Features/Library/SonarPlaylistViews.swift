@@ -55,11 +55,30 @@ struct AddToPlaylistSheet: View {
     let done: @MainActor (String) -> Void
     @Environment(SettingsStore.self) private var settings
     @State private var naming = false
+    @State private var owner = ListeningSession.current
     @State private var newName = ""
 
     private var store: PlaylistStore { PlaylistStore.shared }
     private var atStart: Bool { settings.string("general.add_position") != "end" }
     private var single: Track? { tracks.count == 1 ? tracks.first : nil }
+
+    private var creationIssue: String? {
+        guard let limit = SonarDeep.myPlaylistLimit, Set(tracks.map(\.ref)).count > limit else { return nil }
+        return t("В плейлисте поместится до {n} треков", ["n": String(limit)])
+    }
+
+    private func issue(_ playlist: SonarPlaylist, matches: Int) -> String? {
+        if matches > 1 { return t("Здесь несколько копий. Убери нужную в самом плейлисте.") }
+        guard matches == 0, let limit = playlist.personalLimit(SonarDeep.myPlaylistLimit) else { return nil }
+        let count = playlist.tracks.count
+        if count >= limit {
+            return t("В плейлисте уже {n} треков или больше. Освободи место, чтобы добавить ещё один.", ["n": String(limit)])
+        }
+        if tracks.count > limit - count, PlaylistMath.add(tracks, to: playlist.tracks, atStart: false).list.count > limit {
+            return t("В плейлисте поместится до {n} треков", ["n": String(limit)])
+        }
+        return nil
+    }
 
     var body: some View {
         ScrollView {
@@ -73,11 +92,18 @@ struct AddToPlaylistSheet: View {
                     .lineLimit(1)
                     .padding(.top, 4)
                 VStack(spacing: 4) {
-                    SheetMenuRow(icon: .plus, title: t("Новый плейлист…"), subtitle: t("Создать и сразу добавить")) {
+                    let issue = creationIssue
+                    SheetMenuRow(icon: .plus, title: t("Новый плейлист…"), subtitle: issue == nil ? t("Создать и сразу добавить") : nil,
+                                 enabled: issue == nil) {
+                        guard owner == .current, stillCurrent(), creationIssue == nil else { return }
                         newName = PlaylistMath.freeName(t("Новый плейлист"), taken: store.playlists.map(\.name))
                         naming = true
                     }
-                    ForEach(Array(store.playlists.enumerated()), id: \.element.id) { index, playlist in
+                    if let issue {
+                        Text(issue).sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    ForEach(store.playlists) { playlist in
                         row(playlist)
                     }
                 }
@@ -98,18 +124,23 @@ struct AddToPlaylistSheet: View {
             TextField(t("Название"), text: $newName)
             Button(t("Отмена"), role: .cancel) {}
             Button(t("Создать")) {
-                guard stillCurrent(), let id = store.create(name: newName, tracks: tracks), let made = store.playlist(id) else { return }
+                guard owner == .current, stillCurrent(), creationIssue == nil,
+                      let id = store.create(name: newName, tracks: tracks), let made = store.playlist(id) else { return }
                 done(t("Добавлено в «{name}»", ["name": made.name]))
             }
         }
     }
 
     private func row(_ playlist: SonarPlaylist) -> some View {
-        let inside = single.map { store.contains($0.ref, in: playlist.id) } ?? false
+        let matches = single.map { track in playlist.tracks.indices.filter { playlist.tracks[$0].ref == track.ref } } ?? []
+        let inside = !matches.isEmpty
+        let reason = issue(playlist, matches: matches.count)
         return Button {
-            guard stillCurrent() else { return }
-            if let single, inside {
-                store.remove([single.ref], from: playlist.id)
+            guard owner == .current, stillCurrent(), store.playlist(playlist.id) == playlist,
+                  issue(playlist, matches: matches.count) == nil else { return }
+            if let index = matches.first {
+                let spot = PlaylistSpot(index: index, track: playlist.tracks[index], itemID: PlaylistVersion.keys(playlist)[index])
+                guard store.removeAt([spot], from: playlist.id).count == 1 else { return }
                 Haptics.select()
                 done(t("Убрано из «{name}»", ["name": playlist.name]))
                 return
@@ -129,6 +160,10 @@ struct AddToPlaylistSheet: View {
                     Text(tracksCount(playlist.tracks.count))
                         .font(.system(size: 14))
                         .foregroundStyle(Theme.textSecondary)
+                    if let reason {
+                        Text(reason).sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Spacer(minLength: 8)
                 if inside {
@@ -142,6 +177,7 @@ struct AddToPlaylistSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle(scale: 0.97))
+        .disabled(reason != nil)
     }
 }
 

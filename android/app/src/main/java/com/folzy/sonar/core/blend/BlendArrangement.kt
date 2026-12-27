@@ -6,6 +6,26 @@ import kotlin.math.pow
 
 // Зеркало windows/src/player/blend/arrangement.ts. Время реплик дано в миллисекундах исходной записи.
 internal object BlendArrangement {
+    // Середина может быть инструментом. Это только подсказка для оценки, без обрезки.
+    fun acousticSpans(t: BlendAnalysis): List<BlendVocalTiming.Span> {
+        if (t.version < 2 || !(t.beatMs > 0)) return emptyList()
+        val b = t.bars
+        val n = minOf(b.mid.size, b.energy.size, b.low.size, b.onsets.size)
+        var first = 0
+        return buildList {
+            for (i in 0..n) {
+                if (i < n && b.mid[i] >= 0.62 && b.energy[i] >= 0.25 &&
+                    b.mid[i] >= b.low[i] + 0.12 && b.onsets[i] <= 0.82) continue
+                if (i - first >= 2) {
+                    val start = maxOf(0.0, t.startMs, BlendPlanner.barTime(t, first))
+                    val end = minOf(t.durationMs, t.endMs, BlendPlanner.barTime(t, i))
+                    if (end > start) add(BlendVocalTiming.Span(start, end, BlendVocalTiming.Role.MAIN))
+                }
+                first = i + 1
+            }
+        }
+    }
+
     fun reliableSpans(cues: BlendVocalTiming?, duration: Double): List<BlendVocalTiming.Span> {
         if (cues == null || cues.confidence !in 0.75..1.0) return emptyList()
         return cues.spans.filter { it.startMs >= 0 && it.startMs < it.endMs && it.endMs <= duration }
@@ -38,13 +58,13 @@ internal object BlendArrangement {
     }
 
     class VoiceContext(val a: List<BlendVocalTiming.Span>, val b: List<BlendVocalTiming.Span>) {
-        private data class Shape(val kind: BlendKind, val bars: Int, val entry: Int, val swap: Double?, val pickup: Boolean?)
+        private data class Shape(val kind: BlendKind, val bars: Int, val entry: Int, val swap: Double?, val pickup: Boolean?, val phrase: Double?)
         private val curves = HashMap<Shape, BlendCurves>()
         val startA = SpanIndex(a)
         val startB = SpanIndex(b)
 
         /** У одной пары одинаковы исходный темп и громкость. Варианты отличаются формой огибающих. */
-        fun curves(plan: TransitionPlan) = curves.getOrPut(Shape(plan.kind, plan.bars, plan.inAtBar, plan.bassSwapBar, plan.vocalPickup)) {
+        fun curves(plan: TransitionPlan) = curves.getOrPut(Shape(plan.kind, plan.bars, plan.inAtBar, plan.bassSwapBar, plan.vocalPickup, plan.phraseEndBar)) {
             BlendMix.curvesFor(plan, 24_000.0)
         }
     }
@@ -106,6 +126,11 @@ internal object BlendArrangement {
     /** Ждём два устойчивых такта баса B. При непрерывном басе ищем спад A вблизи середины. */
     fun bassTransfer(a: BlendAnalysis, b: BlendAnalysis, out: Int, entry: Int, n: Int, ratio: Double): Double? {
         if (!a.gridStable || !b.gridStable) return null
+        val span = ceil(n * ratio).toInt()
+        if (entry >= 0 && n > 0 && span > 0 && span <= b.bars.low.size - entry &&
+            (a.bars.low.getOrNull(out + n / 2) ?: 0.0) >= 0.4 &&
+            (entry until entry + span).all { b.bars.low[it] < 0.15 && (b.bars.kicks?.getOrNull(it) ?: 0) == 0 }
+        ) return n - 0.25
         // Обе карты v2 различают отсутствие серии и отсутствие анализа. К оценке v1 здесь не возвращаемся.
         if (a.bars.kicks != null && b.bars.kicks != null) return BlendGroove.guidedSwap(a.bars, b.bars, out, entry, n, ratio)
         val middle = n / 2.0

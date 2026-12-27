@@ -20,9 +20,9 @@ data class BlendBarMap(val bar0: Double, val ms0: Double, val msPerBar: Double) 
         /** A: такт 0 — точка выхода. */
         fun a(plan: TransitionPlan, anA: BlendAnalysis): BlendBarMap = BlendBarMap(0.0, plan.outMs, BlendPlanner.barMs(anA))
 
-        /** B: на такте `inAtBar` играет `inMs`, такт B длиннее или короче в `beatRatio` раз (как `expectedB`). */
+        /** B: на такте `inAtBar` играет `inMs`, длина такта учитывает реальную скорость B, как в expectedB. */
         fun b(plan: TransitionPlan, anB: BlendAnalysis): BlendBarMap =
-            BlendBarMap(plan.inAtBar.toDouble(), plan.inMs, plan.beatRatio * BlendPlanner.barMs(anB))
+            BlendBarMap(plan.inAtBar.toDouble(), plan.inMs, BlendTimeline.barsOfBPerBarOfA(plan) * BlendPlanner.barMs(anB))
     }
 }
 
@@ -64,12 +64,17 @@ class BlendDeckAutomation {
     private var rampFrom: DeckValues? = null
     private var rampElapsed = 0.0
     private var held = false
+    var echoReturn = 1.0
+        private set
+    private var startReturn = 1.0
 
     /** Ничего не меняет звук: без программы, без рамп и в нейтрали. */
     val isIdle: Boolean get() = program == null && ramps.isEmpty() && current.same(REST)
 
     fun start(program: BlendDeckProgram?) {
         this.program = program
+        echoReturn = 1.0
+        startReturn = 1.0
         current = REST
         ramps.clear()
         rampFrom = null
@@ -86,10 +91,15 @@ class BlendDeckAutomation {
         val ramp = ramps.firstOrNull()
         if (ramp != null) {
             val from = rampFrom ?: current
+            if (rampFrom == null) startReturn = echoReturn
             rampFrom = from
             rampElapsed += dt
             val x = if (ramp.seconds > 0) min(1.0, rampElapsed / ramp.seconds) else 1.0
-            current = mix(from, ramp.target(from), x)
+            val target = ramp.target(from)
+            if (target.gain == 0.0 || (target.echoSend == 0.0 && target.feedback == 0.0)) {
+                echoReturn = startReturn * (1 - x)
+            }
+            current = mix(from, target, x)
             if (x >= 1) {
                 ramps.removeAt(0)
                 rampFrom = null

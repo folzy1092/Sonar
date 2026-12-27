@@ -44,6 +44,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -167,7 +168,7 @@ fun SmartEditorSheet(draft: SmartDraft, onDone: (String) -> Unit, onDismiss: () 
         )
     }
     var rules by rememberSaveable(editing, stateSaver = rulesSaver) { mutableStateOf(draft.rules) }
-    val history by produceState(SmartHistory(emptyList())) { value = withContext(Dispatchers.Default) { SmartRunner.history(SonarApp.playLog) } }
+    val history by produceState(SmartHistory(emptyList())) { value = withContext(Dispatchers.Default) { SmartRunner.history(SonarApp.playLog, SonarApp.history.signals) } }
     val liked by SonarApp.library.liked.collectAsState()
     val likedAt by SonarApp.library.likedAt.collectAsState()
     val moods by SonarApp.library.moods.collectAsState()
@@ -181,7 +182,8 @@ fun SmartEditorSheet(draft: SmartDraft, onDone: (String) -> Unit, onDismiss: () 
     LaunchedEffect(name, rules) { saveError = null }
     val canSave = PlaylistMath.cleanName(name) != null && problem == null && !saving
     // пересчёт — не на главном потоке и не на каждую цифру: ждём паузу в правках, прошлый расчёт отменяется
-    val outcome by produceState<SmartOutcome?>(null, normalized, history, liked, likedAt, playlists, moods) {
+    val outcome by produceState<SmartPreview?>(null, normalized, history, liked, likedAt, playlists, moods) {
+        value = null
         delay(PREVIEW_DEBOUNCE_MS)
         value = withContext(Dispatchers.Default) { preview(normalized, liked, likedAt, playlists, moods, history) }
     }
@@ -220,6 +222,10 @@ fun SmartEditorSheet(draft: SmartDraft, onDone: (String) -> Unit, onDismiss: () 
                 Section(t("Откуда брать треки")) { SourcePicker(rules.source, playlists.map { it.id to it.name }) { rules = rules.copy(source = it) } }
                 Section(t("Условия")) { Conditions(rules) { rules = it } }
                 Section(t("Порядок и лимит")) { Order(rules) { rules = it } }
+                outcome?.examples?.forEach { (title, numbers) ->
+                    Text(title + " · " + t("Совпали условия {numbers}", mapOf("numbers" to numbers)),
+                        style = TypeScale.small.style(), color = Theme.textSecondary)
+                }
             }
             saveError?.let { message ->
                 Text(
@@ -229,10 +235,12 @@ fun SmartEditorSheet(draft: SmartDraft, onDone: (String) -> Unit, onDismiss: () 
                     modifier = Modifier.padding(horizontal = SheetPadding).padding(bottom = Sp.s2),
                 )
             }
-            Preview(problem, outcome, Modifier.padding(horizontal = SheetPadding).padding(bottom = Sp.s3))
+            Preview(problem, outcome?.outcome, Modifier.padding(horizontal = SheetPadding).padding(bottom = Sp.s3))
         }
     }
 }
+
+private data class SmartPreview(val outcome: SmartOutcome, val examples: List<Pair<String, String>> = emptyList())
 
 /** Что подходит под правила прямо сейчас; чистая функция, зовётся на фоновом потоке. */
 private fun preview(
@@ -242,11 +250,17 @@ private fun preview(
     playlists: List<SonarPlaylist>,
     moods: Map<String, List<String>>,
     history: SmartHistory,
-): SmartOutcome {
-    if (SmartEngine.problem(rules) != null) return SmartOutcome.Invalid
+): SmartPreview {
+    if (SmartEngine.problem(rules) != null) return SmartPreview(SmartOutcome.Invalid)
     val list = SmartSources.candidates(rules.source, liked, likedAt, playlists, SonarApp.playLog.tracks, history, moods)
-        ?: return SmartOutcome.SourceMissing
-    return SmartOutcome.Tracks(SmartEngine.evaluate(rules, list, history, System.currentTimeMillis()))
+        ?: return SmartPreview(SmartOutcome.SourceMissing)
+    val now = System.currentTimeMillis()
+    val matches = SmartEngine.evaluate(rules, list, history, now)
+    val examples = if (rules.conditions.isEmpty()) emptyList() else matches.take(3).mapNotNull { track ->
+        val item = list.firstOrNull { it.track.ref == track.ref } ?: return@mapNotNull null
+        track.title to SmartEngine.reasons(rules, item, history, now).joinToString(", ")
+    }
+    return SmartPreview(SmartOutcome.Tracks(matches), examples)
 }
 
 // region Шапка и верх
@@ -318,7 +332,7 @@ private fun NameField(name: String, onChange: (String) -> Unit) {
         decorationBox = { inner ->
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
                 if (name.isEmpty()) {
-                    Text(t("Например, «Вечерний топ»"), style = TypeScale.h2.style(), color = Theme.textTertiary, maxLines = 1)
+                    Text(t("Например, «Вечерний топ»"), Modifier.clearAndSetSemantics { }, style = TypeScale.h2.style(), color = Theme.textTertiary, maxLines = 1)
                 }
                 inner()
             }
@@ -379,14 +393,34 @@ private fun Conditions(rules: SmartRules, onChange: (SmartRules) -> Unit) {
         }
         rules.conditions.forEachIndexed { index, condition ->
             key(index) {
+                val code = rules.codes.getOrNull(index) ?: 1
+                val sign = if (code < 0) -1 else 1
+                val grouped = code == sign * 2
+                val all = rules.match == SmartMatch.All
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.s2), verticalAlignment = Alignment.CenterVertically) {
+                    Text(t("Условие {n}", mapOf("n" to (index + 1).toString())), style = TypeScale.small.style(), color = Theme.textSecondary, modifier = Modifier.weight(1f))
+                    if (index > 0) {
+                        val root = if (all) t("И") else t("ИЛИ")
+                        val group = if (all) t("ИЛИ в группе") else t("И в группе")
+                        SmartChip(if (grouped) group else root, listOf(
+                            MenuItem(root, { onChange(rules.setCode(index, sign)) }, selected = !grouped),
+                            MenuItem(group, { onChange(rules.setCode(index, sign * 2)) }, selected = grouped),
+                        ))
+                    }
+                    Text(t("НЕ"), style = TypeScale.small.style(FontWeight.Medium),
+                        color = if (code < 0) Theme.accent else Theme.textSecondary,
+                        modifier = Modifier.pressable(scale = 0.96f) { onChange(rules.setCode(index, -code)) }
+                            .background(if (code < 0) Theme.accentSoft else Color.Transparent, CircleShape)
+                            .padding(Sp.s3))
+                }
                 ConditionRow(
                     condition = condition,
                     onChange = { next -> onChange(rules.copy(conditions = rules.conditions.mapIndexed { i, c -> if (i == index) next else c })) },
-                    onRemove = { onChange(rules.copy(conditions = rules.conditions.filterIndexed { i, _ -> i != index })) },
+                    onRemove = { onChange(rules.removeAt(index)) },
                 )
             }
         }
-        if (rules.conditions.size < SmartRules.MAX_CONDITIONS) AddCondition { field -> onChange(rules.copy(conditions = rules.conditions + field.makeDefault())) }
+        if (rules.conditions.size < SmartRules.MAX_CONDITIONS) AddCondition { field -> onChange(rules.append(field.makeDefault())) }
     }
 }
 
@@ -417,11 +451,12 @@ private fun fieldTitle(field: SmartField): String = when (field) {
     SmartField.Service -> t("Сервис")
     SmartField.Artist -> t("Исполнитель")
     SmartField.Duration -> t("Длительность")
+    SmartField.NoSkips -> t("Только без пропусков")
     SmartField.Mood -> t("Настроение трека")
 }
 
 /** Подпись настроения — ключ `t()` с контекстом, как `TrackMoods.label` iPhone. */
-private fun moodLabel(key: String): String = when (key) {
+internal fun moodLabel(key: String): String = when (key) {
     "run" -> t("тег::Бег")
     "work" -> t("тег::Работа")
     "night" -> t("тег::Ночь")
@@ -526,6 +561,7 @@ private fun ConditionControls(condition: SmartCondition, onChange: (SmartConditi
                 Hint(t("мин"))
             }
         }
+        SmartCondition.NoSkips -> Hint(t("Хотя бы одно прослушивание и ни одного пропуска в истории этого устройства"))
         is SmartCondition.Mood -> {
             Hint(t("Свой тег"))
             Line {
@@ -648,7 +684,7 @@ private fun Preview(problem: String?, outcome: SmartOutcome?, modifier: Modifier
 
 /** Капсула-выбор: текущее значение и стрелка; список открывается по нажатию. */
 @Composable
-private fun SmartChip(text: String, items: List<MenuItem>, modifier: Modifier = Modifier, wide: Boolean = false) {
+internal fun SmartChip(text: String, items: List<MenuItem>, modifier: Modifier = Modifier, wide: Boolean = false) {
     var open by remember { mutableStateOf(false) }
     Box(if (wide) modifier.fillMaxWidth() else modifier) {
         Row(
@@ -699,7 +735,7 @@ private fun NumberField(value: Int, label: String, onChange: (Int) -> Unit) {
             .semantics { contentDescription = label },
         decorationBox = { inner ->
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                if (text.isEmpty()) Text("0", style = TypeScale.small.style(mono = true), color = Theme.textTertiary)
+                if (text.isEmpty()) Text("0", Modifier.clearAndSetSemantics { }, style = TypeScale.small.style(mono = true), color = Theme.textTertiary)
                 inner()
             }
         },
@@ -707,7 +743,7 @@ private fun NumberField(value: Int, label: String, onChange: (Int) -> Unit) {
 }
 
 @Composable
-private fun TextBox(value: String, placeholder: String, modifier: Modifier = Modifier, onChange: (String) -> Unit) {
+internal fun TextBox(value: String, placeholder: String, modifier: Modifier = Modifier, onChange: (String) -> Unit) {
     BasicTextField(
         value = value,
         onValueChange = onChange,
@@ -717,7 +753,7 @@ private fun TextBox(value: String, placeholder: String, modifier: Modifier = Mod
         modifier = modifier.height(ChipHeight).background(Theme.surface, CircleShape).semantics { contentDescription = placeholder },
         decorationBox = { inner ->
             Box(Modifier.fillMaxSize().padding(horizontal = Sp.s3), contentAlignment = Alignment.CenterStart) {
-                if (value.isEmpty()) Text(placeholder, style = TypeScale.small.style(), color = Theme.textTertiary, maxLines = 1)
+                if (value.isEmpty()) Text(placeholder, Modifier.clearAndSetSemantics { }, style = TypeScale.small.style(), color = Theme.textTertiary, maxLines = 1)
                 inner()
             }
         },

@@ -6,7 +6,10 @@ import com.folzy.sonar.core.model.SonarJson
 import com.folzy.sonar.core.model.StreamSource
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.OfflineFlag
-import com.folzy.sonar.core.providers.ServiceErrorText
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.delay
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -22,7 +25,11 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -94,6 +101,25 @@ sealed interface DownloadState {
     data class Failed(val reason: String) : DownloadState
 }
 
+/** Смена сети не обрывает начатый файл. На медленном канале ждём и те передачи,
+ * которые стартовали ещё на быстром. Слот один на скачанное и подкачку волны. */
+class DownloadSlots {
+    private val serial = Mutex()
+    private val inFlight = MutableStateFlow(0)
+
+    internal suspend fun run(limited: Boolean, transfer: suspend () -> Unit) {
+        if (limited) serial.withLock {
+            inFlight.first { it == 0 }
+            transferCounted(transfer)
+        } else transferCounted(transfer)
+    }
+
+    private suspend fun transferCounted(transfer: suspend () -> Unit) {
+        inFlight.update { it + 1 }
+        try { transfer() } finally { inFlight.update { it - 1 } }
+    }
+}
+
 class DownloadStore(
     private val fetcher: DownloadFetcher,
     val directory: File,
@@ -104,6 +130,9 @@ class DownloadStore(
     private val io: CoroutineDispatcher = Dispatchers.IO,
     /** Качать ли обложку рядом с треком (у короткой памяти последних треков — нет). */
     private val fetchesCovers: Boolean = true,
+    private val owner: () -> Long = { 0L },
+    /** В слабой сети один и тот же слот делят заказанные файлы и кэш волны. */
+    private val limitedSlot: DownloadSlots = DownloadSlots(),
 ) {
     @Serializable
     data class Entry(
@@ -114,9 +143,30 @@ class DownloadStore(
         val bytes: Long,
         /** Обложка в `covers/` (null — не скачалась или у трека её нет). */
         val cover: String? = null,
+        val releaseYear: Int? = null,
     )
 
     private val lock = Any()
+    private var queueOwner = 0L
+
+    /** У нового профиля своя очередь. Уже записанные файлы устройства сохраняются. */
+    internal fun accountChanged() = synchronized(lock) {
+        val user = owner()
+        if (queueOwner != user) {
+            queueOwner = user
+            pending.clear()
+            cancelled.addAll(active)
+            progress.clear()
+            quiet.clear()
+            failed.clear()
+            messageFlow.value = null
+            tasks.values.toList().forEach { it.cancel() }
+            publish()
+        }
+    }
+
+    internal val waitingForWifi: Boolean get() = !isOffline() && !mayStart()
+
     private val loadLock = Any()
 
     @Volatile
@@ -133,9 +183,47 @@ class DownloadStore(
 
     /** Ждут своей очереди (уже в `progress` с 0). */
     private val pending = ArrayList<Track>()
+    private var limited = false
+    private var buffering = false
+    private var nextRef: String? = null
+    private val userPause = MutableStateFlow(false)
+    internal val paused = userPause.asStateFlow()
+
+    /** Пауза относится к этой очереди. Возврат сети и конец буферизации её не снимают. */
+    internal fun pauseByUser(pause: Boolean) {
+        val jobs = synchronized(lock) {
+            accountChanged()
+            if (userPause.value == pause || pause && progress.isEmpty()) return
+            userPause.value = pause
+            if (pause) tasks.values.toList() else emptyList()
+        }
+        jobs.forEach { it.cancel() }
+        if (!pause) pump()
+    }
+
+    /** Меняем только порядок уже заказанных файлов. Активную загрузку не начинаем заново. */
+    internal fun schedule(constrained: Boolean, next: String?) {
+        synchronized(lock) {
+            limited = constrained
+            nextRef = next
+        }
+        pump()
+    }
+
+    /** Уступаем полосу плееру. Части файлов не публикуются, отменённые запросы возвращаются в очередь. */
+    internal fun audioWaiting(waiting: Boolean) {
+        val pause = synchronized(lock) {
+            if (buffering == waiting) return
+            buffering = waiting
+            if (waiting) tasks.values.toList() else emptyList()
+        }
+        pause.forEach { it.cancel() }
+        if (!waiting) pump()
+    }
 
     /** Качаются сейчас. */
     private val active = HashSet<String>()
+    private val running = HashSet<String>()
 
     /** Задачи, что качают сейчас: «Удалить» рвёт загрузку сразу, а не ждёт её конца. */
     private val tasks = HashMap<String, Job>()
@@ -196,7 +284,10 @@ class DownloadStore(
             directory.listFiles { file -> file.extension == PART_EXTENSION }?.forEach { it.delete() }
             coversDirectory.listFiles { file -> file.extension == PART_EXTENSION }?.forEach { it.delete() }
             // файл пропал (чистка, восстановление без загрузок) — трек больше не скачан
-            val present = readIndex().filter { File(directory, it.file).exists() }
+            val present = readIndex().filter { readableFile(it) != null }.map { entry ->
+                val year = entry.releaseYear?.takeIf { it in 1000..9999 }
+                if (year == null) entry else entry.copy(track = entry.track.copy(releaseYear = year))
+            }
             val covers = present.mapNotNull { it.cover }.filter { File(coversDirectory, it).exists() }
             synchronized(lock) {
                 downloadedList = present.map { it.track }
@@ -250,6 +341,10 @@ class DownloadStore(
     /** Сверяем и после загрузки индекса. Укороченный файл не должен перекрывать целый из кэша волны. */
     fun localFile(ref: String): File? {
         val entry = synchronized(lock) { entries[ref] } ?: return null
+        return readableFile(entry)
+    }
+
+    private fun readableFile(entry: Entry): File? {
         return File(directory, entry.file).takeIf {
             entry.bytes > 0 && it.extension != PART_EXTENSION && it.isFile && it.canRead() && it.length() == entry.bytes
         }
@@ -272,11 +367,26 @@ class DownloadStore(
      * ни тоста «Не скачалось» (ошибка остаётся в `states` и в `isFailed`).
      */
     fun download(track: Track, silent: Boolean = false) {
-        if (afterLoad { download(track, silent) }) return
+        val user = owner()
+        if (afterLoad { if (owner() == user) download(track, silent) }) return
+        enqueue(track, user, silent)
+        pump()
+    }
+
+    private fun enqueue(track: Track, user: Long, silent: Boolean) {
         val ref = track.ref
         synchronized(lock) {
+            accountChanged()
+            if (owner() != user) return
             if (!silent) quiet.remove(ref)
-            if (entries.containsKey(ref) || progress.containsKey(ref)) return
+            if (progress.containsKey(ref)) return
+            if (entries.containsKey(ref)) {
+                // Индекс мог пережить удаление или обрыв файла. Перепроверяем вне потока интерфейса.
+                if (!silent) scope.launch(io) {
+                    if (enqueueReviewed(listOf(track), user) > 0) resume()
+                }
+                return
+            }
             if (isOffline()) {
                 if (!silent) messageFlow.value = t("Нет доступа к сети: включён офлайн-режим")
                 return
@@ -289,17 +399,51 @@ class DownloadStore(
             if (!resurrected) pending.add(track)
             publish()
         }
-        pump()
+    }
+
+    /** Проверенный набор добавляем одной публикацией. Вызывать на IO после load(), затем resume(). */
+    internal fun enqueueReviewed(tracks: List<Track>, generation: Long = owner()): Int = synchronized(lock) {
+        accountChanged()
+        if (generation != queueOwner) return@synchronized 0
+        if (!loaded || isOffline()) return@synchronized 0
+        var count = 0
+        val stale = mutableSetOf<String>()
+        for (track in tracks) {
+            val ref = track.ref
+            if (ref in progress || ref in active) continue
+            val old = entries[ref]
+            if (old != null) {
+                if (readableFile(old) != null) continue
+                entries.remove(ref)
+                stale.add(ref)
+            }
+            failed.remove(ref)
+            quiet.remove(ref)
+            cancelled.remove(ref)
+            progress[ref] = 0.0
+            pending.add(track)
+            count++
+        }
+        if (stale.isNotEmpty()) downloadedList = downloadedList.filterNot { it.ref in stale }
+        if (count > 0) publish()
+        count
     }
 
     fun download(tracks: List<Track>, silent: Boolean = false) {
-        if (afterLoad { download(tracks, silent) }) return
-        for (track in tracks) download(track, silent)
+        val user = owner()
+        if (afterLoad { if (owner() == user) download(tracks, silent) }) return
+        // До первого pump виден весь заказ, в том числе следующий трек в конце списка.
+        for (track in tracks.distinctBy { it.ref }) {
+            if (owner() != user) break
+            enqueue(track, user, silent)
+        }
+        pump()
     }
 
     /** Сеть вернулась / офлайн выключили / сняли «только Wi-Fi» — продолжить очередь. */
     fun resume() {
-        pump()
+        accountChanged()
+        if (!mayStart() || isOffline()) interruptAll() else pump()
     }
 
     /** Офлайн включили: оборвать начатые загрузки — они встанут в начало очереди и дождутся сети. */
@@ -311,25 +455,69 @@ class DownloadStore(
     private fun pump() {
         while (true) {
             val job = synchronized(lock) {
-                if (active.size >= DownloadPlan.PARALLEL || pending.isEmpty() || isOffline() || !mayStart()) return
-                val track = pending.removeAt(0)
+                accountChanged()
+                val slots = if (limited) 1 else DownloadPlan.PARALLEL
+                if (userPause.value || buffering || !scope.isActive || active.size >= slots || pending.isEmpty() || isOffline() || !mayStart()) return
+                val priority = nextRef?.let { ref -> pending.indexOfFirst { it.ref == ref } } ?: -1
+                val track = pending.removeAt(priority.coerceAtLeast(0))
                 active.add(track.ref)
+                var started = false
+                val shared = limited
                 scope.launch(io, start = CoroutineStart.LAZY) {
-                    try {
-                        run(track)
-                    } finally {
+                    limitedSlot.run(shared) {
+                        currentCoroutineContext().ensureActive()
                         synchronized(lock) {
+                            started = true
+                            running.add(track.ref)
+                            publish()
+                        }
+                        run(track)
+                    }
+                }.also { next ->
+                    tasks[track.ref] = next
+                    // Отменить можно и между выбором трека и job.start(). Тогда finally внутри задачи не вызовется.
+                    next.invokeOnCompletion {
+                        synchronized(lock) {
+                            if (!started && !cancelled.remove(track.ref) && progress.containsKey(track.ref)) requeueFirst(track)
+                            running.remove(track.ref)
                             active.remove(track.ref)
                             tasks.remove(track.ref)
                             lastPublished.remove(track.ref)
                             if (!progress.containsKey(track.ref)) quiet.remove(track.ref)
                             publish()
                         }
-                        pump()
+                        if (scope.isActive) pump()
                     }
-                }.also { tasks[track.ref] = it }
+                }
             }
             job.start()
+        }
+    }
+
+    private suspend fun checkTransfer() {
+        currentCoroutineContext().ensureActive()
+        accountChanged()
+        currentCoroutineContext().ensureActive()
+        if (!mayStart() || isOffline()) throw CancellationException()
+    }
+
+    private suspend fun transfer(track: Track, part: File): DownloadSource {
+        var repeated = false
+        while (true) {
+            checkTransfer()
+            part.delete()
+            try {
+                val source = during(DownloadPhase.Source) { fetcher.source(track) }
+                checkTransfer()
+                during(DownloadPhase.File) { fetcher.fetch(source, part) { noteProgress(track.ref, it) } }
+                checkTransfer()
+                return source
+            } catch (error: DownloadIssue) {
+                if (repeated || !error.mayRefreshDownload()) throw error
+                repeated = true
+                part.delete()
+                delay(400)
+            }
         }
     }
 
@@ -338,10 +526,8 @@ class DownloadStore(
         val part = File(directory, fileName(ref, PART_EXTENSION))
         try {
             // ссылку — прямо перед загрузкой: подписанные ссылки Яндекса протухают
-            val source = fetcher.source(track)
             directory.mkdirs()
-            part.delete()
-            fetcher.fetch(source, part) { value -> noteProgress(ref, value) }
+            val source = transfer(track, part)
             val wasCancelled = synchronized(lock) { cancelled.remove(ref) }
             if (wasCancelled) {
                 part.delete()
@@ -381,7 +567,7 @@ class DownloadStore(
                 requeueFirst(track)
             } else {
                 progress.remove(ref)
-                val reason = ServiceErrorText.text(error, track.service)
+                val reason = error.downloadReason()
                 failed[ref] = reason
                 if (ref !in quiet) messageFlow.value = t("Не скачалось: {n}", mapOf("n" to "«${track.title}» — $reason"))
             }
@@ -512,21 +698,34 @@ class DownloadStore(
         // расширение — по содержимому: FLAC Яндекса бывает и в MP4-контейнере, а плеер узнаёт формат по первым байтам
         val head = ByteArray(SNIFF_BYTES)
         val read = part.inputStream().use { it.read(head).coerceAtLeast(0) }
-        val name = fileName(ref, sniffExtension(head.copyOf(read)) ?: fallbackExtension)
-        val target = File(directory, name)
-        Files.move(part.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        beforeCommit?.invoke(ref)
-        synchronized(lock) {
-            if (cancelled.remove(ref)) {
-                target.delete()
-                return false
+        if (read == 0) throw IOException("empty_download")
+        val ext = sniffExtension(head.copyOf(read)) ?: fallbackExtension
+        val preferred = File(directory, fileName(ref, ext))
+        // Не заменяем существующий файл до записи нового индекса.
+        val target = if (preferred.exists()) File(directory, "${java.util.UUID.randomUUID()}.$ext") else preferred
+        Files.move(part.toPath(), target.toPath())
+        var committed = false
+        try {
+            beforeCommit?.invoke(ref)
+            synchronized(lock) {
+                if (cancelled.remove(ref)) return false
+                val candidate = Entry(track, target.name, quality, target.length(), releaseYear = track.releaseYear)
+                if (readableFile(candidate) == null) throw IOException("incomplete_download")
+                val next = listOf(track) + downloadedList.filter { it.ref != ref }
+                accountChanged()
+                if (cancelled.remove(ref)) return false
+                during(DownloadPhase.Index) {
+                    writeIndex(next.mapNotNull { if (it.ref == ref) candidate else entries[it.ref] })
+                }
+                committed = true
+                entries[ref] = candidate
+                downloadedList = next
+                publish()
             }
-            entries[ref] = Entry(track, name, quality, target.length())
-            downloadedList = listOf(track) + downloadedList.filter { it.ref != ref }
-            persist()
-            publish()
+            return true
+        } finally {
+            if (!committed) target.delete()
         }
-        return true
     }
 
     // MARK: - Удаление
@@ -554,7 +753,7 @@ class DownloadStore(
         if (afterLoad { removeAll() }) return
         val doomed = Doomed()
         synchronized(lock) {
-            for (ref in (entries.keys + progress.keys).toList()) forget(ref, doomed)
+            for (ref in (entries.keys + progress.keys + failed.keys).toList()) forget(ref, doomed)
             publish()
         }
         finishRemoval(doomed)
@@ -605,10 +804,11 @@ class DownloadStore(
 
     /** Выложить снимки наружу. Зовётся под `lock`. */
     private fun publish() {
+        if (progress.isEmpty()) userPause.value = false
         downloadedFlow.value = downloadedList
         val next = HashMap<String, DownloadState>()
         for ((ref, value) in progress) {
-            next[ref] = if (ref in active) DownloadState.Downloading(value) else DownloadState.Queued
+            next[ref] = if (ref in running) DownloadState.Downloading(value) else DownloadState.Queued
         }
         for ((ref, reason) in failed) next.putIfAbsent(ref, DownloadState.Failed(reason))
         statesFlow.value = next
@@ -628,12 +828,20 @@ class DownloadStore(
     private fun persist() {
         val list = downloadedList.mapNotNull { entries[it.ref] }
         try {
-            directory.mkdirs()
-            val temp = File(directory, "$INDEX_NAME.tmp")
+            writeIndex(list)
+        } catch (_: IOException) {
+            // Обновление обложек или удаление повторит запись при следующем изменении.
+        }
+    }
+
+    private fun writeIndex(list: List<Entry>) {
+        directory.mkdirs()
+        val temp = File(directory, "$INDEX_NAME.tmp")
+        try {
             temp.writeText(SonarJson.encodeToString(ListSerializer(Entry.serializer()), list))
             Files.move(temp.toPath(), index.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-        } catch (_: IOException) {
-            // не записался — в следующий раз перезапишем; файлы лежат на месте
+        } finally {
+            if (temp.isFile) temp.delete()
         }
     }
 

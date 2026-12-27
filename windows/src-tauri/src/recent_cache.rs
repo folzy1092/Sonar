@@ -90,6 +90,7 @@ pub fn after_write(track_ref: &str) {
 }
 
 /// Сколько байт сейчас лежит (Хранилище → «Временно: N МБ»).
+#[cfg(test)]
 pub fn usage_bytes() -> u64 {
   files().iter().map(|f| f.1).sum()
 }
@@ -154,7 +155,7 @@ mod tests {
     // «Скачать» трек из короткой памяти — перенос, без сети
     let pinned = std::env::temp_dir().join(format!("sonar-recent-pinned-{}", std::process::id()));
     track_cache::set_pinned_dir(pinned.clone());
-    assert!(track_cache::pin("sc:2"));
+    assert!(track_cache::pin("sc:2").unwrap());
     assert!(track_cache::is_pinned("sc:2"));
     assert!(track_cache::lookup("sc:2").is_some_and(|h| h.0.starts_with(&pinned)), "теперь в скачанном");
     // Только этот тест задаёт PINNED. Проверяем передачу готового файла до реального /file.

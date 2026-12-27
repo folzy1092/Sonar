@@ -66,29 +66,60 @@ enum EqualizerCurve {
         let denRe = 1 + filter.a1 * c1 + filter.a2 * c2
         let denIm = -(filter.a1 * s1 + filter.a2 * s2)
         let num = numRe * numRe + numIm * numIm
-        let den = max(1e-12, denRe * denRe + denIm * denIm)
-        return 10 * log10(max(1e-12, num) / den)
+        let den = max(Double.leastNormalMagnitude, denRe * denRe + denIm * denIm)
+        return 10 * log10(max(Double.leastNormalMagnitude, num) / den)
     }
 
-    /// Частота точки `part` (0…1) логарифмической шкалы.
-    static func frequency(at part: Double) -> Double {
-        minFrequency * pow(maxFrequency / minFrequency, min(1, max(0, part)))
+    static func validRate(_ rate: Double) -> Double {
+        rate.isFinite && (8_000...768_000).contains(rate) ? rate : sampleRate
     }
 
-    /// Доля шкалы (0…1) для частоты — где подписать полосу.
-    static func position(of frequency: Double) -> Double {
-        log(frequency / minFrequency) / log(maxFrequency / minFrequency)
+    static func frequency(at part: Double, rate: Double = sampleRate) -> Double {
+        let top = min(maxFrequency, validRate(rate) / 2 - 1)
+        return minFrequency * pow(top / minFrequency, min(1, max(0, part)))
     }
 
-    /// `count` точек кривой: (доля шкалы, дБ), дБ зажаты в ±maxDb.
-    static func points(_ gains: [Double], count: Int = 96) -> [(x: Double, db: Double)] {
-        let filters = Equalizer.filters(gains, sampleRate: sampleRate).filter { !$0.isIdentity }
-        let n = max(2, count)
-        return (0 ..< n).map { (i: Int) -> (x: Double, db: Double) in
-            let part = Double(i) / Double(n - 1)
-            let f = frequency(at: part)
-            let db = filters.reduce(0.0) { sum, filter in sum + response(filter, frequency: f) }
-            return (x: part, db: min(Equalizer.maxDb, max(-Equalizer.maxDb, db)))
+    static func position(of frequency: Double, rate: Double = sampleRate) -> Double {
+        let top = min(maxFrequency, validRate(rate) / 2 - 1)
+        return log(frequency / minFrequency) / log(top / minFrequency)
+    }
+
+    struct Plot {
+        let rate: Double
+        let points: [(x: Double, hz: Double, db: Double)]
+        let bands: [Double?]
+        let peak: Double
+        let scale: Double
+        var headroom: Double { max(0, peak) }
+    }
+
+    /// Передаточные функции каскада перемножаются, в дБ их складываем.
+    /// Коэффициенты округляются до Float точно так же, как внутри TapContext.
+    static func plot(_ gains: [Double], rate: Double, count: Int = 256) -> Plot {
+        let rate = validRate(rate)
+        let filters = Equalizer.filters(gains.map(Equalizer.clamp), sampleRate: rate).filter { !$0.isIdentity }.map { source in
+            let f = FloatBiquad(source)
+            return Biquad(b0: Double(f.b0), b1: Double(f.b1), b2: Double(f.b2), a1: Double(f.a1), a2: Double(f.a2))
         }
+        func total(_ frequency: Double) -> Double {
+            filters.reduce(0) { $0 + response($1, frequency: frequency, sampleRate: rate) }
+        }
+        let n = min(4096, max(2, count))
+        let samples = (0..<n).map { i -> (x: Double, hz: Double, db: Double) in
+            let x = Double(i) / Double(n - 1)
+            let hz = Double(Float(frequency(at: x, rate: rate)))
+            return (x, hz, total(hz))
+        }
+        let bands = Equalizer.frequencies.map { f -> Double? in
+            Equalizer.supports(f, sampleRate: rate) ? total(f) : nil
+        }
+        let peak = samples.map(\.db).max() ?? 0
+        let magnitude = max(samples.map { abs($0.db) }.max() ?? 0, bands.compactMap { $0 }.map(abs).max() ?? 0)
+        return Plot(rate: rate, points: samples, bands: bands, peak: peak,
+                    scale: max(Equalizer.maxDb, ceil(magnitude / 6) * 6))
+    }
+
+    static func points(_ gains: [Double], count: Int = 96) -> [(x: Double, db: Double)] {
+        plot(gains, rate: sampleRate, count: count).points.map { ($0.x, $0.db) }
     }
 }

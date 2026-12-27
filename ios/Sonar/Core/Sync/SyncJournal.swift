@@ -137,6 +137,15 @@ struct SyncJournal: Codable, Equatable, Sendable {
         value(SyncKey(type, key))
     }
 
+    /// При отказе диска не подтверждаем новые строки не записавшегося
+    /// адаптера. Независимые хранилища уже могли принять свою часть ответа.
+    mutating func restore(_ types: Set<String>, from before: Self) {
+        rows = rows.filter { !types.contains($0.key.type) }
+        blobs = blobs.filter { !types.contains($0.key.type) }
+        for (key, row) in before.rows where types.contains(key.type) { rows[key] = row }
+        for (key, ref) in before.blobs where types.contains(key.type) { blobs[key] = ref }
+    }
+
     /// Есть ли у строки своё неотправленное изменение.
     func isPending(_ key: SyncKey) -> Bool {
         (rows[key]?.rev ?? 0) > pushedRev

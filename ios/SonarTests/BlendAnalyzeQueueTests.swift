@@ -51,7 +51,11 @@ private final class Manual {
 private func result(_ ref: String, version: Int = blendAnalysisVersion) -> BlendAnalysis {
     var a = BlendFixtures.track(ref)
     a.version = version
-    if version == 2 { a.bars.kicks = a.bars.low.map { _ in 0x1111 } }
+    if version >= 2 { a.bars.kicks = a.bars.low.map { _ in 0x1111 } }
+    if version == blendAnalysisVersion {
+        a.localLufs = Array(repeating: -15, count: Int(ceil(a.durationMs / 1000)))
+        a.bars.highAttack = a.bars.low
+    }
     return a
 }
 
@@ -97,7 +101,7 @@ final class BlendAnalyzeQueueTests: XCTestCase {
         XCTAssertTrue(m.started.isEmpty)
         var fresh: BlendAnalysis?
         q.request("old") { fresh = $0 }
-        XCTAssertEqual(q.peek("old")?.version, 1)
+        XCTAssertEqual(q.peek("old")?.version, blendAnalysisVersion - 1)
         XCTAssertTrue(q.pending("old"))
         XCTAssertNil(fresh)
         m.ok("old")
@@ -134,7 +138,7 @@ final class BlendAnalyzeQueueTests: XCTestCase {
         q.warm(["a", "old", "none"]) { warmed = true }
         XCTAssertTrue(warmed)
         XCTAssertNotNil(q.peek("a"))
-        XCTAssertEqual(q.peek("old")?.version, 1)
+        XCTAssertEqual(q.peek("old")?.version, blendAnalysisVersion - 1)
         XCTAssertTrue(m.started.isEmpty)
         var results = [Int?]()
         q.request("old", from: .builder) { results.append($0?.version) }
@@ -142,14 +146,14 @@ final class BlendAnalyzeQueueTests: XCTestCase {
         XCTAssertEqual(m.started, ["old"])
         m.fail("old", "offline")
         q.request("old") { results.append($0?.version) }
-        XCTAssertEqual(results, [1, 1, 1])
-        XCTAssertEqual(q.peek("old")?.version, 1)
+        XCTAssertEqual(results, [2, 2, 2])
+        XCTAssertEqual(q.peek("old")?.version, blendAnalysisVersion - 1)
         XCTAssertEqual(m.started, ["old"])
         q.forgetFailures()
         q.request("old")
         m.ok("old")
         q.request("old")
-        XCTAssertEqual(q.peek("old")?.version, 2)
+        XCTAssertEqual(q.peek("old")?.version, blendAnalysisVersion)
         XCTAssertEqual(m.started, ["old", "old"])
         XCTAssertEqual(m.saved, [result("old")])
     }
@@ -186,7 +190,7 @@ final class BlendAnalyzeQueueTests: XCTestCase {
         q.request("x")
         m.ok("x")
         delayed?(["x": result("x", version: 1), "z": result("z")])
-        XCTAssertEqual(q.peek("x")?.version, 2)
+        XCTAssertEqual(q.peek("x")?.version, blendAnalysisVersion)
         XCTAssertNil(q.peek("z"))
     }
 

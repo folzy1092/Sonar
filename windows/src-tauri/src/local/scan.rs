@@ -4,7 +4,7 @@
 //!
 //! Пропавший файл (удалили, вынули флешку) строку не теряет — она серая «Файл не найден» с «Найти в
 //! сервисах», пока папка в списке. Уходит строка, только если папку убрали из списка или файл явно
-//! переехал: в тех же папках нашёлся файл того же размера с теми же названием и исполнителем.
+//! переехал: файл с тем же содержимым найден по отпечатку. Совпадения тегов недостаточно.
 
 use super::{is_audio, is_cover_file, local_ref, sha1_hex, tags};
 use crate::store::LocalFile;
@@ -98,19 +98,31 @@ fn read_file(path: &Path, mtime: i64, size: i64, cover_dir: Option<&Path>) -> Lo
     album: meta.album,
     duration_ms: meta.duration_ms,
     cover_path,
+    fingerprint: fingerprint(path,mtime,size),
   }
 }
 
 /// Строка не изменилась: тот же файл и его обложка на месте.
 fn unchanged(known: &LocalFile, mtime: i64, size: i64) -> bool {
-  known.mtime == mtime && known.size == size && known.cover_path.as_deref().is_none_or(|c| Path::new(c).is_file())
+  known.fingerprint.is_some() && known.mtime == mtime && known.size == size && known.cover_path.as_deref().is_none_or(|c| Path::new(c).is_file())
 }
 
-/// Тот же трек по содержимому: размер, название и исполнитель (переименовали или переложили).
-type Twin = (i64, String, String);
-
-fn twin(f: &LocalFile) -> Twin {
-  (f.size, f.title.clone(), f.artist.clone())
+/// Чтение выполняется в рабочем потоке сканера, без блокировки базы.
+pub(super) fn fingerprint(path:&Path,mtime:i64,size:i64)->Option<String> {
+  use sha2::{Digest,Sha256};
+  use std::io::Read;
+  if size<=0 {return None}
+  let mut input=std::fs::File::open(path).ok()?;
+  let mut hash=Sha256::new();
+  let mut buf=[0u8;65536];
+  let mut read=0u64;
+  loop {
+    let n=input.read(&mut buf).ok()?;
+    if n==0 {break}
+    hash.update(&buf[..n]);
+    read+=n as u64;
+  }
+  (read==size as u64 && stat(path)==Some((mtime,size))).then(||format!("{:x}",hash.finalize()))
 }
 
 /// Скан папок. Пропавший файл в папке из списка (и вся папка, которой сейчас нет: флешка, сетевой
@@ -123,7 +135,7 @@ fn scan_with_limit(folders: &[PathBuf], known: &[LocalFile], cover_dir: Option<&
   let by_path: HashMap<&str, &LocalFile> = known.iter().map(|f| (f.path.as_str(), f)).collect();
   // ref → лежит ли файл на диске (по итогам этого скана)
   let mut seen: HashMap<String, bool> = HashMap::new();
-  let mut present: HashSet<Twin> = HashSet::new();
+  let mut present: HashSet<String> = HashSet::new();
   let mut result = ScanResult::default();
   let mut files = Vec::new();
   let mut complete = true;
@@ -146,7 +158,7 @@ fn scan_with_limit(folders: &[PathBuf], known: &[LocalFile], cover_dir: Option<&
         read_file(&path, mtime, size, cover_dir)
       }
     };
-    present.insert(twin(&f));
+    if let Some(key)=&f.fingerprint {present.insert(key.clone());}
     seen.insert(f.ref_.clone(), true);
     if by_path.get(key.as_ref()).is_none_or(|k| **k != f) {
       result.upserts.push(f);
@@ -156,7 +168,7 @@ fn scan_with_limit(folders: &[PathBuf], known: &[LocalFile], cover_dir: Option<&
   for f in unseen {
     let in_list = folders.iter().any(|d| Path::new(&f.path).starts_with(d));
     // обход не полный — непросмотренное не трогаем: файл, скорее всего, на месте
-    let moved = complete && present.contains(&twin(f)) && !Path::new(&f.path).is_file();
+    let moved = complete && f.fingerprint.as_ref().is_some_and(|key|present.contains(key)) && !Path::new(&f.path).is_file();
     if in_list && !moved {
       seen.insert(f.ref_.clone(), !complete && Path::new(&f.path).is_file());
     } else {

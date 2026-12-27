@@ -19,6 +19,7 @@ fn tr(r: &str, artist: &str, artists: &[&str], title: &str) -> Track {
     available: true,
     plays: None,
     tags: None,
+    release_year: None,
   }
 }
 

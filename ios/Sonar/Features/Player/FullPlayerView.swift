@@ -20,12 +20,17 @@ struct FullPlayerView: View {
     /// пальцем, до смены трека: убираемая обложка берёт направление из последней отрисовки.
     @State private var flipDir: CGFloat = -1
     /// Палец на экране: GestureState сам гаснет и при прерванном жесте (без onEnded) — тогда сдвиг вниз возвращаем сами.
+    @State private var swipeIntent = SwipeIntent.undecided
     @GestureState private var dragging = false
     @GestureState private var headerDragging = false
     /// Тап по обложке — пауза: обложка чуть сжимается и возвращается.
     @State private var tapSqueeze = false
+    /// Только на время открытого плеера. Профиль и раскладка пользователя сохраняются.
+    @State private var coverOnly = false
     @State private var coverTapSequence = CoverTapSequence()
     @State private var coverTapTask: Task<Void, Never>?
+    @Environment(\.coverTransit) private var transit
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Где обложка — свайп вбок считается, только если начат на ней.
     @State private var coverFrame: CGRect = .zero
@@ -44,9 +49,21 @@ struct FullPlayerView: View {
 
     private var style: PlayerStyle { .current(settings) }
     @State private var scrubbing: Double?
-    @State private var showQueue = false
+    @State private var dialogs = PlayerDialogs()
+    @State private var columnsWidth: CGFloat = 0
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicType
+    @State private var queuePanel = QueueSheet.Panel()
+
+    private var sidebarWidth: CGFloat {
+        guard !coverOnly, dialogs.source != .queue, dialogs.source != .footer else { return 0 }
+        return PlayerColumnWidth.queue(window: columnsWidth, regular: sizeClass == .regular,
+                                       largeText: largeType || dynamicType.isAccessibilitySize)
+    }
+
+    @AccessibilityFocusState(for: .voiceOver) private var entryFocus: PlayerDialogs.Source?
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var timeRowHeight = PlayerMetrics.Bottom.timeRowHeight
-    @State private var showSpeed = false
     /// Звук — одна панель для эквалайзера и сведения, четвёртая кнопка капсулы.
     @State private var soundPanel = PlayerSoundPanelState()
     @State private var dragDown: CGFloat = 0
@@ -55,45 +72,154 @@ struct FullPlayerView: View {
     /// Кнопки спрятаны: текст открыт, экран не трогали ~2,5 с, и сменилась строка.
     @State private var chromeHidden = false
     @State private var lastTouch = Date()
-    @State private var showLyricsMenu = false
-    /// Карточка строк (PACK_2 §5): выбранные строки ушли в лист.
-    @State private var cardItem: LyricCardRequest?
+    @State private var readingTools = false
     /// Т зажата — кнопка чуть проседает, как остальные.
     @State private var lyricsPressed = false
-    /// ＋ — свои плейлисты Sonar (`AddToPlaylistSheet`).
-    @State private var addToPlaylist = false
-    /// Меню трека (⋮). Своё: общий лист в RootView не показывается поверх полноэкранного плеера.
-    @State private var trackMenu: TrackMenuItem?
     @Environment(ChromeState.self) private var chrome
 
     private var lyricsStore: LyricsStore { LyricsStore.shared }
-    /// «Где играть»: этот iPhone или Sonar на ПК (пульт).
-    @State private var showDevices = false
-
     var body: some View {
         Group {
             if RemoteControl.shared.isActive {
-                RemotePlayerView(showDevices: $showDevices)
+                RemotePlayerView(showDevices: Binding(get: { dialogs.source == .devices }, set: { show in
+                    if show { present(.devices, from: .devices) }
+                }))
                     .transition(.opacity)
             } else {
-                localPlayer
-                    .transition(.opacity)
+                PlayerColumns(queueWidth: sidebarWidth) {
+                    localPlayer
+                } queue: {
+                    QueueSheet(panel: queuePanel, embedded: true)
+                        .background { PlayerSurfaceFill(shape: Rectangle(), role: .queue) }
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { columnsWidth = $0 }
+                .onChange(of: sidebarWidth) { old, width in
+                    // Продолжить незавершённое действие в обычной шторке при сужении Split View.
+                    if old > 0, width == 0, !coverOnly, !dialogs.busy, queuePanel.engaged {
+                        queuePanel.requestedFocus = queuePanel.lastFocus
+                        present(.queue, from: showLyrics ? .footer : .queue)
+                    }
+                }
+                .transition(.opacity)
             }
         }
         .animation(.easeInOut(duration: 0.35), value: RemoteControl.shared.isActive)
         .onAppear { Haptics.preparePlayer() }
-        .sheet(isPresented: $showDevices) {
+        .accessibilityAction(.escape, leavePlayerLayer)
+        .sheet(item: $dialogs.route, onDismiss: dialogDismissed, content: playerDialog)
+        .onChange(of: AccountStore.shared.sessionStamp) { _, _ in
+            dialogs.route = nil
+            queuePanel = QueueSheet.Panel()
+            entryFocus = nil
+        }
+        .onChange(of: RemoteControl.shared.isActive) { _, _ in dialogs.route = nil }
+        .onChange(of: pendingSet, initial: true) { _, id in
+            guard id != nil else { return }
+            present(.setMap, from: .sound)
+        }
+    }
+
+    private var pendingSet: UUID? {
+        guard swipeIntent.canPresentPlayerSheet(dragging: dragging || headerDragging, presenting: dialogs.busy),
+              !coverOnly, !RemoteControl.shared.isActive, scenePhase == .active,
+              !LyricPick.shared.on, !readingTools else { return nil }
+        return engine.finishedSet
+    }
+
+    private func present(_ content: PlayerDialogs.Content, from source: PlayerDialogs.Source) {
+        guard swipeIntent.canPresentPlayerSheet(dragging: dragging || headerDragging, presenting: dialogs.busy),
+              dialogs.present(content, from: source) else { return }
+        cancelCoverTaps()
+        touched()
+        dragDown = 0
+        entryFocus = nil
+        if case .sound = content { soundPanel.open() }
+    }
+
+    private func dialogDismissed() {
+        guard let origin = dialogs.dismissed() else { return }
+        soundPanel.isPresented = false
+        if origin == .queue || origin == .footer {
+            queuePanel.lastFocus = nil
+            queuePanel.requestedFocus = nil
+            queuePanel.showingShelf = false
+            queuePanel.editingName = false
+            queuePanel.savedQueue = nil
+        }
+        guard router.playerOpen, !RemoteControl.shared.isActive, !coverOnly else { return }
+        touched()
+        guard voiceOver, !LyricPick.shared.on else { return }
+        switch origin {
+        case .devices: break
+        case .footer where engine.nextTrackPreview == nil: entryFocus = showLyrics ? .lyrics : .queue
+        case .chip where engine.ownSoundParts == nil: entryFocus = .speed
+        default: entryFocus = origin
+        }
+    }
+
+    private func openLyricsMenu() {
+        if let track = engine.current { present(.lyrics(track), from: .lyrics) }
+    }
+
+    @ViewBuilder
+    private func playerDialog(_ route: PlayerDialogs.Route) -> some View {
+        switch route.content {
+        case .devices:
             DevicePickerSheet()
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(30)
                 .presentationBackground(Theme.background)
+        case .lyrics(let track):
+            LyricsMenuSheet(track: track) {
+                guard dialogs.close(route.id), engine.current?.ref == track.ref else { return }
+                startPick()
+            }
+            .presentationDetents([.fraction(0.7), .large])
+            .presentationContentInteraction(.scrolls)
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(30)
+            .presentationBackground(Theme.background)
+        case .card(let request):
+            LyricCardSheet(request: request)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(30)
+                .presentationBackground(Theme.background)
+        case .track(let item):
+            TrackSheet(item: item, fromFullPlayer: true)
+        case .add(let track):
+            AddToPlaylistSheet(tracks: [track]) { message in
+                guard dialogs.close(route.id) else { return }
+                engine.message = message
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(30)
+            .presentationBackground(Theme.background)
+        case .queue:
+            QueueSheet(panel: queuePanel)
+                .presentationDetents([.large])
+                .presentationBackground { PlayerSurfaceFill(shape: Rectangle(), role: .queue) }
+        case .speed:
+            SpeedSheet()
+                .presentationDetents([.height(PlayerMetrics.Sheets.speedHeight), .large])
+                .presentationBackground(.ultraThinMaterial)
+        case .setMap:
+            SetTransitionSheet()
+                .presentationBackground(Theme.background)
+        case .sound:
+            PlayerSoundPanel(selection: $soundPanel.selection)
+                .soundPanelPresentation()
         }
     }
 
     private var localPlayer: some View {
         ZStack {
-            if showLyrics {
+            if coverOnly {
+                lyricsBackground
+                    .accessibilityHidden(true)
+            } else if showLyrics {
                 lyricsBackground
                     .transition(.opacity)
                 lyricsLayer
@@ -107,6 +233,137 @@ struct FullPlayerView: View {
                 backdrop
                     .transition(.opacity)
             }
+            if coverOnly {
+                coverArea
+                    .overlay(alignment: .topTrailing) {
+                        CircleButton(icon: .close, size: 44, label: t("Показать управление"), action: toggleCoverMode)
+                            .keyboardShortcut(.cancelAction)
+                            .accessibilityIdentifier("player.showControls")
+                            .padding(Sp.s3)
+                    }
+            } else {
+                playerControls
+            }
+        }
+        .coordinateSpace(.named(Self.contentSpace))
+        // размер всего плеера не зависит от того, что внутри, — поле колонки от него без обратной связи
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { playerSize = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { safeBottom = $0 }
+        .offset(y: coverOnly ? 0 : max(0, dragDown))
+        .gesture(
+            // вниз — закрыть; вбок по обложке — жест из настроек (следующий / предыдущий / лайк)
+            DragGesture(coordinateSpace: .named(Self.viewportSpace))
+                .updating($dragging) { _, state, _ in state = true }
+                .onChanged { value in
+                    let dx = value.translation.width, dy = value.translation.height
+                    swipeIntent.begin(x: value.startLocation.x, dx: dx, dy: dy,
+                                      horizontal: onCover(value.startLocation) && !showLyrics, vertical: true)
+                    if swipeIntent == .carousel {
+                        // вбок по обложке ничего не едет и соседний трек не виден: засчитанный свайп сменит трек
+                        // коротким сдвигом с затуханием (просьба владельца 2026-12-15); тут только запоминаем сторону
+                        flipDir = dx < 0 ? -1 : 1
+                        dragDown = 0
+                    } else {
+                        dragDown = swipeIntent == .sheet ? dy : 0
+                    }
+                }
+                .onEnded { value in
+                    let dx = value.translation.width, dy = value.translation.height
+                    defer { swipeIntent = .undecided }
+                    if swipeIntent == .carousel, onCover(value.startLocation), !showLyrics, abs(dx) > abs(dy) * 1.4 {
+                        coverReleased(dx: dx, predicted: value.predictedEndTranslation.width)
+                        withAnimation(Motion.spring) { dragDown = 0 }
+                        return
+                    }
+                    if swipeIntent == .sheet, dy > 140, dy > abs(dx) * 1.2 {
+                        leavePlayerLayer()
+                        return
+                    }
+                    // не дотянули — плеер возвращается пружиной (единственная анимация здесь)
+                    withAnimation(Motion.spring) { dragDown = 0 }
+                },
+            // в тексте вертикальный жест — прокрутка строк, закрывать плеер нельзя
+            including: showLyrics ? .subviews : .all
+        )
+        // Жест измеряется в неподвижной рамке после offset, а обложка — внутри сдвигаемого содержимого.
+        // В покое системы совпадают, поэтому начало свайпа проверяется по исходной рамке обложки.
+        .coordinateSpace(.named(Self.viewportSpace))
+        .onChange(of: dragging || headerDragging) { _, now in
+            if now {
+                transit?.cancel()
+                cancelCoverTaps()
+                return
+            }
+            swipeIntent = .undecided
+            // жест прервали без onEnded (смена трека, системный жест) — плеер на место
+            Task {
+                guard router.playerOpen, !dragging, !headerDragging, dragDown != 0 else { return }
+                withAnimation(Motion.spring) { dragDown = 0 }
+            }
+        }
+        .animation(.easeInOut(duration: 0.45), value: showLyrics)
+        .animation(.easeInOut(duration: 0.6), value: chromeHidden)
+        .task(id: engine.current?.ref) {
+            if let track = engine.current { await lyricsStore.load(for: track) }
+            // следующий в очереди — заранее, чтобы текст открывался сразу
+            if let next = engine.upNext.first { await lyricsStore.preload(next) }
+        }
+        .onChange(of: lyricsStore.translationMessage) { _, message in
+            if let message {
+                engine.message = t(message)
+                lyricsStore.translationMessage = nil
+            }
+        }
+        .onChange(of: showLyrics) { _, open in
+            coverOnly = false
+            cancelCoverTaps()
+            if !open {
+                chromeHidden = false
+                readingTools = false
+                LyricPick.shared.cancel()
+            }
+            lastTouch = Date()
+        }
+        // другой трек — выбранные строки уже не его
+        .onChange(of: engine.current?.ref) { _, ref in
+            readingTools = false
+            if ref == nil { coverOnly = false }
+            LyricPick.shared.cancel()
+        }
+        .onChange(of: coverPlaybackKey) { _, _ in cancelCoverTaps() }
+        .onChange(of: coverTapBindings) { _, _ in cancelCoverTaps() }
+        .onChange(of: style) { _, _ in cancelCoverTaps() }
+        .onDisappear {
+            coverOnly = false
+            cancelCoverTaps()
+            LyricPick.shared.cancel()
+        }
+        // Одна отменяемая задача вместо опроса дважды в секунду весь трек.
+        .task(id: idleDeadline) {
+            guard let deadline = idleDeadline else { return }
+            do { try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow))) }
+            catch { return }
+            guard !Task.isCancelled, idleDeadline == deadline else { return }
+            chromeHidden = true
+        }
+        .statusBarHidden(coverOnly || (showLyrics && chromeHidden))
+        .persistentSystemOverlays(coverOnly || (showLyrics && chromeHidden) ? .hidden : .automatic)
+        .onChange(of: voiceOver) { _, _ in touched() }
+        .playerToast()
+        .animation(.easeInOut(duration: 0.45), value: style)
+        .onChange(of: engine.isPlaying, initial: true) { _, playing in
+            // пластинка: пауза — замирает на месте, а не прыгает
+            if playing {
+                spinStart = Date()
+            } else if let start = spinStart {
+                spinBase += Date().timeIntervalSince(start) * Self.spinSpeed
+                spinStart = nil
+            }
+        }
+    }
+
+    private var playerControls: some View {
+        ZStack {
             // верх экрана — смахнуть вниз, чтобы свернуть (и в тексте, где вертикаль листает строки);
             // тап сюда, пока шапка спрятана, только возвращает кнопки — в строку не проваливается
             Color.clear
@@ -128,10 +385,19 @@ struct FullPlayerView: View {
                 .opacity(chromeHidden ? 0 : 1)
                 .offset(y: chromeHidden ? -16 : 0)
                 .allowsHitTesting(!chromeHidden)
+                .accessibilityHidden(chromeHidden)
+                .disabled(chromeHidden)
                 if showLyrics {
                     Spacer(minLength: 20)
                 } else {
                     coverArea
+                        .overlay(alignment: .topTrailing) {
+                            if engine.current?.coverURL?.isEmpty == false {
+                                CircleButton(icon: .fullscreen, size: 44, label: t("Крупная обложка"), action: toggleCoverMode)
+                                    .accessibilityIdentifier("player.coverOnly")
+                                    .padding(.top, Sp.s2)
+                            }
+                        }
                         .padding(.horizontal, Self.playerEdge)
                 }
                 // смена трека — без анимации (IOS_COMPACT Э5): новое название просто встаёт на место
@@ -141,8 +407,8 @@ struct FullPlayerView: View {
                         .padding(.horizontal, titleSideInset)
                         .layoutPriority(1)
                     // До первой непустой синхронной строки место не занимаем.
-                    let peek = peekState(track)
-                    if peek.isVisible {
+                    let peek = scenePhase == .active ? peekState(track) : nil
+                    if let peek, peek.isVisible {
                         LyricPeekLine(peek: peek) { Haptics.tap(); showLyrics = true }
                             .padding(.horizontal, titleSideInset)
                             .padding(.top, Sp.s1)
@@ -168,159 +434,21 @@ struct FullPlayerView: View {
                 .opacity(chromeHidden ? 0 : 1)
                 .offset(y: chromeHidden ? 24 : 0)
                 .allowsHitTesting(!chromeHidden)
+                .accessibilityHidden(chromeHidden)
+                .disabled(chromeHidden)
             }
             .zIndex(2)
         }
-        .coordinateSpace(.named(Self.contentSpace))
-        // размер всего плеера не зависит от того, что внутри, — поле колонки от него без обратной связи
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { playerSize = $0 }
-        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { safeBottom = $0 }
-        .offset(y: max(0, dragDown))
-        .gesture(
-            // вниз — закрыть; вбок по обложке — жест из настроек (следующий / предыдущий / лайк)
-            DragGesture(coordinateSpace: .named(Self.viewportSpace))
-                .updating($dragging) { _, state, _ in state = true }
-                .onChanged { value in
-                    let dx = value.translation.width, dy = value.translation.height
-                    if onCover(value.startLocation), abs(dx) > abs(dy), !showLyrics {
-                        // вбок по обложке ничего не едет и соседний трек не виден: засчитанный свайп сменит трек
-                        // коротким сдвигом с затуханием (просьба владельца 2026-12-15); тут только запоминаем сторону
-                        flipDir = dx < 0 ? -1 : 1
-                        dragDown = 0
-                    } else {
-                        dragDown = dy
-                    }
-                }
-                .onEnded { value in
-                    let dx = value.translation.width, dy = value.translation.height
-                    if onCover(value.startLocation), !showLyrics, abs(dx) > abs(dy) {
-                        coverReleased(dx: dx, predicted: value.predictedEndTranslation.width)
-                        withAnimation(Motion.spring) { dragDown = 0 }
-                        return
-                    }
-                    if dy > 140, abs(dy) > abs(dx) {
-                        close()
-                        return
-                    }
-                    // не дотянули — плеер возвращается пружиной (единственная анимация здесь)
-                    withAnimation(Motion.spring) { dragDown = 0 }
-                },
-            // в тексте вертикальный жест — прокрутка строк, закрывать плеер нельзя
-            including: showLyrics ? .subviews : .all
-        )
-        // Жест измеряется в неподвижной рамке после offset, а обложка — внутри сдвигаемого содержимого.
-        // В покое системы совпадают, поэтому начало свайпа проверяется по исходной рамке обложки.
-        .coordinateSpace(.named(Self.viewportSpace))
-        .onChange(of: dragging || headerDragging) { _, now in
-            if now {
-                cancelCoverTaps()
-                return
-            }
-            // жест прервали без onEnded (смена трека, системный жест) — плеер на место
-            Task {
-                guard router.playerOpen, !dragging, !headerDragging, dragDown != 0 else { return }
-                withAnimation(Motion.spring) { dragDown = 0 }
-            }
-        }
-        .animation(.easeInOut(duration: 0.45), value: showLyrics)
-        .animation(.easeInOut(duration: 0.6), value: chromeHidden)
-        .task(id: engine.current?.ref) {
-            if let track = engine.current { await lyricsStore.load(for: track) }
-            // следующий в очереди — заранее, чтобы текст открывался сразу
-            if let next = engine.upNext.first { await lyricsStore.preload(next) }
-        }
-        .onChange(of: lyricsStore.translationMessage) { _, message in
-            if let message {
-                engine.message = t(message)
-                lyricsStore.translationMessage = nil
-            }
-        }
-        .onChange(of: showLyrics) { _, open in
-            cancelCoverTaps()
-            if !open {
-                chromeHidden = false
-                LyricPick.shared.cancel()
-            }
-            lastTouch = Date()
-        }
-        // другой трек — выбранные строки уже не его
-        .onChange(of: engine.current?.ref) { _, _ in LyricPick.shared.cancel() }
-        .onChange(of: coverPlaybackKey) { _, _ in cancelCoverTaps() }
-        .onChange(of: coverTapBindings) { _, _ in cancelCoverTaps() }
-        .onChange(of: style) { _, _ in cancelCoverTaps() }
-        .onDisappear {
-            cancelCoverTaps()
-            LyricPick.shared.cancel()
-        }
-        // простой ~2,5 с в тексте — по таймеру, а не только по смене строки: в проигрыше и у текста
-        // без времени строки не меняются
-        .task(id: showLyrics) {
-            guard showLyrics else { return }
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(500))
-                idleCheck()
-            }
-        }
-        .statusBarHidden(showLyrics && chromeHidden)
-        .persistentSystemOverlays(showLyrics && chromeHidden ? .hidden : .automatic)
-        .sheet(isPresented: $showLyricsMenu) {
-            if let track = engine.current {
-                LyricsMenuSheet(track: track, onCard: startPick)
-                    .presentationDetents([.fraction(0.7), .large])
-                    .presentationContentInteraction(.scrolls)
-                    .presentationDragIndicator(.visible)
-                    .presentationCornerRadius(30)
-                    .presentationBackground(Theme.background)
-            }
-        }
-        .sheet(item: $cardItem) { request in
-            LyricCardSheet(request: request)
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(30)
-                .presentationBackground(Theme.background)
-        }
-        .sheet(item: $trackMenu) { item in
-            TrackSheet(item: item, fromFullPlayer: true)
-        }
-        .sheet(isPresented: $addToPlaylist) {
-            if let track = engine.current {
-                AddToPlaylistSheet(tracks: [track]) { message in
-                    addToPlaylist = false
-                    // тост Router рисуется под слоем плеера — поверх него показываем только свой
-                    engine.message = message
-                }
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(30)
-                .presentationBackground(Theme.background)
-            }
-        }
-        .sheet(isPresented: $showQueue) {
-            QueueSheet()
-                .presentationDetents([.large])
-                .presentationBackground { PlayerSurfaceFill(shape: Rectangle(), role: .queue) }
-        }
-        .sheet(isPresented: $showSpeed) {
-            SpeedSheet()
-                .presentationDetents([.height(PlayerMetrics.Sheets.speedHeight), .large])
-                .presentationBackground(.ultraThinMaterial)
-        }
-        .sheet(isPresented: $soundPanel.isPresented) {
-            PlayerSoundPanel(selection: $soundPanel.selection)
-                .soundPanelPresentation()
-        }
-        .playerToast()
-        .animation(.easeInOut(duration: 0.45), value: style)
-        .onChange(of: engine.isPlaying, initial: true) { _, playing in
-            // пластинка: пауза — замирает на месте, а не прыгает
-            if playing {
-                spinStart = Date()
-            } else if let start = spinStart {
-                spinBase += Date().timeIntervalSince(start) * Self.spinSpeed
-                spinStart = nil
-            }
-        }
+    }
+
+    private func toggleCoverMode() {
+        cancelCoverTaps()
+        dragDown = 0
+        coverOnly.toggle()
+    }
+
+    private func leavePlayerLayer() {
+        if coverOnly { toggleCoverMode() } else { close() }
     }
 
     // MARK: - Обложка: стили, жесты
@@ -420,6 +548,35 @@ struct FullPlayerView: View {
     /// квадрат, у «Пластинки» — круглая вращающаяся обложка. Тапы — из настроек жестов.
     private var coverArea: some View {
         Group {
+            if coverOnly {
+                coverPage { url in
+                    CoverImage(url: url, cornerRadius: 0)
+                        .aspectRatio(1, contentMode: .fit)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                styledCover
+            }
+        }
+        .scaleEffect(tapSqueeze ? CoverTapFeedback.scale : 1)
+        .contentShape(Rectangle())
+        .gesture(CoverTapGesture(playback: { coverPlaybackKey }, begin: beginCoverTap,
+                                 release: coverTap, cancel: cancelCoverTaps))
+        .accessibilityElement(children: .ignore)
+        .accessibilityHidden(coverPlaybackKey == nil)
+        .accessibilityLabel(t(engine.transportPlaying ? "Пауза" : "Играть"))
+        .accessibilityValue(coverOnly ? (engine.current?.title ?? "") : "")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction {
+            guard coverPlaybackKey != nil else { return }
+            coverToggle()
+        }
+        .overlay { likeBurstView.accessibilityHidden(true) }
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.contentSpace)) } action: { coverFrame = $0 }
+    }
+
+    private var styledCover: some View {
+        Group {
             switch style {
             case .large:
                 Color.clear
@@ -429,6 +586,7 @@ struct FullPlayerView: View {
                 coverPage { url in
                     CoverImage(url: url, cornerRadius: 22)
                         .aspectRatio(1, contentMode: .fit)
+                        .coverDestination(.player, ref: engine.current?.ref, radius: 22)
                         .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
                         .padding(.horizontal, 10)
                 }
@@ -440,26 +598,12 @@ struct FullPlayerView: View {
             }
         }
         .padding(.vertical, style == .large ? 0 : 18)
-        .scaleEffect(tapSqueeze ? CoverTapFeedback.scale : 1)
-        .contentShape(Rectangle())
-        .gesture(CoverTapGesture(playback: { coverPlaybackKey }, begin: beginCoverTap,
-                                 release: coverTap, cancel: cancelCoverTaps))
-        .accessibilityElement(children: .ignore)
-        .accessibilityHidden(coverPlaybackKey == nil)
-        .accessibilityLabel(t(engine.transportPlaying ? "Пауза" : "Играть"))
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction {
-            guard coverPlaybackKey != nil else { return }
-            coverToggle()
-        }
-        .overlay { likeBurstView.accessibilityHidden(true) }
-        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.contentSpace)) } action: { coverFrame = $0 }
     }
 
     /// «Пластинка»: просто круглая обложка во всю площадь, медленно вращается, пока играет — без диска,
     /// бороздок и иглы (владелец 2026-11-22: «не в буквальном смысле»; как на ПК).
     private var vinyl: some View {
-        TimelineView(.animation(minimumInterval: 1 / 60, paused: !engine.isPlaying)) { context in
+        TimelineView(.animation(minimumInterval: 1 / 60, paused: scenePhase != .active || !engine.isPlaying || reduceMotion)) { context in
             let angle = spinBase + (spinStart.map { context.date.timeIntervalSince($0) } ?? 0) * Self.spinSpeed
             GeometryReader { proxy in
                 let side = min(proxy.size.width, proxy.size.height)
@@ -469,6 +613,7 @@ struct FullPlayerView: View {
                         .frame(width: side, height: side)
                         .clipShape(Circle())
                         .rotationEffect(.degrees(angle))
+                        .coverDestination(.player, ref: engine.current?.ref, radius: side / 2)
                         .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -492,6 +637,7 @@ struct FullPlayerView: View {
     }
 
     private func beginCoverTap() {
+        transit?.cancel()
         // Не даем таймеру предыдущего тапа сработать во время новой попытки свайпа или удержания.
         coverTapTask?.cancel()
         coverTapTask = nil
@@ -589,7 +735,7 @@ struct FullPlayerView: View {
                 case .none:
                     EmptyView()
                 case .cover_blur:
-                    CoverImage(url: engine.current?.coverURL, cornerRadius: 0)
+                    CoverImage(url: engine.current?.coverURL, cornerRadius: 0, blurredBackdrop: true)
                         .frame(width: proxy.size.width * 1.5, height: proxy.size.height * 1.2)
                         .blur(radius: 60)
                         .saturation(1.2)
@@ -618,7 +764,7 @@ struct FullPlayerView: View {
         GeometryReader { proxy in
             ZStack {
                 Color.black
-                CoverImage(url: engine.current?.coverURL, cornerRadius: 0)
+                CoverImage(url: engine.current?.coverURL, cornerRadius: 0, blurredBackdrop: true)
                     .frame(width: proxy.size.width * 1.6, height: proxy.size.height * 1.2)
                     .blur(radius: 70)
                     .saturation(1.3)
@@ -645,12 +791,12 @@ struct FullPlayerView: View {
                         offset: lyricsStore.offset(for: track.ref),
                         look: LyricsLook.current(),
                         translation: lyricsStore.translation,
+                        tools: $readingTools,
                         // слой начинается у верхней и кончается у нижней безопасной зоны (PLAYER_D4 §3.2)
                         topInset: PlayerMetrics.LyricsField.topInset,
                         bottomInset: lyricsPlaybackBottomInset,
                         onSeek: { engine.userSeek(to: $0) },
-                        onTouch: touched,
-                        onLineChange: { _ in lineChanged() }
+                        onTouch: touched
                     )
                     .id(track.ref)
                 } else if lyricsStore.trackRef != track.ref || lyricsStore.loading {
@@ -691,7 +837,7 @@ struct FullPlayerView: View {
             .onLongPressGesture(minimumDuration: 0.45) {
                 guard !LyricPick.shared.on else { return }
                 Haptics.hold()
-                showLyricsMenu = true
+                openLyricsMenu()
             }
         }
     }
@@ -719,11 +865,19 @@ struct FullPlayerView: View {
         return ZStack {
             lyricsHeaderCapsule
             HStack(spacing: 0) {
+                if lyricsStore.trackRef == engine.current?.ref, lyricsStore.lyrics?.lines.isEmpty == false, !LyricPick.shared.on {
+                    CircleButton(icon: readingTools ? .close : .search, size: 44,
+                                 label: readingTools ? t("Закрыть") : t("Найти в тексте")) {
+                        touched()
+                        readingTools.toggle()
+                    }
+                    .padding(.leading, more.moreEdge)
+                }
                 Spacer(minLength: 0)
                 // ⋮ — то же меню трека, что и без текста; меню текста (там же перевод) — зажать текст или кнопку текста
                 Button {
                     touched()
-                    if let track = engine.current { trackMenu = TrackMenuItem(track: track) }
+                    if let track = engine.current { present(.track(TrackMenuItem(track: track)), from: .track) }
                 } label: {
                     SonarIcon(.more, size: more.moreIcon)
                         .foregroundStyle(Color(more.foreground))
@@ -734,6 +888,7 @@ struct FullPlayerView: View {
                 .buttonStyle(PressableStyle(scale: PlayerControlsLayout.pressedScale))
                 .padding(.trailing, more.moreEdge)
                 .accessibilityLabel(menuLabel(engine.current?.ref))
+                .accessibilityFocused($entryFocus, equals: .track)
             }
         }
         .padding(.top, m.topOffset)
@@ -784,24 +939,17 @@ struct FullPlayerView: View {
         if chromeHidden { chromeHidden = false }
     }
 
-    /// Новая строка: если ~2,5 с не трогали и музыка играет — кнопки плавно уходят.
-    private func lineChanged() {
-        idleCheck()
-    }
-
-    /// Простой в тексте: ~2,5 с без касаний, музыка играет, никаких листов и жестов — прячем всё, кроме текста.
-    private func idleCheck() {
-        guard showLyrics, !chromeHidden, engine.isPlaying, !showLyricsMenu, trackMenu == nil, !showQueue,
-              !addToPlaylist, !showSpeed, !soundPanel.isPresented, !showDevices, dragDown == 0, scrubbing == nil,
-              !LyricPick.shared.on, cardItem == nil else { return }
-        if Date().timeIntervalSince(lastTouch) > 2.5 { chromeHidden = true }
+    private var idleDeadline: Date? {
+        guard scenePhase == .active, showLyrics, !readingTools, !chromeHidden, engine.isPlaying,
+              !voiceOver, !dialogs.busy, dragDown == 0, scrubbing == nil, !LyricPick.shared.on else { return nil }
+        return lastTouch.addingTimeInterval(2.5)
     }
 
     // MARK: - Карточка строк
 
     /// Из меню текста: меню закрывается, кнопки возвращаются, тап по строке теперь её отмечает.
     private func startPick() {
-        showLyricsMenu = false
+        readingTools = false
         chromeHidden = false
         lastTouch = Date()
         LyricPick.shared.start()
@@ -812,7 +960,7 @@ struct FullPlayerView: View {
         let lines = LyricPick.shared.texts(in: lyrics.lines)
         guard !lines.isEmpty else { return }
         LyricPick.shared.cancel()
-        cardItem = LyricCardRequest(lines: lines, track: track)
+        present(.card(LyricCardRequest(lines: lines, track: track)), from: .lyrics)
     }
 
     /// Низ плеера в выборе строк: сколько выбрано, «Отмена» и «Сделать карточку».
@@ -866,12 +1014,15 @@ struct FullPlayerView: View {
         DragGesture(minimumDistance: 12, coordinateSpace: .global)
             .updating($headerDragging) { _, state, _ in state = true }
             .onChanged { value in
-                let dy = value.translation.height
-                if dy > 0, dy > abs(value.translation.width) { dragDown = dy }
+                let dx = value.translation.width, dy = value.translation.height
+                swipeIntent.begin(x: value.startLocation.x, dx: dx, dy: dy, horizontal: false, vertical: true)
+                dragDown = swipeIntent == .sheet ? max(0, dy) : 0
             }
             .onEnded { value in
                 let dy = value.translation.height
-                if dy > 0, dy > abs(value.translation.width), dy > 120 || value.predictedEndTranslation.height > 320 {
+                defer { swipeIntent = .undecided }
+                if swipeIntent == .sheet, dy > abs(value.translation.width) * 1.2,
+                   dy > 120 || value.predictedEndTranslation.height > 320 {
                     close()
                     return
                 }
@@ -893,7 +1044,7 @@ struct FullPlayerView: View {
                 .transition(flip(width: proxy.size.width))
             ZStack {
                 Color.black
-                cover
+                cover.coverDestination(.player, ref: engine.current?.ref, radius: 0)
                 cover
                     .blur(radius: Self.largeBlurRadius)
                     // край размытия не должен светлеть прозрачной каймой
@@ -955,7 +1106,7 @@ struct FullPlayerView: View {
                 .padding(.leading, m.backEdge)
                 Spacer(minLength: 0)
                 Button {
-                    if let track = engine.current { trackMenu = TrackMenuItem(track: track) }
+                    if let track = engine.current { present(.track(TrackMenuItem(track: track)), from: .track) }
                 } label: {
                     SonarIcon(.more, size: m.moreIcon)
                         .foregroundStyle(primaryColor)
@@ -967,6 +1118,7 @@ struct FullPlayerView: View {
                 .padding(.trailing, m.moreEdge)
                 .disabled(engine.current == nil)
                 .accessibilityLabel(menuLabel(engine.current?.ref))
+                .accessibilityFocused($entryFocus, equals: .track)
             }
         }
         .padding(.top, m.topOffset)
@@ -980,7 +1132,7 @@ struct FullPlayerView: View {
         let queue = t("Очередь")
         // На большой обложке действие видно до потенциального усечения источника.
         let title = style == .large && context != queue ? "\(queue) · \(context)" : context
-        return Button { showQueue = true } label: {
+        return Button { openQueue() } label: {
             CappedWidth(limit: PlayerMetrics.headerCapsuleMaxWidth(screenWidth: playerSize.width)) {
                 HStack(spacing: m.contextGap) {
                     SonarIcon(PlayerContextIcon.of(context: engine.contextTitle, isWave: engine.isWave), filled: true,
@@ -1006,6 +1158,20 @@ struct FullPlayerView: View {
         }
         .buttonStyle(PressableStyle())
         .animation(Motion.spring, value: engine.shuffle)
+        .accessibilityLabel(t("Очередь"))
+        .accessibilityValue(context)
+        .accessibilityFocused($entryFocus, equals: .queue)
+    }
+
+    private func openQueue(from source: PlayerDialogs.Source = .queue) {
+        if sidebarWidth > 0 {
+            guard swipeIntent.canPresentPlayerSheet(dragging: dragging || headerDragging, presenting: dialogs.busy) else { return }
+            cancelCoverTaps()
+            touched()
+            if !queuePanel.showingShelf { queuePanel.requestedFocus = .current }
+        } else {
+            present(.queue, from: source)
+        }
     }
 
     /// Тени текста названия и исполнителя (PLAYER_D4 §2.3): `0 1 3 rgba(0,0,0,.4)` и `0 1 16 rgba(0,0,0,.5)`.
@@ -1061,7 +1227,8 @@ struct FullPlayerView: View {
                 .accessibilityLabel("Почему этот трек: \(reason)")
             }
             if let parts = engine.ownSoundParts {
-                OwnSoundChip(parts: parts) { showSpeed = true }
+                OwnSoundChip(parts: parts) { present(.speed, from: .chip) }
+                    .accessibilityFocused($entryFocus, equals: .chip)
             }
         }
         .frame(maxWidth: .infinity, alignment: frameAlign)
@@ -1128,6 +1295,7 @@ struct FullPlayerView: View {
         return PlayerSlider(style: .current(settings), fraction: fraction, playing: engine.isPlaying,
                             seed: engine.current?.ref ?? "", scrubbing: scrubbing != nil,
                             extraThickness: showLyrics ? 0 : PlayerMetrics.Bottom.coverBarExtra,
+                            showsWaveform: settings.bool("player.waveform"),
                             touch: .init(playback: { timelinePlayback },
                                          preview: { scrubbing = $0 },
                                          seek: { position, key in
@@ -1148,19 +1316,27 @@ struct FullPlayerView: View {
         router.playerOpen = false
     }
 
+    private func blendCue(for next: Track) -> String? {
+        guard scrubbing == nil, !RemoteFlags.shared.isOff(RemoteFlags.blend), let plan = engine.blend.next,
+              let time = PlayerBlendCue.time(phase: engine.blend.phase, current: engine.current?.ref, next: next.ref,
+                                            from: plan.from, to: plan.to, cueMs: plan.plan.outMs,
+                                            position: engine.position, duration: engine.duration) else { return nil }
+        return Self.time(time)
+    }
+
     private func timeRow(next: Track?) -> some View {
         let position = scrubbing ?? engine.position
         return PlayerTimeRowLayout {
             Text(Self.time(position)).fixedSize(horizontal: true, vertical: false)
             Text(Self.time(engine.duration)).fixedSize(horizontal: true, vertical: false)
             if let next {
-                PlayerNextFooter(title: next.title, artist: next.artist, coverURL: next.coverURL) {
-                    touched()
-                    showQueue = true
+                PlayerNextFooter(title: next.title, artist: next.artist, coverURL: next.coverURL, cue: blendCue(for: next)) {
+                    openQueue(from: .footer)
                 }
+                .accessibilityFocused($entryFocus, equals: .footer)
             }
         }
-        .font(.caption.monospacedDigit())
+        .font(TrackLine.time)
         .foregroundStyle(onArt ? Color(PlayerMetrics.Bottom.timeColor) : Theme.textSecondary)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { timeRowHeight = $0 }
     }
@@ -1229,7 +1405,9 @@ struct FullPlayerView: View {
 
     /// ＋ — в плейлист.
     private var addButton: some View {
-        Button { touched(); addToPlaylist = true } label: {
+        Button {
+            if let track = engine.current { present(.add(track), from: .add) }
+        } label: {
             capsuleCell {
                 SonarIcon(.plus, size: PlayerMetrics.Bottom.IconCapsule.addIcon)
                     .foregroundStyle(capsuleIconColor)
@@ -1237,6 +1415,7 @@ struct FullPlayerView: View {
         }
         .disabled(engine.current == nil)
         .accessibilityLabel(t("Добавить в плейлист"))
+        .accessibilityFocused($entryFocus, equals: .add)
     }
 
     /// Значок текста: тап — текст ⇄ обложка, зажать — меню текста; с открытым текстом — белый круг. Нет текста — серая.
@@ -1267,24 +1446,26 @@ struct FullPlayerView: View {
         .onLongPressGesture(minimumDuration: 0.45) {
             Haptics.hold()
             touched()
-            showLyricsMenu = true
+            openLyricsMenu()
         } onPressingChanged: { lyricsPressed = $0 }
         .accessibilityElement()
         .accessibilityAddTraits(showLyrics ? AccessibilityTraits([.isButton, .isSelected]) : .isButton)
         .accessibilityLabel(t("Текст песни"))
+        .accessibilityFocused($entryFocus, equals: .lyrics)
         .accessibilityHint(noLyrics ? t("Текста нет") : "")
-        .accessibilityAction(named: t("Меню текста")) { showLyricsMenu = true }
+        .accessibilityAction(named: t("Меню текста")) { openLyricsMenu() }
     }
 
     /// Единственная кнопка звука в нижней капсуле; открывается с эквалайзера независимо от прошлой вкладки.
     private var soundButton: some View {
-        Button { touched(); soundPanel.open() } label: {
+        Button { present(.sound, from: .sound) } label: {
             capsuleCell {
                 SonarIcon(.equalizer, size: PlayerMetrics.Bottom.IconCapsule.equalizerIcon)
                     .foregroundStyle(capsuleIconColor)
             }
         }
         .accessibilityLabel(t("Звук"))
+        .accessibilityFocused($entryFocus, equals: .sound)
         .accessibilityHint(PlayerSoundSection.allCases.map { t($0.title) }.joined(separator: ", "))
         .accessibilityIdentifier("player.quickSound")
     }
@@ -1295,7 +1476,7 @@ struct FullPlayerView: View {
         let label = engine.inRoom ? RoomSpeedControl.value(Double(engine.displayRate))
             : PlayerControlsLayout.speedLabel(rate: engine.displayRate)
         let changed = PlayerControlsLayout.speedChanged(rate: engine.displayRate, semitones: engine.displaySemitones)
-        return Button { touched(); showSpeed = true } label: {
+        return Button { present(.speed, from: .speed) } label: {
             capsuleCell {
                 Text(label)
                     .font(.system(size: c.speedFont, weight: .semibold).monospacedDigit())
@@ -1305,6 +1486,7 @@ struct FullPlayerView: View {
             }
         }
         .accessibilityLabel(t("Скорость и тональность"))
+        .accessibilityFocused($entryFocus, equals: .speed)
         .accessibilityValue(engine.inRoom ? t("В комнате {speed}", ["speed": label]) : label)
     }
 
@@ -1362,6 +1544,7 @@ struct FullPlayerView: View {
                 playButton
                     .frame(width: m.playCircle, height: m.playCircle)
             }
+            .accessibilityLabel(t(engine.transportPlaying ? "Пауза" : "Играть"))
             Spacer(minLength: 0)
             Button { Haptics.trackStep(at: engine.pos) { engine.next() } } label: { skipIcon(.next) }
                 .buttonStyle(PressableStyle(scale: PlayerControlsLayout.pressedScale, haptic: false))
@@ -1681,6 +1864,16 @@ struct SpeedSheet: View {
 
 /// Очередь (`photo_2, 3`): контекст сверху, разделы Ранее · Сейчас играет · Далее, открыт на текущем.
 /// Вид строк — `queue.view` (обычный — без обложек), свайпы по «Далее» — Профиль → Жесты → Очередь.
+private struct RemainingQueueTime: View {
+    @Environment(PlaybackEngine.self) private var engine
+    let estimate: QueueTime
+    var body: some View {
+        Text(estimate.label(at: engine.position))
+            .sonarFont(.meta, mono: true)
+            .foregroundStyle(Theme.textSecondary)
+    }
+}
+
 struct QueueSheet: View {
     @AppStorage(LookKey.largeTypePreview) private var largeType = false
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -1690,8 +1883,29 @@ struct QueueSheet: View {
     @Environment(Router.self) private var router
     @Environment(ChromeState.self) private var chrome
     @Environment(\.dismiss) private var dismiss
-    /// Сохранённая из шторки очередь (COMMUNITY Э10): строка «Очередь сохранена · Открыть» сверху списка.
-    @State private var savedQueue: String?
+    enum QueueFocus: Hashable { case current, shelf, row(QueueUpcomingSelection?) }
+
+    /// Один набор правок на обе ширины. При повороте меняется только представление очереди.
+    @Observable @MainActor final class Panel {
+        var savedQueue: String?
+        var showingShelf = false
+        var draftName = ""
+        var editingName = false
+        var requestedFocus: QueueFocus?
+        var lastFocus: QueueFocus?
+        var choosing = false
+        var selected = Set<QueueUpcomingSelection>()
+        var rangeStart: QueueUpcomingSelection?
+        var pendingUndo: QueueBatchEdit?
+        var clearSelection = Set<QueueUpcomingSelection>()
+        var confirmingClear = false
+        var engaged: Bool { choosing || showingShelf || lastFocus != nil }
+    }
+
+    @Bindable var panel: Panel
+    var embedded = false
+    @AccessibilityFocusState(for: .voiceOver) private var focus: QueueFocus?
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
     private var textAccent: Color {
         let prefs = PlayerSurfacePreferences.current(settings)
@@ -1710,10 +1924,10 @@ struct QueueSheet: View {
                 let boundary = QueueAutoplay.playedBoundary(engine.order.prefix(history.count + 1), automatic: engine.autoIndices)
                 let autoAt = QueueAutoplay.tailStart(engine.order.suffix(upcoming.count), automatic: engine.autoIndices)
                 List {
-                    if let savedQueue {
+                    if let savedQueue = panel.savedQueue {
                         Button {
                             // открыть сохранённое: шторку и плеер — закрыть, плейлист — во вкладке
-                            dismiss()
+                            if !embedded { dismiss() }
                             router.playerOpen = false
                             router.push(.sonarPlaylist(id: savedQueue), on: chrome.tab, chrome: chrome)
                         } label: {
@@ -1748,13 +1962,60 @@ struct QueueSheet: View {
                         }
                     }
                     if let current = engine.current {
-                        Section("Сейчас играет") {
+                        Section(t("Сейчас играет")) {
                             if boundary == history.count { autoLine }
-                            row(current, playing: true, automatic: engine.isInAuto).id("current").listRowInsets(trackInsets)
+                            VStack(alignment: .leading, spacing: Sp.s1) {
+                                row(current, playing: true, automatic: engine.isInAuto)
+                                RemainingQueueTime(estimate: engine.queueTime)
+                            }
+                            .id(QueueFocus.current)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityFocused($focus, equals: .current)
+                            .listRowInsets(trackInsets)
                         }
                     }
-                    if autoAt > 0 {
-                        Section("Далее") {
+                    if panel.choosing {
+                        Section(t("Далее")) {
+                            let entries = upcoming.indices.compactMap { engine.upcomingSelection(at: $0) }
+                            ForEach(Array(entries.enumerated()), id: \.element) { offset, entry in
+                                if upcoming.indices.contains(offset) {
+                                    Button {
+                                        if panel.selected.insert(entry).inserted { panel.rangeStart = entry }
+                                        else {
+                                            panel.selected.remove(entry)
+                                            if panel.rangeStart == entry { panel.rangeStart = nil }
+                                        }
+                                    } label: {
+                                        HStack {
+                                            SonarIcon(.check, size: 16)
+                                                .foregroundStyle(panel.selected.contains(entry) ? Theme.accent : Theme.textTertiary)
+                                            plannedRow(upcoming[offset], entry: entry, offset: offset, automatic: engine.autoIndices.contains(entry.trackIndex))
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityAddTraits(panel.selected.contains(entry) ? .isSelected : [])
+                                    .accessibilityValue(ordinal(offset))
+                                    .contextMenu { rangeAction(entry, in: entries) }
+                                    .accessibilityActions {
+                                        rangeAction(entry, in: entries)
+                                        rowActions(entry, offset: offset)
+                                    }
+                                    .accessibilityFocused($focus, equals: .row(entry))
+                                    .id(QueueFocus.row(entry))
+                                    .disabled(engine.holdsNextForEdit && offset == 0)
+                                    .moveDisabled(engine.holdsNextForEdit && offset == 0)
+                                    .listRowInsets(trackInsets)
+                                }
+                            }
+                            .onMove { offsets, destination in
+                                guard let move = QueueGroupDrag.move(rows: entries, selected: panel.selected,
+                                                                     offsets: offsets, destination: destination,
+                                                                     hold: engine.holdsNextForEdit) else { return }
+                                apply(move.group, move.action)
+                            }
+                        }
+                    } else if autoAt > 0 {
+                        Section(t("Далее")) {
                             ForEach(Array(upcoming[..<autoAt].enumerated()), id: \.offset) { index, track in
                                 upcomingRow(track, offset: index, automatic: automatic(at: engine.pos + 1 + index))
                                     .coverPrefetch(Array(upcoming), from: index)
@@ -1767,37 +2028,105 @@ struct QueueSheet: View {
                         Toggle(isOn: Binding(get: { settings.bool("general.similar_autoplay") },
                                              set: { settings.set("general.similar_autoplay", $0) })) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Авто похожие").font(.system(size: 15, weight: .medium))
-                                Text("Когда очередь кончается, играть похожие").font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                                Text(t("Авто похожие")).font(.system(size: 15, weight: .medium))
+                                Text(t("После очереди играют похожие треки")).font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
                             }
                         }
                         .tint(Theme.accent)
                         .listRowBackground(Color.clear)
-                        ForEach(Array(upcoming[autoAt...].enumerated()), id: \.offset) { index, track in
-                            upcomingRow(track, offset: autoAt + index)
-                                .coverPrefetch(Array(upcoming), from: autoAt + index)
+                        if !panel.choosing {
+                            ForEach(Array(upcoming[autoAt...].enumerated()), id: \.offset) { index, track in
+                                upcomingRow(track, offset: autoAt + index)
+                                    .coverPrefetch(Array(upcoming), from: autoAt + index)
+                            }
                         }
                     }
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .environment(\.queueTextAccent, textAccent)
-                .onAppear { proxy.scrollTo("current", anchor: .top) }
+                .environment(\.editMode, .constant(panel.choosing ? .active : .inactive))
+                .safeAreaInset(edge: .bottom) { editBar }
+                .onChange(of: engine.order) { _, _ in
+                    panel.savedQueue = nil
+                    pruneSelection()
+                }
+                .onChange(of: engine.pos) { _, _ in pruneSelection() }
+                .onChange(of: engine.holdsNextForEdit) { _, _ in pruneSelection() }
+                .onChange(of: AccountStore.shared.sessionStamp) { _, _ in
+                    panel.pendingUndo = nil
+                    panel.showingShelf = false
+                    panel.requestedFocus = nil
+                    stopChoosing()
+                }
+                .onAppear {
+                    pruneSelection()
+                    if panel.requestedFocus == nil { proxy.scrollTo(QueueFocus.current, anchor: .top) }
+                }
+                .onChange(of: focus) { _, next in panel.lastFocus = next }
+                .task(id: panel.requestedFocus) {
+                    guard let target = panel.requestedFocus else { return }
+                    proxy.scrollTo(target, anchor: target == .current ? .top : .center)
+                    guard voiceOver else { panel.requestedFocus = nil; return }
+                    await Task.yield()
+                    guard !Task.isCancelled, target == panel.requestedFocus else { return }
+                    focus = target
+                    panel.requestedFocus = nil
+                }
             }
+            .navigationDestination(isPresented: $panel.showingShelf) {
+                if let scope = engine.queueShelf {
+                    QueueShelfScreen(scope: scope, name: $panel.draftName, editingName: $panel.editingName) { replaced in
+                        panel.showingShelf = false
+                        if replaced {
+                            panel.pendingUndo = nil
+                            panel.savedQueue = nil
+                            stopChoosing()
+                            if voiceOver { panel.requestedFocus = .current }
+                        } else {
+                            focus = .shelf
+                        }
+                    }
+                }
+            }
+            .onChange(of: engine.queueShelf) { _, next in if next == nil { panel.showingShelf = false } }
             .navigationTitle(engine.contextLabel)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    if !engine.inRoom && (panel.choosing || !engine.upNext.isEmpty) {
+                        let label = panel.choosing ? t("Готово") : t("Выбрать треки")
+                        Button {
+                            if panel.choosing { stopChoosing() } else { panel.choosing = true }
+                        } label: {
+                            SonarIcon(panel.choosing ? .check : .listCheck, size: 20).foregroundStyle(Theme.text)
+                        }
+                        .accessibilityLabel(label)
+                        .help(label)
+                    }
+                }
+                ToolbarItem(placement: .topBarLeading) {
+                    if engine.queueShelf != nil, !panel.choosing {
+                        Button {
+                            panel.draftName = ""
+                            panel.editingName = false
+                            panel.showingShelf = true
+                        } label: { SonarIcon(.queue, size: 20).foregroundStyle(Theme.text) }
+                            .accessibilityLabel(t("Мои очереди"))
+                            .accessibilityFocused($focus, equals: .shelf)
+                    }
+                }
                 // ⊕ «Сохранить очередь» (COMMUNITY Э10): слева сверху свободно; вся сессия — сыгранные, текущий, следующие
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
                         let id = SaveToMine.saveQueue(engine: engine, router: nil)
-                        withAnimation(Motion.spring) { savedQueue = id }
+                        withAnimation(Motion.spring) { panel.savedQueue = id }
                         if id != nil { Haptics.success() }
                     } label: {
-                        SonarIcon(savedQueue == nil ? .addCircle : .check, size: 20)
+                        SonarIcon(panel.savedQueue == nil ? .addCircle : .check, size: 20).foregroundStyle(Theme.text)
                     }
                     // одна очередь — одно сохранение за открытие шторки (двойной тап не плодит копии)
-                    .disabled(engine.tracks.isEmpty || savedQueue != nil)
+                    .disabled(engine.tracks.isEmpty || panel.savedQueue != nil)
                     .accessibilityLabel(t("Сохранить очередь"))
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -1808,6 +2137,193 @@ struct QueueSheet: View {
                     .accessibilityValue(RepeatUI.value(of: t(RepeatUI.shuffleKey(engine.shuffle))))
                 }
             }
+        }
+    }
+
+    @ViewBuilder private func rangeAction(_ entry: QueueUpcomingSelection, in rows: [QueueUpcomingSelection]) -> some View {
+        if let start = panel.rangeStart, start != entry {
+            Button(t("Выбрать до этого трека")) {
+                let live = engine.upNext.indices.compactMap { engine.upcomingSelection(at: $0) }
+                guard rows == live, panel.rangeStart == start,
+                      let range = QueueGroupDrag.range(in: rows, from: start, through: entry),
+                      range.isSubset(of: editable) else { return }
+                panel.selected.formUnion(range)
+                if voiceOver { panel.requestedFocus = .row(entry) }
+            }
+        }
+    }
+
+    private var editable: Set<QueueUpcomingSelection> {
+        Set(engine.upNext.indices.dropFirst(engine.holdsNextForEdit ? 1 : 0).compactMap { engine.upcomingSelection(at: $0) })
+    }
+
+    private func pruneSelection() {
+        guard panel.choosing else { return }
+        let live = editable
+        panel.selected.formIntersection(live)
+        if let start = panel.rangeStart, !live.contains(start) { panel.rangeStart = nil }
+        if live.isEmpty { stopChoosing() }
+    }
+
+    private func stopChoosing() {
+        panel.choosing = false
+        panel.selected = []
+        panel.rangeStart = nil
+        panel.clearSelection = []
+        panel.confirmingClear = false
+    }
+
+    private func apply(_ group: Set<QueueUpcomingSelection>, _ action: QueueBatchEdit.Action) {
+        guard let edit = engine.editUpcoming(group, action: action) else { return }
+        panel.pendingUndo = edit
+        stopChoosing()
+        restoreFocus(edit, moved: group)
+    }
+
+    private func ordinal(_ offset: Int) -> String {
+        t("{n} из {total}", ["n": String(offset + 1), "total": String(engine.order.count - engine.pos - 1)])
+    }
+
+    @ViewBuilder private func rowActions(_ entry: QueueUpcomingSelection?, offset: Int) -> some View {
+        let first = engine.holdsNextForEdit ? 1 : 0
+        if let entry, !engine.inRoom, !engine.playbackBlocked, offset >= first {
+            if engine.canPlanQueue {
+                if offset > first { Button(t("Следующим")) { schedule(entry, at: .next) } }
+                if engine.plan(.album, moving: entry) != nil {
+                    Button(t("После этого альбома")) { schedule(entry, at: .album) }
+                }
+                if engine.plan(.manual, moving: entry) != nil {
+                    Button(t("После ручных")) { schedule(entry, at: .manual) }
+                }
+                pinAction([entry])
+            }
+            if offset > first { Button(t("Выше")) { editRow(entry, step: -1) } }
+            if offset + 1 < engine.order.count - engine.pos - 1 {
+                Button(t("Ниже")) { editRow(entry, step: 1) }
+            }
+            Button(t("Убрать из очереди"), role: .destructive) { editRow(entry, step: nil) }
+        }
+    }
+
+    private func schedule(_ entry: QueueUpcomingSelection, at placement: QueuePlan.Placement) {
+        guard let edit = engine.schedule(entry, at: placement) else { return }
+        panel.pendingUndo = edit
+        if voiceOver { panel.requestedFocus = .row(entry) }
+    }
+
+    @ViewBuilder private func pinAction(_ entries: Set<QueueUpcomingSelection>) -> some View {
+        if !entries.isEmpty && engine.canPlanQueue {
+            let pinned = entries.allSatisfy { engine.queueMarks.pinned.contains($0.trackIndex) }
+            Button(pinned ? t("Снять закрепление треков") : t("Закрепить перед перемешиванием")) {
+                engine.pinQueue(entries, on: !pinned)
+                panel.pendingUndo = nil
+                stopChoosing()
+                if voiceOver, let first = entries.min(by: {
+                    (engine.upcomingOffset(for: $0) ?? .max) < (engine.upcomingOffset(for: $1) ?? .max)
+                }) { panel.requestedFocus = .row(first) }
+            }
+        }
+    }
+
+    @ViewBuilder private func plannedRow(_ track: Track, entry: QueueUpcomingSelection?, offset: Int, automatic: Bool) -> some View {
+        if let entry, engine.queueMarks.pinned.contains(entry.trackIndex) {
+            HStack(spacing: Sp.s2) {
+                VStack {
+                    SonarIcon(.pin, size: 14)
+                    Text(String(offset + 1)).sonarFont(.meta)
+                }.foregroundStyle(textAccent).accessibilityLabel(t("Закреплённые треки"))
+                row(track, automatic: automatic)
+            }
+        } else {
+            row(track, automatic: automatic)
+        }
+    }
+
+    private func editRow(_ entry: QueueUpcomingSelection, step: Int?) {
+        guard let offset = engine.upcomingOffset(for: entry) else { return }
+        let action: QueueBatchEdit.Action
+        if let step {
+            guard let move = VoiceOverEditing.step(offset: offset, direction: step, order: engine.order,
+                                                  pos: engine.pos, hold: engine.holdsNextForEdit) else { return }
+            action = move
+        } else {
+            action = .remove
+        }
+        guard let edit = engine.editUpcoming([entry], action: action) else { return }
+        panel.pendingUndo = edit
+        pruneSelection()
+        restoreFocus(edit, moved: [entry])
+        Haptics.select()
+    }
+
+    private func restoreFocus(_ edit: QueueBatchEdit, moved: Set<QueueUpcomingSelection>) {
+        guard voiceOver else { return }
+        let focused: Int? = if case let .row(entry) = focus { entry?.trackIndex } else { nil }
+        let ids = Set(moved.map(\.trackIndex))
+        let target: Int?
+        if edit.deleted.isEmpty {
+            target = focused.flatMap { ids.contains($0) ? $0 : nil } ?? edit.original.first(where: ids.contains)
+        } else {
+            target = VoiceOverEditing.afterRemoval(edit.original, removing: edit.deleted, focused: focused)
+        }
+        if let target, let at = edit.updated.firstIndex(of: target),
+           let next = engine.upcomingSelection(at: at - engine.pos - 1) {
+            panel.requestedFocus = .row(next)
+        } else {
+            panel.requestedFocus = .current
+        }
+    }
+
+    @ViewBuilder private var editBar: some View {
+        if panel.choosing {
+            HStack(spacing: Sp.s3) {
+                Button(panel.selected == editable ? t("Снять выбор") : t("Выбрать все")) {
+                    panel.selected = panel.selected == editable ? [] : editable
+                    panel.rangeStart = nil
+                }
+                Spacer()
+                Text(String(panel.selected.count)).monospacedDigit()
+                Menu {
+                    pinAction(panel.selected)
+                    if panel.selected.count == 1, let entry = panel.selected.first, engine.canPlanQueue {
+                        if engine.plan(.album, moving: entry) != nil {
+                            Button(t("После этого альбома")) { schedule(entry, at: .album); stopChoosing() }
+                        }
+                        if engine.plan(.manual, moving: entry) != nil {
+                            Button(t("После ручных")) { schedule(entry, at: .manual); stopChoosing() }
+                        }
+                    }
+                    Button(t("Следующими")) { apply(panel.selected, .first) }.disabled(panel.selected.isEmpty)
+                    Button(t("В конец очереди")) { apply(panel.selected, .last) }.disabled(panel.selected.isEmpty)
+                    if !panel.selected.isEmpty && panel.selected != editable {
+                        Button(t("Убрать из очереди"), role: .destructive) { apply(panel.selected, .remove) }
+                    }
+                    Button(t("Очистить очередь"), role: .destructive) {
+                        panel.clearSelection = editable
+                        panel.confirmingClear = true
+                    }
+                } label: {
+                    SonarIcon(.more, size: 20).frame(width: Ctl.m, height: Ctl.m)
+                }
+                .accessibilityLabel(t("Очередь"))
+            }
+            .confirmationDialog(t("Очистить очередь?"), isPresented: $panel.confirmingClear, titleVisibility: .visible) {
+                Button(t("Очистить очередь"), role: .destructive) { apply(panel.clearSelection, .remove) }
+                Button(t("Отмена"), role: .cancel) {}
+            }
+            .padding(.horizontal, Sp.s4)
+            .background(.regularMaterial)
+        } else if let edit = panel.pendingUndo, edit.queue == engine.roomQueueGeneration {
+            HStack {
+                Text(t("Очередь изменена")).sonarFont(.small)
+                Spacer()
+                Button(t("Отменить")) {
+                    panel.pendingUndo = nil
+                    engine.undoUpcoming(edit)
+                }
+            }
+            .padding(Sp.s4)
+            .background(.regularMaterial)
         }
     }
 
@@ -1828,38 +2344,48 @@ struct QueueSheet: View {
         return Button {
             guard let live = engine.upcomingOffset(for: selection) else { return }
             engine.jump(toUpcoming: live)
-        } label: { row(track, automatic: automatic) }
+        } label: { plannedRow(track, entry: selection, offset: offset, automatic: automatic) }
         .buttonStyle(.plain)
+        .contextMenu { rowActions(selection, offset: offset) }
         .trackSwipe(.queue, track: track, handle: { action in
             guard let live = engine.upcomingOffset(for: selection) else { return }
             swiped(action, track: track, offset: live)
         })
         .disabled(engine.inRoom || engine.playbackBlocked || (offset == 0 && engine.protectingPartyNext))
-        .id(selection)
+        .accessibilityValue(ordinal(offset))
+        .accessibilityActions { rowActions(selection, offset: offset) }
+        .accessibilityFocused($focus, equals: .row(selection))
+        .id(QueueFocus.row(selection))
         .listRowInsets(trackInsets)
     }
 
     /// Жест по строке «Далее»: в очереди «следующим» и «в конец» переставляют трек, «удалить» — убирает.
     private func swiped(_ action: GestureAction, track: Track, offset: Int) {
+        let change: QueueBatchEdit.Action, text: String
         switch action {
         case .delete:
-            withAnimation(Motion.spring) { engine.removeUpcoming(offset) }
-            engine.message = "Убрано из очереди: «\(track.title)»"
+            change = .remove
+            text = t("Убрано {tracks}", ["tracks": "«\(track.title)»"])
         case .play_next:
-            withAnimation(Motion.spring) { engine.moveUpcoming(offset, toEnd: false) }
-            engine.message = "Следующим: «\(track.title)»"
+            change = .first
+            text = engine.repeatHint ?? "\(t("Следующим")) · \(track.title)"
         case .enqueue:
-            withAnimation(Motion.spring) { engine.moveUpcoming(offset, toEnd: true) }
-            engine.message = "В конце очереди: «\(track.title)»"
+            change = .last
+            text = "\(t("В конец очереди")) · \(track.title)"
         default:
             GestureRunner.perform(action, track: track)
             return
         }
+        guard let entry = engine.upcomingSelection(at: offset),
+              let edit = withAnimation(Motion.spring, { engine.editUpcoming([entry], action: change) }) else { return }
+        panel.pendingUndo = edit
+        engine.message = text
+        restoreFocus(edit, moved: [entry])
         Haptics.tap()
     }
 
     private var trackInsets: EdgeInsets? {
-        largeType ? EdgeInsets(top: 0, leading: Sp.gutter, bottom: 0, trailing: Sp.gutter) : nil
+        largeType ? TrackLine.insets : nil
     }
 
     private func row(_ track: Track, playing: Bool = false, automatic: Bool = false,
@@ -1924,20 +2450,22 @@ struct QueueTrackRow: View {
     }
 
     var body: some View {
-        HStack(spacing: largeType ? Sp.s2 : Sp.s3) {
+        let readable = largeType || textSize > .xLarge
+        let cover = largeType ? TrackLine.cover : 42
+        HStack(alignment: textSize.isAccessibilitySize ? .top : .center, spacing: TrackLine.gap(dense: largeType)) {
             if extended {
-                CoverImage(url: track.coverURL, cornerRadius: 6).frame(width: 42, height: 42)
+                CoverImage(url: track.coverURL, cornerRadius: TrackLine.coverRadius).frame(width: cover, height: cover)
                     .opacity(history.coverOpacity)
                     .transition(.scale(scale: 0.6).combined(with: .opacity))
             } else if current {
                 EqualizerBars(playing: running, color: Theme.accent)
-                    .frame(width: 20)
+                    .frame(width: TrackLine.actionIcon)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(track.title)
-                    .font(largeType ? .headline : .system(size: 15, weight: .medium))
+                    .font(readable ? .headline : .system(size: 15, weight: .medium))
                     .foregroundStyle(titleColor)
-                    .lineLimit(largeType && textSize.isAccessibilitySize ? 2 : 1)
+                    .lineLimit(TrackLine.lines(for: textSize))
                 // Перемешивание и «Следующим» могут разорвать хвост рекомендаций.
                 // Для таких строк и истории показываем причину прямо в строке.
                 if automatic {
@@ -1946,15 +2474,16 @@ struct QueueTrackRow: View {
                         .foregroundStyle(textAccent ?? Theme.accent)
                 }
                 Text(track.artist)
-                    .font(largeType ? .subheadline : .system(size: 13))
+                    .font(readable ? .subheadline : .system(size: 13))
                     .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
+                    .lineLimit(TrackLine.lines(for: textSize))
             }
+            .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: largeType ? 0 : nil)
         }
         .padding(.vertical, extended || largeType ? 0 : 2)
-        .frame(minHeight: largeType ? Ctl.l : nil)
-        .listRowBackground(Color.clear)
+        .frame(minHeight: largeType ? Ctl.l : TrackLine.touch)
+        .listRowBackground(TrackLine.surface)
         .contentShape(Rectangle())
         .animation(Motion.spring, value: extended)
     }
@@ -1975,5 +2504,23 @@ private struct CappedWidth: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         subviews.first?.place(at: bounds.origin, anchor: .topLeading,
                               proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
+    }
+}
+
+// Локализованное представление прогноза принадлежит экрану плеера.
+extension QueueTime {
+    @MainActor
+    func label(at position: Double) -> String {
+        switch self {
+        case .unbounded: return t("Без ограничения по времени")
+        case .unknown: return t("Длительность очереди неизвестна")
+        case let .estimate(seconds, rate):
+            guard let s = Int(exactly: ceil(max(0, seconds - max(0, position) / rate))) else {
+                return t("Длительность очереди неизвестна")
+            }
+            let time = s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
+                                  : String(format: "%d:%02d", s / 60, s % 60)
+            return t("В очереди ≈ {time}", ["time": time])
+        }
     }
 }

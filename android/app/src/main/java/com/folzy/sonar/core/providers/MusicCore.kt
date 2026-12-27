@@ -185,6 +185,7 @@ class MusicCore(
 
     /** Потолок битрейта Яндекса сейчас — для `downloadSource` (скачивание берёт то же качество, что плеер). */
     internal val streamMaxKbps: Int get() = locked { maxKbps }
+    internal val streamYouTubeHigh: Boolean get() = locked { youTubeState.high }
 
     /** Трек SoundCloud играть с Яндекса, если там есть тот же (`audio.sc_via_yandex`): читает резерв (A2). */
     @Volatile

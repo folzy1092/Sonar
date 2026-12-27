@@ -261,6 +261,17 @@ def test_inbox_since_and_retention_and_blocks(client, con, tok):
     assert client.get("/api/inbox", headers=h(tok["kostya"])).json()["items"] == []   # от заблокированных — нет
 
 
+def test_old_suggestions_are_unavailable_in_both_directions_after_block(client, tok):
+    to_kostya = suggest(client, tok).json()
+    to_mira = suggest(client, tok, "kostya", "mira").json()
+    assert client.post("/api/users/mira/block", headers=h(tok["kostya"])).status_code == 204
+    for recipient, item in (("kostya", to_kostya), ("mira", to_mira)):
+        auth = h(tok[recipient])
+        assert client.get("/api/inbox", headers=auth).json()["items"] == []
+        assert client.post(f"/api/suggestions/{item['id']}/answer", headers=auth, json={"action": "next"}).status_code == 404
+        assert client.post(f"/api/inbox/{item['id']}/read", headers=auth).status_code == 404
+
+
 def test_inbox_needs_session(client):
     assert client.get("/api/inbox").status_code == 401
     assert client.post("/api/reactions", json={}).status_code == 401
@@ -319,3 +330,23 @@ def test_poll_cursor_catches_later_event_in_same_millisecond(client, con, tok, m
     for params in [cursor, {"since": cursor["since"]}]:
         newer = client.get("/api/inbox", headers=headers, params=params).json()["items"]
         assert newer == [expected]
+
+
+def test_read_is_independent_idempotent_and_only_for_recipient(client, con, tok):
+    first = suggest(client, tok).json()
+    play(con, "kostya")
+    second = react(client, tok).json()
+    assert first["read_at"] is None and second["read_at"] is None
+    path = "/api/inbox/" + first["id"] + "/read"
+    assert client.post(path, headers=h(tok["mira"])).status_code == 404
+    assert client.post(path, headers=h(tok["lev"])).status_code == 404
+    recipient = h(tok["kostya"])
+    seen = client.post(path, headers=recipient).json()
+    assert seen["read_at"] and seen["answer"] is None and seen["updated_at"] > second["updated_at"]
+    assert client.post(path, headers=recipient).json() == seen
+    assert client.get("/api/inbox", headers=recipient, params={"since": second["updated_at"]}).json()["items"] == [seen]
+    answer = client.post("/api/suggestions/" + first["id"] + "/answer", headers=recipient, json={"action": "next"}).json()
+    assert answer["read_at"] == seen["read_at"] and answer["answer"] == "next"
+    assert client.get("/api/inbox", headers=recipient).json()["items"][0]["read_at"] is None
+    con.execute("DELETE FROM inbox WHERE id = ?", (first["id"],))
+    assert client.post(path, headers=recipient).status_code == 404

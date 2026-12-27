@@ -9,6 +9,37 @@ final class SoundCloudRepairTests: XCTestCase {
         func add(_ value: String) { calls.append(value) }
     }
 
+    func testGuestInitialLookupAndConcurrentRefusals() async throws {
+        let ids = SoundCloudPublicIDs()
+        let seen = Seen()
+        let first = try await ids.resolve(fallback: nil) {
+            await seen.add("initial")
+            return "old"
+        }
+        let results = try await withThrowingTaskGroup(of: String.self) { group in
+            for _ in 0..<8 {
+                group.addTask {
+                    try await ids.resolve(fallback: nil, rejected: first) {
+                        await seen.add("retry")
+                        await Task.yield()
+                        return "new"
+                    }
+                }
+            }
+            var answers = [String]()
+            for try await id in group { answers.append(id) }
+            return answers
+        }
+        XCTAssertEqual(results, Array(repeating: "new", count: 8))
+        let refused = try await ids.resolve(fallback: nil, rejected: "new") {
+            await seen.add("unexpected")
+            return "third"
+        }
+        XCTAssertEqual(refused, "new")
+        let calls = await seen.calls
+        XCTAssertEqual(calls, ["initial", "retry"])
+    }
+
     private struct NoToken: Error {}
 
     private static let unauthorized = ServiceError.http("SoundCloud", 401)

@@ -21,28 +21,29 @@ extension BlendMix {
         return [key(bar - half, from), key(bar + half, to)]
     }
 
-    static func bass(_ plan: TransitionPlan) -> (BlendDeckCurves, BlendDeckCurves) {
-        let n = Double(plan.bars)
+    static func bass(_ plan: TransitionPlan, previewBars: Double? = nil) -> (BlendDeckCurves, BlendDeckCurves) {
+        let n = previewBars ?? Double(plan.bars)
         let swap = plan.bassSwapBar ?? n / 2
+        let lead = plan.bassSwapBar == nil ? 0 : barsOf(plan, swapSec) / 2
         // «такт» перехода: на длинных — один такт, на коротких — меньше
-        let d = min(1, n / 8, swap / 2, (n - swap) / 2)
+        let d = min(1, n / 8, swap / 4, (n - swap) / 4)
         let fadeFrom = swap + (n - swap) / 2
         let a: BlendDeckCurves = [
             .gain: [key(swap, 1), key(swap + d, bassHold), key(fadeFrom, bassHold), key(n, 0, .eq)],
-            .low: step(plan, swap, 0, offDb, swapSec),
+            .low: step(plan, swap - 3 * lead, 0, offDb, swapSec),
             .high: [key(swap, 0), key(swap + d, bassHighDb), key(fadeFrom, offDb)],
         ]
         // B входит без низа и без верха — одна середина, верх подтягивается ко второй половине разгона
         let b: BlendDeckCurves = [
             .gain: [key(0, 0), key(d, 0.2), key(swap / 2, bassHold, .eq), key(swap, bassHold), key(swap + d, 1)],
-            .low: step(plan, swap, offDb, 0, swapSec),
+            .low: step(plan, swap - lead, offDb, 0, swapSec),
             .high: [key(swap / 2, offDb), key(swap, bassHighDb), key(swap + d, 0)],
         ]
         return (a, b)
     }
 
-    static func filter(_ plan: TransitionPlan, nyquist: Double) -> (BlendDeckCurves, BlendDeckCurves) {
-        let n = Double(plan.bars)
+    static func filter(_ plan: TransitionPlan, nyquist: Double, previewBars: Double? = nil) -> (BlendDeckCurves, BlendDeckCurves) {
+        let n = previewBars ?? Double(plan.bars)
         if plan.inAtBar > 0 {
             // Два плотных несовместимых ритма. Низ A уходит до первого удара B.
             let cue = Double(plan.inAtBar)
@@ -56,9 +57,10 @@ extension BlendMix {
                 ], [.gain: [key(cue, 0), key(cue + open, 1, .eq)]])
             }
             return ([
+                .low: [key(cue - beat, 0), key(cue, -16)],
                 .gain: [key(cue, 1), key(cue + beat, 0.18), key(n, 0)],
                 .hpHz: highPass
-            ], [.gain: [key(cue, 0), key(cue + beat, 1, .eq)]])
+            ], [.gain: [key(cue, 0), key(cue + 0.045 * plan.tempoA / 240, 1, .eq)]])
         }
         // такт, где экспонента HPF у A проходит 150 Гц (≈ середина), — оттуда бас B за такт выходит в 0 дБ
         let handoff = (n * log(filterBassHandoffHz / hpFrom)) / log(filterHpTo / hpFrom)
@@ -95,8 +97,8 @@ extension BlendMix {
         return (a, b)
     }
 
-    static func smooth(_ plan: TransitionPlan) -> (BlendDeckCurves, BlendDeckCurves) {
-        let n = Double(plan.bars)
+    static func smooth(_ plan: TransitionPlan, previewBars: Double? = nil) -> (BlendDeckCurves, BlendDeckCurves) {
+        let n = previewBars ?? Double(plan.bars)
         let a: BlendDeckCurves = [
             .gain: [key(0, 1), key(n, 0, .eq)],
             .low: [key((3 * n) / 8, 0), key(n / 2, smoothMeetDb), key((3 * n) / 4, offDb)],

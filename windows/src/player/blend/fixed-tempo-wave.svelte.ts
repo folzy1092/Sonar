@@ -9,10 +9,10 @@ import { player } from '../player.svelte'
 import { blendAnalysis } from './analyze.svelte'
 import type { BlendAnalysis } from './analysis'
 import { makeFixedTempoTarget, type FixedTempoTarget } from './fixed-tempo'
-import { pickFixedTempoTracks, rhythmProfile } from './fixed-tempo-wave'
+import { MAX_CHECK, pickFixedTempoTracks, rhythmProfile } from './fixed-tempo-wave'
 import { cancelRecommendationStart, startRecommendation } from '../recommendation-start'
 
-export type FixedTempoStatus = 'idle' | 'loading' | 'active' | 'offline' | 'unavailable' | 'no-grid' | 'no-matches' | 'unsafe' | 'changed' | 'failed'
+export type FixedTempoStatus = 'idle' | 'loading' | 'active' | 'offline' | 'unavailable' | 'no-grid' | 'no-matches' | 'unsafe' | 'changed' | 'network' | 'failed'
 
 interface Session {
   id: string
@@ -28,6 +28,12 @@ function identity() {
   return `${account.sessionGeneration}:${account.user?.id ?? account.signedIn}`
 }
 
+function transportFailure(error: unknown): boolean {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true
+  const message = error instanceof Error ? error.message : String(error)
+  return /failed to fetch|networkerror|network request failed|error sending request for url|net::err_(?:internet_disconnected|connection_|name_not_resolved)|dns error/i.test(message)
+}
+
 function entryId() {
   return player.entryIds[player.order[player.pos]]
 }
@@ -36,13 +42,22 @@ function nextId() {
   return crypto.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`
 }
 
-async function bounded<T>(work: Promise<T>, ms = 12_000): Promise<T> {
+// Один бюджет на все стадии порции. По отдельности сеть и анализ не занимают больше 12 с.
+async function bounded<T>(work: () => Promise<T>, deadline: number, stop?: AbortSignal): Promise<T> {
+  const ms = Math.min(12_000, deadline - performance.now())
+  if (ms <= 0 || stop?.aborted) throw new Error('tempo timeout')
+  let abort: (() => void) | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    return await Promise.race([work, new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error('tempo timeout')), ms)
+    return await Promise.race([work(), new Promise<never>((_, reject) => {
+      abort = () => reject(new Error('tempo timeout'))
+      stop?.addEventListener('abort', abort, { once: true })
+      timer = setTimeout(abort, ms)
     })])
-  } finally { clearTimeout(timer) }
+  } finally {
+    clearTimeout(timer)
+    if (abort) stop?.removeEventListener('abort', abort)
+  }
 }
 
 class FixedTempoWave {
@@ -94,12 +109,14 @@ class FixedTempoWave {
     const accountId = identity()
     const context = player.context
     const track = player.current?.ref
+    const pause = player.pauseGeneration
+    const permitted = () => seed.ref === track || pause === player.pauseGeneration
     const entry = entryId()
     const intent = player.recommendationIntentGeneration
     // Protect explicit queue edits without treating a system append as a change of intent.
     const ownsStart = () => !signal.aborted && version === this.version
     const sameTrack = () => accountId === identity() && context === player.context && track === player.current?.ref && entry === entryId()
-    const unchanged = () => ownsStart() && sameTrack() && intent === player.recommendationIntentGeneration
+    const unchanged = () => ownsStart() && permitted() && sameTrack() && intent === player.recommendationIntentGeneration
     const allowed = () => unchanged() && !offline.on
     const result = (status: FixedTempoStatus): FixedTempoStatus => {
       if (ownsStart()) this.status = status
@@ -109,26 +126,29 @@ class FixedTempoWave {
     const aborted = (): FixedTempoStatus =>
       result(!ownsStart() ? 'idle' : offline.on ? 'offline' : sameTrack() ? 'unsafe' : 'changed')
     // A failure of a run the user already cancelled stays silent; a failure caused by going offline says so.
-    const failed = (status: 'failed' | 'unsafe' | 'unavailable'): FixedTempoStatus =>
+    const failed = (status: 'failed' | 'unsafe' | 'unavailable' | 'network'): FixedTempoStatus =>
       !ownsStart() ? 'idle' : result(offline.on ? 'offline' : status)
     if (offline.on) return result('offline')
     if (seed.available === false || !offline.allows(seed)) return result('unavailable')
     this.status = 'loading'
+    const deadline = performance.now() + 25_000
     try {
-      await bounded(api.cacheTracks([seed]))
+      await bounded(() => api.cacheTracks([seed]), deadline, signal)
       if (!allowed()) return aborted()
-      const stream = seed.ref !== track ? await bounded(api.streamUrl(seed.ref, seed)) : undefined
+      const stream = seed.ref !== track ? await bounded(() => api.streamUrl(seed.ref, seed), deadline, signal) : undefined
       if (!allowed()) return aborted()
-      const probe = blendAnalysis.peek(seed.ref) ?? await bounded(blendAnalysis.request(seed.ref))
+      if (stream?.preview) return result('unavailable')
+      const probe = blendAnalysis.peek(seed.ref) ?? await bounded(() => blendAnalysis.request(seed.ref), deadline, signal)
       if (!allowed()) return aborted()
+      if (!probe && transportFailure(blendAnalysis.failure(seed.ref))) return result('network')
       if (!probe || probe.ref !== seed.ref || !rhythmProfile(probe)) return result('no-grid')
       const target = makeFixedTempoTarget(probe, 1)
       const id = nextId()
       const session: Session = { id, scope: `tempo:${id}`, seed, probe, target, seen: new Set([seed.ref]), identity: accountId }
-      const tracks = await this.portion(session, allowed)
+      const tracks = await this.portion(session, allowed, deadline, signal)
       if (!allowed()) return aborted()
       if (!tracks.length) return result('no-matches')
-      const latest = () => ownsStart() && accountId === identity() && !offline.on
+      const latest = () => ownsStart() && permitted() && accountId === identity() && !offline.on
       if (!await player.launchFixedTempo(seed, tracks, session.scope, title, target,
         stream ? { stream, latest } : undefined)) return failed('unsafe')
       if (!ownsStart()) return 'idle'
@@ -138,7 +158,8 @@ class FixedTempoWave {
       return result('active')
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
-      return failed(isFallbackError(seed.ref, error) || isRemovedError(seed.ref, message) ? 'unavailable' : 'failed')
+      if (isFallbackError(seed.ref, error) || isRemovedError(seed.ref, message)) return failed('unavailable')
+      return failed(transportFailure(error) ? 'network' : 'failed')
     }
   }
 
@@ -151,28 +172,47 @@ class FixedTempoWave {
     this.status = 'idle'
   }
 
-  private async portion(session: Session, currentRun: () => boolean): Promise<Track[]> {
-    const items = await bounded(wave.seedCandidates(session.seed, [...session.seen].slice(-256), session.id))
+  private async portion(session: Session, currentRun: () => boolean, deadline = performance.now() + 25_000, signal?: AbortSignal): Promise<Track[]> {
+    const items = await bounded(() => wave.seedCandidates(session.seed, [...session.seen].slice(-256), session.id), deadline, signal)
     if (!currentRun()) return []
-    const allowed = items.filter(item => item.available !== false && !session.seen.has(item.ref) && offline.allows(item))
-      .sort((a, b) => Number(!!blendAnalysis.peek(b.ref)) - Number(!!blendAnalysis.peek(a.ref)))
+    const unique = new Set<string>()
+    const allowed = items.filter(item => {
+      if (item.available === false || unique.has(item.ref) || session.seen.has(item.ref) || !offline.allows(item)) return false
+      unique.add(item.ref)
+      return true
+    }).slice(0, MAX_CHECK)
     if (!allowed.length) return []
-    await bounded(api.cacheTracks(allowed.slice(0, 12)))
+    // party(..., false) поднимает готовые карты из базы и не запускает фоновый анализ.
+    await bounded(() => Promise.all([
+      api.cacheTracks(allowed),
+      blendAnalysis.party(allowed.map(item => item.ref), () => false).catch(() => {}),
+    ]), deadline, signal)
     if (!currentRun()) return []
-    let failed = false
+    let failure: unknown
     const tail = player.upNext.at(-1)
     const tracks = await pickFixedTempoTracks({
       target: session.target, seed: session.probe, items: allowed, seen: session.seen,
       current: player.context === session.scope && player.current
         ? (tail && blendAnalysis.peek(tail.ref)) ?? blendAnalysis.peek(player.current.ref) : undefined,
       canUse: offline.allows,
-      analysis: async (ref) => blendAnalysis.peek(ref) ?? await bounded(blendAnalysis.request(ref, 'party')).catch(() => {
-        failed = true
-        return null
-      }),
+      cached: ref => !!blendAnalysis.peek(ref),
+      analysis: async (ref, stop) => {
+        try {
+          const result = blendAnalysis.peek(ref) ?? await bounded(() => blendAnalysis.request(ref, 'party'),
+            deadline, signal ? AbortSignal.any([signal, stop]) : stop)
+          if (!result) {
+            const reason = blendAnalysis.failure(ref)
+            if (reason && transportFailure(reason)) failure = reason
+          }
+          return result
+        } catch (error) {
+          if (!stop.aborted && !failure) failure = error
+          return null
+        }
+      },
       currentRun,
     })
-    if (currentRun() && !tracks.length && failed) throw new Error('tempo analysis failed')
+    if (currentRun() && !tracks.length && failure) throw failure
     return tracks
   }
 

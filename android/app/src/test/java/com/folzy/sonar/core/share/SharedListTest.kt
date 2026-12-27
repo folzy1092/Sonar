@@ -6,6 +6,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -242,4 +243,38 @@ class SharedListTest {
     }
 
     // endregion
+
+    @Test
+    fun revokedLinksDropTheSnapshotAfterOneMinuteOrBeforeTheFirstFrameOnResume() = runTest {
+        for (status in listOf(403, 404, 410)) {
+            val code = "aBc1234"
+            fun gone(): Nothing = throw ApiError(status, "gone", "")
+            assertEquals(SharedOpened.Missing, SharedList.open(code, false) { gone() })
+            var shown = 0
+            val start = currentTime
+            assertEquals(SharedOpened.Missing, SharedList.watch(code, false, { shown++ }) { gone() })
+            assertEquals(60_000L, currentTime - start)
+            assertEquals(1, shown)
+            assertEquals(SharedOpened.Missing, SharedList.watch(code, true, { shown++ }) { gone() })
+            assertEquals(60_000L, currentTime - start)
+            assertEquals(1, shown)
+        }
+    }
+
+    @Test
+    fun oldServersStopPollingAndNetworkFailureHidesUnverifiedContent() = runTest {
+        var shown = 0
+        var calls = 0
+        assertNull(SharedList.watch("aBc1234", false, { shown++ }) {
+            if (++calls == 2) throw ApiError(405, "method", "")
+        })
+        assertEquals(2, calls)
+        assertEquals(120_000L, currentTime)
+        assertEquals(1, shown)
+        assertEquals(SharedOpened.Failed, SharedList.watch("aBc1234", true, { shown++ }) {
+            throw ApiError.network("offline")
+        })
+        assertEquals(1, shown)
+        assertEquals(SharedOpened.Missing, SharedList.watch("/bad", true, { shown++ }) { error("bad code") })
+    }
 }

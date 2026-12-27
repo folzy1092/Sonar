@@ -8,7 +8,7 @@ import UIKit
 /// галереи), прозрачность и тип стекла, скругление, мини-плеер, анимации. Всё применяется сразу.
 struct LookSettingsView: View {
     enum Sheet: String, Identifiable {
-        case style, background, glass, corners, strength, tint
+        case style, background, glass, corners, strength, tint, density
         var id: String { rawValue }
     }
 
@@ -19,6 +19,7 @@ struct LookSettingsView: View {
     @State private var photo: PhotosPickerItem?
     @State private var pickAfterSheet = false
     @State private var failed = false
+    @AppStorage(LookKey.libraryDensity) private var density = LibraryDensity.regular
     /// Текущий значок приложения — система его помнит сама; перечитываем, когда вернулись с экрана значка.
     @State private var appIcon = AppIcon.shown
 
@@ -109,6 +110,7 @@ struct LookSettingsView: View {
 
             LookCard {
                 LookRow(title: "Скругление", value: corners.title, icon: corners.icon) { sheet = .corners }
+                LookRow(title: t("Плотность списка"), value: density.title, icon: density.icon) { sheet = .density }
                 NavigationLink { MiniPlayerSettingsView() } label: {
                     LookRowLabel(title: "Мини-плеер", value: MiniStyle.current(settings).preset.title, icon: .capsule)
                 }
@@ -230,6 +232,12 @@ struct LookSettingsView: View {
         switch kind {
         case .style:
             StylePickerSheet()
+        case .density:
+            let options = LibraryDensity.allCases.map { LookChoice(id: $0.rawValue, title: $0.title, icon: $0.icon) }
+            LookChoiceSheet(options: options, selected: density.rawValue) { id in
+                if let choice = LibraryDensity(rawValue: id) { density = choice }
+            }
+            .lookSheet(height: LookChoiceSheet.height(options.count))
         case .background:
             let options = BackdropMode.allCases.map { LookChoice(id: $0.rawValue, title: $0.title, icon: backdropIcon($0)) }
             LookChoiceSheet(options: options, selected: backdrop.rawValue) { id in

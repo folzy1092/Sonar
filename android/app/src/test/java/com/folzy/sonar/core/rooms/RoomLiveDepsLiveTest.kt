@@ -143,6 +143,12 @@ class RoomLiveDepsLiveTest {
         assertNull(RoomRest.parseLimit(obj("""{"room_limit":{"free":4}}""")))
         assertNull(RoomRest.parseLimit(obj("""{"room_limit":{"free":"4","deep":8}}""")))
         assertEquals(RoomLimit(4, 8), RoomRest.parseLimit(obj("""{"room_limit":{"free":4,"deep":8}}""")))
+        assertEquals(RoomLimit(4, 8, true),
+            RoomRest.parseLimit(obj("""{"room_limit":{"free":4,"deep":8},"room_blend_version":1}""")))
+        for (version in listOf("0", "2", "true", "\"1\"")) {
+            assertEquals(RoomLimit(4, 8),
+                RoomRest.parseLimit(obj("""{"room_limit":{"free":4,"deep":8},"room_blend_version":$version}""")))
+        }
     }
 
     @Test

@@ -426,8 +426,15 @@ def test_local_job_and_cli_restore_without_external_tools(source, tmp_path, monk
     from sonar import backup_cli, backup_jobs
     from sonar.config import Settings
 
+    from sonar import list_shares
+
     attachment = _add_attachment(source)
     root, database, original = source
+    snapshot = {"kind": "playlist", "source": "pl:album", "name": "Album",
+                "tracks": [{"ref": "sc:1", "title": "Сигнал", "artist": "Тест"}]}
+    closed = list_shares.create(original, "listener", snapshot)
+    assert list_shares.retire(original, "listener", closed, "closed")
+    active = list_shares.create(original, "listener", {**snapshot, "publish": True})
     # 2 000 отдельных записей, включая повторы одного трека.
     with db.tx(original):
         for index in range(2, 2001):
@@ -461,6 +468,12 @@ def test_local_job_and_cli_restore_without_external_tools(source, tmp_path, monk
         assert con.execute("PRAGMA foreign_key_check").fetchall() == []
         assert con.execute(rows).fetchall() == expected
         assert con.execute("SELECT path FROM support_files").fetchone() == (str(restored / "support_files" / attachment.name),)
+    # Повторное открытие через штатную миграцию тоже не должно вернуть отозванную ссылку.
+    with closing(db.connect(restored / "sonar.db")) as migrated:
+        assert list_shares.get(migrated, closed) is None
+        assert list_shares.unavailable(migrated, closed) == (403, "share_closed")
+        assert list_shares.get(migrated, active)["tracks"][0]["ref"] == "sc:1"
+        assert [tuple(row) for row in migrated.execute(rows)] == expected
     assert (restored / "support_files" / attachment.name).read_bytes() == attachment.read_bytes()
     assert backup_cli.main(["mark-verified", str(archive), "--remote", "local",
                             "--local-dir", str(settings.backup_directory)]) == 0

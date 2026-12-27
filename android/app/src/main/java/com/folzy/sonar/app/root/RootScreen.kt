@@ -1,5 +1,9 @@
 package com.folzy.sonar.app.root
 
+import com.folzy.sonar.ui.components.CoverMotion
+import com.folzy.sonar.ui.components.LocalCoverMotion
+import com.folzy.sonar.ui.components.CoverTransfer
+import com.folzy.sonar.ui.components.coverRoot
 import com.folzy.sonar.Action
 import com.folzy.sonar.core.providers.playable
 import com.folzy.sonar.Actions
@@ -75,6 +79,7 @@ import com.folzy.sonar.core.home.ReleaseLinkInbox
 import com.folzy.sonar.core.home.ReleaseNotifier
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.importer.CoreImportBackend
+import com.folzy.sonar.core.importer.ImportCheckpoint
 import com.folzy.sonar.core.onboarding.OnboardingCore
 import com.folzy.sonar.core.providers.myPlaylists
 import com.folzy.sonar.features.home.HomeScreen
@@ -432,8 +437,10 @@ private fun RootContent(
         }
     }
 
+    SonarApp.existingRooms?.selection?.let { com.folzy.sonar.features.social.RoomSelectionDialog(it) }
+
     val pages = rememberPages()
-    val serviceLists = rememberServiceLists()
+    val serviceLists = rememberServiceLists(profile)
     DisposableEffect(serviceLists, importOwner) {
         onDispose { serviceLists.releaseOwner(importOwner) }
     }
@@ -448,6 +455,12 @@ private fun RootContent(
     val currentRef = remember(player) { player.state.map { it.current?.ref }.distinctUntilChanged() }
 
     // один хост меню трека на всё приложение: строки списков открывают его через `LocalTrackMenu`
+    val motionAllowed = com.folzy.sonar.features.player.rememberPlayerMotionAllowed()
+    val coverMotion = remember(motionAllowed, remoteMini != null) {
+        if (motionAllowed && remoteMini == null) CoverMotion() else null
+    }
+    val expandingCover = remember(playerPresentation, coverMotion) { coverMotion?.hop?.full == true }
+    androidx.compose.runtime.CompositionLocalProvider(LocalCoverMotion provides coverMotion) {
     ProvidePlayerSurfaces(mini?.coverUrl) {
     TrackMenuHost(
         player = player,
@@ -468,7 +481,8 @@ private fun RootContent(
         }
         Box(
             modifier.fillMaxSize().background(Theme.background)
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                .coverRoot(coverMotion),
         ) {
             // ‹ в шапке — то же, что системная «назад»: экран с локальным состоянием («Все треки» исполнителя) закроет только его
             NavHost(
@@ -506,6 +520,7 @@ private fun RootContent(
                             onOpenRecap = { nav.push(tab, Route.Recap(it)) },
                             onOpenFriends = { nav.push(tab, Route.Friends) },
                             onOpenCommunity = { nav.push(tab, Route.Community) },
+                            onOpenLiked = { nav.push(tab, Route.Liked) },
                             onOpenCapsule = { nav.push(tab, Route.DailyCapsule) },
                         )
                     }
@@ -588,7 +603,7 @@ private fun RootContent(
                         name = route.name,
                         currentRef = currentRef,
                         env = env,
-                        onPlay = player::play,
+                        onPlay = player::playPlaylist,
                         onClose = { nav.pop(tab) },
                     )
                     is Route.SmartPlaylist -> SmartPlaylistScreen(
@@ -606,6 +621,7 @@ private fun RootContent(
                         onOpenAlbum = { nav.push(tab, Route.Album(it.ref, it.title)) },
                         onOpenServices = { nav.push(tab, Route.Services) },
                         onPlay = { tracks, index -> player.play(tracks, index, searchContext) },
+                        onNext = player::playNext,
                     )
                     is Route.Artist -> ArtistScreen(
                         model = remember(entry.id) { pages.cache.artist(entry.id, route.ref) },
@@ -621,7 +637,7 @@ private fun RootContent(
                         model = remember(entry.id) { pages.cache.album(entry.id, route.ref) },
                         title = route.title,
                         env = env,
-                        onPlay = player::play,
+                        onPlay = player::playPlaylist,
                     )
                     Route.Settings -> SettingsScreen(
                         onOpenServices = { nav.push(tab, Route.Services) },
@@ -831,8 +847,12 @@ private fun RootContent(
             // полный плеер поверх панели; закрытие — в `FullPlayerScreen` (⌄, смахивание вниз, «назад»)
             AnimatedVisibility(
                 visible = playerOpen && hasMini,
-                enter = slideInVertically { it },
-                exit = slideOutVertically { it },
+                enter = when {
+                    !motionAllowed -> androidx.compose.animation.EnterTransition.None
+                    expandingCover -> fadeIn(androidx.compose.animation.core.tween(175))
+                    else -> slideInVertically { it }
+                },
+                exit = if (motionAllowed) slideOutVertically { it } else androidx.compose.animation.ExitTransition.None,
             ) {
                 key(playerPresentation) {
                     FullPlayerScreen(
@@ -843,6 +863,8 @@ private fun RootContent(
                     )
                 }
             }
+
+            CoverTransfer(coverMotion, playerOpen && hasMini, mini?.trackRef)
 
             // пропала сеть — предложить офлайн-режим; сам режим не включается
             AnimatedVisibility(
@@ -866,6 +888,7 @@ private fun RootContent(
         }
     }
     }
+    }
 }
 
 /** Модели страниц исполнителя и альбома: живут, пока запись есть в стеке, переживают переключение вкладок. */
@@ -879,10 +902,15 @@ private fun rememberPages(): Pages {
 
 /** Страницы сервиса живут в стеке; общий черновик переноса ограничен текущим сеансом аккаунта. */
 @Composable
-private fun rememberServiceLists(): ServiceListsCache {
+private fun rememberServiceLists(profile: String): ServiceListsCache {
     val scope = rememberCoroutineScope()
-    return remember {
-        ServiceListsCache(scope, CoreImportBackend(SonarApp.music), currentOwner = { SonarApp.account.ownerGeneration.value }) {
+    val context = LocalContext.current.applicationContext
+    return remember(profile) {
+        ServiceListsCache(
+            scope, CoreImportBackend(SonarApp.music),
+            currentOwner = { SonarApp.account.ownerGeneration.value },
+            checkpoint = ImportCheckpoint(context.noBackupFilesDir, profile),
+        ) {
             SonarApp.music.myPlaylists()
         }
     }

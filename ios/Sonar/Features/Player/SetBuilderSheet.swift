@@ -5,6 +5,7 @@ import SwiftUI
 /// `BlendSetStore` + `SetBuilder` (общий фикстур-тест с ПК).
 struct SetBuilderSheet: View {
     let session: BlendSetStore.Session
+    let currentSource: @MainActor () -> SetVersion.Source
     let currentTracks: @MainActor () -> [Track]
     @State private var saveFailed = false
     @State private var draggingEnergy = false
@@ -23,6 +24,10 @@ struct SetBuilderSheet: View {
             if store.isCurrent(session) { editor }
             else { Color.clear.task { dismiss() } }
         }
+        .onChange(of: OfflineMode.shared.isOn ? store.result : nil, initial: true) { _, result in
+            guard result?.rows.isEmpty == false, !store.checking else { return }
+            store.checkOffline(session)
+        }
         .onDisappear { store.close(session) }
     }
 
@@ -40,6 +45,9 @@ struct SetBuilderSheet: View {
                     }) { if store.length != $0 { store.select(session, length: $0) } }
                     .disabled(draggingEnergy)
                     content
+                    if session.archive != nil {
+                        SetVersionsPanel(session: session, currentSource: currentSource, dragging: draggingEnergy)
+                    }
                     if inlineActions { actions }
                     if let result = store.draft.visible, !result.rows.isEmpty { order(result) }
                 }
@@ -136,7 +144,17 @@ struct SetBuilderSheet: View {
                 .sonarFont(.small)
                 .foregroundStyle(Theme.textSecondary)
         } else if store.result != nil {
-            if let timed = store.timed { estimate(timed) }
+            if let timed = store.timed {
+                if store.draft.restoredTransitions != nil {
+                    // Вернули сохранённый порядок. Активные скорости и настройки могли измениться.
+                    Text(verbatim: t("Сохранённая версия") + " · ≈ " + clock(timed.durationMs))
+                        .sonarFont(.small, mono: true)
+                        .foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    estimate(timed)
+                }
+            }
         }
         if let visible = store.draft.visible, !visible.rows.isEmpty {
             rebuild(visible)
@@ -246,7 +264,6 @@ struct SetBuilderSheet: View {
     private func signed(_ ms: Double) -> String { (ms < 0 ? "−" : "+") + clock(ms) }
 
     private func estimate(_ set: TimedSet) -> some View {
-        let target = Double(store.length.rawValue) * 60_000
         let count = set.result.rows.count
         let tracks = "\(count) " + tn(count, "трек", "трека", "треков")
         let remaining = t("Осталось {time}", ["time": clock(set.remainingMs)])
@@ -263,9 +280,9 @@ struct SetBuilderSheet: View {
                 .foregroundStyle(Theme.text)
             Group {
                 Text(details)
-                if let next = set.nextMs, next - target < set.remainingMs {
+                if let next = set.overrun(for: store.length) {
                     Text(t("Ещё один трек даст {time}, на {extra} дольше цели.",
-                           ["time": clock(next), "extra": clock(next - target)]))
+                           ["time": clock(next.duration), "extra": clock(next.extra)]))
                 }
                 if set.fallbacks > 0 { Text(t("Запасных переходов: {n}", ["n": "\(set.fallbacks)"])) }
                 if set.unknown > 0 { Text(t("Пропущено без длительности: {n}", ["n": "\(set.unknown)"])) }

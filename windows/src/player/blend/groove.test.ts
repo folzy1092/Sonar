@@ -41,6 +41,13 @@ describe('Устойчивая серия низких атак', () => {
     b.gridStable = false
     expect(bassTransfer(a,b,0,0,8,1)).toBeUndefined()
   })
+  it('держит A при подтверждённом отсутствии баса B, не додумывает неполную карту', () => {
+    const a = track(starts.map(()=>four))
+    const b = track(starts.map(()=>0))
+    b.bars.low.fill(.05)
+    expect(bassTransfer(a,b,0,0,8,1)).toBe(7.75)
+    expect(bassTransfer(a,b,0,1,8,1)).toBeUndefined()
+  })
   it('находит последний устойчивый удар A и ближайший следующий удар B', () => {
     const a = track([four,four,four,0x11,0,0,0,1])
     const b = track(starts.map(()=>four))

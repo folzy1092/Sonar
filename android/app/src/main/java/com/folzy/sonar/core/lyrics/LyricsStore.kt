@@ -38,7 +38,7 @@ sealed interface LyricsState {
 
     data object Loading : LyricsState
 
-    data class Found(val lyrics: Lyrics) : LyricsState
+    data class Found(val lyrics: Lyrics, val original: Lyrics = lyrics) : LyricsState
 
     /** Текста нигде нет — пустое состояние без тостов (LYRICS.md §7). */
     data object NotFound : LyricsState
@@ -98,6 +98,8 @@ class LyricsStore(
     /** Тексты скачанных треков (`Downloads/lyrics`, вне `cacheDir`): `prune` их не трогает. `null` — не хранить. */
     private val pinned: LyricsCache? = null,
     private val accountID: () -> String? = { null },
+    private val readDrift: (String) -> LyricsDrift? = { null },
+    private val writeDrift: (String, LyricsDrift?) -> Unit = { _, _ -> },
 ) {
     private val stateFlow = MutableStateFlow<LyricsState>(LyricsState.Idle)
     private val trackRefFlow = MutableStateFlow<String?>(null)
@@ -181,11 +183,11 @@ class LyricsStore(
                 if (trackRef.value != ref || !isCurrent() || offline() || refreshToken == generation) return@withContext
                 val previousState = state.value
                 val downloaded = nonempty(pinned?.snapshot(ref))
-                val previous = nonempty((previousState as? LyricsState.Found)?.lyrics) ?: nonempty(memory[ref]?.lyrics)
+                val previous = nonempty((previousState as? LyricsState.Found)?.original) ?: nonempty(memory[ref]?.lyrics)
                     ?: nonempty(cache.snapshot(ref)) ?: downloaded
                 generation += 1
                 refreshToken = generation
-                stateFlow.value = if (previous != null) LyricsState.Found(previous) else LyricsState.Loading
+                stateFlow.value = if (previous != null) display(ref, previous) else LyricsState.Loading
                 Refresh(generation, previous, downloaded, previousState, inflight.remove(ref))
             }
             running?.cancel()
@@ -201,7 +203,7 @@ class LyricsStore(
                         cache.put(ref, fresh, clock())
                         if (pinned?.file(ref)?.exists() == true) pinned.put(ref, fresh, clock())
                         memory[ref] = Slot(fresh)
-                        stateFlow.value = LyricsState.Found(fresh)
+                        stateFlow.value = display(ref, fresh)
                     } else if (previous == null) {
                         stateFlow.value = LyricsState.NotFound
                     }
@@ -268,7 +270,7 @@ class LyricsStore(
         synchronized(lock) {
             if (token == generation) {
                 val latest = nonempty(memory[track.ref]?.lyrics ?: found)
-                stateFlow.value = latest?.let { LyricsState.Found(it) } ?: LyricsState.NotFound
+                stateFlow.value = latest?.let { display(track.ref, it) } ?: LyricsState.NotFound
             }
         }
     }
@@ -279,7 +281,7 @@ class LyricsStore(
         val hit = withContext(io) {
             synchronized(lock) {
                 if (trackRef.value == ref && refreshToken == generation) {
-                    return@synchronized Slot((state.value as? LyricsState.Found)?.lyrics)
+                    return@synchronized Slot((state.value as? LyricsState.Found)?.original)
                 }
                 memory[ref]?.let { return@synchronized it }
                 val entry = cache.lookup(ref, clock())
@@ -308,7 +310,7 @@ class LyricsStore(
         val ref = track.ref
         val query = LyricsQuery.of(track)
         val job = synchronized(lock) {
-            if (trackRef.value == ref && refreshToken == generation) return (state.value as? LyricsState.Found)?.lyrics
+            if (trackRef.value == ref && refreshToken == generation) return (state.value as? LyricsState.Found)?.original
             memory[ref]?.let { return it.lyrics }
             inflight[ref] ?: run {
                 val account = accountID()
@@ -342,6 +344,10 @@ class LyricsStore(
             throw LyricsSourceError(0, "поиск отменён")
         }
     }
+
+    /** Для оценки в Хранилище, на IO. Сроки кэша не продлеваем, поиск не запускаем. */
+    internal fun hasLocalText(ref: String): Boolean =
+        nonempty(pinned?.snapshot(ref)) != null || nonempty(cache.snapshot(ref)) != null
 
     /**
      * Трек скачан — текст рядом с ним. Текста нет — пустая запись: найдётся позже — поиск её обновит. Сеть упала — ничего
@@ -401,7 +407,7 @@ class LyricsStore(
                     !canRefresh(cached, saved)) return@synchronized
                 cache.put(ref, saved, clock())
                 memory[ref] = Slot(saved)
-                if (trackRefFlow.value == ref) stateFlow.value = LyricsState.Found(saved)
+                if (trackRefFlow.value == ref) stateFlow.value = display(ref, saved)
             }
         }
     }
@@ -433,7 +439,7 @@ class LyricsStore(
         val offset = offset(ref)
         return synchronized(lock) {
             val shown = (stateFlow.value as? LyricsState.Found)?.lyrics?.takeIf { trackRefFlow.value == ref }
-            val loaded = shown ?: memory[ref]?.lyrics
+            val loaded = shown ?: memory[ref]?.lyrics?.let { display(ref, it).lyrics }
             if (loaded == null || !loaded.synced) return@synchronized null
             val saved = vocalMemos[ref]
             if (saved != null && saved.ref == ref && saved.lyrics == loaded && saved.offset == offset &&
@@ -449,6 +455,21 @@ class LyricsStore(
     // MARK: сдвиг синхронизации (LYRICS.md §5)
 
     /** Сдвиг текста трека, секунды (−15…+15). Прибавляется к позиции до поиска строки и слова. */
+    private fun display(ref: String, original: Lyrics): LyricsState.Found {
+        val correction = readDrift(LyricsDrift.key(accountID(), ref, original))
+        return LyricsState.Found(correction?.applyTo(original) ?: original, original)
+    }
+
+    fun calibrate(ref: String, expected: Lyrics, drift: LyricsDrift?): Boolean = synchronized(lock) {
+        val found = stateFlow.value as? LyricsState.Found ?: return false
+        if (trackRefFlow.value != ref || found.original != expected) return false
+        val adjusted = if (drift == null) expected else drift.applyTo(expected) ?: return false
+        writeDrift(LyricsDrift.key(accountID(), ref, expected), drift)
+        setOffset(0.0, ref)
+        stateFlow.value = LyricsState.Found(adjusted, expected)
+        true
+    }
+
     fun offset(ref: String): Double = LyricsClock.offsetFromMs(offsets.value[ref])
 
     /** 0 — запись удаляется. */

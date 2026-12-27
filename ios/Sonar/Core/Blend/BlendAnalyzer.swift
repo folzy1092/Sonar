@@ -46,7 +46,8 @@ enum BlendAnalyzer {
         let (bars, chroma) = BlendStructure.barFeatures(frames, starts: starts, barMs: Double(beatsPerBar) * grid.beatMs)
         try check()
         let (key, keyConf) = BlendKey.key(frames, startMs: startMs, endMs: endMs)
-        let loudness = try BlendLoudness.loudness(of: mono, check: check)
+        var local = [Double]()
+        let loudness = try BlendLoudness.loudness(of: mono, local: &local, check: check)
         try check()
         let phrases = BlendStructure.phrases(bars, chroma: chroma)
         let sections = BlendSections.sectionsOf(bars, chroma: chroma, phrases: phrases)
@@ -66,6 +67,7 @@ enum BlendAnalyzer {
             key: key,
             keyConf: keyConf,
             loudness: loudness,
+            localLufs: local,
             bars: bars,
             phrases: phrases,
             sections: sections

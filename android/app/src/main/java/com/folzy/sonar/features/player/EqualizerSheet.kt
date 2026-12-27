@@ -1,5 +1,8 @@
 package com.folzy.sonar.features.player
 
+import com.folzy.sonar.playback.fx.EqCurve
+
+import com.folzy.sonar.playback.EqChoice
 import android.content.Context
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -42,6 +45,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -58,6 +62,10 @@ import com.folzy.sonar.playback.SharedPrefsSoundStore
 import com.folzy.sonar.playback.SoundPrefs
 import com.folzy.sonar.core.share.LocalSettings
 import com.folzy.sonar.playback.fx.EqMath
+import com.folzy.sonar.playback.PlaybackService
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import java.util.Locale
 import com.folzy.sonar.ui.components.MenuItem
 import com.folzy.sonar.ui.components.NameDialog
 import com.folzy.sonar.ui.components.PopupMenu
@@ -101,6 +109,12 @@ internal fun EqualizerContent() {
     val prefs = remember { SoundPrefs.of(context) }
     val presetStore = remember { SharedPrefsSoundStore(context.getSharedPreferences(SoundPrefs.PREFS_NAME, Context.MODE_PRIVATE)) }
     val sound by prefs.state.collectAsState()
+    val shown by prefs.profiles.state.collectAsState()
+    val mix = shown.compare
+    fun usePreset(name: String, values: List<Double>) {
+        if (mix != null) prefs.profiles.preview(mix.token) { it.choose(EqChoice(name, EqMath.normalize(values))) }
+        else if (prefs.profiles.state.value == shown) prefs.setEqGains(values)
+    }
     val local by LocalSettings.values.collectAsState()
     val localPresets = local[EqualizerUserPresets.KEY] as? String
     var mine by remember(localPresets) {
@@ -115,6 +129,9 @@ internal fun EqualizerContent() {
     val gains = sound.eqGains
     val enabled = sound.eqEnabled
     val current = EqualizerLogic.matching(gains, mine)
+    val rate by remember { PlaybackService.state.map { it.audioSignal?.sampleRate }.distinctUntilChanged() }
+        .collectAsState(initial = PlaybackService.state.value.audioSignal?.sampleRate)
+    val curve = remember(gains, enabled, rate) { EqualizerLogic.response(if (enabled) gains else EqMath.flat, rate) }
 
     fun saveMine(list: List<EqMath.Preset>) {
         mine = list
@@ -129,16 +146,32 @@ internal fun EqualizerContent() {
     ) {
         Header(
             enabled = enabled,
-            canReset = enabled && !EqMath.isFlat(gains),
-            onToggle = prefs::setEqEnabled,
+            canReset = enabled && mix == null && !EqMath.isFlat(gains),
+            onToggle = {
+                mix?.let { preview -> prefs.profiles.finish(preview.token, false) }
+                prefs.setEqEnabled(it)
+            },
             onReset = {
                 selectedCommunity = null
                 prefs.setEqGains(EqMath.flat)
             },
             modifier = Modifier.padding(horizontal = Sp.gutter),
         )
-        EqualizerCurve(gains = gains, active = active, enabled = enabled, modifier = Modifier.padding(horizontal = Sp.gutter))
+        Column(Modifier.padding(horizontal = Sp.gutter)) {
+            EqualizerCurve(curve, active, enabled, Modifier.fillMaxWidth())
+            val hz = if (curve.estimate) t("Расчёт для {rate} Гц", mapOf("rate" to curve.rate.toString()))
+                else t("{f} Гц", mapOf("f" to curve.rate.toString()))
+            val gain = t("{gain} дБ", mapOf("gain" to String.format(Locale.getDefault(), "%.1f", curve.headroom)))
+            Text(t("Нужный запас") + " " + gain + " · " + hz, style = TypeScale.small.style(), color = Theme.textSecondary)
+            if (curve.unavailable.isNotEmpty()) {
+                val muted = curve.unavailable.joinToString(", ") { EqMath.label(EqMath.frequencies[it]) }
+                Text(t("Недоступные полосы") + " · " + muted, style = TypeScale.small.style(), color = Theme.textSecondary)
+            }
+        }
         val selected = selectedCommunity?.takeIf { it.gains == gains }
+        val label = selected?.name ?: current?.let { if (it.builtin) t(it.name) else it.name } ?: t("Свой")
+        EqualizerAudition(prefs, sound, shown)
+        EqProfileActions(prefs.profiles, shown, label, enabled)
         CommunityPresets(
             presets = fromCommunity,
             selectedId = selected?.id,
@@ -148,7 +181,7 @@ internal fun EqualizerContent() {
                 if (owner != null) {
                     SonarApp.account.withCurrentOwner(owner.generation) {
                         if (SonarApp.account.user?.id == owner.accountId) {
-                            prefs.setEqGains(preset.gains)
+                            usePreset(preset.name, preset.gains)
                             selectedCommunity = preset
                         }
                     }
@@ -161,11 +194,12 @@ internal fun EqualizerContent() {
             enabled = enabled,
             onApply = {
                 selectedCommunity = null
-                prefs.setEqGains(it.gains)
+                usePreset(if (it in EqMath.presets) t(it.name) else it.name, it.gains)
             },
             onSave = { naming = true },
             onDelete = { saveMine(EqualizerUserPresets.removing(it.name, mine)) },
         )
+        HeadphoneControls(prefs, sound)
         Column(
             Modifier
                 .padding(horizontal = Sp.gutter)
@@ -174,8 +208,9 @@ internal fun EqualizerContent() {
         ) {
             Bands(
                 gains = gains,
+                response = curve,
                 active = active,
-                enabled = enabled,
+                enabled = enabled && mix == null,
                 onActive = { active = it },
                 onGain = { band, db ->
                     val now = prefs.state.value.eqGains
@@ -186,6 +221,7 @@ internal fun EqualizerContent() {
                 },
             )
         }
+        if (!showCommunity && !naming) StereoCheckRow()
     }
     if (showCommunity) CommunityEqScreen(onDismiss = { showCommunity = false })
     if (naming) {
@@ -336,7 +372,7 @@ private fun UserChip(
 }
 
 @Composable
-private fun Chip(label: String, on: Boolean, enabled: Boolean, onClick: () -> Unit, onLongClick: (() -> Unit)? = null) {
+internal fun Chip(label: String, on: Boolean, enabled: Boolean, onClick: () -> Unit, onLongClick: (() -> Unit)? = null) {
     Box(
         Modifier
             .height(Ctl.m)
@@ -355,7 +391,7 @@ private fun Chip(label: String, on: Boolean, enabled: Boolean, onClick: () -> Un
 }
 
 @Composable
-private fun Bands(gains: List<Double>, active: Int?, enabled: Boolean, onActive: (Int?) -> Unit, onGain: (Int, Double) -> Unit) {
+private fun Bands(gains: List<Double>, response: EqCurve.Response, active: Int?, enabled: Boolean, onActive: (Int?) -> Unit, onGain: (Int, Double) -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -365,8 +401,9 @@ private fun Bands(gains: List<Double>, active: Int?, enabled: Boolean, onActive:
     ) {
         EqMath.frequencies.forEachIndexed { band, frequency ->
             val gain = gains.getOrElse(band) { 0.0 }
-            val on = active == band
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Sp.s3)) {
+            val available = response.bands[band] != null
+            val on = available && active == band
+            Row(Modifier.alpha(if (available) 1f else DISABLED_ALPHA), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Sp.s3)) {
                 Text(
                     text = EqMath.label(frequency),
                     style = TypeScale.small.style(FontWeight.SemiBold, mono = true),
@@ -377,7 +414,7 @@ private fun Bands(gains: List<Double>, active: Int?, enabled: Boolean, onActive:
                 BandSlider(
                     gain = gain,
                     active = on,
-                    enabled = enabled,
+                    enabled = enabled && available,
                     description = EqMath.label(frequency),
                     onActive = { onActive(if (it) band else null) },
                     onGain = { onGain(band, it) },
@@ -417,7 +454,10 @@ private fun BandSlider(
     Canvas(
         modifier
             .height(BandRowHeight)
-            .semantics { contentDescription = description }
+            .semantics {
+                contentDescription = description
+                if (!enabled) disabled()
+            }
             .pointerInput(Unit) {
                 detectTapGestures { offset -> if (currentEnabled) currentOnGain(EqualizerLogic.gainAt((offset.x / size.width).toDouble())) }
             }

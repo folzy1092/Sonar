@@ -1,6 +1,8 @@
 package com.folzy.sonar.playback
 
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.rooms.Room
+import com.folzy.sonar.core.rooms.RoomOverlap
 import com.folzy.sonar.core.rooms.RoomContext
 import com.folzy.sonar.core.rooms.RoomGeneration
 import com.folzy.sonar.core.rooms.RoomLocal
@@ -47,7 +49,9 @@ internal class ServiceRoom {
     fun takePersonal(account: String, generation: Long): RestoredQueue? {
         val saved = personal
         forget()
-        return saved?.takeIf { it.account == account && it.generation == generation }?.queue
+        val queue = saved?.takeIf { it.account == account && it.generation == generation }?.queue ?: return null
+        // При смене режима не делаем ранее скрытую сессию доступной для истории или передачи.
+        return if (privateListening.publicSince(queue.visibilityMark)) queue else queue.copy(visibilityMark = null)
     }
 
     /** Общая скорость с поправкой синхронизации. */
@@ -145,6 +149,9 @@ class ServiceRoomPlayer(
         PlaybackCommands.playRoom(track, context)
         return RoomOpen.Queued
     }
+
+    override suspend fun prepareBlend(room: Room, track: Track, stale: () -> Boolean): RoomOverlap? =
+        PlaybackCommands.handoffService()?.prepareRoomBlend(room, track, stale)
 
     override fun syncRate(rate: Double?) = PlaybackCommands.controlRoom(state().context) { it.setRoomRate(rate?.toFloat()) }
 

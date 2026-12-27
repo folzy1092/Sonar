@@ -57,7 +57,7 @@ describe('пробел и выпадающие списки', () => {
     expect(toggle).not.toHaveBeenCalled()
   })
 
-  it.each(['lyrics', 'blend', 'eq', 'speed', 'sleep', 'wave'])('пробел внутри локальной панели %s обрабатывает сама кнопка', (kind) => {
+  it.each(['lyrics', 'blend', 'eq', 'speed', 'sleep', 'wave', 'settings'])('пробел внутри локальной панели %s обрабатывает сама кнопка', (kind) => {
     const toggle = vi.spyOn(player, 'toggle').mockImplementation(() => {})
     const menu = new FakeElement('DIV', { role: 'dialog', 'data-local-menu': kind })
     const button = new FakeElement('BUTTON', {}, menu)
@@ -84,4 +84,22 @@ describe('пробел и выпадающие списки', () => {
     expect(e.preventDefault).toHaveBeenCalled()
     expect(toggle).toHaveBeenCalledTimes(1)
   })
+})
+
+it('T06 · SMTC, трей и горячие клавиши передают ровно одну команду комнате', () => {
+  const context = player.context, hook = player.roomCommandHook
+  const calls = vi.fn()
+  try {
+    player.context = 'room:transport'
+    player.roomCommandHook = calls
+    for (const action of ['next','previous','toggle','stop','play','seek:1500']) player.mediaControl(action)
+    for (const action of ['next','prev','toggle']) hotkeys.run(action)
+    expect(calls.mock.calls.map(([room,...args]) => {
+      expect(room).toBe('room:transport')
+      return args
+    })).toEqual([['next'],['prev'],['toggle'],['pause'],['play'],['seek',1500],['next'],['prev'],['toggle']])
+  } finally {
+    player.context = context
+    player.roomCommandHook = hook
+  }
 })

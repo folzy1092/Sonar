@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { focusLayer } from '../lib/focus-layer'
   // Карточка строк (PACK_2 §5): превью PNG, формат «Лента / Сторис», «Копировать» и «Сохранить».
   // Рисует lib/lyric-card-draw.ts; короткая ссылка трека — мелко внизу, только если сервер ответил.
   import { fade } from 'svelte/transition'
@@ -85,19 +86,11 @@
       toast.show(errorText(e))
     }
   }
-
-  function onKey(e: KeyboardEvent) {
-    if (e.key !== 'Escape') return
-    e.stopPropagation()
-    onclose()
-  }
 </script>
-
-<svelte:window onkeydowncapture={onKey} />
 
 <div class="back" transition:fade={{ duration: 200 }} onclick={onclose} role="presentation"></div>
 <div class="wrap" role="presentation">
-  <div class="card" role="dialog" aria-modal="true" aria-labelledby="lyric-card-title" in:pop={{ y: 10, scale: 0.94, duration: 240 }} out:pop={{ y: 6 }}>
+  <div class="card" role="dialog" use:focusLayer={{kind:'sheet', back:() => onclose()}} aria-modal="true" aria-labelledby="lyric-card-title" in:pop={{ y: 10, scale: 0.94, duration: 240 }} out:pop={{ y: 6 }}>
     <h2 id="lyric-card-title">{t('Карточка со строками')}</h2>
     <div class="seg" role="tablist">
       <button role="tab" aria-selected={format === 'feed'} class:on={format === 'feed'} onclick={() => (format = 'feed')}>{t('Лента')}</button>

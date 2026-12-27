@@ -5,11 +5,12 @@ import os
 
 from playwright.sync_api import expect, sync_playwright
 from track_embed_smoke import MOCK, PROVIDER, emit
-from track_handoff_smoke import ORIGIN, TRACK, fulfill
+from track_handoff_smoke import ORIGIN, TRACK, blocked_launch, fulfill
 
 with sync_playwright() as pw:
     browser = pw.chromium.launch(executable_path=os.getenv("SONAR_CHROMIUM"), headless=True)
-    context = browser.new_context()
+    context = browser.new_context(user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+    blocked_launch(context)
     context.route("**/*", fulfill)
     page = context.new_page()
     page.route(PROVIDER["sc"], lambda r: r.fulfill(content_type="text/html", body=MOCK))

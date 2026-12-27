@@ -4,6 +4,7 @@ SONAR_SITE_DIST and SONAR_CHROMIUM may override build and Chromium binary.
 """
 import mimetypes
 import os
+import re
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -33,8 +34,12 @@ def fixture(context, first):
                 return route.abort("internetdisconnected")
             if outcome == "malformed":
                 return route.fulfill(status=200, json={"v": 999})
+            if isinstance(outcome, tuple):
+                status, code = outcome
+                return route.fulfill(status=status, json={**snapshot, "by": "hidden_owner",
+                    "error": {"code": code, "message": "hidden_message"}})
             return route.fulfill(status=outcome, json=snapshot if outcome == 200 else {})
-        path = "/en/p/index.html" if url.path.startswith("/en/p/") else url.path
+        path = re.sub(r"/p/" + CODE + "$", "/p/index.html", url.path)
         file = (DIST / path.lstrip("/")).resolve()
         if DIST not in file.parents or not file.is_file():
             return route.fulfill(status=404, body="")
@@ -77,12 +82,12 @@ def run(browser, first, mobile=False):
         bad = page.locator("[data-bad]")
         failed = page.locator("[data-failed]")
         retry = page.get_by_role("button", name="Try again")
-        if first in (400, 404):
-            expect(bad).to_be_visible(timeout=2500)
+        if first in (400, 401, 403, 404, 410):
+            expect(bad).to_be_visible(timeout=7500)
             expect(failed).not_to_be_visible()
             assert len(attempts) == 1
         else:
-            expect(failed).to_be_visible(timeout=2500)
+            expect(failed).to_be_visible(timeout=7500)
             expect(bad).not_to_be_visible()
             expect(retry).to_be_enabled()
             retry.click()
@@ -96,12 +101,174 @@ def run(browser, first, mobile=False):
         context.close()
 
 
+def denied(browser, status, code, state):
+    context = browser.new_context(viewport={"width": 320, "height": 640})
+    try:
+        attempts = fixture(context, (status, code))
+        page = context.new_page()
+        page.add_init_script("""const original = window.fetch
+          window.fetch = (url, options) => {
+            if (String(url).includes('/api/share/p/')) {
+              document.title = 'Net test'
+              document.querySelector('meta[property="og:description"]').content = 'hidden_owner'
+            }
+            return original(url, options)
+          }
+        """)
+        page.goto(f"{ORIGIN}/en/p/{CODE}")
+        panel = page.locator(f'[data-denied="{state}"]' if state else "[data-bad]")
+        expect(panel).to_be_visible()
+        expect(page.locator("[data-body]")).to_be_hidden()
+        expect(page.locator("[data-retry]")).to_be_hidden()
+        assert len(attempts) == 1
+        assert page.locator("[data-rows] li, iframe, [data-open][href], [data-backdrop][src]").count() == 0
+        assert not any(value in page.content() for value in ("hidden_owner", "hidden_message", "Net test", "Synthetic track"))
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        if state == "closed":
+            page.locator("[data-recheck]").press("Enter")
+            expect(page.locator("[data-title]")).to_have_text("Net test")
+            expect(panel).to_be_hidden()
+            assert len(attempts) == 2
+        else:
+            expect(panel.locator("button")).to_have_count(0)
+            assert panel.locator("a").evaluate("a=>a.href").rstrip("/") == ORIGIN + "/en"
+    finally:
+        context.close()
+
+
+def restore(browser):
+    context = browser.new_context(user_agent="Mozilla/5.0 (Linux; Android 15)")
+    try:
+        attempts = fixture(context, 200)
+        page = context.new_page()
+        page.goto(f"{ORIGIN}/en/p/{CODE}")
+        expect(page.locator("[data-title]")).to_have_text("Net test")
+        # Синтетическое восстановление BFCache не зависит от того, кеширует ли CI контекст с route.
+        page.evaluate("""() => {
+          document.querySelector('meta[property="og:title"]').content='Net test'
+          dispatchEvent(new PageTransitionEvent('pagehide', {persisted:true}))
+        }""")
+        assert "Net test" not in page.content()
+        assert "Synthetic track" not in page.content()
+        assert page.locator("[data-open][href]").count() == 0
+        assert len(attempts) == 1
+        page.route("**" + API_PATH, lambda r: r.fulfill(status=403, json={"error":{"code":"share_closed"}}), times=1)
+        page.evaluate("dispatchEvent(new PageTransitionEvent('pageshow', {persisted:true}))")
+        expect(page.locator('[data-denied="closed"]')).to_be_visible()
+        assert "Net test" not in page.content()
+        page.locator("[data-recheck]").press("Enter")
+        expect(page.locator("[data-title]")).to_have_text("Net test")
+        expect(page.locator("[data-rows] a")).to_have_count(1)
+        expect(page.locator("[data-open]")).to_have_attribute("href", f"sonar://playlist/{CODE}")
+        assert len(attempts) == 2
+    finally:
+        context.close()
+
+
+def live_access(browser, mode):
+    context = browser.new_context(reduced_motion="reduce", user_agent="Mozilla/5.0 (Linux; Android 15)")
+    requests = []
+    revoked = False
+
+    def serve(route):
+        method = route.request.method
+        requests.append(method)
+        if method == "HEAD":
+            return route.fulfill(status=405 if mode == "legacy" else 403 if revoked else 200, body="")
+        if revoked:
+            return route.fulfill(status=403, json={"error": {"code": "share_closed"}})
+        return route.fulfill(json={**snapshot, "by": "hidden_owner", "cover": "https://i1.sndcdn.com/album.jpg"})
+
+    def hidden(value):
+        page.evaluate("""v => {
+          Object.defineProperty(document, 'hidden', { configurable: true, value: v })
+          document.dispatchEvent(new Event('visibilitychange'))
+        }""", value)
+        page.clock.run_for(10)
+
+    try:
+        fixture(context, 200)
+        page = context.new_page()
+        page.route("**" + API_PATH, serve)
+        page.clock.install()
+        page.goto(f"{ORIGIN}/en/p/{CODE}")
+        expect(page.locator("[data-title]")).to_have_text("Net test")
+        expect(page.locator("[data-backdrop]")).to_have_attribute("src", "https://i1.sndcdn.com/album.jpg")
+        page.locator("[data-listen]").press("Enter")
+        frame = page.locator("[data-frame] iframe")
+        expect(frame).to_have_count(1)
+        frame.evaluate("e=>e.dataset.original='yes'")
+        assert requests == ["GET"]
+        if mode == "return":
+            hidden(True)
+            page.clock.fast_forward(120_000)
+            assert requests == ["GET"]
+            revoked = True
+            hidden(False)
+        else:
+            with page.expect_response(lambda r: r.request.method == "HEAD"):
+                page.clock.fast_forward(60_100)
+            assert requests == ["GET", "HEAD"]
+            expect(frame).to_have_attribute("data-original", "yes")
+            revoked = True
+            hidden(True)
+            hidden(False)
+            page.clock.run_for(500)
+            assert requests == ["GET", "HEAD"]
+            page.clock.fast_forward(61_000)
+            if mode == "legacy":
+                assert requests == ["GET", "HEAD"]
+                expect(frame).to_have_attribute("data-original", "yes")
+                return
+        expect(page.locator('[data-denied="closed"]')).to_be_visible()
+        assert requests == ["GET", "HEAD", "GET"] if mode == "return" else requests == ["GET", "HEAD", "HEAD", "GET"]
+        assert page.locator("iframe, [data-backdrop][src], [data-rows] li, [data-open][href]").count() == 0
+        assert not any(s in page.content() for s in ("Net test", "Synthetic track", "hidden_owner", "album.jpg"))
+        revoked = False
+        page.locator("[data-recheck]").press("Enter")
+        expect(page.locator("[data-title]")).to_have_text("Net test")
+        expect(frame).to_have_count(0)
+    finally:
+        context.close()
+
+
+def narrow(browser):
+    context = browser.new_context(user_agent="Mozilla/5.0 (Linux; Android 15)", reduced_motion="reduce",
+                                  viewport={"width": 320, "height": 700})
+    try:
+        fixture(context, 200)
+        page = context.new_page()
+        for lang in ("", "/en", "/uk", "/es", "/de", "/pl"):
+            page.goto(f"{ORIGIN}{lang}/p/{CODE}")
+            expect(page.locator("[data-open]")).to_have_attribute("href", f"sonar://playlist/{CODE}")
+            expect(page.locator("[data-rows] a")).to_be_visible()
+            assert page.locator("[data-install]").first.evaluate("e=>e.hash") == "#android"
+            page.evaluate("document.fonts.ready")
+            assert page.locator("[data-rows] a").evaluate("e=>e.getBoundingClientRect().bottom < innerHeight")
+            for long in (False, True):
+                if long:
+                    page.locator("[data-title]").evaluate("e=>e.textContent='A'.repeat(160)")
+                assert page.evaluate("""() => document.documentElement.scrollWidth <= innerWidth &&
+                   [...document.querySelectorAll('.hero .actions .btn')].every(b => {
+                      const r = b.getBoundingClientRect()
+                      return r.x>=0 && r.right<=innerWidth && r.height>=44 && b.scrollWidth<=b.clientWidth+1
+                   })"""), (lang, long)
+    finally:
+        context.close()
+
+
 def playback(browser):
-    context = browser.new_context(viewport={"width": 390, "height": 844})
+    context = browser.new_context(user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                                  viewport={"width": 390, "height": 844})
+    context.add_init_script("""document.addEventListener('click', e => {
+      if (e.target.closest('[data-open]')) e.preventDefault()
+    },true)""")
     try:
         fixture(context, 200)
         page = context.new_page()
         page.goto(f"{ORIGIN}/en/p/{CODE}")
+        page.locator("[data-cookie-ok]").click(timeout=5000)
+        expect(page.locator("[data-cookie-notice]")).to_have_count(0)
         play = page.locator("[data-listen]")
         frame = page.locator("[data-frame] iframe")
         expect(play).to_be_visible()
@@ -112,6 +279,13 @@ def playback(browser):
         sc = page.frame_locator("[data-frame] iframe").locator("p")
         sc.evaluate("() => parent.postMessage({method:'play'}, '*')")
         expect(play).to_have_text("Pause")
+        assert page.locator("[data-install]").first.evaluate("e=>e.hash") == "#windows"
+        assert page.locator("[data-next]").evaluate("""b=>b.getBoundingClientRect().top >
+          document.querySelector('[data-listen]').getBoundingClientRect().bottom""")
+        page.locator("[data-open]").press("Enter")
+        expect(frame).to_have_count(0)
+        expect(page.locator("[data-playlist-player]")).to_be_hidden()
+        play.click()
         sc.evaluate("() => parent.postMessage({method:'finish'}, '*')")
         expect(frame).to_have_count(0)
         expect(page.locator("[data-playlist-player]")).to_be_hidden()
@@ -141,9 +315,20 @@ def playback(browser):
 if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("SONAR_CHROMIUM"), headless=True)
-        for outcome in (503, 429, 404, 400, "malformed", "offline", "stall"):
+        for outcome in (503, 429, 404, 400, 401, 403, 410, "malformed", "offline", "stall"):
             run(browser, outcome)
+            print("Response", outcome, "OK")
         run(browser, 503, mobile=True)
+        denied(browser, 403, "share_closed", "closed")
+        denied(browser, 410, "share_expired", "expired")
+        denied(browser, 404, "share_deleted", "deleted")
+        denied(browser, 404, "share_closed", None)
+        restore(browser)
+        for mode in ("return", "visible", "legacy"):
+            live_access(browser, mode)
+        print("Access, BFCache, visibility, periodic HEAD and 405 OK")
+        narrow(browser)
+        print("Layout OK")
         playback(browser)
         browser.close()
-        print("PASS: /p/ 400/404, 429/503, offline, malformed, bounded stall/retry, iPhone-UA handoff link")
+        print("PASS: /p/ denied states and privacy, bounded manual retry, playback, compact view in 6 languages")

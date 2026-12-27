@@ -25,6 +25,37 @@ class RoomCoreTest {
     private fun err(room: Room, by: String, op: RoomOp, now: Long = 2000): RoomError? =
         RoomCore.apply(room, by, op, now).errorOrNull
 
+    @Test
+    fun sharedBlendUsesServerClockAndLocalHold() {
+        val gains = (0..32).joinToString(",") { i ->
+            val angle = i * kotlin.math.PI / 64
+            val x = kotlin.math.round(kotlin.math.cos(angle) * 1e7) / 1e7
+            val y = kotlin.math.round(kotlin.math.sin(angle) * 1e7) / 1e7
+            "[$x,$y]"
+        }
+        val plan = SonarJson.decodeFromString<RoomBlend>("""{
+            "id":"b9","version":1,"a":"r2","b":"r3","stage":"armed",
+            "a_end_ms":30000,"a_out_ms":24000,"b_in_ms":1100,"b_end_ms":30000,
+            "duration_ms":6000,"start_ms":25000,"gains":[$gains],"rates":[1,1],"ready":["host"]
+        }""")
+        val r = room().copy(playing = true, speed = 1.0, anchor = RoomAnchor(1000, 0), blend = plan,
+            queue = listOf(RoomItem("sc:1", "host", "r2"), RoomItem("sc:1", "host", "r3")))
+        val mix = assertNotNull(plan.frame(r, 28000, 30000, 30000, false))
+        assertTrue(mix.runB)
+        assertEquals(27000L, mix.aMs)
+        assertEquals(4100L, mix.bMs)
+        assertEquals(0.7071068, mix.aGain, 1e-7)
+        assertEquals(mix.bGain, mix.aGain)
+        assertEquals(false, plan.frame(r, 28000, 30000, 30000, true)?.runB)
+        assertEquals(false, plan.frame(r, 24999, 30000, 30000, false)?.runB)
+        assertEquals(7200L, plan.frame(r, 31100, 30000, 30000, false)?.bMs)
+        assertEquals(true, plan.frame(r, 31100, 30000, 30000, false)?.finished)
+        assertFalse(plan.matches(r, 30000, 31000))
+        val paused = r.copy(playing = false, anchor = RoomAnchor(28000, 27000), blend = plan.copy(start = null))
+        assertEquals(4100L, paused.blend?.frame(paused, 58000, 30000, 30000, false)?.bMs)
+        assertFalse(plan.matches(r.copy(queue = r.queue.reversed()), 30000, 30000))
+    }
+
     private fun room(): Room {
         var r = RoomCore.newRoom("r1", m("host"), listOf("sc:1", "ym:2", "sc:3"), 1000)
         for (u in listOf("dj", "ann")) r = ok(RoomCore.apply(r, u, RoomOp.Join(m(u)), 1000))

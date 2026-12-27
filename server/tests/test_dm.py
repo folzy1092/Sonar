@@ -158,6 +158,22 @@ def test_block_or_unfriend_closes_writing_and_editing(client, con, tok):
     assert r.status_code == 403 and r.json()["error"]["code"] == "not_allowed"
 
 
+def test_block_hides_both_open_threads_but_preserves_history(client, con, tok):
+    tid = thread(client, tok)
+    mid = send(client, tok, "kostya", tid, text="до").json()["id"]
+    url = f"/api/dm/threads/{tid}"
+    assert client.post("/api/users/kostya/block", headers=h(tok["mira"])).status_code == 204
+    for who in ("mira", "kostya"):
+        auth = h(tok[who])
+        assert client.get("/api/dm/threads", headers=auth).json() == {"threads": []}
+        assert client.get(url + "/messages", headers=auth).status_code == 403
+        assert client.post(url + "/read", headers=auth, json={}).status_code == 403
+    assert send(client, tok, "kostya", tid, text="до", id=mid).status_code == 403
+    assert client.delete("/api/users/kostya/block", headers=h(tok["mira"])).status_code == 204
+    assert client.get(url + "/messages", headers=h(tok["mira"])).json()["messages"][0]["id"] == mid
+    assert send(client, tok, "kostya", tid, text="после").status_code == 403
+
+
 def test_unfriended_cannot_write(client, con, tok):
     tid = thread(client, tok)
     client.delete("/api/friends/kostya", headers=h(tok["mira"]))

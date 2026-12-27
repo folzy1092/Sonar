@@ -1,7 +1,14 @@
 <script lang="ts">
+  import LibraryBatch from '../pages/LibraryBatch.svelte'
+  import { hasLayer } from '../lib/focus-layer'
+  import { playlistRows } from '../player/playlist-queue'
   // Панель режима выбора треков (кнопка «Выбрать треки» в плейлисте / Любимых): стоит на месте строки
   // «Слушать · В очередь», пока выбираешь. Слева — выйти и «Выбрано: N», справа — действия над отмеченным.
   // Меню «в плейлист» открывается и закрывается только кликом (правило владельца).
+  import { onDestroy } from 'svelte'
+  import { myQuotasOn } from '../lib/my-subscription.svelte'
+  import { captureLibraryScope } from '../lib/library-scope'
+  import { selKey } from '../lib/track-select'
   import Icon from './Icon.svelte'
   import type { Track } from '../lib/api'
   import { downloads } from '../lib/downloads.svelte'
@@ -18,6 +25,7 @@
   interface Props {
     /** Отмеченные треки в порядке списка на экране. */
     tracks: Track[]
+    playable?: Track[]
     /** Сколько треков в списке сейчас (с учётом поиска): «Выбрать все» / «Снять выбор». */
     total: number
     title: string
@@ -29,20 +37,29 @@
     dupesId?: string
     canLike?: boolean
     canDownload?: boolean
+    sortLabel: string
+    onsort: () => void
     onall: () => void
     onnone: () => void
     onclose: () => void
     onremove: () => void | Promise<void>
   }
 
-  let { tracks, total, title, removable, fromPlaylist, dupesId, canLike = true, canDownload = true, onall, onnone, onclose, onremove }: Props = $props()
+  let { sortLabel, onsort, tracks, playable: allowed, total, title, removable, fromPlaylist, dupesId, canLike = true, canDownload = true, onall, onnone, onclose, onremove }: Props = $props()
+  const playable = $derived(allowed ?? tracks)
 
   const n = $derived(tracks.length)
   const all = $derived(n > 0 && n >= total)
   const playlists = $derived(library.playlists.filter((p) => p.id !== fromPlaylist))
+  let batch = $state(false)
   let picker = $state(false)
   let newName = $state('')
-  let sure = $state(false)
+  const newListIssue = $derived(library.additionIssue(null, n))
+  const stamp = $derived(JSON.stringify([fromPlaylist, myQuotasOn(), tracks.map(selKey)]))
+  let confirming = $state<string | null>(null)
+  const sure = $derived(confirming === stamp)
+  let mounted = true
+  onDestroy(() => { mounted = false })
   let wrap: HTMLElement | undefined = $state()
 
   $effect(() => {
@@ -50,7 +67,8 @@
   })
   // выбор опустел — подтверждение и список плейлистов закрываются
   $effect(() => {
-    if (!n) sure = picker = false
+    if (!n) picker = false
+    if (!n || confirming !== stamp) confirming = null
   })
 
   function onPointerDown(e: PointerEvent) {
@@ -58,7 +76,8 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    if (trackMenu.target) return
+    if (e.key === 'Escape' && drag?.moving) { cancelDrag(); return }
+    if (trackMenu.target || hasLayer()) return
     const field = (e.target as HTMLElement | null)?.closest('input, textarea')
     if (e.key === 'Escape') {
       if (picker) picker = false
@@ -69,11 +88,59 @@
     }
   }
 
-  const play = () => void player.playList(tracks, 0, null, title)
+  function play() {
+    if (playable.length) void player.playList(playable, 0, fromPlaylist ? `playlist:${fromPlaylist}` : null, title)
+  }
 
-  function queue(next: boolean) {
-    void player.addToQueue(tracks, next)
-    toast.show(next ? t('Треки будут играть следующими') : t('Треки добавлены в очередь'))
+  let queueButton: HTMLButtonElement
+  let drag: { pointer: number; x: number; y: number; row: HTMLElement; valid: () => boolean; moving: boolean } | null = null
+  let moving = $state(false)
+
+  // Встроенный перенос файлов Tauri перехватывает HTML drag/drop в WebView2.
+  // Внутри списка мышь передаёт только текущее выделение, без данных из ОС.
+  export function grab(e: PointerEvent, key: string) {
+    if (e.button !== 0 || !e.isPrimary || e.pointerType === 'touch' || !playable.some(row => selKey(row) === key)) return
+    if (!(e.target instanceof Element) || e.target.closest('button, a, input')) return
+    const row = e.target.closest<HTMLElement>('[data-track-row]')
+    if (!row) return
+    const initial = stamp, current = captureLibraryScope(), revision = library.version
+    drag = { pointer: e.pointerId, x: e.clientX, y: e.clientY, row, moving: false,
+      valid: () => mounted && current() && revision === library.version && initial === stamp && row.isConnected }
+  }
+
+  function cancelDrag() {
+    drag = null
+    moving = false
+  }
+
+  function moveDrag(e: PointerEvent) {
+    if (!drag || drag.pointer !== e.pointerId) return
+    if (!e.buttons || !drag.valid()) return cancelDrag()
+    if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 6) moving = drag.moving = true
+  }
+
+  function drop(e: PointerEvent) {
+    if (!drag || drag.pointer !== e.pointerId) return
+    const previous = drag
+    cancelDrag()
+    if (!previous.moving || !previous.valid() || !queueButton.contains(document.elementFromPoint(e.clientX, e.clientY))) return
+    previous.row.focus({preventScroll: true})
+    queue(false, previous.row)
+  }
+
+  function queue(next: boolean, focus: HTMLElement = queueButton) {
+    if (!playable.length) return
+    const current = captureLibraryScope()
+    void player.addToQueue(playlistRows(playable, fromPlaylist), next, false, false, undo => {
+      if (!current()) return
+      const message = next ? t('Треки будут играть следующими') : t('Треки добавлены в очередь')
+      if (!undo) return toast.show(message)
+      toast.show(message, 8000, {label: t('Отменить'), run() {
+        if (!current()) return
+        undo()
+        if (mounted && focus.isConnected) focus.focus({preventScroll: true})
+      }})
+    })
   }
 
   async function like() {
@@ -83,12 +150,13 @@
 
   async function addTo(p: (typeof playlists)[number]) {
     picker = false
-    await library.addToPlaylist(p, tracks)
+    const pending = stamp
+    await library.addToPlaylist(p, tracks, () => mounted && stamp === pending)
   }
 
   async function createWith() {
     const name = newName.trim()
-    if (!name) return
+    if (!name || !n || newListIssue) return
     picker = false
     newName = ''
     await library.createPlaylist(name, tracks)
@@ -96,28 +164,33 @@
 
   async function remove() {
     if (!sure) {
-      sure = true
+      confirming = stamp
       return
     }
-    sure = false
+    confirming = null
     await onremove()
   }
 </script>
 
-<svelte:window onpointerdown={onPointerDown} onkeydown={onKey} />
+<svelte:window onpointerdown={onPointerDown} onkeydown={onKey} onpointermove={moveDrag}
+  onpointerup={drop} onpointercancel={cancelDrag} onblur={cancelDrag} />
 
 <div class="sel" in:pop={{ y: -4 }}>
   <button class="round" aria-label={t('Выйти из выбора')} title={t('Выйти из выбора')} onclick={onclose}><Icon name="x" size={16} /></button>
   <span class="count" aria-live="polite">{t('Выбрано: {tracks}', { tracks: tracksText(n) })}</span>
+  {#if playable.length < n}
+    <span class="count" aria-live="polite">{t('За лимитом этого плейлиста')} · {tracksText(n - playable.length)}</span>
+  {/if}
   <button class="text" onclick={all ? onnone : onall}>{all ? t('Снять выбор') : t('Выбрать все')}</button>
 
+  <button class="tool plain" aria-label={sortLabel} title={sortLabel} onclick={onsort}><Icon name="sort" size={16} /></button>
   <span class="spacer"></span>
 
-  <button class="tool plain" aria-label={t('Слушать')} title={t('Слушать')} disabled={!n} onclick={play}><Icon name="play" size={16} filled /></button>
-  <button class="tool plain" aria-label={t('Следующими')} title={t('Следующими')} disabled={!n} onclick={() => queue(true)}><Icon name="playNext" size={16} /></button>
-  <button class="tool plain" aria-label={t('В очередь')} title={t('В очередь')} disabled={!n} onclick={() => queue(false)}><Icon name="queue" size={16} /></button>
+  <button class="tool plain" aria-label={t('Слушать')} title={t('Слушать')} disabled={!playable.length} onclick={play}><Icon name="play" size={16} filled /></button>
+  <button class="tool plain" aria-label={t('Следующими')} title={t('Следующими')} disabled={!playable.length} onclick={() => queue(true)}><Icon name="playNext" size={16} /></button>
+  <button bind:this={queueButton} class="tool plain" class:on={moving} aria-label={t('В очередь')} title={t('В очередь')} disabled={!playable.length} onclick={() => queue(false)}><Icon name="queue" size={16} /></button>
 
-  <button class="tool plain" aria-label={t('Собрать сет')} title={t('Собрать сет')} disabled={n < 2} onclick={() => setBuilder.start(tracks, title, fromPlaylist)}><Icon name="waveform" size={16} /></button>
+  <button class="tool plain" aria-label={t('Собрать сет')} title={t('Собрать сет')} disabled={playable.length < 2} onclick={() => setBuilder.start(playable, title, fromPlaylist)}><Icon name="waveform" size={16} /></button>
 
   <span class="sep" aria-hidden="true"></span>
 
@@ -130,11 +203,16 @@
         <form class="new" onsubmit={(e) => (e.preventDefault(), createWith())}>
           <!-- svelte-ignore a11y_autofocus -->
           <input placeholder={t('Новый плейлист…')} bind:value={newName} autofocus spellcheck="false" />
-          <button type="submit" aria-label={t('Создать')} title={t('Создать')} disabled={!newName.trim()}><Icon name="plus" size={16} /></button>
+          <button type="submit" aria-label={t('Создать')} title={t('Создать')} disabled={!newName.trim() || !!newListIssue}><Icon name="plus" size={16} /></button>
         </form>
+        {#if newListIssue}<p class="none">{newListIssue}</p>{/if}
         <div class="lists">
           {#each playlists as p (p.id)}
-            <button class="item" role="menuitem" onclick={() => addTo(p)}><Icon name="music" size={17} /><span>{p.name}</span></button>
+            {@const reason = library.additionIssue(p, n)}
+            <button class="item" role="menuitem" disabled={!!reason} title={p.name} onclick={() => addTo(p)}>
+              <Icon name={reason ? 'lock' : 'music'} size={17} />
+              <span>{p.name}{#if reason}<small>{reason}</small>{/if}</span>
+            </button>
           {:else}
             <p class="none">{t('Своих плейлистов пока нет')}</p>
           {/each}
@@ -146,22 +224,26 @@
     <button class="tool plain" aria-label={t('В Любимые')} title={t('В Любимые')} disabled={!n} onclick={like}><Icon name="heart" size={16} /></button>
   {/if}
   {#if canDownload}
-    <button class="tool plain" aria-label={t('Скачать')} title={t('Скачать')} disabled={!n} onclick={() => downloads.download(tracks)}><Icon name="cloudDown" size={16} /></button>
+    <button class="tool plain" aria-label={t('Скачать')} title={t('Скачать')} disabled={!playable.length} onclick={() => downloads.download(playable)}><Icon name="cloudDown" size={16} /></button>
   {/if}
   {#if dupesId}
+    <button class="tool plain" aria-label={t('Изменить выбранные треки')} title={t('Изменить выбранные треки')} disabled={!playable.length} onclick={() => batch=true}><Icon name="pencil" size={16}/></button>
     <!-- «Найти дубли» ищет по всему списку, а не по отмеченному — отдельная кнопка, не пункт над выбором -->
     <button class="tool plain" aria-label={t('Найти дубли')} title={t('Найти дубли')} onclick={() => router.go('dupes', dupesId)}><Icon name="stack" size={16} /></button>
   {/if}
   {#if removable}
-    <button class="tool plain danger" class:sure aria-label={removable === 'favorites' ? t('Удалить из Любимых') : t('Убрать из плейлиста')} title={removable === 'favorites' ? t('Удалить из Любимых') : t('Убрать из плейлиста')} disabled={!n} onclick={remove} onblur={() => (sure = false)}>
+    <button class="tool plain danger" class:sure aria-label={removable === 'favorites' ? t('Удалить из Любимых') : t('Убрать из плейлиста')} title={removable === 'favorites' ? t('Удалить из Любимых') : t('Убрать из плейлиста')} disabled={!n} onclick={remove} onblur={() => (confirming = null)}>
       <Icon name="trash" size={16} />{#if sure} {t('Удалить?')}{/if}
     </button>
   {/if}
 </div>
 
+{#if batch}<LibraryBatch tracks={playable} excluded={n-playable.length} onclose={()=>batch=false}/>{/if}
+
 <style>
   .sel {
     display: flex;
+    flex-wrap: wrap;
     flex: 1;
     align-items: center;
     gap: var(--sp-2);
@@ -312,7 +394,17 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .item:hover {
+  .item:disabled {
+    height: auto;
+    padding-block: var(--sp-2);
+    cursor: default;
+  }
+  .item small {
+    display: block;
+    white-space: normal;
+    font-size: var(--fs-meta);
+  }
+  .item:hover:not(:disabled) {
     background: var(--hover);
     color: var(--text);
   }

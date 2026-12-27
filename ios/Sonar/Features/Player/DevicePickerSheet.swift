@@ -42,10 +42,11 @@ struct DevicePickerSheet: View {
                 }
                 ForEach(computers) { pc in
                     let selected = remote.target?.id == pc.id
-                    row(icon: .computer, title: pc.name, subtitle: selected ? status : nil, selected: selected && remote.isConnected,
+                    row(icon: .computer, title: pc.name, subtitle: PrivateSession.shared.active ? t("Приватный сеанс") : (selected ? status : nil), selected: selected && remote.isConnected,
                         busy: selected && remote.phase == .connecting) {
                         remote.choose(pc)
                     }
+                    .disabled(PrivateSession.shared.active)
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
                 if remote.phase == .needsCode, remote.target != nil {

@@ -49,6 +49,14 @@ internal class BlendPlayerBridge(
 
     override fun play(list: List<Track>, at: Int, context: String) = PlayerController.playFromSheet(list, at, context)
 
+    override fun playSet(list: List<Track>, context: String, source: SetList?, slots: List<Int>, replaced: Int?) {
+        val local = com.folzy.sonar.SonarApp.playlists.playlists.value.firstOrNull { it.id == source?.id }
+        val origins = setQueueOrigins(source, slots, replaced, personal = local?.owner == null && local?.isCollab != true)
+        PlayerController.playFromSheet(list, 0, context, submit = { items, start, name ->
+            PlaybackCommands.play(items, start, name, origins)
+        })
+    }
+
     companion object {
         private const val MS_PER_SEC = 1000.0
         const val SETTINGS_PREFS = "settings"

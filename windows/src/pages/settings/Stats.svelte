@@ -4,9 +4,11 @@
   import CountUp from '../../components/CountUp.svelte'
   import Icon from '../../components/Icon.svelte'
   import AvatarImage from '../../components/AvatarImage.svelte'
+  import ListeningHistory from './ListeningHistory.svelte'
   import StatsRecaps from './StatsRecaps.svelte'
   import { api, type Stats, type StatsPeriod } from '../../lib/api'
   import { t, tn } from '../../lib/i18n.svelte'
+  import { onImportScopeChange } from '../../lib/import-scope'
   import { cascade } from '../../lib/cascade'
   import { openRef } from '../../app/router.svelte'
   import { settingsPanel } from '../settings-section.svelte'
@@ -20,15 +22,27 @@
   let stats = $state<Stats | null>(null)
   let error = $state<string | null>(null)
 
+  let version = $state(0)
+  function refresh() { version++ }
+
   $effect(() => {
+    void version
+    let live = true
+    const unsubscribe = onImportScopeChange(() => {
+      live = false
+      stats = null
+      error = 'Сессия сменилась — повтори'
+    })
     const p = period
     api
       .stats(p)
       .then((s) => {
-        if (p === period) stats = s
+        if (!live || p !== period) return
+        stats = s
         error = null
       })
-      .catch(() => (error = 'Статистика есть только в приложении'))
+      .catch(() => { if (live) error = 'Статистика есть только в приложении' })
+    return () => { live = false; unsubscribe() }
   })
 
   const hours = (ms: number) => Math.floor(ms / 3_600_000)
@@ -62,6 +76,7 @@
 {:else if !stats}
   <div class="card skel big"></div>
 {:else if !stats.plays}
+  <ListeningHistory onupdate={refresh} />
   <div class="card empty">
     <Icon name="headphones" size={26} />
     <p>{t('Пока пусто. Слушай музыку: засчитывается трек, прослушанный хотя бы наполовину (или 30 секунд).')}</p>
@@ -92,7 +107,8 @@
     </div>
   </div>
 
-  <StatsRecaps />
+  <ListeningHistory onupdate={refresh} />
+  {#key version}<StatsRecaps />{/key}
 
   {#if artists.length}
     <h2>{t('Любимые артисты')}</h2>

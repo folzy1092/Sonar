@@ -250,3 +250,27 @@ enum SoundCloudRepair {
         do { return .success(try await call(creds)) } catch { return .failure(error) }
     }
 }
+
+/// Общий публичный ID для параллельных чтений каталога и плеера.
+/// Начальная загрузка не расходует попытку обновления после 401.
+actor SoundCloudPublicIDs {
+    private var cached: String?
+    private var refreshAt: Date?
+    private var pending: Task<String, Error>?
+
+    func resolve(fallback: String?, rejected: String? = nil, now: Date = Date(),
+                 fetch: @escaping @Sendable () async throws -> String) async throws -> String {
+        if let id = cached ?? fallback, id != rejected { return id }
+        if let pending { return try await pending.value }
+        if let rejected {
+            if let refreshAt, (0..<30).contains(now.timeIntervalSince(refreshAt)) { return rejected }
+            refreshAt = now
+        }
+        let task = Task { try await fetch() }
+        pending = task
+        defer { pending = nil }
+        let id = try await task.value
+        cached = id
+        return id
+    }
+}

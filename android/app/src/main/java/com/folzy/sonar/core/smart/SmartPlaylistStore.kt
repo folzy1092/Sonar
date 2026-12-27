@@ -1,6 +1,7 @@
 package com.folzy.sonar.core.smart
 
 import com.folzy.sonar.core.history.PlayLog
+import com.folzy.sonar.core.history.PlaySignal
 import com.folzy.sonar.core.history.SnapshotFile
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.storage.LibraryStore
@@ -109,13 +110,17 @@ object SmartSources {
 
 /** Пересчёт над данными телефона: Любимые ([LibraryStore]), свои плейлисты ([PlaylistStore]) и журнал прослушиваний ([PlayLog]). */
 object SmartRunner {
-    fun history(log: PlayLog): SmartHistory = SmartHistory(log.rows.map { it.ref to it.at })
+    fun history(log: PlayLog, signals: List<PlaySignal>): SmartHistory = SmartHistory(
+        log.rows.map { it.ref to it.at },
+        signals.asSequence().filter { it.kind == PlaySignal.Kind.Skip }.mapTo(HashSet()) { it.ref },
+    )
 
     fun run(
         def: SmartPlaylistDef,
         library: LibraryStore,
         playlists: PlaylistStore,
         log: PlayLog,
+        signals: List<PlaySignal>,
         now: Long = System.currentTimeMillis(),
     ): SmartOutcome = SmartSources.run(
         def = def,
@@ -123,7 +128,7 @@ object SmartRunner {
         likedAt = library.likedAt.value,
         playlists = playlists.playlists.value,
         played = log.tracks,
-        history = history(log),
+        history = history(log, signals),
         now = now,
         moods = library.moods.value,
     )

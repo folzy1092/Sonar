@@ -2,6 +2,7 @@
 // поверхности, шрифты, оформление заголовков, толщина линий, анимации смены трека / лайка / выбора
 // раздела, вид прогресса и загрузки. Готовый стиль ставит все оси; изменение любой оси вручную
 // делает стиль «Своим» (без сохранения), его можно сохранить под своим именем.
+import builtins from './style-axes.json'
 import type { Surface } from './palette'
 import { t } from '../lib/i18n.svelte'
 
@@ -49,43 +50,43 @@ export const STYLES: StylePreset[] = [
     id: 'classic',
     title: 'стиль::Классика',
     hint: 'Спокойный графит, тонкие линии, мягкие анимации',
-    axes: { surface: 'classic', font: 'Manrope Variable', font_display: 'Manrope Variable', title_style: 'plain', icon_stroke: 1.75, anim_track: 'classic', anim_like: 'classic', anim_nav: 'plate', progress_look: 'line', loading: 'color' },
+    axes: builtins.classic as StyleAxes,
   },
   {
     id: 'sonar',
     title: 'Sonar',
     hint: 'Плотные плашки и крупные заголовки — фирменный вид',
-    axes: { surface: 'monolith', font: 'Golos Text Variable', font_display: 'Unbounded Variable', title_style: 'plain', icon_stroke: 2, anim_track: 'edge', anim_like: 'signal', anim_nav: 'dot', progress_look: 'line', loading: 'color' },
+    axes: builtins.sonar as StyleAxes,
   },
   {
     id: 'echo',
     title: 'Эхо',
     hint: 'Стекло и мягкие отблески, анимации с эхом',
-    axes: { surface: 'echo', font: 'Onest Variable', font_display: 'Science Gothic Variable', title_style: 'plain', icon_stroke: 1.75, anim_track: 'echo', anim_like: 'echo', anim_nav: 'dot', progress_look: 'line', loading: 'ring' },
+    axes: builtins.echo as StyleAxes,
   },
   {
     id: 'signal',
     title: 'Сигнал',
     hint: 'Яркий акцент, волна прогресса, живое движение',
-    axes: { surface: 'signal', font: 'Golos Text Variable', font_display: 'Unbounded Variable', title_style: 'plain', icon_stroke: 2, anim_track: 'signal', anim_like: 'signal', anim_nav: 'capsule', progress_look: 'wave', loading: 'ring' },
+    axes: builtins.signal as StyleAxes,
   },
   {
     id: 'edge',
     title: 'Грань',
     hint: 'Строгие края и чёткие линии, минимум украшений',
-    axes: { surface: 'edge', font: 'Geist Variable', font_display: 'Geist Variable', title_style: 'plain', icon_stroke: 1.75, anim_track: 'edge', anim_like: 'edge', anim_nav: 'plate', progress_look: 'line', loading: 'color' },
+    axes: builtins.edge as StyleAxes,
   },
   {
     id: 'tactile',
     title: 'Тактиль',
     hint: 'Выпуклые кнопки, которые нажимаются по-настоящему',
-    axes: { surface: 'tactile', font: 'IBM Plex Sans Variable', font_display: 'IBM Plex Sans Variable', title_style: 'plain', icon_stroke: 2, anim_track: 'tactile', anim_like: 'tactile', anim_nav: 'inset', progress_look: 'groove', loading: 'ring' },
+    axes: builtins.tactile as StyleAxes,
   },
   {
     id: 'monolith',
     title: 'Монолит',
     hint: 'Сплошные тёмные блоки, сдержанно и плотно',
-    axes: { surface: 'monolith', font: 'Inter Tight Variable', font_display: 'Inter Tight Variable', title_style: 'plain', icon_stroke: 2, anim_track: 'monolith', anim_like: 'monolith', anim_nav: 'dot', progress_look: 'line', loading: 'color' },
+    axes: builtins.monolith as StyleAxes,
   },
 ]
 

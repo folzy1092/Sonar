@@ -66,10 +66,38 @@ final class ReleaseMathTests: XCTestCase {
         XCTAssertFalse(kept.contains("r0"))
     }
 
+    @MainActor
+    func testReleaseMemoryAndSyncAreScopedByOwnerAndServer() throws {
+        let name = UUID().uuidString
+        let storage = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { storage.removePersistentDomain(forName: name) }
+        final class Owner { var scope = "guest" }
+        let owner = Owner()
+        let settings = SettingsStore(storage: storage, owner: { owner.scope })
+        for key in ["notify.releases_seen", "notify.releases_toasted"] {
+            owner.scope = "guest"
+            settings.set(key, .string("old"))
+            owner.scope = "serverA/user1"
+            XCTAssertNil(settings.storedValues[key])
+            settings.set(key, .string("a"))
+            for other in ["serverB/user1", "serverA/user2"] {
+                owner.scope = other
+                XCTAssertEqual(settings.string(key), "")
+                XCTAssertNil(settings.storedValues[key])
+                settings.set(key, .string("other"), fromSync: true)
+            }
+            owner.scope = "serverA/user1"
+            XCTAssertEqual(settings.storedValues[key], .string("a"))
+            XCTAssertFalse(settings.storedValues.keys.contains { $0.hasPrefix("local.releases") })
+            settings.remove(key)
+            XCTAssertNil(settings.storedValues[key])
+        }
+    }
+
     func testNotificationLinksOpenAlbumOrPlayTrack() {
         let album = item("ym-album:123", "2026-11-21")
         let track = item("sc:42", "2026-11-21", kind: .track)
-        XCTAssertEqual(DeepLink(ReleaseNotifier.link(album)!), .album("ym-album:123"))
+        XCTAssertEqual(DeepLink(ReleaseNotifier.link(album)!), .album("ymalb:123"))
         XCTAssertEqual(DeepLink(ReleaseNotifier.link(track)!), .track("sc:42"))
     }
 
@@ -108,6 +136,22 @@ final class ReleaseMathTests: XCTestCase {
             .appendingPathComponent("windows/src/lib/release-groups.fixture.json")
         try XCTSkipUnless(FileManager.default.fileExists(atPath: url.path), "нет общего примера рядом с тестами")
         return try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
+    }
+
+    func testSharedReleaseRequiresEvidenceAndRetainsBothReferences() throws {
+        func album(_ ref: String, _ cover: String?, _ title: String = "Север") -> ReleaseItem {
+            ReleaseItem(ref: ref, kind: .album, title: title, artist: "ШИПЫ", coverURL: cover, released: "2026-11-21", track: nil)
+        }
+        let a = album("ym:11", "cover-a")
+        let b = album("sp:22", "cover-a")
+        let groups = ReleaseMath.group([a, b])
+        XCTAssertEqual(groups.count, 1)
+        let merged = try XCTUnwrap(groups.first)
+        XCTAssertTrue(ReleaseMath.groupKnown(merged, known: [b.ref]))
+        XCTAssertTrue(ReleaseMath.groupMarks(merged).contains(b.ref))
+        for other in [album("sp:22", nil), album("ym:12", "cover-a"), album("sp:22", "cover-a", "Север (Live)")] {
+            XCTAssertEqual(ReleaseMath.group([a, other]).count, 2)
+        }
     }
 
     func testGroupMatchesPCFixture() throws {
@@ -188,7 +232,7 @@ final class ReleaseMathTests: XCTestCase {
 
     func testGroupLinks() throws {
         let groups = ReleaseMath.group(try fixture().items.map(\.item))
-        XCTAssertEqual(DeepLink(ReleaseNotifier.link(groups[0])!), .album("ym:album:100"))
+        XCTAssertEqual(DeepLink(ReleaseNotifier.link(groups[0])!), .album("ymalb:100"))
         // В фикстуре сокращённый Spotify ID: внешней ссылкой его не принимаем.
         XCTAssertNil(DeepLink(ReleaseNotifier.link(groups[2])!))
         XCTAssertEqual(DeepLink(try XCTUnwrap(URL(string: "sonar://track/sp:0123456789ABCDEFGHIJKL"))),

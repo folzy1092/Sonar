@@ -235,7 +235,10 @@ async fn send_plays(db: &Mutex<Store>, t: &impl Transport, report: &mut SyncRepo
 }
 
 async fn pull_changes(db: &Mutex<Store>, t: &impl Transport, report: &mut SyncReport) -> Result<()> {
-  let since = t.with_current(|| db.lock().unwrap().pulled_rev())?;
+  let (since, sent) = t.with_current(|| {
+    let store = db.lock().unwrap();
+    Ok((store.pulled_rev()?, store.pushed_rev()?))
+  })?;
   let reply = t.pull(since).await?;
   report.more = reply.more;
   t.with_current(|| {
@@ -258,6 +261,7 @@ async fn pull_changes(db: &Mutex<Store>, t: &impl Transport, report: &mut SyncRe
     if reply.rev > store.pulled_rev()? {
       store.set_pulled_rev(reply.rev)?;
     }
+    if !reply.more && since == current { store.version_pull_complete(sent)?; }
     Ok(())
   })?;
   Ok(())
@@ -911,7 +915,11 @@ impl Transport for MemoryServer {
       if s.seen_ops.insert(o.op_id.clone()) {
         let k = (o.kind.clone(), o.key.clone());
         let older = s.rows.get(&k).is_some_and(|(_, _, ts)| o.kind == "setting" && *ts > o.client_ts);
-        if !older {
+        if o.move_only && o.kind == "playlist_item" && s.rows.get(&k).is_some_and(|r| r.0.is_none()) {
+          s.rev += 1;
+          let rev = s.rev;
+          s.rows.get_mut(&k).unwrap().1 = rev;
+        } else if !older {
           s.rev += 1;
           let rev = s.rev;
           s.rows.insert(k, (o.value.clone(), rev, o.client_ts));
@@ -996,6 +1004,7 @@ mod tests {
         available: true,
         plays: None,
         tags: None,
+        release_year: None,
       };
       s.upsert_tracks(&[card("sc:1"), card("ym:5")]).unwrap();
       s.set_like("sc:1", true).unwrap();
@@ -1071,6 +1080,7 @@ mod tests {
     // старый клиент прислал только «Запомнить скорость» — это скорость с сохранением тона
     let old = Op {
       op_id: "old:1".into(),
+      move_only: false,
       kind: "track_pref".into(),
       key: "ym:5".into(),
       value: Some(serde_json::json!({ "speed": 1.1, "lyrics_offset_ms": null })),
@@ -1717,6 +1727,7 @@ mod tests {
   fn push_is_split_into_bodies_up_to_16_kb() {
     let op = |i: usize, size: usize| Op {
       op_id: format!("d:{i}"),
+      move_only: false,
       kind: "setting".into(),
       key: format!("k{i}"),
       value: Some(serde_json::json!("x".repeat(size))),

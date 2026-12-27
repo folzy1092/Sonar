@@ -682,10 +682,24 @@ pub(crate) async fn request(
   request_at(core,db,method,path,body,auth,timeout,None).await
 }
 
+// Код для открытого диалога отличается от сбоя связи. Текст локализует клиент.
+fn message_access_error(method: &reqwest::Method, path: &str, error: CallError) -> String {
+  if method == reqwest::Method::GET
+    && matches!(path.split('?').next().unwrap_or_default().split('/').collect::<Vec<_>>().as_slice(),
+                ["dm", "threads", id, "messages"] if !id.is_empty())
+    && matches!(&error, CallError::Api(e) if matches!(e.status, 403 | 404)
+                && matches!(e.code.as_str(), "not_allowed" | "not_found"))
+  {
+    return "dm:unavailable".into();
+  }
+  error.into_front()
+}
+
 async fn profile_request(
   core:&Core,db:&Mutex<Store>,method:reqwest::Method,path:&str,body:Option<Value>,auth:bool,stamp:&ProfileAuthStamp,
 )->Res<Value> {
-  request_at(core,db,method,path,body,auth,TIMEOUT,Some(stamp)).await.map_err(CallError::into_front)
+  request_at(core,db,method.clone(),path,body,auth,TIMEOUT,Some(stamp)).await
+    .map_err(|error| message_access_error(&method, path, error))
 }
 
 /// Адрес и поколение авторизации относятся к тому же входу, с которым начат обмен.
@@ -1014,10 +1028,10 @@ pub fn social_path_ok(path: &str) -> bool {
   if !segs.iter().all(seg_ok) || !SOCIAL_ROOTS.contains(&segs[0]) {
     return false;
   }
-  // `player` — только чтение «где играло» (`player/elsewhere`): `PUT player/state` фронту через мост не нужен
+  // Разрешены просмотр и явная передача. PUT player/state клиент публикует отдельно.
   match segs[0] {
     "public" => segs.get(1) == Some(&"users"),
-    "player" => segs == ["player", "elsewhere"],
+    "player" => segs == ["player", "elsewhere"] || segs == ["player", "handoff"],
     // `me` — только Sonar Deep (`me/subscription`, места, баланс): пароль и устройства — свои команды
     "me" => segs.get(1) == Some(&"subscription"),
     // `share` — только «сохранил к себе» `/p/<код>` (`share/p/<код>/saved`); создать ссылку и прочитать снимок —
@@ -1055,19 +1069,39 @@ pub async fn account_api(
 
 /// Короткая ссылка «Поделиться» (docs/PACK_1.md §2, API.md «Ссылки»): код у сервера; ошибка — фронт делает длинную.
 #[tauri::command]
-pub async fn account_share(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>, body: Value) -> Res<Value> {
+pub async fn account_share(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>, body: Value, scope_token: Option<String>) -> Res<Value> {
+  if let Some(expected) = scope_token {
+    return scoped_request(&core, &db.0, reqwest::Method::POST, "share", Some(body), &expected).await;
+  }
   call(&core, &db.0, reqwest::Method::POST, "share", Some(body), true).await
+}
+
+/// Только отправитель может узнать код своей действующей ссылки и отозвать её.
+#[tauri::command]
+pub async fn account_list_link(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>,
+  source: Option<String>, code: Option<String>, scope_token: String,
+) -> Res<Value> {
+  match (source, code) {
+    (Some(source), None) if source.starts_with("pl:") && source.len() <= 83 =>
+      scoped_request(&core, &db.0, reqwest::Method::POST, "share/p/lookup", Some(json!({"source":source})), &scope_token).await,
+    (None, Some(code)) if code.len() == 7 && code.bytes().all(|b| b.is_ascii_alphanumeric()) =>
+      scoped_request(&core, &db.0, reqwest::Method::DELETE, &format!("share/p/{code}"), None, &scope_token).await,
+    _ => Err("bad_code".into()),
+  }
 }
 
 /// Снимок плейлиста или альбома по коду ссылки `/p/<код>` (docs/PACK_2.md §7): открыть можно и без входа.
 #[tauri::command]
-pub async fn account_share_get(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>, code: String) -> Res<Value> {
+pub async fn account_share_get(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>, code: String, head: Option<bool>) -> Res<Value> {
   if code.len() != 7 || !code.bytes().all(|b| b.is_ascii_alphanumeric()) {
     return Err("bad_code".into());
   }
-  // «нет такой ссылки» фронт узнаёт по коду, а не по тексту ошибки
-  match request(&core, &db.0, reqwest::Method::GET, &format!("share/p/{code}"), None, false, TIMEOUT).await {
-    Err(CallError::Api(e)) if e.status == 404 => Err("not_found".into()),
+  // HEAD перепроверяет открытую карточку без повторного учёта просмотра.
+  let check = head.unwrap_or(false);
+  let method = if check { reqwest::Method::HEAD } else { reqwest::Method::GET };
+  match request(&core, &db.0, method, &format!("share/p/{code}"), None, false, TIMEOUT).await {
+    Err(CallError::Api(e)) if matches!(e.status, 403 | 404 | 410) => Err("not_found".into()),
+    Err(CallError::Api(e)) if check && e.status == 405 => Err("unsupported".into()),
     other => other.map_err(CallError::into_front),
   }
 }
@@ -1402,6 +1436,41 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn route_matrix_with_local_dns_failures_and_no_external_requests() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    struct NoDns;
+    impl reqwest::dns::Resolve for NoDns {
+      fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async { Err(std::io::Error::new(std::io::ErrorKind::NotFound, "fixture dns").into()) })
+      }
+    }
+    let _guard = crate::offline::tests::FLAG.lock().unwrap();
+    let client = reqwest::Client::builder().no_proxy().dns_resolver(std::sync::Arc::new(NoDns)).build().unwrap();
+    for (sonar, control) in [(true, true), (true, false), (false, true), (false, false)] {
+      let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+      let addr = listener.local_addr().unwrap().to_string();
+      let health = format!("http://{}/api", if sonar { addr.as_str() } else { "server.invalid" });
+      let neutral = format!("http://{}/control", if control { addr.as_str() } else { "control.invalid" });
+      let srv = tokio::spawn(async move {
+        for (enabled, path, status, body) in [
+          (control, "/control", "204 No Content", ""),
+          (sonar, "/api/health", "200 OK", r#"{"ok":true}"#),
+        ] {
+          if !enabled { continue }
+          let (mut socket, _) = listener.accept().await.unwrap();
+          let mut req = [0; 4096];
+          let n = socket.read(&mut req).await.unwrap();
+          assert!(String::from_utf8_lossy(&req[..n]).starts_with(&format!("GET {path} HTTP/1.1")));
+          socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+        }
+      });
+      let result = inspect_route(&health, &neutral, &client).await;
+      assert_eq!(result, if sonar { Ok(true) } else if control { Err(SONAR_ROUTE.into()) } else { Err(SONAR_TRANSPORT.into()) });
+      tokio::time::timeout(Duration::from_secs(3), srv).await.unwrap().unwrap();
+    }
+  }
+
+  #[tokio::test]
   async fn neutral_then_health_is_anonymous_and_concurrent_checks_share_one_pair() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let _guard = crate::offline::tests::FLAG.lock().unwrap();
@@ -1481,6 +1550,16 @@ mod tests {
     for body in [b"<html>Login</html>".as_slice(), b"{}", br#"{"ok":false}"#, br#"{"ok":"true"}"#, b""] {
       assert!(!health_document(body));
     }
+  }
+
+  #[test]
+  fn message_access_codes_are_specific_to_reading_a_known_thread() {
+    let read = "dm/threads/t1/messages?before=7";
+    let denied = || CallError::Api(parse_error(403, r#"{"error":{"code":"not_allowed","message":"closed"}}"#));
+    assert_eq!(message_access_error(&reqwest::Method::GET, read, denied()), "dm:unavailable");
+    assert_eq!(message_access_error(&reqwest::Method::POST, read, denied()), "closed");
+    assert_eq!(message_access_error(&reqwest::Method::GET, "users/a", denied()), "closed");
+    assert_ne!(message_access_error(&reqwest::Method::GET, read, CallError::Transport), "dm:unavailable");
   }
 
   #[test]
@@ -1794,6 +1873,7 @@ mod tests {
     assert!(social_path_ok("public/users/dasha.k"));
     assert!(social_path_ok("users/a..b/relation"));
     assert!(social_path_ok("player/elsewhere"));
+    assert!(social_path_ok("player/handoff"));
     assert!(social_path_ok("me/subscription/seats/ann"));
     assert!(!social_path_ok("me/password"));
     assert!(!social_path_ok("me"));

@@ -24,11 +24,13 @@ struct PageHeader: View {
     /// «Поделиться» ссылкой `/p/<код>` (`playlist` · `album`, PACK_2 §7); nil — прежний `ShareLink(shareURL)`.
     var listKind: String?
     var listArtist: String?
+    var albumRef: String?
     @Environment(PlaybackEngine.self) private var engine
 
     /// «Слушать» ⇄ «Пауза»: играет эта подборка — пауза, на паузе — продолжить с места.
     private var listen: ListenAction {
-        .resolve(page: context, context: engine.contextTitle, isWave: engine.isWave, hasCurrent: engine.current != nil, isPlaying: engine.isPlaying, ended: engine.queueEnded)
+        if let albumRef, engine.homeAlbumRef != albumRef { return .start }
+        return .resolve(page: context, context: engine.contextTitle, isWave: engine.isWave, hasCurrent: engine.current != nil, isPlaying: engine.isPlaying, ended: engine.queueEnded)
     }
 
     var body: some View {
@@ -64,14 +66,15 @@ struct PageHeader: View {
                     case .start:
                         guard !tracks.isEmpty else { return }
                         if engine.shuffle { engine.toggleShuffle() }
-                        engine.play(tracks, at: 0, context: context)
+                        engine.play(tracks, at: 0, context: context, album: .album(albumRef, count: tracks.count))
                     }
                 }
                 .disabled(tracks.isEmpty)
                 CircleButton(icon: .shuffle, size: Ctl.l, label: t("Перемешать")) {
                     guard !tracks.isEmpty else { return }
                     if !engine.shuffle { engine.toggleShuffle() }
-                    engine.play(tracks, at: Int.random(in: 0 ..< tracks.count), context: context)
+                    engine.play(tracks, at: Int.random(in: 0 ..< tracks.count), context: context,
+                                album: .album(albumRef, count: tracks.count))
                 }
                 .disabled(tracks.isEmpty)
                 if let saved, let onSave {
@@ -354,8 +357,8 @@ struct ArtistScreen: View {
         let reason = ServiceErrorText.text(error, service: Service(ref: ref), subject: .list)
         // в офлайне — прежнее поведение: сеть закрыта нарочно, «не отвечает» было бы враньём (как ПК)
         let local = OfflineFlag.isOn ? nil : SavedArtistPage.build(
-            artistRef: ref, liked: library.liked, recent: PlayHistory.shared.recent,
-            plays: SavedArtistPage.playCounts(PlayHistory.shared.signals),
+            artistRef: ref, liked: library.liked, recent: PlayHistory.shared.recommendationRecent,
+            plays: SavedArtistPage.playCounts(PlayHistory.shared.recommendationSignals),
             followed: collections.artists.first { $0.artist.ref == ref }?.artist
         )
         guard let local else {
@@ -491,7 +494,7 @@ struct ArtistScreen: View {
 
     /// Свои связи (общие треки в Любимых и истории), потом похожие от сервиса.
     private func similarArtists(_ artist: Artist) -> [Artist] {
-        let own = SimilarArtists.fromTracks(library.liked + PlayHistory.shared.recent, artistRef: artist.ref).map(\.artist)
+        let own = SimilarArtists.fromTracks(library.liked + PlayHistory.shared.recommendationRecent, artistRef: artist.ref).map(\.artist)
         return SimilarArtists.merge(own: own, service: serviceSimilar, artistRef: artist.ref)
     }
 
@@ -630,12 +633,14 @@ struct ArtistTracksScreen: View {
                             .coverPrefetch(list, from: index)
                         }
                     }
+                    .scrollTargetLayout()
                     .padding(.top, Sp.s3)
                 }
             }
             .padding(.horizontal, Theme.gutter)
             .padding(.bottom, BottomChrome.nestedListInset)
         }
+        .modifier(LibraryList<String>())
         .scrollIndicators(.hidden)
         .pinnedTopBar {
             HStack(spacing: Sp.s3) {
@@ -688,17 +693,20 @@ struct AlbumScreen: View {
                     },
                     shareURL: page?.album.url.flatMap(URL.init(string:)),
                     listKind: "album",
-                    listArtist: page?.album.artist
+                    listArtist: page?.album.artist,
+                    albumRef: page?.album.ref
                 )
                 if let page {
                     LazyVStack(spacing: 4) {
-                        ForEach(Array(page.tracks.enumerated()), id: \.element.ref) { index, track in
+                        ForEach(Array(page.tracks.enumerated()), id: \.offset) { index, track in
                             TrackRow(track: track, playing: engine.current?.ref == track.ref) {
-                                engine.play(page.tracks, at: index, context: page.album.title, tapped: true)
+                                engine.play(page.tracks, at: index, context: page.album.title, tapped: true,
+                                            album: .album(page.album.ref, count: page.tracks.count))
                             }
                             .coverPrefetch(page.tracks, from: index)
                         }
                     }
+                    .scrollTargetLayout()
                     .padding(.top, 22)
                 } else if let failed {
                     HintCard(icon: .info, text: failed).padding(.top, 30)
@@ -709,6 +717,7 @@ struct AlbumScreen: View {
             .padding(.horizontal, Theme.gutter)
             .padding(.bottom, BottomChrome.nestedListInset)
         }
+        .modifier(LibraryList<Int>())
         .scrollIndicators(.hidden)
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, offset in
             chrome.scrolled(to: offset)

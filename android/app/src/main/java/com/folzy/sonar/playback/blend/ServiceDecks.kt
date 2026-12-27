@@ -13,7 +13,6 @@ import com.folzy.sonar.core.blend.BlendLogBudget
 import com.folzy.sonar.core.blend.BlendLogLimiter
 import com.folzy.sonar.core.blend.BlendNext
 import com.folzy.sonar.core.blend.BlendPhase
-import com.folzy.sonar.core.blend.BlendFixedTempoTarget
 import com.folzy.sonar.core.blend.BlendPrefs
 import com.folzy.sonar.core.blend.BlendSettings
 import com.folzy.sonar.core.blend.BlendSound
@@ -44,6 +43,10 @@ import kotlin.math.sin
 
 /** Числа перекрытия — как `Fades` (`PlayerExtras.swift`) и `PlaybackEngine.tick`. */
 internal object CrossfadeMath {
+    /** До первого тика дек состояние карточки ещё пустое. Прогноз и сам плеер берут одно решение. */
+    fun blendEnabled(enabled: Boolean, party: Boolean, remoteOff: Boolean, locked: Boolean): Boolean =
+        (enabled || party) && !remoteOff && !locked
+
     /** Запасная длина перекрытия, когда кроссфейд не задан, а сведение включено (пара может не сложиться). */
     fun overlapSec(crossfadeSec: Double, blendOn: Boolean): Double =
         if (crossfadeSec > 0) crossfadeSec else if (blendOn) BlendPrefs.CROSSFADE_DEFAULT_SEC else 0.0
@@ -92,7 +95,6 @@ internal interface DecksHost {
     /** Идёт загрузка текущего трека. */
     val isLoading: Boolean
     val blendOn: Boolean
-    val tempoTarget: BlendFixedTempoTarget? get() = null
 
     /** Сведение отключено дистанционно (`RemoteFlags`): контроллер доигрывает уже слышный B, новых планов нет. */
     val blendDisabledRemotely: Boolean get() = false
@@ -129,6 +131,8 @@ internal interface DecksHost {
         deck: DeckPlayer, track: Track, startMs: Long, beforeMount: () -> Unit = {}, stale: () -> Boolean,
     ): Boolean
 
+    fun beforeCrossfade(deck: DeckPlayer) {}
+
     /** Играющий трек дослушан (для истории и волны), вызывается до смены позиции. */
     fun finishPlay()
 
@@ -155,6 +159,10 @@ internal interface DecksHost {
 }
 
 /** Что экран сведения читает с плеера (то, что на iPhone — `engine.blend`). */
+enum class PlainReason { Pause, Output }
+
+data class PlainTransition(val from: String, val to: String, val reason: PlainReason)
+
 data class BlendUiState(
     val on: Boolean = false,
     val phase: BlendPhase = BlendPhase.IDLE,
@@ -165,7 +173,12 @@ data class BlendUiState(
     val phaseErrMs: Double = 0.0,
     /** Для текущей пары планировщик не нашел подходящего момента. Ошибка загрузки или вывода B — другая причина. */
     val failed: Boolean = false,
-)
+    val alternate: com.folzy.sonar.core.blend.TransitionPlan? = null,
+    val plain: PlainTransition? = null,
+) {
+    fun plainReason(a: String?, b: String?): PlainReason? =
+        plain?.takeIf { it.from == a && it.to == b }?.reason
+}
 
 internal class ServiceDecks(
     private val host: DecksHost,
@@ -259,12 +272,16 @@ internal class ServiceDecks(
 
     /** Следующий трек идёт через второй дек, а не через плейлист ExoPlayer. */
     val overlapActive: Boolean get() = overlapSec > 0
+    internal val probingNext: Boolean get() = fadeProbe != null
+    internal val transferBlocked: Boolean get() = outgoing != null || fadeProbe != null || fadeIn != null ||
+        holdingRate || blend.phase != BlendPhase.IDLE
 
     // MARK: - тик текущего трека
 
     /** Громкость от сна, итогов или офлайна: главный дек (и уходящий на перекрытии) берут её сразу, фейд — с множителем. */
     fun setExternalGain(gain: Float) {
         externalGain = gain.coerceIn(0f, 1f)
+        roomPair?.let { return it.refreshGain() }
         if (fadeIn == null) main.volume = externalGain
         // A DJ envelope lives in DSP, not in player.volume. Both physical decks need the outer gain;
         // an ordinary outgoing deck is set by applyFade(), a pending ordinary B stays muted.
@@ -274,6 +291,7 @@ internal class ServiceDecks(
 
     /** Каждый тик играющего трека. true — переход ведёт сведение (обычная подгрузка не нужна). */
     fun tick(rate: Double, linked: Boolean): Boolean {
+        if (roomPair != null) return true
         traceGraph(host.nowSec())
         syncMode()
         val track = host.currentTrack
@@ -292,6 +310,7 @@ internal class ServiceDecks(
         if (overlap <= 0 || host.repeatOne || host.endOfTrack || outgoing != null) return false
         val next = host.upcoming ?: return false
         if (failedFade == (track.ref to next.ref) || blend.failedOutputFor(track.ref, next.ref)) return false
+        if (blend.preservesPauseFor(track.ref, next.ref)) return false
         if (CrossfadeMath.shouldPrepare(durationMs, positionMs, overlap)) prepareNext()
         startCrossfadeIfDue(durationMs, positionMs, rate, overlap)
         return false
@@ -316,7 +335,7 @@ internal class ServiceDecks(
                 a = track.ref, b = next?.ref, deckA = main,
                 posMs = positionMs.toDouble(), durMs = durationMs.toDouble(),
                 enabled = on && !host.endOfTrack && outgoing == null,
-                rateA = rate, linkedA = linked, tempoTarget = host.tempoTarget,
+                rateA = rate, linkedA = linked,
             ),
         )
     }
@@ -382,6 +401,7 @@ internal class ServiceDecks(
         if (next.forBlend) return
         val probe = FadeProbe(from, next.ref, standby, host.nowSec(), span, durationMs)
         fadeProbe = probe
+        host.beforeCrossfade(standby)
         standby.playForOverlap(probe.to)
         watchFadeProbe(probe)
     }
@@ -490,6 +510,40 @@ internal class ServiceDecks(
         }
     }
 
+    private var roomPair: RoomDeckPair? = null
+
+    /** R6 владеет резервной декой до отмены либо снимка с B в качестве текущей записи. */
+    suspend fun prepareRoom(
+        track: Track, startMs: Long, stale: () -> Boolean, usable: () -> Boolean, canRun: () -> Boolean,
+        beforePlay: (DeckPlayer) -> Boolean, promote: (DeckPlayer, Long) -> Unit,
+    ): RoomDeckPair? {
+        if (stale() || !usable() || host.endOfTrack) return null
+        onLoadCurrent()
+        blend.finishPendingReleases()
+        val b = standby
+        val pair = RoomDeckPair(main, b, track.ref, { !host.endOfTrack && usable() }, canRun,
+            { externalGain }, host::nowSec) { transfer, heard ->
+            roomPair = null
+            if (transfer) {
+                host.finishPlay()
+                swapDecks()
+                promote(main, heard)
+                standby.reset()
+            }
+        }
+        roomPair = pair
+        fun obsolete() = roomPair !== pair || stale() || !usable()
+        var retained = false
+        try {
+            if (!host.prepareDeck(b, track, startMs, {}, ::obsolete) || obsolete() || !pair.valid) return null
+            if (!beforePlay(b)) return null
+            retained = true
+            return pair
+        } finally {
+            if (!retained) pair.close()
+        }
+    }
+
     private fun swapDecks() {
         val old = main
         main = standby
@@ -500,6 +554,7 @@ internal class ServiceDecks(
 
     /** Пауза: уходящий затихает сразу; B уже текущий — довести переход, иначе часы перехода и B на паузу. */
     fun onPause() {
+        roomPair?.pause()
         if (fadeProbe != null) dropPrepared()
         stopOutgoing()
         cancelFadeIn() // without the outgoing deck the remaining track must resume at its normal gain
@@ -543,6 +598,7 @@ internal class ServiceDecks(
 
     /** Новый трек загружается обычным путём (выбрали сами, ушло по ошибке): всё второе — в покой. */
     fun onLoadCurrent() {
+        roomPair?.close()
         retainAnalysis()
         failedFade = null
         blend.clearOutputFallback()
@@ -555,6 +611,7 @@ internal class ServiceDecks(
 
     /** Таймер «до конца трека» включили: следующий не начинается, уходящий замолкает. */
     fun onSleepEndOfTrack() {
+        roomPair?.close()
         host.keepAnalysis(null, null)
         dropPrepared()
         stopOutgoing()
@@ -578,6 +635,7 @@ internal class ServiceDecks(
 
     /** Ошибка плеера [deck]. true — сведение или перекрытие обработали её сами. */
     fun onDeckError(deck: DeckPlayer): Boolean {
+        roomPair?.close()
         if (blend.onDeckError(deck)) return true
         if (deck !== standby || (prepared == null && preparingRef == null)) return false
         fadeProbe?.let { failedFade = it.from to it.to }
@@ -602,6 +660,7 @@ internal class ServiceDecks(
     fun previewAtMs(): Double? = if (planMatchesQueue()) blend.previewAtMs() else null
 
     fun release() {
+        roomPair?.close()
         host.keepAnalysis(null, null)
         if (fadeProbe != null) dropPrepared() else clearFadeProbe()
         fadeTimer?.cancel()
@@ -618,10 +677,19 @@ internal class ServiceDecks(
             phase = blend.phase,
             active = blend.isActive,
             next = next,
+            alternate = next?.let { chosen -> blend.options.firstOrNull { it != chosen.plan } },
             current = blend.current,
             done = blend.done,
             phaseErrMs = blend.phaseErrMs,
             failed = track != null && upcoming != null && blend.noMomentFor(track.ref, upcoming.ref),
+            plain = when {
+                track == null || upcoming == null -> null
+                blend.preservesPauseFor(track.ref, upcoming.ref) ->
+                    PlainTransition(track.ref, upcoming.ref, PlainReason.Pause)
+                blend.failedOutputFor(track.ref, upcoming.ref) || failedFade == (track.ref to upcoming.ref) ->
+                    PlainTransition(track.ref, upcoming.ref, PlainReason.Output)
+                else -> null
+            },
         )
     }
 

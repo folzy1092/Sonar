@@ -5,9 +5,8 @@
   // темы (под обложку). Клик — волна-разлёт / вихрь / подскок по кругу, наведение — лёгкое притяжение,
   // под музыку — спектр общего анализатора плеера (player/analyser.ts): низы — дыхание, размер капель и
   // надувание точек сверх полного, середина — размах течения, верха — рябь, бит — встряска и кольцо-пинг
-  // от центра, смена трека — сильное широкое кольцо (lib/sonar-ping.ts). «Меньше движения» — 15 к/с, без
-  // сдвигов: клик — только смена прозрачности; экономия ресурсов в неактивном окне — 15 к/с, без встряски
-  // и колец.
+  // от центра, смена трека — сильное широкое кольцо (lib/sonar-ping.ts). «Меньше движения» — неподвижный кадр
+  // без опроса анализатора. Экономия ресурсов в неактивном окне — 15 к/с, без встряски и колец.
   import { onMount } from 'svelte'
   import raw from '../assets/logo-mark.svg?raw'
   import {
@@ -19,7 +18,6 @@
     bandLevels,
     drift,
     edgeFade,
-    fadePulse,
     fieldValue,
     frameDue,
     hoverPull,
@@ -46,8 +44,6 @@
   const HOVER_TAU = 0.18
   /** Самый длинный шаг времени между кадрами, с — после паузы физика не прыгает. */
   const MAX_DT = 0.1
-  /** «Меньше движения»: насколько гаснет поле от клика. */
-  const CALM_FADE = 0.3
   /** Середина спектра раскачивает течение точек: на полной — размах ×(1 + MID_SWAY). */
   const MID_SWAY = 2.6
   /** Доля низов в надувании точек (остальное — кольца). */
@@ -123,7 +119,8 @@
     let pokes: Poke[] = []
     let pokeCount = 0
     const pokeOut = { dx: 0, dy: 0, scale: 1 }
-    let flashAt = -Infinity
+    let still = false
+    let nextColorCheck = 0
     let hovering = false
     let hx = 0
     let hy = 0
@@ -179,9 +176,8 @@
         color = getComputedStyle(el).getPropertyValue('--accent').trim() || '#fff'
         colorAt = t
       }
-      const levels = listen(real, t, dt)
-      // «Меньше движения»: спектр — сплошь движение, его не показываем (как волна под ползунком)
-      const music = calm ? null : levels
+      still = calm
+      const music = calm ? null : listen(real, t, dt)
       ring(t, lite)
       const sway = 1 + MID_SWAY * (music?.mid ?? 0)
       const lowKick = LOW_KICK * (music?.low ?? 0)
@@ -196,7 +192,6 @@
       const ft = calm ? 0 : t
 
       ctx.clearRect(0, 0, w, h)
-      ctx.globalAlpha = calm ? 1 - CALM_FADE * fadePulse(t - flashAt) : 1
       ctx.fillStyle = color
       ctx.beginPath()
       for (let row = 0; row < grid.rows; row++)
@@ -246,6 +241,15 @@
         return
       }
       const calm = reducedMotion()
+      if (calm && still) {
+        // После смены темы обновляем только цвет. Для статичного поля
+        // всё остальное уже нарисовано при resize или входе в этот режим.
+        if (now < nextColorCheck) return
+        nextColorCheck = now + 500
+        const accent = getComputedStyle(el).getPropertyValue('--accent').trim() || '#fff'
+        if (accent === color) return
+        color = accent
+      }
       const lite = calm || saving()
       // клик и наведение — на полной частоте экрана, в покое хватает 30 к/с
       const live = pokes.length > 0 || hovering || hoverAmt > 0.001
@@ -267,11 +271,10 @@
     }
     const onLeave = () => (hovering = false)
     const onDown = (e: PointerEvent) => {
-      if (e.button !== 0 || !e.isPrimary) return
+      if (e.button !== 0 || !e.isPrimary || reducedMotion()) return
       const p = local(e)
       const t = clock
-      if (reducedMotion()) flashAt = t
-      else pokes = addPoke(pokes, p.x, p.y, t, pokeCount++, Math.hypot(w, h))
+      pokes = addPoke(pokes, p.x, p.y, t, pokeCount++, Math.hypot(w, h))
     }
 
     const ro = new ResizeObserver(resize)

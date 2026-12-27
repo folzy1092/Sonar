@@ -191,6 +191,16 @@ export function lastDays(now: number, count = HISTORY_DAYS): readonly string[] {
   return Array.from({ length: count }, (_, i) => new Date(today - (count - 1 - i) * DAY_MS).toISOString().slice(0, 10))
 }
 
+/** Кэш истории может пережить полночь. Проценты и журнал относятся к тем же дням, что и график. */
+export function historyWindow(json: unknown, now: number) {
+  const dates = lastDays(now)
+  const start = Date.parse(`${dates[0]}T00:00:00Z`)
+  const byDate = new Map(parseHistory(json).map((day) => [day.date, day]))
+  const days = dates.flatMap((date) => byDate.get(date) ?? [])
+  const incidents = parseIncidents(json)?.filter((inc) => inc.to > start && inc.from <= now) ?? null
+  return { dates, days, incidents }
+}
+
 /** Средний аптайм сервиса за дни, где он есть; данных нет — null. */
 export function averageUptime(history: readonly HistoryDay[], id: string): number | null {
   const values = history.map((d) => d.items[id]).filter((v): v is number => v !== undefined)

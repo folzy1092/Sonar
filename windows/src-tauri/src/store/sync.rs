@@ -94,6 +94,9 @@ pub struct Op {
   pub key: String,
   pub value: Option<Value>,
   pub client_ts: i64,
+  /// Изменение порядка не возвращает удалённое на другом устройстве вхождение.
+  #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+  pub move_only: bool,
   /// Локальный `rev` строки — для сдвига `pushed_rev`; на сервер не едет.
   #[serde(skip)]
   pub rev: i64,
@@ -419,7 +422,7 @@ impl Store {
     Ok(now < self.state_i64("mass_delete_allowed_until")?)
   }
 
-  fn pushed_rev(&self) -> Result<i64> {
+  pub(crate) fn pushed_rev(&self) -> Result<i64> {
     self.state_i64("pushed_rev")
   }
 
@@ -428,8 +431,8 @@ impl Store {
     let since = self.pushed_rev()?;
     let device = self.device_id()?;
     let mut ops: Vec<Op> = Vec::new();
-    let mut push = |kind: &str, key: String, value: Option<Value>, ts: i64, rev: i64| {
-      ops.push(Op { op_id: format!("{device}:{kind}:{key}:{rev}"), kind: kind.into(), key, value, client_ts: ts, rev });
+    let mut push = |kind: &str, key: String, value: Option<Value>, ts: i64, rev: i64, move_only: bool| {
+      ops.push(Op { op_id: format!("{device}:{kind}:{key}:{rev}"), kind: kind.into(), key, value, client_ts: ts, rev, move_only });
     };
 
     let mut st = self.db.prepare("SELECT ref, kind, added_at, deleted, rev FROM likes WHERE user_id = ?1 AND rev > ?2")?;
@@ -447,7 +450,7 @@ impl Store {
         }
         v
       });
-      push("like", r, value, at, rev);
+      push("like", r, value, at, rev, false);
     }
 
     let mut st = self.db.prepare(
@@ -467,11 +470,11 @@ impl Store {
     })? {
       let (id, name, hidden, source, created, updated, deleted, rev) = row?;
       let value = (!deleted).then(|| json!({ "name": name, "hidden": hidden, "source_ref": source, "created_at": created, "updated_at": updated }));
-      push("playlist", id, value, updated, rev);
+      push("playlist", id, value, updated, rev, false);
     }
 
     let mut st = self.db.prepare(
-      "SELECT i.id, i.playlist_id, i.ref, i.position, i.added_at, i.deleted, i.rev FROM playlist_items i
+      "SELECT i.id, i.playlist_id, i.ref, i.position, i.added_at, i.deleted, i.rev, i.move_rev = i.rev FROM playlist_items i
        JOIN playlists p ON p.id = i.playlist_id WHERE p.user_id = ?1 AND i.rev > ?2",
     )?;
     for row in st.query_map(params![LOCAL_USER, since], |r| {
@@ -483,10 +486,11 @@ impl Store {
         r.get::<_, i64>(4)?,
         r.get::<_, bool>(5)?,
         r.get::<_, i64>(6)?,
+        r.get::<_, bool>(7)?,
       ))
     })? {
-      let (id, pl, r, pos, at, deleted, rev) = row?;
-      push("playlist_item", id, (!deleted).then(|| json!({ "playlist_id": pl, "ref": r, "position": pos, "added_at": at })), at, rev);
+      let (id, pl, r, pos, at, deleted, rev, moved) = row?;
+      push("playlist_item", id, (!deleted).then(|| json!({ "playlist_id": pl, "ref": r, "position": pos, "added_at": at })), at, rev, moved && !deleted);
     }
 
     let mut st = self.db.prepare("SELECT key, value_json, client_ts, rev FROM settings WHERE user_id = ?1 AND rev > ?2")?;
@@ -495,7 +499,7 @@ impl Store {
     })? {
       let (key, raw, ts, rev) = row?;
       if setting_syncs(&key) {
-        push("setting", key, serde_json::from_str(&raw).ok(), ts, rev);
+        push("setting", key, serde_json::from_str(&raw).ok(), ts, rev, false);
       }
     }
 
@@ -504,7 +508,7 @@ impl Store {
       Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, i64>(2)?, r.get::<_, bool>(3)?, r.get::<_, i64>(4)?))
     })? {
       let (r, artist, at, deleted, rev) = row?;
-      push("dislike", r, (!deleted).then(|| json!({ "artist": artist, "added_at": at })), at, rev);
+      push("dislike", r, (!deleted).then(|| json!({ "artist": artist, "added_at": at })), at, rev, false);
     }
 
     // звук трека (`sound`) — скорость, тон, реверб, эквалайзер; `speed` рядом для старых клиентов;
@@ -535,6 +539,7 @@ impl Store {
           .then(|| json!({ "speed": speed, "lyrics_offset_ms": offset, "sound": sound, "source": source, "moods": moods })),
         now_ms(),
         rev,
+        false,
       );
     }
 
@@ -557,7 +562,7 @@ impl Store {
       ))
     })? {
       let (id, value, at, rev) = row?;
-      push("wave_event", id, Some(value), at, rev);
+      push("wave_event", id, Some(value), at, rev, false);
     }
 
     // карточка трека — с лайком и элементом плейлиста: на другом устройстве её может не быть в кэше
@@ -615,6 +620,7 @@ impl Store {
       return Ok(());
     }
     let tx = self.db.transaction()?;
+    tx.execute("UPDATE playlist_items SET move_rev=0 WHERE move_rev<>0", [])?;
     for table in SYNCED_TABLES {
       let ids: Vec<i64> =
         tx.prepare(&format!("SELECT rowid FROM {table} WHERE rev = 0 ORDER BY rowid"))?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
@@ -676,7 +682,23 @@ impl Store {
   /// строка не пускала бы ревизию вперёд и все следующие плейлисты не применялись бы никогда. Сбой самой базы
   /// (занята, диск, повреждена) — по-прежнему ошибка всего пакета: ревизия не двигается, пакет придёт снова.
   pub fn apply_changes(&mut self, changes: &[Change]) -> Result<usize> {
-    self.apply_changes_with(changes, Self::apply_one)
+    // Снимки и курсор фиксируются вместе. Пропущенные строки по-прежнему изолированы ниже.
+    // Push обычно завершён до начала pull. Сравниваем с последней полностью
+    // дочитанной серией, иначе мгновенно теряется факт локальной правки.
+    let pushed = self.state_i64("versions_seen_rev")?.min(self.pushed_rev()?);
+    self.db.execute_batch("SAVEPOINT pull_versions")?;
+    let result = self.snapshot_conflicts(changes, pushed)
+      .and_then(|_| self.apply_changes_with(changes, Self::apply_one));
+    if result.is_err() { self.db.execute_batch("ROLLBACK TO pull_versions")?; }
+    self.db.execute_batch("RELEASE pull_versions")?;
+    result
+  }
+
+  pub(crate) fn version_pull_complete(&self, sent: i64) -> Result<()> {
+    if sent > self.state_i64("versions_seen_rev")? {
+      self.set_state("versions_seen_rev", &sent.to_string())?;
+    }
+    Ok(())
   }
 
   fn apply_changes_with(&mut self, changes: &[Change], mut apply: impl FnMut(&mut Self, &Change) -> Result<bool>) -> Result<usize> {
@@ -782,7 +804,7 @@ impl Store {
             self.db.execute(
               "INSERT INTO playlist_items (id, playlist_id, ref, position, added_at, added_by, deleted, rev)
                VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, 0)
-               ON CONFLICT(id) DO UPDATE SET playlist_id = ?2, ref = ?3, position = ?4, added_by = ?6, deleted = 0, rev = 0",
+               ON CONFLICT(id) DO UPDATE SET playlist_id = ?2, ref = ?3, position = ?4, added_at = ?5, added_by = ?6, deleted = 0, rev = 0",
               params![
                 c.key,
                 pl,
@@ -1316,6 +1338,7 @@ mod playlist_apply_tests {
       available: true,
       plays: None,
       tags: None,
+      release_year: None,
     };
     s.upsert_tracks(&[stub.clone()]).unwrap();
     s.set_like("sc:1", true).unwrap();
@@ -1341,6 +1364,7 @@ mod playlist_apply_tests {
       available: true,
       plays: None,
       tags: None,
+      release_year: None,
     };
     s.upsert_tracks(&[card]).unwrap();
     let batch = [
@@ -1404,6 +1428,87 @@ mod playlist_apply_tests {
     s.apply_changes(&[change("playlist_item", a, None, 5)]).unwrap();
     let rows = s.playlist("pl_1").unwrap().unwrap().tracks.unwrap();
     assert_eq!(rows.iter().map(|t| t.item_id.as_str()).collect::<Vec<_>>(), [b, copy]);
+  }
+
+  #[test]
+  fn trial15_reorder_survives_restart_and_exchange() {
+    let original: Vec<Change> = serde_json::from_str(include_str!("../../../../docs/fixtures/trial15.json")).unwrap();
+    let folder = std::env::var_os("SONAR_TRIAL15_DIR").map(std::path::PathBuf::from);
+    let answers: Vec<Vec<Change>> = folder.as_ref().map(|dir| dir.join("answers.json")).filter(|p| p.exists())
+      .map(|p| serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()).unwrap_or_else(|| vec![vec![]]);
+    assert!(!answers.is_empty());
+    for answer in answers {
+      let dir = crate::local::fixtures::temp_dir("trial15-pc");
+      let path = dir.join("library.db");
+      let mut pc = Store::open(&path).unwrap();
+      let id = "pl_1";
+      pc.apply_changes(&original).unwrap();
+      pc.reorder_playlist(id, &[original[3].key.clone(), original[2].key.clone(), original[1].key.clone()]).unwrap();
+      let plan = pc.pending_ops(100).unwrap();
+      let items: Vec<_> = plan.ops.iter().filter(|o| o.kind == "playlist_item").collect();
+      assert_eq!(items.len(), 2);
+      assert!(items.iter().all(|o| o.move_only));
+      drop(pc);
+      let mut pc = Store::open(&path).unwrap();
+      assert_eq!(pc.pending_ops(100).unwrap().ops, plan.ops);
+      if let Some(dir) = &folder {
+        std::fs::write(dir.join("pc.json"), serde_json::to_vec(&plan.ops).unwrap()).unwrap();
+      }
+      if !answer.is_empty() {
+        pc.mark_pushed(plan.upto).unwrap();
+        pc.apply_changes(&answer).unwrap();
+        drop(pc);
+        pc = Store::open(&path).unwrap();
+        let rows = pc.playlist(id).unwrap().unwrap().tracks.unwrap();
+        assert_eq!(rows.iter().map(|r| r.track.ref_.as_str()).collect::<Vec<_>>(), ["sc:1", "sc:2", "sc:3"]);
+        assert_eq!(rows[0].item_id, original[3].key);
+        assert!(!pc.has_unpushed().unwrap());
+      }
+      drop(pc);
+      std::fs::remove_dir_all(dir).unwrap();
+    }
+  }
+
+  #[test]
+  fn offline_reorder_cannot_revive_a_deleted_occurrence() {
+    let mut pc = Store::memory().unwrap();
+    let mut hub = Store::memory().unwrap();
+    let id = "pl_1";
+    let a = "pi_3b27cfa0e90d7434";
+    let b = "pi_3b27d2a0e90d794d";
+    let copy = "pi_3b27cfa0e90d7434_r2";
+    pc.apply_changes(&[
+      playlist(id, 1), item(a, id, "sc:1", 0.0, 2), item(b, id, "sc:2", 1.0, 3),
+      item(copy, id, "sc:1", 2.0, 4),
+    ]).unwrap();
+    pc.reorder_playlist(id, &[b.into(), a.into(), copy.into()]).unwrap();
+    let first = pc.pending_ops(100).unwrap();
+    let changed = first.ops.iter().filter(|o| o.kind == "playlist_item").collect::<Vec<_>>();
+    assert_eq!(changed.len(), 2);
+    assert!(changed.iter().all(|o| o.move_only && o.key != copy));
+    pc.reorder_playlist(id, &[copy.into(), b.into(), a.into()]).unwrap();
+    let plan = pc.pending_ops(100).unwrap();
+    assert!(plan.ops.iter().filter(|o| o.kind == "playlist_item").all(|o| o.move_only));
+    let removed: Op = serde_json::from_value(json!({
+      "op_id":"phone:1","type":"playlist_item","key":a,"value":null,"client_ts":4
+    })).unwrap();
+    let (cursor, _) = hub.hub_push(&[removed]).unwrap();
+    let (last, _) = hub.hub_push(&plan.ops).unwrap();
+    assert_eq!(hub.hub_push(&plan.ops).unwrap().0, last);
+    pc.mark_pushed(plan.upto).unwrap();
+    let answer = hub.hub_pull(cursor, 65536).unwrap();
+    assert!(answer.changes.iter().any(|c| c.key == a && c.value.is_none()));
+    pc.apply_changes(&answer.changes).unwrap();
+    let rows = pc.playlist(id).unwrap().unwrap().tracks.unwrap();
+    assert_eq!(rows.iter().map(|r| r.item_id.as_str()).collect::<Vec<_>>(), [copy, b]);
+    pc.add_to_playlist(id, &["sc:9".into()], false).unwrap();
+    let added = pc.playlist(id).unwrap().unwrap().tracks.unwrap().last().unwrap().item_id.clone();
+    pc.reorder_playlist(id, &[added.clone(), b.into(), copy.into()]).unwrap();
+    let pending = pc.pending_ops(100).unwrap();
+    let insert = pending.ops.iter().find(|x| x.key == added).unwrap();
+    assert!(serde_json::to_value(insert).unwrap().get("move_only").is_none());
+    pc.sync_target("different").unwrap();
+    assert!(pc.pending_ops(100).unwrap().ops.iter().all(|o| !o.move_only));
   }
 
   #[test]

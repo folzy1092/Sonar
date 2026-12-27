@@ -1,5 +1,7 @@
 package com.folzy.sonar.features.settings
 
+import com.folzy.sonar.playback.privateListening
+import com.folzy.sonar.playback.PlaybackCommands
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -11,6 +13,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import com.folzy.sonar.R
@@ -32,9 +37,12 @@ import com.folzy.sonar.ui.theme.Theme
 
 @Composable
 fun PrivacyScreen(onOpenFriends: () -> Unit, onOpenRooms: () -> Unit, contentPadding: PaddingValues, modifier: Modifier = Modifier) {
+    val session by privateListening.state.collectAsState()
     val privacy = SonarApp.privacy
     val values by privacy.values.collectAsState()
     val reliability by SonarApp.reliabilityConsent.state.collectAsState()
+    val owner by SonarApp.account.ownerGeneration.collectAsState()
+    var preview by remember(owner) { mutableStateOf(false) }
     val direction = LocalLayoutDirection.current
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -46,6 +54,24 @@ fun PrivacyScreen(onOpenFriends: () -> Unit, onOpenRooms: () -> Unit, contentPad
         ),
         verticalArrangement = Arrangement.spacedBy(Sp.s5),
     ) {
+        item {
+            SettingsSection(
+                title = t("Приватный сеанс"),
+                footer = t("Только на этом устройстве, до выключения режима или выхода из аккаунта. При закрытии приложения режим выключится.") +
+                    " " + t("Комнаты, лайки, музыкальные сервисы и системный плеер работают как обычно. После выключения учёт возобновится со следующего трека."),
+            ) {
+                ToggleRow(
+                    icon = R.drawable.ic_shield,
+                    title = t("Скрывать прослушивание"),
+                    subtitle = t("Sonar не считает прослушивания и не сохраняет очередь. Новые треки не видны в профиле и на пульте. В профиле может остаться прошлый трек."),
+                    checked = session.active,
+                    onChange = {
+                        if (it) com.folzy.sonar.app.RemoteGraph.controller.useThisPhone()
+                        PlaybackCommands.setPrivateSession(it)
+                    },
+                )
+            }
+        }
         item {
             SettingsSection(title = t("Друзья"), footer = t("Кто может звать в друзья, что видят друзья в «Сейчас слушают друзья»")) {
                 ChoiceRow(
@@ -70,8 +96,11 @@ fun PrivacyScreen(onOpenFriends: () -> Unit, onOpenRooms: () -> Unit, contentPad
                     if (index > 0) RowDivider()
                     AudienceRow(privacy, row, values)
                 }
+                RowDivider()
+                ActionRow(t(if (preview) "Закрыть" else "Как видят мой профиль"), onClick = { preview = !preview })
             }
         }
+        if (preview) item("profile-preview") { ProfilePreview() }
         item {
             SettingsSection(title = t("Комнаты и сообщения"), footer = t("Кто может писать, звать в комнату и видит её")) {
                 PrivacyKey.social.forEachIndexed { index, row ->

@@ -1,0 +1,129 @@
+{
+  "pc": [
+    {
+      "op_id": "pc:playlist:pl_1:2",
+      "type": "playlist",
+      "key": "pl_1",
+      "value": {
+        "created_at": 1,
+        "hidden": false,
+        "name": "Сет",
+        "source_ref": null,
+        "updated_at": 1800000000010
+      },
+      "client_ts": 1800000000010
+    },
+    {
+      "op_id": "pc:playlist_item:pi_3b27cfa0e90d7434_r2:3",
+      "type": "playlist_item",
+      "key": "pi_3b27cfa0e90d7434_r2",
+      "value": {
+        "added_at": 1,
+        "playlist_id": "pl_1",
+        "position": 0.0,
+        "ref": "sc:1",
+        "track": {
+          "album": null,
+          "artist": "A1",
+          "artists": [],
+          "available": true,
+          "cover_url": null,
+          "duration_ms": 60000,
+          "explicit": false,
+          "ref": "sc:1",
+          "title": "T1",
+          "url": null
+        }
+      },
+      "client_ts": 1,
+      "move_only": true
+    },
+    {
+      "op_id": "pc:playlist_item:pi_3b27cfa0e90d7434:3",
+      "type": "playlist_item",
+      "key": "pi_3b27cfa0e90d7434",
+      "value": {
+        "added_at": 1,
+        "playlist_id": "pl_1",
+        "position": 2.0,
+        "ref": "sc:1",
+        "track": {
+          "album": null,
+          "artist": "A1",
+          "artists": [],
+          "available": true,
+          "cover_url": null,
+          "duration_ms": 60000,
+          "explicit": false,
+          "ref": "sc:1",
+          "title": "T1",
+          "url": null
+        }
+      },
+      "client_ts": 1,
+      "move_only": true
+    }
+  ],
+  "ios": [
+    {
+      "value": {
+        "source_ref": null,
+        "hidden": false,
+        "name": "Сет",
+        "owner": null,
+        "updated_at": 1800000000010,
+        "collaborators": [],
+        "created_at": 1
+      },
+      "op_id": "ios:playlist:pl_1:1",
+      "client_ts": 1800000000010,
+      "type": "playlist",
+      "key": "pl_1"
+    },
+    {
+      "value": null,
+      "op_id": "ios:playlist_item:pi_3b27cfa0e90d7434:2",
+      "client_ts": 1800000000010,
+      "type": "playlist_item",
+      "key": "pi_3b27cfa0e90d7434"
+    }
+  ],
+  "android": [
+    {
+      "op_id": "android:playlist:pl_1:1",
+      "type": "playlist",
+      "key": "pl_1",
+      "value": {
+        "name": "Сет",
+        "hidden": false,
+        "source_ref": null,
+        "created_at": 1,
+        "updated_at": 1800000000010,
+        "owner": null,
+        "collaborators": []
+      },
+      "client_ts": 1800000000010
+    },
+    {
+      "op_id": "android:playlist_item:pi_3b27d1a0e90d779a:2",
+      "type": "playlist_item",
+      "key": "pi_3b27d1a0e90d779a",
+      "value": {
+        "playlist_id": "pl_1",
+        "ref": "sc:3",
+        "position": 3,
+        "added_at": 1800000000010,
+        "track": {
+          "ref": "sc:3",
+          "title": "T3",
+          "artist": "A3",
+          "artists": [],
+          "duration_ms": 60000,
+          "explicit": false,
+          "available": true
+        }
+      },
+      "client_ts": 1800000000010
+    }
+  ]
+}

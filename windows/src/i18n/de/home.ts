@@ -1,5 +1,8 @@
 // Немецкий словарь (home).
 export default {
+  'Разделы Главной': 'Bereiche der Startseite',
+  'Выше · {name}': 'Nach oben · {name}',
+  'Ниже · {name}': 'Nach unten · {name}',
   'Sonar Mix · По твоему вкусу': 'Sonar Mix · Für dich',
   'Sonar Mix · {mode}': 'Sonar Mix · {mode}',
   'Новые релизы': 'Neue Veröffentlichungen',

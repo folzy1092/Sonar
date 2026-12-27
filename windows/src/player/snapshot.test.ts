@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Track } from '../lib/api'
+import { queueOwner, queueLabel } from './queue-shelf'
+import { albumNumber, albumRow, continueDetails } from './continue-context'
 import {
   accountChange,
   accountKeyOf,
@@ -53,6 +55,33 @@ const roundTrip = (i: SnapshotInput) => {
 }
 
 describe('buildSnapshot / parseSnapshot', () => {
+  it('J04 · ручная запись не теряет длинный хвост, позицию, повторы и ручные вхождения', () => {
+    const rows = Array.from({ length: MAX_SNAPSHOT_TRACKS + 8 }, (_, i) => track('sc:' + (i % 100)))
+    const order = rows.map((_, i) => rows.length - i - 1)
+    const state = input(rows, { order, pos: 75, positionMs: 46000, shuffle: true,
+      context: 'playlist:pl_1', contextTitle: 'Лето', manualIndices: new Set([101]) })
+    expect(buildSnapshot(state)?.tracks).toHaveLength(MAX_SNAPSHOT_TRACKS)
+    const saved = JSON.stringify(buildSnapshot(state, true))
+    expect(parseSnapshot(saved, 'u2')).toBeNull()
+    const snap = parseSnapshot(saved, 'u1')!
+    expect(orderOf(snap)).toEqual({ order, pos: 75 })
+    expect(snap.manual_indices).toEqual([101])
+    expect(snap.context_title).toBe('Лето')
+    expect(queueLabel('Море', snap)).toEqual({ name:'Море', title:rows[order[75]].title, positionMs:46000, count:rows.length, shuffle:true, date:1000 })
+    expect(queueOwner('https://one.invalid', 'u1')).not.toBe(queueOwner('https://two.invalid', 'u1'))
+    expect(queueOwner('https://one.invalid', 'u1')).not.toBe(queueOwner('https://one.invalid', 'u2'))
+    expect(queueOwner('https://one.invalid', null)).toBeNull()
+  })
+  it('K02 · офлайн и shuffle сохраняют реальное место второго повтора в альбоме', () => {
+    const context = 'album:ymalb:17'
+    const rows = [albumRow(track('ym:1'), context, 1), albumRow(track('ym:1'), context, 3)]
+    const back = roundTrip(input(rows, { order:[1,0], context, positionMs:42000, shuffle:true }))!
+    expect(back.index).toBe(1)
+    expect(continueDetails(back.tracks[back.index], context, 'Album', null, false)).toEqual({title:'Album', number:3})
+    expect(albumNumber(back.tracks[1], 'album:ymalb:11')).toBe(0)
+    const malformed = parseSnapshot(JSON.stringify({...back, album_rows:[1,-2]}), 'u1')!
+    expect(albumNumber(malformed.tracks[1], context)).toBe(0)
+  })
   it('сохраняет повторы треков и порядок', () => {
     const tracks = [track('a'), track('b'), track('a'), track('a')]
     const back = roundTrip(input(tracks, { pos: 2 }))!

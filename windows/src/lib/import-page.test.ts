@@ -87,6 +87,8 @@ it('10 000 позиций, два списка по 50 строк, повтор 
   expect(report[4]).toBe('4,found,0,1')
   expect(report.slice(1).every(row => /^\d+,(found|missing),[01],\d*$/.test(row))).toBe(true)
   expect(importSelection(importJob.state).repeats.get(9999)).toBe(0)
+  expect(importSelection(importJob.state, true).ambiguous.size).toBe(3333)
+  expect(importSelection(importJob.state, true).indices).toEqual([0,1])
   expect(importPage(10000,10000)).toEqual({start:9950,end:10000,total:10000})
   expect(importPage(10001,10000)).toEqual({start:10000,end:10001,total:10001})
   const page = render(ImportPage).body
@@ -95,4 +97,16 @@ it('10 000 позиций, два списка по 50 строк, повтор 
   expect(page).not.toContain('PRIVATE-9999')
   expect(page).toContain('Повтор строки 1')
   expect(page).toContain('Выбрано вручную')
+})
+
+it('разделяет повтор источника и одинаковую замену для двух разных треков', async () => {
+  const { importSelection } = await import('./import')
+  const tracks = ['a','b','a','c'].map(ref => track('sc:'+ref,ref))
+  const state = fromResult({head,tracks,steps:tracks.map((_,index) => ({
+    index, status:'found', track:tracks[index===3 ? 0 : index],
+  }))})
+  expect(importSelection(state).indices).toEqual([0,1])
+  const kept = importSelection(state,true)
+  expect(kept.indices).toEqual([0,1,2])
+  expect([...kept.ambiguous]).toEqual([3])
 })

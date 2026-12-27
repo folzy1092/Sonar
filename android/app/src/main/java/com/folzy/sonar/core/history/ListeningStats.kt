@@ -102,14 +102,15 @@ object StatsEngine {
     ): ListeningStats {
         val today = dayOf(now, zone)
         val from = periodStart(period, today, previous = false)?.let { startMs(it, zone) }
-        val inPeriod = rows.filter { it.at <= now && (from == null || it.at >= from) }
+        val measured = ListeningHistory.measuredRows(rows)
+        val inPeriod = measured.filter { it.at <= now && (from == null || it.at >= from) }
 
         val totalMs = inPeriod.sumOf { it.ms.toLong() }
         var deltaPct: Int? = null
         val previous = periodStart(period, today, previous = true)
         if (from != null && previous != null) {
             val prevFrom = startMs(previous, zone)
-            val prev = rows.filter { it.at >= prevFrom && it.at < from }.sumOf { it.ms.toLong() }
+            val prev = measured.filter { it.at >= prevFrom && it.at < from }.sumOf { it.ms.toLong() }
             if (prev > 0) deltaPct = roundHalfAway((totalMs - prev).toDouble() / prev * 100)
         }
 

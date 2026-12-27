@@ -394,7 +394,7 @@ object TasteSources {
         }
 
         for (row in rows) {
-            if (row.at < since) continue
+            if (row.excluded || row.at < since) continue
             val track = tracks[row.ref]
             val fresh = row.at >= recentSince
             touch(names(track, row.artist), track?.coverUrl, row.ref) {

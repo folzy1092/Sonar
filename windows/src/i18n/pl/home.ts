@@ -1,5 +1,8 @@
 // Польский словарь (home).
 export default {
+  'Разделы Главной': 'Sekcje strony głównej',
+  'Выше · {name}': 'W górę · {name}',
+  'Ниже · {name}': 'W dół · {name}',
   'Sonar Mix · По твоему вкусу': 'Sonar Mix · Dla ciebie',
   'Sonar Mix · {mode}': 'Sonar Mix · {mode}',
   'Новые релизы': 'Nowe wydania',

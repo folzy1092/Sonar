@@ -413,13 +413,26 @@ class Account {
   }
 
   /** Код короткой ссылки «Поделиться» (`POST /api/share`); без входа — сразу ошибка, фронт делает длинную. */
-  shareCode(body: Record<string, unknown>) {
+  async lookupListLink(source: string, scopeToken: string) {
+    const result = await this.request<{ code: string | null }>('account_list_link', { source, scopeToken })
+    return result.code
+  }
+
+  async revokeListLink(code: string, scopeToken: string) {
+    return (await this.request<{ ok: boolean }>('account_list_link', { code, scopeToken })).ok
+  }
+
+  shareCode(body: Record<string, unknown>, scopeToken?: string) {
     if (!this.signedIn) return Promise.reject(new Error('signed_out'))
     // отозванная сессия или бан — request выводит из аккаунта; ссылка всё равно уходит длинной (quickShareLink)
-    return this.request<{ code: string }>('account_share', { body }).then((r) => r.code)
+    return this.request<{ code: string }>('account_share', { body, scopeToken }).then((r) => r.code)
   }
 
   /** Снимок плейлиста или альбома по коду ссылки `/p/<код>` — без входа тоже. */
+  checkSharedList(code: string) {
+    return call<void>('account_share_get', { code, head: true })
+  }
+
   sharedList(code: string) {
     return call<unknown>('account_share_get', { code })
   }

@@ -3,6 +3,7 @@
   // тональность и карточка «Следующий переход» с «Другой момент» / «К переходу». Включено — кнопка
   // подсвечена, на ней короткое имя вида. Escape возвращает фокус на кнопку, как в SpeedButton.
   import { onMount } from 'svelte'
+  import { sourceOf } from './playlist-queue'
   import { boundsFor, watchMenuAnchor } from './anchored-menu'
   import Icon from '../components/Icon.svelte'
   import BlendRate from './BlendRate.svelte'
@@ -24,6 +25,7 @@
   import { accountKeyOf } from './snapshot'
   import { isRoomContext } from '../lib/rooms/room-context'
   import type { PreviewBinding, PreviewAddress } from './blend/saved-preview'
+  import { withAudioFile } from './blend/file-use.svelte'
   import { blendAnalysis, localBytes } from './blend/analyze.svelte'
   import { ListeningSession } from './blend/listen.svelte'
   import { offline } from '../lib/offline.svelte'
@@ -98,6 +100,7 @@
     })
   })
 
+  const straight = $derived(a && b ? player.blend.straightReason(a.ref, b.ref) : null)
   const STATE_TEXT: Record<string, string> = {
     idle: 'Ничего не играет',
     repeat: 'Повтор трека: сведение не работает',
@@ -124,18 +127,24 @@
   const listen = new ListeningSession()
   const available = $derived(open && more && on ? player.blend.previewChoices() : [])
   const address = $derived.by<PreviewAddress | null>(() => {
-    if (!available.length || !a || !b || isRoomContext(player.context)) return null
+    if (!available.length || !a || !b || isRoomContext(player.context) ||
+        ![a, b].every(track => track.ref.startsWith('local:'))) return null
     const owner = accountKeyOf(account)
     const i = player.order[player.pos], j = player.order[player.pos+1]
     if (!owner || !Number.isInteger(player.entryIds[i]) || !Number.isInteger(player.entryIds[j])) return null
-    return {owner, context:player.context, refs:[a.ref,b.ref], indices:[i,j], entries:[player.entryIds[i],player.entryIds[j]]}
+    const occurrence = (index: number) => {
+      const row = sourceOf(player.tracks[index])
+      return row?.item ? [row.playlist, row.item] as const : null
+    }
+    return {owner, context:player.context, refs:[a.ref,b.ref], indices:[i,j], entries:[player.entryIds[i],player.entryIds[j]],
+      occurrences:[occurrence(i),occurrence(j)]}
   })
   function bindPair(snapshot: PreviewAddress | null, base: LaneChoice): PreviewBinding | undefined {
     if (!snapshot) return
     return {
       address:snapshot,
       current:() => address === snapshot && available[0] === base && !previewHint && player.blend.phase === 'planned',
-      read:async (ref,signal) => localBytes(ref,await api.blendSource(ref),signal),
+      read:(ref,signal) => withAudioFile(ref, async () => localBytes(ref,await api.blendSource(ref),signal)),
     }
   }
   let draft = $state.raw<{ address: PreviewAddress | null; base: LaneChoice; choice: LaneChoice | null; invalid: boolean }>()
@@ -153,8 +162,20 @@
     bassBase = undefined
     draft = choice || invalid ? {address, base: available[0], choice, invalid} : undefined
   }
+  let cachedPair = $state(false)
+  $effect(() => {
+    cachedPair = false
+    if (!available.length || !a || !b) return
+    const refs = [...new Set([a.ref, b.ref].filter(ref => !ref.startsWith('local:')))]
+    if (!refs.length) return
+    let live = true
+    void Promise.all(refs.map(ref => api.blendPreviewSource(ref))).then(results => {
+      if (live) cachedPair = results.every(Boolean)
+    }).catch(() => { /* Копия недоступна. */ })
+    return () => { live = false }
+  })
   const previewHint = $derived.by(() => {
-    if (!a || !b || ![a, b].every(track => track.ref.startsWith('local:') && track.available &&
+    if (!a || !b || ![a, b].every(track => (track.ref.startsWith('local:') || cachedPair) && track.available &&
       offline.allows(track) && track.duration_ms > 0 && track.duration_ms <= 600_000))
       return t('Для сравнения нужны два локальных файла до 10 минут каждый.')
     if (player.playing || player.loading) return t('Поставь плеер на паузу для сравнения.')
@@ -358,7 +379,7 @@
             <div class="card">
               {#if card.state === 'plan'}
                 <div class="plan-head">
-                  <b>{t(KIND_TEXT[card.kind].name)} · {timeUnit(card.sec * 1000)}</b>
+                  <b>{card.variant === 'ambient' ? t('Длинный переход') : card.variant === 'phrase' ? t('Последняя фраза') : card.variant === 'break' ? t('Пауза и удар') : t(KIND_TEXT[card.kind].name)} · {timeUnit(card.sec * 1000)}</b>
                   <span>{t('момент {rank} из {total}', { rank: card.rank, total: card.total })}</span>
                 </div>
                 <div class="tracks">
@@ -423,7 +444,9 @@
                   </div>
                 {/if}
               {:else}
-                <span class="state">{t(STATE_TEXT[card.state])}</span>
+                <span class="state">{card.state === 'no-plan' && straight
+                  ? straight === 'pause' ? t('Сохраняем паузу в конце трека. Переход без наложения.') : t('Следующий трек не удалось подготовить для сведения. Переход без наложения.')
+                  : t(STATE_TEXT[card.state])}</span>
               {/if}
             </div>
           {/key}

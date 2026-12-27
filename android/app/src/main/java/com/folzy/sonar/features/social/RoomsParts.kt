@@ -6,6 +6,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,11 +33,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
+import com.folzy.sonar.SonarApp
+import com.folzy.sonar.core.account.SonarDeep
+import com.folzy.sonar.core.flags.FeatureFlags
+import com.folzy.sonar.core.rooms.RoomBlendCommand
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.rooms.Room
@@ -134,7 +141,8 @@ internal fun RoomActionRow(
 internal fun RoomChip(title: String, on: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Box(
         modifier
-            .height(Ctl.s)
+            .heightIn(min = Ctl.s)
+            .semantics { selected = on }
             .pressable(scale = 0.95f, onClick = onClick)
             .then(if (on) Modifier.background(Theme.accentSoft, CircleShape) else Modifier.border(Line.hair, Theme.line, CircleShape))
             .padding(horizontal = Sp.s3),
@@ -144,7 +152,6 @@ internal fun RoomChip(title: String, on: Boolean, onClick: () -> Unit, modifier:
             title,
             style = TypeScale.small.style(FontWeight.SemiBold),
             color = if (on) Theme.text else Theme.textSecondary,
-            maxLines = 1,
         )
     }
 }
@@ -175,7 +182,7 @@ internal fun InviteCard(invite: RoomInvite, live: RoomLive) {
             horizontalArrangement = Arrangement.spacedBy(Sp.s3),
         ) {
             RoomChip(t("Не сейчас"), on = false, onClick = { live.decline(invite.roomId) })
-            RoomChip(t("Войти"), on = true, onClick = { live.acceptInvite(invite.roomId) })
+            RoomChip(t("Войти"), on = true, onClick = { if (invite in live.invites.value) live.acceptInvite(invite.roomId) })
         }
     }
 }
@@ -348,9 +355,15 @@ internal fun MembersCard(room: Room, capacity: Int, live: RoomLive) {
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun MemberRow(room: Room, member: RoomMember, live: RoomLive) {
     val name = live.nameOf(member.username)
     val mine = member.username == live.me
+    val choices = RoomCore.supportsChoices(room)
+    val editor = choices && member.queueEditor == true
+    val toggle = choices && room.host == live.me && !mine &&
+        (editor || (member.username != room.leader && member.username !in room.djs))
+    val canRemove by live.canRemove.collectAsState()
     Column(
         Modifier
             .fillMaxWidth()
@@ -363,16 +376,49 @@ private fun MemberRow(room: Room, member: RoomMember, live: RoomLive) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(LineGap)) {
                 Text(name, style = TypeScale.body.style(FontWeight.Medium), color = Theme.text)
                 Text(RoomsLogic.memberSubtitle(room, member.username), style = TypeScale.small.style(), color = Theme.textTertiary)
+                if (editor) Text(t("Правка очереди"), style = TypeScale.small.style(), color = Theme.textSecondary)
+                if (choices && !room.queue.getOrNull(room.pos + 1)?.entryId.isNullOrBlank() && member.nextReady != null) {
+                    Text(if (member.nextReady) t("Готов слушать") else t("Не могу слушать"),
+                        style = TypeScale.small.style(), color = Theme.textSecondary)
+                }
+            }
+            if (canRemove && !mine && room.host == live.me) {
+                val session = live.session
+                val removing by live.removing.collectAsState()
+                val closing by live.closing.collectAsState()
+                val pending by live.awaitingConfirmation.collectAsState()
+                val enabled = !removing && !closing && !pending
+                var confirm by remember(session, room.id, member.username, room.rev) { mutableStateOf(false) }
+                val label = t("Исключить из комнаты")
+                CircleButton(R.drawable.ic_trash, "$label · @${member.username}", { confirm = true },
+                    size = 44.dp, iconSize = SideIcon, enabled = enabled)
+                if (confirm && enabled) ConfirmDialog(
+                    title = label,
+                    message = t("Чтобы вернуться, @{name} понадобится новое приглашение", mapOf("name" to member.username)),
+                    confirmLabel = label,
+                    destructive = true,
+                    onConfirm = {
+                        confirm = false
+                        live.removeMember(room.id, member.username, room.rev, session)
+                    },
+                    onDismiss = { confirm = false },
+                )
             }
         }
-        if (RoomsLogic.canGiveRoles(room, live.me, member)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
+        if (RoomsLogic.canGiveRoles(room, live.me, member) || toggle) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(Sp.s2), verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
                 if (member.username != room.leader) {
                     RoomChip(t("Отдать пульт"), on = false, onClick = { live.op(RoomOp.LeaderSet(member.username)) })
                 }
                 if (RoomsLogic.canToggleDj(room, member)) {
                     val dj = RoomsLogic.isDj(room, member.username)
                     RoomChip(t("Диджей"), on = dj, onClick = { live.op(RoomOp.DjSet(member.username, !dj)) })
+                }
+                if (toggle) {
+                    val label = t("Правка очереди для {name}", mapOf("name" to name))
+                    RoomChip(t("Правка очереди"), editor,
+                        { live.queueRowOp(room, RoomOp.QueueEditorSet(member.username, !editor)) },
+                        Modifier.semantics { contentDescription = label })
                 }
             }
         }
@@ -410,7 +456,11 @@ internal fun InviteFriendsCard(state: RoomsLogic.InviteState, live: RoomLive, on
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
-                        RoomChip(t("Позвать"), on = false, onClick = { live.inviteFriend(friend.username, name) })
+                        RoomChip(t("Позвать"), on = false, onClick = {
+                            if (SonarApp.friends.list.value?.any { it.username == friend.username } == true) {
+                                live.inviteFriend(friend.username, name)
+                            }
+                        })
                     }
                 }
             }
@@ -441,9 +491,15 @@ internal fun QueueCard(
     live: RoomLive,
 ) {
     val edit = RoomCore.canEditQueue(room, live.me)
+    val self = room.members.firstOrNull { it.username == live.me && RoomCore.supportsChoices(room) }
+    val votes = room.members.mapNotNull { it.voteEntry }.groupingBy { it }.eachCount()
     val waiting by live.awaitingConfirmation.collectAsState()
     var confirmClear by remember(room.id, room.rev, waiting) { mutableStateOf(false) }
     val full = room.queue.size >= RoomCore.MAX_QUEUE
+    val next = room.queue.getOrNull(room.pos + 1)
+    if (self != null && next != null && !next.entryId.isNullOrBlank()) {
+        ReadyCard(room, next.entryId, tracks[next.ref]?.title ?: "…", self, live)
+    }
     SettingsSection(title = t("Очередь комнаты")) {
         RoomActionRow(
             icon = R.drawable.ic_plus,
@@ -475,7 +531,53 @@ internal fun QueueCard(
         }
         room.queue.forEachIndexed { index, item ->
             RowDivider()
-            QueueRow(RoomsLogic.queueRow(room, index, item, tracks[item.ref], live.me, live::nameOf), index, room, live)
+            val row = RoomsLogic.queueRow(room, index, item, tracks[item.ref], live.me, live::nameOf)
+            QueueRow(row, index, room, live)
+            if (self != null && index > room.pos && !item.entryId.isNullOrBlank()) {
+                QueueVoteRow(room, index, row.title, item.entryId, votes[item.entryId] ?: 0, self.voteEntry == item.entryId,
+                    edit, live)
+            }
+        }
+    }
+}
+
+@Composable
+@OptIn(ExperimentalLayoutApi::class)
+private fun ReadyCard(room: Room, entry: String, title: String, self: RoomMember, live: RoomLive) {
+    SettingsSection(title = t("Следующий трек"),
+        footer = t("Твой ответ видят участники. Если кто-то не может слушать, остальные продолжают.")) {
+        RoomInfoRow(title)
+        FlowRow(modifier = Modifier.padding(horizontal = Sp.s4, vertical = Sp.s2),
+            horizontalArrangement = Arrangement.spacedBy(Sp.s2), verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
+            for (answer in listOf(true, false)) {
+                val active = self.nextReady == answer
+                RoomChip(if (answer) t("Готов слушать") else t("Не могу слушать"), active, {
+                    live.queueRowOp(room, RoomOp.QueueReady(entry, if (active) null else answer))
+                })
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun QueueVoteRow(room: Room, index: Int, title: String, entry: String, count: Int, voted: Boolean,
+    edit: Boolean, live: RoomLive) {
+    val label = t("Голос за следующий трек «{track}». Всего голосов {count}",
+        mapOf("track" to title, "count" to count.toString()))
+    FlowRow(modifier = Modifier.padding(horizontal = Sp.s4, vertical = Sp.s2),
+        horizontalArrangement = Arrangement.spacedBy(Sp.s2), verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
+        Row(Modifier.heightIn(min = Ctl.s).semantics { contentDescription = label; selected = voted }
+            .pressable(scale = 0.95f) { live.queueRowOp(room, RoomOp.QueueVote(entry, !voted)) }
+            .padding(horizontal = Sp.s3), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
+            Icon(painterResource(if (voted) R.drawable.ic_heart_fill else R.drawable.ic_heart),
+                contentDescription = null, tint = if (voted) Theme.accent else Theme.textSecondary,
+                modifier = Modifier.size(IconSize.s))
+            Text(count.toString(), style = TypeScale.small.style(), color = Theme.text)
+        }
+        if (edit && index > room.pos + 1 && count > 0) {
+            RoomChip(t("Поставить следующим"), false, { live.queueRowOp(room, RoomOp.QueueMove(index, room.pos + 1)) })
         }
     }
 }
@@ -531,5 +633,56 @@ private fun QueueRow(row: RoomsLogic.QueueRow, index: Int, room: Room, live: Roo
             }
         }
         if (row.canRemove) RoomRemoveButton(t("Убрать")) { live.queueRowOp(room, RoomOp.QueueRemove(index)) }
+    }
+}
+
+@Composable
+internal fun RoomBlendCard(room: Room, tracks: Map<String, Track>, live: RoomLive) {
+    val p = room.blend
+    val host = room.host == live.me
+    val waiting by live.awaitingConfirmation.collectAsState()
+    var now by remember(room) { mutableLongStateOf(live.now()) }
+    LaunchedEffect(room) {
+        while (host && room.playing && (p == null || p.stage == "preparing")) {
+            delay(500)
+            now = live.now()
+        }
+    }
+    val a = room.queue.getOrNull(room.pos)
+    val b = room.queue.getOrNull(room.pos + 1)
+    val lengthA = p?.aEnd ?: tracks[a?.ref]?.durationMs?.toLong() ?: 0L
+    val lengthB = p?.bEnd ?: tracks[b?.ref]?.durationMs?.toLong() ?: 0L
+    val issue = when {
+        !host || (p != null && p.stage != "preparing") -> null
+        SonarApp.remoteFlags.isOff(FeatureFlags.BLEND) -> t("Сведение временно отключено. Ваша настройка сохранится.")
+        !SonarDeep.mine(SonarApp.account.user).deep -> t("Для сведения в комнате нужен Deep у хоста.")
+        room.speed != 1.0 -> t("Для сведения выбери скорость 1×.")
+        lengthA <= 0 || lengthB <= 0 -> t("Загружаю…")
+        lengthA - RoomCore.anchorPosition(room, now) < (p?.duration ?: RoomBlendCommand.DURATION) + 2_000 ||
+            lengthB <= (p?.duration ?: RoomBlendCommand.DURATION) -> t("До конца трека слишком мало времени для сведения.")
+        p != null && !room.playing -> t("Продолжи воспроизведение, чтобы подтвердить переход.")
+        else -> null
+    }
+    SettingsSection(title = t("Сведение"), footer = issue) {
+        if (p != null) RoomInfoRow(when (p.stage) {
+            "armed" -> t("Переход согласован · {s} с", mapOf("s" to (p.duration / 1000.0).toString().removeSuffix(".0")))
+            "preparing" -> t("Готовы к сведению · {n} из {total}",
+                mapOf("n" to p.ready.size.toString(), "total" to room.members.size.toString()))
+            else -> t("Не все устройства могут воспроизвести переход. Треки пойдут по очереди.")
+        })
+        if (host) {
+            val command = when {
+                p == null && a?.entryId != null && b?.entryId != null ->
+                    RoomBlendCommand.Offer(a.entryId, b.entryId, lengthA, lengthB)
+                p?.stage == "preparing" -> RoomBlendCommand.Start(p.id)
+                else -> null
+            }
+            if (command != null) RoomActionRow(R.drawable.ic_wave,
+                if (p == null) t("Подготовить сведение на 6 с") else t("Свести треки"),
+                onClick = { live.hostBlend(room, command) },
+                enabled = !waiting && issue == null && command.hostAction(room, now, true))
+            if (p != null) RoomActionRow(R.drawable.ic_close, t("Без сведения"),
+                onClick = { live.hostBlend(room, RoomBlendCommand.Cancel(p.id)) }, enabled = !waiting)
+        }
     }
 }

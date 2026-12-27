@@ -148,6 +148,8 @@ def test_block_drops_friendship_requests_and_hides_profile(client, con, users):
     assert client.get("/api/friends", headers=h(users["mira"][0])).json()["friends"] == []
     assert client.get("/api/friends/requests", headers=h(users["mira"][0])).json()["incoming"] == []
     assert rel(client, users, "mira", "kostya")["relation"] == "blocked"
+    own = client.get("/api/users/search?q=kos", headers=h(users["mira"][0])).json()["users"]
+    assert len(own) == 1 and own[0]["blocked"] is True
     # заблокированный не может просить и не видит профиль; гость видит
     r = client.post("/api/friends/requests", headers=h(users["kostya"][0]), json={"username": "mira"})
     assert r.json()["error"]["code"] == "requests_closed"

@@ -16,8 +16,10 @@ struct TrackSheet: View {
     @Environment(SettingsStore.self) private var settings
     @Environment(\.dismiss) private var dismiss
     @State private var addToPlaylist = false
+    @State private var removingHere = false
     @State private var showDevices = false
     @State private var showSleep = false
+    @State private var bookmarks: TrackBookmarkSheet.Request?
     /// «Сведение» — из «⋯» играющего трека (в плеере внизу только «Т» и «Звук», IOS_COMPACT Э5).
     @State private var showBlend = false
     @State private var preparedFile: (ref: String, url: URL)?
@@ -39,6 +41,15 @@ struct TrackSheet: View {
     private var tempoSearching: Bool { engine.tempoSearchRef != nil }
 
     private var track: Track { item.track }
+
+    private func permitted() -> Bool {
+        if let reason = item.occurrence?.blockedReason {
+            done(reason)
+            return false
+        }
+        return true
+    }
+
     /// Главный артист (у совместного трека — первый) — для «Чаще · Реже · Никогда».
     private var mainArtistName: String {
         (track.artists.first?.name ?? track.artist).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -64,22 +75,57 @@ struct TrackSheet: View {
     }
 
     /// Это формат текущего потока, а не выбор качества. Строка не нажимается.
+    @State private var showsSignal = false
+    @State private var signalRows = [PlaybackSignalRow]()
+
+    @ViewBuilder
     private func playbackQualityRow(_ quality: String) -> some View {
-        HStack(spacing: 18) {
-            SonarIcon(.waveLine, size: 22)
-                .foregroundStyle(Theme.textSecondary)
-                .frame(width: 32)
-                .accessibilityHidden(true)
-            Text(t("Качество аудио"))
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(Theme.text)
-            Spacer(minLength: 8)
-            Text(verbatim: quality)
-                .font(.subheadline)
-                .foregroundStyle(Theme.textSecondary)
+        SheetMenuRow(icon: .waveLine, title: t("Качество аудио"), subtitle: quality) {
+            showsSignal.toggle()
         }
-        .padding(.vertical, 9)
-        .accessibilityElement(children: .combine)
+        if showsSignal {
+            VStack(alignment: .leading, spacing: Sp.s3) {
+                if signalRows.isEmpty {
+                    Text(t("Сведения появятся после начала воспроизведения"))
+                        .sonarFont(.small)
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                ForEach(signalRows) { row in
+                    VStack(alignment: .leading, spacing: Sp.s1) {
+                        Text(t(row.id)).sonarFont(.meta).foregroundStyle(Theme.textSecondary)
+                        Text(verbatim: row.value).sonarFont(.small).foregroundStyle(Theme.text)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Sp.s4)
+            .padding(.bottom, Sp.s3)
+            .task(id: quality) {
+                signalRows = []
+                while !Task.isCancelled {
+                    let rows = await engine.audioSignalRows(for: track.ref)
+                    guard !Task.isCancelled else { return }
+                    signalRows = rows
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                }
+            }
+            .onDisappear { signalRows = [] }
+        }
+    }
+
+    private var roomTrackRow: some View {
+        let live = RoomLive.shared
+        return Group {
+            if !PrivateSession.shared.active, !RemovedTracks.shared.refs.contains(track.ref),
+               let action = live.trackAction(track) {
+                SheetMenuRow(icon: .queue, title: action.edit ? t("В очередь комнаты") : t("Предложить в комнату")) {
+                    guard permitted(), !PrivateSession.shared.active, !RemovedTracks.shared.refs.contains(track.ref),
+                          live.submitTrack(track, using: action) else { return }
+                    done(nil)
+                }
+            }
+        }
     }
 
     /// Only in the playing track's overflow. Keep the sheet open so a second tap can timestamp
@@ -121,32 +167,52 @@ struct TrackSheet: View {
                     }
                     VStack(spacing: 4) {
                         if fromFullPlayer, isCurrent { outputMarkerRows }
-                        SheetMenuRow(icon: .next, title: "Следующим", subtitle: "Сыграет после текущего") {
-                            engine.enqueue(track, next: true)
-                            done("Сыграет следующим")
+                        roomTrackRow
+                        if engine.canReduceWave(track) {
+                            SheetMenuRow(icon: .minusCircle, title: t("Меньше такого"),
+                                         subtitle: t("В этом миксе будет меньше треков этого артиста.")) {
+                                guard permitted(), let undo = engine.reduceWave(track) else { return }
+                                dismiss()
+                                router.say(t("В этом миксе будет меньше треков этого артиста."), seconds: 8, actions: [
+                                    Router.ToastAction(label: t("Отменить")) { [engine] in engine.undoReduceWave(undo) }
+                                ])
+                            }
                         }
-                        if fromFullPlayer, isCurrent, let quality = PlayerPlaybackQualityLabel.display(engine.quality) {
-                            playbackQualityRow(quality)
+                        SheetMenuRow(icon: .next, title: t("Следующим"), subtitle: engine.repeatHint ?? t("Сыграет после текущего")) {
+                            guard permitted() else { return }
+                            engine.enqueue(track, next: true, occurrence: item.occurrence)
+                            done(engine.repeatHint ?? t("Сыграет следующим"))
+                        }
+                        if engine.canPlanQueue, track.available, !RemovedTracks.shared.refs.contains(track.ref),
+                           OfflineMode.shared.filter.isAvailable(track.ref) {
+                            planRow(.album, title: t("После этого альбома"))
+                            planRow(.manual, title: t("После ручных"))
+                        }
+                        if fromFullPlayer, isCurrent, engine.quality != nil {
+                            playbackQualityRow(PlayerPlaybackQualityLabel.display(engine.quality) ?? (engine.isHLS ? "HLS" : t("Что реально играет")))
                         }
                         SheetMenuRow(icon: .wave, title: t("Sonar Mix по треку"), subtitle: t("Подборка похожего")) {
+                            guard permitted() else { return }
                             engine.playWave(from: track)
                             done(nil)
                         }
                         if engine.fixedTempoActive {
                             SheetMenuRow(icon: .wave, title: t("Выйти из режима темпа"),
-                                         subtitle: engine.fixedTempoBpm.map { t("В темпе трека · {bpm} BPM", ["bpm": String(Int($0.rounded()))]) } ?? t("В темпе трека")) {
+                                         subtitle: engine.fixedTempoBpm.map { t("От {bpm} BPM", ["bpm": String(Int($0.rounded()))]) } ?? t("Подбор по звучанию")) {
                                 engine.endFixedTempo()
                                 done(nil)
                             }
-                        } else {
+                        }
+                        if !engine.fixedTempoActive || !isCurrent || tempoSearching {
                             SheetMenuRow(icon: .wave, title: t(tempoSearching ? "Отменить подбор по темпу" : "В темпе трека"),
-                                         subtitle: tempoSearching ? t("Ищу треки в этом темпе…") : t("Подборка похожего")) {
+                                         subtitle: tempoSearching ? t("Ищу треки в этом темпе…") : t("Подбор по звучанию")) {
                                 if tempoSearching {
                                     // отмена кнопкой этого листа: итога не будет, закрывать по нему лист не нужно
                                     tempoCancelledHere = true
                                     engine.cancelFixedTempo()
                                 } else {
-                                    engine.startFixedTempo(from: track)
+                                    guard permitted() else { return }
+                                    engine.startFixedTempo(from: track, occurrence: item.occurrence)
                                 }
                             }
                         }
@@ -172,10 +238,20 @@ struct TrackSheet: View {
                         }
                         if canPickSource {
                             SheetMenuRow(icon: .transfer, title: t("Играть из"), subtitle: sourceSubtitle) {
+                                guard permitted() else { return }
                                 showSource = true
                             }
                         }
                         if isCurrent {
+                            if let source = engine.bookmarkSource {
+                                SheetMenuRow(icon: .pin, title: t("Закладки трека"),
+                                             subtitle: t("Закладки видны только тебе на этом устройстве.")) {
+                                    guard permitted(), isCurrent, source == engine.bookmarkSource,
+                                          let directory = source.owner.owner.directory(in: ListeningOwner.root),
+                                          let at = Int(exactly: (engine.position * 1000).rounded(.down)) else { return }
+                                    bookmarks = .init(source: source, at: at, book: TrackBookmarks(directory: directory))
+                                }
+                            }
                             SheetMenuRow(icon: .computer, title: t("Устройства"), subtitle: t("Выбрать, где играет музыка")) {
                                 showDevices = true
                             }
@@ -218,6 +294,7 @@ struct TrackSheet: View {
                         }
                         if let remove = item.remove {
                             SheetMenuRow(icon: .minusCircle, title: "Удалить из плейлиста", tint: Theme.danger) {
+                                removingHere = true
                                 dismiss()
                                 remove()
                             }
@@ -229,6 +306,9 @@ struct TrackSheet: View {
                 .padding(.horizontal, Theme.gutter)
             }
             .padding(.bottom, 30)
+        }
+        .onChange(of: item.occurrence?.blockedReason, initial: true) { _, reason in
+            if let reason, !removingHere { done(reason) }
         }
         .onChange(of: engine.tempoSearchRef) { old, new in
             // идущий подбор кончился (любой трек: лист B показывал подбор, запущенный из листа A): тост приложения лежит
@@ -279,6 +359,13 @@ struct TrackSheet: View {
             .presentationCornerRadius(30)
             .presentationBackground(Theme.background)
         }
+        .sheet(item: $bookmarks) { request in
+            TrackBookmarkSheet(request: request)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(30)
+                .presentationBackground(Theme.background)
+        }
         .sheet(isPresented: $showMoods) {
             TrackMoodsSheet(track: track)
                 .padding(.horizontal, Theme.gutter)
@@ -318,7 +405,7 @@ struct TrackSheet: View {
                 .presentationBackground(Theme.background)
         }
         .sheet(isPresented: $addToPlaylist) {
-            AddToPlaylistSheet(tracks: [track]) { message in
+            AddToPlaylistSheet(tracks: [track], stillCurrent: { item.occurrence?.blockedReason == nil }) { message in
                 // закрыть оба листа разом (вложенный и лист трека) и показать плашку; dismiss, а не
                 // router.trackMenu — лист открывается и из полного плеера, своим `sheet`
                 addToPlaylist = false
@@ -426,10 +513,12 @@ struct TrackSheet: View {
                 withAnimation(Motion.spring) { library.toggleLike(track) }
             }
             capsuleButton(.plus, label: t("Добавить в плейлист")) {
+                guard permitted() else { return }
                 addToPlaylist = true
             }
             capsuleButton(.queue, label: "В очередь") {
-                engine.enqueue(track, next: false)
+                guard permitted() else { return }
+                engine.enqueue(track, next: false, occurrence: item.occurrence)
                 done("Добавлено в очередь")
             }
             if ShareLinkCodec.canShare(track) {
@@ -509,6 +598,7 @@ struct TrackSheet: View {
                              enabled: false) {}
             } else {
                 SheetMenuRow(icon: .download, title: t("Скачать"), subtitle: label) {
+                    guard permitted() else { return }
                     downloads.download(track)
                     done(t("Скачиваю «{title}»", ["title": Self.unwrapQuotes(track.title)]))
                 }
@@ -585,6 +675,16 @@ struct TrackSheet: View {
         let router = self.router
         dismiss()
         CoverSaveAction.run(url) { router.say($0) }
+    }
+
+    @ViewBuilder private func planRow(_ placement: QueuePlan.Placement, title: String) -> some View {
+        if engine.plan(placement) != nil {
+            SheetMenuRow(icon: .queue, title: title, subtitle: engine.repeatHint) {
+                guard permitted(), engine.plan(placement) != nil else { return }
+                engine.enqueue(track, next: false, occurrence: item.occurrence, placement: placement)
+                done(engine.repeatHint ?? title)
+            }
+        }
     }
 
     private func done(_ message: String?) {

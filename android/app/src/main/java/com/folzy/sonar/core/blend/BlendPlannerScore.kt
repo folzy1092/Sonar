@@ -134,7 +134,7 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
     val midA = mean(a.bars.mid, outBar, anchor)
     val midB = mean(b.bars.mid, entry, entry + overlapB)
     val endAMs = barTime(a, anchor)
-    val inMs = if (p.vocalPickup) max(0.0, min(b.startMs, (p.firstWord ?: 0.0) - 250.0 * p.opts.rateB)) else barTime(b, entry)
+    val inMs = if (p.vocalPickup) max(0.0, min(b.startMs, (p.firstWord ?: b.startMs) - 250.0 * p.opts.rateB)) else barTime(b, entry)
     val auto = p.opts.type == BlendType.AUTO && p.opts.timing == BlendTiming.Auto
     // При позднем возврате к CutLimit первое слово всё ещё нельзя срезать.
     if (p.opts.type == BlendType.AUTO && p.firstWord != null && inMs > p.firstWord) return null
@@ -145,6 +145,7 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
     // После дропа B должен выдержать ещё два такта хвоста A.
     val usedB = (if (kind == BlendKind.DROP) 2 else together) * ratio * barMs(b)
     if (inMs + usedB > b.durationMs - END_SAFE_MS) return null
+    if (!BlendTailAnalysis.fitsMaterial(a, b, outMs, endAMs, inMs, usedB, auto)) return null
     val key = keyFor(p, kind, sync, outBar + shape.inAtBar, entry, together)
     val cutOutMs = max(0.0, a.endMs - endAMs)
     val cutInMs = max(0.0, inMs - b.startMs)
@@ -189,7 +190,8 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
     )
     if (auto) {
         parts[ScorePart.CUT] = if (p.lastWordEnd > endAMs) 0.0
-            else parts.getValue(ScorePart.CUT) * BlendSections.cutFactor(a.sections, anchor, nA)
+            else parts.getValue(ScorePart.CUT) * (if (anchor < p.climaxEndBar) 0.15
+                else BlendSections.cutFactor(a.sections, anchor, nA))
     }
     if (length != null) {
         val closes = anchor in p.phrasesA || anchor == nA
@@ -202,9 +204,11 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
             p.opts.lengthSec >= 16 -> 2.0
             else -> 1.0
         }
+        val whole = sync && closes && p.phrasesA[outBar] == PhraseKind.OUTRO &&
+            p.phrasesB[entry] == PhraseKind.INTRO && boundaryB % 1.0 == 0.0 && boundaryB.toInt() in p.phrasesB
         val target = when {
             speech -> 2 * scale
-            facts.calm -> 8 * scale
+            facts.calm -> if (whole) shape.bars.toDouble() else 8 * scale
             else -> p.base.toDouble()
         }
         val fit = 1 / (1 + abs(log2(shape.bars / target)))
@@ -213,7 +217,17 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
     }
     if (tight && kind == BlendKind.FILTER) parts[ScorePart.FIT] = 1.0
     if (tight && kind == BlendKind.SMOOTH) parts[ScorePart.FIT] = 0.0
+    val end = (p.lastWordEnd - outMs) / barMs(a)
+    val word = p.firstWord?.let { (it - inMs) / (ratio * barMs(b)) } ?: Double.POSITIVE_INFINITY
+    val phrase = auto && kind == BlendKind.SMOOTH && shape.bars >= 2 &&
+        end >= 0.25 && end + 0.25 <= minOf(shape.bars.toDouble(), word)
+    val pause = auto && kind == BlendKind.DROP && sync && facts.dropB && anchor >= 2 &&
+        anchor <= a.bars.energy.size && entry < b.bars.energy.size && entry < b.bars.onsets.size &&
+        a.bars.energy[anchor - 1] <= 0.08 && a.bars.energy[anchor - 2] >= 0.35 &&
+        b.bars.energy[entry] >= 0.55 && b.bars.onsets[entry] >= 0.45 && p.lastWordEnd <= endAMs - barMs(a)
     val result = TransitionPlan(
+        phraseEndBar = if (phrase) end else null,
+        naturalBreak = if (pause) true else null,
         kind = kind,
         sync = sync,
         bars = shape.bars,
@@ -237,7 +251,7 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
     )
     if (auto && p.voice.a.isNotEmpty() && p.voice.b.isNotEmpty()) {
         val conflict = BlendArrangement.vocalOverlap(result, p.voice, barMs(a), barMs(b), p.opts.heldTempo)
-        parts[ScorePart.VOCAL] = 1 / (1 + 2 * conflict)
+        parts[ScorePart.VOCAL] = 1 - p.voiceWeight * (1 - 1 / (1 + 2 * conflict))
     }
     val total = ScorePart.entries.sumOf { it.weight * parts.getValue(it) }
     return result.copy(score = BlendMath.round(total / weightSum, 4))

@@ -10,8 +10,8 @@ import UIKit
 /// качнулась к пальцу, успокоилась) и лёгкий тактильный отклик. Настроения — своей шестерёнкой рядом с
 /// заголовком (долгое нажатие на поле убрано 2026-11-22: из-за него тап ждал, не долгое ли это нажатие, и
 /// поле откликалось с задержкой). Рисует Canvas одним путём в фоне (`rendersAsynchronously` — кадр не ждёт
-/// главный поток), ~1800 точек, 30 кадров/с (во время касания — 60, в режиме энергосбережения и когда
-/// приложение не на переднем плане — 15); вне экрана — пауза.
+/// главный поток), ~1800 точек, 30 кадров/с (во время касания — 60, при энергосбережении — 15);
+/// вне экрана и в неактивной сцене — пауза.
 /// Всё «на кадр» (фигуры, течение) — `FieldFrame`, на точку остаётся только сложение таблиц.
 struct SonarField: View {
     var active: Bool
@@ -41,7 +41,7 @@ struct SonarField: View {
 
     var body: some View {
         let interval = Self.frameInterval(poking: !pokes.isEmpty, lowPower: lowPower, sceneActive: scenePhase == .active)
-        TimelineView(.animation(minimumInterval: interval, paused: !active || reduceMotion)) { context in
+        TimelineView(.animation(minimumInterval: interval, paused: scenePhase != .active || !active || reduceMotion)) { context in
             let t = context.date.timeIntervalSinceReferenceDate
             let logo = self.logo, playing = self.playing, color = self.color, step = self.step
             let pokes = self.pokes.filter { t - $0.time < Self.pokeLife }
@@ -105,11 +105,11 @@ struct SonarField: View {
     /// Кадр без касаний и во время игры касания, с.
     static let calmInterval: TimeInterval = 1 / 30
     static let pokeInterval: TimeInterval = 1 / 60
-    /// Энергосбережение или приложение не на переднем плане — поле живёт, но реже.
+    /// В режиме энергосбережения снижаем частоту кадров активной сцены.
     static let saverInterval: TimeInterval = 1 / 15
 
     /// Шаг кадра. Пока играет касание — 60 кадров/с: точки разлетаются быстро, на 30 это видно как рывки.
-    /// Энергосбережение и неактивная сцена важнее касания — батарея дороже плавности.
+    /// При смене сцены сам TimelineView приостанавливается независимо от шага кадра.
     static func frameInterval(poking: Bool, lowPower: Bool, sceneActive: Bool) -> TimeInterval {
         if lowPower || !sceneActive { return saverInterval }
         return poking ? pokeInterval : calmInterval

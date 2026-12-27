@@ -36,7 +36,9 @@ with sync_playwright() as pw:
           const rect = s=>document.querySelector(s)?.getBoundingClientRect()
           const art=rect('.fs .art'), seek=rect('.fs .seek'), footer=rect('.fs footer'), q=rect('.pane .row.queue')
           const title=rect('.fs .cover-credits h1')
-          return {overflow:document.documentElement.scrollWidth>innerWidth,
+          const mini=rect('.player-slot .mini'), artist=rect('.player-slot .mini .artist')
+          return {artist: !mini || !artist || (artist.top >= mini.top && artist.bottom <= Math.min(innerHeight, mini.bottom)+1),
+            miniHeight:mini?.height,overflow:document.documentElement.scrollWidth>innerWidth,
             actions:footer && [...document.querySelectorAll('.fs footer button')].every(button=>{
               const r=button.getBoundingClientRect()
               return r.left>=-1 && r.right<=innerWidth+1
@@ -46,9 +48,11 @@ with sync_playwright() as pw:
             artTop:art?.top, controls:footer?.top, seek:seek?.bottom}
         }""")
         print(scene,width,height,scale,info,flush=True)
+        if scene=='home' and (not info['artist'] or (scale==16 and info.get('miniHeight')!=64)):
+            errors.append(['mini',width,scale,info])
         if info['overflow'] or (scene=='player' and not all(info.get(k) for k in ('timeline','title','square','actions'))) or (scene=='queue' and ((info.get('row') or 0)<44 or (info.get('width') or 0)<scale*5)):
             errors.append([scene,width,scale,info])
-        if width==1280 or scale==32:
+        if width==1280 or (scale==32 and width==800):
             page.screenshot(path=out/f'{scene}-{width}-{scale}.png',animations='disabled')
     page.mouse.move(4,4)
     for screen in ['home','queue','player']:
@@ -63,6 +67,9 @@ with sync_playwright() as pw:
             page.mouse.move(3,3)
         for width,height,scale in [(1280,720,16),(1340,1240,16),(1240,900,20),(1920,1080,16),(800,650,32)]:
             check(screen,width,height,scale)
+        if screen=='home':
+            for w,h in [(1280,720),(1340,1240),(1240,900),(1920,1080)]:
+                check(screen,w,h,32)
     page.evaluate("fixture.lyrics.close()")
     page.wait_for_selector('.fs',state='hidden')
     page.reload(wait_until='commit')

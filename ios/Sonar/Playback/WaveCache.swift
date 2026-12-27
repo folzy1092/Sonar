@@ -46,7 +46,11 @@ final class NetworkStatus {
 /// их оттуда. Качает так же, как «Скачать» (`DownloadStore` — файл; HLS SoundCloud склеивается), по два за раз. Сыгранное и ушедшее из «Далее» удаляется. План — `WaveCachePlan`.
 @MainActor
 final class WaveCache {
-    static let shared = WaveCache()
+    static let shared: WaveCache = {
+        let cache = WaveCache()
+        DownloadStore.Group.shared.attach(cache.store, as: .wave)
+        return cache
+    }()
 
     private let store: DownloadStore
     private let network = NetworkStatus.shared
@@ -69,9 +73,16 @@ final class WaveCache {
     }
 
     init() {
-        store = DownloadStore(fetcher: CoreDownloadFetcher(), directory: Self.storageDirectory)
+        store = DownloadStore(fetcher: CoreDownloadFetcher(), directory: Self.storageDirectory) {
+            NetworkStatus.shared.isUnmetered
+        }
+        store.waitForDisk = false
         network.onChange = { [weak self] in self?.reapply() }
     }
+
+    func suspendForOffline() { store.suspendForOffline() }
+
+    func audioWaiting(_ waiting: Bool) { store.audioWaiting(waiting) }
 
     var isOnline: Bool { network.isOnline }
 
@@ -154,7 +165,10 @@ final class WaveCache {
     }
 
     /// Сеть сменилась (пришёл Wi‑Fi) — продолжить с тем же «Далее».
+    func resume() { store.resume() }
+
     private func reapply() {
+        store.resume()
         guard lastEnabled else { flushReleasedRenderPins(); return }
         update(upcoming: lastUpcoming, current: lastCurrent, isWave: true, enabled: true)
     }

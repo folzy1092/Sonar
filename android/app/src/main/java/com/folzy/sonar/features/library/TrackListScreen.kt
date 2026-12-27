@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
@@ -22,7 +23,10 @@ import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import com.folzy.sonar.features.offline.DownloadReport
+import com.folzy.sonar.features.offline.downloadProblem
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,12 +35,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import com.folzy.sonar.app.nav.HeaderActions
 import com.folzy.sonar.app.nav.LocalHeaderSlot
 import com.folzy.sonar.app.nav.LocalPinnedPlaylistControls
+import com.folzy.sonar.playback.PlaylistOrigin
 import com.folzy.sonar.ui.components.MenuItem
 import com.folzy.sonar.ui.components.PopupMenu
 import androidx.compose.ui.text.font.FontWeight
@@ -55,6 +61,7 @@ import com.folzy.sonar.ui.components.TrackRowsSkeleton
 import com.folzy.sonar.ui.components.TrackRow
 import com.folzy.sonar.ui.components.pressable
 import com.folzy.sonar.ui.theme.Ctl
+import com.folzy.sonar.ui.theme.LocalLibraryDensity
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
@@ -102,12 +109,20 @@ fun TrackListScreen(
     removeInMenu: Boolean = false,
     placeholder: (@Composable () -> Unit)? = null,
     kicker: String? = null,
+    showDownloads: Boolean = false,
     titleInHeader: Boolean = false,
     onQueueShown: ((List<Track>) -> Unit)? = null,
     headerMenu: (@Composable (showUndo: (ListUndo) -> Unit) -> Unit)? = null,
+    listState: LazyListState = rememberLazyListState(),
+    allowed: Set<Int>? = null,
+    itemIds: List<String>? = null,
+    valid: (() -> Boolean)? = null,
+    downloadable: List<Track> = tracks,
+    batchSource: DupesSource? = null,
+    originAt: ((Int) -> PlaylistOrigin?)? = null,
+    onPlayIndices: ((visible: List<Int>, index: Int, shuffle: Boolean) -> Unit)? = null,
     actions: @Composable RowScope.(showUndo: (ListUndo) -> Unit) -> Unit = {},
 ) {
-    val listState = rememberLazyListState()
     PageScrollEffects(listState, env)
     // свечение сверху страницы едет вместе со списком: дальше первого элемента его на экране уже нет
     val headerSlot = LocalHeaderSlot.current
@@ -138,8 +153,27 @@ fun TrackListScreen(
     }
     val view = found.orEmpty()
     val shown = remember(view, tracks) { view.map { tracks[it] } }
+    val playableIndices = remember(view, allowed) { if (allowed == null) view else view.filter { it in allowed } }
+    val playable = remember(playableIndices, tracks, shown) {
+        if (playableIndices.size == shown.size) shown else playableIndices.map(tracks::get)
+    }
     val filtering = view.size != tracks.size
-    val keys = remember(shown) { TrackListLogic.keys(shown) }
+    val keys = remember(shown, itemIds, view) {
+        if (itemIds == null) TrackListLogic.keys(shown) else view.map { "item:" + itemIds[it] }
+    }
+    // Сначала считываем видимую строку при прежней высоте, затем одним кадром применяем выбор и позицию.
+    val choice = LocalLibraryDensity.current.choice
+    var rows by rememberSaveable { mutableStateOf(choice) }
+    val minHeightPx = with(LocalDensity.current) { choice.rowHeight.roundToPx() }
+    LaunchedEffect(choice, minHeightPx) {
+        if (choice != rows) {
+            val index = listState.firstVisibleItemIndex
+            val key = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.key
+            val anchor = libraryAnchor(keys, key, listState.firstVisibleItemScrollOffset, minHeightPx, showDownloads)
+            if (anchor != null) listState.requestScrollToItem(anchor.index, anchor.offset)
+            rows = choice
+        }
+    }
     val find = if (tracks.isNotEmpty() && placeholder == null) {
         FindState(searching, query, source, { searching = !searching; if (!searching) query = "" }, { query = it }, { source = it })
     } else null
@@ -164,14 +198,21 @@ fun TrackListScreen(
                 contentPadding = PaddingValues(top = env.padding.calculateTopPadding(), bottom = env.padding.calculateBottomPadding()),
             ) {
                 item(key = "header") {
+                    val full = allowed == null && onQueueShown == null
+                    val headerTracks = if (full) tracks else playable
                     ListHeader(
-                        title, titleInHeader, subtitle, kicker, art, if (onQueueShown == null) tracks else shown, onPlay,
+                        title, titleInHeader, subtitle, kicker, art, headerTracks,
+                        onPlay = { mix ->
+                            if (onPlayIndices != null) onPlayIndices(if (full) tracks.indices.toList() else view, 0, mix)
+                            else onPlay(if (mix) headerTracks.shuffled() else headerTracks, 0)
+                        },
+                        limited = allowed != null && allowed.size < tracks.size && shown.isNotEmpty(),
                         actions = { bar ->
                             if (onQueueShown != null) {
                                 CircleButton(
                                     icon = R.drawable.ic_queue,
                                     contentDescription = t("В очередь"),
-                                    onClick = { if (shown.isNotEmpty()) onQueueShown(shown) },
+                                    onClick = { if (playable.isNotEmpty()) onQueueShown(playable) },
                                     size = Ctl.l,
                                 )
                             }
@@ -181,6 +222,10 @@ fun TrackListScreen(
                         find = if (pinnedControls) null else find,
                         modifier = Modifier.padding(horizontal = PageGutter),
                     )
+                }
+                if (showDownloads) item(key = "download-summary") {
+                    DownloadReport(downloadable, Modifier.padding(horizontal = PageGutter), valid)
+                    if (batchSource != null) BatchTools(batchSource, shown, playable, keys, valid)
                 }
                 if (placeholder != null) {
                     item(key = "placeholder") { placeholder() }
@@ -202,11 +247,22 @@ fun TrackListScreen(
                     items(shown.size, key = { keys[it] }) { index ->
                         val track = shown[index]
                         val origin = view[index]
+                        val locked = allowed != null && origin !in allowed
                         val row = @Composable {
                             TrackRow(
                                 track,
-                                onClick = { onPlay(shown, index) },
-                                playing = track.ref == currentRef,
+                                onClick = {
+                                    if (!locked) {
+                                        val at = if (allowed == null) index else playableIndices.indexOf(origin)
+                                        if (onPlayIndices != null) onPlayIndices(view, at, false) else onPlay(playable, at)
+                                    }
+                                },
+                                locked = locked,
+                                valid = valid,
+                                playlistOrigin = originAt?.let { resolve -> { resolve(origin) } },
+                                playing = !locked && track.ref == currentRef,
+                                libraryDensity = rows,
+                                downloadError = if (showDownloads) downloadProblem(track.ref) else null,
                                 onRemove = if (removeInMenu) ({ showRemoval(onRemove(origin, track)) }) else null,
                                 modifier = Modifier.background(Theme.background).padding(horizontal = PageGutter),
                             )
@@ -244,7 +300,8 @@ private fun ListHeader(
     kicker: String?,
     art: @Composable () -> Unit,
     tracks: List<Track>,
-    onPlay: (List<Track>, Int) -> Unit,
+    onPlay: (shuffle: Boolean) -> Unit,
+    limited: Boolean,
     actions: @Composable RowScope.(showUndo: (ListUndo) -> Unit) -> Unit,
     showUndo: (ListUndo) -> Unit,
     find: FindState?,
@@ -286,6 +343,12 @@ private fun ListHeader(
             )
             if (find != null) FindButtons(find)
         }
+        if (limited) {
+            val cap = com.folzy.sonar.core.library.PlaylistCompare.FREE_ROWS
+            val reason = if (tracks.isEmpty()) t("За лимитом этого плейлиста")
+                else t("В этом плейлисте можно слушать первые {n} треков", mapOf("n" to cap.toString()))
+            Text(reason, style = TypeScale.small.style(), color = Theme.textSecondary, modifier = Modifier.padding(top = Sp.s2))
+        }
         if (find != null && find.searching) {
             LibrarySearchField(find.query, find.onQuery, Modifier.padding(top = Sp.s3), hint = t("Найти в списке"))
         }
@@ -297,14 +360,15 @@ private fun ListHeader(
             ListenCapsule(
                 title = t("Слушать"),
                 icon = R.drawable.ic_play_fill,
-                onClick = { onPlay(tracks, 0) },
+                onClick = { onPlay(false) },
                 enabled = tracks.isNotEmpty(),
                 modifier = Modifier.weight(1f),
             )
             CircleButton(
                 icon = R.drawable.ic_shuffle,
+                enabled = tracks.isNotEmpty(),
                 contentDescription = t("Перемешать"),
-                onClick = { if (tracks.isNotEmpty()) onPlay(tracks.shuffled(), 0) },
+                onClick = { if (tracks.isNotEmpty()) onPlay(true) },
                 size = Ctl.l,
             )
             actions(showUndo)
@@ -328,14 +392,12 @@ private fun EmptyList(kind: ListEmpty, modifier: Modifier = Modifier) {
 /** Свайп влево убирает строку: красный фон со значком корзины, строка уходит сразу. */
 @Composable
 private fun SwipeToRemove(onRemove: () -> Unit, content: @Composable () -> Unit) {
+    val latestRemove by rememberUpdatedState(onRemove)
     val state = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
-            if (value == SwipeToDismissBoxValue.EndToStart) {
-                onRemove()
-                true
-            } else {
-                false
-            }
+            if (value == SwipeToDismissBoxValue.EndToStart) latestRemove()
+            // Строка уходит только после подтверждения хранилища. При отказе или отмене она остаётся видимой.
+            false
         },
     )
     SwipeToDismissBox(

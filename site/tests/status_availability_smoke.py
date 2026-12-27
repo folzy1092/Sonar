@@ -2,7 +2,7 @@
 import asyncio
 import mimetypes
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -21,11 +21,13 @@ async def check(browser, width):
     state["me"] = 503
     started, release = asyncio.Event(), asyncio.Event()
     delayed, errors = False, []
+    history_started, history_release = asyncio.Event(), asyncio.Event()
+    delay_history = True
     connectivity_requests = []
     page.on("pageerror", lambda e: errors.append(str(e)))
 
     async def serve(route):
-        nonlocal delayed
+        nonlocal delayed, delay_history
         u = urlparse(route.request.url)
         if u.hostname != "sonar.test":
             if route.request.resource_type in ("xhr", "fetch"):
@@ -44,6 +46,10 @@ async def check(browser, width):
             return await route.fulfill(status=503 if value is None else 200, json=value or {})
         if u.path == "/api/status/history":
             value = state["history"]
+            if delay_history:
+                delay_history = False
+                history_started.set()
+                await history_release.wait()
             return await route.fulfill(status=503 if value is None else 200, json=value or {})
         if u.path == "/api/web/me":
             if state["me"] == "transport":
@@ -68,8 +74,11 @@ async def check(browser, width):
     legend = page.locator("[data-status-legend]")
     incidents = page.locator("[data-incidents-text]")
     try:
+        # Держим историю открытой. Уже полученный статус должен отобразиться сразу.
         await page.goto("https://sonar.test/status/")
-        await expect(banner).to_have_attribute("data-state", "ok")
+        await asyncio.wait_for(history_started.wait(), 10)
+        await expect(banner).to_have_attribute("data-state", "ok", timeout=3000)
+        history_release.set()
         await expect(page.locator("[data-row=storage]")).to_have_count(0)
         await expect(genius).to_have_attribute("data-state", "degraded")
         await expect(genius.locator("[data-bars]")).to_be_hidden()
@@ -99,9 +108,12 @@ async def check(browser, width):
         await expect(banner).to_have_attribute("data-state", "none")
         # Pause an older request; its late green must not overwrite the newer down.
         state["current"] = good
+        # Обратный порядок. История обновляется даже до ответа текущего статуса.
+        state["history"] = {"days": [{"date": day, "items": {"api": 0}}], "incidents": []}
         delayed = True
         await poll()
         await asyncio.wait_for(started.wait(), 3)
+        await expect(api.locator(".bar").last).to_have_attribute("data-state", "down", timeout=3000)
         state["current"] = {**good, "state": "down", "infra": [{"id": "api", "state": "down"}]}
         await poll()
         await expect(banner).to_have_attribute("data-state", "down")
@@ -110,6 +122,19 @@ async def check(browser, width):
         await (await old.value).body()
         await page.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
         await expect(banner).to_have_attribute("data-state", "down")
+        # После смены дня кэш может ещё содержать первый день прошлого окна.
+        # Его данные не должны создавать пустой график и ложный процент аптайма.
+        expired = (now.date() - timedelta(days=30)).isoformat()
+        state["current"] = good
+        state["history"] = {"days": [{"date": expired, "items": {"api": 0, "apple": 100}}]}
+        await poll()
+        await expect(banner).to_have_attribute("data-state", "ok")
+        await expect(api.locator("[data-bars]")).to_be_hidden()
+        await expect(legend).to_be_hidden()
+        await expect(page.locator("[data-row=apple]")).to_be_hidden()
+        await expect(incidents).to_have_text("Нет данных")
+        # На узком экране уведомление закрывает кнопку повторной попытки в кабинете.
+        await page.locator("[data-cookie-ok]").click()
         await page.goto("https://sonar.test/account/")
         message = page.locator("[data-boot-message]")
         await expect(message).to_have_text("Сервер ответил ошибкой. Попробуй позже.")
@@ -125,6 +150,7 @@ async def check(browser, width):
         assert connectivity_requests == [], connectivity_requests  # manual comparison must not make a third-party probe
     finally:
         release.set()
+        history_release.set()
         await page.close()
 
 

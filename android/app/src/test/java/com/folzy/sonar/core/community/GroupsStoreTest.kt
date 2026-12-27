@@ -439,6 +439,18 @@ class GroupsStoreTest {
     }
 
     @Test
+    fun lateSendCannotRepopulateAClosedProfile() = runBlocking<Unit> {
+        server.enqueue(MockResponse.Builder().code(201).body(message("m_delayed")).bodyDelay(300, TimeUnit.MILLISECONDS).build())
+        val store = store()
+        val pending = async(Dispatchers.IO) { store.send(GroupId.Public, "первый", emptyList(), id = "m_delayed") }
+        assertNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+        store.reset()
+        assertFalse(pending.await())
+        assertTrue(store.messages.value.isEmpty())
+        assertNull(store.lastError.value)
+    }
+
+    @Test
     fun exitDuringLoadDoesNotWriteCacheNorFillState() = runBlocking<Unit> {
         server.enqueue(MockResponse.Builder().code(200).body(groups()).bodyDelay(300, TimeUnit.MILLISECONDS).build())
         val store = store()

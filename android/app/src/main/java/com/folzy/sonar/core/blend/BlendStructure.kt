@@ -50,6 +50,7 @@ object BlendStructure {
         val low = ArrayList<Double>()
         val mid = ArrayList<Double>()
         val onsets = ArrayList<Double>()
+        val highAttack = ArrayList<Double>()
         val chroma = ArrayList<FloatArray>()
         for (t in starts) {
             val a = maxOf(0, BlendMath.jsRoundInt(BlendFeatures.frameAt(t)))
@@ -57,12 +58,14 @@ object BlendStructure {
             var sumRms = 0.0
             var sumLow = 0.0
             var sumMid = 0.0
+            var high = 0.0
             var sumOnsets = 0.0
             val c = FloatArray(12)
             for (i in a until b) {
                 sumRms += f.rms[i].toDouble()
                 sumLow += f.low[i].toDouble()
                 sumMid += f.mid[i].toDouble()
+                high += f.fluxHigh[i].toDouble()
                 sumOnsets += f.fluxLow[i].toDouble() + f.fluxMid[i].toDouble() + f.fluxHigh[i].toDouble()
                 for (k in 0 until 12) c[k] = (c[k].toDouble() + f.chroma[i * 12 + k].toDouble()).toFloat()
             }
@@ -71,6 +74,7 @@ object BlendStructure {
             low.add(sumLow / n)
             mid.add(sumMid / n)
             onsets.add(sumOnsets / n)
+            highAttack.add(if (sumOnsets > 1e-8) high / sumOnsets else 0.0)
             chroma.add(c)
         }
         val kicks = BlendGroove.kickMasks(f, starts, barMs)
@@ -79,7 +83,7 @@ object BlendStructure {
         val bars = BlendBars(
             normalized(energy), normalized(low), normalized(mid), normalized(onsets),
             kicks = kicks, pulse = profile.pulse, accents = profile.accents,
-            localKey = tonal.keys, localKeyConf = tonal.confidence,
+            localKey = tonal.keys, localKeyConf = tonal.confidence, highAttack = highAttack,
         )
         return BlendBarFeatures(bars, chroma)
     }

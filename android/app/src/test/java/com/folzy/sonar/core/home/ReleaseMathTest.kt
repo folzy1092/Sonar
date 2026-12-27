@@ -19,6 +19,19 @@ import org.junit.Test
 
 /** «Новинки» — те же случаи, что `ios/SonarTests/ReleaseMathTests.swift` и ПК `new-releases.test.ts` / `release-groups.test.ts`. */
 class ReleaseMathTest {
+    @Test
+    fun sharedReleaseRequiresEvidenceAndKeepsTheOtherReference() {
+        val a = item("ym:11", "2026-11-21").copy(title = "Север", coverUrl = "cover-a")
+        val b = a.copy(ref = "sp:22")
+        val merged = ReleaseMath.group(listOf(a, b)).single()
+        assertTrue(ReleaseMath.groupKnown(merged, setOf(b.ref)))
+        assertTrue(b.ref in ReleaseMath.groupMarks(merged))
+        for (other in listOf(b.copy(coverUrl = null), b.copy(ref = "ym:12"),
+            b.copy(released = "2026-11-20"), b.copy(title = "Север (Live)"))) {
+            assertEquals(2, ReleaseMath.group(listOf(a, other)).size)
+        }
+    }
+
     private val zone = ZoneId.of("Europe/Riga")
 
     private fun at(month: Int, day: Int, hour: Int = 12, year: Int = 2026): Instant =

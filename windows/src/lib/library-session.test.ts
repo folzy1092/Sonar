@@ -3,10 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Playlist, Track } from './api'
 
 const io = vi.hoisted(() => ({
-  invoke: vi.fn(), command: vi.fn(), sync: vi.fn(), ended: vi.fn(), change: vi.fn(), reload: vi.fn(), set: vi.fn(),
+  quota: false, invoke: vi.fn(), command: vi.fn(), sync: vi.fn(), ended: vi.fn(), change: vi.fn(), reload: vi.fn(), set: vi.fn(),
   show: vi.fn(), fillLiked: vi.fn(), playList: vi.fn(), addToQueue: vi.fn(), control: vi.fn(),
   api: {
-    likedRefs: vi.fn(), playlists: vi.fn(), getSetting: vi.fn(), setLike: vi.fn(), syncAllowMassDelete: vi.fn(),
+    playlist: vi.fn(), likedRefs: vi.fn(), playlists: vi.fn(), getSetting: vi.fn(), setLike: vi.fn(), syncAllowMassDelete: vi.fn(),
     addToPlaylist: vi.fn(), createPlaylist: vi.fn(), clearFavorites: vi.fn(), removeDuplicates: vi.fn(),
     restoreDuplicates: vi.fn(), cachedTracks: vi.fn(), remoteStatus: vi.fn(), remoteSetPairLimit: vi.fn(async () => {}),
     remoteSetEnabled: vi.fn(async () => {}), remoteState: vi.fn(async () => {}),
@@ -25,7 +25,7 @@ vi.mock('./settings.svelte', () => ({ settings: { loaded: true, get: (key: strin
 vi.mock('./i18n.svelte', () => ({ t: (text: string) => text }))
 vi.mock('./format', () => ({ tracksText: String }))
 vi.mock('./offline.svelte', () => ({ offline: { on: false } }))
-vi.mock('./my-subscription.svelte', () => ({ mySubscription: () => ({ unlimited: true }), myQuotasOn: () => false }))
+vi.mock('./my-subscription.svelte', () => ({ mySubscription: () => ({ unlimited: true }), myQuotasOn: () => io.quota }))
 vi.mock('./free-test.svelte', () => ({ freeTest: { sync: vi.fn() } }))
 vi.mock('./share', () => ({ clearShareCodes: vi.fn() }))
 vi.mock('./downloads.svelte', () => ({ downloads: { fillLiked: io.fillLiked } }))
@@ -55,6 +55,7 @@ const enter = async (id: string) => { await account.login(id, 'fixture'); await 
 
 let owner = 'A'
 beforeEach(async () => {
+  io.quota = false
   owner = 'A'
   for (const mock of Object.values(io.api)) mock.mockReset()
   io.invoke.mockReset().mockImplementation(async (cmd: string, args?: { login: string }) => {
@@ -319,5 +320,57 @@ describe('границы сессии аккаунта', () => {
     await account.refresh()
     expect(account.signedIn).toBe(false)
     expect(account.user).toBeNull()
+  })
+})
+
+
+describe('Вместимость при добавлении', () => {
+  const target = { ...playlist('pl_target'), track_count: 499, tracks: null, collaborators: [], owner: null }
+  it('T15. Подтверждение после смены тарифа перечитывает список и отменяет всю пачку', async () => {
+    const position = pending<string>()
+    io.api.getSetting.mockReturnValueOnce(position.promise)
+    io.api.playlist.mockResolvedValueOnce(target)
+    const adding = library.addToPlaylist(target, [track('one'), track('two')])
+    io.quota = true
+    position.finish('start')
+    await adding
+    expect(io.api.playlist).toHaveBeenCalledWith(target.id)
+    expect(io.api.addToPlaylist).not.toHaveBeenCalled()
+    expect(io.show).toHaveBeenCalledWith('Свободных мест в плейлисте — {n}')
+  })
+
+  it('T15. Устаревшее выделение отменяет запись во время проверки', async () => {
+    io.quota = true
+    io.api.getSetting.mockResolvedValueOnce('start')
+    const destination = pending<Playlist>()
+    io.api.playlist.mockReturnValueOnce(destination.promise)
+    let live = true
+    const adding = library.addToPlaylist(target, [track('one')], () => live)
+    await flush()
+    live = false
+    destination.finish(target)
+    await adding
+    expect(io.api.addToPlaylist).not.toHaveBeenCalled()
+  })
+
+  it('Два быстрых добавления в последнее свободное место учитывают результат первой записи', async () => {
+    io.quota = true
+    io.api.getSetting.mockResolvedValue('end')
+    io.api.playlist.mockResolvedValueOnce(target).mockResolvedValueOnce({ ...target, track_count: 500 })
+    await Promise.all(['one', 'two'].map(ref => library.addToPlaylist(target, [track(ref)])))
+    expect(io.api.addToPlaylist).toHaveBeenCalledTimes(1)
+    expect(io.api.addToPlaylist).toHaveBeenCalledWith(target.id, [track('one')], 'end')
+  })
+
+  it('T07. Одна транзакция и отмена только реально удалённых строк, без изменения Любимых', async () => {
+    const removed = { list: 'pl_target', items: [{ item_id: 'k501', added_at: 123 }] }
+    io.api.removeDuplicates.mockResolvedValueOnce(removed)
+    io.api.restoreDuplicates.mockResolvedValueOnce(1)
+    expect(await library.removeFromPlaylist('pl_target', ['k501', 'k501', 'gone'])).toBe(1)
+    expect(io.api.removeDuplicates).toHaveBeenCalledWith('pl_target', ['k501', 'gone'])
+    await io.show.mock.calls.at(-1)![2].run()
+    expect(io.api.restoreDuplicates).toHaveBeenCalledWith(removed)
+    expect(io.api.likedRefs).not.toHaveBeenCalled()
+    expect(io.api.setLike).not.toHaveBeenCalled()
   })
 })

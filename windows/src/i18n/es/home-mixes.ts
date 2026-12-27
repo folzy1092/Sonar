@@ -1,5 +1,9 @@
 // Испанский словарь (home-mixes): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Дальше в Sonar Mix': 'A continuación en Sonar Mix',
+  'Предварительный подбор': 'Vista previa de la mezcla',
+  'Быстрый выбор': 'Selección rápida',
+  'Обновить подборку': 'Actualizar selección',
   'Выбери трек, соберу похожее': 'Elige una pista y buscaré otras parecidas',
   'Пока пусто. Слушай и лайкай': 'Aún no hay nada. Sigue escuchando y dando me gusta',
   'Подборка Sonar': 'Mix de Sonar',

@@ -38,6 +38,25 @@ class QueuePlayerRoomTest {
     }
 
     @Test
+    fun lateHeadsetCommandsUseLiveTransportAfterHandoffAndNeverRestartA() {
+        val host = Host(inRoom = false).apply { isLoading = false }
+        val staleDecoder = Proxy.newProxyInstance(
+            ExoPlayer::class.java.classLoader, arrayOf(ExoPlayer::class.java),
+        ) { _, method, _ -> error("Во время B вызван дек A: ${method.name}") } as ExoPlayer
+        val oldWrapper = QueuePlayer(staleDecoder, host)
+        oldWrapper.pause()
+        oldWrapper.seekTo(3_100)
+        oldWrapper.play()
+        oldWrapper.setPlayWhenReady(false)
+        oldWrapper.seekToNextMediaItem()
+        oldWrapper.seekToPreviousMediaItem()
+        assertEquals<List<RoomCommand>>(listOf(
+            RoomCommand.SetPlaying(false), RoomCommand.Seek(3100), RoomCommand.SetPlaying(true),
+            RoomCommand.SetPlaying(false), RoomCommand.Next, RoomCommand.Previous,
+        ), host.received)
+    }
+
+    @Test
     fun mediaSessionUsesRoomEvenWhileLoadingAndNeverTouchesPlaybackDirectly() {
         val calls = mutableListOf<String>()
         val engine = Proxy.newProxyInstance(

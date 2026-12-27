@@ -6,6 +6,16 @@ export const LIST_CODE_RE = /^(?:\/[a-z]{2})?\/p\/([0-9A-Za-z]{7})\/?$/
 const BY_RE = /^[A-Za-z0-9_.]{3,32}$/
 const TRACKS_MAX = 200
 
+/** Только явный отказ сервера. Обычный 404 ничего не говорит о существовании подборки. */
+export function listFailure(status: number, body: unknown): 'closed' | 'expired' | 'deleted' | 'missing' | 'retry' {
+  const error = body && typeof body === 'object' && 'error' in body ? body.error : null
+  const code = error && typeof error === 'object' && 'code' in error ? error.code : null
+  if (status === 403 && code === 'share_closed') return 'closed'
+  if (status === 410 && code === 'share_expired') return 'expired'
+  if (status === 404 && code === 'share_deleted') return 'deleted'
+  return [400, 401, 403, 404, 410].includes(status) ? 'missing' : 'retry'
+}
+
 export type ListKind = 'playlist' | 'album'
 
 export interface ListTrack {

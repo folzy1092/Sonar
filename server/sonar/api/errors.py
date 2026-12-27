@@ -1,10 +1,13 @@
 """Ошибки API в одном виде (API.md): `{"error": {"code", "message"}}`."""
 from __future__ import annotations
 
+import sqlite3
+
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import http_exception_handler, request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.requests import ClientDisconnect
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 PREFIX = "/api"
@@ -33,6 +36,28 @@ def is_api(path: str) -> bool:
 
 
 def install(app: FastAPI) -> None:
+    @app.exception_handler(sqlite3.OperationalError)
+    async def on_database(request: Request, exc: sqlite3.OperationalError):
+        # Сравниваем основной код, включая BUSY_SNAPSHOT. Ошибки схемы и ввода-вывода
+        # не превращаем в просьбу повторить запись.
+        code = getattr(exc, "sqlite_errorcode", 0) & 0xff
+        if not is_api(request.url.path) or code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise exc
+        return error(503, "database_busy", "База занята. Попробуй ещё раз.", {"Retry-After": "1"})
+
+    @app.exception_handler(TimeoutError)
+    async def on_timeout(request: Request, exc: TimeoutError):
+        if not is_api(request.url.path):
+            raise exc
+        return error(504, "timeout", "Сервис не ответил вовремя.")
+
+    @app.exception_handler(ClientDisconnect)
+    async def on_disconnect(request: Request, exc: ClientDisconnect):
+        if not is_api(request.url.path):
+            raise exc
+        # Клиент уже отключился. Этот статус остаётся в журнале сервера.
+        return error(499, "cancelled", "Запрос отменён.")
+
     @app.exception_handler(ApiError)
     async def on_api_error(_request: Request, exc: ApiError):
         return error(exc.status, exc.code, exc.message, exc.headers, exc.extra)

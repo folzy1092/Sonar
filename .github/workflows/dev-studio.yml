@@ -63,9 +63,22 @@ jobs:
           python -u tests/studio/set_pins.py ../evidence/set_pins
           python -u tests/studio/party.py ../evidence/party
           python -u tests/studio/party_menu.py ../evidence/party
+          python -u tests/studio/large_cover.py ../evidence/large_cover
+          SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/library_density.py ../evidence/library_density
+          SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/relocation.py ../evidence/relocation
+          SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/playlist_versions.py ../evidence/playlist_versions
+          SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/palette_commands.py ../evidence/palette_commands
+          SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/eq_response.py ../evidence/eq_response
+          SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/listening_history.py ../evidence/listening_history
+          SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/lyric_reading.py ../evidence/lyric_reading
+          SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/clip_reading.py
+          SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/lyric_loop_media.py
+          SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/settings-profile-v2/smoke.py
           python -u tests/studio/search_edges.py ../evidence/search_edges
           python -u tests/studio/search.py ../evidence/search
           python -u tests/studio/import_page.py ../evidence/import
+          SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/compare_lists.py ../evidence/compare_lists
+          SONAR_FIXTURE=http://127.0.0.1:5274 python -u tests/studio/smart_history.py ../evidence/smart_history
           python -u tests/studio/layout.py ../evidence/layout
           python -u tests/studio/sync.py ../evidence/sync
           python -u tests/studio/scrub.py ../evidence/scrub
@@ -116,6 +129,9 @@ jobs:
             ln -s "$(command -v convert)" "$RUNNER_TEMP/bin/magick"
           fi
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: true
       - name: Проверочный APK
         working-directory: android
         run: bash gradlew assembleDebug --no-daemon --max-workers=2

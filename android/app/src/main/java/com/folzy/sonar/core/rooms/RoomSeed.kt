@@ -37,7 +37,7 @@ class RoomSeedPreview(
     removed: Set<String> = emptySet(),
 ) {
     private val eligible = player.queue.withIndex().filter { (_, track) ->
-        track.available && track.ref !in removed && catalogRef.matches(track.ref)
+        shareable(track, removed)
     }
     val tracks: List<Track> = eligible.map { it.value }
     val skipped = player.queue.size - tracks.size
@@ -71,6 +71,9 @@ class RoomSeedPreview(
 
     companion object {
         // То же правило, что rooms.catalog_ref. Пути, адреса потоков и метаданные в запрос не попадают.
+        internal fun shareable(track: Track, removed: Set<String>) =
+            track.available && track.ref !in removed && catalogRef.matches(track.ref)
+
         private val catalogRef = Regex("(?:sc|ym):[0-9]{1,24}|yt:[a-zA-Z0-9_-]{1,32}|sp:[a-zA-Z0-9]{1,32}|vk:-?[0-9]{1,20}_[0-9]{1,20}")
     }
 }

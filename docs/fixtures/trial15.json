@@ -1,0 +1,6 @@
+[
+  {"type":"playlist","key":"pl_1","value":{"name":"Сет","hidden":false,"created_at":1,"updated_at":1},"rev":1},
+  {"type":"playlist_item","key":"pi_3b27cfa0e90d7434","value":{"playlist_id":"pl_1","ref":"sc:1","position":0,"added_at":1,"track":{"ref":"sc:1","title":"T1","artist":"A1","duration_ms":60000,"artists":[],"explicit":false,"available":true}},"rev":2},
+  {"type":"playlist_item","key":"pi_3b27d2a0e90d794d","value":{"playlist_id":"pl_1","ref":"sc:2","position":1,"added_at":1,"track":{"ref":"sc:2","title":"T2","artist":"A2","duration_ms":60000,"artists":[],"explicit":false,"available":true}},"rev":3},
+  {"type":"playlist_item","key":"pi_3b27cfa0e90d7434_r2","value":{"playlist_id":"pl_1","ref":"sc:1","position":2,"added_at":1,"track":{"ref":"sc:1","title":"T1","artist":"A1","duration_ms":60000,"artists":[],"explicit":false,"available":true}},"rev":4}
+]

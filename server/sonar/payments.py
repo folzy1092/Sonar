@@ -123,8 +123,12 @@ def _check_not_lower(con: sqlite3.Connection, user_id: str, plan: str, now: int)
 
 
 def create(con: sqlite3.Connection, user_id: str, plan: str, period: str, method: int,
-           allowed_methods: tuple[int, ...], now: int | None = None, *, sbp_fee: str = '0') -> Order:
+           allowed_methods: tuple[int, ...], now: int | None = None, *, sbp_fee: str = '0',
+           checkout_id: str | None = None) -> Order:
     now = now or now_ms()
+    if checkout_id is not None and (not isinstance(checkout_id, str) or not re.fullmatch(
+            r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", checkout_id)):
+        raise PayError(400, "bad_checkout", "Обнови страницу оплаты")
     amount = price(plan, period)
     if amount > MAX_ORDER_RUB:
         raise PayError(400, "too_expensive", "Сумма больше предела одной оплаты")
@@ -139,6 +143,13 @@ def create(con: sqlite3.Connection, user_id: str, plan: str, period: str, method
     with tx(con):
         con.execute("INSERT INTO payments (id, user_id, plan, months, amount, method, status, created_at, updated_at)"
                     " VALUES (?,?,?,?,?,?,'created',?,?)", (oid, user_id, plan, PERIODS[period][0], amount, method, now, now))
+        # Номер попытки фиксируется до первого обращения к кассе. При повторе
+        # транзакция откатит и только что созданную строку payments.
+        if checkout_id is not None:
+            inserted = con.execute("INSERT INTO payment_checkout_attempts(checkout_id,order_id) VALUES(?,?)"
+                                   " ON CONFLICT(checkout_id) DO NOTHING", (checkout_id, oid))
+            if not inserted.rowcount:
+                raise PayError(409, "checkout_exists", "Заказ уже отправлен. Проверь его статус перед повторной оплатой")
         _save_quote(con, oid, amount, method, sbp_fee)
     return get(con, oid)
 

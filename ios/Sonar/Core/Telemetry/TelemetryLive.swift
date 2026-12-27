@@ -88,7 +88,7 @@ final class TelemetryLive {
     }
 
     /// Копить можно: настройка включена и вошли в аккаунт Sonar.
-    var collecting: Bool { enabled() && signedIn() }
+    var collecting: Bool { !PrivateSession.shared.active && enabled() && signedIn() }
 
     /// Запуск (`SonarApp`): первая проверка отправки через ~30 с, дальше раз в час; слежение за настройкой;
     /// оценка 👍/👎 дописывается в запись перехода.

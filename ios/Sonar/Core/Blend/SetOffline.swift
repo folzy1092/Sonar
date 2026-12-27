@@ -8,6 +8,8 @@ struct SetOffline: Sendable {
         let track: Track
         let stamp: AudioFileStamp
         let analysis: BlendAnalysis?
+        /// Остальные записи сверяются по файлу, который фактически выбрал бы плеер.
+        fileprivate let originals: [String: AudioFileStamp]
 
         /// Воспроизведение сначала ищет файл загрузки и только потом кэш волны.
         /// Проверяем и замену файла, и изменившуюся длительность карточки.
@@ -27,8 +29,12 @@ struct SetOffline: Sendable {
             for i in slots {
                 guard !Task.isCancelled, tracks.indices.contains(i) else { return false }
                 let original = tracks[i]
-                let present = original.available && files.contains { $0.hasAudio(original.ref) }
-                if present == (i == slot) { return false }
+                let stamp = original.available ? files.lazy.compactMap({ $0.stamp(original.ref) }).first : nil
+                if i == slot {
+                    guard stamp == nil else { return false }
+                } else {
+                    guard let stamp, stamp == originals[original.ref] else { return false }
+                }
             }
             return true
         }
@@ -46,6 +52,14 @@ struct SetOffline: Sendable {
             return (track, first ?? stamp)
         }
         return nil
+    }
+
+    static func restore(_ saved: SetVersion.Replacement, files: [DownloadStore.FileSnapshot], maps: URL) -> Choice? {
+        guard let candidate = candidate(saved.row.ref, in: files),
+              SetVersion.Replacement(slot: saved.slot, track: candidate.track, stamp: candidate.stamp) == saved else { return nil }
+        let map = BlendAnalysisFiles.read([saved.row.ref], in: maps)[saved.row.ref]
+        return Choice(slot: saved.slot, track: candidate.track, stamp: candidate.stamp,
+                      analysis: fullMap(map, for: candidate.track), originals: [:])
     }
 
     static func sourceMatches(slots: [Int], original: [Track], current: [Track]) -> Bool {
@@ -75,6 +89,7 @@ struct SetOffline: Sendable {
                       files: [DownloadStore.FileSnapshot], maps: URL) -> Self? {
         var report = Self(total: slots.count)
         var used = Set<AudioFileStamp.ID>()
+        var originals = [String: AudioFileStamp]()
         var known = [String: BlendAnalysis?]()
         for slot in slots {
             guard !Task.isCancelled, tracks.indices.contains(slot) else { return nil }
@@ -85,6 +100,7 @@ struct SetOffline: Sendable {
                 report.missing.append(slot)
                 continue
             }
+            originals[ref] = stamp
             report.ready += 1
             if used.insert(stamp.id).inserted { report.bytes += stamp.bytes }
         }
@@ -114,7 +130,8 @@ struct SetOffline: Sendable {
             let ref = item.track.ref
             let analysis = fullMap(BlendAnalysisFiles.read([ref], in: maps)[ref], for: item.track)
             if report.choice == nil || analysis != nil {
-                report.choice = Choice(slot: slot, track: item.track, stamp: item.stamp, analysis: analysis)
+                report.choice = Choice(slot: slot, track: item.track, stamp: item.stamp,
+                                       analysis: analysis, originals: originals)
             }
             if analysis != nil { break }
         }

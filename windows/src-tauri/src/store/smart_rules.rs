@@ -6,7 +6,7 @@
 use crate::providers::registry::{parse_ref, service_of, RefKind};
 use crate::providers::Track;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub const DAY: i64 = 86_400_000;
 /// Версия схемы правил: другая — плейлист показывается с ошибкой, а не считается наугад.
@@ -23,6 +23,10 @@ pub struct Rules {
   pub match_: Match,
   #[serde(default)]
   pub conditions: Vec<Condition>,
+  /// v2. Единица начинает группу, двойка продолжает. Минус отрицает условие.
+  /// Внутри группы связка обратна общей. Глубина всегда ограничена двумя уровнями.
+  #[serde(default, skip_serializing_if = "Option::is_none")]
+  pub logic: Option<Vec<i8>>,
   #[serde(default)]
   pub sort: Option<Sort>,
   #[serde(default)]
@@ -91,6 +95,8 @@ pub enum Condition {
   /// Свой тег настроения трека (`track_moods::MOOD_KEYS`, меню трека → «Настроение»). Жанр не в счёт:
   /// тег ставит человек, и плейлист «Бег» — это ровно то, что он отметил.
   Mood { op: Is, value: String },
+  /// Хотя бы одно прослушивание и ни одного пропуска в локальной истории.
+  NoSkips,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -129,7 +135,10 @@ pub struct Candidate {
 
 /// История прослушиваний: ref → моменты прослушиваний (мс), по возрастанию.
 #[derive(Debug, Default, Clone)]
-pub struct History(HashMap<String, Vec<i64>>);
+pub struct History {
+  plays: HashMap<String, Vec<i64>>,
+  skipped: HashSet<String>,
+}
 
 impl History {
   pub fn from_rows(rows: impl IntoIterator<Item = (String, i64)>) -> Self {
@@ -140,12 +149,17 @@ impl History {
     for list in map.values_mut() {
       list.sort_unstable();
     }
-    Self(map)
+    Self { plays: map, skipped: HashSet::new() }
+  }
+
+  pub fn with_skips(mut self, skipped: HashSet<String>) -> Self {
+    self.skipped = skipped;
+    self
   }
 
   /// Прослушиваний с момента `since` (включительно); `None` — за всё время.
   pub fn count(&self, r: &str, since: Option<i64>) -> usize {
-    let Some(list) = self.0.get(r) else { return 0 };
+    let Some(list) = self.plays.get(r) else { return 0 };
     match since {
       None => list.len(),
       Some(from) => list.len() - list.partition_point(|&t| t < from),
@@ -153,12 +167,12 @@ impl History {
   }
 
   pub fn last(&self, r: &str) -> Option<i64> {
-    self.0.get(r).and_then(|l| l.last().copied())
+    self.plays.get(r).and_then(|l| l.last().copied())
   }
 
   /// Все прослушанные ref: (ref, первое, последнее прослушивание).
   pub fn refs(&self) -> impl Iterator<Item = (&str, i64, i64)> {
-    self.0.iter().filter_map(|(r, l)| Some((r.as_str(), *l.first()?, *l.last()?)))
+    self.plays.iter().filter_map(|(r, l)| Some((r.as_str(), *l.first()?, *l.last()?)))
   }
 }
 
@@ -166,7 +180,12 @@ impl Rules {
   /// Проверка перед сохранением: понятная причина вместо молча пустого плейлиста. Причина — ключ строки
   /// для `t()` на клиенте, те же, что у `rulesProblem` в lib/smart.ts.
   pub fn validate(&self) -> Result<(), String> {
-    if self.v != RULES_VERSION {
+    let supported = match &self.logic {
+      None => self.v == RULES_VERSION,
+      Some(ops) => self.v == 2 && !ops.is_empty() && ops.len() == self.conditions.len()
+        && matches!(ops[0], 1 | -1) && ops.iter().all(|op| matches!(op, 1 | -1 | 2 | -2)),
+    };
+    if !supported {
       return Err("Правила из новой версии Sonar".into());
     }
     if let Source::Playlist { id } = &self.source {
@@ -236,6 +255,7 @@ fn check(c: &Condition, cand: &Candidate, history: &History, now: i64) -> bool {
     Condition::Service { op, value } => (service_str(r) == Some(value.trim())) == (*op == Is::Is),
     Condition::Artist { op, value } => artist_matches(&cand.track, value) == (*op == Is::Is),
     Condition::Duration { op, value } => compare(*op, cand.track.duration_ms / 1000, u64::from(*value)),
+    Condition::NoSkips => history.last(r).is_some() && !history.skipped.contains(r),
     Condition::Mood { op, value } => cand.moods.iter().any(|m| m == value) == (*op == Is::Is),
   }
 }
@@ -244,11 +264,32 @@ fn passes(rules: &Rules, cand: &Candidate, history: &History, now: i64) -> bool 
   if rules.conditions.is_empty() {
     return true;
   }
+  if let Some(ops) = &rules.logic {
+    if ops.len() != rules.conditions.len() { return false }
+    let all = rules.match_ == Match::All;
+    let mut group = !all;
+    for (i, (cond, &op)) in rules.conditions.iter().zip(ops).enumerate() {
+      let result = check(cond, cand, history, now) != (op < 0);
+      if op == 1 || op == -1 {
+        if i != 0 && group != all { return !all }
+        group = result;
+      } else if all { group |= result } else { group &= result }
+    }
+    return group;
+  }
   let mut results = rules.conditions.iter().map(|c| check(c, cand, history, now));
   match rules.match_ {
     Match::All => results.all(|ok| ok),
     Match::Any => results.any(|ok| ok),
   }
+}
+
+/// Номера совпавших условий после НЕ. Время и история те же, что при отборе.
+pub(super) fn reasons(rules: &Rules, cand: &Candidate, history: &History, now: i64) -> Vec<usize> {
+  rules.conditions.iter().enumerate().filter_map(|(i, c)| {
+    let negate = rules.logic.as_ref().is_some_and(|ops| ops[i] < 0);
+    (check(c, cand, history, now) != negate).then_some(i + 1)
+  }).collect()
 }
 
 /// Ключ сортировки: число (счёт, время, длительность) или текст (название, артист).
@@ -311,6 +352,7 @@ mod tests {
       available: true,
       plays: None,
       tags: None,
+      release_year: None,
     }
   }
 
@@ -328,6 +370,48 @@ mod tests {
 
   fn history(rows: &[(&str, i64)]) -> History {
     History::from_rows(rows.iter().map(|(r, days_ago)| (r.to_string(), NOW - days_ago * DAY)))
+  }
+
+  #[test]
+  fn groups_use_and_or_not_with_the_same_preview_and_reject_bad_depth() {
+    let mut r = rules(r#"{"v":2,"source":{"kind":"liked"},"match":"all","logic":[1,2,-1],"conditions":[{"field":"service","op":"is","value":"sc"},{"field":"service","op":"is","value":"ym"},{"field":"plays","op":"gte","value":1}]}"#);
+    r.validate().unwrap();
+    let h = history(&[("sc:2", 1)]);
+    let list = evaluate(&r, vec![cand("sc:1", 2),cand("sc:2", 1),cand("ym:3", 2),cand("sp:4", 2)], &h, NOW);
+    assert_eq!(refs(&list), vec!["sc:1","ym:3"]);
+    assert_eq!(reasons(&r,&list[1],&h,NOW),vec![2,3]);
+    r.match_ = Match::Any;
+    r.logic = Some(vec![1,-2,1]);
+    assert!(passes(&r,&cand("sc:1",2),&h,NOW));
+    assert!(!passes(&r,&cand("ym:3",2),&h,NOW));
+    for ops in [vec![2,2,1],vec![1,3,1],vec![1,0,1],vec![1],vec![]] {
+      r.logic = Some(ops);
+      assert!(r.validate().is_err());
+    }
+    r.v = 1;
+    assert!(r.validate().is_err());
+  }
+
+  #[test]
+  fn history_templates_distinguish_utc_boundary_empty_and_skipped() {
+    let forgotten = rules(r#"{"v":1,"source":{"kind":"liked"},"conditions":[{"field":"plays","op":"gte","value":1},{"field":"last_played","op":"before","days":60}]}"#);
+    let unplayed = rules(r#"{"v":1,"source":{"kind":"liked"},"conditions":[{"field":"plays","op":"lte","value":0}]}"#);
+    let clean = rules(r#"{"v":1,"source":{"kind":"played"},"conditions":[{"field":"no_skips"}]}"#);
+    let list = vec![cand("sc:1", 2), cand("sc:2", 1), cand("sc:3", 0)];
+    // 2025-03-30 03:00 +02:00 = 01:00 UTC. Окно — ровно 60 суток, в том числе при переводе часов.
+    let now = 1_743_296_400_000;
+    let edge = now - 60 * DAY;
+    let history = History::from_rows([("sc:1".into(), edge - 1), ("sc:2".into(), edge)])
+      .with_skips(HashSet::from(["sc:1".into()]));
+    let run = |rule: &Rules, h: &History| evaluate(rule, list.clone(), h, now);
+    assert_eq!(refs(&run(&forgotten, &history)), ["sc:1"]);
+    assert_eq!(refs(&run(&unplayed, &history)), ["sc:3"]);
+    assert_eq!(refs(&run(&clean, &history)), ["sc:2"]);
+    let empty = History::default();
+    assert!(run(&forgotten, &empty).is_empty());
+    assert!(run(&clean, &empty).is_empty());
+    assert_eq!(refs(&run(&unplayed, &empty)), ["sc:1", "sc:2", "sc:3"]);
+    assert_eq!(serde_json::to_value(&clean).unwrap()["conditions"][0], serde_json::json!({"field":"no_skips"}));
   }
 
   #[test]

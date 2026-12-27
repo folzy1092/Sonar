@@ -10,6 +10,8 @@ export interface PreviewAddress {
   context: string | null
   refs: [string, string]
   indices: [number, number]
+  // У записей своего плейлиста есть устойчивый ID даже после переноса или удаления соседей.
+  occurrences?: readonly [readonly [string, string] | null, readonly [string, string] | null]
   // Идентификаторы живут только в текущей очереди. Их смена отменяет отложенную команду.
   entries: [number, number]
 }
@@ -26,10 +28,14 @@ async function digest(value: ArrayBuffer | string) {
   return Array.from(new Uint8Array(sha), b => b.toString(16).padStart(2,'0')).join('')
 }
 
-export async function previewKey({owner, context, refs, indices}: PreviewAddress) {
+export async function previewKey({owner, context, refs, indices, occurrences}: PreviewAddress) {
   if (!owner || !refs.every(ref => ref.startsWith('local:')) ||
       indices.some(i => !Number.isSafeInteger(i) || i < 0) || indices[0] === indices[1]) throw new Error('pair')
-  return 'sonar:preview:1:' + await digest(JSON.stringify([owner, context, refs, indices]))
+  const slots = indices.map((index, side) => {
+    const id = occurrences?.[side]
+    return id?.[0] && id[1] ? id : index
+  })
+  return 'sonar:preview:1:' + await digest(JSON.stringify([owner, context, refs, slots]))
 }
 
 export async function edition(binding: PreviewBinding, choice: LaneChoice, signal: AbortSignal, salt?: string) {
@@ -40,6 +46,7 @@ export async function edition(binding: PreviewBinding, choice: LaneChoice, signa
     const bytes = await read(ref,signal).catch(() => { throw new Error('missing') })
     if (!bytes?.byteLength) throw new Error('missing')
     signal.throwIfAborted()
+    if (!binding.current()) throw new Error('stale')
     return digest(bytes)
   }
   const [a, b] = address.refs

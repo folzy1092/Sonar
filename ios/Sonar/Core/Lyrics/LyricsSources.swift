@@ -147,19 +147,39 @@ struct Lrclib: Sendable {
         return abs(d - duration) <= durationSlack
     }
 
-    /// Лучший результат: сначала с тем же названием (без «(prod. …)»), потом любой подходящий.
+    // Менять вместе с lrclib.rs и LyricsSources.kt. Первое слово — часть названия.
+    private static func version(_ title: String) -> Int {
+        let words = title.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).dropFirst()
+        var bits = 0
+        if words.contains("live") || words.contains("концертная") { bits += 1 }
+        if words.contains("remix") || words.contains("ремикс") { bits += 2 }
+        if words.contains("spedup") || zip(words, words.dropFirst()).contains(where: { $0.0 == "sped" && $0.1 == "up" }) {
+            bits += 4
+        }
+        return bits
+    }
+
     static func pick(_ results: [Record], duration: Double, title: String) -> Found {
         let wanted = TrackText.cleanTitle(title).lowercased()
-        let fitting = results.filter { !$0.instrumental && fits($0, duration: duration) }
-        func same(_ r: Record) -> Bool { !wanted.isEmpty && TrackText.cleanTitle(r.trackName ?? "").lowercased() == wanted }
-        func has(_ s: String?) -> Bool { !(s ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        // то же название важнее, пословный — важнее построчного (как ПК `lrclib.rs` `pick`)
-        let withSynced = fitting.filter { has($0.synced) }
-        let bestSynced = withSynced.first { same($0) && $0.wordSynced } ?? withSynced.first(where: same)
-            ?? withSynced.first(where: \.wordSynced) ?? withSynced.first
-        let withPlain = fitting.filter { has($0.plain) }
-        return Found(synced: bestSynced?.synced,
-                     plain: (withPlain.first(where: same) ?? withPlain.first)?.plain)
+        let edition = version(title)
+        let fitting = results.filter {
+            !$0.instrumental && fits($0, duration: duration) && version($0.trackName ?? "") == edition
+        }
+        func rank(_ r: Record, timed: Bool) -> (Int, Int, Int, Double) {
+            let same = !wanted.isEmpty && TrackText.cleanTitle(r.trackName ?? "").lowercased() == wanted
+            let delta = duration > 0 ? r.duration.map { (abs($0 - duration) * 1000).rounded() } ?? .infinity : 0
+            return (same ? 0 : 1, delta > 1000 ? 1 : 0, timed && r.wordSynced ? 0 : 1, delta)
+        }
+        let synced = fitting.filter { record in
+            guard let text = record.synced, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+            if duration <= 0 { return true }
+            return !LyricsParser.parseLRC(text, trackLength: duration).contains { line in
+                !line.text.isEmpty && (line.start > duration + 0.5 || line.words.contains { $0.start > duration + 0.5 })
+            }
+        }.min { rank($0, timed: true) < rank($1, timed: true) }
+        let plain = fitting.filter { !($0.plain ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .min { rank($0, timed: false) < rank($1, timed: false) }
+        return Found(synced: synced?.synced, plain: plain?.plain)
     }
 
     /// 404 — nil; другой не-2xx — ошибка.

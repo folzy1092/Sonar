@@ -9,9 +9,10 @@
   import { pulse } from '../../lib/pulse'
   import { rise } from '../../lib/motion'
   import { settings } from '../../lib/settings.svelte'
-  import { api, errorText, onLocalFilesChanged, type LocalSummary } from '../../lib/api'
+  import { api, errorText, onLocalFilesChanged, type LocalChoice, type LocalSummary } from '../../lib/api'
   import { addFolder, removeFolder } from '../../lib/local'
   import { t, tn } from '../../lib/i18n.svelte'
+  import { confirm } from '../../lib/confirm.svelte'
   import { toast } from '../../lib/toast.svelte'
   import { router } from '../../app/router.svelte'
   import { settingsPanel } from '../../pages/settings-section.svelte'
@@ -22,13 +23,34 @@
   let summary = $state<LocalSummary | null>(null)
   let count = $state<number | null>(null)
   let busy = $state(false)
+  let choices = $state.raw<LocalChoice[]>([])
+  let loadId = 0
+  async function relink(old: string, target: string) {
+    if (busy) return
+    busy = true
+    try {
+      await api.localChoose(old,target)
+      toast.show(t('Связь с файлом восстановлена'))
+    } catch {
+      toast.show(t('Файл изменился. Обнови список файлов.'))
+    } finally {
+      busy = false
+      await loadCount()
+    }
+  }
   /** Подскок строки итога, когда скан что-то нашёл (use:pulse). */
   let fresh = $state(false)
 
   async function loadCount() {
+    const id = ++loadId
     try {
-      count = (await api.localTracks()).length
+      const [rows, links] = await Promise.all([api.localTracks(), api.localChoices()])
+      if (id !== loadId) return
+      count = rows.length
+      choices = links ?? []
     } catch {
+      if (id !== loadId) return
+      choices = []
       count = null
     }
   }
@@ -37,10 +59,9 @@
 
   /** Сохранить список и пересканировать: строки убранной папки уходят, новой — появляются. */
   async function save(next: string[]) {
-    settings.set(KEY, next)
     busy = true
     try {
-      await api.setSetting(KEY, next)
+      await settings.saveMusicFolders(next)
       await rescan()
     } catch (e) {
       toast.show(errorText(e))
@@ -62,6 +83,23 @@
     } finally {
       busy = false
     }
+  }
+
+  let disposed = false
+  onDestroy(() => { disposed = true })
+
+  async function askRemove(dir: string) {
+    if (busy) return
+    const owner = settings.verifiedProfileStamp()
+    const agreed = await confirm.ask({
+      title: t('Убрать папку'),
+      text: t('Треки из «{folder}» исчезнут из медиатеки. Файлы на диске останутся.', { folder: dir }),
+      yes: t('Убрать папку'),
+      no: t('Отмена'),
+      danger: true,
+    })
+    if (!agreed || disposed || busy || owner !== settings.verifiedProfileStamp() || !folders.includes(dir)) return
+    await save(removeFolder(folders, dir))
   }
 
   async function pick() {
@@ -105,7 +143,7 @@
       <div class="folder">
         <Icon name="library" size={16} />
         <span class="path" title={dir}>{dir}</span>
-        <button class="sq" aria-label={t('Убрать папку')} title={t('Убрать папку')} disabled={busy} onclick={() => save(removeFolder(folders, dir))}>
+        <button class="sq" aria-label={t('Убрать папку')} title={t('Убрать папку')} disabled={busy} onclick={() => askRemove(dir)}>
           <Icon name="minus" size={15} />
         </button>
       </div>
@@ -115,6 +153,17 @@
       <span class="path">{t('Добавить папку')}</span>
     </button>
   </div>
+  {#each choices as choice (choice.old)}
+    <div class="folders" role="group" aria-label={choice.title}>
+      <p>{t('Выбери файл для этой записи')} · <strong>{choice.title}</strong></p>
+      {#each choice.candidates as [target,path] (target)}
+        <button class="folder add" disabled={busy} onclick={() => relink(choice.old,target)}>
+          <Icon name="link" size={16} />
+          <span class="candidate">{path}</span>
+        </button>
+      {/each}
+    </div>
+  {/each}
   {#if folders.length && count !== null}
     <p class="summary" use:pulse={fresh}>
       <button class="link" onclick={openLocal}>{count} {tn(count, ['трек', 'трека', 'треков'])}</button>
@@ -176,6 +225,12 @@
     user-select: text;
     font-size: calc(13px * var(--fs, 1));
     color: var(--text);
+  }
+  .candidate {
+    overflow-wrap: anywhere;
+    min-width: 0;
+    color: var(--text);
+    font-size: calc(13px * var(--fs, 1));
   }
   .add .path {
     direction: ltr;

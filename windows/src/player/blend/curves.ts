@@ -91,19 +91,21 @@ function step(plan: TransitionPlan, bar: number, from: number, to: number, sec: 
 function bass(plan: TransitionPlan): Pick<BlendCurves, 'a' | 'b'> {
   const n = plan.bars
   const swap = plan.bassSwapBar ?? n / 2
+  // Ведём две рампы последовательно. К атаке B низ уже открыт, встречный сигнал A убран.
+  const lead = plan.bassSwapBar == null ? 0 : barsOf(plan, SWAP_SEC) / 2
   // «такт» перехода: на длинных — один такт, на коротких — меньше
-  const d = Math.min(1, n / 8, swap / 2, (n - swap) / 2)
+  const d = Math.min(1, n / 8, swap / 4, (n - swap) / 4)
   const fadeFrom = swap + (n - swap) / 2
   return {
     a: {
       gain: [k(swap, 1), k(swap + d, BASS_HOLD), k(fadeFrom, BASS_HOLD), k(n, 0, 'eq')],
-      low: step(plan, swap, 0, OFF_DB, SWAP_SEC),
+      low: step(plan, swap - 3 * lead, 0, OFF_DB, SWAP_SEC),
       high: [k(swap, 0), k(swap + d, BASS_HIGH_DB), k(fadeFrom, OFF_DB)],
     },
     b: {
       // B входит без низа и без верха — одна середина, верх подтягивается ко второй половине разгона
       gain: [k(0, 0), k(d, 0.2), k(swap / 2, BASS_HOLD, 'eq'), k(swap, BASS_HOLD), k(swap + d, 1)],
-      low: step(plan, swap, OFF_DB, 0, SWAP_SEC),
+      low: step(plan, swap - lead, OFF_DB, 0, SWAP_SEC),
       high: [k(swap / 2, OFF_DB), k(swap, BASS_HIGH_DB), k(swap + d, 0)],
     },
   }
@@ -127,10 +129,12 @@ function filter(plan: TransitionPlan, nyquist: number): Pick<BlendCurves, 'a' | 
     }
     return {
       a: {
+        // Две плотные сетки. Снимаем низ A до удара B, сохраняя середину хвоста.
+        low: [k(cue - BEAT, 0), k(cue, -16)],
         gain: [k(cue, 1), k(cue + BEAT, 0.18), k(n, 0)],
         hpHz: [k(cue - BEAT, HP_FROM), k(cue, FILTER_BASS_HANDOFF_HZ, 'exp'), k(n, FILTER_HP_TO, 'exp')],
       },
-      b: { gain: [k(cue, 0), k(cue + BEAT, 1, 'eq')] },
+      b: { gain: [k(cue, 0), k(cue + 0.045 * plan.tempoA / 240, 1, 'eq')] },
     }
   }
   // такт, где экспонента HPF у A проходит 150 Гц (≈ середина), — оттуда бас B за такт выходит в 0 дБ
@@ -204,6 +208,18 @@ function drop(plan: TransitionPlan): Pick<BlendCurves, 'a' | 'b'> {
   }
 }
 
+// Три повтора успевают до B, последняя доля остаётся под вход.
+// На длинном вступлении допускаем более редкие ответы.
+export function echoInterval(bpm: number, leadBars: number): number {
+  if (!Number.isFinite(bpm) || bpm <= 0 || !Number.isFinite(leadBars)) return 0
+  const beat = 60 / bpm
+  const space = Math.min(leadBars > 1 ? 0.5 : 0.4, (4 * leadBars - 1) * beat / 3)
+  for (const division of [1, 0.75, 0.5, 0.25, 0.125]) {
+    if (beat * division <= space + 1e-9) return beat * division
+  }
+  return 0
+}
+
 export function curvesFor(plan: TransitionPlan, nyquist: number): BlendCurves {
   const byKind = {
     bass: () => bass(plan),
@@ -213,6 +229,46 @@ export function curvesFor(plan: TransitionPlan, nyquist: number): BlendCurves {
     drop: () => drop(plan),
   }
   const { a, b } = byKind[plan.kind]()
+  const trim = plan.ambientTrim
+  if (plan.kind === 'smooth' && !plan.sync && plan.phraseEndBar == null && trim && trim.length >= 3 && trim.length <= 65 &&
+      trim[0] === 1 && trim.at(-1) === 1 && trim.every(v => v >= .5 && v <= 1)) {
+    const n = trim.length - 1
+    a.gain = trim.map((v,i) => k(plan.bars * i / n, i === n ? 0 : v * Math.cos(i * Math.PI / (2*n))))
+    b.gain = trim.map((v,i) => k(plan.bars * i / n, v * Math.sin(i * Math.PI / (2*n))))
+    // Спокойная фактура не требует изоляции полос. Измеряем весь спектр.
+    delete a.mid
+    delete a.high
+    delete a.low
+    delete b.mid
+    delete b.high
+    delete b.low
+  }
+  const end = plan.phraseEndBar
+  if (plan.kind === 'smooth' && end !== undefined && end >= .25 && end + .25 <= plan.bars) {
+    // Последняя строка остаётся в центре спектра A, по краям уже слышно вступление B.
+    a.mid = [k(0, 0), k(end, 0), k(end + .25, -12)]
+    b.mid = [k(0, -18), k(end, -18), k(end + .25, 0)]
+    a.gain = [k(0, 1), k(end, .87), k(plan.bars, 0, 'eq')]
+    b.gain = [k(0, 0), k(end, .48, 'eq'), k(plan.bars, 1, 'eq')]
+    b.high = [k(0, -6), k(end, -2), k(end + .25, 0)]
+  }
+  if (plan.kind === 'drop' && plan.naturalBreak) {
+    // Не заполняем записанную паузу эхом и не добавляем разрыв в фонограмму.
+    delete a.echoSend
+    delete a.feedback
+    a.gain = [k(0, 1), k(plan.bars, 1), k(plan.bars + barsOf(plan, DROP_SEC), 0)]
+  }
+  function protect(deck: DeckCurves, mask?: number[]) {
+    if (!mask || mask.length !== plan.bars * 4 + 1 || mask[0] !== 0 || mask.at(-1) !== 0 ||
+        !mask.every(v => v >= -4.5 && v <= 0)) return
+    const times = new Set(mask.map((_, i) => i / 4))
+    for (const key of deck.high ?? []) times.add(key.bar)
+    const atten = mask.map((v, i) => k(i / 4, v))
+    deck.high = [...times].sort((x, y) => x - y).map(t =>
+      k(t, Math.max(-40, valueAt(deck.high, 0, t) + valueAt(atten, 0, t))))
+  }
+  protect(a, plan.highTrimA)
+  protect(b, plan.highTrimB)
   const lastKey = Math.max(...[a, b].flatMap((d) => Object.values(d).flatMap((c) => c.map((x) => x.bar))))
   return {
     a,
@@ -220,7 +276,7 @@ export function curvesFor(plan: TransitionPlan, nyquist: number): BlendCurves {
     // A играет, пока не замолк: у «Эха» — ещё полтакта затухания после «раз»
     promoteBar: plan.kind === 'echo' ? plan.inAtBar + ECHO_DRY_FADE_BARS : plan.bars,
     endBar: Math.max(plan.bars, lastKey),
-    echoDelaySec: (0.75 * 60) / plan.tempoA,
+    echoDelaySec: plan.kind === 'echo' ? echoInterval(plan.tempoA, plan.inAtBar) : (0.75 * 60) / plan.tempoA,
     rest: restValues(nyquist),
   }
 }

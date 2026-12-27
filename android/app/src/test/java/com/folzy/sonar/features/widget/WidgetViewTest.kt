@@ -51,6 +51,18 @@ class WidgetViewTest {
     }
 
     @Test
+    fun widgetOnlyStartsPresentAndAvailableOccurrencesEvenForAColdOfflineLaunch() {
+        val unavailable = track.copy(ref = "sc:1", available = false)
+        val removed = track.copy(ref = "sc:2")
+        val stale = track.copy(ref = "sc:3")
+        val valid = track.copy(ref = "sc:4")
+        val all = listOf(unavailable, removed, stale, valid, valid)
+        assertEquals(listOf(valid, valid), widgetTracks(all, true, { it == removed.ref }) { it != stale.ref })
+        assertEquals(listOf(stale, valid, valid), widgetTracks(all, false, { it == removed.ref }) { error("disk") })
+        assertTrue(widgetTracks(all, true, { false }) { false }.isEmpty())
+    }
+
+    @Test
     fun duplicateOrRestoredOccurrenceRequiresFreshActionsEvenWithIdenticalMetadata() {
         val old = PlaybackState(current = track, timelineEpoch = 1, queueLayoutEpoch = 10)
         val view = WidgetView.from(old)
@@ -83,7 +95,7 @@ class WidgetViewTest {
             assertNull(command.select(current, null, false) { true })
             assertNull(command.select(current, "old/$ticket", false) { true })
             for (changed in listOf(current.copy(accountGeneration = 3), current.copy(timelineEpoch = 7),
-                current.copy(queueLayoutEpoch = 5), current.copy(isPlaying = true), current.copy(isRecap = true))) {
+                current.copy(queueLayoutEpoch = 5), current.copy(pos = 1), current.copy(isPlaying = true), current.copy(isRecap = true))) {
                 assertNull(command.select(changed, ticket, false) { true })
             }
         }
@@ -97,6 +109,7 @@ class WidgetViewTest {
         val state = PlaybackState(current = track, queue = listOf(track, saved))
         fun apply(command: WidgetCommand, current: PlaybackState) =
             command.select(current, WidgetView.from(current).actionKey, true) { it == saved.ref }
+        assertNull(WidgetCommand.Next.select(state, WidgetView.from(state).actionKey, false, setOf(saved.ref)) { true })
         assertNull(apply(WidgetCommand.Toggle, state))
         assertEquals(RoomCommand.Toggle, apply(WidgetCommand.Toggle, state.copy(isPlaying = true)))
         assertEquals(RoomCommand.Next, apply(WidgetCommand.Next, state))

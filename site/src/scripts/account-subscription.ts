@@ -34,7 +34,8 @@ interface SubStrings {
 }
 
 export interface SubscriptionView {
-  load: () => Promise<void>
+  snapshot: () => { plan: PlanId; period: PeriodId } | null
+  load: (draft?: { plan: PlanId; period: PeriodId } | null) => Promise<void>
   reset: () => void
 }
 
@@ -60,7 +61,7 @@ function show(el: HTMLElement | null, on: boolean): void {
 
 export function initSubscription(root: HTMLElement, onSessionLost: () => void): SubscriptionView {
   const raw = root.querySelector('[data-sub-strings]')?.textContent
-  if (!raw) return { load: async () => {}, reset: () => {} }
+  if (!raw) return { load: async () => {}, reset: () => {}, snapshot: () => null }
   const s = JSON.parse(raw) as SubStrings
   const q = <T extends HTMLElement>(selector: string): T | null => root.querySelector<T>(selector)
 
@@ -120,7 +121,7 @@ export function initSubscription(root: HTMLElement, onSessionLost: () => void): 
 
     for (const input of planInputs) {
       const locked = isPlanLocked(input.value as PlanId, status, now)
-      input.disabled = locked
+      input.disabled = busy || locked
       input.checked = input.value === plan
       const label = input.closest('label')
       if (!label) continue
@@ -129,7 +130,12 @@ export function initSubscription(root: HTMLElement, onSessionLost: () => void): 
     }
     show(lockedNote, hasLockedPlans(status, now))
 
-    for (const input of periodInputs) input.checked = input.value === period
+    for (const input of periodInputs) {
+      input.checked = input.value === period
+      input.disabled = busy
+    }
+    for (const input of methodInputs) input.disabled = busy || !live.methods.some(method => method.key === input.value)
+    if (agree) agree.disabled = busy
     for (const p of PERIODS) {
       const saved = savedPercent(current, p)
       const set = (selector: string, text: string) => {
@@ -200,6 +206,7 @@ export function initSubscription(root: HTMLElement, onSessionLost: () => void): 
     const body = orderBody({ username: session.username, plan, period, method, lang: s.lang })
     try {
       const res = await getJson('/api/pay/orders', { method: 'POST', body, headers: { 'Content-Type': 'application/json' } })
+      if (me !== run) return
       const url = res.ok && res.data && typeof res.data === 'object' ? (res.data as { url?: unknown }).url : null
       if (typeof url === 'string' && url.startsWith('https://')) {
         location.assign(url)
@@ -207,11 +214,11 @@ export function initSubscription(root: HTMLElement, onSessionLost: () => void): 
       }
       const key = orderErrorKey(errorCode(res.data))
       busy = false
-      if (me !== run) return
       setError(s.errors[key])
       // гонка: подписка поменялась, пока вкладка была открыта — перечитываем, чтобы закрытые тарифы закрылись
       if (key === 'plan_lower') await refreshSession(me)
     } catch (err) {
+      if (me !== run) return
       console.warn('account: заказ не создан', err)
       busy = false
       if (me === run) setError(s.errors.generic)
@@ -233,7 +240,9 @@ export function initSubscription(root: HTMLElement, onSessionLost: () => void): 
     }
   }
 
-  async function load(): Promise<void> {
+  let waiting: ReturnType<SubscriptionView['snapshot']> = null
+  async function load(draft = waiting): Promise<void> {
+    waiting = draft
     const me = ++run
     showState('loading')
     try {
@@ -250,8 +259,13 @@ export function initSubscription(root: HTMLElement, onSessionLost: () => void): 
       const info = meRes.ok ? readAccountSession(meRes.data) : null
       if (!info) throw new Error(`me: ${meRes.status}`)
       session = info
-      live = readPayments(config?.data)
+      live = readPayments(config?.ok ? config.data : null)
       plan = startingPlan(session.deep, Date.now())
+      if (draft) {
+        if (!isPlanLocked(draft.plan, session.deep, Date.now())) plan = draft.plan
+        period = draft.period
+      }
+      waiting = null
       busy = false
       setupMethods()
       render()
@@ -268,15 +282,20 @@ export function initSubscription(root: HTMLElement, onSessionLost: () => void): 
   /** Сессии нет: из памяти уходит всё, что относилось к прошлому человеку. */
   function reset(): void {
     run++
+    waiting = null
     session = null
     live = PAYMENTS_OFF
     plan = DEFAULT_PLAN
     period = DEFAULT_PERIOD
     busy = false
     if (agree) agree.checked = false
+    for (const input of [...planInputs, ...periodInputs, ...methodInputs]) input.checked = false
+    if (contextEl) contextEl.textContent = ''
+    paytoEl?.replaceChildren()
+    if (summaryEl) summaryEl.textContent = ''
     setError('')
     showState('loading')
   }
 
-  return { load, reset }
+  return { load, reset, snapshot: () => session ? { plan, period } : waiting }
 }

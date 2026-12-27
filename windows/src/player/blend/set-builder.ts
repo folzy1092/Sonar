@@ -29,6 +29,8 @@ const EPS = 1e-9
 
 export interface SetInput {
   ref: string
+  /** При сборке из списка ref — номер вхождения, sourceRef — исходный трек. */
+  sourceRef?: string
   /** null — анализа нет (не посчитался или не вышел). */
   bpm: number | null
   /** 0…11 мажор, 12…23 минор, null — не знаем. */
@@ -56,6 +58,7 @@ export interface SetResult {
 
 interface Item {
   ref: string
+  sourceRef: string
   index: number
   bpm: number
   key: number | null
@@ -124,13 +127,15 @@ export type SetRanking = 'greedy' | 'twoStep' | 'chain'
 interface Cost {
   worst: number
   sum: number
+  adjacent: number
   jumps: number
 }
-const cost = (): Cost => ({ worst: 0, sum: 0, jumps: 0 })
+const cost = (): Cost => ({ worst: 0, sum: 0, adjacent: 0, jumps: 0 })
 function add(c: Cost, a: Item, b: Item, target: number) {
   const step = stepCost(a, b, target)
   c.worst = Math.max(c.worst, step)
   c.sum += step
+  if (a.sourceRef === b.sourceRef) c.adjacent++
   if (isJump(a, b)) c.jumps++
 }
 
@@ -152,13 +157,17 @@ function totalCost(order: readonly Item[], targets: readonly number[]): Cost {
 
 /** Два прохода в пределах восьми позиций. Старт и хвост без анализа остаются на своих местах.
  * У двух строк меняются только переходы к соседям. Общую границу считаем один раз. */
-function refine(seed: readonly Item[], targets: readonly number[]): Item[] {
+function refine(seed: readonly Item[], targets: readonly number[],
+  separate?: { base: Cost; limit: number; preserveLast: boolean }): Item[] {
   const order = seed.slice()
   const n = order.length
+  // У закрепления справа оставляем и его соседа, чтобы не менять проверенный стык.
+  const last = n - (separate?.preserveLast ? 2 : 1)
+  let sum = separate?.base.sum ?? 0
   for (let pass = 0; pass < 2; pass++) {
     let changed = false
-    for (let i = 1; i < n - 1; i++) {
-      for (let j = i + 1; j <= Math.min(n - 1, i + LOOKAHEAD_WIDTH); j++) {
+    for (let i = 1; i < last; i++) {
+      for (let j = i + 1; j <= Math.min(last, i + LOOKAHEAD_WIDTH); j++) {
         const before = cost(), after = cost()
         const swapped = (k: number) => order[k === i ? j : k === j ? i : k]
         const edge = (k: number) => {
@@ -169,7 +178,12 @@ function refine(seed: readonly Item[], targets: readonly number[]): Item[] {
         edge(i + 1)
         if (j > i + 1) edge(j)
         if (j + 1 < n) edge(j + 1)
-        if (noWorse(after, before) && preferred(after, before)) {
+        const accept = separate
+          ? after.adjacent < before.adjacent && after.worst <= separate.base.worst + EPS &&
+            after.jumps <= before.jumps && sum + (after.sum - before.sum) <= separate.limit + EPS
+          : noWorse(after, before) && preferred(after, before)
+        if (accept) {
+          if (separate) sum += after.sum - before.sum
           const tmp = order[i]
           order[i] = order[j]
           order[j] = tmp
@@ -196,7 +210,8 @@ function rank(initial: Item[], greedy: Item[], targets: number[]): Item[] {
 }
 
 /** Порядок сета. Вход — в порядке списка на экране; одинаковые ref — один раз. */
-export function buildSet(input: readonly SetInput[], curve: SetCurve, ranking: SetRanking = 'chain', energy?: (index: number) => number): SetResult {
+export function buildSet(input: readonly SetInput[], curve: SetCurve, ranking: SetRanking = 'chain',
+  energy?: (index: number) => number, preserveLast = false): SetResult {
   const seen = new Set<string>()
   const items: Item[] = []
   const without: SetRow[] = []
@@ -207,7 +222,7 @@ export function buildSet(input: readonly SetInput[], curve: SetCurve, ranking: S
       without.push({ ref: x.ref, bpm: null, key: null, analyzed: false, jump: false })
       continue
     }
-    items.push({ ref: x.ref, index: items.length, bpm: x.bpm, key: x.key, energy: trackEnergy({ bpm: x.bpm, loudness: x.loudness }) })
+    items.push({ ref: x.ref, sourceRef: x.sourceRef ?? x.ref, index: items.length, bpm: x.bpm, key: x.key, energy: trackEnergy({ bpm: x.bpm, loudness: x.loudness }) })
   }
   const n = items.length
   if (n === 0) return { rows: without, jumps: 0, analyzed: 0 }
@@ -272,7 +287,19 @@ export function buildSet(input: readonly SetInput[], curve: SetCurve, ranking: S
       }
       greedy.push(pool.splice(best, 1)[0])
     }
-    order = ranking === 'greedy' ? greedy : rank(order, greedy, items.map((_, i) => target(i)))
+    if (ranking === 'greedy') order = greedy
+    else {
+      const targets = items.map((_, i) => target(i))
+      const initial = order
+      order = rank(initial, greedy, targets)
+      if (order.some((item, i) => i && item.sourceRef === order[i - 1].sourceRef)) {
+        // Не ухудшаем самый тяжёлый стык и число скачков. На разделение повторов
+        // можно потратить лишь экономию относительно лучшей из двух исходных сумм.
+        const base = totalCost(order, targets)
+        const limit = Math.max(base.sum, Math.min(totalCost(initial, targets).sum, totalCost(greedy, targets).sum))
+        order = refine(order, targets, { base, limit, preserveLast })
+      }
+    }
   }
 
   let jumps = 0

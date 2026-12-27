@@ -172,7 +172,27 @@ final class RoomPlaybackTests: XCTestCase {
     // MARK: ведение
 
     @MainActor
-    final class FakePlayer: RoomPlayer {
+    final class FakePlayer: RoomBlendPlayer {
+        var acceptsBlend = true
+        var frames: [RoomBlend.Frame] = []
+        func prepareRoomBlend(_ room: Room, next: Track) async -> Bool {
+            calls.append("prepare:" + next.ref)
+            return acceptsBlend
+        }
+        func applyRoomBlend(_ room: Room, now: Int, held: Bool, force: Bool) -> Bool {
+            if let frame = room.blend?.frame(room, now: now, lengths: (30000, 30000), held: held) {
+                frames.append(frame)
+            }
+            return true
+        }
+        func promoteRoomBlend(_ room: Room, previous: Room, held: Bool) -> Bool {
+            guard let ref = RoomPlan.currentRef(room) else { return false }
+            state?.ref = ref
+            calls.append("promote:" + ref)
+            return true
+        }
+        func discardRoomBlend() {}
+
         var roomQueueGeneration = 0
         private(set) var roomRate: Double?
         var state: RoomLocal?
@@ -536,9 +556,9 @@ final class RoomPlaybackTests: XCTestCase {
     }
 
     func testPersonalTempoIsScopedToRestoredRowAndSoundChipOmitsInactiveSettings() throws {
-        let target = try XCTUnwrap(BlendFixedTempoTarget(BlendFixtures.track("sc:1", bpm: 120), effectiveRate: 0.9))
+        let target = try XCTUnwrap(FixedTempoSelection(seed: BlendFixtures.track("sc:1", bpm: 120), expectedRef: "sc:1"))
         let tempo = RoomQueueReturn.Tempo(fixed: target, manual: 0.9)
-        XCTAssertEqual(tempo.fixed?.bpm, 108)
+        XCTAssertEqual(tempo.fixed?.bpm, 120)
         XCTAssertEqual(tempo.rate(moved: false, hasTrackSound: false), 0.9)
         XCTAssertNil(tempo.rate(moved: true, hasTrackSound: false))
         XCTAssertNil(tempo.rate(moved: false, hasTrackSound: true))
@@ -551,11 +571,11 @@ final class RoomPlaybackTests: XCTestCase {
     func testRoomReturnIsBoundToAccountAndContextAndPreservesDuplicate() {
         let saved = PlaybackSnapshot(tracks: [makeTrack("sc:1", "A"), makeTrack("sc:1", "B"), makeTrack("sc:3", "C")],
             order: [2, 1, 0], pos: 1, position: 31, context: "Личное", shuffle: true, repeatMode: .off, autoRefs: [])
-        let fixed = BlendFixedTempoTarget(BlendFixtures.track("sc:1", bpm: 120), effectiveRate: 1.25)
+        let fixed = FixedTempoSelection(seed: BlendFixtures.track("sc:1", bpm: 120), expectedRef: "sc:1")
         let before = RoomQueueReturn(account: "me", roomID: "r1", snapshot: saved, tempo: .init(fixed: fixed, manual: 0.9))
         let playback = before.personalPlayback(account: "me", roomID: "r1", context: "room:r1")
         XCTAssertEqual(playback?.snapshot.current?.artist, "B")
-        XCTAssertEqual(playback?.tempo?.fixed?.bpm, 150)
+        XCTAssertEqual(playback?.tempo?.fixed?.bpm, 120)
         XCTAssertEqual(playback?.tempo?.manual, 0.9)
         XCTAssertNil(before.personalPlayback(account: "other", roomID: "r1", context: "room:r1"))
         XCTAssertNil(before.personalPlayback(account: "me", roomID: "r2", context: "room:r2"))
@@ -590,6 +610,40 @@ final class RoomPlaybackTests: XCTestCase {
         let playback = await follow(room(), player: player)
         XCTAssertTrue(player.calls.contains("resume"))
         playback.stop()
+    }
+
+    func testChoicesDoNotReleaseExternalPauseOrRetryFailureEvenAcrossReconnect() async {
+        for paused in [true, false] {
+            let player = FakePlayer()
+            player.state = local()
+            player.pausedOutsideRoom = paused
+            player.lastFailedRef = paused ? nil : "sc:1"
+            player.stuck = !paused
+            var source = room()
+            source.members[0].queueEditor = false
+            source.members.append(RoomMember(username: "ann", queueEditor: false))
+            let playback = await follow(source, player: player)
+            for change in 0...3 {
+                source.rev += 1
+                switch change {
+                case 0: source.members[1].nextReady = false
+                case 1: source.members[1].voteEntry = "q1"
+                case 2: source.members[1].queueEditor = true
+                default: source.rev += 3
+                }
+                playback.follow(source)
+                await playback.run()
+                XCTAssertFalse(player.calls.contains("release"))
+                XCTAssertFalse(player.calls.contains("resume"))
+            }
+            source.rev += 1
+            source.anchor.position = 5000
+            playback.follow(source)
+            await playback.run()
+            XCTAssertTrue(player.calls.contains("release"))
+            XCTAssertTrue(player.calls.contains("resume"))
+            playback.stop()
+        }
     }
 
     func testSystemPauseIsNotLiftedByTickUntilNewRoomState() async {

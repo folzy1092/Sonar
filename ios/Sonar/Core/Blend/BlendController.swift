@@ -338,6 +338,9 @@ final class BlendController {
     /// Переход не состоялся — обычный кроссфейд (плана нет или B не успел загрузиться): сводка для обучения (`TelemetryLive`).
     @ObservationIgnored var onFallback: (@MainActor (TransitionStat) -> Void)?
 
+    /// Строго внутри подтверждения B, до сдвига позиции в очереди.
+    @ObservationIgnored var onAccepted: (@MainActor (TransitionPlan, BlendCurves, BlendAnalysis, BlendAnalysis) -> Void)?
+
     @ObservationIgnored private unowned let host: any BlendHost
     @ObservationIgnored private var pair: Pair?
     /// Что и когда мы последний раз записали в скорость дека (`setRate`).
@@ -349,11 +352,12 @@ final class BlendController {
     @ObservationIgnored private(set) var traceStartedAt = 0.0
     /// События перехода ещё идут: между `TRANSITION_STARTED` и `TRANSITION_COMPLETED` / `TRANSITION_FAILED`.
     @ObservationIgnored private(set) var traceActive = false
-    @ObservationIgnored private var failed: String?
+    private var failed: String?
+    private var directHLSFailure = false
     @ObservationIgnored private weak var failedDeckA: (any BlendDeckControl)?
     /// Для пары не нашлось плана при этих настройках, скорости, темпе и тексте (`key`, как ПК `noPlan`): не пересчитываем
     /// на каждом тике, но пересчитаем, как только что-то из этого поменяется (пришёл текст, сменили настройку).
-    @ObservationIgnored private var noPlan: (pair: String, key: String, settings: BlendSettings, durationB: Double)?
+    @ObservationIgnored private var noPlan: (pair: String, key: String, settings: BlendSettings, durationB: Double, preservePause: Bool)?
     @ObservationIgnored private var options: [TransitionPlan] = []
     @ObservationIgnored private var prefer: (pairKey: String, plan: TransitionPlan)?
     @ObservationIgnored private var token = 0
@@ -400,7 +404,7 @@ final class BlendController {
         }
         // отключено дистанционно, а B уже звучит (ещё до `running`): переход доигрываем, музыку не обрываем
         if !c.enabled, host.blendDisabledRemotely(), live?.bPlaying == true { return true }
-        guard c.enabled, let b = c.b, c.durMs >= Self.minTrackMs else { return drop() }
+        guard c.enabled, let b = c.b, c.durMs >= Self.minTrackMs else { noPlan = nil; return drop() }
         let pairKey = "\(c.a)>\(b)"
         // Repeat or direct launch may produce the same refs on a new item.
         // Only the outgoing item that actually failed gets a plain handoff.
@@ -573,6 +577,11 @@ final class BlendController {
         return false
     }
 
+    var previewAlternative: TransitionPlan? {
+        guard phase == .planned, let next else { return nil }
+        return options.first { $0 != next.plan }
+    }
+
     /// С какой мс A слушать предпросмотр перехода (за 8 с до старта B).
     func previewAtMs() -> Double? {
         guard let pair, !started() else { return nil }
@@ -595,6 +604,7 @@ final class BlendController {
 
     /// A failed live handoff must not immediately be retried by ordinary overlap.
     func needsSingleDeckFallback(_ a: String, _ b: String, on deckA: (any BlendDeckControl)?) -> Bool {
+        if let noPlan, noPlan.pair == "\(a)>\(b)", noPlan.preservePause { return true }
         guard let deckA else { return false }
         return failedDeckA === deckA && failed == "\(a)>\(b)"
     }
@@ -603,7 +613,19 @@ final class BlendController {
         (failedDeckA != nil && failed == "\(a)>\(b)") || noPlan?.pair == "\(a)>\(b)"
     }
 
-    private func rememberFailure(_ pair: Pair) {
+    func plainTransitionHint(_ a: String, _ b: String) -> String? {
+        let key = "\(a)>\(b)"
+        if failedDeckA != nil && failed == key {
+            return directHLSFailure ? "Следующий трек идёт потоком HLS и начнётся без наложения" : "Следующий трек не удалось подготовить для сведения. Переход без наложения."
+        }
+        if let noPlan, noPlan.pair == key, noPlan.preservePause {
+            return "Сохраняем паузу в конце трека. Переход без наложения."
+        }
+        return nil
+    }
+
+    private func rememberFailure(_ pair: Pair, directHLS: Bool = false) {
+        directHLSFailure = directHLS
         failed = pair.pairKey
         failedDeckA = pair.deckA
     }
@@ -635,15 +657,18 @@ final class BlendController {
         let pairKey = "\(c.a)>\(b)"
         // первый из топа, у которого старт B ещё впереди (§7.1), или момент, выбранный «Другим моментом»
         var fits = options.filter { Self.ahead($0, anA, anB, posMs: c.posMs, rateA: c.rateA) }
+        let pause = settings.type == .auto && settings.timing == .auto ? BlendTailAnalysis.protectedPauseEnd(anA) : nil
         if fits.isEmpty, settings.timing != .cutLimit {
             opts.timing = .cutLimit
             options = BlendPlanner.plan(anA, anB, opts: opts)
+            if let pause { options.removeAll { $0.outMs < pause } }
             fits = options.filter { Self.ahead($0, anA, anB, posMs: c.posMs, rateA: c.rateA) }
         }
         let wanted = prefer.flatMap { p in p.pairKey == pairKey ? fits.first { Self.sameMoment($0, p.plan) } : nil }
         guard let plan = wanted ?? fits.first else {
             setPair(nil)
-            noPlan = (pairKey, key, settings, anB.durationMs)
+            // Запасной кроссфейд до 12 с не должен занять подтверждённую паузу.
+            noPlan = (pairKey, key, settings, anB.durationMs, pause.map { anA.durationMs - $0 <= 12_000 * c.rateA } ?? false)
             onFallback?(Self.stat(of: nil, anA, anB))
             return true
         }
@@ -1204,6 +1229,7 @@ final class BlendController {
             var stat = Self.stat(of: pair.plan, pair.anA, pair.anB)
             stat.bClockStall = l.bClockStall
             done = BlendDone(from: pair.a, to: pair.b, kind: pair.plan.kind, stat: stat)
+            onAccepted?(pair.plan, pair.curves, pair.anA, pair.anB)
             event("PROMOTE_NEW_DECK_ACTIVATED")
         }
         guard l.promoted else {
@@ -1225,7 +1251,7 @@ final class BlendController {
 
     private func fallBackToPlainNext(_ reason: String) {
         guard let pair, let l = live, !l.promoted else { return }
-        rememberFailure(pair)
+        rememberFailure(pair, directHLS: reason == "нет_PCM_HLS")
         flushStalls(l)
         fail(reason)
         restoreOutgoing(pair, l)

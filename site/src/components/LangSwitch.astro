@@ -103,6 +103,7 @@ const { t } = useT(lang)
       visibility 0s linear var(--t);
   }
 
+  :global(html:not(.js)) .lang:focus-within .lang__menu,
   .lang.is-open .lang__menu {
     opacity: 1;
     visibility: visible;

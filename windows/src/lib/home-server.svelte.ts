@@ -5,6 +5,10 @@ import { account } from './account.svelte'
 import { offline } from './offline.svelte'
 import { api, type Track } from './api'
 import { assemble, handoffPlan, missingRefs } from './queue-handoff'
+import { myQuotasOn } from './my-subscription.svelte'
+import { ordinaryAccess } from './playlist-access'
+import { ownList, uniqueWindow } from '../player/playlist-queue'
+import { captureLibraryScope, onLibraryScopeChange } from './library-scope'
 import { batches } from './track-backfill'
 
 export interface ChartTrack {
@@ -60,6 +64,7 @@ export interface Elsewhere {
   state: {
     ref: string
     position_ms?: number
+    context?: string | null
     track?: Partial<Track> | null
     queue?: string[]
     queue_index?: number | null
@@ -76,7 +81,8 @@ export interface Elsewhere {
 export const ELSEWHERE_FRESH_MS = 24 * 3600_000
 
 export function shouldOffer(e: Elsewhere | null, currentRef: string | null, now: number): boolean {
-  return !!e && now - e.updated_at < ELSEWHERE_FRESH_MS && e.state.ref !== currentRef && !!e.state.track?.title
+  return !!e && now - e.updated_at < ELSEWHERE_FRESH_MS && typeof e.state?.ref === 'string' && !!e.state.ref &&
+    e.state.ref !== currentRef && !!e.state.track?.title && (!e.state.track.ref || e.state.track.ref === e.state.ref)
 }
 
 /** Карточка трека из чарта / чужого состояния плеера → `Track` для плеера. */
@@ -106,9 +112,27 @@ const late = (ms: number) => new Promise<null>((done) => setTimeout(() => done(n
 
 /** Очередь с другого устройства: карточки — сначала свои из кэша (там ссылки и исполнители), потом серверные,
  *  недостающие — у сервиса за `waitMs`; ref, который так и не нашёлся, выпадает (правила — `queue-handoff.ts`). */
-export async function handoffQueue(e: Elsewhere, waitMs = HANDOFF_WAIT_MS): Promise<{ tracks: Track[]; index: number; more: number }> {
+export async function handoffQueue(e: Elsewhere, waitMs = HANDOFF_WAIT_MS): Promise<{ tracks: Track[]; index: number; more: number; blocked?: 'unknown' | 'limit' }> {
   const deadline = Date.now() + waitMs
   const plan = handoffPlan(e.state)
+  const playlist = ownList(e.state.context ?? null)
+  if (playlist && myQuotasOn()) {
+    // Контекст старых устройств общий для окна. До сетевого поиска карточек
+    // нужен единственный непрерывный участок именно этого локального списка.
+    const current = captureLibraryScope()
+    const list = await api.playlist(playlist).catch(() => null)
+    const unknown = { tracks: [], index: 0, more: 0, blocked: 'unknown' as const }
+    const limited = myQuotasOn()
+    if (!current() || offline.on || !list?.tracks || list.id !== playlist || !limited) return unknown
+    const access = ordinaryAccess(list, list.tracks, limited)
+    if (access) {
+      const first = uniqueWindow(plan.refs, list)
+      if (first === null) return unknown
+      const rows = list.tracks.slice(first, first + plan.refs.length)
+      if (!access.allows(rows[plan.index].item_id)) return { ...unknown, blocked: 'limit' }
+      return { tracks: access.queue(rows), index: plan.index, more: plan.more }
+    }
+  }
   const cards = new Map<string, Track>()
   for (const c of e.tracks ?? []) {
     if (c && typeof c.ref === 'string' && c.title) cards.set(c.ref, { ...asTrack(c), album: c.album ?? null })
@@ -122,7 +146,7 @@ export async function handoffQueue(e: Elsewhere, waitMs = HANDOFF_WAIT_MS): Prom
     if (!got) break
     for (const t of got.tracks) if (t.title) cards.set(t.ref, t)
   }
-  const current = asTrack({ ref: e.state.ref, ...e.state.track })
+  const current = asTrack({ ...e.state.track, ref: e.state.ref })
   return { ...assemble(plan, cards, current), more: plan.more }
 }
 
@@ -137,10 +161,26 @@ class HomeServer {
   }
 
   private loadedAt = 0
+  private request = 0
+
+  constructor() {
+    onLibraryScopeChange(changed => {
+      this.request++
+      this.loadedAt = 0
+      if (changed) {
+        this.charts = this.elsewhere = null
+        this.dismissedAt = 0
+      }
+    })
+  }
 
   /** `again` — фокус окна: не чаще раза в 15 с (чарты на сервере и так в кэше на 10 минут). */
   async load(again = false) {
-    if (again && Date.now() - this.loadedAt < 15_000) return
+    // При прямой смене профиля signedIn остаётся true. Подписываем эффект
+    // Главной и на номер сессии, чтобы сразу запросить новую карточку.
+    const session = account.sessionGeneration
+    if (again && this.usable && Date.now() - this.loadedAt < 15_000) return
+    const id = ++this.request
     this.loadedAt = Date.now()
     if (!this.usable) {
       this.charts = null
@@ -151,6 +191,7 @@ class HomeServer {
       serverApi<Charts>('GET', 'charts').catch(() => null),
       serverApi<Elsewhere | null>('GET', 'player/elsewhere').catch(() => null),
     ])
+    if (id !== this.request || session !== account.sessionGeneration || !this.usable) return
     this.charts = c
     this.elsewhere = e && typeof e === 'object' && 'state' in e ? e : null
   }

@@ -7,15 +7,50 @@ use std::collections::HashMap;
 impl Store {
   /// Все сохранённые настройки — интерфейс читает их одним вызовом при запуске.
   pub fn all_settings(&self) -> Result<HashMap<String, serde_json::Value>> {
-    let mut st = self.db.prepare("SELECT key, value_json FROM settings WHERE user_id = ?1")?;
+    let mut st = self.db.prepare("SELECT key, value_json FROM settings WHERE user_id = ?1 AND key NOT GLOB 'library.folders.v1.*'")?;
     let rows = st.query_map([LOCAL_USER], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
     Ok(rows.filter_map(|r| r.ok()).filter_map(|(k, v)| serde_json::from_str(&v).ok().map(|v| (k, v))).collect())
+  }
+
+  // N01. «setting» — транспорт синхронизации. Папки принадлежат библиотеке, не профилю вида.
+  pub(crate) fn collection_folders(&self) -> Result<HashMap<String, String>> {
+    let mut statement = self.db.prepare(
+      "SELECT key, value_json FROM settings WHERE user_id = ?1 AND key GLOB 'library.folders.v1.*'"
+    )?;
+    let mut result = HashMap::new();
+    let rows = statement.query_map([LOCAL_USER], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    for row in rows {
+      let (key, json) = row?;
+      if let Ok(value) = serde_json::from_str::<String>(&json) {
+        result.insert(key["library.folders.v1.".len()..].to_owned(), value);
+      }
+    }
+    Ok(result)
+  }
+
+  /// Снимок перечитывается под блокировкой Store. Запоздалые undo и перенос не затирают чужие правки.
+  pub(crate) fn edit_collection_folders(
+    &mut self, expected: &HashMap<String, String>, changes: &HashMap<String, String>
+  ) -> Result<bool> {
+    if expected != &self.collection_folders()? { return Ok(false) }
+    anyhow::ensure!((1..=2).contains(&changes.len()));
+    let mut rows = vec![];
+    for (key, value) in changes {
+      let Some((kind, id)) = key.split_once('.') else { anyhow::bail!("неверный ключ папки") };
+      let full = format!("library.folders.v1.{key}");
+      anyhow::ensure!(!id.is_empty() && full.chars().count() <= 200);
+      anyhow::ensure!(matches!(kind, "name" | "parent" | "playlist"));
+      anyhow::ensure!(value.trim() == value && value.chars().count() <= 120);
+      rows.push((full, serde_json::Value::String(value.clone())));
+    }
+    self.set_settings_profile(&rows.iter().map(|(k,v)| (k.as_str(), v.clone())).collect::<Vec<_>>())?;
+    Ok(true)
   }
 
   /// «Сбросить настройки»: все ключи — к значениям по умолчанию. Лайки, плейлисты, история — остаются.
   /// Копия тоже очищается, иначе при следующем запуске настройки «вернулись» бы.
   pub fn reset_settings(&self) -> Result<()> {
-    self.db.execute("DELETE FROM settings WHERE user_id = ?1", [LOCAL_USER])?;
+    self.db.execute("DELETE FROM settings WHERE user_id = ?1 AND key NOT GLOB 'library.folders.v1.*'", [LOCAL_USER])?;
     self.backup_settings();
     Ok(())
   }
@@ -52,7 +87,14 @@ impl Store {
 
   /// Тексты в кэше: (сколько, байт).
   pub fn lyrics_usage(&self) -> Result<(i64, i64)> {
-    Ok(self.db.query_row("SELECT COUNT(*), COALESCE(SUM(LENGTH(json)), 0) FROM lyrics_cache", [], |r| Ok((r.get(0)?, r.get(1)?)))?)
+    Ok(self.db.query_row("SELECT COUNT(*), COALESCE(SUM(LENGTH(CAST(json AS BLOB))), 0) FROM lyrics_cache", [], |r| Ok((r.get(0)?, r.get(1)?)))?)
+  }
+
+  pub fn lyrics_clearable(&self) -> Result<i64> {
+    Ok(self.db.query_row(
+      "SELECT COUNT(*) FROM lyrics_cache WHERE ref NOT IN (SELECT ref FROM offline_tracks WHERE kind = ?1)",
+      [super::OFFLINE_KIND_PINNED], |r| r.get(0),
+    )?)
   }
 
   /// «Очистить тексты»: тексты скачанных треков — часть скачанного, их не трогаем.
@@ -84,6 +126,24 @@ impl Store {
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn folders_sync_independent_fields_and_survive_settings_reset() {
+    let mut s = Store::memory().unwrap();
+    let blank = HashMap::new();
+    let created = HashMap::from([("name.a".to_string(), "Рок".to_string()), ("parent.a".into(), "b".into())]);
+    assert!(s.edit_collection_folders(&blank, &created).unwrap());
+    assert!(!s.edit_collection_folders(&blank, &created).unwrap());
+    assert!(s.all_settings().unwrap().is_empty());
+    s.reset_settings().unwrap();
+    assert_eq!(s.collection_folders().unwrap(), created);
+    let invalid = HashMap::from([("name.a".into(), "Ошибка".into()), ("system.offline".into(), "true".into())]);
+    assert!(s.edit_collection_folders(&created, &invalid).is_err());
+    assert_eq!(s.collection_folders().unwrap(), created);
+    assert!(s.edit_collection_folders(&created, &HashMap::from([("name.a".into(), "Новое".into())])).unwrap());
+    assert_eq!(s.collection_folders().unwrap()["parent.a"], "b");
+    assert!(crate::store::sync::setting_syncs("library.folders.v1.parent.a"));
+  }
 
   #[test]
   fn settings_reset_and_prefs() {

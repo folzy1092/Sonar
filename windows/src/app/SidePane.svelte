@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isTauri } from '../lib/tauri'
   // Правая панель «Очередь / Текст» (app/side-pane.svelte.ts). Очередь — те же строки, что в плеере
   // (queueView / queueItems), текст — LyricsView в уменьшенном масштабе. Выезжает справа, закрывается
   // крайней кнопкой мини-плеера. Есть текст — сверху капсулы «Текст · Очередь», нет — только очередь.
@@ -12,6 +13,9 @@
   import { glide, reducedMotion, rise, xfade, fly, slide } from '../lib/motion'
   import { t } from '../lib/i18n.svelte'
   import { player } from '../player/player.svelte'
+  import QueueTools from '../components/QueueTools.svelte'
+  import QueueEditRow from '../components/QueueEditRow.svelte'
+  import { QueueSelection } from '../player/queue-selection.svelte'
   import { growLimit, QUEUE_WINDOW, queueItems, queueView } from '../player/queue-view'
   import { isPartyContext } from '../player/blend/party-core'
   import { nearEnd } from '../lib/near-end'
@@ -21,11 +25,13 @@
   import Icon from '../components/Icon.svelte'
   import { saveQueue } from '../lib/save-mine.svelte'
 
+  // В большом плеере вид временный, выбранная панель основного окна остаётся как была.
+  let { queueOnly = false }: { queueOnly?: boolean } = $props()
   const ref = $derived(player.current?.ref ?? null)
   const avail = $derived(lyricsAvail(lyrics.status, lyrics.ref, ref))
   // новый трек с текстом — текст, без текста — очередь; выбор руками держится до смены трека
-  $effect(() => sidePane.sync(ref, avail))
-  const mode = $derived(sidePane.shown(avail))
+  $effect(() => { if (!queueOnly) sidePane.sync(ref, avail) })
+  const mode = $derived(queueOnly ? 'queue' : sidePane.shown(avail))
   // переключатель — только когда текст есть; пока текст следующего трека ищется, не прячется и не мигает
   let hasText = $state(false)
   $effect.pre(() => {
@@ -33,6 +39,9 @@
     hasText = untrack(() => knownLyrics(a, hasText))
   })
   const modes: PaneMode[] = ['lyrics', 'queue']
+  const editor = new QueueSelection()
+  let tools = $state<QueueTools>()
+  export function back() { return tools?.back() ?? false }
   const queue = $derived(
     queueView({ tracks: player.tracks, order: player.order, pos: player.pos, ids: player.entryIds, autoRefs: player.autoRefs, autoIndices: player.autoIndices, manualIndices: player.manualIndices }),
   )
@@ -63,7 +72,7 @@
 </script>
 
 <aside class="pane" class:player-material={mode === 'queue'} transition:fly={{ x: reducedMotion() ? 0 : 40, duration: 260 }} aria-label={mode === 'lyrics' ? t('Текст песни') : t('Очередь')}>
-  {#if hasText}
+  {#if hasText && !queueOnly}
     <div class="switch-row" transition:reveal>
       <div class="switch" role="tablist" aria-label={t('Вид панели')} use:indicator={{ key: mode, kind: 'pill' }}>
         {#each modes as m (m)}
@@ -77,7 +86,7 @@
   {#key mode}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (the named queue is keyboard-scrollable) -->
     <div
-      class="body"
+      class="body" data-queue-scroll
       role={mode === 'queue' ? 'region' : undefined}
       aria-label={mode === 'queue' ? t('Очередь') : undefined}
       tabindex={mode === 'queue' ? 0 : undefined}
@@ -85,10 +94,11 @@
       {#if mode === 'lyrics'}
         <div class="lyr"><LyricsView /></div>
       {:else}
+        <QueueTools {editor} bind:this={tools} />
         {#if player.tracks.length}
           <!-- ⊕ «Сохранить очередь» (COMMUNITY Э10): вся сессия — сыгранные, текущий, следующие и похожие -->
           <div class="q-tools">
-            <button class="save press" disabled={saving} onclick={save}><Icon name="addCircle" size={15} />{t('Сохранить очередь')}</button>
+            <button class="save press" disabled={saving} onclick={save}><Icon name="addCircle" size={15} />{t('Сохранить как плейлист')}</button>
           </div>
         {/if}
         <div class="rows" use:cascade>
@@ -101,8 +111,10 @@
                 <div class="dim" class:on={row.section === 'earlier'}>
                   {#if row.section === 'now'}
                     <TrackRow track={entry.track} variant="queue" queueEntry={entry} onplay={() => void player.command('toggle')} />
+                  {:else if row.section === 'earlier'}
+                    <TrackRow track={entry.track} variant="queue" queueEntry={entry} onplay={() => player.playPos(entry.pos, entry.id)} />
                   {:else}
-                    <TrackRow track={entry.track} variant="queue" queueEntry={entry} queueAt={entry.pos > player.pos ? entry.pos - player.pos - 1 : undefined} onplay={() => player.playPos(entry.pos, entry.id)} />
+                    <QueueEditRow {entry} {editor} />
                   {/if}
                 </div>
               {:else if row.kind === 'divider'}
@@ -117,7 +129,7 @@
               {:else if row.kind === 'party'}
                 <p class="empty">{t('остальное по ходу')}</p>
               {:else if row.kind === 'empty'}
-                <p class="empty">{t('Очередь пуста. Включи трек из поиска.')}</p>
+                <p class="empty">{isTauri ? t('Перетащи файлы или папки из Проводника') : t('Очередь пуста. Включи трек из поиска.')}</p>
               {/if}
             </div>
           {/each}

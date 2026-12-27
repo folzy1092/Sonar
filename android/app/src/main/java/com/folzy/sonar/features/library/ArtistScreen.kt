@@ -31,6 +31,7 @@ import com.folzy.sonar.core.storage.LibraryStore
 import com.folzy.sonar.core.storage.PlaylistStore
 import com.folzy.sonar.ui.components.SectionTitle
 import com.folzy.sonar.ui.components.TrackRow
+import com.folzy.sonar.ui.theme.LocalLibraryDensity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -184,6 +185,7 @@ private fun LazyListScope.loadedItems(
                 shown[index],
                 onClick = { onPlay(tracks, index, sections.title) },
                 playing = shown[index].ref == sections.playing,
+                libraryDensity = LocalLibraryDensity.current.choice,
                 modifier = Modifier.padding(horizontal = PageGutter),
             )
         }

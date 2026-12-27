@@ -99,6 +99,29 @@ final class DownloadPlanTests: XCTestCase {
 
     // MARK: очередь
 
+    func testAudioWaitingReturnsBothSlotsThenResumesTheRequestedNextTrack() async throws {
+        let gate = FetchGate()
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = DownloadStore(fetcher: GatedFetcher(gate: gate), directory: dir)
+        for ref in ["sc:1", "sc:2", "sc:3"] { store.download(track(ref)) }
+        try await poll { await gate.running == 2 }
+        store.audioWaiting(true)
+        try await poll { await gate.aborted == 2 }
+        store.scheduling = { (true, "sc:3") }
+        store.resume()
+        let paused = await gate.entered
+        XCTAssertEqual(paused, 2)
+        XCTAssertTrue(store.downloaded.isEmpty)
+        store.audioWaiting(false)
+        try await poll { await gate.entered == 3 }
+        let order = await gate.started
+        XCTAssertEqual(order.last, "sc:3")
+        await gate.release()
+        try await poll { store.progress.isEmpty }
+        XCTAssertEqual(store.downloaded.count, 3)
+    }
+
     func testConstrainedQueuePrioritizesOnlyRequestedNextTrack() async throws {
         let gate = FetchGate()
         let wifi = GateFlag()
@@ -197,6 +220,104 @@ final class DownloadPlanTests: XCTestCase {
         store.resume()
         try await poll { store.isDownloaded("sc:1") }
         XCTAssertNil(store.message)
+    }
+
+    func testSwitchToConstrainedNetworkYieldsToPendingNextAndHonorsManualPause() async throws {
+        let dir = tempDirectory(), gate = FetchGate(), link = GateFlag()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = DownloadStore(fetcher: GatedFetcher(gate: gate), directory: dir)
+        store.scheduling = { (link.open, link.open ? "sc:3" : nil) }
+        for ref in ["sc:1", "sc:2", "sc:3"] { store.download(track(ref)) }
+        try await poll { await gate.running == 2 }
+        link.open = true
+        store.resume()
+        try await poll { await gate.entered == 3 }
+        let afterChange = await gate.started
+        XCTAssertEqual(afterChange.last, "sc:3")
+        let running = await gate.running
+        XCTAssertEqual(running, 1)
+        store.setPaused(true)
+        try await poll { await gate.aborted == 3 }
+        store.resume()
+        store.audioWaiting(true)
+        store.audioWaiting(false)
+        XCTAssertTrue(store.paused)
+        XCTAssertTrue(store.downloaded.isEmpty)
+        XCTAssertEqual(store.progress.count, 3)
+        let paused = await gate.running
+        XCTAssertEqual(paused, 0)
+        store.setPaused(false)
+        try await poll { await gate.entered == 4 }
+        let active = await gate.running
+        XCTAssertEqual(active, 1)
+        let next = await gate.started
+        XCTAssertEqual(next.last, "sc:3")
+        await gate.release()
+        try await poll { store.progress.isEmpty }
+        XCTAssertEqual(Set(store.downloaded.map(\.ref)), ["sc:1", "sc:2", "sc:3"])
+    }
+
+
+    func testOneSlotAcrossDownloadsWaveAndRecentOnSlowWiFi() async throws {
+        let dir = tempDirectory(), gate = FetchGate()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let group = DownloadStore.Group()
+        func make(_ priority: DownloadStore.Group.Priority) -> DownloadStore {
+            let store = DownloadStore(fetcher: GatedFetcher(gate: gate), directory: dir.appendingPathComponent(String(priority.rawValue)))
+            group.attach(store, as: priority)
+            return store
+        }
+        let manual = make(.downloads), recent = make(.recent), wave = make(.wave)
+        manual.scheduling = { (false, "sc:3") }
+        manual.audioWaiting(true)
+        manual.download(track("sc:1"))
+        recent.download(track("sc:2"))
+        wave.download(track("sc:3"))
+        XCTAssertEqual(manual.queuedCount, 3)
+        manual.audioWaiting(false)
+        wave.audioWaiting(false)
+        recent.audioWaiting(false)
+        try await poll { await gate.entered >= 1 }
+        let order = await gate.started
+        XCTAssertEqual(order, ["sc:3"])
+        manual.setPaused(true)
+        XCTAssertTrue(recent.paused && wave.paused)
+        try await poll { await gate.running == 0 }
+        recent.resume()
+        wave.audioWaiting(true)
+        wave.audioWaiting(false)
+        let entered = await gate.entered
+        XCTAssertEqual(entered, 1)
+        manual.setPaused(false)
+        await gate.release()
+        try await poll { manual.queuedCount == 0 }
+        let peak = await gate.peak
+        XCTAssertEqual(peak, 1)
+        let requests = await gate.started
+        XCTAssertEqual(requests, ["sc:3", "sc:3", "sc:1", "sc:2"])
+    }
+
+    func testConstrainedGroupCancelsOtherQueuesBeforeStartingNext() async throws {
+        let dir = tempDirectory(), gate = FetchGate(), link = GateFlag()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let group = DownloadStore.Group()
+        let manual = DownloadStore(fetcher: GatedFetcher(gate: gate), directory: dir.appendingPathComponent("manual"))
+        let wave = DownloadStore(fetcher: GatedFetcher(gate: gate), directory: dir.appendingPathComponent("wave"))
+        group.attach(manual, as: .downloads)
+        group.attach(wave, as: .wave)
+        manual.scheduling = { (link.open, "sc:3") }
+        manual.download(track("sc:1"))
+        wave.download(track("sc:2"))
+        try await poll { await gate.running == 2 }
+        link.open = true
+        wave.download(track("sc:3"))
+        try await poll { await gate.entered == 3 }
+        let cancelled = await gate.aborted, active = await gate.running
+        XCTAssertEqual(cancelled, 2)
+        XCTAssertEqual(active, 1)
+        await gate.release()
+        try await poll { manual.queuedCount == 0 }
+        XCTAssertEqual(manual.downloaded.count + wave.downloaded.count, 3)
     }
 
     // MARK: автоскачивание Любимых

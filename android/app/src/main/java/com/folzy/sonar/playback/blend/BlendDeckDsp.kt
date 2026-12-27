@@ -324,6 +324,7 @@ internal class BlendDspCore {
         while (first < frames) {
             val count = min(SUB_FRAMES, frames - first)
             val dt = count / sampleRate
+            val wet0 = automation.echoReturn.toFloat()
             val values = automation.step(startMs?.plus((first + count) * msPerFrame), dt)
             if (values != lastValues) {
                 lastFilters = BlendDspMath.filters(values, sampleRate, lastFilters, lastValues)
@@ -336,7 +337,8 @@ internal class BlendDspCore {
             val echoOn = values.echoSend > 0 || values.feedback > 0
             tailFrames = if (echoOn) delaySamples * ECHO_TAIL_REPEATS else max(0, tailFrames - count)
             val g1 = values.gain.toFloat()
-            runSub(buf, first, count, gain ?: g1, g1, lastFilters, values, delaySamples > 0 && (echoOn || tailFrames > 0), mix0, pitchMix)
+            runSub(buf, first, count, gain ?: g1, g1, lastFilters, values, delaySamples > 0 && (echoOn || tailFrames > 0),
+                wet0, automation.echoReturn.toFloat(), mix0, pitchMix)
             gain = g1
             first += count
         }
@@ -351,11 +353,13 @@ internal class BlendDspCore {
         f: DeckFilters,
         v: DeckValues,
         echo: Boolean,
+        wet0: Float,
+        wet1: Float,
         mix0: Float,
         mix1: Float,
     ) {
         val send = v.echoSend.toFloat()
-        val feedback = v.feedback.toFloat()
+        val feedback = v.feedback.coerceIn(0.0, BlendMix.ECHO_FEEDBACK).toFloat()
         for (i in 0 until count) {
             val frame = first + i
             val t = i.toFloat() / SUB_FRAMES
@@ -375,7 +379,7 @@ internal class BlendDspCore {
                     val line = ch * delayLength
                     val d = delay[line + (w - delaySamples + delayLength) % delayLength]
                     delay[line + w] = y * send + feedback * filter(d, st + 5, echoHp)
-                    y += d
+                    y += d * (wet0 + (wet1 - wet0) * t)
                 }
                 if (mix > 0f) {
                     val wet = shifters[ch].process(y, shift)

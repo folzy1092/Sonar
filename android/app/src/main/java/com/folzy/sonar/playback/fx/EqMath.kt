@@ -84,12 +84,14 @@ object EqMath {
         preset.gains.size == gains.size && preset.gains.indices.all { abs(preset.gains[it] - gains[it]) < FLAT_EPSILON_DB }
     }
 
+    fun available(frequency: Double, sampleRate: Double) = frequency < sampleRate * NYQUIST_MARGIN
+
     /** Фильтры кривой для частоты дискретизации. Полоса выше половины частоты — без фильтра. */
     fun filters(gains: List<Double>, sampleRate: Double): List<Biquad> = frequencies.indices.map { i ->
         val gain = gains.getOrElse(i) { 0.0 }
         val f = frequencies[i]
         when {
-            abs(gain) < FLAT_EPSILON_DB || f >= sampleRate * NYQUIST_MARGIN -> Biquad.IDENTITY
+            abs(gain) < FLAT_EPSILON_DB || !available(f, sampleRate) -> Biquad.IDENTITY
             i == 0 -> Biquad.lowShelf(f, gain, sampleRate)
             i == BANDS - 1 -> Biquad.highShelf(f, gain, sampleRate)
             else -> Biquad.peaking(f, gain, Q, sampleRate)

@@ -18,6 +18,7 @@ import com.folzy.sonar.core.providers.ServiceLink
 import com.folzy.sonar.core.providers.canSearch
 import com.folzy.sonar.core.providers.playlist
 import com.folzy.sonar.core.storage.PlaylistStore
+import com.folzy.sonar.core.storage.PlaylistCopySize
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.coroutines.coroutineContext
@@ -30,8 +31,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
 
 // Перенос плейлиста или альбома в свой плейлист — зеркало iOS `Core/Import/PlaylistImport.swift`; на ПК —
 // `services/import.rs` (чтение источника, шаги сверки, отмена) и `lib/import.ts` (сводка «Нашлось N из M», треки нового
@@ -47,6 +51,7 @@ import kotlinx.coroutines.launch
 // Apple Music: страницу плейлиста читает только ПК — отказ строкой, как на iPhone.
 
 /** Откуда переносим: шапка экрана (`ImportHead` в `services/import.rs`). */
+@Serializable
 data class ImportHead(
     val service: ServiceID,
     val album: Boolean,
@@ -75,11 +80,17 @@ enum class ImportStatus {
 }
 
 /** Шаг сверки: трек [index] источника и что с ним. [track] — что попадёт в плейлист: сам трек (`Kept`) или пара (`Found`). */
+@Serializable
 data class ImportStep(val index: Int, val status: ImportStatus, val track: Track?)
 
 /** События потока прогресса (`import:progress` на ПК). */
 sealed interface ImportEvent {
-    data class Head(val head: ImportHead, val tracks: List<Track>) : ImportEvent
+    data class Head(
+        val head: ImportHead,
+        val tracks: List<Track>,
+        val restored: ImportState? = null,
+        val sourceChanged: Boolean = false,
+    ) : ImportEvent
 
     data class Step(val step: ImportStep) : ImportEvent
 
@@ -91,6 +102,7 @@ sealed interface ImportEvent {
 }
 
 /** Состояние экрана: шапка, треки источника и шаги (`null` — трек ещё ищется). Меняется только копией. */
+@Serializable
 data class ImportState(
     val head: ImportHead? = null,
     val tracks: List<Track> = emptyList(),
@@ -103,7 +115,7 @@ data class ImportState(
 
     /** Новое состояние после события (`applyProgress`). */
     fun applying(event: ImportEvent): ImportState = when (event) {
-        is ImportEvent.Head -> ImportState(event.head, event.tracks, List(event.tracks.size) { null })
+        is ImportEvent.Head -> event.restored ?: ImportState(event.head, event.tracks, List(event.tracks.size) { null })
         is ImportEvent.Step -> if (event.step.index in steps.indices) {
             copy(steps = steps.toMutableList().also { it[event.step.index] = event.step })
         } else {
@@ -363,10 +375,10 @@ object PlaylistImport {
      * Положить [tracks] в новый свой плейлист с источником [source]; источник уже переносили — всё равно новый, старый не
      * трогается (как на iPhone). Нечего класть — null. Название — введённое [name], иначе [title] источника, иначе «Плейлист».
      */
-    fun save(store: PlaylistStore, source: String, title: String, tracks: List<Track>, name: String = ""): ImportSaved? {
+    fun save(store: PlaylistStore, source: String, title: String, tracks: List<Track>, name: String = "", keepRepeats: Boolean = false): ImportSaved? {
         if (tracks.isEmpty()) return null
         val chosen = name.trim().ifEmpty { title.trim() }.ifEmpty { t("Плейлист") }
-        return store.create(chosen, tracks, source)?.let { ImportSaved.Created(it) }
+        return store.createImported(chosen, tracks, source, keepRepeats)?.let { ImportSaved.Created(it) }
     }
 
     /**
@@ -375,14 +387,20 @@ object PlaylistImport {
      */
     suspend fun transfer(
         playlist: ServicePlaylist, backend: ImportBackend, store: PlaylistStore,
+        confirm: suspend (count: Int, total: Int) -> Boolean = { _, _ -> false },
         commit: (() -> ImportSaved) -> ImportSaved?,
     ): ImportSaved {
-        val tracks = backend.playlist(playlist.ref).tracks
+        val generation = store.ownerGeneration()
+        val tracks = backend.playlist(playlist.ref).tracks.distinctBy { it.ref }
+        val size = PlaylistCopySize(tracks.size, store.limited())
+        if (generation != store.ownerGeneration() || (size.needsConfirmation && !confirm(size.count, size.total)))
+            throw CancellationException("Import superseded")
         coroutineContext.ensureActive()
         // Ответ провайдера уже получен. Владелец проверяется под блокировкой аккаунта
         // на всё создание списка. Смена сеанса — отмена, а не ошибка пустого плейлиста.
         return commit {
-            save(store, playlist.ref, playlist.title, tracks) ?: throw ServiceError(EMPTY_PLAYLIST)
+            if (generation != store.ownerGeneration() || size.limited != store.limited()) throw CancellationException("Import superseded")
+            save(store, playlist.ref, playlist.title, tracks.take(size.count)) ?: throw ServiceError(EMPTY_PLAYLIST)
         } ?: throw CancellationException("Import superseded")
     }
 
@@ -397,6 +415,7 @@ data class ImportProgress(
     val saved: ImportSaved? = null,
     val retryError: String? = null,
     internal val activeRun: Int? = null,
+    val sourceChanged: Boolean = false,
 ) {
     val summary: ImportSummary get() = PlaylistImport.summary(state)
 }
@@ -448,6 +467,29 @@ class PlaylistImporter(
     /** Новый перенос; прежний останавливается. */
     fun start(raw: String) {
         if (isCurrent()) run(ImportProgress(), retry = false) { PlaylistImport.events(raw, it, parallel, journal) }
+    }
+
+    /** После перезапуска проверяем источник заново до возобновления поиска. */
+    internal fun recover(snapshot: ImportState) {
+        val source = snapshot.head?.source ?: return
+        if (!isCurrent() || flow.value.running) return
+        run(ImportProgress(state = snapshot), retry = true) { backend ->
+            flow {
+                val fresh = try {
+                    PlaylistImport.source(source, backend)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (error: Exception) {
+                    emit(ImportEvent.Failed(ServiceErrorText.text(error, Service.fromRef(source), ServiceErrorText.Subject.List)))
+                    return@flow
+                }
+                val event = snapshot.reconcile(fresh)
+                emit(event)
+                val next = checkNotNull(event.restored)
+                val remaining = next.steps.indices.filter { next.steps[it] == null }
+                if (remaining.isNotEmpty()) emitAll(PlaylistImport.retry(next, remaining, backend, parallel, journal))
+            }
+        }
     }
 
     fun retryMissing() = retry(unchecked = false)
@@ -586,21 +628,22 @@ class PlaylistImporter(
     }
 
     /** Сохранить найденное; нечего сохранять — null. [cap] — сколько треков взять из найденных (Sonar Deep, `DeepAccess.importCap`). */
-    fun save(store: PlaylistStore, name: String = "", cap: (Int) -> Int = { it }): ImportSaved? {
+    fun save(store: PlaylistStore, name: String = "", keepRepeats: Boolean = false, cap: (Int) -> Int = { it }): ImportSaved? {
         if (!isCurrent() || flow.value.running) return null
         flow.value.saved?.let { return it }
         val state = flow.value.state
         val head = state.head ?: return null
-        val all = PlaylistImport.importTracks(state)
+        val all = state.rows(keepRepeats).tracks
         val kept = all.take(cap(all.size))
         if (!isCurrent()) return null
-        val saved = PlaylistImport.save(store, head.source, head.title, kept, name) ?: return null
+        val saved = PlaylistImport.save(store, head.source, head.title, kept, name, keepRepeats) ?: return null
         flow.update { it.copy(saved = saved) }
         return saved
     }
 
     private fun apply(current: ImportProgress, event: ImportEvent): ImportProgress = when (event) {
         is ImportEvent.Failed -> current.copy(error = event.message)
+        is ImportEvent.Head -> current.copy(state = current.state.applying(event), sourceChanged = event.sourceChanged)
         else -> current.copy(state = current.state.applying(event))
     }
 }

@@ -46,6 +46,7 @@ import com.folzy.sonar.core.model.ServicePlaylist
 import com.folzy.sonar.core.model.ServiceRegistry
 import com.folzy.sonar.core.providers.ServiceErrorText
 import com.folzy.sonar.core.storage.PlaylistStore
+import com.folzy.sonar.core.storage.PlaylistCopySize
 import com.folzy.sonar.ui.format.tracksCount
 import com.folzy.sonar.ui.components.pressable
 import com.folzy.sonar.ui.theme.Sp
@@ -53,9 +54,14 @@ import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 // «+» → «Импорт из сервисов» — порт `ImportPlaylistsSheet` iPhone (`ServicePlaylistsBlock.swift`): плейлисты всех
 // подключённых сервисов, «Перенести» делает свой плейлист Sonar из их треков как есть, без поиска пар.
+
+private class CopyRequest(val title: String, val size: PlaylistCopySize, val answer: CompletableDeferred<Boolean>)
 
 private val CoverSide = 52.dp
 private val CoverRadius = 12.dp
@@ -79,13 +85,28 @@ fun ImportPlaylistsSheet(
     var done by remember { mutableStateOf(emptySet<String>()) }
     var failed by remember { mutableStateOf(emptyMap<String, String>()) }
     val moved = LibraryServices.moved(own)
+    val dialogs = remember { Mutex() }
+    var confirmation by remember { mutableStateOf<CopyRequest?>(null) }
+
+    suspend fun confirm(title: String, count: Int, total: Int) = dialogs.withLock {
+        if (ownerGeneration != SonarApp.account.ownerGeneration.value) return@withLock false
+        val size = PlaylistCopySize(total, store.limited())
+        if (size.count != count) return@withLock false
+        val result = CompletableDeferred<Boolean>()
+        confirmation = CopyRequest(title, size, result)
+        try { result.await() } finally { confirmation = null }
+    }
+
+    confirmation?.let { request -> PlaylistCopyConfirmation(request.title, request.size) { request.answer.complete(it) } }
 
     fun transfer(playlist: ServicePlaylist) {
         busy = busy + playlist.ref
         failed = failed - playlist.ref
         scope.launch {
             try {
-                PlaylistImport.transfer(playlist, backend, store) { edit ->
+                PlaylistImport.transfer(playlist, backend, store, { count, total ->
+                    confirm(playlist.title, count, total)
+                }) { edit ->
                     SonarApp.account.withCurrentOwner(ownerGeneration, edit)
                 }
                 done = done + playlist.ref

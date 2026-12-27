@@ -2,10 +2,13 @@ package com.folzy.sonar.playback
 
 /**
  * Только последний явный запуск Mix или подбора по темпу может заменить будущую очередь.
- * Все вызовы с главного потока; пауза, перемотка и автодогрузка не участвуют.
+ * Все вызовы с главного потока. Пауза блокирует отложенный запуск другой записи, но для
+ * текущего трека можно спокойно закончить подбор без начала воспроизведения.
  */
 internal class PlaybackModeStart {
-    class Ticket internal constructor(internal val cancel: () -> Unit)
+    class Ticket internal constructor(internal val cancel: () -> Unit) {
+        internal var paused = false
+    }
 
     private var current: Ticket? = null
 
@@ -18,7 +21,12 @@ internal class PlaybackModeStart {
         return next
     }
 
-    fun owns(ticket: Ticket) = current === ticket
+    fun pause() {
+        current?.paused = true
+    }
+
+    fun owns(ticket: Ticket, startsAudio: Boolean = false) =
+        current === ticket && (!startsAudio || !ticket.paused)
 
     fun finish(ticket: Ticket) {
         if (owns(ticket)) current = null

@@ -28,6 +28,8 @@ enum LookKey {
     static let profileAvatar = "profile.avatar"
     static let profileBackground = "profile.background"
     static let profileColor = "profile.color"
+    /// На устройстве, отдельно от темы и стиля.
+    static let libraryDensity = "studio.libraryDensity"
 }
 
 /// Тема: тёмная, светлая или как в системе (`appearance.mode`).

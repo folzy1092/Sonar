@@ -9,7 +9,7 @@ import com.folzy.sonar.ui.format.tracksCount
 // правила офлайна (`docs/OFFLINE.md` §6, §9): что показывать и как подписать. **Менять в обоих местах: iOS и Android.**
 // Доступен — есть на телефоне файлом (скачан, в кэше волны). Недоступное скрыто, не серое.
 
-class OfflineFilter(private val isAvailable: (String) -> Boolean) {
+class OfflineFilter(internal val isAvailable: (String) -> Boolean) {
     fun tracks(list: List<Track>): List<Track> = list.filter { isAvailable(it.ref) }
 
     fun count(list: List<Track>): Int = list.count { isAvailable(it.ref) }

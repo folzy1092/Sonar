@@ -201,17 +201,20 @@ class CapsuleStore(
     private val now: () -> Long = System::currentTimeMillis,
     private val zone: () -> ZoneId = ZoneId::systemDefault,
     writer: Executor = SnapshotFile.defaultWriter,
+    private val edits: String? = null,
+    private val current: () -> Boolean = { true },
 ) {
     @Serializable
     private data class Saved(
         val day: String = "",
         val tracks: List<Track> = emptyList(),
         val slots: List<DailyCapsule.Slot> = emptyList(),
+        val edits: String? = null,
     )
 
     private val storage = SnapshotFile(file, Saved.serializer(), writer)
     private val lock = Any()
-    private var saved = storage.read() ?: Saved()
+    private var saved = storage.read()?.takeIf { it.edits == edits && current() } ?: Saved()
     private val tracksFlow = MutableStateFlow(saved.tracks)
 
     /** Треки капсулы на сегодня. */
@@ -219,6 +222,7 @@ class CapsuleStore(
 
     /** Почему трек в капсуле — подпись в списке. */
     fun note(ref: String): String {
+        if (!current()) return ""
         val current = synchronized(lock) { saved }
         val index = current.tracks.indexOfFirst { it.ref == ref }
         if (index < 0 || index >= current.slots.size) return ""
@@ -234,7 +238,13 @@ class CapsuleStore(
         synchronized(lock) { refreshLocked() }
     }
 
+    internal fun invalidate() = synchronized(lock) {
+        saved = Saved()
+        tracksFlow.value = emptyList()
+    }
+
     private fun refreshLocked() {
+        if (!current()) return
         val nowMs = now()
         val today = DailyCapsule.day(nowMs, zone())
         val never = sources.never()
@@ -251,7 +261,8 @@ class CapsuleStore(
         val stale = DailyCapsule.staleOrder(liked, sources.lastPlayed(), nowMs)
         val pool = liked + sources.recent().filter(::eligible)
         val items = DailyCapsule.pick(today, stale, near, pool, never)
-        val next = Saved(today, items.map { it.track }, items.map { it.slot })
+        if (!current()) return
+        val next = Saved(today, items.map { it.track }, items.map { it.slot }, edits)
         if (next.day == saved.day && next.tracks.map { it.ref } == saved.tracks.map { it.ref }) return
         saved = next
         tracksFlow.value = next.tracks
@@ -267,16 +278,18 @@ fun capsuleStore(
     history: PlayHistory,
     log: PlayLog,
     artistPrefs: ArtistPrefsStore,
+    edits: String? = null, current: () -> Boolean = { true },
 ): CapsuleStore = CapsuleStore(
+    edits = edits, current = current,
     file = file,
     sources = CapsuleSources(
         liked = { library.liked.value },
         isLiked = { library.isLiked(it) },
         isDisliked = { library.isDisliked(it) },
-        recent = { history.recent.value },
+        recent = { history.recommendationRecent() },
         lastPlayed = {
             val last = HashMap<String, Long>()
-            for (row in log.rows) last.merge(row.ref, row.at) { a, b -> maxOf(a, b) }
+            for (row in log.rows) if (!row.excluded) last.merge(row.ref, row.at) { a, b -> maxOf(a, b) }
             last::get
         },
         discoveries = { feed.discoveries.value },

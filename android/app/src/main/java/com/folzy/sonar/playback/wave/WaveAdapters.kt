@@ -24,6 +24,8 @@ class SonarWaveInputs : WaveInputs {
 
     override fun discovery(): String = SonarApp.waveMixOptions.choices.value.discovery
 
+    override fun catalog() = WaveSources.state.value
+
     override fun optionRevision(): Long = SonarApp.waveMixOptions.revision()
 
     override fun ownerId(): String? = SonarApp.account.user?.id
@@ -38,7 +40,7 @@ class SonarWaveInputs : WaveInputs {
 
     override fun moods(): Map<String, List<String>> = SonarApp.library.moods.value
 
-    override fun recent(): List<Track> = SonarApp.history.recent.value
+    override fun recent(): List<Track> = SonarApp.history.recommendationRecent()
 
     override fun finishedRefs(limit: Int): List<String> = SonarApp.history.finishedRefs(limit)
 

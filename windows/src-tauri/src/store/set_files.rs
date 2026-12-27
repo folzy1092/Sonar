@@ -43,6 +43,11 @@ enum Source {
 struct Inventory(Vec<Source>);
 
 impl Store {
+  #[cfg(test)]
+  pub(crate) fn test_set_files(&self, refs: &[String], local: &local::Index) -> Vec<Option<Ready>> {
+    self.set_sources(refs).unwrap().check(local, track_cache::peek_file)
+  }
+
   fn set_sources(&self, refs: &[String]) -> Result<Inventory> {
     ensure!(refs.len() <= MAX + PAGE, RETRY);
     // Разные ref могут дать одно имя файла кэша. Без однозначной привязки
@@ -204,7 +209,7 @@ mod tests {
     LocalFile {
       ref_: local::local_ref(path), path: path.to_string_lossy().into_owned(),
       mtime: 0, size: std::fs::metadata(path).unwrap().len() as i64, duration_ms: 500,
-      title: "Тест".into(), artist: "Локально".into(), album: None, cover_path: None,
+      title: "Тест".into(), artist: "Локально".into(), album: None, cover_path: None, fingerprint: None,
     }
   }
 

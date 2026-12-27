@@ -8,9 +8,10 @@ import type { BlendAnalysis } from './analysis'
 import { type ChainLike, deckValues, freezeDeck, rampDeck, scheduleDeck, setDeck, trimAt } from './automation'
 import { type BlendCurves, curvesFor, tempoAt } from './curves'
 import type { TransitionStat } from '../../lib/telemetry'
-import type { VocalTiming } from './tail'
+import { protectedPauseEnd, type VocalTiming } from './tail'
 import { fixedTempoRate, pitchAtUserRate, type FixedTempoTarget } from './fixed-tempo'
 import { barMs, type BlendKind, type BlendTiming, type BlendType, plan as planTransitions, type TransitionPlan } from './planner'
+import type { PreviewChoice } from './preview'
 import { newTraceId } from './trace'
 import { preferForPair, type PairBinding, type PairFeedback } from './pair-feedback'
 
@@ -261,7 +262,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   /** Последняя ошибка фазы, мс (отладка). */
   phaseErrMs = $state(0)
   /** Последний доведённый переход (B стал текущим) — его просят оценить 👍/👎. Новый объект на каждый переход. */
-  done = $state.raw<{ from: T; to: T; kind: BlendKind; stat: TransitionStat; feedback?: PairFeedback } | null>(null)
+  done = $state.raw<{ from: T; to: T; kind: BlendKind; choice: PreviewChoice; stat: TransitionStat; feedback?: PairFeedback } | null>(null)
   /** Переход не состоялся — обычный кроссфейд (плана нет или B не успел загрузиться): сводка для обучения (lib/telemetry.ts). */
   onFallback: ((stat: TransitionStat) => void) | null = null
 
@@ -271,7 +272,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
   private failed = $state<string | null>(null)
   // Only for this playback of A: a failed DJ start must not immediately launch another overlap.
   private straightFallback = $state<string | null>(null)
-  private noPlan = $state.raw<{ pair: string; key: string } | null>(null)
+  private noPlan = $state.raw<{ pair: string; key: string; preservePause: boolean } | null>(null)
   /** Топ планировщика для текущей пары (по нему ходит «Другой момент»). */
   private options: TransitionPlan[] = []
   /** Момент, выбранный «Другим моментом»: переживает перемотку и пересчёт пары. */
@@ -295,7 +296,10 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     }
     // отключено дистанционно, а B уже звучит (ещё до `running`): переход доигрываем, музыку не обрываем
     if (!c.enabled && this.host.disabledRemotely?.() && this.live?.bPlaying) return true
-    if (!c.enabled || !c.b || c.durMs < MIN_TRACK_MS) return this.drop()
+    if (!c.enabled || !c.b || c.durMs < MIN_TRACK_MS) {
+      this.noPlan = null
+      return this.drop()
+    }
     const pairKey = `${c.a.ref}>${c.b.ref}`
     if (this.failed !== null && this.failed !== pairKey) this.failed = null
     if (this.failed === pairKey || this.straightFallback === pairKey) return false
@@ -448,7 +452,9 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
       this.setPair(pair)
       if (pair) this.phase = 'planned'
       else {
-        this.noPlan = { pair: pairKey, key }
+        const pause = settings.type === 'auto' && settings.timing?.mode === 'auto' ? protectedPauseEnd(anA) : undefined
+        // Максимум 12 с кроссфейда и один шаг timeupdate до начала.
+        this.noPlan = { pair: pairKey, key, preservePause: pause !== undefined && anA.durationMs - pause <= 12_300 * c.rateA }
         this.onFallback?.(statOf(null, anA, anB))
       }
     })
@@ -479,6 +485,10 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     if (!fits.length && input.timing && input.timing.mode !== 'cutLimit') {
       // After a seek or a newly loaded text, the preferred window may already be behind us.
       plans = planTransitions(anA, anB, { ...input, timing: { mode: 'cutLimit' } })
+      if (input.type === 'auto' && input.timing.mode === 'auto') {
+        const pause = protectedPauseEnd(anA)
+        if (pause !== undefined) plans = plans.filter(p => p.outMs >= pause)
+      }
       fits = plans.filter(playable)
     }
     this.options = plans
@@ -565,7 +575,13 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
 
   /** A plays out; player takes the existing ordinary `ended` → `next` path. */
   needsStraightHandoff(a: string, b: string): boolean {
-    return this.straightFallback === `${a}>${b}`
+    return this.straightReason(a, b) !== null
+  }
+
+  straightReason(a: string, b: string): 'pause' | 'output' | null {
+    const key = a + '>' + b
+    if (this.noPlan?.pair === key && this.noPlan.preservePause) return 'pause'
+    return this.straightFallback === key ? 'output' : null
   }
 
   private prerollDue(posMs: number): boolean {
@@ -646,7 +662,11 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     setRate(deck.el, this.rateB(Math.max(0, p.bStartBar)))
     void deck.chain.setUserPitch(p.soundB.linked ? 1 : ratioOf(p.soundB.pitch))
     void deck.chain.setShift(ratioOf(p.plan.shift))
-    p.deckA.chain.delay.delayTime.setValueAtTime(p.curves.echoDelaySec, t)
+    if (p.curves.a.echoSend) {
+      const chain = p.deckA.chain
+      if (chain.prepareEcho) chain.prepareEcho(p.curves.echoDelaySec, t)
+      else chain.delay.delayTime.setValueAtTime(p.curves.echoDelaySec, t)
+    }
     this.emit(live, 'TRANSITION_PREROLL_COMPLETED', 'ok=1', { op: performance.now() - live.tr.prerollAt })
   }
 
@@ -966,7 +986,7 @@ export class BlendController<T extends { ref: string }, D extends BlendDeck> {
     live.promoted = true
     live.promotedRate = live.deckB!.el.playbackRate
     this.phase = 'promoting'
-    this.done = { feedback: p.feedback, from: p.a, to: p.b, kind: p.plan.kind, stat: statOf(p.plan, p.anA, p.anB) }
+    this.done = { choice:{ plan:p.plan, bpmA:p.anA.bpm, bpmB:p.anB.bpm }, feedback: p.feedback, from: p.a, to: p.b, kind: p.plan.kind, stat: statOf(p.plan, p.anA, p.anB) }
     // B уже звучит: снимок до передачи показывает, в каком виде дек уходит плееру
     this.emit(live, 'PROMOTE_NEW_DECK_ACTIVATED', '', { active: ['A', 'A'] })
     const t0 = performance.now()

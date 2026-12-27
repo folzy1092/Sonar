@@ -1,5 +1,6 @@
 package com.folzy.sonar.features.widget
 
+import com.folzy.sonar.playback.privateListening
 import com.folzy.sonar.features.shortcuts.PlayTarget
 import com.folzy.sonar.playback.PlaybackState
 
@@ -18,10 +19,11 @@ data class WidgetView(
     val timelineEpoch: Long = 0,
     val queueLayoutEpoch: Long = 0,
     val accountGeneration: Long = 0,
+    val occurrence: Int = 0,
 ) {
     // Никаких ref, URL или имён в Intent. После перезапуска счётчики могут повториться.
     internal val actionKey: String
-        get() = "$session/$accountGeneration/$timelineEpoch/$queueLayoutEpoch/$isPlaying"
+        get() = "$session/$accountGeneration/$timelineEpoch/$queueLayoutEpoch/$occurrence/$isPlaying"
 
     val hasControls: Boolean get() = title != null
 
@@ -34,7 +36,7 @@ data class WidgetView(
         /** Вид по состоянию плеера. Трек итогов — не «сейчас играет» (как в `NowPush`): виджет его не показывает. */
         fun from(state: PlaybackState): WidgetView {
             val track = state.current
-            if (track == null || state.isRecap) return WidgetView()
+            if (track == null || state.isRecap || !privateListening.publicSince(state.visibilityMark)) return WidgetView()
             return WidgetView(
                 title = track.title,
                 artist = track.artist,
@@ -43,6 +45,7 @@ data class WidgetView(
                 timelineEpoch = state.timelineEpoch,
                 queueLayoutEpoch = state.queueLayoutEpoch,
                 accountGeneration = state.accountGeneration,
+                occurrence = state.pos,
             )
         }
     }

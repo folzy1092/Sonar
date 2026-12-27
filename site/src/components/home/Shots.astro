@@ -41,8 +41,22 @@ const { t } = useT(lang)
 <script>
   import { mountField } from '../../scripts/sonar-field'
 
-  // не `data-field`: эти холсты монтирует `Hero.astro`
-  document.querySelectorAll<HTMLCanvasElement>('.shots__stage canvas[data-mock-field]').forEach(mountField)
+  // Статичные рамки сохраняют пропорции, пока обложки и холсты далеко за экраном.
+  const stage = document.querySelector<HTMLElement>('.shots__stage')
+  if (stage) {
+    const reveal = () => {
+      stage.classList.add('is-ready')
+      stage.querySelectorAll<HTMLCanvasElement>('canvas[data-mock-field]').forEach(mountField)
+    }
+    if ('IntersectionObserver' in window) {
+      const observer = new IntersectionObserver(([entry]) => {
+        if (!entry.isIntersecting) return
+        observer.disconnect()
+        reveal()
+      }, { rootMargin: '240px 0px' })
+      observer.observe(stage)
+    } else reveal()
+  }
 </script>
 
 <style>
@@ -50,6 +64,8 @@ const { t } = useT(lang)
   .shots__head .eyebrow { margin-bottom: 10px; }
 
   .shots__stage { position: relative; }
+  :global(.js) .shots__stage:not(.is-ready) :global(.pc > *),
+  :global(.js) .shots__stage:not(.is-ready) .shots__phone > :global(*) { display: none; }
   .shots__pc { display: block; }
   .shots__phones { display: flex; gap: 12px; }
   .shots__phone {

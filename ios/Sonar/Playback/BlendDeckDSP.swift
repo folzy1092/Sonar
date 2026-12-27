@@ -357,6 +357,7 @@ final class BlendDeckDSP: @unchecked Sendable {
         var filters = Filters()
         var send: Float = 0, feedback: Float = 0
         var echo = false
+        var wet0: Float = 1, wet1: Float = 1
         var ratio = 1.0
         var mix0: Float = 0, mix1: Float = 0
     }
@@ -415,6 +416,12 @@ final class BlendDeckDSP: @unchecked Sendable {
     private var seen = 0
     private var ready = false
     private var fresh = false
+    /// Частота фильтров деки может отличаться от аппаратного выхода.
+    private let preparedRate = Atomic<Double>(0)
+    var equalizerRate: Double? {
+        let rate = preparedRate.load(ordering: .acquiring)
+        return rate > 0 && rate.isFinite ? rate : nil
+    }
     private var sampleRate = 44100.0
     private var channels = 0
     private var automation = BlendDeckAutomation()
@@ -691,9 +698,11 @@ final class BlendDeckDSP: @unchecked Sendable {
         clear()
         lastFilters = Self.filters(lastValues, sampleRate: sampleRate)
         ready = channels > 0
+        preparedRate.store(ready ? sampleRate : 0, ordering: .releasing)
     }
 
     func unprepare() {
+        preparedRate.store(0, ordering: .releasing)
         monitor.withLock {
             $0.unprepares &+= 1
             let boundary = mach_absolute_time()
@@ -723,6 +732,7 @@ final class BlendDeckDSP: @unchecked Sendable {
             let first = k * Self.subFrames
             let count = k == subCount - 1 ? frames - first : Self.subFrames
             let dt = Double(count) / sampleRate
+            let wet0 = Float(automation.echoReturn)
             let values = automation.step(ms: startMs.map { $0 + Double(first + count) * msPerFrame }, dt: dt)
             if values != lastValues {
                 lastValues = values
@@ -739,8 +749,9 @@ final class BlendDeckDSP: @unchecked Sendable {
             tailFrames = echoOn ? delaySamples * Self.echoTailRepeats : max(0, tailFrames - count)
             subs[k] = Sub(
                 gain0: (gain ?? Float(values.gain)) * dip0, gain1: Float(values.gain) * dipGain, filters: lastFilters,
-                send: Float(values.echoSend), feedback: Float(values.feedback),
+                send: Float(values.echoSend), feedback: Float(min(BlendMix.echoFeedback, max(0, values.feedback))),
                 echo: delaySamples > 0 && (echoOn || tailFrames > 0),
+                wet0: wet0, wet1: Float(automation.echoReturn),
                 ratio: shift, mix0: mix0, mix1: pitchMix
             )
             gain = Float(values.gain)
@@ -769,7 +780,7 @@ final class BlendDeckDSP: @unchecked Sendable {
             let w = (writeBase + frame) % delayLength
             let d = line[(w - delaySamples + delayLength) % delayLength]
             line[w] = y * s.send + s.feedback * st[5].process(d, echoHp)
-            y += d
+            y += d * (s.wet0 + (s.wet1 - s.wet0) * t)
         }
         let mix = s.mix0 + (s.mix1 - s.mix0) * t
         if mix > 0 {

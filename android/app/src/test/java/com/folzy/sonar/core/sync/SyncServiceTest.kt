@@ -83,6 +83,28 @@ class SyncServiceTest {
     }
 
     @Test
+    fun retryOnlyPublishesLocalChangesAndPreservesLastFullExchange() = runTest {
+        val phone = phone()
+        phone.service.start()
+        runCurrent()
+        val last = assertNotNull(phone.service.status.value.lastSyncAt)
+        other.library.toggleLike(testTrack(2))
+        other.sync(server)
+        phone.device.tick()
+        phone.device.library.toggleLike(testTrack(5))
+        runCurrent()
+        assertEquals(1, phone.service.status.value.libraryPending)
+        assertTrue(phone.service.retry(SyncEngine.PendingGroup.Library))
+        assertEquals(0, phone.service.status.value.libraryPending)
+        assertNotNull(server.value("like", "sc:5"))
+        assertEquals(listOf("sc:5"), phone.device.likedRefs())
+        assertEquals(last, phone.service.status.value.lastSyncAt)
+        phone.service.stopAndForget()
+        assertFalse(phone.service.retry(SyncEngine.PendingGroup.Library))
+        assertEquals(SyncStatus(), phone.service.status.value)
+    }
+
+    @Test
     fun manyQuickEditsGoOutTogether() = runTest {
         val phone = phone()
         phone.service.start()
@@ -267,7 +289,7 @@ class SyncServiceTest {
         phone.service.start()
         runCurrent()
 
-        assertNotNull(phone.service.status.value.lastError)
+        assertEquals("Не удалось синхронизировать. Попробуй ещё раз.", phone.service.status.value.lastError)
         assertFalse(phone.service.status.value.syncing)
     }
 

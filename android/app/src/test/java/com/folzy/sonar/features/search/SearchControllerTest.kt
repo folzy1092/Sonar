@@ -1,5 +1,15 @@
 package com.folzy.sonar.features.search
 
+import com.folzy.sonar.core.importer.FakeImportBackend
+import com.folzy.sonar.core.importer.ImportBackend
+import com.folzy.sonar.core.history.PlayHistory
+import com.folzy.sonar.core.providers.PlaylistContents
+import com.folzy.sonar.core.providers.ServicePlaylistSnapshot
+import com.folzy.sonar.core.storage.PlaylistStore
+import com.folzy.sonar.features.library.ServiceListsCache
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.Executor
 import com.folzy.sonar.core.model.Album
 import com.folzy.sonar.core.model.Artist
 import com.folzy.sonar.core.model.SearchResults
@@ -60,7 +70,68 @@ class SearchControllerTest {
         }
     }
 
-    private class MemoryStore(override var history: List<String> = emptyList(), override var source: Service? = null) : SearchStore
+    private class MemoryStore(override var history: List<String> = emptyList(), override var source: Service? = null, override var saved: List<SavedSearch> = emptyList()) : SearchStore
+
+    @Test
+    fun savedFiltersAndPositionSurviveReturnButNeverFollowAnotherQueryOrOwner() = runTest {
+        val backend = FakeBackend()
+        val store = MemoryStore()
+        var active = true
+        val search = SearchController(backgroundScope, backend, store, MutableStateFlow(both), withOwner = { if (active) it() })
+        search.setQuery("Туман", immediately = true)
+        runCurrent()
+        val filters = SearchFilters(year = 2022, key = 0)
+        search.applyFilters(search.state.value, filters, Service.Yandex, save = true)
+        runCurrent()
+        val saved = store.saved.single()
+        val state = search.state.value
+        assertEquals(SearchKind.Tracks, state.kind)
+        assertEquals(saved, state.viewKey())
+        assertEquals("tracks:Туман:Yandex", backend.calls.last())
+        val position = SearchPosition(2, 70, 4)
+        search.savePosition(state, position)
+        assertEquals(position, search.position)
+        search.setQuery("Свет", immediately = true)
+        search.savePosition(state, position)
+        assertEquals(SearchPosition(), search.position)
+        search.restore(saved)
+        runCurrent()
+        assertEquals(saved, search.state.value.viewKey())
+        active = false
+        search.remove(saved)
+        search.applyFilters(search.state.value, SearchFilters(), Service.Soundcloud, save = true)
+        search.savePosition(search.state.value, position)
+        assertTrue(!search.current(search.state.value))
+        assertEquals(listOf(saved), store.saved)
+        assertEquals(SearchPosition(), search.position)
+        active = true
+        search.remove(saved)
+        assertTrue(store.saved.isEmpty())
+    }
+
+    @Test
+    fun localSavedQueryCannotBeRestoredOverNetworkOrAfterRemoval() = runTest {
+        val store = MemoryStore()
+        val backend = FakeBackend()
+        val offline = MutableStateFlow(true)
+        val search = SearchController(backgroundScope, backend, store, MutableStateFlow(sc), offline = offline)
+        search.setQuery("Только здесь", immediately = true)
+        runCurrent()
+        search.applyFilters(search.state.value, SearchFilters(localService = "sc"), Service.Soundcloud, true)
+        val saved = store.saved.single()
+        offline.value = false
+        search.restore(saved)
+        runCurrent()
+        search.restore(saved)
+        runCurrent()
+        assertEquals("", search.state.value.query)
+        assertTrue(backend.calls.isEmpty())
+        offline.value = true
+        runCurrent()
+        search.remove(saved)
+        search.restore(saved)
+        assertEquals("", search.state.value.query)
+    }
 
     private val sc = MusicCore.Status(soundCloud = ServiceAccount(name = "a"))
     private val both = MusicCore.Status(soundCloud = ServiceAccount(name = "a"), yandex = ServiceAccount(name = "b"))
@@ -71,6 +142,78 @@ class SearchControllerTest {
         store: MemoryStore = MemoryStore(),
         status: MutableStateFlow<MusicCore.Status> = MutableStateFlow(sc),
     ) = SearchController(scope, backend, store, status)
+
+    @Test
+    fun switchingOwnerDuringImportAndSearchRejectsBothLateDeliveries() = runTest {
+        for (searchFirst in listOf(true, false)) {
+            val dir = Files.createTempDirectory("late-import-search").toFile()
+            try {
+                val direct = Executor { it.run() }
+                val catalog = File(dir, "playlists.json")
+                val log = File(dir, "listening.json")
+                val store = PlaylistStore(catalog, writer = direct)
+                val history = PlayHistory(log, writer = direct)
+                val before = history.taste(emptyList())
+                var owner = 1L
+                val pendingSearch = CompletableDeferred<Unit>()
+                val pendingImport = CompletableDeferred<Unit>()
+                val source = FakeImportBackend(playlists = mapOf(
+                    "scpl:a" to listOf(FakeImportBackend.soundCloud(1)),
+                    "scpl:b" to listOf(FakeImportBackend.soundCloud(2)),
+                ))
+                var started = false
+                val backend = object : ImportBackend by source {
+                    override suspend fun playlist(ref: String): PlaylistContents = withContext(NonCancellable) {
+                        if (ref == "scpl:a") {
+                            started = true
+                            pendingImport.await()
+                        }
+                        source.playlist(ref)
+                    }
+                }
+                val cache = ServiceListsCache(this, backend, { owner }) { ServicePlaylistSnapshot() }
+                val status = MutableStateFlow(both)
+                val searchScope = TestScope(testScheduler)
+                val oldSearch = FakeBackend().apply { gate = pendingSearch }
+                val a = SearchController(searchScope, oldSearch, MemoryStore(), status, withOwner = { if (owner == 1L) it() })
+                val oldDraft = cache.import(1)
+                oldDraft.start("scpl:a")
+                a.setQuery("private", immediately = true)
+                runCurrent()
+                assertTrue(started && oldSearch.calls.any { it.startsWith("tracks:private:") })
+
+                owner++
+                val recent = MemoryStore()
+                val b = SearchController(searchScope, FakeBackend(), recent, status, withOwner = { if (owner == 2L) it() })
+                val draft = cache.import(2)
+                draft.start("scpl:b")
+                b.setQuery("own", immediately = true)
+                b.submit()
+                advanceUntilIdle()
+                assertEquals(1, draft.importer.progress.value.summary.matched)
+                assertTrue(draft.importer.save(store, "B") != null)
+                assertEquals("B", store.playlists.value.single().name)
+                val snapshot = catalog.readBytes()
+                val order = if (searchFirst) listOf(pendingSearch, pendingImport) else listOf(pendingImport, pendingSearch)
+                for (response in order) {
+                    response.complete(Unit)
+                    advanceUntilIdle()
+                    a.openResult(a.state.value) { history.record(FakeImportBackend.soundCloud(1)) }
+                    assertNull(oldDraft.importer.save(store, "A"))
+                    assertTrue(a.state.value.tracks.isEmpty())
+                    assertEquals("own", b.state.value.tracks.single().title)
+                    assertEquals(listOf("own"), recent.history)
+                    assertTrue(snapshot.contentEquals(catalog.readBytes()))
+                }
+                val restored = PlaylistStore(catalog, writer = direct)
+                assertEquals("B", restored.playlists.value.single().name)
+                assertEquals(before, PlayHistory(log, writer = direct).taste(emptyList()))
+                assertEquals(listOf("own"), SearchController(searchScope, FakeBackend(), recent, status).state.value.history)
+            } finally {
+                dir.deleteRecursively()
+            }
+        }
+    }
 
     @Test
     fun oldResponseCardAndHistoryCannotCrossSessionsOrReappearAfterRestart() = runTest {

@@ -2,7 +2,7 @@
 // равная мощность без провалов > 1.5 дБ; B на полной за долю у «Эха» и «На дроп»; резкие места ≥ 5 мс.
 
 import { describe, expect, it } from 'vitest'
-import { curvesFor, keyBars, paramsAt, steps, tempoAt } from './curves'
+import { curvesFor, echoInterval, keyBars, paramsAt, steps, tempoAt } from './curves'
 import { ISO_MIN_DB } from './deck-chain'
 import type { BlendKind, TransitionPlan } from './planner'
 
@@ -38,6 +38,16 @@ const KINDS: BlendKind[] = ['bass', 'filter', 'echo', 'smooth', 'drop']
 const sample = (to: number, n = 400) => Array.from({ length: n + 1 }, (_, i) => (to * i) / n)
 
 describe('curvesFor', () => {
+  it.each([1, 1 + 1 / 64, 31 - 1 / 64, 31])('бас на доле %s не создаёт скачка между совпавшими метками', beat => {
+    const curves = curvesFor(planOf('bass', { bassSwapBar: beat / 4 }), NYQUIST)
+    for (const deck of [curves.a, curves.b]) {
+      for (const curve of Object.values(deck)) {
+        for (let i = 1; i < curve.length; i++) expect(curve[i].bar).toBeGreaterThan(curve[i - 1].bar)
+      }
+    }
+  })
+
+
   it.each(KINDS)('%s: в начале B молчит, в конце A молчит, B на полной', (kind) => {
     const c = curvesFor(planOf(kind), NYQUIST)
     expect(paramsAt(c, 0).b.gain).toBe(0)
@@ -53,6 +63,14 @@ describe('curvesFor', () => {
     const plan = planOf(kind)
     const c = curvesFor(plan, NYQUIST)
     for (const bar of sample(plan.inAtBar)) expect(paramsAt(c, bar).b.gain).toBe(0)
+  })
+
+  it('при точном ударе закрывает низ A до подъёма B, к удару B открыт', () => {
+    const c = curvesFor(planOf('bass', { bassSwapBar: 5.375 }), NYQUIST)
+    expect(c.a.low![1].bar).toBeCloseTo(c.b.low![0].bar, 10)
+    expect(c.b.low![1].bar).toBeCloseTo(5.375, 10)
+    expect(c.b.low![1].v).toBe(0)
+    expect(c.a.low![1].v).toBe(ISO_MIN_DB)
   })
 
   it('бас-свап: всегда ровно один бас на 0 дБ, свап на середине', () => {
@@ -106,6 +124,16 @@ describe('curvesFor', () => {
     expect(paramsAt(c, plan.bars + 1).a.gain).toBe(0)
     expect(c.endBar).toBe(plan.bars + 2)
     expect(paramsAt(c, c.endBar).a.echoSend).toBe(0)
+  })
+
+  it('подбирает деление по темпу и времени до входа B', () => {
+    expect(echoInterval(0, 1)).toBe(0)
+    expect(echoInterval(120, 0)).toBe(0)
+    expect(echoInterval(90, 1)).toBeCloseTo(1/3)
+    expect(echoInterval(120, 1)).toBeCloseTo(.375)
+    expect(echoInterval(120, 2)).toBeCloseTo(.5)
+    expect(echoInterval(174, 1)).toBeCloseTo(60/174)
+    expect(curvesFor(planOf('echo', { tempoA: 120, inAtBar: 2 }), NYQUIST).echoDelaySec).toBe(.5)
   })
 
   it('echo: B выходит в полную громкость за такт, бас — за два, а не стеной на «раз»', () => {

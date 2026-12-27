@@ -45,7 +45,7 @@ final class ArtistWalkFeed {
             return []
         }
         let service = known == nil ? await MusicCore.shared.similarArtists(artist.ref) : []
-        let own = SimilarArtists.fromTracks(LibraryStore.shared.liked + PlayHistory.shared.recent, artistRef: artist.ref)
+        let own = SimilarArtists.fromTracks(LibraryStore.shared.liked + PlayHistory.shared.recommendationRecent, artistRef: artist.ref)
             .map(\.artist)
         let neighbors = known ?? SimilarArtists.merge(own: own, service: service, artistRef: artist.ref)
         walk.arrive(artist.ref, neighbors: neighbors)

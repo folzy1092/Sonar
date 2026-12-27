@@ -6,6 +6,7 @@ import UIKit
 /// четырёх обложек), «Недавнее» страницами по четыре трека, «Релизы». Данные — `HomeFeed` и
 /// `PlayHistory` (на телефоне, без сервера).
 struct HomeView: View {
+    private struct Load: Equatable { let offline: Bool; let scope: RecommendationScope }
     var active: Bool
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(LookKey.largeTypePreview) private var largeType = false
@@ -20,8 +21,11 @@ struct HomeView: View {
     @Environment(OfflineMode.self) private var offline
     @State private var showUpdate = false
     @State private var showModes = false
+    @State private var showSections = false
+    @State private var showMissed = false
+    @AppStorage("home.sections") private var savedLayout = ""
     /// Тап по вкладке «Главная» (и по левому кругу свёрнутой панели) — наверх.
-    @State private var scroll = ScrollPosition(edge: .top)
+    @State private var scroll = ScrollPosition(idType: HomeSectionID.self)
     private var feed: HomeFeed { HomeFeed.shared }
     private var capsule: CapsuleStore { CapsuleStore.shared }
     private var history: PlayHistory { PlayHistory.shared }
@@ -30,12 +34,13 @@ struct HomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 header
-                SonarField(active: active && !showModes, playing: myWavePlaying && !offline.isOn, color: Theme.accent)
+                SonarField(active: active && !showModes && !showSections && !showMissed, playing: myWavePlaying && !offline.isOn, color: Theme.accent)
                     .frame(height: largeType ? 184 : 290)
                     .padding(.horizontal, -Sp.gutter)
                     .padding(.top, 4)
                 if offline.isOn {
                     // офлайн: без Sonar Mix, подборок и релизов — только то, что играет без сети
+                    if HomeSectionLayout(savedLayout).visible.contains(.resume) { HomeResumeRow() }
                     OfflineHome()
                         .padding(.top, 6)
                         .transition(.opacity)
@@ -46,9 +51,10 @@ struct HomeView: View {
             }
             .padding(.horizontal, Sp.gutter)
             .padding(.bottom, BottomChrome.rootListInset)
+            .homeContent()
         }
         .scrollIndicators(.hidden)
-        .scrollPosition($scroll)
+        .homeReadingPosition($scroll)
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, offset in
             if active { chrome.scrolled(to: offset) }
         }
@@ -59,7 +65,8 @@ struct HomeView: View {
         .animation(Motion.spring, value: engine.waveMode)
         .animation(Motion.spring, value: offline.isOn)
         .pageBackground()
-        .task(id: offline.isOn) {
+        .task(id: Load(offline: offline.isOn, scope: feed.scope)) {
+            feed.selectCurrent()
             capsule.refresh()
             if !offline.isOn { await feed.refresh() }
             capsule.refresh()
@@ -85,6 +92,27 @@ struct HomeView: View {
                 .presentationCornerRadius(30)
                 .presentationBackground(Theme.background)
         }
+        .sheet(isPresented: $showMissed) {
+            MissedReleasesSheet { group in
+                showMissed = false
+                let tracks = group.items.compactMap { $0.track }
+                if group.kind == .album {
+                    router.push(.album(ref: group.ref, title: group.title), on: .home, chrome: chrome)
+                } else if !tracks.isEmpty {
+                    engine.play(tracks, at: 0, context: "Новинки", tapped: true)
+                }
+            }
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(30)
+            .presentationBackground(Theme.background)
+        }
+        .onChange(of: AccountStore.shared.sessionStamp) { _, _ in showMissed = false }
+        .sheet(isPresented: $showSections) {
+            HomeSectionsSheet(saved: $savedLayout)
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(30)
+                .presentationBackground(Theme.background)
+        }
         .sheet(isPresented: $showUpdate) {
             NavigationStack { UpdateView() }
                 .presentationBackground(Theme.background)
@@ -98,22 +126,21 @@ struct HomeView: View {
                 // подсказка первого запуска: Главная открыта и на её корне (под другой вкладкой или вложенной страницей — нет)
                 .onboardingTip("mix", active: active && router.depth(.home) == 0)
                 .padding(.top, 6)
-            RecapInvite()
-            // «Сейчас слушают друзья» — только когда кто-то из друзей играет (сам прячется)
-            FriendsNowStrip()
-                .padding(.top, 24)
-            // вход в «Сообществе» (COMMUNITY Э6): слушатели, чаты, групповые чаты — сам прячется без входа и в офлайне
-            CommunityEntry()
-                .padding(.top, Sp.s4)
-            // «Продолжить с ПК» и чарты Sonar (этап 8) — сами прячутся без входа и в офлайне
-            HomeServerSection()
-                .padding(.top, 24)
-            mixes
-                .padding(.top, largeType ? Sp.s5 : 34)
-            recent
-                .padding(.top, largeType ? Sp.s5 : 34)
-            releases
-                .padding(.top, largeType ? Sp.s5 : 30)
+            ForEach(HomeSectionLayout(savedLayout).visible, id: \.self) { section in
+                VStack(alignment: .leading, spacing: 0) {
+                    switch section {
+                    case .recap: RecapInvite()
+                    case .friends: FriendsNowStrip().padding(.top, 24)
+                    case .community: CommunityEntry().padding(.top, Sp.s4)
+                    case .server: HomeServerSection().padding(.top, 24)
+                    case .resume: HomeResumeRow()
+                    case .mixes: mixes.padding(.top, largeType ? Sp.s5 : 34)
+                    case .recent: recent.padding(.top, largeType ? Sp.s5 : 34)
+                    case .releases: releases.padding(.top, largeType ? Sp.s5 : 30)
+                    }
+                }
+                .homeSection(section)
+            }
         }
     }
 
@@ -124,6 +151,15 @@ struct HomeView: View {
             LogoMark(size: 34)
                 .foregroundStyle(Theme.accent)
             Spacer()
+            if !offline.isOn {
+                Button { showSections = true } label: {
+                    SonarIcon(.sortLines, size: 24)
+                        .foregroundStyle(Theme.accent)
+                        .frame(width: 44, height: 44)
+                }
+                .buttonStyle(PressableStyle(scale: 0.88))
+                .accessibilityLabel(t("Разделы Главной"))
+            }
             Button {
                 if checker.available != nil {
                     showUpdate = true
@@ -356,11 +392,18 @@ struct HomeView: View {
 
     @ViewBuilder
     private var releases: some View {
-        if !feed.releases.isEmpty {
+        if !feed.releases.isEmpty || !PlaylistStore.shared.artists.isEmpty {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Релизы")
-                    .sonarFont(largeType ? .h2 : .sub, weight: largeType ? .bold : .semibold)
-                    .foregroundStyle(Theme.text)
+                HStack {
+                    Text("Релизы")
+                        .sonarFont(largeType ? .h2 : .sub, weight: largeType ? .bold : .semibold)
+                        .foregroundStyle(Theme.text)
+                    Spacer()
+                    Button(t("Пропущенные релизы")) { showMissed = true }
+                        .sonarFont(.small, weight: .semibold)
+                        .foregroundStyle(Theme.accent)
+                        .frame(minHeight: 44)
+                }
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: tiles.gap) {
                         ForEach(Array(feed.releases.prefix(20).enumerated()), id: \.element.ref) { index, album in
@@ -569,5 +612,144 @@ struct ReleaseCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle(scale: 0.96))
+    }
+}
+
+enum HomeSectionID: String, CaseIterable {
+    case recap, friends, community, server, resume, mixes, recent, releases
+
+    var label: (String, IconName) {
+        switch self {
+        case .recap: ("Итоги", .calendar)
+        case .friends: ("Сейчас слушают друзья", .userHeart)
+        case .community: ("Сообщество", .user)
+        case .server: ("Чарты Sonar", .chart)
+        case .resume: ("Продолжить", .play)
+        case .mixes: ("Для тебя", .wave)
+        case .recent: ("Недавнее", .history)
+        case .releases: ("Свежие релизы", .disc)
+        }
+    }
+}
+
+struct HomeSectionLayout {
+    private(set) var order: [HomeSectionID]
+    var hidden: Set<HomeSectionID>
+
+    init(_ saved: String = "") {
+        let parts = saved.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
+        func parse(_ part: Substring) -> [HomeSectionID] {
+            part.split(separator: ",").compactMap { HomeSectionID(rawValue: String($0)) }
+        }
+        var seen = Set<HomeSectionID>()
+        order = (parse(parts.first ?? "") + HomeSectionID.allCases).filter { seen.insert($0).inserted }
+        hidden = parts.count == 2 ? Set(parse(parts[1])) : []
+    }
+
+    var visible: [HomeSectionID] { order.filter { !hidden.contains($0) } }
+    var encoded: String {
+        order.map(\.rawValue).joined(separator: ",") + "|" + hidden.map(\.rawValue).sorted().joined(separator: ",")
+    }
+
+    mutating func move(_ id: HomeSectionID, by step: Int) {
+        guard let from = order.firstIndex(of: id), order.indices.contains(from + step) else { return }
+        order.remove(at: from)
+        order.insert(id, at: from + step)
+    }
+}
+
+struct HomeSectionsSheet: View {
+    @Binding var saved: String
+    @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.dismiss) private var dismiss
+    private var layout: HomeSectionLayout { HomeSectionLayout(saved) }
+
+    private func edit(_ body: (inout HomeSectionLayout) -> Void) {
+        var next = layout
+        body(&next)
+        saved = next.encoded
+    }
+
+    var body: some View {
+        VStack(spacing: Sp.s2) {
+            HStack {
+                Text(t("Разделы Главной")).sonarFont(.sub, weight: .semibold).foregroundStyle(Theme.text)
+                Spacer()
+                CircleButton(icon: .close, size: 44, label: t("Закрыть")) { dismiss() }
+            }
+            .padding(.horizontal, Sp.gutter)
+            .padding(.top, Sp.s5)
+            ScrollView {
+                VStack(spacing: Sp.s2) {
+                    ForEach(layout.order, id: \.self) { id in
+                        let title = t(id.label.0)
+                        let row = size.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout(spacing: 0))
+                        row {
+                            SystemToggle(icon: id.label.1, title: title, isOn: Binding(
+                                get: { !layout.hidden.contains(id) },
+                                set: { visible in
+                                    edit { state in
+                                        if visible { state.hidden.remove(id) } else { state.hidden.insert(id) }
+                                    }
+                                }
+                            ))
+                            HStack(spacing: Sp.s1) {
+                                moveButton(id, title, up: true)
+                                moveButton(id, title, up: false)
+                            }
+                        }
+                    }
+                    SecondaryButton(title: t("Вернуть по умолчанию")) { saved = "" }
+                        .padding(Sp.gutter)
+                }
+                .padding(.trailing, Sp.s3)
+            }
+        }
+    }
+
+    private func moveButton(_ id: HomeSectionID, _ title: String, up: Bool) -> some View {
+        let edge = id == (up ? layout.order.first : layout.order.last)
+        return CircleButton(icon: up ? .arrowUp : .arrowDown, size: 44, iconSize: 18,
+                            label: t(up ? "Выше · {name}" : "Ниже · {name}", ["name": title])) {
+            edit { $0.move(id, by: up ? -1 : 1) }
+        }
+        .disabled(edge)
+        .opacity(edge ? 0.4 : 1)
+    }
+}
+
+/// Возобновляет текущую деку с её секундой. Переход к сервису или повторная сборка очереди не нужны.
+private struct HomeResumeRow: View {
+    @Environment(PlaybackEngine.self) private var engine
+
+    var body: some View {
+        if let card = engine.homeContinuation {
+            Button { engine.continueFromHome(card) } label: {
+                HStack(spacing: Sp.s3) {
+                    CoverImage(url: card.track.coverURL, cornerRadius: Sp.s2)
+                        .frame(width: Ctl.l, height: Ctl.l)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: Sp.s1) {
+                        Text(t("Продолжить")).sonarFont(.small, weight: .semibold)
+                        Text(card.track.title + " · " + card.track.artist)
+                            .sonarFont(.body, weight: .medium)
+                        Text(card.title + " · " + t("Трек {n} из {total}", ["n": String(card.row), "total": String(card.total)]))
+                            .sonarFont(.meta).foregroundStyle(Theme.textSecondary)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
+                    Spacer(minLength: 0)
+                    SonarIcon(.play, filled: true, size: 22)
+                        .foregroundStyle(Theme.accentInk).frame(width: Ctl.m, height: Ctl.m)
+                        .background(Theme.accent, in: Circle()).accessibilityHidden(true)
+                }
+                .padding(Sp.s3)
+                .foregroundStyle(Theme.text)
+                .background(Theme.raised, in: RoundedRectangle(cornerRadius: Sp.s4, style: .continuous))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableStyle(scale: 0.98))
+            .padding(.top, Sp.s4)
+        }
     }
 }

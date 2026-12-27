@@ -81,8 +81,22 @@ enum BlendLoudness {
     }
 
     static func loudness(of mono: [Float], check: () throws -> Void) rethrows -> Double {
+        var local = [Double]()
+        return try loudness(of: mono, local: &local, check: check)
+    }
+
+    static func loudness(of mono: [Float], local: inout [Double], check: () throws -> Void) rethrows -> Double {
         let k = try filter(filter(mono, highShelf(shelfHz, db: shelfDb, q: shelfQ), check: check),
                            highPass(hpfHz, q: hpfQ), check: check)
+        let stepSamples = Int(sampleRate)
+        for first in stride(from: 0, to: k.count, by: stepSamples) {
+            try check()
+            let last = min(first + stepSamples, k.count)
+            var power = 0.0
+            for i in first..<last { power += Double(k[i]) * Double(k[i]) }
+            let value = lufs(power / Double(last - first))
+            local.append(value.isFinite ? max(silentLufs, BlendMath.round(value, 1)) : silentLufs)
+        }
         let block = BlendMath.jsRoundInt((blockMs / 1000) * sampleRate)
         let step = BlendMath.jsRoundInt((stepMs / 1000) * sampleRate)
         var blocks: [Double] = []

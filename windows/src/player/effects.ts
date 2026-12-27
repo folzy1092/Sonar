@@ -95,6 +95,9 @@ export function loadPitchModule(ctx: BaseAudioContext): Promise<void> {
 /** Общие пространство и реверб после микса (тон — у каждого дека свой):
  *  вход → пространство (`space.ts`, вставляется при первом включении) → сухой + свёртка → выход. */
 export class Effects {
+  get usingSpace() { return !!this.space && !!this.spaceWant?.on }
+  get usingReverb() { return !!this.conv && this.wet.gain.value > 0.0001 }
+
   readonly input: GainNode
   readonly output: GainNode
   /** Сюда приходит звук после пространства: отсюда — сухой и в свёртку. */

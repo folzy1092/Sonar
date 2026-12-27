@@ -24,23 +24,35 @@ class ServiceSnapshotTest {
         override var shuffle = false
         override var ownRepeat = RepeatMode.Off
         override var context: String? = null
-        override val snapshotAllowed = true
+        override var snapshotAllowed = true
         override val wantsToPlay = false
         override val isIdleAndEmpty: Boolean get() = order.isEmpty()
 
         val events = CopyOnWriteArrayList<String>()
 
-        override fun snapshotPositionMs() = 0L
+        var offset = 0L
+        override fun snapshotPositionMs() = offset
 
-        override fun applyRestored(queue: RestoredQueue) {
+        var previousExit: PlaybackExit? = null
+        var restored: RestoredQueue? = null
+        override fun applyRestored(queue: RestoredQueue, exit: PlaybackExit) {
+            previousExit = exit
+            restored = queue
             tracks = queue.tracks
             order = queue.order
             origins = queue.origins
             pos = queue.pos
+            offset = queue.positionMs
             events += "restored"
         }
 
-        override fun clearQueueForSignOut() = Unit
+        override fun clearQueueForSignOut() {
+            tracks = emptyList()
+            order = emptyList()
+            origins = QueueOrigins()
+            offset = 0
+            pos = 0
+        }
     }
 
     private lateinit var root: File
@@ -61,10 +73,11 @@ class ServiceSnapshotTest {
         root.deleteRecursively()
     }
 
-    private fun service(mode: RestoreMode = RestoreMode.QUEUE, account: () -> String = { "u1" }) =
+    private fun service(mode: RestoreMode = RestoreMode.QUEUE,
+        previousExit: (Long) -> PlaybackExit = { PlaybackExit.Unknown }, account: () -> String = { "u1" }) =
         ServiceSnapshot(
             host, store, CoroutineScope(Dispatchers.Unconfined), account, { mode }, { false }, { false },
-            warn = { warnings += it },
+            warn = { warnings += it }, previousExit = previousExit,
         ).also { created += it }
 
     private fun saveSnapshot() {
@@ -80,6 +93,149 @@ class ServiceSnapshotTest {
             done.countDown()
         }
         assertTrue(done.await(5, TimeUnit.SECONDS), "onDone не вызван")
+    }
+
+    @Test
+    fun restartInsideRoomRestoresPersonalOccurrenceAndTimeOnly() {
+        val personal = listOf("sc:1", "sc:2", "sc:1").map { Track(it, "A", "B", durationMs = 100_000) }
+        host.tracks = personal
+        host.order = listOf(1, 0, 2)
+        host.pos = 2
+        host.offset = 22_501
+        host.context = "Personal"
+        val before = service()
+        before.flush()
+        host.snapshotAllowed = false
+        host.tracks = listOf(Track("sc:8", "Room", "Guest", durationMs = 100_000))
+        host.context = "room:r1"
+        host.pos = 0
+        host.order = listOf(0)
+        host.offset = 1_300
+        before.onPublish()
+        before.flush()
+        val saved = CountDownLatch(1)
+        store.enqueue { saved.countDown() }
+        assertTrue(saved.await(5, TimeUnit.SECONDS))
+        before.close()
+        host.clearQueueForSignOut()
+        host.snapshotAllowed = true
+        restore(service())
+        assertEquals(listOf(1, 0, 2), host.order)
+        assertEquals(personal.map { it.ref }, host.tracks.map { it.ref })
+        assertEquals(2, host.pos)
+        assertEquals(22_501L, host.offset)
+        assertEquals(listOf("restored", "attach"), host.events)
+        // Сразу после перезапуска вошли в другую комнату. Повторный выход не возвращает очередь дважды.
+        val restored = checkNotNull(host.restored)
+        assertEquals("Personal", restored.context)
+        val room = ServiceRoom()
+        room.remember("u1", 2, restored)
+        room.end()
+        assertEquals(restored, room.takePersonal("u1", 2))
+        assertEquals(null, room.takePersonal("u1", 2))
+    }
+
+    @Test
+    fun memoryPressureRestoresExactlyThePausedPositionBeforeAllowingCommands() {
+        saveSnapshot()
+        restore(service(previousExit = { if (it == 1L) PlaybackExit.LowMemory else PlaybackExit.Other }))
+        assertEquals(PlaybackExit.LowMemory, host.previousExit)
+        assertEquals(listOf("restored", "attach"), host.events)
+        assertEquals(5000L, host.offset)
+        assertEquals(false, host.wantsToPlay)
+    }
+
+    @Test
+    fun unavailableExitHistoryCannotPreventRecovery() {
+        saveSnapshot()
+        restore(service(previousExit = { throw SecurityException() }))
+        assertEquals(PlaybackExit.Unknown, host.previousExit)
+        assertEquals(listOf("restored", "attach"), host.events)
+        assertEquals(5000L, host.offset)
+    }
+
+    @Test
+    fun distinguishUserAndSystemOnlyWhenTheExitBelongsToTheSnapshot() {
+        fun cause(api: Int, reason: Int, at: Long = 20L) = PlaybackExit.classify(api, reason, at, 10L, 30L)
+        assertEquals(PlaybackExit.UserRequested, cause(34, 10))
+        assertEquals(PlaybackExit.UserOrUpdate, cause(33, 10))
+        assertEquals(PlaybackExit.LowMemory, cause(30, 3))
+        assertEquals(PlaybackExit.Other, cause(37, 11))
+        assertEquals(PlaybackExit.Other, cause(34, 2))
+        assertEquals(PlaybackExit.Unknown, cause(29, 3))
+        assertEquals(PlaybackExit.Unknown, cause(34, 10, 9L))
+        assertEquals(PlaybackExit.Unknown, cause(34, 3, 30L))
+    }
+
+    @Test
+    fun privatePlaybackDoesNotReplacePublicSnapshotOrPublishDeferredWrites() {
+        saveSnapshot()
+        val player = service()
+        val release = CountDownLatch(1)
+        val complete = CountDownLatch(1)
+        store.enqueue { release.await(5, TimeUnit.SECONDS) }
+        try {
+            host.tracks = listOf(Track("sc:8", "До", "A", durationMs = 100_000))
+            host.order = listOf(0)
+            player.flush()
+            privateListening.set(true)
+            host.tracks = listOf(Track("sc:9", "Скрыто", "B", durationMs = 100_000))
+            player.onPublish()
+            player.flush()
+            privateListening.set(false)
+            release.countDown()
+            store.enqueue { complete.countDown() }
+            assertTrue(complete.await(5, TimeUnit.SECONDS))
+            assertEquals(1L, store.currentSeq("u1"))
+            val before = PlaybackSnapshot.parse(store.load("u1").cur, "u1")!!
+            assertEquals("sc:2", before.tracks[before.order[before.pos]].ref)
+        } finally {
+            release.countDown()
+            privateListening.set(false)
+        }
+    }
+
+    @Test
+    fun queuedWriteAndRestoreCannotCrossAnAccountSwitch() {
+        saveSnapshot()
+        var owner = "u1"
+        val session = service(account = { owner })
+        val blocked = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val staleReadDone = CountDownLatch(1)
+        store.enqueue {
+            blocked.countDown()
+            release.await(5, TimeUnit.SECONDS)
+        }
+        try {
+            assertTrue(blocked.await(5, TimeUnit.SECONDS))
+            session.restoreAtStart { staleReadDone.countDown() }
+            host.tracks = listOf(Track("sc:1", "First", "A", durationMs = 100_000))
+            host.order = listOf(0)
+            host.offset = 42_000
+            session.flush()
+            session.forgetForSignOut()
+            owner = "u2"
+            // Тот же ref у другого слушателя, другая позиция и порядок.
+            val fresh = Track("sc:1", "Second", "B", durationMs = 100_000)
+            host.tracks = listOf(fresh, fresh)
+            host.order = listOf(1, 0)
+            host.offset = 17_000
+            host.origins = QueueOrigins(manual = setOf(0))
+            session.flush()
+            host.clearQueueForSignOut()
+        } finally {
+            release.countDown()
+        }
+        restore(session)
+        assertTrue(staleReadDone.await(5, TimeUnit.SECONDS))
+        assertEquals(false, store.hasSnapshot("u1"))
+        assertEquals(listOf("restored", "attach"), host.events)
+        assertEquals(listOf("Second", "Second"), host.tracks.map { it.title })
+        assertEquals(17_000L, host.offset)
+        assertEquals(listOf(1,0), host.order)
+        assertEquals(setOf(0), host.origins.manual)
+        assertTrue(warnings.isEmpty())
     }
 
     @Test

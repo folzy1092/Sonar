@@ -8,6 +8,7 @@ import com.folzy.sonar.core.model.ServiceRegistry
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.share.ShareLinkCodec
 import com.folzy.sonar.core.share.ShareLinkKind
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 // Какие пункты в меню трека — без Compose, чтобы гонять в JVM-тесте. Порт состава `TrackSheet` iPhone
 // (`Features/Menus/TrackSheet.swift`) в части, которая работает на Android: ♥, «+», «В очередь» (на iPhone — кнопки капсулы),
@@ -66,17 +67,31 @@ object TrackMenuLogic {
     fun line(track: Track): String = if (track.artist.isEmpty()) track.title else "${track.artist} — ${track.title}"
 
     /** «Поделиться»: есть ссылка Sonar (нужны данные трека) или хотя бы ссылка сервиса. */
-    fun canShare(track: Track): Boolean = canCopyLink(track) || !track.url.isNullOrBlank()
+    fun canShare(track: Track): Boolean = canCopyLink(track) || publicLink(track) != null
+
+    /** Не передаём адрес потока, параметры сеанса и пути на устройстве. */
+    private fun publicLink(track: Track): String? {
+        val url = track.url?.toHttpUrlOrNull() ?: return null
+        if (!url.isHttps || url.username.isNotEmpty() || url.password.isNotEmpty() || url.port != 443) return null
+        val id = track.ref.substringAfter(':')
+        return when (val service = track.ref.substringBefore(':')) {
+            "sc" -> ShareLinkCodec.scPath(track.url)?.let { "https://soundcloud.com/$it" }
+            "yt" -> if (ShareLinkCodec.validId(service, id)) "https://www.youtube.com/watch?v=$id" else null
+            "sp" -> if (ShareLinkCodec.validId(service, id)) "https://open.spotify.com/track/$id" else null
+            "ym" -> if (ShareLinkCodec.validId(service, id)) "https://music.yandex.ru/track/$id" else null
+            else -> url.toString().takeIf { url.query == null && url.fragment == null }
+        }
+    }
 
     /** «Копировать ссылку»: только ссылка Sonar — ссылку сервиса и так видно в самом сервисе. Локальный файл — нет. */
-    fun canCopyLink(track: Track): Boolean = ShareLinkCodec.data(track) != null
+    fun canCopyLink(track: Track): Boolean = !track.title.isBlank() && ShareLinkCodec.data(track) != null
 
     /**
      * Текст для системного «Поделиться»: название и ссылка. [link] — ссылка Sonar (короткая или длинная); её нет —
      * ссылка сервиса; нет и её — делиться нечем (`null`).
      */
     fun shareText(track: Track, link: String? = null): String? =
-        (link ?: track.url?.takeIf { it.isNotBlank() })?.let { "${line(track)}\n$it" }
+        (link ?: publicLink(track))?.let { "${line(track)}\n$it" }
 
     /**
      * Тост после «Копировать ссылку» — только по факту. Буфер не принял — об этом, успех не показываем. Короткую просили и не

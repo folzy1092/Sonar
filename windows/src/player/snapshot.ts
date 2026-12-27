@@ -1,6 +1,8 @@
 // Локальный снимок очереди для восстановления после аварии (docs/RELIABILITY_7.md п.7): чистая логика без плеера и Tauri.
 // Хранилище — Rust (`player_snapshot_*`, две ячейки cur / prev с контрольной суммой, счётчик попыток восстановления).
 // Менять во всех местах: Windows (этот файл), iOS (`Playback/PlaybackSnapshot.swift`), Android (`playback/PlaybackService.kt`).
+import { albumRow, albumNumber } from './continue-context'
+import { saveOrigins, validOrigins, type SavedOrigin } from './playlist-queue'
 import type { Repeat, Track } from '../lib/api'
 
 export const SNAPSHOT_VERSION = 2
@@ -30,6 +32,9 @@ export interface SnapshotBody {
   auto?: string[]
   auto_indices?: number[]
   manual_indices?: number[]
+  pinned_indices?: number[]
+  playlist_entries?: SavedOrigin[]
+  album_rows?: number[]
 }
 
 /** Ответ `player_snapshot_load`: ячейки с битой контрольной суммой Rust уже отдал как null, `attempts` — до увеличения. */
@@ -58,6 +63,7 @@ export interface SnapshotInput {
   autoRefs: Iterable<string>
   autoIndices?: ReadonlySet<number>
   manualIndices?: ReadonlySet<number>
+  pinnedIndices?: ReadonlySet<number>
 }
 
 /** Параметры адреса вроде токена или подписи — в снимок не идут. */
@@ -114,10 +120,10 @@ function clampPosition(positionMs: number, durationMs: number): number {
 }
 
 /** Состояние плеера → тело снимка. Пустая очередь или битый порядок — null (писать нечего). */
-export function buildSnapshot(input: SnapshotInput): SnapshotBody | null {
+export function buildSnapshot(input: SnapshotInput, fullQueue = false): SnapshotBody | null {
   const { tracks, order, pos } = input
   if (!tracks.length || order.length !== tracks.length || pos < 0 || pos >= order.length) return null
-  const { start, end } = windowOf(order, pos)
+  const { start, end } = fullQueue ? { start: 0, end: order.length } : windowOf(order, pos)
   const kept = order.slice(start, end)
   const keptSet = new Set(kept)
   // старые индексы → новые: треки остаются в порядке списка, выброшенные выпадают
@@ -146,6 +152,12 @@ export function buildSnapshot(input: SnapshotInput): SnapshotBody | null {
     context: input.context,
     context_title: input.contextTitle,
   }
+  const origins = saveOrigins([...remap.keys()].map(i => tracks[i]))
+  if (origins.length) body.playlist_entries = origins
+  if (input.context?.startsWith('album:')) {
+    const numbers = [...remap.keys()].map(i => albumNumber(tracks[i], input.context))
+    if (numbers.some(Boolean)) body.album_rows = numbers
+  }
   if (!isIdentity(newOrder)) body.shuffle_order = newOrder
   if (auto.length) body.auto = auto
   const project = (indices: ReadonlySet<number>) => {
@@ -158,6 +170,7 @@ export function buildSnapshot(input: SnapshotInput): SnapshotBody | null {
   }
   if (input.autoIndices) body.auto_indices = project(input.autoIndices)
   if (input.manualIndices?.size) body.manual_indices = project(input.manualIndices)
+  if (input.pinnedIndices?.size) body.pinned_indices = project(input.pinnedIndices)
   return body
 }
 
@@ -249,8 +262,23 @@ export function parseSnapshot(raw: string | null | undefined, account: string): 
     context: data.context as string | null,
     context_title: data.context_title as string | null,
   }
+  const numbers = data.album_rows
+  if (body.context?.startsWith('album:') && Array.isArray(numbers) && numbers.length === tracks.length &&
+      numbers.every(n => Number.isSafeInteger(n) && n >= 0 && n <= 1_000_000)) {
+    body.album_rows = numbers
+    tracks.forEach((row,i) => { if (numbers[i]) tracks[i] = albumRow(row, body.context!, numbers[i]) })
+  }
+  if (data.playlist_entries !== undefined) {
+    if (!validOrigins(data.playlist_entries, tracks)) return null
+    body.playlist_entries = data.playlist_entries
+  }
   if (order) body.shuffle_order = order as number[]
   if (auto) body.auto = auto as string[]
+  // Закрепление независимо от происхождения. Ошибка необязательных меток
+  // не должна лишить владельца всей очереди.
+  const pins = data.pinned_indices
+  if (Array.isArray(pins) && pins.length <= tracks.length && new Set(pins).size === pins.length &&
+      pins.every(i => Number.isInteger(i) && i >= 0 && i < tracks.length)) body.pinned_indices = pins
   const marked = new Set<number>()
   for (const key of ['auto_indices', 'manual_indices'] as const) {
     const indices = data[key]

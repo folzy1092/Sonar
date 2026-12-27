@@ -113,7 +113,7 @@ const hue = (s: string) => ([...s].reduce((a, c) => a + c.charCodeAt(0), 0) * 47
                 </span>
                 <b>{m.name}</b>
                 <span class="who">
-                  <span class="avs">{m.avatars.map((a) => <img class="av" src={avatarUrl(a)} alt="" width="22" height="22" decoding="async" />)}</span>
+                  <span class="avs">{m.avatars.map((a) => <img class="av" src={avatarUrl(a)} alt="" width="22" height="22" loading="lazy" decoding="async" />)}</span>
                   <i>{m.who}{m.more > 0 && <> {t('и ещё {n}', { n: m.more })}</>}</i>
                 </span>
               </div>
@@ -129,7 +129,7 @@ const hue = (s: string) => ([...s].reduce((a, c) => a + c.charCodeAt(0), 0) * 47
         <span class="mini__cv mk-cv mk-cv--1"></span>
         <span class="mini__tx">
           <b>gates</b>
-          <i><img class="av av--xs" src={avatarUrl('cowboyclicker')} alt="" width="15" height="15" decoding="async" />cowboyclicker</i>
+          <i><img class="av av--xs" src={avatarUrl('cowboyclicker')} alt="" width="15" height="15" loading="lazy" decoding="async" />cowboyclicker</i>
         </span>
         <span class="rb rb--like"><span class="ic" style="--s: 17"><Icon name="mc:heart-line" size={17} /></span></span>
       </div>

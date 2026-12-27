@@ -3,6 +3,7 @@ package com.folzy.sonar.core.storage
 import android.util.Log
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.library.Covers
+import com.folzy.sonar.core.library.PlaylistCompare
 import com.folzy.sonar.core.model.Album
 import com.folzy.sonar.core.model.Artist
 import com.folzy.sonar.core.model.SonarJson
@@ -27,7 +28,7 @@ import kotlinx.serialization.SerializationException
 // Зеркало iOS `Core/Storage/PlaylistStore.swift` (там же `PlaylistMath`, `PlaylistDuration`) и ПК `store/mod.rs`
 // «плейлисты» (DB.md `playlists` + `playlist_items`). **Менять во всех местах: iOS, Windows, Android.**
 // Имена полей JSON — как `CodingKeys` на iPhone: `collections.json` одинаковый.
-// Отличия от iOS: `ListShareLive` (живая ссылка «Поделиться») появится с экраном «Поделиться»; `now` — Long (мс).
+// Живая ссылка «Поделиться» следит за изменениями playlists в PlaylistLinks. Время now — Long (мс).
 
 /** Только в collections.json. Места до удаления различают даже две соседние одинаковые карточки. */
 @Serializable
@@ -193,9 +194,34 @@ class PlaylistStore(
         val playlists: List<SonarPlaylist> = emptyList(),
         val albums: List<SavedAlbum>? = null,
         val artists: List<FollowedArtist>? = null,
+        val imports: Map<String, ImportReceipt>? = null,
+        val history: Map<String, PlaylistHistory>? = null,
     )
 
     private val lock = Any()
+    private val receipts = mutableMapOf<String, ImportReceipt>()
+    private val diskLock = Any()
+    private val histories = mutableMapOf<String, PlaylistHistory>()
+    internal val versionRevision = MutableStateFlow(0L)
+    internal var importProfile: () -> String? = { null }
+    // Читаем StateFlow, не берём блокировку AccountStore из-под блокировки списка.
+    internal var ownerGeneration: () -> Long = { 0L }
+    internal var limited: () -> Boolean = { false }
+
+    internal fun selection(list: SonarPlaylist, generation: Long, offline: Boolean): PlaylistSelection = synchronized(lock) {
+        val limit = list.rowLimit(limited())
+        val profile = importProfile()
+        val ids = history(list, profile).ids
+        PlaylistSelection(list, generation, profile, offline, limit, PlaylistAccess(ids, limit))
+    }
+
+    internal fun matches(selection: PlaylistSelection): Boolean = synchronized(lock) {
+        val current = playlist(selection.list.id) ?: return false
+        selection.owner == ownerGeneration() && selection.profile == importProfile() && current == selection.list &&
+            selection.limit == current.rowLimit(limited()) &&
+            (histories[current.id]?.takeIf { it.profile == importProfile() }?.ids ?: selection.access.ids) == selection.access.ids
+    }
+
     private val pendingWrite = AtomicReference<Snapshot?>(null)
 
     private val playlistsFlow = MutableStateFlow<List<SonarPlaylist>>(emptyList())
@@ -220,6 +246,11 @@ class PlaylistStore(
         if (file.exists()) {
             try {
                 val snapshot = SonarJson.decodeFromString(Snapshot.serializer(), file.readText(Charsets.UTF_8))
+                receipts.putAll(snapshot.imports.orEmpty())
+                for (list in snapshot.playlists) {
+                    val saved = snapshot.history?.get(list.id) ?: continue
+                    if (saved.ids.size == list.tracks.size && saved.ids.toSet().size == saved.ids.size) histories[list.id] = saved
+                }
                 playlistsFlow.value = snapshot.playlists
                 albumsFlow.value = snapshot.albums.orEmpty()
                 artistsFlow.value = snapshot.artists.orEmpty()
@@ -253,19 +284,169 @@ class PlaylistStore(
     fun create(name: String, tracks: List<Track> = emptyList(), sourceRef: String? = null): String? =
         createPlaylist(name, tracks, sourceRef, keepOccurrences = false)
 
-    private fun createPlaylist(name: String, tracks: List<Track>, sourceRef: String?, keepOccurrences: Boolean): String? {
+    internal fun createImported(name: String, tracks: List<Track>, sourceRef: String?, keepRepeats: Boolean = false): String? =
+        createPlaylist(name, tracks, sourceRef, keepOccurrences = keepRepeats, imported = true)
+
+    /** Записать приватность до того, как новый список увидят наблюдатели и синхронизация. */
+    internal fun createPrivate(name: String, tracks: List<Track>, hide: (String) -> Boolean): String? =
+        if (tracks.isEmpty()) null else createPlaylist(name, tracks, null, keepOccurrences = false, beforeInsert = hide)
+
+    private fun createPlaylist(
+        name: String, tracks: List<Track>, sourceRef: String?, keepOccurrences: Boolean, imported: Boolean = false,
+        beforeInsert: ((String) -> Boolean)? = null,
+    ): String? {
+        val generation = ownerGeneration()
+        val profile = if (imported || keepOccurrences) importProfile() else null
         val clean = PlaylistMath.cleanName(name) ?: return null
         if (!roomFor(playlistsFlow.value.size)) return null
+        val list = if (keepOccurrences) tracks.toList() else PlaylistMath.add(tracks, emptyList(), atStart = false).list
+        if (limited() && list.size > PlaylistCompare.FREE_ROWS) return null
         val id = "pl_" + UUID.randomUUID().toString().replace("-", "").take(ID_LENGTH).lowercase()
+        if (beforeInsert != null && !beforeInsert(id)) return null
         synchronized(lock) {
             val stamp = now()
-            val list = if (keepOccurrences) tracks.toList() else PlaylistMath.add(tracks, emptyList(), atStart = false).list
+            if (generation != ownerGeneration() || (limited() && list.size > PlaylistCompare.FREE_ROWS)) return null
             val created = SonarPlaylist(id, clean, list, hidden = false, sourceRef = sourceRef, createdAt = stamp, updatedAt = stamp)
+            if (keepOccurrences || imported) histories[id] = PlaylistHistory(profile, created.entryIds(), importedRepeats = imported && keepOccurrences)
+            if (imported) receipts[id] = ImportReceipt(profile, sourceRef, stamp, list.mapTo(linkedSetOf()) { it.ref }, entries = histories[id]?.ids?.toSet())
             playlistsFlow.value = listOf(created) + playlistsFlow.value
             save()
         }
         notifyChanged()
         return id
+    }
+
+    private fun history(list: SonarPlaylist, profile: String?): PlaylistHistory =
+        histories[list.id]?.takeIf { it.profile == profile && it.ids.size == list.tracks.size }
+            ?: PlaylistHistory(profile, list.entryIds())
+
+    internal fun syncEntryIds(list: SonarPlaylist): List<String>? {
+        val profile = importProfile()
+        return synchronized(lock) {
+            histories[list.id]?.takeIf {
+                it.profile == profile && (it.versions.isNotEmpty() || it.importedRepeats) && it.ids.size == list.tracks.size && playlist(list.id) == list
+            }?.ids
+        }
+    }
+
+    internal fun versions(id: String): List<PlaylistVersion> {
+        val profile = importProfile()
+        return synchronized(lock) { histories[id]?.takeIf { it.profile == profile }?.versions.orEmpty() }
+    }
+
+    internal fun reviewVersion(id: String, target: PlaylistVersion): VersionReview? {
+        val profile = importProfile()
+        return synchronized(lock) {
+            val current = playlist(id) ?: return null
+            val active = history(current, profile)
+            if (!target.valid() || target !in active.versions) return null
+            VersionReview(current, active.ids, target)
+        }
+    }
+
+    /** Ручная версия и возврат записываются на IO вместе со списком. При сбое исходный список остаётся в памяти. */
+    internal fun saveVersion(expected: SonarPlaylist): Boolean = commitVersion(expected, null)
+
+    internal fun restoreVersion(review: VersionReview): Boolean = commitVersion(review.before, review)
+
+    private fun commitVersion(expected: SonarPlaylist, review: VersionReview?): Boolean {
+        val profile = importProfile()
+        synchronized(lock) {
+            val id = expected.id
+            if (degraded || playlist(id) != expected || expected.owner != null || expected.isCollab) return false
+            val current = history(expected, profile)
+            val selected = review?.selected
+            if (selected != null && (current.ids != review.currentIds || selected !in current.versions || !selected.valid())) return false
+            val stamp = now()
+            val backup = PlaylistVersion(
+                if (selected == null) VersionKind.Manual else VersionKind.BeforeRestore,
+                stamp, expected.name, expected.tracks, current.ids,
+            )
+            val next = if (selected == null) expected else expected.copy(
+                name = selected.name, tracks = selected.tracks, removedSlots = null, updatedAt = stamp,
+            )
+            val history = current.adding(backup).withIds(selected?.ids ?: current.ids)
+            val lists = playlistsFlow.value.map { if (it.id == id) next else it }
+            val updated = receipts[id]?.observing(expected, next, current.ids, history.ids)
+            val snapshot = snapshot().copy(
+                playlists = lists,
+                history = histories + (id to history),
+                imports = if (updated != null) receipts + (id to updated) else receipts.toMap().ifEmpty { null },
+            )
+            synchronized(diskLock) {
+                if (!writeSnapshot(snapshot)) return false
+                pendingWrite.set(null)
+            }
+            histories[id] = history
+            if (updated != null) receipts[id] = updated
+            playlistsFlow.value = lists
+            versionRevision.value++
+        }
+        if (review != null) notifyChanged()
+        return true
+    }
+
+    internal fun rememberConflict(id: String, incoming: PlaylistVersion) {
+        val profile = importProfile()
+        synchronized(lock) {
+            val local = playlist(id) ?: return
+            if (degraded || local.owner != null || local.isCollab || !incoming.valid()) return
+            val current = history(local, profile)
+            if (incoming.matches(local, current.ids)) return
+            histories[id] = current.adding(incoming)
+            versionRevision.value++
+            save()
+        }
+    }
+
+    internal fun importUndo(id: String): ImportUndo? {
+        val profile = importProfile()
+        return synchronized(lock) {
+            val list = playlist(id) ?: return null
+            val receipt = receipts[id] ?: return null
+            if (degraded || !receipt.belongsTo(list, profile)) return null
+            val ids = histories[id]?.ids
+            if (receipt.entries != null && ids?.size != list.tracks.size) return null
+            ImportUndo(list, receipt, ids)
+        }
+    }
+
+    /** Условия подтверждения сверяем повторно в той же транзакции, что и запись. */
+    internal fun undoImport(preview: ImportUndo): Boolean {
+        val profile = importProfile()
+        synchronized(lock) {
+            val before = preview.before
+            val receipt = receipts[before.id] ?: return false
+            if (degraded || receipt != preview.receipt || !receipt.belongsTo(before, profile) || playlist(before.id) != before) return false
+            if (histories[before.id]?.ids != preview.ids) return false
+            val nextHistory = histories.toMutableMap()
+            val lists = if (preview.removesPlaylist) {
+                nextHistory.remove(before.id)
+                playlistsFlow.value.filterNot { it.id == before.id }
+            } else {
+                val remaining = before.afterRemoval(preview.retained) {
+                    preview.removed.sorted()
+                }.copy(sourceRef = null, updatedAt = now())
+                nextHistory[before.id]?.let { history ->
+                    nextHistory[before.id] = history.withIds(history.ids.filterIndexed { i, _ -> i !in preview.removed })
+                }
+                playlistsFlow.value.map { if (it.id == before.id) remaining else it }
+            }
+            val next = snapshot().copy(
+                playlists = lists, history = nextHistory.ifEmpty { null },
+                imports = (receipts - before.id).ifEmpty { null },
+            )
+            synchronized(diskLock) {
+                if (!writeSnapshot(next)) return false
+                pendingWrite.set(null)
+            }
+            receipts.remove(before.id)
+            histories.clear()
+            histories.putAll(nextHistory)
+            playlistsFlow.value = lists
+        }
+        notifyChanged()
+        return true
     }
 
     fun rename(id: String, name: String) {
@@ -280,6 +461,8 @@ class PlaylistStore(
     fun delete(id: String) {
         synchronized(lock) {
             if (playlistsFlow.value.none { it.id == id }) return
+            receipts.remove(id)
+            histories.remove(id)
             playlistsFlow.value = playlistsFlow.value.filter { it.id != id }
             save()
         }
@@ -287,9 +470,12 @@ class PlaylistStore(
     }
 
     /** Добавить треки; возвращает, сколько добавилось (уже лежащие пропускаются). */
-    fun add(tracks: List<Track>, id: String, atStart: Boolean): Int {
+    fun add(tracks: List<Track>, id: String, atStart: Boolean, expected: SonarPlaylist? = null): Int {
         var added = 0
-        edit(id, skipIf = { PlaylistMath.add(tracks, it.tracks, atStart).added == 0 }) {
+        edit(id, skipIf = { list ->
+            val next = PlaylistMath.add(tracks, list.tracks, atStart)
+            (expected != null && expected != list) || next.added == 0 || next.list.size > (list.rowLimit(limited()) ?: Int.MAX_VALUE)
+        }) {
             val result = PlaylistMath.add(tracks, it.tracks, atStart)
             added = result.added
             it.copy(tracks = result.list, removedSlots = null)
@@ -310,11 +496,40 @@ class PlaylistStore(
      * Убрать треки по местам ([PlaylistMath.removing]): остальные копии того же ref остаются. Возвращает убранное —
      * с ним [restore] вернёт треки на те же места.
      */
-    fun removeAt(spots: List<PlaylistSpot>, id: String): List<PlaylistSpot> {
+    fun removeAt(spots: List<PlaylistSpot>, id: String): List<PlaylistSpot> = removeChecked(spots, id, null)
+
+    /** Квитанция живёт только до закрытия плашки. Восстановить можно те же места один раз и в том же профиле. */
+    private class Removal(
+        val before: SonarPlaylist, val ids: List<String>?, val owner: Long, val profile: String?,
+        val remaining: List<Track>, val keptIds: List<String>?, private val spots: List<PlaylistSpot>,
+    ) : AbstractList<PlaylistSpot>() {
+        var consumed = false
+        override val size get() = spots.size
+        override fun get(index: Int) = spots[index]
+    }
+
+    internal fun removeChecked(spots: List<PlaylistSpot>, id: String, expected: PlaylistSelection?): List<PlaylistSpot> {
         var removed: List<PlaylistSpot> = emptyList()
-        edit(id, skipIf = { PlaylistMath.removing(spots, it.tracks).removed.isEmpty() }) {
+        edit(id, skipIf = {
+            (expected != null && (expected.list.id != id || !matches(expected))) ||
+                PlaylistMath.removing(spots, it.tracks).removed.isEmpty()
+        }, updateIds = { ids, _ ->
+            val gone = removed.mapTo(hashSetOf()) { it.index }
+            ids.filterIndexed { index, _ -> index !in gone }
+        }) {
             val result = PlaylistMath.removing(spots, it.tracks)
-            removed = result.removed
+            // На старом устройстве у списка ещё может не быть истории. Зафиксируем номера
+            // повторов до первого удаления, иначе выжившая копия получит ID удалённой.
+            if (id !in histories && it.owner == null && !it.isCollab) {
+                val seen = hashSetOf<String>()
+                if (it.tracks.any { track -> !seen.add(track.ref) }) {
+                    histories[id] = PlaylistHistory(importProfile(), expected?.access?.ids ?: it.entryIds())
+                }
+            }
+            val ids = histories[id]?.ids
+            val gone = result.removed.mapTo(hashSetOf()) { spot -> spot.index }
+            removed = Removal(it, ids, ownerGeneration(), importProfile(), result.list,
+                ids?.filterIndexed { index, _ -> index !in gone }, result.removed)
             it.afterRemoval(result.list) { result.removed.map { spot -> spot.index } }
         }
         return removed
@@ -329,9 +544,36 @@ class PlaylistStore(
 
     /** «Отменить» после [removeAt]: треки встают на прежние места. Возвращает, сколько вернулось. */
     fun restore(spots: List<PlaylistSpot>, id: String): Int {
-        if (spots.isEmpty() || playlist(id) == null) return 0
-        edit(id) { it.copy(tracks = PlaylistMath.restoring(spots, it.tracks), removedSlots = null) }
-        return spots.size
+        if (spots.isEmpty()) return 0
+        val undo = spots as? Removal
+        var count = 0
+        edit(id, skipIf = { list ->
+            if (undo == null) {
+                spots.size > (list.rowLimit(limited()) ?: Int.MAX_VALUE) - list.tracks.size
+            } else {
+                // При обмене создаются новые объекты даже для того же состава. Сверяем
+                // содержимое и ID всех выживших записей, а не ссылку на старый список.
+                val currentIds = histories[id]?.ids
+                val expectedIds = undo.keptIds ?: if (currentIds != null) list.entryIds() else null
+                undo.consumed || undo.owner != ownerGeneration() || undo.profile != importProfile() || undo.before.id != id ||
+                    undo.before.createdAt != list.createdAt || undo.before.owner != list.owner || undo.before.isCollab != list.isCollab ||
+                    list.tracks != undo.remaining || currentIds != expectedIds
+            }
+        }, updateIds = { ids, after ->
+            undo?.ids ?: run {
+                val order = ids.toMutableList<String?>()
+                for (spot in spots.sortedBy { it.index }) order.add(minOf(spot.index, order.size), null)
+                after.entryIds(order, histories[id]?.retired.orEmpty())
+            }
+        }) {
+            count = spots.size
+            undo?.consumed = true
+            // После отдельного обмена удалённый повтор уже отмечен в журнале.
+            // Передаём ровно исходные идентификаторы, а не новый номер повтора.
+            if (undo?.ids != null) histories[id]?.let { old -> histories[id] = old.copy(importedRepeats = true) }
+            it.copy(tracks = undo?.before?.tracks ?: PlaylistMath.restoring(spots, it.tracks), removedSlots = null)
+        }
+        return count
     }
 
     /** Новый порядок (режим выбора): чего нет в order — убрано. */
@@ -342,12 +584,22 @@ class PlaylistStore(
     }
 
     /** Одна правка плейлиста: [skipIf] — ничего не менять, [change] — новый вид; `updatedAt` обновляется. */
-    private fun edit(id: String, skipIf: (SonarPlaylist) -> Boolean = { false }, change: (SonarPlaylist) -> SonarPlaylist) {
+    private fun edit(
+        id: String,
+        skipIf: (SonarPlaylist) -> Boolean = { false },
+        updateIds: ((List<String>, SonarPlaylist) -> List<String>)? = null,
+        change: (SonarPlaylist) -> SonarPlaylist,
+    ) {
         synchronized(lock) {
             val list = playlistsFlow.value
             val index = list.indexOfFirst { it.id == id }
             if (index < 0 || skipIf(list[index])) return
             val edited = change(list[index]).copy(updatedAt = now())
+            val previousIds = histories[id]?.ids
+            histories[id]?.let {
+                histories[id] = if (updateIds == null) it.afterEdit(list[index], edited) else it.withIds(updateIds(it.ids, edited))
+            }
+            receipts[id]?.let { receipts[id] = it.observing(list[index], edited, previousIds, histories[id]?.ids) }
             playlistsFlow.value = list.toMutableList().also { it[index] = edited }
             save()
         }
@@ -398,21 +650,47 @@ class PlaylistStore(
      * Пришло с другого устройства: заменить плейлисты [upsert] целиком (новые встают по `createdAt`, новые сверху),
      * убрать [remove]. Одна запись файла на всю пачку — 400 треков с ПК не пишутся 400 раз.
      */
-    fun applySynced(upsert: List<SonarPlaylist>, remove: Set<String> = emptySet()) {
+    fun applySynced(
+        upsert: List<SonarPlaylist>, remove: Set<String> = emptySet(), entryIds: Map<String, List<String>> = emptyMap(),
+    ) {
         if (upsert.isEmpty() && remove.isEmpty()) return
+        val profile = importProfile()
         synchronized(lock) {
+            receipts.keys.removeAll(remove)
+            histories.keys.removeAll(remove)
+            var historyChanged = false
             val list = playlistsFlow.value.filter { it.id !in remove }.toMutableList()
             for (incoming in upsert) {
                 val playlist = incoming.copy(removedSlots = null)
                 val index = list.indexOfFirst { it.id == playlist.id }
+                val previousIds = histories[playlist.id]?.ids
+                val ids = entryIds[playlist.id]
+                if (ids != null && ids.size == playlist.tracks.size && ids.toSet().size == ids.size) {
+                    val local = list.getOrNull(index)
+                    var history = local?.let { history(it, profile) } ?: PlaylistHistory(profile, ids)
+                    if (local != null && local.owner == null && !local.isCollab &&
+                        (local.name != playlist.name || local.tracks != playlist.tracks || history.ids != ids)) {
+                        history = history.adding(PlaylistVersion(VersionKind.BeforeSync, now(), local.name, local.tracks, history.ids))
+                        versionRevision.value++
+                    }
+                    val next = history.withIds(ids)
+                    if (histories[playlist.id] != next) historyChanged = true
+                    histories[playlist.id] = next
+                } else if (index >= 0) {
+                    histories[playlist.id]?.let { histories[playlist.id] = it.afterEdit(list[index], playlist) }
+                }
                 if (index >= 0) {
+                    receipts[playlist.id]?.let { receipts[playlist.id] = it.observing(list[index], playlist, previousIds, histories[playlist.id]?.ids) }
                     list[index] = playlist
                 } else {
                     val at = list.indexOfFirst { it.createdAt < playlist.createdAt }
                     list.add(if (at < 0) list.size else at, playlist)
                 }
             }
-            if (list == playlistsFlow.value) return
+            if (list == playlistsFlow.value) {
+                if (historyChanged) save()
+                return
+            }
             playlistsFlow.value = list
             save()
         }
@@ -466,20 +744,33 @@ class PlaylistStore(
             warn("файл collections.json не разобран, запись пропущена")
             return
         }
-        pendingWrite.set(Snapshot(playlistsFlow.value, albumsFlow.value, artistsFlow.value))
+        pendingWrite.set(snapshot())
         writer.execute(::flushPending)
     }
 
+    private fun snapshot() = Snapshot(
+        playlistsFlow.value, albumsFlow.value, artistsFlow.value,
+        receipts.toMap().ifEmpty { null }, histories.toMap().ifEmpty { null },
+    )
+
     private fun flushPending() {
-        val snapshot = pendingWrite.getAndSet(null) ?: return
+        synchronized(diskLock) {
+            val snapshot = pendingWrite.getAndSet(null) ?: return
+            writeSnapshot(snapshot)
+        }
+    }
+
+    private fun writeSnapshot(snapshot: Snapshot): Boolean {
         try {
             val text = SonarJson.encodeToString(Snapshot.serializer(), snapshot)
             writeAtomically(text)
+            return true
         } catch (e: IOException) {
             warn("не записалось: ${e.message}")
         } catch (e: SerializationException) {
             warn("не закодировалось: ${e.message}")
         }
+        return false
     }
 
     private fun writeAtomically(text: String) {

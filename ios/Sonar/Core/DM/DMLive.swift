@@ -94,6 +94,75 @@ enum DMWire {
     }
 }
 
+/// До подтверждения хранит текст и выбранную запись. Только ручной повтор того же содержимого получает прежний id.
+@Observable
+final class MessageDraft {
+    struct Submission: Equatable {
+        let id: String
+        let text: String
+        let attachments: [DMAttachment]
+    }
+
+    private var revision: UInt64 = 0
+    private var submitted: UInt64 = 0
+    var text = "" { didSet { if text != oldValue { revision &+= 1 } } }
+    var track: Track? { didSet { if track != oldValue { revision &+= 1 } } }
+    private var attempt: Submission?
+    private(set) var sending = false
+
+    private func content(id: String) -> Submission? {
+        let items: [DMAttachment] = track.map { [.track(ref: $0.ref, title: $0.title, artist: $0.artist, coverURL: $0.coverURL)] } ?? []
+        guard case let .success(body) = DMCore.checkDraft(text, attachments: items) else { return nil }
+        return Submission(id: id, text: body, attachments: items)
+    }
+
+    func begin() -> Submission? {
+        guard !sending, let body = content(id: attempt?.id ?? "") else { return nil }
+        if body != attempt { attempt = Submission(id: DMWire.clientID(), text: body.text, attachments: body.attachments) }
+        submitted = revision
+        sending = true
+        return attempt
+    }
+
+    func finish(_ request: Submission, sent: Bool) {
+        guard attempt == request else { return }
+        sending = false
+        guard sent else { return }
+        if revision == submitted && content(id: request.id) == request {
+            text = ""
+            track = nil
+        }
+        attempt = nil
+    }
+}
+
+/// В памяти текущего сеанса. Возврат к диалогу видит тот же экземпляр,
+/// поэтому завершение отправки не оставит черновик навсегда занятым.
+@MainActor
+final class ConversationDrafts {
+    static let shared = ConversationDrafts()
+    enum Key: Hashable { case direct(String), group(String) }
+    private var stamp: AccountStore.SessionStamp?
+    private var owner: String?
+    private var entries: [Key: MessageDraft] = [:]
+
+    func current(_ key: Key) -> MessageDraft {
+        draft(key, owner: AccountStore.shared.user?.id, session: AccountStore.shared.sessionStamp)
+    }
+
+    func draft(_ key: Key, owner: String?, session: AccountStore.SessionStamp) -> MessageDraft {
+        if stamp != session || owner != self.owner {
+            entries.removeAll()
+            self.owner = owner
+            stamp = session
+        }
+        if let stored = entries[key] { return stored }
+        let new = MessageDraft()
+        entries[key] = new
+        return new
+    }
+}
+
 @MainActor
 @Observable
 final class DMStore {
@@ -269,19 +338,32 @@ final class DMStore {
         return r.id
     }
 
-    func send(thread: String, text: String, attachments: [DMAttachment], replyTo: String?) async {
-        guard let client else { return }
-        let draft = DMMessage(id: DMWire.clientID(), threadID: thread, from: me, text: text, attachments: attachments,
+    static func post(_ request: MessageDraft.Submission, path: String, replyTo: String?, client: APIClient) async throws -> DMWireMessage {
+        try await client.send("POST", "dm/threads/\(path)/messages",
+                              body: SendBody(id: request.id, text: request.text,
+                                             attachments: request.attachments.map(DMWire.wire), replyTo: replyTo),
+                              as: DMWireMessage.self)
+    }
+
+    @discardableResult
+    func send(thread: String, text: String, attachments: [DMAttachment], replyTo: String?, id: String = DMWire.clientID()) async -> Bool {
+        guard let client else { return false }
+        resetIfOtherAccount()
+        let session = AccountStore.shared.sessionStamp
+        let draft = DMMessage(id: id, threadID: thread, from: me, text: text, attachments: attachments,
                               replyTo: replyTo, sentAt: Int(Date().timeIntervalSince1970 * 1000), editedAt: nil, deleted: false)
         messages = DMWire.upsert(messages, draft)
         do {
-            let saved = try await client.send("POST", "dm/threads/\(path(thread))/messages",
-                                              body: SendBody(id: draft.id, text: text, attachments: attachments.map(DMWire.wire), replyTo: replyTo),
-                                              as: DMWireMessage.self)
+            let saved = try await Self.post(.init(id: id, text: text, attachments: attachments),
+                                            path: path(thread), replyTo: replyTo, client: client)
+            guard session == AccountStore.shared.sessionStamp, draft.from == me else { return false }
             messages = DMWire.upsert(messages, saved.model)
+            return true
         } catch {
-            messages.removeAll { $0.id == draft.id }
-            lastError = error.localizedDescription
+            guard session == AccountStore.shared.sessionStamp, draft.from == me else { return false }
+            messages.removeAll { $0 == draft }
+            if !Task.isCancelled { lastError = error.localizedDescription }
+            return false
         }
     }
 
@@ -405,9 +487,15 @@ final class DMStore {
     }
 
     private func receive(_ task: URLSessionWebSocketTask) {
+        let owner = AccountStore.shared.sessionStamp
         task.receive { [weak self] result in
             Task { @MainActor in
                 guard let self, self.socket === task else { return }
+                guard owner == AccountStore.shared.sessionStamp else {
+                    task.cancel(with: .goingAway, reason: nil)
+                    self.socket = nil
+                    return
+                }
                 switch result {
                 case let .success(.string(text)):
                     self.handle(Data(text.utf8))

@@ -33,6 +33,7 @@ mod launch_marker;
 mod track_cache;
 mod mini;
 mod track_links;
+mod settings_portable;
 mod settings_profile;
 mod settings_profile_codec;
 mod settings_profile_v2_codec;
@@ -43,6 +44,7 @@ mod now_push;
 mod offline;
 mod offline_index;
 mod monitors;
+mod placement;
 mod obs;
 mod providers;
 mod recent_cache;
@@ -131,14 +133,6 @@ pub fn run() {
       // офлайн-режим — первым, до любой сетевой задачи (docs/OFFLINE.md §4.1)
       offline::set_on(offline::from_setting(db.setting(offline::KEY)));
 
-      // тексты: неделя с прослушивания, у Любимых — две; в офлайне не чистим — нового текста не взять
-      let pruned = if offline::is_on() { Ok(0) } else { db.prune_lyrics(store::now_ms()) };
-      if let Ok(n) = pruned {
-        if n > 0 {
-          log::info!("[lyrics] удалено старых текстов: {n}");
-        }
-      }
-
       let core = Arc::new(Core::new());
       set_sc_hooks(&core, app.handle());
       // VK убран (2026-11-25): access_key его треков больше не нужны
@@ -175,6 +169,7 @@ pub fn run() {
       background::init(background::enabled_from_setting(db.setting("system.power_saving").ok().flatten().as_ref()));
       if let Some(w) = app.get_webview_window("main") {
         background::watch(&w);
+        placement::setup(app, &dir);
       }
       tray::setup(app)?;
       // значок приложения (`appearance.app_icon`): основной уже в exe, другой ставим сразу, до показа окна
@@ -270,6 +265,7 @@ pub fn run() {
       app.manage(remote::Remote::new(app.handle().clone()));
       // папки с музыкой: индекс из базы, фоновый скан и слежка
       local::commands::init(app.handle());
+      local::queue::setup(app.handle());
       // офлайн-индекс: сверка кэша треков с базой и подписка на его изменения
       offline_index::init(app.handle());
       // синхронизация аккаунта: молчит, пока не подключён сервер Sonar
@@ -287,6 +283,7 @@ pub fn run() {
       settings_profile::settings_profile_v1_snapshot,
       settings_profile::preview_settings_profile_v2,
       settings_profile::preview_reset_settings_profile_v2,
+      settings_profile::preview_portable_undo,
       settings_profile::cancel_settings_profile_v2,
       settings_profile::apply_settings_profile_v2,
       settings_profile::settings_profile_v2_effective,
@@ -338,6 +335,7 @@ pub fn run() {
       account::account_link_info,
       account::account_link_decide,
       account::account_share,
+      account::account_list_link,
       account::account_share_get,
       account::account_telemetry,
       account::account_launch_telemetry,
@@ -345,6 +343,7 @@ pub fn run() {
       account::eq_headphones,
       account::eq_headphone,
       blend::blend_source,
+      blend::blend_preview_source,
       blend::blend_cancel,
       blend::blend_release,
       blend::blend_get,
@@ -352,7 +351,10 @@ pub fn run() {
       blend::blend_rate,
       blend::blend_balance,
       downloads::download_tracks,
+      downloads::travel::travel_playlists,
       downloads::downloads_state,
+      downloads::downloads_schedule,
+      track_cache::track_audio_storage,
       downloads::downloaded_refs,
       downloads::downloads_pause,
       downloads::downloads_retry,
@@ -371,6 +373,7 @@ pub fn run() {
       remote::remote_unpair,
       remote::remote_state,
       export::export_playlist,
+      export::save_listening_export,
       export::save_image,
       export::save_cover,
       commands::prefetch_tracks,
@@ -425,6 +428,7 @@ pub fn run() {
       commands::fill_tracks,
       commands::load_player_state,
       commands::record_play,
+      commands::collection_folders,
       commands::get_setting,
       commands::set_setting,
       commands::offline_state,
@@ -445,8 +449,16 @@ pub fn run() {
       commands::import_playlist,
       import_link::import_link,
       import_link::import_cancel,
+      import_link::import_checkpoint,
+      import_link::import_refresh,
       import_link::import_retry,
       import_link::import_create,
+      import_link::import_preview,
+      import_link::import_batches,
+      import_link::import_undo,
+      import_link::playlist_versions,
+      import_link::review_version,
+      import_link::restore_version,
       recommendation_copy::recommendation_state,
       recommendation_copy::save_recommendation,
       recommendation_copy::remove_recommendation,
@@ -505,6 +517,9 @@ pub fn run() {
       live::room_api,
       commands::daypart_mix,
       commands::stats,
+      commands::listening_page,
+      commands::edit_listening,
+      commands::save_returns,
       commands::recap,
       commands::recap_periods,
       commands::cached_tracks,
@@ -519,10 +534,17 @@ pub fn run() {
       commands::set_zoom,
       commands::set_autostart,
       commands::first_paint,
+      commands::prune_old_lyrics,
       commands::autostart_enabled,
       commands::set_tray_mode,
+      local::queue::queue_drop_preview,
+      local::queue::queue_copy_preview,
+      local::queue::queue_files_accept,
+      local::queue::queue_files_cancel,
       local::commands::local_pick_folder,
       local::commands::local_rescan,
+      local::commands::local_choices,
+      local::commands::local_choose,
       local::commands::local_tracks,
       local::commands::local_search,
       dupes::commands::find_duplicates,

@@ -9,6 +9,8 @@ import com.folzy.sonar.core.model.number
 import com.folzy.sonar.core.model.string
 import com.folzy.sonar.core.storage.PlaylistMath
 import com.folzy.sonar.core.storage.PlaylistStore
+import com.folzy.sonar.core.storage.PlaylistVersion
+import com.folzy.sonar.core.storage.VersionKind
 import com.folzy.sonar.core.storage.SonarPlaylist
 import kotlin.math.abs
 import kotlin.math.nextUp
@@ -123,6 +125,7 @@ class PlaylistSyncAdapter(
 
     // оба поля — только под замком движка
     private val dirty = HashSet<String>()
+    private val conflicting = mutableMapOf<SyncKey, JsonElement>()
     private val cards = TrackCards()
 
     private class Item(
@@ -237,13 +240,18 @@ class PlaylistSyncAdapter(
         val out = LinkedHashMap<SyncKey, JsonElement>()
         for (playlist in store.playlists.value) {
             out[SyncKey("playlist", playlist.id)] = playlistValue(playlist)
-            val previous = previous(playlist, visible(items[playlist.id].orEmpty()))
+            val visible = visible(items[playlist.id].orEmpty())
+            val savedIds = store.syncEntryIds(playlist)
+            val previous = if (savedIds == null) previous(playlist, visible) else {
+                val known = visible.associateBy { it.key }
+                savedIds.mapIndexed { index, key -> known[key]?.takeIf { it.ref == playlist.tracks[index].ref } }
+            }
             val positions = PlaylistOrder.positions(previous.map { it?.position })
             val ids = ItemIds(playlist.id, journal)
             for ((index, track) in playlist.tracks.withIndex()) {
                 val prev = previous[index]
                 val position = positions[index]
-                val id = ids.assign(track.ref, prev)
+                val id = savedIds?.get(index) ?: ids.assign(track.ref, prev)
                 val at = prev?.value?.get("added_at")?.longValue
                     ?: journal.value("playlist_item", id)?.get("added_at")?.longValue
                     ?: now()
@@ -293,7 +301,50 @@ class PlaylistSyncAdapter(
         return false
     }
 
+    override fun conflict(change: SyncChange, journal: SyncJournalView) {
+        conflicting[SyncKey(change.type, change.key)] = change.value
+    }
+
+    private data class Decoded(val tracks: List<Track>, val ids: List<String>)
+
+    private fun decode(knownTracks: List<Track>, entries: List<Item>): Decoded {
+        val known = HashMap<String, Track>()
+        for (track in knownTracks) known.putIfAbsent(track.ref, track)
+        val decoded = HashMap<String, Track>()
+        val usable = entries.filter { item ->
+            val track = item.value["track"].decodeOrNull<Track>()?.takeIf { it.ref == item.ref }
+                ?: known[item.ref] ?: return@filter false
+            decoded[item.key] = track
+            true
+        }
+        val ids = visible(usable).map { it.key }
+        return Decoded(ids.map(decoded::getValue), ids)
+    }
+
+    /** Собираем входящую альтернативу поверх журнала, не помечая локальные изменения отправленными. */
+    private fun preserveConflicts(journal: SyncJournalView) {
+        if (conflicting.isEmpty()) return
+        val incoming = conflicting.toMap()
+        conflicting.clear()
+        val affected = incoming.mapNotNull { (key, value) ->
+            if (key.type == "playlist") key.key else value["playlist_id"].string ?: journal.value(key)?.get("playlist_id")?.string
+        }.toSet()
+        val alternative = object : SyncJournalView by journal {
+            override val rows = journal.rows + incoming.mapValues { SyncJournal.Row(it.value, 0, 0) }
+        }
+        val groups = items(alternative)
+        for (id in affected) {
+            val local = store.playlist(id) ?: continue
+            val head = incoming[SyncKey("playlist", id)] ?: journal.value("playlist", id) ?: continue
+            if (head.isNull) continue
+            val rows = decode(local.tracks, groups[id].orEmpty())
+            val name = head["name"].string?.let(PlaylistMath::cleanName) ?: local.name
+            store.rememberConflict(id, PlaylistVersion(VersionKind.Conflict, now(), name, rows.tracks, rows.ids))
+        }
+    }
+
     override fun finishApply(journal: SyncJournalView): Set<SyncKey> {
+        preserveConflicts(journal)
         if (dirty.isEmpty()) return emptySet()
         val ids = dirty.sorted()
         dirty.clear()
@@ -301,9 +352,10 @@ class PlaylistSyncAdapter(
         val upsert = ArrayList<SonarPlaylist>()
         val remove = HashSet<String>()
         val adopted = HashSet<SyncKey>()
+        val entryIds = mutableMapOf<String, List<String>>()
         for (id in ids) {
             val key = SyncKey("playlist", id)
-            // элементы есть, а самого плейлиста ещё нет — ждём его, элементы остаются «чужими»
+            // Элементы могут прийти раньше плейлиста. До шапки оставляем их в журнале.
             val value = journal.value(key) ?: continue
             adopted += key
             if (value.isNull) {
@@ -311,26 +363,14 @@ class PlaylistSyncAdapter(
                 continue
             }
             val existing = store.playlist(id)
-            val known = HashMap<String, Track>()
-            for (track in existing?.tracks.orEmpty()) known.putIfAbsent(track.ref, track)
-            val tracks = ArrayList<Track>()
-            // Прежде чем выбрать одно из обычных вхождений, отбрасываем непригодные карточки.
-            val decoded = HashMap<String, Track>()
-            val usable = items[id].orEmpty().filter { item ->
-                val track = item.value["track"].decodeOrNull<Track>()?.takeIf { it.ref == item.ref }
-                    ?: known[item.ref] ?: return@filter false
-                decoded[item.key] = track
-                true
-            }
-            for (item in visible(usable)) {
-                tracks += decoded.getValue(item.key)
-                adopted += SyncKey("playlist_item", item.key)
-            }
+            val rows = decode(existing?.tracks.orEmpty(), items[id].orEmpty())
+            entryIds[id] = rows.ids
+            for (item in rows.ids) adopted += SyncKey("playlist_item", item)
             val stamp = now()
             upsert += SonarPlaylist(
                 id = id,
                 name = value["name"].string?.let(PlaylistMath::cleanName) ?: existing?.name ?: DEFAULT_NAME,
-                tracks = tracks,
+                tracks = rows.tracks,
                 hidden = value["hidden"].bool ?: existing?.hidden ?: false,
                 sourceRef = value["source_ref"].string,
                 createdAt = value["created_at"].longValue ?: existing?.createdAt ?: stamp,
@@ -339,11 +379,11 @@ class PlaylistSyncAdapter(
                 collaborators = value["collaborators"].array?.mapNotNull { it["username"].string },
             )
         }
-        // удалённые элементы — тоже приняты (их уже нет в пересобранном списке)
+        // Удалённые элементы уже отсутствуют в пересобранном списке.
         for ((key, row) in journal.rows) {
             if (key.type == "playlist_item" && row.value.isNull && row.foreign) adopted += key
         }
-        store.applySynced(upsert = upsert, remove = remove)
+        store.applySynced(upsert = upsert, remove = remove, entryIds = entryIds)
         return adopted
     }
 

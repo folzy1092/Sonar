@@ -26,13 +26,15 @@ import kotlinx.coroutines.flow.asStateFlow
 // `windows/src/player/blend/set-builder.svelte.ts`; менять во всех местах: досчитать анализ сведения тем трекам, у кого
 // его нет («Анализирую 7 из 23»), потом порядок `SetBuilder.build` под кривую. «Играть со сведением» — очередь в порядке
 // сета и включённое Сведение, ⊕ «В мои плейлисты» — «Сет · <имя> (копия)».
-// Ничего не пишет на диск (как и на iPhone, и на ПК): сет живёт, пока открыта шторка. Вместо `@Observable` — [state];
+// Черновик живёт, пока открыта шторка. Версии пишутся отдельно и только по команде пользователя;
 // порядок под текущую кривую считается один раз на состояние (шторка читает `result` несколько раз за кадр).
 // Изоляция: ответы хаба приходят с потока его скоупа, поэтому всё состояние меняется под замком; `StateFlow` читают где угодно.
 
 /** Кто играет очередь: плеер приложения (`PlaybackEngine` на iPhone). */
 interface BlendSetPlayer {
     fun play(list: List<Track>, at: Int, context: String)
+    fun playSet(list: List<Track>, context: String, source: SetList?, slots: List<Int>, replaced: Int?) =
+        play(list, 0, context)
 }
 
 data class BlendSetState(
@@ -65,6 +67,8 @@ data class BlendSetState(
     val replacementVersion: SetFileVersion? = null,
     /** Исходные ref, в том числе за пределами первых 100 мест. Хвост не отправляем на анализ. */
     val sourceRefs: Set<String> = tracks.mapTo(hashSetOf()) { it.ref },
+    val sourceList: SetList? = null,
+    val sourceCards: List<SetCard> = emptyList(),
 ) {
     val replacedSlot: Int? get() = offlineOriginal?.first
     /** Для повторных вхождений достаточно одного анализа файла. */
@@ -266,6 +270,15 @@ class BlendSetStore(
         }
     }
 
+    /** Изменившийся прогноз сначала показываем. До повторного нажатия очередь не меняется. */
+    internal fun confirmTiming(snapshot: BlendSetState, fresh: SetTimingInputs): Boolean = synchronized(lock) {
+        if (snapshot !== stateFlow.value || snapshot.session == null) return@synchronized false
+        if (snapshot.minutes == 0 || snapshot.timed?.inputs == fresh) return@synchronized true
+        baselines.clear()
+        select(snapshot)
+        false
+    }
+
     /** Порядок сета; null — треков нет или анализ ещё идёт. */
     fun result(): SetResult? = synchronized(lock) { resultOf(stateFlow.value) }
 
@@ -343,6 +356,96 @@ class BlendSetStore(
         return SetSwap.APPLIED
     }
 
+    /** Перед восстановлением сохраняем именно показанный черновик. Ни очередь, ни звук здесь не изменяются. */
+    internal suspend fun recordVersion(
+        snapshot: BlendSetState, archive: SetVersionFiles, local: BlendSetOffline,
+        settings: BlendSettings, crossfadeSec: Double, linked: Boolean,
+        restore: SetVersion? = null, active: () -> Boolean, vocals: (String, Double) -> BlendVocalTiming?,
+    ): SetEntry {
+        fun live() = snapshot === stateFlow.value && active()
+        check(live() && snapshot.sourceList != null)
+        val current = checkNotNull(result())
+        val order = current.rows.map { requireNotNull(it.slot) }
+        val replacement = snapshot.replacedSlot?.let { slot ->
+            val track = snapshot.tracks[slot]
+            SetReplacement(slot, track.ref, track.durationMs, checkNotNull(snapshot.replacementVersion).stamp(),
+                track.title, track.artist)
+        }
+        val draft = withContext(Dispatchers.Default) {
+            val job = currentCoroutineContext()
+            fun checkActive() {
+                job.ensureActive()
+                check(snapshot === stateFlow.value)
+            }
+            val map = snapshot.timeline(linked, vocals, ::checkActive)
+            val cuts = BlendSetTime.points(map, order, settings, crossfadeSec, ::checkActive)
+            SetVersion(1, UUID.randomUUID().toString(), System.currentTimeMillis(), snapshot.sourceCards, order,
+                snapshot.pins.sorted(), snapshot.curve.name.lowercase(), snapshot.minutes,
+                snapshot.energy?.let { listOf(it.warmup, it.peak, it.finish) }, replacement, cuts,
+                snapshot.timed?.durationMs, beforeRestore = restore != null)
+        }
+        check(live())
+        val selected = if (restore != null) withContext(Dispatchers.IO) {
+            // Даже при совпадении всех песен нельзя принять карточку из другого архива.
+            check(archive.read(restore.entry()) == restore && restore.source == snapshot.sourceCards)
+            restore.replacement?.let { checkNotNull(local.recover(snapshot, it)) }
+        } else null
+        val restored = if (restore == null) null else withContext(Dispatchers.Default) {
+            val tracks = snapshot.tracks.toMutableList()
+            val found = snapshot.found.toMutableMap()
+            snapshot.offlineOriginal?.let { (slot, track) ->
+                found.remove(tracks[slot].ref)
+                tracks[slot] = track
+            }
+            val original = restore.replacement?.let { saved ->
+                val replacementTrack = checkNotNull(selected)
+                val old = tracks.set(saved.slot, replacementTrack.track)
+                found[saved.ref] = replacementTrack.analysis
+                saved.slot to old
+            }
+            val next = snapshot.copy(
+                tracks = tracks, found = found, done = tracks.distinctBy { it.ref }.size,
+                offlineOriginal = original, replacementVersion = selected?.version, pins = restore.pins.toSet(),
+                order = restore.order + tracks.indices.filterNot { it in restore.order },
+                curve = SetCurve.valueOf(restore.curve.uppercase()), minutes = restore.minutes,
+                energy = restore.energy?.let { SetEnergy(it[0], it[1], it[2]) },
+                pending = null, timed = null, timeFailed = false, pinsDoNotFit = false, revision = snapshot.revision + 1,
+            )
+            val job = currentCoroutineContext()
+            val timed = if (next.minutes == 0) null else BlendSetTime.build(
+                next.timeline(linked, vocals, job::ensureActive), next.curve, next.minutes, settings, crossfadeSec,
+                order = restore.order, preserveOccurrences = true, keepOrder = true, checkActive = job::ensureActive,
+            )
+            val exact = timed?.result ?: SetSlots.rank(next.inputs(), restore.order)
+            check(exact.rows.map { it.slot } == restore.order)
+            next.copy(timed = timed) to exact
+        }
+        check(live())
+        val entry = withContext(Dispatchers.IO) {
+            val job = currentCoroutineContext()
+            archive.save(draft) {
+                job.ensureActive()
+                val unchanged = (replacement == null || local.recover(snapshot, replacement) != null) &&
+                    (restore?.replacement == null || local.recover(snapshot, restore.replacement) != null)
+                job.ensureActive()
+                unchanged && live()
+            }
+        }
+        if (restored != null) {
+            currentCoroutineContext().ensureActive()
+            check(live())
+            synchronized(lock) {
+                check(snapshot === stateFlow.value)
+                seq++
+                previous = null
+                baselines.clear()
+                cached = restored
+                stateFlow.value = restored.first
+            }
+        }
+        return entry
+    }
+
     private fun resultOf(snapshot: BlendSetState): SetResult? {
         if (snapshot.tracks.isEmpty() || snapshot.analyzing) return null
         if (snapshot.minutes != 0) return snapshot.timed?.result?.takeIf { it.rows.isNotEmpty() }
@@ -366,7 +469,7 @@ class BlendSetStore(
         }
     }
 
-    fun start(list: List<Track>, name: String, ownerGeneration: Long = 0) {
+    fun start(list: List<Track>, name: String, ownerGeneration: Long = 0, sourceList: SetList? = null) {
         if (list.isEmpty()) return
         close()
         // анализ качает каждый трек — сет не больше `MAX_TRACKS` (Любимые на 2000 — часы трафика)
@@ -377,6 +480,7 @@ class BlendSetStore(
                 name = name, tracks = selected, curve = stateFlow.value.curve, cut = list.size - selected.size,
                 session = UUID.randomUUID().toString(), ownerGeneration = ownerGeneration,
                 sourceRefs = list.mapTo(hashSetOf()) { it.ref },
+                sourceList = sourceList, sourceCards = sourceList?.cards(list).orEmpty(),
             )
             cached = null
             seq
@@ -425,12 +529,15 @@ class BlendSetStore(
         val result = result() ?: return
         // сет — сведение, Sonar Deep: без подписки настройку не пишем, сет не запускаем, причина — тостом
         if (deepRefused()) return
-        val list = rows(result).map { it.track }
-        if (list.isEmpty()) return
+        val state = stateFlow.value
+        val rows = rows(result)
+        val list = rows.map { it.track }
+        if (list.isEmpty() || rows.size != result.rows.size) return
+        val slots = rows.map { it.row.slot ?: return }
         val context = title
         enableBlend()
         close()
-        player.play(list, 0, context)
+        player.playSet(list, context, state.sourceList, slots, state.replacedSlot)
     }
 
     /** При отказе хранилища оставляем предпросмотр и закрепления на месте. */

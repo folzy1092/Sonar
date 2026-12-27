@@ -30,7 +30,7 @@ interface Job {
 }
 
 const compatible = (a: BlendAnalysis | undefined, ref: string): a is BlendAnalysis =>
-  a?.ref === ref && (a.version === 1 || a.version === ANALYSIS_VERSION)
+  a?.ref === ref && (a.version === 1 || a.version === 2 || a.version === ANALYSIS_VERSION)
 
 export class AnalyzeQueue {
   private readonly ready = new Map<string, BlendAnalysis>()

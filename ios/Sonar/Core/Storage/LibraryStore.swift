@@ -352,3 +352,36 @@ enum ListMath {
         return rest
     }
 }
+
+extension LibraryStore {
+    /// Одна транзакция на все проверенные изменения. При отказе база и память остаются в прежнем состоянии.
+    func applyBatch(_ rows: [LibraryBatch.Row]) -> Bool {
+        guard let db, !loadFailed else { return false }
+        var tags = moods
+        var pins = sources
+        var changedSources = [String]()
+        for row in rows {
+            guard row.state == .ready else { return false }
+            switch (row.before, row.after) {
+            case let (.moods(old), .moods(new)):
+                guard moods(for: row.id) == old, TrackMoods.normalize(new) == new else { return false }
+                tags[row.id] = new.isEmpty ? nil : new
+            case let (.pin(old), .pin(new)):
+                guard source(for: row.id) == old, TrackSourcePlan.pin(new?.rawValue) == new else { return false }
+                pins[row.id] = new
+                changedSources.append(row.id)
+            default: return false
+            }
+        }
+        let data = LibraryDB.Rows(liked: liked, likedAt: likedAt, sounds: sounds, sources: pins.mapValues(\.rawValue),
+                                  moods: tags, disliked: disliked.sorted())
+        guard db.save(data) else { return false }
+        moods = tags
+        sources = pins
+        onChange?()
+        if !changedSources.isEmpty {
+            Task { for ref in changedSources { await TrackCache.shared.remove(ref) } }
+        }
+        return true
+    }
+}

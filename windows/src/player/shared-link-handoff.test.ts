@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { api, type StreamUrl, type Track } from '../lib/api'
+import { privateSession } from '../lib/private-session.svelte'
 import { player } from './player.svelte'
 import { partyContext } from './blend/party-core'
 
@@ -85,7 +86,7 @@ it.each(['accepted', 'refused', 'cancelled'])('tempo from B during A with prepar
     const ok = await player.launchFixedTempo(tr('sc:99'), [tr('sc:3')], 'tempo:new', 'Tempo', undefined,
       { stream, latest: () => latest })
     expect(ok).toBe(state === 'accepted')
-    expect(load.mock.calls[0]).toEqual([true, 0, false, 0, { ref: 'sc:99', stream }])
+    expect(load.mock.calls[0]).toEqual([true, 0, false, 0, { ref: 'sc:99', stream }, privateSession.mark()])
     if (ok) {
       expect(player.current?.ref).toBe('sc:99')
       expect(player.upNext.map(track => track.ref)).toEqual(['sc:3'])

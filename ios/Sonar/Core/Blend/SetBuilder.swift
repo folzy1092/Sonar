@@ -214,19 +214,27 @@ enum SetBuilder {
 
     /// Два прохода, перестановки в пределах восьми позиций. Старт и хвост без анализа не двигаются.
     /// При обмене двух строк меняются только ссылки на соседей, общую границу учитываем один раз.
-    private static func refine(_ seed: [Item], _ targets: [Double]) -> [Item] {
-        let n = seed.count
-        guard n > 2 else { return seed }
-        var order = seed
+    private static func refine(_ seed: [Item], _ targets: [Double], refs: [String] = [],
+                               preserveLast: Bool = false, budget: Double = 0) -> [Item] {
+        let n = seed.count, last = n - (preserveLast ? 2 : 1)
+        guard last > 1 else { return seed }
+        let repeats = !refs.isEmpty
+        let base = repeats ? cost(seed, targets) : Cost()
+        let limit = max(base.sum, budget)
+        var order = seed, sum = base.sum
         for _ in 0..<2 {
             var changed = false
-            for i in 1..<(n - 1) {
-                for j in (i + 1)...min(n - 1, i + lookaheadWidth) {
-                    var before = Cost(), after = Cost()
+            for i in 1..<last {
+                for j in (i + 1)...min(last, i + lookaheadWidth) {
+                    var before = Cost(), after = Cost(), removed = 0
                     func swapped(_ k: Int) -> Item { order[k == i ? j : (k == j ? i : k)] }
                     func edge(_ k: Int) {
                         let a = order[k - 1], b = order[k]
                         let x = swapped(k - 1), y = swapped(k)
+                        if repeats {
+                            if refs[a.index] == refs[b.index] { removed += 1 }
+                            if refs[x.index] == refs[y.index] { removed -= 1 }
+                        }
                         before.add(stepCost(a, b, targets[k]), isJump(a, b))
                         after.add(stepCost(x, y, targets[k]), isJump(x, y))
                     }
@@ -234,10 +242,16 @@ enum SetBuilder {
                     edge(i + 1)
                     if j > i + 1 { edge(j) }
                     if j + 1 < n { edge(j + 1) }
-                    if after.noWorse(than: before), after.preferred(to: before) {
-                        order.swapAt(i, j)
-                        changed = true
+                    if repeats {
+                        let delta = after.sum - before.sum
+                        guard removed > 0, after.worst <= base.worst + eps, after.jumps <= before.jumps,
+                              sum + delta <= limit + eps else { continue }
+                        sum += delta
+                    } else {
+                        guard after.noWorse(than: before), after.preferred(to: before) else { continue }
                     }
+                    order.swapAt(i, j)
+                    changed = true
                 }
             }
             if !changed { break }
@@ -259,9 +273,24 @@ enum SetBuilder {
         return left.noWorse(than: baseline) ? current : initial
     }
 
+    /// Внутренний ref — номер вхождения. Исходный ref нужен лишь для выявления
+    /// повторов. Не меняем границы у закреплений и худший стык выбранной цепочки.
+    private static func separateRepeats(_ seed: [Item], _ initial: [Item], _ greedy: [Item],
+                                        _ targets: [Double], originals: [String: String],
+                                        preserveLast: Bool) -> [Item] {
+        let n = seed.count, last = n - (preserveLast ? 2 : 1)
+        guard last > 1, !originals.isEmpty else { return seed }
+        var refs = Array(repeating: "", count: n)
+        for item in seed { refs[item.index] = originals[item.ref] ?? item.ref }
+        guard Set(refs).count < n else { return seed }
+        let budget = min(cost(initial, targets).sum, cost(greedy, targets).sum)
+        return refine(seed, targets, refs: refs, preserveLast: preserveLast, budget: budget)
+    }
+
     /// Порядок сета. Вход — в порядке списка на экране; одинаковые ref — один раз.
     static func build(_ input: [SetInput], curve: SetCurve, ranking: Ranking = .chain,
-                      profile: SetEnergy.Profile? = nil, offset: Int = 0) -> SetResult {
+                      profile: SetEnergy.Profile? = nil, offset: Int = 0,
+                      originals: [String: String] = [:], preserveLast: Bool = false) -> SetResult {
         var seen = Set<String>()
         var items: [Item] = []
         var without: [SetRow] = []
@@ -344,7 +373,12 @@ enum SetBuilder {
                 }
                 greedy.append(pool.remove(at: best))
             }
-            order = ranking == .greedy ? greedy : rank(order, greedy: greedy, targets: targets)
+            if ranking == .greedy {
+                order = greedy
+            } else {
+                let best = rank(order, greedy: greedy, targets: targets)
+                order = separateRepeats(best, order, greedy, targets, originals: originals, preserveLast: preserveLast)
+            }
         }
 
         var jumps = 0

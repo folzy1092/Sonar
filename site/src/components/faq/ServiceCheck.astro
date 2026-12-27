@@ -1,0 +1,174 @@
+---
+// На сайте видна только общая доступность. Состояние входа и треков проверяет сам слушатель в Sonar.
+import { API_URL } from '../../config'
+import { useT, type Lang } from '../../i18n'
+import { SERVICE_GROUPS } from '../../lib/status'
+import ServiceIcon, { type ServiceId } from '../ServiceIcon.astro'
+
+interface Props { lang: Lang }
+const { lang } = Astro.props
+const { t } = useT(lang)
+const services = SERVICE_GROUPS.find(group => group.id === 'sound')?.rows ?? []
+const stages = [
+  { id: 'login', label: t('Не удаётся войти') },
+  { id: 'catalog', label: t('Вошёл, но треков нет') },
+  { id: 'play', label: t('Треки есть, но не играют') },
+]
+const messages = {
+  checking: t('Проверяем статус…'),
+  none: t('Нет свежих данных о сервисе. Проверь, открывается ли его сайт на этом устройстве.'),
+  ok: t('Сервис отвечает. Личный вход и звук можно проверить только в приложении.'),
+  degraded: t('Сервис работает с перебоями. Повтори попытку чуть позже.'),
+  down: t('Сервис сейчас недоступен. Дождись восстановления и попробуй снова.'),
+}
+---
+
+<div class="check" data-check hidden data-api={API_URL} data-messages={JSON.stringify(messages)}>
+  <button type="button" class="btn" data-check-open aria-controls="service-check">{t('Разобраться с подключением')}</button>
+  <div id="service-check" data-check-panel hidden>
+    <div data-check-choose>
+      <p tabindex="-1">{t('Какой сервис не работает?')}</p>
+      <div class="check__buttons">
+        {services.map(service => (
+          <button class="btn" type="button" data-check-service={service.id}>
+            <ServiceIcon id={service.icon.slice(4) as ServiceId} size={20} />{t(service.name)}
+          </button>
+        ))}
+      </div>
+    </div>
+    <div data-check-detail hidden>
+      <p tabindex="-1" data-check-name></p>
+      <p role="status" data-check-status></p>
+      <div data-check-stages>
+        <p tabindex="-1">{t('На каком этапе возникла проблема?')}</p>
+        <div class="check__buttons">
+          {stages.map(stage => <button class="btn" type="button" data-check-stage={stage.id}>{stage.label}</button>)}
+        </div>
+      </div>
+      <div data-check-help hidden>
+        <p tabindex="-1" data-check-title></p>
+        <p data-check-answer="login">{t('Заверши вход в окне сервиса. Вернись в Sonar и проверь статус в Настройках → Сервисы.')}</p>
+        <p data-check-answer="code">{t('Запроси новый код в Sonar. Введи его на странице Яндекса и вернись в приложение. Не отправляй код в поддержку.')}</p>
+        <p data-check-answer="catalog">{t('Проверь аккаунт в Настройках → Сервисы. Найди знакомый трек в поиске этого сервиса. Если он есть, а плейлист пуст, обнови плейлист.')}</p>
+        <p data-check-answer="play">{t('Запусти другой трек из того же сервиса. Если играет, проверь доступность первой песни в самом сервисе. Если звука нет нигде, проверь громкость и устройство вывода.')}</p>
+      </div>
+      <button type="button" class="check__link" data-check-back>{t('На шаг назад')}</button>
+    </div>
+    <button type="button" class="check__link" data-check-close>{t('Вернуться к инструкции')}</button>
+  </div>
+</div>
+
+<style>
+  .check .btn { white-space: normal; max-width: 100%; padding: 6px 16px; }
+  .check [tabindex] { color: var(--text); font-weight: 600; }
+  .check p + *, .check__buttons { margin-top: 10px; }
+  .check__buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+  .check__link {
+    min-height: 44px;
+    margin-top: 6px;
+    border: 0;
+    padding: 4px 0;
+    text-align: left;
+    color: var(--text-2);
+    background: transparent;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
+  .check__link:hover { color: var(--text); }
+  [data-check-detail]:not([hidden]) { display: contents; }
+  [data-check-help], [data-check-stages] { margin-top: 16px; }
+  [data-check-back] { margin-inline-end: 18px; }
+</style>
+
+<script>
+  import { fetchSonar } from '../../lib/sonar-response'
+  import { currentSample, parseStatus } from '../../lib/status'
+
+  function initServiceCheck(root: HTMLElement) {
+    const q = (part: string) => root.querySelector<HTMLElement>(`[data-check-${part}]`)!
+    const panel = q('panel')
+    const choose = q('choose')
+    const detail = q('detail')
+    const stages = q('stages')
+    const help = q('help')
+    const status = q('status')
+    const messages = JSON.parse(root.dataset.messages!) as Record<string, string>
+    let service: string | undefined
+    let version = 0
+    root.hidden = false
+
+    function focus(target: HTMLElement) {
+      target.focus({ preventScroll: true })
+      root.closest('[data-qa]')?.scrollIntoView({ block: 'start', behavior: 'instant' })
+    }
+
+    async function check(id: string, request: number) {
+      let message = messages.none
+      status.textContent = messages.checking
+      try {
+        if (root.dataset.api) {
+          const res = await fetchSonar(`${root.dataset.api}/status`, {
+            cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(8000),
+          })
+          const report = res.ok ? currentSample(parseStatus(await res.json()), Date.now()) : null
+          const state = report?.items.get(id)?.state
+          if (state && report?.state !== 'none') message = messages[state]
+        }
+      } catch {
+        // Отсутствие ответа не говорит о сбое входа или сервиса.
+      }
+      if (request === version) status.textContent = message
+    }
+
+    function start() {
+      version++
+      service = undefined
+      choose.hidden = false
+      detail.hidden = true
+      q('open').hidden = true
+      panel.hidden = false
+      root.closest('.qa__inner')?.classList.add('checking')
+      focus(choose.querySelector('p')!)
+    }
+    q('open').onclick = start
+    root.querySelectorAll<HTMLElement>('[data-check-service]').forEach(button => {
+      button.onclick = () => {
+        service = button.dataset.checkService!
+        choose.hidden = true
+        detail.hidden = false
+        stages.hidden = false
+        help.hidden = true
+        q('name').textContent = button.textContent
+        focus(q('name'))
+        void check(service, ++version)
+      }
+    })
+    root.querySelectorAll<HTMLElement>('[data-check-stage]').forEach(button => {
+      button.onclick = () => {
+        const stage = button.dataset.checkStage
+        const answer = stage === 'login' && service === 'yandex' ? 'code' : stage
+        root.querySelectorAll<HTMLElement>('[data-check-answer]').forEach(p => { p.hidden = p.dataset.checkAnswer !== answer })
+        q('title').textContent = button.textContent
+        stages.hidden = true
+        help.hidden = false
+        focus(q('title'))
+      }
+    })
+    q('back').onclick = () => {
+      if (help.hidden) return start()
+      stages.hidden = false
+      help.hidden = true
+      focus(stages.querySelector('p')!)
+    }
+    q('close').onclick = () => {
+      version++
+      panel.hidden = true
+      root.closest('.qa__inner')?.classList.remove('checking')
+      q('open').hidden = false
+      focus(q('open'))
+    }
+  }
+
+  document.querySelectorAll<HTMLElement>('[data-check]').forEach(initServiceCheck)
+</script>

@@ -78,12 +78,16 @@ enum Equalizer {
         }
     }
 
+    static func supports(_ frequency: Double, sampleRate: Double) -> Bool {
+        frequency < sampleRate * 0.5 * 0.98
+    }
+
     /// Фильтры кривой для частоты дискретизации. Полоса выше половины частоты — без фильтра.
     static func filters(_ gains: [Double], sampleRate: Double) -> [Biquad] {
         frequencies.indices.map { i in
             let gain = i < gains.count ? gains[i] : 0
             let f = frequencies[i]
-            guard abs(gain) >= 0.05, f < sampleRate * 0.5 * 0.98 else { return .identity }
+            guard abs(gain) >= 0.05, supports(f, sampleRate: sampleRate) else { return .identity }
             if i == 0 { return .lowShelf(frequency: f, gainDb: gain, sampleRate: sampleRate) }
             if i == frequencies.count - 1 { return .highShelf(frequency: f, gainDb: gain, sampleRate: sampleRate) }
             return .peaking(frequency: f, gainDb: gain, q: q, sampleRate: sampleRate)

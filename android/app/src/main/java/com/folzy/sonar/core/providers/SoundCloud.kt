@@ -383,6 +383,7 @@ class SoundCloud(
                 available = json["policy"].string != "BLOCK",
                 plays = json["playback_count"].int,
                 tags = tags(json),
+                releaseYear = (json["release_year"].int ?: json["release_date"].string?.take(4)?.toIntOrNull())?.takeIf { it in 1000..9999 },
             )
         }
 

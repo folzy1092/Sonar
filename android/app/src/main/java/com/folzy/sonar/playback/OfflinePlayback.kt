@@ -1,17 +1,16 @@
 package com.folzy.sonar.playback
 
 import com.folzy.sonar.core.model.Track
-import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.offline.OfflineQueue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-// Офлайн включили (`OfflineMode.queuePrune`, `docs/OFFLINE.md` §9): из «Далее» и «Было» уходит недоступное; играет недоступный —
+// Офлайн включили (`OfflineMode.state`, `docs/OFFLINE.md` §9): из «Далее» и «Было» уходит недоступное; играет недоступный —
 // затихает и встаёт на паузу (следующий сам не стартует). Порт `PlaybackEngine.offlineChanged` (`ios/Sonar/Playback/
 // PlaybackEngine.swift`) — **менять в обоих местах: iOS и Android.** Правила — чистые функции [OfflinePrunePlan], сервис
-// только вызывает [OfflineQueueGuard.onOffline]. Снимок очереди на диск у Android-плеера есть (`PlaybackSnapshot`, `ServiceSnapshot`), чистка очереди его не трогает: он обновится на
+// только вызывает [OfflineQueueGuard.onModeChanged]. Снимок очереди на диск у Android-плеера есть (`PlaybackSnapshot`, `ServiceSnapshot`), чистка очереди его не трогает: он обновится на
 // ближайшей записи.
 
 internal object OfflinePrunePlan {
@@ -56,29 +55,62 @@ internal class OfflineQueueGuard(
 ) {
     private var fade: Job? = null
 
-    fun onOffline() {
-        if (!OfflineFlag.isOn || service.order.isEmpty()) return
+    private var initialGain: Float? = null
+
+    fun cancelFade() {
+        fade?.cancel()
+        fade = null
+        initialGain?.let { service.externalVolume = it }
+        initialGain = null
+    }
+
+    fun onModeChanged(on: Boolean) {
+        cancelFade()
+        if (service.order.isEmpty()) return
+        if (!on) {
+            service.resyncPreloaded()
+            return
+        }
         val plan = OfflinePrunePlan.plan(service.tracks, service.order, service.pos, service.isWantingToPlay(), sources::isLocal)
         service.order = plan.order
         service.pos = plan.pos
         service.rebuildQueueView()
-        // подгруженный следующий — по старой очереди: выкинуть и взять заново
-        service.resyncPreloaded()
-        if (plan.fadeCurrent) fadeOutAndPause()
+        if (service.mustStopOffline()) {
+            if (service.loading || !plan.fadeCurrent) {
+                service.stopOfflineSource()
+                return
+            }
+            service.hideOfflinePreload()
+            fadeOutAndPause()
+        } else {
+            service.resyncPreloaded()
+        }
     }
 
     private fun fadeOutAndPause() {
-        if (fade?.isActive == true) return
-        val ref = service.currentTrack?.ref
+        val epoch = service.offlineTimeline
         val start = service.externalVolume
+        initialGain = start
         fade = scope.launch {
-            for (volume in OfflinePrunePlan.fadeVolumes(start)) {
-                service.externalVolume = volume
-                delay(OfflineQueue.FADE_STEP_MS.toLong())
-            }
-            // за время затухания включили другой трек — его не трогаем
-            if (service.currentTrack?.ref == ref) service.pause()
-            service.externalVolume = start
+            fadeWhileCurrent(start,
+                current = { service.offlineTimeline == epoch && service.mustStopOffline() },
+                apply = { service.externalVolume = it },
+                pause = { service.stopOfflineSource() })
+            // При смене строки исходную громкость восстановил replaceTimeline до первого сэмпла B.
+            cancelFade()
         }
     }
+}
+
+/** Не сравнивать только ref. Два соседних вхождения могут быть одной песней. */
+internal suspend fun fadeWhileCurrent(
+    start: Float, current: () -> Boolean, apply: (Float) -> Unit, pause: () -> Unit,
+    waitStep: suspend () -> Unit = { delay(OfflineQueue.FADE_STEP_MS.toLong()) },
+) {
+    for (volume in OfflinePrunePlan.fadeVolumes(start)) {
+        if (!current()) return
+        apply(volume)
+        waitStep()
+    }
+    if (current()) pause()
 }

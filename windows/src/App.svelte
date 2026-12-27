@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { backLayer, hasLayer } from './lib/focus-layer'
   import { clearFx } from './lib/fx-layer'
   import SidePane from './app/SidePane.svelte'
   import { sidePane } from './app/side-pane.svelte'
@@ -61,15 +62,18 @@
   import { watchProfileV2Scope, type ProfileV2Overlay } from './lib/settings-profile-v2-live'
   import { importScopeEpoch, invalidateImportScope, onImportScopeChange } from './lib/import-scope'
   import { watchSharedLinks } from './lib/track-link-live'
+  import { afterWorkspacePaint } from './lib/workspace-start'
   import { isTauri } from './lib/tauri'
   import { mini } from './lib/mini.svelte'
+  import { watchQueueFiles } from './player/queue-files'
   import { startThumbbar } from './lib/thumbbar.svelte'
   import { reupload } from './lib/reupload.svelte'
   import { startObsFeed } from './lib/obs-feed.svelte'
   import { library } from './lib/library.svelte'
-  import { onMount, untrack } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
   import { initScRelogin } from './lib/sc-relogin'
   import { player } from './player/player.svelte'
+  import SetMapDialog from './app/SetMapDialog.svelte'
   import FullPlayer from './player/FullPlayer.svelte'
   import BlendDebug from './player/BlendDebug.svelte'
   import { lyrics } from './lyrics/lyrics.svelte'
@@ -92,10 +96,13 @@
   import { floating } from './lib/floating'
   import { offline } from './lib/offline.svelte'
   import { downloads } from './lib/downloads.svelte'
+  import { watchDownloadPressure } from './lib/download-pressure.svelte'
+  import { observeDownloadLink } from './lib/download-link'
   import { sharedLive } from './lib/list-share-live.svelte'
   import { dmLive } from './lib/dm/dm-live.svelte'
   import { groups } from './lib/groups/groups-live.svelte'
   import { inbox } from './lib/inbox.svelte'
+  import { watchSocialChanges } from './lib/social-watch'
   import { roomLive } from './lib/rooms/room-live.svelte'
 
   const pages = {
@@ -136,8 +143,38 @@
 
   let accessView = $state<InstalledAccessView>(isTauri ? { kind: 'checking' } : { kind: 'disabled' })
   const hasBuildAccess = $derived(admitsInstalledBuild(accessView))
+  let limitedLink = $state(false)
+  onMount(() => observeDownloadLink(navigator, limited => { limitedLink = limited }))
+  const limitedDownloads = $derived(limitedLink || player.loading)
+  let yieldDownloads = $state(false)
+  onMount(() => watchDownloadPressure(player, hold => { yieldDownloads = hold }))
+  const nextDownload = $derived(player.nextDownloadRef)
+  $effect(() => {
+    if (isTauri && hasBuildAccess) {
+      void api.downloadsSchedule(limitedDownloads, nextDownload, yieldDownloads).catch(() => console.warn('Не обновлён порядок скачивания'))
+    }
+  })
   const accessText = $derived(installedBuildText[lang()])
   let accessStarted = $state(false)
+  let workspacePainted = $state(false)
+  let libraryMeasured = false
+  $effect(() => {
+    if (!isTauri || !hasBuildAccess || workspacePainted) return
+    return afterWorkspacePaint(() => {
+      if (!hasBuildAccess) return
+      performance.mark('sonar-interactive')
+      workspacePainted = true
+      void library.load()
+    })
+  })
+  $effect(() => {
+    // Загрузка могла начаться по явному переходу в библиотеку раньше фоновой задачи.
+    if (!workspacePainted || !hasBuildAccess || libraryMeasured || !library.ready) return
+    libraryMeasured = true
+    performance.mark('sonar-library-ready')
+    untrack(() => void pruneAfterStart?.())
+  })
+  let pruneAfterStart: (() => Promise<void>) | undefined
   let startWorkspace: (() => void) | undefined
   let refreshProfileScope: (() => void) | undefined
   const accessScope = () => `${account.sessionGeneration}:${account.signedIn ? account.user?.id ?? '?' : 'guest'}`
@@ -152,6 +189,7 @@
       if (allowed) startWorkspace?.()
     },
   )
+  $effect(() => { if (isTauri && hasBuildAccess) return watchQueueFiles() })
   const checkBuild = () => { if (isTauri && accessStarted) buildGate.refresh(accessScope()) }
   $effect(() => {
     if (!isTauri || !accessStarted) return
@@ -160,6 +198,8 @@
     void offline.on
     untrack(() => buildGate.refresh(scope))
   })
+
+  onMount(watchSocialChanges)
 
   // ЛС и входящие от друзей: вошли / вышли из офлайна — свежие треды, счётчик и предложения (dm-live, inbox)
   $effect(() => {
@@ -202,10 +242,17 @@
     }) : undefined
     refreshProfileScope = unwatchProfile?.refresh
     let started = false
+    pruneAfterStart = async () => {
+      await unwatchProfile?.firstScope
+      const scopeToken = settings.verifiedProfileStamp()
+      if (disposed || !hasBuildAccess || !scopeToken || offline.on) return
+      await invoke('prune_old_lyrics', { scopeToken }).catch(() => {})
+    }
     startWorkspace = () => {
-      if (started) return
+      if (started || disposed) return
       started = true
       startAllowedWorkspace(accountReady, unwatchProfile?.firstScope)
+      if (!isTauri) void library.load()
     }
     if (isTauri) {
       player.setInstalledBuildBlocked(true)
@@ -214,6 +261,13 @@
     } else startWorkspace()
     accessStarted = true
     return () => {
+      pruneAfterStart = undefined
+      if (started) {
+        dmLive.stopGlobal()
+        groups.stopGlobal()
+        inbox.stopGlobal()
+        roomLive.stopGlobal()
+      }
       player.roomCommandHook = null
       disposed = true; refreshProfileScope = undefined; unwatchProfile?.(); buildGate.dispose()
       void nativeUnlisten.then(stop => stop?.())
@@ -247,7 +301,6 @@
     reliability.init()
     // дистанционное отключение функций (сведение; lib/remote-flags.svelte.ts): состояние из файла, запрос при запуске и раз в 30 минут
     initRemoteFlags()
-    void library.load()
     updater.init()
     hotkeys.init()
     remote.init()
@@ -263,14 +316,33 @@
     startObsFeed()
   }
 
+  // При повороте окна фокус остаётся внутри того же экземпляра плеера.
+  $effect.pre(() => {
+    if (!lyrics.fullscreen) return
+    const opener = document.activeElement
+    return () => {
+      void tick().then(() => {
+        if (!lyrics.fullscreen && !hasLayer() && opener instanceof HTMLElement && opener.isConnected &&
+          (document.activeElement === document.body || document.activeElement?.closest('.fs'))) {
+          opener.focus({preventScroll:true})
+        }
+      })
+    }
+  })
+
   /** Боковые кнопки мыши: «назад» (button 3) и «вперёд» (button 4). В полноэкранном
    *  плеере «назад» сворачивает его. mousedown гасим, чтобы WebView не трогал свою историю. */
   function mouseNav(e: MouseEvent) {
     if (e.button !== 3 && e.button !== 4) return
     e.preventDefault()
     if (e.type !== 'mouseup') return
+    if (e.button === 3 ? backLayer() : hasLayer()) return
     if (e.button === 3) {
-      if (lyrics.fullscreen) lyrics.close()
+      if (lyrics.fullscreen) {
+        // Тот же путь, что у Escape, в том числе у вложенного меню, обложки и очереди.
+        const target = document.activeElement ?? window
+        target.dispatchEvent(new KeyboardEvent('keydown', { key:'Escape', bubbles:true, cancelable:true }))
+      }
       else if (settingsPanel.open) settingsPanel.close()
       else router.back()
     } else if (!lyrics.fullscreen && !settingsPanel.open) router.forward()
@@ -370,6 +442,7 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    if (e.defaultPrevented || hasLayer()) return
     const scale = hotkeys.suspended ? undefined : scaleShortcut(e, settings.get('appearance.scale_window'))
     if (scale !== undefined) {
       e.preventDefault()
@@ -389,14 +462,14 @@
   const paneOn = $derived(sidePane.open && !!player.current && router.page !== 'player')
 </script>
 
-<svelte:window onmousedown={(e) => hasBuildAccess && mouseNav(e)} onmouseup={(e) => hasBuildAccess && mouseNav(e)} onkeydowncapture={(e) => hasBuildAccess && hotkeys.handleSpace(e)} onkeydown={(e) => hasBuildAccess && onKey(e)} onkeyup={(e) => hasBuildAccess && hotkeys.handleKeyUp(e)} onfocus={() => { focused = true; checkBuild() }} onblur={() => (focused = false)} ononline={checkBuild} />
+<svelte:window onmousedown={(e) => hasBuildAccess && mouseNav(e)} onmouseup={(e) => hasBuildAccess && mouseNav(e)} onkeydowncapture={(e) => hasBuildAccess && !hasLayer() && hotkeys.handleSpace(e)} onkeydown={(e) => hasBuildAccess && onKey(e)} onkeyup={(e) => hasBuildAccess && hotkeys.handleKeyUp(e)} onfocus={() => { focused = true; checkBuild() }} onblur={() => (focused = false)} ononline={checkBuild} />
 <svelte:document onvisibilitychange={() => { hidden = document.hidden; if (!hidden) checkBuild() }} />
 
 {#if hasBuildAccess}
 <SettingsPanel />
 
 <div class="stage">
-<div class="shell tabs-{tabsAt} tstyle-{style} mini-{settings.get('mini.position')}" class:away class:solo={!slotUp} inert={settingsPanel.open} style:--island-w={islandW ? `${islandW}px` : null}>
+<div class="shell tabs-{tabsAt} tstyle-{style} mini-{settings.get('mini.position')}" class:away class:solo={!slotUp} inert={settingsPanel.open || lyrics.fullscreen} style:--island-w={islandW ? `${islandW}px` : null}>
   {#if tabsAt === 'top' && !floatTabs && !titleTabs}
     <!-- островок вкладок сверху узкий — окно таскается и за пустое место вокруг него -->
     <div class="top-drag" data-tauri-drag-region></div>
@@ -475,6 +548,7 @@
 <PlaylistMenu />
 <ConfirmDialog />
 <SetBuilder />
+<SetMapDialog />
 <SmartEditor />
 <QuickOpen />
 <RecapViewer />

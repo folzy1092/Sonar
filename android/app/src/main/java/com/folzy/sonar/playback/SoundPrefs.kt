@@ -1,10 +1,11 @@
 package com.folzy.sonar.playback
 
-import com.folzy.sonar.core.share.LocalSettings
-
 import android.content.Context
 import android.content.SharedPreferences
+import com.folzy.sonar.core.share.LocalSettings
 import com.folzy.sonar.playback.fx.EqMath
+import com.folzy.sonar.playback.fx.HeadphoneProfile
+import com.folzy.sonar.playback.fx.SpaceParams
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -15,10 +16,13 @@ import kotlinx.coroutines.flow.updateAndGet
 // перезапуск: лежат в `SharedPreferences` "player" под ключами iOS (`player.pitch`, `player.pitch_linked`, `audio.eq`,
 // `audio.eq_enabled`). Скорость не сохраняется вообще, как на iPhone (`PlaybackEngine.persistTempo` её не пишет,
 // `SettingsDefaults+Player.swift`: «скорость на новом треке — 1×»; у ПК свой `player.tempo`): живёт только в памяти,
-// при запуске 1×, на каждом новом треке сбрасывается [SoundPrefs.resetRate] (зовёт `PlaybackService`).
+// при запуске 1×. Очередь «В темпе трека» переносит выбранную скорость на следующие записи до выхода.
 // **Менять в обоих местах: iOS PlaybackEngine.swift (`applyTrackSound`, `persistTempo`) и здесь.**
 // Сервис (`PlaybackService`) подписан на [state] и применяет его к ExoPlayer и эквалайзеру; экран пишет сюда через
-// `PlayerController`. Реверб, пространство и «звук для этого трека» — не делаем.
+// `PlayerController`. Локальные слои эквалайзера вычисляет EqProfiles.
+
+internal fun SoundState.forNextTrack(tempoSelection: Boolean): SoundState =
+    if (tempoSelection) this else copy(rate = 1.0, deckRate = null)
 
 /** Что слышит слушатель. [semitones] — тон, который звучит (при связи — от скорости). */
 data class SoundState(
@@ -28,12 +32,21 @@ data class SoundState(
     val eqGains: List<Double> = EqMath.flat,
     val eqEnabled: Boolean = true,
     /**
-     * Точная скорость дека, которую задаёт не человек: «В темпе трека» (`PlaybackService.effectiveSound`) и комната
-     * (`RoomSound`). Временный коэффициент сведения сюда не пишется никогда — после перехода дек сам возвращается к
-     * цели (`BlendRateReturn`). null — скорость выбрана человеком или 1×.
+     * Промежуточная скорость при возврате после сведения (`BlendRateReturn`).
+     * Не сохраняется. Подбор по звучанию её не задаёт.
      */
     val deckRate: Double? = null,
+    val eqHeadroom: Boolean = false,
+    val normalized: Boolean = false,
+    val reverb: Double = 0.0,
+    val space: Int = 0,
+    val headphones: HeadphoneProfile? = null,
+    val headphoneOn: Boolean = true,
 ) {
+    internal fun gated(locked: Boolean): SoundState =
+        if (locked && (reverb != 0.0 || space >= 3)) copy(reverb = 0.0, space = if (space >= 3) 0 else space) else this
+
+    val compensateEq: Boolean get() = eqHeadroom && eqEnabled && !normalized
     /** Скорость, с которой дек играет на самом деле. */
     val exactRate: Double get() = deckRate ?: rate
 
@@ -66,6 +79,11 @@ class SoundPrefs(private val store: SoundStore) {
 
     val state: StateFlow<SoundState> = mutableState.asStateFlow()
 
+    internal val profiles = EqProfiles(store, mutableState.value.eqGains, writeBase = { normalized ->
+        LocalSettings.drop(EqMath.GAINS_KEY)
+        store.putString(EqMath.GAINS_KEY, EqMath.encode(normalized))
+    }, publish = { gains -> mutableState.update { it.copy(eqGains = gains) } })
+
     /** Скорость 0.5…2, только в памяти. При связи тон идёт за ней. */
     fun setRate(value: Double) {
         val rate = SoundMath.clampRate(value)
@@ -73,8 +91,8 @@ class SoundPrefs(private val store: SoundStore) {
     }
 
     /** Новый трек — скорость 1× (как `applyTrackSound` на iPhone). Не пишет в хранилище; при связи тон идёт за ней. */
-    fun resetRate() {
-        mutableState.update { it.copy(rate = 1.0, deckRate = null) }
+    fun resetRate(tempoSelection: Boolean = false) {
+        mutableState.update { it.forNextTrack(tempoSelection) }
     }
 
     /**
@@ -105,10 +123,13 @@ class SoundPrefs(private val store: SoundStore) {
 
     /** Кривая эквалайзера: 12 чисел, лишнее и недостающее приводятся (`EqMath.normalize`). */
     fun setEqGains(gains: List<Double>) {
-        val normalized = EqMath.normalize(gains)
-        mutableState.update { it.copy(eqGains = normalized) }
-        LocalSettings.drop(EqMath.GAINS_KEY)
-        store.putString(EqMath.GAINS_KEY, EqMath.encode(normalized))
+        profiles.edit(gains)
+    }
+
+    fun setEqHeadroom(on: Boolean) {
+        LocalSettings.drop(HEADROOM_KEY)
+        mutableState.update { it.copy(eqHeadroom = on) }
+        store.putBoolean(HEADROOM_KEY, on)
     }
 
     fun setEqEnabled(on: Boolean) {
@@ -117,23 +138,61 @@ class SoundPrefs(private val store: SoundStore) {
         store.putBoolean(EqMath.ENABLED_KEY, on)
     }
 
+    fun setSpace(value: Int) {
+        val space = value.coerceIn(0, SpaceParams.MAX)
+        LocalSettings.drop(SPACE_KEY)
+        store.putString(SPACE_KEY, space.toString())
+        mutableState.update { it.copy(space = space) }
+    }
+
+    fun setReverb(value: Double) {
+        if (!value.isFinite()) return
+        val amount = kotlin.math.round(value.coerceIn(0.0, 1.0) * 100) / 100
+        LocalSettings.drop(REVERB_KEY)
+        store.putString(REVERB_KEY, amount.toString())
+        mutableState.update { it.copy(reverb = amount) }
+    }
+
+    internal fun setHeadphones(value: HeadphoneProfile) {
+        store.putString(HeadphoneProfile.KEY, value.encode())
+        store.putBoolean(HeadphoneProfile.ON, true)
+        mutableState.update { it.copy(headphones = value, headphoneOn = true) }
+    }
+
+    internal fun setHeadphoneOn(value: Boolean) {
+        store.putBoolean(HeadphoneProfile.ON, value)
+        mutableState.update { it.copy(headphoneOn = value) }
+    }
+
     internal fun reloadProfile() {
         val next = load()
-        mutableState.update { next.copy(rate = it.rate, deckRate = it.deckRate) }
+        profiles.reload(next.eqGains)
+        mutableState.update { next.copy(rate = it.rate, deckRate = it.deckRate, eqGains = it.eqGains) }
     }
 
     private fun load(): SoundState {
         val pitch = LocalSettings[PITCH_KEY] as? Double ?: store.getString(PITCH_KEY)?.toDoubleOrNull()?.takeIf { it.isFinite() }?.let(SoundMath::clampPitch) ?: 0.0
+        fun number(key: String) = ((LocalSettings[key] as? Number)?.toDouble() ?: store.getString(key)?.toDoubleOrNull())
+            ?.takeIf { it.isFinite() } ?: 0.0
         return SoundState(
+            reverb = number(REVERB_KEY).coerceIn(0.0, 1.0),
+            space = number(SPACE_KEY).toInt().coerceIn(0, SpaceParams.MAX),
+            headphones = HeadphoneProfile.stored(store.getString(HeadphoneProfile.KEY)),
+            headphoneOn = store.getBoolean(HeadphoneProfile.ON, true),
             pitch = pitch,
             pitchLinked = LocalSettings[PITCH_LINKED_KEY] as? Boolean ?: store.getBoolean(PITCH_LINKED_KEY, false),
             eqGains = EqMath.parse(LocalSettings[EqMath.GAINS_KEY] as? String ?: store.getString(EqMath.GAINS_KEY).orEmpty()),
+            eqHeadroom = LocalSettings[HEADROOM_KEY] as? Boolean ?: store.getBoolean(HEADROOM_KEY, false),
+            normalized = LocalSettings["audio.normalize"] as? Boolean ?: store.getBoolean("audio.normalize", false),
             eqEnabled = LocalSettings[EqMath.ENABLED_KEY] as? Boolean ?: store.getBoolean(EqMath.ENABLED_KEY, true),
         )
     }
 
     companion object {
         const val PREFS_NAME = "player"
+        const val SPACE_KEY = "audio.space"
+        const val REVERB_KEY = "player.reverb"
+        const val HEADROOM_KEY = "audio.eq_headroom"
         const val PITCH_KEY = "player.pitch"
         const val PITCH_LINKED_KEY = "player.pitch_linked"
 

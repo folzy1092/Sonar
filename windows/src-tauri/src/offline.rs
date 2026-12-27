@@ -14,6 +14,39 @@ pub const EVENT: &str = "offline-changed";
 pub const MESSAGE: &str = "Нет доступа к сети: включён офлайн-режим";
 
 static ON: AtomicBool = AtomicBool::new(false);
+
+// Каждое включение завершает уже начатые сетевые операции, даже если до пробуждения
+// задачи режим успели выключить. Чтение с диска на это событие не подписывается.
+static STOP: std::sync::LazyLock<tokio::sync::watch::Sender<()>> =
+  std::sync::LazyLock::new(|| tokio::sync::watch::channel(()).0);
+
+pub(crate) struct NetworkLease(tokio::sync::watch::Receiver<()>);
+
+impl NetworkLease {
+  pub fn new() -> Self {
+    let mut receiver = STOP.subscribe();
+    if is_on() {
+      receiver.mark_changed();
+    }
+    Self(receiver)
+  }
+
+  pub async fn run<T>(&mut self, operation: impl std::future::Future<Output = T>) -> Option<T> {
+    tokio::select! {
+      biased;
+      _ = self.0.changed() => None,
+      result = operation => Some(result),
+    }
+  }
+}
+
+fn change_mode(on: bool) -> bool {
+  let was = ON.swap(on, Ordering::SeqCst);
+  if on && !was {
+    STOP.send_replace(());
+  }
+  was
+}
 /// Сколько попыток выйти в сеть отбито с последнего включения (ворота `net.rs` и `guard()`); «Сеть» в настройках.
 static BLOCKED: AtomicU64 = AtomicU64::new(0);
 
@@ -23,12 +56,12 @@ pub fn is_on() -> bool {
 
 /// Поставить флаг без события — при запуске (значение уже в базе).
 pub fn set_on(on: bool) {
-  ON.store(on, Ordering::SeqCst);
+  change_mode(on);
 }
 
 /// Включить или выключить и сказать интерфейсу. Включение отменяет фоновую подкачку, выключение будит очередь скачивания.
 pub fn switch(app: &AppHandle, on: bool) {
-  let was = ON.swap(on, Ordering::SeqCst);
+  let was = change_mode(on);
   if on && !was {
     BLOCKED.store(0, Ordering::SeqCst);
     crate::stream::cancel_prefetch();

@@ -1,5 +1,6 @@
 package com.folzy.sonar.core.remote
 
+import com.folzy.sonar.playback.privateListening
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
 import kotlinx.coroutines.CoroutineDispatcher
@@ -86,6 +87,7 @@ class RemoteController(
 
     /** Выбрали ПК: есть ключ — входим им, нет — просим код. */
     fun choose(pc: RemotePC): Unit = locked {
+        if (privateListening.active) return@locked
         val now = uiFlow.value
         if (pc == now.target && now.isConnected) return@locked
         disconnect()
@@ -110,6 +112,7 @@ class RemoteController(
 
     /** QR с экрана ПК (`sonar://remote/pair?…`). */
     fun pair(link: RemotePairLink): Unit = locked {
+        if (privateListening.active) return@locked
         disconnect()
         val seen = uiFlow.value.pcs.firstOrNull { it.id == link.pc.id } ?: link.pc
         uiFlow.update { it.copy(target = seen, state = null, codeError = null) }
@@ -120,6 +123,7 @@ class RemoteController(
 
     /** Вернулись в приложение / открыли «Где играть» — связь с выбранным ПК потерялась, пробуем снова. */
     fun reconnectIfNeeded(): Unit = locked {
+        if (privateListening.active) return@locked
         val pc = uiFlow.value.target ?: return@locked
         if (connection != null || uiFlow.value.phase == RemotePhase.NeedsCode) return@locked
         retries = 0

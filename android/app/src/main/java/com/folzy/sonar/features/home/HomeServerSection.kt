@@ -1,5 +1,6 @@
 package com.folzy.sonar.features.home
 
+import com.folzy.sonar.playback.privateListening
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -256,7 +257,8 @@ fun HomeServerSection(
         }
     }
 
-    val offer = elsewhere?.takeIf {
+    val privateSession by privateListening.state.collectAsState()
+    val offer = elsewhere?.takeUnless { privateSession.active }?.takeIf {
         it.updatedAt > dismissedAt && HomeServerMath.shouldOffer(it, currentRef, System.currentTimeMillis())
     }
     val columns = remember(charts) { HomeServerView.columns(charts) }
@@ -290,7 +292,8 @@ private const val ARTIST_WAIT_MS = 15_000L
 /** Очередь с другого устройства (до 200 треков) с того же места; не влезло — тост «и ещё N». */
 private suspend fun resume(player: PlayerController, e: Elsewhere, device: String, say: (String) -> Unit) {
     val server = SonarApp.homeServer
-    val playing = player.state.value.current?.ref
+    val visibility = privateListening.mark() ?: return
+    val playing = player.state.value
     val plan = HomeServerView.plan(e)
     val cards = HashMap<String, Track>()
     for (card in e.tracks) if (!card.title.isNullOrEmpty()) cards[card.ref] = card.toTrack()
@@ -300,7 +303,11 @@ private suspend fun resume(player: PlayerController, e: Elsewhere, device: Strin
     }
     val (tracks, index) = HomeServerView.assemble(plan, cards, e.currentTrack)
     // пока ждали сервисы, включили своё или скрыли плашку — чужая очередь его не перебивает
-    if (player.state.value.current?.ref != playing || server.dismissedAt.value >= e.updatedAt) return
+    val live = player.state.value
+    if (!privateListening.publicSince(visibility) || live.timelineEpoch != playing.timelineEpoch ||
+        live.queueLayoutEpoch != playing.queueLayoutEpoch || live.pos != playing.pos ||
+        live.accountGeneration != playing.accountGeneration || server.elsewhere.value != e ||
+        live.current?.ref != playing.current?.ref || server.dismissedAt.value >= e.updatedAt) return
     player.play(tracks, index, t("Продолжено с {device}", mapOf("device" to device)))
     server.dismiss(e.updatedAt)
     if (plan.more > 0) {
@@ -315,7 +322,7 @@ private suspend fun resume(player: PlayerController, e: Elsewhere, device: Strin
     val ref = e.state.ref
     // ждём, пока поток правда заиграл; успели переключить трек — позицию не переносим на чужой
     withTimeoutOrNull(HomeServerView.SEEK_WAIT_MS) { player.state.first { HomeServerView.readyToSeek(it, ref) } } ?: return
-    if (player.state.value.current?.ref == ref) player.seek(position.toLong())
+    if (privateListening.publicSince(visibility) && player.state.value.current?.ref == ref) player.seek(position.toLong())
 }
 
 /** Карточки треков у сервиса пачкой: SoundCloud и Яндекс. Не дотянулось за [waitMs] или офлайн — пусто. */

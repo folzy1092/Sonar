@@ -128,11 +128,16 @@ private fun BlendController.tick() {
         deckB.playForOverlap(p.b)
     }
     if (after.bAwaitingOutput) {
-        if (now >= after.bOutputDeadline || after.bar >= p.curves.promoteBar) {
+        val ready = p.deckA.isActuallyPlaying && deckB.overlapOutputReady(p.b)
+        // Сам тик мог опоздать. Принимаем уже идущий тихий B без дополнительного ожидания,
+        // только если фаза совпадает. Поздний старт или буферизация по-прежнему оставляют A до конца.
+        if (after.bar >= p.curves.promoteBar ||
+            (now >= after.bOutputDeadline && (!ready || now - after.bOutputDeadline > 2 * TICK_SEC ||
+                !alignedQuietOutput(p, deckB, after.bar)))) {
             fallbackForOutput(p, after)
             return
         }
-        if (!p.deckA.isActuallyPlaying || !deckB.overlapOutputReady(p.b)) return
+        if (!ready) return
         after.bAwaitingOutput = false
         after.bOutputConfirmed = true
         p.deckA.blendStart(
@@ -289,6 +294,12 @@ internal fun rateB(p: Pairing): Double {
 /** Усиление B (кривая × поправка) на такте — «слышен ли он». */
 private fun gainB(p: Pairing, bar: Double): Double =
     BlendTimeline.deckValue(p.curves, BlendSide.B, DeckParam.GAIN, bar, p.gainMul)
+
+private fun alignedQuietOutput(p: Pairing, deck: BlendDeckControl, bar: Double): Boolean {
+    if (gainB(p, bar) >= AUDIBLE_GAIN || deck.rate <= 0) return false
+    val expected = BlendTimeline.expectedB(p.plan, p.anB, bar)
+    return expected >= 0 && abs(deck.currentTime * 1000 - expected) / deck.rate <= PHASE_SEEK_MS
+}
 
 internal const val BLEND_OUTPUT_WAIT_SEC = 0.65
 private const val BLEND_RESTORE_A_SEC = 0.08

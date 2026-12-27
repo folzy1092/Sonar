@@ -2,6 +2,7 @@ package com.folzy.sonar.core.downloads
 
 import com.folzy.sonar.core.model.ServiceError
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.net.HttpStatus
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -68,8 +69,10 @@ class DownloadStoreTest {
         var failure: Exception? = null,
         var extension: String = "mp3",
     ) : DownloadFetcher {
+        var onFile: ((String) -> Unit)? = null
         val running = AtomicInteger()
         val peak = AtomicInteger()
+        val requested = java.util.concurrent.ConcurrentLinkedQueue<String>()
         val entered = AtomicInteger()
         val aborted = AtomicInteger()
         val sources = AtomicInteger()
@@ -86,6 +89,7 @@ class DownloadStoreTest {
         val coverFailures = AtomicInteger()
 
         override suspend fun source(track: Track): DownloadSource {
+            requested.add(track.ref)
             sources.incrementAndGet()
             return DownloadSource("https://example.com/${track.ref}", extension, "MP3 320")
         }
@@ -102,6 +106,7 @@ class DownloadStoreTest {
             peak.accumulateAndGet(running.incrementAndGet(), ::maxOf)
             try {
                 while (!open) delay(5)
+                onFile?.invoke(url.substringAfterLast('/'))
                 failure?.let { throw it }
             } catch (cancel: CancellationException) {
                 aborted.incrementAndGet()
@@ -115,10 +120,85 @@ class DownloadStoreTest {
     }
 
     @Test
+    fun fullTestVolumeKeepsCompletedDownload() {
+        val volume = System.getenv("SONAR_LIMITED_TEST_VOLUME")
+        org.junit.Assume.assumeTrue("Нужен отдельный тестовый том менее 32 МБ", volume != null)
+        val root = File(checkNotNull(volume))
+        check(root.usableSpace in 1L until 32L * 1024 * 1024)
+        val folder = Files.createTempDirectory(root.toPath(), "android-downloads").toFile()
+        try {
+            val fetcher = FakeFetcher()
+            val first = store(fetcher, dir = folder)
+            first.download(track("sc:1"))
+            poll { first.isDownloaded("sc:1") }
+            fetcher.body = ByteArray(32 * 1024 * 1024) { 1 }
+            first.download(track("sc:2"))
+            poll { first.isFailed("sc:2") }
+            assertFalse(first.isDownloaded("sc:2"))
+            assertFalse(folder.listFiles().orEmpty().any { it.extension == "part" })
+            val cold = store(FakeFetcher(), dir = folder)
+            assertEquals("ID3", cold.localFile("sc:1")?.readText())
+            assertNull(cold.localFile("sc:2"))
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
+
+    /** Дочерняя JVM останавливается до переноса .part или после переноса, пока индекс прежний. */
+    object RestartChild {
+        @JvmStatic
+        fun main(args: Array<String>) {
+            val holder = DownloadStoreTest()
+            holder.directory = File(args[0])
+            holder.scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val target = holder.store(FakeFetcher())
+            val part = holder.directory.resolve("incoming.part")
+            part.writeText("ID3new")
+            fun waitForParent() {
+                holder.directory.resolve("ready").writeText(args[1])
+                Thread.sleep(30000)
+                error("Родитель не остановил тестовую JVM")
+            }
+            if (args[1] == "before") waitForParent()
+            target.beforeCommit = { waitForParent() }
+            runBlocking { target.adopt(holder.track("sc:2"), part, quality = "MP3") }
+        }
+    }
+
+    @Test
+    fun forcedExitAroundMoveKeepsPreviousIndex() {
+        val classpath = generateSequence(javaClass.classLoader) { it.parent }
+            .filterIsInstance<java.net.URLClassLoader>().flatMap { it.getURLs().asSequence() }
+            .filter { it.protocol == "file" }.map { File(it.toURI()).path }
+            .plus(System.getProperty("java.class.path")).distinct().joinToString(File.pathSeparator)
+        val first = store(FakeFetcher())
+        first.download(track("sc:1"))
+        poll { first.isDownloaded("sc:1") }
+        val marker = directory.resolve("ready")
+        for (stage in listOf("before", "after")) {
+            marker.delete()
+            val process = ProcessBuilder(File(System.getProperty("java.home"), "bin/java").path,
+                "-cp", classpath, RestartChild::class.java.name, directory.path, stage)
+                .redirectErrorStream(true).redirectOutput(directory.resolve("worker.log")).start()
+            try {
+                poll { !process.isAlive || (marker.exists() && marker.readText() == stage) }
+                assertTrue(process.isAlive, directory.resolve("worker.log").readText())
+                assertEquals(stage == "before", directory.resolve("incoming.part").exists())
+            } finally {
+                process.destroyForcibly().waitFor()
+            }
+            val cold = store(FakeFetcher())
+            assertEquals("ID3", cold.localFile("sc:1")?.readText())
+            assertNull(cold.localFile("sc:2"))
+            assertFalse(directory.resolve("incoming.part").exists())
+        }
+    }
+
+    @Test
     fun downloadsTrackToFileAndPersistsNewestFirst() {
         val fetcher = FakeFetcher()
         val first = store(fetcher)
-        first.download(track("sc:1"))
+        first.download(track("sc:1").copy(releaseYear = 2018))
         poll { first.isDownloaded("sc:1") }
         first.download(track("sc:2"))
         poll { first.isDownloaded("sc:2") }
@@ -133,6 +213,7 @@ class DownloadStoreTest {
         val reloaded = store(FakeFetcher())
         assertEquals(listOf("sc:2", "sc:1"), reloaded.downloaded.value.map { it.ref })
         assertNotNull(reloaded.localFile("sc:1"))
+        assertEquals(listOf(null, 2018), reloaded.downloaded.value.map { it.releaseYear })
     }
 
     @Test
@@ -148,6 +229,71 @@ class DownloadStoreTest {
         file.delete()
         file.mkdir()
         assertNull(source.localFile("sc:1"))
+    }
+
+    @Test
+    fun emptyAudioNeverBecomesReady() {
+        val store = store(FakeFetcher(body = byteArrayOf()))
+        store.download(track("sc:1"))
+        poll { !store.isQueued("sc:1") }
+        assertFalse(store.isDownloaded("sc:1"))
+        assertTrue(store.isFailed("sc:1"))
+        assertTrue(store(FakeFetcher()).downloaded.value.isEmpty())
+    }
+
+    @Test
+    fun failedIndexWriteKeepsExistingCopyAndDropsCandidate() {
+        val store = store(FakeFetcher())
+        store.download(track("sc:1"))
+        poll { store.isDownloaded("sc:1") }
+        val first = assertNotNull(store.localFile("sc:1")).readBytes()
+        // Системный отказ записи временного индекса без заполнения диска.
+        val blocked = File(directory, DownloadStore.INDEX_NAME + ".tmp")
+        assertTrue(blocked.mkdir())
+        store.download(track("sc:2"))
+        poll { !store.isQueued("sc:2") }
+        assertFalse(store.isDownloaded("sc:2"))
+        assertFalse(File(directory, "sc_2.mp3").exists())
+        assertTrue(store.isFailed("sc:2"))
+        assertEquals("Не удалось обновить список загрузок", assertIs<DownloadState.Failed>(store.state("sc:2")).reason)
+        assertTrue(first.contentEquals(store(FakeFetcher()).localFile("sc:1")!!.readBytes()))
+    }
+
+    @Test
+    fun truncatedAudioIsNotRestoredFromIndex() {
+        val original = store(FakeFetcher())
+        original.download(track("sc:1"))
+        poll { original.isDownloaded("sc:1") }
+        original.localFile("sc:1")!!.writeText("I")
+        assertFalse(store(FakeFetcher()).isDownloaded("sc:1"))
+    }
+
+    @Test
+    fun recoverDownloadIndexFromDirectory() {
+        assertTrue(directory.mkdirs())
+        // SONAR_LARGE_STORE=1 — отдельный прогон с 50 тысячами файлов.
+        val count = if (System.getenv("SONAR_LARGE_STORE") == "1") 50_000 else 50
+        val entries = List(count) { i ->
+            val file = File(directory, "sc_$i.mp3")
+            file.writeText("ID3")
+            DownloadStore.Entry(track("sc:$i"), file.name, "mp3", 3)
+        }
+        File(directory, DownloadStore.INDEX_NAME).writeText(com.folzy.sonar.core.model.SonarJson.encodeToString(
+            kotlinx.serialization.builtins.ListSerializer(DownloadStore.Entry.serializer()), entries))
+        val partial = File(directory, "unfinished.part")
+        partial.writeText("x")
+        val start = System.nanoTime()
+        val initial = store(FakeFetcher())
+        assertEquals(count, initial.downloaded.value.size)
+        assertFalse(partial.exists())
+        println("O08 records=$count elapsedMs=" + (System.nanoTime() - start) / 1_000_000)
+        File(directory, "sc_8.mp3").delete()
+        File(directory, "sc_9.mp3").writeText("I")
+        val restored = store(FakeFetcher())
+        assertEquals(count - 2, restored.downloaded.value.size)
+        assertNotNull(restored.localFile("sc:${count - 1}"))
+        assertFalse(restored.isDownloaded("sc:8"))
+        assertFalse(restored.isDownloaded("sc:9"))
     }
 
     @Test
@@ -168,6 +314,153 @@ class DownloadStoreTest {
         store.download(track("ym:1"))
         poll { store.isDownloaded("ym:1") }
         assertEquals("ym_1.flac", store.localFile("ym:1")?.name)
+    }
+
+    @Test
+    fun playbackStallYieldsBothTransfersAndResumesOnlyRequestedNext() {
+        val fetcher = FakeFetcher(gated = true)
+        val store = store(fetcher)
+        store.download(listOf(track("sc:1"), track("sc:2"), track("sc:3")))
+        poll { fetcher.running.get() == 2 }
+        store.audioWaiting(true)
+        poll { fetcher.aborted.get() == 2 }
+        store.schedule(true, "sc:3")
+        store.resume()
+        assertEquals(2, fetcher.entered.get())
+        assertTrue(store.downloaded.value.isEmpty())
+        store.audioWaiting(false)
+        poll { fetcher.entered.get() == 3 }
+        assertEquals("sc:3", fetcher.requested.last())
+        assertEquals(1, fetcher.running.get())
+        fetcher.open = true
+        poll { store.downloaded.value.size == 3 }
+        assertEquals(5, fetcher.entered.get())
+    }
+
+    @Test
+    fun manualPauseSurvivesNetworkAndPlaybackRecoveryUntilExplicitResume() {
+        val fetcher = FakeFetcher(gated = true)
+        val store = store(fetcher)
+        store.schedule(true, "sc:3")
+        store.download((1..3).map { track("sc:$it") })
+        poll { fetcher.running.get() == 1 }
+        assertEquals(listOf("sc:3"), fetcher.requested.toList())
+        store.pauseByUser(true)
+        poll { fetcher.aborted.get() == 1 && store.states.value.values.all { it == DownloadState.Queued } }
+        store.audioWaiting(true)
+        store.resume()
+        store.schedule(true, "sc:2")
+        store.audioWaiting(false)
+        store.resume()
+        settle()
+        assertTrue(store.paused.value)
+        assertEquals(1, fetcher.entered.get())
+        store.pauseByUser(false)
+        poll { fetcher.entered.get() == 2 }
+        assertEquals("sc:2", fetcher.requested.last())
+        fetcher.open = true
+        poll { store.downloaded.value.size == 3 }
+        assertEquals(1, fetcher.peak.get())
+        assertFalse(store.paused.value)
+    }
+
+    @Test
+    fun constrainedWaveAndManualStoresShareOneSlotEvenWhenCancelledBeforeAcquisition() {
+        val fetcher = FakeFetcher(gated = true)
+        val slot = DownloadSlots()
+        fun limited(dir: File) = DownloadStore(fetcher, dir, scope, isOffline = { false }, limitedSlot = slot)
+            .apply { load(); schedule(true, null) }
+        val store = limited(directory)
+        val wave = limited(File(directory.parentFile, "wave"))
+        store.download(track("sc:manual"))
+        poll { fetcher.running.get() == 1 }
+        wave.download(track("sc:next"))
+        settle()
+        assertEquals(1, fetcher.entered.get())
+        assertEquals(DownloadState.Queued, wave.state("sc:next"))
+        wave.audioWaiting(true)
+        store.pauseByUser(true)
+        poll { fetcher.running.get() == 0 }
+        wave.audioWaiting(false)
+        poll { fetcher.running.get() == 1 }
+        assertEquals("sc:next", fetcher.requested.last())
+        store.pauseByUser(false)
+        fetcher.open = true
+        poll { wave.isDownloaded("sc:next") && store.isDownloaded("sc:manual") }
+        assertEquals(1, fetcher.peak.get())
+        assertEquals(1, fetcher.requested.count { it == "sc:next" })
+    }
+
+    @Test
+    fun pendingPauseDoesNotMoveToAnotherUser() {
+        val fetcher = FakeFetcher(gated = true)
+        val user = AtomicInteger(1)
+        val store = DownloadStore(fetcher, directory, scope, isOffline = { false }, owner = { user.get().toLong() })
+        store.load()
+        store.download(track("sc:1"))
+        poll { fetcher.running.get() == 1 }
+        store.pauseByUser(true)
+        poll { fetcher.running.get() == 0 }
+        user.incrementAndGet()
+        store.accountChanged()
+        assertFalse(store.paused.value)
+        assertTrue(store.states.value.isEmpty())
+        fetcher.open = true
+        store.download(track("sc:2"))
+        poll { store.isDownloaded("sc:2") }
+        assertFalse(store.isDownloaded("sc:1"))
+    }
+
+    @Test
+    fun constrainedQueueSelectsOnlyRequestedNextAndRestoresSlots() {
+        val fetcher = FakeFetcher(gated = true)
+        val allowed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val store = store(fetcher, mayStart = allowed::get)
+        store.schedule(true, "sc:4")
+        store.download(listOf(track("sc:1"), track("sc:2"), track("sc:3")))
+        allowed.set(true)
+        store.schedule(true, "sc:3")
+        poll { fetcher.entered.get() == 1 }
+        assertEquals(listOf("sc:3"), fetcher.requested.toList())
+        assertFalse(store.isQueued("sc:4"))
+        store.schedule(true, "sc:1")
+        assertEquals(1, fetcher.entered.get())
+        store.schedule(false, "sc:1")
+        poll { fetcher.entered.get() == 2 }
+        fetcher.open = true
+        poll { store.downloaded.value.size == 3 }
+        assertEquals(3, fetcher.sources.get())
+        assertEquals(2, fetcher.peak.get())
+    }
+
+    @Test
+    fun reviewedBatchRepairsTruncatedAudioAndDoesNotDuplicateValidTracks() {
+        val fetcher = FakeFetcher()
+        val store = store(fetcher)
+        val songs = listOf(track("sc:1"), track("sc:2"))
+        store.download(songs)
+        poll { store.downloaded.value.size == 2 && store.states.value.isEmpty() }
+        store.localFile("sc:1")!!.writeText("I")
+        settle()
+        assertEquals(1, store.enqueueReviewed(songs + songs))
+        store.resume()
+        poll { store.localFile("sc:1")?.length() == 3L }
+        assertEquals(3, fetcher.sources.get())
+        assertEquals(2, store.downloaded.value.size)
+    }
+
+    @Test
+    fun manualRetryRestoresVanishedFileOnce() {
+        val fetcher = FakeFetcher()
+        val store = store(fetcher)
+        val song = track("sc:22")
+        store.download(song)
+        poll { store.localFile(song.ref) != null && store.states.value.isEmpty() }
+        assertTrue(store.localFile(song.ref)!!.delete())
+        repeat(2) { store.download(song) }
+        poll { store.localFile(song.ref) != null && store.states.value.isEmpty() }
+        assertEquals(2, fetcher.sources.get())
+        assertEquals(1, store.downloaded.value.size)
     }
 
     @Test
@@ -412,6 +705,120 @@ class DownloadStoreTest {
     // MARK: гонки и повторы (ревью A7)
 
     private fun coverParts() = File(directory, DownloadStore.COVERS_DIR).listFiles { f -> f.extension == "part" }!!.size
+
+    @Test
+    fun playlistWithBadRequestKeepsNeighboursAndRetriesOnlyTheFailedRef() {
+        val fetcher = FakeFetcher(gated = true)
+        val attempts = AtomicInteger()
+        fetcher.onFile = { ref ->
+            if (ref == "sc:2" && attempts.incrementAndGet() == 1) throw HttpStatus(400, "private-body")
+        }
+        val store = store(fetcher)
+        val tracks = listOf("sc:1", "sc:2", "sc:3", "sc:2").map { track(it) }
+        repeat(3) { store.download(tracks) }
+        fetcher.open = true
+        poll { store.downloaded.value.size == 2 && store.isFailed("sc:2") }
+        val first = store.localFile("sc:1")!!
+        val last = store.localFile("sc:3")!!
+        store.consumeMessage()
+        val reason = assertIs<DownloadState.Failed>(store.state("sc:2")).reason
+        assertTrue("400" in reason && "private-body" !in reason)
+        assertEquals(1, attempts.get())
+        store.download(tracks.filter { store.isFailed(it.ref) })
+        poll { store.downloaded.value.size == 3 }
+        assertEquals(mapOf("sc:1" to 1, "sc:2" to 2, "sc:3" to 1), fetcher.requested.groupingBy { it }.eachCount())
+        assertEquals(first, store.localFile("sc:1"))
+        assertEquals(last, store.localFile("sc:3"))
+        assertTrue(directory.listFiles()!!.none { it.extension == "part" })
+        val cold = store(FakeFetcher())
+        assertEquals(3, cold.downloaded.value.size)
+        assertEquals("ID3", cold.localFile("sc:2")!!.readText())
+    }
+
+    @Test
+    fun transientFileFailureRefreshesSourceAtMostOnce() {
+        val fetcher = FakeFetcher()
+        val calls = AtomicInteger()
+        fetcher.onFile = { if (calls.incrementAndGet() == 1) throw HttpStatus(503, "") }
+        val store = store(fetcher)
+        store.download(track("sc:1"))
+        poll { !store.isQueued("sc:1") }
+        assertEquals(2, fetcher.sources.get())
+        assertTrue(store.isDownloaded("sc:1"))
+        fetcher.failure = HttpStatus(503, "")
+        store.download(track("sc:2"))
+        poll { store.isFailed("sc:2") }
+        assertEquals(4, fetcher.sources.get())
+    }
+
+    @Test
+    fun permanentHttpErrorsNeverRefreshAndHideTheResponse() {
+        for (status in listOf(400, 401, 403)) {
+            val fetcher = FakeFetcher(failure = HttpStatus(status, "signed-payload"))
+            val store = store(fetcher)
+            store.download(track("sc:1"))
+            poll { store.isFailed("sc:1") }
+            assertEquals(1, fetcher.sources.get())
+            val reason = assertIs<DownloadState.Failed>(store.state("sc:1")).reason
+            assertTrue("signed-payload" !in reason && status.toString() in reason && "файл" in reason.lowercase())
+        }
+    }
+
+    @Test
+    fun switchingProfileDropsPendingAndStopsActiveWithoutRemovingSavedFiles() {
+        val fetcher = FakeFetcher()
+        val user = AtomicInteger(1)
+        val store = DownloadStore(fetcher, directory, scope, isOffline = { false }, owner = { user.get().toLong() })
+        store.load()
+        store.download(track("sc:1"))
+        poll { store.isDownloaded("sc:1") }
+        fetcher.open = false
+        store.schedule(true, null)
+        store.download(listOf(track("sc:2"), track("sc:3")))
+        poll { fetcher.running.get() == 1 }
+        user.incrementAndGet()
+        store.accountChanged()
+        fetcher.open = true
+        poll { fetcher.running.get() == 0 }
+        assertEquals(0, store.enqueueReviewed(listOf(track("sc:3")), 1L))
+        assertTrue(store.states.value.isEmpty())
+        assertEquals(listOf("sc:1"), store.downloaded.value.map { it.ref })
+        assertEquals(listOf("sc:1","sc:2"), fetcher.requested.toList())
+        store.download(track("sc:2"))
+        poll { store.isDownloaded("sc:2") }
+    }
+
+    @Test
+    fun losingWifiMidTransferWaitsAndDoesNotConsumeRetry() {
+        val fetcher = FakeFetcher(gated = true)
+        val wifi = java.util.concurrent.atomic.AtomicBoolean(true)
+        val store = store(fetcher, mayStart = { wifi.get() })
+        store.download(track("sc:4"))
+        poll { fetcher.running.get() == 1 }
+        wifi.set(false)
+        store.resume()
+        poll { fetcher.running.get() == 0 && store.state("sc:4") == DownloadState.Queued }
+        assertTrue(store.waitingForWifi)
+        assertEquals(1, fetcher.sources.get())
+        fetcher.open = true
+        wifi.set(true)
+        store.resume()
+        poll { store.isDownloaded("sc:4") }
+        assertEquals(2, fetcher.sources.get())
+    }
+
+    @Test
+    fun removingDuringBackoffPreventsRefresh() {
+        val fetcher = FakeFetcher(failure = HttpStatus(503,""))
+        val store = store(fetcher)
+        store.download(track("sc:1"))
+        poll { fetcher.entered.get() > 0 }
+        store.remove("sc:1")
+        runBlocking { delay(500) }
+        assertEquals(1, fetcher.sources.get())
+        assertNull(store.state("sc:1"))
+        assertFalse(store.isDownloaded("sc:1"))
+    }
 
     @Test
     fun failedTrackIsRememberedAndManualDownloadRetries() {

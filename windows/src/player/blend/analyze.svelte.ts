@@ -3,6 +3,7 @@
 // Пока сведение включено, в очередь идут играющий трек и следующий (§4.5).
 
 import { untrack } from 'svelte'
+import { withAudioFile } from './file-use.svelte'
 import { api, onOfflineChanged } from '../../lib/api'
 import { isTauri } from '../../lib/tauri'
 import { player } from '../player.svelte'
@@ -16,14 +17,15 @@ import { SAMPLE_RATE } from './features'
 /** `ready` — есть, `pending` — считается, `failed` — не вышло (будет обычный кроссфейд), `none` — не просили. */
 export type AnalysisState = 'ready' | 'pending' | 'failed' | 'none'
 
-/** Проба принимает только индексированный локальный файл. Запрос не может стать сетевым при очистке кэша. */
+/** Проба принимает только локальный файл или копию с отдельного маршрута. Запрос не может стать сетевым при очистке кэша. */
 const MAX_BYTES = 48 * 1024 * 1024
 
 export async function localBytes(ref: string, src: { url: string; temp: boolean }, signal: AbortSignal) {
   signal.throwIfAborted()
   const url = new URL(src.url)
-  if (!ref.startsWith('local:') || src.temp || url.protocol !== 'http:' || url.hostname !== '127.0.0.1' ||
-    url.pathname !== '/file' || url.searchParams.getAll('ref').length !== 1 || url.searchParams.get('ref') !== ref)
+  const path = ref.startsWith('local:') ? '/file' : '/preview'
+  if (src.temp || url.protocol !== 'http:' || url.hostname !== '127.0.0.1' ||
+    url.pathname !== path || url.searchParams.getAll('ref').length !== 1 || url.searchParams.get('ref') !== ref)
     throw new Error('Нет локальной записи')
   const res = await fetch(url, { redirect: 'error', credentials: 'omit', cache: 'no-store', signal })
   const length = Number(res.headers.get('Content-Length'))
@@ -74,7 +76,7 @@ class BlendAnalysisStore {
   private readonly queue = new AnalyzeQueue(
     {
       load,
-      compute: (ref, signal) => this.compute(ref, signal),
+      compute: (ref, signal) => withAudioFile(ref, () => this.compute(ref, signal)),
       save: (a) => api.blendPut(a.ref, a.version, JSON.stringify(a)),
     },
     () => this.tick++,
@@ -135,6 +137,13 @@ class BlendAnalysisStore {
   /** Снять ждущие фоновые анализы этих треков (закрыли сет-билдер). */
   cancel(refs: Iterable<string>) {
     this.queue.cancel(refs)
+  }
+
+  /** Поиск читает только готовые результаты. Не запускает декодирование или скачивание. */
+  async cachedOnly(refs: string[], signal: AbortSignal) {
+    for (let from = 0; from < refs.length && !signal.aborted; from += 100) {
+      await this.queue.warm(refs.slice(from, from + 100))
+    }
   }
 
   /** Сет: поднять готовое из базы, остальное — в хвост очереди. */

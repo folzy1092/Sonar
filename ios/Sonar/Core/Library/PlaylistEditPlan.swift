@@ -93,12 +93,53 @@ struct PlaylistEditPlan {
 /// Выбор, движение и удаление относятся к вхождениям, даже при полном совпадении карточек.
 struct PlaylistDraft {
     private let original: [Track]
+    private var snapshot: SonarPlaylist?
+    private var originalKeys: [String]?
     private(set) var rows: [PlaylistSpot]
     private(set) var selected = Set<Int>()
 
     init(_ tracks: [Track] = []) {
         original = tracks
         rows = tracks.enumerated().map { PlaylistSpot(index: $0.offset, track: $0.element) }
+    }
+
+    init(_ playlist: SonarPlaylist) {
+        self.init(playlist.tracks)
+        snapshot = playlist
+        let keys = PlaylistVersion.keys(playlist)
+        originalKeys = keys
+        rows = playlist.tracks.indices.map { PlaylistSpot(index: $0, track: playlist.tracks[$0], itemID: keys[$0]) }
+    }
+
+    private func matches(_ live: SonarPlaylist) -> Bool {
+        snapshot?.id == live.id && snapshot?.createdAt == live.createdAt
+    }
+
+    /// Исходные индексы используются только в редакторе. Допуск проверяется по свежему ID до офлайн-фильтра.
+    func selection(in live: SonarPlaylist?, limit: Int?, available: (String) -> Bool) -> (queue: [PlaylistSpot], locked: Set<Int>) {
+        guard snapshot != nil else {
+            return (rows.filter { selected.contains($0.index) && available($0.track.ref) }, [])
+        }
+        guard let live, matches(live) else { return ([], []) }
+        let ids = PlaylistVersion.keys(live)
+        let policy = PlaylistAccess(ids: ids, limit: live.personalLimit(limit))
+        let indices = Dictionary(uniqueKeysWithValues: ids.enumerated().map { ($0.element, $0.offset) })
+        var queue = [PlaylistSpot](), locked = Set<Int>()
+        for row in rows {
+            guard let id = row.itemID, let index = indices[id], live.tracks[index].ref == row.track.ref else { continue }
+            if !policy.allows(id) { locked.insert(row.index); continue }
+            guard selected.contains(row.index), available(row.track.ref) else { continue }
+            queue.append(PlaylistSpot(index: index, track: live.tracks[index], itemID: id))
+        }
+        return (queue, locked)
+    }
+
+    func merge(current live: SonarPlaylist) -> PlaylistEditPlan? {
+        guard matches(live), let originalKeys else { return nil }
+        let ids = PlaylistVersion.keys(live)
+        guard let plan = PlaylistEditPlan.merge(base: originalKeys, draft: rows.compactMap(\.itemID), current: ids) else { return nil }
+        let removed = Set(live.tracks.map(\.ref)).subtracting(plan.indexes.map { live.tracks[$0].ref })
+        return PlaylistEditPlan(indexes: plan.indexes, removedRefs: removed, removedIndices: plan.removedIndices)
     }
 
     var chosen: [Track] { rows.compactMap { selected.contains($0.index) ? $0.track : nil } }
@@ -113,8 +154,12 @@ struct PlaylistDraft {
     }
 
     mutating func removeSelection() {
-        rows.removeAll { selected.contains($0.index) }
-        selected = []
+        remove(selected)
+    }
+
+    mutating func remove(_ indices: Set<Int>) {
+        rows.removeAll { indices.contains($0.index) }
+        selected.subtract(indices)
     }
 
     mutating func move(_ index: Int, by distance: Int) -> Int {

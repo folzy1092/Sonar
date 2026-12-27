@@ -138,6 +138,12 @@ class Offline {
     if (notify && was !== on) for (const cb of this.listeners) cb(on)
   }
 
+  // До первого запроса потока ссылка уже доступна. Не ждём повторного чтения остального индекса.
+  includeQueueFiles(tracks: readonly Track[]) {
+    this.refs = new Set([...this.refs, ...tracks.map(t => t.ref)])
+    void this.refresh()
+  }
+
   private async refresh() {
     const my = ++this.seq
     try {

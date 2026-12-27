@@ -58,6 +58,8 @@ sealed interface SmartCondition {
     /** Длительность в секундах не меньше / не больше `value`. */
     data class Duration(val op: SmartCmp, val value: Int) : SmartCondition
 
+    data object NoSkips : SmartCondition
+
     /** Свой тег настроения (`MOOD_KEYS`) — только поставленный руками, не по жанру. */
     data class Mood(val op: SmartIs, val value: String) : SmartCondition
 
@@ -70,6 +72,7 @@ sealed interface SmartCondition {
             is Service -> "service"
             is Artist -> "artist"
             is Duration -> "duration"
+            NoSkips -> "no_skips"
             is Mood -> "mood"
         }
 }
@@ -93,7 +96,29 @@ data class SmartRules(
     val conditions: List<SmartCondition> = emptyList(),
     val sort: SmartSort? = null,
     val limit: Int? = null,
+    val logic: List<Int>? = null,
 ) {
+    val codes: List<Int> get() = logic ?: List(conditions.size) { 1 }
+    val validLogic: Boolean get() = if (logic == null) v == VERSION else
+        v == 2 && logic.size == conditions.size && logic.firstOrNull() in listOf(1, -1) &&
+            logic.all { it == 1 || it == -1 || it == 2 || it == -2 }
+
+    private fun withCodes(values: List<Int>) = if (values.all { it == 1 }) copy(v = VERSION, logic = null)
+        else copy(v = 2, logic = values)
+
+    fun setCode(index: Int, code: Int) = withCodes(codes.mapIndexed { i, old -> if (i == index) code else old })
+
+    fun append(condition: SmartCondition) = copy(conditions = conditions + condition).withCodes(codes + 1)
+
+    fun removeAt(index: Int): SmartRules {
+        if (!validLogic || index !in conditions.indices) return this
+        val values = codes.toMutableList()
+        val removed = values.removeAt(index)
+        if (kotlin.math.abs(removed) == 1 && index < values.size && kotlin.math.abs(values[index]) == 2)
+            values[index] = values[index] / 2
+        return copy(conditions = conditions.filterIndexed { i, _ -> i != index }).withCodes(values)
+    }
+
     companion object {
         const val VERSION = 1
         const val MAX_DAYS = 3650
@@ -107,6 +132,7 @@ data class SmartRules(
     /** Числа в границах, пробелы по краям убраны, `days` и `limit` 0 — «нет». Новая копия, исходник не меняется. */
     val normalized: SmartRules
         get() = SmartRules(
+            v = v, logic = logic,
             source = source,
             match = match,
             conditions = conditions.map(::normalize),
@@ -133,6 +159,7 @@ private fun normalize(condition: SmartCondition): SmartCondition = when (conditi
     is SmartCondition.Service -> SmartCondition.Service(condition.op, condition.value.trim())
     is SmartCondition.Artist -> SmartCondition.Artist(condition.op, condition.value.trim())
     is SmartCondition.Duration -> SmartCondition.Duration(condition.op, clamp(condition.value, 0, MAX_DURATION_SECONDS))
+    SmartCondition.NoSkips -> condition
     is SmartCondition.Mood -> SmartCondition.Mood(condition.op, condition.value.trim())
 }
 
@@ -148,6 +175,9 @@ object SmartRulesJson {
         val obj = json as? JsonObject ?: return null
         SmartRules(
             v = obj.int("v") ?: return null,
+            logic = obj.optional("logic")?.let { values ->
+                (values as? JsonArray)?.map { it.intValue() ?: return null } ?: return null
+            },
             source = decodeSource(obj["source"]) ?: return null,
             match = obj.optional("match")?.let { raw -> SmartMatch.entries.firstOrNull { it.raw == raw.text() } ?: return null }
                 ?: SmartMatch.All,
@@ -163,6 +193,7 @@ object SmartRulesJson {
 
     fun encode(rules: SmartRules): JsonObject = buildJsonObject {
         put("v", rules.v)
+        rules.logic?.let { values -> put("logic", JsonArray(values.map { JsonPrimitive(it) })) }
         put("source", encodeSource(rules.source))
         put("match", rules.match.raw)
         put("conditions", JsonArray(rules.conditions.map(::encodeCondition)))
@@ -206,6 +237,7 @@ object SmartRulesJson {
             "added" -> SmartCondition.Added(obj.int("days") ?: return null)
             "service" -> SmartCondition.Service(obj.isOp("op") ?: return null, obj["value"].text() ?: return null)
             "artist" -> SmartCondition.Artist(obj.isOp("op") ?: return null, obj["value"].text() ?: return null)
+            "no_skips" -> SmartCondition.NoSkips
             "mood" -> SmartCondition.Mood(obj.isOp("op") ?: return null, obj["value"].text() ?: return null)
             "duration" -> SmartCondition.Duration(obj.cmp("op") ?: return null, obj.int("value") ?: return null)
             else -> null
@@ -233,6 +265,7 @@ object SmartRulesJson {
                 put("op", condition.op.raw)
                 put("value", condition.value)
             }
+            SmartCondition.NoSkips -> Unit
             is SmartCondition.Mood -> {
                 put("op", condition.op.raw)
                 put("value", condition.value)
@@ -283,7 +316,7 @@ object SmartRulesJson {
 data class SmartCandidate(val track: Track, val addedAt: Long, val moods: List<String> = emptyList())
 
 /** История прослушиваний: ref → моменты прослушиваний (мс), по возрастанию. */
-class SmartHistory(rows: List<Pair<String, Long>>) {
+class SmartHistory(rows: List<Pair<String, Long>>, val skipped: Set<String> = emptySet()) {
     private val plays: Map<String, LongArray> =
         rows.groupBy({ it.first }, { it.second }).mapValues { (_, list) -> list.sorted().toLongArray() }
 
@@ -309,7 +342,7 @@ object SmartEngine {
 
     /** Что не так с правилами — ключ строки для `t()` (те же, что у ПК в lib/smart.ts); `null` — всё хорошо. */
     fun problem(rules: SmartRules): String? {
-        if (rules.v != SmartRules.VERSION) return "Правила из новой версии Sonar"
+        if (!rules.validLogic) return "Правила из новой версии Sonar"
         val source = rules.source
         if (source is SmartSource.Playlist && source.id.isBlank()) return "Выбери плейлист"
         if (rules.conditions.size > SmartRules.MAX_CONDITIONS) return "Слишком много условий"
@@ -365,12 +398,33 @@ object SmartEngine {
             is SmartCondition.Service -> (ServiceRegistry.serviceOf(ref)?.raw == condition.value.trim()) == (condition.op == SmartIs.Is)
             is SmartCondition.Artist -> artistMatches(cand.track, condition.value) == (condition.op == SmartIs.Is)
             is SmartCondition.Duration -> compare(condition.op, (cand.track.durationMs / 1000).toLong(), condition.value.toLong())
+            SmartCondition.NoSkips -> history.last(ref) != null && ref !in history.skipped
             is SmartCondition.Mood -> (condition.value.trim() in cand.moods) == (condition.op == SmartIs.Is)
+        }
+    }
+
+    fun reasons(rules: SmartRules, cand: SmartCandidate, history: SmartHistory, now: Long): List<Int> {
+        if (!rules.validLogic) return emptyList()
+        return rules.conditions.mapIndexedNotNull { i, condition ->
+            if (check(condition, cand, history, now) != ((rules.logic?.get(i) ?: 1) < 0)) i + 1 else null
         }
     }
 
     private fun passes(rules: SmartRules, cand: SmartCandidate, history: SmartHistory, now: Long): Boolean {
         if (rules.conditions.isEmpty()) return true
+        rules.logic?.let { ops ->
+            if (ops.size != rules.conditions.size) return false
+            val all = rules.match == SmartMatch.All
+            var group = !all
+            for ((i, condition) in rules.conditions.withIndex()) {
+                val result = check(condition, cand, history, now) != (ops[i] < 0)
+                if (ops[i] == 1 || ops[i] == -1) {
+                    if (i != 0 && group != all) return !all
+                    group = result
+                } else group = if (all) group || result else group && result
+            }
+            return group
+        }
         return when (rules.match) {
             SmartMatch.All -> rules.conditions.all { check(it, cand, history, now) }
             SmartMatch.Any -> rules.conditions.any { check(it, cand, history, now) }
@@ -413,7 +467,7 @@ data class SmartTemplate(val id: String, val name: String, val rules: SmartRules
                 "forgotten", "Давно не слушал",
                 SmartRules(
                     source = SmartSource.Liked,
-                    conditions = listOf(SmartCondition.LastPlayed(SmartWhen.Before, 60)),
+                    conditions = listOf(SmartCondition.Plays(null, SmartCmp.Gte, 1), SmartCondition.LastPlayed(SmartWhen.Before, 60)),
                     sort = SmartSort(SmartSortBy.LastPlayed, desc = false),
                 ),
             ),
@@ -450,6 +504,22 @@ data class SmartTemplate(val id: String, val name: String, val rules: SmartRules
                     sort = SmartSort(SmartSortBy.Added),
                 ),
             ),
+            SmartTemplate(
+                "unplayed", "Добавил, но не слушал",
+                SmartRules(
+                    source = SmartSource.Liked,
+                    conditions = listOf(SmartCondition.Plays(null, SmartCmp.Lte, 0)),
+                    sort = SmartSort(SmartSortBy.Added),
+                ),
+            ),
+            SmartTemplate(
+                "no_skips", "Только без пропусков",
+                SmartRules(
+                    source = SmartSource.Played,
+                    conditions = listOf(SmartCondition.NoSkips),
+                    sort = SmartSort(SmartSortBy.LastPlayed),
+                ),
+            ),
         )
     }
 }
@@ -463,6 +533,7 @@ enum class SmartField(val raw: String) {
     Artist("artist"),
     Duration("duration"),
     Mood("mood"),
+    NoSkips("no_skips"),
     ;
 
     /** Новое условие со значениями по умолчанию. */
@@ -473,6 +544,7 @@ enum class SmartField(val raw: String) {
         Service -> SmartCondition.Service(SmartIs.Is, service)
         Artist -> SmartCondition.Artist(SmartIs.Is, "")
         Duration -> SmartCondition.Duration(SmartCmp.Gte, 180)
+        NoSkips -> SmartCondition.NoSkips
         Mood -> SmartCondition.Mood(SmartIs.Is, MOOD_KEYS[0])
     }
 }

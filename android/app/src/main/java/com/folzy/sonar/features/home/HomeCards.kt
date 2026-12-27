@@ -39,6 +39,7 @@ import com.folzy.sonar.ui.components.SkeletonHost
 import com.folzy.sonar.ui.components.TrackRow
 import com.folzy.sonar.ui.components.pressable
 import com.folzy.sonar.ui.theme.Ctl
+import com.folzy.sonar.ui.theme.LibraryDensity
 import com.folzy.sonar.ui.theme.LocalTypeGrid
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
@@ -53,7 +54,7 @@ internal val MosaicSide = ReleaseSide
 private val MosaicRadius = 18.dp
 private val PlaceholderLine1 = 90.dp
 private val PlaceholderLine2 = 130.dp
-private val RecentRowMinHeight = 56.dp
+private val RecentRowMinHeight = LibraryDensity.Normal.rowHeight
 private val RecentRowGap = Sp.s1
 private val DotHeight = 7.dp
 private val DotWide = 22.dp

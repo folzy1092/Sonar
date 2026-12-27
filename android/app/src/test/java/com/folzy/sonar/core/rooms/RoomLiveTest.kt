@@ -79,8 +79,10 @@ class RoomLiveTest {
         var onLimits: suspend () -> Unit = {}
         var onList: suspend () -> Unit = {}
         var onEnter: suspend (String, String) -> Room = { _, _ -> error("unexpected enter") }
+        var onRemove: suspend (String, String, Int) -> Room = { _, _, _ -> error("unexpected remove") }
+        override suspend fun removeMember(id: String, username: String, rev: Int) = onRemove(id, username, rev)
         var onAccess: suspend (String, JsonObject?) -> RoomAccess = { _, _ -> error("unexpected access") }
-        override suspend fun enter(id: String, password: String) = onEnter(id, password)
+        override suspend fun enter(id: String, password: String, blend: Boolean) = onEnter(id, password)
         override suspend fun roomAccess(id: String, body: JsonObject?) = onAccess(id, body)
         var usable = true
         var localNow = 1000L
@@ -92,6 +94,7 @@ class RoomLiveTest {
         val timers = mutableListOf<FakeTimer>()
         val said = mutableListOf<String>()
         val saidActions = mutableListOf<List<RoomToastAction>>()
+        var blend = false
         var socketOn = false
         var listCalls = 0
         var listError: Throwable? = null
@@ -129,7 +132,7 @@ class RoomLiveTest {
 
         override suspend fun limits(): RoomLimit? {
             onLimits()
-            return RoomLimit(3, 6)
+            return RoomLimit(3, 6, blend)
         }
 
         override suspend fun create(invite: List<String>): Room {
@@ -233,6 +236,127 @@ class RoomLiveTest {
         rig.live.load()
         settle()
         return rig
+    }
+
+    @Test
+    fun blendRequiresAdvertisedProtocolAndDeepHostWithoutElevatingGuest() = runTest {
+        val source = blendRoom().copy(blend = null)
+        val offer = RoomBlendCommand.Offer("r2", "r3", 30000, 30000)
+        val old = joined(source)
+        old.socketOn = true
+        old.live.hostBlendAllowed = { true }
+        old.live.hostBlend(source, offer)
+        settle()
+        assertTrue(old.sentOps.isEmpty())
+        assertEquals("2", obj(old.sent.first())["transport_version"].toString())
+        val rig = Rig(backgroundScope).apply {
+            blend = true
+            socketOn = true
+            rooms = listOf(source)
+        }
+        rig.live.load()
+        rig.live.hostBlend(source, offer)
+        settle()
+        assertTrue(rig.sentOps.isEmpty())
+        assertEquals("3", obj(rig.sent.first())["transport_version"].toString())
+        rig.live.hostBlendAllowed = { true }
+        rig.live.hostBlend(source, offer)
+        settle()
+        assertEquals(listOf("blend.offer"), rig.sentOps)
+        val message = obj(rig.sent.last())
+        assertEquals("9", message["client_rev"].toString())
+        assertEquals(setOf("type", "a", "b", "version", "a_end_ms", "b_end_ms", "b_in_ms", "duration_ms"),
+            message.getValue("op").jsonObject.keys)
+        assertEquals(source, rig.live.room.value)
+        val plan = blendRoom().copy(rev = 10)
+        rig.live.onState(plan)
+        rig.live.hostBlend(source, offer)
+        rig.live.hostBlend(plan, RoomBlendCommand.Start("b9"))
+        settle()
+        assertEquals(1, rig.sentOps.size)
+        val prepared = plan.copy(rev = 11, blend = plan.blend!!.copy(ready = listOf("host", "guest")))
+        rig.live.onState(prepared)
+        rig.live.hostBlend(prepared, RoomBlendCommand.Start("b9"))
+        settle()
+        assertEquals("blend.start", rig.sentOps.last())
+        rig.live.hostBlendAllowed = { false }
+        rig.live.hostBlend(prepared, RoomBlendCommand.Cancel("b9"))
+        settle()
+        assertEquals("blend.cancel", rig.sentOps.last())
+    }
+
+    @Test
+    fun guestRetriesLocalReadyUntilRevisionChangesAndStopsOnAccountChange() = runTest {
+        val room = blendRoom()
+        val rig = Rig(backgroundScope).apply {
+            blend = true
+            socketOn = true
+            me = "guest"
+            rooms = listOf(room)
+        }
+        rig.live.load()
+        rig.live.hostBlendAllowed = { true }
+        rig.live.hostBlend(room, RoomBlendCommand.Cancel("b9"))
+        rig.live.blendReady(room, true)
+        settle()
+        rig.fire(3000)
+        settle()
+        assertEquals(listOf("blend.ready", "blend.ready"), rig.sentOps)
+        val ack = room.copy(rev = room.rev + 1, blend = room.blend!!.copy(ready = listOf("guest")))
+        rig.live.onState(ack)
+        rig.live.blendReady(ack, true)
+        rig.fire(3000)
+        settle()
+        assertEquals(2, rig.sentOps.size)
+        rig.live.blendReady(ack, false)
+        settle()
+        assertEquals("false", obj(rig.sent.last()).getValue("op").jsonObject["ready"].toString())
+        rig.generation++
+        rig.fire(3000)
+        settle()
+        assertEquals(3, rig.sentOps.size)
+    }
+
+    @Test
+    fun unsupportedArmedPlanCannotRestartBWithAnOrdinaryNext() = runTest {
+        val source = blendRoom("armed")
+        val rig = Rig(backgroundScope).apply {
+            socketOn = true
+            rooms = listOf(source)
+            tracks["sc:1"] = makeTrack("sc:1", "A", 30_000)
+        }
+        rig.live.load()
+        settle()
+        rig.fire(30_000)
+        settle()
+        assertTrue(rig.sentOps.isEmpty())
+        assertNull(rig.follower.followed.last().blend)
+    }
+
+    @Test
+    fun onlyLeaderFinishesArmedPairWithServerDurationAndRetriesLostFinish() = runTest {
+        val source = blendRoom("armed").copy(leader = "guest")
+        val rig = Rig(backgroundScope).apply {
+            blend = true
+            me = "guest"
+            rooms = listOf(source)
+            tracks["sc:1"] = makeTrack("sc:1", "A", 27_000)
+        }
+        rig.live.load()
+        settle()
+        rig.fire(27000)
+        rig.fire(30000) // обрыв в момент конца A
+        settle()
+        assertTrue(rig.sentOps.isEmpty())
+        rig.socketOn = true
+        repeat(2) { rig.fire(3000); settle() }
+        assertEquals(listOf("blend.finish", "blend.finish"), rig.sentOps)
+        assertEquals(0, rig.live.room.value?.pos)
+        rig.live.onState(source.copy(rev = 10, blend = null, pos = 1, anchor = RoomAnchor(31000, 7100)))
+        rig.fire(3000)
+        settle()
+        assertEquals(2, rig.sentOps.size)
+        assertEquals(1, rig.live.room.value?.pos)
     }
 
     // --- вход и предсказание
@@ -503,7 +627,158 @@ class RoomLiveTest {
         assertEquals(2, rig.live.room.value?.rev)
     }
 
+    private suspend fun Rig.enableRemove() {
+        onAccess = { _, _ -> RoomAccess(1, false, false, true) }
+        assertEquals(true, live.access("r1", live.session)?.canRemove)
+        assertTrue(live.canRemove.value)
+    }
+
+    @Test
+    fun removeRequiresServerCapabilityAndMatchingVisitMemberAndRevision() = runTest {
+        val rig = joined(room(members = listOf("ann"), rev = 8))
+        val live = rig.live
+        val old = SonarJson.decodeFromString(RoomAccess.serializer(),
+            """{"version":0,"paused":false,"password_required":false}""")
+        assertFalse(old.canRemove)
+        val enabled = SonarJson.decodeFromString(RoomAccess.serializer(),
+            """{"version":0,"paused":false,"password_required":false,"can_remove":true}""")
+        assertTrue(enabled.canRemove)
+        var calls = 0
+        rig.onRemove = { id, username, rev ->
+            calls++
+            assertEquals("r1", id)
+            assertEquals(obj("""{"username":"ann","rev":8}"""), RoomRest.removeBody(username, rev))
+            room(rev = 9)
+        }
+        rig.onAccess = { _, _ -> old }
+        live.access("r1", live.session)
+        live.removeMember("r1", "ann", 8, live.session)
+        settle()
+        assertEquals(0, calls)
+        rig.enableRemove()
+        live.removeMember("r1", "host", 8, live.session)
+        live.removeMember("r1", "other", 8, live.session)
+        live.removeMember("r1", "ann", 7, live.session)
+        live.removeMember("r1", "ann", 8, live.session - 1)
+        live.removeMember("r2", "ann", 8, live.session)
+        settle()
+        assertEquals(0, calls)
+        repeat(2) { live.removeMember("r1", "ann", 8, live.session) }
+        assertTrue(live.removing.value)
+        assertTrue(live.room.value!!.isMember("ann"))
+        settle()
+        assertEquals(1, calls)
+        assertFalse(live.removing.value)
+        assertEquals(room(rev = 9), live.room.value)
+        live.receive(state(room(members = listOf("ann"), rev = 8)))
+        assertFalse(live.room.value!!.isMember("ann"))
+    }
+
+    @Test
+    fun removeConflictRefreshesWithoutRetryOrClosingHost() = runTest {
+        for (code in listOf("stale", "not_member", "not_found")) {
+            val rig = joined(room(members = listOf("ann")))
+            rig.enableRemove()
+            val changed = room(members = listOf("tom"), rev = 2)
+            rig.rooms = listOf(changed)
+            val loads = rig.listCalls
+            var calls = 0
+            rig.onRemove = { _, _, _ -> calls++; throw ApiError(if (code == "not_found") 404 else 409, code, "") }
+            rig.live.removeMember("r1", "ann", 1, rig.live.session)
+            settle()
+            assertEquals(1, calls)
+            assertEquals(loads + 1, rig.listCalls)
+            assertEquals(changed, rig.live.room.value)
+            if (code == "not_member") assertEquals(RoomLive.roomErrorText("no_user"), rig.said.last())
+            assertEquals(code != "not_found", rig.live.canRemove.value)
+            assertFalse(rig.live.removing.value)
+        }
+    }
+
+    @Test
+    fun removeCannotReplaceNewerSnapshotOrCrossAccounts() = runTest {
+        val initial = room(members = listOf("ann"))
+        val rig = joined(initial)
+        rig.enableRemove()
+        val advanced = initial.copy(rev = 3)
+        rig.onRemove = { _, _, _ ->
+            rig.live.receive(state(advanced))
+            room(rev = 2)
+        }
+        rig.live.removeMember("r1", "ann", 1, rig.live.session)
+        settle()
+        assertEquals(advanced, rig.live.room.value)
+        rig.onRemove = { _, _, _ ->
+            rig.generation++
+            rig.live.syncUsable()
+            room(rev = 4)
+        }
+        rig.live.removeMember("r1", "ann", 3, rig.live.session)
+        settle()
+        assertNull(rig.live.room.value)
+        assertFalse(rig.live.canRemove.value)
+        assertFalse(rig.live.removing.value)
+    }
+
+    @Test
+    fun removedGuestStopsAndLeavesOnlyOnNewCompleteSnapshot() = runTest {
+        val initial = room(host = "ann", members = listOf("host"), playing = true, rev = 4)
+        val rig = joined(initial)
+        val live = rig.live
+        val stops = rig.follower.stops
+        var finishes = 0
+        live.finishHook = { finishes++ }
+        assertNull(live.access("r1", live.session))
+        live.removeMember("r1", "ann", 4, live.session)
+        assertFalse(live.removing.value)
+        val removed = initial.copy(members = listOf(RoomMember("ann")), rev = 5)
+        live.receive(state(removed.copy(rev = 4)))
+        live.receive(state(removed.copy(members = emptyList())))
+        assertEquals(initial, live.room.value)
+        assertEquals(0, finishes)
+        live.receive(state(removed))
+        live.receive(state(removed))
+        assertNull(live.room.value)
+        assertTrue(rig.follower.stops > stops)
+        assertFalse(rig.keep.last())
+        assertEquals(1, finishes)
+        assertEquals(RoomLive.roomErrorText("not_member"), rig.said.last())
+    }
+
     // --- not_member, закрытие, выход из аккаунта
+
+    @Test
+    fun finalSnapshotShowsSelectionOnlyForConfirmedExitOrClosure() = runTest {
+        for (mode in listOf("removed", "leave", "closed", "error")) {
+            val rig = Rig(backgroundScope)
+            val live = rig.live
+            val selection = RoomSelection({ RoomSelectionOwner("host", 1, 0, 0, "test") },
+                { emptySet() }, { emptyList() }) { _, _, _ -> false }
+            live.selection = selection
+            val start = room(host = "ann", members = listOf("host"))
+            rig.rooms = listOf(start)
+            rig.tracks["sc:1"] = makeTrack("sc:1", "A")
+            live.load()
+            settle()
+            if (mode == "leave" || mode == "error") live.op(RoomOp.Leave)
+            settle()
+            var left = false
+            live.finishHook = { left = true }
+            when (mode) {
+                "closed" -> live.receive(state(start.copy(rev = 2, closed = true)))
+                "error" -> live.receive("""{"type":"room.error","room":"r1","code":"not_member"}""")
+                else -> live.receive(state(start.copy(rev = 2, members = listOf(RoomMember("ann")))))
+            }
+            assertTrue(left)
+            assertNull(live.room.value)
+            if (mode == "leave" || mode == "closed") {
+                assertEquals(listOf("sc:1"), selection.preview.value?.tracks?.map { it.ref })
+            } else assertNull(selection.preview.value)
+            rig.usable = false
+            live.syncUsable()
+            assertNull(selection.preview.value)
+        }
+    }
 
     @Test
     fun notMemberForgetsRoomAndStopsPlayer() = runTest {
@@ -757,6 +1032,69 @@ class RoomLiveTest {
     }
 
     @Test
+    fun socialChangeWithoutStateLeavesRoomAndDropsLateInvites() = runTest {
+        val rig = Rig(backgroundScope)
+        rig.me = "guest"
+        rig.rooms = listOf(room(members = listOf("guest"), playing = true))
+        rig.live.load()
+        rig.live.receive("""{"type":"room.invite","room_id":"r7","from":"third"}""")
+        val old = rig.saidActions.last().single()
+        val before = rig.follower.stops
+        val delayed = kotlinx.coroutines.CompletableDeferred<Unit>()
+        rig.onList = { delayed.await() }
+        rig.invites = listOf(RoomInvite("r7", "third"))
+        backgroundScope.launch { rig.live.load() }
+        settle()
+        rig.onList = {}
+        rig.rooms = emptyList()
+        rig.invites = emptyList()
+        rig.live.contactChanged("host")
+        assertTrue(rig.live.invites.value.isEmpty())
+        old.run()
+        settle()
+        delayed.complete(Unit)
+        settle()
+        assertNull(rig.live.room.value)
+        assertTrue(rig.live.invites.value.isEmpty())
+        assertTrue(rig.follower.stops > before)
+        assertFalse(rig.sent.any { it.contains("r7") })
+    }
+
+    @Test
+    fun contactChangeDropsJoinInFlightAndLateCreationSnapshot() = runTest {
+        val guest = Rig(backgroundScope).apply { me = "guest" }
+        guest.live.accept("r1")
+        guest.live.contactChanged("host")
+        guest.live.onState(room(members = listOf("guest")))
+        settle()
+        assertNull(guest.live.room.value)
+
+        val host = Rig(backgroundScope)
+        host.created = room(members = listOf("guest"))
+        host.createDelayMs = 100
+        host.live.createRoom()
+        settle()
+        host.live.contactChanged("guest")
+        settle()
+        host.rooms = listOf(room(rev = 2))
+        advanceTimeBy(101)
+        settle()
+        assertEquals(listOf("host"), host.live.room.value?.members?.map { it.username })
+        assertEquals(2, host.live.room.value?.rev)
+        assertFalse(host.live.busy.value)
+    }
+
+    @Test
+    fun socialChangeWithoutStateKeepsHostAndReloadsMembers() = runTest {
+        val rig = joined(room(members = listOf("guest", "other")))
+        rig.rooms = listOf(room(members = listOf("other"), rev = 2))
+        rig.live.contactChanged("guest")
+        settle()
+        assertEquals(listOf("host", "other"), rig.live.room.value?.members?.map { it.username })
+        assertEquals(2, rig.live.room.value?.rev)
+    }
+
+    @Test
     fun inviteEventAddsCardAndDeclineHidesIt() = runTest {
         val rig = Rig(backgroundScope)
         rig.me = "ann"
@@ -876,6 +1214,30 @@ class RoomLiveTest {
     }
 
     // --- предложения, часы, прочее
+
+    @Test
+    fun revokingQueueEditForgetsSuggestionsAndRejectsOldRowActions() = runTest {
+        val base = room(host = "ann", members = listOf("host"))
+        val active = base.copy(members = base.members.map { it.copy(queueEditor = it.username == "host") })
+        val rig = joined(active)
+        val live = rig.live
+        val suggestion = """{"type":"room.suggested","room":"r1","by":"tom","ref":"sc:5"}"""
+        live.receive(suggestion)
+        assertEquals(1, live.suggestions.value.size)
+        live.receive(state(active.copy(rev = 2, members = active.members.map { it.copy(queueEditor = false) })))
+        live.receive(suggestion)
+        assertTrue(live.suggestions.value.isEmpty())
+        val sent = rig.sent.size
+        live.queueRowOp(active, RoomOp.QueueMove(1, 0))
+        live.queueRowOp(active, RoomOp.QueueAdd("sc:1"))
+        live.queueRowOp(active, RoomOp.QueueVote("q1", true))
+        settle()
+        assertEquals(sent, rig.sent.size)
+        val current = assertNotNull(live.room.value)
+        live.queueRowOp(current, RoomOp.QueueVote("q1", true))
+        settle()
+        assertEquals(RoomWire.opMessage("r1", RoomOp.QueueVote("q1", true), 2), rig.sent.last())
+    }
 
     @Test
     fun suggestionsAreDedupedAndLimitedToMyRoom() = runTest {
@@ -1214,6 +1576,74 @@ class RoomLiveTest {
             val sent = obj(rig.sent.last())["op"]!!.jsonObject
             assertEquals(if (duration == 0) 125_000 else 60_000, sent["position_ms"]!!.jsonPrimitive.int)
         }
+    }
+
+    @Test
+    fun fourHostPausesAcrossControlsSendOnceAndStaySilentAfterLostSendAndOldPlayingRevision() = runTest {
+        val initial = room(playing = true, rev = 12)
+        val rig = Rig(backgroundScope)
+        rig.tracks["sc:1"] = makeTrack("sc:1", "A", durationMs = 10_000)
+        rig.rooms = listOf(initial)
+        val live = rig.live
+        live.load()
+        settle()
+        rig.localNow += 9_999
+        val attempts = mutableListOf<JsonObject>()
+        rig.beforeSend = { message ->
+            val request = obj(message)
+            if (request["op"]?.jsonObject?.get("type")?.string == "pause") {
+                attempts += request
+                throw IOException("offline")
+            }
+        }
+        val previous = rig.follower.followed.size
+        for (control in listOf(RoomControl.Player, RoomControl.MediaSession, RoomControl.MediaSession, RoomControl.Room))
+            live.transport("r1", RoomCommand.SetPlaying(false), control)
+        settle()
+        assertEquals(12, attempts.single()["client_rev"]!!.jsonPrimitive.int)
+        assertEquals(9_999, attempts.single()["op"]!!.jsonObject["position_ms"]!!.jsonPrimitive.int)
+        rig.fire(RoomLive.PREDICT_TTL_MS)
+        settle()
+        assertTrue(rig.sent.any { obj(it)["pause_check"]?.string != null })
+        live.receive(state(initial))
+        assertFalse(rig.follower.followed.drop(previous).any { it.playing })
+        assertFalse(live.canPlay("room:r1", "sc:1"))
+        assertTrue(live.awaitingConfirmation.value)
+        live.receive(state(initial.copy(rev = 13, playing = false)))
+        assertFalse(live.awaitingConfirmation.value)
+        live.transport("r1", RoomCommand.SetPlaying(true), RoomControl.Player)
+        settle()
+        assertEquals(listOf("play"), rig.sentOps)
+        assertEquals(1, attempts.size)
+        assertEquals(true, live.room.value?.playing)
+    }
+
+    @Test
+    fun fourGuestPausesAreLocalAndCannotFollowAnotherAccount() = runTest {
+        val initial = room("other", members = listOf("host"), playing = true)
+        val rig = joined(initial)
+        val live = rig.live
+        val session = live.session
+        for (control in listOf(RoomControl.Player, RoomControl.MediaSession, RoomControl.MediaSession, RoomControl.Room))
+            live.transport("r1", RoomCommand.SetPlaying(false), control)
+        val next = initial.copy(rev = 2, pos = 1)
+        repeat(2) { live.receive(state(next)) }
+        settle()
+        assertTrue(live.localPaused.value)
+        assertEquals(1, rig.follower.pauses)
+        assertTrue(rig.sentOps.isEmpty())
+        assertFalse(live.canPlay("room:r1", "sc:2"))
+        rig.generation++
+        rig.rooms = emptyList()
+        live.load()
+        settle()
+        assertFalse(live.localPaused.value)
+        assertNull(live.room.value)
+        assertTrue(live.tracks.value.isEmpty())
+        live.receive(state(next.copy(rev = 3)))
+        live.transport("r1", RoomCommand.SetPlaying(false), RoomControl.MediaSession, session)
+        assertNull(live.room.value)
+        assertTrue(rig.sentOps.isEmpty())
     }
 
     @Test

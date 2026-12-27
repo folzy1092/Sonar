@@ -6,6 +6,7 @@ import SwiftUI
 /// кнопка погашена с подписью.
 struct DevicesView: View {
     @State private var account = AccountStore.shared
+    @State private var transfer = DeviceHandoff.shared
     @State private var loading = true
     @State private var error: String?
     @State private var selected: AccountDevice?
@@ -23,6 +24,11 @@ struct DevicesView: View {
                     SecondaryButton(title: t("Попробовать снова")) { Task { await load() } }
                 }
             } else {
+                if PrivateSession.shared.active {
+                    Text(t("Приватный сеанс")).foregroundStyle(Theme.textSecondary)
+                } else {
+                    transferPanel
+                }
                 if let current = account.currentDevice {
                     SystemSection(title: t("Это устройство")) {
                         row(current)
@@ -49,6 +55,9 @@ struct DevicesView: View {
         .pullRefresh(topInset: 8 + 52 + Sp.s2) { await load() }
         .confirmationDialog(selected?.name ?? "", isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } }),
                             titleVisibility: .visible, presenting: selected) { device in
+            if canTarget(device), !transfer.busy, PlaybackEngine.Transfer().offer != nil {
+                Button(t("Передать воспроизведение")) { transfer.begin(target: device.id) }
+            }
             Button(t("Переименовать")) {
                 newName = device.name
                 renaming = device
@@ -59,6 +68,9 @@ struct DevicesView: View {
             .disabled(!device.current && !account.canRevokeOthers())
             Button(t("Отмена"), role: .cancel) {}
         } message: { device in
+            if canTarget(device), !transfer.busy, PlaybackEngine.Transfer().offer == nil {
+                Text(t("Этот трек сейчас нельзя передать"))
+            }
             if !device.current && !account.canRevokeOthers() { Text(t(Self.tooNew)) }
         }
         .alert(t("Название устройства"), isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } }), presenting: renaming) { device in
@@ -72,6 +84,33 @@ struct DevicesView: View {
             Button(t("Отмена"), role: .cancel) {}
         } message: { device in
             Text(device.current ? t("Придётся войти заново.") : t("На этом устройстве придётся войти заново."))
+        }
+    }
+
+    private func canTarget(_ device: AccountDevice) -> Bool {
+        !device.current && [.ios, .android, .windows].contains(device.platform)
+    }
+
+    private var transferPanel: some View {
+        SystemSection(title: t("Передать воспроизведение")) {
+            VStack(alignment: .leading, spacing: Sp.s3) {
+                if let track = transfer.incoming {
+                    Text(track.title).sonarFont(.sub).foregroundStyle(Theme.text)
+                    Text(track.artist).sonarFont(.body).foregroundStyle(Theme.textSecondary)
+                    AccentCapsuleButton(icon: .play, title: t("Продолжить здесь")) { transfer.accept() }
+                } else if let notice = transfer.notice {
+                    Text(t(notice.rawValue)).sonarFont(.body).foregroundStyle(Theme.textSecondary)
+                        .accessibilityAddTraits(.updatesFrequently)
+                }
+                if transfer.busy {
+                    if transfer.incoming == nil { ProgressView().tint(Theme.textSecondary) }
+                    SecondaryButton(title: t("Отмена")) { transfer.cancel() }
+                        .disabled(transfer.cancelling)
+                } else {
+                    SecondaryButton(title: t("Проверить входящие")) { transfer.begin() }
+                }
+            }
+            .padding(Sp.s3)
         }
     }
 

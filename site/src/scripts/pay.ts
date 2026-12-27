@@ -72,6 +72,27 @@ function setText(root: HTMLElement, selector: string, text: string): void {
   root.querySelectorAll<HTMLElement>(selector).forEach((el) => (el.textContent = text))
 }
 
+async function checkoutKey(kind: 'form' | 'order', value: string) {
+  const bytes = new TextEncoder().encode(value)
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+  return 'sonar.checkout.' + kind + '.' + Array.from(digest, n => n.toString(16).padStart(2, '0')).join('')
+}
+
+// Удаляем только завершённую попытку. Поздняя проверка старого заказа
+// не должна снять ограничение с новой попытки по тем же параметрам.
+async function finishCheckout(order: string) {
+  try {
+    const receipt = await checkoutKey('order', order)
+    const raw = sessionStorage.getItem(receipt)
+    if (!raw) return
+    const { key, id } = JSON.parse(raw)
+    if (typeof key === 'string' && key.startsWith('sonar.checkout.form.') && sessionStorage.getItem(key) === id) {
+      sessionStorage.removeItem(key)
+    }
+    sessionStorage.removeItem(receipt)
+  } catch { /* хранилище недоступно */ }
+}
+
 export function initPay(root: HTMLElement): void {
   const stringsEl = root.querySelector('[data-pay-strings]')
   if (!stringsEl?.textContent) return
@@ -230,6 +251,10 @@ async function initLive(
   order: string,
 ): Promise<void> {
   if (order) {
+    // Не подставляем в старый заказ цену из формы нового заказа.
+    show(root.querySelector('[data-pay-form]'), false)
+    show(root.querySelector('[data-sum]'), false)
+    show(root.querySelector('[data-pay-return]'), true)
     const retry = root.querySelector<HTMLButtonElement>('[data-pay-recheck]')
     retry?.addEventListener('click', () => void watchOrder(root, strings, order, retry))
     void watchOrder(root, strings, order, retry)
@@ -237,7 +262,8 @@ async function initLive(
   let live: PaymentsLive
   let promoEnabled = false
   try {
-    const config = (await getJson('/api/config')).data
+    const response = await getJson('/api/config')
+    const config = response.ok ? response.data : null
     live = readPayments(config)
     promoEnabled = promosEnabled(config)
   } catch (err) {
@@ -252,7 +278,7 @@ async function initLive(
     const plain = el.parentElement?.querySelector<HTMLElement>('[data-free-plain]')
     if (plain) plain.hidden = true
   })
-  enableForm(root, strings, live, selection, viewer, promoEnabled)
+  if (!order) enableForm(root, strings, live, selection, viewer, promoEnabled)
 }
 
 function enableForm(
@@ -274,10 +300,13 @@ function enableForm(
   root.querySelectorAll<HTMLElement>('[data-method]').forEach((el) => (el.hidden = !ids.has(el.dataset.method ?? '')))
   const radios = [...root.querySelectorAll<HTMLInputElement>('input[name="method"]')].filter((i) => ids.has(i.value))
   // первый доступный способ выбран сразу; ни одного нет — выбора нет, кнопка неактивна
+  radios.forEach(input => { input.disabled = false })
   if (radios[0]) radios[0].checked = true
   show(box, true)
   show(root.querySelector('[data-pay-soon]'), false)
+  if (agree) agree.disabled = false
   show(root.querySelector('[data-pay-agree]'), true)
+  show(root.querySelector('[data-pay-review]'), true)
   if (btnText) btnText.textContent = strings.go
 
   const current = () => radios.find((i) => i.checked)?.value ?? ''
@@ -291,6 +320,18 @@ function enableForm(
   let promoMessage = ''
   let promoKey = ''
   let shownPromo = false
+  // В хранилище вкладки остаются только случайный номер и отпечаток параметров,
+  // без адреса кассы, ника, суммы и промокода. Изменение языка не меняет попытку.
+  const ordinaryAttempts = new Map<string, string>()
+  async function ordinaryAttempt(username: string, plan: string, period: string, method: number) {
+    const key = await checkoutKey('form', JSON.stringify([username.toLowerCase(), plan, period, method]))
+    let id = ordinaryAttempts.get(key)
+    try { id ??= sessionStorage.getItem(key) ?? undefined } catch { /* доступна память страницы */ }
+    id ??= crypto.randomUUID()
+    ordinaryAttempts.set(key, id)
+    try { sessionStorage.setItem(key, id) } catch { /* см. выше */ }
+    return { key, id }
+  }
   let attemptKey = ''
   let attemptId = ''
   let frozen: HTMLInputElement[] = []
@@ -387,6 +428,12 @@ function enableForm(
     renderPromo()
     if (methodRow) methodRow.textContent = strings.methods[current()] ?? ''
     const method = ids.get(current())
+    const sel = selection()
+    const total = promo.quote?.amount ?? price(findPlan(sel.plan), findPeriod(sel.period))
+    setText(root, '[data-review-total]', rub(total))
+    setText(root, '[data-review-selection]', [strings.plans[sel.plan].name, strings.periods[sel.period].short,
+      strings.methods[current()]].filter(Boolean).join(' · '))
+    setText(root, '[data-review-account]', sel.username ? strings.payTo.replace('{u}', '@' + sel.username) : strings.noUser)
     const reason = reasonOf()
     if (btn) btn.disabled = busy || reason !== null || method === undefined || (!!code() && !promo.quote)
     // причина видна под кнопкой (на телефоне title не показывается); во время отправки её нет
@@ -423,13 +470,14 @@ function enableForm(
     const quote = promo.quote
     const promoCode = code()
     busy = true
-    if (quote) freezeForm()
+    freezeForm()
     show(error, false)
     if (btnText) btnText.textContent = strings.going
     sync()
     const lang = strings.locale
     const req = { username: sel.username, plan: sel.plan, period: sel.period, method, lang }
     try {
+      const attempt = quote ? null : await ordinaryAttempt(req.username, req.plan, req.period, req.method)
       let body = orderBody(req)
       if (quote) {
         const base = promoBody(req, promoCode, quote)
@@ -438,10 +486,20 @@ function enableForm(
           attemptId = quote.request_id ?? crypto.randomUUID()
         }
         body = JSON.stringify({ ...JSON.parse(base), request_id: attemptId })
+      } else {
+        // Если ответ потерялся после создания заказа, повторяем ту же попытку.
+        // Промокод имеет собственный request_id и отдельный обработчик.
+        body = JSON.stringify({ ...JSON.parse(body), checkout_id: attempt?.id })
       }
       const { ok, status, data } = await getJson(quote ? '/api/web/pay/promo/orders' : '/api/pay/orders', { method: 'POST', credentials: 'same-origin', body, headers: { 'Content-Type': 'application/json' } })
       const url = ok && data && typeof data === 'object' ? (data as { url?: unknown }).url : null
       if (typeof url === 'string' && url.startsWith('https://')) {
+        const order = (data as { order_id?: unknown }).order_id
+        if (attempt && typeof order === 'string' && orderFromQuery('?order=' + order) === order) {
+          try {
+            sessionStorage.setItem(await checkoutKey('order', order), JSON.stringify(attempt))
+          } catch { /* переход к кассе доступен и без хранилища */ }
+        }
         location.assign(url)
         return
       }
@@ -449,6 +507,9 @@ function enableForm(
       // An unknown provider result may already have reserved a code. Keep the
       // confirmed quote and attempt ID on transport/5xx/pending errors so the
       // next click repeats the same request instead of creating another invoice.
+      // Включая тайм-аут кассы после отправки запроса. Новый номер выдаётся
+      // только после проверки конечного состояния заказа.
+      if (attempt && code === 'provider_error') return fail(strings.errors.checkout_uncertain)
       const uncertain = status >= 500 || code === 'promo_pending' || ok
       if (quote && !uncertain) {
         promo.invalidate()
@@ -491,6 +552,10 @@ async function watchOrder(root: HTMLElement, strings: PayStrings, order: string,
   const box = root.querySelector<HTMLElement>('[data-pay-result]')
   if (!box || retry?.disabled) return
   if (retry) retry.disabled = true
+  const again = root.querySelector<HTMLElement>('[data-pay-new]')
+  const login = root.querySelector<HTMLElement>('[data-pay-login]')
+  show(again, false)
+  show(login, false)
   show(retry, false)
   showResult(box, 'pending', strings.result.pending)
   try {
@@ -507,11 +572,15 @@ async function watchOrder(root: HTMLElement, strings: PayStrings, order: string,
       return ok ? readOrder(data) : null
     })
     if (needsLogin) {
+      show(login, true)
       showResult(box, 'support', strings.result.login)
       show(retry, true)
       return
     }
     if (view && view.state !== 'pending') {
+      if (view.state !== 'support') await finishCheckout(order)
+      show(again, view.state !== 'support')
+      show(retry, view.state === 'failed' || view.state === 'support')
       showResult(box, view.state, resultText(strings, view).replace('{order}', order))
       return
     }

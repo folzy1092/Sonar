@@ -50,4 +50,54 @@ with sync_playwright() as pw:
     assert page.evaluate('audit.job.summary.missing.join()==="76"')
     assert not errors,errors
     print('OK 10 000, выбор 77, CSV, ошибка и повтор 6665, отмена, 6 языков')
+    page.set_viewport_size({'width':1280,'height':720})
+    page.evaluate('''async () => {
+      audit.job.reset()
+      audit.unavailable = true
+      await audit.job.start('sppl:demo')
+    }''')
+    button('Продолжить импорт').click()
+    page.get_by_text('DEMO-OFFLINE', exact=False).wait_for(timeout=5000)
+    assert page.evaluate('audit.saved.tracks.length') == 10000
+    page.evaluate('audit.unavailable=false')
+    button('Продолжить импорт').click()
+    page.get_by_text('Источник изменился. Проверь список перед импортом.').wait_for(timeout=5000)
+    page.wait_for_function('!audit.job.running && audit.job.summary.checked===151')
+    assert page.evaluate('audit.indices') == list(range(50,151))
+    assert page.evaluate('audit.job.state.tracks[63].ref')=='sp:50000'
+    assert page.evaluate('audit.job.state.tracks[64].ref===audit.job.state.tracks[2].ref')
+    assert page.evaluate('audit.saved.rows.length===151')
+    page.screenshot(path=out/'checkpoint.png',animations='disabled')
+    assert not errors, errors
+    print('M03: недоступный источник, повтор, изменённая страница, повторная строка и подбор 50–150')
+    button('Проверить список').click()
+    page.get_by_text('Уже в плейлисте',exact=True).first.wait_for(timeout=5000)
+    assert page.evaluate('audit.preview.refs.filter(r=>r==="ym:102").length') == 1
+    button('Оставить повторы из источника').click()
+    assert page.evaluate('audit.job.review===null')
+    button('Проверить список').click()
+    page.wait_for_function('audit.preview.repeats===true')
+    assert page.evaluate('audit.preview.refs.filter(r=>r==="ym:102").length') == 2
+    assert page.get_by_text('Проверь совпадения — 1',exact=True).count()==1
+    page.evaluate('audit.race=true')
+    button('Добавить в этот плейлист').click()
+    button('Проверить список').wait_for(timeout=5000)
+    assert page.evaluate('!audit.created')
+    page.evaluate('audit.race=false')
+    button('Проверить список').click()
+    button('Добавить в этот плейлист').click()
+    button('История импорта').click(timeout=5000)
+    assert page.evaluate('audit.kept && audit.created.join()===audit.preview.refs.join()')
+    button('Отменить импорт').last.click()
+    button('Назад').last.wait_for()
+    page.keyboard.press('Escape')
+    assert page.evaluate('!audit.undone')
+    button('Отменить импорт').last.click()
+    button('Отменить импорт').click()
+    page.get_by_text('Edited manually',exact=True).wait_for(timeout=5000)
+    assert page.evaluate('audit.undone') == 'prev'
+    page.screenshot(path=out/'undo-conflict.png',animations='disabled')
+    button('Закрыть').click()
+    assert not errors, errors
+    print('M04/M05: повторная сверка, подтверждение отмены, сохранение изменённой строки')
     browser.close()

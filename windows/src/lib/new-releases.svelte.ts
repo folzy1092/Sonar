@@ -8,6 +8,7 @@
 // Выключатель — Уведомления → «Новинки исполнителей».
 // Зеркала: iPhone — `ios/Sonar/App/ReleaseNotifier.swift`, Android — `android/app/src/main/java/com/folzy/sonar/core/home/ReleaseNotifier.kt`
 // (уведомление вместо тоста); правила менять во всех местах.
+import { captureLibraryScope, onLibraryScopeChange } from './library-scope'
 import { tasteAuto } from './taste-auto.svelte'
 import { api, type ReleaseItem } from './api'
 import { settings } from './settings.svelte'
@@ -72,6 +73,30 @@ export class NewReleases {
   /** Что было новым, когда колокольчик открыли, — эти строки отмечены точкой до следующего открытия. */
   marked = $state<ReadonlySet<string>>(new Set())
   private seen: string[] = []
+  private unseen = $state<ReadonlySet<string>>(new Set())
+
+  isNew(group: ReleaseGroup) { return this.unseen.has(group.key) }
+
+  feed(onlyNew: boolean, tracks: boolean) {
+    return this.fresh.filter(group => (!onlyNew || this.isNew(group)) && (!tracks || group.kind !== 'album'))
+  }
+
+  private updateUnread() {
+    const seen = new Set(this.seen)
+    this.unseen = new Set(this.fresh.filter(group => !groupKnown(group,seen)).map(group => group.key))
+    this.unread = this.unseen.size
+  }
+
+  markOne(group: ReleaseGroup) {
+    if (settings.loadFailed || !this.fresh.some(row => row.key === group.key)) return
+    this.refresh()
+    const refs = groupMarks(group)
+    this.seen = remember(this.seen, refs)
+    this.toasted = remember(this.toasted, refs)
+    settings.set(SEEN_SETTING, this.seen)
+    settings.set(TOASTED_SETTING, this.toasted)
+    this.updateUnread()
+  }
   private toasted: string[] = []
   private restored: Promise<void> | null = null
   private checking: Promise<void> | null = null
@@ -80,13 +105,25 @@ export class NewReleases {
 
   start() {
     if (this.timer) return
+    onLibraryScopeChange(changed => {
+      if (!changed) return
+      this.restored = null
+      this.checking = null
+      this.fresh = []
+      this.seen = this.toasted = []
+      this.marked = new Set()
+      this.updateUnread()
+      this.afterPageAt = -Infinity
+    })
     setTimeout(() => void this.check(), FIRST_DELAY)
     this.timer = setInterval(() => void this.check(), EVERY)
   }
 
   /** Настройки загружены (и разово прочитано прежнее место в localStorage); до этого ничего не показываем и не затираем. */
   private restore(): Promise<void> {
+    const current = captureLibraryScope()
     this.restored ??= settings.load().then(() => {
+      if (!current() || !settings.primaryLibrary) return
       this.seen = readLegacy(LEGACY_SEEN)
       this.toasted = readLegacy(LEGACY_TOASTED)
     })
@@ -102,31 +139,38 @@ export class NewReleases {
 
   /** Проверить ленту. Вторая проверка, пока идёт первая, ждёт её же: иначе обе решат, что тоста ещё не было. */
   check(): Promise<void> {
-    this.checking ??= this.run().finally(() => (this.checking = null))
-    return this.checking
+    if (this.checking) return this.checking
+    const job = this.run().finally(() => {
+      if (this.checking === job) this.checking = null
+    })
+    this.checking = job
+    return job
   }
 
   private async run() {
+    const current = captureLibraryScope()
     await this.restore()
+    if (!current()) return
     // настройки не прочитались — память неизвестна: молчим и ничего в неё не пишем (иначе затрём её пустой)
     if (settings.loadFailed || !settings.get('notify.releases')) return
     // чьи новинки — по оттенкам вкуса (TASTE_AUTO §2.5): один случайный лайк больше не зовёт артиста каждый день
     const filter = await tasteAuto.releaseFilter().catch(() => null)
+    if (!current()) return
     const items = await api.releaseFeed(filter ?? undefined).catch(() => null)
-    if (!items) return
+    if (!items || !current() || !settings.get('notify.releases')) return
     // одна запись на альбом / на треки исполнителя за день; память — по ключу записи (дописанные треки не напоминают),
     // и она едет синком: что увидел или о чём узнал на телефоне, ПК второй раз не покажет
     this.fresh = groupReleases(items).filter((g) => isFresh(g.released))
     this.refresh() // синк мог принести отметки, пока шёл запрос ленты
     const seen = new Set(this.seen)
     const unseen = this.fresh.filter((g) => !groupKnown(g, seen))
-    this.unread = unseen.length
+    this.updateUnread()
     const top = unseen[0] && !groupKnown(unseen[0], new Set(this.toasted)) ? unseen[0] : undefined
     if (top) {
       // тост — один раз на запись, и «уведомили» только о ней; число на колокольчике остаётся, пока его не открыли
       this.toasted = remember(this.toasted, groupMarks(top))
       settings.set(TOASTED_SETTING, this.toasted)
-      toast.show(releaseText(top), 6000, { label: t('Открыть'), run: () => this.open(top) })
+      toast.show(releaseText(top), 6000, { label: t('Открыть'), run: () => current() && this.open(top) })
     }
   }
 
@@ -139,24 +183,24 @@ export class NewReleases {
     return true
   }
 
-  /** Колокольчик открыли — всё, что в нём, считается увиденным (и тост о нём уже не нужен). */
-  markSeen() {
-    if (!this.fresh.length) return
+  /** Отметить только видимые строки. Скрытые фильтром останутся новыми. */
+  markSeen(rows = this.fresh) {
+    if (!rows.length || settings.loadFailed) return
     this.refresh()
     const known = new Set(this.seen)
-    const refs = this.fresh.flatMap(groupMarks)
-    this.marked = new Set(this.fresh.filter((g) => !groupKnown(g, known)).map((g) => g.ref))
-    this.unread = 0
-    if (!this.marked.size || settings.loadFailed) return
+    const refs = rows.flatMap(groupMarks)
+    this.marked = new Set(rows.filter((g) => !groupKnown(g, known)).map((g) => g.ref))
+    if (!this.marked.size) return this.updateUnread()
     this.seen = remember(this.seen, refs)
     this.toasted = remember(this.toasted, refs)
     settings.set(SEEN_SETTING, this.seen)
     settings.set(TOASTED_SETTING, this.toasted)
+    this.updateUnread()
   }
 
   /** Альбом — его страница; треки исполнителя за день — играют списком; один трек — сразу играет. */
   open(group: ReleaseGroup) {
-    this.markSeen()
+    this.markOne(group)
     const tracks = group.items.flatMap((x) => (x.kind === 'track' && x.track ? [x.track] : []))
     if (group.kind !== 'album' && tracks.length) void player.playList(tracks, 0, 'releases', t('Новинки'))
     else openRef(group.ref)

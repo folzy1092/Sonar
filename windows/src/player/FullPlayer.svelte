@@ -1,4 +1,7 @@
 <script lang="ts">
+  import SidePane from '../app/SidePane.svelte'
+  import { hasLayer } from '../lib/focus-layer'
+  import { CoverGesture } from './cover-gesture'
   import { repeatIcon, repeatLabel, shuffleLabel } from './repeat-ui'
   import { onMount, tick } from 'svelte'
   import { fullscreenIdle } from './full-player-idle'
@@ -30,7 +33,8 @@
   import { LYRIC_MAX_LINES } from '../lib/lyric-card-layout'
   import { pop, reducedMotion } from '../lib/motion'
   import { lyrics, type LyricsViewMode } from '../lyrics/lyrics.svelte'
-  import { player } from './player.svelte'
+  import { player, formatTime } from './player.svelte'
+  import { sleep } from './sleep.svelte'
   import { library } from '../lib/library.svelte'
   import { hasSelection } from '../lib/selection'
   import { openRef } from '../app/router.svelte'
@@ -65,12 +69,39 @@
   const liked = $derived(library.isLiked(track?.ref))
   const avatar = $derived(settings.get('player.artist_avatars') ? (track?.artists[0]?.avatar_url ?? null) : null)
   let clipView = $state<LyricsViewMode | null>(null)
-  const withCover = $derived(lyrics.coverShown)
+  let queueOpen = $state(false)
+  let queuePane = $state<SidePane>()
+  function backQueue() {
+    if (!queuePane?.back()) void setQueue(false)
+  }
+  const withCover = $derived(queueOpen || lyrics.coverShown)
+  async function setQueue(on: boolean) {
+    closeMenu()
+    idle.input()
+    queueOpen = on
+    await tick()
+    if (!hasLayer() && on === queueOpen)
+      root?.querySelector<HTMLElement>(on ? '[data-queue-scroll]' : '.show-queue')?.focus({preventScroll:true})
+  }
   /** Режим «Клипы» (docs/WINDOWS_CLIP_LYRICS_UI.md): своя раскладка — крупный кадр сверху, под ним строки песни,
    *  название, ползунок и та же нижняя панель. Вид текста (`lyrics.view`) не трогаем: выход возвращает прежний вид. */
   useClipScreen(() => clipTrack(track, shown))
   const clipsOff = $derived(clips.unavailable)
   const clipStaged = $derived(!clipsOff && clips.staged)
+  // Временный режим не меняет выбранную раскладку текста и обложки.
+  let largeArt = $state(false)
+  const quiet = $derived(largeArt && !!track && !clipStaged)
+  $effect(() => {
+    if (clipStaged || !track) largeArt = false
+    if (clipStaged || !track || lyricPick.on) queueOpen = false
+  })
+  async function setLargeArt(on: boolean) {
+    closeMenu()
+    idle.input()
+    largeArt = on
+    await tick()
+    root?.querySelector<HTMLButtonElement>(on ? '.quiet-player button.play' : '.large-cover')?.focus({preventScroll:true})
+  }
   const hasLyrics = $derived(lyrics.hasText)
   // В клипе по умолчанию показываем текст под кадром, если пользователь не отключил его в настройках вида.
   // Явный выбор внутри клипа не меняет обычный плеер.
@@ -81,6 +112,7 @@
     if (!clipStaged && clips.view.kind !== 'idle') clipView = null
   })
   function changeView(next: LyricsViewMode) {
+    queueOpen = false
     if (clipStaged) clipView = next
     else lyrics.setView(next)
   }
@@ -200,7 +232,7 @@
   function openMenu(e: MouseEvent) {
     if (e.defaultPrevented) return
     e.preventDefault()
-    if (!track || ignoreClick) return
+    if (!track || ignoreClick || quiet) return
     const active = document.activeElement
     menuTrigger = active instanceof HTMLElement && root?.contains(active) && !active.closest('[inert]') ? active : root ?? null
     menuAt = { x: e.clientX, y: e.clientY }
@@ -238,6 +270,7 @@
 
   /** Появление: лёгкое приближение + проявление. */
   function zoom(_node: Element, { duration = 280 } = {}) {
+    if (reducedMotion()) return { duration: 0 }
     return {
       duration,
       easing: cubicOut,
@@ -246,9 +279,12 @@
   }
 
   onMount(() => {
+    if (!hasLayer()) root?.focus({preventScroll:true})
     const key = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || menuAt || card || otherPopover || trackMenu.target || clipMenu) return
-      if (lyricPick.on) lyricPick.cancel()
+      if (e.key !== 'Escape' || e.defaultPrevented || hasLayer() || menuAt || card || otherPopover || trackMenu.target || clipMenu) return
+      if (quiet) void setLargeArt(false)
+      else if (queueOpen) backQueue()
+      else if (lyricPick.on) lyricPick.cancel()
       else lyrics.close()
     }
     window.addEventListener('keydown', key)
@@ -268,6 +304,14 @@
   let keyboardFocus = $state(false)
   let otherPopover = $state(false)
   let scrubbing = $state(false)
+  const upcoming = $derived(!sleep.endOfTrack && !driving ? player.nextTrackPreview : null)
+  const blendCue = $derived.by(() => {
+    const { phase, next } = player.blend
+    if (!next || !track || !upcoming || scrubbing || (phase !== 'planned' && phase !== 'prerolling')) return null
+    if (next.from.ref !== track.ref || next.to.ref !== upcoming.ref) return null
+    const cue = next.plan.outMs
+    return cue > player.positionMs && cue < (player.durationMs || track.duration_ms) ? formatTime(cue) : null
+  })
   let ignoreClick = false
   let lastPosition: [number, number] | null = null
   let timelineNode = $state<HTMLDivElement>()
@@ -298,7 +342,7 @@
   })
 
   $effect(() => {
-    idle.allow((player.playing || (driving && clips.videoPlaying)) && !player.loading && !menuAt && !card && !trackMenu.target &&
+    idle.allow(!quiet && !queueOpen && (player.playing || (driving && clips.videoPlaying)) && !player.loading && !menuAt && !card && !trackMenu.target &&
       !lyricPick.on && !selected && !pointerHeld && !keyboardFocus && !otherPopover && !scrubbing && !clipMenu)
   })
 
@@ -317,8 +361,9 @@
     const changed = new MutationObserver(popover)
     if (node) changed.observe(node, {subtree:true, childList:true, attributes:true, attributeFilter:['aria-expanded']})
     const afterFocus = () => queueMicrotask(focused)
-    const release = () => { pointerHeld = false; scrubbing = false }
+    const release = () => { swipe.cancel(); pointerHeld = false; scrubbing = false }
     const key = (e: KeyboardEvent) => {
+      if (hasLayer()) return
       const wasHidden = away
       idle.input()
       afterFocus()
@@ -335,6 +380,7 @@
     document.addEventListener('focusout',afterFocus)
     document.addEventListener('selectionchange',selection)
     window.addEventListener('keydown',key,true)
+    window.addEventListener('pointerup',finishSwipe,true)
     window.addEventListener('pointerup',release,true)
     window.addEventListener('pointercancel',release,true)
     window.addEventListener('blur',release)
@@ -345,19 +391,42 @@
       document.removeEventListener('focusout',afterFocus)
       document.removeEventListener('selectionchange',selection)
       window.removeEventListener('keydown',key,true)
+      window.removeEventListener('pointerup',finishSwipe,true)
       window.removeEventListener('pointerup',release,true)
       window.removeEventListener('pointercancel',release,true)
       window.removeEventListener('blur',release)
     }
   })
 
+  const swipe = new CoverGesture()
+  $effect(() => {
+    void track
+    swipe.cancel()
+  })
+
+  function finishSwipe(e: PointerEvent) {
+    const action = swipe.end(e)
+    if (!action || !track || clipCovered || clipStaged || quiet || lyricPick.on || hasLayer()) return
+    if (action === 'next') void player.command('next')
+    if (action === 'previous') void player.command('prev')
+    if (action === 'queue') void setQueue(true)
+    if (action === 'back') {
+      if (queueOpen) backQueue()
+      else lyrics.close()
+    }
+  }
+
   function move(e: PointerEvent) {
+    swipe.move(e)
     if (lastPosition?.[0] === e.clientX && lastPosition[1] === e.clientY) return
     lastPosition = [e.clientX, e.clientY]
     idle.input()
   }
 
   function pointerDown(e: PointerEvent) {
+    swipe.cancel()
+    const art = e.target instanceof Element ? e.target.closest<HTMLElement>('.col > .art') : null
+    if (art && !away && !clipCovered && !hasLayer()) swipe.begin(e, art.offsetWidth)
     ignoreClick = away
     pointerHeld = true
     if (ignoreClick) {
@@ -378,9 +447,18 @@
   }
 </script>
 
+{#snippet upcomingLine()}
+  {#if upcoming && !scrubbing}
+    <div class="upcoming" title={upcoming.title + ' · ' + upcoming.artist}>
+      <span>{blendCue ? t('Blend в {time}', { time: blendCue }) : t('Далее')}</span>
+      <span class="song">{upcoming.title} · {upcoming.artist}</span>
+    </div>
+  {/if}
+{/snippet}
+
 <svelte:window bind:innerWidth={winW} bind:innerHeight={winH} />
 
-<div class="fs" data-fx-overlay class:away class:clipmode={clipStaged} bind:this={root} onpointermove={move} onpointerdowncapture={pointerDown}
+<div class="fs" style:--controls-height={footerH + 'px'} data-fx-overlay class:away class:clipmode={clipStaged} bind:this={root} onpointermove={move} onpointerdowncapture={pointerDown}
   onclickcapture={revealClick} transition:zoom role="dialog" aria-label={t('Полноэкранный плеер')} tabindex="-1" oncontextmenu={openMenu}>
   {#if !clipStaged}
     <ArtBackdrop />
@@ -402,12 +480,26 @@
   <header data-tauri-drag-region={away ? undefined : ""}>
     <!-- «чёлки» по углам, как у главного окна: слева — свернуть, справа — кнопки окна -->
     <div class="notch left fullscreen-control top-control" inert={away}>
-      <button class="collapse" aria-label={t('Свернуть')} title={t('Свернуть')} onclick={() => lyrics.close()}>
-        <Icon name="chevronDown" size={20} />
-      </button>
+      {#if quiet}
+        <button class="collapse restore-controls" aria-label={t('Показать управление')} title={t('Показать управление')} onclick={() => setLargeArt(false)}>
+          <Icon name="x" size={20} />
+        </button>
+      {:else}
+        <button class="collapse" aria-label={t('Свернуть')} title={t('Свернуть')} onclick={() => lyrics.close()}>
+          <Icon name="chevronDown" size={20} />
+        </button>
+        {#if track && !clipStaged && !lyricPick.on && !card}
+          <button class="collapse show-queue" aria-label={t('Очередь')} title={t('Очередь')} aria-pressed={queueOpen} onclick={() => setQueue(!queueOpen)}>
+            <Icon name="queue" size={18} />
+          </button>
+          <button class="collapse large-cover" aria-label={t('Крупная обложка')} title={t('Крупная обложка')} onclick={() => setLargeArt(true)}>
+            <Icon name="expand" size={17} />
+          </button>
+        {/if}
+      {/if}
     </div>
     <div class="center">
-      {#if !withCol && !clipStaged && track}
+      {#if !quiet && !withCol && !clipStaged && track}
         <!-- «только текст»: сверху плашка с обложкой, названием и исполнителем -->
         <div class="pill player-material player-material-dark" transition:fade={{ duration: 200 }}>
           <Cover url={track.cover_url} size={30} radius="50%" />
@@ -449,6 +541,23 @@
     {/if}
   {/snippet}
 
+  {#if quiet && track}
+    <div class="quiet-player">
+      <div class="quiet-art-area">
+        <button class="art" aria-label={t('Показать управление')} onclick={() => setLargeArt(false)}>
+          <Cover url={track.cover_url} size={1024} radius="14px" />
+        </button>
+      </div>
+      <div class="quiet-meta">
+        <div class="quiet-copy">
+          <h1 {title}>{title}</h1>
+          <p title={shown?.artist ?? track.artist}>{shown?.artist ?? track.artist}</p>
+          {#if player.error}<p role="alert">{player.error}</p>{/if}
+        </div>
+        {@render control('play')}
+      </div>
+    </div>
+  {:else}
   {#if clipStaged}
     <!-- режим клипа: кадр 16:9 сверху по центру, размеры — player/clip-layout.ts; ClipStage не переезжает между
          видами (иначе iframe перезагрузился бы), меняются только размеры и соседняя колонка текста -->
@@ -490,6 +599,7 @@
         <div class="seek timeline fullscreen-control" bind:this={timelineNode} inert={away || !timelineReady} bind:offsetHeight={seekH}>
           {#if driving}<ClipSeek onscrub={ms => { scrubbing = ms !== null }} />
           {:else}<SeekBar onscrub={ms => { scrubbing = ms !== null }} />{/if}
+          {@render upcomingLine()}
         </div>
       </section>
       {#if track && clipSide}
@@ -500,7 +610,7 @@
       {/if}
     </div>
   {:else}
-  <div class="body" class:text={withText && withCol} class:only-text={!withCol}>
+  <div class="body" class:queued={queueOpen} class:text={withText && withCol && !queueOpen} class:only-text={!withCol}>
     {#if withCol}
     <section class="col" transition:fade={{ duration: 220 }}>
       <div class="art">
@@ -521,13 +631,15 @@
       <WhyLine {track} />
       <FixedTempoBadge controlsVisible={!away} />
 
-      <div class="seek timeline fullscreen-control" bind:this={timelineNode} inert={away || !timelineReady}><SeekBar onscrub={ms => { scrubbing = ms !== null }} /></div>
+      <div class="seek timeline fullscreen-control" bind:this={timelineNode} inert={away || !timelineReady}><SeekBar onscrub={ms => { scrubbing = ms !== null }} />{@render upcomingLine()}</div>
 
       {#if player.error}<p class="err">{player.error}</p>{/if}
     </section>
     {/if}
 
-    {#if withText}
+    {#if queueOpen}
+      <SidePane queueOnly bind:this={queuePane} />
+    {:else if withText}
       <section class="lyrics-col">
         <!-- на каждый текст — свежий экран: прокрутка, часы и текущая строка не тянутся с прошлого трека -->
         {#key lyrics.data}
@@ -554,6 +666,7 @@
       <div class="group speed-slot player-material player-material-dark">{#each screenGroup as b (b)}{@render control(b)}{/each}</div>
     </div>
   </footer>
+  {/if}
 
   {#snippet control(b: ControlButton)}
     {#if b === 'repeat'}
@@ -780,7 +893,7 @@
     color: rgba(255, 255, 255, 0.6);
     transition: color var(--fast) var(--ease);
   }
-  .collapse:hover {
+  .collapse:hover, .collapse[aria-pressed=true] {
     color: #fff;
   }
   .center {
@@ -828,6 +941,22 @@
     padding: 0 var(--sp-7);
     gap: var(--sp-8);
   }
+  .col > .art { touch-action: pinch-zoom; }
+  .body.queued {
+    --art: min(55vh, 528px, 40vw, max(120px, calc(100vh - var(--controls-height) - 124px - 72px * var(--fs, 1))));
+    grid-template-columns: var(--art) minmax(0, clamp(376px, 39vw, 572px));
+    grid-template-rows: minmax(0, 1fr);
+    justify-content: center;
+    justify-items: stretch;
+    gap: clamp(20px, 4vw, 72px);
+    padding-block: var(--sp-3);
+  }
+  .body.queued .col { --art: inherit; }
+  .body.queued :global(.pane) { align-self: stretch; min-width: 0; }
+  @media (max-width: 779px) {
+    .body.queued { grid-template-columns: minmax(0, 528px); padding-inline: var(--sp-3); }
+    .body.queued .col { display: none; }
+  }
   /* обложка и текст — одна пара по центру окна (владелец 2026-11-25): колонка текста чуть шире обложки,
      а не половина окна — иначе короткие строки жмутся к середине, а справа пусто */
   .body.text {
@@ -845,7 +974,8 @@
     max-width: none;
   }
   .col {
-    --art: min(62vh, 616px, 77vw); /* +10 % (владелец 2026-11-22) */
+    --available-art: max(120px, calc(100vh - var(--controls-height) - 124px - 72px * var(--fs, 1)));
+    --art: min(62vh, 616px, 77vw, var(--available-art)); /* +10 % (владелец 2026-11-22) */
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -1122,6 +1252,51 @@
       transform: translateX(-16px);
     }
   }
+  .quiet-player {
+    position: relative;
+    grid-row: 2 / -1;
+    align-self: stretch;
+    display: grid;
+    place-items: center;
+    grid-template-rows: minmax(0, 1fr) auto;
+    gap: clamp(8px, 2.2vh, 24px);
+    padding: 4px 16px clamp(12px, 4vh, 48px);
+    min-height: 0;
+    min-width: 0;
+  }
+  .quiet-art-area {
+    container-type: size;
+    place-self: stretch;
+    display: grid;
+    place-items: center;
+  }
+  .quiet-player .art {
+    height: min(100cqi, 100cqb);
+    width: min(100cqi, 100cqb);
+    cursor: zoom-out;
+  }
+  .quiet-player .art :global(.cover) { position: absolute; inset: 0; }
+  .quiet-player .art :global(.ph svg) { width: 44%; height: 44%; }
+  .quiet-meta {
+    display: flex;
+    align-items: center;
+    width: min(100%, max(360px, 76vh));
+    gap: 16px;
+    min-width: 0;
+  }
+  .quiet-copy { flex: 1; min-width: 0; }
+  .quiet-copy h1, .quiet-copy p {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: left;
+    margin: 0;
+  }
+  .quiet-copy h1 { font-size: calc(21px * var(--fs, 1)); line-height: 1.25; }
+  .quiet-copy p { margin-top: 3px; font-size: calc(14px * var(--fs, 1)); opacity: .8; }
+  .quiet-player button.play { flex: none; }
+  .quiet-player button:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
   .art {
     position: relative;
     width: var(--art);
@@ -1180,6 +1355,23 @@
     text-decoration: underline;
     text-underline-offset: 2px;
   }
+  .upcoming {
+    display: flex;
+    align-items: baseline;
+    justify-content: center;
+    gap: 0.55em;
+    min-width: 0;
+    color: rgb(255 255 255 / 82%);
+    font-size: calc(12px * var(--fs, 1));
+    line-height: 1.35;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .upcoming .song {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: white;
+  }
   .seek {
     width: 100%;
     margin-top: 18px;
@@ -1189,7 +1381,13 @@
     font-size: calc(11px * var(--fs, 1));
     min-width: 30px;
   }
-  .seek :global(input) {
+  .seek :global(.s-wave_bars .bars:not(.past) i) {
+    background: rgba(255, 255, 255, 0.4);
+  }
+  .seek :global(.s-wave_bars .bars.past i) {
+    background: white;
+  }
+  .seek :global(.seek:not(.s-wave_bars):not(.s-wavy):not(.s-bare):not(.s-groove) input) {
     background: linear-gradient(to right, #fff var(--fill), rgba(255, 255, 255, 0.22) var(--fill));
   }
   /* транспорт — капсула по центру низа, как на iPhone (PACK_3 §3) */
@@ -1335,6 +1533,25 @@
     display: flex;
     align-items: center;
     gap: var(--sp-4);
+  }
+  /* На узком экране ширина транспорта не должна сдвигать полосу времени. */
+  @media (max-width: 830px) {
+    .fs { grid-template-columns: minmax(0, 1fr); }
+    footer {
+      grid-template-columns: auto minmax(0, 1fr);
+      gap: 8px;
+      padding-inline: 10px;
+    }
+    footer > .transport { grid-column: 1 / -1; grid-row: 1; justify-self: center; }
+    .col { --art: min(52vh, 77vw, var(--available-art)); }
+  }
+  @media (max-width: 535px) {
+    footer { grid-template-columns: minmax(0, 1fr) auto; }
+    footer > .right { display: contents; }
+    footer > .right :global(.vol.inline) { width: min(60vw, 220px); grid-column: 1 / -1; grid-row: 3; justify-self: center; }
+    footer > .left { justify-self: start; }
+    footer > .right > .speed-slot { justify-self: end; }
+    .col { --art: min(46vh, 77vw, var(--available-art)); }
   }
   /* кнопка скорости на тёмном фоне — светлая, всплывашка остаётся в теме приложения */
   .speed-slot {

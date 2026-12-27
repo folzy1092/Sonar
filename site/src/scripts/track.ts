@@ -1,5 +1,6 @@
 // Живая часть /t/#…: разбор хэша, шапка, кнопки сервисов, текст (lrclib → сервер Sonar), плеер по «Слушать».
 // Встройки YouTube и SoundCloud ведём их собственным протоколом postMessage — без их JS API на странице.
+import { browserPlatform } from '../lib/account-download'
 import { SHARE_VERSION, decodeShare, normalize, type ShareData, type SharePlayer } from '../lib/share-link'
 import {
   appLink,
@@ -350,8 +351,18 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
 
   // Только явный клик: не перехватываем просмотр страницы и не угадываем, установлен ли Sonar.
   const open = $<HTMLAnchorElement>(root, '[data-open]')!
+  const platform = browserPlatform(navigator.userAgent, navigator.maxTouchPoints)
   const app = appLink(data)
-  if (app) {
+  if (!platform) {
+    // На неподдерживаемой платформе основной путь — сервисы и доступный предпросмотр.
+    // Ссылку на все сборки оставляем только в самостоятельном блоке внизу.
+    $(root, '[data-unsupported]')!.hidden = false
+    $(root, '[data-actions] [data-install]')!.hidden = true
+    $(root, '.hero')!.after($(root, '[data-where]')!)
+  } else {
+    for (const link of root.querySelectorAll<HTMLAnchorElement>('[data-install]')) link.hash = platform
+  }
+  if (platform && app) {
     open.href = app
     open.hidden = false
     open.addEventListener('click', () => {
@@ -432,6 +443,7 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
   // встройки нет или сервис запретил — «Слушать» ведёт к кнопкам сервисов
   let noEmbed = !embedUrl(data, location.origin)
   listen.hidden = noEmbed
+  if (open.hidden) listen.classList.add('btn--primary')
   const toServices = () => $(root, '[data-where]')!.scrollIntoView({ behavior: 'smooth', block: 'start' })
   const live = $(root, '[data-live]')!
   const toggle = $<HTMLButtonElement>(root, '[data-toggle]')!
@@ -562,6 +574,7 @@ function show(root: HTMLElement, s: Strings, data: ShareData): void {
   }
 
   listen.addEventListener('click', () => {
+    $(root, '[data-open-help]')!.hidden = true
     if (player) return togglePreview()
     const kind = data.play
     const url = embedUrl(data, location.origin)

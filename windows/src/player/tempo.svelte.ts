@@ -329,6 +329,16 @@ class Tempo {
     this.save(['rate', 'pitch', 'reverbOn'], true)
   }
 
+  /** Не переносить трековый звук новому владельцу, в том числе при совпадении ref. */
+  leaveAccount() {
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = this.pending = null
+    this.trackSoundGeneration++
+    this.leaveTrack()
+    this.lastRef = null
+    this.hasTrack = false
+  }
+
   /** Временная очередь комнаты не считается сменой личного трека. Возвращаем общие
    * настройки эффектов без сброса разового темпа и без записи в звук прежнего трека. */
   enterRoom() {
@@ -383,7 +393,7 @@ class Tempo {
     }
     const pending = this.pending ?? { scope, ref }
     const inTrack = this.perTrack && ref !== null
-    if (inTrack && editTrack) pending.track = toSound(this.mix(), $state.snapshot(eq.saved))
+    if (inTrack && editTrack) pending.track = toSound(this.mix(), $state.snapshot(eq.trackPreference))
     else if (keys.length && (manual || !settings.hasProfileOverride(TEMPO_KEY))) {
       const revision = settings.profileValueRevision(TEMPO_KEY)
       const captured = { ...(inTrack && this.general ? this.general : this.mix()), keep: this.keep }

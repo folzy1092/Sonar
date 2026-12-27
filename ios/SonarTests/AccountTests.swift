@@ -448,6 +448,12 @@ extension AccountTests {
         return store
     }
 
+    func testLateSuccessfulProfileDoesNotReplaceReopenedSession() async throws {
+        let old = userJSON.replacingOccurrences(of: "Folzy", with: "Previous")
+        let store = try await delayed("GET /me", body: old) { try await $0.refreshMe() }
+        XCTAssertEqual(store.user?.displayName, "Folzy")
+    }
+
     func testLateAccountResponsesCannotEndNewSession() async throws {
         _ = try await delayed("GET /me", status:401, body:"") { try await $0.refreshMe() }
         _ = try await delayed("POST /auth/logout", body:"{}") { await $0.logout() }

@@ -7,17 +7,17 @@
 // «Якорь» — такт A, на котором A замолкает: для бас-свапа, фильтра и плавного — конец наложения, для эха —
 // «раз» после последней доли фразы (сухой A гаснет, хвост эха идёт дальше), для «На дроп» — вход дропа B.
 
-import { cutFactor } from './sections'
+import { climaxEnd, cutFactor } from './sections'
 import { overlapKey } from './local-key'
 import { localSync } from './pulse'
-import { bassTransfer, denseAt, reliableSpans, vocalOverlap, voiceContext } from './arrangement'
+import { acousticSpans, bassTransfer, denseAt, reliableSpans, vocalOverlap, voiceContext } from './arrangement'
 import { ECHO_DRY_FADE_BARS } from './curves'
 export { ECHO_DRY_FADE_BARS } from './curves'
 import type { BlendAnalysis } from './analysis'
 import { BEATS_PER_BAR, type PhraseKind } from './structure'
 import { SILENT_LUFS } from './loudness'
 import { type KeyMatch, keyMatch } from './camelot'
-import { analyzeBlendTail, rhythmicEntries, type VocalTiming } from './tail'
+import { analyzeBlendTail, fitsBlendMaterial, rhythmicEntries, type VocalTiming } from './tail'
 
 export const BLEND_KINDS = ['bass', 'filter', 'echo', 'smooth', 'drop'] as const
 export type BlendKind = (typeof BLEND_KINDS)[number]
@@ -115,6 +115,13 @@ export interface TransitionPlan {
   bassSwapBar?: number
   /** Укороченная атака B, чтобы было слышно затакт. */
   vocalPickup?: boolean
+  /** Конец достоверной строки A в тактах общего времени. */
+  phraseEndBar?: number
+  /** В A есть естественная пауза перед сильной долей B. */
+  naturalBreak?: boolean
+  ambientTrim?: number[]
+  highTrimA?: number[]
+  highTrimB?: number[]
 }
 
 export interface Shape {
@@ -129,7 +136,9 @@ interface Pair {
   b: BlendAnalysis
   opts: PlanOpts
   voice: ReturnType<typeof voiceContext>
+  voiceWeight: number
   lastWordEnd: number
+  climaxEndBar: number
   firstWord?: number
   vocalPickup: boolean
   tempoA: number
@@ -195,16 +204,22 @@ function pairOf(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Pair {
   const syncRateB = (tempoA * beatRatio) / b.bpm
   const keyOpts = (rateB: number, allowShift: boolean) => ({ driftA, driftB: drift(opts.linkedB, rateB), allowShift })
   const firstWord = voicesB.find(s => s.role === 'main')?.startMs
+  // Сохраняем затакт без подстановки вымышленных таймингов слов.
+  const pickup = opts.timing?.mode === 'auto' && b.version >= 2 &&
+    barTime(b, 0) - b.startMs >= 250 * opts.rateB &&
+    [0, 1].every(i => b.bars.mid[i] >= .62 && b.bars.energy[i] >= .25)
   const silent = a.loudness <= SILENT_LUFS || b.loudness <= SILENT_LUFS
   return {
     a,
     b,
     opts,
-    voice: voiceContext(voicesA, voicesB),
+    voice: voiceContext(voicesA.length ? voicesA : acousticSpans(a), voicesB.length ? voicesB : acousticSpans(b)),
+    voiceWeight: (voicesA.length ? 1 : 0.4) * (voicesB.length ? 1 : 0.4),
+    climaxEndBar: climaxEnd(a.bars.energy, a.phrases, a.gridStable),
     lastWordEnd: voicesA.reduce((end,s) => s.role === 'main' ? Math.max(end, s.endMs) : end, 0),
     firstWord,
     // Затакт раньше первой сильной доли. Оставляем до слова минимум 250 мс, если они есть, без привязки к ритму.
-    vocalPickup: opts.type === 'auto' && firstWord !== undefined && firstWord - barTime(b, 0) < 250 * opts.rateB,
+    vocalPickup: opts.type === 'auto' && (firstWord === undefined ? pickup : firstWord - barTime(b, 0) < 250 * opts.rateB),
     tempoA,
     tempoB,
     beatRatio,
@@ -355,7 +370,7 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
   const midA = mean(a.bars.mid, outBar, c.anchor)
   const midB = mean(b.bars.mid, c.entry, c.entry + overlapB)
   const endAMs = barTime(a, c.anchor)
-  const inMs = p.vocalPickup ? Math.max(0, Math.min(b.startMs, (p.firstWord ?? 0) - 250 * opts.rateB)) : barTime(b, c.entry)
+  const inMs = p.vocalPickup ? Math.max(0, Math.min(b.startMs, (p.firstWord ?? b.startMs) - 250 * opts.rateB)) : barTime(b, c.entry)
   const auto = opts.type === 'auto' && opts.timing?.mode === 'auto'
   if (opts.type === 'auto' && p.firstWord !== undefined && inMs > p.firstWord) return null
   const tight = p.vocalPickup || (auto && !sync && denseAt(a, c.anchor - 2) && denseAt(b, c.entry))
@@ -366,6 +381,7 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
   const ratio = sync ? p.beatRatio : p.tempoB / p.tempoA
   const usedB = (c.kind === 'drop' ? 2 : together) * ratio * barMs(b)
   if (inMs + usedB > b.durationMs - END_SAFE_MS) return null
+  if (!fitsBlendMaterial(a, b, outMs, endAMs, inMs, usedB, auto)) return null
   const keyBarsB = Math.max(1, Math.ceil(together * ratio))
   const key = keyFor(p, c.kind, sync, outBar + shape.inAtBar, c.entry, together, keyBarsB)
   const cutOutMs = Math.max(0, a.endMs - endAMs)
@@ -406,7 +422,7 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
     rating: 1 + Math.min(0, clamp(opts.ratings?.[c.kind] ?? 0, -1, 1)),
   }
   if (auto) {
-    parts.cut *= cutFactor(a.sections, c.anchor, nA)
+    parts.cut *= c.anchor < p.climaxEndBar ? .15 : cutFactor(a.sections, c.anchor, nA)
     if (p.lastWordEnd > endAMs) parts.cut = 0
   }
   if (c.length !== undefined) {
@@ -418,7 +434,10 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
     // Три варианта длины в настройках сохраняют порядок. Более плотный участок
     // требует меньше времени, спокойная пара позволяет длинное раскрытие.
     const scale = opts.lengthSec <= 6 ? .5 : opts.lengthSec >= 16 ? 2 : 1
-    const target = speech ? 2 * scale : facts.calm ? 8 * scale : p.base
+    // Для спокойной пары целое вступление поверх целого аутро важнее типовой длины.
+    const whole = sync && closes && p.phrasesA.get(outBar) === 'outro' && p.phrasesB.get(c.entry) === 'intro' &&
+      p.phrasesB.has(c.entry + shape.bars * p.beatRatio)
+    const target = speech ? 2 * scale : facts.calm ? (whole ? shape.bars : 8 * scale) : p.base
     const fit = 1 / (1 + Math.abs(Math.log2(shape.bars / target)))
     const kind = facts.calm && c.kind === 'bass' ? parts.fit * .6 : parts.fit
     parts.fit = kind * .45 + fit * .55
@@ -447,9 +466,20 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
     const swap = bassTransfer(a, b, outBar, c.entry, shape.bars, p.beatRatio)
     if (swap !== undefined) result.bassSwapBar = swap
   }
+  if (auto && c.kind === 'smooth' && shape.bars >= 2 && p.lastWordEnd > outMs) {
+    const end = (p.lastWordEnd - outMs) / barMs(a)
+    const word = p.firstWord === undefined ? Infinity : (p.firstWord - inMs) / (ratio * barMs(b))
+    // Не приглушаем первое слово B, когда ему уже тесно. У такой пары остаётся обычный план.
+    if (end >= .25 && end + .25 <= Math.min(shape.bars, word)) result.phraseEndBar = end
+  }
+  if (auto && c.kind === 'drop' && sync && facts.dropB && c.anchor >= 2 &&
+      a.bars.energy[c.anchor - 1] <= .08 && a.bars.energy[c.anchor - 2] >= .35 &&
+      b.bars.energy[c.entry] >= .55 && b.bars.onsets[c.entry] >= .45 && p.lastWordEnd <= endAMs - barMs(a)) {
+    result.naturalBreak = true
+  }
   if (auto && p.voice.a.length && p.voice.b.length) {
     const conflict = vocalOverlap(result, p.voice, barMs(a), barMs(b), opts.heldTempo)
-    parts.vocal = 1 / (1 + 2 * conflict)
+    parts.vocal = 1 - p.voiceWeight * (1 - 1 / (1 + 2 * conflict))
   }
   const total = (Object.keys(WEIGHTS) as ScorePart[]).reduce((s, k) => s + WEIGHTS[k] * parts[k], 0)
   result.score = round(total / WEIGHT_SUM, 4)
@@ -465,6 +495,62 @@ function byScore(x: TransitionPlan, y: TransitionPlan): number {
     y.outMs - x.outMs ||
     x.inMs - y.inMs
   )
+}
+
+// Для длинного несинхронного плавного стыка. Подавляем избыток мощности,
+// не усиливая паузы и фон. Ограничение в 6 дБ и плавный возврат на краях.
+export function balanceAmbient(p: TransitionPlan, a: BlendAnalysis, b: BlendAnalysis): TransitionPlan {
+  const left = a.localLufs, right = b.localLufs
+  const seconds = p.bars * 240 / p.tempoA
+  if (p.kind !== 'smooth' || p.sync || p.phraseEndBar != null || p.inAtBar ||
+      !left?.length || !right?.length || !Number.isFinite(seconds) || seconds < 8) return p
+  const size = Math.min(64, Math.ceil(seconds))
+  const spanA = p.endAMs - p.outMs, spanB = p.bars * (p.tempoB / p.tempoA) * barMs(b)
+  const at = (bins: number[], ms: number) => bins[Math.floor(ms / 1000)]
+  const start = at(left, p.outMs), finish = at(right, p.inMs + spanB - .01)
+  const good = (x: number) => Number.isFinite(x) && x > -60 && x < 12
+  if (!good(start) || !good(finish)) return p
+  const trim = [1]
+  for (let i = 1; i < size; i++) {
+    const t = i / size
+    const x = at(left, p.outMs + spanA * t) - Math.max(0, p.gainDb) * t
+    const y = at(right, p.inMs + spanB * t) + Math.min(0, p.gainDb) * (1 - t)
+    if (!good(x) || !good(y)) return p
+    const weight = Math.sin(t * Math.PI / 2) ** 2
+    const mixed = 10 * Math.log10((1 - weight) * 10 ** (x / 10) + weight * 10 ** (y / 10))
+    const target = start + (finish - start) * t
+    trim.push(10 ** (clamp(target - mixed, -6, 0) / 20))
+  }
+  trim.push(1)
+  return { ...p, ambientTrim: trim }
+}
+
+// Работаем только с надёжными метками ведущего голоса. В противолежащей
+// деке ищем долю верхних атак в суммарном потоке, отдельно от общей плотности.
+export function protectVoice(p: TransitionPlan, a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): TransitionPlan {
+  if (p.inAtBar || p.bars < 2 || p.bars > 32 || !['smooth', 'filter', 'bass'].includes(p.kind)) return p
+  const av = reliableSpans(opts.vocalsA, a.durationMs)
+  const bv = reliableSpans(opts.vocalsB, b.durationMs)
+  if (!av.length && !bv.length) return p
+  const active = (lines: typeof av, start: number, length: number) =>
+    lines.some(s => s.role === 'main' && s.startMs < start + length && s.endMs > start)
+  function hats(track: BlendAnalysis, ms: number) {
+    const index = Math.floor(((ms - track.firstBeatMs) / track.beatMs - track.downbeat) / 4)
+    const high = track.bars.highAttack?.[index] ?? 0
+    return high >= .35 && high <= 1 && track.bars.onsets[index] >= .45 && track.bars.energy[index] >= .15
+  }
+  const stepA = barMs(a) / 4
+  const stepB = (p.sync ? p.beatRatio : p.tempoB / p.tempoA) * barMs(b) / 4
+  const left = [0], right = [0]
+  for (let i = 1; i < p.bars * 4; ++i) {
+    const ams = p.outMs + stepA * i, bms = p.inMs + stepB * i
+    const va = active(av, ams - stepA / 2, stepA), vb = active(bv, bms - stepB / 2, stepB)
+    left.push(!va && vb && hats(a, ams) ? -4.5 : 0)
+    right.push(!vb && va && hats(b, bms) ? -4.5 : 0)
+  }
+  if (left.some(Boolean)) p = { ...p, highTrimA: [...left, 0] }
+  if (right.some(Boolean)) p = { ...p, highTrimB: [...right, 0] }
+  return p
 }
 
 /** Лучшие варианты A → B. Выбранный момент имеет приоритет, затем обычная оценка. */
@@ -513,6 +599,8 @@ export function plan(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Transi
     }
   }
   const out = [...choices.values()].sort(byRank)
+  const finish = (x: Ranked) => adaptive
+    ? protectVoice(balanceAmbient(x.plan, a, b), a, b, opts) : x.plan
   if (adaptive && out.length > TOP_PLANS) {
     // В «Другом моменте» оставляем по одному лучшему для доступных длин,
     // затем заполняем оставшиеся места по исходной оценке без повторов.
@@ -525,9 +613,9 @@ export function plan(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Transi
       if (selected.size === TOP_PLANS) break
       selected.add(item)
     }
-    return out.filter(item => selected.has(item)).map(x => x.plan)
+    return out.filter(item => selected.has(item)).map(finish)
   }
-  return out.slice(0, TOP_PLANS).map(x => x.plan)
+  return out.slice(0, TOP_PLANS).map(finish)
 }
 
 /** `reason` пуст — план ранжирован по выбранному моменту, но не попал ни в один из них. */

@@ -56,6 +56,7 @@ class Op:
     key: str
     value: object
     client_ts: int
+    move_only: bool = False
 
 
 @dataclass
@@ -100,7 +101,10 @@ def parse_ops(raw) -> list[Op]:
             raise SyncError("Проверь формат JSON и кодировку UTF-8", row) from None
         if len(raw_value) > limit:
             raise SyncError(f"Значение {kind} больше {limit // 1024} КБ", row)
-        out.append(Op(op_id, kind, key, value, ts))
+        move_only = o.get("move_only", False)
+        if not isinstance(move_only, bool) or (move_only and (kind != "playlist_item" or not isinstance(value, dict))):
+            raise SyncError("Перенос требует строку плейлиста", row)
+        out.append(Op(op_id, kind, key, value, ts, move_only))
     return out
 
 
@@ -178,7 +182,10 @@ def push(con: sqlite3.Connection, user_id: str, ops: list[Op], liked: list | Non
             if fresh:
                 row = con.execute("SELECT client_ts, value_json FROM sync_rows WHERE user_id = ? AND type = ? AND key = ?",
                                   (user_id, o.type, o.key)).fetchone()
-                if o.type == "setting" and row is not None and row["client_ts"] > o.client_ts:
+                # Перестановка с другого устройства не отменяет удаление этого вхождения.
+                # У явного добавления и восстановления версии move_only отсутствует.
+                if row is not None and ((o.type == "setting" and row["client_ts"] > o.client_ts)
+                                        or (o.type == "playlist_item" and o.move_only and row["value_json"] is None)):
                     # проигравший мог уже забрать победителя раньше — поднимаем rev, чтобы пришёл заново
                     con.execute("UPDATE sync_rows SET rev = ? WHERE user_id = ? AND type = ? AND key = ?",
                                 (next_rev(con), user_id, o.type, o.key))

@@ -44,6 +44,7 @@ enum LyricsParser {
         var start: Double
         var text: String
         var words: [RawWord]
+        var voice: String? = nil
     }
 
     /// Кусок текста строки между тегами; `time` — тег перед ним (`nil` — текст до первого тега).
@@ -146,7 +147,10 @@ enum LyricsParser {
                 times.append(seconds(text.substring(with: tag[1]), text.substring(with: tag[2])))
             }
             if times.isEmpty { continue }
-            let (body, words) = parseWords(text.substring(from: end), shift: shift, lineStart: times.min() ?? 0)
+            let payload = text.substring(from: end).trimmingCharacters(in: .whitespaces)
+            let voice = ["v1", "v2", "bg"].first { payload.hasPrefix($0 + ":") && payload.count > 3 }
+            let value = voice == nil ? payload : String(payload.dropFirst(3)).trimmingCharacters(in: .whitespaces)
+            let (body, words) = parseWords(value, shift: shift, lineStart: times.min() ?? 0)
             for t in times {
                 let time = max(0, t - shift)
                 // у повтора строки (несколько таймкодов) слова сдвигаются вместе с ней
@@ -157,7 +161,7 @@ enum LyricsParser {
                     if word.end >= 0 { w.end = time + max(0, word.end - base) }
                     return w
                 }
-                lines.append(RawLine(start: time, text: body, words: moved))
+                lines.append(RawLine(start: time, text: body, words: moved, voice: voice))
             }
         }
         // как sort_by в Rust — устойчиво
@@ -195,7 +199,8 @@ enum LyricsParser {
                 words.append(LyricWord(start: w.start, end: max(wordEnd, w.start), text: w.text,
                                        spaceAfter: j + 1 < line.words.count && w.spaceAfter, isBackground: isBackground(w.text)))
             }
-            out.append(LyricLine(id: i, start: line.start, end: lineEnd, text: line.text, words: words, isBackground: isBackground(line.text)))
+            out.append(LyricLine(id: i, start: line.start, end: lineEnd, text: line.text, words: words,
+                                  isBackground: line.voice == "bg" || isBackground(line.text), agent: line.voice == "bg" ? nil : line.voice))
         }
         return out
     }

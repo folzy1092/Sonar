@@ -27,6 +27,9 @@ internal interface WaveHost {
     /** Сколько треков в очереди и позиция текущего (в порядке игры). */
     val size: Int
     val position: Int
+    /** Уже звучащий второй дек остаётся, даже если изменилась настройка подбора. */
+    val keepNext: Boolean get() = false
+    val canRetune: Boolean get() = true
 
     /** Новая очередь с первого трека: перемешивание выключается, прошлые сбои забываются. */
     fun replace(tracks: List<Track>, context: String?, firstSuggestion: Int)
@@ -152,6 +155,7 @@ internal class WaveDriver(
                 active = true
                 this@WaveDriver.seed = seed
                 this@WaveDriver.mode = mode
+                retryAtMs = 0L
                 if (candidate.takeFreshNote()) notice = t(FRESH_SHORT)
             } catch (cancel: CancellationException) {
                 // отбраковка волны (сменились настройки) — задача жива; отмена старта — задача уже отменена
@@ -207,8 +211,8 @@ internal class WaveDriver(
     }
 
     /** Волна: до конца очереди меньше трёх — следующая порция (`Autoplay.left` на iPhone). Дёшево: зовётся с тика плеера. */
-    fun topUpIfNeeded() {
-        if (!active || moreJob?.isActive == true || host.size - host.position - 1 >= LEFT) return
+    fun topUpIfNeeded(force: Boolean = false) {
+        if (!active || loading || moreJob?.isActive == true || !force && host.size - host.position - 1 >= LEFT) return
         if (OfflineFlag.isOn || nowMs() < retryAtMs) return
         val gen = queueGen
         val running = wave ?: return
@@ -217,18 +221,51 @@ internal class WaveDriver(
                 running.more()
             } catch (cancel: CancellationException) {
                 throw cancel
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                if (!coroutineContext.isActive || gen != queueGen || !active) return@launch
+                if (force || e is WaveError) say(failureText(e))
                 retryAtMs = nowMs() + RETRY_MS
                 return@launch
             }
-            if (gen != queueGen || !active || !host.append(fresh)) {
+            if (!coroutineContext.isActive || gen != queueGen || !active) return@launch
+            if (fresh.isEmpty()) {
+                retryAtMs = nowMs() + RETRY_MS
+                if (force) say(t("Sonar Mix пока нечего предложить"))
+                return@launch
+            }
+            if (!host.append(fresh)) {
                 // очередь пересобрана, пока шёл запрос, или итоги не приняли порцию — вернуть в пул
                 running.unserve(fresh)
                 return@launch
             }
             if (running.takeFreshNote()) say(t(FRESH_SHORT))
+            else {
+                notice = null
+                publish()
+                host.refresh()
+            }
             // до конца всё ещё близко (порция мала) — следующий тик попросит ещё
         }
+    }
+
+    /** Смена подбора не запускает звук: работа только с будущими рекомендациями этой сессии. */
+    fun retune(newMode: WaveMode = mode, reduce: Track? = null, undo: String? = null) {
+        val running = wave ?: return
+        if (!active || !host.canRetune || host.size == 0 || OfflineFlag.isOn) return
+        if (reduce != null && !running.feedback.reduce(reduce)) return
+        if (undo != null && !running.feedback.undo(undo)) return
+        if (loading) cancelPendingStart()
+        queueGen++
+        moreJob?.cancel()
+        moreJob = null
+        retryAtMs = 0L
+        notice = null
+        running.unserve(host.truncate(host.position + if (host.keepNext) 2 else 1))
+        mode = newMode
+        running.retune(mode)
+        publish()
+        host.refresh()
+        topUpIfNeeded(force = true)
     }
 
     /** Сервис остановлен — состояние волны сбросить. */
@@ -242,7 +279,7 @@ internal class WaveDriver(
         seed = null
         pendingSeed = null
         notice = null
-        WaveStore.update { it.copy(active = false, loading = false, seed = null, mode = storedMode()) }
+        WaveStore.update { WaveState(mode = storedMode()) }
     }
 
     /** Серия ранних пропусков: убрать ещё не игравшие треки волны, кроме ближайшего, и подобрать заново. */
@@ -268,7 +305,12 @@ internal class WaveDriver(
             else -> storedMode()
         }
         val shownSeed = if (loading) pendingSeed else seed
-        WaveStore.update { WaveState(active = active, mode = shown, seed = shownSeed, loading = loading) }
+        val feedback = wave?.feedback?.takeIf { active && !loading }
+        WaveStore.update {
+            WaveState(active = active, mode = shown, seed = shownSeed, loading = loading,
+                reasons = feedback?.explanation.orEmpty(), lastReduced = feedback?.last,
+                shortage = feedback != null && wave?.shortage == true)
+        }
     }
 
     private fun label(seed: Track?): String =

@@ -25,12 +25,14 @@ def sample(sign):
         fp.writeframes(block.tobytes()*138)
     return buf.getvalue()
 
-files = {"local:1": sample(1), "local:2": sample(-1)}
+prefix = "sc:" if "--cache" in sys.argv else "local:"
+route_name = "/preview?" if prefix == "sc:" else "/file?"
+files = {prefix+"1": sample(1), prefix+"2": sample(-1)}
 calls, errors = [], []
 reject = False
 def respond(route):
     url = route.request.url
-    if url.startswith(base+"/file?"):
+    if url.startswith(base+route_name):
         ref = parse_qs(urlsplit(url).query)["ref"][0]
         calls.append(ref)
         if reject:
@@ -73,7 +75,7 @@ with sync_playwright() as pw:
     if export:
         page.add_init_script("window.exportPair=true")
     page.route("**/*", respond)
-    page.goto(base+"/tests/studio/preview.html?preview&issue=bass",wait_until="domcontentloaded")
+    page.goto(base+"/tests/studio/preview.html?preview&issue=bass"+("&cache" if prefix=="sc:" else ""),wait_until="domcontentloaded")
     page.locator('html[data-ready="true"]').wait_for()
     page.locator("button.blend").click()
     page.get_by_role("button", name="Подробнее").click()
@@ -119,12 +121,12 @@ with sync_playwright() as pw:
     reject = True
     buttons.first.click()
     page.get_by_text("Не удалось подготовить фрагменты.",exact=False).wait_for()
-    assert calls == ["local:1"]
+    assert calls == [prefix+"1"]
     reject = False
     calls.clear()
     buttons.first.click()
     details.get_by_text("12 с до перехода",exact=False).wait_for()
-    assert calls == ["local:1","local:2"], calls
+    assert calls == [prefix+"1",prefix+"2"], calls
     delta = page.evaluate("renderDelta")
     print("before/after transition and during overlap",delta)
     # Даже у дублированного выхода Helium даёт разницу до одного шага PCM16.

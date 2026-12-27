@@ -17,8 +17,13 @@ pub mod covers;
 mod dupes;
 mod hub;
 pub(crate) mod import;
-mod local_files;
+pub(crate) mod import_draft;
+pub(crate) mod import_history;
+pub(crate) mod listening;
+pub(crate) mod local_files;
 pub mod offline;
+#[cfg(test)]
+mod migration_recovery;
 mod recap;
 mod search;
 pub(crate) mod set_files;
@@ -27,6 +32,7 @@ mod smart_rules;
 mod snapshot;
 mod stats;
 mod sync;
+pub(crate) mod versions;
 mod system;
 mod taste;
 mod track_sound;
@@ -226,6 +232,52 @@ CREATE TABLE player_snapshots (
   body TEXT NOT NULL, sha256 TEXT NOT NULL, saved_at INTEGER NOT NULL, PRIMARY KEY (account, slot)
 );
 CREATE TABLE player_snapshot_meta (account TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0);
+"#, r#"
+CREATE TABLE import_drafts (
+  owner TEXT PRIMARY KEY, link_hash TEXT NOT NULL, draft_id TEXT NOT NULL UNIQUE,
+  original TEXT NOT NULL, row_count INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE TABLE import_draft_steps (
+  draft_id TEXT NOT NULL REFERENCES import_drafts(draft_id) ON DELETE CASCADE,
+  idx INTEGER NOT NULL, step TEXT NOT NULL, manual TEXT, PRIMARY KEY(draft_id,idx)
+);
+"#, r#"
+CREATE TABLE import_batches (
+  id TEXT PRIMARY KEY, owner TEXT NOT NULL, playlist_id TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+  rev INTEGER NOT NULL, created_at INTEGER NOT NULL, created INTEGER NOT NULL
+);
+CREATE INDEX import_batch_owner ON import_batches(owner, playlist_id, rev);
+CREATE TABLE import_entries (
+  batch_id TEXT NOT NULL REFERENCES import_batches(id) ON DELETE CASCADE,
+  item_id TEXT NOT NULL, ref TEXT NOT NULL, PRIMARY KEY(batch_id,item_id)
+);
+"#, r#"
+ALTER TABLE local_files ADD COLUMN fingerprint TEXT;
+CREATE INDEX local_fingerprint ON local_files(fingerprint);
+CREATE TABLE local_relinks (
+  old_ref TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, selected TEXT
+);
+"#, r#"
+CREATE TABLE playlist_versions (
+  id TEXT PRIMARY KEY, playlist_id TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL, created_at INTEGER NOT NULL, name TEXT NOT NULL, size INTEGER NOT NULL, body TEXT NOT NULL
+);
+CREATE INDEX playlist_version_history ON playlist_versions(playlist_id, created_at DESC);
+"#, r#"
+CREATE TABLE listening_edits (
+  play_id INTEGER PRIMARY KEY REFERENCES plays(id) ON DELETE CASCADE,
+  listened_ms INTEGER CHECK (listened_ms>=0), excluded INTEGER NOT NULL DEFAULT 0
+);
+"#, r#"
+CREATE VIEW listening_corrected AS
+  SELECT p.id,p.user_id,p.ref,p.artist,p.context,p.played_at,COALESCE(e.listened_ms,p.listened_ms) AS listened_ms,
+    p.scrobbled,p.listened_ms AS original_ms,COALESCE(e.excluded,0) AS excluded
+  FROM plays p LEFT JOIN listening_edits e ON e.play_id=p.id;
+CREATE VIEW recommendation_plays AS SELECT * FROM listening_corrected WHERE excluded=0;
+"#, r#"
+ALTER TABLE tracks ADD COLUMN release_year INTEGER;
+"#, r#"
+ALTER TABLE playlist_items ADD COLUMN move_rev INTEGER NOT NULL DEFAULT 0;
 "#];
 
 pub fn now_ms() -> i64 {
@@ -276,6 +328,7 @@ fn stub_track(ref_: &str) -> Track {
     available: !(ref_.starts_with("yt:") || ref_.starts_with("sp:")),
     plays: None,
     tags: None,
+    release_year: None,
   }
 }
 
@@ -453,13 +506,16 @@ impl Store {
         // теги, обложка, длительность, название и артист: пустое значение известное не затирает (трек из кэша или очереди
         // приходит без тегов, перенесённая карточка — без обложки и длительности, заглушка — без названия, а
         // дозаполненную может перебить эхо синка)
-        "INSERT INTO tracks (ref, title, artist, artists_json, album_json, duration_ms, cover_url, url, fetched_at, tags)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULLIF(?10, ''))
+        "INSERT INTO tracks (ref, title, artist, artists_json, album_json, duration_ms, cover_url, url, fetched_at, tags, release_year)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULLIF(?10, ''), ?11)
          ON CONFLICT(ref) DO UPDATE SET title = COALESCE(NULLIF(?2, ''), title), artist = COALESCE(NULLIF(?3, ''), artist),
            artists_json = CASE WHEN ?3 = '' OR (?4 = '[]' AND ?3 = artist) THEN artists_json ELSE ?4 END, album_json = COALESCE(?5, album_json),
            duration_ms = CASE WHEN ?6 > 0 THEN ?6 ELSE duration_ms END,
            cover_url = COALESCE(NULLIF(?7, ''), cover_url), url = COALESCE(NULLIF(?8, ''), url), fetched_at = ?9,
-           tags = COALESCE(NULLIF(?10, ''), tags)",
+           tags = COALESCE(NULLIF(?10, ''), tags), release_year = COALESCE(?11, release_year)",
+      )?;
+      let mut old = db.prepare_cached(
+        "SELECT artists_json FROM tracks WHERE ref = ?1 AND artists_json IS NOT NULL AND artists_json <> '[]'",
       )?;
       let now = now_ms();
       for t in tracks {
@@ -467,13 +523,14 @@ impl Store {
           t.ref_,
           t.title,
           t.artist,
-          serde_json::to_string(&t.artists)?,
+          artist_saved::track_credits(t, &mut old)?,
           t.album.as_ref().map(serde_json::to_string).transpose()?,
           t.duration_ms as i64,
           t.cover_url,
           t.url,
           now,
-          t.tags.as_deref().map(str::trim)
+          t.tags.as_deref().map(str::trim),
+          t.release_year.filter(|year| (1000..=9999).contains(year))
         ])?;
       }
     }
@@ -483,7 +540,7 @@ impl Store {
   /// Треки из кэша в том же порядке, что `refs`; которых нет — пропускаются.
   pub fn tracks(&self, refs: &[String]) -> Result<Vec<Track>> {
     let mut st = self.db.prepare(
-      "SELECT ref, title, artist, artists_json, album_json, duration_ms, cover_url, url, tags FROM tracks WHERE ref = ?1",
+      "SELECT ref, title, artist, artists_json, album_json, duration_ms, cover_url, url, tags, release_year FROM tracks WHERE ref = ?1",
     )?;
     let mut out = Vec::with_capacity(refs.len());
     for r in refs {
@@ -499,10 +556,11 @@ impl Store {
             row.get::<_, Option<String>>(6)?,
             row.get::<_, Option<String>>(7)?,
             row.get::<_, Option<String>>(8)?,
+            row.get::<_, Option<u32>>(9)?,
           ))
         })
         .optional()?;
-      if let Some((ref_, title, artist, artists, album, dur, cover_url, url, tags)) = row {
+      if let Some((ref_, title, artist, artists, album, dur, cover_url, url, tags, release_year)) = row {
         // локальный файл: серый, если его нет в индексе или на диске («Файл не найден»)
         let available = !crate::local::is_local_ref(&ref_) || self.local_file(&ref_)?.is_some_and(|f| f.exists());
         out.push(Track {
@@ -518,6 +576,7 @@ impl Store {
           available,
           plays: None,
           tags,
+          release_year,
         });
       }
     }
@@ -699,6 +758,14 @@ impl Store {
   // ——— кэш альбомов и исполнителей (для вкладок медиатеки) ———
 
   pub fn put_catalog(&self, r: &str, kind: &str, json: &serde_json::Value) -> Result<()> {
+    let merged;
+    let json = if kind == "artist" {
+      let Some(card) = self.merge_artist_card(r, json)? else { return Ok(()) };
+      merged = card;
+      &merged
+    } else {
+      json
+    };
     self.db.execute(
       "INSERT INTO catalog (ref, kind, json, fetched_at) VALUES (?1, ?2, ?3, ?4)
        ON CONFLICT(ref) DO UPDATE SET json = ?3, fetched_at = ?4",
@@ -850,7 +917,7 @@ impl Store {
   fn playlist_collage(&self, id: &str) -> Result<Vec<String>> {
     let mut st = self.db.prepare(
       "SELECT t.cover_url, t.artist, t.album_json FROM playlist_items i JOIN tracks t ON t.ref = i.ref
-       WHERE i.playlist_id = ?1 AND i.deleted = 0 AND t.cover_url IS NOT NULL ORDER BY i.position",
+       WHERE i.playlist_id = ?1 AND i.deleted = 0 AND t.cover_url IS NOT NULL ORDER BY i.position, i.added_at, i.id",
     )?;
     let mut rows = st.query([id])?;
     let mut items: Vec<(String, String, Option<String>)> = Vec::new();
@@ -896,7 +963,7 @@ impl Store {
     let Some(mut p) = p else { return Ok(None) };
     self.fill_stats(&mut p)?;
     let mut st = self.db.prepare(
-      "SELECT id, ref, added_at, added_by FROM playlist_items WHERE playlist_id = ?1 AND deleted = 0 ORDER BY position",
+      "SELECT id, ref, added_at, added_by FROM playlist_items WHERE playlist_id = ?1 AND deleted = 0 ORDER BY position, added_at, id",
     )?;
     let items: Vec<(String, String, i64, Option<String>)> =
       st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
@@ -994,12 +1061,19 @@ impl Store {
   pub fn reorder_playlist(&mut self, id: &str, item_ids: &[String]) -> Result<()> {
     self.touch(id)?;
     let rev = self.next_rev()?;
+    let pushed = self.pushed_rev()?;
     let tx = self.db.transaction()?;
-    for (i, item) in item_ids.iter().enumerate() {
-      tx.execute(
-        "UPDATE playlist_items SET position = ?3, rev = ?4 WHERE playlist_id = ?1 AND id = ?2",
-        params![id, item, i as f64, rev],
+    {
+      // Не отправлять неизменённые строки. Перенос ещё не отправленной вставки
+      // остаётся вставкой, повторный перенос известной строки остаётся переносом.
+      let mut move_item = tx.prepare(
+        "UPDATE playlist_items SET position = ?3, rev = ?4,
+          move_rev = CASE WHEN rev <= ?5 OR move_rev = rev THEN ?4 ELSE 0 END
+          WHERE playlist_id = ?1 AND id = ?2 AND deleted = 0 AND position <> ?3",
       )?;
+      for (i, item) in item_ids.iter().enumerate() {
+        move_item.execute(params![id, item, i as f64, rev, pushed])?;
+      }
     }
     tx.commit()?;
     Ok(())
@@ -1143,7 +1217,39 @@ mod tests {
       available: true,
       plays: None,
       tags: None,
+      release_year: None,
     }
+  }
+
+  /// Одноразовая гостевая база для замера установленного приложения. Запись только в новый файл.
+  #[test]
+  #[ignore = "T08: нужен путь к новой базе во временной папке"]
+  fn startup_fixture_t08() -> Result<()> {
+    let dir = std::path::PathBuf::from(std::env::var_os("SONAR_T08_FIXTURE").expect("временная папка"));
+    assert!(dir.is_absolute());
+    let path = dir.join("t08-guest.db");
+    std::fs::File::create_new(&path)?;
+    {
+      let mut s = Store::open(&path)?;
+      s.set_setting("system.tray", &serde_json::json!(true))?;
+      s.set_setting("general.offline", &serde_json::json!(true))?;
+      s.set_setting("general.language", &serde_json::json!("en"))?;
+      for k in 0..100 {
+        let rows: Vec<_> = (k * 100..(k + 1) * 100).map(|i| Track {
+          title: format!("T08 {i}"), artist: "T08".into(), artists: Vec::new(),
+          duration_ms: 120_000, ..track(&format!("sc:t08-{i}"))
+        }).collect();
+        s.upsert_tracks(&rows)?;
+        let refs: Vec<_> = rows.into_iter().map(|t| t.ref_).collect();
+        s.create_playlist(&format!("T08 {k:03}"), &refs, None)?;
+      }
+    }
+    let s = Store::open(&path)?;
+    let lists = s.playlists()?;
+    assert_eq!(lists.len(), 100);
+    assert!(lists.iter().all(|p| p.track_count == 100));
+    assert_eq!(s.db.query_row("SELECT count(*) FROM tracks", [], |r| r.get::<_, i64>(0))?, 10_000);
+    Ok(())
   }
 
   fn save_import(store: &mut Store, source: &str, name: &str, tracks: &[Track]) -> anyhow::Result<String> {
@@ -1194,6 +1300,57 @@ mod tests {
   }
 
   #[test]
+  fn partial_artist_sync_keeps_photos_by_exact_service_id() {
+    let mut store = Store::memory().unwrap();
+    let mut a = track("sc:1");
+    a.artists[0].avatar_url = Some("first".into());
+    a.artists.push(ArtistRef { ref_: "sca:2".into(), name: "b".into(), avatar_url: Some("second".into()) });
+    store.upsert_tracks(&[a.clone()]).unwrap();
+    let sync = |t: &Track, rev| sync::Change {
+      kind: "like".into(), key: t.ref_.clone(), rev, value: Some(serde_json::json!({"track":t,"added_at":99})),
+    };
+    a.artists.reverse();
+    a.artists[0].avatar_url = Some(" ".into());
+    a.artists[1].avatar_url = None;
+    store.apply_changes(&[sync(&a, 1)]).unwrap();
+    let saved = store.tracks(&["sc:1".into()]).unwrap().remove(0);
+    assert_eq!(saved.artists[0].avatar_url.as_deref(), Some("second"));
+    assert_eq!(saved.artists[1].avatar_url.as_deref(), Some("first"));
+    a.artists[1].ref_ = "sca:99".into();
+    store.apply_changes(&[sync(&a, 2)]).unwrap();
+    assert_eq!(store.artist_face("a").unwrap(), (Some("sca:99".into()), None));
+    a.artists[1].avatar_url = Some("replacement".into());
+    store.apply_changes(&[sync(&a, 3)]).unwrap();
+    assert_eq!(store.artist_face("a").unwrap(), (Some("sca:99".into()), Some("replacement".into())));
+  }
+
+  #[test]
+  fn partial_artist_sync_prefers_the_opened_card_and_keeps_it_when_incomplete() {
+    let mut store = Store::memory().unwrap();
+    let mut a = track("sc:1");
+    a.artists[0].avatar_url = Some("old".into());
+    store.upsert_tracks(&[a]).unwrap();
+    let key = "sca:1";
+    let full = serde_json::json!({"ref":key,"name":"a","avatar_url":"new","followers":30,"url":"profile"});
+    store.put_catalog(key, "artist", &full).unwrap();
+    assert_eq!(store.artist_face("a").unwrap(), (Some(key.into()), Some("new".into())));
+    let sync = |card: serde_json::Value, rev| sync::Change {
+      kind: "like".into(), key: key.into(), rev, value: Some(serde_json::json!({"artist":card,"added_at":99})),
+    };
+    for card in [
+      serde_json::json!({"ref":key,"name":"a","avatar_url":null}),
+      serde_json::json!({"ref":key}),
+      serde_json::json!({"ref":"sca:2","name":"a","avatar_url":"wrong"}),
+    ] {
+      store.apply_changes(&[sync(card, 1)]).unwrap();
+      assert_eq!(store.catalog_card(key).unwrap(), full);
+    }
+    store.apply_changes(&[sync(serde_json::json!({"ref":key,"name":"a","avatar_url":"updated"}), 2)]).unwrap();
+    assert_eq!(store.artist_face("a").unwrap(), (Some(key.into()), Some("updated".into())));
+    assert_eq!(store.catalog_card(key).unwrap()["followers"], 30);
+  }
+
+  #[test]
   fn sparse_track_sync_keeps_existing_artist_credits_only_for_same_name() {
     let mut store = Store::memory().unwrap();
     let mut original = track("sc:1");
@@ -1237,6 +1394,12 @@ mod tests {
     let old = s.tracks(&["sc:1".into()]).unwrap();
     assert_eq!(old.len(), 1);
     assert_eq!(old[0].tags, None);
+    assert_eq!(old[0].release_year, None);
+    let mut dated = old[0].clone();
+    dated.release_year = Some(2024);
+    s.upsert_tracks(&[dated]).unwrap();
+    s.upsert_tracks(&old).unwrap();
+    assert_eq!(s.tracks(&["sc:1".into()]).unwrap()[0].release_year, Some(2024));
     let mut t = track("sc:1");
     t.tags = Some("lofi".into());
     s.upsert_tracks(&[t]).unwrap();

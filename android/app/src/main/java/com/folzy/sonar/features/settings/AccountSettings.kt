@@ -15,6 +15,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import com.folzy.sonar.SonarApp
+import com.folzy.sonar.core.sync.SyncEngine
+import com.folzy.sonar.core.sync.SyncStatus
+import kotlinx.coroutines.Dispatchers
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -101,6 +105,7 @@ internal fun AccountCard(account: AccountStore, state: AccountState, onSignIn: (
             }
         }
     }
+    if (state is AccountState.SignedIn) AccountSync()
     if (confirmLogout) {
         ConfirmDialog(
             title = t("Выйти из аккаунта?"),
@@ -348,4 +353,52 @@ internal fun ConfirmDialog(title: String, message: String, confirm: String, onCo
         confirmButton = { TextButton(onClick = onConfirm) { Text(confirm, color = Theme.danger) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(t("Отмена"), color = Theme.accent) } },
     )
+}
+
+
+@Composable
+private fun AccountSync() {
+    val sync = SonarApp.sync
+    val state by sync.status.collectAsState()
+    val offline by SonarApp.offline.state.collectAsState()
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(sync) { kotlinx.coroutines.withContext(Dispatchers.IO) { sync.refreshPending() } }
+    AccountSyncRows(state, offline) { group ->
+        scope.launch(Dispatchers.IO) {
+            if (group == null) sync.syncNow() else sync.retry(group)
+        }
+    }
+}
+
+@Composable
+internal fun AccountSyncRows(state: SyncStatus, offline: Boolean, send: (SyncEngine.PendingGroup?) -> Unit) {
+    val last = state.lastSyncAt?.let {
+        val date = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
+        t("Синхронизировано {date}", mapOf("date" to date.format(java.util.Date(it))))
+    } ?: t("Ещё не синхронизировались")
+    val detail = when {
+        offline -> t("Нет сети")
+        state.syncing -> t("Синхронизирую…")
+        state.lastError != null -> t("Не удалось синхронизировать. Попробуй ещё раз.")
+        else -> null
+    }
+    val ready = !offline && !state.syncing
+    SettingsSection(title = t("Синхронизация")) {
+        InfoRow(R.drawable.ic_cloud_sync, last, detail, value = null)
+        if (state.libraryPending > 0) {
+            RowDivider()
+            if (state.target == null) InfoRow(R.drawable.ic_storage, t("Медиатека"), state.libraryPending.toString())
+            else ActionRow(t("Повторить синхронизацию медиатеки") + " · " + state.libraryPending,
+                onClick = { send(SyncEngine.PendingGroup.Library) }, enabled = ready)
+        }
+        if (state.playsPending > 0 && (state.target == null || state.target == "server")) {
+            RowDivider()
+            if (state.target == null) InfoRow(R.drawable.ic_cloud_sync, t("Прослушивания"), state.playsPending.toString())
+            else ActionRow(t("Повторить синхронизацию прослушиваний") + " · " + state.playsPending,
+                onClick = { send(SyncEngine.PendingGroup.Plays) }, enabled = ready)
+        }
+        RowDivider()
+        ActionRow(t("Синхронизировать"), onClick = { send(null) },
+            enabled = ready, busy = state.syncing)
+    }
 }

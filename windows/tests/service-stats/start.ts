@@ -19,6 +19,10 @@ if (scenario === 'mixed') {
   status.yandex = { ...connected, name: 'Lang'.repeat(20), premium: true }
   status.spotify = { ...connected, premium: false }
 }
+if (scenario === 'expired') status.yandex = { ...connected, premium: true, reauth_required: true }
+if (scenario === 'without') status.yandex = { ...connected, premium: false }
+if (scenario === 'unknown') status.yandex = { ...connected, premium: null }
+if (scenario === 'signed-out') status.yandex = { ...connected, connected: false, name: null, premium: true }
 api.servicesStatus = async () => {
   if (++statusCalls === 1 && scenario === 'error') throw new Error('timeout')
   if (scenario === 'loading') await new Promise<void>(resolve => { respond = resolve })

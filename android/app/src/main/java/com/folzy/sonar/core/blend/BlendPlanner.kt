@@ -47,6 +47,7 @@ enum class BlendType(val raw: String) {
 }
 
 /** Слагаемые оценки (§7.2) — в том же порядке, что `WEIGHTS` на ПК: от порядка зависит сумма. */
+@Serializable
 enum class ScorePart(val weight: Double) {
     TEMPO(3.0),
     KEY(2.0),
@@ -64,6 +65,7 @@ sealed interface BlendTiming {
     data class StartBefore(val seconds: Double) : BlendTiming
 }
 
+@Serializable
 enum class BlendTimingReason { AFTER_VOCAL, BEFORE_FADE, REQUESTED_START }
 
 data class PlanOpts(
@@ -90,6 +92,7 @@ data class PlanOpts(
     val heldTempo: Boolean = false,
 )
 
+@Serializable
 data class TransitionPlan(
     val kind: BlendKind,
     /** Темп сводится и доли совпадают. */
@@ -122,6 +125,11 @@ data class TransitionPlan(
     val timingReason: BlendTimingReason? = null,
     val bassSwapBar: Double? = null,
     val vocalPickup: Boolean? = null,
+    val phraseEndBar: Double? = null,
+    val naturalBreak: Boolean? = null,
+    val ambientTrim: List<Double>? = null,
+    val highTrimA: List<Double>? = null,
+    val highTrimB: List<Double>? = null,
 )
 
 object BlendPlanner {
@@ -164,6 +172,69 @@ object BlendPlanner {
     /** Долгое наложение двух треков — тут важна тональность и вокал. */
     val overlapKinds: Set<BlendKind> = setOf(BlendKind.BASS, BlendKind.FILTER, BlendKind.SMOOTH)
     val weightSum: Double = ScorePart.entries.fold(0.0) { acc, p -> acc + p.weight }
+
+    /** Избыток локальной мощности на длинном стыке. Не усиливаем паузы и фон. */
+    internal fun balanceAmbient(p: TransitionPlan, a: BlendAnalysis, b: BlendAnalysis): TransitionPlan {
+        val seconds = p.bars * 240.0 / p.tempoA
+        if (p.kind != BlendKind.SMOOTH || p.sync || p.phraseEndBar != null || p.inAtBar != 0 ||
+            !seconds.isFinite() || seconds < 8) return p
+        val left = a.localLufs ?: return p
+        val right = b.localLufs ?: return p
+        val size = minOf(64, kotlin.math.ceil(seconds).toInt())
+        val spanB = p.bars * (p.tempoB / p.tempoA) * barMs(b)
+        fun at(bins: List<Double>, ms: Double, gain: Double = 0.0): Double? {
+            if (!ms.isFinite() || ms < 0 || ms >= bins.size * 1000.0) return null
+            val value = bins[(ms / 1000).toInt()] + gain
+            return value.takeIf { it > -60 && it < 12 }
+        }
+        val start = at(left, p.outMs) ?: return p
+        val finish = at(right, p.inMs + spanB - 0.01) ?: return p
+        val trim = mutableListOf(1.0)
+        for (i in 1 until size) {
+            val t = i.toDouble() / size
+            val x = at(left, p.outMs + (p.endAMs - p.outMs) * t, -max(0.0, p.gainDb) * t) ?: return p
+            val y = at(right, p.inMs + spanB * t, min(0.0, p.gainDb) * (1 - t)) ?: return p
+            val weight = kotlin.math.sin(t * kotlin.math.PI / 2).pow(2)
+            val mixed = 10 * kotlin.math.log10((1 - weight) * 10.0.pow(x / 10) + weight * 10.0.pow(y / 10))
+            val target = start + (finish - start) * t
+            trim.add(10.0.pow((target - mixed).coerceIn(-6.0, 0.0) / 20))
+        }
+        trim.add(1.0)
+        return p.copy(ambientTrim = trim)
+    }
+
+    /** Подтверждённая основная строка на одной деке и плотные верхние атаки на другой. */
+    internal fun protectVoice(p: TransitionPlan, a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): TransitionPlan {
+        if (p.inAtBar != 0 || p.bars !in 2..32 || p.kind !in listOf(BlendKind.SMOOTH, BlendKind.FILTER, BlendKind.BASS)) return p
+        val av = BlendArrangement.reliableSpans(opts.vocalsA, a.durationMs)
+        val bv = BlendArrangement.reliableSpans(opts.vocalsB, b.durationMs)
+        if (av.isEmpty() && bv.isEmpty()) return p
+        fun active(lines: List<BlendVocalTiming.Span>, start: Double, length: Double) = lines.any {
+            it.role == BlendVocalTiming.Role.MAIN && it.startMs < start + length && it.endMs > start
+        }
+        fun hats(t: BlendAnalysis, ms: Double): Boolean {
+            val pos = ((ms - t.firstBeatMs) / t.beatMs - t.downbeat) / 4
+            val high = t.bars.highAttack ?: return false
+            if (!pos.isFinite() || pos < 0 || pos >= high.size) return false
+            val i = pos.toInt()
+            return high[i] in 0.35..1.0 && (t.bars.onsets.getOrNull(i) ?: 0.0) >= 0.45 &&
+                (t.bars.energy.getOrNull(i) ?: 0.0) >= 0.15
+        }
+        val stepA = barMs(a) / 4
+        val stepB = (if (p.sync) p.beatRatio else p.tempoB / p.tempoA) * barMs(b) / 4
+        val left = mutableListOf(0.0)
+        val right = mutableListOf(0.0)
+        for (i in 1 until p.bars * 4) {
+            val ams = p.outMs + stepA * i
+            val bms = p.inMs + stepB * i
+            val va = active(av, ams - stepA / 2, stepA)
+            val vb = active(bv, bms - stepB / 2, stepB)
+            left.add(if (!va && vb && hats(a, ams)) -4.5 else 0.0)
+            right.add(if (!vb && va && hats(b, bms)) -4.5 else 0.0)
+        }
+        return p.copy(highTrimA = if (-4.5 in left) left + 0.0 else null,
+            highTrimB = if (-4.5 in right) right + 0.0 else null)
+    }
 
     fun barMs(t: BlendAnalysis): Double = BEATS_PER_BAR.toDouble() * t.beatMs
 
@@ -249,7 +320,8 @@ object BlendPlanner {
             }
         }
         val out = choices.values.sortedWith(byRank)
-        if (!adaptive || out.size <= TOP_PLANS) return out.take(TOP_PLANS).map { it.plan }
+        fun finish(p: TransitionPlan) = if (adaptive) protectVoice(balanceAmbient(p, a, b), a, b, opts) else p
+        if (!adaptive || out.size <= TOP_PLANS) return out.take(TOP_PLANS).map { finish(it.plan) }
 
         // В «Другом моменте» три лучших всегда на месте, затем по варианту каждой доступной длины.
         val selected = sortedSetOf(0, 1, 2)
@@ -261,7 +333,7 @@ object BlendPlanner {
             if (selected.size >= TOP_PLANS) break
             selected.add(i)
         }
-        return selected.map { out[it].plan }
+        return selected.map { finish(out[it].plan) }
     }
 
     /** `reason` пуст — план ранжирован по выбранному моменту, но не попал ни в один из них. */
@@ -370,14 +442,23 @@ object BlendPlanner {
 
 /** Всё, что считается один раз на пару треков. */
 class BlendPair(val a: BlendAnalysis, val b: BlendAnalysis, val opts: PlanOpts) {
+    private val wordsA = BlendArrangement.reliableSpans(opts.vocalsA, a.durationMs)
+    private val wordsB = BlendArrangement.reliableSpans(opts.vocalsB, b.durationMs)
+    internal val voiceWeight = (if (wordsA.isEmpty()) 0.4 else 1.0) * (if (wordsB.isEmpty()) 0.4 else 1.0)
     internal val voice = BlendArrangement.VoiceContext(
-        BlendArrangement.reliableSpans(opts.vocalsA, a.durationMs),
-        BlendArrangement.reliableSpans(opts.vocalsB, b.durationMs),
+        wordsA.ifEmpty { BlendArrangement.acousticSpans(a) },
+        wordsB.ifEmpty { BlendArrangement.acousticSpans(b) },
     )
-    val lastWordEnd = voice.a.filter { it.role == BlendVocalTiming.Role.MAIN }.maxOfOrNull { it.endMs } ?: 0.0
-    val firstWord = voice.b.firstOrNull { it.role == BlendVocalTiming.Role.MAIN }?.startMs
+    val climaxEndBar = BlendSections.climaxEnd(a)
+    val lastWordEnd = wordsA.filter { it.role == BlendVocalTiming.Role.MAIN }.maxOfOrNull { it.endMs } ?: 0.0
+    val firstWord = wordsB.firstOrNull { it.role == BlendVocalTiming.Role.MAIN }?.startMs
     // Затакт раньше первой сильной доли. Оставляем до слова минимум 250 мс, если они есть, без привязки к ритму.
-    val vocalPickup = opts.type == BlendType.AUTO && firstWord != null && firstWord - BlendPlanner.barTime(b, 0) < 250.0 * opts.rateB
+    // Сохраняем вступление до сетки, не создавая фиктивные тайминги голоса.
+    private val pickup = opts.timing == BlendTiming.Auto && b.version >= 2 &&
+        BlendPlanner.barTime(b, 0) - b.startMs >= 250.0 * opts.rateB &&
+        (0..1).all { (b.bars.mid.getOrNull(it) ?: 0.0) >= 0.62 && (b.bars.energy.getOrNull(it) ?: 0.0) >= 0.25 }
+    val vocalPickup = opts.type == BlendType.AUTO &&
+        (firstWord?.let { it - BlendPlanner.barTime(b, 0) < 250.0 * opts.rateB } ?: pickup)
     val tempoA: Double = a.bpm * opts.rateA
     val tempoB: Double = b.bpm * opts.rateB
     val beatRatio: Double = BlendPlanner.beatRatioOf(tempoB / tempoA)

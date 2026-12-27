@@ -8,6 +8,7 @@ import UIKit
 /// `PlaybackEngine.setSleep`). Чистая часть выбора — `SleepPick`.
 struct SleepTimerSection: View {
     @Environment(PlaybackEngine.self) private var engine
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// На что ставили в прошлый раз — с этого ползунок начинает (у каждого устройства своё).
@@ -55,7 +56,7 @@ struct SleepTimerSection: View {
             }
             .foregroundStyle(Theme.text)
             .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: minutes)
-            TimelineView(.periodic(from: .now, by: 1)) { context in
+            TimelineView(ScreenTicks(active: scenePhase == .active, interval: 60)) { context in
                 stopLine(SleepPick.stopAt(now: context.date, minutes: minutes))
             }
             Slider(value: Binding(
@@ -120,7 +121,7 @@ struct SleepTimerSection: View {
                         .font(.system(size: 14))
                         .foregroundStyle(Theme.textSecondary)
                 } else {
-                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                    TimelineView(ScreenTicks(active: scenePhase == .active, interval: 1)) { context in
                         let left = sleep.remaining(now: context.date) ?? 0
                         Text(SleepTimer.label(left))
                             .font(.system(size: 48, weight: .bold, design: .rounded).monospacedDigit())

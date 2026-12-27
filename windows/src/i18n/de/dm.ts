@@ -1,5 +1,9 @@
 // Немецкий словарь (dm).
 export default {
+  'Поделиться моментом': 'Diesen Moment teilen',
+  'Слушать с {time}': 'Ab {time} abspielen',
+  'Версия или длительность трека отличается': 'Version oder Länge des Titels weicht ab',
+  'Слушать с начала': 'Von Anfang an abspielen',
   'Сообщения': 'Nachrichten',
   'Написать': 'Schreiben',
   'Трек': 'Titel',

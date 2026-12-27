@@ -31,7 +31,7 @@ vi.mock('../settings.svelte', () => ({ settings: {
   get loaded() { return h.scope.loaded }, loadFailed: false, get: () => h.scope.visibility, verifiedProfileStamp: () => h.scope.stamp,
 } }))
 vi.mock('../offline.svelte', () => ({ offline: h.offline }))
-vi.mock('../toast.svelte', () => ({ toast: { show: (...a: unknown[]) => h.toast(...a) } }))
+vi.mock('../toast.svelte', () => ({ toast: { show: (...a: unknown[]) => h.toast(...a), dismissPeer: vi.fn() } }))
 vi.mock('../i18n.svelte', () => ({ t: (s: string, p?: Record<string, string>) => (p ? s.replace(/\{(\w+)\}/g, (_, k) => p[k]) : s) }))
 vi.mock('../api', () => ({
   api: {
@@ -446,6 +446,38 @@ describe('переподключение, часы, приглашения', () 
     expect(h.go).toHaveBeenCalledWith('social')
     expect(sent()).toEqual([{ type: 'room.join', transport_version: 2, room: 'r7' }])
     expect(roomLive.invites).toEqual([])
+  })
+
+  it('R06 снимает приглашение третьего участника и не принимает предыдущий ответ на вход', async () => {
+    live({ type: 'room.invite', room_id: 'r7', from: 'third' })
+    const oldAction = h.toast.mock.calls[0][2]
+    await roomLive.accept('r1')
+    h.invoke.mockClear()
+    h.invoke.mockRejectedValueOnce(new Error('offline'))
+    roomLive.refreshContact('mira')
+    expect(roomLive.hasChatInvite('r7', 'third')).toBe(false)
+    live({ type: 'room.state', room: room({ id: 'r1' }) })
+    live({ type: 'room.invite', room_id: 'r7', from: 'third' })
+    oldAction.run()
+    await flush()
+    expect(roomLive.room).toBeNull()
+    expect(sent()).toEqual([])
+    expect(h.go).not.toHaveBeenCalled()
+  })
+
+  it('R06 снимает отложенное приглашение и действие в старом уведомлении при сбое обновления', async () => {
+    live({ type: 'room.invite', room_id: 'r7', from: 'mira' })
+    const action = h.toast.mock.calls[0][2]
+    roomLive.decline('r7')
+    h.invoke.mockClear()
+    h.invoke.mockRejectedValueOnce(new Error('offline'))
+    roomLive.refreshContact('mira')
+    action.run()
+    await flush()
+    expect(roomLive.hasChatInvite('r7', 'mira')).toBe(false)
+    expect(roomLive.openFromChat('r7', 'mira')).toBe(false)
+    expect(sent()).toEqual([])
+    expect(h.go).not.toHaveBeenCalled()
   })
 
   it('«Не сейчас» убирает карточку и не возвращает её при следующей загрузке', async () => {
@@ -937,6 +969,66 @@ describe('управление комнатой через плеер', () => {
     return r
   }
 
+  it.each([{}, { host: 'mira', leader: 'mira' }])('Q02 смена выхода останавливает только это устройство %o', async over => {
+    const r = await setup(over)
+    roomLive.transport('output-lost', 'room:old')
+    expect(roomLive.localPaused).toBe(false)
+    roomLive.transport('output-lost', 'room:r1')
+    expect(roomLive.localPaused).toBe(true)
+    expect(roomLive.room?.playing).toBe(true)
+    for (const rev of [2, 3]) {
+      live({type: 'room.state', room: {...r, rev, pos: rev - 2}})
+      expect(h.follow.mock.calls.at(-1)?.[0].playing).toBe(false)
+    }
+    roomLive.transport('toggle', 'room:r1')
+    expect(roomLive.localPaused).toBe(false)
+    expect(h.follow.mock.calls.at(-1)?.[0].playing).toBe(true)
+    expect(sent().filter(m => m.type === 'room.op')).toHaveLength(0)
+  })
+
+  it('TRIAL22 потеря отправки у границы не возобновляет хоста по старому снимку', async () => {
+    const r = await setup({ rev: 12 })
+    h.follow.mockClear()
+    h.invoke.mockRejectedValueOnce('no_live')
+    for (let i = 0; i < 4; i++) roomLive.transport('pause', 'room:r1')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(sent().filter(m => m.type === 'room.op')).toEqual([
+      { type: 'room.op', room: 'r1', op: { type: 'pause', position_ms: 800 }, client_rev: 12 },
+    ])
+    expect(roomLive.room?.playing).toBe(false)
+    await vi.advanceTimersByTimeAsync(PREDICT_TTL_MS + 5)
+    // Прежний сервер не возвращает pause_check. Равная ревизия не подтверждает действие.
+    live({ type: 'room.state', room: r })
+    expect(roomLive.room?.playing).toBe(false)
+    expect(h.follow.mock.calls.every(([s]) => !s.playing)).toBe(true)
+    expect(sent().some(m => m.type === 'room.join' && m.pause_check)).toBe(true)
+    live({ type: 'room.state', room: { ...r, rev: 13, playing: false } })
+    roomLive.transport('play', 'room:r1')
+    expect(sent().filter(m => m.type === 'room.op')).toHaveLength(2)
+    expect(roomLive.room?.playing).toBe(true)
+  })
+
+  it('TRIAL16 личная пауза гостя не отправляет команд и не переносит обложку в новую сессию', async () => {
+    h.cards = { 'sc:1': 30000, 'sc:2': 20000 }
+    const r = await setup({ host: 'mira', leader: 'mira', speed: 1.25 })
+    await vi.advanceTimersByTimeAsync(1)
+    for (let i = 0; i < 4; i++) roomLive.transport('pause', 'room:r1')
+    expect(roomLive.localPaused).toBe(true)
+    expect(roomLive.tracks.get('sc:1')?.ref).toBe('sc:1')
+    live({ type: 'room.state', room: { ...r, rev: 2, pos: 1 } })
+    live({ type: 'room.state', room: { ...r, rev: 2, pos: 1 } })
+    expect(h.follow.mock.calls.at(-1)?.[0].playing).toBe(false)
+    expect(sent().filter(m => m.type === 'room.op')).toHaveLength(0)
+    h.session.sessionGeneration++
+    await roomLive.load()
+    expect(roomLive.localPaused).toBe(false)
+    expect(roomLive.tracks.size).toBe(0)
+    expect(roomLive.room).toBeNull()
+    expect(h.stop).toHaveBeenCalled()
+    live({ type: 'room.state', room: { ...r, rev: 3 } })
+    expect(roomLive.room).toBeNull()
+  })
+
   it('двойное нажатие хоста с переданным пультом отправляет две разные ревизии и не стартует после TTL', async () => {
     const r = await setup({leader:'mira', playing:false})
     roomLive.transport('toggle')
@@ -1003,6 +1095,26 @@ describe('управление комнатой через плеер', () => {
     roomLive.op({type:'speed.set',speed:0.9})
     expect(sent()).toHaveLength(1)
     expect(roomLive.room?.speed).toBe(1)
+  })
+
+  it('R6 без ответа на finish повторяет ту же ревизию и после подтверждения останавливается', async () => {
+    roomLive.blendProtocol = true
+    try {
+      const r = await setup({blend:{
+        stage:'armed',id:'b4',a_end_ms:1000,ready:['me','mira'],version:1,a:'q0',b:'q1',
+        a_out_ms:500,b_in_ms:0,b_end_ms:30000,duration_ms:500,start_ms:roomLive.now()-300,
+        rates:[1,1],gains:Array.from({length:33}, (_,i)=>[Math.cos(Math.PI*i/64),Math.sin(Math.PI*i/64)]),
+      }})
+      const finish = {type:'room.op',room:r.id,client_rev:1,op:{type:'blend.finish',id:'b4'}}
+      await vi.advanceTimersByTimeAsync(210)
+      expect(sent()).toEqual([finish])
+      live({type:'room.state',room:r})
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(sent()).toEqual([finish,finish])
+      live({type:'room.state',room:{...r,blend:undefined,rev:2,pos:1}})
+      await vi.advanceTimersByTimeAsync(6000)
+      expect(sent()).toEqual([finish,finish])
+    } finally { roomLive.blendProtocol = false }
   })
 
   it('время до конца учитывает общую скорость и оставшееся ожидание старта', async () => {
@@ -1114,6 +1226,42 @@ describe('пароль комнаты', () => {
     expect(roomLive.room).toBeNull()
     expect(roomLive.entryId).toBeNull()
     expect(sent()).toHaveLength(1)
+  })
+
+  it('ROOM-03. Только хост с актуальной ревизией исключает участника, старый ответ не возвращает комнату', async () => {
+    await roomLive.accept('r1')
+    const start = room({ members: [...room().members, mira] })
+    live({ type: 'room.state', room: start })
+    expect(await roomLive.removeMember('r1', 'me', 1)).toBe(false)
+    expect(await roomLive.removeMember('r1', 'other', 1)).toBe(false)
+    expect(await roomLive.removeMember('r1', 'mira', 2)).toBe(false)
+    h.invoke.mockRejectedValueOnce('room:not_member')
+    expect(await roomLive.removeMember('r1', 'mira', 1)).toBe(false)
+    expect(h.toast).toHaveBeenLastCalledWith('Этого участника уже нет в комнате')
+    expect(roomLive.room?.id).toBe('r1')
+    const updated = room({ rev: 2 })
+    h.invoke.mockResolvedValueOnce(updated)
+    expect(await roomLive.removeMember('r1', 'mira', 1)).toBe(true)
+    expect(h.invoke).toHaveBeenCalledWith('room_api', { method: 'POST', path: 'rooms/r1/remove', body: { username: 'mira', rev: 1 } })
+    live({ type: 'room.state', room: start })
+    expect(roomLive.room?.members).toEqual(updated.members)
+    live({ type: 'room.state', room: { ...start, rev: 3 } })
+    h.invoke.mockResolvedValueOnce(room({ rev: 4 }))
+    const late = roomLive.removeMember('r1', 'mira', 3)
+    h.session.sessionGeneration++
+    expect(await late).toBe(false)
+    expect(roomLive.room?.rev).toBe(3)
+  })
+
+  it('ROOM-03. Гость завершает комнату после исключения на другом устройстве', async () => {
+    await roomLive.accept('r1')
+    const start = room({ host: 'mira', leader: 'mira', members: [...room().members, mira] })
+    live({ type: 'room.state', room: start })
+    expect(await roomLive.removeMember('r1', 'mira', 1)).toBe(false)
+    live({ type: 'room.state', room: { ...start, members: [mira], rev: 2 } })
+    expect(roomLive.room).toBeNull()
+    live({ type: 'room.state', room: start })
+    expect(roomLive.room).toBeNull()
   })
 
   it('хост меняет вход по отдельной версии, гость не отправляет запрос', async () => {

@@ -26,11 +26,14 @@ struct Track: Codable, Hashable, Sendable, Identifiable {
     var tags: String?
     /// Громкость EBU R128, LUFS (Яндекс `r128.i`) — для нормализации (`Loudness`); SoundCloud не отдаёт.
     var loudness: Double? = nil
+    /// Только известная дата релиза. Дату загрузки файла сюда не подставляем.
+    var releaseYear: Int? = nil
 
     var id: String { ref }
 
     enum CodingKeys: String, CodingKey {
         case ref, title, artist, artists, album, explicit, available, plays, tags, url, loudness
+        case releaseYear = "release_year"
         case durationMs = "duration_ms"
         case coverURL = "cover_url"
     }

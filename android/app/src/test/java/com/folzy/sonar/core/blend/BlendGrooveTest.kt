@@ -81,6 +81,14 @@ class BlendGrooveTest {
         assertEquals(5.0, BlendArrangement.bassTransfer(old, energetic, 0, 0, 8, 1.0))
     }
 
+    @Test fun noBassAndIncompleteMapAreDifferent() {
+        val a = track(starts.map { four })
+        val silent = track(starts.map { 0 })
+        val b = silent.copy(bars = silent.bars.copy(low = starts.map { 0.05 }))
+        assertEquals(7.75, BlendArrangement.bassTransfer(a, b, 0, 0, 8, 1.0))
+        assertNull(BlendArrangement.bassTransfer(a, b, 0, 1, 8, 1.0))
+    }
+
     @Test fun guidedBassIsOnlyForAutomaticSyncedTransition() {
         fun map(ref: String): BlendAnalysis {
             val a = BlendFixtures.track(ref, energy = 0.85)
@@ -91,6 +99,12 @@ class BlendGrooveTest {
         val opts = BlendFixtures.opts.copy(lengthSec = 22.0, cutSec = 0.0, timing = BlendTiming.Auto)
         val automatic = BlendPlanner.plan(a, b, opts).first { it.kind == BlendKind.BASS }
         assertEquals(automatic.bars / 2.0, automatic.bassSwapBar)
+        val curves = BlendMix.curvesFor(automatic, BlendFixtures.NYQUIST)
+        val left = curves.a.getValue(DeckParam.LOW)
+        val right = curves.b.getValue(DeckParam.LOW)
+        assertEquals(left[1].bar, right[0].bar, 1e-10)
+        assertEquals(automatic.bars / 2.0, right[1].bar, 1e-10)
+        assertEquals(0.0, right[1].v)
         assertNull(BlendPlanner.plan(a, b, opts.copy(type = BlendType.BASS)).first().bassSwapBar)
     }
 }

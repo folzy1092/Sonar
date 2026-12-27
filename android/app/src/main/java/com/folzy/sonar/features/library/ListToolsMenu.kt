@@ -1,5 +1,6 @@
 package com.folzy.sonar.features.library
 
+import com.folzy.sonar.playback.blend.SetList
 import android.widget.Toast
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
@@ -18,6 +19,7 @@ import com.folzy.sonar.SonarApp
 import com.folzy.sonar.R
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.storage.PlaylistSpot
 import com.folzy.sonar.features.menus.ConvertSheet
 import com.folzy.sonar.features.player.blend.SetBuilderSheet
 import com.folzy.sonar.playback.PlayerController
@@ -43,6 +45,9 @@ class ListToolsState(
     var exporting by mutableStateOf(exporting)
     var finding by mutableStateOf(finding)
     var converting by mutableStateOf(converting)
+    // Сравнение относится к живой сессии и не восстанавливается из сохранённого состояния.
+    internal var comparing by mutableStateOf<Pair<DupesSource, Long>?>(null)
+    internal var choosingDensity by mutableStateOf(false)
 
     /** Флаг без связи с живым сборщиком не восстанавливает пустой лист. */
     var building by mutableStateOf(building)
@@ -60,12 +65,18 @@ class ListToolsState(
 
         internal fun sessionSaver(active: () -> String?): Saver<ListToolsState, Any> = listSaver(
             save = { state ->
-                listOf(state.exporting, state.finding, state.converting, if (state.building) state.session.orEmpty() else "")
+                listOf(
+                    state.exporting, state.finding, state.converting,
+                    if (state.building) state.session.orEmpty() else "", state.choosingDensity,
+                )
             },
             restore = { values ->
                 val ticket = (values.getOrNull(3) as? String)?.takeIf { it.isNotEmpty() && it == active() }
                 ListToolsState(exporting = values[0] == true, finding = values[1] == true, converting = values[2] == true)
-                    .apply { showSet(ticket) }
+                    .apply {
+                        showSet(ticket)
+                        choosingDensity = values.getOrNull(4) == true
+                    }
             },
         )
     }
@@ -81,18 +92,25 @@ fun rememberListToolsState(): ListToolsState = rememberSaveable(saver = ListTool
 fun listToolsItems(
     state: ListToolsState, name: String, tracks: List<Track>, dupes: DupesSource?, ownerGeneration: Long = 0,
     setTracks: List<Track> = tracks,
+    playable: List<Track> = tracks,
+    valid: () -> Boolean = { true },
+    setList: SetList? = null,
 ): List<MenuItem> = buildList {
-    if (tracks.isNotEmpty()) add(MenuItem(t("Конвертировать"), onClick = { state.converting = true }))
+    if (playable.isNotEmpty()) add(MenuItem(t("Конвертировать"), onClick = { if (valid()) state.converting = true }))
     if (setTracks.size >= 2) {
         add(MenuItem(t("Собрать сет"), onClick = {
-            if (ownerGeneration == SonarApp.account.ownerGeneration.value) {
-                SonarApp.blendSets.start(setTracks, name, ownerGeneration)
+            if (ownerGeneration == SonarApp.account.ownerGeneration.value && valid()) {
+                SonarApp.blendSets.start(setTracks, name, ownerGeneration, setList)
                 state.showSet(SonarApp.blendSets.state.value.session)
             }
         }))
     }
+    if (dupes != null) add(MenuItem(t("Сравнить плейлисты"), onClick = { state.comparing = dupes to ownerGeneration }))
     if (dupes != null && tracks.size >= 2) add(MenuItem(t("Найти дубли"), onClick = { state.finding = true }))
-    if (tracks.isNotEmpty()) add(MenuItem(t("Экспорт"), onClick = { state.exporting = true }))
+    if (tracks.isNotEmpty()) {
+        add(MenuItem(t("Экспорт"), onClick = { state.exporting = true }))
+        add(MenuItem(t("Плотность списка"), onClick = { state.choosingDensity = true }))
+    }
 }
 
 /**
@@ -103,17 +121,36 @@ fun listToolsItems(
 fun ListToolsSheets(
     state: ListToolsState, name: String, tracks: List<Track>, dupes: DupesSource?, showUndo: (ListUndo) -> Unit,
     setTracks: List<Track> = tracks,
+    playable: List<Track> = tracks,
+    valid: (() -> Boolean)? = null,
+    remove: ((List<PlaylistSpot>) -> List<PlaylistSpot>)? = null,
+    setList: SetList? = null,
 ) {
     // искать дубли негде (офлайн, чужой список) — открытый лист, в том числе восстановленный, закрываем
     LaunchedEffect(dupes == null) { if (dupes == null) state.finding = false }
-    if (state.finding && dupes != null) DupesSheet(dupes, name, onRemoved = showUndo, onDismiss = { state.finding = false })
+    state.comparing?.let { (source, generation) ->
+        if (source == dupes) {
+            PlaylistCompareSheet(source, generation) { state.comparing = null }
+        } else {
+            LaunchedEffect(source, dupes) { state.comparing = null }
+        }
+    }
+    if (state.finding && dupes != null) androidx.compose.runtime.key(remove) {
+        DupesSheet(dupes, name, onRemoved = showUndo, onDismiss = { state.finding = false }, removeChecked = remove)
+    }
     if (state.exporting) ExportSheet(name, tracks, onDismiss = { state.exporting = false })
-    if (state.converting) ConvertListSheet(name, tracks, onDismiss = { state.converting = false })
+    if (state.converting) androidx.compose.runtime.key(valid) {
+        ConvertListSheet(name, playable, valid, onDismiss = { state.converting = false })
+    }
+    if (state.choosingDensity) LibraryDensitySheet { state.choosingDensity = false }
     val session = state.session
     if (state.building && session != null) {
         SetBuilderSheet(
             session, source = {
-                when (dupes) {
+                if (setList != SonarApp.blendSets.state.value.sourceList) emptyList()
+                else if (valid != null) {
+                    if (valid()) setTracks else emptyList()
+                } else when (dupes) {
                     is DupesSource.Playlist -> SonarApp.playlists.playlist(dupes.id)?.tracks.orEmpty()
                     DupesSource.Liked -> SonarApp.library.liked.value
                     null -> setTracks
@@ -126,7 +163,7 @@ fun ListToolsSheets(
 
 /** «Конвертировать» всего списка: ядро, Любимые и плеер — общие на приложение; тост — как у остальных листов списка. */
 @Composable
-private fun ConvertListSheet(name: String, tracks: List<Track>, onDismiss: () -> Unit) {
+private fun ConvertListSheet(name: String, tracks: List<Track>, valid: (() -> Boolean)?, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val library = SonarApp.library
     ConvertSheet(
@@ -134,8 +171,8 @@ private fun ConvertListSheet(name: String, tracks: List<Track>, onDismiss: () ->
         tracks = tracks,
         core = SonarApp.music,
         isLiked = library::isLiked,
-        onLike = { library.toggleLike(it) },
-        onPlay = { found, via -> PlayerController.playFromSheet(found, 0, via) },
+        onLike = { if (valid?.invoke() != false) library.toggleLike(it) },
+        onPlay = { found, via -> if (valid?.invoke() != false) PlayerController.playFromSheet(found, 0, via) },
         onSay = { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() },
         onDismiss = onDismiss,
     )
@@ -146,15 +183,19 @@ private fun ConvertListSheet(name: String, tracks: List<Track>, onDismiss: () ->
 fun ListToolsMenu(
     name: String, tracks: List<Track>, dupes: DupesSource?, showUndo: (ListUndo) -> Unit = {},
     setTracks: List<Track> = tracks,
+    playable: List<Track> = tracks,
+    valid: (() -> Boolean)? = null,
+    remove: ((List<PlaylistSpot>) -> List<PlaylistSpot>)? = null,
+    setList: SetList? = null,
 ) {
     val state = rememberListToolsState()
     var open by remember { mutableStateOf(false) }
     val owner = SonarApp.account.ownerGeneration.collectAsState().value
-    val items = listToolsItems(state, name, tracks, dupes, owner, setTracks)
-    if (items.isEmpty() && !state.finding && !state.exporting && !state.converting && !state.building) return
+    val items = listToolsItems(state, name, tracks, dupes, owner, setTracks, playable, valid ?: { true }, setList)
+    if (items.isEmpty() && !state.finding && !state.exporting && !state.converting && !state.building && !state.choosingDensity) return
     Box {
         CircleButton(R.drawable.ic_more_h, t("Ещё"), onClick = { open = true }, size = Ctl.l)
         PopupMenu(expanded = open, onDismiss = { open = false }, items = items)
     }
-    ListToolsSheets(state, name, tracks, dupes, showUndo, setTracks)
+    ListToolsSheets(state, name, tracks, dupes, showUndo, setTracks, playable, valid, remove, setList)
 }

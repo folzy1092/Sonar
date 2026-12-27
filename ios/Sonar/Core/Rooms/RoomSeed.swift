@@ -8,8 +8,12 @@ struct RoomSeed: Sendable {
     private static let catalog = try! NSRegularExpression(
         pattern: #"\A(?:(?:sc|ym):[0-9]{1,24}|yt:[a-zA-Z0-9_-]{1,32}|sp:[a-zA-Z0-9]{1,32}|vk:-?[0-9]{1,20}_[0-9]{1,20})\z"#)
     static func shareable(_ track: Track) -> Bool {
-        track.available && track.ref.utf8.count <= 45 &&
-            catalog.firstMatch(in: track.ref, range: NSRange(location: 0, length: track.ref.utf16.count)) != nil
+        track.available && catalogRef(track.ref)
+    }
+
+    static func catalogRef(_ ref: String) -> Bool {
+        ref.utf8.count <= 45 &&
+            catalog.firstMatch(in: ref, range: NSRange(location: 0, length: ref.utf16.count)) != nil
     }
 
     let mode: Mode

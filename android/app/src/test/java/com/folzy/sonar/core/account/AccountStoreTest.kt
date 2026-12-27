@@ -242,6 +242,42 @@ class AccountStoreTest {
     }
 
     @Test
+    fun oldProfileCannotOverwriteAnotherOrReopenedSession() = runBlocking {
+        for (next in listOf("u2", "u1")) {
+            val ready = java.util.concurrent.CountDownLatch(1)
+            val resume = java.util.concurrent.CountDownLatch(1)
+            var first = true
+            dispatch { request ->
+                if (request.url.encodedPath.endsWith("/me")) {
+                    ready.countDown()
+                    check(resume.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                    reply(200, userJson.replace("Ann", "Previous"))
+                } else if (first) {
+                    first = false
+                    reply(200, authResult())
+                } else {
+                    // Даже при повторном входе с той же строкой сессии результат относится к прежнему входу.
+                    reply(200, authResult().replace("u1", next).replace("Ann", "Current"))
+                }
+            }
+            store.login("ann", "secret-pass")
+            val late = launch(Dispatchers.IO) { store.refreshMe() }
+            try {
+                assertTrue(ready.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                store.signedOut()
+                store.login("ann", "secret-pass")
+            } finally {
+                resume.countDown()
+            }
+            late.join()
+            assertEquals(next, store.user?.id)
+            assertEquals("Current", store.user?.displayName)
+            assertEquals(store.user, newStore().user)
+            store.signedOut()
+        }
+    }
+
+    @Test
     fun ownerGenerationDetectsLogoutAndReloginWithoutRetiringOnProfileRefresh() = runBlocking {
         dispatch { request -> reply(200, if (request.url.encodedPath.endsWith("/me")) userJson else authResult()) }
         val anonymous = store.ownerGeneration.value

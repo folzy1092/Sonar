@@ -12,6 +12,7 @@ import type { TasteArtist, TasteEdge } from './taste-shades'
 import type { SmartRules } from './smart'
 import type { ServiceId, ServiceKey, ServiceCaps, ServicePrefixes } from './services'
 import type { Via } from './fallback'
+import type { Checkpoint, Draft } from './import-checkpoint'
 import type { ImportHead, ImportProgress, ImportResult } from './import'
 import type { QueueExtra } from '../player/queue'
 import type { SnapshotLoad } from '../player/snapshot'
@@ -84,6 +85,8 @@ export interface Track {
   why?: WaveWhy
   /** Optional diagnostic on the first result of a partial Windows Wave response. */
   wave_shortage?: 'matches' | 'provider'
+  wave_discovery_short?: boolean
+  release_year?: number
 }
 
 /** Откуда трек пришёл в волну: `liked` — свой забытый лайк, `artist` — популярное у любимого
@@ -150,10 +153,30 @@ export interface ListTrack extends Track {
 }
 
 /** Участник совместного плейлиста (docs/API.md §4 «Совместные плейлисты»). */
+export interface ImportPreview { stamp: string; playlist: string | null; added: number[] }
+export interface PlaylistVersion { id: string; kind: 'manual' | 'undo' | 'local' | 'conflict'; at: number; name: string; count: number }
+export interface PlaylistReview {
+  stamp: string
+  name: string
+  target: string
+  rows: { id: string; track: string; title: string; before: number | null; after: number | null; previous: string | null }[]
+}
+export interface ImportBatch { id: string; at: number; count: number }
+
 export interface PlaylistMember {
   username: string
   display_name: string | null
   avatar_url: string | null
+}
+
+export interface TravelPreview {
+  stamp: string
+  count: number
+  bytes: number
+  covers: number
+  lyrics: number
+  free: number | null
+  added: number
 }
 
 export interface Playlist {
@@ -204,6 +227,7 @@ export interface SmartPlaylist {
 
 /** Предпросмотр правил в конструкторе: счётчик и первые треки. */
 export interface SmartPreview {
+  reasons?: number[][]
   track_count: number
   duration_ms: number
   covers: string[]
@@ -279,7 +303,16 @@ export interface ServiceState {
   premium: boolean | null
 }
 
+export interface StreamSignal {
+  cached: boolean
+  service: ServiceId | null
+  container: string | null
+  requestedKbps: number | null
+  youtubeHigh: boolean | null
+}
+
 export interface StreamUrl {
+  signal?: StreamSignal
   /** Признак звучащего потока. via.reason описывает заменённый источник. */
   preview?: boolean
   kind: 'file' | 'hls'
@@ -404,6 +437,10 @@ export interface Recap {
 }
 
 export interface StorageUsage {
+  lyrics_clearable: number
+  tracks_free: number
+  covers_free: number
+  blend_audio_bytes: number
   covers: number
   covers_bytes: number
   tracks: number
@@ -434,6 +471,7 @@ export type DownloadJob = { state: 'queued' } | { state: 'active' } | { state: '
 /** Очередь скачивания целиком (`downloads.rs` `Snapshot`): `done` — скачано в текущей пачке, `left` — ещё в работе. */
 export interface DownloadsSnapshot {
   paused: boolean
+  waiting_space?: boolean
   done: number
   left: number
   jobs: Record<string, DownloadJob>
@@ -638,14 +676,38 @@ export const api = {
   servicePlaylist: (plRef: string, scopeToken: string) => call<{ playlist: ServicePlaylist; tracks: Track[] }>('service_playlist', { plRef, scopeToken }),
   importPlaylist: (plRef: string, name?: string) => persistImport('import_playlist', { plRef, name }),
   /** Импорт по ссылке (этап 5): прочитать источник и подобрать пары; шаги — `onImportProgress`. */
+  importCheckpoint: isTauri ? (scopeToken: string, op: Checkpoint) =>
+    call<Draft | null>('import_checkpoint', { scopeToken, op }) : undefined,
+  importRefresh: (link: string, scopeToken: string) => call<[ImportHead, Track[]]>('import_refresh', { link, scopeToken }),
   importLink: (link: string, job: string, scopeToken: string) => call<ImportResult>('import_link', { link, job, scopeToken }),
   importRetry: (job: string, scopeToken: string, rows: [number, Track][]) =>
     call<ImportResult['steps']>('import_retry', { job, scopeToken, rows }),
   importCancel: (job: string) => call<void>('import_cancel', { job }),
   /** Сохранить найденное смешанным плейлистом; тот же `source` второй раз дописывает прежний. */
-  importCreate: async (name: string, source: string, tracks: Track[], scopeToken?: string) => {
+  importPreview: (source: string, tracks: Track[], scopeToken: string, keepRepeats = false) =>
+    call<ImportPreview>('import_preview', { source, tracks, scopeToken, keepRepeats }),
+  collectionFolders: (scopeToken: string, expected?: Record<string, string>, changes?: Record<string, string>) =>
+    call<[boolean, Record<string, string>]>('collection_folders', { scopeToken, expected, changes }),
+  playlistVersions: (id: string, capture: boolean, scopeToken: string) =>
+    call<PlaylistVersion[]>('playlist_versions', { id, capture, scopeToken }),
+  reviewVersion: (id: string, key: string, scopeToken: string) =>
+    call<PlaylistReview>('review_version', { id, key, scopeToken }),
+  restoreVersion: async (id: string, key: string, stamp: string, scopeToken: string) => {
     const epoch = importScopeEpoch()
-    const p = await persistImport('import_create', { name, source, tracks }, scopeToken)
+    await call<void>('restore_version', { id, key, stamp, scopeToken })
+    if (epoch === importScopeEpoch()) playlistEdited(id)
+  },
+  importBatches: (id: string, scopeToken: string) =>
+    call<ImportBatch[]>('import_batches', { id, scopeToken }),
+  importUndo: async (id: string, batch: string, scopeToken: string) => {
+    const epoch = importScopeEpoch()
+    const result = await call<{ removed: number; conflicts: string[]; deleted: boolean }>('import_undo', {id,batch,scopeToken})
+    if (epoch === importScopeEpoch()) playlistEdited(id,result.deleted)
+    return result
+  },
+  importCreate: async (name: string, source: string, tracks: Track[], scopeToken?: string, stamp?: string, keepRepeats = false) => {
+    const epoch = importScopeEpoch()
+    const p = await persistImport('import_create', { name, source, tracks, ...(stamp ? {stamp, keepRepeats} : {}) }, scopeToken)
     if (epoch === importScopeEpoch()) playlistEdited(p.id)
     return p
   },
@@ -698,7 +760,7 @@ export const api = {
   deleteSmartPlaylist: (id: string) => call<void>('delete_smart_playlist', { id }),
 
   getSetting: <T>(key: string) => call<T | null>('get_setting', { key }),
-  setSetting: (key: string, value: unknown) => call<void>('set_setting', { key, value }),
+  setSetting: (key: string, value: unknown, scopeToken?: string) => call<void>('set_setting', { key, value, scopeToken }),
 
   lyrics: (track: Track, refresh = false) => call<LyricsSnapshot>('lyrics', { track, refresh }),
   /** Перевод и транслитерация с сервера Sonar (PACK_2 §3); ответ хранится вместе с текстом. */
@@ -746,6 +808,7 @@ export const api = {
     n?: number
     mode?: string
     discovery?: string
+    source?: ServiceId
     starter_artists?: { ref: string; name: string }[]
     track_language?: string
     genre?: string
@@ -774,6 +837,14 @@ export const api = {
   tasteSources: () => call<{ artists: TasteArtist[]; edges: TasteEdge[] }>('taste_sources'),
   /** Подборка под время суток на главной: что слушаешь в эти часы + лайки. */
   daypartMix: (limit = 24) => call<Track[]>('daypart_mix', { tzMin: new Date().getTimezoneOffset(), limit }),
+  listeningPage: (scopeToken: string, after: number, through?: number) =>
+    call<import('./listening-history').ListeningPage>('listening_page', { scopeToken, after, through }),
+  editListening: (scopeToken: string, edit: import('./listening-details').ListeningEdit) =>
+    call<void>('edit_listening', { scopeToken, edit }),
+  saveListeningExport: (scopeToken: string, title: string, contents: string) =>
+    call<string | null>('save_listening_export', { scopeToken, title, contents }),
+  saveReturns: (scopeToken: string, name: string, refs: string[]) =>
+    call<string>('save_returns', { scopeToken, name, refs }),
   stats: (period: StatsPeriod) => call<Stats>('stats', { period, tzMin: -new Date().getTimezoneOffset() }),
   recap: (kind: 'month' | 'year', year: number, month: number | null) =>
     call<Recap>('recap', { kind, year, month, tzMin: -new Date().getTimezoneOffset() }),
@@ -782,9 +853,10 @@ export const api = {
   streamPort: () => call<number>('stream_port'),
   allSettings: () => call<Record<string, unknown>>('all_settings'),
   resetSettings: () => call<void>('reset_settings'),
-  storageUsage: () => call<StorageUsage>('storage_usage'),
-  clearStorage: (kind: 'covers' | 'tracks' | 'lyrics' | 'track_prefs' | 'blend' | 'all') => call<void>('clear_storage', { kind }),
+  storageUsage: (protectedRefs: string[] = []) => call<StorageUsage>('storage_usage', { protectedRefs }),
+  clearStorage: (kind: 'covers' | 'tracks' | 'lyrics' | 'track_prefs' | 'blend' | 'all', protectedRefs: string[] = []) => call<number>('clear_storage', { kind, protectedRefs }),
   /** Сведение (`blend.rs`): файл трека для анализа, сохранённые анализы, оценки переходов. */
+  blendPreviewSource: (trackRef: string) => call<BlendSource | null>('blend_preview_source', { trackRef }),
   blendSource: (trackRef: string, ticket?: string) => call<BlendSource>('blend_source', { trackRef, ticket }),
   blendCancel: (ticket: string) => call<void>('blend_cancel', { ticket }),
   blendRelease: (trackRef: string) => call<void>('blend_release', { trackRef }),
@@ -817,6 +889,8 @@ export const api = {
   /** Локальные файлы (local/commands.rs): выбрать папку (null — отмена), пересканировать папки
    *  `storage.music_folders`, все найденные треки и поиск по ним. */
   localPickFolder: (title: string) => call<string | null>('local_pick_folder', { title }),
+  localChoices: () => call<LocalChoice[]>('local_choices'),
+  localChoose: (old: string,target: string) => call<void>('local_choose',{old,target}),
   localRescan: () => call<LocalSummary>('local_rescan'),
   localTracks: () => call<Track[]>('local_tracks'),
   localSearch: (query: string, limit?: number) => call<Track[]>('local_search', { query, limit }),
@@ -834,8 +908,13 @@ export const api = {
   offlineMixSignals: (refs: string[]) => call<MixSignals>('offline_mix_signals', { refs }),
   /** Скачивание (`downloads.rs`, `docs/OFFLINE.md` §8): поставить в очередь (вернёт, сколько добавлено), очередь,
    *  что скачано, пауза, повтор упавших, отмена, удалить скачанное, удалить всё, открыть папку, свободно на диске. */
+  travelPlaylists: (scopeToken: string, ids: string[], removed: string[], stamp: string | null) =>
+    call<TravelPreview>('travel_playlists', { scopeToken, ids, removed, stamp }),
+  downloadsSchedule: (limited: boolean, nextRef: string | null, buffering: boolean) =>
+    call<void>('downloads_schedule', { limited, nextRef, buffering }),
   downloadTracks: (tracks: Track[]) => call<number>('download_tracks', { tracks }),
   downloadsState: () => call<DownloadsSnapshot>('downloads_state'),
+  trackAudioStorage: (trackRef: string) => call<'downloaded' | 'temporary' | 'prepared' | 'online'>('track_audio_storage', { trackRef }),
   downloadedRefs: () => call<string[]>('downloaded_refs'),
   downloadsPause: (paused: boolean) => call<void>('downloads_pause', { paused }),
   downloadsRetry: () => call<void>('downloads_retry'),
@@ -864,6 +943,7 @@ export interface MixSignals {
 }
 
 /** Итог скана папок с музыкой: сколько файлов в индексе и что изменилось. */
+export interface LocalChoice { old: string; title: string; candidates: [string,string][] }
 export interface LocalSummary {
   total: number
   added: number

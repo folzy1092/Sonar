@@ -41,6 +41,12 @@ class MyWaveTest {
         var disliked = emptySet<String>()
         var recent = emptyList<Track>()
         var selected = emptyList<Pair<String,String>>()
+        var known = emptySet<String>()
+        var source = WaveSourceChoice()
+        var excluded = emptySet<String>()
+        var chosenStyle = WaveStyle.Policy("any", "any")
+        override fun catalog() = source
+        override fun style() = chosenStyle
         override fun starterArtists() = selected
 
         override fun liked() = liked
@@ -57,9 +63,9 @@ class MyWaveTest {
 
         override fun playedRefs(withinDays: Double) = emptySet<String>()
 
-        override fun taste(liked: List<Track>) = Taste()
+        override fun taste(liked: List<Track>) = Taste(likedArtists = known)
 
-        override fun artistPrefs() = ArtistPrefsSplit(emptyMap(), emptySet())
+        override fun artistPrefs() = ArtistPrefsSplit(emptyMap(), excluded)
 
         override fun followedArtists() = emptyList<String>()
     }
@@ -87,6 +93,69 @@ class MyWaveTest {
         val next = wave.more().map { it.ref }.toSet()
         assertTrue(next.isNotEmpty() && first.intersect(next).isEmpty())
         assertTrue(inputs.liked.isEmpty() && inputs.allPlayedRefs().isEmpty())
+    }
+
+    @Test
+    fun serviceAndLyricsFiltersAreExplicitAndNeverRelaxedWithFewMatches() = runBlocking {
+        val input = FakeInputs()
+        val source = FakeSource()
+        val seed = makeTrack("ym:1", "Seed")
+        input.liked = listOf(seed)
+        input.chosenStyle = WaveStyle.Policy("en", "rap")
+        val good = makeTrack("ym:10", "Alpha", tags = "rap vocals en")
+        source.similarByRef[seed.ref] = listOf(good, makeTrack("sc:10", "Beta", tags = "rap vocals en"), good.copy(ref = "ym:11", tags = "rap vocals ru"),
+            good.copy(ref = "ym:12", tags = "jazz vocals en"))
+        input.source = WaveSourceChoice(com.folzy.sonar.core.model.ServiceID.Ym)
+        val mix = wave(source, input)
+        assertEquals(listOf(good), mix.start(null))
+        assertEquals(WaveReason.Similar, mix.feedback.explanation[good.ref])
+        input.source = WaveSourceChoice(com.folzy.sonar.core.model.ServiceID.Yt)
+        val shortage = runCatching { mix.more() }.exceptionOrNull()
+        assertEquals(WaveSources.EMPTY, (shortage as WaveError).ru)
+        input.source = WaveSourceChoice()
+        assertEquals(listOf("sc:10"), mix.more().map { it.ref })
+    }
+
+    @Test
+    fun lessPersistsAcrossPortionsButUndoDoesNotRemovePermanentExclusions() = runBlocking {
+        val input = FakeInputs()
+        val source = FakeSource()
+        val seed = makeTrack("sc:1", "Seed")
+        input.recent = listOf(seed)
+        input.excluded = setOf("bad")
+        val artist = makeTrack("sc:2", "Alpha")
+        val blocked = listOf(artist.copy(ref = "ym:4", artist = "BAD", artists = emptyList()),
+            makeTrack("sc:5", "Guest", title = "Song (feat. BAD)"), makeTrack("yt:6", "Uploader", title = "BAD - Song"))
+        source.similarByRef[seed.ref] = listOf(artist) + blocked
+        val mix = wave(source, input)
+        assertEquals(listOf(artist), mix.start(null))
+        assertTrue(mix.feedback.reduce(artist))
+        val copy = makeTrack("ym:9", "ALPHA")
+        // Три других артиста между повторами обязательны даже при отмене.
+        val others = (1..3).map { makeTrack("sc:1$it", "Other $it") }
+        source.similarByRef[seed.ref] = listOf(copy) + others + blocked
+        assertEquals(others, mix.more())
+        assertFalse(mix.feedback.undo("bad"))
+        assertTrue(mix.feedback.undo("alpha"))
+        assertEquals(listOf(copy), mix.more())
+        assertEquals(setOf("bad"), input.excluded)
+    }
+
+    @Test
+    fun shortageReflectsOnlyTheCurrentDeliveredPortion() = runBlocking {
+        val input = FakeInputs()
+        val source = FakeSource()
+        val seed = makeTrack("sc:1", "Seed")
+        input.recent = listOf(seed)
+        val familiar = candidates((0..11).map { "Known $it" })
+        input.known = familiar.mapTo(hashSetOf()) { it.artistKey }
+        source.similarByRef[seed.ref] = familiar
+        val mix = wave(source, input)
+        assertEquals(10, mix.start(null).size)
+        assertTrue(mix.shortage)
+        source.similarByRef[seed.ref] = candidates((0..11).map { "New $it" }, prefix = "sc:fresh")
+        assertEquals(10, mix.more().size)
+        assertFalse(mix.shortage)
     }
 
     @Test
@@ -209,7 +278,7 @@ class MyWaveTest {
             wave.start(null)
             fail("сеть не ответила")
         } catch (e: WaveError) {
-            assertTrue(e.ru.isNotEmpty())
+            assertEquals("Не удалось проверить все источники Sonar Mix. Попробуй ещё раз", e.ru)
         }
     }
 

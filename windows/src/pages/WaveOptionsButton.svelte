@@ -3,6 +3,7 @@
   import Flag from '../components/Flag.svelte'
   import Icon from '../components/Icon.svelte'
   import { t } from '../lib/i18n.svelte'
+  import { IMPLEMENTED } from '../lib/services'
   import { settings } from '../lib/settings.svelte'
   import { discoveryChoices, genreChoices, languageChoices, waveChoices } from '../lib/wave-controls'
   import { wave, WAVE_MODES } from '../player/my-wave.svelte'
@@ -16,7 +17,8 @@
   let panel = $state<HTMLElement>()
   const picked = $derived(waveChoices(settings.get('wave.discovery'), settings.get('wave.track_language'), settings.get('wave.genre')))
   const selection = $derived(discoveryChoices.find(item => item.id === picked.discovery) ?? discoveryChoices[1])
-  const activeFilters = $derived(picked.track_language !== 'any' || picked.genre !== 'any')
+  const sources = IMPLEMENTED.filter(service => service.caps.search && service.id !== 'local')
+  const activeFilters = $derived(!!wave.source || picked.track_language !== 'any' || picked.genre !== 'any')
 
   function close(focus = true) {
     const trigger = active === 'mood' ? moodTrigger : musicTrigger
@@ -68,6 +70,7 @@
   function reset() {
     settings.set('wave.track_language', 'any')
     settings.set('wave.genre', 'any')
+    wave.setSource(null)
     close()
   }
 </script>
@@ -123,6 +126,17 @@
         {/each}
       </div>
     </fieldset>
+    {#if sources.length > 1}
+      <fieldset>
+        <legend>{t('Источник')}</legend>
+        <div class="chips">
+          <button type="button" aria-pressed={!wave.source} onclick={() => wave.setSource(null)}>{t('Любой сервис')}</button>
+          {#each sources as service (service.id)}
+            <button type="button" aria-pressed={wave.source === service.id} onclick={() => wave.setSource(service.id)}>{t(service.name)}</button>
+          {/each}
+        </div>
+      </fieldset>
+    {/if}
     {#if activeFilters}
       <small>{t('Фильтры сработают при следующем подборе.')}</small>
       <button class="reset" type="button" onclick={reset}>{t('Сбросить фильтры')}</button>

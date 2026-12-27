@@ -9,6 +9,8 @@ enum OfflineFlag {
     private struct State {
         var isOn = false
         var blocked = 0
+        var revision: UInt64 = 0
+        var jobs = [UUID: @Sendable () -> Void]()
     }
 
     private static let state = OSAllocatedUnfairLock(initialState: State())
@@ -18,11 +20,49 @@ enum OfflineFlag {
     /// Сколько запросов сторож не пустил в сеть с последнего включения (Система → Общее → Сеть).
     static var blocked: Int { state.withLock { $0.blocked } }
 
+    /// Смена режима делает предыдущие сетевые запросы устаревшими даже при быстром возврате в сеть.
+    static var revision: UInt64 { state.withLock { $0.revision } }
+
     static func set(_ on: Bool) {
-        state.withLock {
-            if !on { $0.blocked = 0 }
-            $0.isOn = on
+        let cancel = state.withLock { value -> [@Sendable () -> Void] in
+            if !on { value.blocked = 0 }
+            guard value.isOn != on else { return [] }
+            value.isOn = on
+            value.revision &+= 1
+            let jobs = Array(value.jobs.values)
+            value.jobs.removeAll()
+            return jobs
         }
+        // Отмена транспорта может синхронно обратиться к флагу.
+        for stop in cancel { stop() }
+    }
+
+    static func check(_ revision: UInt64) throws {
+        try Task.checkCancellation()
+        guard state.withLock({ !$0.isOn && $0.revision == revision }) else { throw CancellationError() }
+    }
+
+    /// Отмена адресная: старый запрос не может отменить новый после возврата в сеть.
+    static func online<Value: Sendable>(at revision: UInt64, _ operation: @escaping @Sendable () async throws -> Value) async throws -> Value {
+        try check(revision)
+        let id = UUID()
+        let work = Task {
+            try check(revision)
+            return try await operation()
+        }
+        let accepted = state.withLock { value in
+            guard !value.isOn, value.revision == revision else { return false }
+            value.jobs[id] = { work.cancel() }
+            return true
+        }
+        // Если режим изменился до регистрации, всё равно дождаться очистки временных файлов.
+        if !accepted { work.cancel() }
+        defer { state.withLock { $0.jobs[id] = nil } }
+        return try await withTaskCancellationHandler {
+            let result = await work.result
+            try check(revision)
+            return try result.get()
+        } onCancel: { work.cancel() }
     }
 
     static func noteBlocked() {

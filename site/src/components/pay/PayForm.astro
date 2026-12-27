@@ -1,7 +1,7 @@
 ---
 // /pay (SITE.md §4): тариф, срок, аккаунт, способ оплаты и сводка. Приложение открывает
 // `/pay?plan=&period=&u=` — скрипт сразу ставит этот выбор. Оплата — Platega через сервер (`lib/pay-live.ts`): пока
-// сервер не включил её (`GET /api/config` → `payments.enabled`), видна плашка «Скоро» и кнопка неактивна.
+// сервер не включил её (`GET /api/config` → `payments.enabled`), видна причина и кнопка неактивна.
 import { href, useT, type Lang } from '../../i18n'
 import {
   DEFAULT_PERIOD,
@@ -72,6 +72,8 @@ const strings = {
   errors: {
     promo_price_changed: t('Цена изменилась. Проверь промокод снова'),
     promo_unavailable: t('Промокод сейчас недоступен для этой покупки'),
+    checkout_uncertain: t('Касса не подтвердила заказ. Проверь статус перед повторной оплатой'),
+    checkout_exists: t('Заказ уже отправлен. Проверь его статус перед повторной оплатой'),
     promo_pending: t('Уже есть незавершённый заказ с этим промокодом'),
     plan_lower: t('Тариф меньше текущего откроется, когда кончится подписка'),
     bad_method: t('Этот способ оплаты сейчас недоступен — выбери другой'),
@@ -88,8 +90,8 @@ const strings = {
     paid: t('Готово: Sonar Deep у @{u} до {date}. Перезапусти Sonar, если он открыт.'),
     paidNoDate: t('Готово: Sonar Deep у @{u}.'),
     pending: t('Ждём подтверждения оплаты — обычно это пара секунд.'),
-    slow: t('Платёж ещё проверяется. Подписка включится сама, страницу можно закрыть.'),
-    failed: t('Оплата не прошла. Деньги не списаны — можно попробовать снова.'),
+    slow: t('Платёж ещё проверяется. Проверь статус позже, чтобы не заплатить дважды.'),
+    failed: t('Оплата не подтверждена. Если деньги списались, проверь статус ещё раз перед новой попыткой.'),
     returned: t('Платёж по этому заказу возвращён — Sonar Deep по нему отключён.'),
     support: t('Платёж пришёл, но его нужно проверить вручную. Напиши в бота @SonarMusicApp → «Баг / Идея» и укажи заказ {order}.'),
     unknown: t('Не удалось проверить заказ. Если деньги списались, напиши в бота @SonarMusicApp → «Баг / Идея» и укажи заказ {order}.'),
@@ -99,12 +101,25 @@ const strings = {
 ---
 
 <div class="pay" data-pay>
-  <div class="pay__form" data-reveal>
+  <section class="pay__form pay__return" data-pay-return hidden>
     <header class="pay__head">
-      <span class="pill pill--deep"><Icon name="mc:diamond-line" size={14} />Sonar Deep</span>
+      <span class="pill pill--deep"><Icon name="sonar:deep" size={14} />Sonar Deep</span>
+      <h1 class="pay__title">{t('Статус оплаты')}</h1>
+    </header>
+    <p class="pay__result" data-pay-result role="status" aria-live="polite"></p>
+    <div class="pay__actions">
+      <button class="btn" type="button" data-pay-recheck hidden>{t('Проверить этот заказ ещё раз')}</button>
+      <a class="link" data-pay-login hidden target="_blank" rel="noopener" href={href(lang, '/account')}>{t('Войти')}</a>
+      <a class="link" data-pay-new hidden href={href(lang, '/pay')}>{t('К выбору тарифа')}</a>
+    </div>
+  </section>
+  <div class="pay__form" data-pay-form data-reveal>
+    <header class="pay__head">
+      <span class="pill pill--deep"><Icon name="sonar:deep" size={14} />Sonar Deep</span>
       <h1 class="pay__title">{t('Оформить Sonar Deep')}</h1>
       <p class="muted">{t('Подписка открывает функции Sonar. Музыка играет одинаково — с ней и без неё.')}</p>
     </header>
+    <noscript><p class="muted">{t('Чтобы пользоваться этой страницей, включи JavaScript.')}</p></noscript>
 
     <fieldset class="pay__group">
       <legend class="pay__legend">{t('Тариф')}</legend>
@@ -181,16 +196,13 @@ const strings = {
       </p>
     </div>
 
-    <p class="pay__result" data-pay-result role="status" aria-live="polite" hidden></p>
-    <button class="btn" type="button" data-pay-recheck hidden>{t('Попробовать ещё раз')}</button>
-
     <fieldset class="pay__group">
       <legend class="pay__legend">{t('Способ оплаты')}</legend>
       <div class="methods" data-pay-methods hidden>
         {
           METHOD_ORDER.map((k) => (
             <label class="mopt" data-method={k} hidden>
-              <input class="sr-only" type="radio" name="method" value={k} />
+              <input class="sr-only" type="radio" name="method" value={k} disabled />
               <span class="mopt__icon"><Icon name={METHODS[k].icon} /></span>
               <span class="mopt__name">{METHODS[k].name}</span>
               <span class="mopt__check" aria-hidden="true"><Icon name="mc:check-line" size={14} /></span>
@@ -201,8 +213,8 @@ const strings = {
       <div class="method" data-pay-soon>
         <span class="method__icon"><Icon name="mc:time-line" /></span>
         <span>
-          <span class="method__name">{t('Скоро')}</span>
-          <span class="method__text muted">{t('Оплата появится в ближайшем обновлении — о запуске напишем в @SonarUpdates.')}</span>
+          <span class="method__name">{t('Оплата недоступна')}</span>
+          <span class="method__text muted">{t('Сейчас нет доступных способов оплаты. Обнови страницу позже.')}</span>
         </span>
       </div>
     </fieldset>
@@ -225,15 +237,20 @@ const strings = {
     </div>
 
     <div class="pay__submit">
+      <div class="pay__review" id="pay-review" data-pay-review hidden>
+        <p><span>{t('Итого')}</span> <b data-review-total aria-live="polite"></b></p>
+        <p class="muted" data-review-selection></p>
+        <p class="muted" data-review-account></p>
+      </div>
       <label class="agree" data-pay-agree hidden>
-        <input type="checkbox" data-agree />
+        <input type="checkbox" data-agree disabled />
         <span>{t('Согласен, что Sonar Deep включится сразу после оплаты, и поэтому право отказаться от неё в течение 14 дней пропадает.')}</span>
       </label>
-      <button class="btn btn--primary pay__btn" type="button" disabled aria-describedby="pay-terms" data-pay-btn>
+      <button class="btn btn--primary pay__btn" type="button" disabled aria-describedby="pay-review pay-reason pay-terms" data-pay-btn>
         <Icon name="mc:lock-line" />
-        <span data-pay-btn-text>{t('Оплата появится в ближайшем обновлении')}</span>
+        <span data-pay-btn-text>{t('Оплата недоступна')}</span>
       </button>
-      <p class="pay__reason" data-pay-reason aria-live="polite"></p>
+      <p id="pay-reason" class="pay__reason" data-pay-reason aria-live="polite"></p>
       <p class="pay__error" data-pay-error role="alert" hidden></p>
       <p id="pay-terms" class="pay__terms muted">
         {t('Оплачивая, ты принимаешь')}
@@ -274,7 +291,7 @@ const strings = {
         <dl class="sum__rows">
           <div>
             <dt>{t('Способ оплаты')}</dt>
-            <dd data-sum-method>{t('Скоро')}</dd>
+            <dd data-sum-method>{t('Оплата недоступна')}</dd>
           </div>
           <div data-promo-breakdown hidden>
             <dt>{t('Цена без промокода')}</dt><dd data-promo-base></dd>
@@ -305,6 +322,10 @@ const strings = {
 </script>
 
 <style>
+  :global(html:not(.js)) .pay { display: block; }
+  :global(html:not(.js)) .pay__group,
+  :global(html:not(.js)) .pay__submit,
+  :global(html:not(.js)) .sum { display: none; }
   .pay {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(320px, 400px);
@@ -506,7 +527,13 @@ const strings = {
   /* пустая строка остаётся в DOM (читалка объявит первую причину) и держит высоту, чтобы вёрстка не прыгала */
   .pay__reason { margin: 0; min-height: 1.4em; font-size: 14px; line-height: 1.4; color: var(--text-2); text-align: center; text-wrap: balance; }
   .pay__error { font-size: 14px; color: var(--down); text-align: center; }
+  .pay__return { grid-column: 1 / -1; max-width: 70ch; }
+  .pay__actions { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; }
+  .pay__actions .btn { white-space: normal; padding-block: 8px; }
+  .pay__review { display: grid; gap: 4px; font-size: 14px; margin-bottom: 4px; overflow-wrap: anywhere; }
+  .pay__review p:first-child { display: flex; justify-content: space-between; gap: 12px; font-size: 16px; }
   .pay__result {
+    overflow-wrap: anywhere;
     padding: 14px 16px;
     border-radius: var(--r-lg);
     border: 1px solid var(--border-strong);
@@ -525,7 +552,6 @@ const strings = {
 
   .pay__submit { display: grid; gap: 10px; }
   .pay__btn { width: 100%; min-height: 54px; font-size: 16px; white-space: normal; text-wrap: balance; line-height: 1.25; padding-block: 12px; }
-  /* длинная подпись («Оплата появится в ближайшем обновлении») переносится, а не распирает форму шире экрана */
   .pay__terms { font-size: 13px; text-align: center; }
 
   /* ——— сводка ——— */

@@ -535,5 +535,10 @@
  "Ждём подтверждения": "Waiting for confirmation",
  "В комнате личная скорость и тон отключены.": "Your personal speed and pitch settings are off in the room.",
  "Эквалайзер и эффекты остаются на твоём устройстве.": "Equalizer and effects stay on your device.",
- "Сервер не подтвердил паузу. Комната продолжает играть.": "The server didn’t confirm the pause. Playback continues in the room."
+ "Сервер не подтвердил паузу. Комната продолжает играть.": "The server didn’t confirm the pause. Playback continues in the room.",
+ "Пространство работает только в стерео.": "Spatial audio requires stereo.",
+ "Этот формат не поддерживает обработку звука.": "This format doesn’t support audio processing.",
+ "Реверберация и пространство от 3D доступны с Deep.": "3D reverb and spatial audio are available with Deep.",
+ "Заменить сохранённую пробу?": "Replace the saved preview?",
+ "Доля {n}": "Beat {n}"
 }

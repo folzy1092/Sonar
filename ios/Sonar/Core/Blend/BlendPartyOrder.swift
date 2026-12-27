@@ -78,6 +78,28 @@ enum BlendParty {
     }
 }
 
+/// При возврате из комнаты офлайн-фильтр может сжать массив tracks. Он
+/// убирает все вхождения одного ref вместе и не меняет порядок остальных.
+struct PartyReservation: Sendable {
+    private let ref: String
+    private let ordinal: Int
+    private let count: Int
+
+    init?(refs: [String], index: Int, ref: String) {
+        let matches = refs.indices.filter { refs[$0] == ref }
+        guard let ordinal = matches.firstIndex(of: index) else { return nil }
+        self.ref = ref
+        self.ordinal = ordinal
+        count = matches.count
+    }
+
+    func restored(refs: [String], upcoming: ArraySlice<Int>) -> Int? {
+        let matches = refs.indices.filter { refs[$0] == ref }
+        guard matches.count == count, upcoming.contains(matches[ordinal]) else { return nil }
+        return matches[ordinal]
+    }
+}
+
 /// Очередь сета. Живёт у одного владельца (контроллера), поэтому класс без `Sendable`.
 final class PartyOrder {
     let first: String
@@ -121,10 +143,12 @@ final class PartyOrder {
     /// Лучший следующий, ничего не меняет. Готовые — по плану перехода и дуге; готовых нет — первый ещё
     /// считающийся (заиграет кроссфейдом); сбойные — в самый конец. nil — играть нечего.
     func suggest(
-        elapsedMs: Double, look: (String) -> PartyLook, planScore: (BlendAnalysis) -> Double
+        elapsedMs: Double, reserved: Set<String> = [], look: (String) -> PartyLook, planScore: (BlendAnalysis) -> Double
     ) -> String? {
-        guard let head = pool.first else { return nil }
-        let looks = pool.map { (ref: $0, look: look($0)) }
+        // Ручная заявка уже в очереди. До её проигрывания или удаления пул не меняем.
+        let candidates = reserved.isEmpty ? pool : pool.filter { !reserved.contains($0) }
+        guard let head = candidates.first else { return nil }
+        let looks = candidates.map { (ref: $0, look: look($0)) }
         let ready = looks.compactMap { l in l.look.analysis.map { (ref: l.ref, analysis: $0) } }
         guard let firstReady = ready.first else {
             return looks.first { !$0.look.failed }?.ref ?? head

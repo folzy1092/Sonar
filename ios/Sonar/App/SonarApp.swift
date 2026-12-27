@@ -46,6 +46,9 @@ private struct SonarMainContent: View {
     @State private var releases = ReleaseNotifier.shared
     @State private var offline = OfflineMode.shared
     @State private var waitingForBuildAccess: Task<Void, Never>?
+    @State private var checkedServer = false
+    @State private var pendingLink: PendingDeepLink?
+    @State private var confirmation: PendingDeepLink?
     @Environment(\.scenePhase) private var scenePhase
 
     /// Приглашение в комнату — тост роутера и переход на экран комнат: хуки нужны с запуска, а не с открытого экрана.
@@ -62,18 +65,65 @@ private struct SonarMainContent: View {
         }
     }
 
-    /// Держим только последнюю ссылку до первого ответа и только в её исходной сессии.
+    private var linkState: PendingDeepLink.State {
+        let account = AccountStore.shared
+        let access = InstalledBuildAccess.shared
+        let stamp = account.sessionStamp
+        return .init(user: account.signedIn ? account.user?.id : nil, stamp: stamp,
+                     checkingServer: stamp.enabled && !offline.isOn && !checkedServer,
+                     needsLogin: account.needsGate && !offline.isOn,
+                     permitted: access.permitsUse && account.banned == nil,
+                     checkingAccess: access.checking, offlineRevision: offline.revision, intent: engine.intentGeneration)
+    }
+
+    private func resolveLink(confirming: UUID? = nil) {
+        guard var pending = pendingLink, confirming == nil || pending.id == confirming else { return }
+        switch pending.resolve(linkState, confirming: confirming) {
+        case .wait:
+            pendingLink = pending
+            confirmation = nil
+        case .discard:
+            pendingLink = nil
+            confirmation = nil
+        case .confirm:
+            pendingLink = pending
+            confirmation = pending
+        case let .open(url):
+            pendingLink = nil
+            confirmation = nil
+            openAuthorized(url)
+        }
+    }
+
+    /// Никогда не переносим намерение на другой профиль. Ссылка авторизации
+    /// может завершить текущий вход, она не заменяет ожидаемую карточку.
     private func receive(_ url: URL) {
         // Navigation-only alias: foreground the app without replacing pending authorized deep links.
         if let ownID = Bundle.main.bundleIdentifier, url == BundlePreparer.personalLaunchURL(bundleID: ownID) {
             return
         }
+        if let link = DeepLink(url) {
+            switch link {
+            case .auth:
+                DeepLink.handle(url, router: router, chrome: chrome)
+                return
+            case .album, .user, .track, .moment, .playlist:
+                waitingForBuildAccess?.cancel()
+                DeepLink.cancelOpening()
+                pendingLink = PendingDeepLink(url: url, state: linkState)
+                resolveLink()
+                return
+            default: break
+            }
+        } else if url.scheme?.lowercased() == "sonar", url.host()?.lowercased() != "settings" {
+            return
+        }
+        pendingLink = nil
+        confirmation = nil
         waitingForBuildAccess?.cancel()
         let access = InstalledBuildAccess.shared
         if access.permitsUse {
             openAuthorized(url)
-        } else if case .some(.auth(_)) = DeepLink(url) {
-            DeepLink.handle(url, router: router, chrome: chrome)
         } else {
             let scope = access.session
             waitingForBuildAccess = Task {
@@ -106,6 +156,7 @@ private struct SonarMainContent: View {
                     installRoomHooks()
                     // сервер жив? — ворота входа встают только тогда (AccountStore.needsGate)
                     if !offline.isOn { await AccountStore.shared.checkServer() }
+                    checkedServer = true
                     // «Классика» — основной вид: один раз переключаем и прежних пользователей
                     ClassicSwitch.applyOnce(settings)
                     // при запуске и раз в 6 часов (update.auto_check)
@@ -170,6 +221,15 @@ private struct SonarMainContent: View {
                     // играющий звук держит Sonar: iOS не может закрыть его за 5 с и убивает установку (SIGKILL 0x8BADF00D)
                     engine.holdForUpdate = stage.blocksAudio
                     if stage.blocksAudio { engine.pause() }
+                }
+                .onChange(of: pendingLink == nil ? nil : linkState) { _, _ in resolveLink() }
+                .alert(item: $confirmation) { entry in
+                    Alert(title: Text(t("Открыть ссылку?")),
+                          message: Text(t("Ссылка получена до входа в аккаунт.")),
+                          primaryButton: .default(Text(t("Открыть"))) { resolveLink(confirming: entry.id) },
+                          secondaryButton: .cancel(Text(t("Отмена"))) {
+                              if pendingLink?.id == entry.id { pendingLink = nil }
+                          })
                 }
                 .onOpenURL { url in
                     // sonar://play/<liked|wave|quick> (виджет), sonar://auth/<code>, album и track (новинки)

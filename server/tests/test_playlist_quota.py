@@ -354,6 +354,32 @@ def test_full_lists_keep_cycle_when_another_transfer_exceeds_limit(
             f"{ids[i - 1]}-1", *(f"{pid}-{j}" for j in range(2, 501)))
 
 
+@pytest.mark.parametrize("size", [500, 501])
+@pytest.mark.parametrize("same_batch", [False, True])
+def test_late_reorder_keeps_free_slot_and_undo(library, tmp_path, monkeypatch, size, same_batch):
+    seed(library, size)
+    monkeypatch.setattr(playlist_quota, "ENABLED", True)
+    pc = device(library, tmp_path, "pc")
+    phone = device(library, tmp_path, "phone")
+    delete = dict(item("p-1", 1, op_id="remove"), value=None)
+    move = dict(item("p-1", 77, op_id="move"), move_only=True)
+    if not same_batch:
+        push(phone, delete)
+    ops = ([delete] if same_batch else []) + [move, item("extra", 0)]
+    reply = push(pc, *ops)
+    assert "move" in reply["applied"]
+    assert push(pc, *ops)["rev"] == reply["rev"]
+    remaining = playlist_quota.access(library, "u", "p").ordered_ids
+    assert "p-1" not in remaining and len(remaining) == 500
+    if size == 500:
+        assert remaining[0] == "extra" and "rejected" not in reply
+    else:
+        assert [row["key"] for row in reply["rejected"]] == ["extra"]
+        assert push(phone, item("p-1", 1, op_id="undo"))["applied"] == ["undo"]
+        restored = playlist_quota.access(library, "u", "p").ordered_ids
+        assert restored[0] == "p-1" and len(restored) == size
+
+
 def test_t07_undo_after_expiry_in_another_request(library, tmp_path, monkeypatch):
     seed(library, 2000)
     seed(library, 500, "other")

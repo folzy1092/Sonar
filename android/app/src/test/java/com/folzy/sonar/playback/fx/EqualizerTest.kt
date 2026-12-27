@@ -149,7 +149,26 @@ class EqualizerTest {
         val boosted = readFloats(run(eq, floatBuffer(input)))
         assertEquals(12.0, db(amplitude(boosted, 2) / amplitude(input, 2)), 0.2)
         eq.setEnabled(false)
+        val eased = readFloats(run(eq, floatBuffer(input)))
+        assertTrue(abs(eased[16]) > abs(input[16]) * 3)
+        val end = (sr * 0.012).toInt() * 2
+        assertTrue(input.copyOfRange(end, input.size).contentEquals(eased.copyOfRange(end, eased.size)))
         assertTrue(input.contentEquals(readFloats(run(eq, floatBuffer(input)))))
+    }
+
+    @Test
+    fun newPresetStartsWithPriorFilterStateAndBothChannelsReachTheNewCurve() {
+        val left = ready(C.ENCODING_PCM_FLOAT) { setGains(gains(5 to 9.0)) }
+        val right = ready(C.ENCODING_PCM_FLOAT) { setGains(gains(5 to 9.0)) }
+        val input = sine(493.0, 0.1, 2)
+        run(left, floatBuffer(input))
+        run(right, floatBuffer(input))
+        left.setGains(gains(5 to -9.0, 4 to -6.0))
+        val changed = readFloats(run(left, floatBuffer(input)))
+        val old = readFloats(run(right, floatBuffer(input)))
+        assertEquals(old[0], changed[0], .000001f)
+        assertTrue((0 until frames).all { changed[2*it] == changed[2*it+1] })
+        assertTrue(amplitude(changed, 2) < amplitude(old, 2) * .6)
     }
 
     @Test

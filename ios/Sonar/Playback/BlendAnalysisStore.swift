@@ -84,7 +84,7 @@ enum BlendAnalysisFiles {
 
         func encode(to encoder: Encoder) throws {
             try analysis.encode(to: encoder)
-            if analysis.version == 2, analysis.key == nil {
+            if analysis.version >= 2, analysis.key == nil {
                 var fields = encoder.container(keyedBy: Field.self)
                 try fields.encodeNil(forKey: .key)
             }
@@ -163,8 +163,9 @@ enum BlendAnalysisStore {
         if BlendAnalysisFiles.isTooLong(track.durationMs) { throw BlendAnalysisError.tooLong }
         if let local { return try await analyze(file: local, ref: track.ref) }
         if OfflineFlag.isOn { throw BlendAnalysisError.offline }
-        let playable = try await MusicCore.shared.playable(track)
-        try Task.checkCancellation()
+        let epoch = OfflineFlag.revision
+        let playable = try await OfflineFlag.online(at: epoch) { try await MusicCore.shared.playable(track) }
+        try OfflineFlag.check(epoch)
         switch BlendAnalysisFetch.of(playable.source, ref: track.ref) {
         case .local(let url):
             return try await analyze(file: url, ref: track.ref)
@@ -184,17 +185,20 @@ enum BlendAnalysisStore {
     /// Анализ уже есть, а склеенного файла нет — только склеить, для игры. HLS ли трек, говорит сервис:
     /// прямой файл и так играет через `AudioTap`, склеивать нечего.
     nonisolated static func prefetchStitch(_ track: Track) async {
-        guard !Task.isCancelled, let playable = try? await MusicCore.shared.playable(track),
-              !Task.isCancelled,
+        let epoch = OfflineFlag.revision
+        guard !Task.isCancelled, let playable = try? await OfflineFlag.online(at: epoch, {
+            try await MusicCore.shared.playable(track)
+        }), !Task.isCancelled, epoch == OfflineFlag.revision,
               BlendAnalysisFetch.of(playable.source, ref: track.ref) == .stitch else { return }
         _ = try? await stitched(track.ref)
     }
 
     /// Склеить HLS SoundCloud и положить в кэш склеенных; не легло — временный файл стирается.
     nonisolated static func stitched(_ ref: String) async throws -> URL {
+        let epoch = OfflineFlag.revision
         let temp = try await stitch(ref)
         do {
-            try Task.checkCancellation()
+            try OfflineFlag.check(epoch)
             return try BlendStitchCache.shared.put(ref, file: temp)
         } catch {
             try? FileManager.default.removeItem(at: temp)
@@ -207,8 +211,9 @@ enum BlendAnalysisStore {
     private nonisolated static func stitch(_ ref: String) async throws -> URL {
         try Task.checkCancellation()
         let fetcher = CoreDownloadFetcher(maxBytes: Int64(BlendAnalysisFiles.maxDownloadBytes))
-        let source = try await MusicCore.shared.downloadSource(ref)
-        try Task.checkCancellation()
+        let epoch = OfflineFlag.revision
+        let source = try await OfflineFlag.online(at: epoch) { try await MusicCore.shared.downloadSource(ref) }
+        try OfflineFlag.check(epoch)
         let file = FileManager.default.temporaryDirectory
             .appendingPathComponent("blend-\(UUID().uuidString).\(source.fileExtension)")
         do {

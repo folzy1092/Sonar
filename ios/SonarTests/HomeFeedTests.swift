@@ -4,6 +4,29 @@ import XCTest
 /// Главная: «Для вас», «Открытия», «Релизы», подписи рядов, кэш.
 @MainActor
 final class HomeFeedTests: XCTestCase {
+    func testHomeOrderSurvivesHideRestoreAndRelaunch() {
+        var layout = HomeSectionLayout()
+        XCTAssertEqual(layout.visible, HomeSectionID.allCases)
+        layout.move(.recap, by: -1)
+        layout.move(.releases, by: 1)
+        layout.move(.recent, by: -1)
+        layout.hidden = [.recap, .friends, .mixes]
+        var restored = HomeSectionLayout(layout.encoded)
+        XCTAssertEqual(restored.visible, [.community, .server, .resume, .recent, .releases])
+        restored.hidden.remove(.mixes)
+        XCTAssertEqual(restored.visible, [.community, .server, .resume, .recent, .mixes, .releases])
+        restored.hidden = Set(HomeSectionID.allCases)
+        XCTAssertTrue(HomeSectionLayout(restored.encoded).visible.isEmpty)
+        XCTAssertEqual(HomeSectionLayout("").visible, HomeSectionID.allCases)
+    }
+
+    func testHomeLegacyOrderDropsUnknownAndAppendsNewSections() {
+        let result = HomeSectionLayout("recent,recent,deleted,mixes|deleted,recent")
+        XCTAssertEqual(result.order, [.recent, .mixes, .recap, .friends, .community, .server, .resume, .releases])
+        XCTAssertEqual(result.hidden, [.recent])
+        XCTAssertEqual(HomeSectionLayout("|mixes").visible, HomeSectionID.allCases.filter { $0 != .mixes })
+    }
+
     func testGreetingFollowsLocalTimeAcrossBoundaries() {
         let cases = [(4, 59, "Доброй ночи"), (5, 0, "Доброе утро"), (11, 59, "Доброе утро"),
                      (12, 0, "Добрый день"), (17, 59, "Добрый день"), (18, 0, "Добрый вечер"),

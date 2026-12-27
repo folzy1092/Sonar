@@ -5,6 +5,8 @@ import SwiftUI
 struct CoverImage: View {
     let url: String?
     var cornerRadius: CGFloat = 10
+    var blurredBackdrop = false
+    @State private var offscreen = false
     @Environment(\.displayScale) private var displayScale
     @State private var side: CGFloat = 0
     @State private var image: UIImage?
@@ -28,10 +30,11 @@ struct CoverImage: View {
 
     var body: some View {
         let source = Self.source(url)
-        let px = side > 0 ? CoverSize.neededPx(side, scale: displayScale) : 0
+        let requested = side > 0 ? CoverSize.neededPx(side, scale: displayScale) : 0
+        let px = blurredBackdrop ? min(CoverDecoder.backdropPixels, requested) : requested
         // из памяти — в том же кадре, ещё до замера; при смене размера (анимация кольца, раскладка плеера) старая
         // картинка того же источника остаётся, пока не придёт крупнее
-        let shown = (loadedSource == source ? image : nil)
+        let shown = offscreen ? nil : (loadedSource == source ? image : nil)
             ?? source.flatMap { ImageLoader.shared.cached($0, px: px > 0 ? px : Self.rowPx) }
         let reload = source != loadedSource || px > loadedPx + loadedPx / 5
         let cacheOnly = source?.isFileURL == false && OfflineMode.shared.isOn
@@ -46,8 +49,22 @@ struct CoverImage: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .onGeometryChange(for: CGFloat.self) { max($0.size.width, $0.size.height) } action: { side = $0 }
-            .task(id: "\(source?.absoluteString ?? "")|\(reload ? px : loadedPx)|\(cacheOnly)") {
-                guard px > 0, reload || image == nil, let source else { return }
+            .onAppear { offscreen = false }
+            .onDisappear {
+                offscreen = true
+                image = nil
+                loadedSource = nil
+                loadedPx = 0
+            }
+            .task(id: offscreen ? nil : "\(source?.absoluteString ?? "")|\(reload ? px : loadedPx)|\(cacheOnly)") {
+                guard !offscreen, !Task.isCancelled else { return }
+                guard let source else {
+                    image = nil
+                    loadedSource = nil
+                    loadedPx = 0
+                    return
+                }
+                guard px > 0, reload || image == nil else { return }
                 if let hit = ImageLoader.shared.cached(source, px: px) {
                     image = hit
                     loadedSource = source
@@ -55,7 +72,7 @@ struct CoverImage: View {
                     return
                 }
                 let loaded = await ImageLoader.shared.image(source, px: px)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, !offscreen else { return }
                 withAnimation(.easeOut(duration: 0.12)) {
                     if let loaded { image = loaded } else if loadedSource != source { image = nil }
                     loadedSource = source
@@ -82,11 +99,13 @@ extension CoverImage {
 
 /// Столбики «сейчас играет» (в плашке длительности, `IMG_6770`): играет — прыгают, пауза — замирают.
 struct EqualizerBars: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var playing: Bool
     var color: Color
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: !playing)) { context in
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: scenePhase != .active || !playing || reduceMotion)) { context in
             let t = context.date.timeIntervalSinceReferenceDate
             HStack(alignment: .center, spacing: 2.5) {
                 ForEach(0 ..< 4, id: \.self) { i in
@@ -102,12 +121,12 @@ struct EqualizerBars: View {
     }
 }
 
-/// Строка трека, компактный вид (IOS_COMPACT Э3, макет `design/ios-compact/`): высота 56, обложка 44, название `body`
-/// medium, исполнитель `small`, длительность `meta` простым текстом, «⋯» 36×44. Играющий — название акцентом, вместо
+/// Строка трека, компактный вид (IOS_COMPACT Э3, макет `design/ios-compact/`): обычная высота 56, обложка 44, название `body`
+/// medium, исполнитель `small`, длительность цифрами одной ширины, «⋯» 44×44. Играющий — название акцентом, вместо
 /// длительности — столбики. «⋯» и долгое нажатие — лист трека, свайп вбок — действие из «Жестов» (`gestures.library.*`).
 struct TrackRow: View {
     /// Сторона обложки строки (под неё же подгрузка заранее, `coverPrefetch`).
-    static let coverSide: CGFloat = 44
+    static let coverSide = TrackLine.cover
     let track: Track
     var playing = false
     /// Убрать из списка, где показан (Любимые, плейлист) — пункт «Удалить из плейлиста» в листе.
@@ -116,70 +135,112 @@ struct TrackRow: View {
     var swipes = true
     /// Строка под исполнителем — почему трек здесь (подборки Главной); пусто — нет строки.
     var note: String = ""
+    var locked = false
+    var occurrence: PlaylistOccurrence?
     /// Своё меню трека вместо общего `router.trackMenu` — для листов, поверх которых общий лист не покажется.
     var onMenu: (@MainActor () -> Void)?
     let action: @MainActor () -> Void
     @Environment(PlaybackEngine.self) private var engine
     @Environment(Router.self) private var router
+    @Environment(\.libraryDensity) private var density
+    @Environment(\.coverTransit) private var transit
+    @Environment(\.displayScale) private var scale
+    @State private var coverPosition = CoverPosition()
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    private var stacked: Bool { textSize.isAccessibilitySize }
+    private var customSound: Bool { LibraryStore.shared.sound(for: track.ref) != nil }
 
     var body: some View {
-        HStack(spacing: Sp.s3) {
-            Button(action: action) {
-                HStack(spacing: Sp.s3) {
-                    CoverImage(url: track.coverURL, cornerRadius: 6)
-                        .frame(width: Self.coverSide, height: Self.coverSide)
-                    VStack(alignment: .leading, spacing: 1) {
-                        TrackTitle(track: track, playing: playing)
-                        if !note.isEmpty {
-                            Text(note)
-                                .sonarFont(.meta)
-                                .foregroundStyle(Theme.textTertiary)
-                                .lineLimit(1)
-                        }
-                        // трек Spotify играет из другого сервиса: «играет с SoundCloud» (источник ещё не найден — строки нет)
-                        if playing, let from = engine.playsFrom(for: track) {
-                            Text(from)
-                                .sonarFont(.meta)
-                                .foregroundStyle(Theme.textTertiary)
-                                .lineLimit(1)
-                                .transition(.opacity)
-                        }
+        HStack(alignment: stacked ? .top : .center, spacing: TrackLine.gap(dense: stacked || customSound)) {
+            Button(action: playFromRow) {
+                let layout = stacked
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: Sp.s1))
+                    : AnyLayout(HStackLayout(spacing: TrackLine.gap(dense: false)))
+                layout {
+                    HStack(spacing: Sp.s2) {
+                        CoverImage(url: track.coverURL, cornerRadius: TrackLine.coverRadius)
+                            .frame(width: Self.coverSide, height: Self.coverSide)
+                            .opacity(locked ? 0.3 : 1)
+                            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { coverPosition.move(to: $0) }
+                        if stacked { metadata }
                     }
-                    Spacer(minLength: Sp.s1)
+                    labels.frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .frame(minHeight: TrackLine.touch)
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle(scale: 0.98, haptic: false))
             .simultaneousGesture(LongPressGesture(minimumDuration: 0.45).onEnded { _ in open() })
 
-            if LibraryStore.shared.sound(for: track.ref) != nil {
-                // свой звук трека («Для этого трека»): скорость, тон, реверб или эквалайзер только у него
-                SonarIcon(.sliders, size: 14)
-                    .foregroundStyle(Theme.accent.opacity(0.85))
-                    .transition(.scale(scale: 0.6).combined(with: .opacity))
-                    .accessibilityLabel(t("Свой звук трека"))
-            }
+            if !stacked { metadata }
 
-            DurationPill(ms: track.durationMs, playing: playing, isPlaying: engine.isPlaying)
-
-            Button(action: open) {
-                SonarIcon(.more, size: 20)
+            Button(action: { if locked { remove?() } else { open() } }) {
+                SonarIcon(locked ? .trash : .more, size: TrackLine.actionIcon)
                     .foregroundStyle(Theme.textSecondary)
-                    .frame(width: 36, height: 44)
+                    .frame(width: TrackLine.touch, height: TrackLine.touch)
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle(scale: 0.85))
-            .accessibilityLabel(t("Меню трека"))
+            .accessibilityLabel(locked ? t("Убрать из плейлиста") : t("Меню трека"))
         }
-        .frame(minHeight: 56)
+        .padding(.vertical, stacked ? Sp.s2 : 0)
+        .frame(minHeight: density.minHeight)
         // свайпы из Профиль → Жесты → Медиатека (по умолчанию — «Играть следующим»)
-        .modifier(OptionalTrackSwipe(on: swipes, track: track, remove: remove))
+        .modifier(OptionalTrackSwipe(on: swipes, track: track, remove: remove, occurrence: occurrence))
         .opacity(track.available ? 1 : 0.4)
-        .animation(Motion.spring, value: LibraryStore.shared.sound(for: track.ref) != nil)
+        .animation(Motion.spring, value: customSound)
+    }
+
+    private func playFromRow() {
+        let previous = engine.timelineGeneration
+        let frame = coverPosition.rect
+        action()
+        guard let transit, !locked, track.available, !router.playerOpen, engine.current?.ref == track.ref,
+              previous != engine.timelineGeneration else { return }
+        transit.start(track, generation: engine.timelineGeneration, from: .init(rect: frame, radius: TrackLine.coverRadius),
+                      to: .mini, scale: scale)
+        coverPosition.watch(transit)
+    }
+
+    private var labels: some View {
+        let lines = TrackLine.lines(for: textSize)
+        return VStack(alignment: .leading, spacing: 1) {
+            TrackTitle(track: track, playing: playing, lines: lines)
+                .opacity(locked ? 0.7 : 1)
+            if locked {
+                HStack(spacing: Sp.s1) {
+                    SonarIcon(.lock, size: TrackLine.statusIcon)
+                    Text(t("За лимитом этого плейлиста")).sonarFont(.meta)
+                }.foregroundStyle(Theme.textSecondary)
+            }
+            if !note.isEmpty { detail(note, lines: lines) }
+            if playing, let from = engine.playsFrom(for: track) {
+                detail(from, lines: lines).transition(.opacity)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func detail(_ text: String, lines: Int?) -> some View {
+        Text(text).sonarFont(.meta).foregroundStyle(Theme.textTertiary).lineLimit(lines)
+    }
+
+    @ViewBuilder private var metadata: some View {
+        if customSound {
+            SonarIcon(.sliders, size: TrackLine.statusIcon)
+                .foregroundStyle(Theme.accent.opacity(0.85))
+                .transition(.scale(scale: 0.6).combined(with: .opacity))
+                .accessibilityLabel(t("Свой звук трека"))
+        }
+        DurationPill(ms: track.durationMs, playing: playing, isPlaying: engine.isPlaying)
     }
 
     private func open() {
-        if let onMenu { onMenu() } else { router.showMenu(track, remove: remove) }
+        if locked { router.say(t("За лимитом этого плейлиста")); return }
+        if let reason = occurrence?.blockedReason { router.say(reason); return }
+        if let onMenu { onMenu() }
+        else { router.trackMenu = TrackMenuItem(track: track, remove: remove, occurrence: occurrence) }
     }
 
     static func time(_ ms: Int) -> String {
@@ -192,28 +253,29 @@ struct TrackRow: View {
 struct TrackTitle: View {
     let track: Track
     var playing = false
+    var lines: Int? = 1
     private var downloads: DownloadStore { DownloadStore.shared }
     private var removed: Bool { RemovedTracks.shared.refs.contains(track.ref) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            HStack(spacing: Sp.s1 + 2) {
+            HStack(alignment: .firstTextBaseline, spacing: Sp.s1 + 2) {
                 if removed {
-                    SonarIcon(.close, size: 14)
+                    SonarIcon(.close, size: TrackLine.statusIcon)
                         .foregroundStyle(Theme.danger)
                         .accessibilityLabel(t("Трек удалён с SoundCloud — возможно, по жалобе правообладателя. Это не ошибка Sonar"))
                 }
                 if downloads.isDownloaded(track.ref) {
-                    SonarIcon(.download, size: 14)
+                    SonarIcon(.download, size: TrackLine.statusIcon)
                         .foregroundStyle(Theme.textTertiary)
                         .transition(.scale.combined(with: .opacity))
                 }
                 Text(track.title)
                     .sonarFont(.body, weight: .medium)
                     .foregroundStyle(playing ? Theme.accent : Theme.text)
-                    .lineLimit(1)
+                    .lineLimit(lines)
             }
-            HStack(spacing: 5) {
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
                 if track.explicit {
                     Text(verbatim: "E")
                         .font(Font.system(size: 9, weight: .bold))
@@ -225,7 +287,7 @@ struct TrackTitle: View {
                 Text(track.artist)
                     .sonarFont(.small)
                     .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
+                    .lineLimit(lines)
             }
         }
         .animation(Motion.spring, value: downloads.isDownloaded(track.ref))
@@ -245,7 +307,8 @@ struct DurationPill: View {
                     .transition(.scale(scale: 0.6).combined(with: .opacity))
             } else {
                 Text(TrackRow.time(ms))
-                    .sonarFont(.meta, mono: true)
+                    .font(TrackLine.time)
+                    .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(Theme.textTertiary)
                     .transition(.opacity)
             }
@@ -255,15 +318,36 @@ struct DurationPill: View {
     }
 }
 
+extension PlaylistOccurrence {
+    @MainActor var blockedReason: String? {
+        let store = PlaylistStore.shared
+        guard resolve(in: store, limit: nil, available: { _ in true }) != nil else {
+            return t("Состав изменился. Сравни версии ещё раз.")
+        }
+        if resolve(in: store, limit: SonarDeep.myPlaylistLimit, available: { _ in true }) == nil {
+            return t("За лимитом этого плейлиста")
+        }
+        return OfflineMode.shared.filter.isAvailable(ref) ? nil : t("Офлайн")
+    }
+}
+
 /// Свайпы строки — только если они не мешают листать (`TrackRow.swipes`).
 private struct OptionalTrackSwipe: ViewModifier {
     let on: Bool
     let track: Track
     let remove: (@MainActor () -> Void)?
+    let occurrence: PlaylistOccurrence?
+    @Environment(Router.self) private var router
 
     func body(content: Content) -> some View {
         if on {
-            content.trackSwipe(.library, track: track, remove: remove)
+            content.trackSwipe(.library, track: track, remove: remove) { action in
+                if action != .delete, let reason = occurrence?.blockedReason {
+                    router.say(reason)
+                    return
+                }
+                GestureRunner.perform(action, track: track, remove: remove, occurrence: occurrence)
+            }
         } else {
             content
         }

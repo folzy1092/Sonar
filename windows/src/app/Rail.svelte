@@ -98,7 +98,7 @@
     switch (pinKind(p.ref)) {
       case 'liked': return go('playlist', 'favorites')
       case 'downloads': return go('playlist', 'downloads')
-      case 'wave': return void wave.toggle()
+      case 'wave': return go('home', 'wave')
       case 'own': return go('playlist', p.ref)
       default:
         settingsPanel.close()

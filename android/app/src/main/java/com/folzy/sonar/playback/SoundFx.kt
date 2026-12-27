@@ -20,6 +20,7 @@ import com.folzy.sonar.playback.fx.Equalizer
  */
 @UnstableApi
 internal class SoundFx {
+    val route = EqAudioRoute()
     val equalizer = Equalizer()
     val dsp = BlendDeckDsp()
 
@@ -29,14 +30,14 @@ internal class SoundFx {
             DefaultAudioSink.Builder(context)
                 .setEnableFloatOutput(enableFloatOutput)
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                .setAudioTrackProvider(route.provider)
                 .setAudioProcessors(arrayOf(dsp, equalizer))
                 .build()
     }
 
-    /** Только эквалайзер: он у обоих дек одинаковый, а скорость и тон — у главного. */
+    /** AutoEq, эквалайзер, реверберация и пространство. Скорость и тон каждого дека сохраняются. */
     fun applyEqualizer(state: SoundState) {
-        equalizer.setGains(state.eqGains)
-        equalizer.setEnabled(state.eqEnabled)
+        equalizer.configureCurve(state)
     }
 
     fun apply(exo: ExoPlayer, state: SoundState) {

@@ -302,6 +302,13 @@ class Rig(private val setup: RigSetup = RigSetup()) : BlendHost {
         }
     }
 
+    /** Под нагрузкой обработчик следующего тика срабатывает один раз, а звук продолжает идти. */
+    fun delayedTick(sec: Double) {
+        ticks += (sec / RIG_STEP).roundToInt()
+        for (deck in listOf(deckA) + loaded) deck.tick(sec)
+        fireTimers()
+    }
+
     fun until(maxSec: Double = 60.0, done: () -> Boolean) {
         var t = 0.0
         while (!done()) {

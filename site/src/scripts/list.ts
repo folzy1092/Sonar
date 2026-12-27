@@ -1,7 +1,8 @@
 // Живая часть /p/<код>: снимок плейлиста или альбома с сервера → шапка с коллажем и строки треков. Каждая строка —
 // короткая ссылка на трек из опубликованного снимка, там плеер, текст и кнопки сервисов. Чистая логика — `lib/list-page.ts`.
+import { browserPlatform } from '../lib/account-download'
 import { pluralForm } from '../i18n/plural'
-import { collage, listAppLink, listCode, parseList, trackHref, trackShare, type ListSnapshot } from '../lib/list-page'
+import { collage, listAppLink, listCode, listFailure, parseList, trackHref, trackShare, type ListSnapshot } from '../lib/list-page'
 import { soundcloud, youtube } from './track'
 import { embedUrl, serviceLinks, formatTime } from '../lib/track-page'
 
@@ -35,35 +36,135 @@ export function initListPage(): void {
   const loading = $(root, '[data-loading]')!
   const failed = $(root, '[data-failed]')!
   const retry = $<HTMLButtonElement>(root, '[data-retry]')!
+  const denied = root.querySelectorAll<HTMLElement>('[data-denied]')
+  const recheck = $<HTMLButtonElement>(root, '[data-recheck]')!
+  const placeholder = $(root, '[data-body]')!.cloneNode(true) as HTMLElement
+  // При возврате из кеша страницы вступительная анимация уже прошла.
+  for (const block of placeholder.querySelectorAll('[data-reveal]')) block.removeAttribute('data-reveal')
+  // Доступ мог измениться между выдачей HTML с Open Graph и загрузкой снимка.
+  const clearSummary = () => {
+    document.title = s.eyebrow.playlist
+    for (const meta of document.querySelectorAll(
+      'meta[property="og:title"], meta[property="og:description"], meta[property="og:image"], meta[name="description"]',
+    )) meta.setAttribute('content', '')
+  }
+  let dispose = () => {}
+  const resetSnapshot = () => {
+    dispose()
+    dispose = () => {}
+    $(root, '[data-body]')!.replaceWith(placeholder.cloneNode(true))
+    const background = $(document, '[data-backdrop]')
+    if (background) {
+      background.hidden = true
+      background.removeAttribute('src')
+      background.classList.remove('is-loaded')
+    }
+    clearSummary()
+  }
+  let revision = 0
   const attempt = async () => {
+    const current = revision
     if (retry.disabled) return
     retry.disabled = true
+    for (const state of denied) state.hidden = true
+    bad.hidden = true
     failed.hidden = true
     loading.hidden = false
     try {
       const data = await load(code)
-      if (data) show(root, s, data, code)
-      else bad.hidden = false
+      if (revision !== current) return
+      if (typeof data !== 'string') {
+        const leave = show(root, s, data, code)
+        const cancel = watchAccess(code, () => {
+          resetSnapshot()
+          void attempt()
+        })
+        dispose = () => { cancel(); leave() }
+        return
+      }
+      clearSummary()
+      if (data === 'missing') bad.hidden = false
+      else if (data === 'retry') failed.hidden = false
+      else $(root, `[data-denied="${data}"]`)!.hidden = false
     } catch {
-      failed.hidden = false
+      if (revision === current) {
+        clearSummary()
+        failed.hidden = false
+      }
     } finally {
-      loading.hidden = true
-      retry.disabled = false
+      if (revision === current) {
+        loading.hidden = true
+        retry.disabled = false
+      }
     }
   }
   retry.addEventListener('click', attempt)
+  recheck.addEventListener('click', attempt)
+  // Страницу могут вернуть кнопкой «Назад» уже после закрытия ссылки.
+  // Убираем снимок до заморозки, а при восстановлении проверяем доступ заново.
+  window.addEventListener('pagehide', event => {
+    if (!event.persisted) return dispose()
+    revision++
+    retry.disabled = false
+    resetSnapshot()
+  })
+  window.addEventListener('pageshow', event => { if (event.persisted) void attempt() })
   void attempt()
 }
 
-async function load(code: string): Promise<ListSnapshot | null> {
+// Успешная проверка не перерисовывает подборку и не затрагивает текущий виджет.
+function watchAccess(code: string, revoke: () => void): () => void {
+  const interval = 60_000
+  let nextAllowed = 0
+  let busy = false
+  let timer: number
+  const lifetime = new AbortController()
+  function cancel() {
+    lifetime.abort()
+    window.clearTimeout(timer)
+  }
+  function schedule() {
+    window.clearTimeout(timer)
+    if (document.hidden || busy || lifetime.signal.aborted) return
+    timer = window.setTimeout(check, Math.max(0, nextAllowed - Date.now()))
+  }
+  async function check() {
+    if (document.hidden || lifetime.signal.aborted) return
+    busy = true
+    nextAllowed = Date.now() + interval
+    const request = new AbortController()
+    const abort = () => request.abort()
+    const timeout = window.setTimeout(abort, 8000)
+    lifetime.signal.addEventListener('abort', abort)
+    try {
+      const response = await fetch(`/api/share/p/${code}`, {
+        method: 'HEAD', credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', signal: request.signal,
+      })
+      if (lifetime.signal.aborted) return
+      if (response.status === 405) cancel()
+      else if ([401, 403, 404, 410].includes(response.status)) revoke()
+    } catch {
+      // Сбой сети не означает, что доступ отозван.
+    } finally {
+      window.clearTimeout(timeout)
+      lifetime.signal.removeEventListener('abort', abort)
+      busy = false
+      schedule()
+    }
+  }
+  document.addEventListener('visibilitychange', schedule, { signal: lifetime.signal })
+  if (!document.hidden) timer = window.setTimeout(check, interval)
+  return cancel
+}
+
+async function load(code: string): Promise<ListSnapshot | ReturnType<typeof listFailure>> {
   const request = new AbortController()
   const timeout = window.setTimeout(() => request.abort(), 8000)
   try {
     const r = await fetch(`/api/share/p/${code}`, {
-      credentials: 'omit', referrerPolicy: 'no-referrer', signal: request.signal,
+      credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', signal: request.signal,
     })
-    if (r.status === 400 || r.status === 404) return null
-    if (!r.ok) throw new Error('share unavailable')
+    if (!r.ok) return listFailure(r.status, await r.json().catch(() => null))
     const data = parseList(await r.json())
     if (!data) throw new Error('invalid share response')
     return data
@@ -152,10 +253,11 @@ function rows(root: HTMLElement, s: Strings, data: ListSnapshot, code: string): 
   )
 }
 
-/** «Открыть в Sonar» — только где схема sonar:// есть (iPhone). Открываем по нажатию. */
+/** «Открыть в Sonar» — по нажатию на поддерживаемой платформе. */
 function openInApp(root: HTMLElement, code: string): void {
-  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
-  if (!ios) return
+  const platform = browserPlatform(navigator.userAgent, navigator.maxTouchPoints)
+  if (!platform) return
+  for (const link of root.querySelectorAll<HTMLAnchorElement>('[data-install]')) link.hash = platform
   const app = listAppLink(code)
   const open = $<HTMLAnchorElement>(root, '[data-open]')!
   open.href = app
@@ -163,7 +265,7 @@ function openInApp(root: HTMLElement, code: string): void {
 }
 
 // Один официальный виджет за раз. Только явное действие начинает сеанс.
-function playlistPlayer(root: HTMLElement, s: Strings, data: ListSnapshot, code: string): void {
+function playlistPlayer(root: HTMLElement, s: Strings, data: ListSnapshot, code: string): () => void {
   const button = $<HTMLButtonElement>(root, '[data-listen]')!
   const panel = $(root, '[data-playlist-player]')!
   const box = $(panel, '[data-frame]')!
@@ -229,14 +331,16 @@ function playlistPlayer(root: HTMLElement, s: Strings, data: ListSnapshot, code:
     else select(index)
   })
   next.addEventListener('click', () => { if (!next.disabled) select(index + 1) })
-  window.addEventListener('pagehide', () => { stop(); panel.hidden = true })
+  const leave = () => { stop(); panel.hidden = true }
+  $(root, '[data-open]')!.addEventListener('click', leave)
+  return leave
 }
 
-function show(root: HTMLElement, s: Strings, data: ListSnapshot, code: string): void {
+function show(root: HTMLElement, s: Strings, data: ListSnapshot, code: string): () => void {
   $(root, '[data-body]')!.hidden = false
   document.title = `${data.name}${data.artist ? ` — ${data.artist}` : ''} · Sonar`
   header(root, s, data)
   rows(root, s, data, code)
   openInApp(root, code)
-  playlistPlayer(root, s, data, code)
+  return playlistPlayer(root, s, data, code)
 }

@@ -16,6 +16,7 @@ const settingWrites: unknown[] = []
 let delayed: (() => void) | null = null
 let hold = false
 let fail = false
+const responses: Array<(value: object) => void> = []
 
 function user(id: string) {
   account.sessionGeneration++
@@ -32,6 +33,10 @@ mockIPC(async (cmd, input) => {
   const { method, path, body } = (input ?? {}) as { method: string; path: string; body: unknown }
   if (cmd === 'account_api') {
     requests.push({ user: account.user?.id, method, path, body })
+    if (location.search === '?deep') {
+      if (method !== 'GET') throw new Error('Только чтение')
+      return path === 'me/subscription' ? new Promise<object>(resolve => responses.push(resolve)) : []
+    }
     if (method === 'POST') return { ...first, ...body as object, id: 'mine', author_display_name: 'Свое имя', is_mine: true }
     if (method === 'DELETE') return null
     if (fail) { fail = false; throw new Error('test disconnection') }
@@ -41,6 +46,17 @@ mockIPC(async (cmd, input) => {
         delayed = () => resolve({ items: [{ ...first, name: 'Устаревший ответ', id: 'old' }], next_before: null })
       })
     }
+    if (location.search === '?hundred') {
+      const offset = Number(new URLSearchParams(path.split('?')[1]).get('before') ?? 0)
+      const size = Math.min(24, 100 - offset)
+      return {
+        items: Array.from({ length: size }, (_, i) => ({
+          ...first, id: 'row-' + (offset + i), name: 'Ночь в городе ' + (offset + i),
+          created_at: first.created_at - i - offset, is_mine: i % 2 === 0,
+        })),
+        next_before: offset + size < 100 ? String(offset + size) : null,
+      }
+    }
     return path.includes('before=') ? { items: [first, next], next_before: null } : { items: [first], next_before: 'cursor/1' }
   }
   if (cmd === 'set_setting' && String((input as { key?: string })?.key).startsWith('audio.')) settingWrites.push(input)
@@ -49,7 +65,7 @@ mockIPC(async (cmd, input) => {
 
 Object.assign(window, {
   fixture: {
-    requests, settingWrites, eq, user, offline, settingsPanel,
+    requests, settingWrites, eq, user, offline, settingsPanel, responses, settings,
     hold: () => { hold = true },
     fail: () => { fail = true },
     release: () => { delayed?.(); delayed = null },

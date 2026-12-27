@@ -9,6 +9,7 @@ import com.folzy.sonar.core.model.number
 import com.folzy.sonar.core.model.string
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,7 +19,7 @@ import kotlinx.serialization.json.JsonElement
 // `windows/src/lib/list-share.ts`. Ссылка `try-sonar.ru[/язык]/p/<код>` или `sonar://playlist/<код>` → снимок
 // `GET /api/share/p/<код>` (docs/API.md «Плейлист и альбом по ссылке») → экран `SharedListScreen`. Правила разбора ссылки
 // и снимка — **менять во всех местах: iOS, Windows, Android**; общий пример — `site/src/lib/list-share.fixture.json`
-// (`links`, `snapshots`). Построения снимка для отправки («Поделиться» плейлистом) на Android пока нет.
+// (`links`, `snapshots`). Исходящая карточка — PublicPlaylist.
 
 /** Строка трека в снимке: то, что видно на странице сайта и в предпросмотре. */
 data class SharedItem(
@@ -49,7 +50,7 @@ data class SharedSnapshot(
 sealed interface SharedOpened {
     data class Ready(val snapshot: SharedSnapshot) : SharedOpened
 
-    /** Кода нет (404 или код неверной формы). */
+    /** Кода нет (отозван, истёк или код неверной формы). */
     data object Missing : SharedOpened
 
     data object Offline : SharedOpened
@@ -83,7 +84,7 @@ object SharedList {
         return "${ShareLinkCodec.SITE}${if (lang == "ru") "" else "/$lang"}/p/$code"
     }
 
-    private fun shareRef(ref: String?): String? {
+    internal fun shareRef(ref: String?): String? {
         if (ref == null) return null
         val cut = ref.indexOf(':')
         if (cut <= 0) return null
@@ -139,7 +140,7 @@ object SharedList {
 
     /**
      * Открыть `/p/<код>` (`ShareLinkClient.openList`): офлайн — [SharedOpened.Offline] без запроса, код неверной формы —
-     * [SharedOpened.Missing] без запроса, 404 — [SharedOpened.Missing], любая другая ошибка и непонятный ответ — [SharedOpened.Failed].
+     * [SharedOpened.Missing] без запроса, 403, 404 и 410 — [SharedOpened.Missing], любая другая ошибка и непонятный ответ — [SharedOpened.Failed].
      */
     suspend fun open(code: String, offline: Boolean, fetch: suspend (String) -> JsonElement): SharedOpened {
         if (offline) return SharedOpened.Offline
@@ -149,7 +150,29 @@ object SharedList {
         } catch (e: CancellationException) {
             throw e
         } catch (e: ApiError) {
-            if (e.status == 404) SharedOpened.Missing else SharedOpened.Failed
+            if (e.status in unavailable) SharedOpened.Missing else SharedOpened.Failed
+        }
+    }
+
+    private val unavailable = setOf(403, 404, 410)
+
+    /** Проверка доступности без повторного чтения содержимого и без нового открытия ссылки. */
+    internal suspend fun watch(code: String, resume: Boolean, show: () -> Unit, head: suspend (String) -> Unit): SharedOpened? {
+        if (!ShareLinkCodec.validCode(code)) return SharedOpened.Missing
+        var visible = false
+        if (!resume) { show(); visible = true }
+        while (true) {
+            if (visible) delay(60_000)
+            try {
+                head(code)
+            } catch (e: ApiError) {
+                if (e.status == 405) {
+                    if (!visible) show()
+                    return null
+                }
+                return if (e.status in unavailable) SharedOpened.Missing else SharedOpened.Failed
+            }
+            if (!visible) { show(); visible = true }
         }
     }
 }

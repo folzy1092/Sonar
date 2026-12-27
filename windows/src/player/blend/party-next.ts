@@ -3,6 +3,7 @@
 export function partyNext<T extends { ref: string }>(
   tracks: readonly T[], order: readonly number[], pos: number, manual: ReadonlySet<number>,
   auto: ReadonlySet<number>, request: readonly T[], accepted: boolean,
+  key: (row: T) => string = row => row.ref,
 ) {
   const head = order[pos + 1]
   const hold = accepted && head !== undefined
@@ -11,7 +12,7 @@ export function partyNext<T extends { ref: string }>(
   for (let k = order.length - 1; k >= at; --k) {
     const i = order[k]
     if (manual.has(i) || auto.has(i)) continue
-    const ref = tracks[i].ref
+    const ref = key(tracks[i])
     const slots = free.get(ref) ?? []
     slots.push(i)
     free.set(ref, slots)
@@ -22,11 +23,11 @@ export function partyNext<T extends { ref: string }>(
   const taken = new Set<number>()
   for (const [k, track] of request.entries()) {
     // B уже загружается или звучит и ещё не стал текущим. Не перезапускаем его.
-    if (!k && hold && tracks[head].ref === track.ref && !manual.has(head)) {
+    if (!k && hold && key(tracks[head]) === key(track) && !manual.has(head)) {
       marked.add(head)
       continue
     }
-    const slot = free.get(track.ref)?.pop()
+    const slot = free.get(key(track))?.pop()
     const index = slot ?? tracks.length + added.length
     if (slot === undefined) added.push(track)
     else taken.add(slot)

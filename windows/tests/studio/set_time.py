@@ -81,6 +81,23 @@ with sync_playwright() as pw:
         print('ordered set reached playList')
     else:
         print('play unavailable under current local access rules')
+    load('own&none&n=10')
+    assert target(1)['durationMs'] == 1134000
+    page.evaluate('''async () => {
+        const {api}=await import('/src/lib/api.ts')
+        api.trackSound=async()=>({rate:.5, linked:false, pitch:0, reverb:0, eq:null})
+    }''')
+    if play.is_enabled():
+        play.click()
+        dialog.locator('.time').wait_for()
+        assert page.evaluate('audit.calls.plays') == []
+        assert page.evaluate('audit.calls.writes.filter(([k])=>k.startsWith("audio."))') == []
+        assert page.evaluate('audit.setBuilder.timed.durationMs') == 1056000
+        assert shot('changed-speed') == 5
+        play.click()
+        dialog.wait_for(state='detached')
+        assert page.evaluate('audit.calls.plays') == [['sc:'+str(i) for i in range(1,6)]]
+        print('changed speed confirmed separately before playback')
     load('rate=1.25&own&none&n=2000')
     timed = target(1)
     assert page.evaluate('audit.calls.requests') == 100

@@ -21,10 +21,13 @@ internal class PlayerTimelineGesture(
     private val downY: Float,
     private val touchSlop: Float,
     private val longPressMs: Long,
+    private val pixelsPerDp: Float = 1f,
 ) {
     private enum class Mode { Undecided, Drag, Cancelled, Done }
 
-    private val available = durationMs > 0L && widthPx.isFinite() && widthPx > 0f
+    private var lastX = downX
+    private var translated = 0.0
+    private val available = pixelsPerDp.isFinite() && pixelsPerDp > 0 && durationMs > 0L && widthPx.isFinite() && widthPx > 0f
     private val anchorMs = startMs.coerceIn(0L, durationMs.coerceAtLeast(0L))
     private var mode = if (available) Mode.Undecided else Mode.Cancelled
 
@@ -36,7 +39,6 @@ internal class PlayerTimelineGesture(
             cancel()
             return null
         }
-        // Keep the entire signed translation from DOWN, even after hitting either end.
         val dx = x.toDouble() - downX
         val dy = y.toDouble() - downY
         if (mode == Mode.Undecided) {
@@ -47,7 +49,16 @@ internal class PlayerTimelineGesture(
             if (abs(dx) <= touchSlop || abs(dx) <= abs(dy)) return null
             mode = Mode.Drag
         }
-        return clamp(anchorMs + (dx / widthPx * durationMs))
+        // Масштаб действует только на новое движение. Возврат к полосе не меняет уже выбранное время.
+        val distance = abs(dy) / pixelsPerDp
+        val divisor = when {
+            distance >= 76 -> 10.0
+            distance >= 32 -> 4.0
+            else -> 1.0
+        }
+        translated += (x.toDouble() - lastX) / divisor
+        lastX = x
+        return clamp(anchorMs + translated / widthPx * durationMs)
     }
 
     fun release(x: Float, y: Float, heldMs: Long): Long? {

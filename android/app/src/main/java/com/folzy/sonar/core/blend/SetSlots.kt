@@ -21,21 +21,22 @@ internal object SetSlots {
     ): List<Int> {
         val next = ArrayList<Int>(slots.size)
         val group = ArrayList<SetInput>()
-        fun commitGap() {
+        fun commitGap(preserveLast: Boolean = false) {
             if (group.isEmpty()) return
             if (rebuild && group.size > 1) {
                 val first = group.indexOfFirst { it.bpm != null && it.loudness != null }
                 if (first >= 0) group.add(group.removeAt(first))
             }
-            SetBuilder.build(group, curve, targets = targets, offset = offset + next.size).rows.mapTo(next) { it.ref.toInt() }
+            SetBuilder.build(group, curve, targets = targets, offset = offset + next.size, preserveLast = preserveLast)
+                .rows.mapTo(next) { it.ref.toInt() }
             group.clear()
         }
         for (slot in slots.distinct()) {
             val item = input.getOrNull(slot) ?: continue
             if (slot in pins) {
-                commitGap()
+                commitGap(preserveLast = true)
                 next.add(slot)
-            } else group.add(item.copy(ref = slot.toString()))
+            } else group.add(item.copy(ref = slot.toString(), sourceRef = item.ref))
         }
         commitGap()
         return next

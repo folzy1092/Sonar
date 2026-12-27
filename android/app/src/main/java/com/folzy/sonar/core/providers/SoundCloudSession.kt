@@ -38,7 +38,6 @@ internal class SoundCloudSession(
     /** «Ядро не починило ключи — показать плашку „Войди заново“». */
     private val onReloginNeeded: () -> Unit,
 ) {
-    private class ClientPick(val client: SoundCloud, val isPublic: Boolean)
 
     private class LastSilent(val atMs: Long, val old: String?, val outcome: SoundCloudRepair.Silent)
 
@@ -60,7 +59,10 @@ internal class SoundCloudSession(
     private var repairedTo: StoredService<SoundCloudCreds>? = null
 
     /** Публичный client_id с soundcloud.com — когда своих ключей нет (поиск и открытые треки). */
+    // Параллельные запросы каталога и плеера обновляют отвергнутый ID один раз.
+    private val publicMutex = Mutex()
     private var publicClientId: String? = null
+    private var publicRefreshAt: Long? = null
 
     /**
      * Тихий вход SoundCloud (скрытый WebView) — ставит приложение, у ядра нет WebView. Прежний `oauth_token` → исход.
@@ -113,26 +115,39 @@ internal class SoundCloudSession(
         }
     }
 
-    /** Ключи SoundCloud: свои, иначе публичный client_id с сайта. public — их можно взять заново при 401/403. */
-    private suspend fun client(renew: Boolean = false, anonymous: Boolean = false): ClientPick {
-        val own = if (anonymous) null else host.stored()?.creds
-        if (own != null) return ClientPick(clients.soundCloud(own), isPublic = false)
-        val known = if (renew) null else locked { publicClientId }
-        if (known != null) return ClientPick(clients.soundCloud(SoundCloudCreds(known)), isPublic = true)
-        val id = clients.publicClientId()
-        locked { publicClientId = id }
-        return ClientPick(clients.soundCloud(SoundCloudCreds(id)), isPublic = true)
+    private suspend fun publicClient(rejected: String? = null): SoundCloud? {
+        val id = publicMutex.withLock {
+            val current = publicClientId
+            if (current != null && current != rejected) return@withLock current
+            if (rejected != null) {
+                val now = clockMs()
+                if (publicRefreshAt?.let { now - it in 0L until 30_000L } == true) return null
+            }
+            val next = clients.publicClientId()
+            publicClientId = next
+            if (rejected != null) publicRefreshAt = clockMs()
+            next
+        }
+        return if (id == rejected) null else clients.soundCloud(SoundCloudCreds(id))
     }
 
-    /** Public calls use a distinct anonymous client; never borrow personal credentials. */
     suspend fun <T> publicCall(call: suspend (SoundCloud) -> T): T {
+        val epoch = locked { loginEpoch }
+        suspend fun run(client: SoundCloud): T {
+            if (locked { loginEpoch != epoch }) throw CancellationException()
+            val value = call(client)
+            if (locked { loginEpoch != epoch }) throw CancellationException()
+            return value
+        }
+        val client = checkNotNull(publicClient())
         try {
-            return call(client(anonymous = true).client)
+            return run(client)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
             if (!MusicCore.isAuthError(error)) throw error
-            return call(client(renew = true, anonymous = true).client)
+            if (locked { loginEpoch != epoch }) throw CancellationException()
+            return run(publicClient(client.clientId) ?: throw error)
         }
     }
 
@@ -156,20 +171,15 @@ internal class SoundCloudSession(
     suspend fun <T> call(call: suspend (SoundCloud) -> T): T {
         val stored = host.stored()
         if (!stored?.creds?.oauthToken.isNullOrEmpty() && isStale()) throw ServiceError(SoundCloudRepair.RELOGIN_MESSAGE)
-        val pick = if (stored != null) ClientPick(clients.soundCloud(stored.creds), false) else client(anonymous = true)
+        if (stored == null) return publicCall(call)
         try {
-            val value = call(pick.client)
+            val value = call(clients.soundCloud(stored.creds))
             if (host.stored() !== stored) throw CancellationException()
             return value
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
             if (!MusicCore.isAuthError(error)) throw error
-            if (pick.isPublic || stored == null) {
-                val value = call(client(renew = true, anonymous = true).client)
-                if (host.stored() != null) throw CancellationException()
-                return value
-            }
             return repair(stored, error, call)
         }
     }

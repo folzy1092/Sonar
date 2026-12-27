@@ -60,7 +60,7 @@ def item(con: sqlite3.Connection, r: sqlite3.Row) -> dict:
     body = json.loads(r["body_json"])
     return {"id": r["id"], "kind": r["kind"], "from": _sender(con, r["from_id"]), "track": body.get("track"),
             "emoji": body.get("emoji"), "answer": r["answer"], "created_at": r["created_at"],
-            "updated_at": r["updated_at"]}
+            "updated_at": r["updated_at"], "read_at": body.get("read_at")}
 
 
 def _next_update(con: sqlite3.Connection, to_id: str, now: int) -> int:
@@ -162,7 +162,7 @@ def answer(con: sqlite3.Connection, me: str, item_id: str, action, now: int | No
     with tx(con):
         r = con.execute("SELECT * FROM inbox WHERE id = ? AND to_id = ? AND kind = 'suggestion' AND created_at > ?",
                         (item_id, me, now - RETENTION_MS)).fetchone()
-        if r is None:
+        if r is None or F.either_blocked(con, me, r["from_id"]):
             raise InboxError(404, "not_found", "Предложения нет")
         if r["answer"] == action:
             return {**item(con, r), "repeat": True}, r["from_id"]
@@ -173,6 +173,23 @@ def answer(con: sqlite3.Connection, me: str, item_id: str, action, now: int | No
     return item(con, con.execute("SELECT * FROM inbox WHERE id = ?", (item_id,)).fetchone()), r["from_id"]
 
 
+def mark_read(con: sqlite3.Connection, me: str, item_id: str, now: int | None = None) -> dict:
+    """Отдельная отметка получателя. Чтение предложения не отвечает на него."""
+    now = now or now_ms()
+    with tx(con):
+        row = con.execute("SELECT * FROM inbox WHERE id = ? AND to_id = ? AND created_at > ?",
+                          (item_id, me, now - RETENTION_MS)).fetchone()
+        if not row or F.either_blocked(con, me, row["from_id"]):
+            raise InboxError(404, "not_found", "Объект больше недоступен")
+        body = json.loads(row["body_json"])
+        if body.get("read_at") is not None:
+            return item(con, row)
+        body["read_at"] = now
+        con.execute("UPDATE inbox SET body_json = ?, updated_at = ? WHERE id = ?",
+                    (json.dumps(body, ensure_ascii=False), _next_update(con, me, now), item_id))
+        return item(con, con.execute("SELECT * FROM inbox WHERE id = ?", (item_id,)).fetchone())
+
+
 def listing(con: sqlite3.Connection, me: str, since: int = 0, now: int | None = None,
             *, since_id: str | None = None) -> list[dict]:
     """Входящие за 7 дней, изменённые после `since`, по возрастанию `updated_at`; от заблокированных — нет."""
@@ -180,7 +197,8 @@ def listing(con: sqlite3.Connection, me: str, since: int = 0, now: int | None = 
     rows = con.execute(
         "SELECT * FROM inbox WHERE to_id = ? AND (updated_at > ? OR (updated_at = ? AND id > ?)) AND created_at > ?"
         " AND from_id NOT IN (SELECT blocked_id FROM user_blocks WHERE user_id = ?)"
-        " ORDER BY updated_at, id LIMIT ?", (me, since, since, since_id, now - RETENTION_MS, me, LIST_MAX)).fetchall()
+        " AND from_id NOT IN (SELECT user_id FROM user_blocks WHERE blocked_id = ?)"
+        " ORDER BY updated_at, id LIMIT ?", (me, since, since, since_id, now - RETENTION_MS, me, me, LIST_MAX)).fetchall()
     return [item(con, r) for r in rows]
 
 

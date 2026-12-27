@@ -13,6 +13,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.foundation.layout.padding
+import com.folzy.sonar.core.account.ApiError
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -78,6 +81,31 @@ fun UserProfileScreen(
     modifier: Modifier = Modifier,
     onOpenThread: ((String) -> Unit)? = null,
 ) {
+    val owner by SonarApp.account.ownerGeneration.collectAsState()
+    val privacy by SonarApp.privacy.values.collectAsState()
+    val offline by OfflineFlag.state.collectAsState()
+    val revision by SonarApp.friends.revision.collectAsState()
+    key(username, owner, privacy, offline, revision) {
+        if (offline) {
+            Text(t("Нет доступа к сети: включён офлайн-режим"), modifier.padding(env.padding), color = Theme.textSecondary)
+        } else {
+            ProfileContent(username, env, player, currentRef, onOpenUser, onOpenArtist, onSearchArtist, modifier, onOpenThread)
+        }
+    }
+}
+
+@Composable
+private fun ProfileContent(
+    username: String,
+    env: PageEnv,
+    player: PlayerController,
+    currentRef: Flow<String?>,
+    onOpenUser: (String) -> Unit,
+    onOpenArtist: (ref: String, name: String) -> Unit,
+    onSearchArtist: (String) -> Unit,
+    modifier: Modifier,
+    onOpenThread: ((String) -> Unit)?,
+) {
     val store = SonarApp.friends
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -100,15 +128,22 @@ fun UserProfileScreen(
             data = ProfileData(failed = t("Такого пользователя нет"))
             return
         }
+        extraLikes = emptyList()
+        nextLikes = null
+        likesExhausted = false
+        data = ProfileData()
         val profile = store.profile(username)
         data = try {
             val relation = store.relation(username)
-            val taste = if (relation.relation == FriendRelation.Kind.Friend) store.taste(username) else null
-            ProfileData(profile, relation, taste)
+            val visible = profile.takeUnless { relation.relation == FriendRelation.Kind.Blocked }
+            val taste = if (visible != null && relation.relation == FriendRelation.Kind.Friend) {
+                FriendsLogic.allowedTaste(store.taste(username), visible, SonarApp.privacy.values.value)
+            } else null
+            ProfileData(visible, relation, taste)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
-            ProfileData(profile, data.relation, data.taste, failed = FriendsLogic.errorText(error))
+            ProfileData(failed = FriendsLogic.errorText(error))
         }
     }
 
@@ -119,8 +154,9 @@ fun UserProfileScreen(
         busy = true
         scope.launch {
             try {
+                val revision = store.revision.value
                 action()
-                load()
+                if (revision == store.revision.value) load()
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
@@ -160,7 +196,8 @@ fun UserProfileScreen(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
-                toast(context, FriendsLogic.errorText(error))
+                if (error is ApiError && error.status in listOf(403, 404)) load()
+                else toast(context, FriendsLogic.errorText(error))
             } finally {
                 loadingLikes = false
             }
@@ -204,7 +241,7 @@ fun UserProfileScreen(
         profile?.friends?.takeIf { it.users.isNotEmpty() }?.let { friends -> item("friends") { FriendsOfFriend(friends, onOpenUser) } }
         likesItems(username, liked, profile, playingRef, likesExhausted, offline, loadingLikes, player, ::loadMoreLikes)
         profile?.playlists?.takeIf { it.isNotEmpty() }?.let { lists ->
-            item("playlists") { PlaylistsSection(lists, profile?.playlistCount ?: lists.size) }
+            item("playlists") { PlaylistsSection(lists, profile.playlistCount ?: lists.size) }
         }
         profile?.topArtists?.takeIf { it.isNotEmpty() }?.let { artists ->
             item("artists") {
@@ -240,7 +277,8 @@ fun UserProfileScreen(
     if (confirmBlock) {
         ConfirmDialog(
             title = t("Заблокировать"),
-            message = t("Заблокировать @{name}? Этот человек не сможет писать тебе и звать в друзья.", mapOf("name" to username)),
+            message = t("Заблокировать @{name}? Этот человек не сможет писать тебе и звать в друзья.", mapOf("name" to username)) +
+                " " + t("Если вы в одной комнате, ты выйдешь из неё. Если комнату создал ты, выйдет этот человек."),
             confirmLabel = t("Заблокировать"),
             destructive = true,
             onConfirm = { confirmBlock = false; run { store.block(username) } },

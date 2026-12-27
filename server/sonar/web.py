@@ -117,6 +117,14 @@ def _missing_page(directory: Path, lang: str) -> Response:
     return HTMLResponse(_missing_html(directory, lang) or "Not found", status_code=404, headers={"Cache-Control": NO_CACHE})
 
 
+_SHARE_LANG = re.compile(r'(<a\b(?=[^>]*\bdata-lang-link="(?:ru|en|uk|es|de|pl)")[^>]*?\bhref=")(/(?:en/|uk/|es/|de/|pl/)?[pt])/?(")')
+
+
+def _share_languages(html: str, suffix: str) -> str:
+    """В шаблоне Astro известен только раздел. Вставляем проверенный путь без query и фрагмента."""
+    return _SHARE_LANG.sub(lambda m: m[1] + m[2] + "/" + suffix + m[3], html)
+
+
 def _short_page(request: Request, directory: Path, lang: str, code: str, ref: str | None = None) -> Response:
     """Страница трека сайта с Open Graph этого трека; нет такой ссылки — 404 сайта."""
     data = list_shares.track_share(request.app.state.con, code, ref) if ref else shares.get(request.app.state.con, code)
@@ -124,17 +132,24 @@ def _short_page(request: Request, directory: Path, lang: str, code: str, ref: st
     if data is None or not page.is_file():
         return _missing_page(directory, lang)
     html = shares.page(page.read_text("utf-8"), data, f"{code}/{ref}" if ref else code, lang)
-    return HTMLResponse(html, headers={"Cache-Control": NO_CACHE})
+    html = _share_languages(html, f"{code}/{ref}" if ref else code)
+    return HTMLResponse(html, headers={"Cache-Control": "private, no-store" if ref else NO_CACHE})
 
 
 def _list_page(request: Request, directory: Path, lang: str, code: str) -> Response:
     """Страница плейлиста сайта с Open Graph снимка; нет такого — 404 сайта."""
     data = list_shares.get(request.app.state.con, code)
     page = directory / ("p" if lang == "ru" else f"{lang}/p") / "index.html"
-    if data is None or not page.is_file():
+    if not page.is_file():
         return _missing_page(directory, lang)
-    html = list_shares.page(page.read_text("utf-8"), data, code, lang)
-    return HTMLResponse(html, headers={"Cache-Control": NO_CACHE})
+    if data is None:
+        reason = list_shares.unavailable(request.app.state.con, code)
+        if not reason or reason[1] == "not_found":
+            return _missing_page(directory, lang)
+        html = _share_languages(page.read_text("utf-8"), code)
+        return HTMLResponse(html, status_code=reason[0], headers={"Cache-Control": "no-store"})
+    html = _share_languages(list_shares.page(page.read_text("utf-8"), data, code, lang), code)
+    return HTMLResponse(html, headers={"Cache-Control": "private, no-store"})
 
 
 def _profile_page(request: Request, directory: Path, lang: str, username: str) -> Response:

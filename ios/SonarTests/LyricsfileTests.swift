@@ -4,6 +4,24 @@ import XCTest
 
 /// `lyricsfile` из lrclib → enhanced-LRC, как ПК `lyrics/lyricsfile.rs` (общий пример — фикстура ПК).
 final class LyricsfileTests: XCTestCase {
+    func testVersionDurationAndOffset() {
+        func row(_ name: String, _ duration: Double, _ text: String) -> Lrclib.Record {
+            .init(trackName: name, duration: duration, synced: text, plain: nil)
+        }
+        let records = [
+            row("North (Live)", 120, "[00:01.00]A"),
+            row("North - Remix", 120, "[00:02.00]B"),
+            row("North (Sped Up)", 120, "[00:03.00]C"),
+            row("North", 120, "[offset:-2000]\n[01:59.00]D"),
+            row("North", 123, "[00:04.00]E"),
+            row("North", 120.2, "[00:05.00]F")
+        ]
+        for (name, mark) in [("North", "F"), ("North - Live", "A"), ("North (remix)", "B"), ("North sped-up", "C")] {
+            XCTAssertEqual(Lrclib.pick(records, duration: 120, title: name).synced?.suffix(1), Substring(mark))
+        }
+        XCTAssertNil(Lrclib.pick(Array(records.prefix(3)), duration: 120, title: "North").synced)
+    }
+
     private struct Fixture: Decodable {
         struct Case: Decodable {
             let name: String

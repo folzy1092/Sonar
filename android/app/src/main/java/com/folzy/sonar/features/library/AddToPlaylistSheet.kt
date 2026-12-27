@@ -27,6 +27,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
+import com.folzy.sonar.SonarApp
+import com.folzy.sonar.core.account.FreeTestMode
+import com.folzy.sonar.core.library.PlaylistCompare
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.storage.PlaylistMath
@@ -55,12 +58,29 @@ private val RowMinHeight = 64.dp
 /** @param onDone добавили, убрали или создали — закрыть лист и показать [String] плашкой. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AddToPlaylistSheet(track: Track, store: PlaylistStore, onDone: (String) -> Unit, onDismiss: () -> Unit) {
+fun AddToPlaylistSheet(
+    track: Track, store: PlaylistStore, onDone: (String) -> Unit, onDismiss: () -> Unit, valid: () -> Boolean = { true },
+) {
+    val generation = remember { SonarApp.account.ownerGeneration.value }
+    val testing by FreeTestMode.owner.collectAsState()
+    val account by SonarApp.account.state.collectAsState()
+    val limited = remember(testing, account) { store.limited() }
+    fun reason(outcome: AddOutcome?): String? = when (outcome) {
+        AddOutcome.Full -> t("В плейлисте уже {n} треков или больше. Освободи место, чтобы добавить ещё один.",
+            mapOf("n" to PlaylistCompare.FREE_ROWS.toString()))
+        AddOutcome.Multiple -> t("Здесь несколько копий. Убери нужную в самом плейлисте.")
+        else -> null
+    }
     val playlists by store.playlists.collectAsState()
     var naming by remember { mutableStateOf(false) }
 
     fun tap(playlist: SonarPlaylist) {
-        val message = when (AddToPlaylistLogic.tap(store, playlist.id, track)) {
+        val result = SonarApp.account.withCurrentOwner(generation) {
+            if (!valid()) AddOutcome.Changed else AddToPlaylistLogic.tap(store, playlist.id, track, playlist)
+        }
+        val message = when (result) {
+            AddOutcome.Full, AddOutcome.Multiple -> reason(result).orEmpty()
+            AddOutcome.Changed, null -> t("Сессия сменилась — повтори")
             AddOutcome.Added -> t("Добавлено в «{name}»", mapOf("name" to playlist.name))
             AddOutcome.Removed -> t("Убрано из «{name}»", mapOf("name" to playlist.name))
             AddOutcome.AlreadyIn -> t("Уже в «{name}»", mapOf("name" to playlist.name))
@@ -89,7 +109,8 @@ fun AddToPlaylistSheet(track: Track, store: PlaylistStore, onDone: (String) -> U
                     )
                 }
                 items(playlists, key = { it.id }) { playlist ->
-                    PlaylistRow(playlist, inside = playlist.tracks.any { it.ref == track.ref }, onClick = { tap(playlist) })
+                    val issue = reason(AddToPlaylistLogic.reason(playlist, track, limited))
+                    PlaylistRow(playlist, inside = playlist.tracks.any { it.ref == track.ref }, issue = issue, onClick = { tap(playlist) })
                 }
                 if (playlists.isEmpty()) {
                     item(key = "empty") { HintCard(R.drawable.ic_music, t("Своих плейлистов пока нет"), Modifier.padding(top = Sp.s3)) }
@@ -104,7 +125,9 @@ fun AddToPlaylistSheet(track: Track, store: PlaylistStore, onDone: (String) -> U
             confirmLabel = t("Создать"),
             onConfirm = { name ->
                 naming = false
-                AddToPlaylistLogic.createWith(store, name, track)?.let { onDone(t("Добавлено в «{name}»", mapOf("name" to it))) }
+                SonarApp.account.withCurrentOwner(generation) {
+                    if (valid()) AddToPlaylistLogic.createWith(store, name, track) else null
+                }?.let { onDone(t("Добавлено в «{name}»", mapOf("name" to it))) }
             },
             onDismiss = { naming = false },
         )
@@ -112,7 +135,7 @@ fun AddToPlaylistSheet(track: Track, store: PlaylistStore, onDone: (String) -> U
 }
 
 @Composable
-private fun PlaylistRow(playlist: SonarPlaylist, inside: Boolean, onClick: () -> Unit) {
+private fun PlaylistRow(playlist: SonarPlaylist, inside: Boolean, issue: String?, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = RowMinHeight).pressable(scale = 0.98f, onClick = onClick),
         horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -128,6 +151,7 @@ private fun PlaylistRow(playlist: SonarPlaylist, inside: Boolean, onClick: () ->
                 overflow = TextOverflow.Ellipsis,
             )
             Text(text = tracksCount(playlist.tracks.size), style = TypeScale.small.style(), color = Theme.textSecondary, maxLines = 1)
+            if (issue != null) Text(issue, style = TypeScale.small.style(), color = Theme.textSecondary)
         }
         if (inside) {
             Icon(painterResource(R.drawable.ic_check), contentDescription = t("Трек уже здесь"), tint = Theme.accent, modifier = Modifier.size(CheckSide))

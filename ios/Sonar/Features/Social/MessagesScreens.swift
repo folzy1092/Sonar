@@ -72,8 +72,10 @@ struct ThreadScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(PlaybackEngine.self) private var engine
     @State private var store = DMStore.shared
-    @State private var draft = ""
-    @State private var attachCurrent = false
+    @Environment(Router.self) private var router
+    @State private var momentTask: Task<Void, Never>?
+    @State private var momentRequest = UUID()
+    private var draft: MessageDraft { ConversationDrafts.shared.current(.direct(threadID)) }
     @State private var loadingOlder = false
 
     var body: some View {
@@ -126,25 +128,43 @@ struct ThreadScreen: View {
             await store.loadThread(threadID)
             await store.run()
         }
-        .onDisappear { if store.openThread == threadID { store.openThread = nil } }
+        .onDisappear {
+            momentTask?.cancel()
+            momentRequest = UUID()
+            momentTask = nil
+            if store.openThread == threadID { store.openThread = nil }
+        }
     }
 
     private var composer: some View {
-        VStack(alignment: .leading, spacing: Sp.s2) {
+        @Bindable var draft = self.draft
+        return VStack(alignment: .leading, spacing: Sp.s2) {
             if let err = store.lastError {
                 Text(err).sonarFont(.meta).foregroundStyle(Theme.danger)
             }
             HStack(spacing: Sp.s2) {
-                if let track = engine.current {
-                    Button { attachCurrent.toggle() } label: {
+                if let track = draft.track ?? engine.current {
+                    Button { draft.track = draft.track == nil ? track : nil } label: {
                         SonarIcon(.music, size: 18)
-                            .foregroundStyle(attachCurrent ? Theme.accentInk : Theme.text)
+                            .foregroundStyle(draft.track != nil ? Theme.accentInk : Theme.text)
                             .frame(width: Ctl.m, height: Ctl.m)
-                            .background(attachCurrent ? Theme.accent : Theme.raised, in: Circle())
+                            .background(draft.track != nil ? Theme.accent : Theme.raised, in: Circle())
                     }
                     .accessibilityLabel(t("Прикрепить «{title}»", ["title": track.title]))
                 }
-                TextField(t("Сообщение"), text: $draft, axis: .vertical)
+                if let track = engine.current {
+                    CircleButton(icon: .clock, size: Ctl.m, iconSize: 18, label: t("Поделиться моментом")) {
+                        guard let moment = engine.shareableMoment, moment.ref == track.ref else {
+                            router.say(t("Версия или длительность трека отличается"))
+                            return
+                        }
+                        if !TrackMoment.parse(draft.text).contains(moment) {
+                            draft.text += (draft.text.isEmpty ? "" : "\n") + moment.link + " "
+                        }
+                    }
+                    .disabled(draft.sending)
+                }
+                TextField(t("Сообщение"), text: $draft.text, axis: .vertical)
                     .lineLimit(1 ... 5)
                     .padding(.horizontal, Sp.s3).padding(.vertical, 10)
                     .background(Theme.raised, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -153,6 +173,7 @@ struct ThreadScreen: View {
                         .frame(width: Ctl.m, height: Ctl.m).background(Theme.accent, in: Circle())
                 }
                 .accessibilityLabel(t("Отправить"))
+                .disabled(draft.sending)
             }
             Text(t("Сообщения не защищены сквозным шифрованием: сервер видит текст и хранит его 30 дней."))
                 .sonarFont(.meta).foregroundStyle(Theme.textTertiary)
@@ -161,16 +182,59 @@ struct ThreadScreen: View {
         .padding(.vertical, Sp.s2)
     }
 
-    private func submit() {
-        var atts: [DMAttachment] = []
-        if attachCurrent, let tr = engine.current {
-            atts.append(.track(ref: tr.ref, title: tr.title, artist: tr.artist, coverURL: tr.coverURL))
+    private func openMoment(_ moment: TrackMoment, fromStart: Bool = false) {
+        guard momentTask == nil else { return }
+        let stamp = AccountStore.shared.sessionStamp
+        let intent = engine.intentGeneration
+        let offline = OfflineMode.shared.isOn
+        let request = UUID()
+        momentRequest = request
+        momentTask = Task { @MainActor in
+            defer { if momentRequest == request { momentTask = nil } }
+            @MainActor func current() -> Bool {
+                !Task.isCancelled && stamp == AccountStore.shared.sessionStamp &&
+                intent == engine.intentGeneration && offline == OfflineMode.shared.isOn && momentRequest == request
+            }
+            let known = offline ? OfflineMode.shared.availableTracks.first { $0.ref == moment.ref } :
+                engine.tracks.first { $0.ref == moment.ref && $0.available }
+            let track: Track?
+            if let known { track = known }
+            else if !offline { track = await MusicCore.shared.track(ref: moment.ref) }
+            else { track = nil }
+            guard current() else { return }
+            guard let track, track.available, track.ref == moment.ref else { router.say(t("Трек не найден")); return }
+            guard !engine.sharedSessionProtected else { router.showMenu(track); return }
+            let item = try? await engine.prepareShared(track)
+            guard current() else { return }
+            guard var item else { router.say(t("Трек не найден")); return }
+            if !fromStart {
+                let alternate = item.playable.via != nil || item.playable.preview
+                guard moment.matches(track.ref, durationMs: track.durationMs, alternate: alternate) else {
+                    router.say(t("Версия или длительность трека отличается"), seconds: 9, actions: [
+                        .init(label: t("Слушать с начала")) {
+                            if current() { openMoment(moment, fromStart: true) }
+                        }
+                    ])
+                    return
+                }
+                item.handoffTime = Double(moment.at) / 1000
+            }
+            if !(await engine.playShared(track, prepared: item, context: t("Из сообщений"))), current() {
+                router.say(t("Трек не найден"))
+            }
         }
-        guard case let .success(text) = DMCore.checkDraft(draft, attachments: atts) else { return }
+    }
+
+    private func submit() {
+        let draft = self.draft
+        guard let request = draft.begin() else { return }
+        let session = AccountStore.shared.sessionStamp
         store.lastError = nil
-        draft = ""
-        attachCurrent = false
-        Task { await store.send(thread: threadID, text: text, attachments: atts, replyTo: nil) }
+        Task {
+            guard session == AccountStore.shared.sessionStamp else { return }
+            let sent = await store.send(thread: threadID, text: request.text, attachments: request.attachments, replyTo: nil, id: request.id)
+            if session == AccountStore.shared.sessionStamp { draft.finish(request, sent: sent) }
+        }
     }
 
     private func bubble(_ m: DMMessage) -> some View {
@@ -179,10 +243,23 @@ struct ThreadScreen: View {
             if m.deleted {
                 Text(t("Сообщение удалено")).sonarFont(.small).italic().foregroundStyle(Theme.textTertiary)
             } else {
-                if !m.text.isEmpty {
-                    Text(m.text).sonarFont(.body).foregroundStyle(mine ? Theme.accentInk : Theme.text)
+                let moments = TrackMoment.parse(m.text)
+                let content = TrackMoment.body(m.text, moments: moments)
+                if !content.isEmpty {
+                    Text(content).sonarFont(.body).foregroundStyle(mine ? Theme.accentInk : Theme.text)
                         .padding(.horizontal, Sp.s3).padding(.vertical, 8)
                         .background(mine ? Theme.accent : Theme.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+                ForEach(moments, id: \.self) { moment in
+                    Button { openMoment(moment) } label: {
+                        HStack {
+                            SonarIcon(.clock, size: 18)
+                            Text(t("Слушать с {time}", ["time": moment.time])).sonarFont(.small, weight: .medium)
+                        }
+                        .foregroundStyle(Theme.accent)
+                        .frame(minHeight: 44)
+                    }
+                    .disabled(momentTask != nil)
                 }
                 ForEach(Array(m.attachments.enumerated()), id: \.offset) { _, a in
                     AttachmentCard(attachment: a, context: t("Из сообщений"),

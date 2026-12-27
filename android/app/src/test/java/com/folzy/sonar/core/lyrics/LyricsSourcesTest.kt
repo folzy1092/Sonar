@@ -22,6 +22,22 @@ import org.junit.Test
 
 /** lrclib и Genius: разбор, подбор и настоящие запросы на MockWebServer (общий `Http.client`). */
 class LyricsSourcesTest {
+    @Test fun versionDurationAndOffset() {
+        fun row(title: String, time: Double, text: String) = Lrclib.Record(title, time, synced = text, plain = null)
+        val records = listOf(
+            row("North (Live)", 120.0, "[00:01.00]A"),
+            row("North - Remix", 120.0, "[00:02.00]B"),
+            row("North (Sped Up)", 120.0, "[00:03.00]C"),
+            row("North", 120.0, "[offset:-2000]\n[01:59.00]D"),
+            row("North", 123.0, "[00:04.00]E"),
+            row("North", 120.2, "[00:05.00]F"),
+        )
+        for ((name, mark) in listOf("North" to 'F', "North - Live" to 'A', "North (remix)" to 'B', "North sped-up" to 'C')) {
+            assertEquals(mark, Lrclib.pick(records, 120.0, name).synced?.last())
+        }
+        assertNull(Lrclib.pick(records.take(3), 120.0, "North").synced)
+    }
+
     private lateinit var server: MockWebServer
 
     @Before

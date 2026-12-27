@@ -352,6 +352,8 @@ const NAV = [
         visibility 0s linear var(--t);
     }
 
+    :global(html:not(.js)) .hdr:has(.hdr__burger:focus) .hdr__nav,
+    :global(html:not(.js)) .hdr__nav:focus-within,
     .hdr.is-open .hdr__nav {
       opacity: 1;
       visibility: visible;

@@ -1,5 +1,9 @@
 // Польский словарь (dm).
 export default {
+  'Поделиться моментом': 'Udostępnij ten moment',
+  'Слушать с {time}': 'Odtwórz od {time}',
+  'Версия или длительность трека отличается': 'Wersja lub długość utworu się różni',
+  'Слушать с начала': 'Odtwórz od początku',
   'Сообщения': 'Wiadomości',
   'Написать': 'Napisz',
   'Трек': 'Utwór',

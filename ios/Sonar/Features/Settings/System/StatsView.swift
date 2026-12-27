@@ -17,6 +17,7 @@ struct StatsView: View {
     @State private var stats: ListeningStats?
     @State private var statsSession: ListeningSession?
     @State private var selectedBucket: Date?
+    @State private var showHistory = false
 
     private struct Request: Equatable {
         let read: PlayLog.Read
@@ -50,8 +51,13 @@ struct StatsView: View {
                     .frame(height: 260)
                     .redacted(reason: .placeholder)
             }
+            SystemSection {
+                SystemButtonRow(icon: .calendar, title: t("История прослушиваний"), subtitle: t("Календарь"),
+                                chevron: true) { showHistory = true }
+            }
             RecapSection()
         }
+        .sheet(isPresented: $showHistory) { ListeningCalendarSheet(log: log) }
         .animation(Motion.spring, value: stats)
         .task(id: request) {
             let chosen = request.period

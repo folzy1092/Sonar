@@ -14,6 +14,7 @@
   import FallbackOrder from '../../components/settings/FallbackOrder.svelte'
   import Choice from '../../components/settings/Choice.svelte'
   import BlendSettings from './BlendSettings.svelte'
+  import StereoCheck from './StereoCheck.svelte'
   import Headphones from './Headphones.svelte'
   import { applyMode, transitionMode, type TransitionMode } from '../../player/blend/settings'
   import { settings } from '../../lib/settings.svelte'
@@ -92,19 +93,37 @@
     settings.set('audio.crossfade', next.crossfade)
   }
 
-  function setDevice(id: string) {
-    settings.set('audio.output_device', id)
-    void player.setOutput(id)
+  const output = player.output
+  const outputHint = $derived(output.pending ? t('Переключаю устройство…')
+    : output.issue === 'lost' ? t('Аудиовыход изменился. Проверь громкость перед воспроизведением.')
+    : output.issue === 'failed' ? t('Не удалось сменить устройство вывода')
+    : !output.supported ? t('Выбери устройство в настройках системы.')
+    : t('Выберите аудиоустройство для воспроизведения музыки на этом компьютере'))
+
+  async function setDevice(id: string) {
+    if (await output.choose(id)) settings.set('audio.output_device', id)
   }
 </script>
 
-<Rows
-  title={t('Куда выводить звук?')}
-  hint={t('Выберите аудиоустройство для воспроизведения музыки на этом компьютере')}
-  value={settings.get('audio.output_device')}
-  options={devices.map((d) => ({ id: d.id, label: !d.id ? t(d.label) : d.label || t('Устройство {n}', { n: d.n ?? 1 }), sub: t(d.sub), icon: 'speaker' as const }))}
-  onchange={setDevice}
-/>
+{#if output.supported && devices.length > 1}
+  <Rows
+    title={t('Куда выводить звук?')}
+    hint={outputHint}
+    value={output.current}
+    disabled={output.pending}
+    options={devices.map((d) => ({ id: d.id, label: !d.id ? t(d.label) : d.label || t('Устройство {n}', { n: d.n ?? 1 }), sub: t(d.sub), icon: 'speaker' as const }))}
+    onchange={setDevice}
+  />
+{:else}
+  <div class="set-row">
+    <span class="set-text">
+      <b>{t('Куда выводить звук?')}</b>
+      <small role="status">{!output.supported || output.issue || output.pending ? outputHint : t('Системное устройство')}</small>
+    </span>
+  </div>
+{/if}
+
+<StereoCheck />
 
 <Rows
   title={t('Какое качество?')}

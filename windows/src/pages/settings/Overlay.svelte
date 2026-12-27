@@ -126,7 +126,7 @@
     tile={modeTile}
     onchange={(v) => settings.set('overlay.mode', v)}
   />
-  <div class="dimmable" class:off>
+  <div class="dimmable" class:off inert={off}>
     <Switch
       title={t('Появляться само')}
       hint={t('Свернул Sonar или спрятал в трей: оверлей показывается. Вернул окно: прячется')}
@@ -144,7 +144,7 @@
   <span class="big fullcard" class:sq={shape === 'square'} style:--z={num('scale') / 100}><i class="art" style:--art={cover ? `url("${cover}")` : null}></i><i class="ln"></i><i class="ln short"></i></span>
 {/snippet}
 
-<div class="dimmable" class:off>
+<div class="dimmable" class:off inert={off}>
   <Card title={t('Положение на экране')} hint={positionHint}>
     {#if shown.length && picked.monitor}
       <MonitorScheme

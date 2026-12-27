@@ -34,6 +34,7 @@ import androidx.glance.layout.Column
 import androidx.glance.layout.ContentScale
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
+import androidx.glance.layout.fillMaxHeight
 import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.height
@@ -54,7 +55,6 @@ import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.i18n.I18n
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.features.shortcuts.PlayTarget
-import com.folzy.sonar.playback.PlaybackService
 import com.folzy.sonar.ui.components.CoverLoader
 import com.folzy.sonar.ui.theme.Ctl
 import com.folzy.sonar.ui.theme.IconSize
@@ -63,8 +63,6 @@ import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.ThemeTokens
 import com.folzy.sonar.ui.theme.TypeScale
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 
 // Виджет «Домой»: что играет (обложка, название, исполнитель) с кнопками ⏮ ⏯ ⏭ и три кнопки запуска — Любимые, Sonar Mix,
@@ -86,17 +84,18 @@ class SonarWidget : GlanceAppWidget() {
             // Сессия Glance живёт до ~45 с после последнего обновления и не пересоздаётся от `updateAll`, пока жива, поэтому
             // вид и обложка читаются здесь, внутри содержимого: сменился трек или пауза — перерисуется сама сессия.
             // Позиция и очередь вид не меняют (`distinctUntilChanged`), виджет не дёргается каждую секунду.
-            val flow = remember { PlaybackService.state.map(WidgetView::from).distinctUntilChanged() }
-            val view by flow.collectAsState(WidgetView.from(PlaybackService.state.value))
+            val flow = remember { WidgetLaunch.frames(context) }
+            val frame by flow.collectAsState(WidgetFrame(WidgetView(), WidgetLaunch.generation(context).value))
+            val view = frame.view
             val coverUrl = view.coverUrl
             // Смена ключа у одного produceState перезапускает загрузку, оставляя старое значение.
             // Новый слот сразу рисует знак Sonar, пока другая обложка не готова.
-            val cover by key(view.accountGeneration, coverUrl) {
+            val cover by key(frame.ticket, view.accountGeneration, coverUrl) {
                 produceState<Bitmap?>(initialValue = null) {
                     value = withContext(Dispatchers.IO) { coverUrl?.let { loadCover(context, it) } }
                 }
             }
-            WidgetBody(context, view, cover)
+            WidgetBody(context, view, cover, frame.ticket)
         }
     }
 
@@ -110,8 +109,10 @@ class SonarWidget : GlanceAppWidget() {
 
 private fun openApp(context: Context): Action = actionStartActivity(Intent(context, SonarActivity::class.java))
 
-private fun launch(context: Context, target: PlayTarget): Action =
-    actionStartActivity(Intent(Intent.ACTION_VIEW, target.uri.toUri()).setClass(context, SonarActivity::class.java))
+private fun launch(context: Context, target: PlayTarget, generation: String): Action {
+    val uri = target.uri.toUri().buildUpon().appendQueryParameter(WidgetLaunch.PARAMETER, generation).build()
+    return actionStartActivity(Intent(Intent.ACTION_VIEW, uri).setClass(context, SonarActivity::class.java))
+}
 
 @DrawableRes
 private fun glyph(target: PlayTarget): Int = when (target) {
@@ -123,7 +124,7 @@ private fun glyph(target: PlayTarget): Int = when (target) {
 private val tokens get() = ThemeTokens.dark
 
 @Composable
-private fun WidgetBody(context: Context, view: WidgetView, cover: Bitmap?) {
+private fun WidgetBody(context: Context, view: WidgetView, cover: Bitmap?, generation: String) {
     Column(
         modifier = GlanceModifier
             .fillMaxSize()
@@ -133,15 +134,15 @@ private fun WidgetBody(context: Context, view: WidgetView, cover: Bitmap?) {
             .padding(Sp.s3)
             .clickable(openApp(context)),
     ) {
-        NowPlaying(view, cover, modifier = GlanceModifier.fillMaxWidth().defaultWeight())
+        NowPlaying(view, cover, generation, modifier = GlanceModifier.fillMaxWidth().defaultWeight())
         Spacer(GlanceModifier.height(Sp.s2))
-        LaunchButtons(context)
+        LaunchButtons(context, generation)
     }
 }
 
 /** Верхняя строка: обложка (или знак) · название и исполнитель · ⏮ ⏯ ⏭. */
 @Composable
-private fun NowPlaying(view: WidgetView, cover: Bitmap?, modifier: GlanceModifier) {
+private fun NowPlaying(view: WidgetView, cover: Bitmap?, generation: String, modifier: GlanceModifier) {
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
         val coverModifier = GlanceModifier.size(Ctl.l).cornerRadius(INNER_RADIUS)
         if (cover != null) {
@@ -171,13 +172,13 @@ private fun NowPlaying(view: WidgetView, cover: Bitmap?, modifier: GlanceModifie
                 )
             }
         }
-        if (view.hasControls) Controls(view)
+        if (view.hasControls) Controls(view, generation)
     }
 }
 
 @Composable
-private fun Controls(view: WidgetView) {
-    val ticket = actionParametersOf(widgetActionKey to view.actionKey)
+private fun Controls(view: WidgetView, generation: String) {
+    val ticket = actionParametersOf(widgetActionKey to view.actionKey, widgetGenerationKey to generation)
     Row(verticalAlignment = Alignment.CenterVertically) {
         ControlButton(R.drawable.ic_prev_fill, t("Назад"), actionRunCallback<PreviousAction>(ticket))
         ControlButton(
@@ -203,17 +204,17 @@ private fun ControlButton(@DrawableRes icon: Int, description: String, action: A
 
 /** Нижняя строка: три кнопки запуска, как три кнопки среднего виджета iPhone. */
 @Composable
-private fun LaunchButtons(context: Context) {
+private fun LaunchButtons(context: Context, generation: String) {
     Row(modifier = GlanceModifier.fillMaxWidth().height(Ctl.l)) {
         WidgetView.launchButtons.forEachIndexed { index, target ->
             if (index > 0) Spacer(GlanceModifier.width(Sp.s2))
             Row(
                 modifier = GlanceModifier
                     .defaultWeight()
-                    .fillMaxSize()
+                    .fillMaxHeight()
                     .background(ColorProvider(if (target == PlayTarget.Wave) tokens.s3 else tokens.s2))
                     .cornerRadius(INNER_RADIUS)
-                    .clickable(launch(context, target)),
+                    .clickable(launch(context, target, generation)),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {

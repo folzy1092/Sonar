@@ -150,5 +150,5 @@ with tempfile.TemporaryDirectory(prefix='sonar-tap-contract-') as temp:
     code.write_text(support+d[d.index('struct BlendPCMFlightBucket:'):d.index('struct BlendPCMFlightReport:')]+d[d.index('struct BlendPCMLayout {'):d.index('struct BlendPCMObservation:')]
                     +a[a.index('final class AudioTapParams:'):] + '\nfunc callback(_ tap:Tap,_ frames:Int,_ buffers:UnsafeMutablePointer<AudioBufferList>,_ framesOut:UnsafeMutablePointer<Int>,_ flagsOut:UnsafeMutablePointer<UInt32>){'
                     +body+'\n}\n'+main)
-    subprocess.run(['swiftc','-swift-version','5','-module-cache-path',str(t/'modules'),str(code),*[str(p/f) for f in ('PlayerDSP.swift','SoundFX.swift','Space.swift')],'-o',str(t/'tap')],check=True)
+    subprocess.run(['swiftc','-swift-version','5','-module-cache-path',str(t/'modules'),str(code),*[str(p/f) for f in ('PlayerDSP.swift','SoundFX.swift','Space.swift','EqualizerMonitor.swift','../Core/Settings/EqualizerExtras.swift')],'-o',str(t/'tap')],check=True)
     raise SystemExit(subprocess.run([str(t/'tap')],timeout=20).returncode)

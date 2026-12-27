@@ -57,7 +57,7 @@ fn read_tags(path: &Path) -> Option<Meta> {
 }
 
 /// «Исполнитель - Название» из имени файла; без « - » — всё имя как название.
-fn from_stem(path: &Path) -> (String, String) {
+pub(super) fn from_stem(path: &Path) -> (String, String) {
   let stem = path.file_stem().map(|s| s.to_string_lossy().trim().to_owned()).unwrap_or_default();
   match stem.split_once(" - ") {
     Some((a, t)) if !a.trim().is_empty() && !t.trim().is_empty() => (a.trim().to_owned(), t.trim().to_owned()),

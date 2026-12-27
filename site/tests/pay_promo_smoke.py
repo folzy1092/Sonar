@@ -23,6 +23,8 @@ async def test_checkout():
             errors, creates, quotes = [], [], []
             state = {"enabled": True, "session": True, "price": 125, "reject": False, "recovery": None}
             old_quote = asyncio.Event()
+            received = asyncio.Event()
+            disconnect = asyncio.Event()
             page.on("pageerror", lambda e: errors.append(str(e)))
 
             async def serve(route):
@@ -56,6 +58,12 @@ async def test_checkout():
                 if u.path in ("/api/web/pay/promo/orders", "/api/pay/orders"):
                     body = route.request.post_data_json
                     creates.append((u.path, body))
+                    if u.path == "/api/pay/orders" and body["username"] == "alice":
+                        if not received.is_set():
+                            received.set()
+                            await disconnect.wait()
+                            return await route.abort("connectionreset")
+                        return await route.fulfill(status=409, json={"error": {"code": "checkout_exists"}})
                     if u.path.endswith("promo/orders"):
                         assert body["agree"] is True
                         UUID(body["request_id"])
@@ -80,6 +88,7 @@ async def test_checkout():
             pay = page.locator("[data-pay-btn]")
             status = page.locator("[data-promo-status]")
             await expect(field).to_be_visible()
+            await page.locator("[data-cookie-ok]").click()
             # Consent does not create an order. Quote preview is not a reservation.
             await page.locator("[data-agree]").check()
             # The cloud headless binary may omit synthetic insertion events.
@@ -88,19 +97,26 @@ async def test_checkout():
                 await locator.evaluate("(el,value) => {el.value=value; el.dispatchEvent(new Event('input',{bubbles:true}));}",value)
 
             await fill_input(field, "OLD")
-            await apply.click()
+            async with page.expect_request("**/api/web/pay/promo/quote") as pending:
+                await apply.click()
+            assert (await pending.value).post_data_json["promo_code"] == "OLD"
             await expect(status).to_have_text("Checking promo code…")
             await fill_input(field, "NEW")
-            await apply.click()
+            async with page.expect_response("**/api/web/pay/promo/quote") as current:
+                await apply.click()
+            assert (await current.value).request.post_data_json["promo_code"] == "NEW"
             await expect(status).to_have_text("Promo code applied")
             assert not creates
             assert await page.locator("[data-sum-total]").all_text_contents() == ["125 ₽", "125 ₽"], await page.locator("[data-sum-total]").all_text_contents()
+            await expect(page.locator("[data-review-total]")).to_have_text("125 ₽")
             old_quote.set()
             await page.wait_for_timeout(200)
             assert await page.locator("[data-sum-total]").all_text_contents() == ["125 ₽", "125 ₽"], await page.locator("[data-sum-total]").all_text_contents()
+            await expect(page.locator("[data-review-total]")).to_have_text("125 ₽")
             assert "NEW" not in page.url and "OLD" not in page.url
             # Method change invalidates the displayed price and blocks checkout.
             await page.locator('[data-method="crypto"]').click()
+            await expect(page.locator("[data-review-total]")).to_have_text("150 ₽")
             await expect(pay).to_be_disabled()
             await apply.click()
             await expect(status).to_have_text("Promo code applied")
@@ -111,6 +127,7 @@ async def test_checkout():
             await expect(pay).to_be_disabled()
             await apply.click()
             await expect(status).to_have_text("Promo code applied")
+            await expect(page.locator("[data-review-total]")).to_have_text("130 ₽")
             assert await page.locator("[data-sum-total]").all_text_contents() == ["130 ₽", "130 ₽"], await page.locator("[data-sum-total]").all_text_contents()
             # Pending order discourages duplicate invoice; retries keep same request id.
             state["reject"] = True
@@ -136,11 +153,28 @@ async def test_checkout():
             # Gift hides code, then ordinary purchase has no promo or price fields.
             await fill_input(page.locator("[data-user]"), "alice")
             await expect(field).not_to_be_visible()
-            await pay.click()
+            before = len(creates)
+            await pay.evaluate("btn => {btn.click(); btn.dispatchEvent(new Event('click'))}")
+            await asyncio.wait_for(received.wait(), timeout=5)
+            await expect(pay).to_be_disabled()
+            assert len(creates) == before + 1
+            disconnect.set()
             await expect(page.locator("[data-pay-error]")).not_to_have_attribute("hidden", "")
+            await pay.click()
+            await expect(page.locator("[data-pay-error]")).to_contain_text("Order already submitted")
             route, body = creates[-1]
+            UUID(body["checkout_id"])
+            assert len(creates) == before + 2 and creates[-2][1] == body
             assert route == "/api/pay/orders" and body["username"] == "alice"
             assert not {"promo_code", "expected_amount", "request_id"}.intersection(body)
+            await page.reload()
+            # Способ оплаты в URL не сохраняется. Другая касса — отдельная попытка.
+            await page.locator('[data-method="crypto"]').click()
+            await page.locator("[data-agree]").check()
+            await pay.click()
+            await expect(page.locator("[data-pay-error]")).to_contain_text("Order already submitted")
+            assert creates[-1][1] == body
+            assert "alice" not in await page.evaluate("JSON.stringify(sessionStorage)")
             state["session"] = True
             recovered_id = "650556e5-ce44-4f90-b2d0-429c35657a99"
             state["recovery"] = recovered_id

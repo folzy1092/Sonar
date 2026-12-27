@@ -1,5 +1,6 @@
 // Сверка плеера с якорем комнаты. Смена вхождения отзывает старую загрузку сразу, без ожидания сети.
 // Менять вместе с android core/rooms/RoomPlayback.kt и ios Core/Rooms/RoomPlayback.swift.
+import { RoomDecks } from '../../player/blend/room-decks'
 import { player } from '../../player/player.svelte'
 import { account } from '../account.svelte'
 import type { Track } from '../api'
@@ -12,6 +13,7 @@ export const TICK_MS = 1000
 export interface PlaybackDeps {
   resolve: (ref: string) => Promise<Track | null>
   serverNow: () => number
+  blendReady?: (room: Room, ready: boolean) => void
 }
 
 function entry(room: Room): string | null {
@@ -28,9 +30,32 @@ export class RoomPlayback {
   private again = false
   private forceSeek = false
   private missing = false
+  private refused?: {room: Room; at: number}
+
+  private unavailable() {
+    this.missing = true
+    this.forceSeek = false
+    const room = this.room
+    if (!room || room.blend?.stage !== 'preparing') return
+    const at = this.deps.serverNow()
+    if (this.refused?.room === room && at - this.refused.at < 3000) return
+    this.refused = {room, at}
+    this.deps.blendReady?.(room, false)
+  }
   private session = 0
   private intent = 0
   private claimed = false
+
+  private mix = new RoomDecks({
+    now: () => this.deps.serverNow(),
+    answer: (room, ready) => this.deps.blendReady?.(room, ready),
+    load: async (room, ref, cue) => {
+      const generation = this.generation
+      const track = await this.deps.resolve(ref)
+      if (!track || track.ref !== ref || !this.owns(generation) || this.room?.blend?.id !== room.blend?.id) return null
+      return player.loadRoomPair(roomContext(room.id), room.queue[room.pos].ref, track, cue)
+    },
+  })
 
   constructor(private deps: PlaybackDeps) {}
 
@@ -49,6 +74,8 @@ export class RoomPlayback {
     }
     if (this.session !== account.sessionGeneration) return
     const changed = this.room && entry(this.room) !== entry(room)
+    const promoted = changed && this.owns(this.generation) && this.mix.promote(room)
+    if (changed || !room.blend || !this.owns(this.generation)) this.mix.stop()
     this.room = room
     if (changed) {
       this.generation++
@@ -57,7 +84,8 @@ export class RoomPlayback {
     }
     if (!this.owns(this.generation)) return
     if (player.context === roomContext(room.id)) {
-      if (changed || (!currentRef(room) && player.current)) player.resetRoom(roomContext(room.id), false)
+      if (room.blend && !changed && !room.playing && this.deps.blendReady && !player.loading) this.mix.update(room, true)
+      if ((changed && !promoted) || (!currentRef(room) && player.current)) player.resetRoom(roomContext(room.id), false)
       else if (!room.playing) player.pause()
     }
     this.timer ??= setInterval(() => void this.run(), TICK_MS)
@@ -79,10 +107,12 @@ export class RoomPlayback {
   }
 
   stop() {
+    this.mix.stop()
     // При первом запуске очищаем осиротевшую деку. Повторный stop уже ничем не владеет.
     const context = this.room ? roomContext(this.room.id) : this.generation === 0 ? player.context : null
     this.generation++
     this.room = null
+    this.refused = undefined
     this.missing = this.forceSeek = this.claimed = this.again = false
     if (this.timer) clearInterval(this.timer)
     this.timer = null
@@ -105,7 +135,7 @@ export class RoomPlayback {
 
   private async run() {
     const generation = this.generation
-    if (!this.owns(generation)) return
+    if (!this.owns(generation)) { this.mix.stop(); return }
     if (this.running === generation) {
       this.again = true
       return
@@ -128,18 +158,14 @@ export class RoomPlayback {
     const inRoom = player.context === context
     const local = { ref: inRoom ? (player.current?.ref ?? null) : null, positionMs: player.positionMs, durationMs: player.durationMs, playing: player.playing }
     const plan = planPlayback(room, local, this.deps.serverNow(), this.forceSeek)
+    if (this.missing) return this.unavailable()
     if (!plan.load) this.forceSeek = false
     if (!plan.load && !inRoom) return
     if (plan.load) {
-      if (this.missing) {
-        this.forceSeek = false
-        return
-      }
       const track = await this.deps.resolve(plan.load).catch(() => null)
       if (!this.owns(generation) || !this.room) return
       if (!track || track.ref !== plan.load) {
-        this.missing = true
-        this.forceSeek = false
+        this.unavailable()
         return
       }
       const restoring = player.pendingQueueRestore
@@ -155,12 +181,12 @@ export class RoomPlayback {
       if (!this.owns(generation)) return
       if (player.context === context && player.current?.ref === plan.load && !player.error) this.again = true
       else {
-        this.missing = true
-        this.forceSeek = false
+        this.unavailable()
       }
       return
     }
     this.clearStart()
+    if (room.blend && this.deps.blendReady && !player.loading) this.mix.update(room, !room.playing)
     player.setRoomRate(plan.rate, roomSpeed(room))
     if (plan.seekMs !== null) player.seek(plan.seekMs, false)
     if (plan.startInMs !== null) {

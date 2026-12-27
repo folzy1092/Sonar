@@ -99,7 +99,15 @@ pub struct Filter {
 impl Filter {
   /// Трек артиста из «Никогда» (любой из соавторов).
   pub fn is_never(&self, t: &Track) -> bool {
-    !self.never_artists.is_empty() && artist_keys(t).iter().any(|k| self.never_artists.contains(k))
+    self.excluded_artist(t, &self.never_artists)
+  }
+
+  fn excluded_artist(&self, t: &Track, excluded: &HashSet<String>) -> bool {
+    if excluded.is_empty() { return false; }
+    if artist_keys(t).iter().any(|k| excluded.contains(k)) { return true; }
+    // Перезаливы и явные фиты. Слабая часть составного имени сама по себе запретом не служит.
+    let keys = repeats::track_keys(t);
+    excluded.iter().any(|name| keys.strong.contains(&crate::lyrics::title_split::fold(name)))
   }
 }
 
@@ -1013,7 +1021,7 @@ pub fn pick_with_stats(
     .filter(|t| !filter.banned.contains(&t.ref_) && !filter.exclude.contains(&t.ref_))
     .filter(|t| filter.evidence.as_ref().is_none_or(|eligible| eligible.contains_key(&t.ref_)))
     .filter(|t| relaxed || !filter.recent.contains(&t.ref_))
-    .filter(|t| !filter.paused_artists.contains(&artist_key(t)))
+    .filter(|t| !filter.excluded_artist(t, &filter.paused_artists))
     .filter(|t| !filter.is_never(t))
     .filter(|t| session.served.get(&artist_key(t)).copied().unwrap_or(0) < SESSION_ARTIST_CAP)
     // случайные заливы незнакомых авторов SoundCloud (мало прослушиваний) — мимо
@@ -1161,7 +1169,7 @@ pub fn pick_liked(cands: Vec<Track>, taste: &Taste, session: &Session, filter: &
     .into_iter()
     .filter(|t| t.available && !filter.banned.contains(&t.ref_) && !filter.exclude.contains(&t.ref_))
     .filter(|t| filter.evidence.as_ref().is_none_or(|eligible| eligible.contains_key(&t.ref_)))
-    .filter(|t| !filter.paused_artists.contains(&artist_key(t)))
+    .filter(|t| !filter.excluded_artist(t, &filter.paused_artists))
     .filter(|t| !filter.is_never(t))
     .filter(|t| session.served.get(&artist_key(t)).copied().unwrap_or(0) < SESSION_ARTIST_CAP)
     .filter(|t| !mood || mood_score(mode, t, &taste.own_moods) > 0.0)
@@ -1232,6 +1240,7 @@ mod tests {
       available: true,
       plays: None,
       tags: None,
+      release_year: None,
     }
   }
 
@@ -1493,6 +1502,21 @@ mod tests {
   fn with_artists(mut x: Track, names: &[&str]) -> Track {
     x.artists = names.iter().map(|n| ArtistRef { ref_: format!("yma:{n}"), name: (*n).into(), avatar_url: None }).collect();
     x
+  }
+
+  #[test]
+  fn explicit_guest_is_filtered_across_services() {
+    let mut f = Filter::default();
+    f.never_artists.insert("guest".into());
+    f.paused_artists.insert("guest".into());
+    for id in ["sc:1", "ym:42", "yt:3"] {
+      let mut row = t(id, "Host");
+      row.title = "Song (feat. GUEST)".into();
+      assert!(f.is_never(&row));
+      assert!(f.excluded_artist(&row, &f.paused_artists));
+      row.title = "Guest house".into();
+      assert!(!f.is_never(&row));
+    }
   }
 
   #[test]

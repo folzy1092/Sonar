@@ -1,0 +1,21 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <instrumentation
+        android:name="com.folzy.sonar.core.importer.ImportRecoveryCheck"
+        android:targetPackage="com.folzy.sonar" />
+    <instrumentation
+        android:name="com.folzy.sonar.core.downloads.OfflineDownloadCheck"
+        android:targetPackage="com.folzy.sonar" />
+    <instrumentation
+        android:name="com.folzy.sonar.core.history.ListeningDetailsCheck"
+        android:targetPackage="com.folzy.sonar" />
+    <instrumentation
+        android:name="com.folzy.sonar.core.social.CardsCheck"
+        android:targetPackage="com.folzy.sonar" />
+    <application>
+        <!-- Отдельный UID, чтобы Android реально передавал фокус другому приложению. -->
+        <activity android:name="com.folzy.sonar.qa.FocusCheckActivity"
+            android:permission="android.permission.DUMP"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:exported="true" android:excludeFromRecents="true" />
+    </application>
+</manifest>

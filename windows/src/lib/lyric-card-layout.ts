@@ -60,6 +60,10 @@ function tokens(text: string, glue: boolean): string[] {
   return out
 }
 
+// Как Character в Swift. Не отрываем диакритику и части составного знака при переносе и сокращении.
+const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+export const cardCharacters = (text: string) => Array.from(segmenter.segment(text), part => part.segment)
+
 /** Жадный перенос слов в ширину `width`. */
 function greedy(words: string[], size: number, width: number, measure: LyricMeasure): string[] {
   const fits = (s: string) => measure(s, size) <= width
@@ -78,7 +82,7 @@ function greedy(words: string[], size: number, width: number, measure: LyricMeas
     }
     // слово шире строки (или сплошной CJK) — продолжаем текущую строку по знакам
     let cur = line ? `${line} ` : ''
-    for (const ch of Array.from(word)) {
+    for (const ch of cardCharacters(word)) {
       if (cur.trim() && !fits(cur + ch)) {
         rows.push(cur.trimEnd())
         cur = ch
@@ -112,7 +116,7 @@ export function wrapLyric(text: string, size: number, width: number, measure: Ly
 
 /** Срезать с конца, пока строка с «…» не влезет. */
 function ellipsize(text: string, size: number, width: number, measure: LyricMeasure): string {
-  let chars = Array.from(text)
+  let chars = cardCharacters(text)
   while (chars.length && measure(`${chars.join('').trimEnd()}${ELLIPSIS}`, size) > width) chars = chars.slice(0, -1)
   return `${chars.join('').trimEnd()}${ELLIPSIS}`
 }

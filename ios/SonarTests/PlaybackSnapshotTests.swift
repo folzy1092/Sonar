@@ -42,6 +42,43 @@ final class PlaybackSnapshotTests: XCTestCase {
 
     // MARK: - Формат v2
 
+    func testDiskRestartSecondCopyHistoryTailAndLateTapAfterShuffle() throws {
+        let first = tempStore()
+        let original = PlaybackSnapshot(
+            tracks: ["sc:9", "sc:1", "sc:2", "sc:1", "sc:3", "sc:4"].map { track($0) },
+            order: [1, 0, 2, 3, 5, 4], pos: 3, position: 42, context: "В дороге",
+            shuffle: false, repeatMode: .off, autoRefs: ["sc:3"])
+        XCTAssertTrue(try first.save(account: account, seq: 1, body: encoded(original)))
+        // Читаем с диска через другой экземпляр. Первая запись пропадает в офлайне.
+        let restarted = PlaybackSnapshotStore(root: first.root, legacyFile: first.legacyFile)
+        let picked = SnapshotPick.pick(restarted.load(account: account), account: account)
+        let saved = try XCTUnwrap(picked.snapshot)
+        let q = try XCTUnwrap(SnapshotRestore.queue(tracks: saved.tracks, order: saved.order,
+                                                    pos: saved.pos, offline: true, automatic: saved.automatic) {
+            $0.ref != "sc:9"
+        })
+        XCTAssertFalse(q.moved)
+        XCTAssertEqual(q.pos, 2)
+        XCTAssertEqual(q.order, [0, 1, 2, 4, 3])
+        XCTAssertEqual(q.order.map { q.tracks[$0].ref }, ["sc:1", "sc:2", "sc:1", "sc:4", "sc:3"])
+        XCTAssertEqual(q.automatic, [3])
+        let prior = QueueHistorySelection(queue: 10, trackIndex: q.order[0])
+        let target = try XCTUnwrap(prior.target(queue: 10, order: q.order, pos: q.pos))
+        XCTAssertEqual(target, 0)
+        XCTAssertEqual(Array(q.order.dropFirst(target + 1)), [1, 2, 4, 3])
+        let now = PlaybackLegacyOwnership.Selection(generation: 2, slot: 0, queue: 10,
+                                                     trackIndex: q.order[q.pos], ref: "sc:1")
+        let start = try XCTUnwrap(now.savedStart(ref: "sc:1", seconds: saved.position))
+        XCTAssertEqual(start.target(for: now), 42)
+        XCTAssertNil(start.target(for: .init(generation: 2, slot: 0, queue: 10,
+                                              trackIndex: q.order[target], ref: "sc:1")))
+        let shuffled = try XCTUnwrap(QueueMath.toggledOrder(q.order, pos: q.pos, shuffle: true))
+        XCTAssertEqual(shuffled.order[shuffled.pos], q.order[q.pos])
+        XCTAssertEqual(shuffled.order.sorted(), q.order.sorted())
+        XCTAssertNil(prior.target(queue: 10, order: shuffled.order, pos: shuffled.pos))
+        XCTAssertNil(prior.target(queue: 11, order: q.order, pos: q.pos))
+    }
+
     func testRestoredStartBelongsToOneOccurrenceUntilLoad() throws {
         var snap = snapshot(count: 2, pos: 0, position: 42)
         snap.tracks[1] = track("sc:0")

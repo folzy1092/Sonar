@@ -79,6 +79,7 @@ struct MiniPlayerSettingsView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     if engine.current != nil {
                         MiniPlayer { }
+                            .environment(\.coverTransit, nil)
                             .frame(height: BottomChrome.miniHeight)
                             .background(MiniPlayerSurface(height: BottomChrome.miniHeight))
                             .padding(.top, 6)

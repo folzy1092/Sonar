@@ -4,8 +4,17 @@
   // ползунков со значением в дБ сверху и частотой снизу (тянуть мышью, колесо — ±0.5 дБ, двойной клик —
   // 0). Правки звучат сразу (пресет можно только послушать — удержать), «Сохранить» делает кривую общей для всех треков; закрыл без сохранения —
   // вернулась сохранённая. Включён и не ровный — кнопка подсвечена. Открывается и закрывается только кликом.
+  import { headphones } from './headphones.svelte'
+  import { tempo } from './tempo.svelte'
+  import { spaceLabel, withSpaceReverb } from './space'
+  import { gatedSpace, gatedReverb } from '../lib/subscription'
+  import { mySubscription } from '../lib/my-subscription.svelte'
+  import { settings } from '../lib/settings.svelte'
+  import { player } from './player.svelte'
   import { onMount, tick } from 'svelte'
   import { boundsFor, watchMenuAnchor } from './anchored-menu'
+  import Slider from '../components/settings/Slider.svelte'
+  import { mixGains, startMix, type EqMix, type MixSide } from './eq-mix'
   import Icon from '../components/Icon.svelte'
   import { pop } from '../lib/motion'
   import { indicator } from '../lib/indicator'
@@ -15,7 +24,83 @@
   import { communityEqLibrary } from '../lib/community-eq.svelte'
   import { settingsPanel } from '../pages/settings-section.svelte'
   import { toast } from '../lib/toast.svelte'
+  import { DEVICE_PROFILES, type DeviceProfile } from './eq-devices.svelte'
   import { EQ_FREQS, EQ_GROUPS, EQ_MAX_DB, PRESET_GROUPS, eq, freqLabel, type EqGroup } from './eq.svelte'
+
+  const devices = eq.devices
+  let profiles = $state(false)
+  let profile = $state<DeviceProfile>('phones')
+  let replacing = $state(false)
+  let forget = $state(false)
+  const deviceName = (id: DeviceProfile) => id === 'phones' ? t('Наушники') : id === 'speaker' ? t('Колонка') : t('Машина')
+  const writeError = () => toast.show(t('Не удалось сохранить профиль на этом ПК'))
+  function toggleProfiles() {
+    unpeek()
+    cancelMix()
+    profiles = !profiles
+    profile = devices.active ?? devices.bound ?? 'phones'
+    replacing = forget = false
+  }
+  function storeDevice() {
+    if (devices.has(profile) && !replacing) { replacing = true; return }
+    if (!devices.save(profile, eq.gains)) writeError()
+    replacing = false
+  }
+  function bindDevice() {
+    if (!devices.link(devices.bound === profile ? null : profile)) writeError()
+  }
+  function clearLinks() {
+    if (!forget) { forget = true; return }
+    if (!devices.unlinkAll()) writeError()
+    forget = false
+  }
+  $effect(() => {
+    void eq.revision
+    void player.output.revision
+    replacing = forget = false
+  })
+
+  let measured = $state(false)
+  let side = $state<'dry' | 'wet' | null>(null)
+  const normalizing = $derived(settings.get('audio.normalize'))
+  const compensate = $derived(settings.get('audio.eq_headroom'))
+  const source = $derived(eq.trackActive ? t('Для этого трека') : eq.session ? t('Сессия') :
+    devices.active ? deviceName(devices.active) : t('Общий'))
+  const presetLabel = $derived.by(() => {
+    const preset = eq.presets.find(p => p.name === eq.activePreset)
+    return preset ? (preset.builtin ? t(preset.name) : preset.name) : t('Свой')
+  })
+  const effects = $derived.by(() => {
+    const sub = mySubscription()
+    const space = gatedSpace(tempo.space, sub)
+    const reverb = withSpaceReverb(gatedReverb(tempo.reverbOn, sub) ? tempo.reverb : 0, space)
+    const pitch = player.roomSpeedLabel !== null ? 0 : tempo.semitones
+    return [t('Скорость') + ' ' + player.speedTarget + '×', t('Питч') + ' ' + fmt(pitch),
+      space ? spaceLabel(space) : '', reverb ? t('Реверберация') + ' ' + Math.round(reverb * 100) + '%' : '',
+      headphones.active ? t('Коррекция наушников') : '',
+      normalizing ? t('Нормализация громкости') : compensate && eq.enabled && side !== 'dry' && response?.peak ? t('Компенсация усиления') : '',
+    ].filter(Boolean).join(' · ')
+  })
+  const response = $derived(eq.response)
+  const curve = $derived(response ? Array.from(response.db,(db,i) =>
+    (i * 300 / (response.db.length - 1)).toFixed(1) + ',' + (24 - Math.max(-22,Math.min(22,db))).toFixed(1)).join(' ') : '')
+  $effect(() => {
+    const meter = eq.monitor
+    const revision = response
+    const entry = player.entryIds[player.order[player.pos]] ?? player.current?.ref
+    measured = false
+    side = null
+    if (!open || catalogAway || !eq.enabled || !meter || !revision || !player.playing || entry == null) return
+    const timer = setTimeout(() => meter.read(value => measured = value), 160)
+    return () => { clearTimeout(timer); meter.end() }
+  })
+
+  function compare(value: 'dry' | 'wet') {
+    if (!measured || !eq.monitor) return
+    if (side === value) return
+    side = value
+    eq.monitor.select(value)
+  }
 
   let open = $state(false)
   let root: HTMLDivElement | undefined = $state()
@@ -36,14 +121,52 @@
   const fmt = (v: number) => (v > 0 ? `+${v}` : String(v))
 
   /** Удержание пресета: пока держишь — звучит он, отпустил — вернулась прежняя кривая (не сохраняя). */
-  let before: number[] | null = null
+  let before: { gains: number[]; revision: number } | null = null
   function peek(gains: number[]) {
-    before = $state.snapshot(eq.gains)
+    before = { gains: $state.snapshot(eq.gains), revision: eq.revision }
     eq.set(gains)
   }
   function unpeek() {
-    if (before) eq.set(before)
+    if (before?.revision === eq.revision) eq.set(before.gains)
     before = null
+  }
+
+  const mixSides = ['A', 'B'] as const
+  const entry = $derived(player.entryIds[player.order[player.pos]] ?? player.current?.ref)
+  let mix = $state<EqMix | null>(null)
+  let mixButton = $state<HTMLButtonElement>()
+  function toggleMix() {
+    unpeek()
+    if (mix) return cancelMix()
+    profiles = naming = justSaved = false
+    const preset = eq.presets.find(p => p.name === eq.activePreset)
+    mix = startMix(eq.gains, preset ? (preset.builtin ? t(preset.name) : preset.name) : t('Текущая кривая'), eq.revision, entry)
+  }
+  function cancelMix() {
+    if (!mix) return
+    before = null
+    if (mix.revision === eq.revision) eq.set(mix.original)
+    mix = null
+    mixButton?.focus({ preventScroll: true })
+  }
+  $effect(() => {
+    if (mix && (mix.revision !== eq.revision || mix.entry !== entry)) cancelMix()
+  })
+  function balance(value: number, changed = false) {
+    if (!mix || mix.revision !== eq.revision || mix.entry !== entry || (!changed && mix.amount === value)) return
+    before = null
+    mix.amount = value
+    eq.set(mixGains(mix, value))
+  }
+  function listen(which: MixSide) {
+    if (!mix) return
+    mix.side = which
+    balance(which === 'A' ? 0 : 100)
+  }
+  function pick(name: string, gains: number[]) {
+    if (!mix) return eq.set(gains)
+    mix[mix.side] = { name, gains: gains.slice() }
+    balance(mix.side === 'A' ? 0 : 100, true)
   }
 
   let bounds = $state({ down: false, room: 0, width: 340, inset: -8, gap: 10 })
@@ -63,8 +186,9 @@
 
   function close() {
     unpeek()
+    cancelMix()
     open = false
-    naming = false
+    naming = profiles = false
     eq.discard()
   }
 
@@ -93,12 +217,18 @@
   function onKey(e: KeyboardEvent) {
     if (e.key !== 'Escape' || !open || catalogAway) return
     e.stopPropagation()
+    if (mix) return cancelMix()
     close()
     opener?.focus({ preventScroll: true })
   }
 
   function save() {
-    eq.save()
+    if (mix && (mix.revision !== eq.revision || mix.entry !== entry)) return cancelMix()
+    if (!eq.save()) return writeError()
+    if (mix) {
+      mix = null
+      mixButton?.focus({ preventScroll: true })
+    }
     justSaved = true
     clearTimeout(savedTimer)
     savedTimer = setTimeout(() => (justSaved = false), 1600)
@@ -140,7 +270,7 @@
       panel?.removeEventListener('keydown', onKey)
       window.removeEventListener('mousedown', outside, true)
       clearTimeout(savedTimer)
-      if (catalogAway) eq.discard()
+      if (catalogAway || open) close()
     }
   })
 </script>
@@ -152,12 +282,71 @@
 
   {#if open && !catalogAway}
     <div class="pop" class:down={bounds.down} style:max-height="{bounds.room}px" style:width="{bounds.width}px" style:right="{bounds.inset}px" style:--menu-gap="{bounds.gap}px" data-local-menu="eq" role="dialog" aria-label={t('Эквалайзер')} tabindex="0" in:pop={{ y: bounds.down ? -8 : 8 }} out:pop={{ y: bounds.down ? -8 : 8 }}>
+      <div class="top">
       <button class="head" role="switch" aria-checked={eq.enabled} onclick={() => eq.setEnabled(!eq.enabled)}>
-        <span class="ht"><b>{t('Эквалайзер')}</b><small>{t('Настройка звука по частотам')}</small></span>
+        <span class="ht"><b>{t('Эквалайзер')}</b><small>{eq.enabled && side !== 'dry' ? source : t('Без эквалайзера')}</small></span>
         <i class="switch" class:on={eq.enabled} aria-hidden="true"></i>
       </button>
 
+        <button class="chip" aria-expanded={!!mix} class:on={!!mix} onclick={toggleMix} bind:this={mixButton}
+          aria-label={t('Сравнить пресеты')} title={t('Сравнить пресеты')}>A/B</button>
+        <button class="chip shortcut" aria-expanded={profiles} class:on={profiles} onclick={toggleProfiles}>{t('Профили звука')}</button>
+      </div>
+
       <div class="body" class:off={!eq.enabled}>
+        {#if profiles}
+          <div class="response profiles">
+            <b>{t('Сейчас')} · {eq.enabled && side !== 'dry' ? source + ' · ' + presetLabel : t('Без эквалайзера')}</b>
+            <small>{effects}</small>
+            <div class="actions">
+              {#if eq.trackMode}
+                <button class="chip" onclick={() => eq.useTrackEq(!eq.trackActive)}>
+                  {eq.trackActive ? t('Снять EQ трека') : t('Использовать EQ трека')}
+                </button>
+              {/if}
+              <button class="chip" onclick={() => eq.useSession(!eq.session)}>
+                {eq.session ? t('Снять EQ сессии') : t('Использовать до выхода')}
+              </button>
+            </div>
+            {#if eq.trackMode || eq.session}
+              <small>{t('Сначала действует EQ трека, затем сессии, затем устройства.')}</small>
+            {/if}
+            <b>{t('Устройство')} · {devices.active ? deviceName(devices.active) : t('Выключено')}</b>
+          </div>
+          <div class="devices">
+            {#each DEVICE_PROFILES as id}
+              <button class="chip" class:on={profile === id} aria-pressed={profile === id}
+                onclick={() => { profile = id; replacing = forget = false }}>{deviceName(id)}</button>
+            {/each}
+          </div>
+          <div class="response profiles">
+            {#if !devices.ready}
+              <small>{t('Профиль пока недоступен')}</small>
+            {:else}
+              <div class="actions">
+                {#if devices.has(profile)}
+                  <button class="chip" onclick={() => devices.select(devices.active === profile ? null : profile)}>
+                    {devices.active === profile ? t('Выключить') : t('Включить')}
+                  </button>
+                {/if}
+                <button class="chip" onclick={storeDevice}>{replacing ? t('Заменить профиль?') : t('Сохранить текущую кривую')}</button>
+              </div>
+              {#if devices.has(profile)}
+                {#if devices.canLink}
+                  <button class="chip" disabled={player.output.pending} onclick={bindDevice}>
+                    {devices.bound === profile ? t('Отвязать от этого выхода') : t('Привязать к этому выходу')}
+                  </button>
+                  <small>{t('При выборе этого выхода профиль включится автоматически. Привязка хранится на этом ПК.')}</small>
+                {:else}
+                  <small>{t('Для привязки выбери конкретный выход в настройках звука.')}</small>
+                {/if}
+              {/if}
+              {#if devices.linkedCount}
+                <button class="chip" onclick={clearLinks}>{forget ? t('Удалить все привязки?') : t('Отвязать все выходы ({n})', { n: devices.linkedCount })}</button>
+              {/if}
+            {/if}
+          </div>
+        {:else}
         <div class="tabs" use:indicator={{ key: group, kind: 'pill' }}>
           {#each EQ_GROUPS as g (g.id)}
             <button class:on={group === g.id} aria-pressed={group === g.id} onclick={() => (group = g.id)}>{t(g.label)}</button>
@@ -167,10 +356,10 @@
         {#if group === 'mine'}
           <div class="community-line">
             <h4>{t('Из сообщества')}</h4>
-            <button type="button" class="chip community-add" bind:this={catalogButton} onclick={browseCommunity}
+            {#if !mix}<button type="button" class="chip community-add" bind:this={catalogButton} onclick={browseCommunity}
               aria-label={t('Открыть пресеты сообщества')} title={t('Открыть пресеты сообщества')}>
               <Icon name="plus" size={16} />
-            </button>
+            </button>{/if}
           </div>
           {#if shared.length}
             <div class="grid shared" use:cascadeAll>
@@ -178,7 +367,7 @@
                 <span class="chip" class:on={p.gains.every((g, i) => Math.abs(g - eq.gains[i]) < 0.05)}>
                   <button class="pick" title={p.author_display_name ? `${p.name} · ${p.author_display_name}` : p.name}
                     use:holdPreview={{ onhold: () => peek(p.gains), onrelease: unpeek }}
-                    onclick={() => eq.set(p.gains)}>{p.name}</button>
+                    onclick={() => pick(p.name, p.gains)}>{p.name}</button>
                   <button class="del" type="button" aria-label={t('Удалить копию «{name}»', { name: p.name })}
                     title={t('Удалить')} onclick={() => removeCommunity(p.id)}><Icon name="x" size={11} /></button>
                 </span>
@@ -197,7 +386,7 @@
                   aria-pressed={eq.activePreset === p.name}
                   title={t('Удерживай, чтобы послушать, не применяя')}
                   use:holdPreview={{ onhold: () => peek(p.gains), onrelease: unpeek }}
-                  onclick={() => eq.set(p.gains)}>{p.builtin ? t(p.name) : p.name}</button>
+                  onclick={() => pick(p.builtin ? t(p.name) : p.name, p.gains)}>{p.builtin ? t(p.name) : p.name}</button>
                 {#if group === 'mine'}
                   <button class="del" aria-label={t('Удалить пресет «{name}»', { name: p.name })} title={t('Удалить')} onclick={() => eq.removePreset(p.name)}><Icon name="x" size={11} /></button>
                 {/if}
@@ -219,17 +408,43 @@
             {/if}
           </div>
         {/key}
+        {/if}
 
+        {#if mix}
+          <div class="response">
+            <small>{t('Выбери A или B, затем пресет')}</small>
+            <div class="actions">
+              {#each mixSides as which}
+                <button class="chip" aria-pressed={mix.side === which} class:on={mix.side === which}
+                  onclick={() => listen(which)}>{which} · {mix[which].name}</button>
+              {/each}
+            </div>
+            <Slider title={t('Баланс A/B')} value={mix.amount} min={0} max={100} unit="%" oninput={balance} onchange={balance} />
+            <div class="actions">
+              <button class="chip" onclick={cancelMix}>{t('Отмена')}</button>
+              <button class="chip on" onclick={save}>{t('Сохранить смесь')}</button>
+            </div>
+          </div>
+        {:else}
         <div class="bands">
           {#each EQ_FREQS as f, i (f)}
             {@const g = eq.gains[i]}
-            <div class="band">
+            {@const unavailable = !!response && f >= response.rate / 2}
+            <div class="band" class:unavailable>
               <span class="db" class:zero={Math.abs(g) < 0.05}>{fmt(g)}</span>
               <div
                 class="track"
                 class:drag={drag === i}
+                aria-disabled={unavailable}
                 role="slider"
-                tabindex="-1"
+                tabindex={unavailable ? -1 : 0}
+                onkeydown={e => {
+                  if (unavailable) return
+                  const step = e.shiftKey ? 1 : 0.5
+                  const keys: Record<string, number> = {ArrowUp:g+step,ArrowDown:g-step,ArrowRight:g+step,ArrowLeft:g-step,
+                    Home:-EQ_MAX_DB,End:EQ_MAX_DB,Delete:0}
+                  if (Object.hasOwn(keys,e.key)) { e.preventDefault(); e.stopPropagation(); eq.setBand(i,keys[e.key]) }
+                }}
                 aria-label={t('{f} Гц', { f: freqLabel(f) })}
                 aria-valuenow={g}
                 aria-valuemin={-EQ_MAX_DB}
@@ -252,17 +467,65 @@
           {/each}
         </div>
 
+        {/if}
+
+        {#if eq.enabled && response}
+          <div class="response">
+            <svg viewBox="0 0 300 48" role="img" aria-label={t('Суммарная кривая эквалайзера')}>
+              <path d="M0 24H300" stroke="currentColor" opacity=".22" />
+              <polyline points={curve} stroke="currentColor" stroke-width="1.8" fill="none" />
+            </svg>
+            <small>{t('Нужный запас')} {(Math.ceil(response.peak * 10) / 10).toFixed(1)} {t('дБ')} · {t('Расчёт для {rate} Гц', { rate: response.rate })}</small>
+            {#if EQ_FREQS.some(f => f >= response!.rate / 2)}
+              <small>{t('Недоступные полосы')} · {EQ_FREQS.filter(f => f >= response!.rate / 2).map(freqLabel).join(', ')} {t('Гц')}</small>
+            {/if}
+            <button class="head" role="switch" aria-checked={compensate} disabled={normalizing}
+              onclick={() => settings.set('audio.eq_headroom', !compensate)}>
+              <span class="ht">{t('Компенсация усиления')}
+                {#if normalizing}<small>{t('Включена нормализация громкости')}</small>{/if}
+              </span>
+              <i class="switch" class:on={compensate && !normalizing} aria-hidden="true"></i>
+            </button>
+            <div class="tabs compare" role="group" aria-label={t('Сравнение при равной громкости')}>
+              <button disabled={!measured} class:on={side==='dry'} aria-pressed={side==='dry'} onclick={() => compare('dry')}>{t('Без эквалайзера')}</button>
+              <button disabled={!measured} class:on={side==='wet'} aria-pressed={side==='wet'} onclick={() => compare('wet')}>{t('С эквалайзером')}</button>
+            </div>
+            <small>{measured ? t('Сравнение при равной громкости') : t('Для сравнения нужен звук')}</small>
+          </div>
+        {/if}
+
+        {#if !mix}
         <button class="save" class:on={justSaved && !eq.dirty} disabled={!eq.dirty && !justSaved} onclick={save}>
           {#key justSaved && !eq.dirty}
-            <span class="lbl">{#if justSaved && !eq.dirty}<Icon name="check" size={15} /> {t('Сохранено')}{:else}{eq.trackMode ? t('Сохранить для этого трека') : t('Сохранить для всех треков')}{/if}</span>
+            <span class="lbl">{#if justSaved && !eq.dirty}<Icon name="check" size={15} /> {t('Сохранено')}{:else}{eq.trackActive ? t('Сохранить для этого трека') : eq.session ? t('Сохранить до выхода') : devices.active ? t('Сохранить в профиль «{name}»', {name: deviceName(devices.active)}) : t('Сохранить для всех треков')}{/if}</span>
           {/key}
         </button>
+        {/if}
       </div>
     </div>
   {/if}
 </div>
 
 <style>
+  .band.unavailable { opacity:.45; pointer-events:none }
+  .response { display:grid; gap:6px; margin:10px 0; font-size:var(--fs-meta) }
+  .profiles { overflow-wrap:anywhere; }
+  .devices { display:flex; flex-wrap:wrap; gap:6px; }
+  .devices button { flex:1 0 auto; max-width:100%; }
+  .response svg { width:100%; max-height:48px }
+  .response small { font-size:calc(12px * var(--fs, 1)); color:var(--text-2) }
+  .response .compare { margin-top:0 }
+  .response .compare button { white-space:normal; height:auto; min-height:32px; padding:4px }
+  .response .compare button.on { background:var(--text); color:var(--on-text); border-radius:9px }
+  .response button:disabled { opacity:.6 }
+  .top, .actions { display:flex; gap:var(--sp-2); align-items:center; }
+  .top { flex-wrap:wrap; }
+  .top .head { flex:1 0 min-content; }
+  .top .head b { white-space:nowrap; }
+  button.chip { overflow-wrap:anywhere; }
+  button.chip { padding:4px 6px; }
+  .actions button { flex:1; }
+  .shortcut { max-width:42%; }
   .eq {
     position: relative;
   }
@@ -376,7 +639,7 @@
     background: var(--text);
   }
   .tabs button {
-    flex: 1 1 0;
+    flex: 1 1 auto;
     min-width: 0;
     min-height: 34px;
     padding: 4px 5px;

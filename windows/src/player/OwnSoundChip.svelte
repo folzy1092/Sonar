@@ -19,7 +19,7 @@
     return ownSoundParts(
       { rate: tempo.rate, pitch: tempo.pitch, linked: tempo.linked, reverb: tempo.reverb,
         reverbOn: gatedReverb(tempo.reverbOn, sub), space: gatedSpace(tempo.space, sub) },
-      eq.saved,
+      eq.enabled && eq.trackActive ? eq.gains : null,
     )
   })
   const label = $derived([t('Свой звук'), ...parts].join(' · '))

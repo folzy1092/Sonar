@@ -144,7 +144,7 @@ class BlendAnalysisHubTest {
         runCurrent()
         backend.finish(old.ref)
         runCurrent()
-        assertEquals(2, hub.peek(old.ref)?.version)
+        assertEquals(com.folzy.sonar.core.blend.BLEND_ANALYSIS_VERSION, hub.peek(old.ref)?.version)
         assertEquals(listOf(old.ref), backend.saved)
     }
 

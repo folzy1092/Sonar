@@ -11,6 +11,14 @@ struct PrivacySettingsView: View {
 
     var body: some View {
         SystemScreen(title: t("Приватность")) {
+            SystemSection(title: t("Приватный сеанс"), footer:
+                t("Только на этом устройстве, до выключения режима или выхода из аккаунта. При закрытии приложения режим выключится.")
+                + " " + t("Комнаты, лайки, музыкальные сервисы и системный плеер работают как обычно. После выключения учёт возобновится со следующего трека.")) {
+                SystemToggle(icon: .shield, title: t("Скрывать прослушивание"),
+                             subtitle: t("Sonar не считает прослушивания и не сохраняет очередь. Новые треки не видны в профиле и на пульте. В профиле может остаться прошлый трек."),
+                             isOn: Binding(get: { PrivateSession.shared.active },
+                                           set: { PlaybackEngine.shared.setPrivateSession($0) }))
+            }
             SystemSection(title: t("Друзья"), footer: t("Кто может звать в друзья, что видят друзья в «Сейчас слушают друзья»")) {
                 SystemChoiceRow(
                     icon: .userAdd,

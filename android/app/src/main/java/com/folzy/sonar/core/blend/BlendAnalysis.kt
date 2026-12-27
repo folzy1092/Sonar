@@ -13,7 +13,7 @@ import kotlinx.serialization.json.Json
 // JSON пишется как на ПК: `key: null` — явно (iPhone ключ опускает, читают оба вида); числа — как есть.
 
 /** Поменяли алгоритм — поднять: старые результаты пересчитаются при следующем проигрывании. Совпадает с `ANALYSIS_VERSION` на ПК и `blendAnalysisVersion` на iPhone. */
-const val BLEND_ANALYSIS_VERSION = 2
+const val BLEND_ANALYSIS_VERSION = 3
 
 const val BEATS_PER_BAR = 4
 
@@ -47,6 +47,7 @@ data class BlendBars(
     @EncodeDefault(EncodeDefault.Mode.NEVER) val localKey: List<Int>? = null,
     /** Уверенность в локальной тональности, 0…100. */
     @EncodeDefault(EncodeDefault.Mode.NEVER) val localKeyConf: List<Int>? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val highAttack: List<Double>? = null,
 )
 
 @OptIn(ExperimentalSerializationApi::class)
@@ -75,6 +76,7 @@ data class BlendAnalysis(
     val bars: BlendBars,
     val phrases: List<BlendPhrase>,
     @EncodeDefault(EncodeDefault.Mode.NEVER) val sections: List<BlendSection>? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val localLufs: List<Double>? = null,
 ) {
     fun toJson(): String = BlendJson.encodeToString(serializer(), this)
 
@@ -89,9 +91,15 @@ data class BlendAnalysis(
         if (listOf(bars.energy, bars.low, bars.mid, bars.onsets).any { xs ->
                 xs.size != count || xs.any { it !in 0.0..1.0 }
             } || phrases.any { it.bar < 0 }) return false
+        if (version == BLEND_ANALYSIS_VERSION) {
+            val levels = localLufs ?: return false
+            val high = bars.highAttack ?: return false
+            if (levels.isEmpty() || kotlin.math.abs(levels.size - kotlin.math.ceil(durationMs / 1000)) > 1 ||
+                levels.any { it !in -70.0..60.0 } || high.size != count || high.any { it !in 0.0..1.0 }) return false
+        }
         val masks = bars.kicks
         if (sections != null) {
-            if (version != BLEND_ANALYSIS_VERSION || sections.size != phrases.size ||
+            if (version < 2 || sections.size != phrases.size ||
                 (count > 0 && sections.firstOrNull()?.bar != 0) || sections.indices.any { i ->
                     val section = sections[i]
                     section.confidence !in 0.0..1.0 || section.bar != phrases[i].bar ||
@@ -101,18 +109,18 @@ data class BlendAnalysis(
         val pulse = bars.pulse
         val accents = bars.accents
         if (pulse != null || accents != null) {
-            if (version != BLEND_ANALYSIS_VERSION || pulse?.size != count || pulse.any { it !in -1..100 } ||
+            if (version < 2 || pulse?.size != count || pulse.any { it !in -1..100 } ||
                 accents?.size != count || accents.any { it !in 0..15 }) return false
         }
         val local = bars.localKey
         val confidence = bars.localKeyConf
         if (local != null || confidence != null) {
-            if (version != BLEND_ANALYSIS_VERSION || local?.size != count || local.any { it !in -1..23 } ||
+            if (version < 2 || local?.size != count || local.any { it !in -1..23 } ||
                 confidence?.size != count || confidence.any { it !in 0..100 }) return false
         }
         return when (version) {
             1 -> masks == null
-            BLEND_ANALYSIS_VERSION -> masks != null && masks.size == count && masks.all { it in 0..0xffff }
+            2, BLEND_ANALYSIS_VERSION -> masks != null && masks.size == count && masks.all { it in 0..0xffff }
             else -> false
         }
     }

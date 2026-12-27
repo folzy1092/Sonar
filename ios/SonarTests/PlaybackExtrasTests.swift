@@ -236,13 +236,13 @@ final class PlaybackExtrasTests: XCTestCase {
             XCTAssertNotNil(wave.reasons[track.ref], track.ref)
         }
         let similar = try XCTUnwrap(first.first { $0.ref.hasPrefix("sc:s") })
-        XCTAssertEqual(wave.reasons[similar.ref], "Ты лайкал «Любимая» — этот похож")
+        XCTAssertEqual(wave.reasons[similar.ref], t("Похож на «{title}»", ["title": liked.title]))
 
         let seed = makeTrack("ym:seed", "Seed", title: "Старт")
         source.similarByRef["ym:seed"] = (0 ..< 12).map { makeTrack("ym:s\($0)", "A\($0)") }
         let byTrack = try await wave.start(seed: seed)
-        XCTAssertEqual(wave.reasons["ym:seed"], "С него началась волна")
+        XCTAssertEqual(wave.reasons["ym:seed"], t("С него началась волна"))
         let next = try XCTUnwrap(byTrack.dropFirst().first)
-        XCTAssertEqual(wave.reasons[next.ref], "Похож на «Старт»")
+        XCTAssertEqual(wave.reasons[next.ref], t("Похож на «{title}»", ["title": seed.title]))
     }
 }

@@ -1,5 +1,15 @@
 // Польский словарь (share): «Поделиться» треком ссылкой на сайт (app/TrackMenu.svelte, lib/share.ts) — ключ — русская строка.
 export default {
+  'Публичная карточка': 'Podgląd publiczny',
+  'Отозвать ссылку': 'Unieważnij link',
+  'Отозвать ссылку?': 'Unieważnić link?',
+  'По старой ссылке плейлист больше не откроется.': 'Stary link nie będzie już otwierać playlisty.',
+  'Ссылка отозвана': 'Link unieważniony',
+  'Не удалось отозвать ссылку': 'Nie udało się unieważnić linku',
+  'По ссылке будут видны название, автор и треки.': 'Pod linkiem będą widoczne tytuł, autor i utwory.',
+  'Состав будет обновляться вместе с плейлистом.': 'Zmiany w playliście będą widoczne pod tym linkiem.',
+  'Нет ссылки на трек. Открой меню другой версии.': 'Brak linku do utworu. Otwórz menu innej wersji.',
+  'Не удалось открыть меню отправки. Скопируй ссылку.': 'Nie udało się otworzyć menu udostępniania. Skopiuj link.',
   'Ссылка на {service}': 'Link do {service}',
   'Готовим ссылку…': 'Przygotowujemy link…',
   'Ссылка на трек скопирована': 'Link do utworu skopiowany',

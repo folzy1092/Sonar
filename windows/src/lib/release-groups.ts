@@ -21,6 +21,7 @@ export interface ReleaseGroup {
   /** Сколько треков в записи (у альбома без треков в ленте — 0). */
   count: number
   items: ReleaseItem[]
+  aliases?: string[]
 }
 
 const artistKey = (artist: string) => artist.trim().toLowerCase()
@@ -33,17 +34,40 @@ export function releaseKey(item: ReleaseItem): string {
   return `day:${artistKey(item.artist)}:${item.released}`
 }
 
+// Совпадения названия и даты недостаточно. У треков из альбомов сохраняем привязку к альбому.
+function sameRelease(a: ReleaseItem, b: ReleaseItem) {
+  if (a.kind !== b.kind || a.ref.split(':')[0] === b.ref.split(':')[0] || !a.released.trim() ||
+      a.released !== b.released || !a.title.trim() || !a.artist.trim() ||
+      artistKey(a.title) !== artistKey(b.title) || artistKey(a.artist) !== artistKey(b.artist)) return false
+  if (a.kind === 'album') return !!a.cover_url?.trim() && a.cover_url === b.cover_url
+  return !a.track?.album && !b.track?.album && (a.track?.duration_ms ?? 0) > 0 && a.track?.duration_ms === b.track?.duration_ms
+}
+
 /** Лента → записи; порядок — как у первой строки записи в ленте (новые первыми). */
 export function groupReleases(items: readonly ReleaseItem[]): ReleaseGroup[] {
   const byKey = new Map<string, ReleaseItem[]>()
+  const primary: ReleaseItem[] = []
+  const aliases = new Map<string, Set<string>>()
   for (const item of items) {
+    const match = primary.find(other => sameRelease(other, item))
+    if (match) {
+      const key = releaseKey(match)
+      aliases.set(key, (aliases.get(key) ?? new Set<string>()).add(item.ref))
+      continue
+    }
+    primary.push(item)
     const key = releaseKey(item)
     const list = byKey.get(key)
     if (list) {
       if (!list.some((x) => x.ref === item.ref)) list.push(item)
     } else byKey.set(key, [item])
   }
-  return [...byKey].map(([key, list]) => toGroup(key, list))
+  return [...byKey].map(([key, list]) => {
+    const group = toGroup(key, list)
+    const refs = aliases.get(key)
+    if (refs) group.aliases = [...refs]
+    return group
+  })
 }
 
 function toGroup(key: string, list: ReleaseItem[]): ReleaseGroup {
@@ -85,8 +109,8 @@ function toGroup(key: string, list: ReleaseItem[]): ReleaseGroup {
 
 /** Запись уже знакома, если знаком её ключ — или (память до группировки) все её строки. */
 export function groupKnown(group: ReleaseGroup, known: ReadonlySet<string>): boolean {
-  return known.has(group.key) || group.items.every((x) => known.has(x.ref))
+  return known.has(group.key) || (group.items.length === 1 && !!group.aliases?.some(ref => known.has(ref))) || group.items.every((x) => known.has(x.ref))
 }
 
 /** Что запомнить о записи: ключ и все её строки (старая память по ref тоже узнаёт). */
-export const groupMarks = (group: ReleaseGroup): string[] => [group.key, ...group.items.map((x) => x.ref)]
+export const groupMarks = (group: ReleaseGroup): string[] => [group.key, ...group.items.map((x) => x.ref), ...(group.aliases ?? [])]

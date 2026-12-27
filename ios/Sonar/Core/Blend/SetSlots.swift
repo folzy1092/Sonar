@@ -28,26 +28,31 @@ enum SetSlots {
     static func order(_ input: [SetInput], slots: [Int], pins: Set<Int>, curve: SetCurve, rebuild: Bool,
                       profile: SetEnergy.Profile? = nil) -> [Int] {
         var seen = Set<Int>(), next = [Int](), group = [SetInput]()
-        func commitGap() {
+        var originals = [String: String]()
+        func commitGap(preserveLast: Bool) {
             guard !group.isEmpty else { return }
             if rebuild, group.count > 1, let first = group.firstIndex(where: { $0.bpm != nil && $0.loudness != nil }) {
                 let item = group.remove(at: first)
                 group.append(item)
             }
-            let result = SetBuilder.build(group, curve: curve, profile: profile, offset: next.count)
+            let result = SetBuilder.build(group, curve: curve, profile: profile, offset: next.count,
+                                          originals: originals, preserveLast: preserveLast)
             next += result.rows.compactMap { Int($0.ref) }
             group.removeAll(keepingCapacity: true)
+            originals.removeAll(keepingCapacity: true)
         }
         for slot in slots where input.indices.contains(slot) && seen.insert(slot).inserted {
             if pins.contains(slot) {
-                commitGap()
+                commitGap(preserveLast: true)
                 next.append(slot)
             } else {
                 let item = input[slot]
-                group.append(SetInput(ref: String(slot), bpm: item.bpm, key: item.key, loudness: item.loudness))
+                let ref = String(slot)
+                originals[ref] = item.ref
+                group.append(SetInput(ref: ref, bpm: item.bpm, key: item.key, loudness: item.loudness))
             }
         }
-        commitGap()
+        commitGap(preserveLast: false)
         return next
     }
 

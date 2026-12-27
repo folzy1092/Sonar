@@ -1,9 +1,10 @@
 <script lang="ts">
+  import { focusLayer } from '../lib/focus-layer'
   // Итоги месяца и года (NEXT_PROMPT «Этап 11»): на весь экран поверх приложения, фон — из обложки
   // первого трека топа. Листают стрелками на экране, колесом и клавишами (← → ↑ ↓, PageUp/PageDown,
   // пробел, Home/End), Esc или крестик — закрыть. Карточка въезжает со стороны листания; «Меньше
   // движения» — только прозрачность. У каждой карточки — «Сохранить картинкой» и «Скопировать».
-  import { tick, untrack } from 'svelte'
+  import { untrack } from 'svelte'
   import { fade } from 'svelte/transition'
   import { cubicIn } from 'svelte/easing'
   import Icon from '../components/Icon.svelte'
@@ -20,12 +21,8 @@
 
   const SLIDE_PX = 64
 
-  let box: HTMLElement | undefined = $state()
   let busy = $state<'save' | 'copy' | null>(null)
   let lastWheel = 0
-  /** Куда вернуть фокус после закрытия. */
-  let before: HTMLElement | null = null
-
   const card = $derived(recap.cards[recap.index] ?? null)
   const palette = $derived(
     [
@@ -36,13 +33,6 @@
       `--rc-ink:${css(recap.colors.ink)}`,
     ].join(';'),
   )
-
-  $effect(() => {
-    if (!recap.isOpen) return
-    before = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    void tick().then(() => box?.focus())
-    return () => before?.focus?.()
-  })
 
   // музыка итогов: стартует один раз, когда данные пришли (листание не перезапускает), гаснет при закрытии
   $effect(() => {
@@ -67,12 +57,6 @@
 
   function onWindowKey(e: KeyboardEvent) {
     if (!recap.isOpen || quick.open) return
-    if (e.key === 'Escape') {
-      e.preventDefault()
-      e.stopPropagation()
-      recap.close()
-      return
-    }
     if (e.ctrlKey || e.altKey || e.metaKey) return
     const move = keyMove(e.key)
     if (move === null) return
@@ -102,8 +86,6 @@
   }
 </script>
 
-<svelte:window onkeydowncapture={onWindowKey} />
-
 {#if recap.isOpen && recap.ref}
   {@const ref = recap.ref}
   <div
@@ -113,7 +95,7 @@
     aria-modal="true"
     aria-label={`${recapKindTitle(ref)} · ${periodTitle(ref)}`}
     tabindex="-1"
-    bind:this={box}
+    use:focusLayer={{kind:'recap', back:() => recap.close(), keys:onWindowKey, first:':scope'}}
     onwheel={onWheel}
     transition:fade={{ duration: 220 }}
   >

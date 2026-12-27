@@ -3,18 +3,27 @@ package com.folzy.sonar.core.importer
 import com.folzy.sonar.core.model.Track
 
 /** Один и тот же отбор используется в отчёте, в экранном предпросмотре и при создании плейлиста. */
-internal data class ImportRows(val tracks: List<Track>, val repeats: Map<Int, Int>)
+internal data class ImportRows(val tracks: List<Track>, val repeats: Map<Int, Int>, val ambiguous: Set<Int>)
 
-internal fun ImportState.rows(): ImportRows {
+internal fun ImportState.rows(keepRepeats: Boolean = false): ImportRows {
     val first = HashMap<String, Int>()
     val tracks = ArrayList<Track>()
     val repeats = HashMap<Int, Int>()
+    val ambiguous = HashSet<Int>()
     for (index in this.tracks.indices) {
         val track = selectedStep(index)?.track ?: continue
         val previous = first.putIfAbsent(track.ref, index)
-        if (previous == null) tracks.add(track) else repeats[index] = previous
+        if (previous != null) {
+            repeats[index] = previous
+            if (this.tracks[previous].ref != this.tracks[index].ref) {
+                ambiguous.add(index)
+                continue
+            }
+            if (!keepRepeats) continue
+        }
+        tracks.add(track)
     }
-    return ImportRows(tracks, repeats)
+    return ImportRows(tracks, repeats, ambiguous)
 }
 
 /** В файл попадают только номера, статус автомата и флаг ручной замены. */

@@ -76,6 +76,7 @@ class LyricsStoreTest {
         initial: Map<String, Int> = emptyMap(),
         pinned: LyricsCache? = null,
         accountID: () -> String? = { null },
+        drift: MutableMap<String, LyricsDrift> = mutableMapOf(),
     ) = LyricsStore(
         provider = provider,
         cache = cache,
@@ -87,9 +88,41 @@ class LyricsStoreTest {
         io = Dispatchers.Default,
         pinned = pinned,
         accountID = accountID,
+        readDrift = drift::get,
+        writeDrift = { key, pair -> if (pair == null) drift.remove(key) else drift[key] = pair },
     )
 
     private fun LyricsStore.foundText(): String? = (state.value as? LyricsState.Found)?.lyrics?.lines?.first()?.text
+
+    @Test
+    fun alignTwoMarksRestoreAndResetWithoutChangingCache() = runBlocking {
+        val rows = listOf(0.0, 10.0, 60.0, 110.0, 160.0).mapIndexed { i, t ->
+            LyricLine(i, t, t + 4, "Row $i", listOf(LyricWord(t + 1, t + 3, "A")))
+        }
+        val original = Lyrics.build(rows, true, "test")
+        val edits = mutableMapOf<String, LyricsDrift>()
+        val provider = Provider { original }
+        val first = store(provider, drift = edits)
+        first.load(a)
+        first.setOffset(0.5, a.ref)
+        val marks = LyricsDrift(LyricMark(1, 12.0), LyricMark(3, 114.0))
+        check(!first.calibrate(a.ref, original, marks.copy(last = LyricMark(3, 5.0))))
+        check(first.calibrate(a.ref, original, marks))
+        assertEquals(0.0, first.offset(a.ref))
+        val second = store(provider, drift = edits)
+        second.load(a)
+        val result = (second.state.value as LyricsState.Found).lyrics
+        listOf(1.8, 12.0, 63.0, 114.0, 165.0).forEachIndexed { i, t ->
+            check(kotlin.math.abs(t - result.lines[i].start) < 0.00001)
+        }
+        check(kotlin.math.abs(result.lines[2].words.first().end - 66.06) < 0.00001)
+        val other = store(provider, accountID = { "other" }, drift = edits)
+        other.load(a)
+        assertEquals(original, (other.state.value as LyricsState.Found).lyrics)
+        check(second.calibrate(a.ref, original, null))
+        assertEquals(original, (second.state.value as LyricsState.Found).lyrics)
+        check(edits.isEmpty())
+    }
 
     @Test
     fun blendKeepsBothVocalRevisionsWhenPlanningAThenBRepeatedly() = runBlocking {

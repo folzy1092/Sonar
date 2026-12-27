@@ -174,6 +174,19 @@ class HttpFileDownloaderTest {
     }
 
     @Test
+    fun queuedHlsIdentifiesManifestAndSegmentFailures() = run {
+        serve("/segments.m3u8", "#EXTM3U\n#EXTINF:10,\nmissing.mp3\n")
+        val file = File(dir, "out.part")
+        for ((path, phase) in listOf("/absent" to DownloadPhase.Manifest, "/segments.m3u8" to DownloadPhase.Segment)) {
+            val error = assertFailsWith<DownloadIssue> {
+                downloader.fetch(DownloadSource(url(path), "mp3", "MP3", isHls = true), file)
+            }
+            assertEquals(phase, error.phase)
+            assertFalse(file.exists())
+        }
+    }
+
+    @Test
     fun fetchPicksHlsOrPlainBySource() = run {
         serve("/p.m3u8", "#EXTM3U\n#EXTINF:10,\ns0.mp3\n")
         serve("/s0.mp3", "SEG")

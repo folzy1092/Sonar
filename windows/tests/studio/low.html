@@ -8,7 +8,7 @@ import { DeckChain } from '../../src/player/blend/deck-chain'
 import { plan } from '../../src/player/blend/planner'
 import { trimAt } from '../../src/player/blend/automation'
 import { curvesFor } from '../../src/player/blend/curves'
-import { lowMix } from '../../src/player/blend/low-mix'
+import { addLowCorrection } from '../../src/player/blend/low-mix'
 import { eq, PRESET_GROUPS } from '../../src/player/eq.svelte'
 import { gainFor, Leveler } from '../../src/player/leveler'
 import { loadSpaceModule, spaceParams } from '../../src/player/space'
@@ -33,9 +33,9 @@ async function measure(rate, effects, corrected, level, sign) {
   const p=transition(level)
   const curves=curvesFor(p,rate/2)
   const ctx=new OfflineAudioContext(2, rate*2, rate)
-  const input=corrected ? await lowMix(ctx) : ctx.createGain()
+  const input=ctx.createGain(), outputs=[]
   let failed=false
-  if(corrected) input.onprocessorerror=()=>{ failed=true }
+
   for(let i=0; i<2; i++){
     const src=ctx.createBufferSource(), chain=new DeckChain(ctx)
     src.buffer=ctx.createBuffer(2, ctx.length, rate)
@@ -52,8 +52,13 @@ async function measure(rate, effects, corrected, level, sign) {
     src.connect(chain.gain)
     // Фиксируем поправку уровня в середине перехода и изолируем действие нового сумматора.
     chain.gain.gain.value=trimAt(curves,i?'b':'a',curves.endBar/2,10**(p.gainDb/20))
-    chain.output.connect(input,0,corrected?i:0)
+    chain.output.connect(input)
+    outputs.push(chain.output)
     src.start(0)
+  }
+  if(corrected) {
+    const delta=await addLowCorrection(ctx,outputs[0],outputs[1],input)
+    delta.onprocessorerror=()=>{ failed=true }
   }
   let lev
   if(effects){

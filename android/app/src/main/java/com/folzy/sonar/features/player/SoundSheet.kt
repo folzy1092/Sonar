@@ -51,7 +51,7 @@ import kotlinx.coroutines.flow.map
 // Лист «Звук» — порт `SpeedSheet` iPhone (`ios/Sonar/Features/Player/FullPlayerView.swift`): крупная скорость, пресеты
 // 0.75 · 1 · 1.25 · 1.5 · 2, линейка скорости, тон ± (полтона, двойной тап по числу — 0), «Связать тон со скоростью»,
 // переход к эквалайзеру. **Менять в обоих местах: iOS, Android** (подписи и пресеты — `SoundSheetLogic`).
-// Таймер сна — блок внизу, с настройкой `player.sleep_button` (`SleepTimerSheet.kt`). Не перенесено: реверб, пространство, «Для этого трека», линейка тона (на Android этого пока нет).
+// Таймер сна — блок внизу, с настройкой `player.sleep_button` (`SleepTimerSheet.kt`). Не перенесено: «Для этого трека», линейка тона (на Android этого пока нет).
 
 private val RateFontSp = 54.sp
 private val PresetHeight = 38.dp
@@ -79,6 +79,7 @@ fun SoundSheet(player: PlayerController, onOpenEqualizer: () -> Unit, onDismiss:
             } else {
                 RoomSpeedControl(controls, SonarApp.rooms)
                 Text(t("В комнате личная скорость и тон отключены."), style = TypeScale.small.style(), color = Theme.textSecondary)
+                SoundEffectsRows()
                 EqualizerRow(onClick = onOpenEqualizer)
             }
             // таймер сна — только с настройкой `player.sleep_button` (выключили — запущенный отменяется)
@@ -122,6 +123,8 @@ private fun PersonalTempo(player: PlayerController, onOpenEqualizer: () -> Unit)
         )
         HorizontalDivider(color = Theme.line)
         LinkRow(checked = sound.pitchLinked, onChange = player::setPitchLinked)
+        HorizontalDivider(color = Theme.line)
+        SoundEffectsRows()
         HorizontalDivider(color = Theme.line)
         EqualizerRow(onClick = onOpenEqualizer)
     }

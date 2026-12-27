@@ -4,6 +4,7 @@
   // (лучший звук, при равенстве — добавлен раньше), остальные отмечены. Клик по строке переключает
   // отметку (последнего в группе отметить нельзя), «Оставить» — только этот трек. «Убрать отмеченные» —
   // одна правка, во всплывашке «Отменить».
+  import SongEditions from './SongEditions.svelte'
   import Cover from '../components/Cover.svelte'
   import EmptyState from '../components/EmptyState.svelte'
   import Icon from '../components/Icon.svelte'
@@ -23,6 +24,7 @@
   const playlistName = $derived(list && list !== 'favorites' ? (library.playlists.find((p) => p.id === list)?.name ?? '') : '')
   const where = $derived(list === 'favorites' ? t('Любимые') : playlistName)
 
+  let editions = $state(false)
   let groups = $state<DupeGroup[]>([])
   let marks = $state<Marks>(new Set())
   let loading = $state(true)
@@ -89,12 +91,17 @@
     <Icon name="chevronLeft" size={18} />
   </button>
   <div class="titles">
-    <h1>{t('Дубли')}</h1>
+    <h1>{editions ? t('Версии песен') : t('Дубли')}</h1>
     <p>
-      {#if where}{t('В «{title}»', { title: where })} · {/if}{t('Без сети, по названию, исполнителю и длительности')}
+      {#if where}{t('В «{title}»', { title: where })} · {/if}{editions
+        ? t('Учитываем разные записи одной песни. Лайки и история остаются у каждой записи.')
+        : t('Без сети, по названию, исполнителю и длительности')}
     </p>
   </div>
-  {#if groups.length}
+  {#if list}
+    <button class="only" disabled={busy} onclick={() => editions = !editions}>{editions ? t('Дубли') : t('Версии песен')}</button>
+  {/if}
+  {#if !editions && groups.length}
     <button class="remove" disabled={!toRemove.length || busy} onclick={removeMarked} in:pop>
       <Icon name="trash" size={16} />
       {busy ? t('Убираю…') : t('Убрать отмеченные ({count})', { count: toRemove.length })}
@@ -102,7 +109,9 @@
   {/if}
 </header>
 
-{#if error}
+{#if editions && list}
+  <SongEditions {list}/>
+{:else if error}
   <EmptyState icon="key" title={t('Не получилось найти дубли')} text={error} />
 {:else if loading}
   <div class="skeleton">{#each { length: 4 } as _, i (i)}<div class="sk"></div>{/each}</div>
@@ -156,6 +165,7 @@
 <style>
   .head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 14px;
     padding: 8px 0 18px;
@@ -174,7 +184,7 @@
     color: var(--text);
   }
   .titles {
-    flex: 1;
+    flex: 1 1 220px;
     min-width: 0;
   }
   h1 {
@@ -335,6 +345,8 @@
       opacity var(--fast) var(--ease),
       background var(--fast) var(--ease);
   }
+  .head .only { background: var(--plate); min-height: var(--ctl-s); height: auto; }
+  .head .only,
   .row:hover .only,
   .only:focus-visible {
     opacity: 1;

@@ -1,5 +1,6 @@
 package com.folzy.sonar.features.library
 
+import com.folzy.sonar.playback.blend.SetList
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,9 +27,12 @@ import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.nav.PageEnv
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.model.ServiceID
+import com.folzy.sonar.core.model.ServiceRegistry
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.providers.PlaylistContents
 import com.folzy.sonar.core.storage.PlaylistStore
+import com.folzy.sonar.core.storage.PlaylistCopySize
 import com.folzy.sonar.features.offline.DownloadAllButton
 import com.folzy.sonar.ui.components.CircleButton
 import com.folzy.sonar.ui.components.CoverImage
@@ -82,9 +86,20 @@ fun ServicePlaylistScreen(
     val loaded = (state as? PageState.Loaded)?.value
     val tracks = loaded?.tracks.orEmpty()
     val shownTitle = loaded?.head?.title ?: title
+    val serviceStatus by SonarApp.music.status.collectAsState()
+    fun serviceOwner(status: com.folzy.sonar.core.providers.MusicCore.Status) =
+        when (ServiceRegistry.serviceOf(ref)) {
+            ServiceID.Sc -> status.soundCloud
+            ServiceID.Ym -> status.yandex
+            ServiceID.Sp -> status.spotify
+            ServiceID.Yt -> status.youtube
+            else -> null
+        }?.uid
+    val source = remember(model, ref, loaded) { SetList("service", ref, serviceOwner(serviceStatus)) }
     var saved by remember { mutableStateOf<SavedPlaylist?>(null) }
     Box(Modifier.fillMaxSize()) {
         TrackListScreen(
+            showDownloads = true,
             tracks = tracks,
             title = shownTitle,
             subtitle = loaded?.let(::subtitle).orEmpty(),
@@ -98,7 +113,13 @@ fun ServicePlaylistScreen(
             titleInHeader = true,
             removable = false,
             placeholder = placeholderFor(state, model::retry),
-            headerMenu = { showUndo -> if (loaded != null) ListToolsMenu(shownTitle, tracks, dupes = null, showUndo = showUndo) },
+            headerMenu = { showUndo ->
+                if (loaded != null && source.serviceOwner == serviceOwner(serviceStatus)) {
+                    ListToolsMenu(shownTitle, tracks, dupes = null, showUndo = showUndo, setList = source,
+                        valid = { model.ownerGeneration == SonarApp.account.ownerGeneration.value &&
+                            source.serviceOwner == serviceOwner(SonarApp.music.status.value) })
+                }
+            },
             actions = {
                 DownloadAllButton(tracks)
                 if (loaded != null && !offline && ServicePlaylistLogic.canSave(tracks.size)) {
@@ -184,11 +205,25 @@ private fun SaveToMineButton(
     val copyWord = t("копия")
 
     // sourceRef — только у первой копии: она помнит, что плейлист уже в Sonar; «Ещё копия» — простой плейлист без источника
-    fun copy(sourceRef: String?) {
+    val unique = remember(tracks) { tracks.distinctBy { it.ref } }
+    var pending by remember(ownerGeneration, ref, unique) { mutableStateOf<Pair<String?, PlaylistCopySize>?>(null) }
+    fun copy(sourceRef: String?, size: PlaylistCopySize) {
         SonarApp.account.withCurrentOwner(ownerGeneration) {
+            if (size.limited != store.limited() || OfflineFlag.isOn) return@withCurrentOwner null
             val name = PlaylistCopy.copyName(title, store.playlists.value.map { it.name }, copyWord)
-            store.create(name, tracks, sourceRef)?.let { SavedPlaylist(it, name) }
+            store.createImported(name, unique.take(size.count), sourceRef)?.let { SavedPlaylist(it, name) }
         }?.let(onSaved)
+    }
+
+    fun requestCopy(sourceRef: String?) {
+        val size = PlaylistCopySize(unique.size, store.limited())
+        if (size.needsConfirmation) pending = sourceRef to size else copy(sourceRef, size)
+    }
+    pending?.let { (sourceRef, size) ->
+        PlaylistCopyConfirmation(title, size) { confirmed ->
+            pending = null
+            if (confirmed) copy(sourceRef, size)
+        }
     }
 
     fun onTap() {
@@ -199,7 +234,7 @@ private fun SaveToMineButton(
         val now = System.currentTimeMillis()
         if (now - lastSave < DOUBLE_TAP_MS) return
         lastSave = now
-        copy(ref)
+        requestCopy(ref)
     }
 
     Box {
@@ -214,7 +249,7 @@ private fun SaveToMineButton(
             onDismiss = { menu = false },
             items = listOfNotNull(
                 existing?.let { have -> MenuItem(t("Открыть"), onClick = { onOpenPlaylist(have.id, have.name) }) },
-                MenuItem(t("Ещё копия"), onClick = { copy(null) }),
+                MenuItem(t("Ещё копия"), onClick = { requestCopy(null) }),
             ),
         )
     }

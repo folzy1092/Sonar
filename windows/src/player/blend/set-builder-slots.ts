@@ -37,7 +37,7 @@ export function gapOrder(
       const first = group.findIndex(row => row.bpm !== null && row.loudness !== null)
       if (first !== -1) group.push(...group.splice(first, 1))
     }
-    next.push(...buildSet(group, curve, 'chain', target && (j => target(from + j))).rows.map(row => row.ref))
+    next.push(...buildSet(group, curve, 'chain', target && (j => target(from + j)), i < order.length).rows.map(row => row.ref))
     if (i < order.length) next.push(order[i])
     from = i + 1
   }

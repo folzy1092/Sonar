@@ -80,6 +80,7 @@ struct SmartPlaylistScreen: View {
             .padding(.horizontal, Theme.gutter)
             .padding(.bottom, BottomChrome.nestedListInset)
         }
+        .modifier(LibraryList<String>())
         .scrollIndicators(.hidden)
         .scrollDismissesKeyboard(.immediately)
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, offset in
@@ -130,6 +131,7 @@ struct SmartPlaylistScreen: View {
                 if !searching { query = "" }
             }
             Menu {
+                LibraryDensityPicker()
                 Button(t("Изменить правила"), action: openEditor)
                 Button(t("Сохранить как обычный плейлист"), action: snapshot)
                     .disabled(tracks.isEmpty)
@@ -246,6 +248,7 @@ struct SmartPlaylistScreen: View {
                     .coverPrefetch(list, from: index)
                 }
             }
+            .scrollTargetLayout()
             if list.isEmpty {
                 Text(t("Ничего не нашлось"))
                     .font(.system(size: 15))

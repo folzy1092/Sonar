@@ -2,6 +2,7 @@
 // локальная база (команды Rust); здесь — копия для сердечек и меню «Добавить в плейлист».
 import { api, errorText, type Album, type Artist, type DupeListId, type Playlist, type RemovedDupes, type Track } from './api'
 import { captureLibraryScope, onLibraryScopeChange } from './library-scope'
+import { additionRoom, FREE_ROWS } from './playlist-access'
 import { toast } from './toast.svelte'
 import { downloads } from './downloads.svelte'
 import { t } from './i18n.svelte'
@@ -139,9 +140,8 @@ class Library {
     try {
       const n = await api.clearFavorites()
       if (!current()) return
-      await this.load(true)
+      await this.refreshRemoved('favorites')
       if (!current()) return
-      this.version++
       toast.show(n ? t('Любимые очищены, убрано {tracks}', { tracks: tracksText(n) }) : t('В Любимых и так пусто'))
     } catch (e) {
       if (current()) toast.show(errorText(e))
@@ -164,7 +164,12 @@ class Library {
 
   /** Ещё один свой плейлист можно (предел бесплатного `FREE_LIMITS.playlists`, когда пределы включены — в том числе
    *  в режиме тестирования Free). Нельзя — тост с причиной; уже созданные сверх предела не трогаются. */
-  roomForPlaylist(): boolean {
+  roomForPlaylist(tracks = 0): boolean {
+    const issue = this.additionIssue(null, tracks)
+    if (issue) {
+      toast.show(issue)
+      return false
+    }
     if (canCreatePlaylist(this.playlists.length, mySubscription(), myQuotasOn())) return true
     toast.show(
       testFreeOn()
@@ -174,8 +179,17 @@ class Library {
     return false
   }
 
+  additionIssue(pl: Playlist | null, count: number): string | null {
+    const room = additionRoom(pl, myQuotasOn())
+    if (room === null || count <= room) return null
+    if (!pl) return t('В новый плейлист помещается до {n} треков', { n: FREE_ROWS })
+    return room > 0
+      ? t('Свободных мест в плейлисте — {n}', { n: room })
+      : t('В плейлисте уже {n} треков или больше. Освободи место, чтобы добавить ещё один.', { n: FREE_ROWS })
+  }
+
   async createPlaylist(name: string, tracks: Track[] = []) {
-    if (!this.roomForPlaylist()) return null
+    if (!this.roomForPlaylist(tracks.length)) return null
     const current = captureLibraryScope()
     try {
       const p = await api.createPlaylist(name, tracks)
@@ -190,11 +204,37 @@ class Library {
     }
   }
 
-  async addToPlaylist(p: Playlist, tracks: Track[]) {
+  private additions = new Map<string, Promise<void>>()
+
+  async addToPlaylist(p: Playlist, tracks: Track[], sourceReady = () => true) {
+    if (!tracks.length || !sourceReady()) return
+    const current = captureLibraryScope()
+    // Два быстрых добавления должны видеть результат друг друга при одном свободном месте.
+    const prior = this.additions.get(p.id)
+    const task = (async () => {
+      if (prior) await prior
+      if (current() && sourceReady()) await this.append(p, tracks, sourceReady)
+    })()
+    this.additions.set(p.id, task)
+    try {
+      await task
+    } finally {
+      if (this.additions.get(p.id) === task) this.additions.delete(p.id)
+    }
+  }
+
+  private async append(p: Playlist, tracks: Track[], sourceReady: () => boolean) {
     const current = captureLibraryScope()
     try {
       const pos = (await api.getSetting<'start' | 'end'>('general.add_position').catch(() => null)) ?? 'start'
-      if (!current()) return
+      if (!current() || !sourceReady()) return
+      const destination = myQuotasOn() ? await api.playlist(p.id) : p
+      if (!current() || !sourceReady() || destination.id !== p.id) return
+      const issue = this.additionIssue(destination, tracks.length)
+      if (issue) {
+        toast.show(issue)
+        return
+      }
       await api.addToPlaylist(p.id, tracks, pos)
       if (!current()) return
       await this.refreshPlaylists()
@@ -215,18 +255,31 @@ class Library {
     try {
       const removed = await api.removeDuplicates(list, itemIds)
       if (!current()) return
-      await this.load(true)
+      await this.refreshRemoved(list)
       if (!current()) return
-      this.version++
       const n = removed.items.length
       if (!n) return toast.show(t('Нечего убирать — список уже поменялся'))
       toast.show(t('Убрано {tracks}', { tracks: tracksText(n) }), UNDO_MS, {
         label: t('Отменить'),
         run: () => { if (current()) return this.restoreDuplicates(removed) },
       })
+      return n
     } catch (e) {
       if (current()) toast.show(errorText(e))
     }
+  }
+
+  private async refreshRemoved(list: DupeListId) {
+    const current = captureLibraryScope()
+    if (list !== 'favorites') {
+      const revision = this.version
+      await this.refreshPlaylists()
+      // Если не удалось перечитать карточки, сам открытый список всё равно устарел.
+      if (current() && this.version === revision) this.version++
+      return
+    }
+    await this.load(true)
+    if (current()) this.version++
   }
 
   async restoreDuplicates(removed: RemovedDupes) {
@@ -234,9 +287,8 @@ class Library {
     try {
       const n = await api.restoreDuplicates(removed)
       if (!current()) return
-      await this.load(true)
+      await this.refreshRemoved(removed.list)
       if (!current()) return
-      this.version++
       toast.show(n ? t('Вернул {tracks}', { tracks: tracksText(n) }) : t('Нечего возвращать'))
     } catch (e) {
       if (current()) toast.show(errorText(e))
@@ -244,11 +296,16 @@ class Library {
   }
 
   async removeFromPlaylist(id: string, itemIds: string[]) {
+    const ids = [...new Set(itemIds.filter(Boolean))]
+    if (!ids.length) return
+    // Штатная транзакция сохраняет позицию и возвращает только реально удалённые вхождения.
+    if (id.startsWith('pl_') && id.length > 3) return this.removeDuplicates(id as `pl_${string}`, ids)
     const current = captureLibraryScope()
     try {
-      await api.removeFromPlaylist(id, itemIds)
+      await api.removeFromPlaylist(id, ids)
       if (!current()) return
       await this.refreshPlaylists()
+      if (current()) return ids.length
     } catch (e) {
       if (current()) toast.show(errorText(e))
     }

@@ -7,6 +7,7 @@ struct SuggestionCard: View {
     let more: Int
     @Environment(Router.self) private var router
     @State private var busy = false
+    @State private var missing: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: Sp.s3) {
@@ -24,6 +25,10 @@ struct SuggestionCard: View {
                         .background(Theme.raised, in: Capsule())
                         .accessibilityLabel(t("Ещё предложения") + " \(more)")
                 }
+            }
+            if missing == item.id {
+                Text(t("Объект больше недоступен")).sonarFont(.small)
+                    .foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: Sp.s2) {
                 answerButton(t("Играть следом"), .next, primary: true)
@@ -49,10 +54,14 @@ struct SuggestionCard: View {
     }
 
     private func answer(_ action: InboxAnswer) async {
+        guard !busy else { return }
         busy = true
+        missing = nil
         defer { busy = false }
         do {
             try await InboxStore.shared.answer(item, action)
+        } catch let error as APIError where error.code == "missing_track" {
+            missing = item.id
         } catch {
             router.say(error.localizedDescription)
         }

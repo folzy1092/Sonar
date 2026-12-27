@@ -134,6 +134,13 @@ class TrackMenuLogicTest {
     }
 
     @Test
+    fun shareFallbackDropsQueryAndRejectsAudioFiles() {
+        assertEquals("Артист — Трек\nhttps://soundcloud.com/a/t", TrackMenuLogic.shareText(full.copy(url = full.url + "?si=test")))
+        assertNull(TrackMenuLogic.shareText(full.copy(url = "https://cdn.example.org/file?id=42")))
+        assertNull(TrackMenuLogic.shareText(full.copy(url = "file:///music/audio")))
+    }
+
+    @Test
     fun shareTextNeedsLink() {
         assertEquals("Артист — Трек\nhttps://soundcloud.com/a/t", TrackMenuLogic.shareText(full))
         assertNull(TrackMenuLogic.shareText(full.copy(url = null)))

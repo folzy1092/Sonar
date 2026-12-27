@@ -40,6 +40,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.playback.waveform.WaveformPeaks
 import com.folzy.sonar.ui.theme.Sp
 import com.folzy.sonar.ui.theme.Theme
 import com.folzy.sonar.ui.theme.TypeScale
@@ -70,6 +71,7 @@ internal fun PlayerSlider(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     timelineCenter: (@Composable () -> Unit)? = null,
+    waveform: WaveformPeaks? = null,
 ) {
     val durationMs = source.durationMs
     var scrub by remember(source, enabled) { mutableStateOf<Long?>(null) }
@@ -114,6 +116,7 @@ internal fun PlayerSlider(
                             downY = down.position.y,
                             touchSlop = viewConfiguration.touchSlop,
                             longPressMs = viewConfiguration.longPressTimeoutMillis,
+                            pixelsPerDp = density,
                         )
                         // DOWN is not consumed: parent vertical scroll / pull-to-close can still win slop.
                         try {
@@ -152,8 +155,12 @@ internal fun PlayerSlider(
                 },
             contentAlignment = Alignment.CenterStart,
         ) {
-            Box(Modifier.fillMaxWidth().height(barHeight).background(Theme.text.copy(alpha = TRACK_ALPHA), CircleShape)) {
-                Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(Theme.text, CircleShape))
+            if (waveform != null) {
+                WaveformTrack(waveform, fraction, barHeight + 14.dp)
+            } else {
+                Box(Modifier.fillMaxWidth().height(barHeight).background(Theme.text.copy(alpha = TRACK_ALPHA), CircleShape)) {
+                    Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(Theme.text, CircleShape))
+                }
             }
         }
         PlayerTimeRow(shownMs, durationMs, timelineCenter)

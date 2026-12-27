@@ -29,6 +29,8 @@ data class Track(
     val tags: String? = null,
     /** Громкость EBU R128, LUFS (Яндекс `r128.i`) — для нормализации; SoundCloud не отдаёт. */
     val loudness: Double? = null,
+    /** Метаданные выдачи. В обмен и снимок очереди не входят, загрузки хранят год отдельно. */
+    @kotlinx.serialization.Transient val releaseYear: Int? = null,
 ) {
     val id: String get() = ref
 
@@ -134,9 +136,16 @@ sealed interface StreamSource {
     val url: String
     val quality: String
 
-    data class File(override val url: String, override val quality: String) : StreamSource
+    /** Метка конкретного результата разрешения. Резерв и отрывок не подходят для общего сведения. */
+    val original: Boolean
+    fun alternate(): StreamSource = when (this) {
+        is File -> copy(original = false)
+        is Hls -> copy(original = false)
+    }
 
-    data class Hls(override val url: String, override val quality: String) : StreamSource
+    data class File(override val url: String, override val quality: String, override val original: Boolean = true) : StreamSource
+
+    data class Hls(override val url: String, override val quality: String, override val original: Boolean = true) : StreamSource
 }
 
 /**

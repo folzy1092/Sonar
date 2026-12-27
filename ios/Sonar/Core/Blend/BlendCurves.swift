@@ -33,7 +33,7 @@ enum DeckParam: String, Codable, CaseIterable, Sendable {
 }
 
 /// Значения всех ручек дека.
-struct DeckValues: Hashable, Sendable {
+struct DeckValues: Codable, Hashable, Sendable {
     var gain: Double
     var low: Double
     var mid: Double
@@ -82,11 +82,11 @@ struct DeckValues: Hashable, Sendable {
 }
 
 /// Как прийти к точке от предыдущей: по прямой, по экспоненте (частоты), с равной мощностью (громкость).
-enum BlendCurveShape: String, Sendable {
+enum BlendCurveShape: String, Codable, Sendable {
     case lin, exp, eq
 }
 
-struct BlendCurveKey: Hashable, Sendable {
+struct BlendCurveKey: Codable, Hashable, Sendable {
     var bar: Double
     var v: Double
     var shape: BlendCurveShape
@@ -99,7 +99,7 @@ enum BlendSide: String, Sendable, CaseIterable {
 
 typealias BlendDeckCurves = [DeckParam: [BlendCurveKey]]
 
-struct BlendCurves: Hashable, Sendable {
+struct BlendCurves: Codable, Hashable, Sendable {
     var a: BlendDeckCurves
     var b: BlendDeckCurves
     /// Такт, где A замолк и B становится текущим (`endAMs`).
@@ -156,22 +156,69 @@ enum BlendMix {
         )
     }
 
-    static func curvesFor(_ plan: TransitionPlan, nyquist: Double) -> BlendCurves {
-        let (a, b): (BlendDeckCurves, BlendDeckCurves) = switch plan.kind {
-        case .bass: bass(plan)
-        case .filter: filter(plan, nyquist: nyquist)
+    static func echoInterval(_ bpm: Double, leadBars: Double) -> Double {
+        guard bpm.isFinite, bpm > 0, leadBars.isFinite else { return 0 }
+        let beat = 60 / bpm
+        let space = min(leadBars > 1 ? 0.5 : 0.4, (4 * leadBars - 1) * beat / 3)
+        for division in [1.0, 0.75, 0.5, 0.25, 0.125] where beat * division <= space + 1e-9 {
+            return beat * division
+        }
+        return 0
+    }
+
+    static func curvesFor(_ plan: TransitionPlan, nyquist: Double, previewBars: Double? = nil) -> BlendCurves {
+        var (a, b): (BlendDeckCurves, BlendDeckCurves) = switch plan.kind {
+        case .bass: bass(plan, previewBars: previewBars)
+        case .filter: filter(plan, nyquist: nyquist, previewBars: previewBars)
         case .echo: echo(plan)
-        case .smooth: smooth(plan)
+        case .smooth: smooth(plan, previewBars: previewBars)
         case .drop: drop(plan)
         }
+        let n = previewBars ?? Double(plan.bars)
+        if plan.kind == .smooth, !plan.sync, plan.phraseEndBar == nil, let trim = plan.ambientTrim,
+           (3...65).contains(trim.count), trim.first == 1, trim.last == 1, trim.allSatisfy({ (0.5...1).contains($0) }) {
+            var left = [BlendCurveKey]()
+            var right = [BlendCurveKey]()
+            for (i, value) in trim.enumerated() {
+                let t = Double(i) / Double(trim.count - 1)
+                left.append(key(n * t, t == 1 ? 0 : value * cos(t * .pi / 2)))
+                right.append(key(n * t, value * sin(t * .pi / 2)))
+            }
+            a = [.gain: left]
+            b = [.gain: right]
+        }
+        if plan.kind == .smooth, let end = plan.phraseEndBar, end >= 0.25, end + 0.25 <= n {
+            a[.mid] = [key(0, 0), key(end, 0), key(end + 0.25, -12)]
+            b[.mid] = [key(0, -18), key(end, -18), key(end + 0.25, 0)]
+            a[.gain] = [key(0, 1), key(end, 0.87), key(n, 0, .eq)]
+            b[.gain] = [key(0, 0), key(end, 0.48, .eq), key(n, 1, .eq)]
+            b[.high] = [key(0, -6), key(end, -2), key(end + 0.25, 0)]
+        }
+        if plan.kind == .drop && plan.naturalBreak == true {
+            a[.echoSend] = nil
+            a[.feedback] = nil
+            a[.gain] = [key(0, 1), key(n, 1), key(n + barsOf(plan, dropSec), 0)]
+        }
+        func protect(_ curve: [BlendCurveKey]?, _ mask: [Double]?) -> [BlendCurveKey]? {
+            guard let mask, (2...32).contains(n), Double(mask.count) == n * 4 + 1,
+                  mask.first == 0, mask.last == 0, mask.allSatisfy({ (-4.5...0).contains($0) }) else { return curve }
+            let atten = mask.enumerated().map { key(Double($0.offset) / 4, $0.element) }
+            let times = Set((curve ?? []).map(\.bar) + atten.map(\.bar))
+            return times.sorted().map { t in
+                let base = valueAt(curve, rest: 0, bar: t)
+                return key(t, max(-40, base + valueAt(atten, rest: 0, bar: t)))
+            }
+        }
+        a[.high] = protect(a[.high], plan.highTrimA)
+        b[.high] = protect(b[.high], plan.highTrimB)
         let lastKey = [a, b].flatMap { $0.values.flatMap { $0.map(\.bar) } }.max() ?? -.infinity
         return BlendCurves(
             a: a,
             b: b,
             // A играет, пока не замолк: у «Эха» — ещё полтакта затухания после «раз»
-            promoteBar: plan.kind == .echo ? Double(plan.inAtBar) + BlendPlanner.echoDryFadeBars : Double(plan.bars),
-            endBar: max(Double(plan.bars), lastKey),
-            echoDelaySec: (0.75 * 60) / plan.tempoA,
+            promoteBar: plan.kind == .echo ? Double(plan.inAtBar) + BlendPlanner.echoDryFadeBars : n,
+            endBar: max(n, lastKey),
+            echoDelaySec: plan.kind == .echo ? echoInterval(plan.tempoA, leadBars: Double(plan.inAtBar)) : (0.75 * 60) / plan.tempoA,
             rest: restValues(nyquist: nyquist)
         )
     }
@@ -222,9 +269,9 @@ enum BlendMix {
 
     /// Общий темп перехода в сетке A, уд/мин (§6.3): из `TA` в `TB / beatRatio` по smoothstep за всю длину.
     /// nil — без синка, каждый дек на своей скорости.
-    static func tempoAt(_ plan: TransitionPlan, bar: Double) -> Double? {
+    static func tempoAt(_ plan: TransitionPlan, bar: Double, previewBars: Double? = nil) -> Double? {
         guard plan.sync else { return nil }
-        let x = min(1, max(0, bar / Double(plan.bars)))
+        let x = min(1, max(0, bar / (previewBars ?? Double(plan.bars))))
         let to = plan.tempoB / plan.beatRatio
         return plan.tempoA + (to - plan.tempoA) * (x * x * (3 - 2 * x))
     }

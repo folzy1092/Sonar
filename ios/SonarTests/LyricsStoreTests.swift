@@ -65,6 +65,41 @@ private actor LyricsReloadGate {
 
 @MainActor
 final class LyricsStoreTests: XCTestCase {
+    func testTwoMarksPersistWithoutChangingSourceAndReset() async throws {
+        let dir = tempDirectory()
+        let provider = FakeLyricsProvider()
+        let lines = [0.0, 10, 60, 110, 160].enumerated().map { i, time in
+            LyricLine(id: i, start: time, end: time + 4, text: String(i),
+                      words: [LyricWord(start: time + 1, end: time + 3, text: "A")])
+        }
+        let source = Lyrics(lines: lines, synced: true, source: "test")
+        provider.byTitle["Song ym:7"] = source
+        let track = makeTrack("ym:7", "A")
+        let store = makeStore(provider, dir: dir)
+        await store.load(for: track)
+        store.setOffset(0.5, for: track.ref)
+        let first = LyricMark(line: 1, at: 12)
+        XCTAssertFalse(store.calibrate(.init(first: first, last: first), for: track.ref, expected: source))
+        XCTAssertTrue(store.calibrate(.init(first: first, last: .init(line: 3, at: 114)), for: track.ref, expected: source))
+        let second = makeStore(provider, dir: dir)
+        await second.load(for: track)
+        XCTAssertEqual(second.offset(for: track.ref), 0)
+        let result = try XCTUnwrap(second.lyrics)
+        for (index, time) in [1.8, 12, 63, 114, 165].enumerated() {
+            XCTAssertEqual(result.lines[index].start, time, accuracy: 0.00001)
+        }
+        XCTAssertEqual(result.lines[2].words[0].end, 66.06, accuracy: 0.00001)
+        XCTAssertEqual(second.loadedVocals(track.ref)?.lyrics, result)
+        let other = makeStore(provider, dir: dir, accountID: { "other" })
+        await other.load(for: track)
+        XCTAssertEqual(other.lyrics, source)
+        XCTAssertTrue(second.calibrate(nil, for: track.ref, expected: source))
+        XCTAssertEqual(second.lyrics, source)
+        let finalStore = makeStore(provider, dir: dir)
+        await finalStore.load(for: track)
+        XCTAssertEqual(finalStore.lyrics, source)
+    }
+
     private func sample(_ texts: [String] = ["Раз", "", "Два"]) -> Lyrics {
         Lyrics(lines: texts.enumerated().map { i, t in LyricLine(id: 0, start: Double(i), end: Double(i + 1), text: t, words: []) },
                synced: true, source: "lrclib")

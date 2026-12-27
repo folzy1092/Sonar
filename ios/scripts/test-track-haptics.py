@@ -16,7 +16,7 @@ haptics = (ios / "DesignSystem/Haptics.swift").read_text().replace("import UIKit
 engine = (ios / "Playback/PlaybackEngine.swift").read_text()
 router = (ios / "App/Router.swift").read_text()
 root_view = (ios / "App/RootView.swift").read_text()
-assert "BottomChrome(bottomInset: bottomInset) { router.openPlayerFromMini() }" in root_view
+assert "BottomChrome(bottomInset: bottomInset, sidebar: sidebarWidth > 0) { router.openPlayerFromMini() }" in root_view
 assert "MiniPlayer(compact: collapsed, open: openPlayer)" in root_view
 assert ".onTapGesture(perform: open)" in mini
 assert ".onAppear { Haptics.preparePlayer() }" in full and ".onAppear { Haptics.preparePlayer() }" in mini
@@ -76,6 +76,7 @@ class Journal {
     var currentRoom: RoomProbe?
     var pos = 0, order = [0,1,1], position = 0.0, queueEnded = false, loopMode = RepeatMode.off
     let blend = Blend()
+    func refreshPlaylistQueue() -> Bool { true }
     func finishPlay(skipped: Bool) {};func load(autoplay: Bool, userSelection: Bool = false) {};func resume() {};func seek(to: Double) { position = to }
 """ + "\n".join(method(engine, name) for name in ("next()", "previous()", "swipe(to")) + "\n}\n@MainActor class Router {\n" + router_open + "\n}\n" + haptics
 swift += """

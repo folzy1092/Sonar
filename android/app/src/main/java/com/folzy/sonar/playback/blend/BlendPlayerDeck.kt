@@ -1,5 +1,6 @@
 package com.folzy.sonar.playback.blend
 
+import com.folzy.sonar.playback.privateListening
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
@@ -73,6 +74,7 @@ internal class BlendPlayerDeck(
     val dsp: BlendDeckDsp,
     private val scope: CoroutineScope,
     private val clock: () -> Double = { System.nanoTime() / NANOS_IN_SEC },
+    private val canPlay: () -> Boolean = { true },
 ) : DeckPlayer {
     private var seekToken = 0
     private var dipped = false
@@ -183,11 +185,24 @@ internal class BlendPlayerDeck(
 
     override val isPaused: Boolean get() = !exo.playWhenReady
 
-    override fun play() = exo.play()
+    // B мог начать звучать до переключения режима и до передачи основной деки.
+    var playPrivacy: Long? = null
+        private set
+    private var started = false
+    private fun playDeck() {
+        if (!started) {
+            started = true
+            playPrivacy = privateListening.mark()
+        }
+        exo.play()
+    }
+
+    override fun play() { if (canPlay()) playDeck() }
 
     override fun pause() = exo.pause()
 
     override fun playForOverlap(ref: String, startSec: Double?) {
+        if (!canPlay()) return
         val item = exo.currentMediaItem ?: return
         if (item.mediaId != ref) return
         overlapVolume = volume
@@ -203,7 +218,7 @@ internal class BlendPlayerDeck(
             armOutput(baseline, seek || waitingOnFlush != null)
         }
         if (seek) currentTime = checkNotNull(startMs) / MS_IN_SEC
-        exo.play()
+        playDeck()
     }
 
     private fun armOutput(position: Long, seek: Boolean) {
@@ -214,6 +229,7 @@ internal class BlendPlayerDeck(
     }
 
     override fun overlapOutputReady(ref: String): Boolean {
+        if (!canPlay()) return false
         val probe = outputProbe ?: return false
         val blocks = dsp.renderedBlocks
         val epoch = dsp.resets
@@ -226,7 +242,7 @@ internal class BlendPlayerDeck(
     }
 
     override fun unmuteOverlap() {
-        if (!overlapMuted) return
+        if (!overlapMuted || !canPlay()) return
         overlapMuted = false
         volume = overlapVolume
     }
@@ -288,6 +304,8 @@ internal class BlendPlayerDeck(
      * называем сразу — он возьмёт его на первом же блоке.
      */
     fun load(item: MediaItem, startMs: Long) {
+        started = false
+        playPrivacy = null
         outputProbe = null
         overlapMuted = false
         outputBlockedUntilSeek = false

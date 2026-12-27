@@ -3,12 +3,15 @@
   // «Что очистить?» (галочки, размер, полоска доли), внизу кнопка «Очистить N MB» на сумму отмеченного.
   // Ниже — кеширование треков отдельной карточкой, папки с музыкой и «Данные» (история поиска,
   // настройки треков). Размеры — storage_usage, очистка — clear_storage (track_cache.rs, commands.rs).
-  import { onDestroy, onMount } from 'svelte'
+  import { onDestroy, untrack } from 'svelte'
+  import { player } from '../../player/player.svelte'
+  import { readingAudio } from '../../player/blend/file-use.svelte'
   import Group from '../../components/settings/Group.svelte'
   import Icon from '../../components/Icon.svelte'
   import CountUp from '../../components/CountUp.svelte'
   import Switch from '../../components/settings/Switch.svelte'
   import Choice from '../../components/settings/Choice.svelte'
+  import TravelPlaylists from './TravelPlaylists.svelte'
   import MusicFolders from '../../components/settings/MusicFolders.svelte'
   import { searchHistory } from '../../lib/search-history.svelte'
   import { settings } from '../../lib/settings.svelte'
@@ -41,12 +44,18 @@
 
   const mb = (b: number) => b / 1_048_576
   const mbText = (b: number) =>
-    b < 1_048_576 ? t('{n} КБ', { n: Math.max(1, Math.round(b / 1024)) }) : t('{n} МБ', { n: mb(b) < 10 ? mb(b).toFixed(1) : Math.round(mb(b)) })
+    !b ? t('{n} КБ', { n: 0 }) : b < 1_048_576 ? t('{n} КБ', { n: Math.max(1, Math.round(b / 1024)) }) : t('{n} МБ', { n: mb(b) < 10 ? mb(b).toFixed(1) : Math.round(mb(b)) })
   const bytes = (u: StorageUsage, k: Kind) => (k === 'tracks' ? u.tracks_bytes : k === 'covers' ? u.covers_bytes : u.lyrics_bytes)
   const count = (u: StorageUsage, k: Kind) => (k === 'tracks' ? u.tracks : k === 'covers' ? u.covers : u.lyrics)
-  const total = $derived(usage ? usage.tracks_bytes + usage.covers_bytes + usage.lyrics_bytes + usage.downloaded_bytes + usage.db_bytes : 0)
+  // Тексты лежат внутри SQLite. Их долю вычитаем из дуги базы.
+  const dbOther = $derived(usage ? Math.max(0, usage.db_bytes - usage.lyrics_bytes) : 0)
+  const transient = $derived(usage ? usage.recent_bytes + (usage.blend_audio_bytes ?? 0) : 0)
+  const total = $derived(usage ? usage.tracks_bytes + transient + usage.covers_bytes + usage.lyrics_bytes + usage.downloaded_bytes + dbOther : 0)
   const share = (b: number) => (total ? b / total : 0)
-  const selected = $derived(usage ? KINDS.filter((k) => picked[k]).reduce((sum, k) => sum + bytes(usage!, k), 0) : 0)
+  const free = (u: StorageUsage, k: Kind) => k === 'tracks' ? u.tracks_free : k === 'covers' ? u.covers_free : 0
+  const selected = $derived(usage ? KINDS.filter(k => picked[k]).reduce((sum, k) => sum + free(usage!, k), 0) : 0)
+  const canClear = $derived(!!usage && (selected > 0 || (picked.lyrics && usage.lyrics_clearable > 0)))
+  const protectedRefs = $derived([...new Set([player.current?.ref, player.nextTrackPreview?.ref, ...readingAudio()].filter((r): r is string => !!r))])
 
   const label = (k: Kind) => (k === 'tracks' ? t('Треки') : k === 'covers' ? t('Обложки') : t('Тексты'))
   const units = (k: Kind, n: number) =>
@@ -56,9 +65,9 @@
   const arcs = $derived.by(() => {
     if (!usage || !total) return []
     const parts = [
-      ...KINDS.map((k) => ({ id: k as string, b: bytes(usage!, k) })),
+      ...KINDS.map((k) => ({ id: k as string, b: bytes(usage!, k) + (k === 'tracks' ? transient : 0) })),
       { id: 'downloaded', b: usage.downloaded_bytes },
-      { id: 'db', b: usage.db_bytes },
+      { id: 'db', b: dbOther },
     ].filter((p) => p.b > 0)
     let offset = 0
     return parts.map((p) => {
@@ -69,23 +78,41 @@
     })
   })
 
+  let sequence = 0
+  let scheduled: ReturnType<typeof setTimeout> | undefined
   async function refresh() {
-    try {
-      usage = await api.storageUsage()
-    } catch {
-      usage = null
-    }
-    historyCount = await api.searchHistoryCount().catch(() => 0)
+    clearTimeout(scheduled)
+    const id = ++sequence
+    const [snapshot, count] = await Promise.all([
+      api.storageUsage(protectedRefs).catch(() => null),
+      api.searchHistoryCount().catch(() => 0),
+    ])
+    if (id !== sequence) return
+    usage = snapshot
+    historyCount = count
   }
-  onMount(refresh)
-  // скачалось или удалилось — размер «Скачанного» и кольцо обновляются сами
-  onDestroy(onOfflineIndexChanged(() => void refresh()))
+  function schedule() {
+    sequence++
+    clearTimeout(scheduled)
+    scheduled = setTimeout(refresh, 120)
+  }
+  $effect(() => {
+    void protectedRefs
+    untrack(() => { if (usage) schedule(); else void refresh() })
+  })
+  onDestroy(onOfflineIndexChanged(schedule))
+  onDestroy(() => { sequence++; clearTimeout(scheduled) })
 
   /** Очередь скачивания видна, пока есть что качать или что не скачалось. */
   const queueShown = $derived(downloads.queue.left > 0 || downloads.failed > 0)
   const queueText = $derived.by(() => {
     const left = downloads.queue.left
-    if (!left) return t('Не скачалось: {n}', { n: downloads.failed })
+    const full = downloads.queue.waiting_space ?? Object.values(downloads.queue.jobs).some(job => job.state === 'failed' && job.error === 'no_space')
+    if (!left || full) {
+      const count = t('Не скачалось: {n}', { n: downloads.failed })
+      const reason = full ? `${count} · ${t('Не хватает места для загрузки')}` : count
+      return left ? `${reason} · ${t('осталось {n}', { n: left })}` : reason
+    }
     const rest = t('осталось {n}', { n: left })
     if (offline.on) return `${t('Офлайн-режим: продолжится, когда он выключится')} · ${rest}`
     if (downloads.queue.paused) return `${t('Пауза')} · ${rest}`
@@ -108,12 +135,13 @@
   }
 
   async function clearPicked() {
-    if (busy || !selected) return
+    if (busy || !canClear || !usage) return
     busy = true
-    const freed = mbText(selected)
+    let freed = 0
     try {
-      for (const k of KINDS.filter((k) => picked[k])) await api.clearStorage(k)
-      toast.show(t('Освобождено {n}', { n: freed }))
+      const keys = KINDS.filter(k => picked[k] && (k === 'lyrics' ? usage!.lyrics_clearable : free(usage!, k)))
+      for (const k of keys) freed += await api.clearStorage(k, protectedRefs)
+      toast.show(freed ? t('Освобождено {n}', { n: mbText(freed) }) : keys.includes('lyrics') ? t('Кэш очищен') : t('Нечего очищать'))
     } catch (e) {
       toast.show(String(e))
     }
@@ -206,7 +234,7 @@
       {#each KINDS as k (k)}
         {@const b = bytes(usage, k)}
         <label class="item" class:on={picked[k]}>
-          <input type="checkbox" checked={picked[k]} disabled={!b} onchange={(e) => (picked = { ...picked, [k]: e.currentTarget.checked })} />
+          <input type="checkbox" checked={picked[k]} disabled={busy || !(k === 'lyrics' ? usage.lyrics_clearable : free(usage, k))} onchange={(e) => (picked = { ...picked, [k]: e.currentTarget.checked })} />
           <span class="box" aria-hidden="true"></span>
           <span class="name">
             <span class="line"><span class="dot {k}"></span>{label(k)}<small>{count(usage, k)} {units(k, count(usage, k))}</small></span>
@@ -217,8 +245,8 @@
       {/each}
     </div>
 
-    <button class="clear" disabled={!selected || busy} onclick={clearPicked}>
-      {selected ? t('Очистить {n}', { n: mbText(selected) }) : t('Нечего очищать')}
+    <button class="clear" disabled={!canClear || busy} onclick={clearPicked}>
+      {selected ? t('Очистить {n}', { n: mbText(selected) }) : canClear ? t('Очистить') : t('Нечего очищать')}
     </button>
   </section>
 
@@ -276,6 +304,14 @@
         <button class="pill" disabled={offline.on || packing} onclick={() => pack(h)}>{t('{n} ч', { n: h })}</button>
       {/each}
     </div>
+    <TravelPlaylists>
+      {#snippet action({title, hint, label, disabled, onclick})}
+        <div class="set-row">
+          <span class="set-text"><b>{title}</b>{#if hint}<small>{hint}</small>{/if}</span>
+          <div class="set-ctl"><button type="button" class="pill" {disabled} {onclick}>{label}</button></div>
+        </div>
+      {/snippet}
+    </TravelPlaylists>
     {#if queueShown}
       <div class="queue" transition:slide>
         <div class="qline">

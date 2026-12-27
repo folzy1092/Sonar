@@ -69,16 +69,20 @@ fn dir_of(pinned: bool) -> Option<&'static PathBuf> {
 }
 
 /// Готовые файлы по имени: (размер, тип) — для сверки индекса при запуске.
-pub fn disk_files(pinned: bool) -> HashMap<String, (u64, String)> {
-  let Some(dir) = dir_of(pinned) else { return HashMap::new() };
-  entries(dir)
+pub fn disk_files(pinned: bool) -> std::io::Result<HashMap<String, (u64, String)>> {
+  let dir = dir_of(pinned).ok_or(std::io::ErrorKind::NotFound)?;
+  disk_files_in(dir)
+}
+
+pub(crate) fn disk_files_in(dir: &Path) -> std::io::Result<HashMap<String, (u64, String)>> {
+  Ok(try_entries(dir)?
     .into_iter()
     .filter_map(|(p, len, _)| {
       let name = p.file_name()?.to_string_lossy().into_owned();
       let mime = fs::read_to_string(p.with_extension("mime")).unwrap_or_else(|_| "audio/mpeg".into());
       Some((name, (len, mime.trim().to_owned())))
     })
-    .collect()
+    .collect())
 }
 
 /// Создать папку и убрать недописанные файлы прошлого запуска.
@@ -184,8 +188,9 @@ fn paths(dir: &Path, track_ref: &str) -> (PathBuf, PathBuf) {
 
 fn found(dir: &Path, track_ref: &str) -> Option<(PathBuf, String, u64)> {
   let (audio, mime) = paths(dir, track_ref);
-  let len = fs::metadata(&audio).ok()?.len();
-  if len == 0 {
+  let meta = fs::metadata(&audio).ok()?;
+  let len = meta.len();
+  if !meta.is_file() || len == 0 {
     return None;
   }
   let mime = fs::read_to_string(mime).unwrap_or_else(|_| "audio/mpeg".into());
@@ -199,7 +204,7 @@ pub(crate) fn peek_file(track_ref: &str) -> Option<(PathBuf, &'static str)> {
   [(PINNED.get(), OFFLINE_KIND_PINNED), (DIR.get(), OFFLINE_KIND_CACHE), (RECENT.get(), "recent")]
     .into_iter().find_map(|(dir, kind)| {
       let (path, _) = paths(dir?, track_ref);
-      (fs::metadata(&path).ok()?.len() > 0).then_some((path, kind))
+      fs::metadata(&path).ok().filter(|m| m.is_file() && m.len() > 0).map(|_| (path, kind))
     })
 }
 
@@ -224,34 +229,67 @@ pub fn pinned_in(dir: &Path, track_ref: &str) -> Option<(PathBuf, String, u64)> 
   found(dir, track_ref)
 }
 
+/// Проверка не обновляет LRU. Имя из индекса само по себе не доказывает, что файл доступен.
+fn readable_audio(dir: &Path, track_ref: &str) -> bool {
+  let (path, _) = paths(dir, track_ref);
+  fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() > 0)
+    && File::open(path).and_then(|mut f| f.read_exact(&mut [0])).is_ok()
+}
+
+fn storage_kind(dirs: [Option<&PathBuf>; 4], track_ref: &str) -> &'static str {
+  dirs.into_iter().zip(["downloaded", "temporary", "temporary", "prepared"])
+    .find_map(|(dir, kind)| readable_audio(dir?, track_ref).then_some(kind))
+    .unwrap_or("online")
+}
+
+#[tauri::command]
+pub async fn track_audio_storage(track_ref: String) -> &'static str {
+  storage_kind([PINNED.get(), DIR.get(), RECENT.get(), BLEND.get()], &track_ref)
+}
+
 /// Трек скачан руками.
 pub fn is_pinned(track_ref: &str) -> bool {
-  PINNED.get().is_some_and(|d| found(d, track_ref).is_some())
+  PINNED.get().is_some_and(|d| readable_audio(d, track_ref))
 }
 
 /// Перенести копию из автокэша в скачанное (без сети). false — на диске трека нет.
 /// Лежит в короткой памяти (`<кэш>/recent`) — тоже переносом.
-pub fn pin(track_ref: &str) -> bool {
-  [DIR.get(), RECENT.get()].into_iter().flatten().any(|from| move_to_pinned(from, track_ref))
+pub fn pin(track_ref: &str) -> std::io::Result<bool> {
+  for from in [DIR.get(), RECENT.get()].into_iter().flatten() {
+    if move_to_pinned(from, track_ref)? { return Ok(true); }
+  }
+  Ok(false)
 }
 
-fn move_to_pinned(from: &Path, track_ref: &str) -> bool {
-  let Some(pinned) = PINNED.get() else { return false };
+// Под COMMIT. Плеер находит файл по .audio. Если место кончилось на записи типа,
+// оставляем исходный файл нетронутым и не выдаём WAV/MP4 за MP3.
+fn publish_pinned(source: &Path, audio: &Path, mime_path: &Path, mime: &str) -> std::io::Result<()> {
+  let mut sidecar = File::create(mime_path)?;
+  let result = sidecar.write_all(mime.as_bytes()).and_then(|_| sidecar.sync_all());
+  drop(sidecar);
+  result.and_then(|_| fs::rename(source, audio)).inspect_err(|_| {
+    let _ = fs::remove_file(mime_path);
+  })
+}
+
+fn move_to_pinned(from: &Path, track_ref: &str) -> std::io::Result<bool> {
+  let Some(pinned) = PINNED.get() else { return Ok(false) };
   let (from_audio, from_mime) = paths(from, track_ref);
   let (to_audio, to_mime) = paths(pinned, track_ref);
-  let Ok(bytes) = fs::metadata(&from_audio).map(|m| m.len()) else { return false };
-  if bytes == 0 {
-    return false;
+  let _commit = COMMIT.lock().unwrap();
+  if found(pinned, track_ref).is_some() { return Ok(true); }
+  let Ok(meta) = fs::metadata(&from_audio) else { return Ok(false) };
+  let bytes = meta.len();
+  if !meta.is_file() || bytes == 0 {
+    return Ok(false);
   }
   let mime = fs::read_to_string(&from_mime).map(|m| m.trim().to_owned()).unwrap_or_else(|_| "audio/mpeg".into());
-  if fs::rename(&from_audio, &to_audio).is_err() {
-    return false;
-  }
-  let _ = fs::write(&to_mime, &mime);
+  publish_pinned(&from_audio, &to_audio, &to_mime, &mime)?;
   let _ = fs::remove_file(&from_mime);
+  drop(_commit);
   let file = file_name(&to_audio);
   notify(Change::Added { track_ref: track_ref.to_owned(), file, mime, bytes, pinned: true });
-  true
+  Ok(true)
 }
 
 /// Убрать из скачанного (файл удаляется).
@@ -323,6 +361,8 @@ pub struct Writer {
   mime: String,
   file: Option<File>,
   written: u64,
+  #[cfg(test)]
+  pub(crate) test_capacity: Option<u64>,
   expect: Option<u64>,
   done: bool,
 }
@@ -342,8 +382,9 @@ impl Writer {
   }
 
   /// В скачанное (без лимита, автокэш может быть выключен).
-  pub fn pinned(track_ref: &str, mime: &str, expect: Option<u64>) -> Option<Self> {
-    Self::open(PINNED.get()?, true, track_ref, mime, expect)
+  pub fn pinned(track_ref: &str, mime: &str, expect: Option<u64>) -> std::io::Result<Option<Self>> {
+    let Some(dir) = PINNED.get() else { return Ok(None) };
+    Self::open_checked(dir, true, track_ref, mime, expect)
   }
 
   /// В короткую память (`<кэш>/recent`): только при выключенном автокэше, не больше её предела.
@@ -385,51 +426,82 @@ impl Writer {
   }
 
   fn open(dir: &Path, pinned: bool, track_ref: &str, mime: &str, expect: Option<u64>) -> Option<Self> {
+    Self::open_checked(dir, pinned, track_ref, mime, expect).ok().flatten()
+  }
+
+  fn open_checked(dir: &Path, pinned: bool, track_ref: &str, mime: &str, expect: Option<u64>) -> std::io::Result<Option<Self>> {
     let (audio, mime_path) = paths(dir, track_ref);
     if audio.exists() {
-      return None;
+      return Ok(None);
     }
     // разные части на процесс и на запись: скачивание и проигрывание могут писать одно и то же
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
     let part = dir.join(format!("{}.{}-{n}.part", key(track_ref), std::process::id()));
-    let file = File::create(&part).ok()?;
+    let file = File::create(&part)?;
     let track_ref = track_ref.to_owned();
-    Some(Self { track_ref, pinned, temp: false, recent: false, cap: None, part, audio, mime_path, mime: mime.to_owned(), file: Some(file), written: 0, expect, done: false })
+    Ok(Some(Self {
+      track_ref, pinned, temp: false, recent: false, cap: None, part, audio, mime_path,
+      mime: mime.to_owned(), file: Some(file), written: 0, expect, done: false,
+      #[cfg(test)] test_capacity: None,
+    }))
   }
 
   pub fn write(&mut self, chunk: &[u8]) {
-    let ok = self.file.as_mut().is_some_and(|f| f.write_all(chunk).is_ok());
-    self.written += chunk.len() as u64;
-    if !ok || self.over_cap() {
+    // Ошибка автокэша не должна прерывать звучащий поток.
+    let _ = self.write_checked(chunk);
+  }
+
+  pub fn write_checked(&mut self, chunk: &[u8]) -> std::io::Result<()> {
+    let Some(file) = self.file.as_mut() else { return Err(std::io::ErrorKind::WriteZero.into()) };
+    let n = chunk.len() as u64;
+    #[cfg(test)]
+    if self.test_capacity.is_some_and(|limit| self.written + n > limit) {
+      self.file = None;
+      return Err(std::io::ErrorKind::StorageFull.into());
+    }
+    let result = file.write_all(chunk);
+    self.written += n;
+    if result.is_err() || self.over_cap() {
       self.file = None;
     }
+    result
   }
 
   /// Всё записано: проверить размер, переименовать, вытеснить лишнее. true — файл на месте.
-  pub fn finish(mut self) -> bool {
-    let Some(f) = self.file.take() else { return false };
+  pub fn finish(self) -> bool {
+    self.finish_checked().unwrap_or(false)
+  }
+
+  pub fn finish_checked(mut self) -> std::io::Result<bool> {
+    let Some(f) = self.file.take() else { return Ok(false) };
+    if self.pinned { f.sync_all()?; }
+    let metadata = f.metadata()?;
+    if !metadata.is_file() || metadata.len() != self.written { return Ok(false); }
     drop(f);
     if self.written == 0 || self.expect.is_some_and(|n| n != self.written) {
-      return false;
+      return Ok(false);
     }
     // пока писался в автокэш, трек скачали — копия не нужна
     if !self.pinned && is_pinned(&self.track_ref) {
-      return false;
+      return Ok(false);
     }
     let auto = !self.pinned && !self.temp;
-    let _commit = auto.then(|| COMMIT.lock().unwrap());
+    let _commit = COMMIT.lock().unwrap();
+    // Другой писатель успел первым. Сохраняем его пару аудио и типа файла.
+    if self.audio.exists() || (!self.pinned && is_pinned(&self.track_ref)) { return Ok(false); }
     let admission = if auto { ADMISSION_LIMIT.load(Ordering::Relaxed) } else { 0 };
-    if !self.commit_admitted(admission) {
-      return false;
+    if !self.commit_admitted(admission)? {
+      return Ok(false);
     }
-    let _ = fs::write(&self.mime_path, &self.mime);
+    if !self.pinned { let _ = fs::write(&self.mime_path, &self.mime); }
     self.done = true;
+    drop(_commit);
     if self.recent {
       crate::recent_cache::after_write(&self.track_ref);
     }
     if self.temp {
-      return true;
+      return Ok(true);
     }
     let (track_ref, mime) = (std::mem::take(&mut self.track_ref), std::mem::take(&mut self.mime));
     let pinned = self.pinned;
@@ -439,14 +511,19 @@ impl Writer {
     } else if admission == 0 {
       evict();
     }
-    true
+    Ok(true)
   }
 
-  fn commit_admitted(&self, admission: u64) -> bool {
+  fn commit_admitted(&self, admission: u64) -> std::io::Result<bool> {
     if admission != 0 && self.audio.parent().is_none_or(|dir| self.written > cache_room_in(dir, admission)) {
-      return false;
+      return Ok(false);
     }
-    fs::rename(&self.part, &self.audio).is_ok()
+    if self.pinned {
+      publish_pinned(&self.part, &self.audio, &self.mime_path, &self.mime)?;
+    } else {
+      fs::rename(&self.part, &self.audio)?;
+    }
+    Ok(true)
   }
 }
 
@@ -486,18 +563,22 @@ pub fn release(track_ref: &str) {
 
 /// Файлы кэша: (путь, размер, время изменения).
 fn entries(dir: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
+  try_entries(dir).unwrap_or_default()
+}
+
+// Неполный снимок каталога не даёт права удалять записи индекса.
+fn try_entries(dir: &Path) -> std::io::Result<Vec<(PathBuf, u64, SystemTime)>> {
   let mut out = Vec::new();
-  if let Ok(rd) = fs::read_dir(dir) {
-    for e in rd.flatten() {
-      let p = e.path();
-      if p.extension().is_some_and(|x| x == "audio") {
-        if let Ok(m) = e.metadata() {
-          out.push((p, m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
-        }
-      }
+  for entry in fs::read_dir(dir)? {
+    let entry = entry?;
+    let p = entry.path();
+    if p.extension().is_some_and(|x| x == "audio") {
+      let m = entry.metadata()?;
+      if !m.is_file() || m.len() == 0 { continue; }
+      out.push((p, m.len(), m.modified().unwrap_or(SystemTime::UNIX_EPOCH)));
     }
   }
-  out
+  Ok(out)
 }
 
 fn cache_room_in(dir: &Path, limit: u64) -> u64 {
@@ -525,19 +606,7 @@ pub fn evict_in(dir: &Path, limit: u64) {
   }
 }
 
-/// Сколько треков и байт: в автокэше (`pinned` = false) или в скачанном.
-pub fn usage(pinned: bool) -> (u64, u64) {
-  let Some(dir) = dir_of(pinned) else { return (0, 0) };
-  let list = entries(dir);
-  (list.len() as u64, list.iter().map(|e| e.1).sum())
-}
-
-/// Очистить автокэш. Скачанное не трогает.
-pub fn clear() {
-  let Some(dir) = DIR.get() else { return };
-  remove_files(dir);
-  notify(Change::Cleared { pinned: false });
-}
+pub(crate) mod storage_map;
 
 /// Удалить всё скачанное (с обложками).
 pub fn clear_pinned() {
@@ -590,6 +659,44 @@ mod tests {
   use super::*;
 
   #[test]
+  fn storage_requires_readable_complete_files_and_respects_playback_order() {
+    let root = crate::local::fixtures::temp_dir("track-storage");
+    let dirs = ["saved", "cache", "recent", "blend"].map(|d| root.join(d));
+    let status = || storage_kind(dirs.each_ref().map(Some), "sc:77");
+    for dir in &dirs { fs::create_dir_all(dir).unwrap(); }
+    let [saved, cache, recent, blend] = dirs.each_ref().map(|d| paths(d, "sc:77").0);
+    fs::write(saved.with_extension("audio.part"), b"bytes").unwrap();
+    fs::write(&saved, b"").unwrap();
+    fs::create_dir(&cache).unwrap();
+    assert_eq!(status(), "online");
+    fs::write(&blend, b"b").unwrap();
+    assert_eq!(status(), "prepared");
+    fs::write(&recent, b"r").unwrap();
+    assert_eq!(status(), "temporary");
+    fs::remove_file(&recent).unwrap();
+    fs::remove_dir(&cache).unwrap();
+    fs::write(&cache, b"c").unwrap();
+    assert_eq!(status(), "temporary");
+    fs::write(&saved, b"s").unwrap();
+    assert_eq!(status(), "downloaded");
+    fs::remove_file(&saved).unwrap();
+    #[cfg(unix)] {
+      std::os::unix::fs::symlink(&cache, &saved).unwrap();
+      assert_eq!(status(), "temporary");
+    }
+    fs::remove_dir_all(root).unwrap();
+  }
+
+  #[test]
+  fn missing_volume_is_not_an_empty_volume() {
+    let dir = std::env::temp_dir().join(format!("sonar-volume-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    assert!(disk_files_in(&dir).unwrap().is_empty());
+    fs::remove_dir(&dir).unwrap();
+    assert!(disk_files_in(&dir).is_err());
+  }
+
+  #[test]
   fn ranges() {
     assert_eq!(parse_range(Some("bytes=0-"), 100), Some((0, 99)));
     assert_eq!(parse_range(Some("bytes=10-19"), 100), Some((10, 19)));
@@ -622,6 +729,128 @@ mod tests {
   }
 
   #[test]
+  fn restart_on_each_side_of_audio_rename() {
+    const CHILD: &str = "SONAR_TEST_RENAME_CHILD";
+    if let Some(dir) = std::env::var_os(CHILD) {
+      let dir = PathBuf::from(dir);
+      let mut w = Writer::open(&dir, true, "sc:42", "audio/mpeg", Some(4)).unwrap();
+      w.write(b"data");
+      w.file.take().unwrap().sync_all().unwrap();
+      if std::env::var_os("SONAR_TEST_AFTER_RENAME").is_some() {
+        assert!(w.commit_admitted(0).unwrap());
+      }
+      // Не вызывать Drop. Никаких событий индекса до повторного запуска.
+      std::process::exit(72)
+    }
+    for after in [false, true] {
+      let dir = crate::local::fixtures::temp_dir("rename-boundary");
+      let old = paths(&dir, "sc:previous").0;
+      fs::write(&old, b"previous").unwrap();
+      let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+      child.args(["--exact", std::thread::current().name().unwrap()]).env(CHILD, &dir);
+      child.env_remove("SONAR_TEST_AFTER_RENAME");
+      if after { child.env("SONAR_TEST_AFTER_RENAME", "1"); }
+      assert_eq!(child.status().unwrap().code(), Some(72));
+      prepare(&dir);
+      assert_eq!(fs::read(&old).unwrap(), b"previous");
+      let next = found(&dir, "sc:42");
+      assert_eq!(next.is_some(), after);
+      if let Some((path, _, len)) = next {
+        assert_eq!(len, 4);
+        assert_eq!(fs::read(path).unwrap(), b"data");
+      }
+      assert_eq!(disk_files_in(&dir).unwrap().len(), 1 + usize::from(after));
+      assert!(!fs::read_dir(&dir).unwrap().flatten().any(|e| e.path().extension().is_some_and(|x| x == "part")));
+      fs::remove_dir_all(dir).unwrap();
+    }
+  }
+
+  // Для отдельного маленького тестового тома. Верхняя граница записи — 32 МБ.
+  #[test]
+  #[ignore = "требует отдельного тома с менее чем 32 МБ свободного места"]
+  fn full_test_volume_never_publishes_a_partial_track() {
+    let dir = PathBuf::from(std::env::var_os("SONAR_LIMITED_TEST_VOLUME").unwrap())
+      .join(format!("sonar-write-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let old = paths(&dir, "sc:previous").0;
+    fs::write(&old, b"previous").unwrap();
+    let mut w = Writer::open(&dir, true, "sc:42", "audio/mpeg", None).unwrap();
+    w.temp = true;
+    let block = vec![0x55; 262144];
+    let mut full = false;
+    for _ in 0..128 {
+      w.write(&block);
+      if w.file.is_none() {
+        full = std::io::Error::last_os_error().kind() == std::io::ErrorKind::StorageFull;
+        break;
+      }
+    }
+    let done = w.finish();
+    assert!(full && !done);
+    assert_eq!(fs::read(old).unwrap(), b"previous");
+    assert!(found(&dir, "sc:42").is_none());
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    fs::remove_dir_all(dir).unwrap();
+  }
+
+  #[test]
+  fn incomplete_parts_and_rename_errors_never_replace_audio() {
+    let dir = std::env::temp_dir().join(format!("sonar-pinned-{}-{}", std::process::id(),
+      SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos()));
+    fs::create_dir(&dir).unwrap();
+    let make = |r| {
+      let mut w = Writer::open(&dir, true, r, "audio/mpeg", Some(4)).unwrap();
+      w.temp = true; // не отправлять события глобальному индексу
+      w.write(b"data");
+      w
+    };
+    let cancelled = make("sc:abort");
+    let part = cancelled.part.clone();
+    drop(cancelled);
+    assert!(!part.exists() && found(&dir, "sc:abort").is_none());
+
+    let mut failed = make("sc:disk");
+    let part = failed.part.clone();
+    // Отклонённая запись при уже созданной части, без заполнения реального диска.
+    failed.file = Some(File::open(&part).unwrap());
+    failed.expect = None;
+    failed.write(b"more");
+    assert!(!failed.finish() && !part.exists());
+
+    let typed = make("sc:typed");
+    let part = typed.part.clone();
+    let mime_path = typed.mime_path.clone();
+    fs::create_dir(&mime_path).unwrap();
+    assert!(typed.finish_checked().is_err());
+    assert!(!part.exists() && found(&dir, "sc:typed").is_none());
+    fs::remove_dir(&mime_path).unwrap();
+
+    let blocked = make("sc:blocked");
+    let part = blocked.part.clone();
+    fs::create_dir(&blocked.audio).unwrap();
+    assert!(!blocked.finish() && !part.exists());
+    assert!(found(&dir, "sc:blocked").is_none());
+
+    let truncated = make("sc:short");
+    truncated.file.as_ref().unwrap().set_len(2).unwrap();
+    assert!(!truncated.finish() && found(&dir,"sc:short").is_none());
+
+    let interrupted = make("sc:lost");
+    let orphan = interrupted.part.clone();
+    drop(interrupted);
+    fs::write(&orphan, b"partial").unwrap();
+    prepare(&dir);
+    assert!(!orphan.exists() && found(&dir, "sc:lost").is_none());
+    let racing = make("sc:old");
+    let old = racing.audio.clone();
+    fs::write(&old,b"previous").unwrap();
+    assert!(!racing.finish());
+    assert_eq!(fs::read(&old).unwrap(),b"previous");
+    assert_eq!(entries(&dir).len(), 1);
+    fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[test]
   fn writer_finish_and_evict() {
     let dir = std::env::temp_dir().join(format!("sonar-tc-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -651,18 +880,18 @@ mod tests {
     w.write(b"new");
     drop(w.file.take());
     // Start with 4 bytes, already above the temporary quota of 2. Reject a newly finished stream.
-    assert!(!w.commit_admitted(2));
+    assert!(!w.commit_admitted(2).unwrap());
     assert!(!new.exists());
     assert_eq!(fs::read(&old).unwrap(), b"old!");
     // Exact remaining space is valid; a second concurrent completion sees the first file.
-    assert!(w.commit_admitted(7));
+    assert!(w.commit_admitted(7).unwrap());
     assert_eq!(cache_room_in(&dir, 7), 0);
     let mut another = Writer::open(&dir, false, "sc:2", "audio/mpeg", Some(1)).unwrap();
     another.write(b"x");
     drop(another.file.take());
-    assert!(!another.commit_admitted(7));
+    assert!(!another.commit_admitted(7).unwrap());
     // Removing the temporary restriction permits the next write, still without deleting data.
-    assert!(another.commit_admitted(0));
+    assert!(another.commit_admitted(0).unwrap());
     assert_eq!(fs::read(old).unwrap(), b"old!");
     assert_eq!(fs::read(new).unwrap(), b"new");
     fs::remove_dir_all(&dir).unwrap();

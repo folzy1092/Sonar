@@ -1,3 +1,4 @@
+import { offline } from '../lib/offline.svelte'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { api, type StreamUrl, type Track } from '../lib/api'
 import { settings } from '../lib/settings.svelte'
@@ -39,6 +40,27 @@ afterEach(() => {
   player.playing = false; player.loading = false; player['startedAt'] = 0
   vi.useRealTimers(); vi.restoreAllMocks()
 })
+it.each(['pause','stop','toggle'])('SMTC и трей · %s пока B загружается останавливает A и не запускает B', async key => {
+  const { a,b,ready,pending } = start()
+  player.mediaControl(key)
+  expect(a.paused).toBe(true)
+  ready()
+  await pending
+  expect(player.current?.ref).toBe('sc:b')
+  expect(b.play).not.toHaveBeenCalled()
+  expect(player.playing).toBe(false)
+})
+
+it('SMTC · к принятой B применяется последняя корректная перемотка', async () => {
+  const { a,b,ready,pending } = start()
+  for (const key of ['seek:1100', 'seek:8100', 'seek:-1', 'seek:', 'seek:NaN', 'seek:9007199254740993']) player.mediaControl(key)
+  expect(a.paused).toBe(true)
+  ready()
+  await pending
+  expect(b.currentTime).toBe(8.1)
+  expect(b.play).toHaveBeenCalledOnce()
+})
+
 it('пауза пока B загружается: A останавливается сразу, B остается на паузе до «Играть»', async () => {
   const { a, b, ready, pending } = start()
   player.command('pause')
@@ -161,4 +183,120 @@ it('остановленная загрузка освобождает ожид�
   expect(b.src).toBe(stream('sc:fresh').url)
   ready(); await pending
   expect(b.play).toHaveBeenCalledTimes(1); expect(b.src).toBe(stream('sc:fresh').url)
+})
+
+it('O02 · переход в офлайн отменяет запоздалый источник B даже после восстановления сети', async () => {
+  const { a, b, pending, ready } = start()
+  const refs = offline.refs
+  try {
+    offline.refs = new Set(['sc:c'])
+    offline.on = true
+    player['goOffline']()
+    offline.on = false
+    ready()
+    await pending
+    expect(b.play).not.toHaveBeenCalled()
+    expect(a.paused).toBe(true)
+    expect(player.current?.ref).toBe('sc:b')
+    expect(player.loading).toBe(false)
+  } finally { offline.on = false; offline.refs = refs }
+})
+
+it('O02 · обрыв при звучащей локальной B не останавливает её вместе с сетевым хвостом A', async () => {
+  const { a,b,ready,pending } = start()
+  const refs = offline.refs
+  try {
+    ready(); await pending
+    offline.refs = new Set(['sc:b','sc:c'])
+    offline.on = true
+    player['goOffline']()
+    expect(a.paused).toBe(true)
+    expect(b.paused).toBe(false)
+    expect(b.play).toHaveBeenCalledOnce()
+    expect(player.current?.ref).toBe('sc:b')
+  } finally { offline.on = false; offline.refs = refs }
+})
+
+it('O02 · выключение офлайна при затухании возвращает громкость и отменяет старую паузу', async () => {
+  const { b,ready,pending,gain } = start()
+  const refs = offline.refs
+  try {
+    ready(); await pending
+    player['endFade']()
+    offline.refs = new Set()
+    offline.on = true
+    player['goOffline']()
+    offline.on = false
+    player['leaveOffline']()
+    vi.advanceTimersByTime(1600)
+    expect(b.paused).toBe(false)
+    expect(gain).toHaveBeenLastCalledWith(b,1,0.12)
+  } finally { offline.on = false; offline.refs = refs }
+})
+
+it('O02 · окончание при уходе в офлайн не запускает следующий трек и не повторяет текущий', async () => {
+  const { b,ready,pending } = start()
+  const refs = offline.refs
+  try {
+    ready(); await pending
+    player['endFade']()
+    offline.refs = new Set(['sc:c'])
+    offline.on = true
+    player['goOffline']()
+    Object.assign(b,{ ended:true, currentTime:60 })
+    player['onEnded']()
+    vi.advanceTimersByTime(1600)
+    expect(player.current?.ref).toBe('sc:b')
+    expect(b.paused).toBe(true)
+    expect(b.src).toBe('')
+  } finally { offline.on = false; offline.refs = refs }
+})
+
+it('O02 · офлайн оставляет играющий A из кэша без перемотки и второго play, пока сеть готовит B', async () => {
+  const refs = offline.refs
+  player.entryIds = [41,42,43]
+  const { a,b,ready,pending } = start()
+  try {
+    a.currentTime = 53
+    offline.refs = new Set(['sc:a','sc:c'])
+    offline.on = true
+    player['goOffline']()
+    ready(); await pending
+    expect(player.current?.ref).toBe('sc:a')
+    expect(player.positionMs).toBe(53000)
+    expect(player.upNext.map(t => t.ref)).toEqual(['sc:c'])
+    expect(a.paused).toBe(false)
+    expect(a.play).not.toHaveBeenCalled()
+    expect(b.play).not.toHaveBeenCalled()
+  } finally {
+    player.entryIds = []
+    player['setPlaying'](false)
+    offline.on = false
+    offline.refs = refs
+  }
+})
+
+it('O02 · прерывает HLS до конца затухания, возобновляет только свою загрузку', async () => {
+  const { ready,pending } = start()
+  const refs = offline.refs
+  const hls = { stopLoad:vi.fn(), startLoad:vi.fn(), destroy:vi.fn() }
+  try {
+    ready(); await pending
+    player['endFade']()
+    player['hls'] = hls as unknown as NonNullable<typeof player['hls']>
+    offline.refs = new Set()
+    offline.on = true
+    player['goOffline']()
+    expect(hls.stopLoad).toHaveBeenCalledOnce()
+    offline.on = false
+    player['leaveOffline']()
+    expect(hls.startLoad).toHaveBeenCalledOnce()
+    offline.on = true
+    player['goOffline']()
+    vi.advanceTimersByTime(1500)
+    expect(hls.destroy).toHaveBeenCalledOnce()
+    offline.on = false
+    player['leaveOffline']()
+    expect(hls.startLoad).toHaveBeenCalledOnce()
+  } finally { player['hls'] = null; offline.on = false; offline.refs = refs }
 })

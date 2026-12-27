@@ -60,6 +60,11 @@ struct LyricsMenuSheet: View {
 
             offsetRuler
                 .padding(.top, 22)
+            if store.trackRef == track.ref, let source = store.original, source.synced {
+                LyricsDriftControls(ref: track.ref, source: source)
+                    .id(LyricsDrift.key(owner: AccountStore.shared.user?.id, ref: track.ref, source: source))
+                    .padding(.top, 10)
+            }
 
             Button {
                 Task {
@@ -231,5 +236,71 @@ struct LyricsMenuSheet: View {
         let ms = Int((seconds * 1000).rounded())
         if ms == 0 { return "0 мс" }
         return (ms > 0 ? "+" : "−") + "\(abs(ms)) мс"
+    }
+}
+
+private struct LyricsDriftControls: View {
+    let ref: String
+    let source: Lyrics
+    @State private var selection: Int?
+    @State private var first: LyricMark?
+    @State private var error = ""
+    private var store: LyricsStore { .shared }
+
+    var body: some View {
+        let rows = source.lines.filter { !$0.isBackground && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        if let start = rows.first, let end = rows.last, end.start - start.start >= 5 {
+            VStack(alignment: .leading, spacing: 8) {
+                if store.lyrics != source {
+                    SecondaryButton(title: t("Вернуть исходное время строк")) {
+                        if store.calibrate(nil, for: ref, expected: source) { clear() }
+                        else { error = t("Не удалось сохранить") }
+                    }
+                } else if let index = selection, rows.indices.contains(index) {
+                    let row = rows[index]
+                    Text(t("Выбери строку и нажми в момент её начала."))
+                        .sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                    HStack {
+                        CircleButton(icon: .chevronRight, size: 44, iconSize: 18, label: t("Предыдущая строка")) {
+                            selection = index - 1
+                            error = ""
+                        }
+                        .rotationEffect(.degrees(180))
+                        .disabled(index == 0 || (first.map { rows[index - 1].start < source.lines[$0.line].start + 5 } ?? false))
+                        Text(verbatim: row.text).sonarFont(.body).foregroundStyle(Theme.text)
+                            .multilineTextAlignment(.center).frame(maxWidth: .infinity)
+                        CircleButton(icon: .chevronRight, size: 44, iconSize: 18, label: t("Следующая строка")) {
+                            selection = index + 1
+                            error = ""
+                        }.disabled(index == rows.count - 1)
+                    }
+                    SecondaryButton(title: first == nil ? t("Первая отметка") : t("Вторая отметка")) {
+                        let point = LyricMark(line: row.id, at: PlaybackEngine.shared.position)
+                        if let first {
+                            if store.calibrate(.init(first: first, last: point), for: ref, expected: source) { clear() }
+                            else { error = t("Не удалось применить отметки. Проверь строки и время.") }
+                        } else if let next = rows.firstIndex(where: { $0.start >= row.start + 5 }) {
+                            first = point
+                            selection = next
+                            error = ""
+                        } else { error = t("Для первой отметки выбери строку ближе к началу.") }
+                    }
+                    Button(t("Отмена"), action: clear)
+                        .frame(maxWidth: .infinity, minHeight: 44).foregroundStyle(Theme.textSecondary)
+                } else {
+                    SecondaryButton(title: t("Настроить по двум отметкам")) {
+                        let time = PlaybackEngine.shared.position + store.offset(for: ref)
+                        selection = rows.firstIndex(where: { $0.start >= time }) ?? (rows.count - 1)
+                    }
+                }
+                if !error.isEmpty { Text(error).sonarFont(.small).foregroundStyle(Theme.textSecondary) }
+            }
+        }
+    }
+
+    private func clear() {
+        first = nil
+        selection = nil
+        error = ""
     }
 }

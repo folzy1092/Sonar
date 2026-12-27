@@ -42,15 +42,26 @@ internal class AutoPlaySelection {
 
     fun start(request: AutoPlay?, launch: (AutoPlay) -> Boolean): Boolean =
         request != null && owner == PlaybackCommands.roomGeneration &&
-            intent == PlaybackCommands.intentGeneration && launch(request)
+            intent == PlaybackCommands.intentGeneration && (request as? AutoPlay.Queue)?.valid?.invoke() != false &&
+            launch(request)
 }
 
 /** Списки приложения для машины: Любимые, свои плейлисты, «Недавнее»; офлайн — только доступное без сети. */
 internal object AppAutoSource : AutoSource {
     override val liked get() = SonarApp.library.liked.value
 
-    override val playlists
-        get() = SonarApp.playlists.playlists.value.map { AutoPlaylist(it.id, it.name, it.tracks, it.covers.firstOrNull()) }
+    override val playlists: List<AutoPlaylist>
+        get() {
+            val store = SonarApp.playlists
+            val owner = SonarApp.account.ownerGeneration.value
+            val offlineNow = offline
+            return store.playlists.value.map {
+                AutoPlaylist(it.id, it.name, it.tracks, it.covers.firstOrNull(), store.selection(it, owner, offlineNow))
+            }
+        }
+
+    override fun current(selection: com.folzy.sonar.core.storage.PlaylistSelection) =
+        selection.current(SonarApp.playlists, SonarApp.account.ownerGeneration.value, offline)
 
     override val recent get() = SonarApp.history.recent.value
 
@@ -158,7 +169,7 @@ internal class AutoLibraryCallback(
         if (!SonarApp.buildPlaybackAllowed()) return false
         service.endListening(manualSkip = false, toWave = false)
         when (request) {
-            is AutoPlay.Queue -> service.startQueue(request.tracks, request.index, request.context)
+            is AutoPlay.Queue -> service.startQueue(request.tracks, request.index, request.context, sources = request.sources)
             AutoPlay.Wave -> {
                 service.startWave(null, WaveStore.storedMode(service))
                 if (!WaveStore.state.value.loading) return false

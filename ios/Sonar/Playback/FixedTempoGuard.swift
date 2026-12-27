@@ -13,6 +13,8 @@ struct FixedTempoSnapshot: Equatable, Sendable {
     let remote: Bool
     let rate: Double
     let queueRevision: UInt64
+    /// Пауза отменяет запуск новой записи. Для текущей (без перезапуска) оба значения nil.
+    var pauseSequence: Int? = nil
 }
 
 enum FixedTempoVerdict: Equatable, Sendable {
@@ -34,7 +36,7 @@ enum FixedTempoGuard {
     static let rateEpsilon = 0.0001
 
     static func check(start: FixedTempoSnapshot, now: FixedTempoSnapshot, cancelled: Bool, offline: Bool) -> FixedTempoVerdict {
-        if cancelled { return .cancelled }
+        if cancelled || start.pauseSequence != now.pauseSequence { return .cancelled }
         if offline { return .offline }
         if start.account != now.account || start.ref != now.ref || start.context != now.context
             || now.inRoom || now.isRecap || now.remote { return .changed }

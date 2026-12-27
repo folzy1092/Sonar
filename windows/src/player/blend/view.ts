@@ -42,6 +42,7 @@ export interface CardInput {
 
 export interface PlanCard {
   state: 'plan'
+  variant?: 'phrase' | 'break' | 'ambient'
   kind: BlendKind
   sync: boolean
   /** Длина перехода, с (одна цифра после запятой). */
@@ -87,6 +88,7 @@ function planCard(n: NonNullable<CardInput['next']>, anA: BlendAnalysis, anB: Bl
   return {
     state: 'plan',
     kind: p.kind,
+    variant: p.phraseEndBar != null ? 'phrase' : p.naturalBreak ? 'break' : p.ambientTrim ? 'ambient' : undefined,
     sync: p.sync,
     sec: Math.round(plannedMs / 100) / 10,
     overlapMs: n.overlapMs,

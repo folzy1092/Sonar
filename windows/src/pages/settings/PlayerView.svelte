@@ -83,7 +83,15 @@
 </Card>
 
 <Card title={t('Ползунок')}>
-  <PlayerViz part="slider" />
+  <Switch
+    title={t('Волна на полосе перемотки')}
+    hint={t('Показывать пики звука для локальных файлов. Без анализа останется обычная полоса.')}
+    on={settings.get('player.waveform')}
+    onchange={(v) => settings.set('player.waveform', v)}
+  />
+  {#if !settings.get('player.waveform')}
+    <PlayerViz part="slider" />
+  {/if}
 </Card>
 
 <Card title={t('Обложка')}>

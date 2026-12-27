@@ -19,7 +19,11 @@ pub fn init(app: &AppHandle) {
     let db = app.state::<Db>();
     let store = db.0.lock().unwrap();
     for (pinned, kind) in [(false, OFFLINE_KIND_CACHE), (true, OFFLINE_KIND_PINNED)] {
-      if let Err(e) = store.offline_reconcile(&track_cache::disk_files(pinned), track_cache::key, kind) {
+      let Ok(files) = track_cache::disk_files(pinned) else {
+        log::warn!("офлайн-индекс: каталог {kind} недоступен, записи сохранены");
+        continue;
+      };
+      if let Err(e) = store.offline_reconcile(&files, track_cache::key, kind) {
         log::warn!("офлайн-индекс: сверка с диском ({kind}) не прошла — {e}");
       }
     }
@@ -52,7 +56,7 @@ pub fn init(app: &AppHandle) {
   });
 }
 
-fn apply(store: &Store, c: Change) -> anyhow::Result<()> {
+pub(crate) fn apply(store: &Store, c: Change) -> anyhow::Result<()> {
   match c {
     Change::Added { track_ref, file, mime, bytes, pinned } => store.offline_put(&track_ref, &file, &mime, bytes, kind(pinned)),
     Change::Removed { file, pinned } => store.offline_drop_file(&file, kind(pinned)),

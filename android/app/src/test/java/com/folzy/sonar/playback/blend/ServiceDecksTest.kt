@@ -7,10 +7,14 @@ import com.folzy.sonar.core.blend.BlendFixtures
 import com.folzy.sonar.core.blend.BlendLogBudget
 import com.folzy.sonar.core.blend.BlendPhase
 import com.folzy.sonar.core.blend.BlendRamp
+import com.folzy.sonar.core.blend.BlendSection
+import com.folzy.sonar.core.blend.BlendSectionRole
 import com.folzy.sonar.core.blend.BlendSettings
 import com.folzy.sonar.core.blend.BlendSound
 import com.folzy.sonar.core.blend.BlendTimer
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.rooms.RoomBlend
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -154,6 +158,10 @@ private class FakeHost : DecksHost {
     override var isLoading = false
     override var blendOn = false
     override var crossfadeSec = 0.0
+    var personalRate: Double? = null
+    override fun beforeCrossfade(deck: DeckPlayer) {
+        personalRate?.let { deck.rate = it }
+    }
     val pending = mutableMapOf<String, CompletableDeferred<Unit>>()
     val buffering = mutableMapOf<String, CompletableDeferred<Unit>>()
     var prepareOk = true
@@ -292,9 +300,86 @@ private class Rig(configure: FakeHost.() -> Unit = {}) {
     }
 }
 
+class RoomDecksTest {
+    @Test
+    fun usesRealStandbyAfterConfirmedOutputAndPromotesOnce() = runTest {
+        val r = Rig()
+        var transfer: DeckPlayer? = null
+        val pair = assertNotNull(r.decks.prepareRoom(r.host.tracks[1], 1100, { false }, { true }, { true }, { true }) { b, _ ->
+            transfer = b
+        })
+        assertTrue(r.standby.isPaused)
+        assertEquals(1100L, r.standby.positionMs)
+        val frame = RoomBlend.Frame(27000, 4100, 0.7, 0.7, true, false)
+        pair.render(frame)
+        assertEquals(4100L, r.standby.positionMs)
+        assertEquals(0f, r.standby.outputVolume)
+        assertEquals(1f, r.main.outputVolume)
+        assertFalse(pair.promote())
+        r.standby.step(0.05)
+        pair.render(frame)
+        assertEquals(0.7f, r.main.outputVolume)
+        assertEquals(0.7f, r.standby.outputVolume)
+        r.decks.setExternalGain(0.5f)
+        assertEquals(0.35f, r.main.outputVolume)
+        assertEquals(0.35f, r.standby.outputVolume)
+        r.decks.onTransportChanged(true, true)
+        assertTrue(r.standby.isPaused)
+        assertEquals(0.5f, r.main.outputVolume)
+        pair.render(frame.copy(bMs = 5900))
+        assertEquals(5900L, r.standby.positionMs)
+        r.standby.step(0.05)
+        pair.render(frame.copy(bMs = 5950))
+        assertTrue(pair.promote())
+        assertFalse(pair.promote())
+        assertSame(r.second, transfer)
+        assertSame(r.second, r.main)
+        assertEquals(0.5f, r.main.outputVolume)
+        assertNull(r.first.ref)
+        assertEquals(1, r.host.finishPlays)
+    }
+
+    @Test
+    fun rejectsSubstitutesOrPreviewsBeforeAnySound() = runTest {
+        val r = Rig()
+        val original = com.folzy.sonar.core.model.StreamSource.Hls("test", "AAC")
+        assertTrue(original.original)
+        val preview = original.alternate()
+        assertNull(r.decks.prepareRoom(r.host.tracks[1], 0, { false }, { true }, { true },
+            { preview.original }) { _, _ -> error("no transfer") })
+        assertNull(r.standby.ref)
+        assertEquals(1f, r.main.outputVolume)
+        assertTrue(r.main.isPlaying)
+    }
+
+    @Test
+    fun lateOrFailedSecondDeckDoesNotDuckAOrStartAfterCancellation() = runTest {
+        for (cancel in listOf(true, false)) {
+            val r = Rig()
+            val pair = assertNotNull(r.decks.prepareRoom(r.host.tracks[1], 0, { false }, { true }, { true }, { true }) { _, _ ->
+                error("no transfer")
+            })
+            val frame = RoomBlend.Frame(27000, 3000, 0.5, 0.86, true, false)
+            pair.render(frame)
+            if (cancel) r.decks.onLoadCurrent() else r.host.nowValue = 5.0
+            pair.render(frame)
+            assertFalse(pair.valid)
+            assertNull(r.standby.ref)
+            assertEquals(1f, r.main.outputVolume)
+            assertTrue(r.main.isPlaying)
+        }
+    }
+}
+
 class CrossfadeMathTest {
     @Test
     fun overlapUsesCrossfadeThenBlendFallbackThenZero() {
+        assertTrue(CrossfadeMath.blendEnabled(true, false, false, false))
+        assertTrue(CrossfadeMath.blendEnabled(false, true, false, false))
+        assertFalse(CrossfadeMath.blendEnabled(true, false, false, true))
+        assertFalse(CrossfadeMath.blendEnabled(false, false, false, false))
+        assertFalse(CrossfadeMath.blendEnabled(false, true, false, true))
+        assertFalse(CrossfadeMath.blendEnabled(true, true, true, false))
         assertEquals(4.0, CrossfadeMath.overlapSec(4.0, blendOn = true))
         assertEquals(4.0, CrossfadeMath.overlapSec(4.0, blendOn = false))
         assertEquals(6.0, CrossfadeMath.overlapSec(0.0, blendOn = true))
@@ -377,6 +462,61 @@ class ServiceDecksCrossfadeTest {
         // второй раз не грузим
         r.run(2.0)
         assertEquals(1, r.host.prepares.size)
+    }
+
+    @Test
+    fun crossfadeAppliesPersonalRateBeforeTheFirstSampleAndKeepsItAfterPromotion() {
+        val r = rig { personalRate = 1.13 }
+        r.seekMain(171.0)
+        r.run(0.5)
+        r.second.frozen = true
+        r.seekMain(194.0)
+        r.run(0.2)
+        assertEquals(1.13, r.second.rate)
+        assertSame(r.first, r.main)
+        r.second.frozen = false
+        r.run(0.5)
+        assertSame(r.second, r.main)
+        assertEquals(1.13, r.main.rate)
+    }
+
+    @Test
+    fun playlistChangeRejectsPreparedOrResolvingBWithoutStoppingA() {
+        for (loading in listOf(false, true)) {
+            val gate = CompletableDeferred<Unit>()
+            val r = rig { if (loading) pending["b"] = gate }
+            r.seekMain(171.0)
+            r.run(0.5)
+            assertEquals(1, r.host.prepares.size)
+            if (!loading) assertEquals("b", r.second.ref)
+            r.host.tracks = r.host.tracks.take(1)
+            r.decks.onLoadCurrent()
+            gate.complete(Unit)
+            r.seekMain(194.0)
+            r.run(1.0)
+            assertSame(r.first, r.main)
+            assertTrue(r.first.isPlaying)
+            assertTrue(r.second.isPaused)
+            assertTrue(r.host.promotions.isEmpty())
+            assertEquals(null, r.second.ref)
+        }
+    }
+
+    @Test
+    fun playlistChangeInvalidatesMutedProbeEvenWhenReplacementHasSameRef() {
+        val r = rig()
+        r.seekMain(171.0)
+        r.run(0.5)
+        r.second.frozen = true
+        r.seekMain(194.0)
+        r.run(0.2)
+        assertTrue(r.second.isPlaying)
+        r.decks.onLoadCurrent()
+        r.second.frozen = false
+        r.host.advance(0.5)
+        assertTrue(r.host.promotions.isEmpty())
+        assertTrue(r.second.isPaused)
+        assertSame(r.first, r.main)
     }
 
     @Test
@@ -979,6 +1119,27 @@ class ServiceDecksBlendTest {
         analyses = this@ServiceDecksBlendTest.analyses
     }
 
+    @Test
+    fun noFallbackCrossfadeOverProtectedPause() {
+        val r = rig()
+        val a = analyses.getValue("a").copy(sections = listOf(
+            BlendSection(55, BlendSectionRole.BREAK, 0.8), BlendSection(63, BlendSectionRole.OUTRO, 0.8),
+        ))
+        r.host.analyses = analyses + ("a" to a)
+        r.main.durationMs = 122_000
+        r.seekMain(114.0)
+        r.run(1.0)
+        assertTrue(r.decks.blend.preservesPauseFor("a", "b"))
+        assertEquals(PlainReason.Pause, r.decks.snapshot().plainReason("a", "b"))
+        assertNull(r.decks.snapshot().plainReason("a", "c"))
+        assertFalse(r.decks.blend.preservesPauseFor("a", "c"))
+        r.seekMain(119.0)
+        r.run(0.5)
+        assertTrue(r.host.prepares.isEmpty())
+        assertTrue(r.host.promotions.isEmpty())
+        assertTrue(r.main.isPlaying)
+    }
+
     private fun loadedForBlend(r: Rig) {
         r.main.durationMs = 122_000
         r.seekMain(30.0)
@@ -987,6 +1148,71 @@ class ServiceDecksBlendTest {
             r.main.timeSec += 0.5
             r.run(0.5)
         }
+    }
+
+    /** Дек B уже получил play, но остался в буферизации. Важно не запустить его повторно через кроссфейд. */
+    private fun bufferingAfterPlay(): Rig = rig().also { r ->
+        loadedForBlend(r)
+        r.second.frozen = true
+        var steps = 0
+        while (!r.second.isPlaying && steps++ < 250) r.run(STEP)
+        assertTrue(r.second.isPlaying)
+        assertEquals(0f, r.second.outputVolume)
+        r.second.isReady = false
+        r.second.suppressed = true
+        r.second.timeSec = 0.5
+        assertTrue(r.host.lines.any { "TRANSITION_SECOND_DECK_STARTED" in it })
+    }
+
+    @Test
+    fun delayedDjTickReleasesBufferingBAndLetsAReachNormalEnd() {
+        val r = bufferingAfterPlay()
+        val start = r.first.positionMs
+        // Один опоздавший callback вместо регулярных тиков, как на загруженном устройстве.
+        r.first.step(1.087)
+        r.host.elapse(1.087)
+        assertTrue(r.first.positionMs > start)
+        assertTrue(r.decks.blend.failedOutputFor("a", "b"))
+        assertEquals(PlainReason.Output, r.decks.snapshot().plainReason("a", "b"))
+        assertNull(r.decks.snapshot().plainReason("a", "c"))
+        assertEquals(BlendPhase.FALLBACK, r.decks.blend.phase)
+        assertTrue(r.first.isPlaying)
+        assertEquals(1f, r.first.outputVolume)
+        assertFalse(r.decks.holdingRate)
+        assertNull(r.second.ref)
+        assertTrue(r.second.isPaused)
+        r.second.suppressed = false
+        r.second.frozen = false
+        r.run((r.first.durationMs - r.first.positionMs) / 1000.0)
+        assertEquals(1, r.host.prepares.size)
+        assertEquals(1, r.host.lines.count { "TRANSITION_FAILED" in it && "нет_вывода_B" in it })
+        assertSame(r.first, r.main)
+        assertTrue(r.first.isPlaying)
+        assertEquals(0, r.host.finishPlays)
+        assertTrue(r.host.promotions.isEmpty())
+        assertEquals("b", r.host.upcoming?.ref)
+        assertFalse(r.decks.onItemEnded(), "После конца A сервис должен открыть B обычным путём")
+        r.host.index++
+        r.decks.onLoadCurrent()
+        assertFalse(r.decks.blend.failedOutputFor("a", "b"))
+        assertEquals(0, r.host.activeTimers)
+    }
+
+    @Test
+    fun endBeforeDelayedDjTickCancelsThePendingConfirmation() {
+        val r = bufferingAfterPlay()
+        r.first.timeSec = r.first.durationMs / 1000.0
+        assertFalse(r.decks.onItemEnded())
+        r.host.advance(2.0)
+        assertTrue(r.decks.blend.failedOutputFor("a", "b"))
+        assertEquals(PlainReason.Output, r.decks.snapshot().plainReason("a", "b"))
+        assertNull(r.decks.snapshot().plainReason("a", "c"))
+        assertEquals(1, r.host.lines.count { "TRANSITION_FAILED" in it })
+        assertTrue(r.host.promotions.isEmpty())
+        assertEquals(0, r.host.finishPlays)
+        assertTrue(r.second.isPaused)
+        assertNull(r.second.ref)
+        assertEquals(0, r.host.activeTimers)
     }
 
     @Test

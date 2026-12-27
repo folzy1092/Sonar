@@ -1,7 +1,7 @@
 <script lang="ts">
   import SourceIcon from './SourceIcon.svelte'
   import Icon from './Icon.svelte'
-  import { xfade } from '../lib/motion'
+  import { xfade, reducedMotion } from '../lib/motion'
   import { refKind, serviceOf } from '../lib/services'
   import { offline } from '../lib/offline.svelte'
   import { retryFullCover } from '../lib/cover-size'
@@ -9,12 +9,13 @@
   interface Props {
     url: string | null | undefined
     size: number
+    layoutSize?: string
     radius?: string
     /** Значок источника в углу: сервис по ref трека (lib/services). */
     source?: string | null
   }
 
-  let { url, size, radius = 'var(--radius-s)', source = null }: Props = $props()
+  let { url, size, layoutSize, radius = 'var(--radius-s)', source = null }: Props = $props()
   let failed = $state(false)
   const src = $derived(refKind(source) === 'track' ? serviceOf(source) : null)
 
@@ -24,7 +25,7 @@
   })
 </script>
 
-<div class="cover" style:width="{size}px" style:height="{size}px" style:border-radius={radius}>
+<div class="cover" style:width={layoutSize ?? size + 'px'} style:height={layoutSize ?? size + 'px'} style:border-radius={radius}>
   <!-- смена обложки — кроссфейд: старая гаснет, новая проявляется, когда загрузится -->
   {#key url && !failed ? url : ''}
     {#if url && !failed}
@@ -38,7 +39,7 @@
           // уменьшенной копии у сервиса нет — пробуем исходную, и только потом заглушка
           if (!retryFullCover(e.currentTarget, offline.src(url))) failed = true
         }}
-        out:xfade={{ duration: 380 }}
+        out:xfade={{ duration: reducedMotion() ? 0 : 380 }}
       />
     {:else}
       <span class="ph" in:xfade><Icon name="music" size={Math.round(size * 0.42)} stroke={1.6} /></span>
@@ -50,6 +51,7 @@
 </div>
 
 <style>
+  .cover:global([data-cover-transit]) { visibility: hidden; }
   .cover {
     position: relative;
     display: grid;
@@ -77,6 +79,8 @@
     opacity: 0;
     transition: opacity 0.32s var(--ease);
   }
+  :global(.no-motion) img { transition: none; }
+  @media (prefers-reduced-motion: reduce) { img { transition: none; } }
   img:global(.loaded) {
     opacity: 1;
   }

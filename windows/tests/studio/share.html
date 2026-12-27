@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' ws://127.0.0.1:*; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<title>Sonar · Публичная карточка</title>
+<div id="app"></div>
+<script type="module">
+  import { mount } from 'svelte'
+  import '@fontsource-variable/manrope/index.css'
+  import '@fontsource-variable/golos-text/index.css'
+  import '../../src/app.css'
+  import ConfirmDialog from '../../src/app/ConfirmDialog.svelte'
+  import { acceptLibraryStamp, invalidateImportScope } from '../../src/lib/import-scope'
+  import { account } from '../../src/lib/account.svelte'
+  import { shareList } from '../../src/lib/list-share-action'
+  import { listShareBody } from '../../src/lib/list-share'
+  import { settings } from '../../src/lib/settings.svelte'
+  import { theme } from '../../src/theme/theme.svelte'
+  import { api } from '../../src/lib/api'
+  if (location.hostname !== '127.0.0.1' || window.__TAURI_INTERNALS__) throw new Error('local fixture')
+  const q = new URLSearchParams(location.search)
+  api.allSettings = async () => ({ 'general.language': q.get('lang') || 'ru', 'appearance.style': q.get('style') || 'classic' })
+  await settings.load()
+  theme.init()
+  acceptLibraryStamp('fixture')
+  account.signedIn = account.checked = true
+  account.user = { id:'fixture', username:'studio' }
+  const calls = []
+  let active = 'abc1234'
+  account.lookupListLink = async () => active
+  account.revokeListLink = async code => { calls.push(['delete',code]); active=null; return true }
+  account.shareCode = async body => { calls.push(['post',body]); active='xyz2345'; return active }
+  Object.defineProperty(navigator,'clipboard',{value:{writeText:async url=>calls.push(['copy',url])}})
+  const name = 'Дорога домой · ' + 'Вечерний трамвай '.repeat(q.has('long') ? 4 : 1)
+  const tracks = ['Северный берег','За рекой','Столько света','Перекрёсток'].map((title,i)=>({title,artist:'Студия',ref:'sc:'+(i+1)}))
+  const body = listShareBody('playlist',name,tracks,{playlistId:'studio'})
+  mount(ConfirmDialog,{target:document.getElementById('app')})
+  window.audit = { calls, open: () => { void shareList(body) }, leave:invalidateImportScope }
+</script>
+</html>

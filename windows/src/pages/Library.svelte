@@ -10,6 +10,8 @@
   import Icon from '../components/Icon.svelte'
   import NavIcon from '../components/NavIcon.svelte'
   import { playlistMenu } from '../lib/playlist-menu.svelte'
+  import CollectionFolders from './CollectionFolders.svelte'
+  let showFolders = $state(false)
   import Tile from '../components/Tile.svelte'
   import { api, looksLikeLink, onLocalFilesChanged, onServicesChanged, type Album, type Artist, type ServicePlaylist, type ServicesStatus, type Track } from '../lib/api'
   import { tracksText } from '../lib/format'
@@ -364,6 +366,13 @@
   <section class="block">
     {#if tab === 'Все'}
       <h2>{t('Плейлисты')} <button class="more" aria-label={t('Все плейлисты')} onclick={() => (tab = 'Плейлисты')}><Icon name="chevronRight" size={18} /></button></h2>
+    {/if}
+    {#if tab === 'Плейлисты'}
+      <button class="playlist-btn ghost" onclick={() => showFolders = true}><Icon name="library" size={17} />{t('Папки')}</button>
+      {#if showFolders}
+        <CollectionFolders lists={[...own.map(p => ({ id:p.id, name:p.name, smart:false })), ...smart.map(p => ({ id:p.id, name:p.name, smart:true }))]}
+          onclose={() => showFolders = false} />
+      {/if}
     {/if}
     <div class:row={tab === 'Все'} class:grid={tab !== 'Все'} use:cascade={tab} use:hscroll use:edges>
       <Tile

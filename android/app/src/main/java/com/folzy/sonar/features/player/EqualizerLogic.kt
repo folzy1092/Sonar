@@ -2,12 +2,10 @@ package com.folzy.sonar.features.player
 
 import com.folzy.sonar.playback.SoundMath
 import com.folzy.sonar.playback.SoundStore
+import com.folzy.sonar.playback.fx.EqCurve
 import com.folzy.sonar.playback.fx.EqMath
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.ln
-import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.pow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -27,10 +25,10 @@ object EqualizerLogic {
     const val STEP_DB = 0.5
 
     /** Кривая на экране: точек по логарифмической шкале 20 Гц … 20 кГц. */
-    const val CURVE_POINTS = 96
-    const val CURVE_SAMPLE_RATE = 48_000.0
-    const val CURVE_MIN_HZ = 20.0
-    const val CURVE_MAX_HZ = 20_000.0
+    const val CURVE_POINTS = EqCurve.CURVE_POINTS
+    const val CURVE_SAMPLE_RATE = EqCurve.CURVE_SAMPLE_RATE
+    const val CURVE_MIN_HZ = EqCurve.CURVE_MIN_HZ
+    const val CURVE_MAX_HZ = EqCurve.CURVE_MAX_HZ
 
     /** Совпадение кривой с пресетом — до 0.05 дБ (как `presetMatching` и iOS). */
     private const val MATCH_EPSILON_DB = 0.05
@@ -70,22 +68,17 @@ object EqualizerLogic {
     fun gainLabel(db: Double): String = if (db == 0.0) "0" else String.format(Locale.ROOT, "%+.1f", db)
 
     /** Доля шкалы (0…1) для частоты — где поставить точку полосы на кривой. */
-    fun position(frequency: Double): Double = ln(frequency / CURVE_MIN_HZ) / ln(CURVE_MAX_HZ / CURVE_MIN_HZ)
+    fun position(frequency: Double) = EqCurve.position(frequency)
 
     /** Частота точки [part] (0…1) логарифмической шкалы. */
     fun frequencyAt(part: Double): Double = CURVE_MIN_HZ * (CURVE_MAX_HZ / CURVE_MIN_HZ).pow(part.coerceIn(0.0, 1.0))
 
-    /** Точки кривой: (доля шкалы, дБ). Настоящая АЧХ тех же фильтров, что звучат; дБ зажаты в ±[EqMath.MAX_DB]. */
-    fun curve(gains: List<Double>, count: Int = CURVE_POINTS): List<Pair<Double, Double>> {
-        val filters = EqMath.filters(gains, CURVE_SAMPLE_RATE).filter { !it.isIdentity }
-        val n = max(2, count)
-        return List(n) { i ->
-            val part = i.toDouble() / (n - 1)
-            val frequency = frequencyAt(part)
-            val db = filters.sumOf { it.responseDb(frequency, CURVE_SAMPLE_RATE) }
-            part to max(-EqMath.MAX_DB, min(EqMath.MAX_DB, db))
-        }
-    }
+    fun response(gains: List<Double>, sampleRate: Int?, count: Int = CURVE_POINTS) =
+        EqCurve.response(gains, sampleRate, count)
+
+    /** Совместимый диапазон ±12 дБ для получателей прежнего набора точек. */
+    fun curve(gains: List<Double>, count: Int = CURVE_POINTS): List<Pair<Double, Double>> =
+        response(gains, null, count).points.map { (part, db) -> part to db.coerceIn(-EqMath.MAX_DB, EqMath.MAX_DB) }
 }
 
 /**

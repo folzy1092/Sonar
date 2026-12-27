@@ -1,0 +1,303 @@
+---
+import { useT, type Lang } from '../../i18n'
+import Icon from '../Icon.astro'
+import ServiceIcon from '../ServiceIcon.astro'
+import { coverUrl } from './mock/covers'
+import TransitionDemo from './TransitionDemo.astro'
+
+interface Props { lang: Lang; art: string }
+const { lang, art } = Astro.props
+const { t } = useT(lang)
+const songs = [
+  { cv: 1, title: 'gates', artist: 'cowboyclicker', time: '2:42', service: 'sc' },
+  { cv: 18, title: 'The Less I Know the Better', artist: 'Tame Impala', time: '3:36', service: 'ym' },
+  { cv: 20, title: 'Instant Crush', artist: 'Daft Punk', time: '5:37', service: 'yt' },
+  { cv: 13, title: 'Blinding Lights', artist: 'The Weeknd', time: '3:20', service: 'ym' },
+  { cv: 2, title: 'coinflip', artist: 'cowboyclicker', time: '2:16', service: 'sc' },
+  { cv: 23, title: 'Do I Wanna Know?', artist: 'Arctic Monkeys', time: '4:32', service: 'yt' },
+] as const
+const modes = [
+  { name: t('Ночное'), songs: [songs[1], songs[0], songs[2]] },
+  { name: t('Весёлое'), songs: [songs[3], songs[4], songs[5]] },
+]
+const minutes = [32, 24, 46, 18, 40, 52, 40]
+const track = songs[0]
+const list = t('Ночные маршруты')
+---
+<div class="sample" data-feature={art}>
+  {art === 'mix' && (
+    <>
+      <div class="bar">
+        <strong>{t('Сменить настроение')}</strong>
+        <div class="tabs" role="group" aria-label={t('Сменить настроение')}>
+          {modes.map((mode,i) => <button type="button" data-mode={i} aria-pressed={i === 0}>{mode.name}</button>)}
+        </div>
+      </div>
+      <div aria-live="polite">
+        {modes.map(({ songs: [first,...next] }, i) => (
+          <div class="mix" data-queue={i} hidden={i !== 0}>
+            <div class="now">
+              <img width="96" height="96" alt="" src={coverUrl(first.cv)} loading="lazy" />
+              <div><small>{t('Играет')}</small><b>{first.title}</b><span>{first.artist}</span></div>
+            </div>
+            <div class="more">
+              <small>{t('Далее')}</small>
+              {next.map(song => <div class="line">
+                <img width="38" height="38" alt="" src={coverUrl(song.cv)} loading="lazy" />
+                <div><b>{song.title}</b><span>{song.artist}</span></div>
+              </div>)}
+            </div>
+          </div>
+        ))}
+      </div>
+    </>
+  )}
+  {art === 'lists' && (
+    <>
+      <strong>{list}</strong>
+      <div aria-live="polite">
+        {[songs[2], songs[3], track].map((song,i) => (
+          <div class="line" data-added={i === 2 ? '' : undefined} hidden={i === 2}>
+            <img width="34" height="34" alt="" src={coverUrl(song.cv)} loading="lazy" />
+            <div><b>{song.title}</b><span>{song.artist}</span></div>
+            <ServiceIcon id={song.service} size={16} label={({sc:'SoundCloud',ym:t('Яндекс Музыка'),yt:'YouTube Music'})[song.service]} />
+            <small>{song.time}</small>
+            <Icon name={i === 1 ? 'mc:heart-line' : 'mc:heart-fill'} size={16} class={i === 1 ? '' : 'filled'} />
+          </div>
+        ))}
+      </div>
+      <button type="button" data-swap data-next={t('Убрать из списка')}>{t('Добавить из SoundCloud')}</button>
+    </>
+  )}
+  {art === 'lyrics' && (
+    <>
+      <div class="line">
+        <img width="42" height="42" alt="" src={coverUrl(track.cv)} loading="lazy" />
+        <div><b>{t('Пример текста')}</b><div class="progress"></div></div><small>1:04</small>
+      </div>
+      <div class="lyrics">
+        <div>{t('Гаснут окна у реки')}</div>
+        <strong>{[t('Город'),t('дышит'),t('тише')].map(word => <span>{word} </span>)}</strong>
+        <div>{t('Слышно, как идёт трамвай')}</div>
+      </div>
+    </>
+  )}
+  {art === 'sound' && (
+    <>
+      <div class="line">
+        <img width="34" height="34" alt="" src={coverUrl(track.cv)} loading="lazy" />
+        <div><b>{track.title}</b><span>{track.artist}</span></div>
+        <svg class="eq" viewBox="0 0 66 32" role="img" aria-label="EQ">
+          <path stroke="currentColor" stroke-width="2" fill="none" d="M1 8 Q8 4 15 14 T28 22 T45 15 T65 7" />
+        </svg>
+        <button type="button" title={t('Сменить скорость')} data-swap data-next="0,90×">1,00×</button>
+      </div>
+      <span class="pill pill--deep"><Icon name="sonar:deep" size={14} />Sonar Deep</span>
+      <TransitionDemo {lang} />
+    </>
+  )}
+  {art === 'style' && (
+    <>
+      <div class="surface">
+        <div class="line">
+          <img width="56" height="56" alt="" src={coverUrl(track.cv)} loading="lazy" />
+          <div><b>{track.title}</b><span>{track.artist}</span></div>
+          <Icon name="mc:heart-fill" size={18} />
+        </div>
+        <div class="progress"></div>
+        <div class="nav"><Icon name="mc:home-4-fill" size={19} /><b>{t('Плеер')}</b><Icon name="mc:playlist-line" size={19} /></div>
+      </div>
+      <button type="button" data-swap aria-pressed="false">{t('Переключить тему')}</button>
+    </>
+  )}
+  {(art === 'fallback' || art === 'import') && (
+    <>
+      <div class="line">
+        <img width="58" height="58" alt="" src={coverUrl(art === 'import' ? 25 : 1)} loading="lazy" />
+        <div>{art === 'import' ? <><b>{list}</b><span>{t('Найдено 18 из 20')}</span></> : <><b>{track.title}</b><span>{track.artist}</span></>}</div>
+      </div>
+      {art === 'fallback' ? <>
+        <div aria-live="polite">
+          <div class="source" data-initial><ServiceIcon id="sc" size={21}/> SoundCloud · {t('Недоступно')}</div>
+          <div class="source" data-added hidden><ServiceIcon id="ym" size={21}/> {t('Играет из Яндекс Музыки')}</div>
+        </div>
+        <button type="button" data-swap data-next={t('Заново')}>{t('Найти другую копию')}</button>
+      </> : <>
+        <div aria-live="polite">
+          <div class="source" data-initial><ServiceIcon id="sp" size={19}/><span>open.spotify.com/playlist/…</span></div>
+          <div class="missed" data-added hidden>{songs[4].title} · {songs[4].artist}<br/>{songs[2].title} · {songs[2].artist}</div>
+        </div>
+        <button type="button" data-swap data-next={t('К результату')}>{t('Показать пропущенные')}</button>
+      </>}
+    </>
+  )}
+  {art === 'offline' && (
+    <>
+      <div class="bar"><strong>{t('Дорога домой')}</strong><Icon name="mc:wifi-off-line" size={20}/></div>
+      {[track, songs[4]].map((song,i) => <div class="line">
+        <img width="42" height="42" alt="" src={coverUrl(song.cv)} loading="lazy" />
+        <div><b>{song.title} · {song.artist}</b><span>{i ? t('Нужен интернет') : t('Доступно без сети')}</span></div>
+        {!i && <Icon name="mc:check-line" size={18}/>}
+      </div>)}
+      <div class="bar"><small>1:04</small><div class="progress"></div><small>{track.time}</small></div>
+    </>
+  )}
+  {art === 'remote' && (
+    <div class="devices">
+      <div class="desktop">
+        <div class="bar"><small>{t('Звук на ПК')}</small><Icon name="mc:tv-1-line" size={16}/></div>
+        <img width="62" height="62" alt="" src={coverUrl(track.cv)} loading="lazy" />
+        <b>{track.title}</b>
+        <span aria-live="polite"><span data-initial>{t('Играет')}</span><span data-added hidden>{t('Пауза')}</span></span>
+      </div>
+      <div class="phone">
+        <img width="44" height="44" alt="" src={coverUrl(track.cv)} loading="lazy" />
+        <b>{track.title}</b>
+        <button type="button" data-swap aria-label={t('Пауза на ПК')} data-label={t('Продолжить на ПК')}>
+          <span data-initial><Icon name="mc:pause-fill" size={19}/></span><span data-added hidden><Icon name="mc:play-fill" size={19}/></span>
+        </button>
+      </div>
+    </div>
+  )}
+  {art === 'stats' && (
+    <div class="report">
+      <div>
+        <small>{t('7 дней')}</small>
+        <strong>{t('4 ч 12 мин')}</strong>
+        <div class="albums">{[track, songs[4], songs[2]].map(song => <img width="46" height="46" alt="" src={coverUrl(song.cv)} loading="lazy" />)}</div>
+        <small>{t('Кто звучал чаще')}</small><b>{track.artist}</b>
+      </div>
+      <div>
+        <small>{t('Время по дням, мин')}</small>
+        <div class="week">{minutes.map(n => <span style={`--minutes:${n}`}>{n}</span>)}</div>
+      </div>
+    </div>
+  )}
+</div>
+<script>
+  const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) entry.target.classList.toggle('visible', entry.isIntersecting)
+  })
+  for (const sample of document.querySelectorAll<HTMLElement>('[data-feature]')) {
+    if (sample.dataset.feature === 'lyrics') observer.observe(sample)
+    for (const tab of sample.querySelectorAll<HTMLButtonElement>('[data-mode]')) {
+      tab.addEventListener('click', () => {
+        for (const other of sample.querySelectorAll('[data-mode]')) other.setAttribute('aria-pressed', String(other === tab))
+        for (const queue of sample.querySelectorAll<HTMLElement>('[data-queue]')) queue.hidden = queue.dataset.queue !== tab.dataset.mode
+        sample.classList.toggle('second', tab.dataset.mode === '1')
+      })
+    }
+    const toggle = sample.querySelector<HTMLButtonElement>('[data-swap]')
+    if (!toggle) { sample.classList.add('ready'); continue }
+    toggle.addEventListener('click', () => {
+      const selected = sample.classList.toggle('second')
+      for (const el of sample.querySelectorAll<HTMLElement>('[data-initial]')) el.hidden = selected
+      for (const el of sample.querySelectorAll<HTMLElement>('[data-added]')) el.hidden = !selected
+      if (toggle.hasAttribute('aria-pressed')) toggle.setAttribute('aria-pressed', String(selected))
+      if (toggle.dataset.label) {
+        const name = toggle.getAttribute('aria-label')!
+        toggle.setAttribute('aria-label', toggle.dataset.label)
+        toggle.dataset.label = name
+      }
+      if (toggle.dataset.next) {
+        const name = toggle.textContent!
+        toggle.textContent = toggle.dataset.next
+        toggle.dataset.next = name
+      }
+    })
+    sample.classList.add('ready')
+  }
+</script>
+
+<style>
+  .sample {
+    container-type:inline-size;
+    width:100%;
+    min-width:0;
+    display:grid;
+    align-content:center;
+    gap:14px;
+    font-size:14px;
+    line-height:1.32;
+    color:var(--text);
+    font-variant-numeric:tabular-nums;
+  }
+  .sample [hidden], .sample:not(.ready) [data-swap], .sample:not(.ready) .tabs { display:none; }
+  .sample :is(div,b,strong) { min-width:0; }
+  .sample img { border-radius:var(--r-sm); object-fit:cover; flex:none; }
+  .sample b { display:block; font-weight:580; text-overflow:ellipsis; white-space:nowrap; overflow:hidden; }
+  .sample small,.line span,.now span,.desktop span { color:var(--text-2); font-size:13px; }
+  .sample strong { font-size:16px; font-weight:620; }
+  .bar,.line,.source,.nav,.tabs,.devices,.now,.albums { display:flex; align-items:center; gap:10px; }
+  .bar,.nav { justify-content:space-between; }
+  .bar { flex-wrap:wrap; }
+  .line>div,.progress { flex:1; }
+  .line+.line { margin-top:9px; }
+  .line :global(.filled) { color:#fa969f; }
+  .sample button { border:0; background:var(--surface-3); padding:7px 13px; min-height:40px; border-radius:var(--r-md); color:inherit; font:inherit; font-weight:560; cursor:pointer; }
+  .sample button:hover,.sample button[aria-pressed=true] { background:var(--text); color:var(--accent-ink); }
+  .sample button:focus-visible { outline:2px solid var(--deep); outline-offset:3px; }
+  [data-feature=mix] .bar strong { font-size:14px; color:var(--text-2); }
+  .tabs { gap:2px; flex-wrap:wrap; }
+  .tabs button { border-radius:99px; padding-inline:14px; }
+  .mix,.report { display:grid; grid-template-columns:1.05fr 1fr; gap:24px; align-items:center; }
+  .now { padding:14px; gap:16px; border-radius:var(--r-lg); background:linear-gradient(110deg,#453147,#262131); }
+  .second .now { background:linear-gradient(110deg,#53292a,#2d2021); }
+  .now img { width:clamp(58px,15cqi,100px); height:auto; aspect-ratio:1; }
+  .now b { white-space:normal; font-size:17px; margin:4px 0; }
+  .now :is(span,small) { color:#e1dce6; }
+  .more small { display:block; margin-bottom:6px; }
+  .progress { height:4px; border-radius:6px; background:var(--border-strong); overflow:hidden; margin-block:6px; }
+  .progress::before { content:''; display:block; height:100%; width:40%; background:currentColor; }
+  .lyrics { color:var(--text-2); line-height:1.5; font-size:16px; }
+  .lyrics div:last-child { font-size:14px; }
+  .lyrics strong { display:block; margin-block:8px; font-size:clamp(20px,7.6cqi,26px); line-height:1.2; letter-spacing:-.025em; color:#fff; }
+  .lyrics strong span:last-child { color:#acb1bf; }
+  @media (prefers-reduced-motion:no-preference) {
+    .visible .lyrics span { animation:word 4.8s both infinite; }
+    .visible .lyrics span:nth-child(2) { animation-delay:.8s; }
+    .visible .lyrics span:nth-child(3) { animation-delay:1.6s; }
+    @keyframes word { 0%,62%{color:#fff} 65%,99%{color:#a3a3ab} }
+  }
+  [data-feature=sound] { gap:10px; }
+  .pill { justify-self:start; }
+  .eq { width:22%; color:var(--deep); }
+  .surface,.desktop,.phone { background:var(--surface-2); border-radius:var(--r-lg); padding:16px; }
+  .surface .progress { margin-block:14px; }
+  .surface .nav b { color:var(--deep); }
+  /* Значения themeFrom([174,90,54], 'echo', true) для светлой темы ПК. */
+  .second .surface { background:oklch(.93 .014 43); color:oklch(.18 .004 43); }
+  .second .surface b { font-family:var(--font-display); font-size:15px; }
+  .second .surface span { color:oklch(.4 .013 43); }
+  .second .surface .nav b { color:oklch(.4 .084 43); }
+  .second .surface .progress { background:#d9c5af; }
+  .missed,.source { min-height:42px; font-size:13px; overflow-wrap:anywhere; }
+  .source[data-initial], .missed { color:var(--text-2); }
+  .devices { justify-content:center; align-items:flex-end; }
+  .desktop,.phone { display:grid; justify-items:center; gap:6px; align-content:center; }
+  .desktop { flex:1; min-height:178px; max-width:220px; background:linear-gradient(#2c2731,#18171d); }
+  .desktop .bar { justify-content:center; margin-bottom:4px; }
+  .phone { padding:18px 12px 12px; border-radius:22px; background:#303036; }
+  .phone button { padding:0; width:44px; height:44px; border-radius:50%; background:var(--text); color:var(--accent-ink); }
+  .phone button span { display:grid; place-items:center; }
+  .report { grid-template-columns: .86fr 1.14fr; }
+  .report strong { display:block; font-size:clamp(21px,4.6cqi,30px); letter-spacing:-.04em; }
+  .albums { margin-block:10px; gap:5px; }
+  .week { display:flex; gap:6px; height:140px; align-items:flex-end; }
+  .week span { text-align:center; color:var(--text); flex:1; font-size:13px; }
+  .week span::after { content:''; margin-top:7px; display:block; border-radius:5px; height:calc(var(--minutes) * 2px); background:var(--deep); }
+  @container (max-width:510px) {
+    .mix,.report { grid-template-columns:1fr; gap:12px; }
+    .week { height:89px; }
+    .week span::after { height:calc(var(--minutes) * 1px); }
+    .report .albums { float:right; margin-top:0; }
+    .report .albums img { width:31px; height:31px; }
+    .now b { font-size:15px; }
+    .more .line+.line { margin-top:7px; }
+  }
+  @container (max-width:270px) {
+    .line,.bar { gap:6px; }
+    .sample button { padding-inline:9px; }
+    .report .albums { float:none; }
+  }
+</style>

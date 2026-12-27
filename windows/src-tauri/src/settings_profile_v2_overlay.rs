@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 const CREATE: &str = "CREATE TABLE IF NOT EXISTS settings_profile_overrides (
   scope TEXT NOT NULL, key TEXT NOT NULL, wire_json TEXT NOT NULL,
   PRIMARY KEY(scope,key)
-) WITHOUT ROWID";
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS settings_portable(scope TEXT PRIMARY KEY, payload TEXT NOT NULL) WITHOUT ROWID";
 
 fn storage<T>(result: rusqlite::Result<T>) -> Result<T, ProfileError> {
   result.map_err(|_| ProfileError::Unavailable)

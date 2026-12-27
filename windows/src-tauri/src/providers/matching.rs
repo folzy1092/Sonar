@@ -217,6 +217,7 @@ mod tests {
       available: true,
       plays: None,
       tags: None,
+      release_year: None,
     }
   }
 
@@ -313,6 +314,18 @@ mod tests {
     assert!(same_track(&y, &sc));
     assert!(!same_track(&y, &ym("3", "Кизару", "Дежавю (Slowed)", 181_000)));
     assert!(!same_track(&y, &ym("4", "Кизару", "Дежавю", 200_000)));
+  }
+
+  #[test]
+  fn common_import_version_pairs() {
+    for row in include_str!("../../../../docs/fixtures/import-versions.tsv").lines() {
+      let parts: Vec<_> = row.split('\t').collect();
+      let source = ym("1", "A", parts[0], 180_000);
+      let target = ym("2", "A", parts[1], 180_000);
+      let matches = parts[2] == "1";
+      assert_eq!(same_track(&source, &target), matches, "{row}");
+      assert_eq!(Wanted::from_track(&source).best(&[target]).is_some(), matches, "{row}");
+    }
   }
 
   #[test]

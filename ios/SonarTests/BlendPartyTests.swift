@@ -150,6 +150,27 @@ final class BlendPartyTests: XCTestCase {
         XCTAssertTrue(fresh.pool.contains(removed))
     }
 
+    func testRoomReservationDoesNotOwnManualDuplicateAfterOfflineCompaction() throws {
+        let refs = ["X", "A", "B", "Y", "B"]
+        let reservation = try XCTUnwrap(PartyReservation(refs: refs, index: 2, ref: "B"))
+        XCTAssertEqual(reservation.restored(refs: refs, upcoming: [4, 2]), 2)
+        XCTAssertEqual(reservation.restored(refs: ["A", "B", "B"], upcoming: [2, 1]), 1)
+        XCTAssertNil(reservation.restored(refs: ["A", "B"], upcoming: [1]))
+        XCTAssertNil(reservation.restored(refs: refs, upcoming: [4]))
+        XCTAssertNil(PartyReservation(refs: refs, index: 3, ref: "B"))
+    }
+
+    func testLateAnalysisDoesNotDuplicatePendingManualRequest() throws {
+        let order = PartyOrder(refs: ["A", "B", "C", "D"], rnd: { 0 })
+        let look = { (ref: String) in PartyLook(analysis: ref == "C" ? F.an(ref, -10) : nil, failed: false) }
+        XCTAssertEqual(order.suggest(elapsedMs: 0, look: look, planScore: flat), "C")
+        XCTAssertEqual(order.suggest(elapsedMs: 0, reserved: ["C"], look: look, planScore: flat), "B")
+        XCTAssertNil(order.suggest(elapsedMs: 0, reserved: Set(order.pool), look: look, planScore: flat))
+        XCTAssertEqual(order.pool, ["B", "C", "D"])
+        order.commit("C", energy: nil, elapsedMs: 0)
+        XCTAssertEqual(order.suggest(elapsedMs: 0, look: look, planScore: flat), "B")
+    }
+
     func testEnergyFollowsArc() throws {
         // 80 треков, энергия вразнобой от тихих до громких; любой переход одинаково хорош
         let all = F.refs(80)

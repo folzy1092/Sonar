@@ -217,7 +217,7 @@ fn streak(days: &HashSet<i64>, today: i64) -> i64 {
 impl Store {
   pub(super) fn play_rows(&self, from: Option<i64>, to: i64) -> Result<Vec<Row>> {
     let mut st = self.db.prepare(
-      "SELECT ref, artist, played_at, listened_ms FROM plays
+      "SELECT ref, artist, played_at, listened_ms FROM listening_corrected
        WHERE user_id = ?1 AND played_at >= ?2 AND played_at < ?3 ORDER BY played_at",
     )?;
     let rows = st.query_map(params![LOCAL_USER, from.unwrap_or(0), to], |r| {
@@ -323,14 +323,12 @@ impl Store {
     let mut st = self.db.prepare("SELECT DISTINCT artists_json FROM tracks WHERE artist = ?1 COLLATE NOCASE AND artists_json IS NOT NULL")?;
     let rows = st.query_map([name], |r| r.get::<_, String>(0))?;
     let (reference, mut avatar) = exact_artist_face(name, rows.flatten().filter_map(|json| serde_json::from_str::<Vec<ArtistRef>>(&json).ok()).flatten());
-    // An opened artist page supplies a richer cached card than some providers' track credits
-    // (YouTube/Spotify omit the artist photo). Never resolve a name to an arbitrary catalog row.
-    if avatar.is_none() {
-      if let Some(ref_) = &reference {
-        let catalog = self.saved_artist(ref_)?;
-        if let Some(card) = catalog.filter(|card| &card.ref_ == ref_) {
-          avatar = exact_artist_face(name, [ArtistRef { ref_: card.ref_, name: card.name, avatar_url: card.avatar_url }]).1;
-        }
+    // Явная карточка артиста обновляет старые миниатюры в кредитах треков.
+    // Искать её по имени нельзя: сначала нужен один однозначный ID.
+    if let Some(ref_) = &reference {
+      if let Some(card) = self.saved_artist(ref_)?.filter(|card| &card.ref_ == ref_) {
+        let face = ArtistRef { ref_: card.ref_, name: card.name, avatar_url: card.avatar_url };
+        avatar = exact_artist_face(name, [face]).1.or(avatar);
       }
     }
     Ok((reference, avatar))
@@ -358,7 +356,7 @@ fn exact_artist_face(name: &str, credits: impl IntoIterator<Item = ArtistRef>) -
     }
     found.0 = Some(artist.ref_);
     if found.1.is_none() {
-      found.1 = artist.avatar_url.filter(|url| !url.is_empty());
+      found.1 = artist.avatar_url.filter(|url| !url.trim().is_empty());
     }
   }
   found
@@ -487,6 +485,7 @@ mod tests {
       available: true,
       plays: None,
       tags: None,
+      release_year: None,
     };
     s.upsert_tracks(&[t("sc:1", "A"), t("sc:2", "B")]).unwrap();
     for (i, (r, a)) in [("sc:1", "A"), ("sc:1", "A"), ("sc:2", "B")].iter().enumerate() {

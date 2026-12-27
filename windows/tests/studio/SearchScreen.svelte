@@ -6,11 +6,15 @@
   import { api } from '../../src/lib/api'
   import { settings } from '../../src/lib/settings.svelte'
   import { theme } from '../../src/theme/theme.svelte'
+  import { downloads } from '../../src/lib/downloads.svelte'
   import { offline } from '../../src/lib/offline.svelte'
   import { search } from '../../src/app/search.svelte'
   import { router } from '../../src/app/router.svelte'
   import { player } from '../../src/player/player.svelte'
   import { library } from '../../src/lib/library.svelte'
+  import { importJob } from '../../src/lib/import.svelte'
+  import { account } from '../../src/lib/account.svelte'
+  import { blendAnalysis } from '../../src/player/blend/analyze.svelte'
   import { accountScopeChanged } from '../../src/lib/library-scope'
   import { trackMenu } from '../../src/lib/menu.svelte'
   const query = new URLSearchParams(location.search)
@@ -42,6 +46,11 @@
   let scans = 0
   const held = []
   const hold = value => new Promise(resolve => held.push(()=>resolve(value)))
+  if (query.has('storage')) downloads.refs = new Set(['sc:4'])
+  api.trackAudioStorage = async ref => {
+    if (ref === 'sc:5' && query.has('storage')) return hold('downloaded')
+    return ({'sc:1':'downloaded','sc:2':'temporary','sc:3':'prepared'})[ref] ?? 'online'
+  }
   api.recentTracks = api.searchHistory = async () => []
   api.favorites = async () => [song('sc:151','Далёкий берег','Серебро')]
   api.addSearchHistory = async () => {}
@@ -107,8 +116,57 @@
   router.go('search')
   let scroller = $state()
   $effect(() => { void router.key; scroller?.scrollTo({top:0}) })
+  // TRIAL13. Ответы A можно выдать в любом порядке уже после показа B.
+  let owner = 'A'
+  const writes = []
+  let finishImport
+  if (query.has('switch')) {
+    settings.verifiedProfileStamp = () => owner
+    api.importCheckpoint = async (stamp, op) => {
+      if (op.kind !== 'read') writes.push([stamp, op])
+      return null
+    }
+    api.importCancel = async () => {}
+    api.importLink = async (link, _, stamp) => {
+      const track = song('sc:'+stamp, 'Импорт '+stamp)
+      const result = {
+        head:{source:link,service:'sc',owner:stamp,title:track.title,total:1,album:false,cover_url:null},
+        tracks:[track],steps:[{index:0,status:'found',track}],
+      }
+      if (stamp === 'B') return result
+      return new Promise(resolve => { finishImport = () => resolve(result) })
+    }
+    api.cacheTracks = async items => { writes.push([owner, items]) }
+    api.addSearchHistory = async (item, stamp) => { writes.push([stamp, item]) }
+  }
+  if (query.has('filters')) {
+    account.checked = true
+    account.signedIn = true
+    account.server = 'https://fixture.invalid'
+    account.user = {id:'a', username:'test'}
+    const base = Array.from({length:40}, (_,i) => ({
+      ...song('sc:'+(i+1),'Север '+(i+1)),release_year:i%2 === 0 ? 2024 : 2023, duration_ms:(120+i)*1000,
+    }))
+    offline.refs = new Set(base.slice(0,8).map(row=>row.ref))
+    api.search = async (_,src) => src === 'sc' ? base : []
+    api.blendGet = async () => ({})
+    blendAnalysis.peek = ref => ref === 'sc:3' ? {bpm:120,key:0} : undefined
+    window.filtersFixture = { search, account }
+  }
   window.audit = {
-    read, play, trackMenu, resolved, additions, saved,
+    api,
+    get pending() { return Boolean(finishImport) && held.length > 0 },
+    get current() { return importJob.state.head?.title },
+    writes,
+    begin() { this.oldRead = importJob.start('scpl:1') },
+    async nextOwner() {
+      owner = 'B'
+      accountScopeChanged(true)
+      await importJob.start('scpl:2')
+    },
+    async complete() { finishImport(); await this.oldRead },
+
+    downloads, read, play, trackMenu, resolved, additions, saved,
     get scans() { return scans },
     finish(ref) { cards.get('scpl:'+ref)?.() },
     // Для проверки больших библиотек. Виртуальные ответы без IPC и реальной сети.

@@ -54,6 +54,7 @@ class PlaybackForwardTest {
     @After
     fun tearDown() {
         PlaybackCommands.forwarder = null
+        PlaybackCommands.clearWaiting()
         PlaybackCommands.poster = originalPoster
         PlaybackCommands.onMain = originalOnMain
     }

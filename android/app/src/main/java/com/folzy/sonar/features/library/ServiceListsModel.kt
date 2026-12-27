@@ -1,6 +1,7 @@
 package com.folzy.sonar.features.library
 
 import com.folzy.sonar.core.importer.ImportBackend
+import com.folzy.sonar.core.importer.ImportCheckpoint
 import com.folzy.sonar.core.importer.ImportProgress
 import com.folzy.sonar.core.importer.ImportState
 import com.folzy.sonar.core.importer.PlaylistImporter
@@ -99,7 +100,12 @@ class ServicePlaylistModel(scope: CoroutineScope, backend: ImportBackend, ref: S
 }
 
 /** Экран переноса по ссылке: сам перенос и введённая ссылка (пусто — ещё не спросили). */
-class ImportSession(backend: ImportBackend, scope: CoroutineScope, ownerCurrent: () -> Boolean = { true }) {
+class ImportSession(
+    backend: ImportBackend,
+    scope: CoroutineScope,
+    private val checkpoint: ImportCheckpoint? = null,
+    ownerCurrent: () -> Boolean = { true },
+) {
     @Volatile private var retired = false
     val isCurrent: () -> Boolean = { !retired && ownerCurrent() }
     val importer = PlaylistImporter(backend, scope, isCurrent = isCurrent)
@@ -108,6 +114,23 @@ class ImportSession(backend: ImportBackend, scope: CoroutineScope, ownerCurrent:
     val input = MutableStateFlow("")
     val name = MutableStateFlow("")
     private var pendingReport: Pair<Int, ImportState>? = null
+    private val draft = MutableStateFlow<ImportState?>(null)
+    internal val recoverable = draft.asStateFlow()
+    private val saveDraft = checkpoint?.let { store ->
+        scope.launch {
+            val snapshot = store.load()
+            if (isCurrent() && importer.revision == 0 && link.value.isEmpty()) draft.value = snapshot
+            importer.progress.collect { if (isCurrent()) store.record(it) }
+        }
+    }
+
+    internal fun recover(snapshot: ImportState) {
+        if (!isCurrent() || draft.value !== snapshot || link.value.isNotEmpty()) return
+        val head = snapshot.head ?: return
+        draft.value = null
+        linkFlow.value = head.source
+        importer.recover(snapshot)
+    }
 
     /** Запоминаем состояние, для которого открыли системный диалог, без копирования треков в Bundle. */
     internal fun requestReport(): Boolean {
@@ -133,6 +156,8 @@ class ImportSession(backend: ImportBackend, scope: CoroutineScope, ownerCurrent:
         if (next == link.value && progress.error == null && (progress.running || (progress.state.head != null && progress.saved == null))) return
         if (next != link.value) name.value = ""
         pendingReport = null
+        draft.value = null
+        checkpoint?.clear()
         linkFlow.value = next
         importer.start(next)
     }
@@ -146,10 +171,13 @@ class ImportSession(backend: ImportBackend, scope: CoroutineScope, ownerCurrent:
 
     fun retire() {
         retired = true
+        saveDraft?.cancel()
         reset()
     }
 
     fun reset() {
+        if (isCurrent()) checkpoint?.clear()
+        draft.value = null
         pendingReport = null
         importer.reset()
         linkFlow.value = ""
@@ -163,6 +191,7 @@ class ServiceListsCache(
     private val scope: CoroutineScope,
     private val backend: ImportBackend,
     private val currentOwner: () -> Long = { 0L },
+    private val checkpoint: ImportCheckpoint? = null,
     mine: suspend () -> ServicePlaylistSnapshot,
 ) {
     val playlists = ServicePlaylistsModel(scope, mine)
@@ -184,7 +213,7 @@ class ServiceListsCache(
         if (draftOwner != owner) {
             draft?.retire()
             draftOwner = owner
-            draft = ImportSession(backend, scope) { currentOwner() == owner }
+            draft = ImportSession(backend, scope, checkpoint) { currentOwner() == owner }
         }
         val session = checkNotNull(draft)
         val progress = session.importer.progress.value

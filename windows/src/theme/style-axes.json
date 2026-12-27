@@ -1,0 +1,86 @@
+{
+  "classic": {
+    "surface": "classic",
+    "font": "Manrope Variable",
+    "font_display": "Manrope Variable",
+    "title_style": "plain",
+    "icon_stroke": 1.75,
+    "anim_track": "classic",
+    "anim_like": "classic",
+    "anim_nav": "plate",
+    "progress_look": "line",
+    "loading": "color"
+  },
+  "sonar": {
+    "surface": "monolith",
+    "font": "Golos Text Variable",
+    "font_display": "Unbounded Variable",
+    "title_style": "plain",
+    "icon_stroke": 2,
+    "anim_track": "edge",
+    "anim_like": "signal",
+    "anim_nav": "dot",
+    "progress_look": "line",
+    "loading": "color"
+  },
+  "echo": {
+    "surface": "echo",
+    "font": "Onest Variable",
+    "font_display": "Science Gothic Variable",
+    "title_style": "plain",
+    "icon_stroke": 1.75,
+    "anim_track": "echo",
+    "anim_like": "echo",
+    "anim_nav": "dot",
+    "progress_look": "line",
+    "loading": "ring"
+  },
+  "signal": {
+    "surface": "signal",
+    "font": "Golos Text Variable",
+    "font_display": "Unbounded Variable",
+    "title_style": "plain",
+    "icon_stroke": 2,
+    "anim_track": "signal",
+    "anim_like": "signal",
+    "anim_nav": "capsule",
+    "progress_look": "wave",
+    "loading": "ring"
+  },
+  "edge": {
+    "surface": "edge",
+    "font": "Geist Variable",
+    "font_display": "Geist Variable",
+    "title_style": "plain",
+    "icon_stroke": 1.75,
+    "anim_track": "edge",
+    "anim_like": "edge",
+    "anim_nav": "plate",
+    "progress_look": "line",
+    "loading": "color"
+  },
+  "tactile": {
+    "surface": "tactile",
+    "font": "IBM Plex Sans Variable",
+    "font_display": "IBM Plex Sans Variable",
+    "title_style": "plain",
+    "icon_stroke": 2,
+    "anim_track": "tactile",
+    "anim_like": "tactile",
+    "anim_nav": "inset",
+    "progress_look": "groove",
+    "loading": "ring"
+  },
+  "monolith": {
+    "surface": "monolith",
+    "font": "Inter Tight Variable",
+    "font_display": "Inter Tight Variable",
+    "title_style": "plain",
+    "icon_stroke": 2,
+    "anim_track": "monolith",
+    "anim_like": "monolith",
+    "anim_nav": "dot",
+    "progress_look": "line",
+    "loading": "color"
+  }
+}

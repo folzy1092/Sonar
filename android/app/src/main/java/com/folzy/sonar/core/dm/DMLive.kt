@@ -6,6 +6,7 @@ import com.folzy.sonar.core.net.Http
 import com.folzy.sonar.core.net.OfflineFlag
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -19,6 +20,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import com.folzy.sonar.core.social.FriendsCore
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -158,6 +161,8 @@ class DMLive(
     startsInForeground: Boolean = false,
     private val pollMs: Long = LivePolicy.POLL_MS,
     private val log: (String) -> Unit = {},
+    private val ownerGeneration: () -> Long = { 0L },
+    private val onContactChanged: (String) -> Unit = {},
 ) : DMSwitch {
     /** Ленты, треды, имена, непрочитанные. */
     val state: StateFlow<DMState> get() = _state.asStateFlow()
@@ -179,6 +184,7 @@ class DMLive(
     private val reloading = AtomicBoolean(false)
     private val reloadAgain = AtomicBoolean(false)
     private val lock = Any()
+    private val sessionEpoch = AtomicLong()
 
     private var started = false
     private var foreground = startsInForeground
@@ -236,6 +242,8 @@ class DMLive(
         }
         reconcile()
         disconnect()
+        setOpenThread(null)
+        sessionEpoch.incrementAndGet()
         _state.value = DMState()
         _lastError.value = null
     }
@@ -282,22 +290,53 @@ class DMLive(
 
     private fun resetIfOtherAccount() {
         if (_state.value.me == myName) return
-        _state.value = DMState(me = myName)
+        sessionEpoch.incrementAndGet()
+        _state.update { if (it.me == myName) it else DMState(me = myName) }
+    }
+
+    private inner class Visit {
+        private val epoch = sessionEpoch.get()
+        private val session = token()
+        private val owner = ownerGeneration()
+        private val name = myName
+        private val revision = _state.value.contactRevision
+        fun current(state: DMState = _state.value) = epoch == sessionEpoch.get() && session == token() && owner == ownerGeneration() && name == myName &&
+            revision == state.contactRevision && available
+    }
+
+    fun contactChanged(peer: String) {
+        _state.update { DMReducer.forgetPeer(it, peer) }
+        _lastError.value = null
+        requestReload()
+    }
+
+    private fun denied(thread: String, source: Visit) {
+        val peer = _state.value.threads.firstOrNull { it.id == thread && it.roomId == null }?.peer
+        _state.update { if (source.current(it)) DMReducer.forgetThreads(it, setOf(thread)) else it }
+        if (peer != null) onContactChanged(peer)
     }
 
     /** Список тредов (с последним сообщением) и лента открытого — 2 запроса, а не 1 + N. */
     suspend fun load() {
         if (!available) return
         resetIfOtherAccount()
+        val source = Visit()
         val body = fetch { api.send("GET", "dm/threads", DMThreadsBody.serializer()) }
+        if (!source.current()) return
         if (body == null) {
             // сервер не ответил: экран пишет «нет связи», а не вечное «Загружаю…»; чужому аккаунту флаг не ставим
-            _state.update { if (it.me == myName) it.copy(loadFailed = true) else it }
+            _state.update { if (source.current(it)) it.copy(loadFailed = true) else it }
             return
         }
-        _state.update { DMReducer.threadsLoaded(it, body.threads) }
-        openThread?.let { loadThread(it) }
-        _state.update { it.copy(loaded = true, loadFailed = false) }
+        val before = _state.value
+        _state.update {
+            if (source.current(it)) DMReducer.threadsLoaded(it, body.threads).copy(loaded = true, loadFailed = false) else it
+        }
+        val after = _state.value
+        if (before.me == after.me) {
+            before.threads.filter { it.id in after.hiddenThreads && it.roomId == null }.mapNotNull { it.peer }.forEach(onContactChanged)
+        }
+        openThread?.takeIf { it !in after.hiddenThreads }?.let { loadThread(it) }
     }
 
     private val pageLock = Mutex()
@@ -305,16 +344,20 @@ class DMLive(
     suspend fun loadThread(id: String, older: Boolean = false): Unit = pageLock.withLock {
         if (!available) return@withLock
         resetIfOtherAccount()
-        val session = token()
+        if (id in _state.value.hiddenThreads) return@withLock
+        val source = Visit()
         val previous = _state.value.history[id]
         if (older && previous?.more != true) return@withLock
         val query = if (older && previous != null) {
             listOf("before" to previous.first.sentAt.toString(), "before_id" to previous.first.id)
         } else emptyList()
-        val page = fetch {
+        val page = try {
             api.send("GET", "dm/threads/${DMWire.pathId(id)}/messages", DMMessagesBody.serializer(), query = query)
-        } ?: return@withLock
-        if (session != token()) return@withLock
+        } catch (error: ApiError) {
+            if (source.current() && error.status in listOf(403, 404)) denied(id, source)
+            return@withLock
+        }
+        if (!source.current()) return@withLock
         val first = page.messages.firstOrNull()?.toModel()
         val last = page.messages.lastOrNull()?.toModel()
         val history = if (first != null && last != null) {
@@ -327,7 +370,7 @@ class DMLive(
             }
         } else if (older) previous?.copy(more = false, unreadBefore = false) else null
         if (history != null) _state.update {
-            DMReducer.pageLoaded(it, page.messages).copy(history = it.history + (id to history))
+            if (source.current(it)) DMReducer.pageLoaded(it, page.messages).copy(history = it.history + (id to history)) else it
         }
         if (openThread == id) read(id)
     }
@@ -335,26 +378,44 @@ class DMLive(
     /** Личный тред с другом: есть — тот же, нет — новый. Не друг или закрыл — [ApiError] `403 not_allowed`. → id треда. */
     suspend fun open(username: String): String {
         if (!available) throw ApiError(0, "signed_out", "Войди в аккаунт Sonar")
+        resetIfOtherAccount()
+        val source = Visit()
         val reply = api.send(
             "POST",
             "dm/threads",
             DMOpenReply.serializer(),
             body = ApiClient.encode(DMOpenBody.serializer(), DMOpenBody(DMCore.cleanNick(username))),
         )
+        if (!source.current()) throw CancellationException()
         setOpenThread(reply.id)
         load()
+        if (!source.current() || reply.id in _state.value.hiddenThreads) {
+            clearOpenThread(reply.id)
+            throw CancellationException()
+        }
         return reply.id
     }
 
     /** Отправить: черновик сразу в ленте, при отказе — убирается, причина — в [lastError]. → ушло ли. */
-    suspend fun send(thread: String, text: String, attachments: List<DMAttachment>, replyTo: String? = null): Boolean {
+    suspend fun send(thread: String, text: String, attachments: List<DMAttachment>, replyTo: String? = null, id: String = newId()): Boolean {
         if (!available) return false
+        if (token() == null || thread in _state.value.hiddenThreads) return false
+        resetIfOtherAccount()
+        val source = Visit()
         val draft = DMMessage(
-            id = newId(), threadId = thread, from = myName, text = text, attachments = attachments,
+            id = id, threadId = thread, from = myName, text = text, attachments = attachments,
             replyTo = replyTo, sentAt = now(),
         )
-        _state.update { DMReducer.upsert(it, draft) }
+        fun discardDraft() {
+            _state.update { if (it.messages.any { row -> row === draft }) DMReducer.remove(it, draft.id) else it }
+        }
+        _state.update { if (source.current(it) && thread !in it.hiddenThreads) DMReducer.upsert(it, draft) else it }
+        if (!source.current() || thread in _state.value.hiddenThreads) {
+            discardDraft()
+            return false
+        }
         val body = DMSendBody(draft.id, text, attachments.map(DMWire::wire), replyTo)
+        var accepted = false
         return try {
             val saved = api.send(
                 "POST",
@@ -362,17 +423,20 @@ class DMLive(
                 DMWireMessage.serializer(),
                 body = ApiClient.encode(DMSendBody.serializer(), body),
             )
-            _state.update { DMReducer.upsert(it, saved.toModel()) }
-            true
+            _state.update { if (source.current(it)) DMReducer.upsert(it, saved.toModel()) else it }
+            accepted = source.current()
+            accepted
         } catch (error: ApiError) {
-            _state.update { DMReducer.remove(it, draft.id) }
-            _lastError.value = error.text()
+            if (source.current()) _lastError.value = error.text()
             false
+        } finally {
+            // Сохраняем ответ сокета с тем же id. Неподтверждённый черновик убираем даже при смене контакта.
+            if (!accepted) discardDraft()
         }
     }
 
     suspend fun edit(msg: DMMessage, text: String) {
-        if (!available) return
+        if (!available || msg.threadId in _state.value.hiddenThreads) return
         change {
             api.send(
                 "PATCH",
@@ -384,7 +448,7 @@ class DMLive(
     }
 
     suspend fun delete(msg: DMMessage) {
-        if (!available) return
+        if (!available || msg.threadId in _state.value.hiddenThreads) return
         change { api.send("DELETE", "dm/messages/${DMWire.pathId(msg.id)}", DMWireMessage.serializer()) }
     }
 
@@ -393,7 +457,7 @@ class DMLive(
         val page = state.history[thread] ?: return
         val at = page.last.sentAt
         if (!available || page.unreadBefore || at <= (state.threads.firstOrNull { it.id == thread }?.myReadAt ?: 0L)) return
-        val session = token()
+        val source = Visit()
         val result = fetch {
             api.send(
                 "POST",
@@ -402,15 +466,16 @@ class DMLive(
                 body = ApiClient.encode(DMReadBody.serializer(), DMReadBody(at)),
             )
         } ?: return
-        if (session == token()) _state.update { DMReducer.markRead(it, thread, result.at) }
+        _state.update { if (source.current(it)) DMReducer.markRead(it, thread, result.at) else it }
     }
 
     private suspend fun change(request: suspend () -> DMWireMessage) {
+        val source = Visit()
         try {
             val saved = request()
-            _state.update { DMReducer.upsert(it, saved.toModel()) }
+            _state.update { if (source.current(it)) DMReducer.upsert(it, saved.toModel()) else it }
         } catch (error: ApiError) {
-            _lastError.value = error.text()
+            if (source.current()) _lastError.value = error.text()
         }
     }
 
@@ -524,7 +589,14 @@ class DMLive(
         when (val event = LiveEvent.parse(text)) {
             is LiveEvent.Group -> hooks.onGroupEvent(event.raw)
             is LiveEvent.Inbox -> hooks.onInboxItem(event.item)
-            is LiveEvent.Other -> hooks.onOtherEvent(event.type, event.raw)
+            is LiveEvent.Other -> if (event.type == "social.changed") {
+                val raw = event.raw["peer"] as? JsonPrimitive ?: return
+                if (!raw.isString || !FriendsCore.validNick(raw.content)) return
+                val peer = FriendsCore.cleanNick(raw.content)
+                if (peer == myName) return
+                contactChanged(peer)
+                onContactChanged(peer)
+            } else hooks.onOtherEvent(event.type, event.raw)
             LiveEvent.Ignored -> Unit
             is LiveEvent.Message, is LiveEvent.Read -> {
                 var reload = false
@@ -560,6 +632,7 @@ class DMLive(
 
     /** Одно соединение; чужие (уже закрытые нами) события отбрасывает по `dead`. */
     private inner class Link(val token: String) : LiveSink {
+        private val generation = ownerGeneration()
         @Volatile
         var socket: LiveSocket? = null
 
@@ -581,7 +654,7 @@ class DMLive(
         }
 
         override fun onText(text: String) {
-            if (dead) return
+            if (dead || generation != ownerGeneration() || token != this@DMLive.token()) return
             // сервер отвечает: пауза и счётчик неудач — сначала
             synchronized(lock) {
                 if (current !== this) return

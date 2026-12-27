@@ -29,7 +29,12 @@ fun interface BlendDecoder {
 class MediaCodecBlendDecoder(private val io: CoroutineDispatcher = Dispatchers.IO) : BlendDecoder {
     override suspend fun decodeMono(file: File): FloatArray = withContext(io) { decode(file) }
 
-    private suspend fun decode(file: File): FloatArray {
+    internal suspend fun readClip(file: File, deck: TransitionClip.Deck) = withContext(io) {
+        decode(file, deck)
+        deck.finish()
+    }
+
+    private suspend fun decode(file: File, deck: TransitionClip.Deck? = null): FloatArray {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
@@ -42,7 +47,12 @@ class MediaCodecBlendDecoder(private val io: CoroutineDispatcher = Dispatchers.I
             codec = MediaCodec.createDecoderByType(mime)
             codec.configure(format, null, null, 0)
             codec.start()
-            return pump(extractor, codec, format)
+            // После seek кодек может снова вычесть encoder-delay. Берём запас для декодера
+            // и фильтров. Точный первый кадр выбирает Deck по времени исходной записи.
+            if (deck != null && deck.decodeFromUs > 0) {
+                extractor.seekTo(deck.decodeFromUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            }
+            return pump(extractor, codec, format, deck)
         } catch (e: BlendAnalysisException) {
             throw e
         } catch (e: CancellationException) {
@@ -85,7 +95,7 @@ class MediaCodecBlendDecoder(private val io: CoroutineDispatcher = Dispatchers.I
         }
     }
 
-    private suspend fun pump(extractor: MediaExtractor, codec: MediaCodec, format: MediaFormat): FloatArray {
+    private suspend fun pump(extractor: MediaExtractor, codec: MediaCodec, format: MediaFormat, deck: TransitionClip.Deck?): FloatArray {
         val pcm = Pcm(rate = DEFAULT_RATE, channels = 2, float = false)
         pcm.update(format)
         var resampler = PcmResampler(pcm.rate, BlendAnalyzer.SAMPLE_RATE)
@@ -109,7 +119,13 @@ class MediaCodecBlendDecoder(private val io: CoroutineDispatcher = Dispatchers.I
             when {
                 index >= 0 -> {
                     progressed = true
-                    if (info.size > 0) {
+                    if (info.size > 0 && deck != null) {
+                        val stereo = stereoChunk(checkNotNull(codec.getOutputBuffer(index)), info, pcm)
+                        if (deck.append(stereo, pcm.rate, info.presentationTimeUs / 1000.0)) {
+                            codec.releaseOutputBuffer(index, false)
+                            return FloatArray(0)
+                        }
+                    } else if (info.size > 0) {
                         val chunk = monoChunk(codec.getOutputBuffer(index), info, pcm)
                         val samples = resampler.feed(chunk)
                         if (out.size.toLong() + samples.size > budget) throw BlendAnalysisException(BlendAnalysisError.TOO_LONG)
@@ -145,6 +161,21 @@ class MediaCodecBlendDecoder(private val io: CoroutineDispatcher = Dispatchers.I
         codec.queueInputBuffer(index, 0, size, extractor.sampleTime, 0)
         extractor.advance()
         return Fed(moved = true, done = false)
+    }
+
+    private fun stereoChunk(buffer: ByteBuffer, info: MediaCodec.BufferInfo, pcm: Pcm): FloatArray {
+        require(pcm.channels in 1..2)
+        buffer.position(info.offset)
+        buffer.limit(info.offset + info.size)
+        buffer.order(ByteOrder.nativeOrder())
+        val count = info.size / (if (pcm.float) 4 else 2) / pcm.channels
+        fun read() = if (pcm.float) buffer.float else buffer.short / 32768f
+        val out = FloatArray(2 * count)
+        for (i in 0 until count) {
+            out[2*i] = read()
+            out[2*i+1] = if (pcm.channels == 1) out[2*i] else read()
+        }
+        return out
     }
 
     private fun monoChunk(buffer: ByteBuffer?, info: MediaCodec.BufferInfo, pcm: Pcm): FloatArray {

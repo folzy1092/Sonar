@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { focusLayer, ownsLayer } from '../lib/focus-layer'
+  import { tick } from 'svelte'
+  import { playlistRows } from '../player/playlist-queue'
   // Меню плейлиста (правый клик по плитке в медиатеке): открыть, слушать, перемешать, следующими, в
   // очередь, скопировать название. У плейлиста сервиса ещё ⊕ «В мои плейлисты» и сайт сервиса, у своего
   // плейлиста Sonar — ⊕ «Сделать копию», «Переименовать», «Лайкнуть все треки» и внизу «Скрыть плейлист» / «Показать плейлист»
@@ -7,13 +10,16 @@
   // «Экспорт ›» у всех трёх — подменю M3U8 / CSV / JSON (ExportItems, export.ts), файл — в окне «Сохранить как».
   // «Собрать сет» у всех трёх — шторка сет-билдера (player/blend/set-builder.svelte.ts, docs/PACK_2.md §1). «Свести в
   // сет» отсюда убран (владелец 2026-12-07: два почти одинаковых пункта) — быстрый сет остался в «Сведении» плеера.
+  import PlaylistVersions from '../pages/PlaylistVersions.svelte'
+  import ImportHistory from '../pages/ImportHistory.svelte'
+  import PlaylistCompare from '../pages/PlaylistCompare.svelte'
   import { settings } from '../lib/settings.svelte'
   import Cover from '../components/Cover.svelte'
   import Icon from '../components/Icon.svelte'
   import SourceIcon from '../components/SourceIcon.svelte'
   import LogoMark from '../components/LogoMark.svelte'
   import type { IconName } from '../components/icons'
-  import { playlistMenu, withOwn, withFav } from '../lib/playlist-menu.svelte'
+  import { playlistMenu, withOwn, withPlayableOwn, withFav, withPlayableFav } from '../lib/playlist-menu.svelte'
   import { api, errorText, type ServicePlaylist, type Track } from '../lib/api'
   import { library } from '../lib/library.svelte'
   import { toast } from '../lib/toast.svelte'
@@ -36,11 +42,14 @@
   import { account } from '../lib/account.svelte'
   import { friends } from '../lib/friends.svelte'
   import { invite, isOwner, leave } from '../lib/collab'
-  import { listShareBody } from '../lib/list-share'
+  import { listShareBody, listShareSource } from '../lib/list-share'
   import { shareList } from '../lib/list-share-action'
   import { importScopeEpoch } from '../lib/import-scope'
   import { importStamp, saveToMine } from '../lib/save-mine.svelte'
 
+  let comparing = $state('')
+  let versions = $state('')
+  let history = $state('')
   const W = 260
   let el: HTMLElement | undefined = $state()
   let pos = $state({ left: 0, top: 0 })
@@ -104,6 +113,7 @@
   })
 
   function onPointerDown(e: PointerEvent) {
+    if (e.button > 2 || !el || !ownsLayer(el)) return
     if ((p || own || fav) && el && !el.contains(e.target as Node)) playlistMenu.close()
   }
 
@@ -205,6 +215,7 @@
   }
   $effect(() => {
     own
+    inviting = false
     confirmDelete = false
   })
   async function removeOwn() {
@@ -268,20 +279,49 @@
     withTracks((list, pl) => saveExport(format, pl.title, list))
   }
 
-  function onKey(e: KeyboardEvent) {
-    if (e.key !== 'Escape') return
-    if (view !== 'main') view = 'main'
+  let parentRow = -1
+  function enter(next: 'rename' | 'export') {
+    parentRow = [...(el?.querySelectorAll('[role=menuitem]') ?? [])].indexOf(document.activeElement!)
+    view = next
+    void tick().then(() => {
+      if (el && ownsLayer(el)) el.querySelector<HTMLElement>('.back, .rename input')?.focus()
+    })
+  }
+
+  function back() {
+    if (view !== 'main') {
+      view = 'main'
+      void tick().then(() => {
+        if (!el || !ownsLayer(el)) return
+        const rows = el.querySelectorAll<HTMLElement>('[role=menuitem]')
+        ;(rows[parentRow] ?? rows[0])?.focus()
+      })
+    } else if (confirmDelete) confirmDelete = false
+    else if (inviting) inviting = false
     else playlistMenu.close()
+  }
+
+  function onKey(e: KeyboardEvent) {
+    if (e.key === 'ArrowLeft' && view === 'export') {
+      e.preventDefault()
+      back()
+    } else if (e.key === 'ArrowRight' && document.activeElement?.matches('[aria-haspopup=menu]')) {
+      e.preventDefault()
+      enter('export')
+    }
   }
 
   /** Адрес на сайте сервиса: у Яндекса он собирается из ref, у SoundCloud без адреса — пункта нет. */
   const webUrl = $derived(p ? playlistWebUrl(p.ref) : null)
 </script>
 
-<svelte:window onpointerdown={onPointerDown} onkeydown={onKey} onblur={() => playlistMenu.close()} />
+{#if versions}<PlaylistVersions id={versions} onclose={() => versions = ''} />{/if}
+{#if history}<ImportHistory id={history} onclose={() => history = ''} />{/if}
+
+<svelte:window onpointerdown={onPointerDown} onblur={() => playlistMenu.close()} />
 
 {#snippet exportEntry()}
-  <button class="item" role="menuitem" onclick={() => (view = 'export')}>
+  <button class="item" role="menuitem" aria-haspopup="menu" onclick={() => enter('export')}>
     <Icon name="download" size={17} />
     <span>{t('Экспорт')}</span>
     <Icon name="chevronRight" size={15} />
@@ -312,6 +352,7 @@
   <div
     class="menu"
     role="menu"
+    use:focusLayer={{kind:'menu', back, keys:onKey}}
     tabindex="-1"
     bind:this={el}
     style:left="{pos.left}px"
@@ -332,17 +373,18 @@
     </div>
 
     {#if view === 'export'}
-      <ExportItems onback={() => (view = 'main')} onpick={exportAs} />
+      <ExportItems onback={back} onpick={exportAs} />
     {:else}
       <!-- переход локальный: при открытии меню строки не «въезжают», только при возврате из «Экспорт» -->
       <div in:rise={{ y: 6, duration: 220 }}>
-        {@render item('play', t('Слушать'), () => withFav((list) => player.playList(list, 0, 'favorites', t('Любимые'))))}
-        {@render item('shuffle', t('Слушать вперемешку'), () => withFav((list) => player.playShuffled(list, 'favorites', t('Любимые'))))}
-        {@render item('waveform', t('Собрать сет'), () => withFav((list) => setBuilder.start(list, t('Любимые'))))}
+        {@render item('play', t('Слушать'), () => withPlayableFav((list) => player.playList(list, 0, 'favorites', t('Любимые'))))}
+        {@render item('shuffle', t('Слушать вперемешку'), () => withPlayableFav((list) => player.playShuffled(list, 'favorites', t('Любимые'))))}
+        {@render item('waveform', t('Собрать сет'), () => withPlayableFav((list) => setBuilder.start(list, t('Любимые'), undefined, 'favorites')))}
         <hr />
-        {@render item('playNext', t('Следующими'), () => withFav((list) => player.addToQueue(list, true), t('Треки будут играть следующими')))}
-        {@render item('queue', t('В очередь'), () => withFav((list) => player.addToQueue(list, false), t('Треки добавлены в очередь')))}
+        {@render item('playNext', t('Следующими'), () => withPlayableFav((list) => player.addToQueue(list, true), t('Треки будут играть следующими')))}
+        {@render item('queue', t('В очередь'), () => withPlayableFav((list) => player.addToQueue(list, false), t('Треки добавлены в очередь')))}
         <hr />
+        {@render item('copy', t('Сравнить плейлисты'), () => playlistMenu.runAndClose(() => comparing = 'favorites'))}
         {@render item('stack', t('Найти дубли'), () => {
           playlistMenu.close()
           router.go('dupes', 'favorites')
@@ -364,6 +406,7 @@
   <div
     class="menu"
     role="menu"
+    use:focusLayer={{kind:'menu', back, keys:onKey}}
     tabindex="-1"
     bind:this={el}
     style:left="{pos.left}px"
@@ -384,7 +427,7 @@
     </div>
 
     {#if view === 'export'}
-      <ExportItems onback={() => (view = 'main')} onpick={exportAs} />
+      <ExportItems onback={back} onpick={exportAs} />
     {:else if view === 'rename'}
       <form class="rename" in:rise={{ y: 6, duration: 220 }} onsubmit={(e) => (e.preventDefault(), renameOwn())}>
         <!-- svelte-ignore a11y_autofocus -->
@@ -393,12 +436,12 @@
       </form>
     {:else}
       <div in:rise={{ y: 6, duration: 220 }}>
-        {@render item('play', t('Слушать'), () => withOwn((list, pl) => player.playList(list, 0, ctx, pl.name)))}
-        {@render item('shuffle', t('Слушать вперемешку'), () => withOwn((list, pl) => player.playShuffled(list, ctx, pl.name)))}
-        {@render item('waveform', t('Собрать сет'), () => withOwn((list, pl) => setBuilder.start(list, pl.name, pl.id)))}
+        {@render item('play', t('Слушать'), () => withPlayableOwn((list, pl) => player.playList(list, 0, ctx, pl.name)))}
+        {@render item('shuffle', t('Слушать вперемешку'), () => withPlayableOwn((list, pl) => player.playShuffled(list, ctx, pl.name)))}
+        {@render item('waveform', t('Собрать сет'), () => withPlayableOwn((list, pl) => setBuilder.start(list, pl.name, pl.id)))}
         <hr />
-        {@render item('playNext', t('Следующими'), () => withOwn((list) => player.addToQueue(list, true), t('Треки будут играть следующими')))}
-        {@render item('queue', t('В очередь'), () => withOwn((list) => player.addToQueue(list, false), t('Треки добавлены в очередь')))}
+        {@render item('playNext', t('Следующими'), () => withPlayableOwn((list, pl) => player.addToQueue(playlistRows(list, pl.id), true), t('Треки будут играть следующими')))}
+        {@render item('queue', t('В очередь'), () => withPlayableOwn((list, pl) => player.addToQueue(playlistRows(list, pl.id), false), t('Треки добавлены в очередь')))}
         <hr />
         {@render item('heart', t('Лайкнуть все треки'), () =>
           withOwn(async (list) => {
@@ -409,10 +452,17 @@
         <!-- ⊕ — одна кнопка «в свои» везде (COMMUNITY Э10); у своего это новая копия «(копия)» -->
         {@render item('addCircle', t('Сделать копию'), () => withOwn((list, pl) => saveToMine({ name: pl.name, tracks: list })))}
         {#if isOwner(own, account.user?.username)}
-          {@render item('pencil', t('Переименовать'), () => ((newName = own.name), (view = 'rename')))}
+          {@render item('pencil', t('Переименовать'), () => ((newName = own.name), enter('rename')))}
         {/if}
         {@render item('copy', t('Копировать название'), copyOwnTitle)}
-        {@render item('share', t('Поделиться'), () => withOwn((list, pl) => shareList(listShareBody('playlist', pl.name, list, { playlistId: pl.id }))))}
+        {@render item('share', t('Поделиться'), () => withOwn((list, pl) => shareList(listShareBody('playlist', pl.name, list, { playlistId: pl.id }), listShareSource(pl.id) ?? undefined), undefined, true))}
+        {@render item('copy', t('Сравнить плейлисты'), () => playlistMenu.runAndClose(() => comparing = own.id))}
+        {#if !own.owner && !own.collaborators.length}
+          {@render item('history', t('Версии плейлиста'), () => playlistMenu.runAndClose(() => versions = own.id))}
+        {/if}
+        {#if own.source_ref && !own.owner && !own.collaborators.length}
+          {@render item('history', t('История импорта'), () => playlistMenu.runAndClose(() => history = own.id))}
+        {/if}
         {@render item('stack', t('Найти дубли'), () => playlistMenu.runAndClose(() => router.go('dupes', own.id)))}
         <!-- совместный плейлист (docs/API.md «Совместные плейлисты»): владелец зовёт друзей, участник может выйти -->
         {#if isOwner(own, account.user?.username)}
@@ -439,7 +489,7 @@
         {:else}
           {@render item('x', t('Выйти из совместного плейлиста'), () => leaveOwn(own.id))}
         {/if}
-        {@render item('cloudDown', t('Скачать плейлист'), () => withOwn((list) => downloads.download(list)))}
+        {@render item('cloudDown', t('Скачать плейлист'), () => withPlayableOwn((list) => downloads.download(list)))}
         {@render pinEntry(own.id, () => pins.toggleOwn(own))}
         {#if own.covers[0]?.startsWith('https://') && !offline.on}
           {@const cover = own.covers[0]}
@@ -464,6 +514,7 @@
   <div
     class="menu"
     role="menu"
+    use:focusLayer={{kind:'menu', back, keys:onKey}}
     tabindex="-1"
     bind:this={el}
     style:left="{pos.left}px"
@@ -484,12 +535,12 @@
     </div>
 
     {#if view === 'export'}
-      <ExportItems onback={() => (view = 'main')} onpick={exportAs} />
+      <ExportItems onback={back} onpick={exportAs} />
     {:else}
       <div in:rise={{ y: 6, duration: 220 }}>
         {@render item('play', t('Слушать'), () => withTracks((list, pl) => player.playList(list, 0, ctx, pl.title)))}
         {@render item('shuffle', t('Слушать вперемешку'), () => withTracks((list, pl) => player.playShuffled(list, ctx, pl.title)))}
-        {@render item('waveform', t('Собрать сет'), () => withTracks((list, pl) => setBuilder.start(list, pl.title)))}
+        {@render item('waveform', t('Собрать сет'), () => withTracks((list, pl) => setBuilder.start(list, pl.title, undefined, JSON.stringify(['service', pl.ref, pl.owner]))))}
         <hr />
         {@render item('playNext', t('Следующими'), () => withTracks((list) => player.addToQueue(list, true), t('Треки будут играть следующими')))}
         {@render item('queue', t('В очередь'), () => withTracks((list) => player.addToQueue(list, false), t('Треки добавлены в очередь')))}
@@ -521,8 +572,13 @@
   </div>
 {/if}
 
+{#if comparing}<PlaylistCompare first={comparing} onclose={() => comparing = ''} />{/if}
+
 <style>
   .menu {
+    max-height: calc(100vh - 16px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     position: fixed;
     z-index: 58; /* выше всплывашки обновления (55), ниже тостов (60) */
     padding: 6px;

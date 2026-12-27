@@ -70,6 +70,7 @@ class HomeFeedTest {
         var failAll = false
         var failTracks = false
         var similarCalls = 0
+        var onSimilar: () -> Unit = {}
 
         private fun check() {
             if (failAll) throw ServiceError("нет сети")
@@ -77,6 +78,7 @@ class HomeFeedTest {
 
         override suspend fun similar(ref: String, limit: Int): List<Track> {
             similarCalls++
+            onSimilar()
             if (failTracks) throw ServiceError("нет сети")
             check()
             return similarByRef[ref].orEmpty()
@@ -106,7 +108,8 @@ class HomeFeedTest {
         val history = PlayHistory(File(dir, "history.json"), now = { nowMs }, writer = inline)
         val file = File(dir, "home.json")
 
-        fun feed(): HomeFeed = HomeFeed(
+        fun feed(version: String? = null, valid: () -> Boolean = { true }): HomeFeed = HomeFeed(
+            edits = version, current = valid,
             source = source,
             liked = { liked.value },
             recent = { history.recent.value },
@@ -121,6 +124,28 @@ class HomeFeedTest {
     }
 
     private suspend fun <T> StateFlow<T>.await(condition: (T) -> Boolean): T = withTimeout(2000) { first(condition) }
+
+    @Test fun invalidationAfterCorrectionOrLogoutHidesRowsAndRejectsLateReplies() = runBlocking {
+        val rig = Rig()
+        rig.fill()
+        var current = true
+        val first = rig.feed("v1") { current }
+        first.refresh()
+        assertTrue(rig.feed("v1").forYou.value.isNotEmpty())
+        assertTrue(rig.feed("v2").forYou.value.isEmpty())
+        val calls = rig.source.similarCalls
+        current = false
+        first.invalidate()
+        first.refresh(true)
+        assertEquals(calls, rig.source.similarCalls)
+        assertTrue(first.forYou.value.isEmpty() && first.discoveries.value.isEmpty() && first.releases.value.isEmpty())
+        current = true
+        val second = rig.feed("v2") { current }
+        rig.source.onSimilar = { current = false }
+        second.refresh(true)
+        assertTrue(second.forYou.value.isEmpty() && second.discoveries.value.isEmpty())
+        assertTrue(rig.feed("v2").forYou.value.isEmpty())
+    }
 
     // --- HomeMath
 

@@ -41,7 +41,7 @@ internal interface SnapshotHost {
     /** Очередь пуста, плеер не занят: можно ставить восстановленную. */
     val isIdleAndEmpty: Boolean
 
-    fun applyRestored(queue: RestoredQueue)
+    fun applyRestored(queue: RestoredQueue, exit: PlaybackExit)
 
     fun clearQueueForSignOut()
 }
@@ -56,6 +56,7 @@ internal class ServiceSnapshot(
     private val offline: () -> Boolean,
     private val now: () -> Long = System::currentTimeMillis,
     private val warn: (String) -> Unit = { Log.w(TAG, it) },
+    private val previousExit: (Long) -> PlaybackExit = { PlaybackExit.Unknown },
 ) {
     private class Pending(
         val generation: Int,
@@ -69,6 +70,7 @@ internal class ServiceSnapshot(
         val repeat: RepeatMode,
         val context: String?,
         val origins: QueueOrigins,
+        val visibility: Long,
     )
 
     private val pacer = SnapshotPacer()
@@ -86,6 +88,7 @@ internal class ServiceSnapshot(
     fun flush() = write(force = true)
 
     private fun write(force: Boolean) {
+        val visibility = privateListening.mark() ?: return
         if (!host.snapshotAllowed) return
         if (mode() == RestoreMode.NONE) return
         val tracks = host.tracks
@@ -98,7 +101,7 @@ internal class ServiceSnapshot(
         submit(
             Pending(
                 generation, host.snapshotOwner ?: account(), at, tracks, order, host.pos, host.snapshotPositionMs(),
-                host.shuffle, host.ownRepeat, host.context, host.origins,
+                host.shuffle, host.ownRepeat, host.context, host.origins, visibility,
             ),
         )
     }
@@ -116,7 +119,7 @@ internal class ServiceSnapshot(
                 pending.positionMs, pending.shuffle, pending.repeat, pending.context, origins = pending.origins,
             ) ?: return@onIo
             val body = PlaybackSnapshot.encode(snapshot)
-            if (owner != generation) return@onIo
+            if (owner != generation || !privateListening.publicSince(pending.visibility)) return@onIo
             if (!store.save(pending.account, seq, body)) {
                 // номер запоздал (часы откатились или записал другой запуск): следующий — больше лежащего
                 store.currentSeq(pending.account)?.let(pacer::seed)
@@ -153,12 +156,17 @@ internal class ServiceSnapshot(
         val queued = onIo {
             var id: String? = null
             var snapshot: PlaybackSnapshot? = null
+            var exit = PlaybackExit.Unknown
             try {
                 // Чтение само меняет счётчик или стирает снимок в режиме «Ничего».
                 // Смена входа возможна и пока задача ждёт диск, и во время чтения id.
                 if (current()) {
                     id = account()
                     if (current()) snapshot = readForRestore(id, restoreMode)
+                    if (current() && snapshot != null) {
+                        // Ошибка системной истории не должна помешать восстановлению самой очереди.
+                        exit = try { previousExit(snapshot.savedAt) } catch (_: RuntimeException) { PlaybackExit.Unknown }
+                    }
                 }
             } catch (e: Exception) {
                 // аккаунт не определился (хранилище сессии) или диск не прочитался — очереди нет, но команды ждать не должны
@@ -171,7 +179,7 @@ internal class ServiceSnapshot(
                         if (picked != null && current() &&
                             RestoreGate.canApply(readFor, safeAccount(), startGeneration, generation, host.isIdleAndEmpty) && current()
                         ) {
-                            apply(picked, restoreMode)
+                            apply(picked, restoreMode, exit)
                         }
                     } finally {
                         onDone()
@@ -208,12 +216,12 @@ internal class ServiceSnapshot(
         return picked.snapshot
     }
 
-    private fun apply(snapshot: PlaybackSnapshot, restoreMode: RestoreMode) {
+    private fun apply(snapshot: PlaybackSnapshot, restoreMode: RestoreMode, exit: PlaybackExit) {
         val offlineNow = offline()
         val queue = QueueRestore.plan(snapshot, restoreMode, pruneUnavailable = offlineNow) { track ->
             track.available && (!offlineNow || isLocal(track.ref))
         } ?: return
-        host.applyRestored(queue)
+        host.applyRestored(queue, exit)
         // то, что только что подняли, заново не пишем: пишем со следующей перемены
         pacer.adopt(
             SnapshotPacer.Key(host.tracks, host.order, host.pos, host.shuffle, host.ownRepeat, host.context, playing = false),

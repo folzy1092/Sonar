@@ -224,6 +224,22 @@ enum WaveReason {
         var mode: WaveMode = .own
     }
 
+    /// Только подтверждённые признаки. Дата релиза не говорит, знаком ли артист.
+    @MainActor static func explanation(for track: Track, known: Bool, starter: Set<String>, _ c: Context) -> String? {
+        if track.ref == c.waveSeed { return t("С него началась волна") }
+        if c.forgotten.contains(track.ref) { return t("Из твоих Любимых — давно не звучал") }
+        if c.likes.contains(track.ref) { return t("Из твоих Любимых") }
+        if starter.contains(track.ref) { return t("По выбранным артистам") }
+        if let seed = c.seedOf[track.ref] {
+            if let source = c.tracks[seed], !source.title.isEmpty {
+                return t("Похож на «{title}»", ["title": source.title])
+            }
+            if ServiceRegistry.parse(ref: seed)?.kind == .artist { return t("Популярное у знакомого исполнителя") }
+            return t("Похож на то, что ты слушаешь")
+        }
+        return known ? nil : t("Новый для тебя артист")
+    }
+
     static func text(for track: Track, known: Bool, _ c: Context) -> String {
         if track.ref == c.waveSeed { return "С него началась волна" }
         if c.forgotten.contains(track.ref) { return "Из твоих Любимых — давно не звучал" }

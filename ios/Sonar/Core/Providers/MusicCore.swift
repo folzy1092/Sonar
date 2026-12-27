@@ -54,9 +54,7 @@ actor MusicCore {
     /// Яндекс, сырой JSON SoundCloud, `withSoundCloud` — ещё и для резерва в `MusicCore+Fallback.swift` (не private).
     var yandex: StoredService<YandexCreds>?
     /// Публичный client_id с soundcloud.com — когда своих ключей нет (поиск и открытые треки).
-    private var publicClientId: String?
-    private var publicRefreshAt: Date?
-    private var publicRefreshTask: Task<String, Error>?
+    private let guestIDs = SoundCloudPublicIDs()
     private var accountForegroundCheckAt: Date?
     private static let soundCloudPendingKey = "sonar.soundcloud.account_check_pending"
     private static let soundCloudStaleKey = "sonar.soundcloud.account_rejected"
@@ -305,37 +303,10 @@ actor MusicCore {
 
     // MARK: - Клиенты
 
-    /// Ключи SoundCloud: свои, иначе публичный client_id с сайта. public — их можно взять заново при 401/403.
-    private func soundCloudClient(renew: Bool = false) async throws -> (client: SoundCloud, isPublic: Bool) {
-        if let soundCloud {
-            return (SoundCloud(clientId: soundCloud.creds.clientId, oauthToken: soundCloud.creds.oauthToken), false)
+    private func publicSoundCloudClient(rejected: String? = nil) async throws -> SoundCloud {
+        let id = try await guestIDs.resolve(fallback: soundCloud?.creds.clientId, rejected: rejected) {
+            try await SoundCloud.publicClientId()
         }
-        if !renew, let publicClientId {
-            return (SoundCloud(clientId: publicClientId), true)
-        }
-        let id = try await SoundCloud.publicClientId()
-        publicClientId = id
-        return (SoundCloud(clientId: id), true)
-    }
-
-    /// The public client never carries the account credential. Refresh its ID once, coalescing requests
-    /// and respecting a retry cooldown. No authenticated response cache is used in this lane.
-    private func publicSoundCloudClient(renew: Bool = false) async throws -> SoundCloud {
-        if !renew, let id = publicClientId ?? soundCloud?.creds.clientId {
-            return SoundCloud(clientId: id, oauthToken: nil)
-        }
-        if let task = publicRefreshTask {
-            return SoundCloud(clientId: try await task.value, oauthToken: nil)
-        }
-        if renew, let last = publicRefreshAt, Date().timeIntervalSince(last) < 60 {
-            throw ServiceError.http("SoundCloud", 401)
-        }
-        publicRefreshAt = Date()
-        let task = Task { try await SoundCloud.publicClientId() }
-        publicRefreshTask = task
-        defer { publicRefreshTask = nil }
-        let id = try await task.value
-        publicClientId = id
         return SoundCloud(clientId: id, oauthToken: nil)
     }
 
@@ -350,7 +321,8 @@ actor MusicCore {
         let client = try await publicSoundCloudClient()
         do { return try await run(client) }
         catch where Self.isAuthError(error) {
-            let refreshed = try await publicSoundCloudClient(renew: true)
+            guard epoch == soundCloudEpoch else { throw CancellationError() }
+            let refreshed = try await publicSoundCloudClient(rejected: client.clientId)
             guard refreshed.clientId != client.clientId else { throw error }
             return try await run(refreshed)
         }
@@ -379,20 +351,14 @@ actor MusicCore {
                 throw SoundCloudRepair.ResourceDenied(status: (scoped as? ServiceError)?.httpStatus ?? 403)
             }
         }
-        let (client, isPublic) = try await soundCloudClient()
+        guard let stored, stored.oauthToken?.isEmpty == false else {
+            return try await withPublicSoundCloud(call)
+        }
+        let client = SoundCloud(clientId: stored.clientId, oauthToken: stored.oauthToken)
         do {
             return try await run(client)
         } catch let error where Self.isAuthError(error) {
             guard epoch == soundCloudEpoch else { throw CancellationError() }
-            guard !isPublic, let stored else {
-                return try await run(try await soundCloudClient(renew: true).client)
-            }
-            guard stored.oauthToken?.isEmpty == false else {
-                // A public client ID, not an account: never ask the user to sign in again.
-                let id = try await SoundCloud.publicClientId()
-                guard epoch == soundCloudEpoch else { throw CancellationError() }
-                return try await run(SoundCloud(clientId: id, oauthToken: nil))
-            }
             if let current = soundCloud?.creds, current != stored {
                 return try await replayAfterAccountCheck(SoundCloud(clientId: current.clientId, oauthToken: current.oauthToken))
             }
@@ -995,6 +961,7 @@ actor MusicCore {
     /// `playable`). fresh — не брать из кэша (ссылка протухла). safe — запасной путь, если поток не открылся:
     /// без FLAC (Яндекс — mp3 до 320), YouTube — с новой visitorData. Не играет — `Unplayable` с причиной.
     func stream(_ ref: String, fresh: Bool = false, safe: Bool = false) async throws -> StreamSource {
+        try Task.checkCancellation()
         // Spotify на iPhone не играет — трек сыграет резервный сервис
         if ServiceRegistry.service(of: ref) == .sp { throw Unplayable(reason: .premium, message: Spotify.needsFallback) }
         try Self.rejectRetired(ref)
@@ -1006,6 +973,7 @@ actor MusicCore {
             case "yt": try await youTubeStream(parts[1], fresh: true)
             default: try await soundCloudStream(ref, id: parts[1], fresh: true)
             }
+            try Task.checkCancellation()
             if !ref.hasPrefix("sc:") { streams[ref] = (source, Date()) }
             return source
         }
@@ -1025,6 +993,7 @@ actor MusicCore {
         default:
             throw ServiceError(message: "Неизвестный источник в \(ref)")
         }
+        try Task.checkCancellation()
         if !ref.hasPrefix("sc:") { streams[ref] = (source, Date()) }
         return source
     }
@@ -1043,6 +1012,7 @@ actor MusicCore {
         } catch {
             // Access-restricted tracks retain the existing authenticated route only if the
             // user actually has a connected, non-rejected account. No guest denial is bypassed.
+            try Task.checkCancellation()
             guard epoch == soundCloudEpoch, !soundCloudStale, !soundCloudPending,
                   soundCloud?.creds.oauthToken?.isEmpty == false,
                   SoundCloudRepair.mayTryPersonalPlayback(after: error) else { throw error }
@@ -1080,7 +1050,7 @@ actor MusicCore {
         let guest = YouTube(creds: nil)
         do {
             return try await guest.stream(videoID, visitor: try await youTubeVisitor(fresh: fresh), high: youTubeHigh)
-        } catch where !fresh {
+        } catch where !fresh && !Task.isCancelled {
             return try await guest.stream(videoID, visitor: try await youTubeVisitor(fresh: true), high: youTubeHigh)
         }
     }
@@ -1088,6 +1058,7 @@ actor MusicCore {
     private func youTubeVisitor(fresh: Bool) async throws -> String {
         if !fresh, let youTubeVisitor { return youTubeVisitor }
         let visitor = try await YouTube.visitorData()
+        try Task.checkCancellation()
         youTubeVisitor = visitor
         return visitor
     }

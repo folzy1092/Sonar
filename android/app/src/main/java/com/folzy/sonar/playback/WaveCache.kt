@@ -46,10 +46,14 @@ class WaveCache(
     private var lastNetwork = network.value
 
     init {
+        store.schedule(network.value.limited, null)
         scope.launch {
             network.collect { state ->
                 val changed = synchronized(lock) { (state != lastNetwork).also { lastNetwork = state } }
-                if (changed) reapply()
+                if (changed) {
+                    store.schedule(state.limited, synchronized(lock) { lastUpcoming.firstOrNull()?.ref })
+                    reapply()
+                }
             }
         }
     }
@@ -70,6 +74,9 @@ class WaveCache(
 
     /** Сколько места занято (для Хранилища). */
     val totalBytes: Long get() = store.totalBytes
+    internal val directory: File get() = store.directory
+    internal val downloaded get() = store.downloaded
+    internal fun audioWaiting(waiting: Boolean) = store.audioWaiting(waiting)
 
     /** Плеер зовёт при смене трека и очереди: [enabled] читается из настройки. */
     fun refresh(upcoming: List<Track>, current: Track?, isWave: Boolean) =

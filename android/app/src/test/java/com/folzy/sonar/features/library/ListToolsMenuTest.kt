@@ -16,15 +16,37 @@ class ListToolsMenuTest {
 
     @Test
     fun convertIsFirstItemForNonEmptyList() {
-        assertEquals(listOf("Конвертировать", "Экспорт"), labels(listOf(track(1)), dupes = null))
-        assertEquals(listOf("Конвертировать", "Собрать сет", "Найти дубли", "Экспорт"), labels(listOf(track(1), track(2))))
+        assertEquals(listOf("Конвертировать", "Экспорт", "Плотность списка"), labels(listOf(track(1)), dupes = null))
+        assertEquals(listOf("Конвертировать", "Собрать сет", "Сравнить плейлисты", "Найти дубли", "Экспорт", "Плотность списка"), labels(listOf(track(1), track(2))))
+    }
+
+    @Test
+    fun compareCapturesSourceAndOwnerButDoesNotRestoreOldProfile() {
+        val state = ListToolsState()
+        val items = listToolsItems(state, "Список", emptyList(), DupesSource.Liked, ownerGeneration = 42)
+        items.single { it.label == "Сравнить плейлисты" }.onClick()
+        assertEquals(DupesSource.Liked to 42L, state.comparing)
+        val saved = with(ListToolsState.Saver) { SaverScope { true }.save(state) }
+        assertTrue(ListToolsState.Saver.restore(saved!!)!!.comparing == null)
+    }
+
+    @Test
+    fun densityOpensOneChoiceWithoutStartingImportOrChangingTheList() {
+        val state = ListToolsState()
+        val tracks = listOf(track(1), track(2))
+        assertTrue(labels(emptyList(), dupes = null).isEmpty())
+        listToolsItems(state, "Список", tracks, null).single { it.label == "Плотность списка" }.onClick()
+        assertTrue(state.choosingDensity)
+        assertFalse(state.exporting || state.finding || state.converting || state.building)
+        val saved = with(ListToolsState.Saver) { SaverScope { true }.save(state) }
+        assertTrue(ListToolsState.Saver.restore(saved!!)!!.choosingDensity)
     }
 
     @Test
     fun buildSetNeedsTwoTracksAndSitsBeforeDupes() {
         assertFalse("Собрать сет" in labels(listOf(track(1))))
         val two = labels(listOf(track(1), track(2)), dupes = null)
-        assertEquals(listOf("Конвертировать", "Собрать сет", "Экспорт"), two)
+        assertEquals(listOf("Конвертировать", "Собрать сет", "Экспорт", "Плотность списка"), two)
     }
 
     @Test
@@ -34,7 +56,7 @@ class ListToolsMenuTest {
             ListToolsState(), "Список", shown, dupes = null, setTracks = pair,
         ).map { it.label }
         assertEquals(listOf("Собрать сет"), menu(emptyList()))
-        assertEquals(listOf("Конвертировать", "Собрать сет", "Экспорт"), menu(pair.take(1)))
+        assertEquals(listOf("Конвертировать", "Собрать сет", "Экспорт", "Плотность списка"), menu(pair.take(1)))
     }
 
     @Test
@@ -69,8 +91,8 @@ class ListToolsMenuTest {
     }
 
     @Test
-    fun emptyListHasNoItems() {
-        assertEquals(emptyList(), labels(emptyList()))
+    fun emptyOwnListCanStillBeCompared() {
+        assertEquals(listOf("Сравнить плейлисты"), labels(emptyList()))
     }
 
     @Test
@@ -98,5 +120,18 @@ class ListToolsMenuTest {
         play(-1)
         play(tracks.size)
         assertTrue(events.isEmpty())
+    }
+
+    @Test fun closedTracksRetainExportAndDeletionButCannotStartConversionOrSet() {
+        val full = listOf(track(501), track(900))
+        val state = ListToolsState()
+        val menu = listToolsItems(state, "Список", full, DupesSource.Playlist("А"),
+            setTracks = emptyList(), playable = emptyList())
+        assertEquals(listOf("Сравнить плейлисты", "Найти дубли", "Экспорт", "Плотность списка"), menu.map { it.label })
+        var current = true
+        val old = listToolsItems(state, "Список", full, null, playable = full.take(1), valid = { current })
+        current = false
+        old.single { it.label == "Конвертировать" }.onClick()
+        assertFalse(state.converting)
     }
 }

@@ -179,10 +179,10 @@ def playlists(con: sqlite3.Connection, period: str = "week", limit: int = 24, vi
         f" ORDER BY w_opens + {SAVE_WEIGHT} * w_saves DESC, created_at DESC) AS rn FROM ("
         f"SELECT l.code, l.kind, l.data_json, l.user_id, l.source, l.created_at, u.username, u.display_name, {cols}"
         " FROM list_shares l JOIN users u ON u.id = l.user_id"
-        f" WHERE u.banned = 0 AND {_open_sql('privacy.playlists', ('everyone',))}"
+        f" WHERE l.retired IS NULL AND (l.expires_at IS NULL OR l.expires_at > ?) AND u.banned = 0 AND {_open_sql('privacy.playlists', ('everyone',))}"
         " AND l.user_id NOT IN (SELECT user_id FROM user_blocks WHERE blocked_id = ?)"
         f"{fresh})) WHERE rn = 1 ORDER BY w_opens + {SAVE_WEIGHT} * w_saves DESC, created_at DESC LIMIT ?",
-        (*args, viewer_id or "", *fresh_args, limit * 4)).fetchall()
+        (*args, now, viewer_id or "", *fresh_args, limit * 4)).fetchall()
     from . import public_profile   # не наверху: public_profile → … → community
     items = []
     hidden: dict[str, set[str]] = {}   # автор → его скрытые плейлисты, читаем один раз

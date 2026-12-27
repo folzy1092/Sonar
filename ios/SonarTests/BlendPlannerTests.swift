@@ -17,6 +17,105 @@ final class BlendPlannerTests: XCTestCase {
         BlendPlanner.plan(a, b, opts: opts)
     }
 
+    func testOnlyHighAttacksYieldToVoice() {
+        let a = F.track("sc:a", bpm: 120)
+        var b = F.track("ym:b", bpm: 120)
+        b.bars.highAttack = b.bars.energy.map { _ in 0.8 }
+        b.bars.energy = b.bars.energy.map { _ in 0.8 }
+        b.bars.onsets = b.bars.energy
+        var raw = F.planOf(.smooth)
+        raw.bars = 8
+        raw.inAtBar = 0
+        raw.inMs = 0
+        raw.outMs = 104000
+        raw.sync = false
+        var opts = F.opts
+        opts.vocalsA = .init(confidence: 0.9, spans: [.init(startMs: 113000, endMs: 116000, role: .main)])
+        let result = BlendPlanner.protectVoice(raw, a, b, opts)
+        XCTAssertNil(result.highTrimA)
+        XCTAssertEqual(result.highTrimB?[20], -4.5)
+        for hz in [22050.0, 24000.0] {
+            let dry = BlendMix.curvesFor(raw, nyquist: hz)
+            let wet = BlendMix.curvesFor(result, nyquist: hz)
+            let base = BlendMix.paramsAt(dry, bar: 5)
+            let line = BlendMix.paramsAt(wet, bar: 5)
+            XCTAssertEqual(base.b.high - 4.5, line.b.high, accuracy: 1e-6)
+            XCTAssertEqual(base.b.mid, line.b.mid)
+            XCTAssertEqual(BlendMix.paramsAt(wet, bar: 8).b.high, 0)
+        }
+        opts.vocalsA?.confidence = 0.5
+        XCTAssertNil(BlendPlanner.protectVoice(raw, a, b, opts).highTrimB)
+    }
+
+    func testLongTransitionWithoutReliableGrid() throws {
+        var a = F.track("sc:a", bpm: 120, gridStable: false)
+        a.version = 2
+        a.localLufs = Array(repeating: -30, count: 134)
+        var b = a
+        b.ref = "ym:b"
+        b.localLufs?[8] = -24
+        var opts = F.opts
+        opts.timing = .auto
+        opts.cutSec = 0
+        let p = try XCTUnwrap(plan(a, b, opts).first { $0.ambientTrim != nil })
+        XCTAssertFalse(p.sync)
+        var raw = F.planOf(.smooth)
+        raw.sync = false
+        raw.bars = 8
+        raw.tempoA = 120
+        raw.tempoB = 120
+        raw.inMs = 0
+        raw.inAtBar = 0
+        raw.outMs = 104000
+        raw.endAMs = 120000
+        raw.gainDb = 0
+        let mix = BlendMix.curvesFor(BlendPlanner.balanceAmbient(raw, a, b), nyquist: 24000)
+        let v = BlendMix.paramsAt(mix, bar: 4)
+        XCTAssertEqual(v.a.gain * v.a.gain + pow(10.0, 0.6) * v.b.gain * v.b.gain, 1, accuracy: 0.001)
+        XCTAssertEqual(BlendMix.paramsAt(mix, bar: 8).b.gain, 1)
+        b.localLufs = nil
+        XCTAssertNil(BlendPlanner.balanceAmbient(raw, a, b).ambientTrim)
+    }
+
+    func testLastLineProtectsMidBandUntilEnd() throws {
+        var a = F.track("sc:a", energy: 0.15)
+        var b = F.track("ym:b", energy: 0.15)
+        a.version = 2
+        b.version = 2
+        var opts = F.opts
+        opts.timing = .auto
+        opts.cutSec = 0
+        opts.vocalsA = .init(confidence: 0.9, spans: [.init(startMs: a.endMs - 7200, endMs: a.endMs - 2500, role: .main)])
+        opts.vocalsB = .init(confidence: 0.9, spans: [.init(startMs: 29000, endMs: 32000, role: .main)])
+        let v = try XCTUnwrap(plan(a, b, opts).first { $0.phraseEndBar != nil })
+        let end = try XCTUnwrap(v.phraseEndBar)
+        let curves = BlendMix.curvesFor(v, nyquist: 22050)
+        let line = BlendMix.paramsAt(curves, bar: end)
+        XCTAssertEqual(line.a.mid, 0)
+        XCTAssertEqual(line.b.mid, -18)
+        XCTAssertEqual(BlendMix.paramsAt(curves, bar: end + 0.25).b.mid, 0)
+        opts.vocalsA?.confidence = 0.3
+        XCTAssertFalse(plan(a, b, opts).contains { $0.phraseEndBar != nil })
+    }
+
+    func testPauseComesOnlyFromRecording() throws {
+        var a = F.track("sc:a", energy: 0.8)
+        var b = F.track("ym:b", energy: 0.85)
+        a.version = 2
+        b.version = 2
+        b.phrases = [.init(bar: 0, kind: .drop)]
+        var opts = F.opts
+        opts.timing = .auto
+        opts.cutSec = 0
+        XCTAssertFalse(plan(a, b, opts).contains { $0.naturalBreak == true })
+        a.bars.energy[63] = 0.02
+        let v = try XCTUnwrap(plan(a, b, opts).first { $0.naturalBreak == true })
+        let curves = BlendMix.curvesFor(v, nyquist: 24000)
+        XCTAssertNil(curves.a[.echoSend])
+        XCTAssertNil(curves.a[.feedback])
+        XCTAssertEqual(BlendMix.paramsAt(curves, bar: Double(v.bars) - 0.5).a.gain, 1)
+    }
+
     func testLengthBarsWholeBarsTwoToThirtyTwo() {
         XCTAssertEqual(BlendPlanner.lengthBars(15, tempo: 128), 8)
         XCTAssertEqual(BlendPlanner.lengthBars(30, tempo: 128), 16)
@@ -221,6 +320,8 @@ enum BlendArrangementChecks {
             let curves = BlendMix.curvesFor(plan, nyquist: 24_000)
             let cue = Double(plan.inAtBar)
             check("фильтр открыт на входе B", BlendTimeline.deckValue(curves, side: .a, .hpHz, bar: cue) == 150)
+            check("низ A ослаблен до атаки", BlendTimeline.deckValue(curves, side: .a, .low, bar: cue) == -16)
+            check("атака B за 45 мс", BlendTimeline.deckValue(curves, side: .b, .gain, bar: cue + 0.045 * plan.tempoA / 240) == 1)
             check("громкость B за долю", BlendTimeline.deckValue(curves, side: .b, .gain, bar: cue + 0.25) == 1)
         }
         var manual = automatic
@@ -238,6 +339,17 @@ enum BlendArrangementChecks {
         var pickup = right
         pickup.firstBeatMs = 370
         pickup.downbeat = 1
+        var unmarked = dense("b", 100)
+        unmarked.version = 2
+        unmarked.bars.mid = unmarked.bars.mid.map { _ in 0.93 }
+        unmarked.firstBeatMs = 370
+        unmarked.downbeat = 1
+        let intro = BlendPlanner.plan(a, unmarked, opts: automatic)
+        check("TRIAL03 сохраняет затакт и без разметки", !intro.isEmpty && intro.allSatisfy {
+            $0.inMs == 0 && $0.vocalPickup == true && !$0.sync
+        })
+        unmarked.bars.mid[0] = 0.05
+        check("тихая середина не подтверждает затакт", !BlendPair(a, unmarked, opts: automatic).vocalPickup)
         var early = voice
         for cut in [0.0, 8.0] {
             early.cutSec = cut
@@ -281,6 +393,23 @@ enum BlendArrangementChecks {
 extension BlendPlannerTests {
     func testAutomaticArrangementAcrossDecks() {
         for (title, ok) in BlendArrangementChecks.run() { XCTAssertTrue(ok, title) }
+    }
+
+    func testAcousticRegionsCannotSetWordBoundaries() {
+        var track = BlendFixtures.track("v", bpm: 120, nBars: 8)
+        track.bars.mid = [0.9, 0.9, 0.3, 0.94, 0.1, 0.8, 0.8, 0.9]
+        track.bars.low = [0.1, 0.1, 0.1, 0.1, 0.1, 0.2, 0.2, 0.89]
+        track.bars.onsets = Array(repeating: 0.4, count: 8)
+        XCTAssertTrue(BlendPlanner.acousticSpans(track).isEmpty)
+        track.version = 2
+        track.startMs = 130
+        let pair = BlendPair(track, track, opts: BlendFixtures.opts { $0.timing = .auto })
+        XCTAssertEqual(pair.voiceA.spans.map(\.startMs), [130, 10_000])
+        XCTAssertEqual(pair.voiceB.spans.map(\.endMs), [4_000, 14_000])
+        XCTAssertEqual(pair.voiceWeight, 0.16, accuracy: 1e-8)
+        XCTAssertNil(pair.firstWord)
+        XCTAssertEqual(pair.lastWordEnd, 0)
+        XCTAssertFalse(pair.vocalPickup)
     }
 
     func testFirstWordAtOrJustAfterDownbeatGetsFastEntryEvenWithoutCut() throws {

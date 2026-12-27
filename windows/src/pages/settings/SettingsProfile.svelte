@@ -53,14 +53,16 @@
     }
   }
 
-  async function saveFull() {
+  function saveFull() { return saveFile(false) }
+
+  async function saveFile(portable: boolean) {
     if (saving || applying) return
     const scopeToken = review ? review.intent.scopeToken : settings.verifiedProfileStamp()
     if (!scopeToken) return readError('profile_unavailable')
     saving = true
     const epoch = importScopeEpoch()
     try {
-      const saved = await invoke<string | null>('save_settings_profile_v2', { title: t('Сохранить профиль в файл'), languageDefault, scopeToken })
+      const saved = await invoke<string | null>('save_settings_profile_v2', { title: portable ? t('На другие устройства') : t('Сохранить профиль в файл'), languageDefault, scopeToken, ...(portable ? {portable} : {}) })
       if (saved && epoch === importScopeEpoch()) toast.show(t('Сохранено: {file}', { file: saved }))
     } catch (error) {
       if (epoch !== importScopeEpoch()) return
@@ -125,14 +127,14 @@
     } finally { loading = false }
   }
 
-  async function previewReset() {
+  async function previewReset(undo = false) {
     if (selection || loading || applying) return
     const intent = gate.begin()
     if (!intent.scopeToken) return readError('profile_unavailable')
     beginProfile() // A newer manual intent supersedes the older V1 preview.
     loading = true
     try {
-      await showPreview(intent, invoke<ProfileV2Preview>('preview_reset_settings_profile_v2', { languageDefault, scopeToken: intent.scopeToken }), true)
+      await showPreview(intent, invoke<ProfileV2Preview>(undo ? 'preview_portable_undo' : 'preview_reset_settings_profile_v2', { languageDefault, scopeToken: intent.scopeToken }), !undo)
     } finally { loading = false }
   }
 
@@ -162,7 +164,12 @@
   <div class="profile-actions">
     <button type="button" onclick={saveFull} disabled={saving || applying}>{t('Сохранить профиль в файл')}</button>
     <button type="button" bind:this={openButton} onclick={chooseFile} disabled={loading || applying}>{t('Открыть файл настроек')}</button>
-    <button type="button" bind:this={resetButton} onclick={previewReset} disabled={loading || applying}>{t('Использовать настройки аккаунта')}</button>
+    <button type="button" bind:this={resetButton} onclick={() => previewReset()} disabled={loading || applying}>{t('Использовать настройки аккаунта')}</button>
+  </div>
+  <div class="preset">
+    <button type="button" onclick={() => saveFile(true)} disabled={saving || applying}>{t('На другие устройства')}</button>
+    <button type="button" onclick={() => previewReset(true)} disabled={loading || applying}>{t('Отменить применение профиля')}</button>
+    <span>{t('Эквалайзер, пресеты и анимации')}</span>
   </div>
   <div class="preset">
     <button type="button" onclick={copyPreset}>{t('Скопировать короткий пресет')}</button>

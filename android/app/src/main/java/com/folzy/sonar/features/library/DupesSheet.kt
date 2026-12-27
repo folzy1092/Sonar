@@ -141,7 +141,10 @@ private fun Flow<List<Track>?>.scans(): Flow<Scan> =
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DupesSheet(source: DupesSource, title: String, onRemoved: (ListUndo) -> Unit, onDismiss: () -> Unit) {
+fun DupesSheet(
+    source: DupesSource, title: String, onRemoved: (ListUndo) -> Unit, onDismiss: () -> Unit,
+    removeChecked: ((List<PlaylistSpot>) -> List<PlaylistSpot>)? = null,
+) {
     val context = LocalContext.current
     val scan by remember(source) { source.tracks().scans() }.collectAsState(initial = null)
     var groups by remember { mutableStateOf<List<DupeSpotGroup>>(emptyList()) }
@@ -150,6 +153,8 @@ fun DupesSheet(source: DupesSource, title: String, onRemoved: (ListUndo) -> Unit
     val toRemove = DupePick.spots(groups, marks).size
 
     // правка списка (в том числе «Отменить» или синк) — сверка заново; тысячи треков считаются заметно — не на главном потоке
+    var showEditions by remember(source) { mutableStateOf(false) }
+    val owner = remember(source) { SonarApp.account.ownerGeneration.value }
     val current = scan
     LaunchedEffect(current?.key, current?.tracks == null) {
         val tracks = current?.tracks
@@ -165,7 +170,8 @@ fun DupesSheet(source: DupesSource, title: String, onRemoved: (ListUndo) -> Unit
     fun say(text: String) = Toast.makeText(appContext, text, Toast.LENGTH_SHORT).show()
 
     fun removeMarked() {
-        val removed = source.remove(DupePick.spots(groups, marks))
+        val picked = DupePick.spots(groups, marks)
+        val removed = removeChecked?.invoke(picked) ?: source.remove(picked)
         if (removed.isEmpty()) {
             say(t("Нечего убирать — список уже поменялся"))
         } else {
@@ -186,6 +192,14 @@ fun DupesSheet(source: DupesSource, title: String, onRemoved: (ListUndo) -> Unit
     ) {
         Column(Modifier.navigationBarsPadding().fillMaxWidth()) {
             Header(title, groups, Modifier.padding(horizontal = Sp.gutter))
+            current?.tracks?.let { rows ->
+                if (rows.size > 1) {
+                    Box(Modifier.padding(horizontal = Sp.gutter)) {
+                        com.folzy.sonar.ui.components.DialogButton(t("Версии песен"), { showEditions = true })
+                    }
+                    if (showEditions) SongEditions(source, rows, owner) { showEditions = false }
+                }
+            }
             when {
                 loading -> Box(Modifier.fillMaxWidth().padding(top = Sp.s6, bottom = Sp.s6), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = Theme.textSecondary, modifier = Modifier.size(SpinnerSide), strokeWidth = Line.strong)

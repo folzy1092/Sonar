@@ -6,6 +6,7 @@ vi.mock('./api', () => ({ api: { releaseFeed: async () => h.feed } }))
 vi.mock('./taste-auto.svelte', () => ({ tasteAuto: { releaseFilter: async () => null } }))
 vi.mock('./settings.svelte', () => ({
   settings: {
+    primaryLibrary: true,
     load: async () => {},
     get loadFailed() {
       return h.failed
@@ -65,6 +66,24 @@ describe('новинки между запусками', () => {
     h.failed = false
     h.feed = [item('a', '2026-11-21'), item('b', '2026-11-20')]
   })
+  it('K03 · просмотр одного альбома не скрывает остальные релизы, фильтры совместимы', async () => {
+    const song = { ...item('sc:9', '2026-11-19'), kind:'track', track:{ref:'sc:9',album:null} }
+    h.feed.push(song, song)
+    const r = new NewReleases()
+    await r.check()
+    expect(r.unread).toBe(3)
+    expect(r.feed(true,true).map(g=>g.ref)).toEqual(['sc:9'])
+    r.markOne(r.fresh[0])
+    expect(r.unread).toBe(2)
+    const again = new NewReleases()
+    await again.check()
+    expect(again.feed(true,false).map(g=>g.ref)).toEqual(['b','sc:9'])
+    again.markOne(again.fresh[2])
+    expect(again.feed(true,true)).toEqual([])
+    expect(again.feed(false,true)).toHaveLength(1)
+    expect(again.unread).toBe(1)
+  })
+
   afterEach(() => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
@@ -175,6 +194,20 @@ describe('новинки между запусками', () => {
     r.markSeen()
     expect(h.toasts).toHaveLength(0)
     expect(h.store).toEqual({})
+  })
+
+  it('новая медиатека не наследует отметки первичного профиля из WebView', async () => {
+    vi.stubGlobal('localStorage', { getItem: () => '["a","b"]' })
+    const { settings } = await import('./settings.svelte')
+    settings.primaryLibrary = false
+    try {
+      const r = new NewReleases()
+      await r.check()
+      expect(r.unread).toBe(2)
+      expect(h.toasts).toHaveLength(1)
+    } finally {
+      settings.primaryLibrary = true
+    }
   })
 
   it('память из прежнего localStorage переезжает в базу', async () => {

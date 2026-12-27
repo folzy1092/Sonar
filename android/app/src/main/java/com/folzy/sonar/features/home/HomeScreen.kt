@@ -1,5 +1,8 @@
 package com.folzy.sonar.features.home
 
+import com.folzy.sonar.playback.PlaybackCommands
+import com.folzy.sonar.playback.wave.WaveSources
+import com.folzy.sonar.playback.privateListening
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -147,6 +150,7 @@ fun HomeScreen(
     onOpenRecap: (RecapRef) -> Unit,
     onOpenFriends: () -> Unit,
     onOpenCommunity: () -> Unit,
+    onOpenLiked: () -> Unit,
     modifier: Modifier = Modifier,
     onOpenCapsule: (() -> Unit)? = null,
     onOpenRecent: (() -> Unit)? = null,
@@ -178,7 +182,7 @@ fun HomeScreen(
     }
 
     val list: @Composable () -> Unit = {
-        HomeList(player, env, offline, showModes, onOpenAlbum, onOpenArtist, onOpenRecap, onOpenFriends, onOpenCommunity, onOpenCapsule, onOpenRecent, { showModes = true }, modifier)
+        HomeList(player, env, offline, showModes, onOpenAlbum, onOpenArtist, onOpenRecap, onOpenFriends, onOpenCommunity, onOpenLiked, onOpenCapsule, onOpenRecent, { showModes = true }, modifier)
     }
     if (offline) {
         list()
@@ -234,6 +238,7 @@ private fun HomeList(
     onOpenRecap: (RecapRef) -> Unit,
     onOpenFriends: () -> Unit,
     onOpenCommunity: () -> Unit,
+    onOpenLiked: () -> Unit,
     onOpenCapsule: (() -> Unit)?,
     onOpenRecent: (() -> Unit)?,
     onOpenModes: () -> Unit,
@@ -246,6 +251,21 @@ private fun HomeList(
     val currentRef by remember(player) { player.state.map { it.current?.ref }.distinctUntilChanged() }.collectAsState(null)
     val myWavePlaying = HomeLogic.myWavePlaying(wave, isPlaying)
     val listState = rememberLazyListState()
+    val (layout, save) = rememberHomeLayout()
+    var changing by rememberSaveable { mutableStateOf(false) }
+    if (changing && !offline) HomeSectionsSheet(layout, grid, save) { changing = false }
+    val visible = remember(layout, grid) { layout.visible(grid) }
+    val keys = remember(visible, grid, offline) {
+        buildList {
+            add("header")
+            if (!grid) add("field")
+            if (!offline) {
+                addAll(listOf("wave", "wave-feedback", "wave-filter-notice"))
+                visible.mapTo(this) { it.name }
+            }
+        }
+    }
+    KeepHomeReading(listState, keys, env.active)
     PageScrollEffects(listState, env)
 
     LazyColumn(
@@ -253,7 +273,7 @@ private fun HomeList(
         modifier = env.modifier.then(modifier),
         contentPadding = PaddingValues(top = env.padding.calculateTopPadding(), bottom = env.padding.calculateBottomPadding()),
     ) {
-        item(key = "header") { HomeHeader() }
+        item(key = "header") { HomeHeader(if (offline) null else ({ changing = true })) }
         if (!grid) item(key = "field") {
             SonarField(
                 active = env.active && !showModes,
@@ -271,21 +291,64 @@ private fun HomeList(
                 modifier = Modifier.padding(top = WaveTop),
             )
         }
+        item(key = "wave-feedback") { MixFeedback(player, wave) }
         item(key = "wave-filter-notice") { WaveFilterNotice(player) }
-        item(key = "recap") { RecapInvite(onOpenRecap, Modifier.padding(horizontal = Sp.gutter)) }
-        fun suggestions() {
-            item(key = "mixes") { Mixes(player, onOpenCapsule, Modifier.padding(top = if (grid) Sp.s4 else MixesTop)) }
-            item(key = "recent") { Recent(player, currentRef, onOpenRecent, Modifier.padding(top = if (grid) Sp.s4 else RecentTop)) }
+        for (section in visible) {
+            item(key = section.name) {
+                when (section) {
+                    HomeSection.resume -> HomeContinue(player, env.active)
+                    HomeSection.liked -> HomeLiked(onOpenLiked)
+                    HomeSection.recap -> RecapInvite(onOpenRecap, Modifier.padding(horizontal = Sp.gutter))
+                    HomeSection.friends -> FriendsNowStrip(player, onOpenFriends, Modifier.padding(top = FriendsTop))
+                    HomeSection.community -> CommunityEntry(onOpenCommunity, Modifier.padding(start = Sp.gutter, end = Sp.gutter, top = CommunityTop))
+                    HomeSection.server -> HomeServerSection(player, onOpenAlbum, onOpenArtist, Modifier.padding(top = ServerTop))
+                    HomeSection.mixes -> Mixes(player, onOpenCapsule, Modifier.padding(top = if (grid) Sp.s4 else MixesTop))
+                    HomeSection.recent -> Recent(player, currentRef, onOpenRecent, Modifier.padding(top = if (grid) Sp.s4 else RecentTop))
+                    HomeSection.releases -> Releases(player, onOpenAlbum, Modifier.padding(top = ReleasesTop))
+                }
+            }
         }
-        if (grid) suggestions()
-        item(key = "friends") { FriendsNowStrip(player, onOpenFriends, Modifier.padding(top = FriendsTop)) }
-        // вход в «Сообщество»: сам прячется без входа и в офлайне
-        item(key = "community") { CommunityEntry(onOpenCommunity, Modifier.padding(start = Sp.gutter, end = Sp.gutter, top = CommunityTop)) }
-        item(key = "server") {
-            HomeServerSection(player, onOpenAlbum, onOpenArtist, Modifier.padding(top = ServerTop))
+    }
+}
+
+@Composable
+private fun MixFeedback(player: PlayerController, wave: WaveState) {
+    if (!wave.active || wave.loading || privateListening.state.collectAsState().value.active) return
+    if (wave.shortage) {
+        Text(t("Новых исполнителей меньше, чем выбрано. Добавь другие источники или расширь фильтры."),
+            style = TypeScale.small.style(), color = Theme.textSecondary,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = Sp.gutter).padding(top = Sp.s2))
+    }
+    val target by remember(player) {
+        player.state.map { state ->
+            val item = state.current
+            if (item == null || state.isRecap || !privateListening.publicSince(state.visibilityMark)) null
+            else Triple(item, state.timelineEpoch, state.pos in state.queueOrigins.automatic && state.pos !in state.queueOrigins.manual)
+        }.distinctUntilChanged()
+    }.collectAsState(initial = null)
+    val (track, epoch, suggested) = target ?: return
+    val reason = wave.reasons[track.ref]?.takeIf { suggested }
+    val previous = wave.lastReduced
+    if (reason == null && previous == null) return
+    Column(Modifier.fillMaxWidth().padding(horizontal = Sp.gutter).padding(top = Sp.s2)) {
+        if (reason != null) {
+            Text(track.title + " · " + t(reason.text), style = TypeScale.small.style(), color = Theme.textSecondary,
+                maxLines = 3, overflow = TextOverflow.Ellipsis)
+            if (track.mainArtistName.isNotBlank() && previous != track.mainArtistName) {
+                Text(t("Меньше такого"), style = TypeScale.small.style(FontWeight.SemiBold), color = Theme.text,
+                    modifier = Modifier.pressable(role = Role.Button, onClick = {
+                        PlaybackCommands.handoffService()?.waveFeedback(wave, epoch, undo = false)
+                    }).padding(vertical = Sp.s4))
+            }
         }
-        if (!grid) suggestions()
-        item(key = "releases") { Releases(onOpenAlbum, Modifier.padding(top = ReleasesTop)) }
+        if (previous != null) {
+            Text(previous + " · " + t("В этом миксе будет меньше треков этого артиста."),
+                style = TypeScale.small.style(), color = Theme.textSecondary)
+            Text(t("Отменить"), style = TypeScale.small.style(FontWeight.SemiBold), color = Theme.text,
+                modifier = Modifier.pressable(role = Role.Button, onClick = {
+                    PlaybackCommands.handoffService()?.waveFeedback(wave, epoch, undo = true)
+                }).padding(vertical = Sp.s4))
+        }
     }
 }
 
@@ -294,18 +357,23 @@ private fun WaveFilterNotice(player: PlayerController) {
     val options = SonarApp.waveMixOptions
     val choice by options.choices.collectAsState()
     val error by remember(player) { player.state.map { it.error }.distinctUntilChanged() }.collectAsState(null)
-    if (!choice.filtered || error != t(WaveOptionsStore.NO_MATCH)) return
+    val catalog by WaveSources.state.collectAsState()
+    val message = when {
+        catalog.service != null && error == t(WaveSources.EMPTY) -> t(WaveSources.EMPTY)
+        choice.filtered && error == t(WaveOptionsStore.NO_MATCH) -> t(WaveOptionsStore.NO_MATCH)
+        else -> return
+    }
     Column(Modifier.fillMaxWidth().padding(horizontal = Sp.gutter, vertical = Sp.s2)) {
-        Text(text = t(WaveOptionsStore.NO_MATCH), style = TypeScale.body.style(), color = Theme.textSecondary)
+        Text(text = message, style = TypeScale.body.style(), color = Theme.textSecondary)
         Text(text = t("Сбросить фильтры"), color = Theme.text,
-            modifier = Modifier.pressable(role = Role.Button, onClick = options::resetFilters).padding(vertical = Sp.s2))
+            modifier = Modifier.pressable(role = Role.Button, onClick = { WaveSources.select(null); options.resetFilters() }).padding(vertical = Sp.s2))
     }
 }
 
 // MARK: - Шапка и волна
 
 @Composable
-private fun HomeHeader() {
+private fun HomeHeader(onSections: (() -> Unit)?) {
     val context = LocalContext.current
     val noNotifications = t("Уведомлений пока нет")
     val label = t("Уведомления")
@@ -315,6 +383,10 @@ private fun HomeHeader() {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(painterResource(R.drawable.ic_logo), contentDescription = null, tint = Theme.accent, modifier = Modifier.size(LogoSide))
+        androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
+        if (onSections != null) {
+            com.folzy.sonar.ui.components.CircleButton(R.drawable.ic_sort_lines, t("Разделы Главной"), onSections, size = 44.dp)
+        }
         Box(
             Modifier
                 .size(if (LocalTypeGrid.current.enabled) Ctl.l else BellBox)
@@ -581,17 +653,30 @@ private fun Recent(player: PlayerController, currentRef: String?, onOpenRecent: 
 }
 
 @Composable
-private fun Releases(onOpenAlbum: (String, String) -> Unit, modifier: Modifier = Modifier) {
+private fun Releases(player: PlayerController, onOpenAlbum: (String, String) -> Unit, modifier: Modifier = Modifier) {
     val all by SonarApp.homeFeed.releases.collectAsState()
     val releases = remember(all) { HomeLogic.releases(all) }
-    if (releases.isEmpty()) return
+    val followed by SonarApp.playlists.artists.collectAsState()
+    if (releases.isEmpty() && followed.isEmpty()) return
+    val owner by SonarApp.account.ownerGeneration.collectAsState()
+    var missed by remember(owner) { mutableStateOf(false) }
+    val title = t("Новинки")
+    if (missed) MissedReleasesSheet(owner, { missed = false }) { group ->
+        missed = false
+        if (group.kind == com.folzy.sonar.core.home.ReleaseGroup.Kind.Album) {
+            onOpenAlbum(group.ref, group.title)
+        } else {
+            val tracks = group.items.mapNotNull { it.track }
+            if (tracks.isNotEmpty()) player.play(tracks, 0, title)
+        }
+    }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text(
-            text = t("Релизы"),
-            style = if (LocalTypeGrid.current.enabled) TypeGrid.section else TypeScale.sub.style(FontWeight.SemiBold),
-            color = Theme.text,
-            modifier = Modifier.padding(horizontal = Sp.gutter),
-        )
+        Row(Modifier.fillMaxWidth().padding(horizontal = Sp.gutter), verticalAlignment = Alignment.CenterVertically) {
+            Text(t("Релизы"), modifier = Modifier.weight(1f), color = Theme.text,
+                style = if (LocalTypeGrid.current.enabled) TypeGrid.section else TypeScale.sub.style(FontWeight.SemiBold))
+            com.folzy.sonar.ui.components.DialogButton(t("Пропущенные релизы"), { missed = true })
+        }
+        if (releases.isEmpty()) return@Column
         val rowState = rememberLazyListState()
         LazyRow(
             state = rowState,

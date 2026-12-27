@@ -4,6 +4,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.media3.common.util.UnstableApi
 import com.folzy.sonar.SonarApp
+import com.folzy.sonar.playback.blend.CrossfadeMath
 import com.folzy.sonar.core.account.DeepAccess
 import com.folzy.sonar.core.account.SonarDeep
 import com.folzy.sonar.core.blend.BlendAnalysis
@@ -48,13 +49,13 @@ internal class ServiceDeckHost(
 
     override val upcoming: Track?
         get() {
-            if (repeatOne) return null
+            if (repeatOne || !service.canPrepareNext()) return null
             val target = QueueMath.nextPos(service.pos, service.order.size, service.repeat, manual = false) ?: return null
             if (target == service.pos) return null
             return service.order.getOrNull(target)?.let { service.tracks.getOrNull(it) }
         }
 
-    override val repeatOne: Boolean get() = service.repeat == RepeatMode.One
+    override val repeatOne: Boolean get() = service.hasLyricsLoop || service.repeat == RepeatMode.One
 
     override val endOfTrack: Boolean get() = SleepStore.state.value?.isEndOfTrack == true
 
@@ -63,12 +64,9 @@ internal class ServiceDeckHost(
     // «Свести в сет» включает сведение на время сета, даже если в настройках оно выключено (`audio.blend || party.isActive`).
     // Отключено дистанционно (`core/flags/RemoteFlags.kt`) — не включается совсем: идущий переход контроллер доводит сам
     // (`BlendController.consider` для начатого перехода не смотрит на `enabled`), музыка идёт, настройка не меняется.
-    override val tempoTarget get() = service.fixedTempoTarget
-
     override val blendOn: Boolean
-        get() = (prefs.blendEnabled || SonarApp.blendParty.isActive || tempoTarget != null) && !SonarApp.remoteFlags.isOff(FeatureFlags.BLEND) &&
-            // Sonar Deep: без подписки при включённых пределах (и в тесте Free) не сводит; волна в фикс. темпе — да
-            (tempoTarget != null || !DeepAccess.locked(SonarDeep.mine(SonarApp.account.user)))
+        get() = CrossfadeMath.blendEnabled(prefs.blendEnabled, SonarApp.blendParty.isActive,
+            blendDisabledRemotely, DeepAccess.locked(SonarDeep.mine(SonarApp.account.user)))
 
     override val blendDisabledRemotely: Boolean get() = SonarApp.remoteFlags.isOff(FeatureFlags.BLEND)
 
@@ -110,18 +108,23 @@ internal class ServiceDeckHost(
 
     override fun after(sec: Double, run: () -> Unit): BlendTimer = BlendCoroutineTimer(scope, sec, run)
 
+    override fun beforeCrossfade(deck: DeckPlayer) {
+        (deck as? BlendPlayerDeck)?.let { service.prepareCrossfadeSound(it.exo) }
+    }
+
     override suspend fun prepareDeck(
         deck: DeckPlayer, track: Track, startMs: Long, beforeMount: () -> Unit, stale: () -> Boolean,
     ): Boolean {
+        if (!service.canPrepareNext()) return false
         val player = deck as? BlendPlayerDeck ?: return false
         val resolver = localFirst(PlaybackService.resolve, AppLocalSources)
         val raw = resolveForPreload(resolver, track) ?: return false
         val source = withStitch(track, raw, fresh = false)
         val cover = AppLocalSources.coverOffMain(track)
-        if (stale()) return false
+        if (stale() || !service.canPrepareNext()) return false
         beforeMount()
-        if (stale()) return false
-        player.load(mediaItemOf(track, source, cover), startMs)
+        if (stale() || !service.canPrepareNext()) return false
+        player.load(service.mediaWithSignal(track, source, cover), startMs)
         return awaitReady(player, stale)
     }
 
@@ -139,7 +142,7 @@ internal class ServiceDeckHost(
 
     /** Со сведением SoundCloud играет склеенный файл (`BlendStitchCache`), если он есть: сеть и локальные файлы — как были. */
     suspend fun withStitch(track: Track, source: StreamSource, fresh: Boolean): StreamSource {
-        if (!blendOn || !source.url.startsWith("http")) return source
+        if (service.inRoom || !blendOn || !source.url.startsWith("http")) return source
         val file = withContext(Dispatchers.IO) { stitches.localFile(track.ref, touch = true) }
         return BlendStitchPlan.source(track.ref, blendOn = true, fresh = fresh, stitched = file) ?: source
     }

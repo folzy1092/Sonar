@@ -7,7 +7,7 @@ import UIKit
 ///   то, что уже лежит в нём, без запросов (и без счётчика заблокированных);
 /// - ссылка под размер блока (`CoverSize.sized`), уменьшенной нет (404 и т. п.) — один раз исходная; не вышло —
 ///   ключ помнится до конца сессии, второй раз не просим. Промах дискового кэша в офлайне не считается;
-/// - декод вне главного потока (`byPreparingThumbnail`), одна загрузка на ключ, сколько бы строк ни ждали;
+/// - декод вне главного потока через ImageIO, одна загрузка на ключ, сколько бы строк ни ждали;
 /// - подгрузка заранее (`prefetch`) — своя очередь на `prefetchSlots` загрузок: новые просьбы вытесняют старые, ещё не
 ///   начатые, — пролистанное быстро не держит сеть, строки на экране не ждут за ним.
 /// Сеть — только через `Net.configuration` (в офлайне её закрывает `OfflineGuard`); локальные файлы читаются с диска.
@@ -21,17 +21,48 @@ final class ImageLoader: @unchecked Sendable {
     private let session: URLSession
     private let cache: URLCache
     private let lock = NSLock()
-    private var inflight: [String: Task<UIImage?, Never>] = [:]
+    private struct Flight {
+        let id: UUID
+        let task: Task<UIImage?, Never>
+        let generation: Int
+        var waiters: [UUID: Bool] // true — видимая строка, false — упреждающая загрузка
+    }
+    private var inflight: [String: Flight] = [:]
+    private var generation = 0
+    private var observer: NSObjectProtocol?
     private var failed = Set<String>()
     private var queue: [(url: URL, px: Int)] = []
     private var prefetchRunning = 0
 
     init(session: URLSession? = nil, cache: URLCache = .shared) {
         // ~ три экрана строк крупных обложек; NSCache сам отдаёт память под давлением системы
-        memory.totalCostLimit = 48 * 1024 * 1024
+        memory.totalCostLimit = 32 * 1024 * 1024
+        memory.countLimit = 512
         self.cache = cache
         // у `.default` дисковый кэш — `URLCache.shared`: его потолок и очистка — в «Хранилище»
         self.session = session ?? URLSession(configuration: Net.configuration(.default))
+        observer = NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
+                                                          object: nil, queue: nil) { [weak self] _ in
+            self?.discardDecoded()
+        }
+    }
+
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    /// На экране изображение удерживает сама строка. Старые ответы могут закончить
+    /// выдачу видимым строкам, но не должны заполнить очищенный кэш.
+    func discardDecoded() {
+        let cancelled = lock.withLock {
+            generation &+= 1
+            queue.removeAll()
+            memory.removeAllObjects()
+            let stale = inflight.filter { !$0.value.waiters.values.contains(true) }
+            for key in stale.keys { inflight.removeValue(forKey: key) }
+            return stale.values.map(\.task)
+        }
+        for task in cancelled { task.cancel() }
     }
 
     /// Ключ кэша: адрес картинки (уже под размер) и сторона в пикселях.
@@ -48,35 +79,60 @@ final class ImageLoader: @unchecked Sendable {
         memory.object(forKey: Self.key(Self.request(url, px: px), px: px) as NSString)
     }
 
-    /// Картинка для блока `px`; `nil` — не загрузилась (заглушка). Отмена ожидающей задачи не отменяет общую загрузку:
-    /// её могут ждать другие строки.
+    /// Отмена ожидания одной строки не мешает соседней строке с той же обложкой.
     func image(_ url: URL, px: Int) async -> UIImage? {
+        await image(url, px: px, prefetch: nil)
+    }
+
+    private func image(_ url: URL, px: Int, prefetch: Int?) async -> UIImage? {
+        guard !Task.isCancelled, px > 0 else { return nil }
         let sized = Self.request(url, px: px)
         let key = Self.key(sized, px: px)
         if let hit = memory.object(forKey: key as NSString) { return hit }
         let cacheOnly = !url.isFileURL && OfflineFlag.isOn
-        // После возврата сети не ждать старое чтение только с диска — у него мог быть промах.
         let requestKey = cacheOnly ? "offline|\(key)" : key
+        let waiter = UUID()
         let task: Task<UIImage?, Never>? = lock.withLock {
+            if let prefetch, generation != prefetch { return nil }
             if !cacheOnly, failed.contains(key) { return nil }
-            if let running = inflight[requestKey] { return running }
-            let task = Task.detached(priority: .userInitiated) { [self] in
+            if let running = inflight[requestKey] {
+                inflight[requestKey]?.waiters[waiter] = prefetch == nil
+                return running.task
+            }
+            if let hit = memory.object(forKey: key as NSString) { return Task { hit } }
+            let id = UUID()
+            let task = Task.detached(priority: prefetch == nil ? .userInitiated : .utility) { [self] in
                 var image = await load(sized, px: px, cacheOnly: cacheOnly)
-                if image == nil, sized != url { image = await load(url, px: px, cacheOnly: cacheOnly) }
-                if let image {
-                    let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
-                    memory.setObject(image, forKey: key as NSString, cost: cost)
+                if image == nil, sized != url, !Task.isCancelled {
+                    image = await load(url, px: px, cacheOnly: cacheOnly)
                 }
                 lock.withLock {
+                    guard let flight = inflight[requestKey], flight.id == id else { return }
                     inflight[requestKey] = nil
-                    if image == nil, !cacheOnly, !OfflineFlag.isOn { failed.insert(key) }
+                    guard flight.generation == generation, !Task.isCancelled else { return }
+                    if let image, let decoded = image.cgImage {
+                        memory.setObject(image, forKey: key as NSString, cost: decoded.bytesPerRow * decoded.height)
+                    } else if !cacheOnly, !OfflineFlag.isOn {
+                        failed.insert(key)
+                    }
                 }
                 return image
             }
-            inflight[requestKey] = task
+            inflight[requestKey] = Flight(id: id, task: task, generation: generation, waiters: [waiter: prefetch == nil])
             return task
         }
-        return await task?.value
+        guard let task else { return nil }
+        return await withTaskCancellationHandler {
+            let value = await task.value
+            return Task.isCancelled ? nil : value
+        } onCancel: { [self] in
+            let abandoned: Task<UIImage?, Never>? = lock.withLock {
+                guard inflight[requestKey]?.waiters.removeValue(forKey: waiter) != nil,
+                      inflight[requestKey]?.waiters.isEmpty == true else { return nil }
+                return inflight.removeValue(forKey: requestKey)?.task
+            }
+            abandoned?.cancel()
+        }
     }
 
     /// Подгрузка заранее: обложки строк, которые вот-вот покажутся. В офлайне — не нужна (с диска и так быстро).
@@ -95,13 +151,14 @@ final class ImageLoader: @unchecked Sendable {
 
     /// Запустить из очереди подгрузки столько, сколько свободно слотов. Свежие просьбы — первыми.
     private func pump() {
-        while let next: (url: URL, px: Int) = lock.withLock({
+        while let next: (url: URL, px: Int, generation: Int) = lock.withLock({
             guard prefetchRunning < Self.prefetchSlots, !queue.isEmpty else { return nil }
             prefetchRunning += 1
-            return queue.removeLast()
+            let item = queue.removeLast()
+            return (item.url, item.px, generation)
         }) {
             Task.detached(priority: .utility) { [self] in
-                _ = await image(next.url, px: next.px)
+                _ = await image(next.url, px: next.px, prefetch: next.generation)
                 lock.withLock { prefetchRunning -= 1 }
                 pump()
             }
@@ -115,16 +172,8 @@ final class ImageLoader: @unchecked Sendable {
     }
 
     private func load(_ url: URL, px: Int, cacheOnly: Bool) async -> UIImage? {
-        guard let data = await bytes(url, cacheOnly: cacheOnly) else { return nil }
-        guard let image = UIImage(data: data) else { return nil }
-        // декод под размер блока: картинка крупнее нужного не держит лишнюю память
-        let side = CGFloat(px)
-        let ratio = image.size.width / max(image.size.height, 1)
-        let target = ratio >= 1 ? CGSize(width: side * ratio, height: side) : CGSize(width: side, height: side / ratio)
-        if image.size.width * image.scale > target.width * 1.2 {
-            return await image.byPreparingThumbnail(ofSize: target) ?? image
-        }
-        return await image.byPreparingForDisplay() ?? image
+        guard !Task.isCancelled, let data = await bytes(url, cacheOnly: cacheOnly) else { return nil }
+        return await CoverDecoder.shared.image(data, px: px)
     }
 
     private func bytes(_ url: URL, cacheOnly: Bool) async -> Data? {

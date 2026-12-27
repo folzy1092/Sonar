@@ -53,6 +53,7 @@ class PartyStore {
       this.#refs.set(id, track.ref)
       ids.push(id)
     }
+    player.setMap.reset()
     this.#order = new PartyOrder(ids, Math.random, String(anchor))
     this.active = { base: player.context, title: player.contextTitle, anchor }
     player.context = partyContext(player.context ?? 'queue')
@@ -67,6 +68,7 @@ class PartyStore {
     if (!active || isRoomContext(player.context)) return
     this.#reset()
     if (player.context === partyContext(active.base ?? 'queue')) {
+      player.setMap.finish()
       player.context = active.base
       player.contextTitle = active.title
       player.saveNow()

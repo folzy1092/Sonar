@@ -4,10 +4,11 @@
 //! `local:<sha1 пути>`: работает в Любимых, плейлистах, очереди, поиске и статистике.
 //!
 //! Безопасность: аудио-сервер отдаёт по `local:` **только** файлы из индекса (`Index` — копия
-//! `local_files` в памяти), никаких путей из запроса; обложки — только `local-<sha1>.<ext>` из кэша
+//! `local_files` и подтверждённые файлы очереди текущего сеанса в памяти), никаких путей из запроса; обложки — только `local-<sha1>.<ext>` из кэша
 //! обложек.
 
 pub mod commands;
+pub mod queue;
 mod scan;
 mod tags;
 mod watch;
@@ -128,6 +129,7 @@ pub fn read_cover(dir: &Path, name: &str) -> Option<(Vec<u8>, &'static str)> {
 #[derive(Default)]
 pub struct Index {
   map: RwLock<HashMap<String, PathBuf>>,
+  queue: RwLock<HashMap<String, queue::Source>>,
 }
 
 impl Index {
@@ -137,7 +139,11 @@ impl Index {
   }
 
   pub fn get(&self, r: &str) -> Option<PathBuf> {
-    self.map.read().unwrap_or_else(|e| e.into_inner()).get(r).cloned()
+    let indexed = self.map.read().unwrap_or_else(|e| e.into_inner()).get(r).cloned();
+    indexed.or_else(|| {
+      let file = self.queue.read().unwrap_or_else(|e| e.into_inner()).get(r).cloned()?;
+      file.unchanged()
+    })
   }
 
   #[cfg(test)]

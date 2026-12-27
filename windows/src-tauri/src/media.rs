@@ -8,13 +8,41 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, WebviewWindow};
 
-pub struct Media(pub Mutex<Option<MediaControls>>);
+pub struct Media(pub Mutex<Option<Attached>>);
+
+pub struct Attached {
+  controls: MediaControls,
+  #[cfg(windows)]
+  display: Option<windows::Media::SystemMediaTransportControlsDisplayUpdater>,
+}
+
+#[cfg(windows)]
+fn window_display(hwnd: *mut std::ffi::c_void) -> windows::core::Result<windows::Media::SystemMediaTransportControlsDisplayUpdater> {
+  use windows::Media::SystemMediaTransportControls;
+  use windows::Win32::{Foundation::HWND, System::WinRT::ISystemMediaTransportControlsInterop};
+  let interop = windows::core::factory::<SystemMediaTransportControls, ISystemMediaTransportControlsInterop>()?;
+  // То же окно и тот же системный плеер, к которому подключён souvlaki.
+  let controls: SystemMediaTransportControls = unsafe { interop.GetForWindow(HWND(hwnd)) }?;
+  controls.DisplayUpdater()
+}
+
+impl Attached {
+  fn clear_card(&self) {
+    #[cfg(windows)]
+    if let Some(display) = &self.display {
+      // Для отсутствующей обложки souvlaki пропускает SetThumbnail и оставляет
+      // старую. Следующий вызов set_metadata опубликует уже очищенную карточку.
+      let _ = display.ClearAll();
+      let _ = display.SetType(windows::Media::MediaPlaybackType::Music);
+    }
+  }
+}
 
 // SMTC-объекты Windows «agile» — ими можно пользоваться из любого потока.
 unsafe impl Send for Media {}
 unsafe impl Sync for Media {}
 
-pub fn attach(app: &AppHandle, window: &WebviewWindow) -> Option<MediaControls> {
+pub fn attach(app: &AppHandle, window: &WebviewWindow) -> Option<Attached> {
   // окно нужно только SMTC Windows; на других системах (тесты в Linux) — без него
   #[cfg(windows)]
   let hwnd = Some(window.hwnd().ok()?.0 as *mut _);
@@ -41,7 +69,11 @@ pub fn attach(app: &AppHandle, window: &WebviewWindow) -> Option<MediaControls> 
       let _ = app.emit("media-control", payload);
     })
     .ok()?;
-  Some(controls)
+  Some(Attached {
+    controls,
+    #[cfg(windows)]
+    display: hwnd.and_then(|h| window_display(h).ok()),
+  })
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -78,28 +110,52 @@ fn smtc_cover(url: &str, cover_dir: Option<&std::path::Path>) -> Option<String> 
   path.is_file().then(|| format!("file://{}", path.display()))
 }
 
+fn card<'a>(info: &'a MediaInfo, cover: Option<&'a str>) -> MediaMetadata<'a> {
+  let text = |value: Option<&'a str>| Some(if info.active { value.unwrap_or_default() } else { "" });
+  MediaMetadata {
+    title: text(info.title.as_deref()),
+    artist: text(info.artist.as_deref()),
+    album: text(info.album.as_deref()),
+    cover_url: if info.active { cover } else { None },
+    duration: if info.active { info.duration_ms.map(Duration::from_millis) } else { None },
+  }
+}
+
 pub fn update(media: &Media, info: &MediaInfo) {
   let mut guard = media.0.lock().unwrap();
   let Some(c) = guard.as_mut() else { return };
   if !info.active {
-    let _ = c.set_playback(MediaPlayback::Stopped);
+    c.clear_card();
+    let _ = c.controls.set_metadata(card(info, None));
+    let _ = c.controls.set_playback(MediaPlayback::Stopped);
     return;
   }
   let cover = info.cover_url.as_deref().and_then(|u| smtc_cover(u, crate::stream::cover_dir().map(|d| d.as_path())));
-  let _ = c.set_metadata(MediaMetadata {
-    title: info.title.as_deref(),
-    artist: info.artist.as_deref(),
-    album: info.album.as_deref(),
-    cover_url: cover.as_deref(),
-    duration: info.duration_ms.map(Duration::from_millis),
-  });
+  if cover.is_none() { c.clear_card(); }
+  if c.controls.set_metadata(card(info, cover.as_deref())).is_err() && cover.is_some() {
+    // Файл мог исчезнуть между проверкой и чтением Windows.
+    c.clear_card();
+    let _ = c.controls.set_metadata(card(info, None));
+  }
   let progress = info.position_ms.map(|p| MediaPosition(Duration::from_millis(p)));
-  let _ = c.set_playback(if info.playing { MediaPlayback::Playing { progress } } else { MediaPlayback::Paused { progress } });
+  let _ = c.controls.set_playback(if info.playing { MediaPlayback::Playing { progress } } else { MediaPlayback::Paused { progress } });
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn room_exit_replaces_missing_album_and_owner_change_clears_the_entire_card() {
+    let mut info: MediaInfo = serde_json::from_value(serde_json::json!({
+      "active":true,"playing":false,"title":"A","artist":"B","duration_ms":125_000
+    })).unwrap();
+    let personal = card(&info, None);
+    assert_eq!((personal.title, personal.artist, personal.album, personal.cover_url), (Some("A"), Some("B"), Some(""), None));
+    info.active = false;
+    let clear = card(&info, Some("old"));
+    assert_eq!((clear.title, clear.artist, clear.album, clear.cover_url, clear.duration), (Some(""), Some(""), Some(""), None, None));
+  }
 
   #[test]
   fn local_cover_goes_to_smtc_as_file_path() {

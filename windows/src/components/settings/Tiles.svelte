@@ -1,6 +1,7 @@
 <script lang="ts" generics="T extends string">
   // Крупные плитки-картинки (NEXT_PROMPT «Этап 0» п. 5): на каждой — схема окна, под ней короткое
   // название. Выбранная — в рамке цвета акцента; рамка переезжает к новой плитке (`use:indicator`).
+  import { radioKey } from './option-keys'
   import WindowDiagram from './WindowDiagram.svelte'
   import type { DiagramInput } from '../../lib/window-diagram'
   import { indicator } from '../../lib/indicator'
@@ -21,14 +22,16 @@
     min?: number
   }
   let { title, hint, value, options, onchange, min = 132 }: Props = $props()
+  const selected = $derived(Math.max(0, options.findIndex(o => o.id === value)))
 </script>
 
 <div class="block">
   <b class="title">{title}</b>
   {#if hint}<small>{hint}</small>{/if}
   <div class="tiles" role="radiogroup" aria-label={title} style:--min="{min}px" use:indicator={{ key: value, kind: 'pill' }}>
-    {#each options as o (o.id)}
-      <button class="tile" class:on={value === o.id} role="radio" aria-checked={value === o.id} onclick={() => onchange(o.id)}>
+    {#each options as o, i (o.id)}
+      <button class="tile" class:on={value === o.id} role="radio" aria-checked={value === o.id}
+        tabindex={i === selected ? 0 : -1} onkeydown={radioKey} onclick={() => onchange(o.id)}>
         <WindowDiagram input={o.diagram} active={value === o.id} />
         <span class="label">{o.label}</span>
         {#if o.sub}<span class="sub">{o.sub}</span>{/if}

@@ -148,6 +148,16 @@ class BlendCurvesTest {
     }
 
     @Test
+    fun echoDivisionUsesTempoAndLeadTime() {
+        same(0.0, BlendMix.echoInterval(0.0, 1))
+        same(0.0, BlendMix.echoInterval(120.0, 0))
+        same(1.0 / 3, BlendMix.echoInterval(90.0, 1))
+        same(0.375, BlendMix.echoInterval(120.0, 1))
+        same(0.5, BlendMix.echoInterval(120.0, 2))
+        same(60.0 / 174, BlendMix.echoInterval(174.0, 1))
+    }
+
+    @Test
     fun echoBuildsUpDryAFadesHalfBarAfterOne() {
         val c = curves(f.planOf(BlendKind.ECHO))
         same(0.0, BlendMix.paramsAt(c, 0.0).first.echoSend)

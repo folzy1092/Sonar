@@ -35,3 +35,35 @@ it('ошибка отправки попадает только в исходн�
   pending()
   expect(a.text).toBe('')
 })
+
+it('после тайм-аута повторяет id только для исходного содержимого и до первого успеха', () => {
+  const draft = new ChatDrafts().forThread('me', 1, 'a')
+  let count = 0
+  const create = () => 'm_' + ++count
+  draft.text = 'первое'
+  const first = draft.submission(draft.text, [], create)
+  draft.sending(first)()
+  expect(draft.submission(draft.text, [], create)).toEqual(first)
+  expect(draft.submission('первое!', [], create).id).not.toBe(first.id)
+  draft.replyTo = 'other'
+  expect(draft.submission(draft.text, [], create).id).not.toBe(first.id)
+  draft.replyTo = null
+  expect(draft.submission(draft.text, [{kind:'track',ref:'sc:3',title:'A',artist:'B',cover_url:null}], create).id).not.toBe(first.id)
+  draft.sending(first)
+  expect(draft.submission('первое', [], create).id).not.toBe(first.id)
+})
+
+it('поздний отказ не восстанавливает удалённый текст и не очищает заново набранный', () => {
+  const draft = new ChatDrafts().forThread('me', 1, 'a')
+  draft.text = 'один'
+  const failed = draft.sending()
+  draft.text = 'пишу'
+  draft.text = ''
+  failed()
+  expect(draft.text).toBe('')
+  draft.text = 'один'
+  const late = draft.sending()
+  draft.text = 'один'
+  late()
+  expect(draft.text).toBe('один')
+})
