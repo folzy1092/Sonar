@@ -926,7 +926,10 @@ final class RoomLive {
                     guard self.roomEpoch == epoch, self.roomId == id, self.owner == self.me,
                           let base = self.confirmed, base.rev <= cur.rev, self.pending.contains(operation) else { return }
                     self.say(Self.failText(error))
-                    self.revert()
+                    // Потеря отправки не подтверждает старое playing=true. Сверяем состояние,
+                    // не повторяя паузу. После разрыва onConnected запросит новую сверку.
+                    if self.awaitingPause { self.requestJoin() }
+                    else { self.revert() }
                 }
             }
         }

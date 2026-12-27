@@ -42,6 +42,7 @@ final class RoomLiveTests: XCTestCase {
         var onCreate: (@MainActor () -> Void)?
         var usable = true
         var localNow = 1000
+        var attempted: [String] = []
         var sent: [String] = []
         var sendError: Error?
         var rooms: [Room] = []
@@ -71,6 +72,7 @@ final class RoomLiveTests: XCTestCase {
                 localNow: { [weak self] in self?.localNow ?? 0 },
                 send: { [weak self] text in
                     guard let self else { return }
+                    self.attempted.append(text)
                     if let error = self.sendError { throw error }
                     self.sent.append(text)
                 },
@@ -268,6 +270,46 @@ final class RoomLiveTests: XCTestCase {
         rig.live.onConnected()
         await settle()
         XCTAssertTrue(rig.sent.compactMap { Rig.object($0)?["pause_check"] as? String }.isEmpty)
+    }
+
+    func testLostPauseSendKeepsFourPauseCommandsSilentUntilVerifiedOrExplicitPlay() async throws {
+        for explicit in [false, true] {
+            let initial = room(playing: true, rev: 7)
+            let rig = await joined(initial)
+            let first = rig.follower.followed.count
+            rig.sendError = URLError(.networkConnectionLost)
+            // Четыре источника SetPlaying(false), в том числе повторное уведомление после ошибки.
+            rig.live.transport(.pause)
+            await settle()
+            rig.live.transport(.pause)
+            rig.live.transport(.pause)
+            rig.live.transport(.pause)
+            await settle()
+            XCTAssertFalse(rig.live.effectivePlaying)
+            XCTAssertFalse(rig.live.queueConfirmed)
+            XCTAssertEqual(rig.attempted.filter { Rig.object($0)?["type"] as? String == "room.op" }.count, 1)
+            XCTAssertTrue(rig.sentOps.isEmpty)
+            rig.sendError = nil
+            rig.live.onConnected()
+            await settle()
+            let checks = rig.sent.compactMap { Rig.object($0)?["pause_check"] as? String }
+            let check = try XCTUnwrap(checks.last)
+            // Старый сервер на room.join выдаёт обычный снимок без pause_check.
+            rig.live.receive(state(initial))
+            await rig.live.load()
+            XCTAssertFalse(rig.live.effectivePlaying)
+            XCTAssertFalse(rig.follower.followed.dropFirst(first).contains(where: \.playing))
+            if explicit {
+                rig.live.transport(.play)
+                rig.live.receive(state(room(playing: false, rev: 8), pauseCheck: check))
+                await settle()
+                XCTAssertEqual(rig.sentOps, ["play"])
+            } else {
+                rig.live.receive(state(initial, pauseCheck: check))
+                XCTAssertTrue(rig.live.queueConfirmed)
+            }
+            XCTAssertTrue(rig.live.effectivePlaying)
+        }
     }
 
     func testOnlyLatestPauseCheckCanReconcileAnEqualRevision() async throws {
