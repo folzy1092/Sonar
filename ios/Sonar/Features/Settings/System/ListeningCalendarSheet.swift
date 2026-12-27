@@ -13,7 +13,8 @@ struct ListeningCalendarSheet: View {
     @State private var days = 7
     @State private var zone: TimeZone?
     @State private var selectingZone = false
-    @State private var result: (Request, ListeningCalendar.Report)?
+    @State private var result: (Request, ListeningCalendar.Report, ListeningDetails)?
+    @State private var destination: ListeningDestination?
     @State private var saved: Request?
     @State private var error: String?
     @Environment(\.locale) private var locale
@@ -29,7 +30,7 @@ struct ListeningCalendarSheet: View {
     var body: some View {
         let cal = calendar
         let request = Request(read: log.read, selected: cal.startOfDay(for: selection), days: days, zone: cal.timeZone)
-        SystemScreen(title: t("История прослушиваний")) {
+        SystemScreen(title: t("История прослушиваний"), wrapTitle: true) {
             SystemSection {
                 SystemButtonRow(icon: .clock, title: t("Часовой пояс"),
                                 subtitle: zone?.identifier ?? t("Время устройства") + " · " + deviceZone.identifier,
@@ -41,10 +42,10 @@ struct ListeningCalendarSheet: View {
                     days = 7
                 }
             }
-            if let (original, data) = result, original == request {
+            if let (original, data, period) = result, original == request {
                 grid(data.month, day: request.selected, calendar: cal)
                 timeline(data, day: request.selected)
-                comparison(data.samples)
+                comparison(data.samples, period: period)
                 if !data.returns.isEmpty { rediscoveries(data.returns, request: request) }
             } else {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 200)
@@ -53,10 +54,17 @@ struct ListeningCalendarSheet: View {
         .task(id: request) {
             error = nil
             let now = Date()
-            let value = await request.read.compute(from: log, priority: .userInitiated) { rows, _ in
-                ListeningCalendar.report(rows, selected: request.selected, days: request.days, calendar: cal, now: now)
+            let value = await request.read.compute(from: log, priority: .userInitiated) { rows, tracks in
+                let report = ListeningCalendar.report(rows, selected: request.selected, days: request.days, calendar: cal, now: now)
+                return (report, ListeningDetails(report: report, rows: rows, tracks: tracks, calendar: cal, now: now))
             }
-            if let value, !Task.isCancelled { result = (request, value) }
+            if let (report, details) = value, let period = details, !Task.isCancelled { result = (request, report, period) }
+        }
+        .onChange(of: request) { destination = nil }
+        .sheet(item: $destination) { target in
+            if let (original, _, period) = result, original == request, log.read == request.read {
+                ListeningDetailsSheet(target: target, log: log, read: request.read, period: period)
+            }
         }
         .sheet(isPresented: $selectingZone) { CalendarZoneSheet(zone: $zone) }
     }
@@ -132,30 +140,59 @@ struct ListeningCalendarSheet: View {
                 ForEach(session.events.indices, id: \.self) { j in
                     let event = session.events[j]
                     let track = log.tracks[event.ref]
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(label(event.start, time: true) + " – " + label(event.end, time: true))
-                            .sonarFont(.meta, mono: true).foregroundStyle(Theme.textSecondary)
-                        Text(verbatim: [track?.title ?? t("Трек не найден"), track?.artist].compactMap { $0 }.joined(separator: " · "))
-                            .sonarFont(.body, weight: .medium).foregroundStyle(Theme.text)
-                        if event.estimated {
-                            Text(t("Время указано примерно")).sonarFont(.small).foregroundStyle(Theme.textSecondary)
-                        } else if event.overlap > 0 {
-                            Text(t("Треки звучали одновременно") + " · " + TrackRow.time(event.overlap))
-                                .sonarFont(.small).foregroundStyle(Theme.textSecondary)
-                        }
-                    }.accessibilityElement(children: .combine)
+                    Button { destination = .edit(event.index) } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(label(event.start, time: true) + " – " + label(event.end, time: true))
+                                    .sonarFont(.meta, mono: true).foregroundStyle(Theme.textSecondary)
+                                Text(verbatim: [track?.title ?? t("Трек не найден"), track?.artist].compactMap { $0 }.joined(separator: " · "))
+                                    .sonarFont(.body, weight: .medium).foregroundStyle(Theme.text)
+                                if event.estimated {
+                                    Text(t("Время указано примерно")).sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                                } else if event.overlap > 0 {
+                                    Text(t("Треки звучали одновременно") + " · " + TrackRow.time(event.overlap))
+                                        .sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                                }
+                                if event.excluded {
+                                    Text(t("Исключено из рекомендаций")).sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                                }
+                                if event.corrected {
+                                    Text(t("Исправлено на этом устройстве")).sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                                }
+                            }
+                            Spacer(minLength: 8)
+                            SonarIcon(.edit, size: 18).foregroundStyle(Theme.textSecondary)
+                                .accessibilityLabel(t("Изменить прослушивание"))
+                        }.frame(minHeight: 44).contentShape(Rectangle())
+                    }.buttonStyle(PressableStyle()).accessibilityElement(children: .combine)
+                    .accessibilityHint(t("Изменить прослушивание"))
                 }
             }
         }
     }
 
-    @ViewBuilder private func comparison(_ samples: [ListeningCalendar.Sample]) -> some View {
+    @ViewBuilder private func comparison(_ samples: [ListeningCalendar.Sample], period: ListeningDetails) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(t("Сравнение периодов")).sonarFont(.h2).foregroundStyle(Theme.text)
             SystemSegments(options: [SystemSegments<Int>.Option(id: 7, title: t("7 дней")),
                                      .init(id: 30, title: t("30 дней")), .init(id: 90, title: t("90 дней"))], selection: $days)
             Text(t("Первое прослушивание определено по истории на этом устройстве."))
                 .sonarFont(.small).foregroundStyle(Theme.textSecondary)
+        }
+        if !period.entries.isEmpty {
+            SystemSection(title: label(period.first) + " – " + label(period.last)) {
+                SystemButtonRow(title: t("Ретроспектива"),
+                                subtitle: period.top.map { t("Чаще всего звучал") + " · " + $0.entry.title },
+                                chevron: true) { destination = .recap }
+                RowDivider()
+                let artistNames = period.artists.prefix(2).map(\.name).joined(separator: " · ")
+                let rest = period.artists.count > 2 ? " · +\(period.artists.count - 2)" : ""
+                SystemButtonRow(title: t("Музыкальные связи"),
+                                subtitle: artistNames.isEmpty ? t("Нет данных о совместных треках") : artistNames + rest,
+                                enabled: !artistNames.isEmpty, chevron: !artistNames.isEmpty) { destination = .artists }
+                RowDivider()
+                SystemButtonRow(title: t("Экспорт истории"), chevron: true) { destination = .export }
+            }
         }
         ForEach(samples, id: \.first) { sample in
             SystemSection(title: label(sample.first) + " – " + label(sample.last)) {
@@ -219,7 +256,7 @@ private struct CalendarZoneSheet: View {
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         let matches = TimeZone.knownTimeZoneIdentifiers.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }
-        SystemScreen(title: t("Часовой пояс")) {
+        SystemScreen(title: t("Часовой пояс"), wrapTitle: true) {
             HStack {
                 SonarIcon(.search, size: 20)
                 TextField(t("Часовой пояс"), text: $query)

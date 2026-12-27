@@ -8,6 +8,7 @@ import UIKit
 /// Экран: шапка, прокрутка (таб-бар сворачивается), отступ снизу под мини-плеер.
 struct SystemScreen<Content: View>: View {
     let title: String
+    var wrapTitle = false
     @ViewBuilder var content: Content
     @Environment(ChromeState.self) private var chrome
     @Environment(\.dismiss) private var dismiss
@@ -20,10 +21,14 @@ struct SystemScreen<Content: View>: View {
                 Text(title)
                     .sonarFont(.sub, weight: .semibold)
                     .foregroundStyle(Theme.text)
-                    .lineLimit(1)
+                    .lineLimit(wrapTitle ? nil : 1)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: wrapTitle)
+                    .padding(.horizontal, wrapTitle ? 14 : 0)
+                    .padding(.vertical, wrapTitle ? 6 : 0)
                     .contentTransition(.opacity)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 52)
+                    .frame(minHeight: 52, maxHeight: wrapTitle ? nil : 52)
                     .background { GlassFill(shape: Capsule()) }
             }
             .padding(.horizontal, Theme.gutter)
