@@ -37,6 +37,7 @@ import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.library.RemovedTracks
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.playback.PlaylistOrigin
 import com.folzy.sonar.ui.format.formatDuration
 import com.folzy.sonar.ui.theme.LibraryDensity
 import com.folzy.sonar.ui.theme.LocalTypeGrid
@@ -59,7 +60,7 @@ private const val EXPLICIT_SP = 9f
 /** Открыть меню трека: ставит `TrackMenuHost` в корне. [remove] — «Удалить из плейлиста» для строки своего плейлиста. */
 fun interface TrackMenuOpener {
     fun open(track: Track, remove: (() -> Unit)?)
-    fun openChecked(track: Track, remove: (() -> Unit)?, valid: () -> Boolean) {
+    fun openChecked(track: Track, remove: (() -> Unit)?, valid: () -> Boolean, origin: PlaylistOrigin?) {
         if (valid()) open(track, remove)
     }
 
@@ -97,6 +98,7 @@ fun TrackRow(
     downloadError: String? = null,
     locked: Boolean = false,
     valid: (() -> Boolean)? = null,
+    playlistOrigin: (() -> PlaylistOrigin?)? = null,
 ) {
     val metrics = libraryDensity ?: if (dense) LibraryDensity.Compact else LibraryDensity.Normal
     val grid = dense || (libraryDensity != null && LocalTypeGrid.current.enabled)
@@ -111,7 +113,7 @@ fun TrackRow(
     val context = androidx.compose.ui.platform.LocalContext.current
     val reason = if (locked) t("За лимитом этого плейлиста") else null
     val openMenu: (() -> Unit)? = if (locked) null else menu?.let { opener ->
-        { if (valid == null) opener.open(track, onRemove) else opener.openChecked(track, onRemove, valid) }
+        { if (valid == null) opener.open(track, onRemove) else opener.openChecked(track, onRemove, valid, playlistOrigin?.invoke()) }
     }
     Row(
         modifier

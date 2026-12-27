@@ -30,6 +30,9 @@ import com.folzy.sonar.core.storage.PlaylistStore
 import com.folzy.sonar.core.storage.PlaylistSpot
 import com.folzy.sonar.core.account.FreeTestMode
 import com.folzy.sonar.features.offline.DownloadAllButton
+import com.folzy.sonar.playback.QueueOrigins
+import com.folzy.sonar.playback.origin
+import com.folzy.sonar.playback.queueOrigins
 import com.folzy.sonar.ui.components.CircleButton
 import com.folzy.sonar.ui.components.ConfirmDialog
 import com.folzy.sonar.ui.components.MenuItem
@@ -54,7 +57,7 @@ fun PlaylistScreen(
     name: String,
     currentRef: Flow<String?>,
     env: PageEnv,
-    onPlay: (tracks: List<Track>, index: Int, context: String) -> Unit,
+    onPlay: (tracks: List<Track>, index: Int, context: String, sources: QueueOrigins) -> Unit,
     onClose: () -> Unit,
 ) {
     val playlist by remember(store, id) { store.playlistFlow(id) }.collectAsState(initial = store.playlist(id))
@@ -128,7 +131,18 @@ fun PlaylistScreen(
         valid = valid,
         downloadable = playable,
         onPlay = { list, index ->
-            if (valid() && index in list.indices) onPlay(list, index, title)
+            if (valid() && index in list.indices) onPlay(list, index, title, QueueOrigins())
+        },
+        originAt = { i -> selection?.origin(indices[i]) },
+        onPlayIndices = { view, index, mix ->
+            if (selection != null && valid()) {
+                val visible = view.map(indices::get)
+                val admitted = selection.access.queue(visible)
+                val saved = if (mix) admitted.shuffled() else admitted
+                if (index in saved.indices) {
+                    onPlay(saved.map(allTracks::get), index, title, selection.queueOrigins(saved, visible, mix))
+                }
+            }
         },
         onRemove = { index, track -> TrackListLogic.undoFor(remove(listOf(PlaylistSpot(index, track)))) },
         onUndo = { undo ->

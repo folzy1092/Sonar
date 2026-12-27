@@ -118,12 +118,12 @@ object PlaybackCommands {
     var forwarder: PlaybackForwarder? = null
 
     /** Играть [tracks] с позиции [index]; [context] — откуда очередь (для подписи). Пульт включён — играет ПК. */
-    fun play(tracks: List<Track>, index: Int = 0, context: String? = null) {
+    fun play(tracks: List<Track>, index: Int = 0, context: String? = null, sources: QueueOrigins = QueueOrigins()) {
         // комната играет на этом устройстве со своими часами: пульт её не перехватывает (как `RoomContext.isRoom` в iOS `play`)
         if (index !in tracks.indices || !SonarApp.buildPlaybackAllowed()) return
         if (!RoomContext.isRoom(context) && forwarder?.forward(tracks, index) == true) return
         if (!RoomContext.isRoom(context)) personalQueueChosen()
-        postQueueEdit { it.startQueue(tracks, index, context) }
+        postQueueEdit { it.startQueue(tracks, index, context, sources = sources) }
     }
 
     internal var intentGeneration = 0L
@@ -337,10 +337,10 @@ object PlaybackCommands {
         postQueueEdit { it.appendTracks(batch) }
     }
 
-    private fun enqueue(track: Track, next: Boolean) {
+    internal fun enqueue(track: Track, next: Boolean, source: PlaylistOrigin? = null) {
         if (!SonarApp.buildPlaybackAllowed()) return
         if (forwarder?.forwardEnqueue(track, next) == true) return
-        postQueueEdit { it.enqueue(track, next) }
+        postQueueEdit { it.enqueue(track, next, source) }
     }
 
     /** Убрать трек «Далее». */

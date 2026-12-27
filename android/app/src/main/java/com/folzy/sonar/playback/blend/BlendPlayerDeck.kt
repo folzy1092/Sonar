@@ -73,6 +73,7 @@ internal class BlendPlayerDeck(
     val dsp: BlendDeckDsp,
     private val scope: CoroutineScope,
     private val clock: () -> Double = { System.nanoTime() / NANOS_IN_SEC },
+    private val canPlay: () -> Boolean = { true },
 ) : DeckPlayer {
     private var seekToken = 0
     private var dipped = false
@@ -183,11 +184,12 @@ internal class BlendPlayerDeck(
 
     override val isPaused: Boolean get() = !exo.playWhenReady
 
-    override fun play() = exo.play()
+    override fun play() { if (canPlay()) exo.play() }
 
     override fun pause() = exo.pause()
 
     override fun playForOverlap(ref: String, startSec: Double?) {
+        if (!canPlay()) return
         val item = exo.currentMediaItem ?: return
         if (item.mediaId != ref) return
         overlapVolume = volume
@@ -214,6 +216,7 @@ internal class BlendPlayerDeck(
     }
 
     override fun overlapOutputReady(ref: String): Boolean {
+        if (!canPlay()) return false
         val probe = outputProbe ?: return false
         val blocks = dsp.renderedBlocks
         val epoch = dsp.resets
@@ -226,7 +229,7 @@ internal class BlendPlayerDeck(
     }
 
     override fun unmuteOverlap() {
-        if (!overlapMuted) return
+        if (!overlapMuted || !canPlay()) return
         overlapMuted = false
         volume = overlapVolume
     }

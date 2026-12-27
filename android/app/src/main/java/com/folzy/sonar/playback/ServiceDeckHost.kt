@@ -49,7 +49,7 @@ internal class ServiceDeckHost(
 
     override val upcoming: Track?
         get() {
-            if (repeatOne) return null
+            if (repeatOne || !service.canPrepareNext()) return null
             val target = QueueMath.nextPos(service.pos, service.order.size, service.repeat, manual = false) ?: return null
             if (target == service.pos) return null
             return service.order.getOrNull(target)?.let { service.tracks.getOrNull(it) }
@@ -113,14 +113,15 @@ internal class ServiceDeckHost(
     override suspend fun prepareDeck(
         deck: DeckPlayer, track: Track, startMs: Long, beforeMount: () -> Unit, stale: () -> Boolean,
     ): Boolean {
+        if (!service.canPrepareNext()) return false
         val player = deck as? BlendPlayerDeck ?: return false
         val resolver = localFirst(PlaybackService.resolve, AppLocalSources)
         val raw = resolveForPreload(resolver, track) ?: return false
         val source = withStitch(track, raw, fresh = false)
         val cover = AppLocalSources.coverOffMain(track)
-        if (stale()) return false
+        if (stale() || !service.canPrepareNext()) return false
         beforeMount()
-        if (stale()) return false
+        if (stale() || !service.canPrepareNext()) return false
         player.load(service.mediaWithSignal(track, source, cover), startMs)
         return awaitReady(player, stale)
     }

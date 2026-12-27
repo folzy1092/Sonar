@@ -385,6 +385,45 @@ class ServiceDecksCrossfadeTest {
     }
 
     @Test
+    fun playlistChangeRejectsPreparedOrResolvingBWithoutStoppingA() {
+        for (loading in listOf(false, true)) {
+            val gate = CompletableDeferred<Unit>()
+            val r = rig { if (loading) pending["b"] = gate }
+            r.seekMain(171.0)
+            r.run(0.5)
+            assertEquals(1, r.host.prepares.size)
+            if (!loading) assertEquals("b", r.second.ref)
+            r.host.tracks = r.host.tracks.take(1)
+            r.decks.onLoadCurrent()
+            gate.complete(Unit)
+            r.seekMain(194.0)
+            r.run(1.0)
+            assertSame(r.first, r.main)
+            assertTrue(r.first.isPlaying)
+            assertTrue(r.second.isPaused)
+            assertTrue(r.host.promotions.isEmpty())
+            assertEquals(null, r.second.ref)
+        }
+    }
+
+    @Test
+    fun playlistChangeInvalidatesMutedProbeEvenWhenReplacementHasSameRef() {
+        val r = rig()
+        r.seekMain(171.0)
+        r.run(0.5)
+        r.second.frozen = true
+        r.seekMain(194.0)
+        r.run(0.2)
+        assertTrue(r.second.isPlaying)
+        r.decks.onLoadCurrent()
+        r.second.frozen = false
+        r.host.advance(0.5)
+        assertTrue(r.host.promotions.isEmpty())
+        assertTrue(r.second.isPaused)
+        assertSame(r.first, r.main)
+    }
+
+    @Test
     fun frozenCrossfadeDoesNotSwapOrRetryAndKeepsOriginalVolume() {
         val r = rig()
         r.seekMain(171.0)

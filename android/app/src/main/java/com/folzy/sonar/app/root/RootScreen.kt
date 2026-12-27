@@ -589,7 +589,7 @@ private fun RootContent(
                         name = route.name,
                         currentRef = currentRef,
                         env = env,
-                        onPlay = player::play,
+                        onPlay = player::playPlaylist,
                         onClose = { nav.pop(tab) },
                     )
                     is Route.SmartPlaylist -> SmartPlaylistScreen(

@@ -4,15 +4,21 @@ package com.folzy.sonar.playback
 data class QueueOrigins(
     val manual: Set<Int> = emptySet(),
     val automatic: Set<Int> = emptySet(),
+    val playlists: Map<Int, PlaylistOrigin> = emptyMap(),
+    val tail: PlaylistTail? = null,
 ) {
     fun remap(index: (Int) -> Int?): QueueOrigins {
-        if (manual.isEmpty() && automatic.isEmpty()) return this
-        return QueueOrigins(manual.mapNotNullTo(hashSetOf(), index), automatic.mapNotNullTo(hashSetOf(), index))
+        if (manual.isEmpty() && automatic.isEmpty() && playlists.isEmpty()) return this
+        return copy(
+            manual = manual.mapNotNullTo(hashSetOf(), index),
+            automatic = automatic.mapNotNullTo(hashSetOf(), index),
+            playlists = playlists.mapNotNull { (i, origin) -> index(i)?.let { it to origin } }.toMap(),
+        )
     }
 
     /** Для экрана нужны позиции в порядке игры, а не номера в исходном списке. */
     fun inOrder(order: List<Int>): QueueOrigins {
-        if (manual.isEmpty() && automatic.isEmpty()) return this
+        if (manual.isEmpty() && automatic.isEmpty() && playlists.isEmpty()) return this
         val positions = HashMap<Int, Int>(order.size)
         order.forEachIndexed { pos, item -> positions[item] = pos }
         return remap(positions::get)

@@ -43,6 +43,7 @@ import com.folzy.sonar.features.player.SleepTimerSheet
 import com.folzy.sonar.features.player.blend.BlendSheet
 import com.folzy.sonar.playback.PlayerController
 import com.folzy.sonar.playback.PlaybackService
+import com.folzy.sonar.playback.PlaylistOrigin
 import com.folzy.sonar.playback.SleepStore
 import com.folzy.sonar.ui.components.LocalTrackMenu
 import com.folzy.sonar.ui.components.TrackMenuOpener
@@ -61,6 +62,7 @@ import kotlinx.coroutines.withContext
 
 private class TrackMenuRequest(
     val track: Track, val remove: (() -> Unit)?, val fromPlayer: Boolean = false, val valid: () -> Boolean = { true },
+    val origin: PlaylistOrigin? = null,
 )
 
 @Composable
@@ -92,8 +94,8 @@ fun TrackMenuHost(
                 request = TrackMenuRequest(track, remove)
             }
 
-            override fun openChecked(track: Track, remove: (() -> Unit)?, valid: () -> Boolean) {
-                if (valid()) request = TrackMenuRequest(track, remove, valid = valid)
+            override fun openChecked(track: Track, remove: (() -> Unit)?, valid: () -> Boolean, origin: PlaylistOrigin?) {
+                if (valid()) request = TrackMenuRequest(track, remove, valid = valid, origin = origin)
             }
 
             override fun openPlayer(track: Track) {
@@ -196,11 +198,11 @@ fun TrackMenuHost(
                 onToggleLike = { if (open.valid()) library.toggleLike(track) },
                 onAddToPlaylist = closing { adding = open },
                 onAddToQueue = closing {
-                    onAddToQueue(track)
+                    if (open.origin != null) player.enqueueFromPlaylist(track, false, open.origin) else onAddToQueue(track)
                     say(t("Добавлено в очередь"))
                 },
                 onPlayNext = closing {
-                    onPlayNext(track)
+                    if (open.origin != null) player.enqueueFromPlaylist(track, true, open.origin) else onPlayNext(track)
                     say(t("Сыграет следующим"))
                 },
                 onOpenArtist = closing { TrackMenuLogic.artist(track)?.let(onOpenArtist) },

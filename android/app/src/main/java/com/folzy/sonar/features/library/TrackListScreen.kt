@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.semantics
 import com.folzy.sonar.app.nav.HeaderActions
 import com.folzy.sonar.app.nav.LocalHeaderSlot
 import com.folzy.sonar.app.nav.LocalPinnedPlaylistControls
+import com.folzy.sonar.playback.PlaylistOrigin
 import com.folzy.sonar.ui.components.MenuItem
 import com.folzy.sonar.ui.components.PopupMenu
 import androidx.compose.ui.text.font.FontWeight
@@ -117,6 +118,8 @@ fun TrackListScreen(
     itemIds: List<String>? = null,
     valid: (() -> Boolean)? = null,
     downloadable: List<Track> = tracks,
+    originAt: ((Int) -> PlaylistOrigin?)? = null,
+    onPlayIndices: ((visible: List<Int>, index: Int, shuffle: Boolean) -> Unit)? = null,
     actions: @Composable RowScope.(showUndo: (ListUndo) -> Unit) -> Unit = {},
 ) {
     PageScrollEffects(listState, env)
@@ -194,8 +197,14 @@ fun TrackListScreen(
                 contentPadding = PaddingValues(top = env.padding.calculateTopPadding(), bottom = env.padding.calculateBottomPadding()),
             ) {
                 item(key = "header") {
+                    val full = allowed == null && onQueueShown == null
+                    val headerTracks = if (full) tracks else playable
                     ListHeader(
-                        title, titleInHeader, subtitle, kicker, art, if (allowed != null) playable else if (onQueueShown == null) tracks else shown, onPlay,
+                        title, titleInHeader, subtitle, kicker, art, headerTracks,
+                        onPlay = { mix ->
+                            if (onPlayIndices != null) onPlayIndices(if (full) tracks.indices.toList() else view, 0, mix)
+                            else onPlay(if (mix) headerTracks.shuffled() else headerTracks, 0)
+                        },
                         limited = allowed != null && allowed.size < tracks.size && shown.isNotEmpty(),
                         actions = { bar ->
                             if (onQueueShown != null) {
@@ -241,10 +250,14 @@ fun TrackListScreen(
                             TrackRow(
                                 track,
                                 onClick = {
-                                    if (!locked) onPlay(playable, if (allowed == null) index else playableIndices.indexOf(origin))
+                                    if (!locked) {
+                                        val at = if (allowed == null) index else playableIndices.indexOf(origin)
+                                        if (onPlayIndices != null) onPlayIndices(view, at, false) else onPlay(playable, at)
+                                    }
                                 },
                                 locked = locked,
                                 valid = valid,
+                                playlistOrigin = originAt?.let { resolve -> { resolve(origin) } },
                                 playing = !locked && track.ref == currentRef,
                                 libraryDensity = rows,
                                 downloadError = if (showDownloads) downloadProblem(track.ref) else null,
@@ -285,7 +298,7 @@ private fun ListHeader(
     kicker: String?,
     art: @Composable () -> Unit,
     tracks: List<Track>,
-    onPlay: (List<Track>, Int) -> Unit,
+    onPlay: (shuffle: Boolean) -> Unit,
     limited: Boolean,
     actions: @Composable RowScope.(showUndo: (ListUndo) -> Unit) -> Unit,
     showUndo: (ListUndo) -> Unit,
@@ -345,7 +358,7 @@ private fun ListHeader(
             ListenCapsule(
                 title = t("Слушать"),
                 icon = R.drawable.ic_play_fill,
-                onClick = { onPlay(tracks, 0) },
+                onClick = { onPlay(false) },
                 enabled = tracks.isNotEmpty(),
                 modifier = Modifier.weight(1f),
             )
@@ -353,7 +366,7 @@ private fun ListHeader(
                 icon = R.drawable.ic_shuffle,
                 enabled = tracks.isNotEmpty(),
                 contentDescription = t("Перемешать"),
-                onClick = { if (tracks.isNotEmpty()) onPlay(tracks.shuffled(), 0) },
+                onClick = { if (tracks.isNotEmpty()) onPlay(true) },
                 size = Ctl.l,
             )
             actions(showUndo)

@@ -35,12 +35,15 @@ data class QueueModel<T>(
     }
 
     /** Добавить [item]: [next] — сразу после текущего, иначе в конец. В пустой очереди он становится текущим. */
-    fun enqueue(item: T, next: Boolean): QueueModel<T> {
+    fun enqueue(item: T, next: Boolean, source: PlaylistOrigin? = null): QueueModel<T> {
         val newIndex = items.size
         val newOrder = QueueMath.enqueue(order, pos, newIndex, next)
         return copy(
             items = items + item, order = newOrder, pos = if (order.isEmpty()) 0 else pos,
-            origins = origins.copy(manual = origins.manual + newIndex),
+            origins = origins.copy(
+                manual = origins.manual + newIndex,
+                playlists = if (source == null) origins.playlists else origins.playlists + (newIndex to source),
+            ),
         )
     }
 
@@ -96,7 +99,7 @@ internal fun QueueModel<Track>.partyNext(track: Track, replacing: String?): Queu
 
 /** Снимаем лишь автокопию того же ref. Остальные ручные повторы остаются в исходных местах. */
 internal fun QueueModel<Track>.partyManual(
-    batch: List<Track>, next: Boolean, queued: String?, keepNext: Boolean = false,
+    batch: List<Track>, next: Boolean, queued: String?, keepNext: Boolean = false, source: PlaylistOrigin? = null,
 ): QueueModel<Track> {
     if (batch.isEmpty()) return this
     val replace = if (queued == null || batch.none { it.ref == queued }) null else {
@@ -107,15 +110,18 @@ internal fun QueueModel<Track>.partyManual(
     // Дек B уже принят. При выборе той же записи передаём пользователю именно это место.
     if (keepNext && replace == pos + 1) {
         val existing = order[pos + 1]
-        val claimed = copy(origins = origins.copy(manual = origins.manual + existing))
+        val claimed = copy(origins = origins.copy(
+            manual = origins.manual + existing,
+            playlists = if (source == null) origins.playlists else origins.playlists + (existing to source),
+        ))
         val first = batch.indexOfFirst { it.ref == queued }
         return claimed.append(batch.filterIndexed { i, _ -> i != first })
     }
     val base = if (replace == null) this else removeUpcoming(replace - pos - 1)
-    if (!next) return base.append(batch)
-    if (!keepNext || pos + 1 !in base.order.indices) return base.enqueue(batch.single(), next = true)
+    if (!next) return if (source == null) base.append(batch) else base.enqueue(batch.single(), false, source)
+    if (!keepNext || pos + 1 !in base.order.indices) return base.enqueue(batch.single(), next = true, source = source)
     // Новый «Следующий» встаёт сразу за звучащей парой. Позиция A и сам B не меняются.
-    return base.copy(pos = pos + 1).enqueue(batch.single(), next = true).copy(pos = pos)
+    return base.copy(pos = pos + 1).enqueue(batch.single(), next = true, source = source).copy(pos = pos)
 }
 
 /** A queued tap must never reinterpret the row's old ordinal against a different queue. */

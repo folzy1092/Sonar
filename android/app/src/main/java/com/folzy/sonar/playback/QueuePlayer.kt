@@ -37,6 +37,7 @@ internal interface QueueHost {
 
     /** Не оставлять отложенный запуск Mix после явной паузы из системы. */
     fun onUserPause()
+    fun canStart(): Boolean = true
 
     /** Снять отложенный запуск и запомнить позицию выбранного вхождения. */
     fun stopCurrent()
@@ -90,7 +91,7 @@ internal class QueuePlayer(player: ExoPlayer, private val host: QueueHost) : For
     }
 
     override fun setPlayWhenReady(playWhenReady: Boolean) {
-        if (playWhenReady && !com.folzy.sonar.SonarApp.buildPlaybackAllowed()) return
+        if (playWhenReady && (!com.folzy.sonar.SonarApp.buildPlaybackAllowed() || !host.canStart())) return
         if (!playWhenReady && !host.inRoom) host.onUserPause()
         when {
             host.inRoom -> host.sessionCommand(RoomCommand.SetPlaying(playWhenReady))
@@ -146,7 +147,7 @@ internal class QueuePlayer(player: ExoPlayer, private val host: QueueHost) : For
         if (!com.folzy.sonar.SonarApp.buildPlaybackAllowed()) return
         // prepare без play не запускает восстановленную очередь и не открывает старую ссылку.
         // Из IDLE сервис сам начнёт загрузку по явной команде play().
-        if (!host.inRoom && !host.isLoading && !host.isStopped) super.prepare()
+        if (!host.inRoom && !host.isLoading && !host.isStopped && host.canStart()) super.prepare()
     }
 }
 

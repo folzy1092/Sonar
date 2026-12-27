@@ -169,7 +169,7 @@ internal class AutoLibraryCallback(
         if (!SonarApp.buildPlaybackAllowed()) return false
         service.endListening(manualSkip = false, toWave = false)
         when (request) {
-            is AutoPlay.Queue -> service.startQueue(request.tracks, request.index, request.context)
+            is AutoPlay.Queue -> service.startQueue(request.tracks, request.index, request.context, sources = request.sources)
             AutoPlay.Wave -> {
                 service.startWave(null, WaveStore.storedMode(service))
                 if (!WaveStore.state.value.loading) return false

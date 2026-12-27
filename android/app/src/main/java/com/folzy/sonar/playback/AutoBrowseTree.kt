@@ -56,6 +56,7 @@ internal sealed interface AutoPlay {
     /** Очередь из раздела с выбранного трека: [context] — подпись «откуда» в плеере. */
     data class Queue(
         val tracks: List<Track>, val index: Int, val context: String, val valid: (() -> Boolean)? = null,
+        val sources: QueueOrigins = QueueOrigins(),
     ) : AutoPlay
 }
 
@@ -97,7 +98,8 @@ internal class AutoBrowseTree(private val source: AutoSource) {
         val valid = rows.selection?.let { selection ->
             { source.current(selection) && (!selection.offline || rows.tracks.all { source.filter.isAvailable(it.ref) }) }
         }
-        return AutoPlay.Queue(rows.tracks, index, rows.selection?.list?.name ?: folderTitle(folder), valid)
+        val origins = rows.selection?.let { it.queueOrigins(rows.indices, it.visible(source.filter.isAvailable)) }
+        return AutoPlay.Queue(rows.tracks, index, rows.selection?.list?.name ?: folderTitle(folder), valid, origins ?: QueueOrigins())
     }
 
     private fun allChildren(parentId: String): List<AutoNode> = when (parentId) {
@@ -149,7 +151,7 @@ internal class AutoBrowseTree(private val source: AutoSource) {
     private fun remoteCover(url: String?): String? =
         url?.takeIf { !source.offline && (it.startsWith("https://") || it.startsWith("http://")) }
 
-    private data class Rows(val tracks: List<Track>, val keys: List<String>, val selection: PlaylistSelection?)
+    private data class Rows(val tracks: List<Track>, val keys: List<String>, val selection: PlaylistSelection?, val indices: List<Int> = emptyList())
 
     /** Личные плейлисты открываем по ID вхождения, а не первой записи с тем же ref.
      * Отбор по сохранённому порядку идёт до офлайна и разбивки на страницы. */
@@ -162,7 +164,7 @@ internal class AutoBrowseTree(private val source: AutoSource) {
                 if (selection == null) list.tracks[index].ref
                 else "@${selection.owner}:${selection.access.ids[index]}"
             }
-            return Rows(visible.map(list.tracks::get), keys, selection)
+            return Rows(visible.map(list.tracks::get), keys, selection, visible)
         }
         val tracks = source.filter.tracks(when (folder) {
             LIKED -> source.liked

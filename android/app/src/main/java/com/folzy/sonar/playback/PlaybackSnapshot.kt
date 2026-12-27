@@ -34,8 +34,10 @@ data class PlaybackSnapshot(
     @SerialName("context_title") val contextTitle: String? = null,
     @SerialName("manual_indices") val manualIndices: Set<Int> = emptySet(),
     @SerialName("auto_indices") val autoIndices: Set<Int> = emptySet(),
+    @SerialName("playlist_origins") val playlistOrigins: Map<Int, PlaylistOrigin> = emptyMap(),
+    @SerialName("playlist_tail") val playlistTail: PlaylistTail? = null,
 ) {
-    val origins: QueueOrigins get() = QueueOrigins(manualIndices, autoIndices)
+    val origins: QueueOrigins get() = QueueOrigins(manualIndices, autoIndices, playlistOrigins, playlistTail)
 
     companion object {
         const val VERSION = 2
@@ -120,6 +122,8 @@ data class PlaybackSnapshot(
                 contextTitle = contextTitle,
                 manualIndices = sources.manual,
                 autoIndices = sources.automatic,
+                playlistOrigins = sources.playlists,
+                playlistTail = sources.tail,
             )
         }
 
@@ -142,6 +146,10 @@ data class PlaybackSnapshot(
             if (data.tracks.any { it.ref.isBlank() || it.durationMs < 0 }) return null
             if (data.order.any { it !in data.tracks.indices } || data.order.toSet().size != data.order.size) return null
             if (data.pos !in data.order.indices) return null
+            if (data.playlistOrigins.any { (i, row) ->
+                    i !in data.tracks.indices || row.itemId.isBlank() || row.playlistId.isBlank() || row.queueId.isBlank()
+                } || data.playlistOrigins.values.map { it.queueId }.toSet().size != data.playlistOrigins.size) return null
+            if (data.playlistTail != null && data.playlistTail.playlistId.isBlank()) return null
             val current = data.tracks[data.order[data.pos]]
             if (data.positionMs < 0 || (current.durationMs > 0 && data.positionMs > current.durationMs)) return null
             // Старые снимки не содержат источников. Не угадываем их по ref или названию списка.
@@ -217,7 +225,7 @@ object QueueRestore {
         // комнаты в снимке не бывает (живёт, пока мы в ней): контекст срезаем
         val context = snapshot.context?.let(RoomRules::restoredContext)?.takeIf { it.isNotEmpty() }
         if (mode == RestoreMode.TRACK) {
-            val origins = snapshot.origins.remap { if (it == snapshot.order[target]) 0 else null }
+            val origins = snapshot.origins.remap { if (it == snapshot.order[target]) 0 else null }.copy(tail = null)
             return RestoredQueue(listOf(ordered[target]), listOf(0), 0, positionMs, snapshot.shuffle, snapshot.repeat, context, origins)
         }
         var order = snapshot.order

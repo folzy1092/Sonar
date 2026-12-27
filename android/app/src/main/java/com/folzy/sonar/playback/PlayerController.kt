@@ -92,11 +92,13 @@ class PlayerController internal constructor(
     }
 
     /** Играть [tracks] с [index]; [context] — подпись, откуда очередь («Поиск», название альбома). */
-    fun play(tracks: List<Track>, index: Int, context: String?) {
+    fun play(tracks: List<Track>, index: Int, context: String?) = playPlaylist(tracks, index, context, QueueOrigins())
+
+    internal fun playPlaylist(tracks: List<Track>, index: Int, context: String?, sources: QueueOrigins) {
         if (index !in tracks.indices) return
         connect()
         askNotificationsOnce()
-        PlaybackService.commands.play(tracks, index, context)
+        PlaybackService.commands.play(tracks, index, context, sources)
     }
 
     internal suspend fun playShared(track: Track, audio: SharedAudio, intent: Long): Boolean {
@@ -282,6 +284,9 @@ class PlayerController internal constructor(
 
     /** «В очередь». В пустую очередь — начать играть. */
     fun addToQueue(track: Track) = enqueue { it.addToQueue(track) }
+
+    internal fun enqueueFromPlaylist(track: Track, next: Boolean, origin: PlaylistOrigin) =
+        enqueue { it.enqueue(track, next, origin) }
 
     fun appendTracks(tracks: List<Track>) {
         if (tracks.isNotEmpty()) enqueue { it.appendTracks(tracks) }

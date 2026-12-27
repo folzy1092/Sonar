@@ -287,6 +287,10 @@ class AutoBrowseTreeTest {
             val second = tree.playRequest(before[29].id) as AutoPlay.Queue
             assertEquals(29, second.index)
             assertEquals(30, second.tracks.size)
+            val saved = source.playlists.single().selection!!.access.ids
+            assertEquals(saved[499], second.sources.playlists.getValue(29).itemId)
+            assertEquals(saved.drop(500).toSet(), second.sources.tail?.pending)
+            assertEquals(30, second.sources.playlists.values.map { it.queueId }.toSet().size)
             assertTrue(AutoPlaySelection().start(second) { true })
             owner++
             assertNull(tree.playRequest(before[29].id))
