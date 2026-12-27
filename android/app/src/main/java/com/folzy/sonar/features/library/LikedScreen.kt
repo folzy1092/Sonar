@@ -48,6 +48,7 @@ fun LikedScreen(
     val title = t("Любимые")
     TrackListScreen(
         showDownloads = true,
+        batchSource = DupesSource.Liked,
         tracks = tracks,
         title = title,
         subtitle = if (offline) OfflineFilter.countText(tracks.size, allTracks.size) else TrackListLogic.countLine(tracks.size, durationMs = 0, withDuration = false),

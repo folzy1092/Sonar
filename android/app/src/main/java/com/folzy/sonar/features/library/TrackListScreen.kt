@@ -118,6 +118,7 @@ fun TrackListScreen(
     itemIds: List<String>? = null,
     valid: (() -> Boolean)? = null,
     downloadable: List<Track> = tracks,
+    batchSource: DupesSource? = null,
     originAt: ((Int) -> PlaylistOrigin?)? = null,
     onPlayIndices: ((visible: List<Int>, index: Int, shuffle: Boolean) -> Unit)? = null,
     actions: @Composable RowScope.(showUndo: (ListUndo) -> Unit) -> Unit = {},
@@ -224,6 +225,7 @@ fun TrackListScreen(
                 }
                 if (showDownloads) item(key = "download-summary") {
                     DownloadReport(downloadable, Modifier.padding(horizontal = PageGutter), valid)
+                    if (batchSource != null) BatchTools(batchSource, shown, playable, keys, valid)
                 }
                 if (placeholder != null) {
                     item(key = "placeholder") { placeholder() }

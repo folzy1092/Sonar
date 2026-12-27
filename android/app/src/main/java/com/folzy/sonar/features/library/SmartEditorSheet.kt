@@ -456,7 +456,7 @@ private fun fieldTitle(field: SmartField): String = when (field) {
 }
 
 /** Подпись настроения — ключ `t()` с контекстом, как `TrackMoods.label` iPhone. */
-private fun moodLabel(key: String): String = when (key) {
+internal fun moodLabel(key: String): String = when (key) {
     "run" -> t("тег::Бег")
     "work" -> t("тег::Работа")
     "night" -> t("тег::Ночь")

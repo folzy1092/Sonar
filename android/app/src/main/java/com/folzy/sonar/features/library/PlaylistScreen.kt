@@ -108,6 +108,7 @@ fun PlaylistScreen(
     val title = current?.name ?: name
     TrackListScreen(
         showDownloads = true,
+        batchSource = if (current?.owner == null && current?.isCollab == false) DupesSource.Playlist(id) else null,
         tracks = tracks,
         title = title,
         subtitle = when {
