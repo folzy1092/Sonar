@@ -15,7 +15,14 @@ import Foundation
             let store = SettingsStore(storage: defaults, owner: { "A" })
             let data = try Data(contentsOf: URL(fileURLWithPath: path))
             let profile = SettingsProfile(file: data)!
-            precondition(profile.local?.count == 4 && SettingsFileV2.decode(data) == nil)
+            let styled = profile.updates[LookKey.style] == .string("sonar")
+            precondition(SettingsFileV2.decode(data) == nil)
+            if styled {
+                precondition(profile.updates[LookKey.surface] == .string("monolith"))
+                precondition(profile.updates.count > 4)
+            } else {
+                precondition(profile.local?.count == 4)
+            }
             precondition(profile.portable?.retained == ["x.future.mode": .string("quiet"), "windows.visualizer": .bool(true)])
             precondition(store.bool("appearance.animations") && !store.hasLocalProfile)
             var changes = 0
@@ -27,10 +34,16 @@ import Foundation
             precondition(reopened.bool("audio.eq_enabled") && !reopened.bool("appearance.animations"))
             precondition(reopened.string("audio.eq") == "-3,1,2,0,-2,1,0,2,1,0,2,-1")
             let presets = EqualizerUserPresets.parse(reopened.string(EqualizerUserPresets.key))
-            precondition(presets.map(\.name) == ["Ночь [L] (2)"])
+            precondition(presets.map(\.name) == [styled ? "Ночь [L], (2) 音" : "Ночь [L] (2)"])
+            if styled {
+                precondition(reopened.string(LookKey.style) == "sonar")
+                precondition(reopened.string(LookKey.surface) == "monolith")
+            }
             precondition(presets[0].gains == [0, 1, 2, 3, 4, 5, 4, 3, 2, 1, 0, -1])
             let other = SettingsStore(storage: defaults, owner: { "B" })
             precondition(!other.hasLocalProfile && !other.canUndoPortable && other.portableExtras.retained.isEmpty)
+            other.undoPortable()
+            precondition(reopened.hasLocalProfile && reopened.canUndoPortable)
             let exported = try SettingsFileV3.export(reopened)
             let reread = SettingsProfile(file: exported)!
             precondition(reread.portable?.retained == profile.portable?.retained)
@@ -41,6 +54,7 @@ import Foundation
             reopened.undoPortable()
             precondition(!reopened.hasLocalProfile && !reopened.bool("audio.eq_enabled"))
             precondition(reopened.portableExtras.retained.isEmpty && reopened.bool("appearance.animations"))
+            precondition(reopened.string(LookKey.style) == "classic")
             print("P08: \(URL(fileURLWithPath: path).lastPathComponent) → iOS → повторное чтение и отмена")
         }
     }

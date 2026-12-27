@@ -339,6 +339,36 @@ mod tests {
   }
 
   #[test]
+  fn trial17_style_and_eq_return_together() {
+    let mut c=prepare_db();
+    let mut input=decode(FIXTURE).unwrap();
+    input.extend(portable_style("sonar","monolith"));
+    input.get_mut("audio.eq_presets").unwrap()[0][0]=json!("Ночь [L], (2) 音");
+    let initial=prepare(&c,"A","u",None,Some(input.clone())).unwrap();
+    let classic=overlay::snapshot(&c,"A","u",None).unwrap();
+    apply(&mut c,"A","u",None,initial).unwrap();
+    let full=overlay::snapshot(&c,"A","u",None).unwrap();
+    let raw=export(&c,"A",&full).unwrap();
+    let from_windows=decode(&raw).unwrap();
+    for (key,val) in &input {assert_eq!(&from_windows[key],val);}
+    if let Some(path)=std::env::var_os("SONAR_TRIAL17_EXPORT"){std::fs::write(path,raw).unwrap();}
+    let undo=prepare(&c,"A","u",None,None).unwrap();
+    apply(&mut c,"A","u",None,undo).unwrap();
+    assert_eq!(overlay::snapshot(&c,"A","u",None).unwrap(),classic);
+    for os in ["IOS","ANDROID"] {
+      let Some(path)=std::env::var_os(format!("SONAR_TRIAL17_{os}")) else {continue};
+      let back=decode(&std::fs::read(path).unwrap()).unwrap();
+      for (key,val) in &input {assert_eq!(&back[key],val);}
+      let plan=prepare(&c,"A","u",None,Some(back)).unwrap();
+      apply(&mut c,"A","u",None,plan).unwrap();
+      assert_eq!(overlay::snapshot(&c,"A","u",None).unwrap(),full);
+      let undo=prepare(&c,"A","u",None,None).unwrap();
+      apply(&mut c,"A","u",None,undo).unwrap();
+      assert_eq!(overlay::snapshot(&c,"A","u",None).unwrap(),classic);
+    }
+  }
+
+  #[test]
   fn mobile_style_returns_survive_windows_preview_apply_and_export() {
     let samples=[("ios","sonar","monolith"),("android","sonar","monolith"),("android","classic","classic")];
     for ((platform,style,surface),key) in samples.into_iter().zip(["IOS","ANDROID","ANDROID_CLASSIC"]) {
