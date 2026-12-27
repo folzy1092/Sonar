@@ -83,7 +83,7 @@ let package = Package(name: "SonarRenderHost", platforms: [.macOS(.v15)],
 def build_snapshots(files, tests):
     # Формат снимка и очередь — те же исходники. Свойство отображения сервиса и
     # иконки настроек не нужны для записи, восстановления и фильтрации.
-    for n in ["PlayerDSP", "QueueTime", "Queue", "PlaybackLegacyOwnership", "PlaybackSnapshot", "PlaybackSnapshotStore", "SnapshotWriter"]:
+    for n in ["QueueShelf", "PlayerDSP", "QueueTime", "Queue", "PlaybackLegacyOwnership", "PlaybackSnapshot", "PlaybackSnapshotStore", "SnapshotWriter"]:
         shutil.copyfile(src / f"Playback/{n}.swift", files / f"{n}.swift")
     # Тот же расчёт и русская строка длительности. На стенде нет языка UI.
     screen = (src / 'Features/Player/FullPlayerView.swift').read_text()
@@ -111,6 +111,7 @@ private func t(_ key: String, _ args: [String: String] = [:]) -> String {
     swift = (ios / "SonarTests/PlaybackSnapshotTests.swift").read_text().split("/// Выход из аккаунта сообщает плееру")[0]
     assert 'final class SnapshotWriterTests' in swift
     (tests / "PlaybackSnapshotTests.swift").write_text(swift)
+    shutil.copyfile(ios / "SonarTests/QueueShelfTests.swift", tests / "QueueShelfTests.swift")
     shutil.copyfile(ios / "SonarTests/QueueOccurrenceTests.swift", tests / "QueueOccurrenceTests.swift")
 
 

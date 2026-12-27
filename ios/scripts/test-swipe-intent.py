@@ -34,6 +34,18 @@ for _ in 0..<100 {
     lane.begin(x: 4, dx: 2, dy: 16, horizontal:true, vertical:true)
     lane.begin(x: 4, dx: 230, dy: 16, horizontal:true, vertical:true)
     precondition(lane == .sheet)
+    for cover in [true, false] {
+        lane = .undecided
+        lane.begin(x: 64, dx: 47, dy: 44, horizontal: cover, vertical: true)
+        precondition(lane == .blocked && !lane.canOpenQueue(dragging: true, presenting: false))
+    }
+    for stale in [SwipeIntent.sheet, .edge, .carousel, .blocked] {
+        precondition(!stale.canOpenQueue(dragging: false, presenting: false))
+    }
+    lane = .undecided
+    precondition(!lane.canOpenQueue(dragging: true, presenting: false))
+    precondition(!lane.canOpenQueue(dragging: false, presenting: true))
+    precondition(lane.canOpenQueue(dragging: false, presenting: false))
     precondition(SwipeIntent.canPop(depth: 2, transitioning: false, presented: false))
     precondition(!SwipeIntent.canPop(depth: 1, transitioning: false, presented: false))
     precondition(!SwipeIntent.canPop(depth: 2, transitioning: true, presented: false))

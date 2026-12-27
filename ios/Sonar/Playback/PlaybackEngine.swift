@@ -4350,6 +4350,76 @@ final class PlaybackEngine {
         load(autoplay: false)
     }
 
+    private func permitsShelf(_ entries: PlaylistQueue?) -> Bool {
+        guard let entries else { return true }
+        var ids = Set(entries.links.values.map(\.playlistID))
+        if let source = entries.source { ids.insert(source.playlistID) }
+        return ids.allSatisfy { !HiddenPlaylists.isHidden($0) }
+    }
+
+    /// В отличие от публикации плейлиста, здесь сохраняем конкретное место,
+    /// повторы и порядок. У приватной очереди и временного сеанса нет полки.
+    var queueShelf: QueueShelf.Scope? {
+        let owner = ListeningSession.current.owner
+        guard visiblePlayback, privacy.queue == PrivateSession.shared.mark,
+              !playbackBlocked, !inRoom, !isRecapQueue, !recapHolding, !fixedTempoActive,
+              !RemoteControl.shared.isActive, !BlendPartyStore.shared.isActive,
+              permitsShelf(playlistQueue), let directory = owner.directory(in: ListeningOwner.root),
+              snapAccount == PlaybackSnapshotStore.accountKey(AccountStore.shared.user?.id) else { return nil }
+        return .init(owner: directory, account: snapAccount)
+    }
+
+    private var canSwitchQueue: Bool {
+        !DeviceHandoff.shared.busy && !isLoading && provisionalItem == nil && !playingPreview &&
+            !blend.isActive && !holdsNextForEdit && outgoing == nil && renderTail == nil
+    }
+
+    func rememberQueue(_ name: String, in scope: QueueShelf.Scope) async throws -> QueueShelf.Label {
+        guard queueShelf == scope, canSwitchQueue, refreshPlaylistQueue(), finishingPlaylistSlot == nil,
+              let snapshot = currentSnapshot()?.publicSnapshot(at: PrivateSession.shared.mark)
+        else { throw QueueShelf.Failure.invalid }
+        return try await QueueShelf.shared.remember(snapshot, name: name, in: scope)
+    }
+
+    func recallQueue(_ label: QueueShelf.Label, in scope: QueueShelf.Scope) async throws {
+        guard queueShelf == scope, canSwitchQueue else { throw QueueShelf.Failure.invalid }
+        let session = ListeningSession.current, intent = intentGeneration
+        let generation = queueId, selection = legacySelection
+        var saved = try await QueueShelf.shared.recall(label, in: scope)
+        guard !Task.isCancelled, session == .current, intent == intentGeneration, queueId == generation,
+              selection == legacySelection, queueShelf == scope, canSwitchQueue, !RoomContext.isRoom(saved.context),
+              permitsShelf(saved.playlistQueue) else { throw QueueShelf.Failure.invalid }
+        let stamp = PlaylistStamp()
+        let offline = OfflineFlag.isOn
+        if var bound = saved.playlistQueue, stamp.limit != nil || bound.source?.admitted != nil {
+            let update = bound.refresh(tracks: &saved.tracks, order: saved.order, pos: saved.pos, limit: stamp.limit,
+                                       continuous: false, shuffle: saved.shuffle, ownerChanged: false,
+                                       playlist: { PlaylistStore.shared.playlist($0) },
+                                       local: { !offline || Self.isLocal($0) })
+            saved.playlistQueue = bound
+            saved.order = update.order
+            saved.pos = update.pos
+            if update.moved { saved.position = 0 }
+        }
+        let removed = RemovedTracks.shared.refs
+        guard let snapshot = QueueShelf.restorable(saved, offline: offline, available: { row in
+            !removed.contains(row.ref) && (offline || row.ref.hasPrefix("local:") ? Self.isLocal(row.ref) : row.available)
+        }) else { throw QueueShelf.Failure.invalid }
+        // Только теперь можно закрыть прежнюю деку. До ручного Play у новой
+        // нет потока, интервалов прослушивания и вызова pushNowPlaying.
+        finishPlay(skipped: true, toWave: false)
+        touch()
+        tempoQueueRevision &+= 1
+        dropQueueInMemory()
+        playingPreview = false
+        isHLS = false
+        lastFailedRef = nil
+        failStreak = 0
+        install(snapshot, moved: false, roomTempo: nil, named: true)
+        if let current { nowPlaying.update(artworkFor: current, force: true) }
+        saveSnapshot(force: true)
+    }
+
     /// Вернуть очередь с прошлого запуска (`general.restore`) — на паузе, с той же секунды, без прослушивания в истории.
     /// Снимок — аккаунта, который вошёл (`local` без входа): свежий, при порче или после незавершённой попытки —
     /// предыдущий, после двух сбоев подряд — без восстановления (`SnapshotPick`). Читается на фоне, применяется на главном.
@@ -4375,6 +4445,10 @@ final class PlaybackEngine {
                                      shuffle: saved.shuffle, repeatMode: saved.repeatMode, autoRefs: saved.autoRefs,
                                      source: saved.source, autoIndices: queue.automatic.sorted(), playlistQueue: queue.playlistQueue, origin: queue.origin)
         guard let snapshot = candidate.restored(mode) else { return }
+        install(snapshot, moved: queue.moved, roomTempo: roomTempo, named: false)
+    }
+
+    private func install(_ snapshot: PlaybackSnapshot, moved: Bool, roomTempo: RoomQueueReturn.Tempo?, named: Bool) {
         bindPlaylist(snapshot.playlistQueue, origin: snapshot.origin)
         tracks = snapshot.tracks
         order = snapshot.order
@@ -4387,16 +4461,16 @@ final class PlaybackEngine {
         isMix = snapshot.source == .mix
         queueId += 1
         if let target = roomTempo?.fixed { fixedTempo = (queueId, target) }
-        removeFutureAutoplay(restoring: true)
-        selectPrivacy(saved.privacy)
+        if !named { removeFutureAutoplay(restoring: true) }
+        selectPrivacy(snapshot.privacy)
         restoredUntouched = true
         guard refreshPlaylistQueue(continuous: false) else { return }
         if let track = current {
             duration = Double(track.durationMs) / 1000
-            position = max(0, min(snapshot.position, duration - 1))
+            position = named ? snapshot.position : max(0, min(snapshot.position, duration - 1))
             pendingStart = legacySelection?.savedStart(ref: track.ref, seconds: position)
             applyTrackSound(for: track.ref)
-            if let manual = roomTempo?.rate(moved: queue.moved, hasTrackSound: hasTrackSound) {
+            if let manual = roomTempo?.rate(moved: moved, hasTrackSound: hasTrackSound) {
                 applyRate(manual, user: false)
                 resumedRoomSelection = legacySelection
             }

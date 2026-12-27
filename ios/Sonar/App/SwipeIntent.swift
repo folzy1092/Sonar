@@ -18,6 +18,10 @@ enum SwipeIntent: Equatable {
         }
     }
 
+    func canOpenQueue(dragging: Bool, presenting: Bool) -> Bool {
+        self == .undecided && !dragging && !presenting
+    }
+
     static func canPop(depth: Int, transitioning: Bool, presented: Bool) -> Bool {
         depth > 1 && !transitioning && !presented
     }

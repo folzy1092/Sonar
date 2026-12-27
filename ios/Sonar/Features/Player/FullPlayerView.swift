@@ -49,6 +49,7 @@ struct FullPlayerView: View {
     private var style: PlayerStyle { .current(settings) }
     @State private var scrubbing: Double?
     @State private var showQueue = false
+    @AccessibilityFocusState(for: .voiceOver) private var queueEntryFocused: Bool
     @State private var timeRowHeight = PlayerMetrics.Bottom.timeRowHeight
     @State private var showSpeed = false
     /// Звук — одна панель для эквалайзера и сведения, четвёртая кнопка капсулы.
@@ -263,7 +264,9 @@ struct FullPlayerView: View {
                 .presentationBackground(Theme.background)
             }
         }
-        .sheet(isPresented: $showQueue) {
+        .sheet(isPresented: $showQueue, onDismiss: {
+            if router.playerOpen { touched(); queueEntryFocused = true }
+        }) {
             QueueSheet()
                 .presentationDetents([.large])
                 .presentationBackground { PlayerSurfaceFill(shape: Rectangle(), role: .queue) }
@@ -1051,7 +1054,7 @@ struct FullPlayerView: View {
         let queue = t("Очередь")
         // На большой обложке действие видно до потенциального усечения источника.
         let title = style == .large && context != queue ? "\(queue) · \(context)" : context
-        return Button { showQueue = true } label: {
+        return Button(action: openQueue) {
             CappedWidth(limit: PlayerMetrics.headerCapsuleMaxWidth(screenWidth: playerSize.width)) {
                 HStack(spacing: m.contextGap) {
                     SonarIcon(PlayerContextIcon.of(context: engine.contextTitle, isWave: engine.isWave), filled: true,
@@ -1077,6 +1080,17 @@ struct FullPlayerView: View {
         }
         .buttonStyle(PressableStyle())
         .animation(Motion.spring, value: engine.shuffle)
+        .accessibilityLabel(t("Очередь"))
+        .accessibilityValue(context)
+        .accessibilityFocused($queueEntryFocused)
+    }
+
+    private func openQueue() {
+        guard swipeIntent.canOpenQueue(dragging: dragging || headerDragging, presenting: showQueue) else { return }
+        cancelCoverTaps()
+        touched()
+        dragDown = 0
+        showQueue = true
     }
 
     /// Тени текста названия и исполнителя (PLAYER_D4 §2.3): `0 1 3 rgba(0,0,0,.4)` и `0 1 16 rgba(0,0,0,.5)`.
@@ -1235,8 +1249,7 @@ struct FullPlayerView: View {
             Text(Self.time(engine.duration)).fixedSize(horizontal: true, vertical: false)
             if let next {
                 PlayerNextFooter(title: next.title, artist: next.artist, coverURL: next.coverURL, cue: blendCue(for: next)) {
-                    touched()
-                    showQueue = true
+                    openQueue()
                 }
             }
         }
@@ -1783,7 +1796,8 @@ struct QueueSheet: View {
     @Environment(\.dismiss) private var dismiss
     /// Сохранённая из шторки очередь (COMMUNITY Э10): строка «Очередь сохранена · Открыть» сверху списка.
     @State private var savedQueue: String?
-    private enum QueueFocus: Hashable { case current, row(QueueUpcomingSelection?) }
+    private enum QueueFocus: Hashable { case current, shelf, row(QueueUpcomingSelection?) }
+    @State private var showingShelf = false
     @AccessibilityFocusState(for: .voiceOver) private var focus: QueueFocus?
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var requestedFocus: QueueFocus?
@@ -1929,6 +1943,7 @@ struct QueueSheet: View {
                 .onChange(of: engine.pos) { _, _ in pruneSelection() }
                 .onChange(of: AccountStore.shared.sessionStamp) { _, _ in
                     pendingUndo = nil
+                    showingShelf = false
                     requestedFocus = nil
                     stopChoosing()
                 }
@@ -1942,6 +1957,22 @@ struct QueueSheet: View {
                     requestedFocus = nil
                 }
             }
+            .navigationDestination(isPresented: $showingShelf) {
+                if let scope = engine.queueShelf {
+                    QueueShelfScreen(scope: scope) { replaced in
+                        showingShelf = false
+                        if replaced {
+                            pendingUndo = nil
+                            savedQueue = nil
+                            stopChoosing()
+                            if voiceOver { requestedFocus = .current }
+                        } else {
+                            focus = .shelf
+                        }
+                    }
+                }
+            }
+            .onChange(of: engine.queueShelf) { _, next in if next == nil { showingShelf = false } }
             .navigationTitle(engine.contextLabel)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1950,6 +1981,13 @@ struct QueueSheet: View {
                         Button(choosing ? t("Готово") : t("Выбрать треки")) {
                             if choosing { stopChoosing() } else { choosing = true }
                         }
+                    }
+                }
+                ToolbarItem(placement: .topBarLeading) {
+                    if engine.queueShelf != nil, !choosing {
+                        Button { showingShelf = true } label: { SonarIcon(.queue, size: 20) }
+                            .accessibilityLabel(t("Мои очереди"))
+                            .accessibilityFocused($focus, equals: .shelf)
                     }
                 }
                 // ⊕ «Сохранить очередь» (COMMUNITY Э10): слева сверху свободно; вся сессия — сыгранные, текущий, следующие
