@@ -37,10 +37,8 @@ import com.folzy.sonar.playback.wave.WaveState
 import com.folzy.sonar.playback.wave.WaveStore
 import com.google.common.util.concurrent.ListenableFuture
 import java.util.concurrent.atomic.AtomicBoolean
-import com.folzy.sonar.core.blend.BlendFixedTempoTarget
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.net.OfflineFlag
-import com.folzy.sonar.core.providers.playable
 import com.folzy.sonar.core.rooms.RoomContext
 import com.folzy.sonar.core.rooms.RoomControl
 import com.folzy.sonar.features.player.roomControls
@@ -50,8 +48,6 @@ import com.folzy.sonar.playback.wave.SonarWaveSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -112,8 +108,8 @@ class PlayerController internal constructor(
 
     internal fun fixedTempoSnapshot(seed: Track): FixedTempoSnapshot = FixedTempoSnapshot.of(
         state.value, PlaybackService.accountKey(), PlaybackCommands.forwarder?.isActive == true,
-        PlaybackCommands.tempoSeedRate(seed.ref), PlaybackCommands.tempoQueueRevision(),
-    )
+        sound.value.rate, PlaybackCommands.tempoQueueRevision(),
+    ).copy(seedRef = seed.ref, options = SonarApp.waveMixOptions.revision(), accountGeneration = PlaybackCommands.accountGeneration)
 
     /**
      * Снимок делается на главном потоке по нажатию, до запуска корутины. Новая очередь не затирается старым подбором.
@@ -121,9 +117,9 @@ class PlayerController internal constructor(
      */
     internal suspend fun prepareFixedTempo(
         seed: Track, ticket: PlaybackModeStart.Ticket, initial: FixedTempoSnapshot, current: () -> Boolean = { true },
+        origin: PlaylistOrigin? = null,
     ): FixedTempoResult {
         val task = currentCoroutineContext()
-        val rate = initial.rate
         val hub = SonarApp.blend
         fun verdict() = FixedTempoGuard.check(
             initial, fixedTempoSnapshot(seed), task.isActive && PlaybackCommands.ownsModeStart(ticket) && current(), OfflineFlag.isOn,
@@ -132,53 +128,38 @@ class PlayerController internal constructor(
         fun stopped(): FixedTempoResult = FixedTempoResult(FixedTempoGuard.message(verdict())?.let { t(it) })
         fun failed(key: String) = FixedTempoResult(t(key))
         if (OfflineFlag.isOn) return failed("Нет сети для подбора по темпу")
-        if (initial.currentRef != seed.ref) return failed("Сначала включи этот трек, затем выбери режим темпа.")
         if (!valid()) return stopped()
         if (!hub.canPrepareTempo()) return failed("Подбор по темпу работает только по Wi-Fi")
         return try {
-            val analysis = hub.prepareTempo(seed) ?: return if (valid()) failed("Не удалось определить ритм трека") else stopped()
-            val target = BlendFixedTempoTarget.of(analysis, rate) ?: return failed("Не удалось определить ритм трека")
+            val source = TempoWaveSource(SonarWaveSource())
+            val wave = MyWave(source, SonarWaveInputs())
+            val owner = SonarApp.account.user?.id
+            val start = FixedTempoStart(
+                hub::peek, hub::prepareTempo, { prepareSharedAudio(it, owner) },
+                { track, audio -> confirmTempoSource(context, track, audio) },
+                { wave.start(it, WaveMode.Own) }, wave::more, { source.failure },
+            ).prepare(seed, initial.currentRef, { valid() && hub.canPrepareTempo() }, ::tempoEligible)
             if (!valid()) return stopped()
-            val wave = MyWave(SonarWaveSource(), SonarWaveInputs())
-            val pool = wave.start(seed, WaveStore.storedMode(context))
-                .filter { it.available && it.ref != seed.ref }.distinctBy { it.ref }
-            val ready = mutableListOf<Track>()
-            var inspected = 0
-            for (candidate in pool.take(12)) {
-                inspected += 1
-                if (!valid()) return stopped()
-                if (!hub.canPrepareTempo()) return failed("Подбор по темпу работает только по Wi-Fi")
-                if (candidate.ref in SonarApp.library.disliked.value) continue
-                val probe = hub.prepareTempo(candidate) ?: continue
-                if (target.rate(probe) == null) continue
-                ready += candidate
-                if (ready.size == 3) break
+            if (!hub.canPrepareTempo()) return failed("Подбор по темпу работает только по Wi-Fi")
+            when (start) {
+                is TempoStart.Failed -> return failed(start.reason.key)
+                TempoStart.Cancelled -> return stopped()
+                is TempoStart.Ready -> Unit
             }
-            if (!valid()) return stopped()
-            val next = ready.firstOrNull() ?: return failed("Нет треков, которые подходят по темпу")
-            for (track in listOf(seed, next)) {
-                if (!valid()) return stopped()
-                if (initial.currentRef != track.ref) SonarApp.music.playable(track, pin = SonarApp.library.source(track.ref))
-            }
-            if (!valid()) return stopped()
+            val label = start.guide.bpm?.let { t("От {bpm} BPM", mapOf("bpm" to kotlin.math.round(it).toInt().toString())) }
+                ?: t("Подбор по звучанию")
             connect()
             askNotificationsOnce()
-            val refill = FixedTempoRefill(pool.drop(inspected), wave::more)
-            val started = suspendCancellableCoroutine<Boolean> { result ->
-                PlaybackCommands.fixedTempo(seed, ready, t("В темпе трека"), ticket, refill, { result.isActive && valid() }) {
-                    if (result.isActive) result.resume(it)
-                }
-            }
+            val started = PlaybackCommands.fixedTempo(start, origin, label, ticket, ::valid)
             when {
-                started && PlaybackCommands.ownsModeStart(ticket) -> FixedTempoResult(
-                    t("В темпе трека · {bpm} BPM", mapOf("bpm" to kotlin.math.round(target.bpm).toInt().toString())),
-                    started = true,
-                )
+                started && PlaybackCommands.ownsModeStart(ticket) -> FixedTempoResult(label, started = true)
                 valid() -> failed("Сейчас режим не включился. Попробуй ещё раз.")
                 else -> stopped()
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
+        } catch (_: TempoUnavailable) {
+            failed(TempoFailure.SOURCE.key)
         } catch (_: Exception) {
             if (valid()) failed("Не удалось запустить подбор по темпу") else stopped()
         }

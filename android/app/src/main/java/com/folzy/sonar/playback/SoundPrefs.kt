@@ -15,10 +15,13 @@ import kotlinx.coroutines.flow.updateAndGet
 // перезапуск: лежат в `SharedPreferences` "player" под ключами iOS (`player.pitch`, `player.pitch_linked`, `audio.eq`,
 // `audio.eq_enabled`). Скорость не сохраняется вообще, как на iPhone (`PlaybackEngine.persistTempo` её не пишет,
 // `SettingsDefaults+Player.swift`: «скорость на новом треке — 1×»; у ПК свой `player.tempo`): живёт только в памяти,
-// при запуске 1×, на каждом новом треке сбрасывается [SoundPrefs.resetRate] (зовёт `PlaybackService`).
+// при запуске 1×. Очередь «В темпе трека» переносит выбранную скорость на следующие записи до выхода.
 // **Менять в обоих местах: iOS PlaybackEngine.swift (`applyTrackSound`, `persistTempo`) и здесь.**
 // Сервис (`PlaybackService`) подписан на [state] и применяет его к ExoPlayer и эквалайзеру; экран пишет сюда через
 // `PlayerController`. Реверб, пространство и «звук для этого трека» — не делаем.
+
+internal fun SoundState.forNextTrack(tempoSelection: Boolean): SoundState =
+    if (tempoSelection) this else copy(rate = 1.0, deckRate = null)
 
 /** Что слышит слушатель. [semitones] — тон, который звучит (при связи — от скорости). */
 data class SoundState(
@@ -28,9 +31,8 @@ data class SoundState(
     val eqGains: List<Double> = EqMath.flat,
     val eqEnabled: Boolean = true,
     /**
-     * Точная скорость дека, которую задаёт не человек: «В темпе трека» (`PlaybackService.effectiveSound`) и комната
-     * (`RoomSound`). Временный коэффициент сведения сюда не пишется никогда — после перехода дек сам возвращается к
-     * цели (`BlendRateReturn`). null — скорость выбрана человеком или 1×.
+     * Промежуточная скорость при возврате после сведения (`BlendRateReturn`).
+     * Не сохраняется. Подбор по звучанию её не задаёт.
      */
     val deckRate: Double? = null,
 ) {
@@ -73,8 +75,8 @@ class SoundPrefs(private val store: SoundStore) {
     }
 
     /** Новый трек — скорость 1× (как `applyTrackSound` на iPhone). Не пишет в хранилище; при связи тон идёт за ней. */
-    fun resetRate() {
-        mutableState.update { it.copy(rate = 1.0, deckRate = null) }
+    fun resetRate(tempoSelection: Boolean = false) {
+        mutableState.update { it.forNextTrack(tempoSelection) }
     }
 
     /**

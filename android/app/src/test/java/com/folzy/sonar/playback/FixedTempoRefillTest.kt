@@ -1,6 +1,5 @@
 package com.folzy.sonar.playback
 
-import com.folzy.sonar.core.blend.BlendFixedTempoTarget
 import com.folzy.sonar.core.blend.BlendFixtures
 import com.folzy.sonar.core.model.Track
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -56,26 +55,60 @@ class FixedTempoRefillTest {
     }
 
     @Test
-    fun tenAcceptedTracksAcrossRefillsKeepTheOriginalEffectiveBeatGrid() = runTest {
-        val refill = FixedTempoRefill((1..12).map(::track)) { emptyList() }
-        val target = requireNotNull(BlendFixedTempoTarget.of(BlendFixtures.track("sc:seed", bpm = 150.0), 1.05))
-        fun bpm(track: Track): Double {
-            val n = track.ref.substringAfter(':').toInt()
-            return if (n % 6 == 0) 120.0 else 155.0 + n % 4
-        }
-        val played = buildList {
-            repeat(5) {
-                refill.search(slots = 2, nowMs = { 0 }, stillCurrent = { true }, eligible = { true }) {
-                    target.rate(BlendFixtures.track(it.ref, bpm = bpm(it))) != null
+    fun tenTransitionsKeepTheNaturalBeatAndPersonalRateAcrossServicesAndRefills() = runTest {
+        for ((base, energy) in listOf(145.0 to 0.85, 83.0 to 0.15)) {
+            for (mixed in listOf(false, true)) {
+                val own = SoundState(rate = 1.17, pitch = -1.5, pitchLinked = mixed)
+                val seed = track(0)
+                val rows = (1..12).map { n -> if (mixed && n % 2 == 1) track(n).copy(ref = "ym:$n") else track(n) }
+                val analysis = (listOf(seed) + rows).mapIndexed { i, row ->
+                    val value = if (i in listOf(4, 8)) 1.0 - energy else energy
+                    val part = List(8) { value }
+                    row.ref to BlendFixtures.track(row.ref, bpm = base + i).copy(bars =
+                        com.folzy.sonar.core.blend.BlendBars(part, part, part, part))
+                }.toMap()
+                val guide = checkNotNull(FixedTempoSelection.of(analysis[seed.ref], seed.ref))
+                val refill = FixedTempoRefill(rows.take(6)) { rows.drop(6) }
+                val played = mutableListOf<Track>()
+                var sound = own
+                repeat(8) {
+                    val tail = played.lastOrNull()?.let { FixedTempoSelection.of(analysis[it.ref], it.ref) }
+                    val picker = FixedTempoPicker(guide, tail, analysis::get, { true }) { error("всё из кэша") }
+                    refill.search(2, { 0 }, { true }, { true }, picker) { picker.prepare(it) { true } }
+                    for (track in refill.takeReady(1) { true }) {
+                        played += track
+                        sound = sound.forNextTrack(true)
+                        assertEquals(own, sound)
+                        assertEquals(base, guide.bpm)
+                        assertEquals(1.17, sound.exactRate)
+                        assertEquals(own, RoomSound.effective(sound, false, null))
+                    }
                 }
-                addAll(refill.takeReady(left = 1) { true })
+                assertEquals(rows.filterIndexed { i, _ -> i + 1 !in listOf(4, 8) }, played)
+                assertEquals(10, played.map { it.ref }.distinct().size)
+                assertEquals(1.0, sound.forNextTrack(false).rate)
+                assertEquals(own.pitch, sound.forNextTrack(false).pitch)
             }
         }
-        assertEquals(10, played.map { it.ref }.distinct().size)
-        for (track in played) {
-            val candidate = BlendFixtures.track(track.ref, bpm = bpm(track))
-            assertEquals(157.5, candidate.bpm * requireNotNull(target.rate(candidate)), 1e-8)
+    }
+
+    @Test
+    fun staleLanguageResponseNeverLeaksIntoTheNextPortion() = runTest {
+        var current = true
+        var attempt = 0
+        val refill = FixedTempoRefill(emptyList()) {
+            if (attempt++ == 0) {
+                current = false
+                listOf(track(1))
+            } else listOf(track(2))
         }
+        refill.search(1, { 0L }, { current }, { true }) { true }
+        assertTrue(refill.takeReady(0) { true }.isEmpty())
+        refill.changeOptions()
+        current = true
+        assertTrue(refill.canSearch(0, 0L))
+        refill.search(1, { 0L }, { current }, { true }) { true }
+        assertEquals(listOf(track(2)), refill.takeReady(0) { true })
     }
 
     @Test

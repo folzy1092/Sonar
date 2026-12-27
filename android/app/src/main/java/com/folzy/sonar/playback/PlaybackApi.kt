@@ -174,20 +174,27 @@ object PlaybackCommands {
         if (onMain()) modeStart.finish(ticket) else poster { modeStart.finish(ticket) }
     }
 
-    internal fun fixedTempo(
-        seed: Track,
-        checkedCandidates: List<Track>,
-        title: String,
-        ticket: PlaybackModeStart.Ticket,
-        refill: FixedTempoRefill,
+    internal suspend fun fixedTempo(
+        start: TempoStart.Ready, origin: PlaylistOrigin?, title: String, ticket: PlaybackModeStart.Ticket,
         stillCurrent: () -> Boolean,
-        done: (Boolean) -> Unit,
-    ) {
-        post(discard = { done(false) }) { done(ownsModeStart(ticket) && stillCurrent() && it.launchFixedTempo(seed, checkedCandidates, title, refill)) }
+    ): Boolean {
+        val result = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        try {
+            post(discard = { result.complete(false) }) { target ->
+                if (!result.isActive) return@post
+                val accepted = ownsModeStart(ticket) && stillCurrent() && target.launchFixedTempo(start, origin, title, result)
+                // При запуске от другой записи результат подтвердит основной дек.
+                if (!accepted || start.prepared == null) result.complete(accepted)
+            }
+            return withTimeoutOrNull(10_000L) { result.await() } ?: false
+        } finally {
+            if (!result.isCompleted) {
+                result.cancel()
+                if (onMain()) service?.finishShared(result, false)
+                else poster { service?.finishShared(result, false) }
+            }
+        }
     }
-
-    internal fun tempoSeedRate(ref: String): Double =
-        if (onMain()) service?.tempoSeedRate(ref) ?: 1.0 else 1.0
 
     fun endFixedTempo() = post { it.endFixedTempo() }
 

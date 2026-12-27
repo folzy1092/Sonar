@@ -154,6 +154,10 @@ private class FakeHost : DecksHost {
     override var isLoading = false
     override var blendOn = false
     override var crossfadeSec = 0.0
+    var personalRate: Double? = null
+    override fun beforeCrossfade(deck: DeckPlayer) {
+        personalRate?.let { deck.rate = it }
+    }
     val pending = mutableMapOf<String, CompletableDeferred<Unit>>()
     val buffering = mutableMapOf<String, CompletableDeferred<Unit>>()
     var prepareOk = true
@@ -295,11 +299,12 @@ private class Rig(configure: FakeHost.() -> Unit = {}) {
 class CrossfadeMathTest {
     @Test
     fun overlapUsesCrossfadeThenBlendFallbackThenZero() {
-        assertEquals(true, CrossfadeMath.blendEnabled(true, false, false, false, false))
-        assertEquals(true, CrossfadeMath.blendEnabled(false, true, false, false, false))
-        assertEquals(false, CrossfadeMath.blendEnabled(true, false, false, false, true))
-        assertEquals(true, CrossfadeMath.blendEnabled(false, false, true, false, true))
-        assertEquals(false, CrossfadeMath.blendEnabled(true, true, true, true, false))
+        assertTrue(CrossfadeMath.blendEnabled(true, false, false, false))
+        assertTrue(CrossfadeMath.blendEnabled(false, true, false, false))
+        assertFalse(CrossfadeMath.blendEnabled(true, false, false, true))
+        assertFalse(CrossfadeMath.blendEnabled(false, false, false, false))
+        assertFalse(CrossfadeMath.blendEnabled(false, true, false, true))
+        assertFalse(CrossfadeMath.blendEnabled(true, true, true, false))
         assertEquals(4.0, CrossfadeMath.overlapSec(4.0, blendOn = true))
         assertEquals(4.0, CrossfadeMath.overlapSec(4.0, blendOn = false))
         assertEquals(6.0, CrossfadeMath.overlapSec(0.0, blendOn = true))
@@ -382,6 +387,22 @@ class ServiceDecksCrossfadeTest {
         // второй раз не грузим
         r.run(2.0)
         assertEquals(1, r.host.prepares.size)
+    }
+
+    @Test
+    fun crossfadeAppliesPersonalRateBeforeTheFirstSampleAndKeepsItAfterPromotion() {
+        val r = rig { personalRate = 1.13 }
+        r.seekMain(171.0)
+        r.run(0.5)
+        r.second.frozen = true
+        r.seekMain(194.0)
+        r.run(0.2)
+        assertEquals(1.13, r.second.rate)
+        assertSame(r.first, r.main)
+        r.second.frozen = false
+        r.run(0.5)
+        assertSame(r.second, r.main)
+        assertEquals(1.13, r.main.rate)
     }
 
     @Test

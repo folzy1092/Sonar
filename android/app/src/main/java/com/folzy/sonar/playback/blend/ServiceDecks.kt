@@ -13,7 +13,6 @@ import com.folzy.sonar.core.blend.BlendLogBudget
 import com.folzy.sonar.core.blend.BlendLogLimiter
 import com.folzy.sonar.core.blend.BlendNext
 import com.folzy.sonar.core.blend.BlendPhase
-import com.folzy.sonar.core.blend.BlendFixedTempoTarget
 import com.folzy.sonar.core.blend.BlendPrefs
 import com.folzy.sonar.core.blend.BlendSettings
 import com.folzy.sonar.core.blend.BlendSound
@@ -45,8 +44,8 @@ import kotlin.math.sin
 /** Числа перекрытия — как `Fades` (`PlayerExtras.swift`) и `PlaybackEngine.tick`. */
 internal object CrossfadeMath {
     /** До первого тика дек состояние карточки ещё пустое. Прогноз и сам плеер берут одно решение. */
-    fun blendEnabled(enabled: Boolean, party: Boolean, fixed: Boolean, remoteOff: Boolean, locked: Boolean): Boolean =
-        (enabled || party || fixed) && !remoteOff && (fixed || !locked)
+    fun blendEnabled(enabled: Boolean, party: Boolean, remoteOff: Boolean, locked: Boolean): Boolean =
+        (enabled || party) && !remoteOff && !locked
 
     /** Запасная длина перекрытия, когда кроссфейд не задан, а сведение включено (пара может не сложиться). */
     fun overlapSec(crossfadeSec: Double, blendOn: Boolean): Double =
@@ -96,7 +95,6 @@ internal interface DecksHost {
     /** Идёт загрузка текущего трека. */
     val isLoading: Boolean
     val blendOn: Boolean
-    val tempoTarget: BlendFixedTempoTarget? get() = null
 
     /** Сведение отключено дистанционно (`RemoteFlags`): контроллер доигрывает уже слышный B, новых планов нет. */
     val blendDisabledRemotely: Boolean get() = false
@@ -132,6 +130,8 @@ internal interface DecksHost {
     suspend fun prepareDeck(
         deck: DeckPlayer, track: Track, startMs: Long, beforeMount: () -> Unit = {}, stale: () -> Boolean,
     ): Boolean
+
+    fun beforeCrossfade(deck: DeckPlayer) {}
 
     /** Играющий трек дослушан (для истории и волны), вызывается до смены позиции. */
     fun finishPlay()
@@ -323,7 +323,7 @@ internal class ServiceDecks(
                 a = track.ref, b = next?.ref, deckA = main,
                 posMs = positionMs.toDouble(), durMs = durationMs.toDouble(),
                 enabled = on && !host.endOfTrack && outgoing == null,
-                rateA = rate, linkedA = linked, tempoTarget = host.tempoTarget,
+                rateA = rate, linkedA = linked,
             ),
         )
     }
@@ -389,6 +389,7 @@ internal class ServiceDecks(
         if (next.forBlend) return
         val probe = FadeProbe(from, next.ref, standby, host.nowSec(), span, durationMs)
         fadeProbe = probe
+        host.beforeCrossfade(standby)
         standby.playForOverlap(probe.to)
         watchFadeProbe(probe)
     }

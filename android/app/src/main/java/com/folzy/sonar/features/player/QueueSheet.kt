@@ -311,7 +311,7 @@ private fun RemainingQueueTime(player: PlayerController, state: PlaybackState) {
         val heard by player.heardRate.collectAsState()
         val rate = room?.room?.rate ?: SoundSheetLogic.shownRate(sound, rateDrag = null, heard = heard)
         val enabled = CrossfadeMath.blendEnabled(prefs.enabled, com.folzy.sonar.SonarApp.blendParty.isActive,
-            state.fixedTempoBpm != null, rememberBlendRemoteOff(), BlendDeepLock.locked(rememberBlendDeepUser()))
+            rememberBlendRemoteOff(), BlendDeepLock.locked(rememberBlendDeepUser()))
         val overlap = CrossfadeMath.overlapSec(prefs.crossfadeSec, enabled || blend.active)
         val first = state.current ?: return
         val second = state.queue.getOrNull(state.pos + 1)

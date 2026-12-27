@@ -167,6 +167,10 @@ fun TrackMenuHost(
         val downloadRow = DownloadMenuLogic.row(track, stored == StoredAudio.Downloaded, state)
         // таймер сна — только у играющего трека и с настройкой `player.sleep_button` (как на iPhone)
         val playing by PlaybackService.state.collectAsState()
+        val tempoActive = playing.fixedTempoTitle != null && (open.fromPlayer || track.ref == playing.current?.ref)
+        val guide = remember(track.ref) {
+            com.folzy.sonar.playback.FixedTempoSelection.of(SonarApp.blend.peek(track.ref), track.ref)
+        }
         val sleepSetting = SleepButtonSetting.rememberIsOn()
         val sleep by SleepStore.state.collectAsState()
         val sleepRow: Boolean? = if (sleepSetting && playing.current?.ref == track.ref) sleep != null else null
@@ -192,8 +196,8 @@ fun TrackMenuHost(
             fromPlayer = open.fromPlayer,
             audioSignal = playing.audioSignal.takeIf { open.fromPlayer && playing.current?.ref == track.ref },
             audioQuality = playing.audioQuality.takeIf { open.fromPlayer && playing.current?.ref == track.ref },
-            tempoPending = tempoJob != null, tempoActive = playing.fixedTempoTitle != null,
-            tempoBpm = playing.fixedTempoBpm,
+            tempoPending = tempoJob != null && tempoRef == track.ref, tempoActive = tempoActive,
+            tempoBpm = if (tempoActive) playing.fixedTempoBpm else guide?.bpm,
             actions = TrackSheetActions(
                 onToggleLike = { if (open.valid()) library.toggleLike(track) },
                 onAddToPlaylist = closing { adding = open },
@@ -225,14 +229,14 @@ fun TrackMenuHost(
                 onTempo = {
                     when {
                         !open.valid() -> request = null
-                        playing.fixedTempoTitle != null -> { player.endFixedTempo(); request = null }
-                        tempoJob != null -> { tempoJob?.cancel(); tempoJob = null }
+                        tempoJob != null && tempoRef == track.ref -> { tempoJob?.cancel(); tempoJob = null }
+                        tempoActive -> { tempoJob?.cancel(); player.endFixedTempo(); request = null }
                         else -> {
                             var cancelPreparation: () -> Unit = {}
                             val start = player.fixedTempoSnapshot(track)
                             val ticket = player.beginTempoPreparation { cancelPreparation() }
                             val job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
-                                val result = player.prepareFixedTempo(track, ticket, start, open.valid)
+                                val result = player.prepareFixedTempo(track, ticket, start, open.valid, open.origin)
                                 // итог говорим всегда, даже если меню уже закрыли; молчит только отмена подбора
                                 result.text?.let(::say)
                                 if (result.started && request === open) request = null

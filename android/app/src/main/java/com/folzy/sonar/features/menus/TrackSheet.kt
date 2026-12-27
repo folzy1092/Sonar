@@ -180,12 +180,15 @@ private fun TempoMenuRow(pending: Boolean, active: Boolean, bpm: Double?, onClic
     SheetMenuRow(
         icon = R.drawable.ic_crossfade,
         title = t(when {
-            active -> "Выйти из режима темпа"
             pending -> "Отменить подбор по темпу"
+            active -> "Выйти из режима темпа"
             else -> "В темпе трека"
         }),
-        subtitle = bpm?.let { t("В темпе трека · {bpm} BPM", mapOf("bpm" to kotlin.math.round(it).toInt().toString())) }
-            ?: if (active) t("В темпе трека") else if (pending) t("Ищу треки в этом темпе…") else t("Подборка похожего"),
+        subtitle = when {
+            pending -> t("Ищу треки в этом темпе…")
+            bpm != null -> t("От {bpm} BPM", mapOf("bpm" to kotlin.math.round(bpm).toInt().toString()))
+            else -> t("Подбор по звучанию")
+        },
         onClick = onClick,
     )
 }

@@ -12,7 +12,9 @@ internal class ServiceRecapHost(private val service: PlaybackService) : RecapHos
         RecapSnapshot(tracks, order, pos, context, ownRepeat, shuffle, snapshotPositionMs(), origins)
     }
 
-    override fun load(snapshot: RecapSnapshot, autoplay: Boolean) = with(service) {
+    override fun load(snapshot: RecapSnapshot, autoplay: Boolean) = restore(snapshot, autoplay, resetRate = true)
+
+    fun restore(snapshot: RecapSnapshot, autoplay: Boolean, resetRate: Boolean) = with(service) {
         tracks = snapshot.tracks
         origins = snapshot.origins
         order = snapshot.order
@@ -22,7 +24,7 @@ internal class ServiceRecapHost(private val service: PlaybackService) : RecapHos
         shuffle = snapshot.shuffle
         beginUserLoad()
         rebuildQueueView()
-        loadCurrent(autoplay, Attempt.Plain, snapshot.positionMs)
+        loadCurrent(autoplay, Attempt.Plain, snapshot.positionMs, resetRate = resetRate)
     }
 
     override fun setVolume(volume: Float) {

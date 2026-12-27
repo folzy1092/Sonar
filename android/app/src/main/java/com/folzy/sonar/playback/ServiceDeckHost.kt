@@ -64,11 +64,9 @@ internal class ServiceDeckHost(
     // «Свести в сет» включает сведение на время сета, даже если в настройках оно выключено (`audio.blend || party.isActive`).
     // Отключено дистанционно (`core/flags/RemoteFlags.kt`) — не включается совсем: идущий переход контроллер доводит сам
     // (`BlendController.consider` для начатого перехода не смотрит на `enabled`), музыка идёт, настройка не меняется.
-    override val tempoTarget get() = service.fixedTempoTarget
-
     override val blendOn: Boolean
-        get() = CrossfadeMath.blendEnabled(prefs.blendEnabled, SonarApp.blendParty.isActive, tempoTarget != null,
-            blendDisabledRemotely, tempoTarget == null && DeepAccess.locked(SonarDeep.mine(SonarApp.account.user)))
+        get() = CrossfadeMath.blendEnabled(prefs.blendEnabled, SonarApp.blendParty.isActive,
+            blendDisabledRemotely, DeepAccess.locked(SonarDeep.mine(SonarApp.account.user)))
 
     override val blendDisabledRemotely: Boolean get() = SonarApp.remoteFlags.isOff(FeatureFlags.BLEND)
 
@@ -109,6 +107,10 @@ internal class ServiceDeckHost(
     override fun nowSec(): Double = SystemClock.elapsedRealtimeNanos() / NANOS_IN_SEC
 
     override fun after(sec: Double, run: () -> Unit): BlendTimer = BlendCoroutineTimer(scope, sec, run)
+
+    override fun beforeCrossfade(deck: DeckPlayer) {
+        (deck as? BlendPlayerDeck)?.let { service.prepareCrossfadeSound(it.exo) }
+    }
 
     override suspend fun prepareDeck(
         deck: DeckPlayer, track: Track, startMs: Long, beforeMount: () -> Unit, stale: () -> Boolean,

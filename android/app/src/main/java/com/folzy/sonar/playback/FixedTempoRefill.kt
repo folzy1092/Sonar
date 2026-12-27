@@ -20,24 +20,46 @@ internal class FixedTempoRefill(
     fun canSearch(left: Int, nowMs: Long) =
         missing(left) > 0 && ready.isEmpty() && !searching && nowMs >= retryAtMs
 
-    /** Один запрос порции, не больше восьми проверок и единственный лимит времени. Уже проверенное не теряется при таймауте. */
+    /** Один запрос порции, до 12 проверок на старте, затем до восьми и единственный лимит времени. Уже проверенное не теряется при таймауте. */
     suspend fun search(
         slots: Int,
         nowMs: () -> Long,
         stillCurrent: () -> Boolean,
         eligible: (Track) -> Boolean,
+        picker: FixedTempoPicker? = null,
+        initial: Boolean = false,
         prepare: suspend (Track) -> Boolean,
     ) {
         if (searching || slots <= 0 || !stillCurrent()) return
         searching = true
         try {
             withTimeoutOrNull(BUDGET_MS) {
-                if (candidates.isEmpty()) candidates.addAll(nextPortion())
-                repeat(MAX_CHECKS) {
-                    if (!stillCurrent() || ready.size >= slots) return@withTimeoutOrNull
-                    val track = candidates.removeFirstOrNull() ?: return@withTimeoutOrNull
-                    if (!checked.add(track.ref) || !eligible(track)) return@repeat
-                    if (prepare(track) && stillCurrent()) ready += track
+                if (candidates.isEmpty() && !initial) {
+                    val next = nextPortion()
+                    if (!stillCurrent()) return@withTimeoutOrNull
+                    candidates.addAll(next)
+                }
+                if (!stillCurrent()) return@withTimeoutOrNull
+                val limit = if (initial) 12 else MAX_CHECKS
+                val pool = candidates.asSequence().filter { it.ref !in checked && eligible(it) }
+                    .distinctBy { it.ref }.take(limit).toMutableList()
+                candidates.removeAll { it.ref in checked || !eligible(it) }
+                while (stillCurrent() && ready.size < slots && pool.isNotEmpty()) {
+                    val quick = initial && ready.isNotEmpty()
+                    val track = if (picker == null) pool.first() else picker.choose(pool, quick)
+                    if (track == null) {
+                        // При старте вернём уже готовый результат, остальное оставим пополнению.
+                        if (!quick) checked.addAll(pool.map { it.ref })
+                        break
+                    }
+                    pool.remove(track)
+                    checked.add(track.ref)
+                    val accepted = if (quick) withTimeoutOrNull(500L) { prepare(track) } else prepare(track)
+                    if (accepted == null) {
+                        checked.remove(track.ref)
+                        break
+                    }
+                    if (accepted && stillCurrent() && eligible(track)) ready += track
                 }
             }
         } catch (cancel: CancellationException) {
@@ -45,9 +67,20 @@ internal class FixedTempoRefill(
         } catch (_: Exception) {
             // Отказ источника не прерывает текущий трек. Следующий ограниченный поиск — после паузы.
         } finally {
-            if (ready.isEmpty()) retryAtMs = nowMs() + RETRY_MS
+            candidates.removeAll { it.ref in checked }
+            if (!stillCurrent()) ready.clear()
+            else if (ready.isEmpty()) retryAtMs = nowMs() + RETRY_MS
             searching = false
         }
+    }
+
+    fun discardReady() = ready.clear()
+
+    /** Язык или жанр поменялся. Следующую порцию MyWave отберёт уже с новой настройкой. */
+    fun changeOptions() {
+        ready.clear()
+        candidates.clear()
+        retryAtMs = 0L
     }
 
     /** Проверяем правила на момент вставки; добавление в очередь — только в сервисе с актуальной сессией. */

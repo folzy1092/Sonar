@@ -88,6 +88,17 @@ class FixedTempoGuardTest {
     }
 
     @Test
+    fun staleDuplicateSessionOrLanguageOptionsRejectTheResult() {
+        val before = snap(state(track(1), track(1)))
+        assertEquals(FixedTempoVerdict.Changed, verdict(before, before.copy(timeline = 9)))
+        assertEquals(FixedTempoVerdict.Changed, verdict(before, before.copy(accountGeneration = 3)))
+        assertEquals(FixedTempoVerdict.Changed, verdict(before, before.copy(seedRef = "sc:2")))
+        val empty = before.copy(currentRef = null, context = null, seedRef = "sc:9")
+        assertEquals(FixedTempoVerdict.Ok, verdict(empty, empty.copy(timeline = 99)))
+        assertEquals(FixedTempoVerdict.QueueEdited, verdict(before, before.copy(options = 2)))
+    }
+
+    @Test
     fun `manual rate change is reported as not started`() {
         val verdict = verdict(snap(state(track(1))), snap(state(track(1)), rate = 1.05))
         assertEquals(FixedTempoVerdict.Unsafe, verdict)
