@@ -85,6 +85,16 @@ private struct SearchSession: View {
     @State private var loading = false
     @State private var task: Task<Void, Never>?
     @FocusState private var focused: Bool
+    @FocusState private var resultFocus: Bool
+    @State private var filters = SearchFilters()
+    @State private var localSource = "any"
+    @State private var showFilters = false
+    @State private var deleting: SavedSearch?
+    @State private var pendingSaved: UUID?
+    @State private var projected: SearchProjection?
+    @State private var filtered: [SearchHit] = []
+    @State private var selected: SearchHit.ID?
+    @State private var position = ScrollPosition(idType: SearchHit.ID.self)
 
     // Любимые и недавнее воспроизведение пока относятся к устройству. Для подсказок берём
     // только подтверждённую историю текущего профиля, как на Android.
@@ -105,7 +115,70 @@ private struct SearchSession: View {
         SearchHistory.shared.items(owner: owner)
     }
 
+    private var localOnly: Bool { offline.isOn || (!query.isEmpty && onlineRevision != offline.revision) }
+
+    private var projection: SearchProjection? {
+        guard !tracks.isEmpty, link == nil, filters.active || (localOnly && localSource != "any") else { return nil }
+        var years: [String: Int] = [:]
+        if filters.year != nil {
+            for album in more.albums {
+                years[album.ref] = album.year ?? album.released.flatMap { Int($0.prefix(4)) }
+            }
+            for saved in PlaylistStore.shared.albums where years[saved.album.ref] == nil {
+                years[saved.album.ref] = saved.album.year
+            }
+        }
+        let cached = filters.offline ? Set(DownloadStore.shared.downloaded.map(\.ref) + WaveCache.shared.tracks.map(\.ref)) : []
+        return .init(owner: owner, rows: tracks, filters: filters, source: localOnly ? localSource : nil,
+                     years: years, analysisTick: filters.needsAnalysis ? BlendAnalysisHub.shared.tick : 0, downloads: cached)
+    }
+
+    private var visibleHits: [SearchHit] {
+        guard let projection else { return SearchHit.rows(tracks) }
+        return projected == projection ? filtered : []
+    }
+
+    private var activeSource: String { localOnly ? localSource : source.rawValue }
+
     var body: some View {
+        let request = projection
+        return page
+            .task(id: request) {
+                let hits = await request?.run() ?? []
+                guard ownsSearch, projection == request else { return }
+                filtered = hits
+                projected = request
+            }
+            .sheet(isPresented: $showFilters) {
+                SearchFiltersSheet(filters: filters, source: activeSource, localOnly: localOnly,
+                                   canSave: savedRequest.valid && SearchHistory.shared.canSave(owner: owner)) { draft, choice, save in
+                    guard ownsSearch else { return }
+                    filters = draft
+                    if localOnly { localSource = choice }
+                    else { sourceRaw = choice }
+                    if save { SearchHistory.shared.saveSearch(savedRequest, owner: owner) }
+                }
+                .presentationDragIndicator(.visible)
+                .presentationBackground(Theme.background)
+                .presentationCornerRadius(30)
+            }
+            .confirmationDialog(t("Удалить сохранённый поиск"), isPresented: Binding(
+                get: { deleting != nil }, set: { if !$0 { deleting = nil } }
+            ), titleVisibility: .visible, presenting: deleting) { entry in
+                Button(t("Удалить"), role: .destructive) {
+                    SearchHistory.shared.deleteSearch(entry, owner: owner)
+                }
+                Button(t("Отмена"), role: .cancel) {}
+            } message: { entry in Text(entry.query) }
+            .onChange(of: query) { resetSelection() }
+            .onChange(of: kind) { resetSelection() }
+            .onChange(of: filters) { resetSelection() }
+            .onChange(of: activeSource) { resetSelection() }
+            .onChange(of: offline.revision) { showFilters = false; resetSelection() }
+            .onKeyPress(keys: [.upArrow, .downArrow, .return, .space], action: handleKey)
+    }
+
+    private var page: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 field
@@ -130,7 +203,7 @@ private struct SearchSession: View {
             suggestionChip
 
             // ссылка — одна карточка найденного, без чипов «Всё · Треки · Альбомы» (FIXES Э5б §2.4)
-            if !offline.isOn, !isLink, query.isEmpty || onlineRevision == offline.revision {
+            if !isLink {
                 chips
                     .padding(.top, 14)
                     .transition(.opacity)
@@ -139,8 +212,9 @@ private struct SearchSession: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
                     if query.trimmingCharacters(in: .whitespaces).isEmpty {
+                        savedList
                         historyList
-                    } else if loading, tracks.isEmpty, link == nil {
+                    } else if (loading && tracks.isEmpty && link == nil) || (projection != nil && projection != projected) {
                         ProgressView().tint(Theme.textSecondary).frame(maxWidth: .infinity).padding(.top, 30)
                     } else if let error {
                         HintCard(icon: .info, text: error).padding(.top, 10)
@@ -158,8 +232,12 @@ private struct SearchSession: View {
                 .padding(.horizontal, Sp.gutter)
                 .padding(.top, 10)
                 .padding(.bottom, BottomChrome.rootListInset)
+                .scrollTargetLayout()
             }
             .scrollIndicators(.hidden)
+            .scrollPosition($position)
+            .focusable()
+            .focused($resultFocus)
             .scrollDismissesKeyboard(.immediately)
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, offset in
                 if chrome.tab == .search { chrome.scrolled(to: offset) }
@@ -261,7 +339,13 @@ private struct SearchSession: View {
     private var chips: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 10) {
-                ForEach(Kind.allCases) { item in
+                CircleButton(icon: .filter, size: 44, filled: filters.active || (localOnly && localSource != "any"),
+                             label: t("Фильтры поиска")) {
+                    focused = false
+                    showFilters = true
+                }
+                .accessibilityAddTraits(filters.active ? .isSelected : [])
+                ForEach(localOnly ? [] : Kind.allCases) { item in
                     Button {
                         kind = item
                     } label: {
@@ -284,6 +368,53 @@ private struct SearchSession: View {
             .padding(.horizontal, Sp.gutter)
         }
         .scrollIndicators(.hidden)
+    }
+
+    private var savedRequest: SavedSearch {
+        SavedSearch(query: query.trimmingCharacters(in: .whitespacesAndNewlines), source: activeSource,
+                    kind: kind.stored, filters: filters, localOnly: localOnly)
+    }
+
+    @ViewBuilder private var savedList: some View {
+        let entries = SearchHistory.shared.saved(owner: owner)
+        if !entries.isEmpty {
+            SystemSection(title: t("Сохранённые поиски")) {
+                ForEach(entries, id: \.self) { entry in
+                    HStack(spacing: 0) {
+                        SystemButtonRow(icon: .search, title: entry.query, subtitle: entry.detail) {
+                            openSaved(entry)
+                        }
+                        Button { deleting = entry } label: {
+                            SonarIcon(.trash, size: 18).foregroundStyle(Theme.textSecondary).frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel(t("Удалить сохранённый поиск"))
+                        .accessibilityValue(entry.query)
+                    }
+                }
+            }
+        }
+    }
+
+    private func openSaved(_ entry: SavedSearch) {
+        let revision = offline.revision
+        let ticket = UUID()
+        pendingSaved = ticket
+        Task {
+            defer { if pendingSaved == ticket { pendingSaved = nil } }
+            let local = offline.isOn || entry.localOnly
+            let connected = local || entry.source != "spotify" ? true : await SpotifyCore.shared.account != nil
+            guard ownsSearch, query.isEmpty, pendingSaved == ticket, offline.revision == revision,
+                  SearchHistory.shared.saved(owner: owner).contains(entry) else { return }
+            guard connected else { router.say(t("Сервис не подключён")); return }
+            focused = false
+            filters = entry.filters
+            if local { localSource = entry.source }
+            else { sourceRaw = entry.source }
+            kind = local ? .all : Kind.allCases.first { $0.stored == entry.kind } ?? .all
+            onlineRevision = local ? nil : revision
+            query = entry.query
+            search(immediately: true)
+        }
     }
 
     // MARK: - История
@@ -352,22 +483,24 @@ private struct SearchSession: View {
 
     @ViewBuilder
     private var results: some View {
+        let hits = visibleHits
         switch kind {
         case .all:
-            trackList(Array(tracks.prefix(5)))
+            trackList(Array(hits.prefix(5)))
+            if hits.isEmpty, !tracks.isEmpty { nothing }
             if !more.artists.isEmpty { artistsRow }
             if !more.albums.isEmpty { albumsRow(more.albums, title: "Альбомы") }
             if !more.playlists.isEmpty { playlistsRow }
-            if tracks.count > 5 {
+            if hits.count > 5 {
                 sectionTitle("Ещё треки")
-                trackList(Array(tracks.dropFirst(5)), offset: 5)
+                trackList(Array(hits.dropFirst(5)))
             }
             if tracks.isEmpty, more.artists.isEmpty, more.albums.isEmpty, more.playlists.isEmpty, !loading {
                 nothing
             }
         case .tracks:
-            trackList(tracks)
-            if tracks.isEmpty, !loading { nothing }
+            trackList(hits)
+            if hits.isEmpty, !loading { nothing }
         case .albums:
             gridOf(more.albums.map { ($0.ref, $0.title, $0.artist, $0.coverURL, false) }) { ref, title in
                 router.push(.album(ref: ref, title: title), on: .search, chrome: chrome)
@@ -386,7 +519,8 @@ private struct SearchSession: View {
     }
 
     private var nothing: some View {
-        Text(offline.isOn ? t("В офлайне ищем только среди скачанного и локального.") : t("Ничего не нашлось"))
+        Text(!tracks.isEmpty && projection != nil ? t("Нет совпадений с фильтрами") :
+            (localOnly ? t("В офлайне ищем только среди скачанного и локального.") : t("Ничего не нашлось")))
             .sonarFont(.small)
             .foregroundStyle(Theme.textSecondary)
             .frame(maxWidth: .infinity)
@@ -401,16 +535,59 @@ private struct SearchSession: View {
             .padding(.bottom, 8)
     }
 
-    private func trackList(_ list: [Track], offset: Int = 0) -> some View {
-        ForEach(Array(list.enumerated()), id: \.element.ref) { index, track in
-            TrackRow(track: track, playing: engine.current?.ref == track.ref) {
-                focused = false
-                guard ownsSearch else { return }
-                remember(query)
-                engine.play(tracks, at: index + offset, context: "Поиск", tapped: true)
+    private func trackList(_ list: [SearchHit]) -> some View {
+        let covers = list.map(\.track)
+        return ForEach(Array(list.enumerated()), id: \.element.id) { index, hit in
+            TrackRow(track: hit.track, playing: engine.current?.ref == hit.track.ref, onMenu: {
+                select(hit, menu: true)
+            }) {
+                select(hit, menu: false)
             }
-            .coverPrefetch(list, from: index)
+            .background(Theme.accent.opacity(selected == hit.id ? 0.12 : 0), in: RoundedRectangle(cornerRadius: Sp.s3))
+            .accessibilityAddTraits(selected == hit.id ? .isSelected : [])
+            .coverPrefetch(covers, from: index)
+            .id(hit.id)
         }
+    }
+
+    private func select(_ hit: SearchHit, menu: Bool) {
+        let current = visibleHits
+        guard ownsSearch, router.trackMenu == nil, let index = current.firstIndex(of: hit) else { return }
+        focused = false
+        selected = hit.id
+        if menu { router.showMenu(hit.track) }
+        else {
+            remember(query)
+            engine.play(current.map(\.track), at: index, context: t("Поиск"), tapped: true)
+        }
+    }
+
+    private func resetSelection() {
+        pendingSaved = nil
+        selected = nil
+        position.scrollTo(edge: .top)
+    }
+
+    private func handleKey(_ key: KeyPress) -> KeyPress.Result {
+        guard chrome.tab == .search, router.search.isEmpty, !router.playerOpen, router.trackMenu == nil,
+              !showFilters, link == nil, kind == .all || kind == .tracks, ownsSearch else { return .ignored }
+        let rows = visibleHits
+        guard !rows.isEmpty else { return .ignored }
+        if key.key == .downArrow || key.key == .upArrow {
+            selected = SearchHit.move(selected, in: rows, by: key.key == .downArrow ? 1 : -1)
+            focused = false
+            resultFocus = true
+            if let selected { position.scrollTo(id: selected, anchor: .center) }
+            return .handled
+        }
+        guard !focused, let hit = rows.first(where: { $0.id == selected }) else { return .ignored }
+        if key.key == .return, key.modifiers.contains(.option) {
+            engine.enqueue(hit.track, next: true)
+            router.say(t("Сыграет следующим"))
+        } else {
+            select(hit, menu: key.key == .space || key.modifiers.contains(.command))
+        }
+        return .handled
     }
 
     private var artistsRow: some View {

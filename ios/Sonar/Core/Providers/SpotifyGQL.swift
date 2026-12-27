@@ -146,10 +146,12 @@ enum SpotifyGQL {
     struct AlbumCtx: Sendable {
         var album: AlbumRef?
         var cover: String?
+        var year: Int?
 
         init(_ album: Album) {
             self.album = AlbumRef(ref: album.ref, title: album.title)
             cover = album.coverURL
+            year = album.year
         }
     }
 
@@ -166,7 +168,7 @@ enum SpotifyGQL {
             durationMs: v["duration"]["totalMilliseconds"].int ?? 0, coverURL: cover, url: webURL("track", id),
             explicit: v["contentRating"]["label"].string == "EXPLICIT",
             // играет через резервный сервис — для очереди трек доступен
-            available: true, plays: nil, tags: nil
+            available: true, plays: nil, tags: nil, releaseYear: dates(alb["date"]).0 ?? outer?.year
         )
     }
 

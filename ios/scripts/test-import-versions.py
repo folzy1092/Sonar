@@ -29,7 +29,7 @@ let package = Package(name: "SonarImportHost", platforms: [.macOS(.v15)],
     targets: [.target(name: "Sonar"), .testTarget(name: "SonarTests", dependencies: ["Sonar"])])
 """)
     for path in ("Account/PrivateSession", "Account/NowPush", "Models/ServiceRegistry", "Models/Track", "Search/Autocomplete", "Search/SearchMatch",
-                 "Search/SearchHistory", "Search/SearchSeed", "Storage/PlayHistory", "Text/Pattern", "Text/TrackText", "Lyrics/TitleSplit",
+                 "Search/SearchHistory", "Search/SearchFilters", "Search/SearchSeed", "Storage/PlayHistory", "Text/Pattern", "Text/TrackText", "Lyrics/TitleSplit",
                  "Providers/Matching", "Providers/Links", "Import/PlaylistImportMatcher", "Import/ImportCheckpoint",
                  "Import/ImportUndo", "Library/PlaylistAccess", "Storage/PlaylistRows", "Library/PlaylistEditPlan", "Library/VoiceOverEditing", "Storage/PlaylistStore", "Library/PlaylistVersions", "Library/PlaylistCompare",
                  "Models/JSONValue", "Sync/SyncModels", "Sync/SyncJournal", "Sync/PlaylistSync"):
@@ -43,7 +43,7 @@ let package = Package(name: "SonarImportHost", platforms: [.macOS(.v15)],
         section(client, "        self.fetch = fetch ??", "    /// Живые сессии"),
         "        self.fetch = fetch ?? { _ in fatalError(\"Запрос вне стенда\") }\n    }\n"))
     (suite / "FakeAPI.swift").write_text((tests / "AccountTests.swift").read_text().split("let userJSON")[0])
-    for name in ("PrivateSessionTests", "NowPushTests"):
+    for name in ("PrivateSessionTests", "NowPushTests", "SearchFiltersTests"):
         shutil.copyfile(tests / f"{name}.swift", suite / f"{name}.swift")
     archive = (core / "Storage/ListeningArchive.swift").read_text()
     (src / "ListeningArchive.swift").write_text("import Foundation\n" + archive[archive.index("@MainActor\nfinal class ListeningArchive"):])

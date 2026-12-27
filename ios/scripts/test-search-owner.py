@@ -261,7 +261,7 @@ with tempfile.TemporaryDirectory() as tmp:
     program = Path(tmp) / 'Probe.swift'
     program.write_text(swift)
     exe = Path(tmp) / 'probe'
-    files = ['Models/Track', 'Models/ServiceRegistry', 'Providers/Links', 'Search/Autocomplete', 'Search/SearchMatch', 'Search/SearchHistory', 'Search/SearchSeed']
+    files = ['Models/Track', 'Models/ServiceRegistry', 'Providers/Links', 'Search/Autocomplete', 'Search/SearchMatch', 'Search/SearchHistory', 'Search/SearchFilters', 'Search/SearchSeed']
     subprocess.run([os.environ.get('SWIFTC','swiftc'),'-swift-version','6','-parse-as-library',
                     *[str(root / 'Sonar/Core' / (name+'.swift')) for name in files],
                     str(program),'-o',str(exe)],check=True)

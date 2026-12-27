@@ -29,6 +29,39 @@ final class SearchHistory {
         self.current = current
     }
 
+    private func savedKey(_ owner: String) -> String? {
+        let active = current()
+        guard active.owner == owner, let key = active.scope.key else { return nil }
+        return key + ".saved"
+    }
+
+    func canSave(owner: String) -> Bool { savedKey(owner) != nil }
+
+    func saved(owner: String) -> [SavedSearch] {
+        _ = revision
+        guard let key = savedKey(owner), let data = defaults.data(forKey: key),
+              let rows = try? JSONDecoder().decode([SavedSearch].self, from: data) else { return [] }
+        return rows.filter(\.valid)
+    }
+
+    @discardableResult
+    func saveSearch(_ search: SavedSearch, owner: String) -> Bool {
+        guard search.valid, let key = savedKey(owner) else { return false }
+        let rows = [search] + saved(owner: owner).filter { $0 != search }
+        guard let data = try? JSONEncoder().encode(rows) else { return false }
+        defaults.set(data, forKey: key)
+        revision &+= 1
+        return true
+    }
+
+    func deleteSearch(_ search: SavedSearch, owner: String) {
+        guard let key = savedKey(owner) else { return }
+        let rows = saved(owner: owner).filter { $0 != search }
+        if rows.isEmpty { defaults.removeObject(forKey: key) }
+        else if let data = try? JSONEncoder().encode(rows) { defaults.set(data, forKey: key) }
+        revision &+= 1
+    }
+
     func items(owner: String) -> [String] {
         let active = current()
         guard active.owner == owner, let key = active.scope.key else { return [] }
