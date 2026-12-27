@@ -10,7 +10,10 @@ import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.providers.playable
 import java.io.File
 import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 // Откуда плеер берёт звук: файл с телефона или сеть. Порт `PlaybackEngine.source(for:)` (`ios/Sonar/Playback/PlaybackEngine.swift`) —
@@ -33,7 +36,26 @@ internal sealed interface SourcePick {
     data object Unavailable : SourcePick
 }
 
+internal enum class ResolvedAction { Apply, Ignore, Reload, Pause }
+
 internal object PlaybackSourcePlan {
+    /** Перед передачей в дек и перед учётом ошибки действуют одни и те же правила.
+     * Не повторяем бесконечно сбой файла, который уже открывали в офлайне. */
+    fun afterWait(
+        active: Boolean,
+        changed: Boolean,
+        offlineAtStart: Boolean,
+        offline: Boolean,
+        fromDisk: Boolean,
+        available: Boolean,
+    ): ResolvedAction = when {
+        !active -> ResolvedAction.Ignore
+        !offline && changed -> ResolvedAction.Reload
+        OfflineFailurePlan.pausesInstead(offlineAtStart, offline) && !fromDisk ->
+            if (available) ResolvedAction.Reload else ResolvedAction.Pause
+        else -> ResolvedAction.Apply
+    }
+
     /**
      * Файл берётся, если офлайн или попытка обычная (не `fresh` и не `safe`): сначала скачанный, потом из кэша волны.
      * Нет файла: офлайн — [SourcePick.Unavailable], иначе сеть.
@@ -102,19 +124,38 @@ internal fun localFirst(
     io: CoroutineContext = Dispatchers.IO,
 ): Resolver = { track, fresh, safe, broken ->
     // `File.exists` в `downloaded` / `waveCached` — не на главном потоке (вызывает корутина сервиса на Main)
-    val pick = withContext(io) {
+    suspend fun pick(forceDisk: Boolean = false) = withContext(io) {
         PlaybackSourcePlan.pick(
-            offline = isOffline(),
+            offline = forceDisk || isOffline(),
             fresh = fresh,
             safe = safe,
             downloaded = sources.downloaded(track.ref),
             waveCached = sources.waveCached(track.ref),
         )
     }
-    when (pick) {
-        is SourcePick.Local -> PlaybackSourcePlan.streamOf(pick.audio)
-        SourcePick.Network -> network(track, fresh, safe, broken)
-        SourcePick.Unavailable -> throw ServiceError(t("Нет в офлайне — скачай трек, пока есть сеть"))
+    fun local(pick: SourcePick): StreamSource {
+        if (pick is SourcePick.Local) return PlaybackSourcePlan.streamOf(pick.audio)
+        throw ServiceError(t("Нет в офлайне — скачай трек, пока есть сеть"))
+    }
+    val first = pick()
+    when {
+        first != SourcePick.Network -> local(first)
+        isOffline() -> local(pick(forceDisk = true))
+        else -> {
+            val stream = try {
+                network(track, fresh, safe, broken)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (!isOffline()) throw failure
+                null
+            }
+            // Сеть могла вернуться после отмены. Файл, появившийся во время запроса,
+            // важнее прежней ссылки даже для повторной попытки с fresh или safe.
+            currentCoroutineContext().ensureActive()
+            if (stream == null || isOffline()) local(pick(forceDisk = true)) else stream
+        }
     }
 }
 

@@ -83,7 +83,7 @@ internal class OfflineQueueGuard(
             service.hideOfflinePreload()
             fadeOutAndPause()
         } else {
-            service.resyncPreloaded()
+            service.preferOfflineFile()
         }
     }
 

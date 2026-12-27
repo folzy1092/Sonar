@@ -10,6 +10,8 @@ import com.folzy.sonar.core.model.get
 import com.folzy.sonar.core.model.int
 import com.folzy.sonar.core.model.string
 import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -109,22 +111,24 @@ suspend fun MusicCore.playable(
     safe: Boolean = false,
     broken: Boolean = false,
     pin: ServiceID? = null,
+    routeCurrent: () -> Boolean = { true },
 ): Playable {
     ready()
     val ref = track.ref
     val from = ServiceRegistry.serviceOf(ref)
     if (from == null || from == ServiceID.Local) return Playable(stream(ref, fresh, safe), null)
+    currentCoroutineContext().ensureActive()
     val state = fallbackState
     val skip = mutableListOf<ServiceID>()
     var ownBroken = broken
     // замена после сбоя живёт до конца трека (FIXES Э5в §3): новый запуск — сначала свой поток; повторы плеера (`fresh`)
     // и сбой в плеере (`broken`) замену не снимают
-    state.route(ref)?.let { if (!FallbackGate.keepsRoute(it.reason, retry = broken || fresh)) state.clearRoute(ref) }
-    state.route(ref)?.let {
+    if (routeCurrent()) state.route(ref)?.let { if (!FallbackGate.keepsRoute(it.reason, retry = broken || fresh)) state.clearRoute(ref) }
+    if (routeCurrent()) state.route(ref)?.let {
         // выбор поменяли (или вернули «Авто») — прежняя замена не играет, пара остаётся в памяти
         if (!TrackSourcePlan.keeps(it, pin, soundCloudViaYandex, state.settings.enabled)) state.clearRoute(ref)
     }
-    state.route(ref)?.let { via ->
+    if (routeCurrent()) state.route(ref)?.let { via ->
         if (broken) {
             // сломалась замена, а не свой поток
             ownBroken = false
@@ -132,19 +136,22 @@ suspend fun MusicCore.playable(
         } else {
             attempt { stream(via.ref, fresh, safe) }?.let { return Playable(FallbackPlan.labeled(it, via.service), via) }
         }
-        state.clearRoute(ref)
-        state.forget(ref, via.service)
+        currentCoroutineContext().ensureActive()
+        if (routeCurrent()) {
+            state.clearRoute(ref)
+            state.forget(ref, via.service)
+        }
         skip += via.service
     }
     if (ownBroken) forgetStream(ref)
     // «Играть из» другого сервиса: двойник оттуда первым; не нашёлся или не играет — как в «Авто»
     if (pin != null && pin != from && pin !in skip && canSearch(pin)) {
-        tryAlias(track, from, pin, FallbackReason.Pinned, fresh)?.let { return it }
+        tryAlias(track, from, pin, FallbackReason.Pinned, fresh, routeCurrent)?.let { return it }
         skip += pin
     }
     // «SoundCloud через Яндекс» — только в «Авто»
     if (pin == null && from == ServiceID.Sc && soundCloudViaYandex && !safe && !ownBroken && hasYandex && ServiceID.Ym !in skip) {
-        tryAlias(track, from, ServiceID.Ym, FallbackReason.Preferred, fresh)?.let { return it }
+        tryAlias(track, from, ServiceID.Ym, FallbackReason.Preferred, fresh, routeCurrent)?.let { return it }
         skip += ServiceID.Ym
     }
     // резерв по сбою — только со второй неудачной попытки своего потока (`FallbackGate`, как на ПК). Здесь она всегда
@@ -162,6 +169,7 @@ suspend fun MusicCore.playable(
             error
         }
     }
+    currentCoroutineContext().ensureActive()
     val reason = Unplayable.reason(failure)
     val network = FallbackGate.isNetwork(failure)
     if (!FallbackGate.allows(reason, SECOND_ATTEMPT, network)) {
@@ -169,7 +177,7 @@ suspend fun MusicCore.playable(
     } else if (state.settings.enabled) {
         for (service in FallbackPlan.candidates(state.settings.order, from, skip)) {
             if (!canSearch(service)) continue
-            tryAlias(track, from, service, reason, fresh)?.let { return it }
+            tryAlias(track, from, service, reason, fresh, routeCurrent)?.let { return it }
         }
     }
     Unplayable.preview(failure)?.let { return Playable(it, null, preview = true) }
@@ -207,6 +215,7 @@ private suspend fun MusicCore.ownStream(ref: String, fresh: Boolean, safe: Boole
 } catch (cancel: CancellationException) {
     throw cancel
 } catch (error: Exception) {
+    currentCoroutineContext().ensureActive()
     if (error is Unplayable || fresh) throw error
     stream(ref, fresh = true, safe = safe)
 }
@@ -228,17 +237,19 @@ private suspend fun MusicCore.tryAlias(
     service: ServiceID,
     reason: FallbackReason,
     fresh: Boolean,
+    routeCurrent: () -> Boolean,
 ): Playable? {
     val wanted = fallbackMatch(track.ref, track) ?: return null
     val alias = aliasRef(track.ref, wanted, service) ?: return null
     val source = attempt { stream(alias, fresh) }
+    currentCoroutineContext().ensureActive()
     if (source == null) {
         // найденное перестало играть — в следующий раз искать заново
-        fallbackState.forget(track.ref, service)
+        if (routeCurrent()) fallbackState.forget(track.ref, service)
         return null
     }
     val via = FallbackVia(alias, service, from, reason, url = fallbackState.aliasUrl(track.ref, service))
-    fallbackState.setRoute(track.ref, via)
+    if (routeCurrent()) fallbackState.setRoute(track.ref, via)
     return Playable(FallbackPlan.labeled(source, service), via)
 }
 
@@ -283,6 +294,7 @@ suspend fun MusicCore.aliasRef(ref: String, wanted: TrackMatch, service: Service
             failed = true
         }
     }
+    currentCoroutineContext().ensureActive()
     if (found != null || !failed) fallbackState.remember(ref, service, found, foundUrl)
     return found
 }

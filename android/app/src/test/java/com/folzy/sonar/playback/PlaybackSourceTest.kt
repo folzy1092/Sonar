@@ -8,7 +8,14 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.Test
 
 /** Откуда плеер берёт звук (`PlaybackSourcePlan`, `localFirst`) — порт правил `PlaybackEngine.source(for:)`. */
@@ -90,6 +97,84 @@ class PlaybackSourceTest {
         override fun downloaded(ref: String) = downloaded[ref]
 
         override fun waveCached(ref: String) = cached[ref]
+    }
+
+    @Test
+    fun slowExpiredUrlLosesToNewOfflineCopyEvenOnLastRetry() = runBlocking<Unit> {
+        val track = Track("sc:1", "Test", "Studio")
+        for (lateFailure in listOf(false, true)) {
+            var offline = false
+            var calls = 0
+            val gate = CompletableDeferred<Unit>()
+            val local = mutableMapOf<String, LocalAudio>()
+            val resolver = localFirst({ _, fresh, _, _ ->
+                calls++
+                assertTrue(fresh)
+                gate.await()
+                if (lateFailure) throw ServiceError("expired")
+                StreamSource.File("https://stale.invalid/old", "old")
+            }, FakeSources(local, mapOf(track.ref to cached)), { offline }, Dispatchers.Unconfined)
+            val pending = async(start = CoroutineStart.UNDISPATCHED) { resolver(track, true, false, true) }
+            assertEquals(1, calls)
+            local[track.ref] = downloaded
+            offline = true
+            gate.complete(Unit)
+            assertEquals(PlaybackSourcePlan.streamOf(downloaded), pending.await())
+            assertEquals(1, calls)
+        }
+    }
+
+    @Test
+    fun decisionsMatchLatestIntentAndGiveOfflineCopyOneChance() {
+        fun decision(active: Boolean = true, changed: Boolean = false, started: Boolean = false,
+                     offline: Boolean = false, fromDisk: Boolean = false, available: Boolean = false) =
+            PlaybackSourcePlan.afterWait(active, changed, started, offline, fromDisk, available)
+        assertEquals(ResolvedAction.Ignore, decision(active = false, changed = true))
+        assertEquals(ResolvedAction.Ignore, decision(active = false, offline = true, available = true))
+        assertEquals(ResolvedAction.Reload, decision(changed = true))
+        assertEquals(ResolvedAction.Pause, decision(offline = true))
+        assertEquals(ResolvedAction.Reload, decision(offline = true, available = true))
+        assertEquals(ResolvedAction.Apply, decision(offline = true, available = true, fromDisk = true))
+        assertEquals(ResolvedAction.Apply, decision(offline = true, available = true, started = true))
+        assertEquals(ResolvedAction.Apply, decision())
+    }
+
+    @Test
+    fun lateNetworkErrorAfterSwitchIsCancellationNotMissingTrack() = runBlocking<Unit> {
+        val gate = CompletableDeferred<Unit>()
+        var published = false
+        val resolver = localFirst({ _, _, _, _ ->
+            withContext(NonCancellable) { gate.await() }
+            throw ServiceError("404")
+        }, FakeSources(), { false }, Dispatchers.Unconfined)
+        val pending = launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                resolver(Track("sc:1", "Studio", "Demo"), true, false, false)
+            } catch (_: ServiceError) {
+                published = true
+            }
+        }
+        pending.cancel()
+        gate.complete(Unit)
+        pending.join()
+        assertTrue(!published)
+    }
+
+    @Test
+    fun cancelledResolverCannotPublishLateErrorOrReady() = runBlocking<Unit> {
+        val gate = CompletableDeferred<Unit>()
+        val seen = mutableListOf<String>()
+        val resolver = localFirst({ _, _, _, _ ->
+            withContext(NonCancellable) { gate.await() }
+            StreamSource.File("https://stale.invalid/old", "old")
+        }, FakeSources(), { false }, Dispatchers.Unconfined)
+        val pending = launch(start = CoroutineStart.UNDISPATCHED) {
+            seen += resolver(Track("sc:1", "Studio", "Demo"), true, false, false).url
+        }
+        pending.cancel()
+        gate.complete(Unit)
+        pending.join()
+        assertTrue(seen.isEmpty())
     }
 
     private class CountingNetwork {

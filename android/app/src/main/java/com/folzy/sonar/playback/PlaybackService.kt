@@ -332,6 +332,22 @@ class PlaybackService : MediaLibraryService() {
                 }
         }
         scope.launch {
+            var previous = SonarApp.library.sources.value
+            SonarApp.library.sources.collect { pins ->
+                val old = previous
+                previous = pins
+                if (old == pins || OfflineFlag.isOn || !personalQueueAvailable || fromSnapshot) return@collect
+                fun changed(track: Track?) = track != null && old[track.ref] != pins[track.ref]
+                // Не прерываем уже звучащую запись при синхронизации библиотеки. При открытии
+                // или буферизации новый выбор сразу заменяет запрос к прежнему сервису.
+                if (changed(currentTrack) && (loading || exo.playbackState == Player.STATE_BUFFERING)) {
+                    reloadSource()
+                } else if (changed(deckHost.upcoming)) {
+                    invalidatePreparedSource()
+                }
+            }
+        }
+        scope.launch {
             var previous = false
             SonarApp.offline.state.collect { on ->
                 if (previous != on) offlineGuard.onModeChanged(on)
@@ -1462,7 +1478,30 @@ class PlaybackService : MediaLibraryService() {
         publish()
         val resolver = localFirst(resolve, AppLocalSources)
         val offlineAtStart = OfflineFlag.isOn
+        val pin = SonarApp.library.source(track.ref)
+        val owner = SonarApp.account.ownerGeneration.value
         resolveJob = scope.launch {
+            fun accept(source: StreamSource?): Boolean {
+                val active = gen == loadGen && isActive
+                if (active && owner != SonarApp.account.ownerGeneration.value) {
+                    stopAtCurrent()
+                    return false
+                }
+                val offline = OfflineFlag.isOn
+                val action = PlaybackSourcePlan.afterWait(
+                    active = active,
+                    changed = active && prepared == null && personalQueueAvailable && pin != SonarApp.library.source(track.ref),
+                    offlineAtStart = offlineAtStart, offline = offline, fromDisk = source?.url?.startsWith("file:") == true,
+                    available = active && offline && !offlineAtStart && prepared == null && AppLocalSources.isLocal(track.ref),
+                )
+                when (action) {
+                    ResolvedAction.Apply -> return true
+                    ResolvedAction.Reload -> reloadSource()
+                    ResolvedAction.Pause -> stopAtCurrent()
+                    ResolvedAction.Ignore -> Unit
+                }
+                return false
+            }
             val operation = Actions.note(Action.LOAD)
             val resolved = try {
                 val source = if (prepared == null) resolver(track, newAttempt.fresh, newAttempt.safe, newAttempt.broken)
@@ -1471,6 +1510,7 @@ class PlaybackService : MediaLibraryService() {
                         if (gen == loadGen) shared?.let { finishShared(it.result, false) } ?: stopAtCurrent()
                         return@launch
                     }
+                if (!accept(source)) return@launch
                 source.also {
                     Actions.note(Action.READY, if (it is StreamSource.Hls) Action.HLS else Action.FILE, operation)
                 }
@@ -1478,13 +1518,9 @@ class PlaybackService : MediaLibraryService() {
                 Actions.note(Action.CANCEL, op = operation)
                 throw cancelled
             } catch (e: Exception) {
+                if (!accept(null)) return@launch
                 Actions.note(Action.ERROR, op = operation)
                 Log.w(TAG, "поток ${track.ref} не получен", e)
-                // офлайн включили, пока шла сеть: запрос оборвал сторож — не ошибка трека, не пропускаем и не тостим
-                if (gen == loadGen && OfflineFailurePlan.pausesInstead(offlineAtStart, OfflineFlag.isOn)) {
-                    stopAtCurrent()
-                    return@launch
-                }
                 // зеркало iOS `PlaybackEngine.failed`: 404 SoundCloud — трек удалён, строку подпишет ✕
                 SonarApp.removedTracks.onStreamFailed(track.ref, e)
                 if (gen == loadGen) failCurrent(e)
@@ -1495,7 +1531,7 @@ class PlaybackService : MediaLibraryService() {
             // со сведением SoundCloud играет склеенный файл, если он уже есть (звук идёт через фильтры и эхо перехода)
             val source = if (prepared != null && (shared?.handoff == true || scopedFixedTempo != null)) resolved
                 else deckHost.withStitch(track, resolved, newAttempt.fresh)
-            if (gen != loadGen || !refreshPlaylist(allowFinish = false)) return@launch
+            if (!accept(source) || !refreshPlaylist(allowFinish = false)) return@launch
             SonarApp.removedTracks.onStreamResolved(track.ref)
             if (prepared != null && !prepared.allowed(track.ref, SonarApp.account.user?.id, OfflineFlag.isOn)) {
                 shared?.let { finishShared(it.result, false) } ?: stopAtCurrent()
@@ -1552,6 +1588,25 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal val offlineTimeline: Long get() = timelineEpoch.current
+
+    private fun reloadSource() {
+        loadCurrent(isWantingToPlay(), Attempt.Plain, snapshotPositionMs(), resetRate = false, privacy = playPrivacy)
+    }
+
+    private fun invalidatePreparedSource() {
+        if (!decks.blend.isActive && decks.blend.phase != BlendPhase.PREROLLING) decks.dropPrepared()
+        resyncPreloaded()
+    }
+
+    /** Есть местный файл, но старый URL ещё загружается или уже был передан декодеру. */
+    internal fun preferOfflineFile() {
+        val remote = exo.currentMediaItem?.localConfiguration?.uri?.scheme in setOf("http", "https")
+        if (personalQueueAvailable && !fromSnapshot && (loading || remote)) {
+            reloadSource()
+        } else if (personalQueueAvailable) {
+            invalidatePreparedSource()
+        } else resyncPreloaded()
+    }
 
     internal fun mustStopOffline(): Boolean =
         OfflineFlag.isOn && currentTrack?.let { !AppLocalSources.isLocal(it.ref) } == true
@@ -1661,7 +1716,8 @@ class PlaybackService : MediaLibraryService() {
                 return@launch
             }
             val cover = AppLocalSources.coverOffMain(track)
-            if (!canPrepareNext() || gen != preloadGen || loading || exo.mediaItemCount != 1) return@launch
+            if (!canPrepareNext() || gen != preloadGen || loading || exo.mediaItemCount != 1 ||
+                OfflineFlag.isOn && !source.url.startsWith("file:")) return@launch
             exo.addMediaItem(mediaWithSignal(track, source, cover))
         }
     }
