@@ -5,10 +5,11 @@ import SwiftUI
 struct QueueShelfScreen: View {
     @Environment(PlaybackEngine.self) private var engine
     let scope: QueueShelf.Scope
+    @Binding var name: String
+    @Binding var editingName: Bool
     let close: (Bool) -> Void
     @State private var session = ListeningSession.current
     @State private var labels: [QueueShelf.Label] = []
-    @State private var name = ""
     @State private var error: String?
     @State private var selection: QueueShelf.Label?
     @FocusState private var editing: Bool
@@ -63,6 +64,7 @@ struct QueueShelfScreen: View {
             }.padding(Theme.gutter)
         }
         .disabled(action != nil || !current)
+        .onChange(of: editing) { _, active in editingName = active }
         .foregroundStyle(Theme.text)
         .navigationTitle(t("Мои очереди"))
         .navigationBarTitleDisplayMode(.inline)
@@ -99,6 +101,7 @@ struct QueueShelfScreen: View {
                 guard !Task.isCancelled, current else { return }
                 labels = next
                 focused = target
+                if request == .list, editingName { editing = true }
             } catch {
                 guard !Task.isCancelled, current else { return }
                 switch request {

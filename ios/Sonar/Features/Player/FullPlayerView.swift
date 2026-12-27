@@ -49,6 +49,17 @@ struct FullPlayerView: View {
     private var style: PlayerStyle { .current(settings) }
     @State private var scrubbing: Double?
     @State private var dialogs = PlayerDialogs()
+    @State private var columnsWidth: CGFloat = 0
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicType
+    @State private var queuePanel = QueueSheet.Panel()
+
+    private var sidebarWidth: CGFloat {
+        guard !coverOnly, dialogs.source != .queue, dialogs.source != .footer else { return 0 }
+        return PlayerColumnWidth.queue(window: columnsWidth, regular: sizeClass == .regular,
+                                       largeText: largeType || dynamicType.isAccessibilitySize)
+    }
+
     @AccessibilityFocusState(for: .voiceOver) private var entryFocus: PlayerDialogs.Source?
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var timeRowHeight = PlayerMetrics.Bottom.timeRowHeight
@@ -74,8 +85,21 @@ struct FullPlayerView: View {
                 }))
                     .transition(.opacity)
             } else {
-                localPlayer
-                    .transition(.opacity)
+                PlayerColumns(queueWidth: sidebarWidth) {
+                    localPlayer
+                } queue: {
+                    QueueSheet(panel: queuePanel, embedded: true)
+                        .background { PlayerSurfaceFill(shape: Rectangle(), role: .queue) }
+                }
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { columnsWidth = $0 }
+                .onChange(of: sidebarWidth) { old, width in
+                    // Продолжить незавершённое действие в обычной шторке при сужении Split View.
+                    if old > 0, width == 0, !coverOnly, !dialogs.busy, queuePanel.engaged {
+                        queuePanel.requestedFocus = queuePanel.lastFocus
+                        present(.queue, from: showLyrics ? .footer : .queue)
+                    }
+                }
+                .transition(.opacity)
             }
         }
         .animation(.easeInOut(duration: 0.35), value: RemoteControl.shared.isActive)
@@ -84,6 +108,7 @@ struct FullPlayerView: View {
         .sheet(item: $dialogs.route, onDismiss: dialogDismissed, content: playerDialog)
         .onChange(of: AccountStore.shared.sessionStamp) { _, _ in
             dialogs.route = nil
+            queuePanel = QueueSheet.Panel()
             entryFocus = nil
         }
         .onChange(of: RemoteControl.shared.isActive) { _, _ in dialogs.route = nil }
@@ -102,6 +127,13 @@ struct FullPlayerView: View {
     private func dialogDismissed() {
         guard let origin = dialogs.dismissed() else { return }
         soundPanel.isPresented = false
+        if origin == .queue || origin == .footer {
+            queuePanel.lastFocus = nil
+            queuePanel.requestedFocus = nil
+            queuePanel.showingShelf = false
+            queuePanel.editingName = false
+            queuePanel.savedQueue = nil
+        }
         guard router.playerOpen, !RemoteControl.shared.isActive, !coverOnly else { return }
         touched()
         guard voiceOver, !LyricPick.shared.on else { return }
@@ -154,7 +186,7 @@ struct FullPlayerView: View {
             .presentationCornerRadius(30)
             .presentationBackground(Theme.background)
         case .queue:
-            QueueSheet()
+            QueueSheet(panel: queuePanel)
                 .presentationDetents([.large])
                 .presentationBackground { PlayerSurfaceFill(shape: Rectangle(), role: .queue) }
         case .speed:
@@ -1113,7 +1145,14 @@ struct FullPlayerView: View {
     }
 
     private func openQueue(from source: PlayerDialogs.Source = .queue) {
-        present(.queue, from: source)
+        if sidebarWidth > 0 {
+            guard swipeIntent.canPresentPlayerSheet(dragging: dragging || headerDragging, presenting: dialogs.busy) else { return }
+            cancelCoverTaps()
+            touched()
+            if !queuePanel.showingShelf { queuePanel.requestedFocus = .current }
+        } else {
+            present(.queue, from: source)
+        }
     }
 
     /// Тени текста названия и исполнителя (PLAYER_D4 §2.3): `0 1 3 rgba(0,0,0,.4)` и `0 1 16 rgba(0,0,0,.5)`.
@@ -1825,18 +1864,28 @@ struct QueueSheet: View {
     @Environment(Router.self) private var router
     @Environment(ChromeState.self) private var chrome
     @Environment(\.dismiss) private var dismiss
-    /// Сохранённая из шторки очередь (COMMUNITY Э10): строка «Очередь сохранена · Открыть» сверху списка.
-    @State private var savedQueue: String?
-    private enum QueueFocus: Hashable { case current, shelf, row(QueueUpcomingSelection?) }
-    @State private var showingShelf = false
+    enum QueueFocus: Hashable { case current, shelf, row(QueueUpcomingSelection?) }
+
+    /// Один набор правок на обе ширины. При повороте меняется только представление очереди.
+    @Observable @MainActor final class Panel {
+        var savedQueue: String?
+        var showingShelf = false
+        var draftName = ""
+        var editingName = false
+        var requestedFocus: QueueFocus?
+        var lastFocus: QueueFocus?
+        var choosing = false
+        var selected = Set<QueueUpcomingSelection>()
+        var pendingUndo: QueueBatchEdit?
+        var clearSelection = Set<QueueUpcomingSelection>()
+        var confirmingClear = false
+        var engaged: Bool { choosing || showingShelf || lastFocus != nil }
+    }
+
+    @Bindable var panel: Panel
+    var embedded = false
     @AccessibilityFocusState(for: .voiceOver) private var focus: QueueFocus?
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
-    @State private var requestedFocus: QueueFocus?
-    @State private var choosing = false
-    @State private var selected = Set<QueueUpcomingSelection>()
-    @State private var pendingUndo: QueueBatchEdit?
-    @State private var clearSelection = Set<QueueUpcomingSelection>()
-    @State private var confirmingClear = false
 
     private var textAccent: Color {
         let prefs = PlayerSurfacePreferences.current(settings)
@@ -1855,10 +1904,10 @@ struct QueueSheet: View {
                 let boundary = QueueAutoplay.playedBoundary(engine.order.prefix(history.count + 1), automatic: engine.autoIndices)
                 let autoAt = QueueAutoplay.tailStart(engine.order.suffix(upcoming.count), automatic: engine.autoIndices)
                 List {
-                    if let savedQueue {
+                    if let savedQueue = panel.savedQueue {
                         Button {
                             // открыть сохранённое: шторку и плеер — закрыть, плейлист — во вкладке
-                            dismiss()
+                            if !embedded { dismiss() }
                             router.playerOpen = false
                             router.push(.sonarPlaylist(id: savedQueue), on: chrome.tab, chrome: chrome)
                         } label: {
@@ -1905,22 +1954,22 @@ struct QueueSheet: View {
                             .listRowInsets(trackInsets)
                         }
                     }
-                    if choosing {
+                    if panel.choosing {
                         Section(t("Далее")) {
                             let entries = upcoming.indices.compactMap { engine.upcomingSelection(at: $0) }
                             ForEach(Array(entries.enumerated()), id: \.element) { offset, entry in
                                 if upcoming.indices.contains(offset) {
                                     Button {
-                                        if !selected.insert(entry).inserted { selected.remove(entry) }
+                                        if !panel.selected.insert(entry).inserted { panel.selected.remove(entry) }
                                     } label: {
                                         HStack {
                                             SonarIcon(.check, size: 16)
-                                                .foregroundStyle(selected.contains(entry) ? Theme.accent : Theme.textTertiary)
+                                                .foregroundStyle(panel.selected.contains(entry) ? Theme.accent : Theme.textTertiary)
                                             plannedRow(upcoming[offset], entry: entry, offset: offset, automatic: engine.autoIndices.contains(entry.trackIndex))
                                         }
                                     }
                                     .buttonStyle(.plain)
-                                    .accessibilityAddTraits(selected.contains(entry) ? .isSelected : [])
+                                    .accessibilityAddTraits(panel.selected.contains(entry) ? .isSelected : [])
                                     .accessibilityValue(ordinal(offset))
                                     .accessibilityActions { rowActions(entry, offset: offset) }
                                     .accessibilityFocused($focus, equals: .row(entry))
@@ -1932,7 +1981,7 @@ struct QueueSheet: View {
                             }
                             .onMove { offsets, destination in
                                 let dragged = Set(offsets.compactMap { entries.indices.contains($0) ? entries[$0] : nil })
-                                let group = dragged.isDisjoint(with: selected) ? dragged : selected
+                                let group = dragged.isDisjoint(with: panel.selected) ? dragged : panel.selected
                                 let target = entries.dropFirst(destination).first { !group.contains($0) }
                                 apply(group, target.map { .before($0.trackIndex) } ?? .last)
                             }
@@ -1957,7 +2006,7 @@ struct QueueSheet: View {
                         }
                         .tint(Theme.accent)
                         .listRowBackground(Color.clear)
-                        if !choosing {
+                        if !panel.choosing {
                             ForEach(Array(upcoming[autoAt...].enumerated()), id: \.offset) { index, track in
                                 upcomingRow(track, offset: autoAt + index)
                                     .coverPrefetch(Array(upcoming), from: autoAt + index)
@@ -1968,55 +2017,67 @@ struct QueueSheet: View {
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
                 .environment(\.queueTextAccent, textAccent)
-                .environment(\.editMode, .constant(choosing ? .active : .inactive))
+                .environment(\.editMode, .constant(panel.choosing ? .active : .inactive))
                 .safeAreaInset(edge: .bottom) { editBar }
-                .onChange(of: engine.order) { _, _ in pruneSelection() }
+                .onChange(of: engine.order) { _, _ in
+                    panel.savedQueue = nil
+                    pruneSelection()
+                }
                 .onChange(of: engine.pos) { _, _ in pruneSelection() }
                 .onChange(of: AccountStore.shared.sessionStamp) { _, _ in
-                    pendingUndo = nil
-                    showingShelf = false
-                    requestedFocus = nil
+                    panel.pendingUndo = nil
+                    panel.showingShelf = false
+                    panel.requestedFocus = nil
                     stopChoosing()
                 }
-                .onAppear { proxy.scrollTo(QueueFocus.current, anchor: .top) }
-                .task(id: requestedFocus) {
-                    guard let target = requestedFocus, voiceOver else { return }
-                    proxy.scrollTo(target, anchor: .center)
+                .onAppear {
+                    pruneSelection()
+                    if panel.requestedFocus == nil { proxy.scrollTo(QueueFocus.current, anchor: .top) }
+                }
+                .onChange(of: focus) { _, next in panel.lastFocus = next }
+                .task(id: panel.requestedFocus) {
+                    guard let target = panel.requestedFocus else { return }
+                    proxy.scrollTo(target, anchor: target == .current ? .top : .center)
+                    guard voiceOver else { panel.requestedFocus = nil; return }
                     await Task.yield()
-                    guard !Task.isCancelled, target == requestedFocus else { return }
+                    guard !Task.isCancelled, target == panel.requestedFocus else { return }
                     focus = target
-                    requestedFocus = nil
+                    panel.requestedFocus = nil
                 }
             }
-            .navigationDestination(isPresented: $showingShelf) {
+            .navigationDestination(isPresented: $panel.showingShelf) {
                 if let scope = engine.queueShelf {
-                    QueueShelfScreen(scope: scope) { replaced in
-                        showingShelf = false
+                    QueueShelfScreen(scope: scope, name: $panel.draftName, editingName: $panel.editingName) { replaced in
+                        panel.showingShelf = false
                         if replaced {
-                            pendingUndo = nil
-                            savedQueue = nil
+                            panel.pendingUndo = nil
+                            panel.savedQueue = nil
                             stopChoosing()
-                            if voiceOver { requestedFocus = .current }
+                            if voiceOver { panel.requestedFocus = .current }
                         } else {
                             focus = .shelf
                         }
                     }
                 }
             }
-            .onChange(of: engine.queueShelf) { _, next in if next == nil { showingShelf = false } }
+            .onChange(of: engine.queueShelf) { _, next in if next == nil { panel.showingShelf = false } }
             .navigationTitle(engine.contextLabel)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    if !engine.inRoom && (choosing || !engine.upNext.isEmpty) {
-                        Button(choosing ? t("Готово") : t("Выбрать треки")) {
-                            if choosing { stopChoosing() } else { choosing = true }
+                    if !engine.inRoom && (panel.choosing || !engine.upNext.isEmpty) {
+                        Button(panel.choosing ? t("Готово") : t("Выбрать треки")) {
+                            if panel.choosing { stopChoosing() } else { panel.choosing = true }
                         }
                     }
                 }
                 ToolbarItem(placement: .topBarLeading) {
-                    if engine.queueShelf != nil, !choosing {
-                        Button { showingShelf = true } label: { SonarIcon(.queue, size: 20) }
+                    if engine.queueShelf != nil, !panel.choosing {
+                        Button {
+                            panel.draftName = ""
+                            panel.editingName = false
+                            panel.showingShelf = true
+                        } label: { SonarIcon(.queue, size: 20) }
                             .accessibilityLabel(t("Мои очереди"))
                             .accessibilityFocused($focus, equals: .shelf)
                     }
@@ -2025,13 +2086,13 @@ struct QueueSheet: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
                         let id = SaveToMine.saveQueue(engine: engine, router: nil)
-                        withAnimation(Motion.spring) { savedQueue = id }
+                        withAnimation(Motion.spring) { panel.savedQueue = id }
                         if id != nil { Haptics.success() }
                     } label: {
-                        SonarIcon(savedQueue == nil ? .addCircle : .check, size: 20)
+                        SonarIcon(panel.savedQueue == nil ? .addCircle : .check, size: 20)
                     }
                     // одна очередь — одно сохранение за открытие шторки (двойной тап не плодит копии)
-                    .disabled(engine.tracks.isEmpty || savedQueue != nil)
+                    .disabled(engine.tracks.isEmpty || panel.savedQueue != nil)
                     .accessibilityLabel(t("Сохранить очередь"))
                 }
                 ToolbarItem(placement: .topBarTrailing) {
@@ -2050,22 +2111,22 @@ struct QueueSheet: View {
     }
 
     private func pruneSelection() {
-        guard choosing else { return }
+        guard panel.choosing else { return }
         let live = editable
-        selected.formIntersection(live)
+        panel.selected.formIntersection(live)
         if live.isEmpty { stopChoosing() }
     }
 
     private func stopChoosing() {
-        choosing = false
-        selected = []
-        clearSelection = []
-        confirmingClear = false
+        panel.choosing = false
+        panel.selected = []
+        panel.clearSelection = []
+        panel.confirmingClear = false
     }
 
     private func apply(_ group: Set<QueueUpcomingSelection>, _ action: QueueBatchEdit.Action) {
         guard let edit = engine.editUpcoming(group, action: action) else { return }
-        pendingUndo = edit
+        panel.pendingUndo = edit
         stopChoosing()
         restoreFocus(edit, moved: group)
     }
@@ -2097,8 +2158,8 @@ struct QueueSheet: View {
 
     private func schedule(_ entry: QueueUpcomingSelection, at placement: QueuePlan.Placement) {
         engine.schedule(entry, at: placement)
-        pendingUndo = nil
-        if voiceOver { requestedFocus = .row(entry) }
+        panel.pendingUndo = nil
+        if voiceOver { panel.requestedFocus = .row(entry) }
     }
 
     @ViewBuilder private func pinAction(_ entries: Set<QueueUpcomingSelection>) -> some View {
@@ -2106,11 +2167,11 @@ struct QueueSheet: View {
             let pinned = entries.allSatisfy { engine.queueMarks.pinned.contains($0.trackIndex) }
             Button(pinned ? t("Снять закрепление треков") : t("Закрепить перед перемешиванием")) {
                 engine.pinQueue(entries, on: !pinned)
-                pendingUndo = nil
+                panel.pendingUndo = nil
                 stopChoosing()
                 if voiceOver, let first = entries.min(by: {
                     (engine.upcomingOffset(for: $0) ?? .max) < (engine.upcomingOffset(for: $1) ?? .max)
-                }) { requestedFocus = .row(first) }
+                }) { panel.requestedFocus = .row(first) }
             }
         }
     }
@@ -2140,7 +2201,7 @@ struct QueueSheet: View {
             action = .remove
         }
         guard let edit = engine.editUpcoming([entry], action: action) else { return }
-        pendingUndo = edit
+        panel.pendingUndo = edit
         pruneSelection()
         restoreFocus(edit, moved: [entry])
         Haptics.select()
@@ -2158,23 +2219,23 @@ struct QueueSheet: View {
         }
         if let target, let at = edit.updated.firstIndex(of: target),
            let next = engine.upcomingSelection(at: at - engine.pos - 1) {
-            requestedFocus = .row(next)
+            panel.requestedFocus = .row(next)
         } else {
-            requestedFocus = .current
+            panel.requestedFocus = .current
         }
     }
 
     @ViewBuilder private var editBar: some View {
-        if choosing {
+        if panel.choosing {
             HStack(spacing: Sp.s3) {
-                Button(selected == editable ? t("Снять выбор") : t("Выбрать все")) {
-                    selected = selected == editable ? [] : editable
+                Button(panel.selected == editable ? t("Снять выбор") : t("Выбрать все")) {
+                    panel.selected = panel.selected == editable ? [] : editable
                 }
                 Spacer()
-                Text(String(selected.count)).monospacedDigit()
+                Text(String(panel.selected.count)).monospacedDigit()
                 Menu {
-                    pinAction(selected)
-                    if selected.count == 1, let entry = selected.first, engine.canPlanQueue {
+                    pinAction(panel.selected)
+                    if panel.selected.count == 1, let entry = panel.selected.first, engine.canPlanQueue {
                         if engine.plan(.album, moving: entry) != nil {
                             Button(t("После этого альбома")) { schedule(entry, at: .album); stopChoosing() }
                         }
@@ -2182,32 +2243,32 @@ struct QueueSheet: View {
                             Button(t("После ручных")) { schedule(entry, at: .manual); stopChoosing() }
                         }
                     }
-                    Button(t("Следующими")) { apply(selected, .first) }.disabled(selected.isEmpty)
-                    Button(t("В конец очереди")) { apply(selected, .last) }.disabled(selected.isEmpty)
-                    if !selected.isEmpty && selected != editable {
-                        Button(t("Убрать из очереди"), role: .destructive) { apply(selected, .remove) }
+                    Button(t("Следующими")) { apply(panel.selected, .first) }.disabled(panel.selected.isEmpty)
+                    Button(t("В конец очереди")) { apply(panel.selected, .last) }.disabled(panel.selected.isEmpty)
+                    if !panel.selected.isEmpty && panel.selected != editable {
+                        Button(t("Убрать из очереди"), role: .destructive) { apply(panel.selected, .remove) }
                     }
                     Button(t("Очистить очередь"), role: .destructive) {
-                        clearSelection = editable
-                        confirmingClear = true
+                        panel.clearSelection = editable
+                        panel.confirmingClear = true
                     }
                 } label: {
                     SonarIcon(.more, size: 20).frame(width: Ctl.m, height: Ctl.m)
                 }
                 .accessibilityLabel(t("Очередь"))
             }
-            .confirmationDialog(t("Очистить очередь?"), isPresented: $confirmingClear, titleVisibility: .visible) {
-                Button(t("Очистить очередь"), role: .destructive) { apply(clearSelection, .remove) }
+            .confirmationDialog(t("Очистить очередь?"), isPresented: $panel.confirmingClear, titleVisibility: .visible) {
+                Button(t("Очистить очередь"), role: .destructive) { apply(panel.clearSelection, .remove) }
                 Button(t("Отмена"), role: .cancel) {}
             }
             .padding(.horizontal, Sp.s4)
             .background(.regularMaterial)
-        } else if let edit = pendingUndo, edit.queue == engine.roomQueueGeneration {
+        } else if let edit = panel.pendingUndo, edit.queue == engine.roomQueueGeneration {
             HStack {
                 Text(t("Очередь изменена")).sonarFont(.small)
                 Spacer()
                 Button(t("Отменить")) {
-                    pendingUndo = nil
+                    panel.pendingUndo = nil
                     engine.undoUpcoming(edit)
                 }
             }
