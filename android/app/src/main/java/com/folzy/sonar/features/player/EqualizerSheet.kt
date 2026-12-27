@@ -1,5 +1,7 @@
 package com.folzy.sonar.features.player
 
+import com.folzy.sonar.playback.fx.EqCurve
+
 import com.folzy.sonar.playback.EqChoice
 import android.content.Context
 import androidx.compose.foundation.Canvas
@@ -168,6 +170,7 @@ internal fun EqualizerContent() {
         }
         val selected = selectedCommunity?.takeIf { it.gains == gains }
         val label = selected?.name ?: current?.let { if (it.builtin) t(it.name) else it.name } ?: t("Свой")
+        EqualizerAudition(prefs, sound, shown)
         EqProfileActions(prefs.profiles, shown, label, enabled)
         CommunityPresets(
             presets = fromCommunity,
@@ -387,7 +390,7 @@ internal fun Chip(label: String, on: Boolean, enabled: Boolean, onClick: () -> U
 }
 
 @Composable
-private fun Bands(gains: List<Double>, response: EqualizerLogic.Response, active: Int?, enabled: Boolean, onActive: (Int?) -> Unit, onGain: (Int, Double) -> Unit) {
+private fun Bands(gains: List<Double>, response: EqCurve.Response, active: Int?, enabled: Boolean, onActive: (Int?) -> Unit, onGain: (Int, Double) -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()

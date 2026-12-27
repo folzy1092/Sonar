@@ -2,13 +2,10 @@ package com.folzy.sonar.features.player
 
 import com.folzy.sonar.playback.SoundMath
 import com.folzy.sonar.playback.SoundStore
-import com.folzy.sonar.playback.fx.Biquad
+import com.folzy.sonar.playback.fx.EqCurve
 import com.folzy.sonar.playback.fx.EqMath
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.ln
-import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.pow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -28,10 +25,10 @@ object EqualizerLogic {
     const val STEP_DB = 0.5
 
     /** Кривая на экране: точек по логарифмической шкале 20 Гц … 20 кГц. */
-    const val CURVE_POINTS = 256
-    const val CURVE_SAMPLE_RATE = 48_000.0
-    const val CURVE_MIN_HZ = 20.0
-    const val CURVE_MAX_HZ = 20_000.0
+    const val CURVE_POINTS = EqCurve.CURVE_POINTS
+    const val CURVE_SAMPLE_RATE = EqCurve.CURVE_SAMPLE_RATE
+    const val CURVE_MIN_HZ = EqCurve.CURVE_MIN_HZ
+    const val CURVE_MAX_HZ = EqCurve.CURVE_MAX_HZ
 
     /** Совпадение кривой с пресетом — до 0.05 дБ (как `presetMatching` и iOS). */
     private const val MATCH_EPSILON_DB = 0.05
@@ -71,48 +68,13 @@ object EqualizerLogic {
     fun gainLabel(db: Double): String = if (db == 0.0) "0" else String.format(Locale.ROOT, "%+.1f", db)
 
     /** Доля шкалы (0…1) для частоты — где поставить точку полосы на кривой. */
-    fun position(frequency: Double): Double = ln(frequency / CURVE_MIN_HZ) / ln(CURVE_MAX_HZ / CURVE_MIN_HZ)
+    fun position(frequency: Double) = EqCurve.position(frequency)
 
     /** Частота точки [part] (0…1) логарифмической шкалы. */
     fun frequencyAt(part: Double): Double = CURVE_MIN_HZ * (CURVE_MAX_HZ / CURVE_MIN_HZ).pow(part.coerceIn(0.0, 1.0))
 
-    data class Response(
-        val rate: Int,
-        val estimate: Boolean,
-        val points: List<Pair<Double, Double>>,
-        val bands: List<Pair<Double, Double>?>,
-        val peak: Double,
-        val span: Double,
-    ) {
-        val headroom: Double get() = max(0.0, peak)
-        val unavailable: List<Int> get() = bands.indices.filter { bands[it] == null }
-    }
-
-    /** АЧХ каскада, включая накопление усиления соседних полос. Коэффициенты округлены как в Equalizer.rebuild. */
-    fun response(gains: List<Double>, sampleRate: Int?, count: Int = CURVE_POINTS): Response {
-        val actual = sampleRate?.takeIf { it in 8000..384000 }
-        val rate = actual?.toDouble() ?: CURVE_SAMPLE_RATE
-        val top = min(CURVE_MAX_HZ, rate / 2 - 1)
-        val filters = EqMath.filters(EqMath.normalize(gains), rate).filterNot { it.isIdentity }.map {
-            Biquad(it.b0.toFloat().toDouble(), it.b1.toFloat().toDouble(), it.b2.toFloat().toDouble(),
-                it.a1.toFloat().toDouble(), it.a2.toFloat().toDouble())
-        }
-        fun db(frequency: Double) = filters.sumOf { it.responseDb(frequency, rate) }
-        val n = count.coerceIn(2, 4096)
-        val points = List(n) { i ->
-            val part = i.toDouble() / (n - 1)
-            val frequency = (CURVE_MIN_HZ * (top / CURVE_MIN_HZ).pow(part)).toFloat().toDouble()
-            part to db(frequency)
-        }
-        val bands = EqMath.frequencies.map { hz ->
-            if (EqMath.available(hz, rate)) position(hz) / position(top) to db(hz) else null
-        }
-        // Полки продолжаются за границей видимого графика. Для запаса считаем и их предельные значения.
-        val visible = points + bands.filterNotNull()
-        val peak = maxOf(visible.maxOf { it.second }, db(0.0), db(rate / 2))
-        val span = max(EqMath.MAX_DB, visible.maxOf { abs(it.second) })
-        return Response(rate.toInt(), actual == null, points, bands, peak, span)
-    }
+    fun response(gains: List<Double>, sampleRate: Int?, count: Int = CURVE_POINTS) =
+        EqCurve.response(gains, sampleRate, count)
 
     /** Совместимый диапазон ±12 дБ для получателей прежнего набора точек. */
     fun curve(gains: List<Double>, count: Int = CURVE_POINTS): List<Pair<Double, Double>> =

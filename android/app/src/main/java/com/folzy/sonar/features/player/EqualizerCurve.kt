@@ -1,5 +1,7 @@
 package com.folzy.sonar.features.player
 
+import com.folzy.sonar.playback.fx.EqCurve
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -50,7 +52,7 @@ fun EqualizerCurve(gains: List<Double>, active: Int?, enabled: Boolean, modifier
 }
 
 @Composable
-internal fun EqualizerCurve(curve: EqualizerLogic.Response, active: Int?, enabled: Boolean, modifier: Modifier) {
+internal fun EqualizerCurve(curve: EqCurve.Response, active: Int?, enabled: Boolean, modifier: Modifier) {
     val points = curve.points
     val label = t("Суммарная кривая эквалайзера") + ". " + t("Максимальное усиление") + " " +
         t("{gain} дБ", mapOf("gain" to EqualizerLogic.gainLabel(curve.peak)))

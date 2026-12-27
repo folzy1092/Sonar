@@ -6,6 +6,7 @@ import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
 import kotlin.math.abs
+import kotlin.math.pow
 
 // Эквалайзер как `AudioProcessor` Media3: 12 полос (`EqMath`), на каждую включённую — свой biquad на канал.
 // Документация: https://developer.android.com/media/media3/exoplayer/customization#custom-audio-processors —
@@ -19,7 +20,7 @@ import kotlin.math.abs
 @UnstableApi
 class Equalizer : BaseAudioProcessor() {
     /** Готовая обработка: какие полосы работают и их коэффициенты (по 5 на полосу: b0 b1 b2 a1 a2). */
-    private class Plan(val bands: IntArray, val coefficients: FloatArray) {
+    private class Plan(val bands: IntArray, val coefficients: FloatArray, val preamp: Float = 1f) {
         val isProcessing: Boolean get() = bands.isNotEmpty()
 
         companion object {
@@ -31,6 +32,25 @@ class Equalizer : BaseAudioProcessor() {
     private var gains: List<Double> = EqMath.flat
     private var enabled = true
     private var sampleRate = 0
+    private var compensate = false
+    private var monitor: EqMonitor? = null
+    @Volatile private var audition: EqAudition? = null
+
+    internal fun audition(value: EqAudition?) {
+        audition?.ended = true
+        audition = value
+    }
+
+    internal fun configureCurve(state: com.folzy.sonar.playback.SoundState) {
+        synchronized(lock) {
+            if (gains == state.eqGains && enabled == state.eqEnabled && compensate == state.compensateEq) return
+            audition(null)
+            gains = EqMath.normalize(state.eqGains)
+            enabled = state.eqEnabled
+            compensate = state.compensateEq
+            rebuild()
+        }
+    }
 
     @Volatile
     private var plan = Plan.OFF
@@ -67,6 +87,7 @@ class Equalizer : BaseAudioProcessor() {
         if (encoding != C.ENCODING_PCM_16BIT && encoding != C.ENCODING_PCM_FLOAT) return AudioFormat.NOT_SET
         isFloat = encoding == C.ENCODING_PCM_FLOAT
         channels = inputAudioFormat.channelCount
+        monitor = EqMonitor(inputAudioFormat.sampleRate, channels)
         memory = FloatArray(channels * EqMath.BANDS * MEMORY_PER_BAND)
         synchronized(lock) {
             sampleRate = inputAudioFormat.sampleRate
@@ -77,11 +98,14 @@ class Equalizer : BaseAudioProcessor() {
 
     override fun onFlush() {
         memory.fill(0f)
+        monitor?.reset()
     }
 
     override fun onReset() {
         memory = FloatArray(0)
         channels = 0
+        monitor = null
+        audition(null)
         synchronized(lock) {
             sampleRate = 0
             plan = Plan.OFF
@@ -93,11 +117,13 @@ class Equalizer : BaseAudioProcessor() {
         if (size == 0) return
         val output = replaceOutputBuffer(size)
         val current = plan
+        if (current.isProcessing) monitor?.begin(current.preamp, audition)
         when {
             !current.isProcessing -> output.put(inputBuffer)
             isFloat -> processFloat(inputBuffer, output, current)
             else -> processPcm16(inputBuffer, output, current)
         }
+        if (current.isProcessing) monitor?.end()
         output.flip()
     }
 
@@ -134,7 +160,7 @@ class Equalizer : BaseAudioProcessor() {
             memory[m + 2] = if (abs(y) < DENORMAL) 0f else y
             x = y
         }
-        return x
+        return monitor?.sample(sample, x, channel) ?: x
     }
 
     /** Собрать [Plan] под текущую кривую и частоту дискретизации. Под `lock`. */
@@ -155,7 +181,8 @@ class Equalizer : BaseAudioProcessor() {
             coefficients[o + 3] = f.a1.toFloat()
             coefficients[o + 4] = f.a2.toFloat()
         }
-        plan = Plan(bands, coefficients)
+        val gain = if (compensate) 10.0.pow(-EqCurve.response(gains, sampleRate).headroom / 20).toFloat() else 1f
+        plan = Plan(bands, coefficients, gain)
     }
 
     private companion object {

@@ -37,8 +37,7 @@ internal class SoundFx {
 
     /** Только эквалайзер, без изменения скорости и тона. */
     fun applyEqualizer(state: SoundState) {
-        equalizer.setGains(state.eqGains)
-        equalizer.setEnabled(state.eqEnabled)
+        equalizer.configureCurve(state)
     }
 
     fun apply(exo: ExoPlayer, state: SoundState) {

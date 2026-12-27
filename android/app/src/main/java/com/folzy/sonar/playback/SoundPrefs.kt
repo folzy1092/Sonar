@@ -35,7 +35,10 @@ data class SoundState(
      * Не сохраняется. Подбор по звучанию её не задаёт.
      */
     val deckRate: Double? = null,
+    val eqHeadroom: Boolean = false,
+    val normalized: Boolean = false,
 ) {
+    val compensateEq: Boolean get() = eqHeadroom && eqEnabled && !normalized
     /** Скорость, с которой дек играет на самом деле. */
     val exactRate: Double get() = deckRate ?: rate
 
@@ -115,6 +118,11 @@ class SoundPrefs(private val store: SoundStore) {
         profiles.edit(gains)
     }
 
+    fun setEqHeadroom(on: Boolean) {
+        mutableState.update { it.copy(eqHeadroom = on) }
+        store.putBoolean(HEADROOM_KEY, on)
+    }
+
     fun setEqEnabled(on: Boolean) {
         mutableState.update { it.copy(eqEnabled = on) }
         LocalSettings.drop(EqMath.ENABLED_KEY)
@@ -133,12 +141,15 @@ class SoundPrefs(private val store: SoundStore) {
             pitch = pitch,
             pitchLinked = LocalSettings[PITCH_LINKED_KEY] as? Boolean ?: store.getBoolean(PITCH_LINKED_KEY, false),
             eqGains = EqMath.parse(LocalSettings[EqMath.GAINS_KEY] as? String ?: store.getString(EqMath.GAINS_KEY).orEmpty()),
+            eqHeadroom = store.getBoolean(HEADROOM_KEY, false),
+            normalized = LocalSettings["audio.normalize"] as? Boolean ?: store.getBoolean("audio.normalize", false),
             eqEnabled = LocalSettings[EqMath.ENABLED_KEY] as? Boolean ?: store.getBoolean(EqMath.ENABLED_KEY, true),
         )
     }
 
     companion object {
         const val PREFS_NAME = "player"
+        const val HEADROOM_KEY = "audio.eq_headroom"
         const val PITCH_KEY = "player.pitch"
         const val PITCH_LINKED_KEY = "player.pitch_linked"
 

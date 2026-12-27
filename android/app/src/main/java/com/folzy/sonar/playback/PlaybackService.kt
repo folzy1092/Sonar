@@ -1,5 +1,6 @@
 package com.folzy.sonar.playback
 
+import com.folzy.sonar.playback.fx.EqAudition
 import com.folzy.sonar.playback.blend.playedSet
 import com.folzy.sonar.playback.waveform.WaveformSource
 import com.folzy.sonar.Action
@@ -379,8 +380,32 @@ class PlaybackService : MediaLibraryService() {
 
     private val eqProfiles by lazy { SoundPrefs.of(this).profiles }
 
+    private var comparison: EqAudition? = null
+
+    private fun canMeasureEq() = exo.isPlaying && !loading && !inRoom && !recap.isActive &&
+        (!decks.transferBlocked || decks.blend.phase == BlendPhase.PLANNED) && !hasLyricsLoop && !keepWaveHead && currentTrack?.ref == exo.currentMediaItem?.mediaId &&
+        PlaybackCommands.forwarder?.isActive != true
+
+    internal fun startEqComparison(timeline: Long, gains: List<Double>): EqAudition? {
+        if (!canMeasureEq() || state.value.timelineEpoch != timeline || heardSound().eqGains != gains) return null
+        val processor = fxByPlayer[exo]?.equalizer?.takeIf { it.isProcessing } ?: return null
+        val check = EqAudition()
+        processor.audition(check)
+        comparison = check
+        return check
+    }
+
+    private fun stopEqComparison() {
+        if (comparison == null) return
+        comparison?.ended = true
+        comparison = null
+        fxByPlayer[exo]?.equalizer?.audition(null)
+    }
+
     private fun updateEqOutput() {
-        eqProfiles.route(fxByPlayer[exo]?.route?.current())
+        val output = fxByPlayer[exo]?.route?.current()
+        if (output != eqProfiles.state.value.output) stopEqComparison()
+        eqProfiles.route(output)
     }
 
     private fun soundFor(player: ExoPlayer, sound: SoundState): SoundState {
@@ -482,6 +507,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        stopEqComparison()
         clearLyricsLoop()
         unregisterReceiver(noisyRoute)
         shared?.result?.complete(false)
@@ -914,6 +940,7 @@ class PlaybackService : MediaLibraryService() {
     internal val hasLyricsLoop: Boolean get() = lyricsLoop != null
 
     private fun replaceTimeline() {
+        stopEqComparison()
         playedSet.dismiss()
         clearLyricsLoop()
         tempoRefillJob?.cancel()
@@ -1902,6 +1929,7 @@ class PlaybackService : MediaLibraryService() {
     // Состояние для приложения
 
     internal fun publish() {
+        if (comparison != null && (comparison?.ended == true || !canMeasureEq())) stopEqComparison()
         // Player.Listener.onEvents includes playback-parameter changes; promotion publishes immediately as well.
         publishHeardRate()
         val track = currentTrack
