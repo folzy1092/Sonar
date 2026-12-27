@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { decodeShare } from './share-link'
-import { collage, listAppLink, listCode, parseList, trackHref, trackShare } from './list-page'
+import { collage, listAppLink, listCode, listFailure, parseList, trackHref, trackShare } from './list-page'
 
 const cover = (n: number) => `https://i1.sndcdn.com/artworks-${n}-t500x500.jpg`
 const raw = {
@@ -104,5 +104,28 @@ describe('страница по общему примеру', () => {
       by: c.expect.by,
       refs: c.expect.tracks.map((t) => t.ref),
     })
+  })
+})
+
+describe('Ответы на запрос публичной подборки', () => {
+  it.each([
+    [403, 'share_closed', 'closed'],
+    [410, 'share_expired', 'expired'],
+    [404, 'share_deleted', 'deleted'],
+    [404, 'share_closed', 'missing'],
+    [401, 'share_deleted', 'missing'],
+    [403, 'share_expired', 'missing'],
+    [410, 'not_found', 'missing'],
+    [404, 'not_found', 'missing'],
+    [500, 'share_deleted', 'retry'],
+    [429, 'share_expired', 'retry'],
+  ] as const)('различает HTTP %i и %s', (status, code, expected) => {
+    expect(listFailure(status, { error: { code } })).toBe(expected)
+  })
+
+  it('не принимает текст и произвольные поля за точный ответ', () => {
+    for (const data of [null, 'share_deleted', { code: 'share_deleted' }, { error: { message: 'share_deleted' } }]) {
+      expect(listFailure(404, data)).toBe('missing')
+    }
   })
 })
