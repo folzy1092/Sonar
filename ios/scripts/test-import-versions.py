@@ -28,15 +28,15 @@ import PackageDescription
 let package = Package(name: "SonarImportHost", platforms: [.macOS(.v15)],
     targets: [.target(name: "Sonar"), .testTarget(name: "SonarTests", dependencies: ["Sonar"])])
 """)
-    for path in ("Models/ServiceRegistry", "Text/Pattern", "Text/TrackText", "Lyrics/TitleSplit",
+    for path in ("Models/ServiceRegistry", "Models/Track", "Search/Autocomplete", "Search/SearchMatch",
+                 "Search/SearchHistory", "Search/SearchSeed", "Storage/PlayHistory", "Text/Pattern", "Text/TrackText", "Lyrics/TitleSplit",
                  "Providers/Matching", "Providers/Links", "Import/PlaylistImportMatcher", "Import/ImportCheckpoint",
-                 "Import/ImportUndo", "Library/PlaylistEditPlan", "Storage/PlaylistStore", "Library/PlaylistVersions", "Library/PlaylistCompare",
+                 "Import/ImportUndo", "Library/PlaylistAccess", "Storage/PlaylistRows", "Library/PlaylistEditPlan", "Storage/PlaylistStore", "Library/PlaylistVersions", "Library/PlaylistCompare",
                  "Models/JSONValue", "Sync/SyncModels", "Sync/SyncJournal", "Sync/PlaylistSync"):
         swift = core / (path + ".swift")
         shutil.copyfile(swift, src / swift.name)
-    track = (core / "Models/Track.swift").read_text()
-    (src / "Track.swift").write_text(track.split("    var icon: IconName")[0] + "}\n"
-                                     + section(track, "struct ServiceError:", "extension Track {"))
+    archive = (core / "Storage/ListeningArchive.swift").read_text()
+    (src / "ListeningArchive.swift").write_text("import Foundation\n" + archive[archive.index("@MainActor\nfinal class ListeningArchive"):])
     fallback = (core / "Providers/Fallback.swift").read_text()
     provider = (core / "Providers/MusicCore.swift").read_text()
     (src / "Provider.swift").write_text("import Foundation\n" + section(provider, "enum LinkItem:", "\n}") + "\n}\n"
@@ -55,6 +55,15 @@ let package = Package(name: "SonarImportHost", platforms: [.macOS(.v15)],
         model.replace(section(model, "    static let shared = ImportModel(", "    /// Есть что показать"), "").replace(" = CoreImportBackend()", ""))
     (src / "LocalProfile.swift").write_text("""
 import Foundation
+enum IconName { case soundcloud, yandexMusic, youtubeMusic }
+struct PlaySpan {}
+@MainActor final class PlayLog {
+    static let shared = PlayLog()
+    func backfill(signals: [PlaySignal], recent: [Track]) {}
+    func started(_ track: Track, at: Date, listenedMs: Int, spans: [PlaySpan]?) {}
+    func ended(_ track: Track, listenedMs: Int, now: Date, spans: [PlaySpan]?) {}
+    func clear() {}
+}
 enum APIClient { static let encoder = JSONEncoder() }
 struct APIError: Error { let status: Int }
 struct ListeningSession: Equatable, Sendable {
@@ -67,6 +76,8 @@ struct RemoteLibraryScope: Equatable {
 }
 enum ListeningOwner: Equatable {
     case guest
+    static let root = FileManager.default.temporaryDirectory
+    func directory(in root: URL) -> URL? { root }
     static let current = Self.guest
     var accountKey: String? { nil }
 }
@@ -77,7 +88,13 @@ enum ListeningOwner: Equatable {
     func flushPending() {}
 }
 enum OfflineFlag { static let isOn = false }
+@MainActor final class SettingsStore { static let shared = SettingsStore() }
+@MainActor enum HiddenPlaylists {
+    static func isHidden(_ id: String, in settings: SettingsStore) -> Bool { false }
+    @discardableResult static func toggle(_ id: String, in settings: SettingsStore) -> Bool { false }
+}
 enum SonarDeep {
+    static let myPlaylistLimit: Int? = nil
     static let testFreeOn = false, myQuotasOn = false, quotaTestNote = ""
     static func mine() -> Bool { false }
     static func importCap(_ count: Int, _ sub: Bool, quotas: Bool) -> Int { count }
@@ -94,6 +111,10 @@ func tn(_ n: Int, _ one: String, _ few: String, _ many: String) -> String { one 
     (suite / "PlaylistSyncTests.swift").write_text(
         sync.replace(section(sync, "        let library = LibraryStore", "        if playlists {"),
                      "        var adapters: [SyncAdapter] = []\n"))
+    shutil.copyfile(tests / "PlaylistAccessTests.swift", suite / "PlaylistAccessTests.swift")
+    fixture = root / "docs/fixtures/playlist-access.tsv"
+    fixture.parent.mkdir(parents=True)
+    shutil.copyfile(ios.parent / "docs/fixtures/playlist-access.tsv", fixture)
     original = (tests / "PlaylistImportTests.swift").read_text()
     (suite / "PlaylistImportTests.swift").write_text(
         original.split("    func testAppleMusicIsRefused")[0] +
