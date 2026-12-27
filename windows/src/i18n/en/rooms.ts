@@ -1,5 +1,16 @@
 // Английский словарь (rooms).
 export default {
+  'Подготовить сведение на 6 с': 'Prepare a 6-second blend',
+  'Для сведения в комнате нужен Deep у хоста.': 'The host needs Deep to blend tracks in a room.',
+  'Для сведения выбери скорость 1×.': 'Set the speed to 1× to blend.',
+  'До конца трека слишком мало времени для сведения.': 'There isn’t enough time left to blend.',
+  'Готовы к сведению · {n} из {total}': 'Ready to blend · {n} of {total}',
+  'Сведение доступно, когда все участники подключены и поддерживают переход.': 'Blending needs everyone online with a compatible player.',
+  'Не все устройства могут воспроизвести переход. Треки пойдут по очереди.': 'Some devices can’t play this blend. Tracks will play in order.',
+  'Свести треки': 'Blend tracks',
+  'Переход согласован · {s} с': 'Blend confirmed · {s} s',
+  'Без сведения': 'Play without blending',
+  'Продолжи воспроизведение, чтобы подтвердить переход.': 'Resume playback to confirm the blend.',
   'В очередь комнаты': 'Add to room queue',
   'Предложить в комнату': 'Suggest to room',
   'Исключить из комнаты': 'Remove from room',

@@ -13,6 +13,8 @@
   import { tracksText } from '../../lib/format'
   import { player } from '../../player/player.svelte'
   import { account } from '../../lib/account.svelte'
+  import { mySubscription } from '../../lib/my-subscription.svelte'
+  import { remoteFlags } from '../../lib/remote-flags.svelte'
   import { offline } from '../../lib/offline.svelte'
   import type { Track } from '../../lib/api'
   import { anchorPosition, canControl, canEditQueue, canManageRoles, mainRole, supportsRoomChoices, type Room, type RoomOp, type RoomRole } from '../../lib/rooms/room-core'
@@ -68,6 +70,23 @@
   const choices = $derived(supportsRoomChoices(room))
   const self = $derived(room.members.find(m => m.username === viewer))
   const next = $derived(choices ? room.queue[room.pos + 1] : undefined)
+  const nextDuration = $derived(next && byRef.get(next.ref)?.duration_ms)
+  const plan = $derived(room.blend)
+  const blendIssue = $derived.by(() => {
+    if (remoteFlags.off('blend')) return t('Сведение временно отключено. Ваша настройка сохранится.')
+    if (!mySubscription().deep) return t('Для сведения в комнате нужен Deep у хоста.')
+    if (room.speed !== 1) return t('Для сведения выбери скорость 1×.')
+    if (!duration || !nextDuration) return t('Загружаю…')
+    if (duration - position < 8000 || nextDuration <= 6000) return t('До конца трека слишком мало времени для сведения.')
+    if (plan && !room.playing) return t('Продолжи воспроизведение, чтобы подтвердить переход.')
+    return ''
+  })
+  function offerBlend() {
+    const a = room.queue[room.pos]?.entry_id
+    if (!host || !a || !next?.entry_id || !nextDuration || blendIssue || plan) return
+    roomLive.sendBlend(room, { type:'blend.offer', version:1, a, b:next.entry_id, a_end_ms:Math.round(duration),
+      b_end_ms:Math.round(nextDuration), b_in_ms:0, duration_ms:6000 })
+  }
   const votes = $derived.by(() => {
     const counts = new Map<string, number>()
     for (const { vote_entry: id } of room.members) if (id) counts.set(id, (counts.get(id) ?? 0) + 1)
@@ -232,6 +251,38 @@
           <button class="pill press" aria-pressed={self?.next_ready === false} class:on={self?.next_ready === false} onclick={() => answer(false)}>{t('Не могу слушать')}</button>
         </div>
         <p class="note">{t('Твой ответ видят участники. Если кто-то не может слушать, остальные продолжают.')}</p>
+        {#if roomLive.blendProtocol && (host || plan)}
+          <div class="room-mix" role="group" aria-label={t('Сведение')}>
+            {#if plan}
+              <p class="note" role="status">
+                {#if plan.stage === 'armed'}
+                  {t('Переход согласован · {s} с', {s: plan.duration_ms / 1000})}
+                {:else if plan.stage === 'unavailable'}
+                  {t('Не все устройства могут воспроизвести переход. Треки пойдут по очереди.')}
+                {:else}
+                  {t('Готовы к сведению · {n} из {total}', {n:plan.ready.length, total:room.members.length})}
+                {/if}
+              </p>
+            {/if}
+            {#if host}
+              {#if (!plan || plan.stage === 'preparing') && blendIssue}
+                <p class="note">{blendIssue}</p>
+              {/if}
+              <div class="answers">
+                {#if !plan}
+                  <button class="pill press" disabled={!!blendIssue} onclick={offerBlend}>{t('Подготовить сведение на 6 с')}</button>
+                {:else}
+                  {@const id = plan.id}
+                  {#if plan.stage === 'preparing'}
+                    <button class="pill press" disabled={!!blendIssue || !room.members.every(m => plan?.ready.includes(m.username))}
+                      onclick={() => roomLive.sendBlend(room, {type:'blend.start', id})}>{t('Свести треки')}</button>
+                  {/if}
+                  <button class="pill press" onclick={() => roomLive.sendBlend(room, {type:'blend.cancel', id})}>{t('Без сведения')}</button>
+                {/if}
+              </div>
+            {/if}
+          </div>
+        {/if}
       {/if}
       <ul use:cascade>
         {#each room.members as m (m.username)}

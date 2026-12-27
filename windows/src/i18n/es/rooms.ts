@@ -1,5 +1,16 @@
 // Испанский словарь (rooms).
 export default {
+  'Подготовить сведение на 6 с': 'Preparar una mezcla de 6 s',
+  'Для сведения в комнате нужен Deep у хоста.': 'El anfitrión necesita Deep para mezclar en la sala.',
+  'Для сведения выбери скорость 1×.': 'Elige la velocidad 1× para mezclar.',
+  'До конца трека слишком мало времени для сведения.': 'Queda muy poco tiempo para mezclar.',
+  'Готовы к сведению · {n} из {total}': 'Listos para mezclar · {n} de {total}',
+  'Сведение доступно, когда все участники подключены и поддерживают переход.': 'Para mezclar, todos deben estar conectados y tener un reproductor compatible.',
+  'Не все устройства могут воспроизвести переход. Треки пойдут по очереди.': 'Algunos dispositivos no admiten la mezcla. Las pistas sonarán en orden.',
+  'Свести треки': 'Mezclar pistas',
+  'Переход согласован · {s} с': 'Mezcla confirmada · {s} s',
+  'Без сведения': 'Sin mezcla',
+  'Продолжи воспроизведение, чтобы подтвердить переход.': 'Reanuda la reproducción para confirmar la mezcla.',
   'В очередь комнаты': 'Añadir a la cola de la sala',
   'Предложить в комнату': 'Proponer en la sala',
   'Исключить из комнаты': 'Expulsar de la sala',

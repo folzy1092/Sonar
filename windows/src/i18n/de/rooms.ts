@@ -1,5 +1,16 @@
 // Немецкий словарь (rooms).
 export default {
+  'Подготовить сведение на 6 с': 'Übergang von 6 s vorbereiten',
+  'Для сведения в комнате нужен Deep у хоста.': 'Zum Überblenden im Raum braucht der Host Deep.',
+  'Для сведения выбери скорость 1×.': 'Stelle zum Überblenden die Geschwindigkeit auf 1×.',
+  'До конца трека слишком мало времени для сведения.': 'Für den Übergang bleibt zu wenig Zeit.',
+  'Готовы к сведению · {n} из {total}': 'Bereit für den Übergang · {n} von {total}',
+  'Сведение доступно, когда все участники подключены и поддерживают переход.': 'Alle müssen online sein und einen kompatiblen Player verwenden.',
+  'Не все устройства могут воспроизвести переход. Треки пойдут по очереди.': 'Einige Geräte unterstützen den Übergang nicht. Die Titel laufen nacheinander.',
+  'Свести треки': 'Titel überblenden',
+  'Переход согласован · {s} с': 'Übergang bestätigt · {s} s',
+  'Без сведения': 'Ohne Übergang',
+  'Продолжи воспроизведение, чтобы подтвердить переход.': 'Setze die Wiedergabe fort, um den Übergang zu bestätigen.',
   'В очередь комнаты': 'Zur Raumwarteschlange hinzufügen',
   'Предложить в комнату': 'Im Raum vorschlagen',
   'Исключить из комнаты': 'Aus dem Raum entfernen',

@@ -16,6 +16,7 @@ import { fallbackOverlapMs } from './blend/tail'
 import type { BlendAnalysis } from './blend/analysis'
 import { BlendController, type BlendVocalSnapshot } from './blend/controller.svelte'
 import { addLowCorrection } from './blend/low-mix'
+import type { RoomDeckPair } from './blend/room-decks'
 import { createBlendHost, type PlayerDeck } from './blend/player-host'
 import { fixedTempoRate, makeFixedTempoTarget, pitchAtUserRate, type FixedTempoTarget } from './blend/fixed-tempo'
 import { BUILT_SET, SetMap } from './blend/set-map.svelte'
@@ -620,6 +621,65 @@ class Player {
   /** Сведение (DJ-переходы, docs/BLEND.md): ведёт переход вместо кроссфейда, когда есть анализ обоих треков. */
   readonly blend = new BlendController<Track, PlayerDeck>(this.blendHost)
 
+  private releaseRoomMix: (() => void) | null = null
+
+  /** Только для подтверждённой очереди комнаты. Источник B запрашивает этот клиент. */
+  async loadRoomPair(context: string, aRef: string, track: Track, cueMs: number): Promise<RoomDeckPair | null> {
+    const el = this.audio, chain = el && this.chains.get(el)
+    if (!el || !chain || this.context !== context || !isRoomContext(context) || this.current?.ref !== aRef ||
+        this.installedBuildBlocked || this.error || this.via || this.explicitPreview || !this.streamInfo || this.streamInfo.preview ||
+        (this.streamInfo.kind === 'hls' && !this.hls) ||
+        !track.available || !offline.allows(track) || !this.permits(track) || remoteFlags.off('blend')) return null
+    this.releaseRoomMix?.()
+    const token = this.loadToken, owner = account.sessionGeneration
+    const current = () => token === this.loadToken && owner === account.sessionGeneration &&
+      this.context === context && this.audio === el && this.current?.ref === aRef
+    const b = await this.blendHost.load(track, cueMs / 1000)
+    if (!b) return null
+    if (!current() || !b.fullSource || !offline.allows(track) || !this.permits(track)) {
+      this.blendHost.release(b)
+      return null
+    }
+    const a = { el, chain }
+    const release = () => {
+      if (this.releaseRoomMix !== release) return
+      this.releaseRoomMix = null
+      this.blendHost.release(b)
+      if (current()) this.freshDeck(el, 1)
+    }
+    this.releaseRoomMix = release
+    const valid = () => current() && this.releaseRoomMix === release && !this.installedBuildBlocked &&
+      offline.allows(track) && !this.error && !this.via && !b.el.error && !remoteFlags.off('blend')
+    return {
+      a, b, valid, release,
+      firstPlay: () => this.blendHost.firstPlay?.(b),
+      promote: listened => {
+        if (!valid() || !this.current || b.el.paused) return false
+        const previous = this.current, id = this.entryIds[this.order[this.pos]]
+        this.tracks = [previous, track]
+        this.order = [0, 1]
+        this.pos = 0
+        this.entryIds = [id, ...this.freshIds(1)]
+        this.blendHost.promote(b, listened, { rate: 1, pitch: 0, linked: false })
+        if (this.audio !== b.el) {
+          this.tracks = [previous]
+          this.order = [0]
+          this.entryIds = [id]
+          return false
+        }
+        this.releaseRoomMix = null
+        this.blendHost.release(a)
+        this.tracks = [track]
+        this.order = [0]
+        this.entryIds = [this.entryIds[1]]
+        this.pos = 0
+        tempo.enterRoom()
+        this.applySpeed()
+        return true
+      },
+    }
+  }
+
   /** Движок подстраивается к общей скорости. В меню при этом остаётся значение с сервера. */
   private roomRate = $state<number | null>(null)
   private roomBaseRate = $state<number | null>(null)
@@ -893,6 +953,7 @@ class Player {
     this.forgetPendingLoad()
     this.endFade()
     this.fixedTempo = null
+    this.releaseRoomMix?.()
     this.blend.abort()
     this.hls?.destroy()
     this.hls = null
@@ -1977,6 +2038,7 @@ class Player {
   /** `crossfade` — зовёт кроссфейд: старый дек ещё затухает, громкость нового выставит сам переход.
    *  `fallbackSkips` — сколько треков подряд уже пропущено из-за «нужен резервный сервис». */
   private async load(autoplay: boolean, startMs = 0, crossfade = false, fallbackSkips = 0, prepared?: { ref: string; stream: StreamUrl }, privacy = privateSession.mark()) {
+    this.releaseRoomMix?.()
     this.leaveOffline(false)
     this.stopLyricLoop()
     if (this.installedBuildBlocked || !this.permits(this.current)) return
@@ -2683,6 +2745,7 @@ class Player {
   }
 
   private resetQueueAudio() {
+    this.releaseRoomMix?.()
     ++this.playlistEpoch
     ++this.playlistRequest
     this.playlistRanks = new Map()

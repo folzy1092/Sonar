@@ -76,6 +76,12 @@ export function roomErrorText(code: string): string {
   switch (code) {
     case 'forbidden':
       return t('У этой роли нет на это прав')
+    case 'late':
+      return t('До конца трека слишком мало времени для сведения.')
+    case 'bad_plan':
+    case 'not_ready':
+    case 'busy':
+      return t('Сведение доступно, когда все участники подключены и поддерживают переход.')
     case 'bad_speed':
       return t('Выбери скорость от 0,5× до 2×')
     case 'incompatible':
@@ -134,6 +140,9 @@ const isRoom = (v: unknown): v is Room => {
       (m.next_ready == null || typeof m.next_ready === 'boolean') &&
       (m.vote_entry == null || typeof m.vote_entry === 'string')) &&
     (r.closed || r.members.some(m => m.username === r.host)) &&
+    (r.blend === undefined || (!!r.blend && Array.isArray(r.blend.ready) &&
+      r.blend.ready.every(name => typeof name === 'string') &&
+      ['preparing','unavailable','armed'].includes(r.blend.stage))) &&
     Array.isArray(r.queue) && (r.speed === undefined || validSpeed(r.speed))
 }
 
@@ -215,7 +224,29 @@ class RoomLive {
   private timer: ReturnType<typeof setInterval> | null = null
   private readonly liveBindings = new LiveBindings()
   private asking = new Set<string>()
-  private playback = new RoomPlayback({ resolve: (ref) => this.track(ref), serverNow: () => this.now() })
+  private blendRequest: { room: string; rev: number } | null = null
+  blendProtocol = $state(false)
+  private get transportVersion() { return this.blendProtocol ? 3 : 2 }
+  private playback = new RoomPlayback({
+    resolve: (ref) => this.track(ref),
+    serverNow: () => this.now(),
+    blendReady: (room, ready) => {
+      const p = room.blend
+      if (!p || p.stage !== 'preparing' || (ready && p.ready.includes(this.me))) return
+      this.sendBlend(room, { type: 'blend.ready', id: p.id, ready })
+    },
+  })
+
+  sendBlend(room: Room, operation: Record<string, unknown>) {
+    if (!this.blendProtocol || !this.usable || this.owner !== this.me || this.ownerSession !== account.sessionGeneration ||
+        room.id !== this.roomId || room.rev !== this.confirmed?.rev || this.pending.length || room.closed) return
+    const current = this.currentRoom()
+    this.blendRequest = { room:room.id, rev:room.rev }
+    void liveSend({ type: 'room.op', room: room.id, op: operation, client_rev: room.rev }).catch(() => {
+      if (!current() || this.confirmed?.rev !== room.rev) return
+      void this.sendJoin()
+    })
+  }
 
   get usable(): boolean {
     return isTauri && account.signedIn && !offline.on
@@ -274,6 +305,7 @@ class RoomLive {
     this.advancedKey = ''
     this.inviting = []
     this.invited = []
+    this.blendRequest = null
     this.confirmed = null
     this.pendingPause = null
     this.room = null
@@ -389,7 +421,7 @@ class RoomLive {
     if (!this.roomId) return
     const check = this.pendingPause ? crypto.randomUUID() : undefined
     if (this.pendingPause) this.pendingPause.check = check
-    await liveSend({ type: 'room.join', transport_version: 2, room: this.roomId, ...(check && { pause_check: check }) }).catch(() => {}) // связи нет — уйдёт по `live-state`
+    await liveSend({ type: 'room.join', transport_version: this.transportVersion, room: this.roomId, ...(check && { pause_check: check }) }).catch(() => {}) // связи нет — уйдёт по `live-state`
   }
 
   private onLive(ev: Record<string, unknown>) {
@@ -434,6 +466,7 @@ class RoomLive {
       toast.show(roomErrorText(snapshot.closed ? 'closed' : 'not_member'))
       return this.finishRoom(snapshot)
     }
+    this.blendRequest = null
     this.confirmed = snapshot
     const index = this.pending.findLastIndex(op => op.type === 'pause')
     if (checked) {
@@ -497,6 +530,18 @@ class RoomLive {
         toast.show(entryError('room:entry_paused'))
         void this.load(false)
       }
+      return
+    }
+    const blend = this.blendRequest
+    this.blendRequest = null
+    if (blend && blend.room === roomId && blend.rev === this.confirmed?.rev && code === 'incompatible') {
+      toast.show(t('Сведение доступно, когда все участники подключены и поддерживают переход.'))
+      return
+    }
+    if (code === 'early' && this.confirmed?.blend?.stage === 'armed') {
+      this.advancedKey = ''
+      const current = this.currentRoom()
+      setTimeout(() => { if (current()) this.scheduleAdvance() }, 350)
       return
     }
     toast.show(code === 'stale' && !this.pending.some(op => op.type === 'queue.clear')
@@ -614,9 +659,11 @@ class RoomLive {
   private async loadLimit() {
     if (this.limitLoaded) return
     const current = this.currentSession()
-    const cfg = await roomApi<{ room_limit?: Partial<RoomLimit> }>('GET', 'config').catch(() => null)
+    const cfg = await roomApi<{ room_limit?: Partial<RoomLimit>; room_blend_version?: number }>('GET', 'config').catch(() => null)
     if (!current() || !cfg) return
     this.limitLoaded = true
+    this.blendProtocol = cfg.room_blend_version === 1
+    if (this.blendProtocol && this.roomId && this.usable) void this.sendJoin()
     const { free, deep } = cfg.room_limit ?? {}
     if (Number.isInteger(free) && Number.isInteger(deep)) this.limit = { free: free as number, deep: deep as number }
   }
@@ -783,7 +830,7 @@ class RoomLive {
     const intent = this.playback.intentVersion
     this.busy = true
     try {
-      const joined = await roomApi<Room>('POST', `rooms/${encodeURIComponent(id)}/enter`, { password, transport_version: 2 })
+      const joined = await roomApi<Room>('POST', `rooms/${encodeURIComponent(id)}/enter`, { password, transport_version: this.transportVersion })
       if (!current() || this.entryId !== id) return
       if (!isRoom(joined) || joined.id !== id || joined.closed || !joined.members.some(m => m.username === this.me)) {
         throw 'room:not_member'
@@ -823,12 +870,13 @@ class RoomLive {
     this.roomId = roomId
     roomSelection.enter(roomId)
     this.joinIntent = this.playback.intentVersion
+    this.blendRequest = null
     this.confirmed = null
     this.pendingPause = null
     this.room = null
     this.joinTimer = setTimeout(() => this.joinExpired(roomId), JOIN_TTL_MS)
     try {
-      await liveSend({ type: 'room.join', transport_version: 2, room: roomId })
+      await liveSend({ type: 'room.join', transport_version: this.transportVersion, room: roomId })
     } catch (e) {
       if (!current() || this.confirmed) return
       this.cancelJoinTimer()
@@ -857,7 +905,8 @@ class RoomLive {
 
   private follow(room: Room) {
     // Личная пауза не меняет серверный снимок и не останавливает таймер ведущего.
-    this.playback.follow(this.localPaused && room.playing ? { ...room, playing: false } : room, this.joinIntent)
+    this.playback.follow(this.localPaused && room.playing ? { ...room, playing: false,
+      ...(room.blend && { blend: { ...room.blend, start_ms: null } }) } : room, this.joinIntent)
   }
 
   /** Кнопки комнаты и пользовательские команды плеера, включая медиаклавиши. */
@@ -1007,12 +1056,14 @@ class RoomLive {
     const room = this.room
     if (!room || room.closed || !room.playing || room.leader !== this.me || room.pos + 1 >= room.queue.length ||
         this.pending.length || this.confirmed?.rev !== room.rev) return
-    const duration = this.tracks.get(room.queue[room.pos].ref)?.duration_ms ?? 0
+    const duration = room.blend?.stage === 'armed' ? room.blend.a_end_ms :
+      this.tracks.get(room.queue[room.pos].ref)?.duration_ms ?? 0
     const key = `${room.id}:${room.rev}:${room.pos}`
-    if (!duration || key === this.advancedKey) return
+    if (!duration || (key === this.advancedKey && room.blend?.stage !== 'armed')) return
     const now = this.now()
     const remaining = Math.max(0, duration - anchorPosition(room, now))
-    const wait = Math.max(0, room.anchor.server_ts_ms - now) + Math.ceil(remaining * 100 / Math.round(roomSpeed(room) * 100))
+    const wait = key === this.advancedKey ? 3000 :
+      Math.max(0, room.anchor.server_ts_ms - now) + Math.ceil(remaining * 100 / Math.round(roomSpeed(room) * 100))
     const current = this.currentRoom()
     this.advanceTimer = setTimeout(() => { if (current()) this.advance(key) }, wait)
   }
@@ -1022,7 +1073,16 @@ class RoomLive {
     const room = this.room
     if (!room || room.closed || !room.playing || room.leader !== this.me || this.pending.length || this.confirmed?.rev !== room.rev || `${room.id}:${room.rev}:${room.pos}` !== key) return
     this.advancedKey = key
-    this.op({ type: 'next' })
+    if (room.blend?.stage === 'armed') {
+      this.sendBlend(room, { type: 'blend.finish', id: room.blend.id })
+      // Не знаем, дошла ли команда. Тот же номер ревизии исключает второе продвижение.
+      const current = this.currentRoom()
+      this.advanceTimer = setTimeout(() => {
+        if (!current() || this.advancedKey !== key) return
+        this.advancedKey = ''
+        this.scheduleAdvance()
+      }, 3000)
+    } else this.op({ type: 'next' })
   }
 
   /** Предложить трек лидеру и диджеям (состояние комнаты не меняет). */

@@ -1,4 +1,5 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
+import { RoomDecks, type RoomDeckPair } from '../../player/blend/room-decks'
 import { blendFrame, matchesBlend, type RoomBlend } from './room-blend'
 import { newRoom, type Room } from './room-core'
 
@@ -29,4 +30,31 @@ it('R6 разная версия, переставленный дубль и п�
     {stage:'preparing'},{stage:'unavailable'},{duration_ms:0},{a:'r3'},{rates:[1,1.01]}]) {
     expect(blendFrame({...room,blend:{...plan,...patch} as RoomBlend},28000,30000,30000,false)).toBeNull()
   }
+})
+
+it('R6 при утрате B отзывает готовность даже без смены ревизии, после отмены не отвечает', async () => {
+  const state: Room = {...room, blend:{...plan,stage:'preparing',ready:[],start_ms:null}}
+  let now = 1000, valid = true
+  const release = vi.fn(), answer = vi.fn()
+  const deck = {el:{duration:30}}
+  const pair = {a:deck,b:deck,valid:()=>valid,release} as unknown as RoomDeckPair
+  const mix = new RoomDecks({now:()=>now,load:async()=>pair,answer})
+  mix.update(state,false)
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(answer).toHaveBeenCalledWith(state,true)
+  now += 3010
+  mix.update(state,false)
+  expect(answer).toHaveBeenCalledTimes(2)
+  valid = false
+  mix.update(state,false)
+  expect(answer).toHaveBeenLastCalledWith(state,false)
+  expect(release).toHaveBeenCalledTimes(1)
+  mix.stop()
+  mix.update(state,false)
+  mix.stop()
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(answer).toHaveBeenCalledTimes(3)
+  expect(release).toHaveBeenCalledTimes(2)
 })

@@ -19,6 +19,7 @@ import { blendSettings } from './settings'
 import { type DeckSnap, formatEvent, writeTrace } from './trace'
 
 export interface PlayerDeck {
+  fullSource?: boolean
   el: HTMLAudioElement
   chain: DeckChain
 }
@@ -200,7 +201,7 @@ export function createBlendHost(side: HostSide): BlendHost<Track, PlayerDeck> {
       hls?.on(Hls.Events.ERROR, (_e, data) => {
         if (data.fatal) side.deckError(el)
       })
-      const deck = { el, chain }
+      const deck = { el, chain, fullSource: !stream.preview && !stream.via && (stream.kind !== 'hls' || !!hls) }
       leases.set(deck, mine)
       return deck
     } catch {

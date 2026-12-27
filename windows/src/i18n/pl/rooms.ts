@@ -1,5 +1,16 @@
 // Польский словарь (rooms).
 export default {
+  'Подготовить сведение на 6 с': 'Przygotuj przejście 6 s',
+  'Для сведения в комнате нужен Deep у хоста.': 'Aby miksować w pokoju, gospodarz potrzebuje Deep.',
+  'Для сведения выбери скорость 1×.': 'Aby miksować, ustaw prędkość 1×.',
+  'До конца трека слишком мало времени для сведения.': 'Do końca utworu zostało za mało czasu na przejście.',
+  'Готовы к сведению · {n} из {total}': 'Gotowi do miksu · {n} z {total}',
+  'Сведение доступно, когда все участники подключены и поддерживают переход.': 'Wszyscy muszą być online i mieć zgodny odtwarzacz, aby miksować.',
+  'Не все устройства могут воспроизвести переход. Треки пойдут по очереди.': 'Nie wszystkie urządzenia obsługują przejście. Utwory będą odtwarzane po kolei.',
+  'Свести треки': 'Miksuj utwory',
+  'Переход согласован · {s} с': 'Przejście uzgodnione · {s} s',
+  'Без сведения': 'Bez miksowania',
+  'Продолжи воспроизведение, чтобы подтвердить переход.': 'Wznów odtwarzanie, aby potwierdzić przejście.',
   'В очередь комнаты': 'Dodaj do kolejki pokoju',
   'Предложить в комнату': 'Zaproponuj w pokoju',
   'Исключить из комнаты': 'Usuń z pokoju',

@@ -1065,6 +1065,26 @@ describe('управление комнатой через плеер', () => {
     expect(roomLive.room?.speed).toBe(1)
   })
 
+  it('R6 без ответа на finish повторяет ту же ревизию и после подтверждения останавливается', async () => {
+    roomLive.blendProtocol = true
+    try {
+      const r = await setup({blend:{
+        stage:'armed',id:'b4',a_end_ms:1000,ready:['me','mira'],version:1,a:'q0',b:'q1',
+        a_out_ms:500,b_in_ms:0,b_end_ms:30000,duration_ms:500,start_ms:roomLive.now()-300,
+        rates:[1,1],gains:Array.from({length:33}, (_,i)=>[Math.cos(Math.PI*i/64),Math.sin(Math.PI*i/64)]),
+      }})
+      const finish = {type:'room.op',room:r.id,client_rev:1,op:{type:'blend.finish',id:'b4'}}
+      await vi.advanceTimersByTimeAsync(210)
+      expect(sent()).toEqual([finish])
+      live({type:'room.state',room:r})
+      await vi.advanceTimersByTimeAsync(3000)
+      expect(sent()).toEqual([finish,finish])
+      live({type:'room.state',room:{...r,blend:undefined,rev:2,pos:1}})
+      await vi.advanceTimersByTimeAsync(6000)
+      expect(sent()).toEqual([finish,finish])
+    } finally { roomLive.blendProtocol = false }
+  })
+
   it('время до конца учитывает общую скорость и оставшееся ожидание старта', async () => {
     h.cards = {'sc:1':30000}
     const r = await setup({speed:1.25,anchor:{server_ts_ms:roomLive.now()+500,position_ms:0}})
