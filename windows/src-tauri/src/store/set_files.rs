@@ -43,6 +43,11 @@ enum Source {
 struct Inventory(Vec<Source>);
 
 impl Store {
+  #[cfg(test)]
+  pub(crate) fn test_set_files(&self, refs: &[String], local: &local::Index) -> Vec<Option<Ready>> {
+    self.set_sources(refs).unwrap().check(local, track_cache::peek_file)
+  }
+
   fn set_sources(&self, refs: &[String]) -> Result<Inventory> {
     ensure!(refs.len() <= MAX + PAGE, RETRY);
     // Разные ref могут дать одно имя файла кэша. Без однозначной привязки

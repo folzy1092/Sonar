@@ -3,6 +3,8 @@
 //! (`lyrics_cache`, чистка его не трогает). Качает по `PARALLEL` штук; пауза, офлайн-режим и отмена обрывают
 //! начатое, и оно встаёт в начало очереди. Очередь живёт до закрытия Sonar.
 pub mod travel;
+#[cfg(test)]
+mod trial14;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
@@ -51,6 +53,8 @@ struct Queue {
   active: usize,
   limited: bool,
   buffering: bool,
+  /// При нехватке места не запрашиваем оставшиеся потоки этой пачки до повтора.
+  waiting_space: bool,
   next_ref: Option<String>,
   paused: bool,
   /// Скачано в текущей пачке (обнуляется, когда очередь опустела и пришла новая пачка).
@@ -74,7 +78,8 @@ impl Queue {
 
   /// Поставить в очередь. Уже стоящее и качающееся — мимо; упавшее — заново. Возвращает, сколько добавлено.
   fn add(&mut self, tracks: Vec<Track>) -> usize {
-    if !self.busy() {
+    let fresh = !self.busy();
+    if fresh {
       self.done = 0;
     }
     let mut n = 0;
@@ -86,13 +91,18 @@ impl Queue {
       self.jobs.insert(t.ref_.clone(), (t, Job::Queued));
       n += 1;
     }
+    if n > 0 && (fresh || !self.space_failed()) { self.waiting_space = false; }
     n
+  }
+
+  fn space_failed(&self) -> bool {
+    self.jobs.values().any(|(_, job)| matches!(job, Job::Failed { error } if error == "no_space"))
   }
 
   /// Следующий трек в работу, если есть место и не пауза.
   fn take(&mut self, offline: bool) -> Option<Track> {
     let slots = if self.limited { 1 } else { PARALLEL };
-    if self.paused || self.buffering || offline || self.active >= slots {
+    if self.paused || self.buffering || self.waiting_space || offline || self.active >= slots {
       return None;
     }
     // Только внутри уже подтверждённого набора. При отмене не добавляем трек обратно.
@@ -133,12 +143,16 @@ impl Queue {
         self.order.push_front(track_ref.to_owned());
       }
       Outcome::Unsupported => *job = Job::Unsupported,
-      Outcome::Failed(e) => *job = Job::Failed { error: e },
+      Outcome::Failed(e) => {
+        if e == "no_space" { self.waiting_space = true; }
+        *job = Job::Failed { error: e };
+      }
     }
   }
 
   /// Упавшие — снова в очередь (нескачиваемые — нет: повтор ничего не даст).
   fn retry(&mut self) {
+    self.waiting_space = false;
     for (r, (_, job)) in self.jobs.iter_mut() {
       if matches!(job, Job::Failed { .. }) {
         *job = Job::Queued;
@@ -153,6 +167,7 @@ impl Queue {
     }
     let jobs = &self.jobs;
     self.order.retain(|r| jobs.contains_key(r));
+    if !self.space_failed() { self.waiting_space = false; }
   }
 
   fn snapshot(&self) -> Snapshot {
@@ -201,20 +216,29 @@ async fn run(app: AppHandle, track: Track) {
   pump(&app);
 }
 
+async fn save_audio(r: &str, fetch: impl std::future::Future<Output = Result<(), FetchErr>>) -> Outcome {
+  if track_cache::is_pinned(r) { return Outcome::Done }
+  let result = match track_cache::pin(r) {
+    Ok(true) => Ok(()),
+    Ok(false) => fetch.await,
+    Err(e) => Err(crate::stream::disk_error(e)),
+  };
+  match result {
+    Ok(()) => Outcome::Done,
+    Err(FetchErr::Stopped) => Outcome::Stopped,
+    Err(FetchErr::Unsupported) => Outcome::Unsupported,
+    // Офлайн включили посреди куска — очередь продолжит сама.
+    Err(FetchErr::Failed(_)) if crate::offline::is_on() => Outcome::Stopped,
+    Err(FetchErr::Failed(e)) => Outcome::Failed(e),
+  }
+}
+
 /// Пакет на трек: аудио (из автокэша, если там уже лежит), потом обложка и текст — они не обязательны.
 async fn download(app: &AppHandle, core: &Core, track: &Track) -> Outcome {
   let r = track.ref_.as_str();
-  if !track_cache::is_pinned(r) && !track_cache::pin(r) {
-    let stop = || crate::offline::is_on() || !queue().keeps(r);
-    match crate::stream::fetch_track(core, r, true, &stop).await {
-      Ok(()) => {}
-      Err(FetchErr::Stopped) => return Outcome::Stopped,
-      Err(FetchErr::Unsupported) => return Outcome::Unsupported,
-      // офлайн включили посреди куска — это не сбой, очередь продолжит сама
-      Err(FetchErr::Failed(_)) if crate::offline::is_on() => return Outcome::Stopped,
-      Err(FetchErr::Failed(e)) => return Outcome::Failed(e),
-    }
-  }
+  let stop = || crate::offline::is_on() || !queue().keeps(r);
+  let audio = save_audio(r, crate::stream::fetch_track(core, r, true, &stop)).await;
+  if audio != Outcome::Done { return audio; }
   if !queue().keeps(r) {
     return Outcome::Stopped;
   }
@@ -482,6 +506,30 @@ mod tests {
     q.retry();
     assert_eq!(take_all(&mut q), ["a"]);
     assert_eq!(q.snapshot().jobs.get("b"), Some(&Job::Unsupported));
+  }
+
+  #[test]
+  fn no_space_holds_only_pending_work_and_preserves_manual_pause() {
+    let mut q = Queue::default();
+    q.add(vec![tr("a"), tr("b"), tr("c"), tr("d")]);
+    assert_eq!(take_all(&mut q), ["a", "b"]);
+    q.finish("a", Outcome::Failed("no_space".into()));
+    assert!(q.keeps("b") && q.take(false).is_none());
+    q.finish("b", Outcome::Done);
+    assert_eq!((q.snapshot().done, q.snapshot().left), (1, 2));
+    assert!(q.take(false).is_none());
+    q.paused = true;
+    q.retry();
+    assert!(q.take(false).is_none());
+    q.paused = false;
+    assert_eq!(take_all(&mut q), ["c", "d"]);
+    q.finish("c", Outcome::Failed("no_space".into()));
+    q.finish("d", Outcome::Done);
+    q.cancel(&["c".into()]);
+    assert_eq!(take_all(&mut q), ["a"]);
+    q.finish("a", Outcome::Failed("no_space".into()));
+    q.add(vec![tr("new")]);
+    assert_eq!(take_all(&mut q), ["new"]);
   }
 
   #[test]

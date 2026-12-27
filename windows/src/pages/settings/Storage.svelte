@@ -107,7 +107,12 @@
   const queueShown = $derived(downloads.queue.left > 0 || downloads.failed > 0)
   const queueText = $derived.by(() => {
     const left = downloads.queue.left
-    if (!left) return t('Не скачалось: {n}', { n: downloads.failed })
+    const full = Object.values(downloads.queue.jobs).some(job => job.state === 'failed' && job.error === 'no_space')
+    if (!left || full) {
+      const count = t('Не скачалось: {n}', { n: downloads.failed })
+      const reason = full ? `${count} · ${t('Не хватает места для загрузки')}` : count
+      return left ? `${reason} · ${t('осталось {n}', { n: left })}` : reason
+    }
     const rest = t('осталось {n}', { n: left })
     if (offline.on) return `${t('Офлайн-режим: продолжится, когда он выключится')} · ${rest}`
     if (downloads.queue.paused) return `${t('Пауза')} · ${rest}`

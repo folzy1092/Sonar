@@ -254,31 +254,42 @@ pub fn is_pinned(track_ref: &str) -> bool {
 
 /// Перенести копию из автокэша в скачанное (без сети). false — на диске трека нет.
 /// Лежит в короткой памяти (`<кэш>/recent`) — тоже переносом.
-pub fn pin(track_ref: &str) -> bool {
-  [DIR.get(), RECENT.get()].into_iter().flatten().any(|from| move_to_pinned(from, track_ref))
+pub fn pin(track_ref: &str) -> std::io::Result<bool> {
+  for from in [DIR.get(), RECENT.get()].into_iter().flatten() {
+    if move_to_pinned(from, track_ref)? { return Ok(true); }
+  }
+  Ok(false)
 }
 
-fn move_to_pinned(from: &Path, track_ref: &str) -> bool {
-  let Some(pinned) = PINNED.get() else { return false };
+// Под COMMIT. Плеер находит файл по .audio. Если место кончилось на записи типа,
+// оставляем исходный файл нетронутым и не выдаём WAV/MP4 за MP3.
+fn publish_pinned(source: &Path, audio: &Path, mime_path: &Path, mime: &str) -> std::io::Result<()> {
+  let mut sidecar = File::create(mime_path)?;
+  let result = sidecar.write_all(mime.as_bytes()).and_then(|_| sidecar.sync_all());
+  drop(sidecar);
+  result.and_then(|_| fs::rename(source, audio)).inspect_err(|_| {
+    let _ = fs::remove_file(mime_path);
+  })
+}
+
+fn move_to_pinned(from: &Path, track_ref: &str) -> std::io::Result<bool> {
+  let Some(pinned) = PINNED.get() else { return Ok(false) };
   let (from_audio, from_mime) = paths(from, track_ref);
   let (to_audio, to_mime) = paths(pinned, track_ref);
   let _commit = COMMIT.lock().unwrap();
-  if found(pinned, track_ref).is_some() { return true; }
-  let Ok(meta) = fs::metadata(&from_audio) else { return false };
+  if found(pinned, track_ref).is_some() { return Ok(true); }
+  let Ok(meta) = fs::metadata(&from_audio) else { return Ok(false) };
   let bytes = meta.len();
   if !meta.is_file() || bytes == 0 {
-    return false;
+    return Ok(false);
   }
   let mime = fs::read_to_string(&from_mime).map(|m| m.trim().to_owned()).unwrap_or_else(|_| "audio/mpeg".into());
-  if fs::rename(&from_audio, &to_audio).is_err() {
-    return false;
-  }
-  let _ = fs::write(&to_mime, &mime);
+  publish_pinned(&from_audio, &to_audio, &to_mime, &mime)?;
   let _ = fs::remove_file(&from_mime);
   drop(_commit);
   let file = file_name(&to_audio);
   notify(Change::Added { track_ref: track_ref.to_owned(), file, mime, bytes, pinned: true });
-  true
+  Ok(true)
 }
 
 /// Убрать из скачанного (файл удаляется).
@@ -350,6 +361,8 @@ pub struct Writer {
   mime: String,
   file: Option<File>,
   written: u64,
+  #[cfg(test)]
+  pub(crate) test_capacity: Option<u64>,
   expect: Option<u64>,
   done: bool,
 }
@@ -369,8 +382,9 @@ impl Writer {
   }
 
   /// В скачанное (без лимита, автокэш может быть выключен).
-  pub fn pinned(track_ref: &str, mime: &str, expect: Option<u64>) -> Option<Self> {
-    Self::open(PINNED.get()?, true, track_ref, mime, expect)
+  pub fn pinned(track_ref: &str, mime: &str, expect: Option<u64>) -> std::io::Result<Option<Self>> {
+    let Some(dir) = PINNED.get() else { return Ok(None) };
+    Self::open_checked(dir, true, track_ref, mime, expect)
   }
 
   /// В короткую память (`<кэш>/recent`): только при выключенном автокэше, не больше её предела.
@@ -412,56 +426,82 @@ impl Writer {
   }
 
   fn open(dir: &Path, pinned: bool, track_ref: &str, mime: &str, expect: Option<u64>) -> Option<Self> {
+    Self::open_checked(dir, pinned, track_ref, mime, expect).ok().flatten()
+  }
+
+  fn open_checked(dir: &Path, pinned: bool, track_ref: &str, mime: &str, expect: Option<u64>) -> std::io::Result<Option<Self>> {
     let (audio, mime_path) = paths(dir, track_ref);
     if audio.exists() {
-      return None;
+      return Ok(None);
     }
     // разные части на процесс и на запись: скачивание и проигрывание могут писать одно и то же
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let n = SEQ.fetch_add(1, Ordering::Relaxed);
     let part = dir.join(format!("{}.{}-{n}.part", key(track_ref), std::process::id()));
-    let file = File::create(&part).ok()?;
+    let file = File::create(&part)?;
     let track_ref = track_ref.to_owned();
-    Some(Self { track_ref, pinned, temp: false, recent: false, cap: None, part, audio, mime_path, mime: mime.to_owned(), file: Some(file), written: 0, expect, done: false })
+    Ok(Some(Self {
+      track_ref, pinned, temp: false, recent: false, cap: None, part, audio, mime_path,
+      mime: mime.to_owned(), file: Some(file), written: 0, expect, done: false,
+      #[cfg(test)] test_capacity: None,
+    }))
   }
 
   pub fn write(&mut self, chunk: &[u8]) {
-    let ok = self.file.as_mut().is_some_and(|f| f.write_all(chunk).is_ok());
-    self.written += chunk.len() as u64;
-    if !ok || self.over_cap() {
+    // Ошибка автокэша не должна прерывать звучащий поток.
+    let _ = self.write_checked(chunk);
+  }
+
+  pub fn write_checked(&mut self, chunk: &[u8]) -> std::io::Result<()> {
+    let Some(file) = self.file.as_mut() else { return Err(std::io::ErrorKind::WriteZero.into()) };
+    let n = chunk.len() as u64;
+    #[cfg(test)]
+    if self.test_capacity.is_some_and(|limit| self.written + n > limit) {
+      self.file = None;
+      return Err(std::io::ErrorKind::StorageFull.into());
+    }
+    let result = file.write_all(chunk);
+    self.written += n;
+    if result.is_err() || self.over_cap() {
       self.file = None;
     }
+    result
   }
 
   /// Всё записано: проверить размер, переименовать, вытеснить лишнее. true — файл на месте.
-  pub fn finish(mut self) -> bool {
-    let Some(f) = self.file.take() else { return false };
-    if self.pinned && f.sync_all().is_err() { return false; }
-    if !f.metadata().is_ok_and(|m| m.is_file() && m.len() == self.written) { return false; }
+  pub fn finish(self) -> bool {
+    self.finish_checked().unwrap_or(false)
+  }
+
+  pub fn finish_checked(mut self) -> std::io::Result<bool> {
+    let Some(f) = self.file.take() else { return Ok(false) };
+    if self.pinned { f.sync_all()?; }
+    let metadata = f.metadata()?;
+    if !metadata.is_file() || metadata.len() != self.written { return Ok(false); }
     drop(f);
     if self.written == 0 || self.expect.is_some_and(|n| n != self.written) {
-      return false;
+      return Ok(false);
     }
     // пока писался в автокэш, трек скачали — копия не нужна
     if !self.pinned && is_pinned(&self.track_ref) {
-      return false;
+      return Ok(false);
     }
     let auto = !self.pinned && !self.temp;
     let _commit = COMMIT.lock().unwrap();
     // Другой писатель успел первым. Сохраняем его пару аудио и типа файла.
-    if self.audio.exists() || (!self.pinned && is_pinned(&self.track_ref)) { return false; }
+    if self.audio.exists() || (!self.pinned && is_pinned(&self.track_ref)) { return Ok(false); }
     let admission = if auto { ADMISSION_LIMIT.load(Ordering::Relaxed) } else { 0 };
-    if !self.commit_admitted(admission) {
-      return false;
+    if !self.commit_admitted(admission)? {
+      return Ok(false);
     }
-    let _ = fs::write(&self.mime_path, &self.mime);
+    if !self.pinned { let _ = fs::write(&self.mime_path, &self.mime); }
     self.done = true;
     drop(_commit);
     if self.recent {
       crate::recent_cache::after_write(&self.track_ref);
     }
     if self.temp {
-      return true;
+      return Ok(true);
     }
     let (track_ref, mime) = (std::mem::take(&mut self.track_ref), std::mem::take(&mut self.mime));
     let pinned = self.pinned;
@@ -471,14 +511,19 @@ impl Writer {
     } else if admission == 0 {
       evict();
     }
-    true
+    Ok(true)
   }
 
-  fn commit_admitted(&self, admission: u64) -> bool {
+  fn commit_admitted(&self, admission: u64) -> std::io::Result<bool> {
     if admission != 0 && self.audio.parent().is_none_or(|dir| self.written > cache_room_in(dir, admission)) {
-      return false;
+      return Ok(false);
     }
-    fs::rename(&self.part, &self.audio).is_ok()
+    if self.pinned {
+      publish_pinned(&self.part, &self.audio, &self.mime_path, &self.mime)?;
+    } else {
+      fs::rename(&self.part, &self.audio)?;
+    }
+    Ok(true)
   }
 }
 
@@ -692,7 +737,7 @@ mod tests {
       w.write(b"data");
       w.file.take().unwrap().sync_all().unwrap();
       if std::env::var_os("SONAR_TEST_AFTER_RENAME").is_some() {
-        assert!(w.commit_admitted(0));
+        assert!(w.commit_admitted(0).unwrap());
       }
       // Не вызывать Drop. Никаких событий индекса до повторного запуска.
       std::process::exit(72)
@@ -772,6 +817,14 @@ mod tests {
     failed.write(b"more");
     assert!(!failed.finish() && !part.exists());
 
+    let typed = make("sc:typed");
+    let part = typed.part.clone();
+    let mime_path = typed.mime_path.clone();
+    fs::create_dir(&mime_path).unwrap();
+    assert!(typed.finish_checked().is_err());
+    assert!(!part.exists() && found(&dir, "sc:typed").is_none());
+    fs::remove_dir(&mime_path).unwrap();
+
     let blocked = make("sc:blocked");
     let part = blocked.part.clone();
     fs::create_dir(&blocked.audio).unwrap();
@@ -827,18 +880,18 @@ mod tests {
     w.write(b"new");
     drop(w.file.take());
     // Start with 4 bytes, already above the temporary quota of 2. Reject a newly finished stream.
-    assert!(!w.commit_admitted(2));
+    assert!(!w.commit_admitted(2).unwrap());
     assert!(!new.exists());
     assert_eq!(fs::read(&old).unwrap(), b"old!");
     // Exact remaining space is valid; a second concurrent completion sees the first file.
-    assert!(w.commit_admitted(7));
+    assert!(w.commit_admitted(7).unwrap());
     assert_eq!(cache_room_in(&dir, 7), 0);
     let mut another = Writer::open(&dir, false, "sc:2", "audio/mpeg", Some(1)).unwrap();
     another.write(b"x");
     drop(another.file.take());
-    assert!(!another.commit_admitted(7));
+    assert!(!another.commit_admitted(7).unwrap());
     // Removing the temporary restriction permits the next write, still without deleting data.
-    assert!(another.commit_admitted(0));
+    assert!(another.commit_admitted(0).unwrap());
     assert_eq!(fs::read(old).unwrap(), b"old!");
     assert_eq!(fs::read(new).unwrap(), b"new");
     fs::remove_dir_all(&dir).unwrap();

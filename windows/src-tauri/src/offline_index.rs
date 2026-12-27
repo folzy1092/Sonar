@@ -56,7 +56,7 @@ pub fn init(app: &AppHandle) {
   });
 }
 
-fn apply(store: &Store, c: Change) -> anyhow::Result<()> {
+pub(crate) fn apply(store: &Store, c: Change) -> anyhow::Result<()> {
   match c {
     Change::Added { track_ref, file, mime, bytes, pinned } => store.offline_put(&track_ref, &file, &mime, bytes, kind(pinned)),
     Change::Removed { file, pinned } => store.offline_drop_file(&file, kind(pinned)),

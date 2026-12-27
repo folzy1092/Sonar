@@ -39,6 +39,7 @@ struct Group {
 }
 
 #[derive(Default, Debug)]
+#[cfg_attr(test, derive(serde::Serialize))]
 pub(crate) struct Usage {
   pub tracks: u64,
   pub tracks_bytes: u64,

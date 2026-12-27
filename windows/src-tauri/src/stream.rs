@@ -423,7 +423,7 @@ pub enum Target {
 fn writer(track_ref: &str, to: Target, cap: Option<u64>, mime: &str, expect: Option<u64>) -> Result<track_cache::Writer, FetchErr> {
   let w = match to {
     Target::Cache => track_cache::Writer::new(track_ref, mime, expect),
-    Target::Pinned => track_cache::Writer::pinned(track_ref, mime, expect),
+    Target::Pinned => track_cache::Writer::pinned(track_ref, mime, expect).map_err(disk_error)?,
     Target::Blend => track_cache::Writer::blend(track_ref, mime, expect),
     Target::Recent => track_cache::Writer::recent(track_ref, mime, expect),
   }
@@ -464,8 +464,16 @@ fn failed(e: impl std::fmt::Display) -> FetchErr {
   FetchErr::Failed(e.to_string())
 }
 
+pub(crate) fn disk_error(error: std::io::Error) -> FetchErr {
+  failed(if error.kind() == std::io::ErrorKind::StorageFull {
+    "no_space"
+  } else {
+    "файл не записался"
+  })
+}
+
 /// Тело ответа — в файл, кусками (FLAC бывает за 40 МБ). `stop` обрывает: недописанный файл удалит `Drop`.
-async fn write_body<E: std::fmt::Display>(
+pub(crate) async fn write_body<E: std::fmt::Display>(
   mut w: track_cache::Writer,
   mut body: impl futures_util::Stream<Item = Result<axum::body::Bytes, E>> + Unpin,
   stop: &(dyn Fn() -> bool + Send + Sync),
@@ -475,14 +483,14 @@ async fn write_body<E: std::fmt::Display>(
     if stop() {
       return Err(FetchErr::Stopped);
     }
-    w.write(&chunk.map_err(failed)?);
+    w.write_checked(&chunk.map_err(failed)?).map_err(disk_error)?;
     check_cap(&w)?;
   }
   // отменили на последнем куске — не класть файл в кэш и индекс
   if stop() {
     return Err(FetchErr::Stopped);
   }
-  if w.finish() { Ok(()) } else { Err(failed("файл не сошёлся по размеру")) }
+  if w.finish_checked().map_err(disk_error)? { Ok(()) } else { Err(failed("файл не сошёлся по размеру")) }
 }
 
 /// HLS: скачать init-кусок и все куски по порядку и склеить в один файл.
@@ -504,14 +512,14 @@ async fn write_hls(
     if !r.status().is_success() {
       return Err(failed(format!("CDN ответил {}", r.status())));
     }
-    w.write(&r.bytes().await.map_err(failed)?);
+    w.write_checked(&r.bytes().await.map_err(failed)?).map_err(disk_error)?;
     check_cap(&w)?;
   }
   // отменили на последнем куске — не класть файл в кэш и индекс
   if stop() {
     return Err(FetchErr::Stopped);
   }
-  if w.finish() { Ok(()) } else { Err(failed("файл не записался")) }
+  if w.finish_checked().map_err(disk_error)? { Ok(()) } else { Err(failed("файл не записался")) }
 }
 
 /// Скачать трек целиком на диск: в автокэш (`pinned` = false) или в скачанное («Скачать», `downloads.rs`).
