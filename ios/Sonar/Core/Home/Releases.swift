@@ -46,6 +46,7 @@ struct ReleaseGroup: Hashable, Sendable {
     /// Сколько треков в записи (у альбома без треков в ленте — 0).
     let count: Int
     let items: [ReleaseItem]
+    var aliases: [String] = []
 }
 
 /// Чистая часть «Новинок» — тесты гоняют на Linux. Зеркало `windows/src/lib/new-releases.svelte.ts`
@@ -100,7 +101,15 @@ enum ReleaseMath {
     static func group(_ items: [ReleaseItem]) -> [ReleaseGroup] {
         var order: [String] = []
         var byKey: [String: [ReleaseItem]] = [:]
+        var aliases: [String: [String]] = [:]
+        var primary: [ReleaseItem] = []
         for item in items {
+            if let match = primary.first(where: { sameRelease($0, item) }) {
+                let key = releaseKey(match)
+                if !(aliases[key] ?? []).contains(item.ref) { aliases[key, default: []].append(item.ref) }
+                continue
+            }
+            primary.append(item)
             let key = releaseKey(item)
             if var list = byKey[key] {
                 if !list.contains(where: { $0.ref == item.ref }) {
@@ -112,7 +121,22 @@ enum ReleaseMath {
                 byKey[key] = [item]
             }
         }
-        return order.compactMap { key in byKey[key].flatMap { toGroup(key: key, list: $0) } }
+        return order.compactMap { key in
+            guard var group = toGroup(key: key, list: byKey[key] ?? []) else { return nil }
+            group.aliases = aliases[key] ?? []
+            return group
+        }
+    }
+
+    private static func sameRelease(_ a: ReleaseItem, _ b: ReleaseItem) -> Bool {
+        func normalized(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        guard a.kind == b.kind, a.ref.prefix(while: { $0 != ":" }) != b.ref.prefix(while: { $0 != ":" }),
+              !normalized(a.released).isEmpty, a.released == b.released, !normalized(a.title).isEmpty,
+              !normalized(a.artist).isEmpty, normalized(a.title) == normalized(b.title),
+              normalized(a.artist) == normalized(b.artist) else { return false }
+        if a.kind == .album { return !normalized(a.coverURL ?? "").isEmpty && a.coverURL == b.coverURL }
+        return a.track?.album == nil && b.track?.album == nil &&
+            (a.track?.durationMs ?? 0) > 0 && a.track?.durationMs == b.track?.durationMs
     }
 
     private static func toGroup(key: String, list: [ReleaseItem]) -> ReleaseGroup? {
@@ -140,12 +164,12 @@ enum ReleaseMath {
 
     /// Запись уже знакома, если знаком её ключ — или (память до группировки) все её строки. Как ПК `groupKnown`.
     static func groupKnown(_ group: ReleaseGroup, known: Set<String>) -> Bool {
-        known.contains(group.key) || group.items.allSatisfy { known.contains($0.ref) }
+        known.contains(group.key) || (group.items.count == 1 && group.aliases.contains(where: known.contains)) || group.items.allSatisfy { known.contains($0.ref) }
     }
 
     /// Что запомнить о записи: ключ и все её строки (старая память по ref тоже узнаёт). Как ПК `groupMarks`.
     static func groupMarks(_ group: ReleaseGroup) -> [String] {
-        [group.key] + group.items.map(\.ref)
+        [group.key] + group.items.map(\.ref) + group.aliases
     }
 
     /// Свежие записи, о которых ещё не знали, — порядок ленты (новые первыми). Свежесть — по самой новой дате записи.

@@ -42,7 +42,7 @@ final class DeepLinkIntentTests: XCTestCase {
     }
 
     func testMalformedLinksDoNotDegradeToOrdinaryTracks() throws {
-        let invalid = ["album/sc:1", "album/scalb:1/extra", "album/scalb:1?q", "album/vkalb:7", "album/ymalb:-1",
+        let invalid = ["album/sc:1", "album/scalb:1/extra", "album/scalb:1?q", "album/vkalb:7", "album/ymalb:-1", "album/ym:album:-1", "album/ym-album:7/extra",
                        "album/spalb:short", "album/ytalb:A%2FB", "album/ytalb:", "user/foo/bar", "user/a",
                        "user/abc?query", "user/abc#extra", "someone@user/name", "track/sc:42?at=1",
                        "track/sc:42?at=2&duration=2", "track/sc:42?at=2&duration=9&at=1",

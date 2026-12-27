@@ -21,6 +21,7 @@ struct HomeView: View {
     @State private var showUpdate = false
     @State private var showModes = false
     @State private var showSections = false
+    @State private var showMissed = false
     @AppStorage("home.sections") private var savedLayout = ""
     /// Тап по вкладке «Главная» (и по левому кругу свёрнутой панели) — наверх.
     @State private var scroll = ScrollPosition(idType: HomeSectionID.self)
@@ -32,7 +33,7 @@ struct HomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 header
-                SonarField(active: active && !showModes && !showSections, playing: myWavePlaying && !offline.isOn, color: Theme.accent)
+                SonarField(active: active && !showModes && !showSections && !showMissed, playing: myWavePlaying && !offline.isOn, color: Theme.accent)
                     .frame(height: largeType ? 184 : 290)
                     .padding(.horizontal, -Sp.gutter)
                     .padding(.top, 4)
@@ -88,6 +89,21 @@ struct HomeView: View {
                 .presentationCornerRadius(30)
                 .presentationBackground(Theme.background)
         }
+        .sheet(isPresented: $showMissed) {
+            MissedReleasesSheet { group in
+                showMissed = false
+                let tracks = group.items.compactMap { $0.track }
+                if group.kind == .album {
+                    router.push(.album(ref: group.ref, title: group.title), on: .home, chrome: chrome)
+                } else if !tracks.isEmpty {
+                    engine.play(tracks, at: 0, context: "Новинки", tapped: true)
+                }
+            }
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(30)
+            .presentationBackground(Theme.background)
+        }
+        .onChange(of: AccountStore.shared.sessionStamp) { _, _ in showMissed = false }
         .sheet(isPresented: $showSections) {
             HomeSectionsSheet(saved: $savedLayout)
                 .presentationDragIndicator(.visible)
@@ -371,11 +387,18 @@ struct HomeView: View {
 
     @ViewBuilder
     private var releases: some View {
-        if !feed.releases.isEmpty {
+        if !feed.releases.isEmpty || !PlaylistStore.shared.artists.isEmpty {
             VStack(alignment: .leading, spacing: 14) {
-                Text("Релизы")
-                    .sonarFont(largeType ? .h2 : .sub, weight: largeType ? .bold : .semibold)
-                    .foregroundStyle(Theme.text)
+                HStack {
+                    Text("Релизы")
+                        .sonarFont(largeType ? .h2 : .sub, weight: largeType ? .bold : .semibold)
+                        .foregroundStyle(Theme.text)
+                    Spacer()
+                    Button(t("Пропущенные релизы")) { showMissed = true }
+                        .sonarFont(.small, weight: .semibold)
+                        .foregroundStyle(Theme.accent)
+                        .frame(minHeight: 44)
+                }
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: tiles.gap) {
                         ForEach(Array(feed.releases.prefix(20).enumerated()), id: \.element.ref) { index, album in

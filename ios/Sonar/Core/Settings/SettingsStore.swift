@@ -172,11 +172,22 @@ final class SettingsStore {
         wavePickRevision.observe((["wave.mode"] + MixOptions.keys).map { string($0) }.joined(separator: ":"))
     }
 
+    // Синк видит только обычные имена двух ключей текущего владельца. Старый
+    // неподписанный снимок не переносим в первый вошедший аккаунт.
+    private static let releasePrefix = "local.releases.v2."
+    private static let releaseKeys: Set<String> = ["notify.releases_seen", "notify.releases_toasted"]
+    var releaseOwner: String { owner() }
+    private func localKey(_ key: String) -> String {
+        guard Self.releaseKeys.contains(key) else { return key }
+        let scope = owner()
+        return scope == "guest" ? key : Self.releasePrefix + scope + "." + key
+    }
+
     /// Явное эффективное значение: локальный профиль выше основного хранилища, без умолчаний.
     /// `storedValues` по-прежнему только основное хранилище для синхронизации.
     func explicitValue(_ key: String) -> SettingValue? {
         if SettingsFileV2.keys.contains(key), let local = overrides[key] { return local }
-        return values[key]
+        return values[localKey(key)]
     }
 
     func value(_ key: String) -> SettingValue? {
@@ -212,7 +223,7 @@ final class SettingsStore {
             }
         }
         if serverSetting(key), values[key] != value { serverRevision &+= 1 }
-        values[key] = value
+        values[localKey(key)] = value
         if key == "wave.mode" || MixOptions.keys.contains(key) { observeWaveSettings() }
         if let data = try? JSONEncoder().encode(values) {
             storage.set(data, forKey: Self.storageKey)
@@ -268,13 +279,17 @@ final class SettingsStore {
     @ObservationIgnored var onChange: (@MainActor (String) -> Void)?
 
     /// Явно заданные значения, без умолчаний — то, что едет в синк.
-    var storedValues: [String: SettingValue] { values }
+    var storedValues: [String: SettingValue] {
+        var snapshot = values.filter { !$0.key.hasPrefix(Self.releasePrefix) }
+        for key in Self.releaseKeys { snapshot[key] = values[localKey(key)] }
+        return snapshot
+    }
 
     /// Убрать значение (пришло удаление) — снова действует умолчание.
     func remove(_ key: String) {
-        guard values[key] != nil else { return }
+        guard values[localKey(key)] != nil else { return }
         if serverSetting(key) { serverRevision &+= 1 }
-        values[key] = nil
+        values[localKey(key)] = nil
         if key == "wave.mode" || MixOptions.keys.contains(key) { observeWaveSettings() }
         if let data = try? JSONEncoder().encode(values) {
             storage.set(data, forKey: Self.storageKey)

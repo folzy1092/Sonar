@@ -35,11 +35,18 @@ enum DeepLink: Equatable {
                   c.user == nil, c.password == nil, c.port == nil, c.fragment == nil,
                   c.percentEncodedPath.hasPrefix("/") else { return nil }
             // В уведомлениях разделитель сервиса может быть закодирован.
-            let ref = String(c.percentEncodedPath.dropFirst()).replacingOccurrences(of: "%3A", with: ":", options: .caseInsensitive)
+            var ref = String(c.percentEncodedPath.dropFirst()).replacingOccurrences(of: "%3A", with: ":", options: .caseInsensitive)
             if host == "user" {
                 guard c.query == nil, FriendsCore.validNick(ref) else { return nil }
                 self = .user(ref)
                 return
+            }
+            // Ранние уведомления о релизах Яндекса использовали два прежних разделителя.
+            // Оба ведут к каноническому альбому, ID проверяем тем же способом ниже.
+            if host == "album" {
+                for legacy in ["ym-album:", "ym:album:"] where ref.hasPrefix(legacy) {
+                    ref = "ymalb:" + ref.dropFirst(legacy.count)
+                }
             }
             let parts = ref.split(separator: ":", omittingEmptySubsequences: false)
             guard parts.count == 2 else { return nil }
