@@ -1,5 +1,8 @@
 // Немецкий словарь (playlist-copy).
 export default {
+  'Версия восстановлена': 'Version wiederhergestellt',
+  'Версия сохранена': 'Version gespeichert',
+  'Сохранённых версий пока нет.': 'Noch keine gespeicherten Versionen.',
   'Версии сета': 'Set-Versionen',
   'Точки переходов': 'Übergangspunkte',
   'Источник изменился': 'Quelle geändert',

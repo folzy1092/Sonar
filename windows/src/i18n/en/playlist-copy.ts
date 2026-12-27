@@ -1,5 +1,8 @@
 // Английский словарь (playlist-copy).
 export default {
+  'Версия восстановлена': 'Version restored',
+  'Версия сохранена': 'Version saved',
+  'Сохранённых версий пока нет.': 'No saved versions yet.',
   'Версии сета': 'Set versions',
   'Точки переходов': 'Transition points',
   'Источник изменился': 'Source changed',

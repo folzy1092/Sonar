@@ -1,5 +1,8 @@
 // Польский словарь (playlist-copy).
 export default {
+  'Версия восстановлена': 'Przywrócono wersję',
+  'Версия сохранена': 'Zapisano wersję',
+  'Сохранённых версий пока нет.': 'Nie ma jeszcze zapisanych wersji.',
   'Версии сета': 'Wersje setu',
   'Точки переходов': 'Punkty przejść',
   'Источник изменился': 'Źródło się zmieniło',

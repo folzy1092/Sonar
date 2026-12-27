@@ -1,5 +1,8 @@
 // Испанский словарь (playlist-copy).
 export default {
+  'Версия восстановлена': 'Versión restaurada',
+  'Версия сохранена': 'Versión guardada',
+  'Сохранённых версий пока нет.': 'Todavía no hay versiones guardadas.',
   'Версии сета': 'Versiones del set',
   'Точки переходов': 'Puntos de transición',
   'Источник изменился': 'La fuente ha cambiado',
