@@ -38,6 +38,7 @@ struct RoomSuggestion: Equatable, Hashable, Sendable {
 struct RoomLimit: Equatable, Sendable {
     var free: Int
     var deep: Int
+    var blend = false
 
     static let standard = RoomLimit(free: 4, deep: 8)
 }
@@ -99,8 +100,8 @@ enum RoomWire {
         json(["type": "room.op", "room": room, "op": op(operation), "client_rev": clientRev])
     }
 
-    static func join(_ room: String, pauseCheck: String? = nil) -> String {
-        var body: [String: Any] = ["type": "room.join", "room": room, "transport_version": 2]
+    static func join(_ room: String, blend: Bool = false, pauseCheck: String? = nil) -> String {
+        var body: [String: Any] = ["type": "room.join", "room": room, "transport_version": blend ? 3 : 2]
         if let pauseCheck { body["pause_check"] = pauseCheck }
         return json(body)
     }
@@ -177,7 +178,7 @@ struct RoomLiveDeps {
     var create: @MainActor (RoomSeed.Manifest) async throws -> Room
     /// (комната, ник) → позвали (`true`) или он уже в комнате.
     var invite: @MainActor (String, String) async throws -> Bool
-    var enter: @MainActor (String, String) async throws -> Room
+    var enter: @MainActor (String, String, Bool) async throws -> Room
     var access: @MainActor (String, RoomAccess.Change?) async throws -> RoomAccess
     var remove: @MainActor (String, String, Int) async throws -> Room
     var after: @MainActor (Int, @escaping @MainActor () -> Void) -> RoomCancel
@@ -191,6 +192,8 @@ struct RoomLiveDeps {
     /// Сокет сейчас открыт: тогда запасной опрос REST не нужен (как ПК `live_connected`).
     var connected: @MainActor () -> Bool
     var say: @MainActor (String, [RoomToastAction]) -> Void
+    var session: @MainActor () -> Int = { 0 }
+    var blendAccess: @MainActor () -> (enabled: Bool, deep: Bool) = { (false, false) }
 }
 
 @MainActor
@@ -313,6 +316,8 @@ final class RoomLive {
     @ObservationIgnored private var dismissed = Set<String>()
     @ObservationIgnored private var samples: [ClockSample] = []
     @ObservationIgnored private var owner = ""
+    @ObservationIgnored private var ownerSession = 0
+    private var stillOwner: Bool { owner == me && ownerSession == deps.session() }
     @ObservationIgnored private var roomEpoch = 0
     @ObservationIgnored private var outgoingOp: Task<Void, Never>?
     @ObservationIgnored private var advanceGeneration = 0
@@ -331,7 +336,8 @@ final class RoomLive {
         live.follower = RoomPlayback(
             player: PlaybackEngine.shared,
             resolve: { [weak live] ref in await live?.track(ref) },
-            serverNow: { [weak live] in live?.now() ?? 0 })
+            serverNow: { [weak live] in live?.now() ?? 0 },
+            ready: { [weak live] room, ok in live?.reportBlend(room, ready: ok) })
         return live
     }()
 
@@ -355,8 +361,9 @@ final class RoomLive {
     }
 
     private func resetIfOtherAccount() {
-        guard owner != me else { return }
+        guard !stillOwner else { return }
         owner = me
+        ownerSession = deps.session()
         clear()
         leaving = nil
         invites = []
@@ -384,6 +391,8 @@ final class RoomLive {
         outgoingOp?.cancel()
         outgoingOp = nil
         advancedKey = ""
+        blendReport = nil
+        blendRequest = nil
         busy = false
         roomId = nil
         confirmed = nil
@@ -480,7 +489,7 @@ final class RoomLive {
         Task {
             guard self.roomEpoch == epoch, self.roomId == id, self.owner == self.me,
                   check == nil || self.pendingPause?.check == check else { return }
-            try? await self.deps.send(RoomWire.join(id, pauseCheck: check))
+            try? await self.deps.send(RoomWire.join(id, blend: self.limit.blend, pauseCheck: check))
         }
     }
 
@@ -576,10 +585,16 @@ final class RoomLive {
             cancelAdvance()
             follower?.stop()
         } else {
-            follower?.follow(room)
+            follow(room)
             scheduleAdvance()
         }
         keepSocket()
+    }
+
+    private func follow(_ snapshot: Room) {
+        var next = snapshot
+        if !limit.blend { next.blend = nil }
+        follower?.follow(next)
     }
 
     private func onError(_ errorRoom: String, _ code: String) {
@@ -603,6 +618,20 @@ final class RoomLive {
             joining = nil
             if ["closed", "not_member", "not_found"].contains(code) {
                 invites.removeAll { $0.roomId == errorRoom }
+            }
+        }
+        if let sent = blendRequest, sent == confirmed?.rev {
+            blendRequest = nil
+            switch code {
+            case "incompatible", "bad_plan", "not_ready", "busy":
+                say(Self.roomErrorText("bad_plan"))
+                return
+            case "late":
+                say(Self.roomErrorText(code))
+                return
+            case "early" where confirmed?.blend?.stage == "armed":
+                return // Повтор ведущего уже назначен. Не замыкаем таймер на нулевой задержке.
+            default: break
             }
         }
         say(Self.roomErrorText(code))
@@ -685,9 +714,9 @@ final class RoomLive {
         let selection = deps.selection()
         let ticket = listLoad.begin()
         await loadLimit(ticket: ticket, account: account)
-        guard usable, account == me, epoch == roomEpoch, !Task.isCancelled, listLoad.accepts(ticket) else { return }
+        guard usable, stillOwner, account == me, epoch == roomEpoch, !Task.isCancelled, listLoad.accepts(ticket) else { return }
         let reply = try? await deps.list()
-        guard usable, account == me, epoch == roomEpoch, !Task.isCancelled,
+        guard usable, stillOwner, account == me, epoch == roomEpoch, !Task.isCancelled,
               listLoad.finish(ticket, success: reply != nil), let mine = reply else { return }
         invites = mine.invites.filter { !dismissed.contains($0.roomId) && $0.roomId != room?.id }
         if let entry, !entry.submitting, !invites.contains(entry.invite) { self.entry = nil }
@@ -704,9 +733,13 @@ final class RoomLive {
 
     private func loadLimit(ticket: UInt64, account: String) async {
         guard !limitLoaded, let found = try? await deps.limits(),
-              !Task.isCancelled, usable, me == account, listLoad.accepts(ticket) else { return }
+              !Task.isCancelled, usable, stillOwner, me == account, listLoad.accepts(ticket) else { return }
         limitLoaded = true
         limit = found
+        if found.blend, roomId != nil {
+            requestJoin()
+            if let room { adopt(room) }
+        }
     }
 
     /// Принять комнату с сервера как свою и подписаться на неё по сокету.
@@ -796,7 +829,7 @@ final class RoomLive {
         cancelJoin = deps.after(Self.joinTTLMs) { [weak self] in self?.joinExpired(roomId) }
         keepSocket()
         do {
-            try await deps.send(RoomWire.join(roomId))
+            try await deps.send(RoomWire.join(roomId, blend: limit.blend))
         } catch {
             guard epoch == roomEpoch, self.roomId == roomId else { return }
             cancelJoinTimer()
@@ -841,7 +874,7 @@ final class RoomLive {
             !Task.isCancelled && usable && account == me && epoch == roomEpoch && entry?.id == request.id && roomId == nil
         }
         do {
-            let result = try await deps.enter(id, password)
+            let result = try await deps.enter(id, password, limit.blend)
             guard current() else { return }
             guard result.id == id, result.isMember(account), !result.closed else {
                 entry?.message = RoomAccess.message(result.closed ? "closed" : "")
@@ -1027,9 +1060,10 @@ final class RoomLive {
             case .play, .queueClear, .close: pendingPause = nil
             default: break
             }
+            blendRequest = nil
             pending.append(operation)
             room = next
-            follower?.follow(next)
+            follow(next)
             scheduleAdvance()
             cancelRollback()
             let epoch = roomEpoch
@@ -1073,12 +1107,90 @@ final class RoomLive {
         if let confirmed { adopt(confirmed) }
     }
 
+    // Сведение R6 не предсказываем. Сначала каждый участник подтверждает собственную пару,
+    // затем сервер назначает общий старт. Клиент не отправляет ссылки на звук или свои настройки.
+    enum BlendAction { case offer, start, cancel }
+
+    @ObservationIgnored private var blendRequest: Int?
+    @ObservationIgnored private var blendReport: (rev: Int, ok: Bool, time: Int)?
+
+    func blendIssue(_ snapshot: Room) -> String? {
+        let access = deps.blendAccess()
+        if !access.enabled { return t("Сведение временно отключено. Ваша настройка сохранится.") }
+        if !access.deep { return t("Для сведения в комнате нужен Deep у хоста.") }
+        if snapshot.speed != 1 { return t("Для сведения выбери скорость 1×.") }
+        guard queueConfirmed, snapshot == room else { return t("Дождись подтверждения очереди.") }
+        guard let a = RoomPlan.currentRef(snapshot), let b = snapshot.nextEntry?.ref,
+              let length = tracks[a]?.durationMs, let next = tracks[b]?.durationMs,
+              length > 0, next > 0 else { return t("Загружаю…") }
+        if (snapshot.blend?.aEnd ?? length) - RoomCore.anchorPosition(snapshot, serverNow: now()) < 8000 || next <= 6000 {
+            return t("До конца трека слишком мало времени для сведения.")
+        }
+        if snapshot.blend != nil && !snapshot.playing { return t("Продолжи воспроизведение, чтобы подтвердить переход.") }
+        return nil
+    }
+
+    func blend(_ action: BlendAction, in snapshot: Room) {
+        guard stillOwner, snapshot.host == me, limit.blend, snapshot == room, queueConfirmed else { return }
+        switch action {
+        case .offer:
+            guard snapshot.blend == nil, blendIssue(snapshot) == nil, let next = snapshot.nextEntry,
+                  let a = snapshot.queue[snapshot.pos].entryID, let b = next.entryID, a != b,
+                  let aEnd = tracks[snapshot.queue[snapshot.pos].ref]?.durationMs,
+                  let bEnd = tracks[next.ref]?.durationMs else { return }
+            sendBlend(snapshot, op: ["type": "blend.offer", "version": 1, "a": a, "b": b,
+                "a_end_ms": aEnd, "b_end_ms": bEnd, "duration_ms": 6000, "b_in_ms": 0])
+        case .start:
+            guard let plan = snapshot.blend, plan.stage == "preparing", blendIssue(snapshot) == nil,
+                  plan.matches(snapshot, lengths: (plan.aEnd, plan.bEnd)),
+                  Set(plan.ready) == Set(snapshot.members.map(\.username)) else { return }
+            sendBlend(snapshot, op: ["type": "blend.start", "id": plan.id])
+        case .cancel:
+            guard let plan = snapshot.blend else { return }
+            sendBlend(snapshot, op: ["type": "blend.cancel", "id": plan.id])
+        }
+    }
+
+    func reportBlend(_ snapshot: Room, ready: Bool) {
+        guard let plan = snapshot.blend, plan.stage == "preparing", snapshot == room,
+              limit.blend, queueConfirmed, usable, stillOwner else { return }
+        let ok = ready && deps.blendAccess().enabled
+        guard !ok || !plan.ready.contains(me) else { return }
+        let now = deps.localNow()
+        if let sent = blendReport, sent.rev == snapshot.rev, sent.ok == ok, (0..<3000).contains(now - sent.time) { return }
+        blendReport = (snapshot.rev, ok, now)
+        sendBlend(snapshot, op: ["type": "blend.ready", "id": plan.id, "ready": ok])
+    }
+
+    private func sendBlend(_ snapshot: Room, op: [String: Any]) {
+        let epoch = roomEpoch
+        let message = RoomWire.json(["type": "room.op", "room": snapshot.id, "op": op, "client_rev": snapshot.rev])
+        let manual = ["blend.start", "blend.cancel", "blend.offer"].contains(op["type"] as? String ?? "")
+        Task { [weak self] in
+            guard let self, self.limit.blend, self.usable, self.stillOwner, self.roomEpoch == epoch,
+                  self.roomId == snapshot.id, !snapshot.closed, snapshot.isMember(self.me),
+                  self.room == snapshot, self.queueConfirmed else { return }
+            self.blendRequest = snapshot.rev
+            do { try await self.deps.send(message) }
+            catch {
+                guard self.roomEpoch == epoch, self.stillOwner, self.confirmed == snapshot else { return }
+                self.blendRequest = nil
+                if manual { self.say(Self.failText(error)) }
+                self.requestJoin()
+            }
+        }
+    }
+
     /// Лидер: трек доиграл по часам сервера — `next`. Таймер ставим на каждое новое состояние и когда пришла длительность.
     private func scheduleAdvance() {
         cancelAdvance()
         guard let room, queueConfirmed, !room.closed, room.playing, room.leader == me, room.queue.indices.contains(room.pos),
               room.pos + 1 < room.queue.count else { return }
-        let duration = tracks[room.queue[room.pos].ref]?.durationMs ?? 0
+        let duration: Int
+        if let plan = room.blend, plan.stage == "armed" {
+            guard limit.blend, plan.matches(room, lengths: (plan.aEnd, plan.bEnd)) else { return }
+            duration = plan.aEnd
+        } else { duration = tracks[room.queue[room.pos].ref]?.durationMs ?? 0 }
         let key = "\(room.id):\(room.rev):\(room.pos)"
         guard duration > 0, key != advancedKey else { return }
         let wait = RoomCore.advanceDelay(room, durationMs: duration, serverNow: now())
@@ -1093,6 +1205,20 @@ final class RoomLive {
         cancelAdvanceTimer = nil
         guard let room, queueConfirmed, room.playing, !room.closed, room.leader == me,
               "\(room.id):\(room.rev):\(room.pos)" == key, advancedKey != key else { return }
+        if let plan = room.blend, plan.stage == "armed" {
+            guard limit.blend, RoomCore.anchorPosition(room, serverNow: now()) >= plan.aEnd else {
+                scheduleAdvance()
+                return
+            }
+            // До подтверждения B остаётся на своей деке. Повтор прежнего rev не переключит его дважды.
+            sendBlend(room, op: ["type": "blend.finish", "id": plan.id])
+            let generation = advanceGeneration
+            cancelAdvanceTimer = deps.after(3000) { [weak self] in
+                guard let self, self.advanceGeneration == generation else { return }
+                self.advance(key)
+            }
+            return
+        }
         advancedKey = key
         op(.next)
     }
@@ -1153,10 +1279,11 @@ final class RoomLive {
 
     /// Карточка трека: кэш, потом сервис.
     func track(_ ref: String) async -> Track? {
+        guard stillOwner else { return nil }
         if let known = tracks[ref] { return known }
         let epoch = roomEpoch
         let found = await deps.fetchTracks([ref]).filter { !$0.value.title.isEmpty }
-        guard epoch == roomEpoch, owner == me, room?.closed != true else { return nil }
+        guard epoch == roomEpoch, stillOwner, room?.closed != true else { return nil }
         remember(found)
         return found[ref]
     }
@@ -1174,7 +1301,7 @@ final class RoomLive {
     }
 
     private func fillTracks(_ refs: [String], epoch: Int) async {
-        guard epoch == roomEpoch, owner == me, room?.closed != true else { return }
+        guard epoch == roomEpoch, stillOwner, room?.closed != true else { return }
         var seen = Set<String>()
         let need = refs.filter { tracks[$0] == nil && !asking.contains($0) && seen.insert($0).inserted }
         guard !need.isEmpty else { return }
@@ -1183,7 +1310,7 @@ final class RoomLive {
         for start in stride(from: 0, to: need.count, by: Self.fillChunk) {
             let chunk = Array(need[start ..< min(start + Self.fillChunk, need.count)])
             let found = await deps.fetchTracks(chunk).filter { !$0.value.title.isEmpty }
-            guard epoch == roomEpoch, owner == me, room?.closed != true else { return }
+            guard epoch == roomEpoch, stillOwner, room?.closed != true else { return }
             remember(found)
         }
     }
@@ -1204,6 +1331,8 @@ final class RoomLive {
     /// Код ошибки сервера или ядра → текст без технических кодов.
     static func roomErrorText(_ code: String) -> String {
         switch code {
+        case "late": t("До конца трека слишком мало времени для сведения.")
+        case "bad_plan", "not_ready", "busy": t("Сведение доступно, когда все участники подключены и поддерживают переход.")
         case "bad_speed": t("Выбери скорость от 0,5× до 2× с шагом 0,01.")
         case "incompatible": t("Для общей скорости нужна новая версия Sonar у всех участников.")
         case "forbidden": t("У этой роли нет на это прав")

@@ -41,6 +41,10 @@ final class RoomLiveTests: XCTestCase {
         var access: (@MainActor (String, RoomAccess.Change?) async throws -> RoomAccess)?
         var remove: (@MainActor (String, String, Int) async throws -> Room)?
         var onCreate: (@MainActor () -> Void)?
+        var session = 0
+        var blendProtocol = false
+        var blendEnabled = true
+        var deep = false
         var usable = true
         var localNow = 1000
         var attempted: [String] = []
@@ -88,7 +92,9 @@ final class RoomLiveTests: XCTestCase {
                     if self.failList { throw URLError(.notConnectedToInternet) }
                     return RoomList(rooms: self.rooms, invites: self.invites)
                 },
-                limits: { nil },
+                limits: { [weak self] in
+                    self?.blendProtocol == true ? RoomLimit(free: 4, deep: 8, blend: true) : nil
+                },
                 postPart: { [weak self] part in
                     self?.staged.append(part)
                     self?.onPart?()
@@ -101,7 +107,7 @@ final class RoomLiveTests: XCTestCase {
                     return room
                 },
                 invite: { _, _ in true },
-                enter: { [weak self] id, value in
+                enter: { [weak self] id, value, _ in
                     guard let enter = self?.enter else { throw CancellationError() }
                     return try await enter(id, value)
                 },
@@ -138,7 +144,9 @@ final class RoomLiveTests: XCTestCase {
                 say: { [weak self] text, actions in
                     self?.said.append(text)
                     self?.saidActions.append(actions)
-                })
+                },
+                session: { [weak self] in self?.session ?? 0 },
+                blendAccess: { [weak self] in (self?.blendEnabled == true, self?.deep == true) })
             live = RoomLive(deps: deps, follower: follower)
         }
 
@@ -198,6 +206,142 @@ final class RoomLiveTests: XCTestCase {
         await rig.live.load()
         await settle()
         return rig
+    }
+
+    private func blendRig(_ source: Room, username: String = "host", deep: Bool = true) async -> Rig {
+        let rig = Rig()
+        rig.me = username
+        rig.rooms = [source]
+        rig.blendProtocol = true
+        rig.deep = deep
+        for item in source.queue { rig.tracks[item.ref] = makeTrack(item.ref, "A", durationMs: 30000) }
+        await rig.live.load()
+        await settle()
+        return rig
+    }
+
+    func testBlendProtocolHostOnlyNoOptimisticStart() async throws {
+        var value = room(members: ["guest"], playing: true)
+        let old = await joined(value)
+        old.live.blend(.offer, in: value)
+        let guest = await blendRig(value, username: "guest")
+        guest.live.blend(.offer, in: value)
+        let host = await blendRig(value, deep: false)
+        host.live.blend(.offer, in: value)
+        await settle()
+        for rig in [old, guest, host] { XCTAssertTrue(rig.sentOps.isEmpty) }
+        XCTAssertEqual(host.sent.first, RoomWire.join("r1", blend: true))
+        host.deep = true
+        host.live.blend(.offer, in: value)
+        await settle()
+        XCTAssertEqual(host.sentOps, ["blend.offer"])
+        let request = try XCTUnwrap(Rig.object(host.sent.last ?? ""))
+        let op = try XCTUnwrap(request["op"] as? [String: Any])
+        XCTAssertEqual(op["a"] as? String, "q0")
+        XCTAssertEqual(op["b"] as? String, "q1")
+        XCTAssertEqual(op["duration_ms"] as? Int, 6000)
+        XCTAssertEqual(op["a_end_ms"] as? Int, 30000)
+        XCTAssertEqual(op.count, 8)
+        XCTAssertNil(host.live.room?.blend)
+        value.rev += 1
+        value.blend = roomTestPlan(ready: ["host"])
+        host.live.onState(value)
+        host.live.blend(.start, in: value)
+        value.rev += 1
+        value.blend = roomTestPlan(ready: ["host", "guest"])
+        host.live.onState(value)
+        guest.live.onState(value)
+        guest.live.blend(.start, in: value)
+        guest.live.blend(.cancel, in: value)
+        host.live.blend(.start, in: value)
+        await settle()
+        XCTAssertEqual(host.sentOps, ["blend.offer", "blend.start"])
+        XCTAssertTrue(guest.sentOps.isEmpty)
+        XCTAssertEqual(host.live.room?.blend?.stage, "preparing")
+        host.deep = false
+        host.live.blend(.cancel, in: value)
+        await settle()
+        XCTAssertEqual(host.sentOps.last, "blend.cancel")
+    }
+
+    func testBlendCommandCannotSurviveReloginAsSameUsername() async {
+        let value = room(playing: true)
+        let host = await blendRig(value)
+        host.live.blend(.offer, in: value)
+        host.session += 1
+        await settle()
+        XCTAssertTrue(host.sentOps.isEmpty)
+        host.live.syncUsable()
+        XCTAssertNil(host.live.room)
+    }
+
+    func testIncompatibleBlendDoesNotBegin() async {
+        let value = room(playing: true)
+        let host = await blendRig(value)
+        host.live.blend(.offer, in: value)
+        await settle()
+        host.live.receive(event(#"{"type":"room.error","room":"r1","code":"incompatible"}"#))
+        XCTAssertEqual(host.said.last, RoomLive.roomErrorText("bad_plan"))
+        XCTAssertNil(host.live.room?.blend)
+        XCTAssertEqual(host.live.room?.playing, true)
+        host.blendEnabled = false
+        host.live.blend(.offer, in: value)
+        await settle()
+        XCTAssertEqual(host.sentOps, ["blend.offer"])
+    }
+
+    func testFreeGuestRetriesLostReadyAndRejectsLateFailure() async {
+        var value = room(members: ["guest"], playing: true)
+        value.blend = roomTestPlan()
+        let rig = await blendRig(value, username: "guest", deep: false)
+        rig.sendError = URLError(.notConnectedToInternet)
+        rig.live.reportBlend(value, ready: true)
+        await settle()
+        rig.sendError = nil
+        rig.localNow += 2999
+        rig.live.reportBlend(value, ready: true)
+        await settle()
+        XCTAssertTrue(rig.sentOps.isEmpty)
+        rig.localNow += 1
+        rig.live.reportBlend(value, ready: true)
+        await settle()
+        XCTAssertEqual(rig.sentOps, ["blend.ready"])
+        value.rev += 1
+        value.blend = roomTestPlan(ready: ["guest"])
+        rig.live.onState(value)
+        rig.localNow += 3000
+        rig.live.reportBlend(value, ready: true)
+        await settle()
+        XCTAssertEqual(rig.sentOps.count, 1)
+        rig.live.reportBlend(value, ready: false)
+        await settle()
+        XCTAssertEqual(rig.sentOps.count, 2)
+        XCTAssertTrue(rig.sent.last?.contains(#""ready":false"#) == true)
+    }
+
+    func testFreeLeaderRetriesFinishWithoutOrdinaryNextUntilConfirmed() async {
+        var value = room(leader: "guest", members: ["guest"], playing: true)
+        value.blend = roomTestPlan("armed")
+        let rig = await blendRig(value, username: "guest", deep: false)
+        let host = await blendRig(value)
+        rig.localNow += 30000
+        host.localNow += 30000
+        rig.fire(30000)
+        host.fire(30000)
+        await settle()
+        XCTAssertEqual(rig.sentOps, ["blend.finish"])
+        XCTAssertEqual(host.sentOps, [])
+        rig.localNow += 3000
+        rig.fire(3000)
+        await settle()
+        XCTAssertEqual(rig.sentOps, ["blend.finish", "blend.finish"])
+        value.rev += 1
+        value.pos = 1
+        value.blend = nil
+        rig.live.onState(value)
+        rig.fire(3000)
+        await settle()
+        XCTAssertEqual(rig.sentOps.count, 2)
     }
 
     // MARK: вход и предсказание

@@ -491,6 +491,7 @@ final class PlaybackEngine {
         var blendOwner: PlaybackLegacyOwnership.Handoff?
         var slot: Int
     }
+    @ObservationIgnored private var roomDeck: RoomBlendDeck?
     @ObservationIgnored private var preloaded: Preloaded?
     @ObservationIgnored private var preloadLease = PlaybackPreloadLease()
     /// Подгрузка следующего не удалась: какой трек и почему — для строки «следующий не подгружен заранее».
@@ -515,6 +516,7 @@ final class PlaybackEngine {
     @ObservationIgnored private var loadToken = 0 {
         didSet {
             if oldValue != loadToken {
+                discardRoomBlend()
                 resolvingTrack?.cancel()
                 resolvingTrack = nil
                 stopLyricLoop()
@@ -1846,6 +1848,7 @@ final class PlaybackEngine {
 
     /// Пауза; идёт кроссфейд — уходящий трек замолкает сразу.
     func pause() {
+        roomDeck?.output.pause()
         defer { if finishingPlaylistSlot != nil { refreshPlaylistQueue(continuous: false) } }
         handoffPauseSequence &+= 1
         logMarkedAction("pause")
@@ -2809,6 +2812,7 @@ final class PlaybackEngine {
     /// Офлайн включили (`OfflineMode`, OFFLINE.md §9): из «Далее» уходит недоступное; играет недоступный —
     /// затихает и встаёт на паузу (следующий сам не стартует).
     func offlineChanged() {
+        if OfflineFlag.isOn { discardRoomBlend() }
         checkRenderInventory()
         if !OfflineFlag.isOn, holdsOfflineStop, let item = currentItem,
            item.status == .failed || (!loadIntent.autoplay && player.currentItem !== item) {
@@ -3533,6 +3537,8 @@ final class PlaybackEngine {
     private func itemEnded(_ id: ObjectIdentifier?) {
         guard let id, let currentItem, ObjectIdentifier(currentItem) == id else { return }
         guard !endPlaylistPass(), refreshPlaylistQueue() else { return }
+        if let pair = roomDeck, pair.a === currentItem, pair.frame != nil, loadIntent.autoplay,
+           !playbackBlocked, !holdsOfflineStop, sleep?.isEndOfTrack != true { return }
         guard InstalledBuildAccess.shared.permitsUse else { pause(); return }
         switch naturalEndGate.receive(generation: loadToken, autoplay: loadIntent.autoplay,
                                       interrupted: sessionActivation.interrupted, offline: holdsOfflineStop) {
@@ -4116,6 +4122,7 @@ final class PlaybackEngine {
                     (ownsNative && lastPlayingGeneration == loadToken))
             }
             sessionActivation.beganInterruption()
+            roomDeck?.output.pause()
             pauseRender()
             stopOutputWatch()
             blend.invalidateHandoff("прерывание_аудио")
@@ -4287,7 +4294,12 @@ final class PlaybackEngine {
         // HLS в сведении: громкость кривых — у плеера, поверх обычной (`BlendPlayerDeck`)
         let deck = currentItem.flatMap { blendDecks[ObjectIdentifier($0)] }
         deck?.baseGain = volume
-        let target = Float(volume * (deck?.hlsGain ?? 1))
+        let target = Float(volume * (deck?.hlsGain ?? 1) * (roomDeck?.frame?.aGain ?? 1))
+        if let pair = roomDeck, pair.output === standby, let frame = pair.frame {
+            standby.isMuted = player.isMuted
+            let gain = Loudness.gain(lufs: pair.track.loudness, enabled: normalize)
+            standby.volume = Float(gain * frame.bGain * sleepFactor * recapGain)
+        }
         if player.volume != target { player.volume = target }
         if let outgoing {
             let t = outgoing.span > 0 ? now.timeIntervalSince(outgoing.start) / outgoing.span : 1
@@ -6389,5 +6401,120 @@ extension PlaybackEngine {
         guard !stereoCheck.running, !PrivateSession.shared.active, !RemoteFlags.shared.isOff(RemoteFlags.blend),
               !SonarDeep.locked(SonarDeep.mine()), case let .ready(volume) = stereoCheckAccess else { return nil }
         return volume
+    }
+}
+
+// MARK: - Согласованное сведение комнаты
+
+extension PlaybackEngine: RoomBlendPlayer {
+    private func acceptsRoomBlend(_ room: Room) -> Bool {
+        guard let plan = room.blend, plan.stage == "preparing" || plan.stage == "armed",
+              current?.ref == RoomPlan.currentRef(room), current?.available == true,
+              contextTitle == RoomContext.of(room.id), !playingPreview, servedAlias == nil,
+              !playbackBlocked, !holdsOfflineStop, !OfflineFlag.isOn, !blendRemotelyOff, sleep?.isEndOfTrack != true,
+              rendered == nil, !blend.isActive, !blendHold, preloaded == nil, outgoing == nil,
+              tracks.count == 1, order == [0], let item = currentItem, item.status != .failed else { return false }
+        return plan.matches(room, lengths: (plan.aEnd, plan.bEnd))
+    }
+
+    func prepareRoomBlend(_ room: Room, next: Track) async -> Bool {
+        let generation = loadToken, network = OfflineFlag.revision, session = AccountStore.shared.buildAccessSessionEpoch
+        guard acceptsRoomBlend(room), next.ref == room.nextEntry?.ref, next.available,
+              let playable = try? await Self.source(for: next, fresh: false, blend: true),
+              generation == loadToken, network == OfflineFlag.revision, !Task.isCancelled,
+              session == AccountStore.shared.buildAccessSessionEpoch else { return false }
+        return await installRoomBlend(room, next: next, playable: playable)
+    }
+
+    func installRoomBlend(_ room: Room, next: Track, playable: MusicCore.Playable) async -> Bool {
+        guard acceptsRoomBlend(room), let plan = room.blend, next.ref == room.nextEntry?.ref,
+              next.available, !playable.preview, playable.via == nil, !Task.isCancelled,
+              let first = currentItem, player.currentItem === first, roomDeck == nil else { return false }
+        let item = makeItem(playable.source)
+        let second = installBlendStandby(item, gain: 0)
+        let pair = RoomBlendDeck(room: room, plan: plan, first: first, second: item,
+                                 output: second, track: next, quality: Self.label(playable.source),
+                                 hls: Self.streamsHLS(playable.source))
+        roomDeck = pair
+        guard await Self.blendReady(first), await Self.blendReady(item),
+              roomDeck === pair, currentItem === first, player.currentItem === first, standby === second,
+              await pair.position(room), roomDeck === pair, pair.lengths != nil, acceptsRoomBlend(room) else {
+            if roomDeck === pair { discardRoomBlend() }
+            return false
+        }
+        if !pair.hls {
+            let deck = blendDeck(for: item, on: second, hls: false)
+            AudioTap.attach(to: item, leveler: next.loudness == nil, blend: deck.dsp)
+        }
+        return true
+    }
+
+    func applyRoomBlend(_ room: Room, now: Int, held: Bool, force: Bool) -> Bool {
+        guard let pair = roomDeck, let plan = room.blend, pair.planID == plan.id,
+              pair.roomID == room.id, acceptsRoomBlend(room), pair.output === standby,
+              pair.a === currentItem, pair.track.ref == room.nextEntry?.ref,
+              let lengths = pair.lengths, plan.matches(room, lengths: lengths) else { return false }
+        if plan.stage == "preparing" { return player.currentItem === pair.a && pair.frame == nil }
+        if sessionActivation.interrupted { pair.output.pause(); return true }
+        let paused = held || pausedOutsideRoom
+        guard let frame = plan.frame(room, now: now, lengths: lengths, held: paused) else { return false }
+        // До конца A комната ведёт его через привычную подстройку, затем обе деки идут на 1×.
+        if frame.aMs >= plan.aOut - 500 {
+            setRoomRate(1)
+            if paused || !room.playing {
+                if player.rate != 0 || loadIntent.autoplay {
+                    if pausedOutsideRoom { pause() } else { pauseForRoom() }
+                }
+            } else if !frame.finished, player.currentItem === pair.a {
+                let error = abs(currentSeconds() * 1000 - Double(frame.aMs))
+                if outputSeekPending == nil, force || (error > 100 && (player.rate == 0 || pair.frame?.runB != true)) {
+                    seek(toMs: frame.aMs)
+                }
+                if player.rate == 0 { resume() }
+            } else if frame.finished, player.rate != 0 { player.pause() }
+        }
+        guard roomDeck === pair else { return false }
+        if frame.runB && frame.finished && !loadIntent.autoplay {
+            // Личную паузу могли снять между EOF и запоздавшим ответом ведущего.
+            guard !paused, activateSession() else { return false }
+            loadIntent = .play
+        }
+        if frame.runB, !loadIntent.autoplay || sessionActivation.interrupted { return false }
+        pair.sync(frame, now: now, force: force)
+        applyVolumes()
+        return true
+    }
+
+    func discardRoomBlend() {
+        guard let pair = roomDeck else { return }
+        roomDeck = nil
+        pair.stop()
+        blendDecks[ObjectIdentifier(pair.b)] = nil
+        applyVolumes()
+    }
+
+    func promoteRoomBlend(_ room: Room, previous: Room, held: Bool) -> Bool {
+        guard let pair = roomDeck, pair.frame != nil, pair.lengths != nil, pair.planID == previous.blend?.id,
+              pair.roomID == room.id, acceptsRoomBlend(previous), pair.output === standby,
+              pair.a === currentItem, pair.track.ref == RoomPlan.currentRef(room),
+              standby.currentItem === pair.b, pair.b.status == .readyToPlay else { return false }
+        let pause = held || pausedOutsideRoom || sessionActivation.interrupted || !loadIntent.autoplay
+        if pause { standby.pause() }
+        roomDeck = nil
+        finishPlay(skipped: false)
+        player.pause()
+        player.removeAllItems()
+        blendDecks[ObjectIdentifier(pair.a)] = nil
+        active = 1 - active
+        tracks = [pair.track]
+        queueId += 1
+        fadeIn = nil
+        naturalEndGate.clear()
+        advance(to: Preloaded(pos: 0, ref: pair.track.ref, item: pair.b, onStandby: true,
+                              quality: pair.quality, hls: pair.hls, via: nil, slot: 0))
+        if pause { loadIntent = .paused }
+        isPlaying = player.rate != 0
+        updateFades()
+        return true
     }
 }

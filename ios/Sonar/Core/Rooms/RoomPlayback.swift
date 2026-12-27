@@ -175,6 +175,16 @@ protocol RoomPlayer: AnyObject {
     func endRoom(_ id: String)
 }
 
+/// Вторая дека принадлежит только комнате. Вход в роль хоста или личная подписка
+/// гостя не дают права принять план без проверки обоих источников на этом устройстве.
+@MainActor
+protocol RoomBlendPlayer: RoomPlayer {
+    func prepareRoomBlend(_ room: Room, next: Track) async -> Bool
+    func applyRoomBlend(_ room: Room, now: Int, held: Bool, force: Bool) -> Bool
+    func promoteRoomBlend(_ room: Room, previous: Room, held: Bool) -> Bool
+    func discardRoomBlend()
+}
+
 @MainActor
 final class RoomPlayback {
     static let tickMs = 1000
@@ -202,7 +212,17 @@ final class RoomPlayback {
     /// Трек в плеере не открылся (404): повторяем только когда комната дала новое состояние (rev), а не каждую секунду.
     private var stalled: (ref: String, rev: Int)?
 
-    init(player: RoomPlayer, resolve: @escaping Resolve, serverNow: @escaping @MainActor () -> Int) {
+    private let ready: @MainActor (Room, Bool) -> Void
+    private var peer: RoomBlendPlayer? { player as? RoomBlendPlayer }
+    private var preparing: Task<Void, Never>?
+    private var prepareTimeout: Task<Void, Never>?
+    private var frameTimer: Task<Void, Never>?
+    private var prepared: Bool?
+    private var attemptID = 0
+
+    init(player: RoomPlayer, resolve: @escaping Resolve, serverNow: @escaping @MainActor () -> Int,
+         ready: @escaping @MainActor (Room, Bool) -> Void = { _, _ in }) {
+        self.ready = ready
         self.player = player
         self.resolve = resolve
         self.serverNow = serverNow
@@ -211,6 +231,17 @@ final class RoomPlayback {
     /// Следовать за комнатой; новый снимок — сразу сверка.
     func follow(_ room: Room) {
         if let known = self.room, known.id != room.id { stop() }
+        let promoted = reconcileBlend(room)
+        // Не оставлять комнату в вечном ожидании, если не ответил даже поиск текущей A.
+        if room.blend?.stage == "preparing", prepareTimeout == nil, prepared == nil {
+            let ticket = attemptID
+            prepareTimeout = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                guard let self, self.attemptID == ticket, self.prepared == nil,
+                      let latest = self.room, latest.blend?.stage == "preparing" else { return }
+                self.refuse(latest)
+            }
+        }
         // Голос, ответ о готовности и роль в очереди меняют rev, но не транспорт.
         // Даже пропустив промежуточные ответы при переподключении, не снимаем внешнюю паузу.
         if let known = self.room, known.hasChoices, room.hasChoices, !room.closed,
@@ -218,6 +249,7 @@ final class RoomPlayback {
            known.anchor == room.anchor, known.sharedSpeed == room.sharedSpeed, known.leader == room.leader {
             if stalled?.rev == known.rev { stalled?.rev = room.rev }
             self.room = room
+            if known.blend != room.blend { Task { await run() } }
             return
         }
         let wasPlaying = self.room?.playing == true
@@ -231,7 +263,7 @@ final class RoomPlayback {
             stalled = nil
             forceSeek = false
             clearStart()
-            if !room.closed, !room.queue.isEmpty, queueGeneration == player.roomQueueGeneration,
+            if !promoted, !room.closed, !room.queue.isEmpty, queueGeneration == player.roomQueueGeneration,
                player.local(inRoom: room.id)?.ref != nil {
                 player.clearRoomQueue(room.id)
                 queueGeneration = player.roomQueueGeneration
@@ -276,6 +308,103 @@ final class RoomPlayback {
         Task { await run() }
     }
 
+    private func cancelBlend() {
+        attemptID &+= 1
+        prepareTimeout?.cancel()
+        prepareTimeout = nil
+        preparing?.cancel()
+        preparing = nil
+        frameTimer?.cancel()
+        frameTimer = nil
+        prepared = nil
+        if queueGeneration == player.roomQueueGeneration { peer?.discardRoomBlend() }
+    }
+
+    private func reconcileBlend(_ next: Room) -> Bool {
+        guard let old = room, let plan = old.blend else { return false }
+        if !next.closed, plan.id == next.blend?.id, Self.sameEntry(old, next), old.nextEntry == next.nextEntry,
+           let current = next.blend, current.stage == "preparing" || current.stage == "armed",
+           current.matches(next, lengths: (plan.aEnd, plan.bEnd)) { return false }
+        defer { cancelBlend() }
+        // Обычный ручной next не должен принять B на середине сведения.
+        guard plan.stage == "armed", !next.closed, next.playing, next.pos == old.pos + 1,
+              next.queue.indices.contains(next.pos), next.queue[next.pos] == old.nextEntry,
+              next.anchor.position >= plan.bIn + plan.duration,
+              queueGeneration == player.roomQueueGeneration, prepared == true,
+              peer?.promoteRoomBlend(next, previous: old, held: localPaused || player.pausedOutsideRoom) == true
+        else { return false }
+        queueGeneration = player.roomQueueGeneration
+        return true
+    }
+
+    private func refuse(_ snapshot: Room) {
+        cancelBlend()
+        prepared = false
+        if snapshot.blend?.stage == "preparing" { ready(snapshot, false) }
+    }
+
+    /// Возвращает true, когда транспорт обеих дек уже ведут общие часы.
+    private func mix(_ snapshot: Room, local: RoomLocal?) -> Bool {
+        guard let plan = snapshot.blend, plan.stage == "preparing" || plan.stage == "armed" else { return false }
+        guard let peer, let next = snapshot.nextEntry, plan.matches(snapshot, lengths: (plan.aEnd, plan.bEnd)),
+              local?.ref == RoomPlan.currentRef(snapshot), player.lastFailedRef != local?.ref else {
+            refuse(snapshot)
+            return false
+        }
+        if prepared == nil, preparing == nil {
+            let ticket = attemptID
+            preparing = Task { [weak self, resolve] in
+                let track = await resolve(next.ref)
+                guard !Task.isCancelled, let self, ticket == self.attemptID,
+                      self.queueGeneration == peer.roomQueueGeneration else { return }
+                var success = false
+                if let track, track.ref == next.ref, track.available {
+                    success = await peer.prepareRoomBlend(snapshot, next: track)
+                }
+                guard !Task.isCancelled, ticket == self.attemptID else { return }
+                self.prepareTimeout?.cancel()
+                self.prepareTimeout = nil
+                self.preparing = nil
+                if success { self.prepared = true }
+                else if let latest = self.room { self.refuse(latest); return }
+                await self.run()
+            }
+        }
+        guard let prepared else { return false }
+        if !prepared {
+            if plan.stage == "preparing" { ready(snapshot, false) }
+            return false
+        }
+        let held = localPaused || player.pausedOutsideRoom
+        let now = serverNow()
+        guard peer.applyRoomBlend(snapshot, now: now, held: held, force: forceSeek) else {
+            refuse(snapshot)
+            return false
+        }
+        if plan.stage == "preparing" {
+            ready(snapshot, true)
+            return false
+        }
+        frameTimer?.cancel()
+        frameTimer = nil
+        if !held, snapshot.playing, let start = plan.start {
+            let delay = max(20, min(500, start - now))
+            if now < start + plan.duration {
+                frameTimer = Task { [weak self] in
+                    do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                    _ = self?.renderFrame()
+                }
+            }
+        }
+        // До входа в стык оставляем стандартную синхронизацию A, включая будущий якорь.
+        return RoomCore.anchorPosition(snapshot, serverNow: now) >= plan.aOut - 500
+    }
+
+    private func renderFrame() -> Bool {
+        guard let room, room.blend?.stage == "armed", queueGeneration == player.roomQueueGeneration else { return false }
+        return mix(room, local: player.local(inRoom: room.id))
+    }
+
     private static func sameEntry(_ a: Room, _ b: Room) -> Bool {
         guard a.queue.indices.contains(a.pos), b.queue.indices.contains(b.pos) else {
             return a.queue.isEmpty && b.queue.isEmpty
@@ -290,6 +419,7 @@ final class RoomPlayback {
     func pauseLocally() {
         guard let room else { return }
         localPaused = true
+        frameTimer?.cancel()
         clearStart()
         if queueGeneration == player.roomQueueGeneration, player.local(inRoom: room.id) != nil {
             player.pauseForRoom()
@@ -303,6 +433,7 @@ final class RoomPlayback {
         queueGeneration = player.roomQueueGeneration
         // Явный запрос повторяет поиск недоступного трека один раз. Тик его не повторяет.
         missing = nil
+        if prepared == false { cancelBlend() }
         // нажатие — явное желание вернуться в комнату: чужую паузу (наушники, звонок) снимаем, как при новом состоянии комнаты
         player.releaseRoomHold()
         forceSeek = true
@@ -311,6 +442,7 @@ final class RoomPlayback {
 
     /// Вышли из комнаты или её закрыли: плеер останавливаем, если он играл под комнату.
     func stop() {
+        cancelBlend()
         selection &+= 1
         localPaused = false
         let previous = room
@@ -347,10 +479,20 @@ final class RoomPlayback {
     }
 
     private func step() async {
-        guard let room, !room.queue.isEmpty, !player.isOpening, queueGeneration == player.roomQueueGeneration else { return }
+        guard let room, !room.queue.isEmpty else { return }
+        guard queueGeneration == player.roomQueueGeneration else {
+            if room.blend?.stage == "preparing" { refuse(room) }
+            return
+        }
+        guard !player.isOpening else { return }
         let local = player.local(inRoom: room.id)
         let plan = RoomPlan.make(room, local: local ?? RoomLocal(ref: nil, positionMs: 0, durationMs: 0, playing: false),
                                  serverNow: serverNow(), force: forceSeek)
+        if room.blend != nil, plan.load == nil, mix(room, local: local) {
+            forceSeek = false
+            clearStart()
+            return
+        }
         // флаг гасим, когда шаг дошёл до плеера: пока грузим трек или плеер открывает его, просьба ждёт
         if plan.load == nil { forceSeek = false }
         // нечего грузить, а в плеере не комната (комната пустая, лидер ждёт): чужую музыку не трогаем
@@ -400,6 +542,7 @@ final class RoomPlayback {
     private func load(_ ref: String, in room: Room) async {
         // трека не достать (не нашли / плеер не взял) — просьба «Синхронизировать» уходит вместе с ним, а не ждёт до следующего трека
         if ref == missing {
+            if room.blend?.stage == "preparing" { refuse(room) }
             forceSeek = false
             return
         }
@@ -409,7 +552,8 @@ final class RoomPlayback {
         guard selection == attempt, queueGeneration == player.roomQueueGeneration, let current = self.room,
               current.id == room.id,
               RoomPlan.currentRef(current) == ref else { return }
-        guard let track else {
+        guard let track, track.ref == ref else {
+            if current.blend?.stage == "preparing" { refuse(current) }
             missing = ref
             forceSeek = false
             return
@@ -420,6 +564,7 @@ final class RoomPlayback {
             queueGeneration = player.roomQueueGeneration
             again = true
         } else {
+            if current.blend?.stage == "preparing" { refuse(current) }
             missing = ref
             forceSeek = false
         }

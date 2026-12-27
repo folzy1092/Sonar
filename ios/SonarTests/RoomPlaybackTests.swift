@@ -172,7 +172,27 @@ final class RoomPlaybackTests: XCTestCase {
     // MARK: ведение
 
     @MainActor
-    final class FakePlayer: RoomPlayer {
+    final class FakePlayer: RoomBlendPlayer {
+        var acceptsBlend = true
+        var frames: [RoomBlend.Frame] = []
+        func prepareRoomBlend(_ room: Room, next: Track) async -> Bool {
+            calls.append("prepare:" + next.ref)
+            return acceptsBlend
+        }
+        func applyRoomBlend(_ room: Room, now: Int, held: Bool, force: Bool) -> Bool {
+            if let frame = room.blend?.frame(room, now: now, lengths: (30000, 30000), held: held) {
+                frames.append(frame)
+            }
+            return true
+        }
+        func promoteRoomBlend(_ room: Room, previous: Room, held: Bool) -> Bool {
+            guard let ref = RoomPlan.currentRef(room) else { return false }
+            state?.ref = ref
+            calls.append("promote:" + ref)
+            return true
+        }
+        func discardRoomBlend() {}
+
         var roomQueueGeneration = 0
         private(set) var roomRate: Double?
         var state: RoomLocal?

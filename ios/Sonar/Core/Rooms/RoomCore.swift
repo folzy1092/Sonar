@@ -83,7 +83,7 @@ struct Room: Codable, Hashable, Sendable {
 struct RoomBlend: Codable, Hashable, Sendable {
     let id, stage, a, b: String
     let version, aEnd, aOut, bIn, bEnd, duration: Int
-    let start: Int?
+    var start: Int?
     let gains: [[Double]]
     let rates: [Double]
     let ready: [String]
@@ -318,11 +318,13 @@ enum RoomCore {
         func at(_ position: Int, playing: Bool? = nil) -> (inout Room) -> Void {
             { r in
                 r.anchor = RoomAnchor(serverTs: serverNow, position: max(0, position))
+                if playing == nil || (playing == true && position != room.anchor.position) { r.blend = nil }
                 if let playing { r.playing = playing }
             }
         }
         func startTrack(_ pos: Int) -> (inout Room) -> Void {
             { r in
+                r.blend = nil
                 r.pos = pos
                 r.anchor = RoomAnchor(serverTs: serverNow + startDelayMs, position: 0)
             }
@@ -468,6 +470,14 @@ enum RoomCore {
                     if changed { next.members[i].nextReady = nil }
                 }
             }
+        }
+        if var plan = next.blend {
+            if plan.matches(next, lengths: (plan.aEnd, plan.bEnd)) {
+                if plan.stage == "armed" {
+                    plan.start = next.playing ? next.anchor.serverTs + plan.aOut - next.anchor.position : nil
+                }
+                next.blend = plan
+            } else { next.blend = nil }
         }
         next.rev = room.rev + 1
         return .success(next)

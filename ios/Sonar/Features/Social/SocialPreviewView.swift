@@ -224,8 +224,46 @@ struct SocialPreviewView: View {
             .disabled(!live.queueConfirmed)
             Text(t("Твой ответ видят участники. Если кто-то не может слушать, остальные продолжают."))
                 .font(.footnote).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
+            if live.limit.blend && (room.host == me || room.blend != nil) {
+                Divider().overlay(Theme.line)
+                TimelineView(ScreenTicks(active: scenePhase == .active && room.playing, interval: 1)) { _ in
+                    roomBlend(room)
+                }
+            }
         }
         .padding(16)
+    }
+
+    private func roomBlend(_ room: Room) -> some View {
+        let host = room.host == me
+        let issue = host ? live.blendIssue(room) : nil
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(t("Сведение")).font(.subheadline.weight(.medium)).foregroundStyle(Theme.text)
+            if let plan = room.blend {
+                if plan.stage == "armed" {
+                    Text(t("Переход согласован · {s} с", ["s": (Double(plan.duration) / 1000).formatted()]))
+                } else if plan.stage == "unavailable" {
+                    Text(t("Не все устройства могут воспроизвести переход. Треки пойдут по очереди."))
+                } else {
+                    Text(t("Готовы к сведению · {n} из {total}", ["n": String(plan.ready.count), "total": String(room.members.count)]))
+                }
+            }
+            if host {
+                if let issue, room.blend == nil || room.blend?.stage == "preparing" { Text(issue) }
+                if let plan = room.blend {
+                    if plan.stage == "preparing" {
+                        chip(t("Свести треки"), on: false) { live.blend(.start, in: room) }
+                            .disabled(issue != nil || !room.members.allSatisfy { plan.ready.contains($0.username) })
+                    }
+                    chip(t("Без сведения"), on: false) { live.blend(.cancel, in: room) }
+                        .disabled(!live.queueConfirmed)
+                } else {
+                    chip(t("Подготовить сведение на 6 с"), on: false) { live.blend(.offer, in: room) }
+                        .disabled(issue != nil)
+                }
+            }
+        }
+        .font(.footnote).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder private func answers(_ room: Room, id: String, current: Bool?) -> some View {
