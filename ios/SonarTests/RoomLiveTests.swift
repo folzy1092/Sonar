@@ -319,6 +319,28 @@ final class RoomLiveTests: XCTestCase {
         XCTAssertTrue(rig.sent.last?.contains(#""ready":false"#) == true)
     }
 
+    func testLostRejectionRetriesEvenWhenFirstTrackIsStillOpening() async {
+        var value = room(members: ["guest"], playing: true)
+        value.blend = roomTestPlan()
+        let rig = await blendRig(value, username: "guest", deep: false)
+        rig.sendError = URLError(.timedOut)
+        rig.live.reportBlend(value, ready: false)
+        await settle()
+        rig.sendError = nil
+        rig.localNow += 3000
+        rig.fire(3000)
+        await settle()
+        XCTAssertEqual(rig.sentOps, ["blend.ready"])
+        XCTAssertTrue(rig.sent.last?.contains(#""ready":false"#) == true)
+        value.rev += 1
+        value.blend = roomTestPlan("unavailable")
+        rig.live.onState(value)
+        rig.localNow += 3000
+        rig.fire(3000)
+        await settle()
+        XCTAssertEqual(rig.sentOps.count, 1)
+    }
+
     func testFreeLeaderRetriesFinishWithoutOrdinaryNextUntilConfirmed() async {
         var value = room(leader: "guest", members: ["guest"], playing: true)
         value.blend = roomTestPlan("armed")

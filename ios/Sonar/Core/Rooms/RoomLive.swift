@@ -392,6 +392,8 @@ final class RoomLive {
         outgoingOp = nil
         advancedKey = ""
         blendReport = nil
+        cancelBlendRefusal?()
+        cancelBlendRefusal = nil
         blendRequest = nil
         busy = false
         roomId = nil
@@ -1111,6 +1113,7 @@ final class RoomLive {
     // затем сервер назначает общий старт. Клиент не отправляет ссылки на звук или свои настройки.
     enum BlendAction { case offer, start, cancel }
 
+    @ObservationIgnored private var cancelBlendRefusal: RoomCancel?
     @ObservationIgnored private var blendRequest: Int?
     @ObservationIgnored private var blendReport: (rev: Int, ok: Bool, time: Int)?
 
@@ -1160,6 +1163,19 @@ final class RoomLive {
         if let sent = blendReport, sent.rev == snapshot.rev, sent.ok == ok, (0..<3000).contains(now - sent.time) { return }
         blendReport = (snapshot.rev, ok, now)
         sendBlend(snapshot, op: ["type": "blend.ready", "id": plan.id, "ready": ok])
+        cancelBlendRefusal?()
+        cancelBlendRefusal = nil
+        // Поиск A мог так и не завершиться. Отказ по таймауту повторяем даже без следующего тика
+        // плеера. Для положительного ответа тик сначала перепроверяет обе физические деки.
+        if !ok {
+            let epoch = roomEpoch
+            cancelBlendRefusal = deps.after(3000) { [weak self] in
+                guard let self, self.roomEpoch == epoch, self.room == snapshot,
+                      self.blendReport?.ok == false, self.blendReport?.time == now else { return }
+                self.blendReport = nil
+                self.reportBlend(snapshot, ready: false)
+            }
+        }
     }
 
     private func sendBlend(_ snapshot: Room, op: [String: Any]) {
