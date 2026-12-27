@@ -714,6 +714,7 @@ const en: Dict = {
   "Отозвать ключ? Всё, что его использует, перестанет работать.": "Revoke the key? Everything that uses it will stop working.",
   "Да, отозвать": "Yes, revoke",
   "Кабинет работает с включённым JavaScript.": "The account page needs JavaScript turned on.",
+  "Сессия истекла. Войди снова, чтобы продолжить.": "Your session expired. Sign in again to continue.",
   "Загружаем кабинет…": "Loading your account…",
   "Повторить": "Try again",
   "Кабинет": "Account",

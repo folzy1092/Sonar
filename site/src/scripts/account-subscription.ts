@@ -34,7 +34,8 @@ interface SubStrings {
 }
 
 export interface SubscriptionView {
-  load: () => Promise<void>
+  snapshot: () => { plan: PlanId; period: PeriodId } | null
+  load: (draft?: { plan: PlanId; period: PeriodId } | null) => Promise<void>
   reset: () => void
 }
 
@@ -60,7 +61,7 @@ function show(el: HTMLElement | null, on: boolean): void {
 
 export function initSubscription(root: HTMLElement, onSessionLost: () => void): SubscriptionView {
   const raw = root.querySelector('[data-sub-strings]')?.textContent
-  if (!raw) return { load: async () => {}, reset: () => {} }
+  if (!raw) return { load: async () => {}, reset: () => {}, snapshot: () => null }
   const s = JSON.parse(raw) as SubStrings
   const q = <T extends HTMLElement>(selector: string): T | null => root.querySelector<T>(selector)
 
@@ -233,7 +234,7 @@ export function initSubscription(root: HTMLElement, onSessionLost: () => void): 
     }
   }
 
-  async function load(): Promise<void> {
+  async function load(draft?: { plan: PlanId; period: PeriodId } | null): Promise<void> {
     const me = ++run
     showState('loading')
     try {
@@ -252,6 +253,10 @@ export function initSubscription(root: HTMLElement, onSessionLost: () => void): 
       session = info
       live = readPayments(config?.data)
       plan = startingPlan(session.deep, Date.now())
+      if (draft) {
+        if (!isPlanLocked(draft.plan, session.deep, Date.now())) plan = draft.plan
+        period = draft.period
+      }
       busy = false
       setupMethods()
       render()
@@ -274,9 +279,12 @@ export function initSubscription(root: HTMLElement, onSessionLost: () => void): 
     period = DEFAULT_PERIOD
     busy = false
     if (agree) agree.checked = false
+    for (const input of [...planInputs, ...periodInputs, ...methodInputs]) input.checked = false
+    if (contextEl) contextEl.textContent = ''
+    if (summaryEl) summaryEl.textContent = ''
     setError('')
     showState('loading')
   }
 
-  return { load, reset }
+  return { load, reset, snapshot: () => session ? { plan, period } : null }
 }

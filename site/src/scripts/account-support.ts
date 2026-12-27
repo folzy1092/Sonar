@@ -37,8 +37,24 @@ import { suggestFaq } from '../lib/faq-suggest'
 import { createUploader, type Uploader } from './account-support-upload'
 import { messageItem, ticketHeader, ticketRow, type IconFactory, type SupportStrings } from './account-support-render'
 
+// В памяти вкладки остаётся только текст активной формы. Без кода диагностики и вложений.
+interface SupportDraft {
+  view: ViewName
+  filter: TicketFilter
+  id: string | null
+  kind: TicketKind | null
+  topic: string
+  platform: string
+  text: string
+  selection: [number, number]
+  focused: boolean
+  scroll: number
+}
+
 export interface SupportView {
-  load: () => Promise<void>
+  refresh: () => void
+  snapshot: () => SupportDraft | null
+  load: (draft?: SupportDraft | null) => Promise<void>
   reset: () => void
 }
 
@@ -112,7 +128,7 @@ const toTicket = (d: TicketDetail): Ticket => ({
 
 export function initSupport(root: HTMLElement, onSessionLost: () => void): SupportView {
   const raw = root.querySelector('[data-sup-strings]')?.textContent
-  if (!raw) return { load: async () => {}, reset: () => {} }
+  if (!raw) return { refresh: () => {}, load: async () => {}, reset: () => {}, snapshot: () => null }
   const s = JSON.parse(raw) as SupportStrings
   const q = <T extends HTMLElement>(selector: string): T | null => root.querySelector<T>(selector)
   const qa = <T extends HTMLElement>(selector: string): T[] => [...root.querySelectorAll<T>(selector)]
@@ -320,7 +336,32 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
     return res.ok ? readTicketPage(res.data) : null
   }
 
-  async function load(): Promise<void> {
+  function snapshot(): SupportDraft | null {
+    if (!ready) return null
+    const compose = view === 'compose' && form
+    const area = (compose || (view === 'detail' && reply) || null)?.querySelector('textarea')
+    return {
+      view, filter, id: openId, kind: composeKind,
+      topic: compose ? field(compose, 'topic') : '',
+      platform: compose ? field(compose, 'platform') : '',
+      text: area?.value ?? '',
+      selection: [area?.selectionStart ?? 0, area?.selectionEnd ?? 0],
+      focused: document.activeElement === area,
+      scroll: scrollBox?.scrollTop ?? 0,
+    }
+  }
+
+  function restoreText(target: HTMLFormElement | null, draft: SupportDraft): void {
+    const area = target?.querySelector('textarea')
+    if (!area || area.value) return
+    area.value = draft.text
+    area.setSelectionRange(...draft.selection)
+    if (draft.focused && !panel?.hidden && document.activeElement === document.body) area.focus({ preventScroll: true })
+  }
+
+  let waiting: SupportDraft | null = null
+  async function load(draft: SupportDraft | null = waiting): Promise<void> {
+    waiting = draft
     const me = ++run
     showState('loading')
     try {
@@ -334,9 +375,26 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
       moreFailedOnce = false
       ready = true
       showState('body')
-      const id = parseSupportHash(location.hash)
-      if (id) void openTicket(id, false)
-      else setView('idle')
+      waiting = null
+      if (draft) filter = draft.filter
+      const id = draft?.id ?? parseSupportHash(location.hash)
+      if (id) {
+        await openTicket(id, false)
+        if (me !== run || openId !== id) return
+        if (draft && shown?.id === id && !shownClosed) {
+          restoreText(reply, draft)
+          if (scrollBox) scrollBox.scrollTop = draft.scroll
+        }
+      } else if (draft?.view === 'compose' && form) {
+        setView('compose')
+        for (const input of form.querySelectorAll<HTMLInputElement>('input[type="radio"]')) {
+          if (input.name === 'platform') input.checked = input.value === draft.platform
+          if (input.name === 'topic') input.checked = input.value === draft.topic
+        }
+        restoreText(form, draft)
+        setKind(draft.kind, false)
+        syncCompose()
+      } else setView('idle')
       renderList()
     } catch (err) {
       if (me !== run) return
@@ -501,6 +559,7 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
     const problem = formProblem({ text, files: composeFiles?.count() ?? 0, filesFailed: composeFiles?.failed() ?? 0, logCode })
     if (problem) return showProblem(problem, { text: textError, code: codeError, form: formError })
 
+    const me = run
     sending = true
     syncCompose()
     try {
@@ -515,6 +574,7 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
           fileIds: composeFiles?.ids() ?? [],
         }),
       })
+      if (me !== run) return
       const id = res.ok ? readCreatedId(res.data) : null
       if (res.ok && id) {
         form.reset()
@@ -528,11 +588,14 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
       if (errKind === 'log_code_unknown') setText(codeError, s.errors.log_code_unknown)
       else setText(formError, s.errors[errKind === 'blocked' || errKind === 'too_many' ? errKind : 'generic'])
     } catch (err) {
+      if (me !== run) return
       console.warn('account: обращение не отправилось', err)
       setText(formError, s.errors.network)
     } finally {
-      sending = false
-      syncCompose()
+      if (me === run) {
+        sending = false
+        syncCompose()
+      }
     }
   }
 
@@ -752,11 +815,11 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
   })
 
   // Вернулись на вкладку браузера: сразу свежая переписка и список, не дожидаясь таймера.
-  document.addEventListener('visibilitychange', () => {
+  function refresh(): void {
     if (document.visibilityState !== 'visible' || !ready || !panel || panel.hidden) return
     if (view === 'detail' && openId !== null && !shownClosed && !replySending && !loadingOlder) void loadTicket(openId, true)
     void refreshList()
-  })
+  }
 
   // Ссылку #support/<id> вставили или поменяли руками, пока вкладка открыта.
   window.addEventListener('hashchange', () => {
@@ -779,6 +842,7 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
     nextBefore = null
     moreFailedOnce = false
     ready = false
+    waiting = null
     openId = null
     composeKind = null
     shownClosed = false
@@ -787,6 +851,7 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
     filter = 'all'
     seen = {}
     since = 0
+    try { localStorage.removeItem(SEEN_KEY) } catch { /* хранилище закрыто */ }
     if (faqTimer !== null) clearTimeout(faqTimer)
     list?.replaceChildren()
     msgs?.replaceChildren()
@@ -797,9 +862,10 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
     composeFiles?.clear()
     replyFiles?.clear()
     setKind(null, false)
+    ;[textError, codeError, formError, replyTextError, replyError].forEach((e) => setText(e, ''))
     showState('loading')
     setView('idle')
   }
 
-  return { load, reset }
+  return { load, reset, snapshot, refresh }
 }

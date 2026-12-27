@@ -148,6 +148,9 @@ export function initReferral(root: HTMLElement, onSessionLost: () => void): Refe
     referral = null
     qr?.replaceChildren()
     if (url) url.textContent = ''
+    text('[data-invite-invited]', '')
+    text('[data-invite-paid]', '')
+    text('[data-invite-balance]', '')
     setError('')
     show('loading')
   }

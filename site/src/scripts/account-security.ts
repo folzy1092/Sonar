@@ -39,7 +39,8 @@ export interface SecurityView {
 
 /** Что делать, когда вкладка потеряла сессию: вернуть на вход, при желании — с сообщением. */
 export interface SecurityHooks {
-  onSessionLost: (message?: string) => void
+  onSessionLost: () => void
+  onSignedOut: (message?: string) => void
 }
 
 interface Reply {
@@ -238,9 +239,11 @@ export function initSecurity(root: HTMLElement, hooks: SecurityHooks): SecurityV
     }
     pwSubmit.disabled = true
     pwSubmit.textContent = s.pw.saving
+    const current = run
     try {
       const payload = hadPassword ? { new_password: nextInput.value, old_password: oldInput.value } : { new_password: nextInput.value }
       const res = await call('/password', { method: 'PUT', body: payload })
+      if (current !== run) return
       if (res.ok) {
         account = { ...account, hasPassword: true }
         closePassword(true)
@@ -265,6 +268,7 @@ export function initSecurity(root: HTMLElement, hooks: SecurityHooks): SecurityV
         setText(pwError, err.text)
       }
     } catch (err) {
+      if (current !== run) return
       console.warn('account: пароль не сохранён', err)
       setText(pwError, s.errors.network)
     } finally {
@@ -381,8 +385,10 @@ export function initSecurity(root: HTMLElement, hooks: SecurityHooks): SecurityV
     setText(tgError, '')
     tgUnlinkBtn.disabled = true
     tgUnlinkBtn.textContent = s.tg.unlinking
+    const current = run
     try {
       const res = await call('/telegram', { method: 'DELETE' })
+      if (current !== run) return
       if (res.ok) {
         if (account) account = { ...account, telegramLinked: false, telegramName: '' }
         return renderTelegram()
@@ -390,6 +396,7 @@ export function initSecurity(root: HTMLElement, hooks: SecurityHooks): SecurityV
       const err = failure(res, 'unlink')
       if (!err.lost) setText(tgError, err.text)
     } catch (err) {
+      if (current !== run) return
       console.warn('account: Telegram не отвязан', err)
       setText(tgError, s.errors.network)
     } finally {
@@ -419,8 +426,10 @@ export function initSecurity(root: HTMLElement, hooks: SecurityHooks): SecurityV
       setText(privacyError, '')
       if (value === null || before === undefined) return renderPrivacy()
       select.disabled = true
+      const current = run
       try {
         const res = await call('/privacy', { method: 'PUT', body: { [key]: value } })
+        if (current !== run) return
         const next = res.ok ? readPrivacy(res.data) : null
         if (next) {
           saved = { ...saved, [key]: next[key] }
@@ -432,6 +441,7 @@ export function initSecurity(root: HTMLElement, hooks: SecurityHooks): SecurityV
         // общий «не получилось» заменяем точным: что именно вернули назад
         if (!err.lost) setText(privacyError, err.text === s.errors.generic ? s.privacy.failed : err.text)
       } catch (err) {
+        if (current !== run) return
         console.warn('account: приватность не сохранена', err)
         select.value = before
         setText(privacyError, s.errors.network)
@@ -504,7 +514,9 @@ export function initSecurity(root: HTMLElement, hooks: SecurityHooks): SecurityV
   }
 
   async function reloadDevices(): Promise<void> {
+    const current = run
     const res = await call('/devices')
+    if (current !== run) return
     if (res.ok) {
       const list = readDevices(res.data)
       if (list) {
@@ -521,12 +533,15 @@ export function initSecurity(root: HTMLElement, hooks: SecurityHooks): SecurityV
     const buttons = [...root.querySelectorAll<HTMLButtonElement>('[data-dev-list] button, [data-dev-others]')]
     buttons.forEach((b) => (b.disabled = true))
     setText(devError, '')
+    const current = run
     try {
       const res = await request()
+      if (current !== run) return
       if (res.ok) return await onDone()
       const err = failure(res, 'other')
       if (!err.lost) setText(devError, err.text)
     } catch (err) {
+      if (current !== run) return
       console.warn('account: устройства не изменены', err)
       setText(devError, s.errors.network)
     } finally {
@@ -540,7 +555,7 @@ export function initSecurity(root: HTMLElement, hooks: SecurityHooks): SecurityV
     await changeDevices(
       () => call(`/devices/${encodeURIComponent(d.id)}`, { method: 'DELETE' }),
       // выход из своей сессии стёр cookie — дальше только вход
-      async () => (d.current ? hooks.onSessionLost() : reloadDevices()),
+      async () => (d.current ? hooks.onSignedOut() : reloadDevices()),
     )
     if (button.isConnected) button.textContent = label
   }
@@ -604,16 +619,19 @@ export function initSecurity(root: HTMLElement, hooks: SecurityHooks): SecurityV
     const label = delSubmit.textContent
     delSubmit.disabled = true
     delSubmit.textContent = s.danger.deleting
+    const current = run
     try {
       const payload = account.hasPassword ? { username: nick.value, password: password.value } : { username: nick.value }
       const res = await call('/account', { method: 'DELETE', body: payload })
+      if (current !== run) return
       if (res.ok) {
         delForm.reset()
-        return hooks.onSessionLost(s.danger.deleted)
+        return hooks.onSignedOut(s.danger.deleted)
       }
       const err = failure(res, 'delete')
       if (!err.lost) setText(delError, err.text)
     } catch (err) {
+      if (current !== run) return
       console.warn('account: аккаунт не удалён', err)
       setText(delError, s.errors.network)
     } finally {
@@ -660,9 +678,13 @@ export function initSecurity(root: HTMLElement, hooks: SecurityHooks): SecurityV
     tgRun++
     account = null
     saved = {}
+    for (const select of selects) select.selectedIndex = -1
     devices = []
     clearFlash()
     closePassword(false)
+    setText(tgStatus, '')
+    setText(tgUrl, '')
+    tgOpen?.removeAttribute('href')
     setText(tgWhy, '')
     setText(tgError, '')
     setText(privacyError, '')
