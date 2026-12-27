@@ -93,20 +93,22 @@ fun FriendsScreen(
     val answering by inbox.answering.collectAsState()
     val reactions = remember(inboxItems) { inbox.events("reaction") }
     val suggested = remember(inboxItems) { inbox.suggested() }
-    var query by rememberSaveable { mutableStateOf("") }
-    var found by remember { mutableStateOf<List<FriendMember>>(emptyList()) }
-    var searching by remember { mutableStateOf(false) }
-    var searchFailed by remember { mutableStateOf(false) }
-    var sent by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var busy by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val owner by SonarApp.account.ownerGeneration.collectAsState()
+    val revision by store.revision.collectAsState()
+    var query by rememberSaveable(owner) { mutableStateOf("") }
+    var found by remember(owner, revision, offline) { mutableStateOf<List<FriendMember>>(emptyList()) }
+    var searching by remember(owner, revision, offline) { mutableStateOf(false) }
+    var searchFailed by remember(owner, revision, offline) { mutableStateOf(false) }
+    var sent by remember(owner, revision, offline) { mutableStateOf<Set<String>>(emptySet()) }
+    var busy by remember(owner, revision, offline) { mutableStateOf<Set<String>>(emptySet()) }
     val known = remember(friends, outgoing, sent) { FriendsLogic.known(friends, outgoing, sent) }
     val nick = FriendsCore.cleanNick(query)
     val listState = rememberLazyListState()
     PageScrollEffects(listState, env)
 
-    LaunchedEffect(offline) { if (!offline) store.refresh() }
-    LaunchedEffect(nick) {
-        if (nick.length < FriendsLogic.SEARCH_MIN) {
+    LaunchedEffect(offline, owner) { if (!offline) store.refresh() }
+    LaunchedEffect(nick, owner, revision, offline) {
+        if (offline || nick.length < FriendsLogic.SEARCH_MIN) {
             found = emptyList()
             searching = false
             searchFailed = false
@@ -141,14 +143,15 @@ fun FriendsScreen(
         scope.launch {
             try {
                 store.send(member.username)
+                sent = sent + member.username
                 toast(context, t("Заявка отправлена"))
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
                 toast(context, failureText(error))
+            } finally {
+                busy = busy - member.username
             }
-            busy = busy - member.username
-            sent = sent + member.username
         }
     }
 

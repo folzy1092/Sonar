@@ -199,6 +199,9 @@ class InboxStore(
     private val answeringFlow = MutableStateFlow<Set<String>>(emptySet())
     private val loading = AtomicBoolean(false)
     private var owner = ""
+    private var revision = 0L
+    private var reloadAfterPage = false
+    private var waitingForList = emptySet<String>()
 
     /** Первая загрузка прошла: дальше новые реакции из опроса — тостом (до неё — старьё за неделю, без тостов). */
     private var primed = false
@@ -234,9 +237,10 @@ class InboxStore(
         if (item.readAt != null || !belongsToOwner(item)) return
         requireClient()
         val who = myUsername()
+        val source = synchronized(lock) { revision }
         val saved = api.markRead(item.id)
         synchronized(lock) {
-            if (owner != who || myUsername() != who || saved.id != item.id || !hasSession()) return
+            if (revision != source || !belongsToOwner(item) || owner != who || myUsername() != who || saved.id != item.id || !hasSession()) return
             itemsFlow.value = InboxCore.merge(itemsFlow.value, listOf(saved))
         }
     }
@@ -265,6 +269,9 @@ class InboxStore(
     private fun clearLocked(newOwner: String) {
         pageAfter = null
         owner = newOwner
+        revision++
+        reloadAfterPage = false
+        waitingForList = emptySet()
         itemsFlow.value = emptyList()
         sentFlow.value = emptyMap()
         toastFlow.value = null
@@ -272,12 +279,26 @@ class InboxStore(
         answeringFlow.value = emptySet()
     }
 
+    /** До свежего снимка старые события сокета не возвращают карточки и тосты. */
+    fun contactChanged(peer: String) = synchronized(lock) {
+        revision++
+        waitingForList += peer
+        val ids = itemsFlow.value.filter { it.from.username == peer }.mapTo(mutableSetOf()) { it.id }
+        itemsFlow.value = itemsFlow.value.filterNot { it.id in ids }
+        answeringFlow.value -= ids
+        sentFlow.value -= peer
+        if (toastFlow.value?.from?.username == peer) toastFlow.value = null
+        pageAfter = null
+        primed = false
+        if (loading.get()) reloadAfterPage = true
+    }
+
     /** Забрать новое с сервера (с курсора). Ошибка запроса — тихо, прежнее остаётся. */
     suspend fun load() {
         if (!available || !loading.compareAndSet(false, true)) return
         try {
             resetIfOtherAccount()
-            val startedOwner = synchronized(lock) { owner }
+            val (startedOwner, source) = synchronized(lock) { owner to revision }
             do {
                 val after = synchronized(lock) { pageAfter }
                 val fetched = try {
@@ -286,17 +307,24 @@ class InboxStore(
                     return
                 }
                 synchronized(lock) {
-                    if (owner != startedOwner || myUsername() != startedOwner) return
+                    if (source != revision || owner != startedOwner || myUsername() != startedOwner || !available) return
                     val old = itemsFlow.value
                     val fresh = InboxCore.newReactions(old, fetched)
                     itemsFlow.value = InboxCore.merge(old, fetched)
                     if (primed && fresh.isNotEmpty() && notifyReactions()) toastFlow.value = fresh.last()
                     fetched.lastOrNull()?.let { pageAfter = it }
-                    if (fetched.size < 200) primed = true
+                    if (fetched.size < 200) {
+                        primed = true
+                        waitingForList = emptySet()
+                    }
                 }
             } while (fetched.size == 200)
         } finally {
-            loading.set(false)
+            val again = synchronized(lock) {
+                loading.set(false)
+                reloadAfterPage.also { reloadAfterPage = false }
+            }
+            if (again) load()
         }
     }
 
@@ -320,6 +348,7 @@ class InboxStore(
     fun receive(item: InboxItem) {
         resetIfOtherAccount()
         synchronized(lock) {
+            if (item.from.username in waitingForList) return
             val known = itemsFlow.value.any { it.id == item.id }
             itemsFlow.value = InboxCore.merge(itemsFlow.value, listOf(item))
             if (!known && item.kind == "reaction" && item.readAt == null && notifyReactions()) toastFlow.value = item
@@ -357,9 +386,10 @@ class InboxStore(
         if (item.kind != "suggestion" || item.answer != null) return
         requireClient()
         val who = myUsername()
-        synchronized(lock) {
+        val source = synchronized(lock) {
             if (!belongsToOwner(item) || item.id in answeringFlow.value) return
             answeringFlow.value += item.id
+            revision
         }
         try {
             val resolved = if (action == InboxAnswer.No) null else {
@@ -370,7 +400,7 @@ class InboxStore(
                 } catch (_: Exception) {
                     null
                 }
-                if (who != myUsername() || !belongsToOwner(item)) return
+                if (who != myUsername() || synchronized(lock) { source != revision || !belongsToOwner(item) }) return
                 requireClient()
                 found?.takeIf { it.ref == card.ref && it.available }
                     ?: throw ApiError(404, "missing_track", "Объект больше недоступен")
@@ -383,11 +413,11 @@ class InboxStore(
                 return
             }
             synchronized(lock) {
-                if (who != owner || who != myUsername() || !hasSession() || saved.item.id != item.id) return
+                if (source != revision || !belongsToOwner(item) || who != owner || who != myUsername() || !hasSession() || saved.item.id != item.id) return
                 itemsFlow.value = InboxCore.merge(itemsFlow.value, listOf(saved.item))
             }
             if (resolved != null && !saved.repeated && saved.item.answer == action.raw &&
-                saved.item.track?.ref == resolved.ref && who == myUsername() && available
+                saved.item.track?.ref == resolved.ref && who == myUsername() && available && synchronized(lock) { revision == source }
             ) enqueue(resolved, action == InboxAnswer.Next)
         } finally {
             synchronized(lock) {

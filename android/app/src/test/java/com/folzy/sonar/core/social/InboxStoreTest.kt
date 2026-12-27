@@ -73,6 +73,30 @@ class InboxStoreTest {
     private val store = InboxStore(api, resolveTrack = { lookup(it) }, isOffline = { offline }, hasSession = { session }, myUsername = { me }, notifyReactions = { notify }, clock = { time })
 
     @Test
+    fun changeDropsOnlyThisPeerAndCancelsLateQueueAnswer() = runBlocking<Unit> {
+        val question = item("q")
+        val other = item("keep").copy(from = InboxItem.From("mira"))
+        store.receive(question)
+        store.receive(other)
+        store.receive(item("r", "reaction"))
+        assertEquals("r", store.toast.value?.id)
+        val gate = CompletableDeferred<Unit>()
+        api.gate = gate
+        api.answered = InboxAnswered(question.copy(answer = "next", updatedAt = now), repeated = false)
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            store.answer(question, InboxAnswer.Next) { _, _ -> error("Поздний ответ попал в очередь") }
+        }
+        assertTrue("q" in store.answering.value)
+        store.contactChanged("kostya")
+        gate.complete(Unit)
+        pending.await()
+        store.receive(item("late", "reaction"))
+        assertNull(store.toast.value)
+        assertTrue(store.answering.value.isEmpty())
+        assertEquals(listOf(other), store.items.value)
+    }
+
+    @Test
     fun readingKeepsPendingAndDoesNotToastMissingTrack() = runBlocking<Unit> {
         val s = item("s")
         val r = item("r", "reaction").copy(track = null)

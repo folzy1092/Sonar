@@ -218,6 +218,41 @@ class FriendsStoreTest {
     }
 
     @Test
+    fun changedPeerIsGoneEvenWhenRefreshFails() = runBlocking<Unit> {
+        val request = FriendRequest("fr", FriendMember("kostya"), 5)
+        api.pending = PendingRequests(listOf(request), listOf(request))
+        store.refresh()
+        store.loadNow()
+        store.contactChanged("kostya")
+        api.failing = true
+        store.refresh()
+        store.loadNow()
+        assertEquals(emptyList(), store.list.value)
+        assertTrue(store.incoming.value.isEmpty() && store.outgoing.value.isEmpty())
+        assertTrue(store.now.value.isEmpty())
+        assertEquals(FriendsStore.NowClock(), store.nowClock.value)
+    }
+
+    @Test
+    fun lateSearchAndActionIgnoreASecondLoginUnderTheSameName() = runBlocking<Unit> {
+        val gate = CompletableDeferred<Unit>()
+        val waiting = object : FriendsApi by api {
+            override suspend fun search(query: String) = gate.await().let { listOf(FriendMember("old")) }
+            override suspend fun block(username: String) = gate.await()
+        }
+        var owner = 1L
+        val guarded = FriendsStore(waiting, { false }, { true }, ownerGeneration = { owner },
+            onContactChanged = { error("Событие уже другого аккаунта") })
+        val search = launch(start = CoroutineStart.UNDISPATCHED) { guarded.search("old"); error("Старый ответ") }
+        val action = launch(start = CoroutineStart.UNDISPATCHED) { guarded.block("old"); error("Старая операция") }
+        owner += 2
+        gate.complete(Unit)
+        search.join()
+        action.join()
+        assertTrue(search.isCancelled && action.isCancelled)
+    }
+
+    @Test
     fun resetClearsEverything() = runBlocking<Unit> {
         store.refresh()
         store.loadNow()

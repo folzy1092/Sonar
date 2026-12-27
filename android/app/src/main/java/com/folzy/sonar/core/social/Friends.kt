@@ -68,6 +68,7 @@ class FriendsStore(
     private val hasSession: () -> Boolean,
     private val clock: () -> Long = System::currentTimeMillis,
     private val ownerGeneration: () -> Long = { 0L },
+    private val onContactChanged: ((String) -> Unit)? = null,
 ) {
     /** Часы сервера из ответа `/friends/now` и наши часы в тот момент — для досчёта позиции трека друга. */
     data class NowClock(val serverNow: Long = 0, val receivedAt: Long = 0)
@@ -79,6 +80,11 @@ class FriendsStore(
     private val clockFlow = MutableStateFlow(NowClock())
     private val listFailedFlow = MutableStateFlow(false)
     private val seq = AtomicInteger()
+    private val changes = MutableStateFlow(0)
+    val revision = changes.asStateFlow()
+    private data class Visit(val generation: Long, val revision: Int)
+    private fun visit() = Visit(ownerGeneration(), seq.get())
+    private fun valid(source: Visit) = available && source == visit()
 
     /** Друзья; `null` — ещё не грузили (или вышли). */
     val list: StateFlow<List<FriendMember>?> = listFlow.asStateFlow()
@@ -102,6 +108,7 @@ class FriendsStore(
     }
 
     /** Офлайн или выход: старые друзья и их треки не висят на экране. */
+    @Synchronized
     fun reset() {
         // ответ, который был в пути при выходе, прежних друзей не вернёт
         seq.incrementAndGet()
@@ -111,30 +118,48 @@ class FriendsStore(
         outgoingFlow.value = emptyList()
         nowFlow.value = emptyList()
         clockFlow.value = NowClock()
+        changes.value = seq.get()
+    }
+
+    /** Сразу забыть контакт даже при сбое следующего запроса. Запоздалый ответ его не вернёт. */
+    @Synchronized
+    fun contactChanged(username: String) {
+        val peer = FriendsCore.cleanNick(username)
+        seq.incrementAndGet()
+        listFlow.value = listFlow.value?.filterNot { FriendsCore.cleanNick(it.username) == peer }
+        incomingFlow.value = incomingFlow.value.filterNot { FriendsCore.cleanNick(it.user.username) == peer }
+        outgoingFlow.value = outgoingFlow.value.filterNot { FriendsCore.cleanNick(it.user.username) == peer }
+        nowFlow.value = nowFlow.value.filterNot { FriendsCore.cleanNick(it.user.username) == peer }
+        if (nowFlow.value.isEmpty()) clockFlow.value = NowClock()
+        changes.value = seq.get()
     }
 
     /** Друзья и заявки; сбой одного из запросов оставляет прежнее значение. */
     suspend fun refresh() {
         if (!available) return
-        val n = seq.get()
-        readList(n)
-        quiet { api.requests() }?.let {
-            if (n != seq.get()) return
-            incomingFlow.value = it.incoming
-            outgoingFlow.value = it.outgoing
+        val source = visit()
+        readList(source)
+        if (!valid(source)) return
+        val pending = quiet { api.requests() } ?: return
+        synchronized(this) {
+            if (!valid(source)) return
+            incomingFlow.value = pending.incoming
+            outgoingFlow.value = pending.outgoing
         }
     }
 
     /** Комнате нужен только список: итог загрузки не зависит от отдельного запроса заявок. */
     suspend fun refreshList() {
-        if (available) readList(seq.get())
+        if (available) readList(visit())
     }
 
-    private suspend fun readList(n: Int) {
+    private suspend fun readList(source: Visit) {
         val friends = quiet { api.friends() }
-        if (n != seq.get()) return
-        if (friends != null) listFlow.value = friends
-        listFailedFlow.value = friends == null
+        synchronized(this) {
+            if (!valid(source)) return
+            if (friends != null) listFlow.value = friends
+            listFailedFlow.value = friends == null
+        }
     }
 
     suspend fun loadNow() {
@@ -142,20 +167,21 @@ class FriendsStore(
             reset()
             return
         }
-        val n = seq.get()
+        val source = visit()
         val body = quiet { api.now() } ?: return
-        if (n != seq.get()) return
-        nowFlow.value = body.friends
-        clockFlow.value = NowClock(serverNow = body.now, receivedAt = clock())
+        synchronized(this) {
+            if (!valid(source)) return
+            nowFlow.value = body.friends
+            clockFlow.value = NowClock(serverNow = body.now, receivedAt = clock())
+        }
     }
 
     /** Найденные по нику; `null` — сервер или сеть не ответили (экран скажет об этом, а не «никого нет»). */
-    suspend fun search(query: String): List<FriendMember>? = if (available) quiet { api.search(query) } else emptyList()
+    suspend fun search(query: String): List<FriendMember>? = if (available) quiet { current { api.search(query) } } else emptyList()
 
     /** Отношение к человеку; без входа — ошибка, а не тихое «нет». */
     suspend fun relation(username: String): FriendRelation {
-        if (!hasSession()) throw SocialErrors.signedOut()
-        return api.relation(username)
+        return current { api.relation(username) }
     }
 
     /** Проекция строится на сервере, без подстановки данных владельца или другого режима. */
@@ -173,24 +199,24 @@ class FriendsStore(
 
     private suspend fun <T> current(request: suspend () -> T): T {
         requireClient()
-        val generation = ownerGeneration()
-        val revision = seq.get()
-        val result = request()
-        if (generation != ownerGeneration() || revision != seq.get() || !available) throw CancellationException()
-        return result
+        val source = visit()
+        try {
+            return request()
+        } finally {
+            if (!valid(source)) throw CancellationException()
+        }
     }
 
     /** Шапка публичного профиля глазами меня; `null` — нет входа, офлайн или сервер не ответил. */
-    suspend fun profile(username: String): FriendProfile? = if (available) quiet { api.profile(username) } else null
+    suspend fun profile(username: String): FriendProfile? = if (available) quiet { current { api.profile(username) } } else null
 
     /** Любимые профиля страницами: [after] — сколько уже показано. */
     suspend fun likes(username: String, after: Int): FriendLikesPage {
-        if (!hasSession()) throw SocialErrors.signedOut()
-        return api.likes(username, after)
+        return current { api.likes(username, after) }
     }
 
     /** «Схожесть» (только друзьям); `null` — сравнивать не с чем, не друг или нет сети. */
-    suspend fun taste(username: String): ServerTaste? = if (available) quiet { api.taste(username) } else null
+    suspend fun taste(username: String): ServerTaste? = if (available) quiet { current { api.taste(username) } } else null
 
     suspend fun send(username: String) = act { api.send(username) }
 
@@ -198,20 +224,23 @@ class FriendsStore(
 
     suspend fun decline(requestId: String) = act { api.decline(requestId) }
 
-    suspend fun remove(username: String) = act { api.remove(username) }
+    suspend fun remove(username: String) = change(username) { api.remove(username) }
 
-    suspend fun block(username: String) = act { api.block(username) }
+    suspend fun block(username: String) = change(username) { api.block(username) }
 
-    /** Разблокировать: списки не перечитываем (заблокированных в них нет). */
-    suspend fun unblock(username: String) {
-        requireClient()
-        api.unblock(username)
+    suspend fun unblock(username: String) = change(username, reload = false) { api.unblock(username) }
+
+    private suspend fun change(username: String, reload: Boolean = true, action: suspend () -> Unit) {
+        current(action)
+        contactChanged(username)
+        // Экран при смене revision отменит свои задачи. Общая перезагрузка должна пережить его закрытие.
+        if (onContactChanged != null) onContactChanged.invoke(FriendsCore.cleanNick(username))
+        else if (reload) refresh()
     }
 
     /** Действие и перечитать списки. */
     private suspend fun act(action: suspend () -> Unit) {
-        requireClient()
-        action()
+        current(action)
         refresh()
     }
 
