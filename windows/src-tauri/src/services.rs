@@ -714,15 +714,21 @@ impl Core {
   /// ключи — свежий client_id, тихий вход, иначе плашка (services/sc_repair.rs).
   async fn with_sc_public<T, F, Fut>(&self, f: F) -> Result<T>
   where F: Fn(soundcloud::Creds) -> Fut, Fut: std::future::Future<Output = Result<T>> {
-    let creds = self.sc_public_creds(false).await?;
+    self.with_sc_public_using(f, |renew| self.sc_public_creds(renew)).await
+  }
+
+  async fn with_sc_public_using<T, F, Fut, C, CFut>(&self, f: F, credentials: C) -> Result<T>
+  where F: Fn(soundcloud::Creds) -> Fut, Fut: std::future::Future<Output = Result<T>>,
+        C: Fn(bool) -> CFut, CFut: std::future::Future<Output = Result<soundcloud::Creds>> {
+    let creds = credentials(false).await?;
     match f(creds.clone()).await {
       Err(e) if is_auth_error(&e) => {
         let mut retry = self.sc_public_retry.lock().await;
-        let current = self.sc_public_creds(false).await?;
+        let current = credentials(false).await?;
         let next = if current.client_id != creds.client_id { current } else {
           if retry.is_some_and(|at| at.elapsed() < Duration::from_secs(30)) { return Err(e); }
           *retry = Some(Instant::now());
-          self.sc_public_creds(true).await?
+          credentials(true).await?
         };
         drop(retry);
         if next.client_id == creds.client_id { Err(e) } else { f(next).await }
@@ -1364,6 +1370,47 @@ mod tests {
     assert_eq!(creds.client_id, "fixture-id");
     assert!(creds.oauth_token.is_none());
     assert!(core.sc_uid().await.is_err());
+  }
+
+  #[tokio::test]
+  async fn parallel_catalog_401s_share_one_refresh_without_using_personal_access() {
+    let core = Core::with_soundcloud(soundcloud::Creds { client_id: "old".into(), oauth_token: Some("fixture".into()) });
+    let calls = AtomicU64::new(0);
+    let renewals = AtomicU64::new(0);
+    let ready = tokio::sync::Barrier::new(8);
+    let credentials = |renew: bool| {
+      let (core, renewals) = (&core, &renewals);
+      async move {
+        if renew {
+          renewals.fetch_add(1, Ordering::SeqCst);
+          *core.sc_auto.write().await = Some("fresh".into());
+        }
+        core.sc_public_creds(false).await
+      }
+    };
+    let request = |c: soundcloud::Creds| {
+      assert!(c.oauth_token.is_none());
+      let first = c.client_id == "old";
+      let (calls, ready) = (&calls, &ready);
+      async move {
+        calls.fetch_add(1, Ordering::SeqCst);
+        if first {
+          ready.wait().await;
+          bail!("HTTP 401");
+        }
+        Ok(())
+      }
+    };
+    let results = futures_util::future::join_all((0..8).map(|_| core.with_sc_public_using(request, credentials))).await;
+    assert!(results.into_iter().all(|r| r.is_ok()));
+    assert_eq!(renewals.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 16);
+    assert!(core.status().await.soundcloud.connected);
+    core.disconnect_with("sc", |_| Ok(())).await.unwrap();
+    assert!(core.sc_uid().await.unwrap().is_none());
+    assert!(core.with_sc_personal::<(), _, _>("42", |_| async { panic!("личный импорт у гостя") }).await.is_err());
+    core.with_sc_catalog(request).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 17);
   }
 
   #[tokio::test]
