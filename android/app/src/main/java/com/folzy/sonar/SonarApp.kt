@@ -100,6 +100,8 @@ import com.folzy.sonar.core.providers.Journal
 import com.folzy.sonar.core.providers.MusicCore
 import com.folzy.sonar.core.providers.playable
 import com.folzy.sonar.core.rooms.RoomLive
+import com.folzy.sonar.core.rooms.RoomSelection
+import com.folzy.sonar.core.rooms.RoomSelectionOwner
 import com.folzy.sonar.core.rooms.RoomPlayback
 import com.folzy.sonar.core.rooms.RoomToast
 import com.folzy.sonar.core.storage.FileLibraryBackup
@@ -886,6 +888,16 @@ class SonarApp : Application() {
         }
     }
 
+    /** Подборка доступна после обмена с сервером в том же открытом профиле. */
+    private fun roomAccessOwner(): RoomSelectionOwner? {
+        val user = (accountStore.state.value as? AccountState.SignedIn)?.user ?: return null
+        val sync = syncService.status.value
+        if (OfflineFlag.isOn || !accountStore.reachable.value || sync.target != "server" ||
+            sync.lastSyncAt == null || sync.lastError != null) return null
+        return RoomSelectionOwner(user.username, accountStore.ownerGeneration.value, privacy.roomMark() ?: return null,
+            privateListening.mark() ?: return null, serverBaseUrl() ?: return null)
+    }
+
     /** Друзья, входящие, ЛС, «Сообщество», группы — в одном месте (`app/SocialGraph`). */
     private val social: SocialGraph by lazy {
         SocialGraph(
@@ -903,6 +915,17 @@ class SonarApp : Application() {
             music = { musicCore },
             library = { library },
             roomFollower = { live ->
+                live.selection = RoomSelection(
+                    access = ::roomAccessOwner,
+                    removed = { removedTracks.refs.value },
+                    cached = { library.liked.value + downloads.downloaded.value },
+                    save = { owner, title, tracks ->
+                        accountStore.withCurrentOwner(owner.generation) {
+                            roomAccessOwner() == owner && tracks.none { it.ref in removedTracks.refs.value } &&
+                                playlists.createPrivate(title, tracks, privacy::toggleHiddenPlaylist) != null
+                        } == true
+                    },
+                )
                 RoomPlayback(
                     player = ServiceRoomPlayer(ensureService = PlayerController::ensureService),
                     resolve = live::track,

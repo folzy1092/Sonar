@@ -22,6 +22,26 @@ class PrivacyTest {
         }
     }
 
+    @Test
+    fun roomMarkTracksBothLocalAndSyncedPrivacyEvenWhenRestored() {
+        val store = PrivacyStore(MemoryPersistence())
+        val initial = store.roomMark()
+        assertTrue(initial != null)
+        store.set("privacy.stats", "nobody")
+        assertEquals(initial, store.roomMark())
+        store.set("privacy.room_visible", "nobody")
+        assertNull(store.roomMark())
+        store.set("privacy.room_visible", "friends")
+        val again = store.roomMark()
+        assertTrue(again != null && again != initial)
+        store.applySynced("privacy.now_playing", JsonPrimitive(false))
+        assertNull(store.roomMark())
+        store.applySynced("privacy.now_playing", JsonPrimitive("everyone"))
+        assertTrue(store.roomMark() != again)
+        store.applySynced("privacy.now_playing", JsonPrimitive("unknown"))
+        assertNull(store.roomMark())
+    }
+
     // --- Audience
 
     @Test

@@ -129,6 +129,7 @@ class RoomLive(
     private val _entryId = MutableStateFlow<String?>(null)
     val entryId = _entryId.asStateFlow()
     var finishHook: (() -> Unit)? = null
+    internal var selection: RoomSelection? = null
     private val _canRemove = MutableStateFlow(false)
     val canRemove = _canRemove.asStateFlow()
     private val _removing = MutableStateFlow(false)
@@ -154,6 +155,7 @@ class RoomLive(
     private var roomId: String? = null
         set(value) {
             // Даже выход до получения первого ответа и повторный вход в ту же комнату отменяют старое чтение.
+            if (value != null) selection?.enter(value)
             roomGeneration++
             _canRemove.value = false
             _removing.value = false
@@ -238,14 +240,16 @@ class RoomLive(
         _closing.value = false
     }
 
-    private fun finishRoom(code: String) {
-        clear()
+    private fun finishRoom(code: String, final: Room? = null) {
+        if (final != null) selection?.finish(confirmed, final, _tracks.value, _closing.value)
+        clear(keepSelection = final != null)
         say(roomErrorText(code))
         finishHook?.invoke()
     }
 
     /** Забыть текущую комнату (вышли, закрыли, сменили аккаунт); плеер останавливаем. */
-    private fun clear() {
+    private fun clear(keepSelection: Boolean = false) {
+        if (!keepSelection) selection?.clear()
         _entryId.value = null
         cancelClose()
         pendingPause = null
@@ -402,11 +406,11 @@ class RoomLive(
         // Неполный состав в открытой комнате не подтверждает исключение.
         if (!snapshot.closed && (!snapshot.isMember(snapshot.host) || snapshot.members.any { it.username.isBlank() })) return
         if (snapshot.closed) {
-            if (base == null || snapshot.rev > base.rev) finishRoom("closed")
+            if (base == null || snapshot.rev > base.rev) finishRoom("closed", snapshot)
             return
         }
         if (!snapshot.isMember(me)) {
-            if (base == null || snapshot.rev > base.rev) finishRoom("not_member")
+            if (base == null || snapshot.rev > base.rev) finishRoom("not_member", snapshot)
             return
         }
         joiningInvite = null

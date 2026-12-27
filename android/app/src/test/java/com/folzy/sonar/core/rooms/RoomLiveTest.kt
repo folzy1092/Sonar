@@ -626,6 +626,39 @@ class RoomLiveTest {
     // --- not_member, закрытие, выход из аккаунта
 
     @Test
+    fun finalSnapshotShowsSelectionOnlyForConfirmedExitOrClosure() = runTest {
+        for (mode in listOf("removed", "leave", "closed", "error")) {
+            val rig = Rig(backgroundScope)
+            val live = rig.live
+            val selection = RoomSelection({ RoomSelectionOwner("host", 1, 0, 0, "test") },
+                { emptySet() }, { emptyList() }) { _, _, _ -> false }
+            live.selection = selection
+            val start = room(host = "ann", members = listOf("host"))
+            rig.rooms = listOf(start)
+            rig.tracks["sc:1"] = makeTrack("sc:1", "A")
+            live.load()
+            settle()
+            if (mode == "leave" || mode == "error") live.op(RoomOp.Leave)
+            settle()
+            var left = false
+            live.finishHook = { left = true }
+            when (mode) {
+                "closed" -> live.receive(state(start.copy(rev = 2, closed = true)))
+                "error" -> live.receive("""{"type":"room.error","room":"r1","code":"not_member"}""")
+                else -> live.receive(state(start.copy(rev = 2, members = listOf(RoomMember("ann")))))
+            }
+            assertTrue(left)
+            assertNull(live.room.value)
+            if (mode == "leave" || mode == "closed") {
+                assertEquals(listOf("sc:1"), selection.preview.value?.tracks?.map { it.ref })
+            } else assertNull(selection.preview.value)
+            rig.usable = false
+            live.syncUsable()
+            assertNull(selection.preview.value)
+        }
+    }
+
+    @Test
     fun notMemberForgetsRoomAndStopsPlayer() = runTest {
         val rig = joined()
         val stops = rig.follower.stops

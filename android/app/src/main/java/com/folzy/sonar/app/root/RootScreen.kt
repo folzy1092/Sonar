@@ -437,6 +437,8 @@ private fun RootContent(
         }
     }
 
+    SonarApp.existingRooms?.selection?.let { com.folzy.sonar.features.social.RoomSelectionDialog(it) }
+
     val pages = rememberPages()
     val serviceLists = rememberServiceLists(profile)
     DisposableEffect(serviceLists, importOwner) {
