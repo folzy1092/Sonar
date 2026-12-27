@@ -62,10 +62,13 @@ impl Store {
     for o in ops {
       let fresh = tx.execute("INSERT OR IGNORE INTO hub_ops (op_id) VALUES (?1)", [&o.op_id])? == 1;
       if fresh {
-        let ts: Option<i64> = tx
-          .query_row("SELECT client_ts FROM hub_rows WHERE kind = ?1 AND key = ?2", params![o.kind, o.key], |r| r.get(0))
-          .optional()?;
-        let older = o.kind == "setting" && ts.is_some_and(|ts| ts > o.client_ts);
+        let previous: Option<(i64, bool)> = tx.query_row(
+          "SELECT client_ts, value_json IS NULL FROM hub_rows WHERE kind = ?1 AND key = ?2",
+          params![o.kind, o.key], |r| Ok((r.get(0)?, r.get(1)?)),
+        ).optional()?;
+        let older = previous.is_some_and(|(ts, removed)| {
+          (o.kind == "setting" && ts > o.client_ts) || (o.kind == "playlist_item" && o.move_only && removed)
+        });
         rev = rev.checked_add(1).ok_or_else(|| anyhow::anyhow!("исчерпаны ревизии хаба"))?;
         if older {
           // проигравший мог уже забрать победителя раньше — поднимаем его rev, чтобы пришёл в pull заново
@@ -135,7 +138,7 @@ mod tests {
   const ALL: usize = 1 << 20;
 
   fn op(id: &str, kind: &str, key: &str, value: Option<Value>, ts: i64) -> Op {
-    Op { op_id: id.into(), kind: kind.into(), key: key.into(), value, client_ts: ts, rev: 0 }
+    Op { op_id: id.into(), kind: kind.into(), key: key.into(), value, client_ts: ts, rev: 0, move_only: false }
   }
 
   #[test]

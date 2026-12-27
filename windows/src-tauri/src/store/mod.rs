@@ -22,6 +22,8 @@ pub(crate) mod import_history;
 pub(crate) mod listening;
 pub(crate) mod local_files;
 pub mod offline;
+#[cfg(test)]
+mod migration_recovery;
 mod recap;
 mod search;
 pub(crate) mod set_files;
@@ -274,6 +276,8 @@ CREATE VIEW listening_corrected AS
 CREATE VIEW recommendation_plays AS SELECT * FROM listening_corrected WHERE excluded=0;
 "#, r#"
 ALTER TABLE tracks ADD COLUMN release_year INTEGER;
+"#, r#"
+ALTER TABLE playlist_items ADD COLUMN move_rev INTEGER NOT NULL DEFAULT 0;
 "#];
 
 pub fn now_ms() -> i64 {
@@ -902,7 +906,7 @@ impl Store {
   fn playlist_collage(&self, id: &str) -> Result<Vec<String>> {
     let mut st = self.db.prepare(
       "SELECT t.cover_url, t.artist, t.album_json FROM playlist_items i JOIN tracks t ON t.ref = i.ref
-       WHERE i.playlist_id = ?1 AND i.deleted = 0 AND t.cover_url IS NOT NULL ORDER BY i.position",
+       WHERE i.playlist_id = ?1 AND i.deleted = 0 AND t.cover_url IS NOT NULL ORDER BY i.position, i.added_at, i.id",
     )?;
     let mut rows = st.query([id])?;
     let mut items: Vec<(String, String, Option<String>)> = Vec::new();
@@ -948,7 +952,7 @@ impl Store {
     let Some(mut p) = p else { return Ok(None) };
     self.fill_stats(&mut p)?;
     let mut st = self.db.prepare(
-      "SELECT id, ref, added_at, added_by FROM playlist_items WHERE playlist_id = ?1 AND deleted = 0 ORDER BY position",
+      "SELECT id, ref, added_at, added_by FROM playlist_items WHERE playlist_id = ?1 AND deleted = 0 ORDER BY position, added_at, id",
     )?;
     let items: Vec<(String, String, i64, Option<String>)> =
       st.query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<rusqlite::Result<_>>()?;
@@ -1046,12 +1050,19 @@ impl Store {
   pub fn reorder_playlist(&mut self, id: &str, item_ids: &[String]) -> Result<()> {
     self.touch(id)?;
     let rev = self.next_rev()?;
+    let pushed = self.pushed_rev()?;
     let tx = self.db.transaction()?;
-    for (i, item) in item_ids.iter().enumerate() {
-      tx.execute(
-        "UPDATE playlist_items SET position = ?3, rev = ?4 WHERE playlist_id = ?1 AND id = ?2",
-        params![id, item, i as f64, rev],
+    {
+      // Не отправлять неизменённые строки. Перенос ещё не отправленной вставки
+      // остаётся вставкой, повторный перенос известной строки остаётся переносом.
+      let mut move_item = tx.prepare(
+        "UPDATE playlist_items SET position = ?3, rev = ?4,
+          move_rev = CASE WHEN rev <= ?5 OR move_rev = rev THEN ?4 ELSE 0 END
+          WHERE playlist_id = ?1 AND id = ?2 AND deleted = 0 AND position <> ?3",
       )?;
+      for (i, item) in item_ids.iter().enumerate() {
+        move_item.execute(params![id, item, i as f64, rev, pushed])?;
+      }
     }
     tx.commit()?;
     Ok(())

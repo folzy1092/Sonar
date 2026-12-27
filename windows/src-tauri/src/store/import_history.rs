@@ -38,7 +38,7 @@ pub fn preview(db:&Connection, source:&str, tracks:&[Track], keep_repeats:bool) 
   hash.update(serde_json::to_vec(&(source,&playlist,keep_repeats))?);
   let mut available = std::collections::HashMap::<String,usize>::new();
   if let Some(id) = &playlist {
-    let mut q = db.prepare("SELECT id,ref,rev FROM playlist_items WHERE playlist_id=?1 AND deleted=0 ORDER BY position,id")?;
+    let mut q = db.prepare("SELECT id,ref,rev FROM playlist_items WHERE playlist_id=?1 AND deleted=0 ORDER BY position,added_at,id")?;
     let mut rows = q.query([id])?;
     while let Some(row) = rows.next()? {
       let item:String = row.get(0)?;

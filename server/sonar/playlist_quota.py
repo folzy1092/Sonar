@@ -189,6 +189,16 @@ def partition(
     marks = ",".join("?" for _ in ops)
     seen = {r[0] for r in con.execute(
         f"SELECT op_id FROM sync_ops WHERE user_id=? AND op_id IN ({marks})", (user_id, *(o.op_id for o in ops)))}
+    # Перенос после чужого удаления повторно доставит tombstone. Для расчёта
+    # вместимости и сохранения прежнего срока отмены результат тот же, что у
+    # повторного удаления. Учитываем и предыдущую операцию в этой же пачке.
+    moved = {o.key for o in ops if o.type == "playlist_item" and o.move_only}
+    removed = set()
+    if moved:
+        slots = ",".join("?" for _ in moved)
+        removed = {r[0] for r in con.execute(
+            f"SELECT key FROM sync_rows WHERE user_id=? AND type='playlist_item'"
+            f" AND value_json IS NULL AND key IN ({slots})", (user_id, *moved))}
     metadata = {}
     changes = {}
     values = {}
@@ -200,8 +210,10 @@ def partition(
         if op.type == "playlist":
             metadata[op.key] = op.value
         elif op.type == "playlist_item":
-            pid = op.value.get("playlist_id") if isinstance(op.value, dict) else None
-            values[op.key] = op.value
+            gone = values[op.key] is None if op.key in values else op.key in removed
+            value = None if op.move_only and gone else op.value
+            pid = value.get("playlist_id") if isinstance(value, dict) else None
+            values[op.key] = value
             changes[op.key] = pid if isinstance(pid, str) else None
             pending[op.op_id] = op.key
     if not changes:

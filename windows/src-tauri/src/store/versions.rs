@@ -51,7 +51,7 @@ fn current(db: &Connection, id: &str) -> Result<List> {
     |r| r.get(0),
   )?;
   let mut q = db.prepare(
-    "SELECT id,ref,added_at,position FROM playlist_items WHERE playlist_id=?1 AND deleted=0 ORDER BY position,rowid",
+    "SELECT id,ref,added_at,position FROM playlist_items WHERE playlist_id=?1 AND deleted=0 ORDER BY position,added_at,id",
   )?;
   let items = q
     .query_map([id], |r| {
@@ -257,7 +257,7 @@ impl Store {
         }
       }
       let mut items = items.into_values().collect::<Vec<_>>();
-      items.sort_by(|a, b| a.position.total_cmp(&b.position).then(a.id.cmp(&b.id)));
+      items.sort_by(|a, b| a.position.total_cmp(&b.position).then(a.at.cmp(&b.at)).then(a.id.cmp(&b.id)));
       let after = List { name, items };
       if before != after {
         save(&self.db, &id, "local", &before)?;

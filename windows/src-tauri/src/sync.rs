@@ -915,7 +915,11 @@ impl Transport for MemoryServer {
       if s.seen_ops.insert(o.op_id.clone()) {
         let k = (o.kind.clone(), o.key.clone());
         let older = s.rows.get(&k).is_some_and(|(_, _, ts)| o.kind == "setting" && *ts > o.client_ts);
-        if !older {
+        if o.move_only && o.kind == "playlist_item" && s.rows.get(&k).is_some_and(|r| r.0.is_none()) {
+          s.rev += 1;
+          let rev = s.rev;
+          s.rows.get_mut(&k).unwrap().1 = rev;
+        } else if !older {
           s.rev += 1;
           let rev = s.rev;
           s.rows.insert(k, (o.value.clone(), rev, o.client_ts));
@@ -1076,6 +1080,7 @@ mod tests {
     // старый клиент прислал только «Запомнить скорость» — это скорость с сохранением тона
     let old = Op {
       op_id: "old:1".into(),
+      move_only: false,
       kind: "track_pref".into(),
       key: "ym:5".into(),
       value: Some(serde_json::json!({ "speed": 1.1, "lyrics_offset_ms": null })),
@@ -1722,6 +1727,7 @@ mod tests {
   fn push_is_split_into_bodies_up_to_16_kb() {
     let op = |i: usize, size: usize| Op {
       op_id: format!("d:{i}"),
+      move_only: false,
       kind: "setting".into(),
       key: format!("k{i}"),
       value: Some(serde_json::json!("x".repeat(size))),

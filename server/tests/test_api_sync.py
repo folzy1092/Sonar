@@ -516,6 +516,53 @@ def test_malformed_sync_row_rejects_entire_batch_then_allows_retry(client, devic
     assert len(client.get("/api/sync/pull", headers=h(phone)).json()["changes"]) == 2
 
 
+def test_offline_reorder_does_not_restore_deleted_duplicate(client, devices, con):
+    """TRIAL15. ПК переносит в том числе копию, удалённую на iPhone без сети."""
+    from itertools import permutations
+
+    from sonar import playlist_quota
+
+    pc, phone = devices
+    android = client.post("/api/auth/login", json={"login": "mira", "password": "secret-pass",
+                           "device": {"id": "droid-1", "name": "test", "platform": "android"}}).json()["session"]
+    uid = con.execute("SELECT id FROM users WHERE login='mira'").fetchone()[0]
+    playlist = "pl_1"
+    first, b = "pi_3b27cfa0e90d7434", "pi_3b27d2a0e90d794d"
+    second = first + "_r2"
+
+    def item(action, key, ref, index):
+        return op(f"{n}-{action}-{key}", "playlist_item", key,
+                  {"playlist_id": playlist, "ref": ref, "position": index, "added_at": 1})
+
+    def send(token, ops):
+        response = client.post("/api/sync/push", headers=h(token), json={"ops": ops})
+        assert response.status_code == 200
+        assert response.json()["applied"] == [o["op_id"] for o in ops]
+        return response.json()["rev"]
+
+    # Одинаковые ключи во всех раундах. Явное восстановление должно по-прежнему работать.
+    for n, order in enumerate(permutations((pc, phone, android))):
+        before = send(pc, [op(f"{n}-name", "playlist", playlist, {"name": "Сет"}),
+                           item("add", first, "sc:1", 0), item("add", b, "sc:2", 1),
+                           item("add", second, "sc:1", 2), op(f"{n}-clean", "playlist_item", "new", None)])
+        assert playlist_quota.access(con, uid, playlist).ordered_ids == (first, b, second)
+        changes = {
+            pc: [{**item("move", second, "sc:1", 0), "move_only": True},
+                 {**item("move", first, "sc:1", 2), "move_only": True}],
+            phone: [op(f"{n}-del", "playlist_item", first, None)],
+            android: [item("add", "new", "sc:3", 3)],
+        }
+        for token in order:
+            last = send(token, changes[token])
+        for token in reversed(order):
+            assert send(token, changes[token]) == last
+            response = client.get("/api/sync/pull", params={"since": before}, headers=h(token)).json()
+            assert not response["more"] and response["rev"] == last
+            items = {row["key"]: row["value"] for row in response["changes"] if row["type"] == "playlist_item"}
+            assert items == {first: None, second: changes[pc][0]["value"], "new": changes[android][0]["value"]}
+        assert playlist_quota.access(con, uid, playlist).ordered_ids == (second, b, "new")
+
+
 def test_offline_playlist_occurrences_converge_in_all_delivery_orders(client, devices, con):
     """P01/TRIAL15. Три независимых журнала до обмена, одно и то же аудио в разных строках."""
     from itertools import permutations
