@@ -1,5 +1,8 @@
 // Немецкий словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Сыграет после текущего': 'Wird nach dem aktuellen Titel abgespielt',
+  'Сыграет следующим': 'Wird als Nächstes abgespielt',
+  'Для привязки нужен активный аудиовыход с постоянным адресом.': 'Zum Verknüpfen ist ein aktiver Audioausgang mit fester Adresse erforderlich.',
   'Очереди хранятся на этом устройстве и открываются на паузе.': 'Warteschlangen werden auf diesem Gerät gespeichert und pausiert geöffnet.',
   'Последняя фраза': 'Letzte Phrase',
   'Пауза и удар': 'Pause und Schlag',

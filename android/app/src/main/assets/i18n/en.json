@@ -837,6 +837,7 @@
  "Для первых рекомендаций": "For your first recommendations",
  "Для предпросмотра нужен интернет": "Connect to the internet to preview your profile",
  "Для привязки выбери конкретный выход в настройках звука.": "Select a specific output in Sound settings to link a profile.",
+ "Для привязки нужен активный аудиовыход с постоянным адресом.": "To link a profile, use an active audio output with a stable address.",
  "Для разных треков выбрана одна версия. Проверь совпадение.": "Different tracks share one match. Check the selection.",
  "Для рецепта нужны обе записи на этом устройстве.": "Both tracks must be on this device.",
  "Для ручного подключения введи client_id в первое поле.": "To connect manually, enter your client_id in the first field.",

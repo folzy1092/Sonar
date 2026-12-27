@@ -837,6 +837,7 @@
  "Для первых рекомендаций": "Für deine ersten Empfehlungen",
  "Для предпросмотра нужен интернет": "Für die Vorschau brauchst du eine Internetverbindung",
  "Для привязки выбери конкретный выход в настройках звука.": "Wähle in den Klangeinstellungen einen bestimmten Ausgang für die Verknüpfung.",
+ "Для привязки нужен активный аудиовыход с постоянным адресом.": "Zum Verknüpfen ist ein aktiver Audioausgang mit fester Adresse erforderlich.",
  "Для разных треков выбрана одна версия. Проверь совпадение.": "Verschiedene Titel haben denselben Treffer. Bitte prüfe die Auswahl.",
  "Для рецепта нужны обе записи на этом устройстве.": "Beide Titel müssen auf diesem Gerät sein.",
  "Для ручного подключения введи client_id в первое поле.": "Gib zum manuellen Verbinden deine client_id in das erste Feld ein.",
