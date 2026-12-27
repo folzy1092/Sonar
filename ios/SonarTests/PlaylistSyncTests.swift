@@ -614,3 +614,87 @@ final class PlaylistSyncTests: XCTestCase {
         XCTAssertNotEqual(PlaylistOrder.itemId(playlist: "pl_a", ref: "sc:1"), PlaylistOrder.itemId(playlist: "pl_b", ref: "sc:1"))
     }
 }
+
+#if targetEnvironment(simulator)
+/// SVC-01. Переходник к одноразовому FastAPI из shared/studio/sync_pair.py.
+private actor PairedTransport: SyncTransport {
+    let folder: URL
+    private var seq = 0
+    init(_ folder: URL) { self.folder = folder }
+
+    func exchange(_ data: Data) async throws -> Data {
+        seq += 1
+        let file = folder.appendingPathComponent("ios-\(seq)")
+        try data.write(to: file.appendingPathExtension("request"), options: .atomic)
+        let reply = file.appendingPathExtension("reply")
+        for _ in 0 ..< 1200 {
+            if FileManager.default.fileExists(atPath: reply.path) { return try Data(contentsOf: reply) }
+            try await Task.sleep(for: .milliseconds(80))
+        }
+        throw URLError(.timedOut)
+    }
+
+    func push(_ ops: [SyncOp]) async throws -> SyncPushReply {
+        let result = try await exchange(JSONEncoder().encode(["ops": ops]))
+        return try JSONDecoder().decode(SyncPushReply.self, from: result)
+    }
+
+    private struct Page: Decodable {
+        let rev: Int
+        let changes: [SyncChange]
+        let more: Bool?
+    }
+
+    func pull(since: Int) async throws -> SyncPullReply {
+        var result = SyncPullReply(rev: since, changes: [])
+        for _ in 0 ..< 32 {
+            let data = try await exchange(JSONEncoder().encode(["since": result.rev]))
+            let page = try JSONDecoder().decode(Page.self, from: data)
+            result.changes += page.changes
+            result.rev = page.rev
+            if page.more != true { return result }
+        }
+        throw URLError(.badServerResponse)
+    }
+
+    func plays(_ plays: [PlayUpload]) async throws -> Int { throw URLError(.unsupportedURL) }
+}
+
+extension PlaylistSyncTests {
+    func testPairedReconnect() async throws {
+        guard let path = ProcessInfo.processInfo.environment["SONAR_SYNC_PAIR"], path.hasPrefix("/") else {
+            throw XCTSkip("SVC-01 запускается с Android и временным FastAPI")
+        }
+        let transport = PairedTransport(URL(fileURLWithPath: path))
+        let phone = Phone("apple-pair")
+        defer { try? FileManager.default.removeItem(at: phone.dir) }
+        let a = makeTrack("sc:1", "One")
+        let tracks = [a, makeTrack("sc:2", "Two"), a, makeTrack("sc:3", "Three")]
+        let id = try XCTUnwrap(phone.store.create(name: "SVC-01", tracks: tracks, preserveOccurrences: true))
+        do {
+            try await phone.sync(transport)
+            XCTFail("Первое подтверждение не должно дойти")
+        } catch is DecodingError {}
+        XCTAssertGreaterThan(phone.engine.journal.pendingCount, 0)
+        let reopened = Phone("apple-pair", dir: phone.dir)
+        XCTAssertEqual(reopened.refs, tracks.map(\.ref))
+        try await reopened.sync(transport)
+        XCTAssertEqual(reopened.engine.journal.pendingCount, 0)
+        _ = try await transport.exchange(Data(#"{"phase":"replayed"}"#.utf8))
+        try await reopened.sync(transport)
+        XCTAssertEqual(reopened.refs, ["sc:2", "sc:1", "sc:3"])
+        let first = PlaylistOrder.itemId(playlist: id, ref: a.ref)
+        let journal = reopened.engine.journal
+        XCTAssertEqual(journal.value("playlist_item", first), .null)
+        guard case .object? = journal.value("playlist_item", first + "_r2") else {
+            return XCTFail("Потерян ключ второго вхождения")
+        }
+        let final = Phone("apple-pair", dir: phone.dir)
+        XCTAssertEqual(final.refs, reopened.refs)
+        let report = try await final.sync(transport)
+        XCTAssertEqual(report.pushed, 0)
+        XCTAssertEqual(report.pulled, 0)
+        _ = try await transport.exchange(JSONEncoder().encode(["revision": final.engine.journal.pulledRev]))
+    }
+}
+#endif
