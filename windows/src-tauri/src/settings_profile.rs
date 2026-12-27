@@ -312,6 +312,7 @@ pub fn settings_profile_v2_effective(
 pub(crate) fn install_scope_updates(app:&tauri::AppHandle) {
   let app=app.clone();
   PROFILE_REVIEWS.on_change(move||{
+    crate::local::queue::clear(&app);
     let target=app.clone();
     let _=app.run_on_main_thread(move||{
       let (Some(window),Some(db),Some(core))=(target.get_webview_window("main"),

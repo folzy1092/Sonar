@@ -272,6 +272,7 @@ pub fn run() {
       app.manage(remote::Remote::new(app.handle().clone()));
       // папки с музыкой: индекс из базы, фоновый скан и слежка
       local::commands::init(app.handle());
+      local::queue::setup(app.handle());
       // офлайн-индекс: сверка кэша треков с базой и подписка на его изменения
       offline_index::init(app.handle());
       // синхронизация аккаунта: молчит, пока не подключён сервер Sonar
@@ -541,6 +542,10 @@ pub fn run() {
       commands::first_paint,
       commands::autostart_enabled,
       commands::set_tray_mode,
+      local::queue::queue_drop_preview,
+      local::queue::queue_copy_preview,
+      local::queue::queue_files_accept,
+      local::queue::queue_files_cancel,
       local::commands::local_pick_folder,
       local::commands::local_rescan,
       local::commands::local_choices,

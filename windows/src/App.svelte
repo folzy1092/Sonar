@@ -63,6 +63,7 @@
   import { watchSharedLinks } from './lib/track-link-live'
   import { isTauri } from './lib/tauri'
   import { mini } from './lib/mini.svelte'
+  import { watchQueueFiles } from './player/queue-files'
   import { startThumbbar } from './lib/thumbbar.svelte'
   import { reupload } from './lib/reupload.svelte'
   import { startObsFeed } from './lib/obs-feed.svelte'
@@ -165,6 +166,7 @@
       if (allowed) startWorkspace?.()
     },
   )
+  $effect(() => { if (isTauri && hasBuildAccess) return watchQueueFiles() })
   const checkBuild = () => { if (isTauri && accessStarted) buildGate.refresh(accessScope()) }
   $effect(() => {
     if (!isTauri || !accessStarted) return

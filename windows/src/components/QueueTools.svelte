@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { isTauri } from '../lib/tauri'
+  import { MAX_QUEUE_FILES, copySelection, reviewFiles } from '../player/queue-files'
+  import { isLocalRef } from '../lib/services'
   import { player } from '../player/player.svelte'
   import { remainingClock } from '../player/queue-time'
   import Icon from './Icon.svelte'
@@ -11,12 +14,20 @@
     : player.queueWallTime == null ? t('Длительность очереди неизвестна')
     : t('В очереди ≈ {time}', { time: remainingClock(player.queueWallTime, player.positionMs, player.speedTarget) }))
   const n = $derived(editor.selected.size)
+  const copying = $derived(isTauri && player.current && !player.sharedSessionProtected
+    ? copySelection(editor.enabled ? editor.selected : new Set([player.entryIds[player.order[player.pos]]])) : null)
+  const tooMany = $derived(copying && copying.refs.length > MAX_QUEUE_FILES)
   $effect(() => { if (!editor.entries.length && editor.enabled) editor.close() })
 </script>
 
 {#if player.current}
   <div class="queue-tools" class:active={editor.enabled}>
     {#if !editor.enabled}<span class="remaining">{remaining}</span>{/if}
+    {#if isTauri && !player.sharedSessionProtected && (editor.enabled ? n && !editor.confirm : isLocalRef(player.current.ref))}
+      <button class="press copy" disabled={!copying || !!tooMany} onclick={() => copying && reviewFiles(copying)}>
+        <Icon name="copy" size={15} />{tooMany ? t('Выбери не больше {n} файлов', { n: MAX_QUEUE_FILES }) : copying ? t('Скопировать файлы') : t('Только локальные файлы')}
+      </button>
+    {/if}
     {#if editor.enabled}
       <button class="press" aria-label={t('Выйти из выбора')} title={t('Выйти из выбора')} onclick={editor.close}><Icon name="x" size={16} /></button>
       <span aria-live="polite">{t('Выбрано: {tracks}', {tracks: tracksText(n)})}</span>
@@ -65,5 +76,6 @@
   }
   button:hover:not(:disabled), button:focus-visible { color: var(--text); background: var(--hover); }
   button:disabled { opacity: .45; }
+  .copy:disabled { opacity: 1; }
   .danger { color: var(--danger); }
 </style>

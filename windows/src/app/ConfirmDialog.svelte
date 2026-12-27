@@ -49,7 +49,14 @@
         {#if q.preview}
           <div class="details">
             <strong>{q.preview.title}</strong>
-            {#each q.preview.lines as line}<div>{line}</div>{/each}
+            {#if q.preview.scroll}
+              <!-- svelte-ignore a11y_no_noninteractive_tabindex (список файлов прокручивается и с клавиатуры) -->
+              <div class="files" tabindex="0" role="region" aria-label={q.preview.title}>
+                {#each q.preview.lines as line}<div>{line}</div>{/each}
+              </div>
+            {:else}
+              {#each q.preview.lines as line}<div>{line}</div>{/each}
+            {/if}
           </div>
           {#if q.preview.revoke}
             {@const action = q.preview.revoke}
@@ -117,6 +124,7 @@
   }
   .preview { max-height: calc(100dvh - 32px); overflow-y: auto; overflow-wrap: anywhere; }
   .details { display: grid; gap: var(--sp-1); margin-top: var(--sp-3); text-align: start; line-height: 1.45; }
+  .files { display: grid; gap: var(--sp-1); max-height: min(34dvh, 300px); overflow-y: auto; }
   .details div { color: var(--text-2); font-size: calc(var(--fs-2) * var(--fs, 1)); }
   .preview .btn { height: auto; min-height: 40px; white-space: normal; padding: var(--sp-2) var(--sp-3); }
   .revoke { margin-top: var(--sp-3); }

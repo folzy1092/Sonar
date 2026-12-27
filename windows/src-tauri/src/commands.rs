@@ -751,8 +751,10 @@ pub fn offline_state() -> bool {
 
 /// Что играет без сети: ref'ы кэша, локальных файлов и треков, чей двойник в кэше. Меняется — событие `offline-index-changed`.
 #[tauri::command]
-pub fn offline_refs(db: State<'_, Db>) -> Res<Vec<String>> {
-  db.0.lock().unwrap().offline_refs().map_err(err)
+pub fn offline_refs(db: State<'_, Db>, core: State<'_, Arc<Core>>) -> Res<Vec<String>> {
+  let mut refs = db.0.lock().unwrap().offline_refs().map_err(err)?;
+  refs.extend(core.local.queue_refs());
+  Ok(refs)
 }
 
 /// Треки из кэша (снимки) — офлайн-поиск и списки; локальные файлы — `local_tracks`.
