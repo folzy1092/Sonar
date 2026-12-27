@@ -298,6 +298,7 @@ export const DEFAULTS = {
   /** Перезаливы (TITLE_SPLIT «Показ»): в плеере — настоящий артист и чистое название, мелко «залил …». */
   'lyrics.reupload_display': true,
   /** Тип ползунка прогресса (Плеер → Вид). */
+  'player.waveform': false,
   'player.slider': 'normal' as 'normal' | 'thin' | 'smooth' | 'wavy' | 'wave_bars',
   /** Маленькая копия обложки в углу большой. */
   'player.pip_cover': false,

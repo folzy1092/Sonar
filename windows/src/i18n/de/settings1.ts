@@ -1,5 +1,7 @@
 // Немецкий словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Волна на полосе перемотки': 'Wellenform in der Zeitleiste',
+  'Показывать пики звука для локальных файлов. Без анализа останется обычная полоса.': 'Pegelspitzen lokaler Dateien anzeigen. Ohne Analyse bleibt die normale Leiste sichtbar.',
   'Крупный шрифт и плотная сетка': 'Größere Titel und kompaktes Raster',
   'Предпросмотр на Главной, в плеере и очереди': 'Vorschau auf der Startseite, im Player und in der Warteschlange',
   'Новых обновлений не найдено. У тебя последняя версия': 'Keine neuen Updates. Du hast die neueste Version',

@@ -4,6 +4,9 @@
   import { settings } from '../lib/settings.svelte'
   import { t } from '../lib/i18n.svelte'
   import { progressStepper, watchWidth } from '../lib/progress-step'
+  import { foldPeaks } from './waveform'
+  import { watchLocalPeaks } from './waveform-store'
+  import { onLibraryScopeChange } from '../lib/library-scope'
   import { seekRange } from './seek-range'
 
   interface Props {
@@ -29,10 +32,23 @@
   // с заливкой акцентом и свечением. Другой вид в «Плеер → Вид» (тонкий, плавный, волнистый…) — главнее.
   const look = $derived(settings.get('appearance.progress_look'))
   const picked = $derived(settings.get('player.slider'))
-  const style = $derived(bare ? 'bare' : picked !== 'normal' ? picked : look === 'wave' ? 'wave_bars' : look === 'groove' ? 'groove' : 'normal')
-  const accentBars = $derived(picked === 'normal' && look === 'wave')
+  const realWave = $derived(!bare && settings.get('player.waveform'))
+  let samples = $state.raw<{ ref: string; peaks: Float32Array } | null>(null)
+  let width = $state(0)
+  const peaks = $derived(realWave && samples?.ref === player.current?.ref ? samples?.peaks : null)
+  $effect(() => {
+    const ref = player.current?.ref
+    samples = null
+    if (!realWave || !ref?.startsWith('local:') || player.loading) return
+    const stop = watchLocalPeaks(ref, values => { samples = values ? { ref, peaks: values } : null })
+    const leave = onLibraryScopeChange(() => { stop(); samples = null })
+    return () => { leave(); stop() }
+  })
+  const style = $derived(bare ? 'bare' : realWave ? (peaks ? 'wave_bars' : 'normal') : picked !== 'normal' ? picked : look === 'wave' ? 'wave_bars' : look === 'groove' ? 'groove' : 'normal')
+  const accentBars = $derived(!realWave && picked === 'normal' && look === 'wave')
   // столбики «волнового» ползунка — постоянные для трека (из ref), чтобы не прыгали
   const bars = $derived.by(() => {
+    if (peaks) return Array.from(foldPeaks(peaks, Math.max(1, Math.min(320, Math.floor(width / 4)))), p => Math.max(5, p * 100))
     let seed = 0
     for (const c of player.current?.ref ?? 'sonar') seed = (seed * 31 + c.charCodeAt(0)) >>> 0
     return Array.from({ length: accentBars ? 46 : 72 }, (_, i) => {
@@ -82,7 +98,7 @@
       {#if fine}<span class="exact">{exact}</span>{/if}
     </span>
   {/if}
-  <div class="track" bind:this={box}>
+  <div class="track" bind:this={box} bind:clientWidth={width}>
     {#if style === 'wavy'}
       <!-- пройденное — волна, которая бежит, пока играет; остальное — ровная линия -->
       <span class="wave-past"></span><span class="wave-rest"></span>
@@ -227,6 +243,7 @@
     z-index: 1;
     height: 18px;
     background: transparent;
+    box-shadow: none;
   }
   .wave-past,
   .wave-rest {

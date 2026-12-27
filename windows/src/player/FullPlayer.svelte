@@ -1314,7 +1314,13 @@
     font-size: calc(11px * var(--fs, 1));
     min-width: 30px;
   }
-  .seek :global(input) {
+  .seek :global(.s-wave_bars .bars:not(.past) i) {
+    background: rgba(255, 255, 255, 0.4);
+  }
+  .seek :global(.s-wave_bars .bars.past i) {
+    background: white;
+  }
+  .seek :global(.seek:not(.s-wave_bars):not(.s-wavy):not(.s-bare):not(.s-groove) input) {
     background: linear-gradient(to right, #fff var(--fill), rgba(255, 255, 255, 0.22) var(--fill));
   }
   /* транспорт — капсула по центру низа, как на iPhone (PACK_3 §3) */
