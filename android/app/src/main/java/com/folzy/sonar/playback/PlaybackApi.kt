@@ -59,6 +59,8 @@ data class PlaybackState(
     val canUndoQueue: Boolean = false,
     val lyricsTarget: LyricsTarget? = null,
     val lyricsLoop: LyricsLoop? = null,
+    /** Только текущий запуск, без записи причины в файл очереди. */
+    val restoredAfter: PlaybackExit? = null,
 ) {
     /** Подпись источника очереди для плашки: в комнате — «Комната», а не служебный `room:<id>` (`contextLabel` iPhone). */
     val contextLabel: String? get() = if (RoomContext.isRoom(context)) t("Комната")
@@ -136,6 +138,7 @@ object PlaybackCommands {
     internal fun pauseRequested() {
         userActed()
         pauseEpoch.incrementAndGet()
+        modeStart.pause()
     }
 
     /** UI and service operations both run on the main looper. */
@@ -169,7 +172,8 @@ object PlaybackCommands {
     // В отличие от intentGeneration ссылок, этот билет относим только к явным запускам Mix/темпа.
     internal fun beginTempoPreparation(cancel: () -> Unit) = modeStart.begin(cancel)
     internal fun beginWave() = modeStart.begin { service?.cancelPendingWave() }
-    internal fun ownsModeStart(ticket: PlaybackModeStart.Ticket) = modeStart.owns(ticket)
+    internal fun ownsModeStart(ticket: PlaybackModeStart.Ticket, startsAudio: Boolean = false) =
+        modeStart.owns(ticket, startsAudio)
     internal fun finishModeStart(ticket: PlaybackModeStart.Ticket) {
         if (onMain()) modeStart.finish(ticket) else poster { modeStart.finish(ticket) }
     }
@@ -182,7 +186,8 @@ object PlaybackCommands {
         try {
             post(discard = { result.complete(false) }) { target ->
                 if (!result.isActive) return@post
-                val accepted = ownsModeStart(ticket) && stillCurrent() && target.launchFixedTempo(start, origin, title, result)
+                val accepted = ownsModeStart(ticket, startsAudio = start.prepared != null) &&
+                    stillCurrent() && target.launchFixedTempo(start, origin, title, result)
                 // При запуске от другой записи результат подтвердит основной дек.
                 if (!accepted || start.prepared == null) result.complete(accepted)
             }
@@ -376,7 +381,7 @@ object PlaybackCommands {
                 return@wave
             }
             post(discard = { finishModeStart(ticket) }) {
-                if (paused == pauseEpoch.get() && ownsModeStart(ticket)) it.startWave(seed, mode, ticket)
+                if (paused == pauseEpoch.get() && ownsModeStart(ticket, startsAudio = true)) it.startWave(seed, mode, ticket)
                 else finishModeStart(ticket)
             }
         }

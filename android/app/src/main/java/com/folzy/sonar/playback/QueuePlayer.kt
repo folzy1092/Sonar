@@ -92,12 +92,16 @@ internal class QueuePlayer(player: ExoPlayer, private val host: QueueHost) : For
 
     override fun setPlayWhenReady(playWhenReady: Boolean) {
         if (playWhenReady && (!com.folzy.sonar.SonarApp.buildPlaybackAllowed() || !host.canStart())) return
-        if (!playWhenReady && !host.inRoom) host.onUserPause()
         when {
             host.inRoom -> host.sessionCommand(RoomCommand.SetPlaying(playWhenReady))
-            host.isLoading -> host.setWantPlay(playWhenReady)
+            host.isLoading -> {
+                if (!playWhenReady) host.onUserPause()
+                host.setWantPlay(playWhenReady)
+            }
             host.isStopped && playWhenReady -> host.reloadCurrent()
-            else -> super.setPlayWhenReady(playWhenReady)
+            // После передачи на B отложенная команда может попасть в прежнюю обёртку A.
+            // Только сервис знает, какой дек сейчас управляет звуком и паузой.
+            else -> host.sessionCommand(RoomCommand.SetPlaying(playWhenReady))
         }
     }
 

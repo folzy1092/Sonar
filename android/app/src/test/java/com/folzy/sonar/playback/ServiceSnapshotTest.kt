@@ -33,7 +33,9 @@ class ServiceSnapshotTest {
         var offset = 0L
         override fun snapshotPositionMs() = offset
 
-        override fun applyRestored(queue: RestoredQueue) {
+        var previousExit: PlaybackExit? = null
+        override fun applyRestored(queue: RestoredQueue, exit: PlaybackExit) {
+            previousExit = exit
             tracks = queue.tracks
             order = queue.order
             origins = queue.origins
@@ -69,10 +71,11 @@ class ServiceSnapshotTest {
         root.deleteRecursively()
     }
 
-    private fun service(mode: RestoreMode = RestoreMode.QUEUE, account: () -> String = { "u1" }) =
+    private fun service(mode: RestoreMode = RestoreMode.QUEUE,
+        previousExit: (Long) -> PlaybackExit = { PlaybackExit.Unknown }, account: () -> String = { "u1" }) =
         ServiceSnapshot(
             host, store, CoroutineScope(Dispatchers.Unconfined), account, { mode }, { false }, { false },
-            warn = { warnings += it },
+            warn = { warnings += it }, previousExit = previousExit,
         ).also { created += it }
 
     private fun saveSnapshot() {
@@ -88,6 +91,38 @@ class ServiceSnapshotTest {
             done.countDown()
         }
         assertTrue(done.await(5, TimeUnit.SECONDS), "onDone не вызван")
+    }
+
+    @Test
+    fun memoryPressureRestoresExactlyThePausedPositionBeforeAllowingCommands() {
+        saveSnapshot()
+        restore(service(previousExit = { if (it == 1L) PlaybackExit.LowMemory else PlaybackExit.Other }))
+        assertEquals(PlaybackExit.LowMemory, host.previousExit)
+        assertEquals(listOf("restored", "attach"), host.events)
+        assertEquals(5000L, host.offset)
+        assertEquals(false, host.wantsToPlay)
+    }
+
+    @Test
+    fun unavailableExitHistoryCannotPreventRecovery() {
+        saveSnapshot()
+        restore(service(previousExit = { throw SecurityException() }))
+        assertEquals(PlaybackExit.Unknown, host.previousExit)
+        assertEquals(listOf("restored", "attach"), host.events)
+        assertEquals(5000L, host.offset)
+    }
+
+    @Test
+    fun distinguishUserAndSystemOnlyWhenTheExitBelongsToTheSnapshot() {
+        fun cause(api: Int, reason: Int, at: Long = 20L) = PlaybackExit.classify(api, reason, at, 10L, 30L)
+        assertEquals(PlaybackExit.UserRequested, cause(34, 10))
+        assertEquals(PlaybackExit.UserOrUpdate, cause(33, 10))
+        assertEquals(PlaybackExit.LowMemory, cause(30, 3))
+        assertEquals(PlaybackExit.Other, cause(37, 11))
+        assertEquals(PlaybackExit.Other, cause(34, 2))
+        assertEquals(PlaybackExit.Unknown, cause(29, 3))
+        assertEquals(PlaybackExit.Unknown, cause(34, 10, 9L))
+        assertEquals(PlaybackExit.Unknown, cause(34, 3, 30L))
     }
 
     @Test

@@ -7,6 +7,31 @@ import org.junit.Test
 
 class PlaybackModeStartTest {
     @Test
+    fun pauseOnlyRejectsLateRequestThatWouldStartAnotherRecording() {
+        val arbiter = PlaybackModeStart()
+        val ticket = arbiter.begin {}
+        assertTrue(arbiter.owns(ticket, startsAudio = true))
+        arbiter.pause()
+        assertFalse(arbiter.owns(ticket, startsAudio = true))
+        assertTrue(arbiter.owns(ticket, startsAudio = false))
+        val next = arbiter.begin {}
+        assertTrue(arbiter.owns(next, startsAudio = true))
+        assertFalse(arbiter.owns(ticket))
+    }
+
+    @Test
+    fun permanentFocusLossAndNoisyRouteBlockPendingStartButInternalPausesDoNot() {
+        val focus = androidx.media3.common.Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS
+        val noisy = androidx.media3.common.Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
+        for (reason in listOf(focus, noisy)) {
+            assertTrue(TransportInterruption.blocksAutoplay(false, reason))
+            assertFalse(TransportInterruption.blocksAutoplay(true, reason))
+        }
+        assertFalse(TransportInterruption.blocksAutoplay(false,
+            androidx.media3.common.Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST))
+    }
+
+    @Test
     fun newerMixRejectsLateTempoResultEvenWhileMixStillLoading() {
         val arbiter = PlaybackModeStart()
         val queue = mutableListOf("old")

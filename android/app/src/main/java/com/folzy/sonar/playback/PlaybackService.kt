@@ -222,6 +222,7 @@ class PlaybackService : MediaLibraryService() {
      * сервер не шлём — иначе восстановленное затёрло бы то, что играет на другом устройстве (`PlaybackState.fromSnapshot`).
      */
     private var fromSnapshot = false
+    private var restoredAfter: PlaybackExit? = null
 
     private fun touched() {
         if (shared?.handoff == true) exo.pause()
@@ -238,6 +239,7 @@ class PlaybackService : MediaLibraryService() {
             account = { accountKey() },
             mode = { restoreMode(this) },
             isLocal = AppLocalSources::isLocal, offline = { OfflineFlag.isOn },
+            previousExit = { PlaybackExit.previous(this, it) },
         )
     }
 
@@ -1587,6 +1589,12 @@ class PlaybackService : MediaLibraryService() {
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             if (playWhenReady != exo.playWhenReady) return
+            // При постоянной потере фокуса Media3 останавливает дек самостоятельно. Поздний
+            // ответ от подбора не должен возобновить звук. Временное подавление обрабатывается отдельно.
+            if (TransportInterruption.blocksAutoplay(playWhenReady, reason)) {
+                cancelPendingPlayback()
+                if (loading) pendingLoad.wantsPlay = false
+            }
             if (!loading && !refreshPlaylist(allowFinish = false)) return
             if (playWhenReady && !SonarApp.buildPlaybackAllowed()) { pauseForBuildAccess(); return }
             if (playWhenReady && inRoom && !SonarApp.rooms.canPlay(context, currentTrack?.ref)) {
@@ -1794,6 +1802,7 @@ class PlaybackService : MediaLibraryService() {
             failedRef = if (failure != null && !loading) track?.ref else null,
             pausedOutsideRoom = room.pausedOutside,
             fromSnapshot = fromSnapshot,
+            restoredAfter = if (fromSnapshot) restoredAfter else null,
             fixedTempoBpm = scopedFixedTempo?.guide?.bpm,
             fixedTempoTitle = scopedFixedTempo?.title,
             timelineEpoch = timelineEpoch.current,
@@ -1885,13 +1894,17 @@ class PlaybackService : MediaLibraryService() {
 
         override fun snapshotPositionMs(): Long = this@PlaybackService.snapshotPositionMs()
 
-        override fun applyRestored(queue: RestoredQueue) = restoreQueue(queue)
+        override fun applyRestored(queue: RestoredQueue, exit: PlaybackExit) {
+            restoreQueue(queue, exit = exit)
+            if (com.folzy.sonar.BuildConfig.DEBUG) Log.i(TAG, "restore exit=$exit paused=${!isWantingToPlay()}")
+        }
 
         override fun clearQueueForSignOut() = this@PlaybackService.clearQueueForSignOut()
     }
 
     /** Поставить очередь из снимка на паузу: без загрузки потока, без записи прослушивания и без «играет» на сервер. */
-    private fun restoreQueue(queue: RestoredQueue, tempo: FixedTempo? = null) {
+    private fun restoreQueue(queue: RestoredQueue, tempo: FixedTempo? = null, exit: PlaybackExit? = null) {
+        restoredAfter = exit
         fixedTempo = tempo?.takeIf { it.scope == queue.context && it.owner == accountKey() }
         tracks = queue.tracks
         origins = queue.origins

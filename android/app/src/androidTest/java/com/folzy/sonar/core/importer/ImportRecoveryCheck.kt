@@ -112,6 +112,11 @@ class ImportRecoveryCheck : Instrumentation() {
                         "density" -> densityCheck()
                         "queue-recovery" -> checkQueueRecovery(directory)
                         "waveform" -> checkWaveform(context, directory)
+                        "system-session", "restored" -> {
+                            startActivitySync(Intent(targetContext, SonarActivity::class.java)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            checkTransport(targetContext, restoreOnly = mode == "restored")
+                        }
                         "clip" -> {
                             startActivitySync(Intent(targetContext, SonarActivity::class.java)
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

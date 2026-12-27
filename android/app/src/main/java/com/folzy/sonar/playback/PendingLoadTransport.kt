@@ -25,3 +25,10 @@ internal class PendingLoadTransport {
 
     fun clear() = begin(false, 0)
 }
+
+/** Изменение playWhenReady при замене MediaItem — внутренняя команда, а не потеря выхода. */
+internal object TransportInterruption {
+    fun blocksAutoplay(playWhenReady: Boolean, reason: Int): Boolean = !playWhenReady &&
+        (reason == androidx.media3.common.Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ||
+            reason == androidx.media3.common.Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY)
+}

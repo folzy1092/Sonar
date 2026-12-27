@@ -122,7 +122,9 @@ class PlayerController internal constructor(
         val task = currentCoroutineContext()
         val hub = SonarApp.blend
         fun verdict() = FixedTempoGuard.check(
-            initial, fixedTempoSnapshot(seed), task.isActive && PlaybackCommands.ownsModeStart(ticket) && current(), OfflineFlag.isOn,
+            initial, fixedTempoSnapshot(seed),
+            task.isActive && PlaybackCommands.ownsModeStart(ticket, startsAudio = seed.ref != initial.currentRef) && current(),
+            OfflineFlag.isOn,
         )
         fun valid() = verdict() == FixedTempoVerdict.Ok
         fun stopped(): FixedTempoResult = FixedTempoResult(FixedTempoGuard.message(verdict())?.let { t(it) })
