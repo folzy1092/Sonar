@@ -143,11 +143,14 @@ object LyricsParser {
             val payload = raw.substring(end).trim()
             val voice = payload.take(2).takeIf { payload.length > 3 && payload[2] == ':' && (it == "v1" || it == "v2" || it == "bg") }
             val value = if (voice == null) payload else payload.drop(3).trimStart()
-            val (body, words) = parseWords(value, shift, times.min())
+            val first = times.min()
+            val (body, words) = parseWords(value, shift, first)
+            // Слово может вступать позже начала строки. Переносим всю фразу от первой
+            // метки строки, а не от первого слова (включая повторы и общий offset).
+            val base = max(0.0, first - shift)
             for (t in times) {
                 val time = max(0.0, t - shift)
                 // у повтора строки (несколько таймкодов) слова сдвигаются вместе с ней
-                val base = words.firstOrNull()?.start ?: time
                 val moved = words.map { word ->
                     word.copy(
                         start = time + max(0.0, word.start - base),
@@ -170,10 +173,13 @@ object LyricsParser {
     }
 
     /** Концы строк и слов: строка — до следующей (последняя — до конца трека, ≤ 10 с), слово без конца — до следующего слова или конца строки. */
-    private fun finish(lines: List<RawLine>, trackLength: Double): List<LyricLine> =
-        lines.mapIndexed { i, line ->
+    private fun finish(lines: List<RawLine>, trackLength: Double): List<LyricLine> {
+        var next = 0
+        return lines.mapIndexed { i, line ->
+            // У партий с одинаковой меткой общий интервал, порядок строк остаётся исходным.
+            while (next < lines.size && lines[next].start == line.start) next++
             val end = when {
-                i + 1 < lines.size -> lines[i + 1].start
+                next < lines.size -> lines[next].start
                 trackLength > line.start -> min(line.start + LAST_LINE_MAX, trackLength)
                 else -> line.start + LAST_LINE_MAX
             }
@@ -194,6 +200,7 @@ object LyricsParser {
             }
             LyricLine(i, line.start, lineEnd, line.text, words, line.voice == "bg" || isBackground(line.text), line.voice?.takeUnless { it == "bg" })
         }
+    }
 
     /** Обычный текст (plain из lrclib, Genius) — строки без таймкодов; подряд пустые — одна. */
     fun plainLines(text: String): List<LyricLine> {

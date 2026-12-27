@@ -33,6 +33,12 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.semantics.traversalIndex
+import androidx.compose.ui.semantics.stateDescription
+import com.folzy.sonar.playback.PlaybackCommands
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -44,6 +50,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
@@ -132,7 +139,7 @@ fun LyricsPane(player: PlayerController, modifier: Modifier = Modifier) {
     }.collectAsState(player.state.value.withoutPosition())
     val state by store.state.collectAsState()
     val loadedRef by store.trackRef.collectAsState()
-    var menuOpen by remember { mutableStateOf(false) }
+    var menuOpen by remember(playback.current?.ref, playback.timelineEpoch, playback.accountGeneration) { mutableStateOf(false) }
     val current = playback.current
 
     LaunchedEffect(current?.ref) { current?.let { store.load(it) } }
@@ -203,15 +210,24 @@ private fun NotFound(onRetry: () -> Unit, onMenu: () -> Unit) {
 }
 
 @Composable
-private fun LyricsList(
+internal fun LyricsList(
     lyrics: Lyrics, track: Track, player: PlayerController, playback: PlaybackState, onMenu: () -> Unit,
 ) {
     val store = SonarApp.lyrics
     val offsets by store.offsets.collectAsState()
     val offset = LyricsClock.offsetFromMs(offsets[track.ref])
-    val timeline = remember(track.ref) { LyricsTimeline() }
-    val time = remember(track.ref) { mutableDoubleStateOf(0.0) }
-    var playing by remember(track.ref) { mutableStateOf(player.state.value.isPlaying) }
+    fun snapshot(state: PlaybackState, rate: Double): LyricsPlayerSnapshot {
+        // При передаче уже играющей B или изменении скорости позиция в последнем тике может устареть.
+        return state.lyricSample(rate) {
+            if (state === player.state.value) PlaybackCommands.livePositionMs() else null
+        }
+    }
+    // Внешний key различает и два соседних вхождения одного ref. До первого кадра нужны
+    // и фактическая секунда деки, и начальный индекс списка — иначе на миг видна первая строка.
+    val first = remember { snapshot(player.state.value, player.heardRate.value ?: player.sound.value.exactRate) }
+    val timeline = remember { LyricsTimeline().apply { update(first) } }
+    val time = remember { mutableDoubleStateOf(timeline.read()) }
+    var playing by remember { mutableStateOf(first.playing) }
     var reading by remember { mutableStateOf(LyricsReading()) }
     var anchor by remember { mutableStateOf(0 to 0) }
     val scope = rememberCoroutineScope()
@@ -225,10 +241,12 @@ private fun LyricsList(
     LaunchedEffect(player, track.ref) {
         // скорость — слышимая: после сведения дек ещё несколько секунд на коэффициенте перехода, а не на выбранной
         combine(player.state, player.sound, player.heardRate) { state, sound, heard ->
-            LyricsPlayerSnapshot(state.positionMs, state.durationMs, state.isPlaying, heard ?: sound.exactRate)
-        }.distinctUntilChanged().collect { snapshot ->
-            timeline.update(snapshot.positionMs, snapshot.durationMs, snapshot.playing, snapshot.rate)
-            playing = snapshot.playing
+            if (state.timelineEpoch == playback.timelineEpoch && state.current?.ref == track.ref &&
+                state.accountGeneration == playback.accountGeneration) snapshot(state, heard ?: sound.exactRate) else null
+        }.distinctUntilChanged().collect { update ->
+            if (update == null) return@collect
+            timeline.update(update)
+            playing = update.playing
             time.doubleValue = timeline.read()
         }
     }
@@ -237,7 +255,8 @@ private fun LyricsList(
 
     val active by remember(lyrics, offset) { derivedStateOf { LyricsPaneLogic.activeLine(lyrics, time.doubleValue, offset) } }
     val introSlot = lyrics.synced && LyricsClock.hasIntro(lyrics.lines)
-    val listState = rememberLazyListState()
+    val firstVisible = remember { LyricsPaneLogic.firstVisible(lyrics, time.doubleValue, offset) }
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = firstVisible)
 
     val userScroll = remember(track.ref) {
         object : NestedScrollConnection {
@@ -274,6 +293,10 @@ private fun LyricsList(
             },
         )
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().nestedScroll(userScroll)) {
+            val lineWidth = (maxWidth - SideInset * 2).value
+            val font = LyricsPaneLogic.fontSize(lineWidth)
+            // Увеличение активной строки не должно выходить за отступ даже в альбомной ориентации.
+            val maxScale = 1f + SideInset.value / lineWidth.coerceAtLeast(1f)
             val topInset = if (lyrics.synced) maxHeight * LyricsPaneLogic.ANCHOR else PlainInset
             val bottom = if (lyrics.synced) maxHeight * (1f - LyricsPaneLogic.ANCHOR) else PlainInset
             if (reading.following && lyrics.synced) FollowActiveLine(listState, lyrics, track.ref, introSlot) { active }
@@ -293,8 +316,10 @@ private fun LyricsList(
                 items(lyrics.lines, key = { it.id }) { line ->
                     LyricLineRow(
                         line = line,
+                        font = font, maxScale = maxScale,
                         lyrics = lyrics,
-                        delta = LyricsPaneLogic.delta(line.id, active, lyrics.synced),
+                        delta = if (active?.let { LyricsPaneLogic.samePartTime(line, lyrics.lines[it]) } == true) 0
+                            else LyricsPaneLogic.delta(line.id, active, lyrics.synced),
                         reading = !reading.following,
                         highlighted = hit == line.id || reading.selection?.range?.contains(line.id) == true,
                         time = { time.doubleValue + offset },
@@ -368,6 +393,8 @@ private fun FrameClock(playing: Boolean, onFrame: () -> Unit) {
 @Composable
 private fun LyricLineRow(
     line: LyricLine,
+    font: Float,
+    maxScale: Float,
     lyrics: Lyrics,
     delta: Int,
     reading: Boolean,
@@ -382,11 +409,16 @@ private fun LyricLineRow(
     val scale by animateFloatAsState(look.scale, tween(LINE_ANIM_MS), label = "line-scale")
     val blur by animateFloatAsState(look.blur, tween(LINE_ANIM_MS), label = "line-blur")
     val isCurrent = delta == 0 && lyrics.synced && !reading
-    val reply = line.agent == "v2" || (line.isBackground && line.agent != "v1")
-    val align = if (reply) TextAlign.End else TextAlign.Start
+    val reply = LyricsPaneLogic.reply(line)
+    val align = if (reply) TextAlign.Right else TextAlign.Left
+    val activeLabel = if (isCurrent && !line.isPause) t("Сейчас играет") else null
     Box(
         Modifier
             .fillMaxWidth()
+            .semantics {
+                traversalIndex = line.id.toFloat()
+                if (activeLabel != null) stateDescription = activeLabel
+            }
             .then(if (highlighted) Modifier.background(Theme.accent.copy(alpha = 0.24f)).semantics { selected = true } else Modifier)
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -402,12 +434,12 @@ private fun LyricLineRow(
             )
             .graphicsLayer {
                 this.alpha = alpha
-                scaleX = scale
-                scaleY = scale
+                scaleX = minOf(scale, maxScale)
+                scaleY = minOf(scale, maxScale)
                 transformOrigin = TransformOrigin(if (reply) 1f else 0f, 0.5f)
             }
             .blur(blur.dp, BlurredEdgeTreatment.Unbounded),
-        contentAlignment = if (reply) Alignment.CenterEnd else Alignment.CenterStart,
+        contentAlignment = if (reply) AbsoluteAlignment.CenterRight else AbsoluteAlignment.CenterLeft,
     ) {
         when {
             line.isPause && lyrics.synced -> GapDots(
@@ -415,8 +447,8 @@ private fun LyricLineRow(
                 time = { if (isCurrent) time() else 0.0 },
             )
             line.isPause -> InstrumentalNote()
-            isCurrent -> KaraokeText(line, lyrics.wordSynced, time, align)
-            else -> LineText(line, align)
+            isCurrent -> KaraokeText(line, lyrics.wordSynced, time, align, font)
+            else -> LineText(line, align, font)
         }
     }
 }
@@ -438,22 +470,27 @@ private fun InstrumentalNote() {
 }
 
 @Composable
-private fun LineText(line: LyricLine, align: TextAlign) {
-    Text(line.text, style = TypeScale.display.style(if (line.isBackground) FontWeight.Medium else FontWeight.Bold)
-        .copy(fontSize = (LyricsPaneLogic.FONT_SP * if (line.isBackground) 0.84f else 1f).sp), color = Theme.text, textAlign = align)
+internal fun lyricStyle(line: LyricLine, font: Float) =
+    TypeScale.display.style(if (line.isBackground) FontWeight.Medium else FontWeight.Bold).copy(
+        fontSize = (font * if (line.isBackground) 0.84f else 1f).sp,
+        lineHeight = 1.2.em, textDirection = TextDirection.Content, lineBreak = LineBreak.Paragraph,
+    )
+
+@Composable
+private fun LineText(line: LyricLine, align: TextAlign, font: Float) {
+    Text(line.text, style = lyricStyle(line, font), color = Theme.text, textAlign = align)
 }
 
 /** Текущая строка по словам: спетые — яркие, ещё нет — приглушённые, текущее слово — между. */
 @Composable
-private fun KaraokeText(line: LyricLine, wordSynced: Boolean, time: () -> Double, align: TextAlign) {
+private fun KaraokeText(line: LyricLine, wordSynced: Boolean, time: () -> Double, align: TextAlign, font: Float) {
     val base = Theme.text
     val text = buildAnnotatedString {
         for (word in LyricsPaneLogic.karaoke(line, time(), wordSynced)) {
             withStyle(SpanStyle(color = base.copy(alpha = word.alpha))) { append(word.text) }
         }
     }
-    Text(text, style = TypeScale.display.style(if (line.isBackground) FontWeight.Medium else FontWeight.Bold)
-        .copy(fontSize = (LyricsPaneLogic.FONT_SP * if (line.isBackground) 0.84f else 1f).sp), textAlign = align)
+    Text(text, style = lyricStyle(line, font), textAlign = align)
 }
 
 /** Пауза между строками: три точки наливаются по очереди и чуть дышат. Состояние читается при рисовании — без перекомпоновки. */

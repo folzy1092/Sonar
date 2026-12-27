@@ -3,6 +3,7 @@ package com.folzy.sonar.features.player
 import com.folzy.sonar.core.lyrics.LyricLine
 import com.folzy.sonar.core.lyrics.LyricWord
 import com.folzy.sonar.core.lyrics.Lyrics
+import com.folzy.sonar.playback.PlaybackState
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -18,6 +19,58 @@ class LyricsPaneLogicTest {
     )
     private val synced = Lyrics.build(lines, synced = true, source = "lrclib")
     private val plain = Lyrics.build(lines, synced = false, source = "Genius")
+
+    @Test
+    fun initialSeekUsesTargetBeforeReadyAndPromotedDeckStartsAtActualLine() {
+        var now = 4.0
+        val waiting = PlaybackState(isLoading = true, isPlaying = true, durationMs = 60_000, positionMs = 14_700)
+        val clock = LyricsTimeline { now }
+        clock.update(waiting.lyricSample(1.3) { error("Previous decoder") })
+        now += 0.2
+        assertEquals(14.7, clock.read(), 0.0001)
+        assertEquals(2, LyricsPaneLogic.firstVisible(synced, clock.read(), 0.0))
+        val promoted = PlaybackState(isPlaying = true, positionMs = 0, durationMs = 60_000)
+        clock.update(promoted.lyricSample(0.7) { 20_300 })
+        assertEquals(20.3, clock.read(), 0.0001)
+        assertEquals(4, LyricsPaneLogic.firstVisible(synced, clock.read(), 0.0))
+        assertEquals(3, LyricsPaneLogic.firstVisible(synced, clock.read(), -1.0))
+        assertEquals(0, LyricsPaneLogic.firstVisible(plain, clock.read(), 0.0))
+        now += 0.4
+        assertEquals(20.58, clock.read(), 0.0001)
+        clock.update(promoted.lyricSample(1.3) { 20_580 })
+        now += 0.4
+        assertEquals(21.1, clock.read(), 0.0001)
+        clock.update(promoted.copy(isPlaying = false, positionMs = 9_000).lyricSample(1.3) { error("Paused") })
+        now += 2.0
+        assertEquals(9.0, clock.read())
+        assertEquals(0, LyricsPaneLogic.firstVisible(synced, clock.read(), 0.0))
+    }
+
+    @Test
+    fun voiceUsesMarkupRegardlessOfLanguageAndFontKeepsReadableRange() {
+        val line = lines.first().copy(text = "العربية 123 日本語")
+        assertFalse(LyricsPaneLogic.reply(line))
+        assertTrue(LyricsPaneLogic.reply(line.copy(agent = "v2")))
+        assertTrue(LyricsPaneLogic.reply(line.copy(isBackground = true)))
+        assertFalse(LyricsPaneLogic.reply(line.copy(agent = "v1", isBackground = true)))
+        assertEquals(25f, LyricsPaneLogic.fontSize(210f))
+        assertEquals(32f, LyricsPaneLogic.fontSize(330f))
+        assertEquals(38f, LyricsPaneLogic.fontSize(900f))
+    }
+
+    @Test
+    fun simultaneousVoicesAnchorFirstAndHighlightAllMarkedRows() {
+        val parts = Lyrics.build(listOf(
+            lines[0].copy(agent = "v1"), lines[0].copy(agent = "v2"),
+            lines[0].copy(isBackground = true), lines[1],
+        ), synced = true, source = "studio")
+        val anchor = LyricsPaneLogic.activeLine(parts, 13.5, 0.0)
+        assertEquals(0, anchor)
+        assertEquals(listOf(true, true, true, false), parts.lines.map {
+            LyricsPaneLogic.samePartTime(it, parts.lines[0])
+        })
+        assertEquals(3, LyricsPaneLogic.activeLine(parts, 14.0, 0.0))
+    }
 
     @Test
     fun activeLineCountsOffsetAsEarlierText() {

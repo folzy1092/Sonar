@@ -36,6 +36,8 @@ class LyricsSourcesTest {
             assertEquals(mark, Lrclib.pick(records, 120.0, name).synced?.last())
         }
         assertNull(Lrclib.pick(records.take(3), 120.0, "North").synced)
+        val delayed = row("North", 15.0, "[00:10]<00:14>A <00:18>B")
+        assertNull(Lrclib.pick(listOf(delayed), 15.0, "North").synced)
     }
 
     private lateinit var server: MockWebServer
