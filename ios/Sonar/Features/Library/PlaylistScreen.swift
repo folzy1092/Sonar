@@ -52,6 +52,7 @@ struct PlaylistScreen: View {
     @State private var setSession: BlendSetStore.Session?
     /// «Найти дубли» — лист для своего плейлиста.
     @State private var showDupes = false
+    @State private var editions: SongEditionsSheet.Request?
     @State private var comparison: PlaylistCompareSheet.Request?
     /// «Удалить скачанное» — подтверждение с числом треков и местом.
     @State private var confirmClearDownloads = false
@@ -471,6 +472,13 @@ struct PlaylistScreen: View {
         .sheet(isPresented: $showConvert) {
             ConvertSheet(title: title, tracks: tracks)
                 .presentationDetents([.large])
+                .presentationCornerRadius(30)
+                .presentationBackground(Theme.background)
+        }
+        .sheet(item: $editions) { request in
+            SongEditionsSheet(request: request)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
                 .presentationCornerRadius(30)
                 .presentationBackground(Theme.background)
         }
@@ -1292,6 +1300,12 @@ struct PlaylistScreen: View {
         }
         if let first = dupesSource {
             let owner = ListeningSession.current
+            if allTracks.count > 1 {
+                rows.append(.init(icon: .copy, title: t("Версии песен"), subtitle: tracksCount(allTracks.count)) {
+                    guard owner == .current else { return }
+                    editions = SongEditionsSheet.Request(source: first, owner: owner)
+                })
+            }
             rows.append(.init(icon: .copy, title: t("Сравнить плейлисты"), subtitle: t("Общие треки")) {
                 guard owner == .current else { return }
                 comparison = PlaylistCompareSheet.Request(first: first, owner: owner)
