@@ -13,6 +13,8 @@
   import { player } from '../../src/player/player.svelte'
   import { library } from '../../src/lib/library.svelte'
   import { importJob } from '../../src/lib/import.svelte'
+  import { account } from '../../src/lib/account.svelte'
+  import { blendAnalysis } from '../../src/player/blend/analyze.svelte'
   import { accountScopeChanged } from '../../src/lib/library-scope'
   import { trackMenu } from '../../src/lib/menu.svelte'
   const query = new URLSearchParams(location.search)
@@ -136,6 +138,20 @@
     }
     api.cacheTracks = async items => { writes.push([owner, items]) }
     api.addSearchHistory = async (item, stamp) => { writes.push([stamp, item]) }
+  }
+  if (query.has('filters')) {
+    account.checked = true
+    account.signedIn = true
+    account.server = 'https://fixture.invalid'
+    account.user = {id:'a', username:'test'}
+    const base = Array.from({length:40}, (_,i) => ({
+      ...song('sc:'+(i+1),'Север '+(i+1)),release_year:i%2 === 0 ? 2024 : 2023, duration_ms:(120+i)*1000,
+    }))
+    offline.refs = new Set(base.slice(0,8).map(row=>row.ref))
+    api.search = async (_,src) => src === 'sc' ? base : []
+    api.blendGet = async () => ({})
+    blendAnalysis.peek = ref => ref === 'sc:3' ? {bpm:120,key:0} : undefined
+    window.filtersFixture = { search, account }
   }
   window.audit = {
     api,

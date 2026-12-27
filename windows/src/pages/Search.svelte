@@ -5,7 +5,8 @@
 </script>
 
 <script lang="ts">
-  import { tick, type Snippet } from 'svelte'
+  import { tick, untrack, type Snippet } from 'svelte'
+  import Icon from '../components/Icon.svelte'
   import Shelf from '../components/Shelf.svelte'
   import { cascade } from '../lib/cascade'
   import { indicator } from '../lib/indicator'
@@ -32,6 +33,12 @@
   import { orderMore, recordingGroups, searchOrder, upgradeCandidates } from '../lib/unified-search'
   import { account } from '../lib/account.svelte'
   import { paged, requests, appendUnique, readPage, emptyItems, withTimeout, type SearchRequest } from '../lib/search-pages'
+  import { defaults, hasFilters, invalidRange, matchesSearch, saveableQuery, savedSearches, searchOwner, usesAnalysis, type SavedSearch } from '../lib/search-filters'
+  import { privateSession } from '../lib/private-session.svelte'
+  import { toast } from '../lib/toast.svelte'
+  import { IMPLEMENTED } from '../lib/services'
+  import { blendAnalysis } from '../player/blend/analyze.svelte'
+  import { camelotName } from '../player/blend/camelot'
   import { offline } from '../lib/offline.svelte'
   import { matcher, orderMatches, trackFields } from '../lib/search-match'
   import { searchOfflineAsync, uniqueByRef } from '../lib/offline-core'
@@ -55,14 +62,89 @@
   let more = $state.raw<SearchItems>(emptyItems())
   let picks = $state.raw<string[]>([])
   const priority = $derived(searchOrder(settings.get('search.preferred'), settings.get('audio.fallback_order')))
+  let filtersOpen = $state(false)
+  let version = $state(0)
+  const storageKey = $derived(privateSession.active ? null : account.signedIn
+    ? searchOwner(account.server, account.user?.id ?? null) : account.checked ? 'sonar:search:v1:guest' : null)
+  const bookmarks = $derived.by(() => {
+    void version
+    try { return savedSearches(storageKey ? localStorage.getItem(storageKey) : null) } catch { return [] }
+  })
+  function persist(items: SavedSearch[]) {
+    if (!storageKey) return false
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(items))
+      version++
+      return true
+    } catch { toast.show(t('Не удалось сохранить')); return false }
+  }
+  const currentSearch = $derived.by(() => savedSearches(JSON.stringify([{
+    query:search.query, source:search.source, filters:search.filters, localOnly,
+  }]))[0])
+  const alreadySaved = $derived(bookmarks.some(item => JSON.stringify(item) === JSON.stringify(currentSearch)))
+  function openSaved(item: SavedSearch) {
+    search.artistQuery = null
+    search.source = item.source
+    search.restoreText(item.query, !!item.localOnly)
+    search.tab = 'Треки'
+    search.filters = { ...item.filters }
+    filtersOpen = false
+  }
+  function summary(item: SavedSearch) {
+    const f = item.filters
+    const range = (a?: number, b?: number) => a == null && b == null ? '' : [a ?? '…',b ?? '…'].join('–')
+    const bpm = range(f.fromBpm,f.toBpm)
+    const duration = range(f.fromSec,f.toSec)
+    return [item.query, byId(f.service === 'all' ? item.source : f.service)?.name,
+      (item.localOnly || f.offline) && t('Доступно офлайн'), f.year,
+      duration && [t('Длительность, с'),duration].join(' '), bpm && bpm + ' BPM',
+      f.key === 'missing' ? t('Без анализа') : f.key !== 'any' && camelotName(f.key),
+    ].filter(Boolean).join(' · ')
+  }
+  function removeSaved(index: number) {
+    const previous = bookmarks, owner = storageKey
+    if (persist(previous.filter((_,i) => i !== index))) toast.show(t('Сохранённый поиск удалён'), 5000, {
+      label:t('Отменить'), run:() => {
+        if (owner === storageKey && !bookmarks.some(item => JSON.stringify(item) === JSON.stringify(previous[index])))
+          persist([...bookmarks.slice(0,index), previous[index], ...bookmarks.slice(index)])
+      },
+    })
+  }
+  const filtered = $derived(hasFilters(search.filters))
+  const withFacts = $derived(usesAnalysis(search.filters))
+  const albums = $derived(new Map(more.albums.map(album => [album.ref, album])))
+  const services = $derived([{id:'all',label:t('Любой сервис')}, ...IMPLEMENTED.map(item => ({id:item.id,label:t(item.name)}))])
+  const keys = $derived([{id:'any',label:t('Любая тональность')},{id:'missing',label:t('Без анализа')},
+    ...Array.from({length:24}, (_,i) => ({id:String(i),label:camelotName(i)}))])
+  let localRows = $state.raw<Track[]>([])
+  let reading = $state(false)
+  let readFailed = $state(false)
+  $effect(() => {
+    readFailed = reading = false
+    if (!withFacts) return
+    const rows = [...new Set([...localRows,...more.tracks].map(track => track.ref))]
+    if (!rows.length) return
+    const request = new AbortController()
+    reading = true
+    untrack(() => void blendAnalysis.cachedOnly(rows, request.signal)
+      .catch(() => { if (!request.signal.aborted) readFailed = true })
+      .finally(() => { if (!request.signal.aborted) reading = false }))
+    return () => request.abort()
+  })
+  function passes(track: Track) {
+    if (!filtered) return true
+    if (search.filters.key === 'missing' && (reading || readFailed)) return false
+    return matchesSearch(track, search.filters, offline.refs, albums, withFacts ? blendAnalysis.peek(track.ref) : undefined)
+  }
+  const tracks = $derived(filtered ? more.tracks.filter(passes) : more.tracks)
   const groups = $derived(search.source === 'all' && !localOnly
-    ? recordingGroups(more.tracks, priority) : more.tracks.map(track => [track]))
+    ? recordingGroups(tracks, priority) : tracks.map(track => [track]))
   const results = $derived(groups.map(group => group.find(track => picks.includes(track.ref)) ?? group[0]))
 
   function choose(group: Track[], ref: string) {
     picks = [...picks.filter(pick => !group.some(track => track.ref === pick)), ref]
   }
-  let localHits = $state.raw<Track[]>([])
+  const localHits = $derived(filtered ? localRows.filter(passes) : localRows)
   let jobs = $state<SearchRequest[]>([])
   const visible = $derived(jobs.filter(job => !kind || job.kind === kind || (kind !== 'tracks' && job.kind === 'more')))
   const failed = $derived(visible.filter(job => job.error && (!job.disconnected || search.source !== 'all' || visible.every(j => j.disconnected))))
@@ -91,7 +173,7 @@
     saved = null
     departure = null
     more = emptyItems()
-    localHits = []
+    localRows = []
     jobs = []
     picks = []
     loading = false
@@ -154,7 +236,7 @@
     saved = null
     picks = cached?.picks ?? []
     jobs = []
-    localHits = []
+    localRows = []
     more = emptyItems()
     loading = false
     if (!q || link || listCode) return
@@ -163,7 +245,7 @@
     if (cached) {
       more = cached.items
       jobs = cached.jobs
-      localHits = cached.local
+      localRows = cached.local
       search.tab = cached.tab as typeof SEARCH_TABS[number]
       void tick().then(() => {
         if (!current() || !scroller) return
@@ -199,7 +281,7 @@
       loading = false
       const preferred = byId(settings.get('search.preferred'))?.id
       if (src !== 'all' || !preferred || !jobs.some(job => job.src === preferred && job.kind === 'tracks' && !job.error)) return
-      const candidates = upgradeCandidates(results, preferred)
+      const candidates = upgradeCandidates(more.tracks, preferred)
       if (!candidates.length) return
       const twins = await api.preferredTwins(candidates, preferred, scope).catch(() => null)
       if (!current() || !twins) return
@@ -215,23 +297,23 @@
       clearTimeout(historyTimer)
       historyTimer = undefined
       if (!off && !loading && jobs.length && !jobs.some(job => job.busy) && identity === key)
-        saved = { key, picks, items: more, local: localHits, jobs: $state.snapshot(jobs), tab, resultKey: departure?.resultKey ?? null, left: departure?.left ?? 0, top: departure?.top ?? scroller?.scrollTop ?? 0 }
+        saved = { key, picks, items: more, local: localRows, jobs: $state.snapshot(jobs), tab, resultKey: departure?.resultKey ?? null, left: departure?.left ?? 0, top: departure?.top ?? scroller?.scrollTop ?? 0 }
     }
   })
 
   async function searchFiles(q: string, my: number) {
     const direct = await api.localSearch(q, LOCAL_LIMIT).catch(() => [])
     if (my !== seq) return
-    localHits = uniqueByRef(orderMatches(direct, q, trackFields))
+    localRows = uniqueByRef(orderMatches(direct, q, trackFields))
     const rank = matcher(q)
-    if (localHits.length >= LOCAL_LIMIT && localHits.every(t => rank(trackFields(t)) === 0)) return
+    if (localRows.length >= LOCAL_LIMIT && localRows.every(t => rank(trackFields(t)) === 0)) return
     const current = files ??= api.localTracks()
     try {
       const pool = await current
       const active = () => my === seq && files === current
       if (!active()) return
       const hits = await searchOfflineAsync([...direct, ...pool], q, LOCAL_LIMIT, active)
-      if (hits && active()) localHits = hits
+      if (hits && active()) localRows = hits
     } catch {
       if (files === current) files = null
     }
@@ -327,6 +409,69 @@
       <button class="chip" class:on={tab === tb} onclick={() => (search.tab = tb)}>{t(tb)}</button>
     {/each}
   </div>
+{/if}
+
+{#if !link && !listCode && (view === 'Все' || view === 'Треки')}
+  <div class="search-tools">
+    <button type="button" class="chip" aria-expanded={filtersOpen} onclick={() => filtersOpen = !filtersOpen}>
+      <Icon name="adjustments" size={16} />{t('Фильтры поиска')}
+    </button>
+    {#if filtered}
+      <button type="button" class="chip" onclick={() => search.filters = defaults()}>{t('Сбросить фильтры')}</button>
+    {/if}
+    {#if !filtersOpen && bookmarks.length}
+      <button type="button" class="chip" onclick={() => filtersOpen = true}>{t('Сохранённые поиски')} · {bookmarks.length}</button>
+    {/if}
+  </div>
+  {#if filtersOpen}
+    <form class="filters" aria-label={t('Фильтры поиска')} onsubmit={event => {
+      event.preventDefault()
+      if (currentSearch && !alreadySaved && persist([currentSearch, ...bookmarks])) toast.show(t('Сохранено'))
+    }}>
+      <div class="field-grid">
+        <SonarSelect label={t('Источник')} value={search.filters.service} options={services}
+          onchange={id => search.filters.service = id === 'all' ? 'all' : byId(id)?.id ?? 'all'} />
+        <SonarSelect label={t('Тональность')} value={String(search.filters.key)} options={keys}
+          onchange={id => search.filters.key = id === 'any' || id === 'missing' ? id : Number(id)} />
+        <label>{t('Год выпуска')}<input type="number" min="1000" max="9999" bind:value={search.filters.year} /></label>
+        <fieldset>
+          <legend>{t('Длительность, с')}</legend>
+          <input aria-label={t('От')} placeholder={t('От')} type="number" min="0" step="any" bind:value={search.filters.fromSec} />
+          <input aria-label={t('До')} placeholder={t('До')} type="number" min="0" step="any" bind:value={search.filters.toSec} />
+        </fieldset>
+        <fieldset>
+          <legend>BPM</legend>
+          <input aria-label={t('От')} placeholder={t('От')} type="number" min="0" step="any" bind:value={search.filters.fromBpm} />
+          <input aria-label={t('До')} placeholder={t('До')} type="number" min="0" step="any" bind:value={search.filters.toBpm} />
+        </fieldset>
+        <button class="chip" type="button" aria-pressed={search.filters.offline} onclick={() => search.filters.offline = !search.filters.offline}>
+          <Icon name={search.filters.offline ? 'check' : 'cloudDown'} size={16} />{t('Доступно офлайн')}
+        </button>
+      </div>
+      <div class="search-tools">
+        <span role="status">{invalidRange(search.filters) ? t('Начало диапазона больше конца') : t('Фильтры применяются к найденным трекам.')}</span>
+        {#if storageKey && saveableQuery(search.query)}
+          <button class="chip" type="submit" disabled={!currentSearch || alreadySaved}>{alreadySaved ? t('Сохранено') : t('Сохранить поиск')}</button>
+        {/if}
+      </div>
+      {#if bookmarks.length}
+        <h3>{t('Сохранённые поиски')}</h3>
+        <div class="search-tools">
+          {#each bookmarks as item,i}
+            <div class="bookmark">
+              <button type="button" class="chip" onclick={() => openSaved(item)}>{summary(item)}</button>
+              <button type="button" class="chip" aria-label={t('Удалить сохранённый поиск') + ' · ' + item.query} onclick={() => removeSaved(i)}><Icon name="x" size={15} /></button>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </form>
+  {/if}
+  {#if withFacts && (reading || readFailed)}
+    <p role="status">{reading ? t('Ищу…') : t('Не получилось')}</p>
+  {:else if filtered && !loading && !results.length && !localHits.length && (localRows.length || more.tracks.length)}
+    <p role="status">{t('Нет совпадений с фильтрами')}</p>
+  {/if}
 {/if}
 
 {#each failed as job}
@@ -453,6 +598,20 @@
     display: flex;
     gap: 8px;
   }
+  .search-tools, .bookmark, .filters fieldset { display:flex; align-items:center; gap:var(--sp-2); flex-wrap:wrap }
+  .search-tools { margin-block:var(--sp-2); color:var(--text-2) }
+  .search-tools .chip, .filters .chip { display:inline-flex; gap:var(--sp-2); align-items:center; min-height:36px; height:auto; padding-block:6px; overflow-wrap:anywhere }
+  .filters { padding:var(--sp-3); background:var(--plate); border-radius:16px }
+  .field-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,max(30%,255px)),1fr)); gap:var(--sp-3); align-items:start }
+  .bookmark { flex-wrap:nowrap; max-width:100% }
+  .bookmark .chip:first-child { min-width:0; text-align:left }
+  .bookmark .chip:last-child { flex-shrink:0 }
+  .filters label { display:grid; gap:var(--sp-1) }
+  .filters fieldset { min-width:0; padding:0; margin:0; border:0 }
+  .filters legend { margin-bottom:var(--sp-1) }
+  .filters input { flex:1; min-width:0; width:100%; height:34px; padding:0 10px; border-radius:999px; background:var(--surface-2); border:1px solid var(--card-line); user-select:text; font-variant-numeric:tabular-nums }
+  .filters input:focus { border-color:var(--border-strong) }
+  .filters .chip[aria-pressed=true] { background:var(--accent); color:var(--accent-ink) }
   .reconnect {
     align-items: center;
     flex-wrap: wrap;

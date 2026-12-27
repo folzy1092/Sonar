@@ -139,6 +139,13 @@ class BlendAnalysisStore {
     this.queue.cancel(refs)
   }
 
+  /** Поиск читает только готовые результаты. Не запускает декодирование или скачивание. */
+  async cachedOnly(refs: string[], signal: AbortSignal) {
+    for (let from = 0; from < refs.length && !signal.aborted; from += 100) {
+      await this.queue.warm(refs.slice(from, from + 100))
+    }
+  }
+
   /** Сет: поднять готовое из базы, остальное — в хвост очереди. */
   async party(refs: string[], current: (ref: string) => boolean): Promise<void> {
     await this.queue.warm(refs)
