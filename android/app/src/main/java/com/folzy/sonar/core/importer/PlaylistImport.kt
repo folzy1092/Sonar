@@ -18,6 +18,7 @@ import com.folzy.sonar.core.providers.ServiceLink
 import com.folzy.sonar.core.providers.canSearch
 import com.folzy.sonar.core.providers.playlist
 import com.folzy.sonar.core.storage.PlaylistStore
+import com.folzy.sonar.core.storage.PlaylistCopySize
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.coroutines.coroutineContext
@@ -386,14 +387,20 @@ object PlaylistImport {
      */
     suspend fun transfer(
         playlist: ServicePlaylist, backend: ImportBackend, store: PlaylistStore,
+        confirm: suspend (count: Int, total: Int) -> Boolean = { _, _ -> false },
         commit: (() -> ImportSaved) -> ImportSaved?,
     ): ImportSaved {
-        val tracks = backend.playlist(playlist.ref).tracks
+        val generation = store.ownerGeneration()
+        val tracks = backend.playlist(playlist.ref).tracks.distinctBy { it.ref }
+        val size = PlaylistCopySize(tracks.size, store.limited())
+        if (generation != store.ownerGeneration() || (size.needsConfirmation && !confirm(size.count, size.total)))
+            throw CancellationException("Import superseded")
         coroutineContext.ensureActive()
         // Ответ провайдера уже получен. Владелец проверяется под блокировкой аккаунта
         // на всё создание списка. Смена сеанса — отмена, а не ошибка пустого плейлиста.
         return commit {
-            save(store, playlist.ref, playlist.title, tracks) ?: throw ServiceError(EMPTY_PLAYLIST)
+            if (generation != store.ownerGeneration() || size.limited != store.limited()) throw CancellationException("Import superseded")
+            save(store, playlist.ref, playlist.title, tracks.take(size.count)) ?: throw ServiceError(EMPTY_PLAYLIST)
         } ?: throw CancellationException("Import superseded")
     }
 

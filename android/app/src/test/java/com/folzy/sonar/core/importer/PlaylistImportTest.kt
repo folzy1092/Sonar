@@ -10,6 +10,7 @@ import com.folzy.sonar.core.model.ServicePlaylist
 import com.folzy.sonar.core.providers.LinkItem
 import com.folzy.sonar.core.providers.PlaylistContents
 import com.folzy.sonar.core.storage.PlaylistStore
+import com.folzy.sonar.core.storage.PlaylistCopySize
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.Executor
@@ -386,6 +387,46 @@ class PlaylistImportTest {
         assertEquals(listOf("ym:1", "sc:2"), store.playlist(saved.id)!!.tracks.map { it.ref })
         assertEquals(ymPlaylist, store.playlist(saved.id)!!.sourceRef)
         assertTrue(backend.queries.isEmpty())
+    }
+
+    @Test
+    fun operationCapAndDestinationCapacityAreIndependent() {
+        val size = PlaylistCopySize(total = 2200, limited = true, batch = 2000)
+        assertEquals(2200, size.total)
+        assertEquals(500, size.count)
+        assertTrue(size.needsConfirmation)
+        assertEquals(2000, size.copy(limited = false).count)
+        assertEquals(350, size.copy(batch = 350).count)
+        assertFalse(PlaylistCopySize(500, true).needsConfirmation)
+    }
+
+    @Test
+    fun transferPreservesFullSourceAndNeedsApprovalForTheActualDeduplicatedSize() = runBlocking {
+        val store = store()
+        store.limited = { true }
+        val songs = (1..501).map { yandex(it) }
+        val source = listOf(songs.first()) + songs
+        val backend = FakeImportBackend(playlists = mapOf(ymPlaylist to source))
+        val list = ServicePlaylist(ymPlaylist, "Дорога", "Ян")
+        assertFailsWith<kotlinx.coroutines.CancellationException> {
+            PlaylistImport.transfer(list, backend, store, { _, _ -> false }) { it() }
+        }
+        assertTrue(store.playlists.value.isEmpty())
+        assertFailsWith<kotlinx.coroutines.CancellationException> {
+            PlaylistImport.transfer(list, backend, store, { _, _ -> store.limited = { false }; true }) { it() }
+        }
+        assertTrue(store.playlists.value.isEmpty())
+        store.limited = { true }
+        val kept = PlaylistImport.transfer(list, backend, store, { count, total ->
+            assertEquals(500, count)
+            assertEquals(501, total)
+            true
+        }) { it() }
+        assertEquals(songs.take(500), store.playlist(kept.id)!!.tracks)
+        assertEquals(502, source.size)
+        store.limited = { false }
+        val all = PlaylistImport.transfer(list, backend, store) { it() }
+        assertEquals(songs, store.playlist(all.id)!!.tracks)
     }
 
     @Test

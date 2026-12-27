@@ -48,6 +48,7 @@ import com.folzy.sonar.core.importer.rows
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.providers.ServiceLink
 import com.folzy.sonar.core.storage.PlaylistStore
+import com.folzy.sonar.core.storage.PlaylistCopySize
 import com.folzy.sonar.ui.components.HintCard
 import com.folzy.sonar.ui.components.ListenCapsule
 import com.folzy.sonar.ui.components.TrackRowsSkeleton
@@ -88,8 +89,15 @@ fun ImportScreen(
     val rows = remember(progress.state, progress.running, keepRepeats) {
         if (progress.running) null else progress.state.rows(keepRepeats)
     }
-    val previewUser = SonarApp.account.user
-    val previewCount = DeepAccess.importCap(rows?.tracks?.size ?: 0, SonarDeep.mine(previewUser), FreeTestMode.quotasOn(previewUser))
+    val state by SonarApp.account.state.collectAsState()
+    val testing by FreeTestMode.owner.collectAsState()
+    val preview = remember(rows, state, testing) {
+        val user = SonarApp.account.user
+        val quotas = FreeTestMode.quotasOn(user)
+        val n = rows?.tracks?.size ?: 0
+        PlaylistCopySize(n, quotas, DeepAccess.importCap(n, SonarDeep.mine(user), quotas))
+    }
+    var confirming by remember(session, ownerGeneration, progress, preview, keepRepeats) { mutableStateOf(false) }
     val export = rememberReportExport(session)
     val listState = rememberLazyListState()
     PageScrollEffects(listState, env)
@@ -98,17 +106,17 @@ fun ImportScreen(
 
     fun save() {
         if (!session.isCurrent() || session.importer.progress.value !== progress) return
-        // Sonar Deep: без подписки при включённых пределах (и в «Тест Free») — до 2000 треков за раз и до 5 своих плейлистов
+        // Повторно сверяем и объём операции, и вместимость плейлиста перед записью.
         val user = SonarApp.account.user
         val sub = SonarDeep.mine(user)
-        var total = 0
-        var kept = 0
+        val total = rows?.tracks?.size ?: 0
         val quotas = FreeTestMode.quotasOn(user)
         val saved = SonarApp.account.withCurrentOwner(ownerGeneration) {
             if (progress !== session.importer.progress.value ||
-                previewCount != DeepAccess.importCap(rows?.tracks?.size ?: 0, sub, quotas)
+                preview != PlaylistCopySize(total, quotas, DeepAccess.importCap(total, sub, quotas)) ||
+                store.limited() != preview.limited
             ) return@withCurrentOwner null
-            session.importer.save(store, name, keepRepeats) { n -> DeepAccess.importCap(n, sub, quotas).also { total = n; kept = it } }
+            session.importer.save(store, name, keepRepeats) { preview.count }
         }
         if (!session.isCurrent()) return
         if (saved == null) {
@@ -117,14 +125,13 @@ fun ImportScreen(
             return
         }
         val title = store.playlist(saved.id)?.name.orEmpty().take(SAVED_LABEL_MAX)
-        if (kept < total) {
-            val text = t("Перенесено {n} из {total}: без Sonar Deep — до {n} треков за раз", mapOf("n" to "$kept", "total" to "$total"))
-            say(if (FreeTestMode.activeFor(user?.id)) t("Режим тестирования Free") + ". " + text + " " + FreeTestMode.quotaTestNote() else text)
-        } else {
-            say(t("Плейлист «{name}» теперь в медиатеке", mapOf("name" to title)))
-        }
+        say(t("Плейлист «{name}» теперь в медиатеке", mapOf("name" to title)))
     }
 
+    if (confirming) PlaylistCopyConfirmation(name.ifBlank { progress.state.head?.title.orEmpty() }, preview) { confirmed ->
+        confirming = false
+        if (confirmed) save()
+    }
     LazyColumn(
         state = listState,
         modifier = env.modifier,
@@ -188,7 +195,7 @@ fun ImportScreen(
                 repeats = rows?.repeats.orEmpty(),
                 ambiguous = rows?.ambiguous.orEmpty(),
                 keepRepeats = keepRepeats,
-                previewCount = previewCount,
+                previewCount = preview.count,
                 toggleRepeats = { keepRepeats = !keepRepeats },
                 offline = offline,
                 onResume = {
@@ -205,7 +212,7 @@ fun ImportScreen(
                     }
                 },
                 onExport = export,
-                onSave = ::save,
+                onSave = { if (preview.needsConfirmation) confirming = true else save() },
                 onOpenSaved = { id -> if (session.isCurrent()) onOpenPlaylist(id, store.playlist(id)?.name.orEmpty()) },
                 onChoose = { index -> selection = session.importer.selection(index) },
                 onSearch = { track -> if (session.isCurrent()) onSearch(PlaylistImport.manualQuery(track)) },

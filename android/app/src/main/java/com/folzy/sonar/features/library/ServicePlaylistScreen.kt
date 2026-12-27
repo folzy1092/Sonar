@@ -29,6 +29,7 @@ import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.providers.PlaylistContents
 import com.folzy.sonar.core.storage.PlaylistStore
+import com.folzy.sonar.core.storage.PlaylistCopySize
 import com.folzy.sonar.features.offline.DownloadAllButton
 import com.folzy.sonar.ui.components.CircleButton
 import com.folzy.sonar.ui.components.CoverImage
@@ -185,11 +186,25 @@ private fun SaveToMineButton(
     val copyWord = t("копия")
 
     // sourceRef — только у первой копии: она помнит, что плейлист уже в Sonar; «Ещё копия» — простой плейлист без источника
-    fun copy(sourceRef: String?) {
+    val unique = remember(tracks) { tracks.distinctBy { it.ref } }
+    var pending by remember(ownerGeneration, ref, unique) { mutableStateOf<Pair<String?, PlaylistCopySize>?>(null) }
+    fun copy(sourceRef: String?, size: PlaylistCopySize) {
         SonarApp.account.withCurrentOwner(ownerGeneration) {
+            if (size.limited != store.limited() || OfflineFlag.isOn) return@withCurrentOwner null
             val name = PlaylistCopy.copyName(title, store.playlists.value.map { it.name }, copyWord)
-            store.createImported(name, tracks, sourceRef)?.let { SavedPlaylist(it, name) }
+            store.createImported(name, unique.take(size.count), sourceRef)?.let { SavedPlaylist(it, name) }
         }?.let(onSaved)
+    }
+
+    fun requestCopy(sourceRef: String?) {
+        val size = PlaylistCopySize(unique.size, store.limited())
+        if (size.needsConfirmation) pending = sourceRef to size else copy(sourceRef, size)
+    }
+    pending?.let { (sourceRef, size) ->
+        PlaylistCopyConfirmation(title, size) { confirmed ->
+            pending = null
+            if (confirmed) copy(sourceRef, size)
+        }
     }
 
     fun onTap() {
@@ -200,7 +215,7 @@ private fun SaveToMineButton(
         val now = System.currentTimeMillis()
         if (now - lastSave < DOUBLE_TAP_MS) return
         lastSave = now
-        copy(ref)
+        requestCopy(ref)
     }
 
     Box {
@@ -215,7 +230,7 @@ private fun SaveToMineButton(
             onDismiss = { menu = false },
             items = listOfNotNull(
                 existing?.let { have -> MenuItem(t("Открыть"), onClick = { onOpenPlaylist(have.id, have.name) }) },
-                MenuItem(t("Ещё копия"), onClick = { copy(null) }),
+                MenuItem(t("Ещё копия"), onClick = { requestCopy(null) }),
             ),
         )
     }

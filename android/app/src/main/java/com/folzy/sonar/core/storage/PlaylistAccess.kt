@@ -35,3 +35,9 @@ internal class PlaylistSelection(
     fun playable(local: (String) -> Boolean): List<Track> =
         access.queue(visible(local)).map(list.tracks::get)
 }
+
+/** Вместимость нового списка проверяем после отбора и после отдельной квоты операции переноса. */
+internal data class PlaylistCopySize(val total: Int, val limited: Boolean, val batch: Int = total) {
+    val count = minOf(total, batch, if (limited) PlaylistCompare.FREE_ROWS else Int.MAX_VALUE)
+    val needsConfirmation get() = count < total
+}
