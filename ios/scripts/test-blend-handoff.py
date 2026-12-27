@@ -129,6 +129,7 @@ struct Preload {var forBlend=true,onStandby=true,pos=1,ref="test";let item:AVPla
  var preloaded:Preload?, preloadStatus:Int?=nil, flightOldHLS=false,isHLS=false,inRoom=false,flightOldOp=0
  var loadIntent=(autoplay:true,id:1),currentTrace:Attempt?=Attempt(id:1,generation:1),blendPromoted=false
  var rateReturn=RateReturn(),listenedMs=0.0,isPlaying=true,blend=Blend()
+ var intervals = ListeningIntervals()
  var traceDeckA=0, traceReleased=[false,false],jobs=[Job]()
  var blendDecks=[ObjectIdentifier:BlendPlayerDeck]()
  func after(_ sec:Double,_ f:@escaping @MainActor ()->Void)->BlendTimer{let j=Job(sec,f);jobs.append(j);return j}
@@ -322,6 +323,7 @@ with tempfile.TemporaryDirectory() as d:
     p=Path(d)/'main.swift';p.write_text(swift)
     command=[os.environ.get("SWIFTC","swiftc"),"-swift-version","6","-parse-as-library",str(p)]
     command.extend(str(root/"ios/Sonar/Playback"/f) for f in ("PlaybackLegacyOwnership.swift","PlaybackSessionActivation.swift","Queue.swift"))
+    command.append(str(root/"ios/Sonar/Core/Stats/ListeningIntervals.swift"))
     if staged: command.append(str(helper))
     exe=str(Path(d)/'run')
     subprocess.run(command+['-o',exe],check=True)

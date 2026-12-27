@@ -8,6 +8,8 @@
   import { indicator } from '../lib/indicator'
   import Switch from '../components/settings/Switch.svelte'
   import { toMs } from './core/offset'
+  import { formatTime, player } from '../player/player.svelte'
+  import type { Mark } from './core/drift'
   import type { LyricsRefreshOutcome } from './core/types'
   import { lyricPick } from './lyric-pick.svelte'
   import { lyrics, lyricsAnimations, lyricsSizes, lyricsStyles, type LyricsViewMode, type LyricsAnimation, type LyricsStyle } from './lyrics.svelte'
@@ -45,6 +47,45 @@
   }
   const searchLabel = $derived(!hasText ? t('Найти текст заново') : lyrics.checking ? t('Ищу текст…') : lyrics.checkResult === 'missing' && hasText ? t('Другой текст не найден') :
     lyrics.checkResult ? t(feedback[lyrics.checkResult]) : t('Найти текст заново'))
+
+  const choices = $derived((lyrics.data?.lines ?? []).map((row, line) => ({ ...row, line }))
+    .filter(row => row.text.trim() && !row.isBackground && Number.isFinite(row.time)))
+  let selected = $state(-1)
+  let first = $state<Mark | null>(null)
+  let problem = $state('')
+  const row = $derived(choices[selected])
+  const next = $derived(first ? choices.findIndex(x => x.time >= (lyrics.data?.lines[first!.line]?.time ?? Infinity) + 5) : 0)
+  $effect(() => {
+    void lyrics.driftKey
+    cancelMarks()
+  })
+  function cancelMarks() {
+    selected = -1
+    first = null
+    problem = ''
+  }
+  function position() {
+    return player.media?.currentTime ?? player.positionMs / 1000
+  }
+  function startMarks() {
+    const now = position() + lyrics.offset
+    const upcoming = choices.findIndex(r => r.time >= now)
+    selected = upcoming < 0 ? choices.length - 1 : upcoming
+  }
+  function mark() {
+    if (!row) return
+    const point = { line: row.line, at: position() }
+    if (!first) {
+      if (!choices.some(r => r.time >= row.time + 5)) {
+        problem = t('Для первой отметки выбери строку ближе к началу.')
+        return
+      }
+      first = point
+      selected = next
+      problem = ''
+    } else if (lyrics.calibrate([first, point])) cancelMarks()
+    else problem = t('Не удалось применить отметки. Проверь строки и время.')
+  }
 
   function adjust(ms: number) {
     lyrics.setOffset(ms / 1000)
@@ -180,6 +221,28 @@
         <div class="offset-card">
           <OffsetSlider label={t('Смещение')} sliderLabel={t('Смещение текста, мс')} value={offsetMs} onchange={adjust} />
         </div>
+        {#if lyrics.driftKey && choices.length > 1 && choices.at(-1)!.time - choices[0].time >= 5}
+          {#if row}
+            <p class="text-note">{t('Выбери строку и нажми в момент её начала.')}</p>
+            <div class="marker">
+              <button class="line" aria-label={t('Предыдущая строка')} disabled={selected <= next}
+                onclick={() => { selected--; problem = '' }}><Icon name="chevronLeft" size={16} /></button>
+              <span aria-live="polite">{row.text}</span>
+              <button class="line" aria-label={t('Следующая строка')} disabled={selected + 1 >= choices.length}
+                onclick={() => { selected++; problem = '' }}><Icon name="chevronRight" size={16} /></button>
+            </div>
+            {#if first}<p class="text-note">{t('Первая отметка')} · {formatTime(first.at * 1000)}</p>{/if}
+            <button class="line act" onclick={mark}>{first ? t('Вторая отметка') : t('Первая отметка')}</button>
+            <button class="line" onclick={cancelMarks}>{t('Отмена')}</button>
+          {:else if lyrics.calibrated}
+            <button class="line" onclick={() => { problem = lyrics.calibrate(null) ? '' : t('Не удалось сохранить') }}>
+              {t('Вернуть исходное время строк')}
+            </button>
+          {:else}
+            <button class="line" onclick={startMarks}>{t('Настроить по двум отметкам')}</button>
+          {/if}
+          {#if problem}<p class="text-note" role="status">{problem}</p>{/if}
+        {/if}
       </section>
     {:else}
       <p class="text-note" role="status">{note}</p>
@@ -256,6 +319,8 @@
     font-weight: 650; line-height: 1.25; color: var(--text-2);
     white-space: nowrap; text-overflow: ellipsis; overflow: hidden;
   }
+  .marker { display: grid; grid-template-columns: 40px minmax(0, 1fr) 40px; align-items: center; text-align: center; overflow-wrap: anywhere; }
+  .marker .line { display: grid; place-items: center; grid-template-columns: 1fr; padding: 0; }
   .offset-card { padding: 3px 8px; }
   .offset-card :global(.head) { min-height: 28px; padding-left: 0; }
   .offset-card :global(.sq) { background: var(--hover); }

@@ -142,13 +142,13 @@ final class PlayHistory {
     // MARK: - Запись
 
     /// Трек засчитан как прослушанный: наверх «Недавнего» и сигнал `play`.
-    func record(_ track: Track) {
+    func record(_ track: Track, spans: [PlaySpan]? = nil) {
         guard let value = snapshot else { return }
         value.recent.removeAll { $0.ref == track.ref }
         value.recent.insert(track, at: 0)
         if value.recent.count > Self.recentLimit { value.recent.removeLast(value.recent.count - Self.recentLimit) }
         let date = now()
-        log?.started(track, at: date, listenedMs: min(30_000, track.durationMs > 0 ? track.durationMs / 2 : 30_000))
+        log?.started(track, at: date, listenedMs: min(30_000, track.durationMs > 0 ? track.durationMs / 2 : 30_000), spans: spans)
         append(PlaySignal(ref: track.ref, artists: track.artistKeys, kind: .play, weight: 1, at: date), to: value)
     }
 
@@ -167,8 +167,9 @@ final class PlayHistory {
     /// Трек сменился: записать дослушанный или пропуск по оценке исхода. Вернёт полную оценку (с лайком
     /// и 👎) — её берёт волна. Само прослушивание пишет `record`, не это.
     @discardableResult
-    func ended(_ track: Track, listenedMs: Int, manualSkip: Bool, liked: Bool = false, disliked: Bool = false) -> Double {
-        log?.ended(track, listenedMs: listenedMs, now: now())
+    func ended(_ track: Track, listenedMs: Int, manualSkip: Bool, liked: Bool = false, disliked: Bool = false,
+               spans: [PlaySpan]? = nil, recorded: Bool = true) -> Double {
+        if recorded { log?.ended(track, listenedMs: listenedMs, now: now(), spans: spans) }
         let plain = Outcome.reward(listenedMs: listenedMs, durationMs: track.durationMs, manualSkip: manualSkip)
         if plain >= 1 {
             finished(track)

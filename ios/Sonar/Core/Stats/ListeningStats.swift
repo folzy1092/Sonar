@@ -74,6 +74,7 @@ enum StatsEngine {
     static func compute(rows: [PlayRow], tracks: [String: Track], period: StatsPeriod, now: Date,
                         calendar: Calendar = .current) -> ListeningStats {
         var stats = ListeningStats(period: period)
+        let rows = ListeningCalendar.measured(rows)
         let today = calendar.startOfDay(for: now)
         let from = periodStart(period, today: today, calendar: calendar)
         let inPeriod = rows.filter { row in row.at <= now && (from.map { row.at >= $0 } ?? true) }
@@ -225,5 +226,148 @@ enum StatsEngine {
             }
         }
         return out
+    }
+}
+
+/// Местные дни считаем по календарю выбранной зоны. При переходе между деками
+/// обе записи остаются видимыми, а общая часть попадает в длительность один раз.
+enum ListeningCalendar {
+    struct Event: Sendable {
+        let ref: String
+        let start: Date
+        let end: Date
+        let overlap: Int
+        let estimated: Bool
+    }
+    struct Session: Sendable {
+        let start: Date
+        var end: Date
+        var ms = 0
+        var events: [Event] = []
+    }
+    struct Sample: Sendable {
+        let first: Date
+        let last: Date
+        var plays = 0
+        var newArtists = 0
+        var unique = Set<String>()
+        var repeats: Int { plays - unique.count }
+        var diversity: Int? { plays == 0 ? nil : Int((Double(unique.count) * 100 / Double(plays)).rounded()) }
+    }
+    struct Return: Sendable {
+        let ref: String
+        let previous: Date
+        let day: Date
+    }
+    struct Report: Sendable {
+        var month: [Date: Int] = [:]
+        var sessions: [Session] = []
+        var samples: [Sample] = []
+        var returns: [Return] = []
+    }
+
+    private struct Interval {
+        let index: Int
+        let span: PlaySpan
+        let estimated: Bool
+    }
+    private static func intervals(_ rows: [PlayRow], estimates: Bool) -> [Interval] {
+        var result = [Interval]()
+        for (i, row) in rows.enumerated() {
+            if let spans = row.spans, !spans.isEmpty {
+                for span in spans where span.end > span.start {
+                    result.append(Interval(index: i, span: span, estimated: false))
+                }
+            } else if estimates && row.ms > 0 {
+                let end = row.at.addingTimeInterval(Double(row.ms) / 1000)
+                result.append(Interval(index: i, span: PlaySpan(start: row.at, end: end), estimated: true))
+            }
+        }
+        return result.sorted { $0.span.start < $1.span.start }
+    }
+
+    private static func ms(_ end: Date, after start: Date) -> Int {
+        max(0, Int((end.timeIntervalSince(start) * 1000).rounded()))
+    }
+
+    static func measured(_ rows: [PlayRow]) -> [PlayRow] {
+        guard rows.contains(where: { $0.spans?.isEmpty == false }) else { return rows }
+        var result = rows
+        var covered = Date.distantPast
+        for i in result.indices where result[i].spans?.isEmpty == false { result[i].ms = 0 }
+        for item in intervals(rows, estimates: false) {
+            let span = item.span
+            result[item.index].ms += ms(span.end, after: max(covered, span.start))
+            covered = max(covered, span.end)
+        }
+        return result
+    }
+
+    static func report(_ rows: [PlayRow], selected: Date, days: Int, calendar: Calendar, now: Date) -> Report {
+        let day = calendar.startOfDay(for: selected)
+        guard [7, 30, 90].contains(days), let month = calendar.dateInterval(of: .month, for: day) else { return Report() }
+        func shifted(_ date: Date, _ amount: Int) -> Date {
+            calendar.startOfDay(for: calendar.date(byAdding: .day, value: amount, to: date) ?? date)
+        }
+        var report = Report()
+        var date = month.start
+        while date < month.end {
+            report.month[date] = 0
+            let next = shifted(date, 1)
+            guard next > date else { break }
+            date = next
+        }
+        var covered = Date.distantPast
+        for item in intervals(rows, estimates: true) {
+            var cursor = max(month.start, item.span.start)
+            let end = min(now, month.end, item.span.end)
+            while cursor < end {
+                let key = calendar.startOfDay(for: cursor)
+                let stop = min(end, shifted(key, 1))
+                guard stop > cursor else { break }
+                let added = ms(stop, after: max(covered, cursor))
+                covered = max(covered, stop)
+                report.month[key, default: 0] += added
+                if key == day {
+                    if cursor.timeIntervalSince(report.sessions.last?.end ?? .distantPast) >= 1800 {
+                        report.sessions.append(Session(start: cursor, end: stop))
+                    }
+                    let i = report.sessions.count - 1
+                    report.sessions[i].end = max(report.sessions[i].end, stop)
+                    report.sessions[i].ms += added
+                    let event = Event(ref: rows[item.index].ref, start: cursor, end: stop,
+                                      overlap: ms(stop, after: cursor) - added, estimated: item.estimated)
+                    report.sessions[i].events.append(event)
+                }
+                cursor = stop
+            }
+        }
+
+        let first = shifted(day, 1 - days)
+        let previous = shifted(first, -days)
+        report.samples = [Sample(first: previous, last: shifted(first, -1)), Sample(first: first, last: day)]
+        var seen = Set<String>()
+        var recent = [String: Date]()
+        var returns = [String: Return]()
+        func start(_ row: PlayRow) -> Date { row.spans?.first?.start ?? row.at }
+        for row in rows.sorted(by: { start($0) < start($1) }) where row.ms > 0 {
+            let at = start(row)
+            if at > now { break }
+            let played = calendar.startOfDay(for: at)
+            if played > day { break }
+            let artist = row.artist.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let fresh = !artist.isEmpty && seen.insert(artist).inserted
+            let last = recent.updateValue(played, forKey: row.ref)
+            if played < previous { continue }
+            let i = played < first ? 0 : 1
+            if i == 1, let last, (calendar.dateComponents([.day], from: last, to: played).day ?? 0) >= 30 {
+                returns[row.ref] = Return(ref: row.ref, previous: last, day: played)
+            }
+            report.samples[i].plays += 1
+            report.samples[i].unique.insert(row.ref)
+            if fresh { report.samples[i].newArtists += 1 }
+        }
+        report.returns = returns.values.sorted { $0.day == $1.day ? $0.ref < $1.ref : $0.day > $1.day }
+        return report
     }
 }

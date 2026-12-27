@@ -157,6 +157,7 @@ fun LyricsPane(player: PlayerController, modifier: Modifier = Modifier) {
         LyricsMenuSheet(
             track = current,
             store = store,
+            position = { player.state.value.positionMs / 1000.0 },
             onReload = { scope.launch { store.reload(current) { player.state.value.current?.ref == current.ref } } },
             onDismiss = { menuOpen = false },
         )

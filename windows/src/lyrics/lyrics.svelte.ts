@@ -16,6 +16,8 @@ import type { Lyrics, LyricsRefreshOutcome, LyricsSnapshot } from './core/types'
 import { LyricsLookup, sameTexts } from './core/lookup'
 import { compact, expand, hasTranslit, type ServerTranslation } from './core/translate'
 import { account } from '../lib/account.svelte'
+import { accountKeyOf } from '../player/snapshot'
+import { align, alignmentKey, fit, readAlignment, writeAlignment, type Alignment } from './core/drift'
 import { settings } from '../lib/settings.svelte'
 
 export const lyricsSizes = ['S', 'M', 'L', 'XL'] as const
@@ -53,7 +55,26 @@ export type LyricsViewMode = 'both' | 'cover' | 'lyrics'
 class LyricsStore {
   /** Для какого трека `data` и `status`. */
   ref = $state<string | null>(null)
-  data = $state<Lyrics | null>(null)
+  private original = $state.raw<Lyrics | null>(null)
+  private owner = $derived(accountKeyOf(account))
+  private driftRevision = $state(0)
+  driftKey = $derived(alignmentKey(this.owner, this.ref, this.original))
+  private pair = $derived.by(() => {
+    void this.driftRevision
+    return readAlignment(this.driftKey)
+  })
+  private adjusted = $derived(this.original && align(this.original, this.pair))
+  calibrated = $derived(this.original !== this.adjusted)
+  get data() { return this.adjusted }
+  set data(text: Lyrics | null) { this.original = text }
+
+  calibrate(pair: Alignment | null) {
+    if (!this.original || this.ref !== player.current?.ref || (pair && !fit(this.original, pair))) return false
+    if (!writeAlignment(this.driftKey, pair)) return false
+    this.driftRevision++
+    this.setOffset(0)
+    return true
+  }
   /** Аннотации Genius: номер строки → пояснение (core/annotations.ts). */
   notes = $state<Map<number, Annotation>>(new Map())
   private notesCache = new Map<string, Annotation[]>()
@@ -169,13 +190,16 @@ class LyricsStore {
       $effect(() => {
         // предзагрузка следующего: текст готов к моменту переключения
         const next = player.upNext[0]
+        const owner = this.owner
+        void this.driftRevision
         this.nextVocals = undefined
         if (!next || !player.current) return
         let current = true
         untrack(() => void Promise.all([this.fetch(next), api.lyricsOffset(next.ref).catch(() => 0)])
           .then(([data, offset]) => {
             if (!current) return
-            const timing = vocalTimingOf(data, fromMs(offset), next.duration_ms)
+            const corrected = data && align(data, readAlignment(alignmentKey(owner, next.ref, data)))
+            const timing = vocalTimingOf(corrected, fromMs(offset), next.duration_ms)
             if (timing) this.nextVocals = { ref: next.ref, snapshot: { revision: ++this.vocalRevision, timing } }
           }).catch(() => {}))
         return () => { current = false }

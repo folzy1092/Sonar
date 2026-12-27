@@ -12,9 +12,10 @@ struct PlayRow: Codable, Equatable, Sendable {
     /// Реально прослушано, мс (перемотка не считается). Сначала — порог засчитывания, при смене трека —
     /// итог (`PlayLog.ended`).
     var ms: Int
+    var spans: [PlaySpan]? = nil
 
     enum CodingKeys: String, CodingKey {
-        case ref = "r", artist = "a", at = "t", ms = "m"
+        case ref = "r", artist = "a", at = "t", ms = "m", spans = "s"
     }
 }
 
@@ -74,9 +75,9 @@ final class PlayLog {
     }
 
     /// Прослушивание засчитано (порог min(30 с, половины трека)).
-    func started(_ track: Track, at date: Date, listenedMs: Int) {
+    func started(_ track: Track, at date: Date, listenedMs: Int, spans: [PlaySpan]? = nil) {
         guard let value = snapshot else { return }
-        value.rows.append(PlayRow(ref: track.ref, artist: Self.mainArtist(track), at: date, ms: max(0, listenedMs)))
+        value.rows.append(PlayRow(ref: track.ref, artist: Self.mainArtist(track), at: date, ms: max(0, listenedMs), spans: spans))
         value.tracks[track.ref] = track
         if value.rows.count > Self.rowLimit {
             value.rows.removeFirst(value.rows.count - Self.rowLimit)
@@ -87,10 +88,11 @@ final class PlayLog {
     }
 
     /// Трек сменился: итоговое время у последней записи этого трека (если она засчитана недавно).
-    func ended(_ track: Track, listenedMs: Int, now: Date) {
+    func ended(_ track: Track, listenedMs: Int, now: Date, spans: [PlaySpan]? = nil) {
         guard let value = snapshot, let i = value.rows.lastIndex(where: { $0.ref == track.ref }),
               now.timeIntervalSince(value.rows[i].at) < 6 * 3600, listenedMs > value.rows[i].ms else { return }
         value.rows[i].ms = listenedMs
+        if let spans { value.rows[i].spans = spans }
         changed(value)
     }
 

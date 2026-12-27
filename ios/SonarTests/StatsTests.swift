@@ -201,6 +201,9 @@ final class StatsTests: XCTestCase {
         XCTAssertEqual(log.rows.first?.ms, 20_000) // порог — половина короткого трека
         history.ended(track, listenedMs: 40_000, manualSkip: false)
         XCTAssertEqual(log.rows.first?.ms, 40_000)
+        // Новый запуск той же записи завершился до порога. Старую запись оставляем как есть.
+        history.ended(track, listenedMs: 51_000, manualSkip: true, recorded: false)
+        XCTAssertEqual(log.rows.first?.ms, 40_000)
         history.clear()
         XCTAssertTrue(log.rows.isEmpty)
     }
@@ -222,5 +225,68 @@ final class StatsTests: XCTestCase {
         log.backfill(signals: signals, recent: [track])
         XCTAssertEqual(log.rows.count, 2)
         XCTAssertEqual(PlayLog(file: file).rows.count, 2)
+    }
+}
+
+extension StatsTests {
+    func testClockSpansSkipPausesAndResumeIncomingDeck() throws {
+        var intervals = ListeningIntervals()
+        intervals.tick(now, delta: 0)
+        intervals.tick(now.addingTimeInterval(1), delta: 1.5)
+        intervals.tick(now.addingTimeInterval(2), delta: 1.5)
+        intervals.pause()
+        intervals.tick(now.addingTimeInterval(60), delta: 0)
+        intervals.tick(now.addingTimeInterval(61), delta: 1)
+        XCTAssertEqual(intervals.spans.count, 2)
+        XCTAssertEqual(intervals.spans[0].end, now.addingTimeInterval(2))
+        intervals.promoted(seconds: 6, now: now)
+        intervals.tick(now.addingTimeInterval(1), delta: 1)
+        XCTAssertEqual(intervals.spans, [PlaySpan(start: now.addingTimeInterval(-6), end: now.addingTimeInterval(1))])
+    }
+
+    func testDayReportUnionsNestedIntervalsAndStartsSessionAtThirtyMinutes() throws {
+        func play(_ ref: String, _ start: Double, _ end: Double) -> PlayRow {
+            let span = PlaySpan(start: now.addingTimeInterval(start), end: now.addingTimeInterval(end))
+            return PlayRow(ref: ref, artist: ref, at: span.start, ms: Int((end - start) * 1000), spans: [span])
+        }
+        let rows = [play("a", -2000, -1900), play("b", -1990, -1980),
+                    play("c", -1906, -1850), play("d", -50, -10)]
+        let report = ListeningCalendar.report(rows, selected: now, days: 7, calendar: utc, now: now)
+        XCTAssertEqual(report.month[utc.startOfDay(for: now)], 190_000)
+        XCTAssertEqual(report.sessions.map(\.ms), [150_000, 40_000])
+        XCTAssertEqual(report.sessions.first?.events.map(\.overlap), [0, 10_000, 6000])
+        let stats = StatsEngine.compute(rows: rows, tracks: [:], period: .all, now: now, calendar: utc)
+        XCTAssertEqual(stats.totalMs, 190_000)
+        let old = try JSONDecoder().decode(PlayRow.self, from: Data(#"{"r":"x","a":"y","m":6000,"t":0}"#.utf8))
+        XCTAssertNil(old.spans)
+    }
+
+    func testCalendarSplitsAtMidnightAcrossSpringChangeAndZone() throws {
+        var zone = utc
+        zone.timeZone = try XCTUnwrap(TimeZone(identifier: "America/New_York"))
+        let local = try XCTUnwrap(zone.date(from: DateComponents(year: 2026, month: 3, day: 8)))
+        let end = try XCTUnwrap(zone.date(byAdding: .day, value: 1, to: local))
+        let start = local.addingTimeInterval(-10)
+        let rows = [PlayRow(ref: "a", artist: "A", at: start, ms: 1000, spans: [.init(start: start, end: end)])]
+        let report = ListeningCalendar.report(rows, selected: local, days: 7, calendar: zone, now: now)
+        XCTAssertEqual(report.month[local], 23 * 3600_000)
+        XCTAssertEqual(report.month[zone.startOfDay(for: start)], 10_000)
+        let shifted = ListeningCalendar.report(rows, selected: local, days: 7, calendar: utc, now: now)
+        XCTAssertEqual(shifted.month[utc.startOfDay(for: local)], 19 * 3600_000 + 10_000)
+        XCTAssertEqual(report.month.count, 31)
+    }
+
+    func testHistorySamplesAndReturnAfterThirtyDays() {
+        let rows = [row("a", "A", daysAgo: 31), row("b", "B", daysAgo: 7),
+                    row("a", "a", daysAgo: 1), row("a", "A", daysAgo: 0.5), row("c", "C", daysAgo: 0)]
+        let report = ListeningCalendar.report(rows, selected: now, days: 7, calendar: utc, now: now)
+        XCTAssertEqual(report.samples.map(\.plays), [1, 3])
+        XCTAssertEqual(report.samples.map(\.newArtists), [1, 1])
+        XCTAssertEqual(report.samples.map(\.repeats), [0, 1])
+        XCTAssertEqual(report.samples.map(\.diversity), [100, 67])
+        XCTAssertEqual(report.returns.map(\.ref), ["a"])
+        let empty = ListeningCalendar.report([], selected: now, days: 30, calendar: utc, now: now)
+        XCTAssertNil(empty.samples.first?.diversity)
+        XCTAssertTrue(empty.sessions.isEmpty)
     }
 }

@@ -12,6 +12,42 @@ final class LyricsStore {
 
     /// Текст для `trackRef`. nil — грузится или не найден (`loading` / `failed`).
     private(set) var lyrics: Lyrics?
+    private(set) var original: Lyrics? {
+        didSet {
+            guard let original, let trackRef else { lyrics = nil; return }
+            lyrics = adjusted(original, ref: trackRef)
+        }
+    }
+    private var drift: [String: LyricsDrift] = [:]
+    private var driftFile: URL { offsetsFile.appendingPathExtension("marks") }
+
+    private func adjusted(_ source: Lyrics, ref: String) -> Lyrics {
+        guard !drift.isEmpty else { return source }
+        let key = LyricsDrift.key(owner: accountID(), ref: ref, source: source)
+        return drift[key]?.apply(to: source) ?? source
+    }
+
+    func calibrate(_ marks: LyricsDrift?, for ref: String, expected: Lyrics) -> Bool {
+        guard ref == trackRef, isCurrent(ref), expected == original else { return false }
+        let key = LyricsDrift.key(owner: accountID(), ref: ref, source: expected)
+        var saved = drift
+        saved[key] = marks
+        let result: Lyrics
+        if let marks {
+            guard let corrected = marks.apply(to: expected) else { return false }
+            result = corrected
+        } else {
+            result = expected
+        }
+        do {
+            try FileManager.default.createDirectory(at: driftFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(saved).write(to: driftFile, options: .atomic)
+        } catch { return false }
+        drift = saved
+        lyrics = result
+        setOffset(0, for: ref)
+        return true
+    }
     private(set) var trackRef: String?
     private(set) var loading = false
     /// «Текст не найден» — показать пустое состояние (без тостов, LYRICS.md §7).
@@ -106,6 +142,8 @@ final class LyricsStore {
         if let data = try? Data(contentsOf: self.offsetsFile), let saved = try? JSONDecoder().decode([String: Int].self, from: data) {
             offsets = saved
         }
+        if let bytes = try? Data(contentsOf: driftFile),
+           let saved = try? JSONDecoder().decode([String: LyricsDrift].self, from: bytes) { drift = saved }
         let liked = isLiked ?? { LibraryStore.shared.likedRefs.contains($0) }
         // в офлайне кэш не чистим: новый текст без сети не найти
         if !OfflineFlag.isOn { cache.prune(isLiked: liked) }
@@ -124,10 +162,10 @@ final class LyricsStore {
         let ref = track.ref
         guard trackRef == ref, isCurrent(ref), refreshToken != generation else { return }
         let downloaded = Self.nonempty(pinned.snapshot(ref))
-        let previous = Self.nonempty(lyrics) ?? Self.nonempty(memory[ref] ?? nil)
+        let previous = Self.nonempty(original) ?? Self.nonempty(memory[ref] ?? nil)
             ?? Self.nonempty(cache.snapshot(ref)) ?? downloaded
         if let previous {
-            lyrics = previous
+            original = previous
             failed = nil
         }
         guard !OfflineFlag.isOn else { return }
@@ -167,7 +205,7 @@ final class LyricsStore {
         translation = [:]
         transliteration = [:]
         failed = nil
-        lyrics = fresh
+        original = fresh
         loading = false
         Task { await loadNotes(track, fresh, token: token) }
         if let language = translationLanguage {
@@ -203,7 +241,7 @@ final class LyricsStore {
     func reset() {
         generation += 1
         trackRef = nil
-        lyrics = nil
+        original = nil
         loading = false
         failed = nil
         notes = [:]
@@ -216,7 +254,7 @@ final class LyricsStore {
         let token = generation
         let ref = track.ref
         trackRef = ref
-        lyrics = nil
+        original = nil
         failed = nil
         notes = [:]
         transliteration = [:]
@@ -238,7 +276,7 @@ final class LyricsStore {
             failed = Self.notFound
             return
         }
-        lyrics = found
+        original = found
         // пояснения Genius и перевод — только с сетью
         guard !OfflineFlag.isOn else { return }
         Task { await loadNotes(track, found, token: token) }
@@ -249,7 +287,7 @@ final class LyricsStore {
     private func fetch(_ track: Track) async throws -> Lyrics? {
         let ref = track.ref
         // Предзагрузка/скачивание не запускают второй поиск, пока пользователь уже ищет этот текст.
-        if trackRef == ref, refreshToken == generation { return lyrics }
+        if trackRef == ref, refreshToken == generation { return original }
         if let hit = memory[ref] {
             touch(ref)
             if let hit { recheckOwn(track, cached: hit) }
@@ -307,7 +345,7 @@ final class LyricsStore {
                   (memory[ref] ?? nil) == cached, Self.canRefresh(cached, with: fresh) else { return }
             cache.put(ref, fresh)
             remember(ref, fresh)
-            if trackRef == ref, isCurrent(ref) { lyrics = fresh }
+            if trackRef == ref, isCurrent(ref) { original = fresh }
         }
     }
 
@@ -358,7 +396,7 @@ final class LyricsStore {
 
     /// Сборщику сета нужна копия уже загруженных строк, без вытеснения двух снимков активной пары.
     func loadedVocals(_ ref: String) -> (lyrics: Lyrics, offset: Double)? {
-        let loaded = trackRef == ref ? lyrics : (memory[ref] ?? nil)
+        let loaded = trackRef == ref ? lyrics : (memory[ref] ?? nil).map { adjusted($0, ref: ref) }
         guard let loaded, loaded.synced else { return nil }
         return (loaded, offset(for: ref))
     }

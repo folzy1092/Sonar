@@ -2197,3 +2197,21 @@ private struct CappedWidth: Layout {
                               proposal: ProposedViewSize(width: bounds.width, height: bounds.height))
     }
 }
+
+// Локализованное представление прогноза принадлежит экрану плеера.
+extension QueueTime {
+    @MainActor
+    func label(at position: Double) -> String {
+        switch self {
+        case .unbounded: return t("Без ограничения по времени")
+        case .unknown: return t("Длительность очереди неизвестна")
+        case let .estimate(seconds, rate):
+            guard let s = Int(exactly: ceil(max(0, seconds - max(0, position) / rate))) else {
+                return t("Длительность очереди неизвестна")
+            }
+            let time = s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
+                                  : String(format: "%d:%02d", s / 60, s % 60)
+            return t("В очереди ≈ {time}", ["time": time])
+        }
+    }
+}

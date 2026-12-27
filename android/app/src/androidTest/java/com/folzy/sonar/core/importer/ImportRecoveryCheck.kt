@@ -1,6 +1,15 @@
 package com.folzy.sonar.core.importer
 
 import android.app.Activity
+import com.folzy.sonar.core.lyrics.LyricLine
+import com.folzy.sonar.core.lyrics.Lyrics
+import com.folzy.sonar.core.lyrics.LyricsCache
+import com.folzy.sonar.core.lyrics.LyricsOffsets
+import com.folzy.sonar.core.lyrics.LyricsProviding
+import com.folzy.sonar.core.lyrics.LyricsQuery
+import com.folzy.sonar.core.lyrics.LyricsState
+import com.folzy.sonar.core.lyrics.LyricsStore
+import com.folzy.sonar.features.player.LyricsMenuSheet
 import android.app.Instrumentation
 import android.content.Intent
 import android.os.Bundle
@@ -74,6 +83,7 @@ class ImportRecoveryCheck : Instrumentation() {
                         "resume" -> resume()
                         "preview" -> preview()
                         "travel" -> travel()
+                        "drift" -> drift()
                         else -> error("mode")
                     }
                 }
@@ -118,6 +128,35 @@ class ImportRecoveryCheck : Instrumentation() {
     }
 
     /** O07. Выбрать два списка с общим треком и подтвердить набор. Реальная сеть не используется. */
+    // В режиме drift открыть настройку и нажать обе отметки, затем вернуть исходное время.
+    private suspend fun drift(): String {
+        val activity = startActivitySync(Intent(targetContext, SonarActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as SonarActivity
+        val source = Lyrics.build(listOf(0.0, 10.0, 40.0, 70.0).mapIndexed { i, at ->
+            LyricLine(i, at, at + 4, "Row $i", emptyList())
+        }, synced = true, source = "test")
+        val provider = object : LyricsProviding {
+            override suspend fun find(query: LyricsQuery) = source
+        }
+        val lyrics = LyricsStore(provider, LyricsCache(File(directory, "marks")), LyricsOffsets(emptyMap()) {},
+            scope, offline = { false })
+        val song = tracks.first()
+        lyrics.load(song)
+        check((lyrics.state.value as LyricsState.Found).original == source)
+        val times = listOf(9.0, 12.0, 42.6).iterator()
+        runOnMainSync {
+            activity.setContent {
+                SonarTheme { LyricsMenuSheet(song, lyrics, position = { times.next() }, onReload = {}, onDismiss = {}) }
+            }
+        }
+        val adjusted = lyrics.state.first { it is LyricsState.Found && it.lyrics != source } as LyricsState.Found
+        listOf(1.8, 12.0, 42.6, 73.2).forEachIndexed { i, expected ->
+            check(kotlin.math.abs(adjusted.lyrics.lines[i].start - expected) < 0.00001)
+        }
+        lyrics.state.first { it is LyricsState.Found && it.lyrics == source }
+        return "four corrected and reset"
+    }
+
     private suspend fun travel(): String {
         val activity = startActivitySync(Intent(targetContext, SonarActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as SonarActivity

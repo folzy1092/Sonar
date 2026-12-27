@@ -139,3 +139,48 @@ enum LyricsSize: String, CaseIterable, Sendable {
     /// В пунктах (rem × 16): 20 / 25.6 / 32 / 40.
     var points: CGFloat { CGFloat(rem * 16) }
 }
+
+/// Локальные метки в секундах записи. Пересчёт всегда идёт от времени поставщика.
+struct LyricMark: Codable, Equatable, Sendable {
+    let line: Int
+    let at: Double
+}
+
+struct LyricsDrift: Codable, Equatable, Sendable {
+    let first: LyricMark
+    let last: LyricMark
+
+    func apply(to source: Lyrics) -> Lyrics? {
+        guard source.synced, source.lines.indices.contains(first.line), source.lines.indices.contains(last.line),
+              first.at.isFinite, last.at.isFinite, first.at >= 0 else { return nil }
+        let a = source.lines[first.line].start
+        let b = source.lines[last.line].start
+        let rate = (last.at - first.at) / (b - a)
+        guard b - a >= 5, (0.8 ... 1.2).contains(rate) else { return nil }
+        func time(_ value: Double) -> Double { max(0, first.at + (value - a) * rate) }
+        var result = source
+        result.lines = source.lines.map { line in
+            var row = line
+            row.start = time(line.start)
+            row.end = time(line.end)
+            row.words = line.words.map { word in
+                var item = word
+                item.start = time(word.start)
+                item.end = time(word.end)
+                return item
+            }
+            return row
+        }
+        return result
+    }
+
+    static func key(owner: String?, ref: String, source: Lyrics) -> String {
+        let account = owner.map { "\($0.utf8.count):\($0)" } ?? "-"
+        var stamp: UInt64 = 0
+        for line in source.lines {
+            stamp = stamp &* 31 &+ line.start.bitPattern
+            for byte in line.text.utf8 { stamp = stamp &* 31 &+ UInt64(byte) }
+        }
+        return "\(account):\(ref.utf8.count):\(ref):\(source.source):\(stamp)"
+    }
+}

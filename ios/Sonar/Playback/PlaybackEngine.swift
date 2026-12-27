@@ -779,6 +779,7 @@ final class PlaybackEngine {
     // Незавершённое прослушивание не переходит в другой профиль даже при сохранённой очереди.
     @ObservationIgnored private var listeningSession = AccountStore.shared.sessionStamp
     @ObservationIgnored private var lastTick: Double?
+    @ObservationIgnored private var intervals = ListeningIntervals()
     /// Текущий трек уже записан в историю.
     @ObservationIgnored private var counted = false
     /// Подгруженный следующий: ждём готовности, чтобы подключить эквалайзер заранее.
@@ -3108,6 +3109,7 @@ final class PlaybackEngine {
         listeningSession = AccountStore.shared.sessionStamp
         failedListening = false
         listenedMs = 0
+        intervals = ListeningIntervals()
         lastTick = nil
         counted = false
     }
@@ -3116,15 +3118,16 @@ final class PlaybackEngine {
     /// min(30 с, половины трека) — как Windows `plays`.
     private func listened(at seconds: Double) {
         defer { lastTick = seconds }
-        guard isPlaying, let last = lastTick else { return }
-        let delta = seconds - last
+        guard isPlaying else { intervals.pause(); return }
+        let delta = seconds - (lastTick ?? seconds)
+        intervals.tick(Date(), delta: delta)
         guard delta > 0, delta < 2 else { return }
         listenedMs += delta * 1000
         if !counted, let track = current,
            QueueMath.countsAsPlay(listenedMs: Int(listenedMs), durationMs: track.durationMs > 0 ? track.durationMs : Int(duration * 1000)) {
             counted = true
             if !isRecapQueue, listeningSession == AccountStore.shared.sessionStamp {
-                PlayHistory.shared.record(track)
+                PlayHistory.shared.record(track, spans: intervals.spans)
             }
         }
         // короткая память последних треков: отыгравший 12 с — на телефон (пролистанные не качаются)
@@ -3148,7 +3151,8 @@ final class PlaybackEngine {
         // дослушан почти целиком — в кэш прослушанных на диск (если включён)
         TrackCache.heard(track, listenedMs: listened, durationMs: track.durationMs > 0 ? track.durationMs : Int(duration * 1000))
         let reward = PlayHistory.shared.ended(track, listenedMs: listened, manualSkip: skipped,
-                                              liked: library.isLiked(track), disliked: library.isDisliked(track.ref))
+                                              liked: library.isLiked(track), disliked: library.isDisliked(track.ref),
+                                              spans: intervals.spans, recorded: counted)
         resetListening()
         guard isWave, toWave else { return }
         if wave.ended(track, reward: reward, manualSkip: skipped, listenedMs: listened) {
@@ -4403,6 +4407,7 @@ extension PlaybackEngine: BlendHost {
         rateReturn.promoted(live, heard: Float(incoming.rate))
         refreshHeldDeckRate()
         self.listenedMs = listenedMs
+        intervals.promoted(seconds: listenedMs / 1000, now: Date())
         isPlaying = true
         updateFades()
         if let done = blend.done {
@@ -5055,6 +5060,7 @@ private extension PlaybackEngine {
         brokenTried = false
         resetListening()
         listenedMs = listened
+        intervals.promoted(seconds: listened / 1000, now: Date())
         position = b.currentTime
         duration = b.duration
         quality = b.quality

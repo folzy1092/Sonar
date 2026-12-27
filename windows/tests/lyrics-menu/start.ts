@@ -1,5 +1,6 @@
 import '../../src/app.css'
 import { mount } from 'svelte'
+import { account } from '../../src/lib/account.svelte'
 import { player } from '../../src/player/player.svelte'
 import FullPlayer from '../../src/player/FullPlayer.svelte'
 import { api, type Track } from '../../src/lib/api'
@@ -40,7 +41,7 @@ api.lyrics = async (_track, refresh) => {
 api.lyricsAnnotations = async () => []
 api.lyricsTranslate = async (lines) => ({ lines: lines.map((_, i) => `Translation ${i + 1}`), source: 'en' })
 theme.init()
-Object.assign(window, { fixture: { lyrics, lyricPick, player, calls, settings } })
+Object.assign(window, { fixture: { lyrics, lyricPick, player, calls, settings, account } })
 mount(FullPlayer, { target: document.querySelector('#fixture')! })
 
 // Управляем ответами IPC, оставляя реальные смену трека, кеш, повтор и экран.
