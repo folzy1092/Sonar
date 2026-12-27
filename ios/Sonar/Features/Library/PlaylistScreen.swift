@@ -278,6 +278,7 @@ struct PlaylistScreen: View {
                         .padding(.top, Sp.s1)
                 }
                 if !editing {
+                    brokenLinks
                     actions
                         .padding(.top, 20)
                         .transition(.opacity.combined(with: .scale(scale: 0.97, anchor: .top)))
@@ -1160,6 +1161,31 @@ struct PlaylistScreen: View {
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.35)
         .accessibilityLabel(label)
+    }
+
+    @ViewBuilder private var brokenLinks: some View {
+        if let source = dupesSource, !RemovedTracks.shared.refs.isEmpty {
+            let marks = RemovedTracks.shared.refs
+            let tracks = allTracks
+            let limit = SonarDeep.myPlaylistLimit
+            let result = RemovedTracks.Broken(tracks: tracks, removed: marks, indices: allowedIndices)
+            if result.count > 0 {
+                let key = source.scanKey
+                Button(t("Недоступные ссылки: {n}", ["n": String(result.count)])) {
+                    guard key == source.scanKey, !offline.isOn else { return }
+                    libraryBatch = .init(owner: key.session, tracks: result.allowed, excluded: result.excluded, repair: true) {
+                        source.scanKey == key && SonarDeep.myPlaylistLimit == limit &&
+                            result.allowed.allSatisfy { RemovedTracks.shared.refs.contains($0.ref) }
+                    }
+                }
+                .foregroundStyle(Theme.accent).frame(minHeight: 44)
+                .disabled(offline.isOn || result.allowed.isEmpty)
+                if result.allowed.isEmpty || offline.isOn {
+                    Text(result.allowed.isEmpty ? t("За лимитом этого плейлиста") : t("Недоступно в офлайне"))
+                        .sonarFont(.small).foregroundStyle(Theme.textSecondary)
+                }
+            }
+        }
     }
 
     private func openBatch() {

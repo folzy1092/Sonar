@@ -25,7 +25,30 @@ final class RemovedTracks {
 
     /// Ошибка потока — «трек удалён» (текст `ServiceError.http`, 404 у SoundCloud).
     nonisolated static func isRemoved(ref: String, error: Error) -> Bool {
-        ref.hasPrefix("sc:") && (error as? ServiceError).map { $0.message.hasPrefix("SoundCloud: ") && $0.message.hasSuffix("(HTTP 404)") } == true
+        guard ref.hasPrefix("sc:"), let error = error as? ServiceError else { return false }
+        if error.httpStatus != nil || error.httpService != nil {
+            return error.httpStatus == 404 && error.httpService == "SoundCloud"
+        }
+        return error.message.hasPrefix("SoundCloud: ") && error.message.hasSuffix("(HTTP 404)")
+    }
+
+    struct Broken {
+        let count: Int
+        let allowed: [Track]
+        let excluded: Int
+
+        init(tracks: [Track], removed: Set<String>, indices: Set<Int>?) {
+            var refs = Set<String>(), admitted = [Track]()
+            var held = 0
+            for (i, track) in tracks.enumerated() where track.ref.hasPrefix("sc:") && removed.contains(track.ref) {
+                refs.insert(track.ref)
+                if indices?.contains(i) == false { held += 1 }
+                else { admitted.append(track) }
+            }
+            count = refs.count
+            allowed = admitted
+            excluded = held
+        }
     }
 
     func mark(_ ref: String, _ on: Bool) {

@@ -6,6 +6,7 @@ struct LibraryBatchSheet: View {
         let owner: ListeningSession
         let tracks: [Track]
         let excluded: Int
+        var repair = false
         let current: @MainActor () -> Bool
     }
 
@@ -29,7 +30,8 @@ struct LibraryBatchSheet: View {
     private var downloads: DownloadStore { .shared }
 
     private var action: LibraryBatch.Action {
-        switch mode {
+        if request.repair { return .repair }
+        return switch mode {
         case .add, .remove: .tag(tag, add: mode == .add)
         case .source: .source(service)
         case .save: .save
@@ -38,11 +40,12 @@ struct LibraryBatchSheet: View {
     }
 
     private var needsNetwork: Bool {
-        mode == .save || (mode == .source && service != nil)
+        request.repair || mode == .save || (mode == .source && service != nil)
     }
 
     private var title: String {
         switch action {
+        case .repair: t("Подобрать другой источник")
         case .tag: t(mode.rawValue) + " · " + TrackMoods.label(tag)
         case .source: t("Играть из: {service}", ["service": name(service)])
         default: t(mode.rawValue)
@@ -52,7 +55,8 @@ struct LibraryBatchSheet: View {
     var body: some View {
         VStack(spacing: 12) {
             HStack {
-                Text(t("Изменить выбранные треки")).font(.title2.weight(.semibold))
+                Text(request.repair ? t("Недоступные ссылки: {n}", ["n": String(Set(request.tracks.map(\.ref)).count)])
+                                    : t("Изменить выбранные треки")).font(.title2.weight(.semibold))
                 Spacer()
                 CircleButton(icon: .close, size: 44, iconSize: 20, label: t("Закрыть")) {
                     work?.cancel()
@@ -69,6 +73,7 @@ struct LibraryBatchSheet: View {
                         }
                         if stale { caption(t("Данные изменились. Проверь список ещё раз.")) }
                         if offline.isOn && needsNetwork { caption(t("Офлайн")) }
+                        if request.repair { caption(t("Ссылка останется прежней. Проверим новый источник при воспроизведении.")) }
                         if let plan {
                             Text(title).font(.headline)
                             ForEach(plan.rows) { row in
@@ -77,7 +82,7 @@ struct LibraryBatchSheet: View {
                                     caption(row.track.artist + " · " + status(row))
                                 }
                             }
-                        } else { options.disabled(work != nil) }
+                        } else if !request.repair { options.disabled(work != nil) }
                     }
                 }
                 controls
@@ -135,7 +140,9 @@ struct LibraryBatchSheet: View {
             if done + failed > 0 {
                 caption(t("Готово: {done} · Ошибок: {failed}", ["done": String(done), "failed": String(failed)]))
             }
-            Button(t("Изменить")) { self.plan = nil }.frame(minHeight: 44).foregroundStyle(Theme.accent)
+            if !request.repair {
+                Button(t("Изменить")) { self.plan = nil }.frame(minHeight: 44).foregroundStyle(Theme.accent)
+            }
             if ready > 0 {
                 caption(t("К изменению: {n}", ["n": String(ready)]))
                 PrimaryButton(title: mode == .drop ? t("Удалить скачанное") : t("Сохранить"), enabled: !(needsNetwork && offline.isOn)) {
@@ -145,12 +152,15 @@ struct LibraryBatchSheet: View {
                 PrimaryButton(title: t("Повторить ошибки"), enabled: !(needsNetwork && offline.isOn)) { run(retry: true) }
             }
         } else {
-            PrimaryButton(title: t("Проверить"), enabled: !(needsNetwork && offline.isOn)) { run() }
+            PrimaryButton(title: request.repair ? title : t("Проверить"), enabled: !(needsNetwork && offline.isOn)) { run() }
         }
     }
 
     private func status(_ row: LibraryBatch.Row) -> String {
-        switch row.state {
+        if case let .pin(old) = row.before, case let .pin(new) = row.after, row.state == .ready || row.state == .done {
+            return name(old) + " → " + name(new) + (row.state == .done ? " · " + t("Готово") : "")
+        }
+        return switch row.state {
         case .pending: t("Проверяю…")
         case .ready: title
         case .same: t("Без изменений")

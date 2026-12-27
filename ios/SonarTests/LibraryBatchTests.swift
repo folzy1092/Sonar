@@ -97,6 +97,46 @@ final class LibraryBatchTests: XCTestCase {
         XCTAssertEqual(checked?.rows.first?.state, .changed)
     }
 
+    func testRepairChoosesAnotherPlayableSourceAndKeepsOriginalLike() async throws {
+        let root = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("library.json")
+        let store = LibraryStore(file: file)
+        store.toggleLike(a)
+        store.rememberSource(.ym, for: a.ref)
+        let batch = LibraryBatch([a,a])
+        let facts = { (track: Track) in LibraryBatch.Facts(pinned: store.source(for: track.ref)) }
+        let first = await batch.checked(.repair, applying: false, retry: false, current: { true }, facts: facts,
+                                        lookup: { _ in [.sc,.ym,.sp,.local,.yt] }, progress: { _ in })
+        let preview = try XCTUnwrap(first)
+        XCTAssertEqual(preview.rows.first?.before, .pin(.ym))
+        XCTAssertEqual(preview.rows.first?.after, .pin(.yt))
+        XCTAssertEqual(store.source(for: a.ref), .ym)
+        let invalid = await preview.checked(.repair, applying: true, retry: false, current: { true },
+                                            facts: facts, lookup: { _ in [.sc,.ym,.sp] }, progress: { _ in })
+        XCTAssertEqual(invalid?.rows.first?.state, .changed)
+        let second = await preview.checked(.repair, applying: true, retry: false, current: { true }, facts: facts,
+                                           lookup: { _ in [.sc,.ym,.sp,.local,.yt] }, progress: { _ in })
+        var ready = try XCTUnwrap(second)
+        ready.commit(current: { true }, preferences: store.applyBatch, downloads: { _,_ in XCTFail(); return .failed })
+        XCTAssertEqual(ready.rows.map(\.state), [.done])
+        let reopened = LibraryStore(file: file)
+        XCTAssertEqual(reopened.source(for: a.ref), .yt)
+        XCTAssertEqual(reopened.liked, [a])
+        XCTAssertEqual(reopened.likedAt, store.likedAt)
+    }
+
+    func testRepairNeverWritesAnUnconfirmedAlternative() async {
+        let checked = await LibraryBatch([a]).checked(.repair, applying: false, retry: false, current: { true },
+                                                     facts: { _ in .init(pinned: .ym) },
+                                                     lookup: { _ in [.sc,.ym,.sp,.local] }, progress: { _ in })
+        XCTAssertEqual(checked?.rows.first?.state, .missing)
+        let offline = await LibraryBatch([a]).checked(.repair, applying: false, retry: false, current: { true },
+                                                     facts: { _ in .init(online: false) },
+                                                     lookup: { _ in XCTFail(); return [] }, progress: { _ in })
+        XCTAssertEqual(offline?.rows.first?.state, .failed)
+    }
+
     func testLongListDoesNotRepeatWork() async {
         let tracks = (0..<2000).map { makeTrack("sc:\($0 % 500)", "Artist") }
         let selected = LibraryBatch(tracks)

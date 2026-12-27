@@ -27,7 +27,7 @@ let package = Package(name:"BatchHost",platforms:[.macOS(.v15)],targets:[
     .target(name:"Sonar"), .testTarget(name:"SonarTests",dependencies:["Sonar"])])
 """)
     for file in ["Models/Track", "Models/ServiceRegistry", "Models/JSONValue", "Library/TrackMoods",
-                 "Library/LibraryBatch", "Storage/LibraryDB"]:
+                 "Library/LibraryBatch", "Library/RemovedTracks", "Storage/LibraryDB"]:
         shutil.copy(core / (file + ".swift"), src)
     (src / "LibraryStore.swift").write_text(store)
     files = (core / "Storage/DownloadStore.swift").read_text().split("struct AudioFileStamp:", 1)[1].split("\n}", 1)[0]
@@ -42,4 +42,5 @@ func t(_ text:String) -> String { text }
         helpers[helpers.index("func tempDirectory"):helpers.index("/// Сервисы без сети")] +
         pin + "\nenum FallbackPlan {\n" + can + "}")
     shutil.copy(ios / "SonarTests/LibraryBatchTests.swift", tests)
+    shutil.copy(ios / "SonarTests/RemovedTracksTests.swift", tests)
     subprocess.run(["swift","test","--package-path",folder,"--jobs","1"],check=True,timeout=240)

@@ -3,7 +3,7 @@ import Foundation
 /// Предпросмотр относится к конкретному набору вхождений. Запись на диск и источник общие для всех повторов.
 struct LibraryBatch {
     enum Action: Equatable {
-        case tag(String, add: Bool), source(ServiceID?), save, drop
+        case tag(String, add: Bool), source(ServiceID?), repair, save, drop
     }
 
     enum State: Equatable {
@@ -48,7 +48,17 @@ struct LibraryBatch {
                     next.state = .missing
                     return next
                 }
-                if case let .source(target) = action {
+                if action == .repair {
+                    guard let target = services.first(where: { id in
+                        let info = ServiceRegistry.info(id)
+                        return id != own && id != facts.pinned && info.implemented && info.caps.search && info.caps.stream
+                    }) else {
+                        next.state = facts.online ? .missing : .failed
+                        return next
+                    }
+                    next.before = .pin(facts.pinned)
+                    next.after = .pin(target)
+                } else if case let .source(target) = action {
                     if let target, target != facts.pinned, (target == .local || !services.contains(target)) {
                         next.state = facts.online ? .missing : .failed
                         return next
@@ -97,11 +107,13 @@ struct LibraryBatch {
         var choices = [String:[ServiceID]]()
         let indices = rows.indices.filter { applying ? rows[$0].state == .ready : (!retry || rows[$0].state.retryable) }
         guard !Task.isCancelled, current() else { return nil }
-        if case let .source(target?) = action {
+        let target: ServiceID?
+        if case let .source(service) = action { target = service } else { target = nil }
+        if target != nil || action == .repair {
             for (n, index) in indices.enumerated() {
                 let row = rows[index]
                 let now = facts(row.track)
-                if now.online, now.pinned != target, let own = ServiceRegistry.service(of: row.id), own != .local {
+                if now.online, action == .repair || now.pinned != target, let own = ServiceRegistry.service(of: row.id), own != .local {
                     choices[row.id] = own == target ? [own] : await lookup(row.track)
                     guard !Task.isCancelled, current() else { return nil }
                 }
