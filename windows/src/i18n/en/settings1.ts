@@ -1,5 +1,11 @@
 // Английский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Проверь год и границы диапазонов.': 'Check the year and range limits.',
+  'Меню трека — Shift + F10, поставить следующим — Ctrl + Enter.': 'Track menu — Shift + F10, play next — Ctrl + Enter.',
+  'Выбери не больше {n} файлов': 'Select up to {n} files',
+  'Очередь изменилась. Повтори выбор.': 'The queue changed. Select the files again.',
+  'Начало диапазона больше конца': 'The lower limit exceeds the upper limit',
+  'Сохранённый поиск удалён': 'Saved search deleted',
   'Файлы для очереди': 'Files for the queue',
   'Проверяю файлы…': 'Checking files…',
   'Пропущено: {n}': 'Skipped: {n}',

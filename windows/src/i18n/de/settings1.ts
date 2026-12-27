@@ -1,5 +1,11 @@
 // Немецкий словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Проверь год и границы диапазонов.': 'Prüfe das Jahr und die Bereichsgrenzen.',
+  'Меню трека — Shift + F10, поставить следующим — Ctrl + Enter.': 'Titelmenü — Umschalt + F10, als Nächstes spielen — Strg + Eingabe.',
+  'Выбери не больше {n} файлов': 'Wähle höchstens {n} Dateien aus',
+  'Очередь изменилась. Повтори выбор.': 'Die Warteschlange hat sich geändert. Wähle die Dateien erneut aus.',
+  'Начало диапазона больше конца': 'Die Untergrenze liegt über der Obergrenze',
+  'Сохранённый поиск удалён': 'Gespeicherte Suche gelöscht',
   'Файлы для очереди': 'Dateien für die Warteschlange',
   'Проверяю файлы…': 'Dateien werden geprüft…',
   'Пропущено: {n}': 'Übersprungen: {n}',

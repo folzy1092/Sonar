@@ -1,5 +1,11 @@
 // Испанский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Проверь год и границы диапазонов.': 'Comprueba el año y los límites de los intervalos.',
+  'Меню трека — Shift + F10, поставить следующим — Ctrl + Enter.': 'Menú de pista — Mayús + F10, reproducir después — Ctrl + Intro.',
+  'Выбери не больше {n} файлов': 'Elige hasta {n} archivos',
+  'Очередь изменилась. Повтори выбор.': 'La cola cambió. Vuelve a seleccionar los archivos.',
+  'Начало диапазона больше конца': 'El límite inferior supera al superior',
+  'Сохранённый поиск удалён': 'Búsqueda guardada eliminada',
   'Файлы для очереди': 'Archivos para la cola',
   'Проверяю файлы…': 'Comprobando archivos…',
   'Пропущено: {n}': 'Omitidos: {n}',
