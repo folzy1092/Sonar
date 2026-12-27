@@ -24,6 +24,10 @@ struct SetBuilderSheet: View {
             if store.isCurrent(session) { editor }
             else { Color.clear.task { dismiss() } }
         }
+        .onChange(of: OfflineMode.shared.isOn ? store.result : nil, initial: true) { _, result in
+            guard result?.rows.isEmpty == false, !store.checking else { return }
+            store.checkOffline(session)
+        }
         .onDisappear { store.close(session) }
     }
 
@@ -260,7 +264,6 @@ struct SetBuilderSheet: View {
     private func signed(_ ms: Double) -> String { (ms < 0 ? "−" : "+") + clock(ms) }
 
     private func estimate(_ set: TimedSet) -> some View {
-        let target = Double(store.length.rawValue) * 60_000
         let count = set.result.rows.count
         let tracks = "\(count) " + tn(count, "трек", "трека", "треков")
         let remaining = t("Осталось {time}", ["time": clock(set.remainingMs)])
@@ -277,9 +280,9 @@ struct SetBuilderSheet: View {
                 .foregroundStyle(Theme.text)
             Group {
                 Text(details)
-                if let next = set.nextMs, next - target < set.remainingMs {
+                if let next = set.overrun(for: store.length) {
                     Text(t("Ещё один трек даст {time}, на {extra} дольше цели.",
-                           ["time": clock(next), "extra": clock(next - target)]))
+                           ["time": clock(next.duration), "extra": clock(next.extra)]))
                 }
                 if set.fallbacks > 0 { Text(t("Запасных переходов: {n}", ["n": "\(set.fallbacks)"])) }
                 if set.unknown > 0 { Text(t("Пропущено без длительности: {n}", ["n": "\(set.unknown)"])) }

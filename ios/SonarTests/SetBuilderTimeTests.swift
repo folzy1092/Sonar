@@ -129,6 +129,22 @@ final class SetBuilderTimeTests: XCTestCase {
         XCTAssertEqual(set.durationMs, 22_000 - 10_000 / 3.0, accuracy: 0.001)
     }
 
+    func testShowNextEvenWhenGoingOverCostsMoreThanEndingEarly() throws {
+        for length in SetLength.allCases where length != .all {
+            let target = Double(length.rawValue) * 60_000
+            for extra in [30_000.0, 60_000.0, 100_000.0] {
+                let set = try build([row(1, target - 60_000), row(2, 66_000 + extra)], length)
+                XCTAssertEqual(set.remainingMs, 60_000)
+                let next = try XCTUnwrap(set.overrun(for: length))
+                XCTAssertEqual(next.duration, target + extra)
+                XCTAssertEqual(next.extra, extra)
+                XCTAssertNil(set.overrun(for: .all))
+            }
+            XCTAssertNil(try build([row(1, target)], length).overrun(for: length))
+            XCTAssertNil(try build([row(1, target + 1000)], length).overrun(for: length))
+        }
+    }
+
     func testUnknownDurationDuplicatesAndSkippedTrack() throws {
         let tracks = [row(1, 1_000_000), row(1), row(2, 400_000), row(3, 206_000), row(4, 0), row(5, .nan)]
         let set = try build(tracks)

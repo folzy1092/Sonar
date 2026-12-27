@@ -175,6 +175,13 @@ final class SetOfflineTests: XCTestCase {
         XCTAssertFalse(choice.fits([0, 1], tracks: list, excluding: excluded,
                                    files: files + [snapshot(dir, [(a, "original")])]))
         XCTAssertFalse(choice.isCurrent(in: [snapshot(dir, [(track(c.ref, 60_000), "candidate")])]))
+        // Кандидат остался, но соседняя запись с тем же размером уже другая.
+        try Data(repeating: 9, count: 16).write(to: original, options: .atomic)
+        XCTAssertTrue(choice.isCurrent(in: files))
+        XCTAssertFalse(choice.fits([0, 1], tracks: list, excluding: excluded, files: files))
+        let refreshed = try XCTUnwrap(SetOffline.check([0, 1], tracks: list, excluding: excluded,
+                                                       suggest: true, files: files, maps: dir)?.choice)
+        XCTAssertTrue(refreshed.fits([0, 1], tracks: list, excluding: excluded, files: files))
         try Data(repeating: 5, count: 16).write(to: file, options: .atomic)
         XCTAssertFalse(choice.isCurrent(in: files))
         try FileManager.default.removeItem(at: file)

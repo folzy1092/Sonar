@@ -51,6 +51,13 @@ struct TimedSet: Sendable {
     var baseline: Baseline?
     var transitions = [SetTransitionPoint]()
     var tempoMs: Double { durationMs - dryMs + overlapMs + skippedMs }
+
+    /// Выход за цель полезен и тогда, когда он больше оставшегося времени.
+    func overrun(for length: SetLength) -> (duration: Double, extra: Double)? {
+        let target = Double(length.rawValue) * 60_000
+        guard length != .all, let nextMs, nextMs > target, !result.rows.isEmpty else { return nil }
+        return (nextMs, nextMs - target)
+    }
 }
 
 /// Метки привязаны к местам исходного списка, а время — к каждой записи до изменения скорости.
