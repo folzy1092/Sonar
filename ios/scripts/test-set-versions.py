@@ -1,4 +1,4 @@
-"""G07. Снимки сета, стыки, ручные точки и порядок. Настоящие Swift-планировщики без приложения и сети."""
+"""G01–G07. Снимки сета, стыки, ручные точки и порядок. Настоящие Swift-планировщики без приложения и сети."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -36,7 +36,14 @@ let package = Package(name: "SetVersionsHost", platforms: [.macOS(.v15)],
                  'BlendPulse BlendKey BlendSections BlendSettings').split():
         shutil.copy(blend / f'{name}.swift', files)
     shutil.copy(src / 'Core/Models/JSONValue.swift', files)
-    (files / 'Party.swift').write_text((blend / 'BlendPartyOrder.swift').read_text().split('final class PartyOrder')[0])
+    shutil.copy(blend / 'BlendPartyOrder.swift', files)
+    shutil.copy(src / 'Playback/Queue.swift', files)
+    engine = (src / 'Playback/PlaybackEngine.swift').read_text()
+    actions = '\n'.join(block(engine, name) for name in (
+        'var protectingPartyNext:', 'func setPartyNext(', 'func removeUpcoming(', 'func moveUpcoming('))
+    host = (ios / 'scripts/test-set-party.swift').read_text()
+    store = (src / 'Playback/BlendPartyStore.swift').read_text()
+    (tests / 'PartyHostTests.swift').write_text(host.replace('// ENGINE_ACTIONS', actions) + '\n' + store)
     model = (src / 'Core/Models/Track.swift').read_text().split('struct Album:')[0]
     (files / 'Track.swift').write_text(model.replace('    var service: Service? { Service(ref: ref) }', ''))
     store = (src / 'Core/Storage/DownloadStore.swift').read_text()
@@ -53,7 +60,7 @@ let package = Package(name: "SetVersionsHost", platforms: [.macOS(.v15)],
     support = (ios / 'SonarTests/TestSupport.swift').read_text()
     (tests / 'TestSupport.swift').write_text('import Foundation\n@testable import Sonar\n' +
         block(support, 'func makeTrack(') + '\n' + block(support, 'func tempDirectory('))
-    for name in ('SetOfflineTests', 'BlendFixtures', 'SetBuilderTimeTests', 'SetSlotsTests', 'SetEnergyTests', 'SetVersionTests'):
+    for name in ('SetOfflineTests', 'BlendPartyTests', 'BlendFixtures', 'SetBuilderTimeTests', 'SetSlotsTests', 'SetEnergyTests', 'SetVersionTests'):
         shutil.copy(ios / 'SonarTests' / f'{name}.swift', tests)
     for name in ('time', 'energy'):
         ref = Path(f'windows/src/player/blend/set-builder-{name}.fixture.json')

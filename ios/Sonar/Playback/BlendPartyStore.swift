@@ -25,6 +25,7 @@ final class BlendPartyStore {
     private var owner: ListeningSession?
     @ObservationIgnored private var queued: (index: Int, ref: String)?
     @ObservationIgnored private var pausedForRoom = false
+    @ObservationIgnored private var roomReservation: PartyReservation?
     @ObservationIgnored private var elapsedMs = 0.0
     @ObservationIgnored private var last: (ref: String, posMs: Double)?
     @ObservationIgnored private var scores: [String: Double] = [:]
@@ -67,6 +68,7 @@ final class BlendPartyStore {
         queue = nil
         owner = nil
         pausedForRoom = false
+        roomReservation = nil
         order = nil
         tracks = [:]
         played = []
@@ -79,6 +81,9 @@ final class BlendPartyStore {
 
     func enteringRoom() {
         pausedForRoom = isActive
+        roomReservation = pausedForRoom ? queued.flatMap {
+            PartyReservation(refs: engine.tracks.map(\.ref), index: $0.index, ref: $0.ref)
+        } : nil
     }
 
     func returnedFromRoom() {
@@ -86,12 +91,12 @@ final class BlendPartyStore {
         pausedForRoom = false
         guard owner == .current, engine.contextTitle == title, engine.current != nil else { return end() }
         queue = engine.roomQueueGeneration
-        // При офлайн-восстановлении индексы могли измениться. Не присваивать себе
-        // чужую строку. Единственная автокопия не имеет ручного дубля в очереди.
         if let ref = queued?.ref {
-            let index = engine.order.dropFirst(engine.pos + 1).first { engine.tracks[$0].ref == ref }
+            let upcoming = engine.order.dropFirst(engine.pos + 1)
+            let index = roomReservation?.restored(refs: engine.tracks.map(\.ref), upcoming: upcoming)
             queued = index.map { ($0, ref) }
         }
+        roomReservation = nil
     }
 
     /// Ручной выбор B передаёт пользователю только наше место. Все уже ручные повторы остаются.
@@ -130,12 +135,14 @@ final class BlendPartyStore {
         if let head {
             guard head == queued?.index, engine.tracks[head].ref == queued?.ref,
                   hub.peek(engine.tracks[head].ref) == nil, engine.blend.phase == .idle,
-                  (engine.duration - engine.position) * 1000 > Self.swapGuardMs else { return }
+                  (engine.duration - engine.position) * 1000 > Self.swapGuardMs,
+                  order.pool.contains(where: { hub.peek($0) != nil }) else { return }
         }
+        let reserved = Set(engine.order.dropFirst(engine.pos + 2).lazy.map { self.engine.tracks[$0].ref })
         // Отсутствующий офлайн-файл не должен задержать подбор. За один тик ищем
         // не больше одной восьмёрки, проверяем на диске только реальных претендентов.
         for _ in 0..<BlendParty.pool {
-            guard let best = order.suggest(elapsedMs: elapsedMs + engine.duration * 1000, look: look,
+            guard let best = order.suggest(elapsedMs: elapsedMs + engine.duration * 1000, reserved: reserved, look: look,
                                            planScore: { self.score(current.ref, $0) }),
                   let track = tracks[best] else { return }
             if head != nil, best == queued?.ref || hub.peek(best) == nil { return }
