@@ -66,6 +66,7 @@ internal class EqMonitor(rate: Int, count: Int) {
     private var targetWet = 1f
     private var measuring = false
     private var active = false
+    val settled: Boolean get() = !active
 
     fun reset() {
         audition?.ended = true

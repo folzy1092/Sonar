@@ -120,6 +120,7 @@ class ImportRecoveryCheck : Instrumentation() {
                         }
                         "home-reading" -> checkHomeReading(startActivitySync(Intent(targetContext, SonarActivity::class.java)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)))
+                        "eq-tones" -> checkEqTones()
                         "eq-audition" -> {
                             startActivitySync(Intent(targetContext, SonarActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                             checkEqAudition(targetContext)

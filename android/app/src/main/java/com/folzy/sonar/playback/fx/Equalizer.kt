@@ -57,6 +57,12 @@ class Equalizer : BaseAudioProcessor() {
 
     // память фильтров: [канал][полоса][x1 x2 y1 y2]
     private var memory = FloatArray(0)
+    // 12 мс как в AudioTap.swift. Старый и новый наборы фильтров читают одни и те же кадры.
+    private var history = FloatArray(0)
+    private var applied: Plan? = null
+    private var fading: Plan? = null
+    private var remaining = 0
+    private var fadeFrames = 1
     private var channels = 0
     private var isFloat = false
 
@@ -89,6 +95,8 @@ class Equalizer : BaseAudioProcessor() {
         channels = inputAudioFormat.channelCount
         monitor = EqMonitor(inputAudioFormat.sampleRate, channels)
         memory = FloatArray(channels * EqMath.BANDS * MEMORY_PER_BAND)
+        history = FloatArray(memory.size)
+        fadeFrames = maxOf(1, (inputAudioFormat.sampleRate * .012).toInt())
         synchronized(lock) {
             sampleRate = inputAudioFormat.sampleRate
             rebuild()
@@ -98,11 +106,18 @@ class Equalizer : BaseAudioProcessor() {
 
     override fun onFlush() {
         memory.fill(0f)
+        applied = null
+        fading = null
+        remaining = 0
         monitor?.reset()
     }
 
     override fun onReset() {
         memory = FloatArray(0)
+        history = FloatArray(0)
+        applied = null
+        fading = null
+        remaining = 0
         channels = 0
         monitor = null
         audition(null)
@@ -116,14 +131,26 @@ class Equalizer : BaseAudioProcessor() {
         val size = inputBuffer.remaining()
         if (size == 0) return
         val output = replaceOutputBuffer(size)
-        val current = plan
-        if (current.isProcessing) monitor?.begin(current.preamp, audition)
+        val requested = plan
+        val before = applied
+        // Не рвём незаконченный переход быстрым движением слайдера. Берём последнюю кривую после него.
+        if (before !== requested && fading == null) {
+            if (before != null) {
+                fading = before
+                remaining = fadeFrames
+                memory.copyInto(history)
+                memory.fill(0f)
+            }
+            applied = requested
+        }
+        val current = applied ?: requested
+        monitor?.begin(current.preamp, audition)
         when {
-            !current.isProcessing -> output.put(inputBuffer)
+            !current.isProcessing && fading == null && monitor?.settled != false -> output.put(inputBuffer)
             isFloat -> processFloat(inputBuffer, output, current)
             else -> processPcm16(inputBuffer, output, current)
         }
-        if (current.isProcessing) monitor?.end()
+        monitor?.end()
         output.flip()
     }
 
@@ -146,6 +173,17 @@ class Equalizer : BaseAudioProcessor() {
 
     /** Один отсчёт через все включённые полосы (Direct Form I). */
     private fun filter(sample: Float, channel: Int, plan: Plan): Float {
+        var x = cascade(sample, channel, plan, memory)
+        val prior = fading
+        if (prior != null) {
+            val previous = cascade(sample, channel, prior, history)
+            x += (previous - x) * (remaining.toFloat() / fadeFrames)
+            if (channel + 1 == channels && --remaining == 0) fading = null
+        }
+        return monitor?.sample(sample, x, channel) ?: x
+    }
+
+    private fun cascade(sample: Float, channel: Int, plan: Plan, memory: FloatArray): Float {
         var x = sample
         val bands = plan.bands
         val c = plan.coefficients
@@ -160,7 +198,7 @@ class Equalizer : BaseAudioProcessor() {
             memory[m + 2] = if (abs(y) < DENORMAL) 0f else y
             x = y
         }
-        return monitor?.sample(sample, x, channel) ?: x
+        return x
     }
 
     /** Собрать [Plan] под текущую кривую и частоту дискретизации. Под `lock`. */

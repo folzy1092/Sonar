@@ -7,6 +7,7 @@ import com.folzy.sonar.playback.EqLayer
 import com.folzy.sonar.playback.PlaybackCommands
 import com.folzy.sonar.playback.PlaybackService
 import com.folzy.sonar.playback.SoundPrefs
+import com.folzy.sonar.playback.fx.EqMath
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -25,7 +26,7 @@ internal suspend fun checkEqAudition(context: Context): String = withContext(Dis
     val initial = sound.state.value
     val profiles = sound.profiles
     check(initial.eqEnabled && profiles.state.value.session == null && !profiles.state.value.trackOn)
-    val temporary = List(12) { if (it in 2..6) 4.0 else -2.0 }
+    val temporary = EqMath.presets.single { it.name == "Вокал" }.gains
     profiles.toggleSession(profiles.state.value)
     val deck = service.exo
     var listener: Player.Listener? = null
@@ -68,9 +69,15 @@ internal suspend fun checkEqAudition(context: Context): String = withContext(Dis
             last = next
         }
         check(last - start > 800)
+        profiles.edit(EqMath.presets.single { it.name == "Ночь" }.gains)
+        waitFor { compare.ended && state.value.timelineEpoch == epoch }
+        val moved = checkNotNull(service.startEqComparison(epoch, profiles.state.value.gains))
+        PlaybackCommands.seek(10_000L)
+        waitFor { moved.ended && service.exo.isPlaying && service.exo.currentPosition >= 9900 }
+        val paused = checkNotNull(service.startEqComparison(epoch, profiles.state.value.gains))
         PlaybackCommands.pause()
-        waitFor { compare.ended && !state.value.isPlaying }
-        "Y01 live PCM ready, 18 toggles, same epoch, ${start}→${last}ms, stopped on pause"
+        waitFor { paused.ended && !state.value.isPlaying }
+        "Y01 live PCM ready, 18 toggles, same epoch, ${start}→${last}ms, stopped on preset, seek and pause"
     } finally {
         listener?.let(deck::removeListener)
         PlaybackCommands.pause()

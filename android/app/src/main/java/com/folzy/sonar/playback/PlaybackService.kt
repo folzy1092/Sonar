@@ -390,9 +390,14 @@ class PlaybackService : MediaLibraryService() {
 
     private var comparison: EqAudition? = null
 
-    private fun canMeasureEq() = exo.isPlaying && !loading && !inRoom && !recap.isActive &&
-        (!decks.transferBlocked || decks.blend.phase == BlendPhase.PLANNED) && !hasLyricsLoop && !keepWaveHead && currentTrack?.ref == exo.currentMediaItem?.mediaId &&
-        PlaybackCommands.forwarder?.isActive != true
+    private fun canMeasureEq(continuing: Boolean = false): Boolean {
+        // Краткая буферизация неизменённой записи не равна паузе. Новое сравнение ждёт живых PCM.
+        val running = exo.isPlaying || (continuing && exo.playWhenReady && exo.playbackState == Player.STATE_BUFFERING &&
+            exo.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE && exo.playerError == null)
+        return running && !loading && !inRoom && !recap.isActive &&
+            (!decks.transferBlocked || decks.blend.phase == BlendPhase.PLANNED) && !hasLyricsLoop &&
+            !keepWaveHead && currentTrack?.ref == exo.currentMediaItem?.mediaId && PlaybackCommands.forwarder?.isActive != true
+    }
 
     internal fun startEqComparison(timeline: Long, gains: List<Double>): EqAudition? {
         if (!canMeasureEq() || state.value.timelineEpoch != timeline || heardSound().eqGains != gains) return null
@@ -1806,6 +1811,8 @@ class PlaybackService : MediaLibraryService() {
             newPosition: Player.PositionInfo,
             reason: Int,
         ) {
+            if (oldPosition.mediaItem != newPosition.mediaItem || reason == Player.DISCONTINUITY_REASON_SEEK ||
+                reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) stopEqComparison()
             if (!loading && reason == Player.DISCONTINUITY_REASON_SEEK) decks.onSeek(newPosition.positionMs)
         }
 
@@ -1996,7 +2003,7 @@ class PlaybackService : MediaLibraryService() {
     // Состояние для приложения
 
     internal fun publish() {
-        if (comparison != null && (comparison?.ended == true || !canMeasureEq())) stopEqComparison()
+        if (comparison != null && (comparison?.ended == true || !canMeasureEq(continuing = true))) stopEqComparison()
         // Player.Listener.onEvents includes playback-parameter changes; promotion publishes immediately as well.
         publishHeardRate()
         val track = currentTrack
