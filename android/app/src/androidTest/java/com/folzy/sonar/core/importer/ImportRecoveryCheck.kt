@@ -138,6 +138,11 @@ class ImportRecoveryCheck : Instrumentation() {
                         }
                         "widget" -> checkWidgetHost(startActivitySync(Intent(targetContext, SonarActivity::class.java)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)))
+                        "room-blend" -> {
+                            startActivitySync(Intent(targetContext, SonarActivity::class.java)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            checkRoomBlend()
+                        }
                         "system-session", "system-fallback", "restored" -> {
                             startActivitySync(Intent(targetContext, SonarActivity::class.java)
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
