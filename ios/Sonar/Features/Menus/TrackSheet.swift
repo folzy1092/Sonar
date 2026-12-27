@@ -19,6 +19,7 @@ struct TrackSheet: View {
     @State private var removingHere = false
     @State private var showDevices = false
     @State private var showSleep = false
+    @State private var bookmarks: TrackBookmarkSheet.Request?
     /// «Сведение» — из «⋯» играющего трека (в плеере внизу только «Т» и «Звук», IOS_COMPACT Э5).
     @State private var showBlend = false
     @State private var preparedFile: (ref: String, url: URL)?
@@ -227,6 +228,15 @@ struct TrackSheet: View {
                             }
                         }
                         if isCurrent {
+                            if let source = engine.bookmarkSource {
+                                SheetMenuRow(icon: .pin, title: t("Закладки трека"),
+                                             subtitle: t("Закладки видны только тебе на этом устройстве.")) {
+                                    guard permitted(), isCurrent, source == engine.bookmarkSource,
+                                          let directory = source.owner.owner.directory(in: ListeningOwner.root),
+                                          let at = Int(exactly: (engine.position * 1000).rounded(.down)) else { return }
+                                    bookmarks = .init(source: source, at: at, book: TrackBookmarks(directory: directory))
+                                }
+                            }
                             SheetMenuRow(icon: .computer, title: t("Устройства"), subtitle: t("Выбрать, где играет музыка")) {
                                 showDevices = true
                             }
@@ -333,6 +343,13 @@ struct TrackSheet: View {
             .presentationDragIndicator(.visible)
             .presentationCornerRadius(30)
             .presentationBackground(Theme.background)
+        }
+        .sheet(item: $bookmarks) { request in
+            TrackBookmarkSheet(request: request)
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(30)
+                .presentationBackground(Theme.background)
         }
         .sheet(isPresented: $showMoods) {
             TrackMoodsSheet(track: track)
