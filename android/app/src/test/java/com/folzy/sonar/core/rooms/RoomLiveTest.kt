@@ -998,6 +998,30 @@ class RoomLiveTest {
     // --- предложения, часы, прочее
 
     @Test
+    fun revokingQueueEditForgetsSuggestionsAndRejectsOldRowActions() = runTest {
+        val base = room(host = "ann", members = listOf("host"))
+        val active = base.copy(members = base.members.map { it.copy(queueEditor = it.username == "host") })
+        val rig = joined(active)
+        val live = rig.live
+        val suggestion = """{"type":"room.suggested","room":"r1","by":"tom","ref":"sc:5"}"""
+        live.receive(suggestion)
+        assertEquals(1, live.suggestions.value.size)
+        live.receive(state(active.copy(rev = 2, members = active.members.map { it.copy(queueEditor = false) })))
+        live.receive(suggestion)
+        assertTrue(live.suggestions.value.isEmpty())
+        val sent = rig.sent.size
+        live.queueRowOp(active, RoomOp.QueueMove(1, 0))
+        live.queueRowOp(active, RoomOp.QueueAdd("sc:1"))
+        live.queueRowOp(active, RoomOp.QueueVote("q1", true))
+        settle()
+        assertEquals(sent, rig.sent.size)
+        val current = assertNotNull(live.room.value)
+        live.queueRowOp(current, RoomOp.QueueVote("q1", true))
+        settle()
+        assertEquals(RoomWire.opMessage("r1", RoomOp.QueueVote("q1", true), 2), rig.sent.last())
+    }
+
+    @Test
     fun suggestionsAreDedupedAndLimitedToMyRoom() = runTest {
         val rig = joined()
         val json = """{"type":"room.suggested","room":"r1","by":"ann","ref":"sc:5"}"""

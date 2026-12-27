@@ -16,6 +16,9 @@ data class RoomMember(
     val username: String,
     @SerialName("display_name") val displayName: String? = null,
     @SerialName("avatar_url") val avatarUrl: String? = null,
+    @SerialName("queue_editor") val queueEditor: Boolean? = null,
+    @SerialName("vote_entry") val voteEntry: String? = null,
+    @SerialName("next_ready") val nextReady: Boolean? = null,
 )
 
 @Serializable
@@ -125,6 +128,18 @@ sealed interface RoomOp {
         override val name get() = "leader.set"
     }
 
+    data class QueueEditorSet(val username: String, val on: Boolean) : RoomOp {
+        override val name get() = "queue.editor.set"
+    }
+
+    data class QueueVote(val entryId: String, val on: Boolean) : RoomOp {
+        override val name get() = "queue.vote"
+    }
+
+    data class QueueReady(val entryId: String, val ready: Boolean?) : RoomOp {
+        override val name get() = "queue.ready"
+    }
+
     data class DjSet(val username: String, val on: Boolean) : RoomOp {
         override val name get() = "dj.set"
     }
@@ -202,8 +217,12 @@ object RoomCore {
         !room.closed && validSpeed(room.speed) != null && room.isMember(username) &&
             (room.host == username || username in room.djs)
 
+    fun supportsChoices(room: Room): Boolean =
+        room.members.isNotEmpty() && room.members.all { it.queueEditor != null }
+
     fun canEditQueue(room: Room, username: String): Boolean =
-        room.isMember(username) && (room.host == username || room.leader == username || username in room.djs)
+        room.members.any { it.username == username && (room.host == username || room.leader == username ||
+            username in room.djs || (it.queueEditor == true && supportsChoices(room))) }
 
     fun canManageRoles(room: Room, username: String): Boolean =
         room.isMember(username) && room.host == username
@@ -218,6 +237,8 @@ object RoomCore {
             is RoomOp.SpeedSet -> canChangeSpeed(room, username)
             is RoomOp.Seek, RoomOp.Next, RoomOp.Prev, is RoomOp.Jump -> canControl(room, username)
             is RoomOp.QueueAdd, is RoomOp.QueueRemove, is RoomOp.QueueMove -> canEditQueue(room, username)
+            is RoomOp.QueueEditorSet -> supportsChoices(room) && canManageRoles(room, username)
+            is RoomOp.QueueVote, is RoomOp.QueueReady -> supportsChoices(room)
             is RoomOp.LeaderSet, is RoomOp.DjSet -> canManageRoles(room, username)
             RoomOp.QueueClear, RoomOp.Close -> room.host == username
         }
@@ -244,7 +265,8 @@ object RoomCore {
             if (op.member.username != by) return fail(RoomError.Forbidden)
             if (room.isMember(by)) return fail(RoomError.Noop)
             if (room.members.size >= maxMembers) return fail(RoomError.Full)
-            return done(room) { it.copy(members = it.members + op.member) }
+            val added = if (supportsChoices(room)) fresh(op.member) else op.member
+            return done(room) { it.copy(members = it.members + added) }
         }
         if (!room.isMember(by)) return fail(RoomError.NotMember)
         if (op is RoomOp.SpeedSet && validSpeed(room.speed) == null) return fail(RoomError.Incompatible)
@@ -319,6 +341,33 @@ object RoomCore {
                     r.copy(queue = queue, pos = movedPos(r.pos, op.from, op.to))
                 }
             }
+            is RoomOp.QueueEditorSet, is RoomOp.QueueVote, is RoomOp.QueueReady -> {
+                val target = if (op is RoomOp.QueueEditorSet) op.username else by
+                val member = room.members.find { it.username == target } ?: return fail(RoomError.NoUser)
+                val changed = when (op) {
+                    is RoomOp.QueueEditorSet -> {
+                        if (target == room.host) return fail(RoomError.Forbidden)
+                        if (op.on == member.queueEditor) return fail(RoomError.Noop)
+                        member.copy(queueEditor = op.on)
+                    }
+                    is RoomOp.QueueReady -> {
+                        if (op.entryId.isBlank() || room.queue.getOrNull(room.pos + 1)?.entryId != op.entryId) {
+                            return fail(RoomError.BadIndex)
+                        }
+                        if (op.ready == member.nextReady) return fail(RoomError.Noop)
+                        member.copy(nextReady = op.ready)
+                    }
+                    is RoomOp.QueueVote -> {
+                        if (op.entryId.isBlank() || (room.pos + 1..room.queue.lastIndex).none { room.queue[it].entryId == op.entryId }) {
+                            return fail(RoomError.BadIndex)
+                        }
+                        if (op.on == (member.voteEntry == op.entryId)) return fail(RoomError.Noop)
+                        member.copy(voteEntry = op.entryId.takeIf { op.on })
+                    }
+                    else -> return fail(RoomError.Forbidden)
+                }
+                done(room) { r -> r.copy(members = r.members.map { if (it.username == target) changed else it }) }
+            }
             is RoomOp.LeaderSet -> {
                 if (!room.isMember(op.username)) fail(RoomError.NoUser)
                 else if (room.leader == op.username) fail(RoomError.Noop)
@@ -369,8 +418,20 @@ object RoomCore {
 
     private fun fail(error: RoomError): RoomResult = RoomResult.Failure(error)
 
-    private fun done(room: Room, patch: (Room) -> Room): RoomResult =
-        RoomResult.Ok(patch(room).copy(rev = room.rev + 1))
+    private fun fresh(member: RoomMember) = member.copy(queueEditor = false, voteEntry = null, nextReady = null)
+
+    private fun done(room: Room, patch: (Room) -> Room): RoomResult {
+        val next = patch(room).copy(rev = room.rev + 1)
+        if (!supportsChoices(room)) return RoomResult.Ok(next)
+        if (next.closed) return RoomResult.Ok(next.copy(members = next.members.map(::fresh)))
+        if (next.queue === room.queue && next.pos == room.pos) return RoomResult.Ok(next)
+        val future = next.queue.asSequence().drop(next.pos + 1).mapNotNull { it.entryId }.toSet()
+        val upcoming = next.queue.getOrNull(next.pos + 1)?.entryId
+        val same = upcoming != null && upcoming == room.queue.getOrNull(room.pos + 1)?.entryId
+        return RoomResult.Ok(next.copy(members = next.members.map { member ->
+            member.copy(voteEntry = member.voteEntry?.takeIf { it in future }, nextReady = member.nextReady.takeIf { same })
+        }))
+    }
 
     /** Принять снимок с сервера: только новее нашего. */
     fun accept(local: Room?, incoming: Room): Room =

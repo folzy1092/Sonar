@@ -461,6 +461,7 @@ class RoomLive(
     /** Показать комнату (снимок сервера или предсказание), подтянуть карточки треков, плеер — под комнату. */
     private fun adopt(room: Room) {
         _room.value = room
+        if (!RoomCore.canEditQueue(room, me)) _suggestions.value = emptyList()
         val refs = room.queue.map { it.ref }
         scope.launch { fillTracks(refs) }
         follower?.follow(room)
@@ -517,7 +518,7 @@ class RoomLive(
     }
 
     private fun onSuggested(id: String, by: String, ref: String) {
-        if (id != roomId) return
+        if (id != roomId || confirmed?.let { RoomCore.canEditQueue(it, me) } != true) return
         if (_suggestions.value.any { it.by == by && it.ref == ref }) return
         _suggestions.value = (_suggestions.value + RoomSuggestion(by, ref)).takeLast(SUGGESTIONS_MAX)
         scope.launch { fillTracks(listOf(ref)) }
@@ -1006,7 +1007,9 @@ class RoomLive(
     /** Кнопка из предыдущего кадра не должна удалять соседний дубль по старому индексу. */
     fun queueRowOp(shown: Room, operation: RoomOp) {
         if (_room.value !== shown || _closing.value) return
-        if (operation is RoomOp.QueueRemove || operation is RoomOp.QueueMove || operation is RoomOp.Jump) op(operation)
+        if (operation is RoomOp.Suggest || operation is RoomOp.QueueAdd ||
+            operation is RoomOp.QueueRemove || operation is RoomOp.QueueMove || operation is RoomOp.Jump ||
+            operation is RoomOp.QueueVote || operation is RoomOp.QueueReady || operation is RoomOp.QueueEditorSet) op(operation)
     }
 
     /** Действие участника: предсказание сразу, отправка — сервер скажет `room.state` или `room.error`. */
@@ -1019,7 +1022,7 @@ class RoomLive(
         // Индексы относятся к показанной очереди вместе с предыдущими неподтверждёнными правками.
         val clientRev = cur.rev
         if (operation is RoomOp.Suggest) {
-            scope.launch { suggest(operation.ref) }
+            launchCurrent { if (_room.value?.id == id) suggest(operation.ref) }
             return
         }
         if (operation == RoomOp.Leave || operation == RoomOp.Close) return requestExit(cur, operation)
@@ -1105,13 +1108,14 @@ class RoomLive(
     /** Предложить трек лидеру и диджеям (состояние комнаты не меняет). */
     suspend fun suggest(ref: String) {
         val id = roomId ?: return
+        val source = visit()
         try {
             deps.send(RoomWire.suggest(id, ref))
-            say(t("Предложение отправлено"))
+            if (current(source)) say(t("Предложение отправлено"))
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
-            say(failText(error))
+            if (current(source)) say(failText(error))
         }
     }
 

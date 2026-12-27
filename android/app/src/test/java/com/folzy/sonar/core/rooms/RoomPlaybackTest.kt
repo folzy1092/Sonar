@@ -625,7 +625,7 @@ class RoomPlaybackTest {
     }
 
     @Test
-    fun failedTrackIsRetriedOnlyOnNewRoomState() = runTest {
+    fun failedTrackIsRetriedOnlyOnNewStart() = runTest {
         val player = FakePlayer()
         player.state = RoomLocal(ref = "sc:1", positionMs = 0, durationMs = 200_000, playing = false)
         player.lastFailedRef = "sc:1"
@@ -634,8 +634,14 @@ class RoomPlaybackTest {
         playback.run()
         playback.run()
         assertFalse("resume" in player.calls) // провал уже показан, каждую секунду не повторяем
-        playback.follow(room(rev = 2))
+        val voted = room(rev = 2).copy(members = listOf(RoomMember("host", queueEditor = false, voteEntry = "q1")))
+        playback.follow(voted)
         playback.run()
+        playback.follow(voted.copy(rev = 3, members = listOf(voted.members.single().copy(nextReady = true))))
+        playback.run()
+        assertFalse("resume" in player.calls)
+        playback.follow(room(rev = 4, playing = false))
+        playback.follow(room(rev = 5))
         playback.run()
         playback.run()
         assertEquals(1, player.calls.count { it == "resume" }) // новое состояние — одна попытка
@@ -653,7 +659,7 @@ class RoomPlaybackTest {
     }
 
     @Test
-    fun systemPauseIsNotLiftedByTickUntilNewRoomState() = runTest {
+    fun systemPauseIsNotLiftedByVotesOrQueueChanges() = runTest {
         val player = FakePlayer()
         player.state = RoomLocal(ref = "sc:1", positionMs = 0, durationMs = 200_000, playing = false)
         player.pausedOutsideRoom = true // наушники, таймер сна, звонок или сам человек
@@ -665,6 +671,17 @@ class RoomPlaybackTest {
         playback.run()
         assertFalse("resume" in player.calls)
         playback.follow(room(rev = 2))
+        playback.run()
+        val voted = room(rev = 3).copy(members = listOf(RoomMember("host", queueEditor = false, voteEntry = "q1")))
+        playback.follow(voted)
+        playback.run()
+        playback.follow(voted.copy(rev = 4, members = listOf(voted.members.single().copy(nextReady = false))))
+        playback.follow(room(rev = 5, queue = listOf("sc:1", "sc:3")))
+        playback.run()
+        assertFalse("release" in player.calls)
+        assertFalse("resume" in player.calls)
+        playback.follow(room(rev = 6, playing = false))
+        playback.follow(room(rev = 7))
         playback.run()
         assertTrue("release" in player.calls)
         assertTrue("resume" in player.calls)

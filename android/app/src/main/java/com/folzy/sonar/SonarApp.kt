@@ -1383,6 +1383,7 @@ class SonarApp : Application() {
 
         /** Комнаты — совместное прослушивание: создаётся лениво, при первом обращении (экран или приглашение). */
         val rooms: RoomLive get() = instance.social.rooms
+        internal val existingRooms: RoomLive? get() = if (instance.social.roomsCreated) instance.social.rooms else null
 
         /** Последний тост комнат («зовёт тебя в комнату» с «Войти», ошибки); корень показывает и закрывает его. */
         val roomToasts: StateFlow<RoomToast?> get() = instance.social.roomToasts

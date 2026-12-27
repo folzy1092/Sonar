@@ -201,8 +201,9 @@ class RoomPlayback(
     /** Ref, который не удалось найти: не долбим сервис каждую секунду, пока трек в комнате не сменится. */
     private var missing: String? = null
 
-    /** Трек в плеере не открылся (404): повторяем только когда комната дала новое состояние (rev), а не каждую секунду. */
-    private var stalled: Pair<String, Int>? = null
+    /** Отдельно от ревизии состава, голосов и ответов. После ошибки повторяем только по новому пуску. */
+    private var playEpoch = 0L
+    private var stalled: Pair<String, Long>? = null
 
     /** Следовать за комнатой; новый снимок — сразу сверка. */
     override fun follow(room: Room) {
@@ -214,9 +215,13 @@ class RoomPlayback(
             stop()
             return
         }
-        if (known != null && known.rev != room.rev && !localPaused && owner == player.generation) player.releaseRoomHold()
+        val changed = known != null && !sameEntry(known, room)
+        if (changed || (known?.playing == false && room.playing)) {
+            playEpoch++
+            if (!localPaused && owner == player.generation) player.releaseRoomHold()
+        }
         val empty = RoomPlan.currentRef(room) == null
-        if (known != null && !sameEntry(known, room)) {
+        if (changed && known != null) {
             selectionEpoch++
             clearStart()
             missing = null
@@ -281,6 +286,7 @@ class RoomPlayback(
             owner = current
             stalled = null
         }
+        playEpoch++
         // Автоматический тик не долбит каталог, но явная просьба повторяет даже неудачный поиск.
         missing = null
         // нажатие — явное желание вернуться в комнату: чужую паузу (наушники, звонок) снимаем, как при новом состоянии комнаты
@@ -363,14 +369,14 @@ class RoomPlayback(
         }
         val playing = local?.playing ?: false
         if (plan.play && !playing) {
-            if (mayResume(local, room)) player.resume()
+            if (mayResume(local)) player.resume()
         } else if (!plan.play && playing) {
             player.pauseForRoom()
         }
     }
 
     /** Можно ли включать плеер: не стоит ли на нём чужая пауза и не лежит ли трек, который только что не открылся. */
-    private fun mayResume(local: RoomLocal?, room: Room): Boolean {
+    private fun mayResume(local: RoomLocal?): Boolean {
         if (player.pausedOutsideRoom) return false
         val ref = local?.ref
         if (ref == null || ref != player.lastFailedRef) {
@@ -378,9 +384,8 @@ class RoomPlayback(
             return true
         }
         val known = stalled
-        stalled = ref to room.rev
-        // первый провал уже показан тостом; повтор — только на новом состоянии комнаты
-        return known != null && known.first == ref && known.second != room.rev
+        stalled = ref to playEpoch
+        return known != null && known.first == ref && known.second != playEpoch
     }
 
     private suspend fun load(ref: String, room: Room) {

@@ -71,6 +71,9 @@ class TrackSheetActions(
     val onAfterManual: (() -> Unit)? = null,
     val repeatOne: Boolean = false,
     val onBookmarks: (() -> Unit)? = null,
+    val roomPlaying: Boolean = false,
+    val roomEdit: Boolean = false,
+    val onRoom: (() -> Unit)? = null,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -118,8 +121,14 @@ fun TrackSheet(
                         onClick = actions.onToggleLike,
                     )
                     TrackMenuAction.AddToPlaylist -> SheetMenuRow(R.drawable.ic_plus, t("Добавить в плейлист"), actions.onAddToPlaylist)
-                    TrackMenuAction.AddToQueue -> SheetMenuRow(R.drawable.ic_queue, t("В очередь"), actions.onAddToQueue)
-                    TrackMenuAction.PlayNext -> {
+                    TrackMenuAction.AddToQueue -> {
+                        actions.onRoom?.let { action ->
+                            SheetMenuRow(R.drawable.ic_queue,
+                                if (actions.roomEdit) t("В очередь комнаты") else t("Предложить в комнату"), action)
+                        }
+                        if (!actions.roomPlaying) SheetMenuRow(R.drawable.ic_queue, t("В очередь"), actions.onAddToQueue)
+                    }
+                    TrackMenuAction.PlayNext -> if (!actions.roomPlaying) {
                         val notice = if (actions.repeatOne) t("Повтор трека включён. Для перехода нажми «Далее».") else null
                         SheetMenuRow(R.drawable.ic_next, t("Следующим"), actions.onPlayNext,
                             subtitle = notice ?: t("Сыграет после текущего"))

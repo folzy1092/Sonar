@@ -64,6 +64,18 @@ object RoomWire {
                 out["to"] = JsonPrimitive(op.to)
             }
             is RoomOp.LeaderSet -> out["username"] = JsonPrimitive(op.username)
+            is RoomOp.QueueEditorSet -> {
+                out["username"] = JsonPrimitive(op.username)
+                out["on"] = JsonPrimitive(op.on)
+            }
+            is RoomOp.QueueVote -> {
+                out["entry_id"] = JsonPrimitive(op.entryId)
+                out["on"] = JsonPrimitive(op.on)
+            }
+            is RoomOp.QueueReady -> {
+                out["entry_id"] = JsonPrimitive(op.entryId)
+                out["ready"] = JsonPrimitive(op.ready)
+            }
             is RoomOp.DjSet -> {
                 out["username"] = JsonPrimitive(op.username)
                 out["on"] = JsonPrimitive(op.on)

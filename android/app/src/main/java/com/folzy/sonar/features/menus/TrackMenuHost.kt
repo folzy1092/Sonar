@@ -28,6 +28,10 @@ import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.AlbumRef
 import com.folzy.sonar.core.model.ArtistRef
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.rooms.RoomContext
+import com.folzy.sonar.core.rooms.RoomCore
+import com.folzy.sonar.core.rooms.RoomOp
+import com.folzy.sonar.core.rooms.RoomSeedPreview
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.share.CoverSave
 import com.folzy.sonar.core.share.QuickLink
@@ -184,6 +188,20 @@ fun TrackMenuHost(
             request = null
             if (open.valid()) action() else say(t("Сессия сменилась — повтори"))
         }
+        val live = SonarApp.existingRooms
+        val activeRoom = live?.room?.collectAsState()?.value
+        val removed by SonarApp.removedTracks.refs.collectAsState()
+        val roomEdit = live != null && activeRoom != null && RoomCore.canEditQueue(activeRoom, live.me)
+        val roomAction = if (live != null && activeRoom != null && live.usable && !activeRoom.closed &&
+            activeRoom.isMember(live.me) && RoomCore.supportsChoices(activeRoom) && RoomSeedPreview.shareable(track, removed) &&
+            (!roomEdit || activeRoom.queue.size < RoomCore.MAX_QUEUE)) {
+            val session = live.session
+            closing {
+                if (session == live.session && RoomSeedPreview.shareable(track, SonarApp.removedTracks.refs.value)) {
+                    live.queueRowOp(activeRoom, if (roomEdit) RoomOp.QueueAdd(track.ref) else RoomOp.Suggest(track.ref))
+                }
+            }
+        } else null
         val choices = remember(playing.queueLayoutEpoch, playing.pos, playing.accountGeneration, playing.isRecap, playing.context) {
             listOf(QueuePlacement.Album, QueuePlacement.Manual).filter { playing.canPlace(it) }
         }
@@ -215,6 +233,9 @@ fun TrackMenuHost(
             tempoPending = tempoJob != null && tempoRef == track.ref, tempoActive = tempoActive,
             tempoBpm = if (tempoActive) playing.fixedTempoBpm else guide?.bpm,
             actions = TrackSheetActions(
+                roomPlaying = RoomContext.isRoom(playing.context),
+                roomEdit = roomEdit,
+                onRoom = roomAction,
                 onToggleLike = { if (open.valid()) library.toggleLike(track) },
                 onAddToPlaylist = closing { adding = open },
                 onAddToQueue = closing {
