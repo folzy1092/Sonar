@@ -60,11 +60,20 @@ class PlayLinkTest {
     @Test
     fun `inbox отдаёт цель один раз и не стирает более свежую`() {
         PlayLinkInbox.offer(PlayTarget.Liked)
-        assertEquals(PlayTarget.Liked, PlayLinkInbox.pending.value)
-        PlayLinkInbox.offer(PlayTarget.Wave)
-        PlayLinkInbox.take(PlayTarget.Liked)
-        assertEquals(PlayTarget.Wave, PlayLinkInbox.pending.value)
-        PlayLinkInbox.take(PlayTarget.Wave)
+        val first = requireNotNull(PlayLinkInbox.pending.value)
+        assertEquals(PlayTarget.Liked, first.target)
+        assertTrue(first.accepts("current"))
+        PlayLinkInbox.offer(PlayTarget.Wave, "before")
+        assertFalse(PlayLinkInbox.take(first))
+        val old = requireNotNull(PlayLinkInbox.pending.value)
+        assertEquals(PlayTarget.Wave, old.target)
+        assertFalse(old.accepts("after"))
+        PlayLinkInbox.offer(PlayTarget.Wave, "after")
+        assertFalse(PlayLinkInbox.take(old))
+        val fresh = requireNotNull(PlayLinkInbox.pending.value)
+        assertTrue(fresh.accepts("after"))
+        assertTrue(PlayLinkInbox.take(fresh))
+        assertFalse(PlayLinkInbox.take(fresh))
         assertNull(PlayLinkInbox.pending.value)
     }
 }

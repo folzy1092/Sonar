@@ -291,6 +291,7 @@ class SonarApp : Application() {
             selectLocalSettings = ::selectLocalSettings,
             onSessionBoundary = {
                 accountEpoch.incrementAndGet()
+                com.folzy.sonar.features.widget.WidgetLaunch.invalidate(this)
                 publicPlaylistPrefs.edit().clear().apply()
                 if (updateCheckerDelegate.isInitialized()) updateChecker.invalidateSource()
                 com.folzy.sonar.core.share.SettingsProfileInbox.invalidate()

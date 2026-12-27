@@ -2,13 +2,10 @@ package com.folzy.sonar.features.widget
 
 import android.content.Context
 import androidx.glance.appwidget.updateAll
-import com.folzy.sonar.playback.PlaybackService
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -23,9 +20,7 @@ object WidgetUpdater {
         if (!connected.compareAndSet(false, true)) return
         val app = context.applicationContext
         scope.launch {
-            PlaybackService.state
-                .map(WidgetView::from)
-                .distinctUntilChanged()
+            WidgetLaunch.frames(app)
                 .collect {
                     // сбой одного обновления (виджет снят, сессия закрылась) не должен обрывать подписку
                     runCatching { SonarWidget().updateAll(app) }

@@ -61,17 +61,19 @@ object PlayLinkGate {
  * Цель из ссылки ждёт здесь, пока окно не покажет приложение: пока не вошли, видны ворота входа, и музыку включать рано
  * (как `SharedListInbox` для плейлиста). Забирает `PlayLinkHost`, его ставит `RootScreen`.
  */
-object PlayLinkInbox {
-    private val waiting = MutableStateFlow<PlayTarget?>(null)
+internal class PlayRequest(val target: PlayTarget, val widget: String? = null) {
+    fun accepts(ticket: String): Boolean = widget == null || widget == ticket
+}
 
-    val pending: StateFlow<PlayTarget?> = waiting.asStateFlow()
+internal object PlayLinkInbox {
+    private val waiting = MutableStateFlow<PlayRequest?>(null)
 
-    fun offer(target: PlayTarget) {
-        waiting.value = target
+    val pending: StateFlow<PlayRequest?> = waiting.asStateFlow()
+
+    fun offer(target: PlayTarget, widget: String? = null) {
+        waiting.value = PlayRequest(target, widget)
     }
 
-    /** Забрать [target], который видел забирающий, чтобы не стереть более свежий. */
-    fun take(target: PlayTarget) {
-        waiting.compareAndSet(target, null)
-    }
+    /** Поздний ответ не стирает новый запрос даже при повторном нажатии той же кнопки. */
+    fun take(request: PlayRequest): Boolean = waiting.compareAndSet(request, null)
 }

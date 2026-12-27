@@ -112,6 +112,8 @@ class ImportRecoveryCheck : Instrumentation() {
                         "density" -> densityCheck()
                         "queue-recovery" -> checkQueueRecovery(directory)
                         "waveform" -> checkWaveform(context, directory)
+                        "widget" -> checkWidgetHost(startActivitySync(Intent(targetContext, SonarActivity::class.java)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)))
                         "system-session", "system-fallback", "restored" -> {
                             startActivitySync(Intent(targetContext, SonarActivity::class.java)
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

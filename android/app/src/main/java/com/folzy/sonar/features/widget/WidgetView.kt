@@ -19,10 +19,11 @@ data class WidgetView(
     val timelineEpoch: Long = 0,
     val queueLayoutEpoch: Long = 0,
     val accountGeneration: Long = 0,
+    val occurrence: Int = 0,
 ) {
     // Никаких ref, URL или имён в Intent. После перезапуска счётчики могут повториться.
     internal val actionKey: String
-        get() = "$session/$accountGeneration/$timelineEpoch/$queueLayoutEpoch/$isPlaying"
+        get() = "$session/$accountGeneration/$timelineEpoch/$queueLayoutEpoch/$occurrence/$isPlaying"
 
     val hasControls: Boolean get() = title != null
 
@@ -44,6 +45,7 @@ data class WidgetView(
                 timelineEpoch = state.timelineEpoch,
                 queueLayoutEpoch = state.queueLayoutEpoch,
                 accountGeneration = state.accountGeneration,
+                occurrence = state.pos,
             )
         }
     }

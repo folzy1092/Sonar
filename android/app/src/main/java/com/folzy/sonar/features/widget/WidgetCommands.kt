@@ -5,6 +5,7 @@ import androidx.glance.GlanceId
 import androidx.glance.action.ActionParameters
 import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.updateAll
+import com.folzy.sonar.SonarApp
 import com.folzy.sonar.playback.PlaybackService
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.rooms.RoomCommand
@@ -27,11 +28,12 @@ enum class WidgetCommand { Previous, Toggle, Next }
 /** Можно ли слать команду: есть что играть. */
 internal fun WidgetCommand.applicable(view: WidgetView): Boolean = view.hasControls
 
+internal val widgetGenerationKey = ActionParameters.Key<String>("owner_generation")
 internal val widgetActionKey = ActionParameters.Key<String>("playback")
 
 /** Команда относится к нарисованному вхождению. Пауза доступна и после потери сети. */
 internal fun WidgetCommand.select(
-    state: PlaybackState, ticket: String?, offline: Boolean, isLocal: (String) -> Boolean,
+    state: PlaybackState, ticket: String?, offline: Boolean, removed: Set<String> = emptySet(), isLocal: (String) -> Boolean,
 ): RoomCommand? {
     val view = WidgetView.from(state)
     if (!applicable(view) || ticket != view.actionKey) return null
@@ -52,14 +54,28 @@ internal fun WidgetCommand.select(
         WidgetCommand.Next -> QueueMath.nextPos(state.pos, state.queue.size, state.repeat, manual = true)
             ?.let(state.queue::getOrNull)
     } ?: return null
-    return command.takeIf { target.available && (!offline || isLocal(target.ref)) }
+    return command.takeIf { target.available && target.ref !in removed && (!offline || isLocal(target.ref)) }
 }
 
 private suspend fun run(context: Context, command: WidgetCommand, parameters: ActionParameters) {
     val ticket = parameters[widgetActionKey]
+    val generation = WidgetLaunch.generation(context)
+    val before = PlaybackService.state.value
+    val offline = OfflineFlag.isOn
+    // Пауза не зависит от файла. Для «Назад» проверяем также текущий трек,
+    // поскольку позиция могла перейти порог возврата в начало.
+    val checked = if (offline && ticket == WidgetView.from(before).actionKey &&
+        parameters[widgetGenerationKey] == generation.value && !(command == WidgetCommand.Toggle && before.isPlaying)
+    ) withContext(Dispatchers.IO) {
+        val refs = mutableSetOf<String>()
+        command.select(before, ticket, true) { ref -> refs.add(ref); true }
+        if (command == WidgetCommand.Previous) before.current?.ref?.let(refs::add)
+        refs.filterTo(hashSetOf(), ::widgetFile)
+    } else emptySet()
     val accepted = withContext(Dispatchers.Main.immediate) {
         PlaybackService.commands.widgetCommand { state ->
-            command.select(state, ticket, OfflineFlag.isOn, AppLocalSources::isLocal)
+            if (generation.value != parameters[widgetGenerationKey]) null
+            else command.select(state, ticket, OfflineFlag.isOn, SonarApp.removedTracks.refs.value) { it in checked && AppLocalSources.isLocal(it) }
         }
     }
     if (!accepted) SonarWidget().updateAll(context)
