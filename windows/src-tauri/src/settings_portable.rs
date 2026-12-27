@@ -337,4 +337,28 @@ mod tests {
     assert_eq!(exported[SURFACE],"edge");
     assert_eq!(exported[STYLE],"sonar");
   }
+
+  #[test]
+  fn mobile_style_returns_survive_windows_preview_apply_and_export() {
+    let samples=[("ios","sonar","monolith"),("android","sonar","monolith"),("android","classic","classic")];
+    for ((platform,style,surface),key) in samples.into_iter().zip(["IOS","ANDROID","ANDROID_CLASSIC"]) {
+      let mut c=prepare_db();
+      let initial=if style=="classic" {portable_style("sonar","monolith")} else {portable_style("echo","echo")};
+      let start=prepare(&c,"A","u",None,Some(initial)).unwrap();
+      apply(&mut c,"A","u",None,start).unwrap();
+      let raw=std::env::var_os(format!("SONAR_STYLE_RETURN_{key}"))
+        .map(|path|std::fs::read(path).unwrap()).unwrap_or_else(||{
+          json!(["sonarprefs",3,platform,[[STYLE,style],[SURFACE,surface]]]).to_string().into_bytes()
+        });
+      let document:Value=serde_json::from_slice(&raw).unwrap();
+      assert_eq!(document[2],platform);
+      let plan=prepare(&c,"A","u",None,Some(decode(&raw).unwrap())).unwrap();
+      assert!(plan.rows.iter().any(|(k,_,v)|k=="appearance.style" && v==style));
+      apply(&mut c,"A","u",None,plan).unwrap();
+      let full=overlay::snapshot(&c,"A","u",None).unwrap();
+      let back=decode(&export(&c,"A",&full).unwrap()).unwrap();
+      assert_eq!(back[STYLE],style);
+      assert_eq!(back[SURFACE],surface);
+    }
+  }
 }
