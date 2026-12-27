@@ -161,6 +161,33 @@ final class DownloadCommitTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: previous), old)
     }
 
+    func testAdoptionClearsDiskErrorAndResumesOnlyRemainingTracks() async throws {
+        let root = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let full = root.appendingPathComponent("full")
+        try Data([1]).write(to: full)
+        let io = DownloadStore.CommitIO(writeIndex: { bytes, url in
+            if FileManager.default.fileExists(atPath: full.path) { throw POSIXError(.ENOSPC) }
+            try bytes.write(to: url, options: .atomic)
+        })
+        let store = DownloadStore(fetcher: FakeFetcher(body: new), directory: root, commitIO: io)
+        store.fetchesCovers = false
+        store.scheduling = { (true, nil) }
+        store.download(first)
+        store.download(second)
+        try await wait { store.isFailed(self.first.ref) }
+        XCTAssertTrue(store.isQueued(second.ref))
+        try FileManager.default.removeItem(at: full)
+        let part = root.appendingPathComponent("adopt.part")
+        try old.write(to: part)
+        try await store.adopt(first, part: part, mime: "audio/mpeg", quality: "PC")
+        XCTAssertTrue(store.noSpace.isEmpty)
+        XCTAssertFalse(store.isFailed(first.ref))
+        try await wait { store.progress.isEmpty }
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(store.localURL(first.ref))), old)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(store.localURL(second.ref))), new)
+    }
+
     func testRestartBetweenRenameAndIndexIgnoresOrphan() async throws {
         let dir = tempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }

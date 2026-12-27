@@ -82,11 +82,15 @@ enum RecentCachePlan {
 /// Качает только по правилу «Только по Wi‑Fi» и не в офлайне. Строки «Временно» в Хранилище на iPhone нет (только ПК).
 @MainActor
 final class RecentCache {
-    static let shared = RecentCache {
-        // Пока звучит поток, на ограниченной сети оставляем полосу звуку и явной загрузке.
-        NetworkStatus.shared.isOnline && (NetworkStatus.shared.isUnmetered ||
-            (!PlaybackEngine.shared.isPlaying && !PlaybackEngine.shared.isLoading))
-    }
+    static let shared: RecentCache = {
+        let cache = RecentCache {
+            // Пока звучит поток, на ограниченной сети оставляем полосу звуку и явной загрузке.
+            NetworkStatus.shared.isOnline && (NetworkStatus.shared.isUnmetered ||
+                (!PlaybackEngine.shared.isPlaying && !PlaybackEngine.shared.isLoading))
+        }
+        DownloadStore.Group.shared.attach(cache.store, as: .recent)
+        return cache
+    }()
 
     /// Сколько секунд трек должен отыграть, чтобы лечь в память.
     static let fetchAfterSeconds: Double = 12

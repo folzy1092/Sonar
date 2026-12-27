@@ -143,10 +143,10 @@ struct StorageSettingsView: View {
                                     enabled: !OfflineMode.shared.isOn) { downloads.retryAfterCleanup() }
                     RowDivider()
                 }
-                if downloads.paused || !downloads.progress.isEmpty {
+                if downloads.paused || downloads.queuedCount > 0 {
                     SystemButtonRow(icon: downloads.paused ? .play : .pause,
                                     title: downloads.paused ? t("Продолжить") : t("Пауза"),
-                                    subtitle: t("Скачивание: {n}", ["n": tracksCount(downloads.progress.count)])) {
+                                    subtitle: t("Скачивание: {n}", ["n": tracksCount(downloads.queuedCount)])) {
                         downloads.setPaused(!downloads.paused)
                     }
                     RowDivider()

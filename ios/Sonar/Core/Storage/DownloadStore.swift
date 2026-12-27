@@ -155,6 +155,87 @@ enum DownloadBody {
 @MainActor
 @Observable
 final class DownloadStore {
+    /// На слабой сети у трёх очередей один слот. Независимые хранилища
+    /// (перенос, тесты) не входят в группу автоматически.
+    @MainActor final class Group {
+        static let shared = Group()
+        enum Priority: Int { case downloads, wave, recent }
+        private var members = [Int: WeakStore]()
+        private final class WeakStore {
+            weak var store: DownloadStore?
+            init(_ store: DownloadStore) { self.store = store }
+        }
+        private var stores: [DownloadStore] { members.keys.sorted().compactMap { members[$0]?.store } }
+        private var paused = false
+        private var buffering = false
+        private var recovery: Task<Void, Never>?
+        private var limited: Bool { recovery != nil || stores.contains { $0.scheduling().limited } }
+
+        func attach(_ store: DownloadStore, as priority: Priority) {
+            members[priority.rawValue] = WeakStore(store)
+            store.group = self
+            store.paused = paused
+        }
+
+        fileprivate var count: Int { stores.reduce(0) { $0 + $1.progress.count } }
+
+        fileprivate func pause(_ value: Bool) {
+            paused = value
+            for store in stores {
+                store.paused = value
+                if value { store.suspendForOffline() }
+            }
+            resume()
+        }
+
+        fileprivate func waitForAudio(_ value: Bool) {
+            guard buffering != value else { return }
+            buffering = value
+            recovery?.cancel()
+            recovery = nil
+            if !value {
+                recovery = Task { [weak self] in
+                    do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                    self?.recovery = nil
+                    self?.resume()
+                }
+            }
+            resume()
+        }
+
+        fileprivate func resume() {
+            let stores = stores
+            guard !paused, !buffering, !OfflineFlag.isOn, !stores.contains(where: { !$0.noSpace.isEmpty }) else {
+                for store in stores { store.suspendForOffline() }
+                return
+            }
+            let available = stores.filter {
+                guard $0.mayStart() else { $0.suspendForOffline(); return false }
+                return !$0.active.isEmpty || !$0.pending.isEmpty
+            }
+            guard !available.isEmpty else { return }
+            guard limited else {
+                for store in available { store.start(slots: DownloadPlan.parallel, next: store.scheduling().next) }
+                return
+            }
+            // Сначала следующая песня, если её уже запросили. Затем ручная очередь.
+            let next = stores.lazy.compactMap { $0.scheduling().next }.first
+            let priority = next.flatMap { ref in available.first { $0.progress[ref] != nil } }
+            let selected = priority ?? available[0]
+            let keep = priority == nil ? selected.mostComplete : next
+            for store in available {
+                for (ref, task) in store.tasks where store !== selected || ref != keep { task.cancel() }
+            }
+            // Отмена асинхронная. Ждём освобождения и только потом открываем новый поток.
+            guard stores.allSatisfy({ $0.active.isEmpty }) else { return }
+            selected.start(slots: 1, next: next)
+            if selected.active.isEmpty, selected.pending.isEmpty { resume() }
+        }
+    }
+
+    @ObservationIgnored private var group: Group?
+    private var mostComplete: String? { active.max { (progress[$0] ?? -1) < (progress[$1] ?? -1) } }
+    var queuedCount: Int { group?.count ?? progress.count }
     private(set) var downloaded: [Track] = []
     /// ref → 0…1, пока качается.
     private(set) var progress: [String: Double] = [:]
@@ -395,6 +476,7 @@ final class DownloadStore {
 
     /// Сеть вернулась / офлайн выключили / сняли «только Wi‑Fi» — продолжить очередь.
     func resume() {
+        if let group { group.resume(); return }
         if !active.isEmpty {
             let policy = scheduling()
             if OfflineFlag.isOn || !mayStart() {
@@ -403,14 +485,15 @@ final class DownloadStore {
                 // Уже идущие загрузки тоже подчиняются новой сети. Оставляем следующую
                 // песню либо наиболее полную копию, если следующую не запрашивали.
                 let priority = policy.next.flatMap { progress[$0] != nil ? $0 : nil }
-                let keep = priority ?? active.max { (progress[$0] ?? 1) < (progress[$1] ?? 1) }
-                for (ref, task) in tasks where ref != keep && progress[ref] != nil { task.cancel() }
+                let keep = priority ?? mostComplete
+                for (ref, task) in tasks where ref != keep { task.cancel() }
             }
         }
         pump()
     }
 
     func setPaused(_ value: Bool) {
+        if let group { group.pause(value); return }
         guard paused != value else { return }
         paused = value
         if value { for task in tasks.values { task.cancel() } }
@@ -449,6 +532,7 @@ final class DownloadStore {
 
     /// Слоты освобождаются через обычную отмену. Неопубликованные файлы возвращаются в очередь.
     func audioWaiting(_ waiting: Bool) {
+        if let group { group.waitForAudio(waiting); return }
         guard waiting != buffering else { return }
         buffering = waiting
         if waiting {
@@ -460,12 +544,16 @@ final class DownloadStore {
     }
 
     private func pump() {
+        if let group { group.resume(); return }
         guard !paused, noSpace.isEmpty, !buffering, !pending.isEmpty,
               active.count < DownloadPlan.parallel, !OfflineFlag.isOn, mayStart() else { return }
         let policy = scheduling()
-        let slots = policy.limited || recoveringAudio ? 1 : DownloadPlan.parallel
+        start(slots: policy.limited || recoveringAudio ? 1 : DownloadPlan.parallel, next: policy.next)
+    }
+
+    private func start(slots: Int, next: String?) {
         while active.count < slots, !pending.isEmpty {
-            let position = policy.next.flatMap { ref in pending.firstIndex { $0.ref == ref } } ?? 0
+            let position = next.flatMap { ref in pending.firstIndex { $0.ref == ref } } ?? 0
             let track = pending.remove(at: position)
             if localURL(track.ref) != nil { progress[track.ref] = nil; continue }
             active.insert(track.ref)
@@ -541,6 +629,9 @@ final class DownloadStore {
         }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try save(track, part: part, fallbackExtension: Self.fileExtension(mime: mime), quality: quality)
+        failed.remove(ref)
+        quiet.remove(ref)
+        if noSpace.removeValue(forKey: ref) != nil { pump() }
         await finishSaved(track)
     }
 

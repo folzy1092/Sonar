@@ -46,7 +46,11 @@ final class NetworkStatus {
 /// их оттуда. Качает так же, как «Скачать» (`DownloadStore` — файл; HLS SoundCloud склеивается), по два за раз. Сыгранное и ушедшее из «Далее» удаляется. План — `WaveCachePlan`.
 @MainActor
 final class WaveCache {
-    static let shared = WaveCache()
+    static let shared: WaveCache = {
+        let cache = WaveCache()
+        DownloadStore.Group.shared.attach(cache.store, as: .wave)
+        return cache
+    }()
 
     private let store: DownloadStore
     private let network = NetworkStatus.shared

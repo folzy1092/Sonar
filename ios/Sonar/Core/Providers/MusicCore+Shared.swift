@@ -24,6 +24,7 @@ extension DownloadStore {
             let player = PlaybackEngine.shared
             return (!NetworkStatus.shared.isUnmetered || player.isLoading, player.nextTrackPreview?.ref)
         }
+        DownloadStore.Group.shared.attach(store, as: .downloads)
         store.onSaved = { track in Task { await LyricsStore.shared.pin(track) } }
         store.onRemoved = { ref in LyricsStore.shared.unpin(ref) }
         return store
