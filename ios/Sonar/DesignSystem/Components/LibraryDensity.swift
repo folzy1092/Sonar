@@ -37,12 +37,44 @@ extension EnvironmentValues {
 /// а не ref, поэтому вторая копия песни не переезжает к первой.
 struct LibraryList<ID: Hashable & Sendable>: ViewModifier {
     @State private var firstVisible: ID?
+    #if os(iOS)
+    @State private var position = ScrollPosition(idType: ID.self)
+    @State private var belowStart = false
+    @State private var pending: ID?
+    @State private var displayed: LibraryDensity?
+    #endif
     @AppStorage(LookKey.libraryDensity) private var density = LibraryDensity.regular
 
     func body(content: Content) -> some View {
+        #if os(iOS)
+        content
+            .scrollPosition($position, anchor: .top)
+            .onScrollGeometryChange(for: Bool.self) { $0.contentOffset.y + $0.contentInsets.top > 0.5 } action: { _, scrolled in
+                belowStart = scrolled
+            }
+            // При росте высоты временно виден нижний край предыдущего трека.
+            // Он не должен перехватить якорь, если пользователь сразу меняет плотность снова.
+            .onScrollTargetVisibilityChange(idType: ID.self, threshold: 0.5) { ids in
+                firstVisible = ids.first
+            }
+            .onChange(of: density, initial: true) {
+                pending = belowStart ? firstVisible : nil
+                displayed = density
+            }
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, _ in
+                // Дожидаемся новой геометрии. До пересчёта высоты SwiftUI привязывает старую строку.
+                if let row = pending {
+                    pending = nil
+                    position.scrollTo(id: row, anchor: .top)
+                }
+            }
+            .environment(\.libraryDensity, displayed ?? density)
+        #else
+        // На macOS привязку при изменении высоты выполняет сама прокрутка.
         content
             .scrollPosition(id: $firstVisible, anchor: .top)
             .environment(\.libraryDensity, density)
+        #endif
     }
 }
 

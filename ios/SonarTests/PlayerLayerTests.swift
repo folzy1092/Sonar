@@ -171,3 +171,86 @@ final class PlayerLayerTests: XCTestCase {
         return Array(UnsafeBufferPointer(start: bytes, count: 4))
     }
 }
+
+private struct Spot: Hashable {
+    let index: Int
+    var ref: Int { index % 7 }
+}
+
+@MainActor private final class Observations {
+    var scroll: ScrollViewProxy?
+    var rows: [Spot: CGRect] = [:]
+    var first: Spot? {
+        rows.filter { $0.value.maxY > 1 && $0.value.minY < 320 }.keys.min { $0.index < $1.index }
+    }
+}
+
+private struct Tracks: View {
+    let log: Observations
+    @Environment(\.libraryDensity) var density
+    var body: some View {
+        VStack(spacing: 0) {
+            Color.blue.frame(height: 180)
+            LazyVStack(spacing: Sp.s1) {
+                ForEach((0..<300).map(Spot.init), id: \.self) { spot in
+                    Text("Трек \(spot.ref)")
+                        .frame(maxWidth: .infinity, minHeight: density.minHeight)
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .scrollView) } action: { log.rows[spot] = $0 }
+                        .onDisappear { log.rows.removeValue(forKey: spot) }
+                }
+            }
+            .scrollTargetLayout()
+        }
+    }
+}
+
+private struct Screen: View {
+    let log: Observations
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView { Tracks(log: log) }
+                .modifier(LibraryList<Spot>())
+                .onAppear { log.scroll = proxy }
+        }
+    }
+}
+
+extension PlayerLayerTests {
+    @MainActor
+    func testLibraryDensityPreservesScrolledOccurrence() async throws {
+        let log = Observations()
+        let name = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let host = UIHostingController(rootView: Screen(log: log).defaultAppStorage(defaults))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 320, height: 320)
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        func check(_ index: Int, _ density: LibraryDensity, top: CGFloat = 0) async throws {
+            let spot = Spot(index: index)
+            for _ in 0..<100 {
+                try await Task.sleep(for: .milliseconds(20))
+                if log.first == spot, let row = log.rows[spot],
+                   abs(row.height - density.minHeight) < 1, abs(row.minY - top) < 1 { return }
+            }
+            XCTFail("Строка \(index), \(density). Получено \(String(describing: log.first)), \(String(describing: log.rows[spot]))")
+            return
+        }
+        try await check(0, .regular, top: 180)
+        try await Task.sleep(for: .milliseconds(250))
+        let proxy = try XCTUnwrap(log.scroll)
+        for index in [102, 11, 262] {
+            proxy.scrollTo(Spot(index: index), anchor: .top)
+            try await check(index, .regular)
+            for density in [LibraryDensity.compact, .spacious, .regular] {
+                XCTAssertGreaterThanOrEqual(density.minHeight, 44)
+                defaults.set(density.rawValue, forKey: LookKey.libraryDensity)
+                try await check(index, density)
+            }
+        }
+    }
+}
