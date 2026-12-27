@@ -2,6 +2,7 @@
 // Значок при сборке, без JS: `mc:имя` — MingCute (Apache-2.0, как в приложении), `si:имя` — Simple Icons (CC0).
 import mingcute from '@iconify-json/mingcute/icons.json'
 import simple from '@iconify-json/simple-icons/icons.json'
+import { SONAR_DEEP_PATHS } from '../../../shared/sonar-deep-mark'
 
 interface IconSet {
   readonly width?: number
@@ -16,7 +17,11 @@ interface Props {
   class?: string
 }
 
-const SETS: Record<string, IconSet> = { mc: mingcute as IconSet, si: simple as IconSet }
+const SETS: Record<string, IconSet> = {
+  mc: mingcute as IconSet,
+  si: simple as IconSet,
+  sonar: { width: 24, height: 24, icons: { deep: { body: SONAR_DEEP_PATHS.map(d => `<path d="${d}"/>`).join('') } } },
+}
 const DEFAULT_SIZE = 24
 
 const { name, size = 20, label, class: cls } = Astro.props

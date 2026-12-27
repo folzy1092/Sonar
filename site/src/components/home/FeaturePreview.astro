@@ -92,6 +92,7 @@ const list = t('Ночные маршруты')
         </svg>
         <button type="button" title={t('Сменить скорость')} data-swap data-next="0,90×">1,00×</button>
       </div>
+      <span class="pill pill--deep"><Icon name="sonar:deep" size={14} />Sonar Deep</span>
       <TransitionDemo {lang} />
     </>
   )}
@@ -259,6 +260,7 @@ const list = t('Ночные маршруты')
     @keyframes word { 0%,62%{color:#fff} 65%,99%{color:#a3a3ab} }
   }
   [data-feature=sound] { gap:10px; }
+  .pill { justify-self:start; }
   .eq { width:22%; color:var(--deep); }
   .surface,.desktop,.phone { background:var(--surface-2); border-radius:var(--r-lg); padding:16px; }
   .surface .progress { margin-block:14px; }
