@@ -189,6 +189,7 @@ class Player {
   }
 
   private releaseSource() {
+    this.leaveOffline(false)
     this.loadToken++
     this.playEpoch++
     this.forgetPendingLoad()
@@ -824,7 +825,7 @@ class Player {
 
     this.offPlaylist = onPlaylistEdited(id => { void this.refreshPlaylistAccess(id) })
     this.offPlaylistSync = onSyncApplied(() => { if (myQuotasOn()) void this.refreshPlaylistAccess() })
-    this.offOffline = offline.onChange((on) => on && this.goOffline())
+    this.offOffline = offline.onChange(on => on ? this.goOffline() : this.leaveOffline())
     this.offBackfill = trackBackfill.subscribe((fresh) => this.applyBackfill(fresh))
     document.addEventListener('visibilitychange', this.onVisibility)
     window.addEventListener('pagehide', this.onPageHide)
@@ -882,6 +883,7 @@ class Player {
 
   /** Полная остановка: при подмене модуля в dev (HMR), иначе старый <audio> играет «вторым потоком». */
   destroy() {
+    this.leaveOffline(false)
     this.stopLyricLoop()
     ++this.loadToken
     this.forgetPendingLoad()
@@ -1400,14 +1402,51 @@ class Player {
 
   /** Включили офлайн-режим: из «Далее» уходит то, чего нет на диске; текущий такой трек затухает и встаёт
    *  на паузу (следующий сам не включается — `docs/OFFLINE.md` §15). */
+  private offlineFade: ReturnType<typeof setTimeout> | null = null
+
+  private leaveOffline(restore = true) {
+    if (this.offlineFade === null) return
+    clearTimeout(this.offlineFade)
+    this.offlineFade = null
+    if (restore) {
+      this.hls?.startLoad()
+      this.gainTo(this.audio, 1, 0.12)
+    }
+  }
+
   private goOffline() {
+    this.leaveOffline()
+    const from = this.fading?.fromId
+    const prev = from === undefined ? undefined : this.tracks[this.entryIds.indexOf(from)]
+    if (prev && offline.allows(prev) && this.permits(prev) && this.current && !offline.allows(this.current)) {
+      this.keepAudibleDeck()
+    }
+    if (this.fading && (!prev || !offline.allows(prev))) this.endFade()
+    const next = this.tracks[this.order[this.pos + 1]]
+    if (next && !offline.allows(next)) this.blend.abort()
+    this.warmedFor = null
     this.dropUpNextImpl(0, (t) => !offline.allows(t), false)
     const cur = this.current
-    if (!cur || offline.allows(cur) || !this.playing) return
+    if (!cur || offline.allows(cur)) return
+    this.blend.abort()
+    this.stopLyricLoop()
+    if (this.pendingLoad || !this.playing || this.audio?.paused) return this.finishOffline()
+    this.hls?.stopLoad()
+    const token = this.loadToken
     this.gainTo(this.audio, 0, OFFLINE_FADE_SEC)
-    setTimeout(() => {
-      if (this.current === cur) this.pause()
+    this.offlineFade = setTimeout(() => {
+      this.offlineFade = null
+      if (token !== this.loadToken || this.current !== cur) return
+      if (offline.allows(cur)) this.gainTo(this.audio, 1, 0.12)
+      else this.finishOffline()
     }, OFFLINE_FADE_SEC * 1000)
+  }
+
+  private finishOffline() {
+    this.leaveOffline(false)
+    this.pause()
+    this.releaseSource()
+    this.setPlaying(false)
   }
 
   /** Новые id для `n` элементов очереди. */
@@ -1537,6 +1576,7 @@ class Player {
 
   async play(user = true) {
     if (this.installedBuildBlocked || (user && this.routeRoomCommand('play'))) return
+    if (this.current && !offline.allows(this.current)) return
     action('play')
     if (!this.audio || !this.current || !this.permits(this.current)) return
     if (user) this.touch()
@@ -1899,8 +1939,10 @@ class Player {
   /** `crossfade` — зовёт кроссфейд: старый дек ещё затухает, громкость нового выставит сам переход.
    *  `fallbackSkips` — сколько треков подряд уже пропущено из-за «нужен резервный сервис». */
   private async load(autoplay: boolean, startMs = 0, crossfade = false, fallbackSkips = 0, prepared?: { ref: string; stream: StreamUrl }, privacy = privateSession.mark()) {
+    this.leaveOffline(false)
     this.stopLyricLoop()
     if (this.installedBuildBlocked || !this.permits(this.current)) return
+    if (this.current && !offline.allows(this.current)) return this.finishOffline()
     if (this.finishingEntry !== null) this.projectPlaylist()
     this.heardEntry = null
     if (!crossfade) {
@@ -2052,6 +2094,7 @@ class Player {
   private async onMediaError(message: string, orNext = false) {
     const track = this.current
     this.rateSource = null
+    if (track && !offline.allows(track)) return this.finishOffline()
     if (!this.permits(track)) return this.pause()
     if (track && this.provisionalRef === track.ref) return this.onError(message)
     const token = this.loadToken
@@ -2140,7 +2183,7 @@ class Player {
   /** Конец трека близко — кроссфейд (`audio.crossfade`, с) или бесшовная стыковка (`audio.gapless`).
    *  За 6 с до перехода поток следующего трека запрашивается заранее, чтобы старт был мгновенным. */
   private maybeCrossfade(a: HTMLAudioElement, ms: number) {
-    if (this.lyricLoop || this.crossing || this.loading || !this.playing || !this.ctx || this.repeatMode === 'one') return
+    if (this.offlineFade !== null || this.lyricLoop || this.crossing || this.loading || !this.playing || !this.ctx || this.repeatMode === 'one') return
     // До метаданных нельзя планировать по длине карточки. Отрывок слушаем до ended даже без резерва.
     const dur = a.duration * 1000
     if (streamExtent(this.current?.duration_ms ?? 0, dur, this.explicitPreview) !== 'full' || dur < 20_000) return
@@ -2281,6 +2324,7 @@ class Player {
     // Конец старого декодера может уже стоять в очереди событий при передаче клипу (или смене src).
     // Очередь продвигает только настоящий конец текущего источника.
     if (!this.audio?.ended || this.mediaPlayingHook?.() != null) return
+    if (this.current && !offline.allows(this.current)) return this.finishOffline()
     if (this.pendingLoad && !this.pendingLoad.issued) return
     if (this.finishingEntry === null && (this.repeatLyrics() || this.cutShortAtEnd())) return
     void this.next(false)
