@@ -23,8 +23,26 @@ struct SetDraft: Sendable {
         let order: [Int]?
     }
 
+    init() {}
+
+    init(restoring result: SetResult, curve: SetCurve, length: SetLength, pins: Set<Int>,
+         energy: SetEnergy?, timed: TimedSet?, transitions: [SetTransitionPoint],
+         baseOrder: [Int]?, basePins: Set<Int>, revision: Int) {
+        self.revision = revision
+        self.curve = curve
+        self.length = length
+        self.pins = pins
+        self.energy = energy
+        restoredTransitions = transitions
+        preview = Preview(curve: curve, length: length, result: result, timed: timed,
+                          energy: energy, pins: basePins, order: baseOrder)
+    }
+
+    private(set) var restoredTransitions: [SetTransitionPoint]?
     private var preview: Preview?
-    private var revision = 0
+    var baseOrder: [Int]? { preview?.order }
+    var basePins: Set<Int> { preview?.pins ?? [] }
+    private(set) var revision = 0
     private(set) var curve: SetCurve = .wave
     private(set) var length: SetLength = .all
     private(set) var energy: SetEnergy?
@@ -39,6 +57,7 @@ struct SetDraft: Sendable {
 
     mutating func toggle(_ slot: Int) {
         guard result?.rows.contains(where: { $0.slot == slot }) == true else { return }
+        revision += 1
         if !pins.insert(slot).inserted { pins.remove(slot) }
         pinsDoNotFit = false
     }
@@ -84,6 +103,7 @@ struct SetDraft: Sendable {
         } else {
             slots = order ?? SetSlots.order(input, slots: Array(input.indices), pins: [], curve: curve, rebuild: false)
         }
+        restoredTransitions = nil
         preview = Preview(curve: curve, length: length, result: SetSlots.rank(input, slots: slots), timed: nil,
                           energy: energy, pins: pins, order: order)
         return nil
@@ -103,6 +123,7 @@ struct SetDraft: Sendable {
         guard next.rows.count == slots.count, zip(next.rows, slots).allSatisfy({
             $0.slot == $1 && $0.ref == input[$1].ref
         }) else { return false }
+        restoredTransitions = nil
         self.preview = Preview(curve: curve, length: length, result: next, timed: timed,
                                energy: energy, pins: preview.pins, order: preview.order)
         pinsDoNotFit = false
@@ -121,6 +142,7 @@ struct SetDraft: Sendable {
             pinsDoNotFit = true
             return
         }
+        restoredTransitions = nil
         preview = Preview(curve: curve, length: length, result: timed.result, timed: timed,
                           energy: forecast.energy, pins: forecast.pins, order: forecast.order)
     }

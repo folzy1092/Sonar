@@ -48,6 +48,14 @@ struct SetOffline: Sendable {
         return nil
     }
 
+    static func restore(_ saved: SetVersion.Replacement, files: [DownloadStore.FileSnapshot], maps: URL) -> Choice? {
+        guard let candidate = candidate(saved.row.ref, in: files),
+              SetVersion.Replacement(slot: saved.slot, track: candidate.track, stamp: candidate.stamp) == saved else { return nil }
+        let map = BlendAnalysisFiles.read([saved.row.ref], in: maps)[saved.row.ref]
+        return Choice(slot: saved.slot, track: candidate.track, stamp: candidate.stamp,
+                      analysis: fullMap(map, for: candidate.track))
+    }
+
     static func sourceMatches(slots: [Int], original: [Track], current: [Track]) -> Bool {
         slots.allSatisfy { i in
             guard original.indices.contains(i), current.indices.contains(i) else { return false }

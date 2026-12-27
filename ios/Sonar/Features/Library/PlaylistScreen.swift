@@ -125,6 +125,22 @@ struct PlaylistScreen: View {
         offline.isOn ? offline.filter.tracks(allTracks) : allTracks
     }
 
+    private func setSource(_ tracks: [Track]) -> SetVersion.Source {
+        let key: String
+        var ids: [String]?
+        switch source {
+        case .liked: key = "liked"
+        case .downloaded: key = "downloaded"
+        case .recent: key = "recent"
+        case .mix(let mix): key = "mix:" + mix.rawValue
+        case .service(let list): key = "service:" + list.ref
+        case .sonar(let id):
+            key = "sonar:\(id):\(own?.createdAt ?? 0)"
+            ids = own.map(PlaylistVersion.keys)
+        }
+        return .init(key: key, tracks: tracks, itemIds: ids)
+    }
+
     private var allTracks: [Track] {
         switch source {
         case .liked: library.liked
@@ -461,7 +477,11 @@ struct PlaylistScreen: View {
             }
         }
         .sheet(item: $setSession) { session in
-            SetBuilderSheet(session: session) { Array(allTracks.prefix(SetBuilder.maxTracks)) }
+            SetBuilderSheet(session: session, currentSource: { setSource(allTracks) }) {
+                let list = allTracks
+                guard setSource(list) == session.source else { return [] }
+                return Array(list.prefix(SetBuilder.maxTracks))
+            }
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(30)
@@ -1207,7 +1227,9 @@ struct PlaylistScreen: View {
             let owner = ListeningSession.current
             rows.append(.init(icon: .crossfade, title: t("Собрать сет"), subtitle: t("Кривая энергии")) {
                 if case .service = source, remoteScope?.isCurrent() != true { return }
-                setSession = BlendSetStore.shared.start(sourceTracks, name: title, owner: owner, service: remoteScope)
+                let tracks = allTracks
+                setSession = BlendSetStore.shared.start(tracks, name: title, owner: owner, service: remoteScope,
+                                                       source: setSource(tracks))
             })
         }
         if let first = dupesSource {

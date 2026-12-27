@@ -49,11 +49,30 @@ struct TimedSet: Sendable {
     let fallbacks: Int
     let unknown: Int
     var baseline: Baseline?
+    var transitions = [SetTransitionPoint]()
     var tempoMs: Double { durationMs - dryMs + overlapMs + skippedMs }
+}
+
+/// Метки привязаны к местам исходного списка, а время — к каждой записи до изменения скорости.
+struct SetTransitionPoint: Codable, Equatable, Sendable {
+    let from: Int
+    let to: Int
+    let kind: String
+    let outMs: Double?
+    let inMs: Double?
+    let overlapMs: Double?
+
+    var valid: Bool {
+        if kind == "unknown" { return outMs == nil && inMs == nil && overlapMs == nil }
+        guard kind == "crossfade" || BlendKind(rawValue: kind) != nil,
+              let outMs, let inMs, let overlapMs else { return false }
+        return [outMs, inMs, overlapMs].allSatisfy { $0.isFinite && (0...Double(Int32.max)).contains($0) }
+    }
 }
 
 enum SetBuilderTime {
     private struct Transition {
+        let plan: TransitionPlan
         let next: Double
         let delta: Double
         let overlap: Double
@@ -89,7 +108,45 @@ enum SetBuilderTime {
         guard next >= 0, next < b.durationMs else { return nil }
         let skipped = max(0, a.durationMs - plan.outMs - end * BlendPlanner.barMs(a)) / left.rate + plan.inMs / right.rate
         let delta = heard - (a.durationMs - plan.outMs) / left.rate + (b.durationMs - next) / right.rate
-        return Transition(next: next, delta: delta, overlap: overlap, skipped: skipped)
+        return Transition(plan: plan, next: next, delta: delta, overlap: overlap, skipped: skipped)
+    }
+
+    private static func fallback(_ a: SetTimeTrack, _ b: SetTimeTrack, cursor: Double, crossfadeMs: Double) -> Double {
+        let span = Fades.overlapSpan(seconds: crossfadeMs / 1000, outgoing: a.durationMs / 1000,
+                                     incoming: b.durationMs / 1000)
+        return min(span * 1000, (a.durationMs - cursor) / a.rate)
+    }
+
+    private static func point(_ from: Int, _ to: Int, _ a: SetTimeTrack, _ blend: Transition?,
+                              _ fallback: Double) -> SetTransitionPoint {
+        .init(from: from, to: to, kind: blend?.plan.kind.rawValue ?? "crossfade",
+              outMs: blend?.plan.outMs ?? max(0, a.durationMs - fallback * a.rate),
+              inMs: blend?.plan.inMs ?? 0, overlapMs: blend?.overlap ?? fallback)
+    }
+
+    /// «Весь список» не проходит через прогноз длительности. Считаем его стыки
+    /// при сохранении, не меняя порядок и не отбрасывая неизвестные записи.
+    static func points(_ tracks: [SetTimeTrack], order: [Int], settings: BlendSettings,
+                       crossfadeMs: Double) -> [SetTransitionPoint]? {
+        var items = tracks
+        for i in items.indices { items[i].useFullAnalysis() }
+        var result = [SetTransitionPoint]()
+        var cursor = 0.0
+        for (from, to) in zip(order, order.dropFirst()) {
+            guard !Task.isCancelled, items.indices.contains(from), items.indices.contains(to) else { return nil }
+            let a = items[from], b = items[to]
+            guard [a, b].allSatisfy({ $0.available && $0.durationMs.isFinite && $0.durationMs > 0 && (0.5...2).contains($0.rate) }),
+                  cursor < a.durationMs else {
+                result.append(.init(from: from, to: to, kind: "unknown", outMs: nil, inMs: nil, overlapMs: nil))
+                cursor = 0
+                continue
+            }
+            let blend = transition(a, b, cursor: cursor, settings: settings)
+            let span = blend == nil ? fallback(a, b, cursor: cursor, crossfadeMs: crossfadeMs) : 0
+            result.append(point(from, to, a, blend, span))
+            cursor = blend?.next ?? span * b.rate
+        }
+        return result
     }
 
     /// Сохраняем порядок G04, но не обрываем запись ради цели. После пропуска пересчитываем
@@ -159,6 +216,7 @@ enum SetBuilderTime {
                                 target: Double, settings: BlendSettings, crossfadeMs: Double) -> TimedSet? {
         let ranked = SetSlots.rank(input, slots: slots)
         var rows = [SetRow]()
+        var transitions = [SetTransitionPoint]()
         var previous: SetTimeTrack?
         var cursor = 0.0, total = 0.0, dry = 0.0, overlap = 0.0, skipped = 0.0
         var nextMs: Double?
@@ -170,9 +228,7 @@ enum SetBuilderTime {
             let blend = previous.flatMap { transition($0, track, cursor: cursor, settings: settings) }
             var fallback = 0.0
             if blend == nil, let previous {
-                let span = Fades.overlapSpan(seconds: crossfadeMs / 1000, outgoing: previous.durationMs / 1000,
-                                             incoming: track.durationMs / 1000)
-                fallback = min(span * 1000, (previous.durationMs - cursor) / previous.rate)
+                fallback = Self.fallback(previous, track, cursor: cursor, crossfadeMs: crossfadeMs)
             }
             let delta = blend?.delta ?? own - fallback
             guard delta.isFinite, delta > 0 else { continue }
@@ -188,6 +244,9 @@ enum SetBuilderTime {
             } else {
                 jump = false
             }
+            if let previous, let from = rows.last?.slot {
+                transitions.append(point(from, slot, previous, blend, fallback))
+            }
             rows.append(.init(ref: row.ref, bpm: row.bpm, key: row.key, analyzed: row.analyzed, jump: jump, slot: slot))
             if previous != nil && blend == nil { fallbacks += 1 }
             total += delta
@@ -201,6 +260,7 @@ enum SetBuilderTime {
         guard !Task.isCancelled else { return nil }
         let result = SetResult(rows: rows, jumps: rows.filter(\.jump).count, analyzed: rows.filter(\.analyzed).count)
         return TimedSet(result: result, durationMs: total, remainingMs: target - total, overlapMs: overlap,
-                        skippedMs: skipped, dryMs: dry, nextMs: nextMs, fallbacks: fallbacks, unknown: unknown)
+                        skippedMs: skipped, dryMs: dry, nextMs: nextMs, fallbacks: fallbacks, unknown: unknown,
+                        transitions: transitions)
     }
 }

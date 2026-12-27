@@ -15,6 +15,11 @@ final class BlendSetStore {
         let id = UUID()
         let owner: ListeningSession
         let service: RemoteLibraryScope?
+        let source: SetVersion.Source
+
+        var archive: SetVersionArchive? {
+            owner.owner.directory(in: ListeningOwner.root).map { SetVersionArchive(ownerDirectory: $0, sourceKey: source.key) }
+        }
 
         @MainActor var current: Bool {
             owner == .current && service?.isCurrent() != false
@@ -77,8 +82,9 @@ final class BlendSetStore {
         return list
     }
 
-    func start(_ list: [Track], name: String, owner: ListeningSession, service: RemoteLibraryScope?) -> Session? {
-        let token = Session(owner: owner, service: service)
+    func start(_ list: [Track], name: String, owner: ListeningSession, service: RemoteLibraryScope?,
+               source: SetVersion.Source) -> Session? {
+        let token = Session(owner: owner, service: service, source: source)
         guard !list.isEmpty, token.current else { return nil }
         if let session { close(session) }
         session = token
@@ -133,10 +139,25 @@ final class BlendSetStore {
         }
     }
 
-    private func measure(_ token: Session, list: [Track], replacement: SetOffline.Choice?, order: [Int]?,
-                         energy: SetEnergy?, baseline: TimedSet.Baseline?,
-                         finish: @escaping @MainActor (BlendSetStore, TimedSet?) -> Void) {
-        let curve = draft.curve, length = draft.length, pins = draft.pins
+    private struct Timing: Sendable {
+        let input: [(SetTimeTrack, (lyrics: Lyrics, offset: Double)?)]
+        let settings: BlendSettings
+        let crossfadeMs: Double
+
+        func items() -> [SetTimeTrack]? {
+            var items = [SetTimeTrack]()
+            for (var item, source) in input {
+                guard !Task.isCancelled else { return nil }
+                if let source, let map = item.analysis {
+                    item.vocals = BlendVocalCues.timing(source.lyrics, offsetSec: source.offset, durationMs: map.durationMs)
+                }
+                items.append(item)
+            }
+            return items
+        }
+    }
+
+    private func timing(_ list: [Track], replacement: SetOffline.Choice?) -> Timing {
         let engine = PlaybackEngine.shared
         let settings = engine.settings()
         let configured = Double(PlayerPrefs.crossfade(SettingsStore.shared))
@@ -149,19 +170,20 @@ final class BlendSetStore {
                                     rate: sound.rate, linked: sound.linked, available: track.available)
             return (item, source)
         }
+        return Timing(input: input, settings: settings, crossfadeMs: crossfadeMs)
+    }
+
+    private func measure(_ token: Session, list: [Track], replacement: SetOffline.Choice?, order: [Int]?,
+                         energy: SetEnergy?, baseline: TimedSet.Baseline?,
+                         finish: @escaping @MainActor (BlendSetStore, TimedSet?) -> Void) {
+        let curve = draft.curve, length = draft.length, pins = draft.pins
+        let snapshot = timing(list, replacement: replacement)
         timingTask = Task { [weak self] in
             guard !Task.isCancelled else { return }
             let worker = Task.detached(priority: .userInitiated) { () -> TimedSet? in
-                var items = [SetTimeTrack]()
-                for (var item, source) in input {
-                    guard !Task.isCancelled else { return nil }
-                    if let source, let map = item.analysis {
-                        item.vocals = BlendVocalCues.timing(source.lyrics, offsetSec: source.offset, durationMs: map.durationMs)
-                    }
-                    items.append(item)
-                }
-                return SetBuilderTime.build(items, curve: curve, length: length, settings: settings,
-                                            crossfadeMs: crossfadeMs, order: order, preserveOccurrences: true,
+                guard let items = snapshot.items() else { return nil }
+                return SetBuilderTime.build(items, curve: curve, length: length, settings: snapshot.settings,
+                                            crossfadeMs: snapshot.crossfadeMs, order: order, preserveOccurrences: true,
                                             energy: energy, pins: pins, previous: baseline)
             }
             let result = await withTaskCancellationHandler {
@@ -262,6 +284,66 @@ final class BlendSetStore {
             // Ровно видимые позиции. Ручная кривая уже учтена в их порядке.
             measure(token, list: list, replacement: next, order: slots, energy: nil, baseline: nil, finish: finish)
         }
+    }
+
+    enum VersionFailure: Error { case changed, unavailable }
+
+    /// Единственная запись на диске перед восстановлением — резервная версия текущего
+    /// черновика. До успешной записи и проверки все действия остаются обратимыми.
+    func saveVersion(_ token: Session, restoring target: SetVersion?,
+                     current: @MainActor () -> SetVersion.Source) async throws -> SetVersion {
+        guard isCurrent(token), let archive = token.archive, let result, !result.rows.isEmpty,
+              !checking, current() == token.source, target?.matches(token.source) != false,
+              replacement?.isCurrent(in: localFiles) != false else { throw VersionFailure.changed }
+        let before = draft, previous = replacement
+        let order = result.rows.compactMap(\.slot)
+        let points = before.restoredTransitions ?? before.timed?.transitions
+        let snapshot = points == nil ? timing(applying(previous, to: tracks), replacement: previous) : nil
+        let files = localFiles, maps = BlendAnalysisFiles.directory
+        let worker = Task.detached(priority: .userInitiated) { () throws -> (SetVersion, SetOffline.Choice?) in
+            if let target {
+                guard try archive.read(target.id) == target else { throw VersionFailure.changed }
+            }
+            let next = try target?.replacement.map { saved in
+                guard let choice = SetOffline.restore(saved, files: files, maps: maps) else { throw VersionFailure.changed }
+                return choice
+            }
+            let cues: [SetTransitionPoint]
+            if let points { cues = points }
+            else if let snapshot, let items = snapshot.items(),
+                    let predicted = SetBuilderTime.points(items, order: order, settings: snapshot.settings,
+                                                          crossfadeMs: snapshot.crossfadeMs) {
+                cues = predicted
+            } else { throw VersionFailure.unavailable }
+            let swap = previous.map { SetVersion.Replacement(slot: $0.slot, track: $0.track, stamp: $0.stamp) }
+            return (SetVersion(source: token.source, draft: before, replacement: swap,
+                               transitions: cues, beforeRestore: target != nil), next)
+        }
+        let (saved, next) = try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+        try Task.checkCancellation()
+        guard isCurrent(token), current() == token.source, draft.revision == before.revision,
+              !checking, !calculating, previous?.isCurrent(in: localFiles) != false,
+              next?.isCurrent(in: localFiles) != false else { throw VersionFailure.changed }
+        let restored = try target.map { version in
+            let candidates = input(applying(next, to: tracks), replacement: next)
+            guard let restored = version.restored(in: token.source, input: candidates, revision: before.revision + 1)
+            else { throw VersionFailure.changed }
+            return restored
+        }
+        try archive.append(saved)
+        if let restored {
+            timingTask?.cancel()
+            timingTask = nil
+            clearCheck()
+            draft = restored
+            replacement = next
+            if next != nil || OfflineMode.shared.isOn { checkOffline(token) }
+        }
+        return saved
     }
 
     func close(_ token: Session) {

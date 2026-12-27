@@ -5,6 +5,7 @@ import SwiftUI
 /// `BlendSetStore` + `SetBuilder` (общий фикстур-тест с ПК).
 struct SetBuilderSheet: View {
     let session: BlendSetStore.Session
+    let currentSource: @MainActor () -> SetVersion.Source
     let currentTracks: @MainActor () -> [Track]
     @State private var saveFailed = false
     @State private var draggingEnergy = false
@@ -40,6 +41,9 @@ struct SetBuilderSheet: View {
                     }) { if store.length != $0 { store.select(session, length: $0) } }
                     .disabled(draggingEnergy)
                     content
+                    if session.archive != nil {
+                        SetVersionsPanel(session: session, currentSource: currentSource, dragging: draggingEnergy)
+                    }
                     if inlineActions { actions }
                     if let result = store.draft.visible, !result.rows.isEmpty { order(result) }
                 }
@@ -136,7 +140,17 @@ struct SetBuilderSheet: View {
                 .sonarFont(.small)
                 .foregroundStyle(Theme.textSecondary)
         } else if store.result != nil {
-            if let timed = store.timed { estimate(timed) }
+            if let timed = store.timed {
+                if store.draft.restoredTransitions != nil {
+                    // Вернули сохранённый порядок. Активные скорости и настройки могли измениться.
+                    Text(verbatim: t("Сохранённая версия") + " · ≈ " + clock(timed.durationMs))
+                        .sonarFont(.small, mono: true)
+                        .foregroundStyle(Theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    estimate(timed)
+                }
+            }
         }
         if let visible = store.draft.visible, !visible.rows.isEmpty {
             rebuild(visible)
