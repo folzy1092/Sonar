@@ -10,6 +10,8 @@ struct BlendSheet: View {
     /// «Можно срезать» под пальцем — пока тянешь, настройка не пишется (запишется при отпускании).
     @State private var clip = TransitionClipSession()
     @State private var showSetMap = false
+    @State private var editor: BlendPreviewBinding?
+    @State private var editorFailed = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var cutDrag: Double?
     /// «Отправить журнал сведения»: лог с телефона после кривого перехода (жалоба владельца 2026-12-07 — без него
@@ -46,6 +48,11 @@ struct BlendSheet: View {
             .animation(Motion.spring, value: BlendRatings.shared.ask)
         }
         .scrollIndicators(.hidden)
+        .sheet(item: $editor) { binding in
+            BlendPreviewEditor(binding: binding)
+                .presentationBackground(Theme.background)
+                .presentationDragIndicator(.visible)
+        }
         .sheet(isPresented: $showSetMap) {
             SetTransitionSheet()
                 .presentationBackground(Theme.background)
@@ -183,10 +190,13 @@ struct BlendSheet: View {
         let running = clip.loading || clip.playing
         let alternate = engine.blend.previewAlternative.flatMap { $0 == clip.unavailable ? nil : $0 }
         let owner = RemoteLibraryScope.ownerKey
+        let canEdit = paused && !DeviceHandoff.shared.busy && !RemoteControl.shared.isActive &&
+            !PrivateSession.shared.active && RoomLive.shared.room?.closed != false && !engine.playbackBlocked
         let available = (1...600_000).contains(a.durationMs) && (1...600_000).contains(b.durationMs) &&
             TransitionClipSession.file(next.from) != nil && TransitionClipSession.file(next.to) != nil
         let hint = !paused ? t("Поставь плеер на паузу для сравнения.") :
             !available ? t("Для сравнения нужны два локальных файла до 10 минут каждый.") :
+            editorFailed ? t("Не удалось открыть пробу.") :
             clip.loading ? t("Загрузка…") :
             clip.failed ? t("Не удалось подготовить фрагменты. Проверь длину и доступность файлов.") :
             t("12 с до перехода и 15 с после. Без коррекции высоты тона.")
@@ -199,16 +209,29 @@ struct BlendSheet: View {
                     pill(label, selected: clip.selected == i, enabled: running || (paused && available)) {
                         if running { clip.choose(i); return }
                         let position = engine.position
+                        let queue = engine.roomQueueGeneration, track = engine.roomSelectionGeneration
+                        let handoff = DeviceHandoff.shared.generation, room = RoomLive.shared.previewGeneration
                         clip.start(next, alternate: alternate, index: i, a: a, b: b) {
                             !engine.isPlaying && !engine.isLoading && engine.position == position &&
-                                engine.blend.next == next && RemoteLibraryScope.ownerKey == owner && !engine.inRoom
+                                engine.blend.next == next && RemoteLibraryScope.ownerKey == owner && !engine.inRoom &&
+                                engine.roomQueueGeneration == queue && engine.roomSelectionGeneration == track &&
+                                DeviceHandoff.shared.generation == handoff && !DeviceHandoff.shared.busy &&
+                                RoomLive.shared.previewGeneration == room && RoomLive.shared.room?.closed != false
                         }
                     }
                 }
             }
+            if !PrivateSession.shared.active && !DeviceHandoff.shared.busy && !RemoteControl.shared.isActive {
+                pill(t("Настроить пробу"), selected: false, enabled: canEdit && available) {
+                    clip.stop()
+                    editor = BlendPreviewBinding(engine, next: next, a: a, b: b)
+                    editorFailed = editor == nil
+                }
+                .frame(minHeight: 44)
+            }
         }
         .onChange(of: paused) { _, _ in clip.stop() }
-        .onChange(of: next) { _, _ in clip.stop() }
+        .onChange(of: next) { _, _ in clip.stop(); editorFailed = false }
         .onChange(of: owner) { _, _ in clip.stop() }
         .onChange(of: running ? engine.position : nil) { old, new in if old != nil && new != nil { clip.stop() } }
         .onChange(of: scenePhase) { _, phase in if phase != .active { clip.stop() } }

@@ -129,3 +129,41 @@ final class SetTransitionRenderTests: XCTestCase {
         XCTAssertEqual(now.currentTime, pausedAt + 0.01, accuracy: 1 / 48_000)
     }
 }
+
+extension SetTransitionRenderTests {
+    func testSavedFractionalPreviewRendersADifferentMixOnTheSameClock() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let tracks = [makeTrack("sc:11", "A"), makeTrack("sc:22", "B")]
+        let entries = try tracks.enumerated().map { try fixture(dir, track: $0.element, channel: $0.offset) }
+        try JSONEncoder().encode(entries).write(to: dir.appendingPathComponent("downloads.json"))
+        let local = DownloadStore(fetcher: CoreDownloadFetcher(), directory: dir)
+        let a = try XCTUnwrap(local.singleOutputAuthorization(ref: tracks[0].ref))
+        let b = try XCTUnwrap(local.singleOutputAuthorization(ref: tracks[1].ref))
+        let plan = BlendFixtures.planOf(.bass) { $0.outMs = 14_000; $0.endAMs = 29_000; $0.bassSwapBar = 4 }
+        let tool = BlendPreview(plan: plan, bpmA: 128, bpmB: 128, durationA: 40000, durationB: 40000,
+                                stableA: true, stableB: true)
+        let address = BlendPreviewStore.Address(owner: "guest", context: "L",
+            a: .init(ref: a.ref, index: 1, playlist: "L", occurrence: "i1"),
+            b: .init(ref: b.ref, index: 2, playlist: "L", occurrence: "i2"))
+        let first = try await BlendRecipe.fileDigest(a.url, bytes: a.bytes)
+        let second = try await BlendRecipe.fileDigest(b.url, bytes: b.bytes)
+        let key = BlendRecipe.edition(tool, first: first, second: second)
+        let marks = BlendPreview.Marks(start: 0, end: 24.125, swap: 7.015625)
+        _ = try BlendPreviewStore(address, directory: dir).change(tool, edition: key, expected: nil, save: marks)
+        let archive = try BlendPreviewStore(address, directory: dir)
+        let saved = try archive.change(tool, edition: key, expected: archive.snapshot(), save: nil)
+        let original = try XCTUnwrap(tool.clip(nil))
+        let variant = try XCTUnwrap(tool.clip(saved))
+        XCTAssertEqual(original.cue, variant.cue)
+        XCTAssertEqual(variant.cue, 12 * TransitionClip.rate)
+        let left = try await original.render(a, b)
+        let right = try await variant.render(a, b)
+        XCTAssertGreaterThan(left.count, right.count)
+        let rate = TransitionClip.rate
+        XCTAssertTrue(left[rate..<(10 * rate)].elementsEqual(right[rate..<(10 * rate)]))
+        XCTAssertFalse(left[(19 * rate)..<(20 * rate)].elementsEqual(right[(19 * rate)..<(20 * rate)]))
+        XCTAssertTrue(try ClipComparison(left, right).hasAlternative)
+    }
+}
