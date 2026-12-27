@@ -35,7 +35,7 @@ let package = Package(name: "SonarImportHost", platforms: [.macOS(.v15)],
                  "Models/JSONValue", "Sync/SyncModels", "Sync/SyncJournal", "Sync/PlaylistSync"):
         swift = core / (path + ".swift")
         shutil.copyfile(swift, src / swift.name)
-    for name in ("Queue", "PlaylistQueue", "PlaybackSnapshot", "PlayerDSP"):
+    for name in ("Queue", "PlaylistQueue", "PlaybackSnapshot", "PlaybackSnapshotStore", "PlaybackLegacyOwnership", "PlayerDSP"):
         shutil.copyfile(ios / f"Sonar/Playback/{name}.swift", src / f"{name}.swift")
     archive = (core / "Storage/ListeningArchive.swift").read_text()
     (src / "ListeningArchive.swift").write_text("import Foundation\n" + archive[archive.index("@MainActor\nfinal class ListeningArchive"):])
@@ -58,7 +58,6 @@ let package = Package(name: "SonarImportHost", platforms: [.macOS(.v15)],
     (src / "LocalProfile.swift").write_text("""
 import Foundation
 enum RestoreMode { case none, track, queue }
-enum PlaybackSnapshotStore { static let localAccount = "local" }
 enum IconName { case soundcloud, yandexMusic, youtubeMusic }
 struct PlaySpan {}
 @MainActor final class PlayLog {

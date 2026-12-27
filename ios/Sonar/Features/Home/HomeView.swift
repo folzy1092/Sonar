@@ -38,6 +38,7 @@ struct HomeView: View {
                     .padding(.top, 4)
                 if offline.isOn {
                     // офлайн: без Sonar Mix, подборок и релизов — только то, что играет без сети
+                    if HomeSectionLayout(savedLayout).visible.contains(.resume) { HomeResumeRow() }
                     OfflineHome()
                         .padding(.top, 6)
                         .transition(.opacity)
@@ -112,6 +113,7 @@ struct HomeView: View {
                 case .friends: FriendsNowStrip().padding(.top, 24)
                 case .community: CommunityEntry().padding(.top, Sp.s4)
                 case .server: HomeServerSection().padding(.top, 24)
+                case .resume: HomeResumeRow()
                 case .mixes: mixes.padding(.top, largeType ? Sp.s5 : 34)
                 case .recent: recent.padding(.top, largeType ? Sp.s5 : 34)
                 case .releases: releases.padding(.top, largeType ? Sp.s5 : 30)
@@ -586,7 +588,7 @@ struct ReleaseCard: View {
 }
 
 enum HomeSectionID: String, CaseIterable {
-    case recap, friends, community, server, mixes, recent, releases
+    case recap, friends, community, server, resume, mixes, recent, releases
 
     var label: (String, IconName) {
         switch self {
@@ -594,6 +596,7 @@ enum HomeSectionID: String, CaseIterable {
         case .friends: ("Сейчас слушают друзья", .userHeart)
         case .community: ("Сообщество", .user)
         case .server: ("Чарты Sonar", .chart)
+        case .resume: ("Продолжить", .play)
         case .mixes: ("Для тебя", .wave)
         case .recent: ("Недавнее", .history)
         case .releases: ("Свежие релизы", .disc)
@@ -684,5 +687,41 @@ struct HomeSectionsSheet: View {
         }
         .disabled(edge)
         .opacity(edge ? 0.4 : 1)
+    }
+}
+
+/// Возобновляет текущую деку с её секундой. Переход к сервису или повторная сборка очереди не нужны.
+private struct HomeResumeRow: View {
+    @Environment(PlaybackEngine.self) private var engine
+
+    var body: some View {
+        if let card = engine.homeContinuation {
+            Button { engine.continueFromHome(card) } label: {
+                HStack(spacing: Sp.s3) {
+                    CoverImage(url: card.track.coverURL, cornerRadius: Sp.s2)
+                        .frame(width: Ctl.l, height: Ctl.l)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: Sp.s1) {
+                        Text(t("Продолжить")).sonarFont(.small, weight: .semibold)
+                        Text(card.track.title + " · " + card.track.artist)
+                            .sonarFont(.body, weight: .medium)
+                        Text(card.title + " · " + t("Трек {n} из {total}", ["n": String(card.row), "total": String(card.total)]))
+                            .sonarFont(.meta).foregroundStyle(Theme.textSecondary)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .multilineTextAlignment(.leading)
+                    Spacer(minLength: 0)
+                    SonarIcon(.play, filled: true, size: 22)
+                        .foregroundStyle(Theme.accentInk).frame(width: Ctl.m, height: Ctl.m)
+                        .background(Theme.accent, in: Circle()).accessibilityHidden(true)
+                }
+                .padding(Sp.s3)
+                .foregroundStyle(Theme.text)
+                .background(Theme.raised, in: RoundedRectangle(cornerRadius: Sp.s4, style: .continuous))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableStyle(scale: 0.98))
+            .padding(.top, Sp.s4)
+        }
     }
 }

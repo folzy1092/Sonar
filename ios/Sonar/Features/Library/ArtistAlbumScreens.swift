@@ -24,11 +24,13 @@ struct PageHeader: View {
     /// «Поделиться» ссылкой `/p/<код>` (`playlist` · `album`, PACK_2 §7); nil — прежний `ShareLink(shareURL)`.
     var listKind: String?
     var listArtist: String?
+    var albumRef: String?
     @Environment(PlaybackEngine.self) private var engine
 
     /// «Слушать» ⇄ «Пауза»: играет эта подборка — пауза, на паузе — продолжить с места.
     private var listen: ListenAction {
-        .resolve(page: context, context: engine.contextTitle, isWave: engine.isWave, hasCurrent: engine.current != nil, isPlaying: engine.isPlaying, ended: engine.queueEnded)
+        if let albumRef, engine.homeAlbumRef != albumRef { return .start }
+        return .resolve(page: context, context: engine.contextTitle, isWave: engine.isWave, hasCurrent: engine.current != nil, isPlaying: engine.isPlaying, ended: engine.queueEnded)
     }
 
     var body: some View {
@@ -64,14 +66,15 @@ struct PageHeader: View {
                     case .start:
                         guard !tracks.isEmpty else { return }
                         if engine.shuffle { engine.toggleShuffle() }
-                        engine.play(tracks, at: 0, context: context)
+                        engine.play(tracks, at: 0, context: context, album: .album(albumRef, count: tracks.count))
                     }
                 }
                 .disabled(tracks.isEmpty)
                 CircleButton(icon: .shuffle, size: Ctl.l, label: t("Перемешать")) {
                     guard !tracks.isEmpty else { return }
                     if !engine.shuffle { engine.toggleShuffle() }
-                    engine.play(tracks, at: Int.random(in: 0 ..< tracks.count), context: context)
+                    engine.play(tracks, at: Int.random(in: 0 ..< tracks.count), context: context,
+                                album: .album(albumRef, count: tracks.count))
                 }
                 .disabled(tracks.isEmpty)
                 if let saved, let onSave {
@@ -690,13 +693,15 @@ struct AlbumScreen: View {
                     },
                     shareURL: page?.album.url.flatMap(URL.init(string:)),
                     listKind: "album",
-                    listArtist: page?.album.artist
+                    listArtist: page?.album.artist,
+                    albumRef: page?.album.ref
                 )
                 if let page {
                     LazyVStack(spacing: 4) {
                         ForEach(Array(page.tracks.enumerated()), id: \.offset) { index, track in
                             TrackRow(track: track, playing: engine.current?.ref == track.ref) {
-                                engine.play(page.tracks, at: index, context: page.album.title, tapped: true)
+                                engine.play(page.tracks, at: index, context: page.album.title, tapped: true,
+                                            album: .album(page.album.ref, count: page.tracks.count))
                             }
                             .coverPrefetch(page.tracks, from: index)
                         }

@@ -36,6 +36,7 @@ final class PlaybackEngine {
 
     private(set) var tracks: [Track] = []
     private var playlistQueue: PlaylistQueue?
+    private var homeOrigin: PlaybackOrigin?
     @ObservationIgnored private var playlistStamp: PlaylistStamp?
     @ObservationIgnored private var finishingPlaylistSlot: Int?
     @ObservationIgnored private var refreshingPlaylist = false
@@ -54,8 +55,9 @@ final class PlaybackEngine {
 
     var playlistContextID: String? { playlistQueue?.source?.playlistID }
 
-    private func bindPlaylist(_ value: PlaylistQueue?) {
+    private func bindPlaylist(_ value: PlaylistQueue?, origin: PlaybackOrigin? = nil) {
         playlistQueue = value
+        homeOrigin = origin
         playlistStamp = nil
         finishingPlaylistSlot = nil
     }
@@ -1350,7 +1352,7 @@ final class PlaybackEngine {
         }
         guard owner == AccountStore.shared.user?.id, queue == queueId, intent == intentGeneration else { return false }
         if let snapshot = before {
-            bindPlaylist(snapshot.playlistQueue)
+            bindPlaylist(snapshot.playlistQueue, origin: snapshot.origin)
             tracks = snapshot.tracks; order = snapshot.order; pos = snapshot.pos; contextTitle = snapshot.context
             shuffle = snapshot.shuffle; repeatMode = snapshot.repeatMode; autoIndices = snapshot.automatic
             isWave = oldWave; isMix = oldMix; waveSeed = oldSeed; waveReasons = oldReasons
@@ -1366,14 +1368,16 @@ final class PlaybackEngine {
     /// списке: с выключенным «Добавлять следующие» (`queue.add_following`) играет только он (дальше —
     /// «Авто похожие», если включены). Кнопки «Слушать» / «Перемешать» зовут без tapped — весь список.
     func play(_ list: [Track], at index: Int, context: String, tapped: Bool = false, recap: Bool = false,
-              mix: Bool = false, prepared: SharedItem? = nil, playlist: PlaylistQueue? = nil) {
+              mix: Bool = false, prepared: SharedItem? = nil, playlist: PlaylistQueue? = nil,
+              album: PlaybackOrigin? = nil) {
         Journal.shared.action(.play)
         guard !playbackBlocked, list.indices.contains(index) else { return }
         // человек выбрал другой список: идущий старт волны / Sonar Mix не должен его перебить через секунду
         cancelWaveStart()
         if prepared == nil { touch() } else { restoredUntouched = false }
         if tapped, list.count > 1, !SettingsStore.shared.bool("queue.add_following") {
-            play([list[index]], at: 0, context: context, mix: mix, playlist: playlist?.remapped([index: 0], single: true))
+            play([list[index]], at: 0, context: context, mix: mix, playlist: playlist?.remapped([index: 0], single: true),
+                 album: album?.remapped([index: 0]))
             return
         }
         if !recap, !RoomContext.isRoom(context) { tapFeedback() }
@@ -1392,7 +1396,7 @@ final class PlaybackEngine {
         isMix = mix
         waveSeed = nil
         waveReasons = [:]
-        bindPlaylist(playlist)
+        bindPlaylist(playlist, origin: playlist?.source == nil ? album : .playlist)
         tracks = list
         contextTitle = context
         queueId += 1
@@ -1616,6 +1620,57 @@ final class PlaybackEngine {
 
     func userPause() {
         if inRoom { currentRoom?.transport(.pause) } else { pause() }
+    }
+
+    struct HomeContinuation: Equatable {
+        let selection: PlaybackLegacyOwnership.Selection
+        let session: ListeningSession
+        let track: Track
+        let title: String
+        let row: Int
+        let total: Int
+        let seconds: Double
+    }
+
+    var homeAlbumRef: String? {
+        guard case let .album(ref, _, rows) = homeOrigin,
+              order.indices.contains(pos), rows[order[pos]] != nil else { return nil }
+        return ref
+    }
+
+    var homeContinuation: HomeContinuation? {
+        guard !isPlaying, !isLoading, !queueEnded, !playbackBlocked, !sharedSessionProtected,
+              !playingPreview, !holdsOfflineStop, provisionalItem == nil, !sessionActivation.interrupted,
+              let origin = homeOrigin, let selection = legacySelection, let track = current,
+              lastFailedRef != track.ref, !failedListening, !RemovedTracks.shared.refs.contains(track.ref),
+              PlaybackOrigin.canResume(track, position: position, duration: duration, hidden: false,
+                                       unavailable: OfflineMode.shared.isOn && !Self.isLocal(track.ref), automatic: isInAuto)
+        else { return nil }
+        let row: Int, total: Int, title: String
+        switch origin {
+        case .album:
+            guard let location = origin.albumRow(selection.trackIndex) else { return nil }
+            row = location.number
+            total = location.total
+            title = contextTitle
+        case .playlist:
+            guard let queue = playlistQueue, let source = queue.source,
+                  let list = PlaylistStore.shared.playlist(source.playlistID),
+                  let index = queue.resumeRow(slot: selection.trackIndex, ref: track.ref, list: list,
+                                              hidden: HiddenPlaylists.isHidden(list.id), limit: PlaylistStamp().limit)
+            else { return nil }
+            row = index + 1
+            total = list.tracks.count
+            title = list.name
+        }
+        guard !title.isEmpty else { return nil }
+        return .init(selection: selection, session: .current, track: track, title: title, row: row, total: total, seconds: position)
+    }
+
+    func continueFromHome(_ card: HomeContinuation) {
+        // Поздний тап не должен запустить ни соседнюю копию, ни другой список с тем же названием.
+        guard card.session == .current, refreshPlaylistQueue(continuous: false), homeContinuation == card else { return }
+        userResume()
     }
 
     func userResume() {
@@ -2299,7 +2354,7 @@ final class PlaybackEngine {
         let protect = next && protectingPartyNext
         if let link {
             if playlistQueue == nil {
-                bindPlaylist(PlaylistQueue())
+                bindPlaylist(PlaylistQueue(), origin: homeOrigin)
                 playlistStamp = PlaylistStamp()
             }
             playlistQueue?.links[tracks.count] = link
@@ -4030,7 +4085,8 @@ final class PlaybackEngine {
         let indices = autoIndices.isEmpty ? [] : autoIndices.intersection(order).sorted()
         return PlaybackSnapshot(tracks: tracks, order: order, pos: pos, position: position, context: contextTitle,
                                 shuffle: shuffle, repeatMode: repeatMode, autoRefs: indices.map { tracks[$0].ref },
-                                source: isWave ? .wave : (isMix ? .mix : .queue), autoIndices: indices, playlistQueue: playlistQueue)
+                                source: isWave ? .wave : (isMix ? .mix : .queue), autoIndices: indices, playlistQueue: playlistQueue,
+                                origin: playingPreview ? nil : homeOrigin)
     }
 
     /// Запомнить, что играло до итогов (один раз, пока не вернули). Зовут до `playRecap`.
@@ -4069,7 +4125,7 @@ final class PlaybackEngine {
         pause()
         isWave = false
         isMix = false
-        bindPlaylist(snapshot.playlistQueue)
+        bindPlaylist(snapshot.playlistQueue, origin: snapshot.origin)
         tracks = snapshot.tracks
         order = snapshot.order
         pos = snapshot.pos
@@ -4108,13 +4164,14 @@ final class PlaybackEngine {
     private func apply(_ saved: PlaybackSnapshot, mode: RestoreMode, roomTempo: RoomQueueReturn.Tempo? = nil) {
         let offline = OfflineFlag.isOn
         guard let queue = SnapshotRestore.queue(tracks: saved.tracks, order: saved.order, pos: saved.pos, offline: offline,
-                                                automatic: saved.automatic, playlistQueue: saved.playlistQueue, isAvailable: { offline ? Self.isLocal($0.ref) : $0.available }) else { return }
+                                                automatic: saved.automatic, playlistQueue: saved.playlistQueue, origin: saved.origin,
+                                                isAvailable: { offline ? Self.isLocal($0.ref) : $0.available }) else { return }
         let candidate = PlaybackSnapshot(tracks: queue.tracks, order: queue.order, pos: queue.pos,
                                      position: queue.moved ? 0 : saved.position, context: saved.context,
                                      shuffle: saved.shuffle, repeatMode: saved.repeatMode, autoRefs: saved.autoRefs,
-                                     source: saved.source, autoIndices: queue.automatic.sorted(), playlistQueue: queue.playlistQueue)
+                                     source: saved.source, autoIndices: queue.automatic.sorted(), playlistQueue: queue.playlistQueue, origin: queue.origin)
         guard let snapshot = candidate.restored(mode) else { return }
-        bindPlaylist(snapshot.playlistQueue)
+        bindPlaylist(snapshot.playlistQueue, origin: snapshot.origin)
         tracks = snapshot.tracks
         order = snapshot.order
         pos = snapshot.pos

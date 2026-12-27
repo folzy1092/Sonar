@@ -150,4 +150,97 @@ final class PlaylistQueueTests: XCTestCase {
                                         ownerChanged: false, playlist: { _ in list }, local: { _ in true })
         XCTAssertEqual(filtered.order.map { small[$0].ref }, ["sc:2", "sc:899"])
     }
+
+    private func restart(_ snapshot: PlaybackSnapshot) throws -> PlaybackSnapshot {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("old.json")
+        let writer = PlaybackSnapshotStore(root: root, legacyFile: file)
+        let json = try XCTUnwrap(SnapshotCodec.encode(snapshot, account: "A", seq: 1, savedAt: Date()))
+        XCTAssertTrue(try writer.save(account: "A", seq: 1, body: json))
+        let reader = PlaybackSnapshotStore(root: root, legacyFile: file)
+        XCTAssertNil(reader.startup(account: "B", mode: .queue).snapshot)
+        let loaded = try XCTUnwrap(reader.startup(account: "A", mode: .queue).snapshot)
+        return try XCTUnwrap(loaded.restored(.queue))
+    }
+
+    func testHomeAlbumAndHistoryAfterRestartWithDuplicateAndDelayedTap() throws {
+        let twice = makeTrack("sc:1", "A")
+        let tracks = [twice, makeTrack("sc:2", "B"), twice, makeTrack("sc:3", "C"), makeTrack("sc:4", "D")]
+        let saved = PlaybackSnapshot(tracks: tracks, order: [1, 0, 2, 4, 3], pos: 2, position: 42,
+            context: "Сборник", shuffle: true, repeatMode: .off, autoRefs: [], origin: .album("scalb:14", count: 4))
+        let restored = try restart(saved)
+        let index = restored.order[restored.pos]
+        XCTAssertEqual(restored.position, 42)
+        XCTAssertEqual(restored.origin?.albumRow(index)?.number, 3)
+        XCTAssertEqual(restored.origin?.albumRow(index)?.total, 4)
+        XCTAssertEqual(restored.order.prefix(restored.pos), [1, 0])
+        XCTAssertEqual(Array(restored.order.suffix(2)), [4, 3])
+        XCTAssertNil(restored.origin?.albumRow(4)) // добавили в очередь вручную
+        let earlier = QueueHistorySelection(queue: 8, trackIndex: 0)
+        XCTAssertEqual(earlier.target(queue: 8, order: restored.order, pos: restored.pos), 1)
+        let shuffled = try XCTUnwrap(QueueMath.toggledOrder(restored.order, pos: restored.pos, shuffle: true))
+        XCTAssertNil(earlier.target(queue: 8, order: shuffled.order, pos: shuffled.pos))
+        XCTAssertNil(earlier.target(queue: 9, order: restored.order, pos: restored.pos))
+        let playing = PlaybackLegacyOwnership.Selection(generation: 7, slot: 0, queue: 8, trackIndex: index, ref: twice.ref)
+        let seek = try XCTUnwrap(playing.savedStart(ref: twice.ref, seconds: restored.position))
+        XCTAssertEqual(seek.target(for: playing), 42)
+        XCTAssertNil(seek.target(for: .init(generation: 7, slot: 0, queue: 8, trackIndex: 0, ref: twice.ref)))
+        let single = try XCTUnwrap(restored.restored(.track))
+        XCTAssertEqual(single.origin?.albumRow(0)?.number, 3)
+        XCTAssertEqual(single.position, 42)
+        XCTAssertNil(restored.restored(.none))
+        let clipped = restored.trimmed(limit: 2)
+        XCTAssertEqual(clipped.origin?.albumRow(clipped.order[clipped.pos])?.number, 3)
+        let offline = try XCTUnwrap(SnapshotRestore.queue(tracks: tracks, order: restored.order, pos: restored.pos,
+            offline: true, origin: restored.origin, isAvailable: { $0.ref == twice.ref }))
+        XCTAssertFalse(offline.moved)
+        XCTAssertEqual(offline.origin?.albumRow(offline.order[offline.pos])?.number, 3)
+        XCTAssertEqual(offline.origin?.albumRow(offline.order[0])?.number, 1)
+    }
+
+    func testResumePlaylistRechecksOccurrenceAndVisibilityAfterRestart() throws {
+        var list = makeList()
+        let keys = PlaylistVersion.keys(list)
+        let queue = try start(list)
+        let saved = PlaybackSnapshot(tracks: list.tracks, order: [49, 499, 500, 501], pos: 2, position: 42,
+            context: list.name, shuffle: false, repeatMode: .one, autoRefs: [], playlistQueue: queue, origin: .playlist)
+        let restored = try restart(saved)
+        XCTAssertEqual(restored.origin, .playlist)
+        let bound = try XCTUnwrap(restored.playlistQueue)
+        let current = restored.order[restored.pos]
+        let ref = list.tracks[500].ref
+        XCTAssertEqual(bound.resumeRow(slot: current, ref: ref, list: list, hidden: false, limit: nil), 500)
+        XCTAssertNil(bound.resumeRow(slot: current, ref: ref, list: list, hidden: false, limit: 500))
+        XCTAssertNil(bound.resumeRow(slot: current, ref: ref, list: list, hidden: true, limit: nil))
+        list.tracks.removeFirst()
+        list.versionKeys = Array(keys.dropFirst())
+        XCTAssertEqual(bound.resumeRow(slot: current, ref: ref, list: list, hidden: false, limit: 500), 499)
+        list.hidden = true
+        XCTAssertNil(bound.resumeRow(slot: current, ref: ref, list: list, hidden: false, limit: 500))
+        list.hidden = false
+        list.tracks.remove(at: 499)
+        list.versionKeys?.remove(at: 499)
+        XCTAssertNil(bound.resumeRow(slot: current, ref: ref, list: list, hidden: false, limit: nil))
+        XCTAssertEqual(bound.resumeRow(slot: restored.order[0], ref: ref, list: list, hidden: false, limit: nil), 48)
+    }
+
+    func testHomeRequiresPlayableKnownSourceWithPositivePosition() {
+        var track = makeTrack("sc:1", "A")
+        func permits(_ position: Double, hidden: Bool = false, unavailable: Bool = false, automatic: Bool = false) -> Bool {
+            PlaybackOrigin.canResume(track, position: position, duration: 120,
+                                     hidden: hidden, unavailable: unavailable, automatic: automatic)
+        }
+        XCTAssertTrue(permits(42))
+        XCTAssertFalse(permits(0))
+        XCTAssertFalse(permits(120))
+        XCTAssertFalse(permits(.nan))
+        XCTAssertFalse(permits(42, hidden: true))
+        XCTAssertFalse(permits(42, unavailable: true))
+        XCTAssertFalse(permits(42, automatic: true))
+        track.available = false
+        XCTAssertFalse(permits(42))
+        XCTAssertNil(PlaybackOrigin.album("https://example.invalid/?id=3", count: 1))
+        XCTAssertNil(PlaybackOrigin.album(ref: "ymalb:3", total: 2, rows: [1: 2]).validated(count: 2))
+    }
 }

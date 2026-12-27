@@ -93,6 +93,17 @@ struct PlaylistQueue: Codable, Equatable, Sendable {
         var invalidated: Bool
     }
 
+    /// Строка в исходном порядке до фильтров. Дописанный вручную дубль общей очереди не считается источником.
+    func resumeRow(slot: Int, ref: String, list: SonarPlaylist, hidden: Bool, limit: Int?) -> Int? {
+        guard !hidden, !list.hidden, list.owner == nil, !list.isCollab,
+              let source, list.id == source.playlistID, list.createdAt == source.createdAt,
+              let link = links[slot], link.primary, link.playlistID == list.id, link.createdAt == list.createdAt,
+              let row = PlaylistVersion.keys(list).firstIndex(of: link.itemID), list.tracks[row].ref == ref,
+              list.tracks[row].available, list.personalLimit(limit) != PlaylistCompare.freeRows || row < PlaylistCompare.freeRows
+        else { return nil }
+        return row
+    }
+
     /// Переоценка не запускает транспорт. Удаляем из порядка только привязанные места.
     /// Уже зазвучавшая текущая запись может дойти до конца одного непрерывного прохода.
     mutating func refresh(tracks: inout [Track], order: [Int], pos: Int, limit: Int?,

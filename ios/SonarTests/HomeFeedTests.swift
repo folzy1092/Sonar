@@ -12,9 +12,9 @@ final class HomeFeedTests: XCTestCase {
         layout.move(.recent, by: -1)
         layout.hidden = [.recap, .friends, .mixes]
         var restored = HomeSectionLayout(layout.encoded)
-        XCTAssertEqual(restored.visible, [.community, .server, .recent, .releases])
+        XCTAssertEqual(restored.visible, [.community, .server, .resume, .recent, .releases])
         restored.hidden.remove(.mixes)
-        XCTAssertEqual(restored.visible, [.community, .server, .recent, .mixes, .releases])
+        XCTAssertEqual(restored.visible, [.community, .server, .resume, .recent, .mixes, .releases])
         restored.hidden = Set(HomeSectionID.allCases)
         XCTAssertTrue(HomeSectionLayout(restored.encoded).visible.isEmpty)
         XCTAssertEqual(HomeSectionLayout("").visible, HomeSectionID.allCases)
@@ -22,7 +22,7 @@ final class HomeFeedTests: XCTestCase {
 
     func testHomeLegacyOrderDropsUnknownAndAppendsNewSections() {
         let result = HomeSectionLayout("recent,recent,deleted,mixes|deleted,recent")
-        XCTAssertEqual(result.order, [.recent, .mixes, .recap, .friends, .community, .server, .releases])
+        XCTAssertEqual(result.order, [.recent, .mixes, .recap, .friends, .community, .server, .resume, .releases])
         XCTAssertEqual(result.hidden, [.recent])
         XCTAssertEqual(HomeSectionLayout("|mixes").visible, HomeSectionID.allCases.filter { $0 != .mixes })
     }
