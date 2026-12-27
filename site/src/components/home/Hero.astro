@@ -196,7 +196,7 @@ const SERVICES: readonly ServiceId[] = ['sc', 'ym', 'yt', 'sp']
   .hero__count-icons :global(img + img) { margin-left: -6px; }
   .hero__count-icons :global(.hero__face) { padding: 0; object-fit: cover; }
   .hero__title { font-size: clamp(32px, 4.6vw, 60px); line-height: 1.08; text-wrap: balance; letter-spacing: -0.02em; }
-  .hero__cta :global(noscript) { display: contents; }
+  :global(html:not(.js)) .hero__cta :global(noscript) { display: contents; }
   :global(html:not(.js)) .hero__cta [data-download] { display: none; }
   .hero__cta { display: flex; flex-wrap: wrap; gap: 12px; }
   .hero__services {

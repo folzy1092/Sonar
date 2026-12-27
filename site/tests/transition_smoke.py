@@ -84,6 +84,7 @@ if __name__ == '__main__':
               }""")
             for lang in LANGS:
                 open_home(page, lang)
+                assert '<a ' not in page.locator('.hero__cta').inner_text(),lang
                 root=page.locator('[data-transition-demo]')
                 play=root.locator('.listen')
                 play.wait_for()
