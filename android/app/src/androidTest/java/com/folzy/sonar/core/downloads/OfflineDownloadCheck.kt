@@ -27,13 +27,20 @@ import kotlinx.coroutines.withTimeout
 
 /** Только тестовый APK. В авиарежиме выполняет очередь A/B/C и читает файлы системным декодером. */
 class OfflineDownloadCheck : Instrumentation() {
+    private var trip = false
     override fun onCreate(arguments: Bundle?) {
+        trip = arguments?.getString("mode") == "trip"
         super.onCreate(arguments)
         start()
     }
 
     override fun onStart() {
-        val result = runCatching { checkPlaylist() }
+        val result = runCatching {
+            if (trip) {
+                waitForIdleSync()
+                runBlocking { withTimeout(60_000) { checkOfflineSet(targetContext) } }
+            } else checkPlaylist()
+        }
         val message = result.fold({ "PASS $it" }, { "FAIL ${it.javaClass.simpleName} ${it.stackTrace.firstOrNull()}" })
         finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED, Bundle().apply {
             putString("stream", message)
