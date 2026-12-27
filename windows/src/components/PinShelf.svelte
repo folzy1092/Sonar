@@ -51,7 +51,7 @@
     switch (pinKind(p.ref)) {
       case 'liked': return router.go('playlist', 'favorites')
       case 'downloads': return router.go('playlist', 'downloads')
-      case 'wave': return void wave.toggle()
+      case 'wave': return router.go('home', 'wave')
       case 'own': return router.go('playlist', p.ref)
       default: openRef(p.ref)
     }

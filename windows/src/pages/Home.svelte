@@ -37,8 +37,12 @@
   import IconButton from '../components/IconButton.svelte'
   import { homeLayout } from '../lib/home-sections'
   import HomeSections from './HomeSections.svelte'
+  import WaveOverview from './WaveOverview.svelte'
+  import { isRoomContext } from '../lib/rooms/room-context'
   import OfflineHome from './OfflineHome.svelte'
 
+  const wavePage = $derived(router.page === 'home' && router.param === 'wave')
+  const inRoom = $derived(isRoomContext(player.context))
   let editingSections = $state(false)
   const layout = $derived(homeLayout(settings.get('home.sections')))
   const visibleSections = $derived(layout.order.filter(key => !layout.hidden.includes(key)))
@@ -77,6 +81,10 @@
     if (offline.on || !settings.loaded) return
     // Повторить чтение после подтверждения области, даже если экран уже открыт.
     settings.verifiedProfileStamp()
+    if (wavePage) {
+      untrack(() => { if (!wave.active) void wave.prefetch() })
+      return
+    }
     const current = captureLibraryScope()
     let mounted = true
     untrack(() => {
@@ -230,26 +238,40 @@
 {#if offline.on}
   <OfflineHome />
 {:else}
-<section class="hero" data-sonar-home class:on={wave.active}>
+<section class="hero" class:standalone={wavePage} data-sonar-home class:on={wave.active}>
   <div class="hero-text">
-    <h1 class="font-wave" data-fx-title>{t(hello)}{#if name}, <em>{name}</em>{/if}</h1>
+    <h1 class="font-wave" data-fx-title>{#if wavePage}{t('Sonar Mix')}{:else}{t(hello)}{#if name}, <em>{name}</em>{/if}{/if}</h1>
     <div class="mix-entry">
-      <span class="kind">
-        {filterCaption ? t('Sonar Mix · {mode}', { mode: filterCaption }) : mode.id === 'own' ? t('Sonar Mix · По твоему вкусу') : t('Sonar Mix · {mode}', { mode: t(mode.title) })}{#if wave.loading} · {t('подбираю…')}{:else if wave.active && wave.seed} · {t('в стиле «{title}»', { title: wave.seed.title })}{/if}
-      </span>
-      <div class="actions" data-onboard-tip="mix">
-        <button
-          class="listen press"
-          class:busy={wave.loading && !wave.active}
-          bind:this={listen}
-          title={wave.error && !wave.active && !waveNotice ? wave.error : undefined}
-          onclick={() => wave.toggle()}
-        >
-          <PlayPause playing={playingWave} size={18} />
-          {playingWave ? t('Пауза') : t('Слушать')}
+      {#if wavePage}
+        <span class="kind">{filterCaption || t(mode.title)}{#if wave.active && wave.seed} · {t('в стиле «{title}»', { title: wave.seed.title })}{/if}</span>
+      {:else}
+        <button class="kind enter" aria-label={t('Sonar Mix')} onclick={() => router.go('home', 'wave')}>
+          <span>{filterCaption ? t('Sonar Mix · {mode}', { mode: filterCaption }) : mode.id === 'own' ? t('Sonar Mix · По твоему вкусу') : t('Sonar Mix · {mode}', { mode: t(mode.title) })}{#if wave.loading} · {t('подбираю…')}{:else if wave.active && wave.seed} · {t('в стиле «{title}»', { title: wave.seed.title })}{/if}</span>
+          <Icon name="chevronRight" size={16} />
         </button>
-        <WaveOptionsButton />
-        <IconButton icon="sort" label={t('Разделы Главной')} onclick={() => editingSections = true} />
+      {/if}
+      <div class="actions" data-onboard-tip="mix">
+        {#if wavePage && inRoom}
+          <button class="listen press" onclick={() => router.go('social', 'room')}>{t('Комната')}</button>
+        {:else}
+          <button
+            class="listen press"
+            class:busy={wave.loading && !wave.active}
+            bind:this={listen}
+            title={wave.error && !wave.active && !waveNotice ? wave.error : undefined}
+            onclick={() => wave.toggle()}
+          >
+            <PlayPause playing={playingWave} size={18} />
+            {playingWave ? t('Пауза') : t('Слушать')}
+          </button>
+          <WaveOptionsButton />
+        {/if}
+        {#if wavePage}
+          <IconButton icon="refresh" label={t('Обновить подборку')} disabled={wave.loading}
+            onclick={() => wave.active ? wave.more() : wave.prefetch(true)} />
+        {:else}
+          <IconButton icon="sort" label={t('Разделы Главной')} onclick={() => editingSections = true} />
+        {/if}
       </div>
       {#if waveNotice}
         <div class="filter-notice">
@@ -266,11 +288,15 @@
   <div class="hero-field"><SonarField playing={player.playing} /></div>
 </section>
 
-{#each visibleSections as id (id)}
-  {@render section[id]()}
-{/each}
-{#if editingSections}
-  <HomeSections onclose={() => editingSections = false} />
+{#if wavePage}
+  <WaveOverview />
+{:else}
+  {#each visibleSections as id (id)}
+    {@render section[id]()}
+  {/each}
+  {#if editingSections}
+    <HomeSections onclose={() => editingSections = false} />
+  {/if}
 {/if}
 {/if}
 
@@ -335,6 +361,18 @@
     border-top: 1px solid var(--card-line);
     max-width: 100%;
   }
+  .enter {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-height: 28px;
+    margin-block: -5px;
+    text-align: left;
+    justify-self: start;
+  }
+  .enter:hover, .enter:focus-visible { color: var(--text); }
+  .hero.standalone { padding-block: var(--sp-2); }
+  .standalone .hero-field { height: clamp(140px, 23vh, 226px); }
   .kind {
     color: var(--text-3);
     font-size: calc(15px * var(--fs, 1));

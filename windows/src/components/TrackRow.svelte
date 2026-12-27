@@ -5,7 +5,7 @@
   import Cover from './Cover.svelte'
   import Icon from './Icon.svelte'
   import SourceIcon from './SourceIcon.svelte'
-  import { serviceOf } from '../lib/services'
+  import { byId, serviceOf } from '../lib/services'
   import { playsFromLabel } from '../lib/fallback'
   import { pulse } from '../lib/pulse'
   import type { ListTrack, PlaylistMember, Track } from '../lib/api'
@@ -59,13 +59,15 @@
     onlockedremove?: () => void
     canAct?: (row: Track) => boolean
     onremove?: (row: Track) => void
+    /** На экране предложения строка не управляет уже играющей копией. */
+    preview?: boolean
     onplay: () => void
   }
 
-  let { track, searchKey, index, variant = 'list', addedAt, playlistId, itemId, queueAt, queueEntry, addedBy, note, selecting = false, selected = false, onselect, stat, statTitle, onlockedremove, canAct, onremove, onplay }: Props = $props()
+  let { track, searchKey, index, variant = 'list', addedAt, playlistId, itemId, queueAt, queueEntry, addedBy, note, selecting = false, selected = false, onselect, stat, statTitle, onlockedremove, canAct, onremove, preview = false, onplay }: Props = $props()
   const ownContext = $derived(playlistId ? `playlist:${playlistId}` : null)
   const isCurrent = $derived.by(() => {
-    if (onlockedremove) return false
+    if (onlockedremove || preview) return false
     if (queueEntry) return player.entryIds[player.order[player.pos]] === queueEntry.id
     if (player.current?.ref !== track.ref) return false
     if (ownContext) return player.context === ownContext && !!itemId && (player.current as Partial<ListTrack>).item_id === itemId
@@ -75,6 +77,7 @@
     queueEntry && player.manualIndices.size && player.context !== 'wave' ? t('Из списка') : '')
   /** Текущий трек Spotify играет из другого сервиса — подпись «играет с SoundCloud» (пока источник не найден — пусто). */
   const playsFrom = $derived(isCurrent ? playsFromLabel(track.ref, player.via, player.source) : null)
+  const queueLabel = $derived(queueEntry && (origin || player.contextTitle || track.album?.title))
   const liked = $derived(library.isLiked(track.ref))
   const target = $derived.by(() => {
     // Меню может пережить смену позиции или состава списка.
@@ -104,6 +107,7 @@
     if (onlockedremove) return toast.show(t('За лимитом этого плейлиста'))
     if (canAct && !canAct(track)) return
     if (missing) return findInServices()
+    if (preview) return onplay()
     if (isCurrent) void player.command('toggle')
     // «Добавлять следующие» выключено — играет только нажатый трек, без хвоста списка
     else if (!settings.get('queue.add_following') && variant !== 'queue') void player.playList([track], 0, ownContext)
@@ -129,6 +133,7 @@
   data-track-row
   data-item-id={itemId}
   class:current={isCurrent}
+  class:compactQueue={!!queueEntry && settings.get('queue.view') === 'normal'}
   class:limited={!!onlockedremove}
   class:off={!track.available && !missing}
   class:missing
@@ -164,14 +169,15 @@
   {#if variant !== 'album'}
     <span class="art">
       <Cover url={track.cover_url} size={variant === 'list' ? 44 : 42}
-        layoutSize={variant === 'list' ? 'var(--library-cover, 44px)' : 'var(--library-cover, 42px)'} source={track.ref} />
+        layoutSize={variant === 'list' ? 'var(--library-cover, 44px)' : 'var(--library-cover, 42px)'} source={variant === 'queue' ? null : track.ref} />
       {#if !onlockedremove}<span class="hover-play"><Icon name={isCurrent && player.playing ? 'pause' : 'play'} size={16} filled /></span>{/if}
     </span>
   {/if}
   <span class="meta">
+    {#if queueLabel}<span class="queue-label" title={queueLabel}>{queueLabel}</span>{/if}
     <span class="title">{track.title.trim() ? track.title : t('Неизвестный трек')}{#if track.explicit}<span class="e" title={t('Нецензурная лексика')}>E</span>{/if}</span>
     <span class="artist" title={origin || undefined}>
-      {#if origin}<span class="plays-from">{origin} · </span>{/if}
+      {#if origin}<span class="plays-from short-origin">{origin} · </span>{/if}
       {#each track.artists as a, i (a.ref + i)}{#if i},&nbsp;{/if}<span
           class="link"
           role="link"
@@ -213,7 +219,10 @@
       {/if}
       {#if settings.get('appearance.show_sources') && serviceOf(track.ref)}
         <!-- Интерфейс → Вид → «Показывать площадки»: откуда трек, рядом с длительностью -->
-        <span class="src"><SourceIcon service={serviceOf(track.ref)!} size={14} /></span>
+        {@const service = serviceOf(track.ref)!}
+        <span class="src"><SourceIcon {service} size={variant === 'queue' ? 18 : 14} />
+          {#if variant === 'queue'}<span class="service-name" aria-hidden="true">{t(byId(service)?.name ?? service)}</span>{/if}
+        </span>
       {/if}
       {#if removedTracks.refs.has(track.ref)}
         <span class="gone" title={t('Трек удалён с SoundCloud — возможно, по жалобе правообладателя. Это не ошибка Sonar')} transition:pop={{ scale: 0.6 }}><Icon name="x" size={13} /></span>
@@ -241,7 +250,7 @@
       <span class="dur">{formatTime(track.duration_ms)}</span>
     {:else}
       <span class="pill">
-        {#if isCurrent && player.playing}
+        {#if variant !== 'queue' && isCurrent && player.playing}
           <span class="eq small idle-pause"><i></i><i></i><i></i></span>
         {:else}
           {formatTime(track.duration_ms)}
@@ -465,6 +474,49 @@
     display: flex;
     align-items: center;
     gap: 10px;
+  }
+  .row.queue {
+    container: queue-track / inline-size;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    max-width: 1250px;
+    column-gap: var(--sp-2);
+  }
+  .queue.compactQueue:not(.selecting) { grid-template-columns: minmax(0, 1fr) auto; }
+  .queue.compactQueue.selecting { grid-template-columns: 20px minmax(0, 1fr); }
+  .queue.compactQueue .art { display: none; }
+  .row.queue .like, .row.queue .dots { opacity: 1; }
+  .queue .like:not(.on), .queue .dots { color: var(--text-2); }
+  .queue .like :global(svg) { width: 18px; height: 18px; }
+  .queue-label, .service-name { display: none; }
+  @container queue-track (min-width: 718px) {
+    .queue .src { display: inline-flex; gap: var(--sp-2); min-width: 132px; }
+    .service-name { display: inline; color: var(--text-2); font-size: calc(13px * var(--fs, 1)); }
+    .queue .like, .queue .dots { width: 40px; height: 40px; }
+    .row.queue .dots { flex-basis: 40px; }
+    .queue .like :global(svg) { width: 20px; height: 20px; }
+  }
+  @container queue-track (min-width: 968px) {
+    .queue:not(.compactQueue) .art {
+      --library-cover: 48px;
+      margin-block: 2px;
+      margin-right: var(--sp-2);
+    }
+    .queue .meta:has(.queue-label) {
+      display: grid;
+      grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+      column-gap: var(--sp-4);
+    }
+    .queue-label {
+      display: block;
+      grid-area: 1 / 2 / 3 / 3;
+      align-self: center;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: var(--text-2);
+      font-size: calc(13px * var(--fs, 1));
+    }
+    .short-origin { display: none; }
   }
   .row.queue .end {
     gap: var(--queue-end-gap);
