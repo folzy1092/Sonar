@@ -2335,7 +2335,7 @@ final class PlaybackEngine {
     func sourceChanged(_ ref: String) {
         Journal.shared.action(.source)
         guard let track = current, track.ref == ref else { return }
-        pendingStart = legacySelection?.savedStart(ref: track.ref, seconds: position)
+        pendingLegacySeek = legacySelection?.savedStart(ref: track.ref, seconds: position)
         load(autoplay: loadIntent.autoplayForReload(isPlaying: isPlaying, isLoading: isLoading))
     }
 
@@ -2795,7 +2795,7 @@ final class PlaybackEngine {
         let response: Result<MusicCore.Playable, Error>
         do {
             let resolved = try await HTTP.$playbackObserver.withValue(observer) {
-                try await OfflineFlag.online(at: epoch) {
+                try await OfflineFlag.resolve(at: epoch) {
                     try await MusicCore.shared.playable(track, fresh: fresh, safe: safe, broken: broken, pin: pin)
                 }
             }
@@ -2951,7 +2951,8 @@ final class PlaybackEngine {
         loadHold = BackgroundHold.shared.begin("track")
         currentItem = nil
         itemStatus = nil
-        position = 0
+        // Повторная смена источника во время запроса наследует позицию выбранного вхождения.
+        position = start
         duration = Double(track.durationMs) / 1000
         endCap = nil
         endCapHit = false
@@ -3052,7 +3053,8 @@ final class PlaybackEngine {
                 self.isLoading = false
                 self.player.removeAllItems()
                 BackgroundHold.shared.end(&self.loadHold)
-                self.failed(track, error, retryPosition: start)
+                let retry = self.pendingLegacySeek?.target(for: self.legacySelection) ?? start
+                self.failed(track, error, retryPosition: retry)
             }
         }
     }
@@ -3171,7 +3173,7 @@ final class PlaybackEngine {
         guard let track = current, track.ref == returnRef else { return }
         returnRef = nil
         fallbackShown = nil
-        pendingStart = legacySelection?.savedStart(ref: track.ref, seconds: position)
+        pendingLegacySeek = legacySelection?.savedStart(ref: track.ref, seconds: position)
         load(autoplay: loadIntent.autoplayForReload(isPlaying: isPlaying, isLoading: isLoading))
     }
 

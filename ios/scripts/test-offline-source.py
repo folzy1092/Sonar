@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""O02. Отложенный ответ передаёт управление между выбором источника и созданием AVPlayerItem."""
+"""O02, TRIAL23. Отложенный ответ передаёт управление между выбором источника и созданием AVPlayerItem."""
 from pathlib import Path
-import subprocess, tempfile
+import subprocess, tempfile, wave
 
 root = Path(__file__).resolve().parents[1]
 engine = (root/'Sonar/Playback/PlaybackEngine.swift').read_text()
@@ -12,8 +12,22 @@ a = body.index('        let observer:')
 b = body.find('        let response:',a)
 if b<0: b=body.index('        return try await HTTP.$playbackObserver.withValue(observer)',a)
 body = body[:a] + body[b:].replace('HTTP.$playbackObserver.withValue(observer)', 'observe')
+# Переключение берём из движка. AVPlayer заменён счётчиком установленных источников.
+queue = (root/'Sonar/Playback/Queue.swift').read_text()
+intent = queue[queue.index('enum PlaybackLoadIntent'):].split('\n}',1)[0] + '\n}'
+changed = engine[engine.index('    func sourceChanged('):].split('\n    }',1)[0].replace('        Journal.shared.action(.source)','') + '\n    }'
+load = engine[engine.index('    private func load(autoplay:'):].split('\n    }',1)[0]
+start = load[load.index('        let restoredBeforeLoad'):load.index('        blend.abort()')]
+start = '\n'.join(line for line in start.splitlines() if line.strip().startswith((
+    'let restoredBeforeLoad', 'let deferredBeforeLoad', 'pendingLegacySeek =', 'loadToken +=',
+    'let token =', 'let selection =', 'let start =', 'pendingStart =')))
+position = load[load.index('        itemStatus = nil'):].split('\n        duration =',1)[0].splitlines()[-1]
+attached = load[load.index('                let latestSelection ='):load.index('                let item = incoming')].replace('incoming?.handoffTime ?? ', '')
+seek = engine[engine.index('            case .deferred:',engine.index('private func seek(to seconds:')):].split('            case .discard:',1)[0]
+seek = '\n'.join(line for line in seek.splitlines() if line.strip().startswith(('position =', 'pendingLegacySeek =', 'pendingStart =')))
 swift = r'''
 import Foundation
+import AVFoundation
 struct Track {let ref="sc:123"}
 enum StreamSource {case file(url:URL,quality:String), hls(url:URL,quality:String)}
 struct ServiceError:Error {let message:String}
@@ -42,12 +56,20 @@ enum BlendStitchPlan {
 @MainActor final class MusicCore {
     struct Playable {let source:StreamSource,via:Int?}
     static let shared=MusicCore()
-    let local=URL(fileURLWithPath:"/fixture.wav")
+    let local=URL(fileURLWithPath:CommandLine.arguments[1])
     let network=URL(string:"https://sonar-test.invalid/fixture")!
     var delayed:CheckedContinuation<Void,Never>?
+    var held=[Int:CheckedContinuation<Void,Never>]()
+    var returned=[Int]()
     var cache:Store?, kind="url",calls=0, change=true
     func playable(_ track:Track,fresh:Bool,safe:Bool,broken:Bool,pin:Int?) async throws -> Playable {
         calls+=1
+        if kind=="hold", let pin {
+            await withCheckedContinuation { held[pin]=$0 }
+            returned.append(pin)
+            if pin==1 {throw ServiceError(message:"expired")}
+            return Playable(source:.file(url:network,quality:"late"),via:pin)
+        }
         if kind=="expired" {
             await withCheckedContinuation { delayed=$0 }
             throw ServiceError(message:"expired")
@@ -62,7 +84,76 @@ enum BlendStitchPlan {
         return Playable(source:source,via:nil)
     }
 }
-@main @MainActor struct Engine {
+''' + intent + r'''
+@main @MainActor final class Engine {
+    let current:Track? = Track()
+    var isLoading=false,isPlaying=true,position=49.75,loadToken=0
+    var loadIntent = PlaybackLoadIntent.play
+    var pendingStart:PlaybackLegacyOwnership.PendingSeek?, pendingLegacySeek:PlaybackLegacyOwnership.PendingSeek?
+    var legacySelection:PlaybackLegacyOwnership.Selection? { .init(generation:loadToken,slot:1,queue:7,trackIndex:1,ref:current!.ref) }
+    var resolving:Task<Void,Never>?
+    var attached=[URL](),failed=0
+''' + changed + r'''
+    func seek(_ target:Double) {
+        let intended=legacySelection!
+''' + seek + r'''
+    }
+    func load(autoplay:Bool) {
+        resolving?.cancel()
+        let fresh=false
+        let track=current!
+''' + start + '\n' + position + r'''
+        loadIntent = .init(autoplay:autoplay)
+        isPlaying=false;isLoading=true
+        resolving=Task {
+            do {
+                let playable=try await Self.source(for:track,fresh:fresh)
+                guard token==self.loadToken else{return}
+''' + attached + r'''
+                guard case let .file(url,_)=playable.source else {fatalError("not file")}
+                attached.append(url)
+                position=attachedStart
+                isPlaying=loadIntent.autoplay
+                isLoading=false
+            } catch {
+                if token==loadToken {failed+=1}
+            }
+        }
+    }
+    static func trial() async {
+        let core=MusicCore.shared
+        for pause in [false,true] {
+            for seek in [nil,0.0,0.15,29.5] as [Double?] {
+                let e=Engine(),before=core.calls
+                core.kind="hold"; core.returned=[]
+                OfflineFlag.set(false)
+                DownloadStore.shared.url=nil
+                for pin in [1,2] {
+                    LibraryStore.shared.pin=pin
+                    e.sourceChanged("sc:123")
+                    while core.held[pin]==nil {await Task.yield()}
+                    precondition(e.position==49.75)
+                }
+                if pause {e.loadIntent = .paused}
+                if let seek {e.seek(seek)}
+                DownloadStore.shared.url=core.local
+                OfflineFlag.set(true)
+                for _ in 0..<200 where e.attached.isEmpty {try? await Task.sleep(for:.milliseconds(5))}
+                precondition(e.attached==[core.local] && !e.isLoading && core.returned.isEmpty)
+                let file=try! AVAudioFile(forReading:e.attached[0])
+                file.framePosition=Int64((e.position*file.processingFormat.sampleRate).rounded())
+                let buffer=AVAudioPCMBuffer(pcmFormat:file.processingFormat,frameCapacity:32)!
+                try! file.read(into:buffer)
+                precondition(buffer.frameLength==32 && buffer.floatChannelData![0][0]==0.03125)
+                OfflineFlag.set(false)
+                for pin in [2,1] {core.held.removeValue(forKey:pin)!.resume()}
+                while core.returned.count<2 {await Task.yield()}
+                precondition(e.position==(seek ?? 49.75) && e.isPlaying != pause)
+                precondition(LibraryStore.shared.pin==2 && e.failed==0 && e.attached==[core.local] && core.calls==before+2)
+            }
+        }
+        print("TRIAL23: two delayed sources, offline before expired and late replies, manual pin, pause and 4 seek positions: 8/8")
+    }
     static func observe(_ block:() async throws -> MusicCore.Playable) async rethrows -> MusicCore.Playable {try await block()}
 ''' + body + r'''
     static func main() async {
@@ -121,6 +212,7 @@ enum BlendStitchPlan {
         precondition(online != nil && core.calls==before+1)
         print("offline after await: \(failed)/18 failures, six reconnect races, pin switch, expired result after replacement and online/offline controls passed")
         if failed>0 {exit(1)}
+        await trial()
     }
 }
 '''
@@ -128,5 +220,10 @@ with tempfile.TemporaryDirectory() as tmp:
     probe=Path(tmp)/'probe.swift'
     probe.write_text(swift)
     exe=Path(tmp)/'probe'
-    subprocess.run(['swiftc','-swift-version','6','-parse-as-library',str(root/'Sonar/Core/Offline/OfflineFlag.swift'),str(probe),'-o',str(exe)],check=True)
-    subprocess.run([str(exe)],check=True,timeout=30)
+    subprocess.run(['swiftc','-swift-version','6','-parse-as-library',str(root/'Sonar/Core/Offline/OfflineFlag.swift'),str(root/'Sonar/Playback/PlaybackLegacyOwnership.swift'),str(probe),'-o',str(exe)],check=True)
+    # Одна минута тестовых импульсов. Декодируем отсчёты с выбранной позиции до возврата сети.
+    audio=Path(tmp)/'fixture.wav'
+    with wave.open(str(audio),'wb') as output:
+        output.setparams((1,2,8000,0,'NONE','NONE'))
+        output.writeframes((bytes([0,4])+bytes(798))*1200)
+    subprocess.run([str(exe),str(audio)],check=True,timeout=30)
