@@ -63,6 +63,23 @@ describe('Перенос правки перехода между локальн
     expect(binding.read).not.toHaveBeenCalled()
   })
 
+  it.each([0,1])('TRIAL24 замена файла %i той же длины по тому же адресу отменяет рецепт до отката', async side => {
+    const {binding, choice, markers, signal} = pair()
+    const code = await shareRecipe(binding,choice,markers,signal)
+    const read = binding.read
+    binding.read = async (...args) => {
+      const bytes = await read(...args)
+      if (args[0] === binding.address.refs[side]) {
+        const data = new Uint8Array(bytes)
+        data[Math.floor(data.length / 2)] ^= 1
+      }
+      return bytes
+    }
+    await expect(openRecipe(code,binding,choice,signal)).rejects.toThrow('pair')
+    binding.read = read
+    await expect(openRecipe(code,binding,choice,signal)).resolves.toEqual(markers)
+  })
+
   it('устаревшая пара и отмена между A и B прерывают чтение', async () => {
     const {binding, choice, markers, signal} = pair()
     const code = await shareRecipe(binding,choice,markers,signal)
