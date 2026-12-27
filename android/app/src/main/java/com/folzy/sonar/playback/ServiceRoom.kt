@@ -47,7 +47,9 @@ internal class ServiceRoom {
     fun takePersonal(account: String, generation: Long): RestoredQueue? {
         val saved = personal
         forget()
-        return saved?.takeIf { it.account == account && it.generation == generation }?.queue
+        val queue = saved?.takeIf { it.account == account && it.generation == generation }?.queue ?: return null
+        // При смене режима не делаем ранее скрытую сессию доступной для истории или передачи.
+        return if (privateListening.publicSince(queue.visibilityMark)) queue else queue.copy(visibilityMark = null)
     }
 
     /** Общая скорость с поправкой синхронизации. */

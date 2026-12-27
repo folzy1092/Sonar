@@ -264,6 +264,27 @@ class ServiceRoomTest {
         assertNull(room.takePersonal("a", 1))
     }
 
+    @Test
+    fun returningFromRoomCannotTurnPrivatePlaybackIntoPublicPlayback() {
+        val room = ServiceRoom()
+        val queue = RestoredQueue(listOf(a, a), listOf(1, 0), 1, 501,
+            shuffle = true, repeat = RepeatMode.All, context = "A")
+        try {
+            room.remember("a", 1, queue)
+            privateListening.set(true)
+            privateListening.set(false)
+            val expected = queue.copy(visibilityMark = null)
+            assertEquals(expected, room.takePersonal("a", 1))
+            privateListening.set(true)
+            room.remember("a", 1, expected)
+            privateListening.set(false)
+            assertEquals(expected, room.takePersonal("a", 1))
+            assertNull(room.takePersonal("a", 1))
+        } finally {
+            privateListening.set(false)
+        }
+    }
+
     // --- правила «в комнате»
 
     @Test

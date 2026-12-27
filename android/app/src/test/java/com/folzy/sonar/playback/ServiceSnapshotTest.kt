@@ -24,7 +24,7 @@ class ServiceSnapshotTest {
         override var shuffle = false
         override var ownRepeat = RepeatMode.Off
         override var context: String? = null
-        override val snapshotAllowed = true
+        override var snapshotAllowed = true
         override val wantsToPlay = false
         override val isIdleAndEmpty: Boolean get() = order.isEmpty()
 
@@ -91,6 +91,38 @@ class ServiceSnapshotTest {
             done.countDown()
         }
         assertTrue(done.await(5, TimeUnit.SECONDS), "onDone не вызван")
+    }
+
+    @Test
+    fun restartInsideRoomRestoresPersonalOccurrenceAndTimeOnly() {
+        val personal = listOf("sc:1", "sc:2", "sc:1").map { Track(it, "A", "B", durationMs = 100_000) }
+        host.tracks = personal
+        host.order = listOf(1, 0, 2)
+        host.pos = 2
+        host.offset = 22_501
+        host.context = "Personal"
+        val before = service()
+        before.flush()
+        host.snapshotAllowed = false
+        host.tracks = listOf(Track("sc:8", "Room", "Guest", durationMs = 100_000))
+        host.context = "room:r1"
+        host.pos = 0
+        host.order = listOf(0)
+        host.offset = 1_300
+        before.onPublish()
+        before.flush()
+        val saved = CountDownLatch(1)
+        store.enqueue { saved.countDown() }
+        assertTrue(saved.await(5, TimeUnit.SECONDS))
+        before.close()
+        host.clearQueueForSignOut()
+        host.snapshotAllowed = true
+        restore(service())
+        assertEquals(listOf(1, 0, 2), host.order)
+        assertEquals(personal.map { it.ref }, host.tracks.map { it.ref })
+        assertEquals(2, host.pos)
+        assertEquals(22_501L, host.offset)
+        assertEquals(listOf("restored", "attach"), host.events)
     }
 
     @Test

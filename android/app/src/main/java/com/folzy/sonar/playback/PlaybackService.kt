@@ -618,12 +618,12 @@ class PlaybackService : MediaLibraryService() {
         } else if (!inRoom) {
             room.forget()
             personalTempo = null
-            if (snapshotHost.snapshotAllowed && currentTrack != null) {
+            if (personalQueueAvailable && currentTrack != null) {
                 personalTempo = scopedFixedTempo
                 room.remember(accountKey(), PlaybackCommands.accountGeneration, RestoredQueue(
                     tracks, order, pos, snapshotPositionMs(), shuffle, ownRepeat, context, origins, playPrivacy,
                 ))
-                snapshots.flush()
+                if (publicListening) snapshots.flush()
             }
         }
         if (prepared == null) touched() else fromSnapshot = false
@@ -2061,6 +2061,11 @@ class PlaybackService : MediaLibraryService() {
         else -> exo.currentPosition.coerceAtLeast(0)
     }
 
+    /** Личную очередь можно вернуть в память этого же аккаунта даже в приватном сеансе. */
+    private val personalQueueAvailable: Boolean
+        get() = playbackOwner == PlaybackCommands.accountGeneration && playbackAccount == accountKey() &&
+            shared == null && !recap.isActive && !inRoom
+
     /** Что `ServiceSnapshot` берёт у сервиса (главный поток). */
     private val snapshotHost = object : SnapshotHost {
         override val tracks: List<Track> get() = this@PlaybackService.tracks
@@ -2073,8 +2078,7 @@ class PlaybackService : MediaLibraryService() {
 
         // итоги играют чужой трек, комната ведёт очередь сама: в снимок идёт то, что было до них (прежний файл остаётся)
         override val snapshotAllowed: Boolean
-            get() = publicListening && playbackOwner == PlaybackCommands.accountGeneration && playbackAccount == accountKey() &&
-                shared == null && !recap.isActive && !inRoom
+            get() = publicListening && personalQueueAvailable
         override val snapshotOwner: String? get() = playbackAccount
         override val wantsToPlay: Boolean get() = isWantingToPlay()
         override val isIdleAndEmpty: Boolean get() = order.isEmpty() && !loading
