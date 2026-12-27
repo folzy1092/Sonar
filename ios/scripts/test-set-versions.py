@@ -1,4 +1,4 @@
-"""G01–G08. Снимки сета, стыки, ручные точки и порядок. Настоящие Swift-планировщики без приложения и сети."""
+"""F03–F06, F08, G01–G08. Снимки сета, стыки, ручные точки и порядок. Настоящие Swift-планировщики без приложения и сети."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -39,6 +39,9 @@ let package = Package(name: "SetVersionsHost", platforms: [.macOS(.v15)],
     shutil.copy(blend / 'BlendPartyOrder.swift', files)
     shutil.copy(src / 'Playback/Queue.swift', files)
     engine = (src / 'Playback/PlaybackEngine.swift').read_text()
+    editor = (ios / 'scripts/test-blend-preview.swift').read_text()
+    (tests / 'EditorPlayerTests.swift').write_text(editor.replace(
+        '// PREVIEW_LEASE', block(engine, 'func previewLease(')))
     actions = '\n'.join(block(engine, name) for name in (
         'var protectingPartyNext:', 'var holdsNextForEdit:', 'func setPartyNext(', 'func removeUpcoming(', 'func moveUpcoming('))
     host = (ios / 'scripts/test-set-party.swift').read_text()
@@ -68,7 +71,7 @@ let package = Package(name: "SetVersionsHost", platforms: [.macOS(.v15)],
     support = (ios / 'SonarTests/TestSupport.swift').read_text()
     (tests / 'TestSupport.swift').write_text('import Foundation\n@testable import Sonar\n' +
         block(support, 'func makeTrack(') + '\n' + block(support, 'func tempDirectory('))
-    for name in ('SetOfflineTests', 'BlendPartyTests', 'BlendFixtures', 'SetBuilderTimeTests', 'SetSlotsTests', 'SetEnergyTests', 'SetVersionTests', 'SetTransitionTests', 'BlendPreviewTests'):
+    for name in ('BlendCurvesTests', 'SetOfflineTests', 'BlendPartyTests', 'BlendFixtures', 'SetBuilderTimeTests', 'SetSlotsTests', 'SetEnergyTests', 'SetVersionTests', 'SetTransitionTests', 'BlendPreviewTests'):
         shutil.copy(ios / 'SonarTests' / f'{name}.swift', tests)
     recipes = Path('shared/studio/recipes.json')
     (root / recipes).parent.mkdir(parents=True, exist_ok=True)

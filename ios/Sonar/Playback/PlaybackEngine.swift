@@ -6518,3 +6518,31 @@ extension PlaybackEngine: RoomBlendPlayer {
         return true
     }
 }
+
+extension PlaybackEngine {
+    /// Адрес сохраняемой пробы строится по исходным местам, а не по соседству в shuffle.
+    /// Одного ref недостаточно даже при одном и том же порядке двух песен.
+    func previewLease(_ next: BlendNext, owner: ListeningOwner) -> BlendPreviewLease? {
+        guard owner != .unverified, visiblePlayback, !inRoom, RoomLive.shared.room?.closed != false,
+              !playbackBlocked, !RemoteControl.shared.isActive, !DeviceHandoff.shared.busy,
+              !isPlaying, !isLoading, blendOn, blend.phase == .planned, blend.next == next,
+              let privacy = PrivateSession.shared.mark,
+              order.indices.contains(pos), order.indices.contains(pos + 1) else { return nil }
+        func slot(_ index: Int, _ ref: String) -> BlendPreviewStore.Slot? {
+            guard tracks.indices.contains(index), tracks[index].ref == ref, tracks[index].available,
+                  !RemovedTracks.shared.refs.contains(ref), playlistAllows(index) else { return nil }
+            let link = playlistQueue?.links[index]
+            return .init(ref: ref, index: index, playlist: link.map { "\($0.playlistID):\($0.createdAt)" },
+                         occurrence: link?.itemID)
+        }
+        guard let a = slot(order[pos], next.from), let b = slot(order[pos + 1], next.to) else { return nil }
+        let address = BlendPreviewStore.Address(owner: owner.accountKey ?? "guest",
+                                                context: playlistContextID ?? contextTitle, a: a, b: b)
+        return BlendPreviewLease(address: address, session: RemoteLibraryScope.ownerKey,
+                                 position: position, queue: queueId, selection: loadToken,
+                                 plan: blend.generation, handoff: DeviceHandoff.shared.generation,
+                                 room: RoomLive.shared.previewGeneration, privacy: privacy,
+                                 revision: PlaylistStore.shared.playbackRevision, intent: intentGeneration,
+                                 entryA: playlistQueue?.links[a.index]?.queueID, entryB: playlistQueue?.links[b.index]?.queueID)
+    }
+}

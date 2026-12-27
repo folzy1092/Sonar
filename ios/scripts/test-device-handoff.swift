@@ -43,6 +43,7 @@ func t(_ text:String)->String { text }
 }
 @MainActor final class PlaybackEngine {
     var finishingPlaylistSlot: Int?
+    var visiblePlayback = true
     func refreshPlaylistQueue() -> Bool { true }
     static var shared = PlaybackEngine()
     var loadToken=0, intentGeneration=0, handoffPauseSequence=0
@@ -111,10 +112,13 @@ func t(_ text:String)->String { text }
             }
             let sender = coordinator("source",source), receiver = coordinator("target",target)
             if mode == "ok" {
+                let beforeInbox = receiver.generation
                 receiver.begin()
                 await wait { !receiver.busy }
+                precondition(receiver.generation != beforeInbox)
                 precondition(receiver.notice == .empty)
             }
+            let senderStamp = sender.generation, receiverStamp = receiver.generation
             sender.begin(target:"target")
             await wait { sender.notice == .waiting }
             try await Task.sleep(for:.milliseconds(15))
@@ -137,6 +141,7 @@ func t(_ text:String)->String { text }
             }
             receiver.accept()
             await wait { !sender.busy && !receiver.busy }
+            precondition(sender.generation != senderStamp && receiver.generation != receiverStamp)
             if ["ok","lost","slowAck"].contains(mode) {
                 precondition(!source.isPlaying && target.isPlaying && target.saved == 1)
                 precondition(source.pauses == 1 && target.starts == (mode == "slowAck" ? 2 : 1) && target.playbackPresentation.elapsed == 31.76)
@@ -158,6 +163,15 @@ func t(_ text:String)->String { text }
         source.blendHold = true
         precondition(PlaybackEngine.Transfer().offer == nil)
         source.blendHold = false
+        source.visiblePlayback = false
+        precondition(PlaybackEngine.Transfer().offer == nil)
+        source.visiblePlayback = true
+        let prior = PlaybackEngine.Transfer()
+        precondition(prior.offer != nil)
+        PrivateSession.shared.set(true)
+        precondition(prior.offer == nil && PlaybackEngine.Transfer().offer == nil)
+        PrivateSession.shared.set(false)
+        precondition(prior.offer == nil && PlaybackEngine.Transfer().offer != nil)
         SettingsStore.shared.privateMode = true
         precondition(PlaybackEngine.Transfer().offer == nil)
         print("PASS local, preview, unfinished Blend, private")

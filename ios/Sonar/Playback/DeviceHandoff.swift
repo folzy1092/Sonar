@@ -87,6 +87,7 @@ final class DeviceHandoff {
     typealias Instant = ContinuousClock.Instant
 
     private(set) var busy = false
+    private(set) var generation = 0
     private(set) var incoming: HandoffTrack?
     private(set) var notice: Notice?
     private(set) var cancelling = false
@@ -114,6 +115,7 @@ final class DeviceHandoff {
             }
             request = HandoffRequest(action: .offer, target: target, track: offer.track, positionMs: offer.position)
         }
+        generation &+= 1
         busy = true
         confirmed = false
         cancelling = false

@@ -134,3 +134,175 @@ final class BlendPreviewTests: XCTestCase {
     }
     #endif
 }
+
+extension BlendPreviewTests {
+    func testTwoLanesShareRenderClockAndNeverInventVocalsOrBars() throws {
+        let value = tool()
+        let cues = BlendVocalTiming(confidence: 0.75, spans: [
+            .init(startMs: 81000, endMs: 86000, role: .main),
+            .init(startMs: 92000, endMs: 104000, role: .adlib),
+            .init(startMs: 105000, endMs: 107000, role: .main)
+        ])
+        let edited = BlendPreview.Marks(start: 0, end: 32, swap: 17)
+        let graph = try XCTUnwrap(BlendPreviewLanes(value, marks: edited, a: cues, b: nil))
+        XCTAssertEqual(graph.bars, (0...8).map { Double($0) / 8 })
+        XCTAssertEqual(graph.a.offset, 84000)
+        XCTAssertEqual(graph.b.offset, 0)
+        XCTAssertEqual(graph.seconds, 16)
+        XCTAssertEqual(try XCTUnwrap(graph.swap) * graph.seconds, 8.5)
+        XCTAssertEqual(value.ms(edited.swap), 92500)
+        XCTAssertEqual(graph.a.voices.map(\.left), [0, 0.5])
+        XCTAssertEqual(graph.a.voices.map(\.right), [0.125, 1])
+        XCTAssertEqual(graph.a.voices.map(\.role), [.main, .adlib])
+        XCTAssertTrue(graph.a.timed)
+        XCTAssertFalse(graph.b.timed)
+        XCTAssertEqual(graph.a.gain.map(\.x), graph.b.gain.map(\.x))
+        XCTAssertEqual(graph.a.gain.first?.gain, 1)
+        XCTAssertEqual(graph.b.gain.first?.gain, 0)
+        let delayed = tool(.filter, stable: false) { $0.inAtBar = 2 }
+        let weak = BlendVocalTiming(confidence: 0.74, spans: cues.spans)
+        let late = try XCTUnwrap(BlendPreviewLanes(delayed, marks: nil, a: weak, b: nil))
+        XCTAssertFalse(late.a.timed)
+        XCTAssertTrue(late.bars.isEmpty)
+        XCTAssertEqual(late.b.gain.first?.x, 0.25)
+        XCTAssertNil(late.swap)
+    }
+}
+
+extension BlendPreviewTests {
+    @MainActor
+    func testRoomSkipHandoffAndOwnerChangesDuringFileReadRejectTheOldDraft() async throws {
+        let a = BlendPreviewStore.Slot(ref: "sc:1", index: 2, playlist: "L", occurrence: "third")
+        func ticket(slot: Int = 3, generation: Int = 8, room: Int = 5, handoff: Int = 2,
+                    session: String = "owner", revision: UInt64 = 90, privacy: UInt64 = 1, entry: UUID? = nil) -> BlendPreviewLease {
+            let b = BlendPreviewStore.Slot(ref: "sc:1", index: slot, playlist: "L", occurrence: "copy-\(slot)")
+            return .init(address: .init(owner: "owner", context: "L", a: a, b: b), session: session,
+                         position: 10, queue: 12, selection: generation, plan: 4, handoff: handoff,
+                         room: room, privacy: privacy, revision: revision, intent: 0, entryA: nil, entryB: entry)
+        }
+        let opened = ticket()
+        let changes: [BlendPreviewLease?] = [
+            nil, ticket(room: 6), ticket(handoff: 3), ticket(generation: 9), ticket(slot: 4),
+            ticket(session: "owner:2"), ticket(revision: 91), ticket(privacy: 3), ticket(entry: UUID())
+        ]
+        for next in changes {
+            for firstFile in [true, false] {
+                var now: BlendPreviewLease? = opened
+                var reads = 0
+                do {
+                    _ = try await opened.edition(tool(), current: { now }, read: { head in
+                        reads += 1
+                        await Task.yield()
+                        if firstFile == head { now = next }
+                        return head ? first : second
+                    })
+                    XCTFail("Завершена операция старой пробы")
+                } catch BlendRecipe.Failure.changed {}
+                XCTAssertEqual(reads, firstFile ? 1 : 2)
+                XCTAssertEqual(now, next)
+            }
+        }
+    }
+
+    @MainActor
+    func testRealFileContentAtSamePathAndSizeIsRequiredForSavedAndImportedDraft() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let bytes = Data(repeating: 17, count: 300001)
+        try bytes.write(to: url)
+        let one = try await BlendRecipe.fileDigest(url, bytes: Int64(bytes.count))
+        XCTAssertEqual(one, BlendRecipe.digest(bytes))
+        let key = BlendRecipe.edition(tool(), first: one, second: second)
+        let recipe = try BlendRecipe.export(tool(), marks: marks, edition: key)
+        let imported = try BlendRecipe.Import(recipe, tool: tool())
+        XCTAssertEqual(try imported.checked(edition: key), marks)
+        var replaced = bytes
+        replaced[300000] ^= 1
+        try replaced.write(to: url)
+        let two = try await BlendRecipe.fileDigest(url, bytes: Int64(bytes.count))
+        XCTAssertNotEqual(one, two)
+        let changed = BlendRecipe.edition(tool(), first: two, second: second)
+        XCTAssertThrowsError(try imported.checked(edition: changed))
+        for count in [300000, 300002] {
+            do {
+                _ = try await BlendRecipe.fileDigest(url, bytes: Int64(count))
+                XCTFail("Принята другая длина файла")
+            } catch BlendRecipe.Failure.changed {}
+        }
+    }
+}
+
+extension BlendPreviewTests {
+    func testIndependentDeckAtNinetyBpmFinishesAtTheFourthBarOfA() throws {
+        let a = BlendFixtures.track("A", bpm: 120)
+        let b = BlendFixtures.track("B", bpm: 90)
+        // Для Smooth планировщик удваивает базовую длину (два такта → четыре).
+        let options = BlendFixtures.opts { $0.type = .smooth; $0.lengthSec = 4 }
+        let plan = try XCTUnwrap(BlendPlanner.plan(a, b, opts: options).first)
+        XCTAssertFalse(plan.sync)
+        XCTAssertEqual(plan.bars, 4)
+        XCTAssertEqual(plan.tempoA, 120)
+        XCTAssertEqual(plan.tempoB, 90)
+        XCTAssertEqual(plan.beatRatio, 1)
+        XCTAssertEqual(plan.inAtBar, 0)
+        let volume = pow(10, plan.gainDb / 20)
+        let clip = try TransitionClip(plan, a: a, b: b)
+        let end = plan.inMs + 8000
+        XCTAssertEqual(clip.frames, TransitionClip.rate * 35)
+        XCTAssertEqual(clip.points[clip.points.count - 2].secondMs, end, accuracy: 0.001)
+        XCTAssertEqual(BlendTimeline.expectedB(plan, b, bar: 4), end, accuracy: 0.001)
+        XCTAssertEqual(BlendBarMap.b(plan, b).bar(atMs: end), 4, accuracy: 1e-6)
+        XCTAssertEqual(clip.second.values(atMs: end).gain, volume, accuracy: 1e-6)
+        let value = BlendPreview(plan: plan, bpmA: a.bpm, bpmB: b.bpm, durationA: a.durationMs,
+                                 durationB: b.durationMs, stableA: true, stableB: true)
+        let graph = try XCTUnwrap(BlendPreviewLanes(value, marks: nil, a: nil, b: nil))
+        XCTAssertEqual(graph.seconds, 8, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(graph.b.gain.last).gain, volume, accuracy: 1e-6)
+        let shortened = try XCTUnwrap(value.clip(.init(start: 0.5, end: 14, swap: 8)))
+        XCTAssertEqual(shortened.second.values(atMs: plan.inMs + 6750).gain, volume, accuracy: 1e-6)
+    }
+
+    func testIndependentLateEntryAndSynchronizedHalfTempoKeepSeparateClocks() throws {
+        let a = BlendFixtures.track("A", bpm: 120)
+        let b = BlendFixtures.track("B", bpm: 90)
+        var plan = BlendFixtures.planOf(.smooth) {
+            $0.sync = false
+            $0.bars = 4
+            $0.inAtBar = 1
+            $0.inMs = 1000
+            $0.tempoA = 120
+            $0.tempoB = 90
+            $0.endAMs = $0.outMs + 8000
+        }
+        let clip = try TransitionClip(plan, a: a, b: b)
+        XCTAssertEqual(clip.cue, 14 * TransitionClip.rate)
+        XCTAssertEqual(BlendTimeline.startBar(plan, b), 1)
+        XCTAssertEqual(BlendTimeline.expectedB(plan, b, bar: 4), 7000, accuracy: 0.001)
+        XCTAssertEqual(clip.second.map.bar(atMs: 7000), 4, accuracy: 1e-6)
+        XCTAssertEqual(clip.second.values(atMs: 7000).gain, 1, accuracy: 1e-6)
+        plan.tempoB = 150
+        XCTAssertGreaterThanOrEqual(BlendMix.barsOf(plan, 0.02), 0.01)
+        plan.sync = true
+        plan.beatRatio = 0.5
+        let half = BlendFixtures.track("B", bpm: 60)
+        XCTAssertEqual(BlendTimeline.startBar(plan, half), 0.5)
+        XCTAssertEqual(BlendTimeline.expectedB(plan, half, bar: 4), 7000)
+        XCTAssertEqual(BlendBarMap.b(plan, half).bar(atMs: 7000), 4)
+    }
+}
+
+extension BlendPreviewTests {
+    func testEdgeSwapHasStrictlyIncreasingKeysOnBothDecks() throws {
+        let value = tool()
+        for beat in [1.0, 1.015625, 16, 30.984375, 31] {
+            let clip = try XCTUnwrap(value.clip(.init(start: 0, end: 32, swap: beat)))
+            for side in BlendSide.allCases {
+                for curve in clip.first.curves[side].values {
+                    for (x, y) in zip(curve, curve.dropFirst()) {
+                        XCTAssertLessThan(x.bar, y.bar, "\(side) · \(beat)")
+                    }
+                }
+            }
+        }
+    }
+}

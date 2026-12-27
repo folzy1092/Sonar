@@ -83,16 +83,23 @@ enum BlendTimeline {
         return bars.sorted()
     }
 
+    /// Сколько миллисекунд файла B занимает такт общей шкалы. Без синка скорость B остаётся
+    /// собственной, а дискретный beatRatio плана только описывает близость сеток.
+    static func fileBarB(_ plan: TransitionPlan, barMs: Double) -> Double {
+        let ratio = plan.sync ? plan.beatRatio : plan.tempoB / plan.tempoA
+        return ratio * barMs
+    }
+
     /// Где должен быть B (мс файла) на такте перехода.
     static func expectedB(_ plan: TransitionPlan, _ anB: BlendAnalysis, bar: Double) -> Double {
-        plan.inMs + (bar - Double(plan.inAtBar)) * plan.beatRatio * BlendPlanner.barMs(anB)
+        plan.inMs + (bar - Double(plan.inAtBar)) * fileBarB(plan, barMs: BlendPlanner.barMs(anB))
     }
 
     /// Такт, с которого играет B: у синка — за 2 такта до входа (но не раньше начала файла), у «Эха» — на входе.
     static func startBar(_ plan: TransitionPlan, _ anB: BlendAnalysis) -> Double {
         let inAt = Double(plan.inAtBar)
         if !plan.sync { return inAt }
-        let fromFileStart = inAt - plan.inMs / (plan.beatRatio * BlendPlanner.barMs(anB))
+        let fromFileStart = inAt - plan.inMs / fileBarB(plan, barMs: BlendPlanner.barMs(anB))
         return max(inAt - leadBars, fromFileStart)
     }
 }

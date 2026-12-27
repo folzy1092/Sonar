@@ -26,7 +26,7 @@ extension BlendMix {
         let swap = plan.bassSwapBar ?? n / 2
         let lead = plan.bassSwapBar == nil ? 0 : barsOf(plan, swapSec) / 2
         // «такт» перехода: на длинных — один такт, на коротких — меньше
-        let d = min(1, n / 8, swap / 2, (n - swap) / 2)
+        let d = min(1, n / 8, swap / 4, (n - swap) / 4)
         let fadeFrom = swap + (n - swap) / 2
         let a: BlendDeckCurves = [
             .gain: [key(swap, 1), key(swap + d, bassHold), key(fadeFrom, bassHold), key(n, 0, .eq)],

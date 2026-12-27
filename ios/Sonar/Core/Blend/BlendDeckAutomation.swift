@@ -23,9 +23,9 @@ struct BlendBarMap: Hashable, Sendable {
         BlendBarMap(bar0: 0, ms0: plan.outMs, msPerBar: BlendPlanner.barMs(anA))
     }
 
-    /// B: на такте `inAtBar` играет `inMs`, такт B длиннее или короче в `beatRatio` раз (как `expectedB`).
+    /// B: на такте `inAtBar` играет `inMs`, дальше идём по тем же часам, что и в `expectedB`.
     static func b(_ plan: TransitionPlan, _ anB: BlendAnalysis) -> BlendBarMap {
-        BlendBarMap(bar0: Double(plan.inAtBar), ms0: plan.inMs, msPerBar: plan.beatRatio * BlendPlanner.barMs(anB))
+        BlendBarMap(bar0: Double(plan.inAtBar), ms0: plan.inMs, msPerBar: BlendTimeline.fileBarB(plan, barMs: BlendPlanner.barMs(anB)))
     }
 }
 

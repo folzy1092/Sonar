@@ -144,3 +144,49 @@ struct BlendPreviewStore: Sendable {
         return value.marks
     }
 }
+
+/// Проверяем не только видимую пару. После быстрого входа и выхода, смены очереди,
+/// передачи на другое устройство или входа в комнату старый результат уже не действует.
+struct BlendPreviewLease: Equatable, Sendable {
+    let address: BlendPreviewStore.Address
+    let session: String
+    let position: Double
+    let queue, selection, plan, handoff, room: Int
+    let privacy, revision: UInt64
+    let intent: Int
+    let entryA, entryB: UUID?
+
+    @MainActor
+    func edition(_ tool: BlendPreview, current: () -> Self?, read: (Bool) async throws -> String) async throws -> String {
+        func check() throws {
+            try Task.checkCancellation()
+            guard current() == self else { throw BlendRecipe.Failure.changed }
+        }
+        try check()
+        let a = try await read(true)
+        try check()
+        let b = try await read(false)
+        try check()
+        return BlendRecipe.edition(tool, first: a, second: b)
+    }
+}
+
+extension BlendRecipe {
+    /// Вызывает только владелец локального снимка. Сеть и резолвер трека не участвуют.
+    static func fileDigest(_ url: URL, bytes: Int64) async throws -> String {
+        guard url.isFileURL, bytes > 0 else { throw Failure.missing }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var hash = SHA256(), remaining = bytes
+        while remaining > 0 {
+            try Task.checkCancellation()
+            guard let data = try handle.read(upToCount: Int(min(remaining, 256 * 1024))), !data.isEmpty else {
+                throw Failure.changed
+            }
+            hash.update(data: data)
+            remaining -= Int64(data.count)
+        }
+        guard try handle.read(upToCount: 1)?.isEmpty != false else { throw Failure.changed }
+        return hex(hash.finalize())
+    }
+}

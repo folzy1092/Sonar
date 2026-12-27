@@ -28,7 +28,7 @@ struct TransitionClip: Sendable {
               Double(plan.inAtBar) <= curves.endBar, (0...128).contains(curves.endBar) else { throw Failure.length }
         let gain = pow(10, plan.gainDb / 20)
         first = BlendDeckProgram(curves: curves, side: .a, gainMul: gain, map: .init(bar0: 0, ms0: plan.outMs, msPerBar: barA))
-        second = BlendDeckProgram(curves: curves, side: .b, gainMul: gain, map: .init(bar0: Double(plan.inAtBar), ms0: plan.inMs, msPerBar: plan.beatRatio * barB))
+        second = BlendDeckProgram(curves: curves, side: .b, gainMul: gain, map: .init(bar0: Double(plan.inAtBar), ms0: plan.inMs, msPerBar: BlendTimeline.fileBarB(plan, barMs: barB)))
         endA = plan.endAMs
         func tempo(_ bar: Double) -> Double { BlendMix.tempoAt(plan, bar: bar, previewBars: previewBars) ?? plan.tempoA }
         func rateB(_ bar: Double) -> Double { (plan.sync ? tempo(bar) * plan.beatRatio : plan.tempoB) / bpmB }
@@ -235,10 +235,13 @@ final class TransitionClipSession {
                     if selected == 1 { stop(); failed = true; return }
                 }
                 try play(audio, volume: volume)
+                var ticks = 0
                 while !audio.finished.load(ordering: .acquiring) {
                     try await Task.sleep(for: .milliseconds(50))
                     guard serial == run else { return }
                     guard valid(), output?.isRunning == true else { stop(); return }
+                    ticks += 1
+                    if ticks % 10 == 0, !first.isCurrent() || !second.isCurrent() { stop(); return }
                 }
                 try await Task.sleep(for: .milliseconds(80))
                 if serial == run { stop() }

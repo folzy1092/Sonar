@@ -31,7 +31,8 @@ with tempfile.TemporaryDirectory() as folder:
     source = Path(folder) / "Checks.swift"
     source.write_text(swift)
     out = Path(folder) / "checks"
-    subprocess.run(["xcrun", "swiftc", "-swift-version", "6", source, playback / "DeviceHandoff.swift", "-o", out], check=True)
+    subprocess.run(["xcrun", "swiftc", "-swift-version", "6", source, playback / "DeviceHandoff.swift",
+                    playback.parent / "Core/Account/PrivateSession.swift", "-o", out], check=True)
     with subprocess.Popen([out], stdout=subprocess.PIPE, stdin=subprocess.PIPE, text=True) as process:
         count = 0
         for line in process.stdout:

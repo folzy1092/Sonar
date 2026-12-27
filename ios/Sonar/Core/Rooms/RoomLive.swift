@@ -319,6 +319,7 @@ final class RoomLive {
     @ObservationIgnored private var ownerSession = 0
     private var stillOwner: Bool { owner == me && ownerSession == deps.session() }
     @ObservationIgnored private var roomEpoch = 0
+    var previewGeneration: Int { roomEpoch }
     @ObservationIgnored private var outgoingOp: Task<Void, Never>?
     @ObservationIgnored private var advanceGeneration = 0
     @ObservationIgnored private var rollbackGeneration = 0

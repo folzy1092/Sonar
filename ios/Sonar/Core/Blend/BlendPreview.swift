@@ -127,3 +127,63 @@ struct BlendPreview: Sendable, Hashable {
         return result
     }
 }
+
+/// Координата x — время звука в обеих дорожках. Время внутри файла отличается при
+/// разных темпах. Между точками повторяем интерполяцию отсчётов декодера пробы.
+struct BlendPreviewLanes {
+    struct Row {
+        struct Sample { let x, gain: Double }
+        struct Voice { let left, right: Double; let role: BlendVocalTiming.Role }
+        let offset, end: Double
+        let gain: [Sample]
+        let voices: [Voice]
+        let timed: Bool
+    }
+    let a, b: Row
+    let seconds: Double
+    let bars: [Double]
+    let swap: Double?
+
+    init?(_ tool: BlendPreview, marks: BlendPreview.Marks?, a: BlendVocalTiming?, b: BlendVocalTiming?) {
+        guard let clip = tool.clip(marks) else { return nil }
+        let path = clip.points.dropFirst().dropLast()
+        guard let start = path.first?.frame, let end = path.last?.frame, end > start else { return nil }
+        seconds = Double(end - start) / Double(TransitionClip.rate)
+        func x(_ i: Int) -> Double { Double(path[i].frame - start) / Double(end - start) }
+        func time(_ i: Int, _ first: Bool) -> Double { first ? path[i].firstMs : path[i].secondMs }
+        func at(_ ms: Double, first: Bool, from: Int) -> Double {
+            var left = from, right = path.endIndex - 1
+            if ms <= time(left, first) { return x(left) }
+            if ms >= time(right, first) { return x(right) }
+            while right - left > 1 {
+                let mid = (left + right) / 2
+                if time(mid, first) <= ms { left = mid } else { right = mid }
+            }
+            let fraction = (ms - time(left, first)) / (time(right, first) - time(left, first))
+            return x(left) + fraction * (x(right) - x(left))
+        }
+        func row(_ first: Bool, _ cues: BlendVocalTiming?, _ duration: Double) -> Row {
+            let program = first ? clip.first : clip.second
+            let from = first ? path.startIndex : path.startIndex + tool.plan.inAtBar * 64
+            let gain = (from..<path.endIndex).map { i in
+                Row.Sample(x: x(i), gain: program.values(atMs: time(i, first)).gain)
+            }
+            let spans = BlendPlanner.reliableSpans(cues, duration: duration)
+            let voices = spans.compactMap { span -> Row.Voice? in
+                let left = at(span.startMs, first: first, from: from)
+                let right = at(span.endMs, first: first, from: from)
+                return left < right ? .init(left: left, right: right, role: span.role) : nil
+            }
+            return Row(offset: time(from, first), end: min(duration, time(path.endIndex - 1, first)),
+                       gain: gain, voices: voices, timed: !spans.isEmpty)
+        }
+        self.a = row(true, a, tool.durationA)
+        self.b = row(false, b, tool.durationB)
+        bars = tool.stableA ? stride(from: path.startIndex, to: path.endIndex, by: 64).map(x) : []
+        if tool.plan.kind == .bass {
+            let offset = at(tool.ms((marks ?? tool.original).swap), first: true, from: path.startIndex)
+            guard offset > 0, offset < 1 else { return nil }
+            swap = offset
+        } else { swap = nil }
+    }
+}
