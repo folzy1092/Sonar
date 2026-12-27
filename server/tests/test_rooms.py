@@ -1584,3 +1584,24 @@ def test_shared_blend_socket_negotiation_and_unavailable_guest(client, tok, con)
     normal = host.receive_json()
     assert normal["type"] == "room.state" and guest.receive_json() == normal
     assert "blend" not in normal["room"] and normal["room"]["queue"] == state["room"]["queue"]
+    host.send_json({**message, "client_rev": normal["room"]["rev"]})
+    pending = host.receive_json()
+    assert guest.receive_json() == pending
+    key = pending["room"]["blend"]["id"]
+    ready = {"type": "blend.ready", "id": key, "ready": True}
+    guest.send_json({**message, "client_rev": pending["room"]["rev"], "op": ready})
+    acknowledged = guest.receive_json()
+    assert host.receive_json() == acknowledged and acknowledged["room"]["blend"]["ready"] == ["kostya"]
+    guest.send_json(hello)
+    assert guest.receive_json() == acknowledged
+    other = open_ws(client, tok, "kostya")
+    other.send_json(hello)
+    again = other.receive_json()
+    assert again == guest.receive_json() == host.receive_json()
+    assert again["room"]["rev"] == acknowledged["room"]["rev"] + 1
+    assert again["room"]["blend"]["ready"] == []
+    other.send_json({**message, "client_rev": again["room"]["rev"], "op": ready})
+    assert other.receive_json()["code"] == "incompatible"
+    host.send_json({**message, "client_rev": again["room"]["rev"], "op": {"type": "blend.start", "id": key}})
+    assert host.receive_json()["code"] == "incompatible"
+    assert host.receive_json() == again

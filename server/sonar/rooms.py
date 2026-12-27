@@ -596,7 +596,8 @@ def access(con: sqlite3.Connection, room_id: str) -> tuple[int, bool, str | None
 
 
 def join(con: sqlite3.Connection, room_id: str, user_id: str, now: int | None = None, *,
-         speed_supported: bool = True, blend_supported: bool = False, verified_version: int | None = None) -> tuple[Room | None, str | None, bool]:
+         speed_supported: bool = True, blend_supported: bool = False, new_socket: bool = False,
+         verified_version: int | None = None) -> tuple[Room | None, str | None, bool]:
     """Вход: участник — получает снимок (без `rev + 1`); приглашённый — становится участником; чужой — `not_member`.
     → (комната, ошибка, поменялась ли комната: нужна ли рассылка всем)."""
     with tx(con):
@@ -609,7 +610,16 @@ def join(con: sqlite3.Connection, room_id: str, user_id: str, now: int | None = 
             or (not blend_supported and room.get("blend", {}).get("stage") == "armed")
         )
         if _is_member(room, me["username"]):
-            return (None, "incompatible", False) if incompatible else (room, None, False)
+            if incompatible:
+                return None, "incompatible", False
+            plan = room.get("blend")
+            if new_socket and plan and plan["stage"] == "preparing" and me["username"] in plan["ready"]:
+                # После смены подключения нет подтверждения, что новая дека уже готова.
+                ready = [name for name in plan["ready"] if name != me["username"]]
+                new, _ = _ok(room, blend={**plan, "ready": ready})
+                _commit(con, room, new, now)
+                return new, None, True
+            return room, None, False
         if not invited(con, room_id, user_id, now):
             return None, "not_member", False
         if room["closed"]:
@@ -859,7 +869,9 @@ async def leave_all(con: sqlite3.Connection, hub: Hub, user_id: str) -> None:
 
 async def _on_join(conn: Conn, con: sqlite3.Connection, hub: Hub, room_id: str, transport: int,
                    pause_check: object = None) -> None:
-    room, err, changed = join(con, room_id, conn.user_id, speed_supported=transport >= 2, blend_supported=transport >= 3)
+    group = channel(room_id)
+    room, err, changed = join(con, room_id, conn.user_id, speed_supported=transport >= 2,
+                              blend_supported=transport >= 3, new_socket=conn not in hub.channels.get(group, ()))
     if room is None:
         await conn.send(_error(room_id, err or "not_member"))
         return
@@ -895,8 +907,13 @@ async def _on_op(conn: Conn, con: sqlite3.Connection, hub: Hub, room_id: str, op
         if conn not in peers or conn.room_transport.get(group, 1) < 3:
             await conn.send(_error(room_id, "incompatible"))
             return
-        if all(peer.room_transport.get(group, 1) >= 3 for peer in peers):
-            blend_peers = {peer.user_id for peer in peers}
+        # В v1 одно подтверждение на участника. Две активные сессии не могут ответить друг за друга.
+        users = {peer.user_id for peer in peers}
+        if len(users) == len(peers) and all(peer.room_transport.get(group, 1) >= 3 for peer in peers):
+            blend_peers = users
+        elif op["type"] == "blend.ready" and op["ready"] and sum(p.user_id == conn.user_id for p in peers) > 1:
+            await conn.send(_error(room_id, "incompatible"))
+            return
     room, err = apply(con, room_id, conn.user_id, op, client_rev=client_rev,
                       speed_supported=compatible, blend_peers=blend_peers)
     # После пропуска смены ведущего или отзыва прав вернём старому пульту новый состав.
