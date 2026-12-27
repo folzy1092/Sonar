@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import AVFoundation
 
 /// Профиль → Аудио (по ПК `pages/settings/Audio.svelte`, SETTINGS.md «Аудио»): качество, SoundCloud через
 /// Яндекс, качество YouTube Music, нормализация, бесшовность, кроссфейд, эквалайзер, что делать после звонка. Всё применяется
@@ -114,6 +115,8 @@ struct AudioSettingsView: View {
                 .foregroundStyle(Theme.textTertiary)
                 .padding(.horizontal, 6)
                 .cascade(6)
+            StereoCheckCard()
+                .cascade(7)
         }
         .animation(Motion.spring, value: mode)
         .choiceSheet(item: $picker, height: { _ in ChoiceSheet.height(InterruptionMode.allCases.count, subtitles: true) }) { _ in
@@ -634,5 +637,62 @@ struct EqualizerSheet: View {
 
     private func save() {
         engine.saveEq(gains)
+    }
+}
+
+
+private struct StereoCheckCard: View {
+    @Environment(PlaybackEngine.self) private var engine
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var outputVolume = AVAudioSession.sharedInstance().outputVolume
+
+    private var check: StereoCheckPlayer { engine.stereoCheck }
+    private var access: StereoCheck.Access { outputVolume > 0 ? engine.stereoCheckAccess : .muted }
+
+    private var hint: String {
+        if check.running { return t("Два тихих сигнала за 2 секунды. Сначала слева, затем справа.") }
+        switch access {
+        case .busy: return t("Приостанови воспроизведение перед проверкой.")
+        case .muted: return t("Звук выключен")
+        case .ready:
+            return check.failed ? t("Не удалось проверить каналы") : t("Два тихих сигнала за 2 секунды. Сначала слева, затем справа.")
+        }
+    }
+
+    var body: some View {
+        PlayerCard(title: t("Проверка стереоканалов"), footer: hint) {
+            HStack {
+                marker(.left, t("Левый канал"))
+                marker(.right, t("Правый канал"))
+            }
+            .padding(.horizontal, Sp.s3)
+            .padding(.vertical, Sp.s2)
+            SecondaryButton(title: check.running ? t("Остановить") : t("Проверить")) {
+                if check.running { check.stop() }
+                else if scenePhase == .active { engine.startStereoCheck() }
+            }
+            .disabled(!check.running && (access == .busy || access == .muted))
+            .padding(.horizontal, Sp.s2)
+        }
+        .onDisappear { check.stop() }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { check.stop() } }
+        .onReceive(AVAudioSession.sharedInstance().publisher(for: \.outputVolume).receive(on: RunLoop.main)) { level in
+            outputVolume = level
+            if level <= 0 { check.stop() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification).receive(on: RunLoop.main)) { _ in check.stop() }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification).receive(on: RunLoop.main)) { _ in check.stop() }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereLostNotification).receive(on: RunLoop.main)) { _ in check.stop() }
+    }
+
+    private func marker(_ channel: StereoCheck.Channel, _ title: String) -> some View {
+        let active = channel == check.channel
+        return HStack(spacing: Sp.s1) {
+            SonarIcon(.volume, size: 20).opacity(active ? 1 : 0).accessibilityHidden(true)
+            Text(title).sonarFont(.small, weight: .medium).fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(active ? Theme.accent : Theme.textSecondary)
+        .frame(maxWidth: .infinity)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 }

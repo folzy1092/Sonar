@@ -187,8 +187,26 @@ final class PlaybackEngine {
     }
     /// Откуда играем: «Любимые», «Поиск», название плейлиста.
     private(set) var contextTitle = ""
+    let stereoCheck = StereoCheckPlayer()
+
+    var stereoCheckAccess: StereoCheck.Access {
+        let session = AVAudioSession.sharedInstance()
+        let occupied = isPlaying || isLoading || (loadIntent.autoplay && !queueEnded) || playbackBlocked ||
+            player.timeControlStatus != .paused || rendered?.isPaused == false || outgoing != nil || renderTail != nil ||
+            sessionActivation.interrupted || session.isOtherAudioPlaying || inRoom || RemoteControl.shared.isActive
+        let level = rendered?.voice.gain.load(ordering: .acquiring) ?? player.volume
+        return .evaluate(occupied: occupied, muted: player.isMuted, volume: level, outputVolume: session.outputVolume)
+    }
+
+    func startStereoCheck() {
+        stereoCheck.start(rate: AVAudioSession.sharedInstance().sampleRate) { [weak self] in
+            self?.stereoCheckAccess ?? .busy
+        }
+    }
+
     private(set) var isPlaying = false {
         didSet {
+            if isPlaying, stereoCheck.running { stereoCheck.stop() }
             if !isPlaying && oldValue {
                 fadeTask?.cancel()
                 fadeTask = nil
@@ -914,7 +932,9 @@ final class PlaybackEngine {
 
     /// Даже повторный запуск того же ref не принимает жест предыдущей загрузки.
     var timelineGeneration: Int { loadToken }
-    @ObservationIgnored private var loadIntent: PlaybackLoadIntent = .paused
+    @ObservationIgnored private var loadIntent: PlaybackLoadIntent = .paused {
+        didSet { if loadIntent.autoplay, stereoCheck.running { stereoCheck.stop() } }
+    }
     @ObservationIgnored private var retried = false
     /// Третья попытка: поток не открылся и со свежей ссылкой — берём попроще (mp3 вместо FLAC, SC без двойника).
     @ObservationIgnored private var safeRetried = false
