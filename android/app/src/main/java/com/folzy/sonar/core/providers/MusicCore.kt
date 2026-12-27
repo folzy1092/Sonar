@@ -570,6 +570,18 @@ class MusicCore(
 
     // Страницы: исполнитель, альбом, плейлисты
 
+    /** A single metadata lookup. Do not fetch a discography or substitute a namesake. */
+    suspend fun profileArtistHeader(ref: String): String? {
+        if (com.folzy.sonar.core.net.OfflineFlag.isOn) return null
+        val (kind, id) = split(ref)
+        val artist = when (kind) {
+            "sca" -> SoundCloud.parseArtist(withPublicSoundCloud { it.user(id) })
+            "yma" -> yandex().artist(id).artist // one brief-info response
+            else -> null
+        }
+        return artist?.takeIf { it.ref == ref }?.avatarUrl
+    }
+
     /** Страница исполнителя (`sca:` / `yma:` / `yta:`; `spa:`): шапка, популярные треки, альбомы и синглы. */
     suspend fun artist(ref: String): ArtistPage {
         val (kind, id) = split(ref)

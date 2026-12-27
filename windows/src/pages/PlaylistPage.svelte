@@ -45,7 +45,7 @@
   import RefreshButton from '../components/RefreshButton.svelte'
   import { addedKeys, freshIn } from '../lib/fresh-rows'
   import { onImportScopeChange } from '../lib/import-scope'
-  import { importStamp, saveToMine } from '../lib/save-mine.svelte'
+  import { importStamp, removeOwnedList, saveToMine } from '../lib/save-mine.svelte'
 
   const id = router.param ?? 'favorites'
   /** `offline` — альбом или исполнитель из доступного без сети (lib/offline-groups.ts): локальный список, без сети. */
@@ -90,7 +90,9 @@
   let filter = $state('')
   let editing = $state(false)
   let newName = $state('')
-  let confirmDelete = $state(false)
+  let ownHeader = $state.raw<Playlist | null>(null)
+  let confirmDelete = $state.raw<{ list: Playlist; stamp: string } | null>(null)
+  let deleting = $state(false)
   let importing = $state(false)
 
   const sort = $derived(sorts[sortIdx])
@@ -169,6 +171,7 @@
   if (kind === 'own') {
     onDestroy(onLibraryScopeChange(changed => {
       ownRequest++
+      ownHeader = confirmDelete = null
       ownRevision = -1
       closeSelect()
       if (changed) {
@@ -218,6 +221,7 @@
         const p = await api.playlist(id)
         if (!current() || p.id !== id) return
         ownRevision = revision
+        ownHeader = { ...p, tracks: null }
         title = p.name
         hidden = p.hidden
         members = { owner: p.owner, collaborators: p.collaborators }
@@ -351,18 +355,16 @@
   }
 
   async function remove() {
+    if (!ownHeader || deleting) return
     if (!confirmDelete) {
-      confirmDelete = true
+      confirmDelete = { list: ownHeader, stamp: importStamp() }
       return
     }
+    const review = confirmDelete
+    deleting = true
     try {
-      await api.deletePlaylist(id)
-      await library.refreshPlaylists()
-      toast.show(t('Плейлист «{title}» удалён', { title }))
-      router.back()
-    } catch (e) {
-      toast.show(errorText(e))
-    }
+      if (await removeOwnedList(review.list, review.stamp) && router.page === 'playlist' && router.param === review.list.id) router.back()
+    } finally { deleting = false; confirmDelete = null }
   }
 
   /** ⊕ «В мои плейлисты» (COMMUNITY Э10): сервис — копия с памятью источника, свой — новая копия «(копия)». */
@@ -575,7 +577,7 @@
       <button class="tool plain" aria-label={hidden ? t('Показать') : t('Скрыть')} title={hidden ? t('Показать в «Все»') : t('Скрыть из «Все»')} onclick={toggleHidden}>
         <Icon name={hidden ? 'eye' : 'eyeOff'} size={16} />
       </button>
-      <button class="tool plain" class:danger={confirmDelete} title={t('Удалить плейлист')} onclick={remove} onblur={() => (confirmDelete = false)}>
+      <button class="tool plain" class:danger={confirmDelete} title={t('Удалить плейлист')} disabled={deleting || !ownHeader} onclick={remove} onblur={() => (confirmDelete = null)}>
         <Icon name="trash" size={16} />{#if confirmDelete} {t('Удалить?')}{/if}
       </button>
     {/if}

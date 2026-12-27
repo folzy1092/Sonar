@@ -10,6 +10,7 @@ export interface SearchRequest {
   busy: boolean
   error: string
   disconnected: boolean
+  reconnect?: boolean
 }
 
 export function paged(src: ServiceId): src is PagedSource {

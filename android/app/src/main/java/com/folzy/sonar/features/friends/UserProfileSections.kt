@@ -90,7 +90,7 @@ internal fun NowListening(now: FriendProfile.Now, onPlay: () -> Unit) {
 
 /** Только данные, разрешённые в обе стороны. Никаких счётчиков отсутствующих разделов. */
 @Composable
-internal fun TasteCard(taste: ServerTaste) {
+internal fun TasteCard(taste: ServerTaste, onOpen: (FriendProfile.TopArtist) -> Unit) {
     Column(
         Modifier.fillMaxWidth().background(Theme.raised, RoundedCornerShape(CardRadius)).padding(Sp.s4),
         verticalArrangement = Arrangement.spacedBy(Sp.s2),
@@ -99,11 +99,7 @@ internal fun TasteCard(taste: ServerTaste) {
         Text("${taste.percent}%", style = TypeScale.display.style(), color = Theme.text)
         if (taste.artists.isNotEmpty()) {
             Text(t("Общие исполнители"), style = TypeScale.body.style(), color = Theme.text)
-            Text(
-                taste.artists.take(FriendsLogic.TASTE_ARTISTS_SHOWN).joinToString(" · ") { it.name },
-                style = TypeScale.small.style(),
-                color = Theme.textSecondary,
-            )
+            ArtistShelf(taste.artists.take(FriendsLogic.TASTE_ARTISTS_SHOWN).map { it.tile() }, onOpen)
         }
         if (taste.tracks.isNotEmpty()) {
             Text(t("Общие треки"), style = TypeScale.body.style(), color = Theme.text)
@@ -155,23 +151,28 @@ internal fun PlaylistsSection(playlists: List<FriendProfile.Playlist>, count: In
 internal fun TopArtistsSection(artists: List<FriendProfile.TopArtist>, onOpen: (FriendProfile.TopArtist) -> Unit) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
         Text(t("Чаще всего слушает"), style = TypeScale.sub.style(), color = Theme.text)
-        LazyRow(contentPadding = PaddingValues(0.dp), horizontalArrangement = Arrangement.spacedBy(Sp.s4)) {
-            items(artists, key = { it.name }) { artist ->
-                Column(
-                    Modifier.width(ArtistTileWidth).pressable(scale = ARTIST_PRESS) { onOpen(artist) },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(Sp.s1),
-                ) {
-                    CoverImage(artist.imageUrl, ArtistCover, ArtistCover / 2)
-                    Text(
-                        artist.name,
-                        style = TypeScale.small.style(FontWeight.Medium),
-                        color = Theme.text,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                    )
-                }
+        ArtistShelf(artists, onOpen)
+    }
+}
+
+@Composable
+internal fun ArtistShelf(artists: List<FriendProfile.TopArtist>, onOpen: (FriendProfile.TopArtist) -> Unit, enabled: Boolean = true) {
+    LazyRow(contentPadding = PaddingValues(0.dp), horizontalArrangement = Arrangement.spacedBy(Sp.s4)) {
+        items(artists, key = { it.name }) { artist ->
+            Column(
+                Modifier.width(ArtistTileWidth).pressable(scale = ARTIST_PRESS, enabled = enabled) { onOpen(artist) },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(Sp.s1),
+            ) {
+                FriendArtistPortrait(artist, ArtistCover)
+                Text(
+                    artist.name,
+                    style = TypeScale.small.style(FontWeight.Medium),
+                    color = Theme.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                )
             }
         }
     }

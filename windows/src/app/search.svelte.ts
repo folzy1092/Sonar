@@ -1,4 +1,5 @@
 // Состояние строки поиска: запрос и выбранный источник.
+import { searchRoute } from './search-route'
 import { onImportScopeChange } from '../lib/import-scope'
 import { offline } from '../lib/offline.svelte'
 import type { Source } from '../lib/api'
@@ -13,6 +14,16 @@ export interface SearchPosition {
   key?: string
   top: number
   left: number
+}
+
+export interface SearchSnapshot {
+  text: string
+  source: SearchSource
+  tab: typeof SEARCH_TABS[number]
+  localOnly: boolean
+  artist: string | null
+  place: SearchPosition | null
+  openedListCode: string | null
 }
 
 class SearchState {
@@ -59,6 +70,23 @@ class SearchState {
   artistQuery = $state<string | null>(null)
   tab = $state<(typeof SEARCH_TABS)[number]>('Все')
   private last: SearchPosition | null = null
+  openedListCode: string | null = null
+
+  snapshot(): SearchSnapshot {
+    return { text:this.query, source:this.source, tab:this.tab, localOnly:this.localOnly, artist:this.artistQuery,
+      place:this.last && {...this.last}, openedListCode:this.openedListCode }
+  }
+
+  restore(state: SearchSnapshot) {
+    this.restoreText(state.text, state.localOnly)
+    this.source = state.source
+    this.tab = state.tab
+    this.artistQuery = state.artist
+    this.last = state.place && {...state.place}
+    this.openedListCode = state.openedListCode
+  }
+
+  get restoreResult() { return !!this.last?.key }
 
   // Возврат восстанавливает только текущую выдачу и не сохраняет запрос на диске.
   position(offline: boolean) {
@@ -73,6 +101,7 @@ class SearchState {
     this.source = 'all'
     this.tab = 'Все'
     this.last = null
+    this.openedListCode = null
   }
 
   forArtist(name: string) {
@@ -84,5 +113,6 @@ class SearchState {
 }
 
 export const search = new SearchState()
+searchRoute.context = search
 
 onImportScopeChange(() => search.clear())

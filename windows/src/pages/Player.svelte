@@ -10,6 +10,7 @@
   import QueueEditRow from '../components/QueueEditRow.svelte'
   import { QueueSelection } from '../player/queue-selection.svelte'
   import { growLimit, QUEUE_WINDOW, queueItems, queueView } from '../player/queue-view'
+  import { queueViewport, rememberQueueScroll } from '../player/queue-viewport'
   import { isPartyContext, partyBase } from '../player/blend/party-core'
   import { nearEnd } from '../lib/near-end'
   import { replay } from '../lib/replay'
@@ -68,11 +69,9 @@
   )
   // окно очереди: сразу — {QUEUE_WINDOW} треков после текущего, дальше догружаются при прокрутке (nearEnd);
   // новая очередь (другой источник) — окно снова маленькое
+  const viewport = $derived(queueViewport('player', player.context, player.entryIds, settings.verifiedProfileStamp()))
   let limit = $state(QUEUE_WINDOW)
-  $effect.pre(() => {
-    void player.context
-    limit = QUEUE_WINDOW
-  })
+  $effect.pre(() => { limit = viewport.limit })
   const queueRows = $derived(queueItems(queue, { autoSection: player.context !== WAVE_CONTEXT, autoOn: autoplay.on, limit, party: isPartyContext(player.context) }))
   const queueTotal = $derived(queue.own.length + queue.auto.length)
   /** Трек Spotify играет из другого сервиса — «играет с SoundCloud» под артистом (пока источник не найден — пусто).
@@ -240,7 +239,9 @@
 </div>
 
 {#if settings.get('queue.show')}
-<section data-queue-scroll class="panel queue player-material player-material-layer" class:compact={settings.get('queue.view') === 'normal'} transition:slide={{ duration: 260 }}>
+<!-- svelte-ignore a11y_no_noninteractive_tabindex (the side queue is its own keyboard scroll region) -->
+<section data-queue-scroll use:rememberQueueScroll={queueSide ? viewport : null}
+  aria-label={t('Очередь')} tabindex={queueSide ? 0 : undefined} class="panel queue player-material player-material-layer" class:compact={settings.get('queue.view') === 'normal'} transition:slide={{ duration: 260 }}>
   <button class="chip player-material" onclick={openContext} title="{t('Открыть источник очереди')} · {chipTitle}">
     <Icon name={contextIcon} size={14} filled={contextIcon === 'heart'} />
     <span>{chipTitle}</span>
@@ -250,7 +251,7 @@
   <QueueTools {editor} />
   <div class="rows">
     {#each queueRows as row (row.key)}
-      <div class="row-slot">
+      <div class="row-slot" data-queue-anchor={row.kind === 'track' ? row.entry.id : undefined}>
         {#if row.kind === 'head'}
           <h3>{row.section === 'earlier' ? t('Ранее') : row.section === 'now' ? t('Сейчас играет') : t('Далее')}</h3>
         {:else if row.kind === 'track'}
@@ -273,7 +274,7 @@
           <p class="auto-line">{t('Пошли похожие')}</p>
         {:else if row.kind === 'more'}
           <!-- сторож окна: прокрутка подошла — дорисовать ещё -->
-          <div class="more" use:nearEnd={{ key: limit, onreach: () => (limit = growLimit(limit, queueTotal)) }}></div>
+          <div class="more" use:nearEnd={{ key: limit, onreach: () => (limit = viewport.limit = growLimit(limit, queueTotal)) }}></div>
         {:else if row.kind === 'party'}
           <!-- сет: следующий подбирается по ходу из пула (player/blend/party.svelte.ts) -->
           <p class="empty">{t('остальное по ходу')}</p>

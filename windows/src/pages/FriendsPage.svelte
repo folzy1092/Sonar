@@ -30,6 +30,8 @@
 
   // `untrack`: `inbox.load` читает и пишет `inbox.items` — без него эффект перезапускается на каждый ответ
   $effect(() => {
+    void account.sessionGeneration
+    if (!account.signedIn || offline.on) return
     untrack(() => {
       void friends.refresh()
       void inbox.load()
@@ -59,7 +61,10 @@
     sent = new Set()
     busy = new Set()
   })
+  let searchRetry = $state(0)
   $effect(() => {
+    void searchRetry
+    let live = true
     const q = cleanNick(query)
     const current = captureSearch()
     found = []
@@ -75,15 +80,15 @@
       // ответ на устаревший запрос (дописали ник, пока шёл первый) не перетирает свежий
       friends
         .search(q)
-        .then((r) => current() && cleanNick(query) === q && (found = r))
+        .then((r) => live && current() && cleanNick(query) === q && (found = r))
         .catch((e) => {
-          if (!current() || cleanNick(query) !== q) return
+          if (!live || !current() || cleanNick(query) !== q) return
           found = []
           searchError = sonarFailureKey(e)
         })
-        .finally(() => current() && cleanNick(query) === q && (searching = false))
+        .finally(() => live && current() && cleanNick(query) === q && (searching = false))
     }, 250)
-    return () => clearTimeout(timer)
+    return () => { live = false; clearTimeout(timer) }
   })
 
   /** Кому уже не нужна кнопка «Добавить»: друзья, отправленные, только что отправленные. */
@@ -161,7 +166,10 @@
             {/if}
           </li>
         {:else}
-          <li class="none">{searching ? t('Ищу…') : searchError ? t(shownSonarFailure(searchError)) : t('Никого не нашлось')}</li>
+          <li class="none">
+            <span role="status">{searching ? t('Ищу…') : searchError ? t(shownSonarFailure(searchError)) : t('Никого не нашлось')}</span>
+            {#if searchError}<button class="pill" onclick={() => searchRetry++}>{t('Повторить')}</button>{/if}
+          </li>
         {/each}
       </ul>
     {/if}
@@ -180,10 +188,13 @@
     {/if}
 
     <h2>{t('Мои друзья')} {#if friends.list?.length}<span class="count">{friends.list.length}</span>{/if}</h2>
-    {#if friends.list === null && friends.trouble === 'error'}
-      <p class="none">{t(shownSonarFailure(friends.listIssue))}</p>
-    {:else if friends.list === null}
-      <p class="none">{t('Загружаю…')}</p>
+    {#if friends.trouble === 'error'}
+      <p class="none" role="status">{t(shownSonarFailure(friends.listIssue))}
+        <button class="pill" onclick={() => friends.refresh()}>{t('Повторить')}</button>
+      </p>
+    {/if}
+    {#if friends.list === null}
+      {#if friends.trouble !== 'error'}<p class="none" role="status">{t('Загружаю…')}</p>{/if}
     {:else if !friends.list.length}
       <p class="none">{t('Пока никого. Найди друга по @нику выше — он получит заявку в боте.')}</p>
     {:else}

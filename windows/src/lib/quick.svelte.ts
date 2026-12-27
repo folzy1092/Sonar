@@ -550,19 +550,29 @@ class Quick {
         },
       })
     }
-    if (q && !this.local) items.actions.push({
-      key: 'all-results', group: 'actions', title: t('Все результаты по «{query}»', { query: query.trim() }),
-      sub: null, icon: 'search', cover: null, service: null, hint: 'open',
-      run: () => {
-        leaveOverlays()
-        search.artistQuery = null
-        search.tab = 'Все'
-        search.source = 'all'
-        search.query = query.trim()
-        router.go('search')
-        search.focusRequest++
-      },
-    })
+    const first = QUICK_GROUPS.flatMap(g => items[g.id])[0]
+    const playsOnEnter = first && (first.hint === 'play' || first.key.startsWith('mood:') ||
+      ['action:toggle', 'action:next', 'action:prev', 'action:wave'].includes(first.key))
+    const localOnly = this.local
+    if (q && (!localOnly || playsOnEnter)) {
+      const result: QuickItem = {
+        key: 'all-results', group: 'actions', title: t('Все результаты по «{query}»', { query: query.trim() }),
+        sub: null, icon: 'search', cover: null, service: null, hint: 'open',
+        run: () => {
+          leaveOverlays()
+          search.artistQuery = null
+          search.tab = 'Все'
+          search.source = 'all'
+          search.restoreText(query.trim(), localOnly)
+          router.go('search')
+          search.focusRequest++
+        },
+      }
+      // A typed query never plays merely because a provider or recent track
+      // happened to rank first. Choosing the labelled action still plays.
+      if (playsOnEnter) items.actions.unshift(result)
+      else items.actions.push(result)
+    }
     return QUICK_GROUPS.map((g) => ({ id: g.id, title: t(g.title), items: items[g.id] })).filter((s) => s.items.length)
   }
 }

@@ -95,7 +95,15 @@ data class ServerTaste(
     val tracks: List<TrackRow> = emptyList(),
 ) {
     @Serializable
-    data class Artist(val name: String)
+    data class Artist(
+        val name: String,
+        val ref: String? = null,
+        @SerialName("ref_verified") val refVerified: Boolean? = null,
+        @SerialName("avatar_url") val avatarUrl: String? = null,
+        @SerialName("cover_url") val coverUrl: String? = null,
+    ) {
+        fun tile() = FriendProfile.TopArtist(name, ref, avatarUrl, coverUrl, refVerified = refVerified)
+    }
 
     @Serializable
     data class TrackRow(val ref: String, val title: String, val artist: String)
@@ -172,7 +180,12 @@ data class FriendProfile(
         /** Обложка самого слушаемого трека — когда у исполнителя нет своего фото. */
         @SerialName("cover_url") val coverUrl: String? = null,
         val plays: Int? = null,
+        @SerialName("ref_verified") val refVerified: Boolean? = null,
     ) {
+        val verifiedRef: String? get() = ref?.takeIf { refVerified == true && artistRefPattern.matches(it) }
+        companion object {
+            private val artistRefPattern = Regex("(?:(?:sc|ym)a:[1-9][0-9]{0,20}|spa:[a-zA-Z0-9]{22}|yta:[a-zA-Z0-9_-]{1,128})")
+        }
         /** Картинка плитки: фото исполнителя, иначе обложка трека. */
         val imageUrl: String? get() = avatarUrl?.takeIf { it.isNotEmpty() } ?: coverUrl?.takeIf { it.isNotEmpty() }
     }

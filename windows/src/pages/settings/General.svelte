@@ -35,14 +35,8 @@
     return svg ? uniquifyIds(svg, `general-${row}`) : undefined
   }
 
-  // автозапуск — реальное состояние из реестра Windows, а не только настройка
-  let autostart = $state(false)
-  onMount(() => {
-    api
-      .autostartEnabled()
-      .then((v) => (autostart = v))
-      .catch(() => {})
-  })
+  import { autostart } from './autostart.svelte'
+  onMount(() => { void autostart.read() })
 
   // счётчик отрезанных запросов (offline.rs): пока режим включён и страница открыта — раз в пару секунд
   const BLOCKED_POLL_MS = 2000
@@ -65,20 +59,6 @@
     void wave.prefetch(true)
   }
 
-  async function setAutostart(on: boolean) {
-    autostart = on
-    settings.set('system.autostart', on)
-    try {
-      await api.setAutostart(on)
-    } catch {
-      autostart = !on
-    }
-  }
-
-  function setTray(on: boolean) {
-    settings.set('system.tray', on)
-    void api.setTrayMode(on).catch(() => {})
-  }
 </script>
 
 <SettingsProfile />
@@ -145,8 +125,17 @@
 </Card>
 
 <Card title={t('Запуск')}>
-  <Switch title={t('Автозапуск')} hint={t('При входе в Windows, Sonar запустится в трее')} on={autostart} onchange={setAutostart} />
-  <Switch title={t('Сворачивать в трей')} hint={t('Крестик прячет окно, музыка играет дальше')} on={settings.get('system.tray')} onchange={setTray} />
+  <Switch title={t('Автозапуск')}
+    hint={autostart.phase === 'loading' ? t('Загрузка…') : autostart.phase === 'saving' ? t('Сохраняю…')
+      : autostart.phase === 'read-error' ? t('Не удалось проверить') : t('При входе в Windows, Sonar запустится в трее')}
+    on={autostart.on} disabled={['loading','saving','read-error'].includes(autostart.phase)} onchange={(v) => autostart.change(v)} />
+  {#if autostart.phase === 'read-error'}
+    <button class="press" onclick={() => autostart.read()}>{t('Повторить')}</button>
+  {:else if autostart.phase === 'write-error' || autostart.phase === 'persist-error'}
+    <p class="avail" role="status">{t('Не удалось сохранить настройки')}</p>
+    <button class="press" onclick={() => autostart.phase === 'persist-error' ? autostart.retrySave() : autostart.retryWrite()}>{t('Повторить')}</button>
+  {/if}
+  <Switch title={t('Сворачивать в трей')} hint={t('Крестик прячет окно, музыка играет дальше')} on={settings.get('system.tray')} onchange={(v) => settings.set('system.tray', v)} />
   <Choice
     title={t('Экономия ресурсов')}
     hint={t('Когда упрощать эффекты, чтобы не нагружать компьютер')}

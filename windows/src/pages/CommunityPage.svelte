@@ -1,5 +1,7 @@
 <script lang="ts">
   import RoomSelectionView from '../lib/rooms/RoomSelectionView.svelte'
+  import { untrack } from 'svelte'
+  import { settingsPanel } from './settings-section.svelte'
   import { shownSonarFailure } from '../lib/sonar-route.svelte'
   // «Сообщество» (глобус, COMMUNITY Э3): кто из друзей играет сейчас, чаты, таблица «Слушатели» (сколько часов музыки за
   // неделю / месяц / всё время — среди друзей или во всём Sonar, своя строка всегда внизу), чарты Sonar и популярные
@@ -39,11 +41,14 @@
 
   $effect(() => {
     if (!usable) return
-    void community.loadListeners(period, scope, limit)
+    void account.sessionGeneration
+    const p = period, s = scope, n = limit
+    untrack(() => void community.loadListeners(p, s, n))
   })
   $effect(() => {
     if (!usable) return
-    void community.loadPlaylists()
+    void account.sessionGeneration
+    untrack(() => void community.loadPlaylists())
     // треды держит подписка всё время работы Sonar — тянем, только если ещё ни разу не загружали
     if (!dmLive.loaded) void dmLive.load()
     void groups.load()
@@ -84,6 +89,9 @@
   <header class="head">
     <div class="ph">
       <h1>{t('Сообщество')}</h1>
+      {#if account.signedIn}
+        <button class="link press" onclick={() => settingsPanel.show('account', 'profile')}>{t('Мой профиль')}</button>
+      {/if}
       {#if usable && roomLive.usable}
         {@const open = !!roomLive.room || !!roomLive.entryId || roomLive.invites.length > 0}
         <button class="link press" onclick={() => router.go('social', open ? 'room' : 'create')}>
@@ -223,7 +231,8 @@
             <button class="link more" onclick={() => (more = true)}>{t('Показать до {n}', { n: TOP_MORE })}</button>
           {/if}
         {:else if shown?.failed}
-          <p class="quiet">{t(shownSonarFailure(shown.issue || SONAR_REQUEST_FAILED))}</p>
+          <p class="quiet" role="status">{t(shownSonarFailure(shown.issue || SONAR_REQUEST_FAILED))}</p>
+          <button class="link more" onclick={() => community.loadListeners(period, scope, limit)}>{t('Повторить')}</button>
         {:else if shown}
           <p class="quiet">{scope === 'friends' ? t('Друзья за этот период ничего не слушали. Или прячут статистику.') : t('За этот период пусто.')}</p>
         {:else}
@@ -234,9 +243,9 @@
 
     <SonarCharts flush />
 
-    {#if community.playlists?.length}
-      <section class="block">
-        <h2>{t('Популярные плейлисты')}</h2>
+    <section class="block">
+      <h2>{t('Популярные плейлисты')}</h2>
+      {#if community.playlists?.length}
         <div class="lists" use:cascade>
           {#each community.playlists as p (p.code)}
             <button class="list press" onclick={() => router.go('shared', p.code)}>
@@ -250,8 +259,13 @@
             </button>
           {/each}
         </div>
-      </section>
-    {/if}
+      {:else if community.playlistIssue}
+        <p class="quiet" role="status">{t(shownSonarFailure(community.playlistIssue))}</p>
+        <button class="link more" onclick={() => community.loadPlaylists()}>{t('Повторить')}</button>
+      {:else}
+        <p class="quiet" role="status">{community.playlists ? t('Пока пусто') : t('Загружаю…')}</p>
+      {/if}
+    </section>
   {/if}
 </div>
 

@@ -51,3 +51,38 @@ describe('хранилище «Сообщество»', () => {
     expect(community.listeners?.key.startsWith('other|') ?? true).toBe(true)
   })
 })
+
+describe('общие плейлисты', () => {
+  it('ошибка не кешируется как пустая выдача; явный повтор может успешно вернуть пустой список', async () => {
+    acc.user = { username: 'playlists' }
+    const p = community.loadPlaylists()
+    expect(community.playlists).toBeNull()
+    calls.at(-1)!.resolve(null)
+    await p
+    expect(community.playlists).toBeNull()
+    expect(community.playlistIssue).toBe(SONAR_REQUEST_FAILED)
+    const retry = community.loadPlaylists()
+    expect(community.playlistIssue).toBeNull()
+    calls.at(-1)!.resolve({ items: [] })
+    await retry
+    expect(community.playlists).toEqual([])
+    expect(community.playlistIssue).toBeNull()
+  })
+  it('ответ между двумя входами того же владельца не меняет новый список', async () => {
+    const { accountScopeChanged } = await import('./library-scope')
+    acc.user = { username: 'a' }
+    const old = community.loadPlaylists(), first = calls.at(-1)!
+    accountScopeChanged(true)
+    acc.user = { username: 'b' }
+    const other = community.loadPlaylists(), middle = calls.at(-1)!
+    accountScopeChanged(true)
+    acc.user = { username: 'a' }
+    const current = community.loadPlaylists()
+    calls.at(-1)!.resolve({ items: [{ code: 'current' }] })
+    await current
+    first.resolve({ items: [{ code: 'old' }] }); middle.resolve(null)
+    await Promise.all([old, other])
+    expect(community.playlists?.map(p => p.code)).toEqual(['current'])
+    expect(community.playlistIssue).toBeNull()
+  })
+})

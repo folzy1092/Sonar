@@ -14,6 +14,7 @@ export default {
   'Кнопка для гостей на сайте: открывает профиль в приложении': 'Un botón para visitantes del sitio: abre el perfil en la app',
   'Профиль пока пуст': 'El perfil está vacío por ahora',
   'Лайкни треки и собери плейлисты — они появятся здесь': 'Dale me gusta a canciones y crea listas: aparecerán aquí',
+  'В этом профиле пока нет открытых разделов.': 'Este perfil aún no tiene secciones públicas.',
   'Сейчас слушает': 'Escuchando ahora',
   'час музыки|часа музыки|часов музыки': 'hora de música|horas de música',
   'и ещё {n}': 'y {n} más',

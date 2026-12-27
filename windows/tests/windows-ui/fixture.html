@@ -38,11 +38,14 @@ const lists=[]
 const source='scpl:12'
 api.playlists=async()=>structuredClone(lists)
 api.importCreate=async(name,source)=>{
-  const p={name,source_ref:source,id:'pl_'+lists.length,owner:null,covers:[],track_count:8,collaborators:[],updated_at:1}
+  const p={name,source_ref:source,id:'pl_'+lists.length,revision:'1',owner:null,covers:[],track_count:8,collaborators:[],updated_at:1}
   lists.push(p)
   return p
 }
-api.deletePlaylist=async id=>lists.splice(lists.findIndex(p=>p.id===id),1)
+api.removeSavedPlaylist=async (list,src,stamp)=>{
+  const i=lists.findIndex(p=>p.id===list.id&&p.source_ref===src&&p.revision===list.revision)
+  if(i<0||stamp!=='local-test') throw Error('fixture changed'); lists.splice(i,1)
+}
 library.roomForPlaylist=()=>true
 mount(Title,{target:document.querySelector('#bar')})
 mount(Home,{target:document.querySelector('#home')})

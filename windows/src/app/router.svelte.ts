@@ -1,6 +1,10 @@
 // Простой роутер страниц: текущая страница с параметром + история для кнопки «назад».
 // playlist: 'favorites' | 'pl_…' (свой) | 'sm_…' (умный, SmartPlaylistPage) | 'scpl:…' / 'ympl:…' (плейлист сервиса);
 // artist: 'sca:…' / 'yma:…'; album: 'scalb:…' / 'ymalb:…' (префиксы — lib/services).
+import { searchRoute } from './search-route'
+import { untrack } from 'svelte'
+import type { SearchSnapshot } from './search.svelte'
+import { onImportScopeChange } from '../lib/import-scope'
 import { action } from '../lib/actions'
 import { refKind } from '../lib/services'
 // profile — предпросмотр своего публичного профиля («Как видят мой профиль»);
@@ -33,6 +37,7 @@ export type Page =
 interface Route {
   page: Page
   param: string | null
+  search?: SearchSnapshot
   fromChat?: { thread: string; session: number }
 }
 
@@ -63,10 +68,23 @@ export class Router {
     return this.ahead.length > 0
   }
 
+  private leaving(): Route {
+    return this.page === 'search' ? { ...this.route, search:untrack(() => searchRoute.context?.snapshot()) } : this.route
+  }
+
+  private restore(route: Route) {
+    if (route.page === 'search' && route.search) searchRoute.context?.restore(route.search)
+    this.route = route
+  }
+
+  forgetSearches() {
+    for (const entry of [...this.stack, ...this.ahead, this.route]) delete entry.search
+  }
+
   go(page: Page, param: string | null = null) {
     if (page === this.route.page && param === this.route.param) return
     action(`open ${page}`)
-    this.stack.push(this.route)
+    this.stack.push(this.leaving())
     if (this.stack.length > 50) this.stack.shift()
     this.ahead = []
     this.route = { page, param }
@@ -105,21 +123,22 @@ export class Router {
   back() {
     const prev = this.stack.pop()
     if (!prev) return
-    this.ahead.push(this.route)
+    this.ahead.push(this.leaving())
     action(`open ${prev.page}`)
-    this.route = prev
+    this.restore(prev)
   }
 
   forward() {
     const next = this.ahead.pop()
     if (!next) return
-    this.stack.push(this.route)
+    this.stack.push(this.leaving())
     action(`open ${next.page}`)
-    this.route = next
+    this.restore(next)
   }
 }
 
 export const router = new Router()
+onImportScopeChange(() => router.forgetSearches())
 
 /** Куда ведёт ref: исполнитель, альбом или плейлист. */
 export function openRef(ref: string) {

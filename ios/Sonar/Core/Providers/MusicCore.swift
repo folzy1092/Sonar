@@ -685,6 +685,22 @@ actor MusicCore {
         if let gone = retiredError(ref) { throw gone }
     }
 
+    /// One metadata lookup, never playback, discography, or a name search.
+    func profileArtistHeader(_ ref: String) async throws -> String? {
+        guard !OfflineFlag.isOn else { return nil }
+        let (kind, id) = try Self.split(ref)
+        let artist: Artist?
+        switch kind {
+        case "sca":
+            let raw = try await withPublicSoundCloud { try await $0.user(id) }
+            artist = SoundCloud.parseArtist(raw)
+        case "yma": artist = try await yandexClient().artist(id).artist // one brief-info response
+        default: return nil
+        }
+        guard artist?.ref == ref else { return nil }
+        return artist?.avatarURL
+    }
+
     /// Страница исполнителя (`sca:` / `yma:` / `yta:` / `spa:`): шапка, популярные треки, альбомы и синглы.
     func artist(_ ref: String) async throws -> (artist: Artist, tracks: [Track], albums: [Album]) {
         let (kind, id) = try Self.split(ref)

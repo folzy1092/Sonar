@@ -91,13 +91,22 @@ pub fn import_cancel(job: String) {
 /// Сохранить найденное смешанным плейлистом. `source` — `head.source` (ref или адрес страницы):
 /// тот же источник второй раз не создаёт копию, а дописывает в прежний плейлист новые треки.
 #[tauri::command]
-pub fn import_create(db: State<'_, Db>, name: String, source: String, tracks: Vec<Track>, scope_token: String, stamp: Option<String>, keep_repeats: Option<bool>) -> Result<Playlist, String> {
+pub fn import_create(db: State<'_, Db>, name: String, source: String, tracks: Vec<Track>, scope_token: String, stamp: Option<String>, keep_repeats: Option<bool>, save_only: Option<bool>) -> Result<Playlist, String> {
   let name: String = name.trim().chars().take(MAX_NAME_CHARS).collect();
   if name.is_empty() {
     return Err("Назови плейлист".into());
   }
   if tracks.is_empty() {
     return Err("Переносить нечего: ни один трек не нашёлся".into());
+  }
+  // Ordinary save is idempotent and never appends to someone else's shared copy,
+  // even when a second window or sync inserted it after the last UI read.
+  if save_only == Some(true) {
+    if stamp.is_some() || source.is_empty() { return Err(crate::store::import::COPY_CHANGED.to_owned()); }
+    return scoped_db(&db, &scope_token, |store, _, current| {
+      let id = store.save_source_copy(&scope_token, current, &source, &name, &tracks)?;
+      store.playlist(&id)?.ok_or_else(||anyhow::anyhow!("import_changed"))
+    });
   }
   if let Some(stamp) = stamp {
     return scoped_db(&db,&scope_token,|store,owner,current| {
@@ -122,6 +131,19 @@ pub(crate) fn commit_import(
       .and_then(|id| store.playlist(&id)?.ok_or_else(|| anyhow::anyhow!("плейлист пропал")))
       .map_err(|e| e.to_string()))
   }).map_err(|_| STALE_IMPORT.to_owned())?
+}
+
+/// Блокировка поколения удерживается до конца SQLite-транзакции, в том же порядке, что при входе.
+fn commit_saved_removal(owners: &Reviews, db: &Db, token: &str, id: &str, source: &str, revision: &str, updated: i64) -> Result<(), String> {
+  owners.with_expected_owner(token, |_| {
+    let mut store = db.0.lock().map_err(|_| crate::settings_profile_v2_codec::ProfileError::Unavailable)?;
+    Ok(store.remove_saved_copy(id, source, revision, updated).map_err(|e| e.to_string()))
+  }).map_err(|_| STALE_IMPORT.to_owned())?
+}
+
+#[tauri::command]
+pub fn remove_saved_playlist(db: State<'_, Db>, scope_token: String, id: String, source: String, revision: String, updated_at: i64) -> Result<(), String> {
+  commit_saved_removal(&PROFILE_REVIEWS, &db, &scope_token, &id, &source, &revision, updated_at)
 }
 
 #[cfg(test)]
@@ -150,6 +172,37 @@ mod tests {
       tags: None,
       release_year: None,
     }
+  }
+
+  #[test]
+  fn queued_saved_removal_guards_generation_source_and_reviewed_row() {
+    let owners = Reviews::default();
+    let db = Db(std::sync::Mutex::new(Store::memory().unwrap()));
+    let account = |id: &str| Owner::Account { namespace: "fixture".into(), id: id.into() };
+    owners.change(account("a")).unwrap();
+    let stamp = || owners.with_scoped_owner(|_, token| Ok(token.to_owned())).unwrap();
+    let old = stamp();
+    let save = |src: &str| commit_import(&owners, &db, &stamp(), Some(src), "Одно имя", &[track("sc:1")]).unwrap();
+    let p = save("scpl:a");
+    let other = save("ympl:a");
+    let remove = |token: &str, id: &str, source: &str, rev: &str, updated: i64|
+      commit_saved_removal(&owners, &db, token, id, source, rev, updated);
+    owners.change(account("b")).unwrap();
+    for owner in [account("a"), account("a"), Owner::Guest, account("a")] {
+      assert_eq!(remove(&old, &p.id, "scpl:a", &p.revision, p.updated_at).unwrap_err(), STALE_IMPORT);
+      owners.change(owner).unwrap();
+    }
+    let fresh = stamp();
+    assert!(remove(&fresh, &other.id, "scpl:a", &p.revision, p.updated_at).is_err());
+    assert!(remove(&fresh, &p.id, "ympl:a", &p.revision, p.updated_at).is_err());
+    assert!(remove(&fresh, &p.id, "scpl:a", "bad", p.updated_at).is_err());
+    assert!(remove(&fresh, &p.id, "scpl:a", &p.revision, p.updated_at + 1).is_err());
+    db.0.lock().unwrap().update_playlist(&p.id, Some("Новое имя"), None).unwrap();
+    let edited = db.0.lock().unwrap().playlist(&p.id).unwrap().unwrap();
+    assert!(remove(&fresh, &p.id, "scpl:a", &p.revision, edited.updated_at).is_err());
+    assert!(remove(&fresh, &p.id, "scpl:a", &edited.revision, edited.updated_at).is_ok());
+    assert!(remove(&fresh, &p.id, "scpl:a", &edited.revision, edited.updated_at).is_err());
+    assert_eq!(db.0.lock().unwrap().playlist(&other.id).unwrap().unwrap(), other);
   }
 
   #[test]

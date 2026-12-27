@@ -1,6 +1,8 @@
 // Медиатека в памяти интерфейса: что лайкнуто и список плейлистов Sonar. Источник правды —
 // локальная база (команды Rust); здесь — копия для сердечек и меню «Добавить в плейлист».
 import { api, errorText, type Album, type Artist, type DupeListId, type Playlist, type RemovedDupes, type Track } from './api'
+import { settings } from './settings.svelte'
+import { receiptText } from './playlist-receipt'
 import { captureLibraryScope, onLibraryScopeChange } from './library-scope'
 import { additionRoom, FREE_ROWS } from './playlist-access'
 import { toast } from './toast.svelte'
@@ -148,7 +150,22 @@ class Library {
     }
   }
 
-  async refreshPlaylists(accept = () => true) {
+  /** Only a native receipt changes the visible copy. Never replace independent mutations
+   *  with the playlist array captured when an IPC request started. */
+  applyPlaylistReceipt(result: Playlist | { removed: string }, accept: () => boolean) {
+    if (!accept()) return
+    ++this.listRead // invalidate a load/refresh which started before this commit
+    if ('removed' in result) this.playlists = this.playlists.filter(p => p.id !== result.removed)
+    else {
+      const row = result.tracks ? { ...result, tracks: null } : result
+      this.playlists = this.playlists.some(p => p.id === row.id)
+        ? this.playlists.map(p => p.id === row.id ? row : p)
+        : [row, ...this.playlists].sort((a, b) => b.created_at - a.created_at)
+    }
+    this.version++
+  }
+
+  async refreshPlaylists(accept = () => true, reportError = true) {
     const lists = ++this.listRead
     const inScope = captureLibraryScope()
     const current = () => inScope() && lists === this.listRead && accept()
@@ -157,8 +174,11 @@ class Library {
       if (!current()) return
       this.playlists = playlists
       this.version++
+      return true
     } catch (e) {
-      if (current()) toast.show(errorText(e))
+      if (!current()) return
+      if (reportError) toast.show(errorText(e))
+      return false
     }
   }
 
@@ -190,13 +210,19 @@ class Library {
 
   async createPlaylist(name: string, tracks: Track[] = []) {
     if (!this.roomForPlaylist(tracks.length)) return null
-    const current = captureLibraryScope()
+    const scope = captureLibraryScope(), stamp = settings.verifiedProfileStamp()
+    if (!stamp) {
+      toast.show(t('Не удалось подтвердить аккаунт. Открой плейлист заново.'))
+      return null
+    }
+    const current = () => scope() && settings.verifiedProfileStamp() === stamp
     try {
-      const p = await api.createPlaylist(name, tracks)
+      const p = await api.createPlaylist(name, tracks, stamp)
       if (!current()) return null
-      await this.refreshPlaylists()
+      this.applyPlaylistReceipt(p, current)
+      const refreshed = await this.refreshPlaylists(current, false)
       if (!current()) return null
-      toast.show(t('Плейлист «{name}» создан', { name: p.name }))
+      toast.show(receiptText(t('Плейлист «{name}» создан', { name: p.name }), refreshed))
       return p
     } catch (e) {
       if (current()) toast.show(errorText(e))

@@ -3,6 +3,7 @@
 import { api, errorText, type Playlist, type Track } from './api'
 import { settings } from './settings.svelte'
 import { importScopeEpoch } from './import-scope'
+import { receiptText } from './playlist-receipt'
 import { library } from './library.svelte'
 import { toast } from './toast.svelte'
 import { lang, t } from './i18n.svelte'
@@ -17,6 +18,8 @@ function open(p: Playlist) {
   const epoch = importScopeEpoch()
   return { label: t('Открыть'), run: () => { if (epoch === importScopeEpoch()) router.go('playlist', p.id) } }
 }
+
+const sourceWrites = new Set<string>()
 
 function saved(p: Playlist, text = t('Сохранено в мои плейлисты')) {
   toast.show(text, TOAST_MS, open(p))
@@ -51,20 +54,45 @@ export async function saveToMine(o: SaveMine): Promise<Playlist | null> {
     return null
   }
   if (!library.roomForPlaylist(o.tracks.length)) return null
+  const key = o.source === undefined ? null : JSON.stringify([epoch, scopeToken, o.source])
+  if (key && sourceWrites.has(key)) return null
+  if (key) sourceWrites.add(key)
   try {
     const name = copyName(o.name, names(), t('копия'))
     // `import_create` помнит источник (`source_ref`): по нему второе нажатие и узнаёт, что уже сохраняли
     const p = o.source !== undefined
-      ? await api.importCreate(name, o.source, o.tracks, scopeToken)
+      ? await api.importCreate(name, o.source, o.tracks, scopeToken, undefined, false, true)
       : await api.createPlaylist(name, o.tracks, scopeToken)
     if (!current()) return null
-    await library.refreshPlaylists(current)
+    library.applyPlaylistReceipt(p, current)
+    const refreshed = await library.refreshPlaylists(current, false)
     if (!current()) return null
-    saved(p)
+    saved(p, receiptText(t('Сохранено в мои плейлисты'), refreshed))
     return p
   } catch (e) {
     if (current()) toast.show(errorText(e))
     return null
+  } finally {
+    if (key) sourceWrites.delete(key)
+  }
+}
+
+/** Sheet/menu approvals keep their original native stamp even if a different owner opens the same id. */
+export async function removeOwnedList(list: Playlist, stamp: string): Promise<boolean> {
+  const epoch = importScopeEpoch()
+  const current = () => !!stamp && epoch === importScopeEpoch() && stamp === importStamp()
+  if (!current()) return false
+  try {
+    await api.deletePlaylist(list, stamp)
+    if (!current()) return false
+    library.applyPlaylistReceipt({ removed: list.id }, current)
+    const refreshed = await library.refreshPlaylists(current, false)
+    if (!current()) return false
+    toast.show(receiptText(t('Плейлист «{title}» удалён', { title: list.name }), refreshed))
+    return true
+  } catch (e) {
+    if (current()) toast.show(errorText(e))
+    return false
   }
 }
 
@@ -84,9 +112,10 @@ export async function saveQueue(): Promise<Playlist | null> {
   try {
     const p = await api.createPlaylist(freeName(queueName(from, new Date(), lang()), names()), $state.snapshot(tracks) as Track[], scopeToken)
     if (!current()) return null
-    await library.refreshPlaylists(current)
+    library.applyPlaylistReceipt(p, current)
+    const refreshed = await library.refreshPlaylists(current, false)
     if (!current()) return null
-    saved(p, t('Очередь сохранена'))
+    saved(p, receiptText(t('Очередь сохранена'), refreshed))
     return p
   } catch (e) {
     if (current()) toast.show(errorText(e))

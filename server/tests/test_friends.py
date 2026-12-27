@@ -482,3 +482,53 @@ def test_taste_requires_both_sides_to_share_each_source_even_after_caching(clien
     for r in pair():
         assert r.json()["percent"] == 22 and r.json()["artists"] == []
         assert r.json()["tracks"][0]["title"] == "zombie"
+
+
+def test_taste_eight_artists_shared_recording_credits_and_hot_revocation(client, con, users):
+    """Два фото из коллекции профиля, еще четыре из той же видимой записи друга; не HTTP-замер CDN."""
+    owner, viewer = uid(con, "kostya"), uid(con, "mira")
+    befriend(client, users, "mira", "kostya")
+    for user in [owner, viewer]:
+        put(con, user, "playlist", "p", {"name": "Пары"})
+        put(con, user, "setting", "privacy.playlists", "friends")
+        for i in range(8):
+            ref, name = f"sc:{100+i}", f"Artist {i}"
+            con.execute("INSERT INTO plays (user_id,ref,artist,played_at,listened_ms) VALUES (?,?,?,?,?)",
+                        (user, ref, name, 100+i, 60_000))
+            credit = {"name": name, "ref": f"sca:{i+1}", "avatar_url": f"https://img.example/{i}.jpg"}
+            card = {"ref": ref, "title": f"T{i}", "artist": name, "cover_url": f"https://img.example/cover{i}.jpg"}
+            if user == owner and i < 2 or user == viewer and i < 6:
+                card["artists"] = [credit]
+            if user == viewer and i == 6:
+                card.update(ref="sc:900", artists=[credit])  # одно имя, ДРУГАЯ запись
+            put(con, user, "playlist_item", str(i), {"playlist_id":"p", "track":card})
+    url, auth = "/api/users/kostya/taste", h(users['mira'][0])
+    def fetch():
+        r=client.get(url, headers=auth)
+        assert r.status_code==200 and "no-store" in r.headers["cache-control"]
+        return r.json()
+    def photos(r):
+        return [a["name"] for a in r["artists"] if a.get("ref_verified") and a.get("avatar_url")]
+    initial=fetch()
+    assert len(initial["artists"])==8 and set(photos(initial))=={f"Artist {i}" for i in range(6)}
+    assert all(a.get("cover_url") for a in initial["artists"])
+    # A local ref reused across accounts is not a shared provider recording.
+    for u in (owner, viewer):
+        card = {"ref": "local:7", "artist": "Artist 7", "title": "Offline", "cover_url":"https://img.example/cover7.jpg"}
+        if u == viewer:
+            card["artists"] = [{"name":"Artist 7", "ref":"sca:77", "avatar_url":"https://img.example/wrong.jpg"}]
+        put(con,u,"playlist_item","local",{"playlist_id":"p", "track":card})
+    assert "Artist 7" not in photos(fetch())
+    put(con, viewer, "playlist_item","cross",{"playlist_id":"p","track":{"ref":"sc:107", "artist":"Artist 7",
+        "artists":[{"name":"Artist 7","ref":"yma:7","avatar_url":"https://img.example/unverified.jpg"}]}})
+    assert "Artist 7" not in photos(fetch())
+    # Одинаковая запись, два разных ID: при коллизии не брать ни один.
+    put(con, viewer, "playlist_item","conflict",{"playlist_id":"p","track":{"ref":"sc:101", "artist":"Artist 1",
+        "artists":[{"name":"Artist 1","ref":"sca:999","avatar_url":"https://img.example/wrong.jpg"}]}})
+    assert "Artist 1" not in photos(fetch())
+    put(con,viewer,"setting","privacy.hidden_playlists",["p"])
+    hidden=fetch()
+    assert len(photos(hidden))==2 and hidden["percent"]==initial["percent"]
+    assert [a["name"] for a in hidden["artists"]]==[a["name"] for a in initial["artists"]]
+    put(con,owner,"setting","privacy.hidden_playlists",["p"])
+    assert not photos(fetch())

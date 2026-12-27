@@ -1,3 +1,9 @@
+<script lang="ts" module>
+  import { SvelteSet } from 'svelte/reactivity'
+  // Multiple surfaces for one source share the same confirmation/write, not a global busy flag.
+  const pending = new SvelteSet<string>()
+</script>
+
 <script lang="ts">
   import { onDestroy } from 'svelte'
   import Icon from './Icon.svelte'
@@ -6,14 +12,18 @@
   import { t } from '../lib/i18n.svelte'
   import { confirm } from '../lib/confirm.svelte'
   import { toast } from '../lib/toast.svelte'
-  import { importScopeEpoch } from '../lib/import-scope'
+  import { importScopeEpoch, onImportScopeChange } from '../lib/import-scope'
   import { importStamp } from '../lib/save-mine.svelte'
+  import { receiptText } from '../lib/playlist-receipt'
   import { router } from '../app/router.svelte'
 
   let { source, disabled = false, save, primary = false }: {
     source: string; disabled?: boolean; save: () => Promise<void>; primary?: boolean
   } = $props()
-  let busy = $state(false)
+  let epoch = $state(importScopeEpoch())
+  onDestroy(onImportScopeChange(() => { epoch = importScopeEpoch() }))
+  const key = $derived(JSON.stringify([epoch, source]))
+  const busy = $derived(pending.has(key))
   let mounted = true
   onDestroy(() => { mounted = false })
   const copy = $derived(library.playlists.find(p => p.source_ref === source))
@@ -23,24 +33,26 @@
     if (busy) return
     const list = copy
     if (list && shared) return router.go('playlist', list.id)
-    const epoch = importScopeEpoch(), stamp = importStamp()
-    const current = () => epoch === importScopeEpoch() && !!stamp && stamp === importStamp()
-    busy = true
+    const capturedEpoch = importScopeEpoch(), stamp = importStamp(), work = key, expectedSource = source
+    const current = () => capturedEpoch === importScopeEpoch() && !!stamp && stamp === importStamp()
+    pending.add(work)
     try {
       if (!list) return await save()
       const ok = await confirm.ask({
         title: t('Убрать из моих плейлистов'), text: list.name,
         yes: t('Удалить'), no: t('Отмена'), danger: true,
       })
-      if (!ok || !mounted || !current() || copy?.id !== list.id || shared || copy.updated_at !== list.updated_at) return
-      await api.deletePlaylist(list.id)
+      if (!ok || !mounted || !current() || source !== expectedSource || copy?.id !== list.id || shared ||
+          copy.updated_at !== list.updated_at || copy.revision !== list.revision) return
+      await api.removeSavedPlaylist(list, expectedSource, stamp)
       if (!current()) return
-      await library.refreshPlaylists(current)
-      if (current()) toast.show(t('Плейлист «{title}» удалён', { title: list.name }))
+      library.applyPlaylistReceipt({ removed: list.id }, current)
+      const refreshed = await library.refreshPlaylists(current, false)
+      if (current()) toast.show(receiptText(t('Плейлист «{title}» удалён', { title: list.name }), refreshed))
     } catch (error) {
       if (current()) toast.show(errorText(error))
     } finally {
-      busy = false
+      pending.delete(work)
     }
   }
 </script>

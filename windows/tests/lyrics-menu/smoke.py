@@ -80,20 +80,18 @@ with sync_playwright() as pw:
         assert panel.bounding_box()["y"] + panel.bounding_box()["height"] <= trigger.bounding_box()["y"] - 6
         capture(page, f"lyrics-menu-{width}x{height}-{'light' if light else 'dark'}")
         scroll = panel.locator(".scroll")
-        actions = panel.get_by_role("button", name="Карточка со строками")
+        expect(panel.get_by_role("button", name="Карточка со строками")).to_have_count(0)
         slider = panel.get_by_role("slider", name="Смещение текста, мс")
         if fontsize == 16 and height >= 720:
             # With default text size, see the offset and all actions without scrolling.
             assert scroll.evaluate("el => el.scrollHeight <= el.clientHeight + 1"), (width, height, panel.bounding_box(), scroll.evaluate("el => [el.clientHeight, el.scrollHeight, Array.from(el.children, section => [section.className, section.offsetHeight]) ]"))
             bottom = panel.bounding_box()["y"] + panel.bounding_box()["height"]
-            for item in (slider, actions):
-                assert item.bounding_box()["y"] + item.bounding_box()["height"] <= bottom
+            assert slider.bounding_box()["y"] + slider.bounding_box()["height"] <= bottom
         else:
-            # At 125% or in little vertical room, scroll inside the window only.
-            assert scroll.evaluate("el => el.scrollHeight > el.clientHeight")
-            actions.scroll_into_view_if_needed()
-            assert actions.bounding_box()["y"] + actions.bounding_box()["height"] <= height
-            assert scroll.evaluate("el => el.scrollTop > 0")
+            # A compact menu can fit at 125%; scroll only if its actual contents overflow.
+            slider.scroll_into_view_if_needed()
+            assert slider.bounding_box()["y"] + slider.bounding_box()["height"] <= height
+            assert page.evaluate("document.documentElement.scrollTop") == 0
         close = panel.get_by_role("button", name="Закрыть")
         assert close.bounding_box()["y"] >= panel.bounding_box()["y"]
         page.keyboard.press("Escape")
@@ -183,16 +181,21 @@ with sync_playwright() as pw:
     translit = panel.get_by_role("switch", name="Транслитерация")
     translit.click()
     expect(translit).to_have_attribute("aria-checked", "true")
-    panel.get_by_role("button", name="Найти текст заново").click()
-    expect(panel.get_by_role("status")).to_have_text("Текст актуален")
-    assert page.evaluate("fixture.calls.refresh") is True
-    panel.get_by_role("button", name="Карточка со строками").click()
+    # Since e152cbe6 a healthy text has no duplicate lookup/card action in View and lyrics.
+    expect(panel.get_by_role("button", name="Найти текст заново")).to_have_count(0)
+    expect(panel.get_by_role("button", name="Карточка со строками")).to_have_count(0)
+    page.keyboard.press("Escape")
     expect(panel).to_be_hidden()
-    assert page.evaluate("fixture.lyricPick.on") is True
+    page.locator('.lyrics [data-line="0"]').press('Control+f')
+    search = page.get_by_role('searchbox', name='Найти в тексте')
+    expect(search).to_be_focused()
+    search.fill('дождь')
+    expect(page.locator('.lyrics .reading-tools [role=status]')).to_have_text('1 / 1')
+    search.press('Escape')
+    expect(search).to_have_count(0)
     assert page.evaluate("fixture.calls.playToggle") == 0
     page.locator(".fs").press("Space")
     assert page.evaluate("fixture.calls.playToggle") == 1
-    page.evaluate("fixture.lyricPick.cancel()")
 
     # Right click near the top opens below the pointer, not at a stale button position.
     page.evaluate("window.originalText = fixture.lyrics.data; fixture.lyrics.data = null; fixture.lyrics.status = 'none'")

@@ -255,9 +255,9 @@
     max-width: 100%;
     margin: 0 auto;
     touch-action: none;
-    transition:
-      width 0.3s var(--ease),
-      height 0.3s var(--ease);
+    /* The grid and its hit targets use the measured pixels immediately.
+       Animating only this parent from 0px moves its center independently and
+       pushes the right-hand controls out of the viewport during entry. */
   }
   .tiles {
     position: absolute;

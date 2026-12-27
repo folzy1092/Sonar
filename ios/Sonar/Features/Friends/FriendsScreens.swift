@@ -265,6 +265,17 @@ struct FriendAvatar: View {
 /// Профиль другого слушателя (как ПК `pages/UserPage.svelte`): шапка, кнопка отношения, общие друзья, «Схожесть» другу.
 struct UserProfileScreen: View {
     let username: String
+    var body: some View {
+        // A different viewer, friend, or local visibility policy cannot reuse the previous tiles.
+        let settings = SettingsStore.shared
+        let scope = [username, RemoteLibraryScope.ownerKey, String(FriendsStore.shared.visibilityRevision), settings.string(HiddenPlaylists.key)] +
+            ["privacy.stats", "privacy.likes", "privacy.playlists"].map { Audience.of(settings.value($0)).rawValue }
+        UserProfileContent(username: username).id(scope)
+    }
+}
+
+private struct UserProfileContent: View {
+    let username: String
     @Environment(Router.self) private var router
     @Environment(PlaybackEngine.self) private var engine
     @Environment(ChromeState.self) private var chrome
@@ -274,6 +285,7 @@ struct UserProfileScreen: View {
     @State private var relation: FriendRelation?
     @State private var profile: FriendProfile?
     @State private var profileOwner: String?
+    @State private var profileReads = 0
     @State private var taste: ServerTaste?
     @State private var failed: String?
     @State private var busy = false
@@ -300,104 +312,10 @@ struct UserProfileScreen: View {
             VStack(alignment: .leading, spacing: Sp.s4) {
                 PinnedBarSlot(width: nil)
                     .padding(.top, 8)
-                FriendAvatar(member: FriendMember(username: username, displayName: profile?.displayName ?? username,
-                                                  avatarURL: profile?.avatarURL), size: 96)
-                HStack(spacing: 8) {
-                    Text(profile?.displayName.isEmpty == false ? profile!.displayName : "@\(username)").sonarFont(.h2)
-                    // значок подписки Sonar Deep — только если сервер прислал `deep: true` (`SonarDeep.deepBadgeText`)
-                    if let deepBadge = SonarDeep.deepBadgeText(nil, serverDeep: profile?.deep == true) {
-                        DevBadge(size: 12, label: deepBadge, hint: t("Подписка Sonar Deep"))
-                    }
-                }
-                if profile?.displayName.isEmpty == false {
-                    Text("@\(username)").sonarFont(.small).foregroundStyle(Theme.textSecondary)
-                }
-                if let np = profile?.nowPlaying {
-                    // «Сейчас слушает» — тап включает этот трек (FIXES Э5в §1); без ref играть нечего — без кнопки
-                    Button { if let track = np.track { engine.play([track], at: 0, context: np.title, tapped: true) } } label: {
-                        HStack(spacing: Sp.s3) {
-                            CoverImage(url: np.coverURL, cornerRadius: 8).frame(width: 44, height: 44)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(t("Сейчас слушает")).sonarFont(.meta).foregroundStyle(Theme.accent)
-                                Text(np.title).sonarFont(.small, weight: .medium).foregroundStyle(Theme.text).lineLimit(1)
-                                Text(np.artist).sonarFont(.meta).foregroundStyle(Theme.textSecondary).lineLimit(1)
-                            }
-                            Spacer(minLength: 0)
-                            if np.track != nil { SonarIcon(.play, size: 18).foregroundStyle(Theme.textTertiary) }
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(PressableStyle(scale: 0.98))
-                    .disabled(np.track == nil)
-                    if relation?.relation == .friend, !offline.isOn, let track = np.track {
-                        FriendReactRow(username: username, track: track)
-                    }
-                }
-                if let failed {
-                    Text(failed).sonarFont(.small).foregroundStyle(Theme.textSecondary)
-                }
-                if let button = FriendsCore.button(relation) {
-                    Button { Task { await press(button) } } label: {
-                        Text(t(button.label)).sonarFont(.body, weight: .semibold)
-                            .padding(.horizontal, Sp.s5)
-                            .frame(height: Ctl.l)
-                            .foregroundStyle(button.primary ? Theme.accentInk : Theme.text)
-                            .background(button.primary ? Theme.accent : Theme.raised, in: Capsule())
-                    }
-                    .buttonStyle(PressableStyle(scale: 0.96))
-                    .disabled(button.action == nil || busy)
-                }
-                if relation?.relation == .friend {
-                    Button {
-                        Task {
-                            do { openedThread = try await DMStore.shared.open(username) } catch { router.say(error.localizedDescription) }
-                        }
-                    } label: {
-                        Text(t("Написать")).sonarFont(.body, weight: .semibold)
-                            .padding(.horizontal, Sp.s5).frame(height: Ctl.l)
-                            .foregroundStyle(Theme.text).background(Theme.raised, in: Capsule())
-                    }
-                    .buttonStyle(PressableStyle(scale: 0.96))
-                    if !offline.isOn { DuoMixButton(username: username, profile: profile) }
-                }
-                if let mutual = relation?.mutual, mutual > 0 {
-                    Text(tn(mutual, "{n} общий друг", "{n} общих друга", "{n} общих друзей").replacingOccurrences(of: "{n}", with: "\(mutual)"))
-                        .sonarFont(.meta).foregroundStyle(Theme.textSecondary)
-                }
-                if let taste {
-                    VStack(alignment: .leading, spacing: Sp.s2) {
-                        Text(t("Схожесть")).sonarFont(.sub)
-                        Text("\(taste.percent)%").sonarFont(.display).monospacedDigit()
-                        if !taste.artists.isEmpty {
-                            Text(taste.artists.prefix(8).map(\.name).joined(separator: " · "))
-                                .sonarFont(.small).foregroundStyle(Theme.textSecondary)
-                        }
-                    }
-                    .padding(Sp.s4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                }
-                if let f = profile?.friends, !f.users.isEmpty {
-                    VStack(alignment: .leading, spacing: Sp.s2) {
-                        Text("\(t("Друзья")) · \(f.count)").sonarFont(.sub)
-                        HStack(spacing: Sp.s2) {
-                            ForEach(f.users) { u in
-                                Button { router.push(.user(username: u.username), on: chrome.tab, chrome: chrome) } label: {
-                                    FriendAvatar(member: u, size: Ctl.l)
-                                }
-                                .buttonStyle(PressableStyle(scale: 0.94))
-                                .accessibilityLabel("@\(u.username)")
-                            }
-                        }
-                    }
-                }
-                likesSection
-                playlistsSection
-                artistsSection
-                if let r = relation?.relation, r != .blocked, r != .me {
-                    Button(t("Заблокировать")) { confirmBlock = true }
-                        .sonarFont(.small)
-                        .foregroundStyle(Theme.danger)
+                if offline.isOn {
+                    offlineContent
+                } else {
+                    onlineContent
                 }
             }
             .padding(.horizontal, Sp.s4)
@@ -411,7 +329,7 @@ struct UserProfileScreen: View {
             }
         }
         .statusBarBackdrop(page: true)
-        .task { await load() }
+        .task(id: [username, RemoteLibraryScope.ownerKey, String(offline.isOn)]) { await load() }
         .navigationDestination(isPresented: Binding(get: { openedThread != nil }, set: { if !$0 { openedThread = nil } })) {
             if let id = openedThread { ThreadScreen(threadID: id).toolbar(.hidden, for: .navigationBar) }
         }
@@ -421,6 +339,116 @@ struct UserProfileScreen: View {
         .confirmationDialog(t("Заблокировать @{name}? Этот человек не сможет писать тебе и звать в друзья.", ["name": username]),
                             isPresented: $confirmBlock, titleVisibility: .visible) {
             Button(t("Заблокировать"), role: .destructive) { Task { await run { try await store.block(username) } } }
+        }
+    }
+
+    @ViewBuilder private var offlineContent: some View {
+        Text(t("Нет доступа к сети: включён офлайн-режим")).sonarFont(.small).foregroundStyle(Theme.textSecondary)
+        if profileOwner == RemoteLibraryScope.ownerKey, let taste, !taste.artists.isEmpty {
+            Text(t("Общие исполнители")).sonarFont(.sub)
+            artistShelf(Array(taste.artists.prefix(8)))
+        }
+        artistsSection
+    }
+
+    @ViewBuilder private var onlineContent: some View {
+        FriendAvatar(member: FriendMember(username: username, displayName: profile?.displayName ?? username,
+                                          avatarURL: profile?.avatarURL), size: 96)
+        HStack(spacing: 8) {
+            Text(profile?.displayName.isEmpty == false ? profile!.displayName : "@\(username)").sonarFont(.h2)
+            // значок подписки Sonar Deep — только если сервер прислал `deep: true` (`SonarDeep.deepBadgeText`)
+            if let deepBadge = SonarDeep.deepBadgeText(nil, serverDeep: profile?.deep == true) {
+                DevBadge(size: 12, label: deepBadge, hint: t("Подписка Sonar Deep"))
+            }
+        }
+        if profile?.displayName.isEmpty == false {
+            Text("@\(username)").sonarFont(.small).foregroundStyle(Theme.textSecondary)
+        }
+        if let np = profile?.nowPlaying {
+            // «Сейчас слушает» — тап включает этот трек (FIXES Э5в §1); без ref играть нечего — без кнопки
+            Button { if let track = np.track { engine.play([track], at: 0, context: np.title, tapped: true) } } label: {
+                HStack(spacing: Sp.s3) {
+                    CoverImage(url: np.coverURL, cornerRadius: 8).frame(width: 44, height: 44)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(t("Сейчас слушает")).sonarFont(.meta).foregroundStyle(Theme.accent)
+                        Text(np.title).sonarFont(.small, weight: .medium).foregroundStyle(Theme.text).lineLimit(1)
+                        Text(np.artist).sonarFont(.meta).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 0)
+                    if np.track != nil { SonarIcon(.play, size: 18).foregroundStyle(Theme.textTertiary) }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableStyle(scale: 0.98))
+            .disabled(np.track == nil)
+            if relation?.relation == .friend, !offline.isOn, let track = np.track {
+                FriendReactRow(username: username, track: track)
+            }
+        }
+        if let failed {
+            Text(failed).sonarFont(.small).foregroundStyle(Theme.textSecondary)
+        }
+        if let button = FriendsCore.button(relation) {
+            Button { Task { await press(button) } } label: {
+                Text(t(button.label)).sonarFont(.body, weight: .semibold)
+                    .padding(.horizontal, Sp.s5)
+                    .frame(height: Ctl.l)
+                    .foregroundStyle(button.primary ? Theme.accentInk : Theme.text)
+                    .background(button.primary ? Theme.accent : Theme.raised, in: Capsule())
+            }
+            .buttonStyle(PressableStyle(scale: 0.96))
+            .disabled(button.action == nil || busy)
+        }
+        if relation?.relation == .friend {
+            Button {
+                Task {
+                    do { openedThread = try await DMStore.shared.open(username) } catch { router.say(error.localizedDescription) }
+                }
+            } label: {
+                Text(t("Написать")).sonarFont(.body, weight: .semibold)
+                    .padding(.horizontal, Sp.s5).frame(height: Ctl.l)
+                    .foregroundStyle(Theme.text).background(Theme.raised, in: Capsule())
+            }
+            .buttonStyle(PressableStyle(scale: 0.96))
+            if !offline.isOn { DuoMixButton(username: username, profile: profile) }
+        }
+        if let mutual = relation?.mutual, mutual > 0 {
+            Text(tn(mutual, "{n} общий друг", "{n} общих друга", "{n} общих друзей").replacingOccurrences(of: "{n}", with: "\(mutual)"))
+                .sonarFont(.meta).foregroundStyle(Theme.textSecondary)
+        }
+        if profileOwner == RemoteLibraryScope.ownerKey, !offline.isOn, let taste {
+            VStack(alignment: .leading, spacing: Sp.s2) {
+                Text(t("Схожесть")).sonarFont(.sub)
+                Text("\(taste.percent)%").sonarFont(.display).monospacedDigit()
+                if !taste.artists.isEmpty {
+                    artistShelf(Array(taste.artists.prefix(8)))
+                }
+            }
+            .padding(Sp.s4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        if let f = profile?.friends, !f.users.isEmpty {
+            VStack(alignment: .leading, spacing: Sp.s2) {
+                Text("\(t("Друзья")) · \(f.count)").sonarFont(.sub)
+                HStack(spacing: Sp.s2) {
+                    ForEach(f.users) { u in
+                        Button { router.push(.user(username: u.username), on: chrome.tab, chrome: chrome) } label: {
+                            FriendAvatar(member: u, size: Ctl.l)
+                        }
+                        .buttonStyle(PressableStyle(scale: 0.94))
+                        .accessibilityLabel("@\(u.username)")
+                    }
+                }
+            }
+        }
+        likesSection
+        playlistsSection
+        artistsSection
+        if let r = relation?.relation, r != .blocked, r != .me {
+            Button(t("Заблокировать")) { confirmBlock = true }
+                .sonarFont(.small)
+                .foregroundStyle(Theme.danger)
         }
     }
 
@@ -481,30 +509,34 @@ struct UserProfileScreen: View {
     }
 
     @ViewBuilder private var artistsSection: some View {
-        if let artists = profile?.topArtists, !artists.isEmpty {
+        if profileOwner == RemoteLibraryScope.ownerKey, let artists = profile?.topArtists, !artists.isEmpty {
             VStack(alignment: .leading, spacing: Sp.s2) {
                 Text(t("Чаще всего слушает")).sonarFont(.sub)
-                ScrollView(.horizontal) {
-                    HStack(alignment: .top, spacing: Sp.s4) {
-                        ForEach(artists, id: \.name) { artist in
-                            Button { openArtist(artist) } label: {
-                                artistTile(artist)
-                            }
-                            .buttonStyle(PressableStyle(scale: 0.96))
-                        }
-                    }
-                }
-                .scrollIndicators(.hidden)
+                artistShelf(artists)
             }
         }
     }
 
+    private func artistShelf(_ artists: [FriendProfile.TopArtist]) -> some View {
+        ScrollView(.horizontal) {
+            HStack(alignment: .top, spacing: Sp.s4) {
+                ForEach(artists, id: \.name) { artist in
+                    Button { openArtist(artist) } label: { artistTile(artist) }
+                        .buttonStyle(PressableStyle(scale: 0.96))
+                        .accessibilityLabel(artist.name)
+                        .disabled(offline.isOn)
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+    }
+
     /// Есть ref — страница исполнителя; нет — поиск по имени (как ПК).
     private func openArtist(_ artist: FriendProfile.TopArtist) {
-        if let ref = artist.ref, !ref.isEmpty {
+        guard !offline.isOn, profileOwner == RemoteLibraryScope.ownerKey else { return }
+        if let ref = artist.verifiedRef {
             router.push(.artist(ref: ref, name: artist.name), on: chrome.tab, chrome: chrome)
         } else {
-            guard profileOwner == RemoteLibraryScope.ownerKey else { return }
             router.requestSearch(artist.name)
             chrome.select(.search)
         }
@@ -512,7 +544,8 @@ struct UserProfileScreen: View {
 
     private func artistTile(_ artist: FriendProfile.TopArtist) -> some View {
         VStack(spacing: Sp.s1) {
-            CoverImage(url: artist.imageURL, cornerRadius: 36).frame(width: 72, height: 72)
+            FriendArtistPortrait(artist: artist, owner: profileOwner, offline: offline.isOn)
+                .id(artist).frame(width: 72, height: 72)
             Text(artist.name).sonarFont(.small, weight: .medium).foregroundStyle(Theme.text).lineLimit(1)
         }
         .frame(width: 84)
@@ -538,21 +571,31 @@ struct UserProfileScreen: View {
     }
 
     private func load() async {
-        guard FriendsCore.validNick(username) else {
-            failed = t("Такого пользователя нет")
-            return
-        }
-        let owner = RemoteLibraryScope.ownerKey
+        profileReads &+= 1
+        let request = profileReads, owner = RemoteLibraryScope.ownerKey
+        @MainActor func current() -> Bool { request == profileReads && owner == RemoteLibraryScope.ownerKey && !Task.isCancelled }
+        guard !offline.isOn else { return }
+        profile = nil; taste = nil; relation = nil; profileOwner = nil; failed = nil
+        extraLikes = []; nextLikes = nil; likesExhausted = false
+        guard FriendsCore.validNick(username) else { failed = t("Такого пользователя нет"); return }
         let loaded = await store.profile(username)
-        guard owner == RemoteLibraryScope.ownerKey, !Task.isCancelled else { return }
-        profileOwner = owner
-        profile = loaded
+        guard current() else { return }
         do {
-            relation = try await store.relation(username)
+            let relationship = try await store.relation(username)
+            guard current() else { return }
+            relation = relationship
+            if relationship.relation != .blocked { profileOwner = owner; profile = loaded }
             failed = nil
-            taste = relation?.relation == .friend ? await store.taste(username) : nil
+            let result = relationship.relation == .friend ? await store.taste(username) : nil
+            guard current() else { return }
+            taste = result
         } catch {
-            failed = error.localizedDescription
+            if current() {
+                // Preserve the independently authorized public presentation, but never publish its
+                // artist shelf without a relationship decision or keep it in the offline snapshot.
+                profile = loaded
+                failed = error.localizedDescription
+            }
         }
     }
 

@@ -17,6 +17,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 
+pub(crate) mod artist_header;
 pub mod backfill;
 pub mod fallback;
 pub mod import;

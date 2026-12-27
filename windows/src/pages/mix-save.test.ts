@@ -24,6 +24,7 @@ describe('recommendation toggle is wired to the exact snapshot', () => {
     expect(save).toContain('api.removeRecommendation(shelf, currentTitle, word, trackRefs, state.scopeToken, p.id)')
     expect(src).toContain("t(saved?.playlist ? 'Убрать из моих плейлистов' : 'В мои плейлисты')")
     expect(src).toContain('JSON.stringify([scopeEpoch, shelf, refs, title, copyWord])')
-    expect(save).toContain('if (currentScope()) await library.refreshPlaylists(currentScope)')
+    expect(save).toContain('library.refreshPlaylists(currentScope, false)')
+    expect(save).toContain('library.applyPlaylistReceipt({ removed: p.id }, currentScope)')
   })
 })

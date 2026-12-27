@@ -21,6 +21,7 @@
   import { library } from '../lib/library.svelte'
   import { copyName } from '../lib/playlist-copy'
   import { toast } from '../lib/toast.svelte'
+  import { receiptText } from '../lib/playlist-receipt'
   import { confirm } from '../lib/confirm.svelte'
   import { importScopeEpoch } from '../lib/import-scope'
   import { captureLibraryScope, onLibraryScopeChange } from '../lib/library-scope'
@@ -33,6 +34,7 @@
   let filter = $state('')
   let saving = $state(false)
   let picking = $state(false)
+  let retryState = $state(0), failedKey = $state('')
   let scopeEpoch = $state(importScopeEpoch())
   let savedState = $state<{ key: string; scopeToken: string; playlist: Playlist | null } | null>(null)
   const shelf = id === 'new' ? 'discoveries' : id
@@ -83,6 +85,8 @@
   // Re-open, recommendation refresh, language and library mutations re-read the local database.
   $effect(() => {
     library.version
+    void retryState
+    failedKey = ''
     const key = saveKey
     const trackRefs = $state.snapshot(refs)
     const currentTitle = title
@@ -92,7 +96,12 @@
     // Другая подборка сразу исключена условием savedState.key === saveKey.
     if (trackRefs.length) void api.recommendationState(shelf, currentTitle, word, trackRefs).then(
       result => { if (active && key === saveKey) savedState = { key, ...result } },
-      e => { if (active && key === saveKey) toast.show(errorText(e)) },
+      e => {
+        if (!active || key !== saveKey) return
+        failedKey = key
+        // A failed snapshot reread cannot undo or obscure a known commit.
+        if (!saved) toast.show(errorText(e))
+      },
     )
     return () => { active = false }
   })
@@ -111,18 +120,31 @@
     const currentScope = () => epoch === importScopeEpoch()
     const current = () => currentScope() && key === saveKey
     saving = true
+    let message = '', open: {label: string; run: () => void} | undefined
     try {
       if (state.playlist) {
         const p = state.playlist
         if (!await confirm.ask({ title: t('Убрать из моих плейлистов'), text: p.name, yes: t('Удалить'), no: t('Отмена'), danger: true }) || !current()) return
         await api.removeRecommendation(shelf, currentTitle, word, trackRefs, state.scopeToken, p.id)
-        if (current()) { savedState = { key, scopeToken: state.scopeToken, playlist: null }; toast.show(t('Плейлист «{title}» удалён', { title: p.name })) }
+        library.applyPlaylistReceipt({ removed: p.id }, currentScope)
+        if (current()) {
+          savedState = { key, scopeToken: state.scopeToken, playlist: null }
+          message = t('Плейлист «{title}» удалён', { title: p.name })
+        }
       } else {
         if (!library.roomForPlaylist() || !current()) return
         const p = await api.saveRecommendation(shelf, currentTitle, word, copyName(currentTitle, library.playlists.map(p => p.name), word), tracks, state.scopeToken)
-        if (current()) { savedState = { key, scopeToken: state.scopeToken, playlist: p }; toast.show(t('Сохранено в мои плейлисты'), 4000, { label: t('Открыть'), run: () => { if (currentScope()) router.go('playlist', p.id) } }) }
+        library.applyPlaylistReceipt(p, currentScope)
+        if (current()) {
+          savedState = { key, scopeToken: state.scopeToken, playlist: p }
+          message = t('Сохранено в мои плейлисты')
+          open = { label: t('Открыть'), run: () => { if (currentScope()) router.go('playlist', p.id) } }
+        }
       }
-      if (currentScope()) await library.refreshPlaylists(currentScope)
+      if (!currentScope()) return
+      const refreshed = await library.refreshPlaylists(currentScope, false)
+      if (current() && message) toast.show(receiptText(message, refreshed), 4000, open)
+
     } catch (e) {
       if (current()) toast.show(errorText(e))
     } finally { if (currentScope()) saving = false }
@@ -161,9 +183,13 @@
         {/if}
       </span>
     {/if}
+    {#if !saved && failedKey === saveKey}
+      <button class="tool" onclick={() => retryState++}><Icon name="refresh" size={16} /> {t('Повторить')}</button>
+    {:else}
     <button class="tool" disabled={saving || !items.length || !saved} onclick={save}>
       <Icon name={saved?.playlist ? "check" : "addCircle"} size={16} /> {t(saved?.playlist ? 'Убрать из моих плейлистов' : 'В мои плейлисты')}
     </button>
+    {/if}
   {/snippet}
   {#snippet tools()}
     <label class="find">

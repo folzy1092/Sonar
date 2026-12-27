@@ -1,5 +1,6 @@
 // Умные плейлисты в памяти интерфейса: список для медиатеки и открытый конструктор правил.
 // Источник правды — локальная база (`store/smart.rs`), правила — lib/smart.ts.
+import { captureLibraryScope } from './library-scope'
 import { api, errorText, type SmartPlaylist } from './api'
 import { library } from './library.svelte'
 import { toast } from './toast.svelte'
@@ -76,15 +77,17 @@ class SmartLists {
 
   /** «Сохранить как обычный плейлист»: снимок текущих треков — дальше живёт сам по себе. */
   async snapshot(p: SmartPlaylist) {
+    const current = captureLibraryScope()
     let tracks = p.tracks
     if (tracks === null || tracks === undefined) {
       try {
         tracks = (await api.smartPlaylist(p.id)).tracks ?? []
       } catch (e) {
-        toast.show(errorText(e))
+        if (current()) toast.show(errorText(e))
         return null
       }
     }
+    if (!current()) return null
     if (!tracks.length) {
       toast.show(t('В плейлисте нет треков — сохранять нечего'))
       return null

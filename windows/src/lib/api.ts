@@ -180,6 +180,8 @@ export interface TravelPreview {
 }
 
 export interface Playlist {
+  /** Local SQLite revision, sent as text to preserve every i64. Old cached summaries have no receipt. */
+  revision?: string
   id: string
   name: string
   hidden: boolean
@@ -661,6 +663,8 @@ export const api = {
     call<void>('record_play', { play, account, scopeToken }),
 
   searchMore: (q: string, src: Source, limit = 12) => call<SearchMore>('search_more', { q, src, limit }),
+  artistHeader: (artistRef: string, cachedOnly: boolean, scopeToken: string) =>
+    call<Artist | null>('artist_header', { artistRef, cachedOnly, scopeToken }),
   artistPage: (artistRef: string) => call<{ artist: Artist; top: Track[]; albums: Album[] }>('artist_page', { artistRef }),
   /** Из сохранённого (каталог + кэш треков), когда сервис не отвечает; без сети. */
   artistPageSaved: (artistRef: string) =>
@@ -705,10 +709,11 @@ export const api = {
     if (epoch === importScopeEpoch()) playlistEdited(id,result.deleted)
     return result
   },
-  importCreate: async (name: string, source: string, tracks: Track[], scopeToken?: string, stamp?: string, keepRepeats = false) => {
+  importCreate: async (name: string, source: string, tracks: Track[], scopeToken = settings.verifiedProfileStamp(), stamp?: string, keepRepeats = false, saveOnly = false) => {
     const epoch = importScopeEpoch()
-    const p = await persistImport('import_create', { name, source, tracks, ...(stamp ? {stamp, keepRepeats} : {}) }, scopeToken)
-    if (epoch === importScopeEpoch()) playlistEdited(p.id)
+    const p = await persistImport('import_create', { name, source, tracks, ...(saveOnly ? { saveOnly } : {}), ...(stamp ? {stamp, keepRepeats} : {}) }, scopeToken)
+    if (saveOnly && (!p?.id || p.source_ref !== source)) throw new Error(t('Плейлист изменился. Открой его заново.'))
+    if (epoch === importScopeEpoch() && scopeToken === settings.verifiedProfileStamp()) playlistEdited(p.id)
     return p
   },
 
@@ -733,10 +738,24 @@ export const api = {
   likedCatalog: <T>(kind: 'album' | 'artist') => call<T[]>('liked_catalog', { kind }),
   playlists: () => call<Playlist[]>('playlists'),
   playlist: (id: string) => call<Playlist>('playlist', { id }),
-  createPlaylist: (name: string, tracks?: Track[], scopeToken?: string) => call<Playlist>('create_playlist', { name, tracks, scopeToken }),
+  createPlaylist: (name: string, tracks: Track[], scopeToken: string) => call<Playlist>('create_playlist', { name, tracks, scopeToken }),
   updatePlaylist: (id: string, patch: { name?: string; hidden?: boolean }) =>
     call<void>('update_playlist', { id, ...patch }).then((r) => (patch.name !== undefined && playlistEdited(id), r)),
-  deletePlaylist: (id: string) => call<void>('delete_playlist', { id }).then((r) => (playlistEdited(id, true), r)),
+  removeSavedPlaylist: async (list: Playlist, source: string, scopeToken: string) => {
+    const epoch = importScopeEpoch()
+    if (!scopeToken || !list.revision || !source || list.source_ref !== source) {
+      throw new Error(t('Плейлист изменился. Открой его заново.'))
+    }
+    await call<void>('remove_saved_playlist', { id: list.id, source, scopeToken, revision: list.revision, updatedAt: list.updated_at })
+    if (epoch === importScopeEpoch() && scopeToken === settings.verifiedProfileStamp()) playlistEdited(list.id, true)
+  },
+  deletePlaylist: async (list: Playlist, scopeToken: string) => {
+    const epoch = importScopeEpoch()
+    if (!scopeToken || !list.revision) throw new Error(t('Плейлист изменился. Открой его заново.'))
+    await call<void>('delete_playlist', { id: list.id, source: list.source_ref, revision: list.revision,
+      updatedAt: list.updated_at, sharedOwner: list.owner?.username ?? null, scopeToken })
+    if (epoch === importScopeEpoch() && scopeToken === settings.verifiedProfileStamp()) playlistEdited(list.id, true)
+  },
   addToPlaylist: (id: string, tracks: Track[], position: 'start' | 'end' = 'end') =>
     call<void>('add_to_playlist', { id, tracks, position }).then((r) => (playlistEdited(id), r)),
   removeFromPlaylist: (id: string, itemIds: string[]) =>

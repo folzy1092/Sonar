@@ -21,7 +21,7 @@ vi.mock('./api', () => ({
   onSyncApplied: (listener: () => void) => io.sync.mockImplementation(listener),
   onRemotePaired: vi.fn(), onRemoteChanged: vi.fn(),
 }))
-vi.mock('./settings.svelte', () => ({ settings: { loaded: true, get: (key: string) => key === 'remote.enabled' ? false : [], set: io.set, changeLibrary: io.change, reload: io.reload } }))
+vi.mock('./settings.svelte', () => ({ settings: { loaded: true, verifiedProfileStamp: () => 'fixture', get: (key: string) => key === 'remote.enabled' ? false : [], set: io.set, changeLibrary: io.change, reload: io.reload } }))
 vi.mock('./i18n.svelte', () => ({ t: (text: string) => text }))
 vi.mock('./format', () => ({ tracksText: String }))
 vi.mock('./offline.svelte', () => ({ offline: { on: false } }))

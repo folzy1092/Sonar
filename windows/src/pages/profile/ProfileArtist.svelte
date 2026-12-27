@@ -1,6 +1,6 @@
 <script lang="ts">
-  import Icon from '../../components/Icon.svelte'
-  import AvatarImage from '../../components/AvatarImage.svelte'
+  import ProfilePortrait from './ProfilePortrait.svelte'
+  import { portraitOwner } from './profile-portrait'
   import { router } from '../../app/router.svelte'
   import { search } from '../../app/search.svelte'
   import { offline } from '../../lib/offline.svelte'
@@ -22,9 +22,9 @@
 
 <button class="artist" class:small type="button" title={artist.name} disabled={!target} onclick={open}>
   <span class="art">
-    <AvatarImage url={artist.avatar_url} fallbackUrl={artist.cover_url} size={small ? 48 : 104}>
-      <Icon name="user" size={small ? 22 : 26} />
-    </AvatarImage>
+    {#key JSON.stringify([portraitOwner(), artist.ref, artist.ref_verified, artist.name, artist.avatar_url, artist.cover_url])}
+      <ProfilePortrait {artist} size={small ? 48 : 104} />
+    {/key}
   </span>
   <b>{artist.name}</b>
   {#if showPlays}<small>{artist.plays} {tn(artist.plays, ['прослушивание', 'прослушивания', 'прослушиваний'])}</small>{/if}

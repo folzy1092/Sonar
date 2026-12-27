@@ -22,6 +22,7 @@
   let input: HTMLInputElement | undefined = $state()
   let list: HTMLElement | undefined = $state()
   let active = $state(0)
+  let imeText = $state<string | null>(null)
   const sections = $derived(quick.sections)
   const local = $derived(sections.filter((s) => s.id !== 'tracks' && s.id !== 'artists'))
   const remote = $derived(sections.filter((s) => s.id === 'tracks' || s.id === 'artists'))
@@ -62,7 +63,7 @@
   }
 
   function onInputKey(e: KeyboardEvent) {
-    if (e.isComposing) return
+    if (imeText !== null || e.isComposing || e.keyCode === 229) return
     if (e.key === 'Enter' && e.altKey) {
       e.preventDefault()
       const item = flat[active]
@@ -81,6 +82,8 @@
       if (item) quick.run(item, e.shiftKey)
     }
   }
+
+  $effect(() => { if (!quick.open) imeText = null })
 
   function toggleFavorite(item: QuickItem) {
     if (!item.action) return
@@ -160,8 +163,13 @@
         <Icon name="search" size={18} />
         <input
           bind:this={input}
-          value={quick.query}
-          oninput={(e) => quick.setQuery(e.currentTarget.value)}
+          value={imeText ?? quick.query}
+          oncompositionstart={(e) => imeText = e.currentTarget.value}
+          oncompositionend={(e) => { imeText = null; quick.setQuery(e.currentTarget.value) }}
+          oninput={(e) => {
+            if (imeText !== null) imeText = e.currentTarget.value
+            else if (e.currentTarget.value !== quick.query) quick.setQuery(e.currentTarget.value)
+          }}
           onkeydown={onInputKey}
           placeholder={t('Действие, настройка, плейлист или трек…')}
           spellcheck="false"

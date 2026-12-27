@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import Icon from '../components/Icon.svelte'
+  import { router } from './router.svelte'
+  import { backLayer, hasLayer, layerDepth } from '../lib/focus-layer'
   import ReleasesBell from './ReleasesBell.svelte'
   import FreeTestChip from './FreeTestChip.svelte'
   import { offline } from '../lib/offline.svelte'
@@ -17,9 +19,10 @@
 
   interface Props {
     /** Новинки и индикатор тестового режима есть только в основном окне. */
+    history?: boolean
     extras?: boolean
   }
-  let { extras = true }: Props = $props()
+  let { extras = true, history = false }: Props = $props()
 
   let maximized = $state(false)
   // Интерфейс → Вид → Кнопки окна: значки Windows или три кружка macOS
@@ -33,6 +36,16 @@
 </script>
 
 <div class="controls">
+  {#if history}
+    <button class="ctl press" data-route-history="back" disabled={!router.canGoBack && !$layerDepth}
+      aria-label={t('Назад')} title={t('Назад')} onclick={() => { if (!backLayer()) router.back() }}>
+      <Icon name="chevronLeft" size={18} />
+    </button>
+    <button class="ctl press" data-route-history="forward" disabled={!router.canGoForward || !!$layerDepth}
+      aria-label={t('Вперёд')} title={t('Вперёд')} onclick={() => { if (!hasLayer()) router.forward() }}>
+      <Icon name="chevronRight" size={18} />
+    </button>
+  {/if}
   {#if extras}
     <FreeTestChip />
     {#if settings.get('notify.releases') && !offline.on}<ReleasesBell />{/if}

@@ -45,3 +45,15 @@ it('saves the loaded tracks as a regular playlist', async () => {
   expect(f.createPlaylist).toHaveBeenCalledWith('Мой умный', tracks)
   expect(copy).not.toBeNull()
 })
+
+it('не записывает прочитанные строки после смены профиля во время чтения', async () => {
+  const { invalidateImportScope } = await import('./import-scope')
+  let finish!: (value: SmartPlaylist) => void
+  f.smartPlaylist.mockReturnValueOnce(new Promise<SmartPlaylist>(resolve => { finish = resolve }))
+  const work = smartLists.snapshot(smart(null))
+  invalidateImportScope()
+  finish(smart([{ref:'sc:fixture'}]))
+  expect(await work).toBeNull()
+  expect(f.createPlaylist).not.toHaveBeenCalled()
+  expect(f.shown).toEqual([])
+})

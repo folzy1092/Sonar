@@ -139,6 +139,7 @@ final class FriendsStore {
     static let shared = FriendsStore()
     static let nowEvery: TimeInterval = 30
 
+    private(set) var visibilityRevision = 0
     private(set) var list: [FriendMember]?
     private(set) var incoming: [FriendRequest] = []
     private(set) var outgoing: [FriendRequest] = []
@@ -195,7 +196,10 @@ final class FriendsStore {
 
     func refresh() async {
         guard let client else { return }
-        if let r = try? await client.send("GET", "friends", as: ListBody.self) { list = r.friends }
+        if let r = try? await client.send("GET", "friends", as: ListBody.self) {
+            if let list, Set(list.map(\.username)) != Set(r.friends.map(\.username)) { visibilityRevision &+= 1 }
+            list = r.friends
+        }
         if let r = try? await client.send("GET", "friends/requests", as: RequestsBody.self) {
             incoming = r.incoming
             outgoing = r.outgoing
@@ -229,6 +233,7 @@ final class FriendsStore {
     func accept(_ id: String) async throws {
         let client = try needClient()
         try await client.call("POST", "friends/requests/\(id)/accept")
+        visibilityRevision &+= 1
         await refresh()
     }
 
@@ -241,18 +246,21 @@ final class FriendsStore {
     func remove(_ username: String) async throws {
         let client = try needClient()
         try await client.call("DELETE", "friends/\(FriendsCore.pathNick(username))")
+        visibilityRevision &+= 1
         await refresh()
     }
 
     func block(_ username: String) async throws {
         let client = try needClient()
         try await client.call("POST", "users/\(FriendsCore.pathNick(username))/block")
+        visibilityRevision &+= 1
         await refresh()
     }
 
     func unblock(_ username: String) async throws {
         let client = try needClient()
         try await client.call("DELETE", "users/\(FriendsCore.pathNick(username))/block")
+        visibilityRevision &+= 1
     }
 
     /// «Схожесть» (только друзьям); `nil` — сравнивать не с чем или не друг.
@@ -264,7 +272,7 @@ final class FriendsStore {
 
 /// Ответ `GET /users/{u}/taste` (API.md «Схожесть»).
 struct ServerTaste: Decodable, Sendable {
-    struct Artist: Decodable, Sendable, Hashable { var name: String }
+    typealias Artist = FriendProfile.TopArtist
     struct TrackRow: Decodable, Sendable, Hashable { var ref: String; var title: String; var artist: String }
     var percent: Int
     var level: String
@@ -318,7 +326,7 @@ struct FriendProfile: Decodable, Sendable {
         }
     }
     struct Friends: Decodable, Sendable { var count: Int; var users: [FriendMember] }
-    struct TopArtist: Decodable, Sendable {
+    struct TopArtist: Decodable, Hashable, Sendable {
         var name: String
         /// Есть — открывается страница исполнителя; нет (`null`) — поиск по имени.
         var ref: String?
@@ -326,8 +334,17 @@ struct FriendProfile: Decodable, Sendable {
         /// Обложка самого слушаемого трека — когда у исполнителя нет своего фото.
         var coverURL: String?
         var plays: Int?
+        var refVerified: Bool?
+        var verifiedRef: String? {
+            guard refVerified == true, let ref, ref.utf8.count <= 132,
+                  let match = ref.range(of: #"^(?:(?:sc|ym)a:[1-9][0-9]{0,20}|spa:[a-zA-Z0-9]{22}|yta:[a-zA-Z0-9_-]{1,128})$"#,
+                                        options: .regularExpression),
+                  match == (ref.startIndex..<ref.endIndex) else { return nil }
+            return ref
+        }
         enum CodingKeys: String, CodingKey {
             case name, ref, plays
+            case refVerified = "ref_verified"
             case avatarURL = "avatar_url"
             case coverURL = "cover_url"
         }

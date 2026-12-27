@@ -36,6 +36,7 @@ with sync_playwright() as pw:
         else: dialog.get_by_role('button',name='Отмена',exact=True).click()
         expect(dialog).to_have_count(0)
         assert page.evaluate('fixture.calls.filter(c=>c==="apply").length')==0
+        expect(picker).to_be_focused()
         assert page.evaluate('fixture.pending') == 0
     assert page.evaluate('fixture.calls.filter(c=>c==="cancel").length')==2
     reset_button=page.get_by_role('button',name='Использовать настройки аккаунта',exact=True)
@@ -74,6 +75,13 @@ with sync_playwright() as pw:
     page.evaluate('fixture.delay=true')
     dialog.get_by_role('button',name='Применить настройки',exact=True).click()
     page.wait_for_function('fixture.canRelease')
+    page.keyboard.press('Escape')
+    expect(dialog).to_be_visible()
+    # Real pointer outside native dialog: pending apply must not dismiss or
+    # pass through to the page. Tab cannot leave the modal.
+    page.mouse.click(2, 2)
+    expect(dialog).to_be_visible()
+    assert page.evaluate('!!document.querySelector("dialog:modal")')
     page.evaluate('fixture.switchOwner("A");fixture.release()'); expect(dialog).to_have_count(0); verify_look(False)
     copy = page.get_by_role('button',name='Скопировать короткий пресет')
     page.evaluate('fixture.delayCopy=true')

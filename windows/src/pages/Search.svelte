@@ -1,7 +1,6 @@
 <script lang="ts" module>
   // последний открытый из поиска код ссылки на плейлист — живёт дольше страницы поиска
-  let saved: { key: string; items: SearchItems; local: Track[]; jobs: SearchRequest[]; tab: string; top: number; left: number; resultKey: string | null; picks: string[] } | null = null
-  let openedListCode: string | null = null
+  let saved: { key: string; items: SearchItems; local: Track[]; jobs: SearchRequest[]; top: number; left: number; resultKey: string | null; picks: string[] } | null = null
 </script>
 
 <script lang="ts">
@@ -90,7 +89,7 @@
   $effect(() => onImportScopeChange(() => {
     ++seq
     files = null
-    openedListCode = null
+    search.openedListCode = null
     saved = null
     departure = null
     more = emptyItems()
@@ -134,11 +133,11 @@
   const listCode = $derived(artistLookup || localOnly ? null : listShareCode(search.query))
   $effect(() => {
     if (!listCode) {
-      openedListCode = null
+      search.openedListCode = null
       return
     }
-    if (listCode === openedListCode) return
-    openedListCode = listCode
+    if (listCode === search.openedListCode) return
+    search.openedListCode = listCode
     router.go('shared', listCode)
   })
   const link = $derived(!artistLookup && !localOnly && !listCode && looksLikeLink(search.query) ? search.query.trim() : null)
@@ -167,7 +166,6 @@
       more = cached.items
       jobs = cached.jobs
       localRows = cached.local
-      search.tab = cached.tab as typeof SEARCH_TABS[number]
       void tick().then(() => {
         if (!current() || !scroller) return
         scroller.scrollTop = cached.top
@@ -176,7 +174,8 @@
           // Фокус возвращает обработчик кэша. Сохранённый сдвиг нужен до focusin,
           // иначе навигация запомнит только что созданную полку в начале списка.
           if (tile?.parentElement) tile.parentElement.scrollLeft = cached.left
-          tile?.focus({ preventScroll: true })
+          if (document.activeElement === document.body || document.activeElement?.closest('[data-route-history]'))
+            tile?.focus({ preventScroll: true })
         }
       })
     }
@@ -218,7 +217,7 @@
       clearTimeout(historyTimer)
       historyTimer = undefined
       if (!off && !loading && jobs.length && !jobs.some(job => job.busy) && identity === key)
-        saved = { key, picks, items: more, local: localRows, jobs: $state.snapshot(jobs), tab, resultKey: departure?.resultKey ?? null, left: departure?.left ?? 0, top: departure?.top ?? scroller?.scrollTop ?? 0 }
+        saved = { key, picks, items: more, local: localRows, jobs: $state.snapshot(jobs), resultKey: departure?.resultKey ?? null, left: departure?.left ?? 0, top: departure?.top ?? scroller?.scrollTop ?? 0 }
     }
   })
 
@@ -248,6 +247,7 @@
     job.busy = true
     job.error = ''
     job.disconnected = false
+    job.reconnect = false
     try {
       let incoming: SearchItems
       let cursorAfter: number | null = null
@@ -283,7 +283,9 @@
     } catch (e) {
       if (current()) {
         job.error = errorText(e)
-        job.disconnected = rawError(e).includes('не подключ')
+        const raw = rawError(e)
+        job.disconnected = raw.includes('не подключ')
+        job.reconnect = /\bHTTP 401\b/i.test(raw)
       }
     } finally {
       if (current()) job.busy = false
@@ -337,8 +339,8 @@
   <p class="degraded" role="status">
     {byId(job.src)?.name} · {job.kind === 'more' ? t('Артисты') + ', ' + t('Альбомы') + ', ' + t('Плейлисты') : t(labels[job.kind])}
     · {job.error}
-    {#if job.disconnected}<button class="chip" onclick={openServices}>{t('Открыть «Сервисы»')}</button>
-    {:else}<button class="chip" onclick={() => fetchPage(job)}>{t('Повторить')}</button>{/if}
+    {#if job.disconnected || job.reconnect}<button class="chip" onclick={openServices}>{t('Открыть «Сервисы»')}</button>{/if}
+    {#if !job.disconnected}<button class="chip" onclick={() => fetchPage(job)}>{t('Повторить')}</button>{/if}
   </p>
 {/each}
 
