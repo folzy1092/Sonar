@@ -142,7 +142,7 @@
   })
 </script>
 
-<dialog class="playlist-dialog" bind:this={dialog} aria-labelledby={uid}
+<dialog closedby="any" class="playlist-dialog" bind:this={dialog} aria-labelledby={uid}
   oncancel={event => { event.preventDefault(); if (!saving) onclose() }}
   onkeydown={event => { event.stopPropagation() }}>
   <header>

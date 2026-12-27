@@ -23,7 +23,7 @@
   })
 </script>
 
-<dialog bind:this={dialog} class="playlist-dialog signal" aria-labelledby={uid}
+<dialog closedby="any" bind:this={dialog} class="playlist-dialog signal" aria-labelledby={uid}
   oncancel={e => { e.preventDefault(); onclose() }} onkeydown={e => e.stopPropagation()}>
   <header>
     <h2 id={uid}>{t('Что реально играет')}</h2>

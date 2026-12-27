@@ -243,16 +243,6 @@
     settings.set('audio.blend', v)
   }
 
-  const setHint = $derived.by(() => {
-    if (party.active) return t('«Следующим» ставит твой трек первым. Дальше снова выбирает Sonar.')
-    if (deepLocked(mySubscription())) return deepReason()
-    if (player.shuffle) return t('Для сета выключи перемешивание.')
-    if (player.repeat === 'one') return t('Повтор трека: сведение не работает')
-    return party.eligible
-      ? t('Sonar подберёт следующий трек из очереди. Текущий доиграет.')
-      : t('Запусти плейлист хотя бы с двумя доступными треками.')
-  })
-
   function toTransition() {
     const ms = player.blend.previewAtMs()
     if (ms != null) player.seek(ms)
@@ -425,16 +415,13 @@
                         <button class="btn ghost press" aria-pressed={comparingBass} onclick={toggleBass}>
                           {comparingBass ? t('Вернуться к переходам') : t('Сравнить бас')}
                         </button>
-                        {#if comparingBass}
-                          <p role="status">{t('Один переход. Коррекция баса звучит только в пробе B.')}</p>
-                        {/if}
                       {/if}
                       <div class="acts">
                         {#each versions as version, index (index)}
                           <button class="act press" aria-pressed={listen.index === index} aria-describedby="{uid}-preview"
                             onclick={() => listen.select(index, versions)}>
                             <Icon name={listen.index === index ? 'pause' : 'play'} size={14} />
-                            <span>{index ? 'B' : 'A'} · {listen.index === index ? t('Остановить')
+                            <span>{listen.index === index ? t('Остановить')
                                 : comparingBass ? (index ? t('С коррекцией') : t('Как сейчас')) : t(KIND_TEXT[version.plan.kind].name)}
                               <br />{formatTime(version.plan.outMs)} → {formatTime(version.plan.inMs)}</span>
                           </button>
@@ -460,14 +447,10 @@
           </div>
         </div>
       {/if}
-      {#if !isRoomContext(player.context) && (party.active || (a && !player.sharedSessionProtected))}
-        <button class="act press party-action" disabled={!party.active && !party.eligible}
-          aria-describedby="{uid}-party"
-          onclick={() => party.active ? party.end() : party.start()}>
-          <Icon name="waveform" size={16} />
-          {party.active ? t('Закончить сет') : t('Свести в сет')}
+      {#if !isRoomContext(player.context) && party.active}
+        <button class="act press party-action" onclick={() => party.end()}>
+          <Icon name="waveform" size={16} />{t('Закончить сет')}
         </button>
-        <p id="{uid}-party" class="about">{setHint}</p>
       {/if}
       {#if pairNotes.count}
         <button class="more press" onclick={clearNotes}>{t('Очистить уточнения переходов')}</button>

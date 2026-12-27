@@ -33,7 +33,7 @@
   import { LYRIC_MAX_LINES } from '../lib/lyric-card-layout'
   import { pop, reducedMotion } from '../lib/motion'
   import { lyrics, type LyricsViewMode } from '../lyrics/lyrics.svelte'
-  import { player, formatTime } from './player.svelte'
+  import { player } from './player.svelte'
   import { sleep } from './sleep.svelte'
   import { library } from '../lib/library.svelte'
   import { hasSelection } from '../lib/selection'
@@ -78,6 +78,7 @@
   async function setQueue(on: boolean) {
     closeMenu()
     idle.input()
+    if (on && quiet) return
     queueOpen = on
     await tick()
     if (!hasLayer() && on === queueOpen)
@@ -98,9 +99,10 @@
   async function setLargeArt(on: boolean) {
     closeMenu()
     idle.input()
+    if (on) queueOpen = false
     largeArt = on
     await tick()
-    root?.querySelector<HTMLButtonElement>(on ? '.quiet-player button.play' : '.large-cover')?.focus({preventScroll:true})
+    root?.querySelector<HTMLButtonElement>(on ? '.quiet-player button.art' : '.large-cover')?.focus({preventScroll:true})
   }
   const hasLyrics = $derived(lyrics.hasText)
   // В клипе по умолчанию показываем текст под кадром, если пользователь не отключил его в настройках вида.
@@ -305,13 +307,6 @@
   let otherPopover = $state(false)
   let scrubbing = $state(false)
   const upcoming = $derived(!sleep.endOfTrack && !driving ? player.nextTrackPreview : null)
-  const blendCue = $derived.by(() => {
-    const { phase, next } = player.blend
-    if (!next || !track || !upcoming || scrubbing || (phase !== 'planned' && phase !== 'prerolling')) return null
-    if (next.from.ref !== track.ref || next.to.ref !== upcoming.ref) return null
-    const cue = next.plan.outMs
-    return cue > player.positionMs && cue < (player.durationMs || track.duration_ms) ? formatTime(cue) : null
-  })
   let ignoreClick = false
   let lastPosition: [number, number] | null = null
   let timelineNode = $state<HTMLDivElement>()
@@ -450,7 +445,7 @@
 {#snippet upcomingLine()}
   {#if upcoming && !scrubbing}
     <div class="upcoming" title={upcoming.title + ' · ' + upcoming.artist}>
-      <span>{blendCue ? t('Blend в {time}', { time: blendCue }) : t('Далее')}</span>
+      <span>{t('Далее')}</span>
       <span class="song">{upcoming.title} · {upcoming.artist}</span>
     </div>
   {/if}
@@ -612,7 +607,7 @@
   {:else}
   <div class="body" class:queued={queueOpen} class:text={withText && withCol && !queueOpen} class:only-text={!withCol}>
     {#if withCol}
-    <section class="col" transition:fade={{ duration: 220 }}>
+    <section class="col" in:fade={{ duration: 220 }}>
       <div class="art">
         <Cover url={track?.cover_url} size={640} radius="14px" />
       </div>

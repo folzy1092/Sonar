@@ -1,6 +1,5 @@
 // Состояние строки поиска: запрос и выбранный источник.
 import { onImportScopeChange } from '../lib/import-scope'
-import { defaults } from '../lib/search-filters'
 import { offline } from '../lib/offline.svelte'
 import type { Source } from '../lib/api'
 
@@ -18,7 +17,6 @@ export interface SearchPosition {
 
 class SearchState {
   focusRequest = $state(0)
-  filters = $state(defaults())
   private text = $state('')
   private local = $state(false)
 
@@ -64,13 +62,12 @@ class SearchState {
 
   // Возврат восстанавливает только текущую выдачу и не сохраняет запрос на диске.
   position(offline: boolean) {
-    const context = JSON.stringify([this.source, this.query, this.tab, offline, this.filters])
+    const context = JSON.stringify([this.source, this.query, this.tab, offline])
     if (context !== this.last?.context) this.last = { context, top: 0, left: 0 }
     return this.last
   }
 
   clear() {
-    this.filters = defaults()
     this.query = ''
     this.artistQuery = null
     this.source = 'all'
@@ -79,7 +76,6 @@ class SearchState {
   }
 
   forArtist(name: string) {
-    this.filters = defaults()
     this.tab = 'Артисты'
     this.artistQuery = name
     this.source = 'all'

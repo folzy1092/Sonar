@@ -192,6 +192,18 @@
       const ft = calm ? 0 : t
 
       ctx.clearRect(0, 0, w, h)
+      // Две плавные дуги в том же кадре, без второго таймера.
+      ctx.strokeStyle = color
+      for (const sign of [-1, 1]) {
+        const lift = sign * h * (0.32 + 0.1 * Math.sin(calm ? 0 : t * 1.4 + sign)) * sway
+        const center = cy + hoverAmt * (hy - cy) * 0.35
+        ctx.globalAlpha = 0.16 + hoverAmt * 0.14
+        ctx.beginPath()
+        ctx.moveTo(0, cy)
+        ctx.bezierCurveTo(w * 0.34, center + lift, w * 0.66, center - lift, w, cy)
+        ctx.stroke()
+      }
+      ctx.globalAlpha = 1
       ctx.fillStyle = color
       ctx.beginPath()
       for (let row = 0; row < grid.rows; row++)

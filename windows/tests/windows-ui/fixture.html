@@ -1,0 +1,67 @@
+<!doctype html><meta charset="utf-8">
+<main style="height:100vh;overflow:auto;padding:8px 24px;--rail-w:56px">
+<div id="bar"></div><div id="copy"></div><div id="home"></div>
+</main>
+<script type="module">
+import { mount, unmount } from 'svelte'
+import { mockIPC, mockWindows } from '@tauri-apps/api/mocks'
+import '/src/app.css'
+mockWindows('main')
+mockIPC(cmd => cmd==='all_settings' ? {'general.language':'ru'} : null,{shouldMockEvents:true})
+const { settings }=await import('/src/lib/settings.svelte.ts')
+await settings.load()
+settings.verifiedProfileStamp=()=> 'local-test'
+const { library }=await import('/src/lib/library.svelte.ts')
+const { api }=await import('/src/lib/api.ts')
+const { account }=await import('/src/lib/account.svelte.ts')
+const { friends }=await import('/src/lib/friends.svelte.ts')
+const { home }=await import('/src/pages/home-data.svelte.ts')
+const { wave }=await import('/src/player/my-wave.svelte.ts')
+const { saveToMine }=await import('/src/lib/save-mine.svelte.ts')
+const { search }=await import('/src/app/search.svelte.ts')
+const { default: Title }=await import('/src/app/TitleBar.svelte')
+const { default: Home }=await import('/src/pages/Home.svelte')
+const { default: Save }=await import('/src/components/SavePlaylist.svelte')
+const { default: Confirm }=await import('/src/app/ConfirmDialog.svelte')
+const tracks=Array.from({length:8},(_,i)=>({ref:'sc:'+i,title:'Трек '+i,artist:'Артист',artists:[],duration_ms:140000,available:true}))
+account.signedIn=true
+account.reachable=true
+friends.loadNow=async()=>{}
+friends.list=Array.from({length:30},(_,i)=>({username:'user'+i, display_name:'Друг '+i}))
+home.load=async()=>false
+wave.prefetch=async()=>{}
+wave.preview=tracks
+api.favorites=async()=>tracks
+api.recentTracks=async()=>[]
+api.searchHistory=async()=>[{kind:'query',query:'Bro ++'}]
+const lists=[]
+const source='scpl:12'
+api.playlists=async()=>structuredClone(lists)
+api.importCreate=async(name,source)=>{
+  const p={name,source_ref:source,id:'pl_'+lists.length,owner:null,covers:[],track_count:8,collaborators:[],updated_at:1}
+  lists.push(p)
+  return p
+}
+api.deletePlaylist=async id=>lists.splice(lists.findIndex(p=>p.id===id),1)
+library.roomForPlaylist=()=>true
+mount(Title,{target:document.querySelector('#bar')})
+mount(Home,{target:document.querySelector('#home')})
+mount(Confirm,{target:document.body})
+const open=()=>mount(Save,{target:document.querySelector('#copy'),props:{source,
+  save:()=>saveToMine({name:'Тест',source,scopeToken:'local-test',tracks})}})
+let button=open()
+async function queue() {
+  const { player }=await import('/src/player/player.svelte.ts')
+  const { default: SidePane }=await import('/src/app/SidePane.svelte')
+  player.tracks=Array.from({length:500},(_,i)=>({...tracks[0],ref:'sc:'+(i+1),title:'Ряд '+i}))
+  player.entryIds=player.tracks.map((_,i)=>i+1)
+  player.order=player.tracks.map((_,i)=>i)
+  player.context='favorites'
+  player.contextTitle='Любимые'
+  const target=document.createElement('div')
+  target.style.cssText='display:grid;height:460px;width:1100px;position:fixed;inset:0;z-index:100'
+  document.body.appendChild(target)
+  mount(SidePane,{target,props:{queueOnly:true}})
+}
+window.fixture={search,lists,queue,async reopen(){await unmount(button); button=open()}}
+</script>

@@ -82,10 +82,8 @@
     if (offline.on || !settings.loaded) return
     // Повторить чтение после подтверждения области, даже если экран уже открыт.
     settings.verifiedProfileStamp()
-    if (wavePage) {
-      untrack(() => { if (!wave.active) void wave.prefetch() })
-      return
-    }
+    untrack(() => { if (!wave.active) void wave.prefetch() })
+    if (wavePage) return
     const current = captureLibraryScope()
     let mounted = true
     untrack(() => {
@@ -253,9 +251,10 @@
         <span class="kind">{filterCaption || t(mode.title)}{#if wave.active && wave.seed} · {t('в стиле «{title}»', { title: wave.seed.title })}{/if}</span>
       {:else}
         <button class="kind enter" aria-label={t('Sonar Mix')} onclick={() => router.go('home', 'wave')}>
-          <span>{filterCaption ? t('Sonar Mix · {mode}', { mode: filterCaption }) : mode.id === 'own' ? t('Sonar Mix · По твоему вкусу') : t('Sonar Mix · {mode}', { mode: t(mode.title) })}{#if wave.loading} · {t('подбираю…')}{:else if wave.active && wave.seed} · {t('в стиле «{title}»', { title: wave.seed.title })}{/if}</span>
-          <Icon name="chevronRight" size={16} />
+          <strong class="font-wave">{t('Sonar Mix')}</strong>
+          <Icon name="chevronRight" size={18} />
         </button>
+        <span class="kind">{filterCaption || t(mode.title)}{#if wave.active && wave.seed} · {t('в стиле «{title}»', { title: wave.seed.title })}{/if}</span>
       {/if}
       <div class="actions" data-onboard-tip="mix">
         {#if wavePage && inRoom}
@@ -295,9 +294,8 @@
   <div class="hero-field"><SonarField playing={player.playing} /></div>
 </section>
 
-{#if wavePage}
-  <WaveOverview />
-{:else}
+<WaveOverview compact={!wavePage} />
+{#if !wavePage}
   {#if visibleSections.includes('recent')}<ContinueListening />{/if}
   {#each visibleSections as id (id)}
     {@render section[id]()}
@@ -365,11 +363,12 @@
     display: grid;
     gap: var(--sp-3);
     margin-top: var(--sp-5);
-    padding-top: var(--sp-3);
-    border-top: 1px solid var(--card-line);
+    animation: rise-in var(--normal) var(--ease) 60ms backwards;
     max-width: 100%;
   }
-  .enter {
+  .enter strong { font-size: min(8cqi, 42px); letter-spacing:-.03em; line-height:1.1 }
+  .kind.enter {
+    color:var(--text);
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
@@ -442,6 +441,8 @@
     pointer-events: none;
   }
   .hero-field {
+    background:radial-gradient(ellipse, color-mix(in srgb, var(--accent) 10%, transparent), transparent 70%);
+    animation: rise-in 420ms var(--ease) backwards;
     position: relative;
     align-self: center;
     height: clamp(170px, 20vw, 226px);

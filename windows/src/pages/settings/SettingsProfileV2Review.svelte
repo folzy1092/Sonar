@@ -51,7 +51,7 @@
   })
 </script>
 
-<dialog
+<dialog closedby="any"
   bind:this={dialog}
   aria-modal="true"
   aria-labelledby="{uid}-title"

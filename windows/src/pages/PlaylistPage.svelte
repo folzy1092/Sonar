@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SavePlaylist from '../components/SavePlaylist.svelte'
   import { playlistRows } from '../player/playlist-queue'
   import ScrollStick from '../components/ScrollStick.svelte'
   import { growLimit, LIST_WINDOW } from '../lib/list-window'
@@ -546,9 +547,7 @@
       </button>
     {/if}
     {#if kind === 'service'}
-      <button class="tool" disabled={importing || !items.length} onclick={saveMine}>
-        <Icon name="addCircle" size={16} /> {t('В мои плейлисты')}
-      </button>
+      <SavePlaylist source={id} disabled={importing || !items.length} save={saveMine} />
       <!-- сервис без своего потока (Spotify): можно сразу подобрать пары в играющих сервисах (этап 5) -->
       {#if !byId(serviceOf(id))?.caps.stream}
         <button class="tool" disabled={!items.length} onclick={() => openImport(id)}>

@@ -88,7 +88,8 @@
     const currentTitle = title
     const word = copyWord
     let active = true
-    savedState = null
+    // При повторном чтении того же снимка не сбрасываем только что подтверждённую галочку.
+    // Другая подборка сразу исключена условием savedState.key === saveKey.
     if (trackRefs.length) void api.recommendationState(shelf, currentTitle, word, trackRefs).then(
       result => { if (active && key === saveKey) savedState = { key, ...result } },
       e => { if (active && key === saveKey) toast.show(errorText(e)) },

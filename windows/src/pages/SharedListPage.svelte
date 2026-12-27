@@ -1,12 +1,12 @@
 <script lang="ts">
+  import SavePlaylist from '../components/SavePlaylist.svelte'
   // Открытая ссылка на плейлист или альбом `try-sonar.ru/p/<код>` / `sonar://playlist/<код>` (docs/PACK_2.md §7):
   // снимок с сервера — шапка, треки строками, «Слушать» и ⊕ «В мои плейлисты» (копия своим плейлистом с
-  // `source_ref = sonar:p/<код>`; второй раз — тост «Уже в твоих плейлистах», COMMUNITY Э10). Параметр роутера — код.
+  // `source_ref = sonar:p/<код>`; после сохранения — галочка, COMMUNITY Э10). Параметр роутера — код.
   // Параметр `@ник/id` — открытый плейлист из профиля друга (FIXES Э5в §1): тот же экран, данные —
   // `GET /public/users/{ник}/playlists/{id}`, копия помнит источник `sonar:u/<ник>/<id>`.
   import CollectionHeader from '../components/CollectionHeader.svelte'
   import EmptyState from '../components/EmptyState.svelte'
-  import Icon from '../components/Icon.svelte'
   import ScrollStick from '../components/ScrollStick.svelte'
   import TrackRow from '../components/TrackRow.svelte'
   import { api, type Track } from '../lib/api'
@@ -31,6 +31,7 @@
   // `@ник/id` — плейлист из профиля друга, а не ссылка `/p/<код>`
   const fromProfile = code.startsWith('@') ? code.slice(1).split('/') : null
 
+  const source = fromProfile ? `sonar:u/${code.slice(1)}` : listSource(code)
   let snap = $state<ListSnapshot | null>(null)
   let tracks = $state<Track[]>([])
   let status = $state<'loading' | 'ready' | 'missing' | 'offline' | 'error'>('loading')
@@ -130,7 +131,6 @@
     saving = true
     try {
       // уже сохраняли — тост «Уже в твоих плейлистах» с «Открыть» / «Ещё копия» (COMMUNITY Э10)
-      const source = fromProfile ? `sonar:u/${code.slice(1)}` : listSource(code)
       const copy = await saveToMine({ name: snap.name, tracks: $state.snapshot(tracks) as Track[], source, scopeToken: owner })
       if (copy && !fromProfile) community.markSaved(code) // счётчик «сохранили» для популярных плейлистов «Сообщество»
     } finally {
@@ -157,9 +157,7 @@
       {fromProfile ? t('Плейлист из профиля') : snap?.kind === 'album' ? t('Альбом по ссылке') : t('Плейлист по ссылке')}{#if snap?.artist}&nbsp;· {snap.artist}{/if}{#if snap?.by}&nbsp;· {fromProfile ? `@${snap.by}` : t('поделился @{name}', { name: snap.by })}{/if}
     {/snippet}
     {#snippet actions()}
-      <button class="tool" disabled={saving || !tracks.length} onclick={save}>
-        <Icon name="addCircle" size={16} /> {t('В мои плейлисты')}
-      </button>
+      <SavePlaylist {source} disabled={saving || !tracks.length} {save} />
     {/snippet}
   </CollectionHeader>
   {#if fromProfile}

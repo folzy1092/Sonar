@@ -8,9 +8,8 @@
   import Switch from '../components/settings/Switch.svelte'
   import LyricsView from '../lyrics/LyricsView.svelte'
   import { lyrics } from '../lyrics/lyrics.svelte'
-  import { cascade } from '../lib/cascade'
   import { indicator } from '../lib/indicator'
-  import { glide, reducedMotion, rise, xfade, fly, slide } from '../lib/motion'
+  import { reducedMotion, xfade, fly, slide } from '../lib/motion'
   import { t } from '../lib/i18n.svelte'
   import { player } from '../player/player.svelte'
   import QueueTools from '../components/QueueTools.svelte'
@@ -71,7 +70,7 @@
   }
 </script>
 
-<aside class="pane" class:player-material={mode === 'queue'} transition:fly={{ x: reducedMotion() ? 0 : 40, duration: 260 }} aria-label={mode === 'lyrics' ? t('Текст песни') : t('Очередь')}>
+<aside class="pane" class:player-material={mode === 'queue'} in:fly={{ x: reducedMotion() ? 0 : 40, duration: 260 }} aria-label={mode === 'lyrics' ? t('Текст песни') : t('Очередь')}>
   {#if hasText && !queueOnly}
     <div class="switch-row" transition:reveal>
       <div class="switch" role="tablist" aria-label={t('Вид панели')} use:indicator={{ key: mode, kind: 'pill' }}>
@@ -101,9 +100,9 @@
             <button class="save press" disabled={saving} onclick={save}><Icon name="addCircle" size={15} />{t('Сохранить как плейлист')}</button>
           </div>
         {/if}
-        <div class="rows" use:cascade>
+        <div class="rows">
           {#each rows as row (row.key)}
-            <div class="row-slot" animate:glide in:rise={{ y: 6 }} out:xfade={{ duration: 140 }}>
+            <div class="row-slot">
               {#if row.kind === 'head'}
                 <h3>{row.section === 'earlier' ? t('Ранее') : row.section === 'now' ? t('Сейчас играет') : t('Далее')}</h3>
               {:else if row.kind === 'track'}

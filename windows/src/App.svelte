@@ -964,7 +964,7 @@
     background: color-mix(in oklch, var(--tint) 45%, transparent);
   }
   /* скрытие элементов: гаснут разделы и поиск, знак и кнопки окна остаются (иначе окно не закрыть, пока мышь стоит) */
-  :global(:root.tabs-autohide.ui-still) .shell.tstyle-titlebar :global(.titlebar:not(:hover) :is(.tabs, .mid)) {
+  :global(:root.tabs-autohide.ui-still) .shell.tstyle-titlebar :global(.titlebar:not(:hover, :focus-within) :is(.tabs, .mid)) {
     opacity: 0;
   }
   .shell.tstyle-titlebar :global(.titlebar :is(.tabs, .mid)) {

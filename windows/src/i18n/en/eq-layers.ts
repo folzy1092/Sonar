@@ -1,4 +1,6 @@
 export default {
+  "Сравнить": "Compare",
+  "Баланс": "Balance",
   "Профили звука": "Sound profiles",
   "Колонка": "Speaker",
   "Машина": "Car",

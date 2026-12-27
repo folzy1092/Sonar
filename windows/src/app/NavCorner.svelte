@@ -1,7 +1,7 @@
 <script lang="ts">
   // «Сообщество», шестерёнка и аватар для стилей без боковой панели (COMMUNITY Э2): «Чёлка» ставит их в островок
   // кнопок окна, «Вкладки в заголовке» — в правый конец полосы. То же, что внизу колонки Rail: страница сообщества,
-  // настройки и панель аватара (друзья, сообщения; точка — есть непрочитанное, на кнопке «Сообщество» и на аватаре).
+  // настройки и список друзей. Непрочитанное отмечаем у «Сообщества».
   import NavIcon from '../components/NavIcon.svelte'
   import { router } from './router.svelte'
   import { settingsPanel } from '../pages/settings-section.svelte'
@@ -14,7 +14,7 @@
   let avatarOpen = $state(false)
   let avatarBtn = $state<HTMLElement | undefined>()
   const unread = $derived(avatarUnread.on)
-  const avatarLabel = $derived(unread ? t('Друзья и сообщения, есть непрочитанные') : t('Друзья и сообщения'))
+  const avatarLabel = $derived(t('Друзья'))
 </script>
 
 <div class="corner">
@@ -64,7 +64,6 @@
         {/if}
       </span>
     </button>
-    {#if unread}<span class="unread-dot" aria-hidden="true"></span>{/if}
   </span>
 </div>
 

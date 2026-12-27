@@ -11,7 +11,6 @@
   import { formatTime, player } from '../player/player.svelte'
   import type { Mark } from './core/drift'
   import type { LyricsRefreshOutcome } from './core/types'
-  import { lyricPick } from './lyric-pick.svelte'
   import { lyrics, lyricsAnimations, lyricsSizes, lyricsStyles, type LyricsViewMode, type LyricsAnimation, type LyricsStyle } from './lyrics.svelte'
 
   import OffsetSlider from '../components/OffsetSlider.svelte'
@@ -248,13 +247,8 @@
       <p class="text-note" role="status">{note}</p>
     {/if}
 
-    <div class="text-actions" class:single={!hasText} role="group" aria-label={t('Действия с текстом')}>
-      {#if hasText}
-        <button class="line act" onclick={() => { lyricPick.start(); onclose(false) }}>
-          <span class="ic"><Icon name="photo" size={16} /></span>
-          <span class="name">{t('Карточка со строками')}</span>
-        </button>
-      {/if}
+    {#if !hasText || lyrics.checking || lyrics.checkResult}
+    <div class="text-actions single" role="group" aria-label={t('Действия с текстом')}>
       <button class="line act search" onclick={() => void lyrics.reload()}
         aria-label={!hasText ? searchLabel : offline.on ? t('Нет сети для поиска текста') : lyrics.checkResult === 'error' ? `${searchLabel} · ${t('Повторить')}` : searchLabel}
         aria-busy={lyrics.checking}
@@ -264,6 +258,7 @@
         {#if hasText && lyrics.checkResult === 'error' && !offline.on}<span class="v">{t('Повторить')}</span>{/if}
       </button>
     </div>
+    {/if}
   </div>
 </div>
 
@@ -272,7 +267,8 @@
     position: fixed; z-index: 60; visibility: hidden; overflow: hidden;
     display: flex; flex-direction: column;
     border: 1px solid var(--border-strong); border-radius: var(--radius-xl);
-    background: color-mix(in srgb, var(--surface-1) 92%, var(--tint));
+    background: color-mix(in srgb, var(--surface-1) 84%, transparent);
+    backdrop-filter: blur(24px) saturate(135%);
     color: var(--text); box-shadow: 0 22px 50px -12px rgba(0, 0, 0, 0.7);
     transform-origin: bottom right;
     font-size: calc(13px * var(--fs, 1)); line-height: 1.35;
@@ -280,7 +276,7 @@
   .looks.down { transform-origin: top right; }
   /* фокус на самой панели (при открытии) — без рамки: она не кнопка */
   .looks:focus-visible { outline: none; }
-  header { display: flex; justify-content: space-between; align-items: center; padding: 8px 10px 6px 16px; flex: none; }
+  header { display: flex; justify-content: space-between; align-items: center; padding: 12px 12px 8px 18px; flex: none; }
   header h2 { margin: 0; font-size: calc(15px * var(--fs, 1)); font-weight: 700; }
   .scroll {
     display: grid; grid-template-columns: minmax(0, 1fr); padding: 0 12px 8px; overflow-y: auto; overflow-x: hidden;
@@ -288,7 +284,7 @@
     container-type: inline-size;
   }
   .scroll::-webkit-scrollbar { display: none; }
-  .section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; padding: 5px 0; }
+  .section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; padding: 9px 0; }
   .section + .section { border-top: 1px solid var(--border); }
   .section h3 { margin: 0 8px 4px; font-size: calc(12px * var(--fs, 1)); font-weight: 600; color: var(--text-2); }
   .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

@@ -10,9 +10,7 @@
   import { pins } from '../lib/pins.svelte'
   import { pop } from '../lib/motion'
 
-  type Menu = 'mood' | 'music'
-  let active = $state<Menu | null>(null)
-  let moodTrigger = $state<HTMLButtonElement>()
+  let active = $state(false)
   let musicTrigger = $state<HTMLButtonElement>()
   let panel = $state<HTMLElement>()
   const picked = $derived(waveChoices(settings.get('wave.discovery'), settings.get('wave.track_language'), settings.get('wave.genre')))
@@ -21,20 +19,20 @@
   const activeFilters = $derived(!!wave.source || picked.track_language !== 'any' || picked.genre !== 'any')
 
   function close(focus = true) {
-    const trigger = active === 'mood' ? moodTrigger : musicTrigger
-    active = null
-    if (focus) trigger?.focus()
+    const trigger = musicTrigger
+    active = false
+    if (focus) trigger?.focus({ preventScroll: true })
   }
 
-  async function toggle(menu: Menu) {
-    if (active === menu) { close(); return }
-    active = menu
+  async function toggle() {
+    if (active) { close(); return }
+    active = true
     await tick()
-    if (active === menu) panel?.querySelector<HTMLButtonElement>('button[aria-pressed=true]')?.focus()
+    if (active) panel?.querySelector<HTMLButtonElement>('button[aria-pressed=true]')?.focus({ preventScroll: true })
   }
 
   function pointer(event: PointerEvent) {
-    if (active && event.target instanceof Node && !moodTrigger?.contains(event.target)
+    if (active && event.target instanceof Node
         && !musicTrigger?.contains(event.target) && !panel?.contains(event.target)) close(false)
   }
   function keyboard(event: KeyboardEvent) {
@@ -47,14 +45,17 @@
     const update = () => {
       const rect = anchor.getBoundingClientRect()
       const width = node.offsetWidth
-      const side = rect.right + 12 + width + 12 <= window.innerWidth
-      const availableBelow = window.innerHeight - (side ? rect.top : rect.bottom + 10) - 12
+      const bounds = anchor.closest('main')?.getBoundingClientRect()
+      const right = Math.min(window.innerWidth, bounds?.right ?? window.innerWidth) - 12
+      const bottom = Math.min(window.innerHeight, bounds?.bottom ?? window.innerHeight) - 12
+      const side = rect.right + 12 + width <= right
+      const availableBelow = bottom - (side ? rect.top : rect.bottom + 10)
       const availableAbove = rect.top - 22
       const above = !side && availableBelow < 180 && availableAbove > availableBelow
       node.classList.toggle('side', side)
       node.classList.toggle('above', above)
-      node.style.left = `${side ? anchor.clientWidth + 12 : Math.min(0, window.innerWidth - 12 - rect.left - width)}px`
-      node.style.maxHeight = `${Math.max(0, Math.min(480, above ? availableAbove : availableBelow))}px`
+      node.style.left = `${side ? anchor.clientWidth + 12 : Math.min(0, right - rect.left - width)}px`
+      node.style.maxHeight = `${Math.max(0, Math.min(610, above ? availableAbove : availableBelow))}px`
     }
     update()
     const observer = new ResizeObserver(update)
@@ -76,17 +77,12 @@
 </script>
 
 <svelte:window onpointerdown={pointer} onkeydown={keyboard} />
-<button bind:this={moodTrigger} class="trigger press" class:on={active === 'mood'} type="button" aria-haspopup="dialog" aria-expanded={active === 'mood'}
-  aria-label={t('Настроение Sonar Mix')} title={t('Настроение Sonar Mix')} onclick={() => toggle('mood')}>
+<button bind:this={musicTrigger} class="trigger press" class:on={active || activeFilters} type="button" aria-haspopup="dialog" aria-expanded={active}
+  aria-label={t('Подбор музыки')} title={t('Подбор музыки') + ' · ' + t(selection.title)} onclick={() => toggle()}>
   <Icon name="adjustments" size={18} />
 </button>
-<button bind:this={musicTrigger} class="trigger press" class:on={active === 'music' || activeFilters} type="button" aria-haspopup="dialog" aria-expanded={active === 'music'}
-  aria-label={t('Подбор музыки')} title={t('Подбор музыки') + ' · ' + t(selection.title)} onclick={() => toggle('music')}>
-  <Icon name="sparkles" size={18} />
-</button>
-{#each active ? [active] : [] as menu (menu)}
-  <div bind:this={panel} class="panel" data-local-menu="wave" role="dialog" aria-label={menu === 'mood' ? t('Настроение Sonar Mix') : t('Подбор музыки')} use:place in:panelPop out:panelPop onoutrostart={e => { e.currentTarget.inert = true }} onintrostart={e => { e.currentTarget.inert = false }}>
-    {#if menu === 'mood'}
+{#if active}
+  <div bind:this={panel} class="panel" data-local-menu="wave" role="dialog" aria-label={t('Подбор музыки')} use:place in:panelPop out:panelPop onoutrostart={e => { e.currentTarget.inert = true }} onintrostart={e => { e.currentTarget.inert = false }}>
       <h3>{t('Какое настроение?')}</h3>
       <div class="chips">
         {#each WAVE_MODES as mode (mode.id)}
@@ -95,12 +91,7 @@
           </button>
         {/each}
       </div>
-      <button class="pin-wave press" type="button" onclick={() => pins.toggle({ ref: 'wave', title: '', cover: null })}>
-        <Icon name="pin" size={15} filled={pins.has('wave')} />
-        {pins.has('wave') ? t('Открепить от панели') : t('Закрепить Sonar Mix в панели')}
-      </button>
-    {:else}
-    <h3>{t('Подбор музыки')}</h3>
+    <h3 class="music">{t('Подбор музыки')}</h3>
     <fieldset>
       <legend>{t('Сколько нового?')}</legend>
       {#each discoveryChoices as item (item.id)}
@@ -141,16 +132,20 @@
       <small>{t('Фильтры сработают при следующем подборе.')}</small>
       <button class="reset" type="button" onclick={reset}>{t('Сбросить фильтры')}</button>
     {/if}
-    {/if}
+      <button class="pin-wave press" type="button" onclick={() => pins.toggle({ ref: 'wave', title: '', cover: null })}>
+        <Icon name="pin" size={15} filled={pins.has('wave')} />
+        {pins.has('wave') ? t('Открепить от панели') : t('Закрепить Sonar Mix в панели')}
+      </button>
   </div>
-{/each}
+{/if}
 
 <style>
   .trigger { display:grid; place-items:center; width:46px; height:46px; flex:none; border-radius:50%; color:var(--text-2); background:var(--plate); border:1px solid var(--card-line) }
   .trigger:hover,.trigger.on { color:var(--text); background:var(--hover) }
-  .panel { position:absolute; top:calc(100% + 10px); left:0; z-index:6; width:min(350px, calc(100vw - 24px)); max-height:min(480px, 45vh); overflow:auto; transform-origin:top left; background:var(--surface-1, var(--surface-0)); border:1px solid var(--card-line); border-radius:18px; padding:14px; box-shadow:0 12px 32px rgb(0 0 0 / 28%) }
+  .panel { position:absolute; top:calc(100% + 10px); left:0; z-index:6; width:min(350px, calc(100vw - 24px)); max-height:min(480px, 45vh); overflow:auto; overscroll-behavior:contain; transform-origin:top left; background:var(--surface-1, var(--surface-0)); border:1px solid var(--card-line); border-radius:18px; padding:14px; box-shadow:0 12px 32px rgb(0 0 0 / 28%) }
   .panel:global(.side) { top:0 }
   .panel:global(.above) { top:auto; bottom:calc(100% + 10px); transform-origin:bottom left }
+  .music { margin-top:16px }
   .pin-wave { display:flex; align-items:center; gap:var(--sp-2); margin-top:var(--sp-2) }
   fieldset { display:grid; gap:4px; min-width:0; border:0; padding:0; margin:0 0 10px }
   legend { color:var(--text); font-weight:650; padding:0 0 5px }

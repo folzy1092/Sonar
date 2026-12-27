@@ -84,7 +84,7 @@
   })
 </script>
 
-<dialog bind:this={dialog} class="playlist-dialog" aria-labelledby={uid}
+<dialog closedby="any" bind:this={dialog} class="playlist-dialog" aria-labelledby={uid}
   oncancel={e => { e.preventDefault(); back() }} onkeydown={e => e.stopPropagation()}>
   <header>
     <h2 id={uid}>{confirm ? t('Восстановить версию?') : t('Версии плейлиста')}</h2>

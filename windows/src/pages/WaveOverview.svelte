@@ -10,6 +10,7 @@
   import { player } from '../player/player.svelte'
   import type { QueueEntry } from '../player/queue-view'
 
+  let { compact = false } = $props()
   const inRoom = $derived(isRoomContext(player.context))
   const room = $derived(inRoom && roomLive.room && !roomLive.room.closed && roomLive.usable
     && can(roomLive.room, roomLive.me, 'suggest') ? roomLive.room : null)
@@ -29,7 +30,7 @@
   const choices = $derived(wave.active ? upcoming.map(row => row.track)
     : !inRoom ? wave.preview : room ? wave.preview.filter(shareableTrack) : [])
   let height = $state(0)
-  const count = $derived(height >= 950 ? 7 : 5)
+  const count = $derived(compact ? 3 : height >= 950 ? 7 : 5)
 
   function pick(i: number) {
     const track = choices[i]
@@ -47,7 +48,7 @@
 </script>
 
 <svelte:window bind:innerHeight={height} />
-<section class="wave-overview">
+<section class="wave-overview" class:compact>
   <div class="columns">
     <div>
       <h2>{inRoom ? windowsRoomText(editRoom ? 'В очередь комнаты' : 'Предложить в комнату')
@@ -63,7 +64,7 @@
       <div>
         <h2>{t('Быстрый выбор')}</h2>
         <div class="covers">
-          {#each choices.slice(count, count + (height >= 950 ? 12 : 6)) as track, i}
+          {#each choices.slice(count, count + (compact ? 3 : height >= 950 ? 12 : 6)) as track, i}
             <Tile title={track.title} subtitle={track.artist} image={track.cover_url} source={track.ref}
               onclick={() => pick(count + i)} />
           {/each}
@@ -75,6 +76,9 @@
 
 <style>
   .wave-overview { container: wave-overview / inline-size; margin-top: var(--sp-4); }
+  .compact { margin:var(--sp-2) 0 var(--sp-5); animation:rise-in var(--normal) var(--ease) 100ms backwards }
+  .compact .covers { grid-template-columns:repeat(3,minmax(0,1fr)) }
+  .compact h2 { font-size:calc(17px * var(--fs,1)) }
   .columns { display: grid; gap: var(--sp-5); }
   .columns > div { min-width: 0; }
   .covers { --card-w: 100%; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(124px, 100%), 1fr)); gap: var(--sp-3); }

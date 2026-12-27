@@ -60,7 +60,7 @@
   let avatarOpen = $state(false)
   let avatarBtn = $state<HTMLElement | undefined>()
   const unread = $derived(avatarUnread.on)
-  const avatarLabel = $derived(unread ? t('Друзья и сообщения, есть непрочитанные') : t('Друзья и сообщения'))
+  const avatarLabel = $derived(t('Друзья'))
   // Панель открывается в сторону окна от колонки (у плавающей капсулы, лежащей вдоль, — вниз или вверх)
   const PANEL_SIDE: Record<string, PanelPlacement> = { left: 'right', right: 'left', top: 'below', bottom: 'above' }
   const panelPlacement = $derived(PANEL_SIDE[settings.get('tabs.position')] ?? 'right')
@@ -380,7 +380,6 @@
           <NavIcon name="user" size={20} />
         {/if}
         <span class="online" aria-hidden="true"></span>
-        {#if unread}<span class="unread-dot" aria-hidden="true"></span>{/if}
       </span>
       {#if open}<span class="who">{name}</span>{/if}
     </button>

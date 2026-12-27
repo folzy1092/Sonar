@@ -477,3 +477,10 @@ img.fade-img.loaded {
 :root.tabs-autohide.ui-still .mini:not(:hover) {
   opacity: 0;
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not(.no-motion) dialog[open] { animation: dialog-in 180ms var(--ease) both }
+  :root:not(.no-motion) dialog[open]::backdrop { animation: shade-in 160ms ease-out both }
+}
+@keyframes dialog-in { from { opacity:0; translate:0 8px; scale:.985 } }
+@keyframes shade-in { from { opacity:0 } }

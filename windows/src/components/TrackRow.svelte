@@ -76,10 +76,10 @@
   })
   const pin = $derived(queueEntry ? player.pinRanks.get(queueEntry.id) : undefined)
   const origin = $derived(queueEntry?.manual ? t('Добавлено вручную') : queueEntry?.auto ? t('Похожее') :
-    queueEntry && player.manualIndices.size && player.context !== 'wave' ? t('Из списка') : '')
+    queueEntry && player.manualIndices.size && player.context !== 'wave' ? (player.contextTitle || t('Из списка')) : '')
   /** Текущий трек Spotify играет из другого сервиса — подпись «играет с SoundCloud» (пока источник не найден — пусто). */
   const playsFrom = $derived(isCurrent ? playsFromLabel(track.ref, player.via, player.source) : null)
-  const queueLabel = $derived(queueEntry && (origin || player.contextTitle || track.album?.title))
+  const queueLabel = $derived(origin)
   const liked = $derived(library.isLiked(track.ref))
   const target = $derived.by(() => {
     // Меню может пережить смену позиции или состава списка.

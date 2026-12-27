@@ -2,11 +2,10 @@
   import { repeatIcon, repeatLabel, shuffleLabel } from '../player/repeat-ui'
   // Страница «Сейчас играет» обложка слева, справа название
   // по центру, ползунок на всю ширину, волна по звуку, блок кнопок, строка громкости; ниже — очередь.
-  import SignalDetails from '../player/SignalDetails.svelte'
   import Icon from '../components/Icon.svelte'
   import PlayPause from '../components/PlayPause.svelte'
   import { pulse } from '../lib/pulse'
-  import { glide, rise, xfade, slide } from '../lib/motion'
+  import { slide } from '../lib/motion'
   import QueueTools from '../components/QueueTools.svelte'
   import QueueEditRow from '../components/QueueEditRow.svelte'
   import { QueueSelection } from '../player/queue-selection.svelte'
@@ -35,7 +34,7 @@
   import WhyLine from '../player/WhyLine.svelte'
   import FixedTempoBadge from '../player/FixedTempoBadge.svelte'
   import { formatTime, player } from '../player/player.svelte'
-  import { playsFromLabel, qualityLabel } from '../lib/fallback'
+  import { playsFromLabel } from '../lib/fallback'
   import { library } from '../lib/library.svelte'
   import { trackMenu } from '../lib/menu.svelte'
   import { hasSelection } from '../lib/selection'
@@ -62,8 +61,7 @@
   const coverMax = $derived(queueSide ? 280 : topW ? Math.floor(topW * 0.48) : 320)
   const coverSize = $derived(sideH ? Math.max(200, Math.min(sideH - SIDE_TOP, Math.max(200, coverMax))) : 320)
   // очередь: «Ранее» (последние сыгранные), «Сейчас играет», «Далее» как в SoundCloud — своя очередь,
-  // ниже тумблер «Авто похожие» и похожие автоплея. Ключ строки — стабильный id элемента очереди:
-  // при «вперёд / назад» строки переезжают (animate:glide), а не появляются заново
+  // ниже тумблер «Авто похожие» и похожие автоплея. Ключ строки — стабильный id элемента очереди.
   const editor = new QueueSelection()
   const queue = $derived(
     queueView({ tracks: player.tracks, order: player.order, pos: player.pos, ids: player.entryIds, autoRefs: player.autoRefs, autoIndices: player.autoIndices, manualIndices: player.manualIndices }),
@@ -78,7 +76,7 @@
   const queueRows = $derived(queueItems(queue, { autoSection: player.context !== WAVE_CONTEXT, autoOn: autoplay.on, limit, party: isPartyContext(player.context) }))
   const queueTotal = $derived(queue.own.length + queue.auto.length)
   /** Трек Spotify играет из другого сервиса — «играет с SoundCloud» под артистом (пока источник не найден — пусто).
-   * У резерва других сервисов сервис уже назван в плашке качества — тут подпись только у Spotify, без повтора. */
+   */
   const playsFrom = $derived(track?.ref?.startsWith('sp:') ? playsFromLabel(track.ref, player.via, player.source) : null)
   const duration = $derived(player.durationMs || track?.duration_ms || 0)
   const avatar = $derived(settings.get('player.artist_avatars') ? (track?.artists[0]?.avatar_url ?? null) : null)
@@ -102,7 +100,6 @@
     else if (c.startsWith('album:')) openRef(c.slice(6))
     else if (c.startsWith('artist:')) openRef(c.slice(7))
   }
-  let details = $state(false)
 </script>
 
 <div class="layout q-{settings.get('queue.position')}" class:with-queue={settings.get('queue.show')}>
@@ -173,9 +170,7 @@
         <span class="end">
           <OwnSoundChip onopen={() => speed?.show()} />
           {#if player.quality}
-            {#key qualityLabel(player.quality, player.via, player.source)}
-              <button class="quality press" title={t('Что реально играет')} aria-haspopup="dialog" onclick={() => details = true}>{qualityLabel(player.quality, player.via, player.source)}</button>
-            {/key}
+            <span class="quality">{t(player.quality)}</span>
           {/if}
           <span>{formatTime(duration)}</span>
         </span>
@@ -253,11 +248,9 @@
   </button>
 
   <QueueTools {editor} />
-  <!-- одна лента на все разделы: трек из «Далее» переезжает в «Сейчас играет», оттуда в «Ранее»;
-       каскад — только при открытии очереди, дальше строки двигаются сами -->
   <div class="rows">
     {#each queueRows as row (row.key)}
-      <div class="row-slot" animate:glide in:rise={{ y: 6 }} out:xfade={{ duration: 140 }}>
+      <div class="row-slot">
         {#if row.kind === 'head'}
           <h3>{row.section === 'earlier' ? t('Ранее') : row.section === 'now' ? t('Сейчас играет') : t('Далее')}</h3>
         {:else if row.kind === 'track'}
@@ -294,9 +287,6 @@
 {/if}
 </div>
 
-{#if details}
-  <SignalDetails onclose={() => details = false} />
-{/if}
 
 <style>
   /* ---- стиль плеера (Плеер → Вид, player.style) ---- */
@@ -564,13 +554,8 @@
     color: var(--text-3);
   }
   .quality {
-    min-height: var(--ctl-s);
-    background: transparent;
     flex-shrink: 0;
-    animation: tab-in var(--normal) var(--ease);
     padding: 0 6px;
-    border-radius: 999px;
-    border: 1px solid var(--border-strong);
     font-size: calc(9.5px * var(--fs, 1));
     font-weight: 600;
     letter-spacing: 0.02em;
@@ -718,7 +703,7 @@
     color: var(--text-3);
   }
   /* «Ранее» — приглушённо, при наведении ярче; клик — сыграть снова (приглушает обёртка, а не сама
-     строка: прозрачность строки занята каскадом и появлением) */
+     строка) */
   .dim {
     transition: opacity var(--fast) var(--ease);
   }

@@ -104,7 +104,11 @@
 
   function key(e: KeyboardEvent) {
     if (!(e.target instanceof Node) || (!toolbar?.contains(e.target) && !scroller?.contains(e.target))) return
-    if (e.key === 'Escape' && (tool || reading)) {
+    if (e.ctrlKey && e.code === 'KeyF' && !lyricPick.on && lines.length) {
+      e.preventDefault()
+      e.stopPropagation()
+      openTool('search')
+    } else if (e.key === 'Escape' && (tool || reading)) {
       e.preventDefault()
       e.stopPropagation()
       followMusic()
@@ -412,7 +416,7 @@
   aria-label={t('Текст песни')}
   oncontextmenu={onContext}
 >
-  {#if !lyricPick.on && lines.length}
+  {#if !lyricPick.on && lines.length && (reading || tool || player.lyricLoop)}
     <div class="reading-tools" bind:this={toolbar}>
       {#if tool === 'search'}
         <input bind:this={search} type="search" aria-label={t('Найти в тексте')} placeholder={t('Найти в тексте')}
@@ -434,11 +438,8 @@
         {/if}
         <IconButton icon="x" label={t('Отмена')} onclick={followMusic} />
       {:else}
-        <IconButton icon="search" label={t('Найти в тексте')} onclick={() => openTool('search')} />
         {#if player.lyricLoop}
           <button class="text-action" onclick={() => player.stopLyricLoop()}>{t('Остановить повтор')}</button>
-        {:else if canSelect}
-          <IconButton icon="repeat" label={t('Повтор фрагмента')} onclick={() => openTool('select')} />
         {/if}
         {#if reading}
           <button class="text-action" onclick={followMusic}>{t('К текущей строке')}</button>

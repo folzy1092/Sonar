@@ -42,7 +42,7 @@
   })
 </script>
 
-<dialog bind:this={dialog} aria-labelledby={uid} class="playlist-dialog home-sections"
+<dialog closedby="any" bind:this={dialog} aria-labelledby={uid} class="playlist-dialog home-sections"
   oncancel={e => { e.preventDefault(); onclose() }} onkeydown={e => e.stopPropagation()}>
   <header>
     <h2 id={uid}>{t('Разделы Главной')}</h2>

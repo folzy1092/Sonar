@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SavePlaylist from '../components/SavePlaylist.svelte'
   // Ссылка в строке поиска (решение владельца 2026-11-16): вставил ссылку на трек, альбом, артиста
   // или плейлист SoundCloud / Яндекс Музыки — вместо поиска карточка того, что за ней, и одна
   // кнопка «В медиатеку»: трек и альбом — в лайки, артист — подписка, плейлист — ⊕ «В мои плейлисты» (COMMUNITY Э10).
@@ -29,19 +30,18 @@
   let item = $state<LinkItem | null>(null)
   let error = $state<string | null>(null)
   let busy = $state(false)
-  let imported = $state(false)
   let revision = 0
 
   $effect(() => {
     const u = url.trim()
     item = null
     error = null
-    busy = imported = false
+    busy = false
     const request = ++revision
     const invalidate = () => {
       ++revision
       item = null
-      busy = imported = false
+      busy = false
       error = null
     }
     const off = onImportScopeChange(invalidate)
@@ -99,11 +99,9 @@
     openImport(item?.kind === 'import' ? url.trim() : view.ref)
   }
 
-  const added = $derived(item?.kind === 'playlist' ? imported : !!view && library.isLiked(view.ref))
+  const added = $derived(!!view && library.isLiked(view.ref))
   const addLabel = $derived(
-    item?.kind === 'playlist'
-      ? t('В мои плейлисты')
-      : item?.kind === 'artist'
+    item?.kind === 'artist'
         ? added ? t('Вы подписаны') : t('Подписаться')
         : added ? t('В медиатеке') : t('В медиатеку'),
   )
@@ -116,12 +114,10 @@
     busy = true
     try {
       if (selected.kind === 'playlist') {
-        // та же ⊕, что на странице плейлиста: копия с памятью источника, второй раз — «Уже в твоих плейлистах»
         const { ref, title } = selected.playlist
         const page = await api.servicePlaylist(ref, scopeToken)
         if (!current()) return
-        const saved = await saveToMine({ name: title, tracks: page.tracks, source: ref, scopeToken })
-        if (saved && current()) imported = true
+        await saveToMine({ name: title, tracks: page.tracks, source: ref, scopeToken })
       } else {
         const it = selected.kind === 'track' ? selected.track : selected.kind === 'album' ? selected.album : selected.artist
         await library.toggleLike(it)
@@ -179,11 +175,15 @@
         {:else if item?.kind === 'import'}
           <button class="btn primary press" onclick={importWithMatch}><Icon name="download" size={16} /> {t('Перенести с подбором')}</button>
         {:else}
-        <button class="btn primary press" class:done={added} disabled={busy || (added && item?.kind === 'playlist')} onclick={add}>
+        {#if item?.kind === 'playlist'}
+          <SavePlaylist source={item.playlist.ref} primary disabled={busy} save={add} />
+        {:else}
+        <button class="btn primary press" class:done={added} disabled={busy} onclick={add}>
           {#key added}
-            <span class="lbl"><Icon name={item?.kind === 'playlist' ? 'addCircle' : added ? 'check' : item?.kind === 'artist' ? 'heart' : 'plus'} size={16} /> {addLabel}</span>
+            <span class="lbl"><Icon name={added ? 'check' : item?.kind === 'artist' ? 'heart' : 'plus'} size={16} /> {addLabel}</span>
           {/key}
         </button>
+        {/if}
         <button class="btn press" onclick={open}>{t('Открыть')}</button>
         {#if canMatch}
           <button class="btn press" title={t('Каждому треку — пара в подключённых сервисах')} onclick={importWithMatch}>{t('Перенести с подбором')}</button>
@@ -264,11 +264,12 @@
     color: var(--text-2);
   }
   .btns {
+    flex-wrap:wrap;
     display: flex;
     gap: 8px;
     margin-top: 10px;
   }
-  .btn {
+  .btns :global(.btn) {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -283,11 +284,11 @@
       background var(--normal) var(--ease),
       color var(--normal) var(--ease);
   }
-  .btn.primary {
+  .btns :global(.btn.primary) {
     background: var(--text);
     color: var(--on-text);
   }
-  .btn.primary.done {
+  .btns :global(.btn.primary:is(.done, .on)) {
     background: color-mix(in srgb, var(--online) 22%, var(--surface-2));
     color: var(--text);
   }
@@ -306,7 +307,7 @@
     display: grid;
     place-items: center;
   }
-  .btn:disabled {
+  .btns :global(.btn:disabled) {
     cursor: default;
   }
   .lbl {

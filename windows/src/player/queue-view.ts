@@ -87,7 +87,13 @@ export type QueueItem =
   | { kind: 'more'; key: string }
 
 /** Сколько треков после текущего рисовать сразу и на сколько окно растёт — общее окно длинных списков. */
-export { LIST_STEP as QUEUE_STEP, LIST_WINDOW as QUEUE_WINDOW, growLimit } from '../lib/list-window'
+// Строки очереди содержат редактор и обработчики перетаскивания.
+// Монтируем их небольшими порциями до того, как сторож попадёт на экран.
+export const QUEUE_WINDOW = 36
+export const QUEUE_STEP = 20
+export function growLimit(limit: number, total: number) {
+  return Math.max(limit, Math.min(limit + QUEUE_STEP, total))
+}
 
 export interface ItemsOptions {
   /** Показывать тумблер «Авто похожие» и похожие (не в Sonar Mix). */

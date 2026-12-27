@@ -73,7 +73,7 @@
   })
 </script>
 
-<dialog bind:this={dialog} class="playlist-dialog" aria-labelledby={uid}
+<dialog closedby="any" bind:this={dialog} class="playlist-dialog" aria-labelledby={uid}
   oncancel={event => { event.preventDefault(); if (!busy && selected) void choose(); else close() }}
   onkeydown={event => event.stopPropagation()}>
   <header>

@@ -57,7 +57,7 @@ let page=mount(MixPage,{target:document.querySelector('#screen')})
 mount(ConfirmDialog,{target:document.querySelector('#dialog')})
 mount(Toast,{target:document.querySelector('#toast')})
 window.fixture={calls, count:()=>accountRows().length, ids:()=>accountRows().map(p=>p.id), saved:()=>pcopy(linked('discoveries',mixes.newTracks.map(t=>t.ref))), paused:()=>!!pending,
-  pause:on=>pause=on, resolve:()=>pending?.(), scope:()=>scope, switchScope:()=>{scope++;invalidateImportScope();library.playlists=pcopy(accountRows())},
+  pause:on=>pause=on, resolve:()=>pending?.(), scope:()=>scope, switchScope:()=>{scope++;invalidateImportScope();library.playlists=pcopy(accountRows());mixes.newTracks=rows},
   setSnapshot:n=>{mixes.newTracks=n===0?rows:[...rows.slice(0,29),{...rows[29],ref:'sc:999'}]},
   reopen:async()=>{await unmount(page);router.go('home');router.go('mix','new');page=mount(MixPage,{target:document.querySelector('#screen')})}}
 </script>

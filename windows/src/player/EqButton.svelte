@@ -289,7 +289,7 @@
       </button>
 
         <button class="chip" aria-expanded={!!mix} class:on={!!mix} onclick={toggleMix} bind:this={mixButton}
-          aria-label={t('Сравнить пресеты')} title={t('Сравнить пресеты')}>A/B</button>
+          aria-label={t('Сравнить пресеты')} title={t('Сравнить пресеты')}>{t('Сравнить')}</button>
         <button class="chip shortcut" aria-expanded={profiles} class:on={profiles} onclick={toggleProfiles}>{t('Профили звука')}</button>
       </div>
 
@@ -416,10 +416,10 @@
             <div class="actions">
               {#each mixSides as which}
                 <button class="chip" aria-pressed={mix.side === which} class:on={mix.side === which}
-                  onclick={() => listen(which)}>{which} · {mix[which].name}</button>
+                  onclick={() => listen(which)}>{mix[which].name}</button>
               {/each}
             </div>
-            <Slider title={t('Баланс A/B')} value={mix.amount} min={0} max={100} unit="%" oninput={balance} onchange={balance} />
+            <Slider title={t('Баланс')} value={mix.amount} min={0} max={100} unit="%" oninput={balance} onchange={balance} />
             <div class="actions">
               <button class="chip" onclick={cancelMix}>{t('Отмена')}</button>
               <button class="chip on" onclick={save}>{t('Сохранить смесь')}</button>

@@ -133,7 +133,7 @@
   })
 </script>
 
-<dialog class="playlist-dialog" bind:this={dialog} aria-labelledby={uid}
+<dialog closedby="any" class="playlist-dialog" bind:this={dialog} aria-labelledby={uid}
   oncancel={event=>{ event.preventDefault(); onclose() }} onkeydown={event=>event.stopPropagation()}>
   <header>
     <h2 id={uid}>{repair?t('Недоступные ссылки: {n}',{n:rows.length}):t('Изменить выбранные треки')}</h2>

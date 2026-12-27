@@ -97,7 +97,7 @@
   })
 </script>
 
-<dialog bind:this={dialog} class="playlist-dialog" aria-labelledby={uid}
+<dialog closedby="any" bind:this={dialog} class="playlist-dialog" aria-labelledby={uid}
   oncancel={e => { e.preventDefault(); back() }} onkeydown={e => e.stopPropagation()}>
   <header>
     <h2 id={uid}>{action === 'move' ? t('Переместить в папку') : action === 'delete' ? t('Удалить папку?') : t('Папки')}</h2>

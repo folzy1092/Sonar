@@ -374,15 +374,10 @@
   import TrackBookmarks from '../player/TrackBookmarks.svelte'
   let bookmarks = $state(false)
   $effect(() => { if (bookmarks && !player.bookmarkSource) bookmarks = false })
-  import SignalDetails from '../player/SignalDetails.svelte'
-  let audioDetails = $state(false)
 </script>
 
 {#if bookmarks && player.bookmarkSource}
   <TrackBookmarks onclose={() => bookmarks = false} />
-{/if}
-{#if audioDetails}
-  <SignalDetails onclose={() => audioDetails = false} />
 {/if}
 
 <svelte:window onpointerdown={onPointerDown} onblur={() => { if (view !== 'localVideo') trackMenu.close() }} />
@@ -503,15 +498,6 @@
       {@render sub('mood', 'hash', t('Настроение трека'), () => opened && openMoods(opened.track))}
       {#if opened.track.ref === player.current?.ref && player.bookmarkSource}
         {@render item('bookmark', t('Закладки трека'), () => { bookmarks = true })}
-      {/if}
-      {#if opened.track.ref === player.current?.ref && player.quality}
-        {@render item('equalizer', t('Что реально играет'), () => { audioDetails = true })}
-      {/if}
-      {#if showVideo}
-        {#if !remoteFlags.off('clips')}
-          {@render sub('localVideo', 'video', t('Локальный видеофон'), () => enter('localVideo'))}
-        {/if}
-        {@render sub('youtube', 'link', windowsClipText('Ссылка на YouTube'), () => enter('youtube'))}
       {/if}
       {#if canPickSource}
         {@const tr = opened.track}
