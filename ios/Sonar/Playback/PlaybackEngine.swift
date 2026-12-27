@@ -6192,15 +6192,27 @@ private extension PlaybackEngine {
             let samplePhase: PlaybackFlightPhase = primary ? phase : (phase == .marker ? .peerMarker : .peerAfterMarker)
             let pcm = deck.voice.dsp.pcmObservation
             let age = pcm.block > 0 ? PlaybackFlight.ms(now - BlendClock.seconds(ticks: pcm.block)) : -1
-            var fields: [PlaybackTrace.Field] = [.init("phase", samplePhase.rawValue), .init("marker", marker),
-                .init("captureMs", PlaybackFlight.ms(ProcessInfo.processInfo.systemUptime-trace.start)),
-                .init("path", 5), .init("slot", deck.slot), .init("epoch", deck.epoch), .init("sampleAgeMs", age),
-                .init("posMs", PlaybackFlight.ms(deck.currentTime)), .init("bufferAheadMs", PlaybackFlight.ms(Double(deck.stream.buffered) / 48000)),
-                .init("voiceGainMilli", PlaybackTrace.rateMilli(deck.voice.gain.load(ordering: .acquiring))),
-                .init("voicePlaying", deck.voice.playing.load(ordering: .acquiring)),
-                .init("seekPending", deck.seeking), .init("underruns", deck.stream.underruns.load(ordering: .acquiring)),
-                .init("route", fixed: Self.traceRouteFamily(session.currentRoute.outputs.map(\.portType))),
-                .init("systemVolumeMilli", PlaybackTrace.rateMilli(session.outputVolume)), .init("routeChannels", session.outputNumberOfChannels)]
+            let captureMs = PlaybackFlight.ms(ProcessInfo.processInfo.systemUptime-trace.start)
+            let bufferAheadMs = PlaybackFlight.ms(Double(deck.stream.buffered) / 48000)
+            let gainMilli = PlaybackTrace.rateMilli(deck.voice.gain.load(ordering: .acquiring))
+            let route = Self.traceRouteFamily(session.currentRoute.outputs.map(\.portType))
+            var fields: [PlaybackTrace.Field] = []
+            fields.append(.init("phase", samplePhase.rawValue))
+            fields.append(.init("marker", marker))
+            fields.append(.init("captureMs", captureMs))
+            fields.append(.init("path", 5))
+            fields.append(.init("slot", deck.slot))
+            fields.append(.init("epoch", deck.epoch))
+            fields.append(.init("sampleAgeMs", age))
+            fields.append(.init("posMs", PlaybackFlight.ms(deck.currentTime)))
+            fields.append(.init("bufferAheadMs", bufferAheadMs))
+            fields.append(.init("voiceGainMilli", gainMilli))
+            fields.append(.init("voicePlaying", deck.voice.playing.load(ordering: .acquiring)))
+            fields.append(.init("seekPending", deck.seeking))
+            fields.append(.init("underruns", deck.stream.underruns.load(ordering: .acquiring)))
+            fields.append(.init("route", fixed: route))
+            fields.append(.init("systemVolumeMilli", PlaybackTrace.rateMilli(session.outputVolume)))
+            fields.append(.init("routeChannels", session.outputNumberOfChannels))
             // RenderStream changes on seek, the voice and its DSP do not. lastBlock is
             // published by THIS stream after successful rendering; never import old levels.
             let streamBlock = deck.stream.lastBlock.load(ordering: .acquiring)
@@ -6217,17 +6229,27 @@ private extension PlaybackEngine {
         guard let output, let rendered, let trace = currentTrace else { return }
         let bus = output.bus
         let session = AVAudioSession.sharedInstance()
-        Journal.shared.trace(trace, stage, [
-            .init("backend", fixed: "render"), .init("mixerFrames", bus.frames.load(ordering: .acquiring)),
-            .init("peakLeftMilli", Int(bus.peakLeft.load(ordering: .relaxed) * 1000)),
-            .init("peakRightMilli", Int(bus.peakRight.load(ordering: .relaxed) * 1000)),
-            .init("slot", rendered.slot), .init("epoch", rendered.epoch), .init("seeking", rendered.seeking),
-            .init("underruns", rendered.stream.underruns.load(ordering: .relaxed)),
-            .init("marker", marker ?? soundMarker ?? 0), .init("heard", heard.map { $0 ? 1 : 0 } ?? -1),
-            .init("nowOp", trace.id), .init("markOp", trace.id), .init("sameItem", true),
-            .init("route", fixed: Self.traceRouteFamily(session.currentRoute.outputs.map(\.portType))),
-            .init("systemVolumeMilli", PlaybackTrace.rateMilli(session.outputVolume))
-        ] + extra)
+        let markerID = marker ?? soundMarker ?? 0
+        let heardValue: Int = heard.map { $0 ? 1 : 0 } ?? -1
+        let route = Self.traceRouteFamily(session.currentRoute.outputs.map(\.portType))
+        var fields: [PlaybackTrace.Field] = []
+        fields.append(.init("backend", fixed: "render"))
+        fields.append(.init("mixerFrames", bus.frames.load(ordering: .acquiring)))
+        fields.append(.init("peakLeftMilli", Int(bus.peakLeft.load(ordering: .relaxed) * 1000)))
+        fields.append(.init("peakRightMilli", Int(bus.peakRight.load(ordering: .relaxed) * 1000)))
+        fields.append(.init("slot", rendered.slot))
+        fields.append(.init("epoch", rendered.epoch))
+        fields.append(.init("seeking", rendered.seeking))
+        fields.append(.init("underruns", rendered.stream.underruns.load(ordering: .relaxed)))
+        fields.append(.init("marker", markerID))
+        fields.append(.init("heard", heardValue))
+        fields.append(.init("nowOp", trace.id))
+        fields.append(.init("markOp", trace.id))
+        fields.append(.init("sameItem", true))
+        fields.append(.init("route", fixed: route))
+        fields.append(.init("systemVolumeMilli", PlaybackTrace.rateMilli(session.outputVolume)))
+        fields.append(contentsOf: extra)
+        Journal.shared.trace(trace, stage, fields)
     }
 }
 
