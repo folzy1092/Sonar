@@ -1,4 +1,4 @@
-"""Y04–05. Настоящие окно EQ и фильтры Web Audio, синтетические выходы и короткий тон вне устройства."""
+"""Y04–06. Настоящие окно EQ и фильтры Web Audio, синтетические выходы и короткий тон вне устройства."""
 import os
 import sys
 from pathlib import Path
@@ -151,4 +151,75 @@ with sync_playwright() as pw:
     assert run("JSON.stringify(before)===JSON.stringify(snapshot()) && writes.length===0")
     assert not external and not errors, (external, errors)
     print('Y05 · Web Audio RMS 50%', half, '· exact cancel, save, output change')
+    button('Профили звука').click()
+    button('Наушники').click()
+    button('Включить').click()
+    assert abs(run('signal()') / half - 1) < .002
+    button('Профили звука').click()
+    button('Басы').click()
+    button('Профили звука').click()
+    button('Использовать до выхода').click()
+    expect(panel).to_contain_text('Сейчас · Сессия · Басы')
+    run("""async () => {
+        const {tempo}=await import('/src/player/tempo.svelte.ts')
+        window.tempo=tempo
+        window.persisted=[]
+        fixture.api.setTrackSound=async (...args)=>persisted.push(args)
+        tempo.trackChanged('sc:321', {rate:1, linked:false, pitch:1, space:1, reverb:0, eq:Array(12).fill(0)})
+    }""")
+    expect(panel).to_contain_text('Сейчас · Для этого трека · Нейтральный')
+    expect(panel).to_contain_text('Питч +1 · 1D')
+    assert abs(run('signal()') / neutral - 1) < .002
+    page.screenshot(path=out/'layers.png', animations='disabled')
+    button('Снять EQ трека').click()
+    assert abs(run('signal()') / bass - 1) < .002
+    assert run('!persisted.length')
+    run('tempo.setRate(1.1)')
+    page.wait_for_function('persisted.length===1')
+    assert run("persisted[0][1].eq.every(g=>g===0) && persisted[0][1].rate===1.1")
+    button('Снять EQ сессии').click()
+    assert abs(run('signal()') / half - 1) < .002
+    button('Использовать EQ трека').click()
+    assert abs(run('signal()') / neutral - 1) < .002
+    button('Выключить').click()
+    assert run('!eq.devices.active && eq.trackActive && tempo.pitch===1 && tempo.rate===1.1')
+    run('tempo.trackChanged(null)')
+    assert run('!eq.trackMode && !eq.session && !eq.devices.active && eq.gains.every(g=>g===0)')
+    assert run("JSON.stringify(before)===JSON.stringify(snapshot()) && writes.length===0")
+    assert not external and not errors, (external, errors)
+    print('Y06 · track, session, output and fallback on measured signal, recording speed keeps track EQ')
+    # Смена языка, размера шрифта и обложки не должна прятать действие за краем окна.
+    for width, height, lang, style, font in (
+        (1280, 720, 'ru', 'classic', 16), (1340, 1240, 'es', 'sonar', 18),
+        (1240, 800, 'de', 'classic', 20), (1920, 1080, 'pl', 'sonar', 16),
+        (900, 650, 'uk', 'classic', 18), (840, 660, 'en', 'sonar', 20),
+    ):
+        page.set_viewport_size({'width':width, 'height':height})
+        run("""async ([lang, style, font]) => {
+            const {settings, player} = fixture
+            const {STYLES} = await import('/src/theme/style.ts')
+            settings.mirror('appearance.style', style)
+            for (const [key, value] of Object.entries(STYLES.find(s => s.id===style).axes))
+                settings.mirror('appearance.' + key, value)
+            settings.mirror('general.language', lang)
+            settings.mirror('appearance.font_size', font)
+            if (lang!=='ru') player.tracks[0].cover_url=player.tracks[style==='sonar'?2:1].cover_url
+            await document.fonts.ready
+            await new Promise(requestAnimationFrame)
+        }""", [lang, style, font])
+        expect(panel).to_be_visible()
+        if lang != 'ru':
+            expect(panel).not_to_contain_text('Профили звука')
+            expect(panel).not_to_contain_text('Использовать до выхода')
+        if lang == 'de':
+            expect(button('Klangprofile')).to_be_visible()
+            assert button('Lautsprecher').bounding_box()['height'] <= 40
+            expect(button('Bis zum Beenden verwenden')).to_be_visible()
+        rect = panel.bounding_box()
+        assert rect['x'] >= 0 and rect['y'] >= 0 and rect['x'] + rect['width'] <= width+1, (lang, rect)
+        assert rect['y'] + rect['height'] <= height+1, (lang, rect)
+        assert panel.evaluate('e=>e.scrollWidth <= e.clientWidth+1'), (lang, rect)
+        page.screenshot(path=out/f'layers-{lang}-{style}.png', animations='disabled')
+    assert not external and not errors, (external, errors)
+    print('Y06 · six languages, two styles, window sizes and font scaling')
     browser.close()

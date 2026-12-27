@@ -383,7 +383,7 @@ class Tempo {
     }
     const pending = this.pending ?? { scope, ref }
     const inTrack = this.perTrack && ref !== null
-    if (inTrack && editTrack) pending.track = toSound(this.mix(), $state.snapshot(eq.saved))
+    if (inTrack && editTrack) pending.track = toSound(this.mix(), $state.snapshot(eq.trackPreference))
     else if (keys.length && (manual || !settings.hasProfileOverride(TEMPO_KEY))) {
       const revision = settings.profileValueRevision(TEMPO_KEY)
       const captured = { ...(inTrack && this.general ? this.general : this.mix()), keep: this.keep }

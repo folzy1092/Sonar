@@ -83,12 +83,41 @@ class Equalizer {
   /** Переключатель «Эквалайзер»: выключен — звучит ровно, кривая сохраняется (`audio.eq_enabled`). */
   enabled = $state(true)
   userPresets = $state<EqPreset[]>([])
-  /** Сохранённая кривая — одна на все треки (решение владельца 2026-11-16). */
+  /** Снимок трека или общая кривая. В него не попадают сессия, выход и примерка. */
   saved = $state<number[]>(flat())
   /** У трека свой звук («Для этого трека» в меню скорости): кривая — его, «Сохранить» пишет в трек. */
   trackMode = $state(false)
-  readonly devices = new EqDevices(() => this.restore())
-  readonly effective = $derived(this.trackMode ? this.saved : this.devices.gains ?? this.saved)
+  /** Общая кривая, пока звучит кривая трека. */
+  private globalSaved = $state<number[]>(flat())
+  private trackChoice = $state<boolean | null>(null)
+  private trackHasCurve = $state(false)
+  readonly trackPreference = $derived(this.trackMode && this.trackHasCurve ? this.saved : null)
+  session = $state.raw<number[] | null>(null)
+  readonly devices = new EqDevices(reset => {
+    if (reset) {
+      this.session = null
+      this.trackChoice = null
+    }
+    this.restore()
+  })
+  // Старый трек только со скоростью наследует звук сессии/выхода. Без них сохраняем
+  // прежнее поведение: запись из окна эквалайзера относится к этому треку.
+  readonly trackActive = $derived(this.trackMode &&
+    (this.trackChoice ?? (this.trackHasCurve || (!this.session && !this.devices.active))))
+  readonly effective = $derived(this.trackActive ? this.saved :
+    this.session ?? this.devices.gains ?? (this.trackMode ? this.globalSaved : this.saved))
+
+  useTrackEq(on: boolean) {
+    if (!this.trackMode) return
+    this.trackChoice = on
+    this.restore()
+  }
+
+  useSession(on: boolean) {
+    this.session = on ? $state.snapshot(this.gains) : null
+    this.restore()
+  }
+
   revision = $state(0)
   private restore() {
     this.revision++
@@ -101,8 +130,6 @@ class Equalizer {
   /** Имя пресета, с которым совпадает текущая кривая. */
   activePreset = $derived(this.presets.find((p) => p.gains.every((g, i) => Math.abs(g - this.gains[i]) < 0.05))?.name ?? null)
 
-  /** Общая кривая, пока звучит кривая трека. */
-  private globalSaved: number[] = flat()
   /** «Сохранить» в режиме трека — запись звука трека (ставит `tempo.svelte.ts`). */
   onTrackSave: (() => void) | null = null
 
@@ -130,7 +157,8 @@ class Equalizer {
   private applyGlobalCurve(value: unknown) {
     const general = valid(value) ? value.map(clampDb) : flat()
     if (this.trackMode) this.globalSaved = general
-    else { this.saved = general; this.restore() }
+    if (!this.trackHasCurve) this.saved = general
+    if (!this.session && !this.devices.active && !(this.trackActive && this.trackHasCurve)) this.restore()
   }
 
   private profileSettings() {
@@ -213,14 +241,20 @@ class Equalizer {
     this.set(g)
   }
 
-  /** «Сохранить» — кривая становится общей для всех треков, а у трека со своим звуком — его. */
+  /** Сохранение касается только выбранного слоя, даже если у трека свой темп. */
   save() {
     const g = $state.snapshot(this.gains)
-    if (!this.trackMode && this.devices.active) return this.devices.save(this.devices.active, g)
-    if (!this.trackMode && settings.editProfileOverride('audio.eq', g)) return true
-    this.saved = g
-    if (this.trackMode) this.onTrackSave?.()
-    else void api.setSetting('audio.eq', g).catch(() => {})
+    if (this.trackActive) {
+      this.trackHasCurve = true
+      this.saved = g
+      this.onTrackSave?.()
+    } else if (this.session) this.session = g
+    else if (this.devices.active) return this.devices.save(this.devices.active, g)
+    else if (!settings.editProfileOverride('audio.eq', g)) {
+      if (this.trackMode) this.globalSaved = g
+      if (!this.trackHasCurve) this.saved = g
+      void api.setSetting('audio.eq', g).catch(() => {})
+    }
     return true
   }
 
@@ -228,6 +262,8 @@ class Equalizer {
   useTrack(gains: number[] | null) {
     if (!this.trackMode) this.globalSaved = $state.snapshot(this.saved)
     this.trackMode = true
+    this.trackChoice = null
+    this.trackHasCurve = valid(gains)
     this.saved = valid(gains) ? gains.map(clampDb) : this.globalSaved.slice()
     this.restore()
   }
@@ -236,6 +272,8 @@ class Equalizer {
   useGlobal() {
     if (!this.trackMode) return
     this.trackMode = false
+    this.trackChoice = null
+    this.trackHasCurve = false
     this.saved = this.globalSaved.slice()
     this.restore()
   }

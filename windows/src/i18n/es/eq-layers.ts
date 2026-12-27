@@ -17,4 +17,10 @@ export default {
   "Баланс A/B": "Balance A/B",
   "Сохранить смесь": "Guardar mezcla",
   "Выбери A или B, затем пресет": "Elige A o B y luego un ajuste",
+  "Снять EQ трека": "Omitir EQ de la pista",
+  "Использовать EQ трека": "Usar EQ de la pista",
+  "Использовать до выхода": "Usar hasta salir",
+  "Снять EQ сессии": "Quitar EQ de la sesión",
+  "Сохранить до выхода": "Guardar hasta salir",
+  "Сначала действует EQ трека, затем сессии, затем устройства.": "El EQ de pista tiene prioridad sobre el de sesión y este sobre el del dispositivo.",
 }

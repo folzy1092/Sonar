@@ -4,6 +4,11 @@
   // ползунков со значением в дБ сверху и частотой снизу (тянуть мышью, колесо — ±0.5 дБ, двойной клик —
   // 0). Правки звучат сразу (пресет можно только послушать — удержать), «Сохранить» делает кривую общей для всех треков; закрыл без сохранения —
   // вернулась сохранённая. Включён и не ровный — кнопка подсвечена. Открывается и закрывается только кликом.
+  import { headphones } from './headphones.svelte'
+  import { tempo } from './tempo.svelte'
+  import { spaceLabel, withSpaceReverb } from './space'
+  import { gatedSpace, gatedReverb } from '../lib/subscription'
+  import { mySubscription } from '../lib/my-subscription.svelte'
   import { settings } from '../lib/settings.svelte'
   import { player } from './player.svelte'
   import { onMount, tick } from 'svelte'
@@ -59,6 +64,23 @@
   let side = $state<'dry' | 'wet' | null>(null)
   const normalizing = $derived(settings.get('audio.normalize'))
   const compensate = $derived(settings.get('audio.eq_headroom'))
+  const source = $derived(eq.trackActive ? t('Для этого трека') : eq.session ? t('Сессия') :
+    devices.active ? deviceName(devices.active) : t('Общий'))
+  const presetLabel = $derived.by(() => {
+    const preset = eq.presets.find(p => p.name === eq.activePreset)
+    return preset ? (preset.builtin ? t(preset.name) : preset.name) : t('Свой')
+  })
+  const effects = $derived.by(() => {
+    const sub = mySubscription()
+    const space = gatedSpace(tempo.space, sub)
+    const reverb = withSpaceReverb(gatedReverb(tempo.reverbOn, sub) ? tempo.reverb : 0, space)
+    const pitch = player.roomSpeedLabel !== null ? 0 : tempo.semitones
+    return [t('Скорость') + ' ' + player.speedTarget + '×', t('Питч') + ' ' + fmt(pitch),
+      space ? spaceLabel(space) : '', reverb ? t('Реверберация') + ' ' + Math.round(reverb * 100) + '%' : '',
+      headphones.active ? t('Коррекция наушников') : '',
+      normalizing ? t('Нормализация громкости') : compensate && eq.enabled && side !== 'dry' && response?.peak ? t('Компенсация усиления') : '',
+    ].filter(Boolean).join(' · ')
+  })
   const response = $derived(eq.response)
   const curve = $derived(response ? Array.from(response.db,(db,i) =>
     (i * 300 / (response.db.length - 1)).toFixed(1) + ',' + (24 - Math.max(-22,Math.min(22,db))).toFixed(1)).join(' ') : '')
@@ -262,7 +284,7 @@
     <div class="pop" class:down={bounds.down} style:max-height="{bounds.room}px" style:width="{bounds.width}px" style:right="{bounds.inset}px" style:--menu-gap="{bounds.gap}px" data-local-menu="eq" role="dialog" aria-label={t('Эквалайзер')} tabindex="0" in:pop={{ y: bounds.down ? -8 : 8 }} out:pop={{ y: bounds.down ? -8 : 8 }}>
       <div class="top">
       <button class="head" role="switch" aria-checked={eq.enabled} onclick={() => eq.setEnabled(!eq.enabled)}>
-        <span class="ht"><b>{t('Эквалайзер')}</b><small>{eq.trackMode ? t('Для этого трека') : devices.active ? deviceName(devices.active) : t('Общий')}</small></span>
+        <span class="ht"><b>{t('Эквалайзер')}</b><small>{eq.enabled && side !== 'dry' ? source : t('Без эквалайзера')}</small></span>
         <i class="switch" class:on={eq.enabled} aria-hidden="true"></i>
       </button>
 
@@ -273,7 +295,25 @@
 
       <div class="body" class:off={!eq.enabled}>
         {#if profiles}
-          <div class="grid">
+          <div class="response profiles">
+            <b>{t('Сейчас')} · {eq.enabled && side !== 'dry' ? source + ' · ' + presetLabel : t('Без эквалайзера')}</b>
+            <small>{effects}</small>
+            <div class="actions">
+              {#if eq.trackMode}
+                <button class="chip" onclick={() => eq.useTrackEq(!eq.trackActive)}>
+                  {eq.trackActive ? t('Снять EQ трека') : t('Использовать EQ трека')}
+                </button>
+              {/if}
+              <button class="chip" onclick={() => eq.useSession(!eq.session)}>
+                {eq.session ? t('Снять EQ сессии') : t('Использовать до выхода')}
+              </button>
+            </div>
+            {#if eq.trackMode || eq.session}
+              <small>{t('Сначала действует EQ трека, затем сессии, затем устройства.')}</small>
+            {/if}
+            <b>{t('Устройство')} · {devices.active ? deviceName(devices.active) : t('Выключено')}</b>
+          </div>
+          <div class="devices">
             {#each DEVICE_PROFILES as id}
               <button class="chip" class:on={profile === id} aria-pressed={profile === id}
                 onclick={() => { profile = id; replacing = forget = false }}>{deviceName(id)}</button>
@@ -457,7 +497,7 @@
         {#if !mix}
         <button class="save" class:on={justSaved && !eq.dirty} disabled={!eq.dirty && !justSaved} onclick={save}>
           {#key justSaved && !eq.dirty}
-            <span class="lbl">{#if justSaved && !eq.dirty}<Icon name="check" size={15} /> {t('Сохранено')}{:else}{eq.trackMode ? t('Сохранить для этого трека') : devices.active ? t('Сохранить в профиль «{name}»', {name: deviceName(devices.active)}) : t('Сохранить для всех треков')}{/if}</span>
+            <span class="lbl">{#if justSaved && !eq.dirty}<Icon name="check" size={15} /> {t('Сохранено')}{:else}{eq.trackActive ? t('Сохранить для этого трека') : eq.session ? t('Сохранить до выхода') : devices.active ? t('Сохранить в профиль «{name}»', {name: deviceName(devices.active)}) : t('Сохранить для всех треков')}{/if}</span>
           {/key}
         </button>
         {/if}
@@ -469,6 +509,9 @@
 <style>
   .band.unavailable { opacity:.45; pointer-events:none }
   .response { display:grid; gap:6px; margin:10px 0; font-size:var(--fs-meta) }
+  .profiles { overflow-wrap:anywhere; }
+  .devices { display:flex; flex-wrap:wrap; gap:6px; }
+  .devices button { flex:1 0 auto; max-width:100%; }
   .response svg { width:100%; max-height:48px }
   .response small { font-size:calc(12px * var(--fs, 1)); color:var(--text-2) }
   .response .compare { margin-top:0 }
@@ -476,8 +519,10 @@
   .response .compare button.on { background:var(--text); color:var(--on-text); border-radius:9px }
   .response button:disabled { opacity:.6 }
   .top, .actions { display:flex; gap:var(--sp-2); align-items:center; }
-  .top .head { flex:1; min-width:0; }
-  .top .ht, button.chip { overflow-wrap:anywhere; }
+  .top { flex-wrap:wrap; }
+  .top .head { flex:1 0 min-content; }
+  .top .head b { white-space:nowrap; }
+  button.chip { overflow-wrap:anywhere; }
   button.chip { padding:4px 6px; }
   .actions button { flex:1; }
   .shortcut { max-width:42%; }
