@@ -165,6 +165,73 @@ def restore(browser):
         context.close()
 
 
+def live_access(browser, mode):
+    context = browser.new_context(reduced_motion="reduce", user_agent="Mozilla/5.0 (Linux; Android 15)")
+    requests = []
+    revoked = False
+
+    def serve(route):
+        method = route.request.method
+        requests.append(method)
+        if method == "HEAD":
+            return route.fulfill(status=405 if mode == "legacy" else 403 if revoked else 200, body="")
+        if revoked:
+            return route.fulfill(status=403, json={"error": {"code": "share_closed"}})
+        return route.fulfill(json={**snapshot, "by": "hidden_owner", "cover": "https://i1.sndcdn.com/album.jpg"})
+
+    def hidden(value):
+        page.evaluate("""v => {
+          Object.defineProperty(document, 'hidden', { configurable: true, value: v })
+          document.dispatchEvent(new Event('visibilitychange'))
+        }""", value)
+        page.clock.run_for(10)
+
+    try:
+        fixture(context, 200)
+        page = context.new_page()
+        page.route("**" + API_PATH, serve)
+        page.clock.install()
+        page.goto(f"{ORIGIN}/en/p/{CODE}")
+        expect(page.locator("[data-title]")).to_have_text("Net test")
+        expect(page.locator("[data-backdrop]")).to_have_attribute("src", "https://i1.sndcdn.com/album.jpg")
+        page.locator("[data-listen]").press("Enter")
+        frame = page.locator("[data-frame] iframe")
+        expect(frame).to_have_count(1)
+        frame.evaluate("e=>e.dataset.original='yes'")
+        assert requests == ["GET"]
+        if mode == "return":
+            hidden(True)
+            page.clock.fast_forward(120_000)
+            assert requests == ["GET"]
+            revoked = True
+            hidden(False)
+        else:
+            with page.expect_response(lambda r: r.request.method == "HEAD"):
+                page.clock.fast_forward(60_100)
+            assert requests == ["GET", "HEAD"]
+            expect(frame).to_have_attribute("data-original", "yes")
+            revoked = True
+            hidden(True)
+            hidden(False)
+            page.clock.run_for(500)
+            assert requests == ["GET", "HEAD"]
+            page.clock.fast_forward(61_000)
+            if mode == "legacy":
+                assert requests == ["GET", "HEAD"]
+                expect(frame).to_have_attribute("data-original", "yes")
+                return
+        expect(page.locator('[data-denied="closed"]')).to_be_visible()
+        assert requests == ["GET", "HEAD", "GET"] if mode == "return" else requests == ["GET", "HEAD", "HEAD", "GET"]
+        assert page.locator("iframe, [data-backdrop][src], [data-rows] li, [data-open][href]").count() == 0
+        assert not any(s in page.content() for s in ("Net test", "Synthetic track", "hidden_owner", "album.jpg"))
+        revoked = False
+        page.locator("[data-recheck]").press("Enter")
+        expect(page.locator("[data-title]")).to_have_text("Net test")
+        expect(frame).to_have_count(0)
+    finally:
+        context.close()
+
+
 def narrow(browser):
     context = browser.new_context(user_agent="Mozilla/5.0 (Linux; Android 15)", reduced_motion="reduce",
                                   viewport={"width": 320, "height": 700})
@@ -257,7 +324,9 @@ if __name__ == "__main__":
         denied(browser, 404, "share_deleted", "deleted")
         denied(browser, 404, "share_closed", None)
         restore(browser)
-        print("Access and BFCache OK")
+        for mode in ("return", "visible", "legacy"):
+            live_access(browser, mode)
+        print("Access, BFCache, visibility, periodic HEAD and 405 OK")
         narrow(browser)
         print("Layout OK")
         playback(browser)

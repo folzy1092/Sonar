@@ -48,6 +48,19 @@ export function initListPage(): void {
       'meta[property="og:title"], meta[property="og:description"], meta[property="og:image"], meta[name="description"]',
     )) meta.setAttribute('content', '')
   }
+  let dispose = () => {}
+  const resetSnapshot = () => {
+    dispose()
+    dispose = () => {}
+    $(root, '[data-body]')!.replaceWith(placeholder.cloneNode(true))
+    const background = $(document, '[data-backdrop]')
+    if (background) {
+      background.hidden = true
+      background.removeAttribute('src')
+      background.classList.remove('is-loaded')
+    }
+    clearSummary()
+  }
   let revision = 0
   const attempt = async () => {
     const current = revision
@@ -61,7 +74,12 @@ export function initListPage(): void {
       const data = await load(code)
       if (revision !== current) return
       if (typeof data !== 'string') {
-        show(root, s, data, code)
+        const leave = show(root, s, data, code)
+        const cancel = watchAccess(code, () => {
+          resetSnapshot()
+          void attempt()
+        })
+        dispose = () => { cancel(); leave() }
         return
       }
       clearSummary()
@@ -85,20 +103,58 @@ export function initListPage(): void {
   // Страницу могут вернуть кнопкой «Назад» уже после закрытия ссылки.
   // Убираем снимок до заморозки, а при восстановлении проверяем доступ заново.
   window.addEventListener('pagehide', event => {
-    if (!event.persisted) return
+    if (!event.persisted) return dispose()
     revision++
     retry.disabled = false
-    $(root, '[data-body]')!.replaceWith(placeholder.cloneNode(true))
-    const background = $(document, '[data-backdrop]')
-    if (background) {
-      background.hidden = true
-      background.removeAttribute('src')
-      background.classList.remove('is-loaded')
-    }
-    clearSummary()
+    resetSnapshot()
   })
   window.addEventListener('pageshow', event => { if (event.persisted) void attempt() })
   void attempt()
+}
+
+// Успешная проверка не перерисовывает подборку и не затрагивает текущий виджет.
+function watchAccess(code: string, revoke: () => void): () => void {
+  const interval = 60_000
+  let nextAllowed = 0
+  let busy = false
+  let timer: number
+  const lifetime = new AbortController()
+  function cancel() {
+    lifetime.abort()
+    window.clearTimeout(timer)
+  }
+  function schedule() {
+    window.clearTimeout(timer)
+    if (document.hidden || busy || lifetime.signal.aborted) return
+    timer = window.setTimeout(check, Math.max(0, nextAllowed - Date.now()))
+  }
+  async function check() {
+    if (document.hidden || lifetime.signal.aborted) return
+    busy = true
+    nextAllowed = Date.now() + interval
+    const request = new AbortController()
+    const abort = () => request.abort()
+    const timeout = window.setTimeout(abort, 8000)
+    lifetime.signal.addEventListener('abort', abort)
+    try {
+      const response = await fetch(`/api/share/p/${code}`, {
+        method: 'HEAD', credentials: 'omit', referrerPolicy: 'no-referrer', cache: 'no-store', signal: request.signal,
+      })
+      if (lifetime.signal.aborted) return
+      if (response.status === 405) cancel()
+      else if ([401, 403, 404, 410].includes(response.status)) revoke()
+    } catch {
+      // Сбой сети не означает, что доступ отозван.
+    } finally {
+      window.clearTimeout(timeout)
+      lifetime.signal.removeEventListener('abort', abort)
+      busy = false
+      schedule()
+    }
+  }
+  document.addEventListener('visibilitychange', schedule, { signal: lifetime.signal })
+  if (!document.hidden) timer = window.setTimeout(check, interval)
+  return cancel
 }
 
 async function load(code: string): Promise<ListSnapshot | ReturnType<typeof listFailure>> {
@@ -209,7 +265,7 @@ function openInApp(root: HTMLElement, code: string): void {
 }
 
 // Один официальный виджет за раз. Только явное действие начинает сеанс.
-function playlistPlayer(root: HTMLElement, s: Strings, data: ListSnapshot, code: string): void {
+function playlistPlayer(root: HTMLElement, s: Strings, data: ListSnapshot, code: string): () => void {
   const button = $<HTMLButtonElement>(root, '[data-listen]')!
   const panel = $(root, '[data-playlist-player]')!
   const box = $(panel, '[data-frame]')!
@@ -277,14 +333,14 @@ function playlistPlayer(root: HTMLElement, s: Strings, data: ListSnapshot, code:
   next.addEventListener('click', () => { if (!next.disabled) select(index + 1) })
   const leave = () => { stop(); panel.hidden = true }
   $(root, '[data-open]')!.addEventListener('click', leave)
-  window.addEventListener('pagehide', leave, { once: true })
+  return leave
 }
 
-function show(root: HTMLElement, s: Strings, data: ListSnapshot, code: string): void {
+function show(root: HTMLElement, s: Strings, data: ListSnapshot, code: string): () => void {
   $(root, '[data-body]')!.hidden = false
   document.title = `${data.name}${data.artist ? ` — ${data.artist}` : ''} · Sonar`
   header(root, s, data)
   rows(root, s, data, code)
   openInApp(root, code)
-  playlistPlayer(root, s, data, code)
+  return playlistPlayer(root, s, data, code)
 }
