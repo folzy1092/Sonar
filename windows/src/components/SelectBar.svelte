@@ -192,6 +192,7 @@
 <style>
   .sel {
     display: flex;
+    flex-wrap: wrap;
     flex: 1;
     align-items: center;
     gap: var(--sp-2);
