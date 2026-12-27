@@ -98,7 +98,7 @@ class CredentialSyncTest {
 
     private fun api() = ApiClient(vault, baseUrl = { server.url("/api").toString() })
 
-    private fun syncer(h: CredentialHost = host, journal: CapturingJournal = CapturingJournal(), intervalMs: Long = 60_000, settleMs: Long = 10) =
+    private fun syncer(h: CredentialHost = host, journal: com.folzy.sonar.core.providers.Journal = CapturingJournal(), intervalMs: Long = 60_000, settleMs: Long = 10) =
         CredentialSyncer(h, api(), vault, journal, intervalMs = intervalMs, settleMs = settleMs)
 
     private class CapturingJournal : com.folzy.sonar.core.providers.Journal {
