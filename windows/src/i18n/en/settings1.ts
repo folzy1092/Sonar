@@ -1,5 +1,12 @@
 // Английский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Комнаты, лайки, музыкальные сервисы и системный плеер работают как обычно. После выключения учёт возобновится со следующего трека.': 'Rooms, likes, music services and the system player work as usual. After you turn this off, counting resumes with the next track.',
+  'Переключаю устройство…': 'Switching output…',
+  'Не удалось сменить устройство вывода': 'Couldn’t switch audio output',
+  'Аудиовыход изменился. Проверь громкость перед воспроизведением.': 'Audio output changed. Check the volume before playing.',
+  'Выбери устройство в настройках системы.': 'Choose the output in system settings.',
+  'Только на этом устройстве, до выключения режима или выхода из аккаунта. При закрытии приложения режим выключится.': 'Only on this device. Ends when you turn it off, sign out or quit the app.',
+  'Sonar не считает прослушивания и не сохраняет очередь. Новые треки не видны в профиле и на пульте. В профиле может остаться прошлый трек.': 'Sonar skips play counts and queue saves. New tracks stay off your profile and the remote. Your profile may still show the last track.',
   'Трек {n}': 'Track {n}',
   'Трек {n} из {total}': 'Track {n} of {total}',
   'Проверка стереоканалов': 'Stereo channel test',

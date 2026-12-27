@@ -16,13 +16,14 @@
   }
 
   interface Props {
+    disabled?: boolean
     title?: string
     hint?: string
     value: T | null
     options: Option[]
     onchange?: (v: T) => void
   }
-  let { title, hint, value, options, onchange }: Props = $props()
+  let { title, hint, value, options, onchange, disabled = false }: Props = $props()
 </script>
 
 <div class="block">
@@ -30,7 +31,7 @@
   {#if hint}<small>{hint}</small>{/if}
   <div class="rows" role="radiogroup" aria-label={title}>
     {#each options as o (o.id)}
-      <button class="row" class:on={value === o.id} role="radio" aria-checked={value === o.id} onclick={() => onchange?.(o.id)}>
+      <button {disabled} class="row" class:on={value === o.id} role="radio" aria-checked={value === o.id} onclick={() => onchange?.(o.id)}>
         {#if o.icon}<span class="ic"><Icon name={o.icon} size={17} /></span>{/if}
         <span class="txt">
           <span class="label">{o.label}</span>

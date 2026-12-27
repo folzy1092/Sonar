@@ -26,6 +26,7 @@ import { headphones } from './headphones.svelte'
 import { pitchRatio, tempo } from './tempo.svelte'
 import { GLIDE_MS, GLIDE_STEP_MS, glideRate, planSpeed, syncSpeedFlags } from './rate-glide'
 import { withSpaceReverb } from './space'
+import { OutputDevice } from './output-device.svelte'
 import { albumRow } from './continue-context'
 import { bindLegacySegment, ownList, playlistRows, PlaylistProjection, PlaylistRank, restoreOrigins, sourceOf, validOrigins, type QueueSlice, type SavedOrigin } from './playlist-queue'
 import { myQuotasOn, mySubscription } from '../lib/my-subscription.svelte'
@@ -813,6 +814,7 @@ class Player {
     this.offPlaylist?.()
     this.offPlaylistSync?.()
     this.playlistEpoch++
+    this.output.detach()
     void this.ctx?.close()
   }
 
@@ -849,6 +851,7 @@ class Player {
       analyser.connect(ctx.destination)
       this.leveler = leveler
       this.ctx = ctx
+      this.output.attach(ctx, navigator.mediaDevices)
       this.mix = mix
       this.analyser = analyser
     } catch {
@@ -1572,16 +1575,13 @@ class Player {
     void api.setSetting('player.volume', next).catch(() => {})
   }
 
-  /** Устройство вывода (`audio.output_device`): звук идёт через Web Audio, поэтому меняем выход
-   *  у AudioContext (`setSinkId`, Chromium 110+). Пустая строка — системное устройство. */
-  async setOutput(deviceId: string) {
-    const ctx = this.ctx as (AudioContext & { setSinkId?: (id: string) => Promise<void> }) | null
-    try {
-      await ctx?.setSinkId?.(deviceId)
-    } catch {
-      // устройство пропало — остаёмся на текущем
-    }
-  }
+  readonly output = new OutputDevice(() => {
+    if (!this.playing && !this.loading && !this.pendingLoad?.autoplay && this.decks.every(d => d.paused)) return
+    this.commandHook?.('pause')
+    this.pause()
+    for (const deck of this.decks) deck.pause()
+    toast.show(t('Аудиовыход изменился. Проверь громкость перед воспроизведением.'))
+  })
 
   // ——— внутреннее ———
 
@@ -2495,7 +2495,7 @@ class Player {
         api.getSetting<RestoreMode>('general.restore'),
         api.getSetting<string>('audio.output_device'),
       ])
-      if (output) void this.setOutput(output)
+      if (output && this.output.revision === 0) void this.output.choose(output)
       if (!settings.hasProfileOverride('player.volume') && typeof volume === 'number') this.volume = volume
       this.applyVolume()
       this.applySpeed()

@@ -1,5 +1,12 @@
 // Немецкий словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Комнаты, лайки, музыкальные сервисы и системный плеер работают как обычно. После выключения учёт возобновится со следующего трека.': 'Räume, Likes, Musikdienste und der Systemplayer funktionieren wie gewohnt. Nach dem Ausschalten zählt Sonar ab dem nächsten Titel wieder mit.',
+  'Переключаю устройство…': 'Ausgabe wird gewechselt…',
+  'Не удалось сменить устройство вывода': 'Audioausgabe konnte nicht gewechselt werden',
+  'Аудиовыход изменился. Проверь громкость перед воспроизведением.': 'Die Ausgabe hat sich geändert. Prüfe vor der Wiedergabe die Lautstärke.',
+  'Выбери устройство в настройках системы.': 'Wähle das Gerät in den Systemeinstellungen.',
+  'Только на этом устройстве, до выключения режима или выхода из аккаунта. При закрытии приложения режим выключится.': 'Nur auf diesem Gerät, bis du den Modus ausschaltest, dich abmeldest oder die App beendest.',
+  'Sonar не считает прослушивания и не сохраняет очередь. Новые треки не видны в профиле и на пульте. В профиле может остаться прошлый трек.': 'Sonar zählt keine Wiedergaben und speichert die Warteschlange nicht. Neue Titel bleiben im Profil und auf der Fernbedienung verborgen. Im Profil kann der letzte Titel noch sichtbar sein.',
   'Трек {n}': 'Titel {n}',
   'Трек {n} из {total}': 'Titel {n} von {total}',
   'Проверка стереоканалов': 'Stereokanäle testen',

@@ -12,7 +12,7 @@
   let right = $state(false)
   let silent = $state(false)
   let cancel: (() => void) | undefined
-  const busy = $derived(player.playing || player.loading || player.sharedSessionProtected)
+  const busy = $derived(player.output.pending || player.playing || player.loading || player.sharedSessionProtected)
   const muted = $derived(silent || !(player.volume > 0))
   const unavailable = $derived(!player.media || !player.previewBus)
   const reason = $derived(busy ? t('Приостанови воспроизведение перед проверкой.')
@@ -30,6 +30,7 @@
     return () => media?.removeEventListener('volumechange', update)
   })
   $effect(() => {
+    void player.output.revision
     settings.get('audio.output_device')
     return stop
   })
