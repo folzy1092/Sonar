@@ -108,6 +108,12 @@ final class ImageLoader: @unchecked Sendable {
         }
     }
 
+    /// У адреса своего аватара нет версии. Используем срок HTTP-кэша, без запоминания
+    /// изображения или ошибки на всю сессию, чтобы при следующем открытии можно было повторить запрос.
+    func profileAvatar(_ url: URL, px: Int) async -> UIImage? {
+        await load(url, px: px, cacheOnly: OfflineFlag.isOn)
+    }
+
     private func load(_ url: URL, px: Int, cacheOnly: Bool) async -> UIImage? {
         guard let data = await bytes(url, cacheOnly: cacheOnly) else { return nil }
         guard let image = UIImage(data: data) else { return nil }

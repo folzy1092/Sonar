@@ -2,17 +2,40 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
-/// Аватар локального профиля (`profile.avatar`): картинка в круге с обводкой акцентом (`photo_1`); нет
-/// картинки — первая буква имени на акценте темы. Смена — плавно.
+/// Сначала локальное фото, затем фото текущего аккаунта, иначе первая буква имени.
 struct ProfileAvatar: View {
     var size: CGFloat = 72
     /// Цвет обводки; nil — акцент темы (в шапке профиля — `profile.color`).
     var ring: Color?
+    var onServerImage: ((Bool) -> Void)? = nil
+
+    private struct Request: Equatable {
+        let url: URL
+        let owner: String
+        let session: AccountStore.SessionStamp
+        let offlineRevision: UInt64
+    }
+
+    @State private var remote: (request: Request, image: UIImage)?
+    @Environment(\.displayScale) private var scale
+
+    private var fallback: Request? {
+        let account = AccountStore.shared
+        let stamp = account.sessionStamp
+        guard stamp.enabled, let user = account.user,
+              let url = LocalProfile.avatarFallback(base: stamp.base, username: user.username,
+                                                    stored: settings.explicitValue(LookKey.profileAvatar)) else { return nil }
+        return Request(url: url, owner: user.id, session: stamp, offlineRevision: OfflineMode.shared.revision)
+    }
+
     @Environment(SettingsStore.self) private var settings
 
     var body: some View {
         let raw = settings.string(LookKey.profileAvatar)
-        let image = AvatarCache.image(for: raw)
+        let local = AvatarCache.image(for: raw)
+        let request = local == nil ? fallback : nil
+        let serverImage = request != nil && remote?.request == request ? remote?.image : nil
+        let image = local ?? serverImage
         let line = max(2, size * 0.035)
         let gap = max(2, size * 0.04)
         let inner = size - (line + gap) * 2
@@ -36,6 +59,14 @@ struct ProfileAvatar: View {
         .frame(width: size, height: size)
         .overlay(Circle().strokeBorder(ring ?? Theme.accent, lineWidth: line))
         .animation(.easeInOut(duration: 0.35), value: raw.count)
+        .task(id: request) {
+            guard let request else { remote = nil; return }
+            let px = Int((size * scale).rounded(.up))
+            let photo = await ImageLoader.shared.profileAvatar(request.url, px: px)
+            guard !Task.isCancelled, request == fallback else { return }
+            remote = photo.map { (request, $0) }
+        }
+        .onChange(of: serverImage != nil, initial: true) { _, visible in onServerImage?(visible) }
         .accessibilityHidden(true)
     }
 }
@@ -89,7 +120,8 @@ struct ProfileEditView: View {
     private enum Field { case name, username }
 
     private var userOK: Bool { LocalProfile.usernameValid(username) }
-    private var hasAvatar: Bool { !settings.string(LookKey.profileAvatar).isEmpty }
+    @State private var hasServerAvatar = false
+    private var hasAvatar: Bool { hasServerAvatar || !settings.string(LookKey.profileAvatar).isEmpty }
 
     var body: some View {
         LookScreen(title: "Профиль") {
@@ -135,7 +167,7 @@ struct ProfileEditView: View {
 
     /// Аватар с кружком камеры — собран заранее: замыкание метки PhotosPicker не на главном акторе.
     private var avatarLabel: some View {
-        ProfileAvatar(size: 104)
+        ProfileAvatar(size: 104, onServerImage: { hasServerAvatar = $0 })
             .overlay(alignment: .bottomTrailing) {
                 SonarIcon(.camera, size: 17)
                     .foregroundStyle(Theme.accentInk)

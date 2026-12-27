@@ -340,6 +340,14 @@ enum LocalProfile {
         name.trimmingCharacters(in: .whitespacesAndNewlines).first.map { String($0).uppercased() } ?? "S"
     }
 
+    /// Явная пустая строка — «Убрать аватар». Отсутствие настройки возможно до загрузки фото из синка.
+    static func avatarFallback(base: URL?, username: String?, stored: SettingValue?) -> URL? {
+        guard stored != .string(""), let base, let username else { return nil }
+        let name = cleanUsername(username).lowercased()
+        guard !name.isEmpty, usernameValid(name) else { return nil }
+        return base.appendingPathComponent("public/users/\(name)/avatar")
+    }
+
     /// Аватар хранится в `profile.avatar` как data URL (как ПК — синхронизируется вместе с настройками).
     static func dataURL(jpeg: Data) -> String {
         "data:image/jpeg;base64," + jpeg.base64EncodedString()

@@ -225,6 +225,19 @@ final class LookThemeTests: XCTestCase {
         XCTAssertEqual(LocalProfile.shareURL(account: "", local: "").absoluteString, "https://try-sonar.ru")
     }
 
+    func testAvatarFallbackUsesAccountAndRespectsRemoval() throws {
+        let base = try XCTUnwrap(URL(string: "https://example.org/api"))
+        let expected = "https://example.org/api/public/users/anna.1/avatar"
+        for stored: SettingValue? in [nil, .string("broken")] {
+            XCTAssertEqual(LocalProfile.avatarFallback(base: base, username: "Anna.1", stored: stored)?.absoluteString, expected)
+        }
+        XCTAssertNil(LocalProfile.avatarFallback(base: base, username: "Anna.1", stored: .string("")))
+        XCTAssertNil(LocalProfile.avatarFallback(base: nil, username: "Anna.1", stored: nil))
+        for name: String? in [nil, "", "../other"] {
+            XCTAssertNil(LocalProfile.avatarFallback(base: base, username: name, stored: nil))
+        }
+    }
+
     func testAvatarDataURL() {
         let bytes = Data([0xFF, 0xD8, 0xFF, 0x00, 0x42])
         let url = LocalProfile.dataURL(jpeg: bytes)

@@ -49,6 +49,31 @@ final class ImageLoaderTests: XCTestCase {
     }
 
     @MainActor
+    func testProfileAvatarUsesOfflineCacheAndRetriesAfterMissingPhoto() async throws {
+        let previous = OfflineFlag.isOn
+        defer { OfflineFlag.set(previous) }
+        OfflineFlag.set(true)
+        CountingProtocol.reset()
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CountingProtocol.self]
+        let cache = URLCache(memoryCapacity: 1024 * 1024, diskCapacity: 0, diskPath: nil)
+        let loader = ImageLoader(session: URLSession(configuration: config), cache: cache)
+        let url = try XCTUnwrap(URL(string: "https://example.invalid/api/public/users/anna/avatar"))
+        let miss = await loader.profileAvatar(url, px: 76)
+        XCTAssertNil(miss)
+        let response = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+        let data = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).pngData { _ in }
+        cache.storeCachedResponse(CachedURLResponse(response: response, data: data), for: URLRequest(url: url))
+        let cached = await loader.profileAvatar(url, px: 76)
+        XCTAssertNotNil(cached)
+        XCTAssertEqual(CountingProtocol.count, 0)
+        OfflineFlag.set(false)
+        let online = await loader.profileAvatar(url, px: 76)
+        XCTAssertNotNil(online)
+        XCTAssertEqual(CountingProtocol.count, 1)
+    }
+
+    @MainActor
     func testOfflineMissDoesNotBlockCacheOrRetryAfterReconnection() async throws {
         let previous = OfflineFlag.isOn
         defer { OfflineFlag.set(previous) }
