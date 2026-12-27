@@ -6,6 +6,7 @@ import SwiftUI
 struct SharedListScreen: View {
     /// Код ссылки `/p/<код>` или `@ник/id` — открытый плейлист из профиля друга (FIXES Э5в §1).
     let code: String
+    var client: APIClient?
     @Environment(PlaybackEngine.self) private var engine
     @Environment(ChromeState.self) private var chrome
     @Environment(Router.self) private var router
@@ -19,12 +20,14 @@ struct SharedListScreen: View {
     private struct Request: Equatable {
         let code: String
         let stamp: AccountStore.SessionStamp
+        let social: UInt64?
         let active: Bool
         let offline: Bool
     }
 
     private var request: Request {
         Request(code: code, stamp: AccountStore.shared.sessionStamp,
+                social: fromProfile != nil ? FriendsStore.shared.revision : nil,
                 active: fromProfile != nil || phase == .active, offline: offline.isOn)
     }
 
@@ -126,6 +129,11 @@ struct SharedListScreen: View {
         .onReceive(NotificationCenter.default.publisher(for: ShareLinkClient.revoked)) { event in
             if let value = event.object as? String, code == value { hideRevoked() }
         }
+        .onDisappear {
+            loadedFor = nil
+            loaded = nil
+            confirmPartialSave = false
+        }
         .task(id: request) { await refresh(request) }
     }
 
@@ -144,6 +152,8 @@ struct SharedListScreen: View {
             result = .offline
         } else if let p = fromProfile {
             result = await ShareLinkClient.openProfileList(owner: p.owner, id: p.id)
+        } else if let client {
+            result = await ShareLinkClient.readList(code: key.code, client: client)
         } else {
             result = await ShareLinkClient.openList(code: key.code)
         }
@@ -153,9 +163,9 @@ struct SharedListScreen: View {
         guard fromProfile == nil, case .ready = result else { return }
         while !Task.isCancelled {
             do { try await Task.sleep(for: .seconds(60)) } catch { return }
-            guard key == request, key.code != revokedCode, !OfflineFlag.isOn, let base = AccountStore.shared.apiBaseURL else { return }
-            let client = APIClient(base: base, token: AccountStore.shared.sessionToken)
-            if await ShareLinkClient.unavailable(code: key.code, client: client) {
+            guard key == request, key.code != revokedCode, !OfflineFlag.isOn,
+                  let api = client ?? AccountStore.shared.apiBaseURL.map({ APIClient(base: $0, token: AccountStore.shared.sessionToken) }) else { return }
+            if await ShareLinkClient.unavailable(code: key.code, client: api) {
                 guard !Task.isCancelled, key == request else { return }
                 hideRevoked()
                 return

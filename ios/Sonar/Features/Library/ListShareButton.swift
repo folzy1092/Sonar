@@ -168,21 +168,7 @@ private struct PlaylistCardSheet: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: Sp.s3) {
                         if let snap = card.payload.flatMap(ListShare.snapshot) {
-                            Text(snap.name).sonarFont(.h2)
-                            Text("@\(card.author)").foregroundStyle(Theme.textSecondary)
-                            Text(t("По ссылке будут видны название, автор и треки."))
-                            if card.source != nil { Text(t("Состав будет обновляться вместе с плейлистом.")) }
-                            if let total = snap.total {
-                                Text(t("В ссылке первые {shown} из {total} треков.",
-                                       ["shown": "\(snap.tracks.count)", "total": "\(total)"]))
-                            }
-                            ForEach(snap.tracks, id: \.ref) { item in
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(item.title).sonarFont(.body, weight: .medium)
-                                    Text(item.artist).foregroundStyle(Theme.textSecondary)
-                                }
-                                .accessibilityElement(children: .combine)
-                            }
+                            PlaylistCardContents(snap: snap, author: card.author, live: card.source != nil)
                         } else {
                             Text(t("Нечем делиться: в списке нет треков из сервисов"))
                         }
@@ -285,6 +271,31 @@ private struct PlaylistCardSheet: View {
             revoked = activeCode == nil
         } catch {
             errorMessage = t("Не удалось отозвать ссылку")
+        }
+    }
+}
+
+/// Ровно тот набор полей, который увидит получатель.
+struct PlaylistCardContents: View {
+    let snap: ListShare.Snapshot
+    let author: String
+    let live: Bool
+
+    var body: some View {
+        Text(snap.name).sonarFont(.h2)
+        Text("@\(author)").foregroundStyle(Theme.textSecondary)
+        Text(t("По ссылке будут видны название, автор и треки."))
+        if live { Text(t("Состав будет обновляться вместе с плейлистом.")) }
+        if let total = snap.total {
+            Text(t("В ссылке первые {shown} из {total} треков.",
+                   ["shown": "\(snap.tracks.count)", "total": "\(total)"]))
+        }
+        ForEach(snap.tracks, id: \.ref) { item in
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title).sonarFont(.body, weight: .medium)
+                Text(item.artist).foregroundStyle(Theme.textSecondary)
+            }
+            .accessibilityElement(children: .combine)
         }
     }
 }
