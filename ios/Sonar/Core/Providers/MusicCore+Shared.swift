@@ -46,7 +46,10 @@ struct CoreDownloadFetcher: DownloadFetcher {
             try await fetch(source.url, to: destination, progress: progress)
             return
         }
-        try await fetchHLS(source.url, to: destination, progress: progress)
+        let epoch = OfflineFlag.revision
+        try await OfflineFlag.online(at: epoch) {
+            try await fetchHLS(source.url, to: destination, epoch: epoch, progress: progress)
+        }
     }
 
     func fetch(_ url: URL, to destination: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
@@ -108,9 +111,13 @@ struct CoreDownloadFetcher: DownloadFetcher {
 
     /// HLS SoundCloud → один файл (`docs/OFFLINE.md` §8.1, как ПК `cache_hls`): init fMP4 (если есть) и куски
     /// подряд. Мастер-плейлист — первый вариант; шифрованный и MPEG-TS — «нельзя скачать».
-    private func fetchHLS(_ url: URL, to destination: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
+    private func fetchHLS(_ url: URL, to destination: URL, epoch: UInt64, progress: @escaping @Sendable (Double) -> Void) async throws {
         var playlist = try await Self.playlist(url)
-        if case let .variant(next) = playlist { playlist = try await Self.playlist(next) }
+        try OfflineFlag.check(epoch)
+        if case let .variant(next) = playlist {
+            playlist = try await Self.playlist(next)
+            try OfflineFlag.check(epoch)
+        }
         let parts: [URL]
         switch playlist {
         case let .mp3(segments): parts = segments
@@ -129,11 +136,11 @@ struct CoreDownloadFetcher: DownloadFetcher {
             defer { try? out.close() }
             var remaining = maxBytes
             for (index, segment) in parts.enumerated() {
-                try Task.checkCancellation()
+                try OfflineFlag.check(epoch)
                 try await FileDownloader.segments.download(Self.request(segment), to: part, maxBytes: remaining) { p in
                     progress((Double(index) + p) / Double(parts.count))
                 }
-                try Task.checkCancellation()
+                try OfflineFlag.check(epoch)
                 let bytes = try Data(contentsOf: part)
                 if let left = remaining { remaining = left - Int64(bytes.count) }
                 try out.write(contentsOf: bytes)

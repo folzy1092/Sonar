@@ -104,6 +104,13 @@ final class BlendAnalysisHub {
         queue.cancel(refs, from: .party)
     }
 
+    func suspendStitch() {
+        if let stitch {
+            stitch.task.cancel()
+            stitchTried.remove(stitch.ref)
+        }
+    }
+
     /// Сеть вернулась — сбойные из-за офлайна можно пробовать снова.
     func forgetFailures() {
         queue.forgetFailures()

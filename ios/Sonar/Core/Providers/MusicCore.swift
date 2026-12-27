@@ -961,6 +961,7 @@ actor MusicCore {
     /// `playable`). fresh — не брать из кэша (ссылка протухла). safe — запасной путь, если поток не открылся:
     /// без FLAC (Яндекс — mp3 до 320), YouTube — с новой visitorData. Не играет — `Unplayable` с причиной.
     func stream(_ ref: String, fresh: Bool = false, safe: Bool = false) async throws -> StreamSource {
+        try Task.checkCancellation()
         // Spotify на iPhone не играет — трек сыграет резервный сервис
         if ServiceRegistry.service(of: ref) == .sp { throw Unplayable(reason: .premium, message: Spotify.needsFallback) }
         try Self.rejectRetired(ref)
@@ -972,6 +973,7 @@ actor MusicCore {
             case "yt": try await youTubeStream(parts[1], fresh: true)
             default: try await soundCloudStream(ref, id: parts[1], fresh: true)
             }
+            try Task.checkCancellation()
             if !ref.hasPrefix("sc:") { streams[ref] = (source, Date()) }
             return source
         }
@@ -991,6 +993,7 @@ actor MusicCore {
         default:
             throw ServiceError(message: "Неизвестный источник в \(ref)")
         }
+        try Task.checkCancellation()
         if !ref.hasPrefix("sc:") { streams[ref] = (source, Date()) }
         return source
     }
@@ -1009,6 +1012,7 @@ actor MusicCore {
         } catch {
             // Access-restricted tracks retain the existing authenticated route only if the
             // user actually has a connected, non-rejected account. No guest denial is bypassed.
+            try Task.checkCancellation()
             guard epoch == soundCloudEpoch, !soundCloudStale, !soundCloudPending,
                   soundCloud?.creds.oauthToken?.isEmpty == false,
                   SoundCloudRepair.mayTryPersonalPlayback(after: error) else { throw error }
@@ -1046,7 +1050,7 @@ actor MusicCore {
         let guest = YouTube(creds: nil)
         do {
             return try await guest.stream(videoID, visitor: try await youTubeVisitor(fresh: fresh), high: youTubeHigh)
-        } catch where !fresh {
+        } catch where !fresh && !Task.isCancelled {
             return try await guest.stream(videoID, visitor: try await youTubeVisitor(fresh: true), high: youTubeHigh)
         }
     }
@@ -1054,6 +1058,7 @@ actor MusicCore {
     private func youTubeVisitor(fresh: Bool) async throws -> String {
         if !fresh, let youTubeVisitor { return youTubeVisitor }
         let visitor = try await YouTube.visitorData()
+        try Task.checkCancellation()
         youTubeVisitor = visitor
         return visitor
     }

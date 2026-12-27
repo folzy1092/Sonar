@@ -49,6 +49,8 @@ final class OfflineMode {
             DownloadStore.shared.resume()
             return
         }
+        DownloadStore.shared.suspendForOffline()
+        BlendAnalysisHub.shared.suspendStitch()
         SyncService.shared.stop()
         DMStore.shared.disconnect()   // WebSocket сторож сети не видит — закрываем сами
         URLSession.shared.getAllTasks { tasks in tasks.forEach { $0.cancel() } }

@@ -201,6 +201,28 @@ final class DownloadCommitTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: try XCTUnwrap(restored.localURL(first.ref))), new)
     }
 
+    func testOfflineThenImmediateReconnectAtLastBytesIgnoresLateSuccess() async throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let original = try await seed(dir)
+        let delayed = LateDownload(body: new)
+        let store = DownloadStore(fetcher: delayed, directory: dir)
+        store.download(second)
+        try await wait { await delayed.isWaiting }
+        store.suspendForOffline()
+        store.resume()
+        XCTAssertTrue(store.isQueued(second.ref))
+        XCTAssertEqual(store.downloaded, [first])
+        await delayed.finish()
+        try await wait { store.isDownloaded(second.ref) }
+        let calls = await delayed.calls
+        XCTAssertEqual(calls, 2)
+        XCTAssertNil(store.message)
+        XCTAssertEqual(try Data(contentsOf: try XCTUnwrap(store.localURL(second.ref))), new)
+        XCTAssertEqual(try Data(contentsOf: original), old)
+        XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: dir.path).contains { $0.hasSuffix(".part") })
+    }
+
     func testCancelAtLastBytesAndRetryIgnoresLateSuccess() async throws {
         let dir = tempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }

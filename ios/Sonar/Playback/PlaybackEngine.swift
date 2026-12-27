@@ -511,8 +511,16 @@ final class PlaybackEngine {
     }
     @ObservationIgnored private var offlineFadeTask: Task<Void, Never>?
     @ObservationIgnored private var naturalEndGate = PlaybackNaturalEndGate()
+    @ObservationIgnored private var resolvingTrack: Task<Void, Never>?
     @ObservationIgnored private var loadToken = 0 {
-        didSet { if oldValue != loadToken { stopLyricLoop(); equalizer.trackChanged() } }
+        didSet {
+            if oldValue != loadToken {
+                resolvingTrack?.cancel()
+                resolvingTrack = nil
+                stopLyricLoop()
+                equalizer.trackChanged()
+            }
+        }
     }
     @ObservationIgnored private var traceIdentity = PlaybackTrace.Identity()
     @ObservationIgnored private var traceSequence = 0
@@ -2737,9 +2745,11 @@ final class PlaybackEngine {
     /// (`BlendStitchCache`, BLEND §13) — тогда звук идёт через `AudioTap` и в переходе слышны фильтры и эхо.
     private static func source(for track: Track, fresh: Bool, safe: Bool = false, broken: Bool = false,
                                blend: Bool = false, trace: PlaybackTrace.Attempt? = nil) async throws -> MusicCore.Playable {
-        @MainActor func onDevice() throws -> MusicCore.Playable? {
+        let epoch = OfflineFlag.revision
+        let pin = LibraryStore.shared.source(for: track.ref)
+        @MainActor func onDevice(required: Bool = false) throws -> MusicCore.Playable? {
             // офлайн: AVPlayer ходит в сеть мимо сторожа — поэтому только файл, остальное не играет (OFFLINE.md §5)
-            let offline = OfflineFlag.isOn
+            let offline = required || OfflineFlag.isOn
             if offline || (!fresh && !safe), let local = DownloadStore.shared.localURL(track.ref) {
                 return .init(source: .file(url: local, quality: DownloadStore.shared.quality(track.ref) ?? "Скачан"), via: nil)
             }
@@ -2759,6 +2769,7 @@ final class PlaybackEngine {
                                                  stitched: stitched) {
                 return .init(source: file, via: nil)
             }
+            if required { throw CancellationError() }
             if offline { throw ServiceError(message: t("Нет в офлайне — скачай трек, пока есть сеть")) }
             return nil
         }
@@ -2776,8 +2787,9 @@ final class PlaybackEngine {
         let response: Result<MusicCore.Playable, Error>
         do {
             let resolved = try await HTTP.$playbackObserver.withValue(observer) {
-                try await MusicCore.shared.playable(track, fresh: fresh, safe: safe, broken: broken,
-                                                    pin: LibraryStore.shared.source(for: track.ref))
+                try await OfflineFlag.online(at: epoch) {
+                    try await MusicCore.shared.playable(track, fresh: fresh, safe: safe, broken: broken, pin: pin)
+                }
             }
             response = .success(resolved)
         } catch {
@@ -2786,7 +2798,8 @@ final class PlaybackEngine {
         try Task.checkCancellation()
         // Пока разрешалась ссылка, мог включиться офлайн и завершиться скачивание. Даже
         // при отмене сетевой операции берём актуальный местный файл или ошибку офлайна.
-        if OfflineFlag.isOn, let local = try onDevice() { return local }
+        if epoch != OfflineFlag.revision || OfflineFlag.isOn, let local = try onDevice(required: true) { return local }
+        guard pin == LibraryStore.shared.source(for: track.ref) else { throw CancellationError() }
         return try response.get()
     }
 
@@ -2948,7 +2961,8 @@ final class PlaybackEngine {
         Journal.shared.trace(trace, "resolve.begin", [.init("svc", tag: track.service?.id.rawValue),
             .init("autoplay", autoplay), .init("fresh", fresh), .init("safe", safe), .init("broken", broken),
             .init("prepared", prepared?.ref == track.ref), .init("offlineMode", OfflineFlag.isOn)])
-        Task {
+        resolvingTrack = Task {
+            defer { if token == self.loadToken { self.resolvingTrack = nil } }
             do {
                 guard token == self.loadToken, self.refreshPlaylistQueue(continuous: false) else { return }
                 let incoming = prepared.flatMap { $0.ref == track.ref && (!OfflineFlag.isOn || $0.local) ? $0 : nil }

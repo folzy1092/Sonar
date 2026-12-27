@@ -378,6 +378,12 @@ final class DownloadStore {
         pump()
     }
 
+    /// Отменяем именно текущие задачи, до асинхронных уведомлений URLSession.
+    /// Обычная ветка Task.isCancelled в run оставит незавершённый трек в очереди.
+    func suspendForOffline() {
+        for task in tasks.values { task.cancel() }
+    }
+
     /// Сеть вернулась / офлайн выключили / сняли «только Wi‑Fi» — продолжить очередь.
     func resume() {
         pump()
@@ -657,6 +663,7 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
     static let segments = FileDownloader(background: nil)
 
     private struct Job {
+        let task: URLSessionTask
         let destination: URL
         let maxBytes: Int64?
         let progress: @Sendable (Double) -> Void
@@ -701,8 +708,13 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 lock.lock()
+                guard !Task.isCancelled, !OfflineFlag.isOn else {
+                    lock.unlock()
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
                 let task = session.downloadTask(with: request)
-                jobs[task.taskIdentifier] = Job(destination: destination, maxBytes: maxBytes,
+                jobs[task.taskIdentifier] = Job(task: task, destination: destination, maxBytes: maxBytes,
                                                 progress: progress, continuation: continuation)
                 lock.unlock()
                 task.resume()
@@ -738,7 +750,9 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
 
     /// Оборвать всё, что качается.
     func cancelAll() {
-        session.getAllTasks { tasks in tasks.forEach { $0.cancel() } }
+        // Асинхронный getAllTasks мог зацепить уже перезапущенную загрузку.
+        let active = lock.withLock { jobs.values.map(\.task) }
+        for task in active { task.cancel() }
     }
 
     /// Офлайн включили — обе сессии (`OfflineMode`).
