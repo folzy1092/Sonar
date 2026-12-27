@@ -65,6 +65,24 @@ describe('новинки между запусками', () => {
     h.failed = false
     h.feed = [item('a', '2026-11-21'), item('b', '2026-11-20')]
   })
+  it('K03 · просмотр одного альбома не скрывает остальные релизы, фильтры совместимы', async () => {
+    const song = { ...item('sc:9', '2026-11-19'), kind:'track', track:{ref:'sc:9',album:null} }
+    h.feed.push(song, song)
+    const r = new NewReleases()
+    await r.check()
+    expect(r.unread).toBe(3)
+    expect(r.feed(true,true).map(g=>g.ref)).toEqual(['sc:9'])
+    r.markOne(r.fresh[0])
+    expect(r.unread).toBe(2)
+    const again = new NewReleases()
+    await again.check()
+    expect(again.feed(true,false).map(g=>g.ref)).toEqual(['b','sc:9'])
+    again.markOne(again.fresh[2])
+    expect(again.feed(true,true)).toEqual([])
+    expect(again.feed(false,true)).toHaveLength(1)
+    expect(again.unread).toBe(1)
+  })
+
   afterEach(() => {
     vi.useRealTimers()
     vi.unstubAllGlobals()

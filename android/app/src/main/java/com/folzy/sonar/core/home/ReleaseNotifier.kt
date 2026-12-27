@@ -385,7 +385,7 @@ object ReleaseNotifier {
             val toasted = memory(context, ReleaseNotices.TOASTED_KEY)
             val pending = ReleaseNotices.pending(fresh, seen, toasted, now)
             if (pending.isEmpty()) return
-            // «увидел» телефон не пишет — это колокольчик ПК; «уведомили» — только то, что реально отправлено: без
+            // «увидел» меняется только в ленте, «уведомили» — только то, что реально отправлено: без
             // разрешения или при сбое запись остаётся новой, и ПК не теряет свой колокольчик и тост
             val sent = post(context, pending, foreground)
             if (sent.isEmpty()) return
@@ -406,6 +406,27 @@ object ReleaseNotifier {
     }
 
     private fun memory(context: Context, key: String): List<String> = ReleaseNotices.decodeMemory(prefs(context).getString(key, null))
+
+    /** Открытие ленты не включает уведомления и не меняет таймер фоновых проверок. */
+    suspend fun missed(owner: Long): List<ReleaseGroup> {
+        if (OfflineFlag.isOn || owner != SonarApp.account.ownerGeneration.value) return emptyList()
+        val artists = artistRefs()
+        if (artists.isEmpty()) return emptyList()
+        val rows = SonarApp.music.releaseFeed(artists)
+        if (owner != SonarApp.account.ownerGeneration.value) return emptyList()
+        val now = Instant.now()
+        return ReleaseMath.group(rows.filter { ReleaseMath.isFresh(it.released, now) })
+    }
+
+    fun viewed(): Set<String> = app()?.let { memory(it, ReleaseNotices.SEEN_KEY).toSet() }.orEmpty()
+
+    fun markViewed(owner: Long, rows: List<ReleaseGroup>) {
+        val context = app() ?: return
+        if (owner != SonarApp.account.ownerGeneration.value || rows.isEmpty()) return
+        val marks = ReleaseMath.remember(rows.flatMap(ReleaseMath::groupMarks),
+            memory(context, ReleaseNotices.SEEN_KEY), ReleaseNotices.MEMORY_LIMIT)
+        prefs(context).edit().putString(ReleaseNotices.SEEN_KEY, ReleaseNotices.encodeMemory(marks)).apply()
+    }
 
     private fun artistRefs(): List<String> = ReleaseArtists.refs(
         rows = SonarApp.playLog.rows,

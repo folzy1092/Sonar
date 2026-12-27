@@ -292,7 +292,7 @@ private fun HomeList(
                     HomeSection.server -> HomeServerSection(player, onOpenAlbum, onOpenArtist, Modifier.padding(top = ServerTop))
                     HomeSection.mixes -> Mixes(player, onOpenCapsule, Modifier.padding(top = if (grid) Sp.s4 else MixesTop))
                     HomeSection.recent -> Recent(player, currentRef, onOpenRecent, Modifier.padding(top = if (grid) Sp.s4 else RecentTop))
-                    HomeSection.releases -> Releases(onOpenAlbum, Modifier.padding(top = ReleasesTop))
+                    HomeSection.releases -> Releases(player, onOpenAlbum, Modifier.padding(top = ReleasesTop))
                 }
             }
         }
@@ -641,17 +641,30 @@ private fun Recent(player: PlayerController, currentRef: String?, onOpenRecent: 
 }
 
 @Composable
-private fun Releases(onOpenAlbum: (String, String) -> Unit, modifier: Modifier = Modifier) {
+private fun Releases(player: PlayerController, onOpenAlbum: (String, String) -> Unit, modifier: Modifier = Modifier) {
     val all by SonarApp.homeFeed.releases.collectAsState()
     val releases = remember(all) { HomeLogic.releases(all) }
-    if (releases.isEmpty()) return
+    val followed by SonarApp.playlists.artists.collectAsState()
+    if (releases.isEmpty() && followed.isEmpty()) return
+    val owner by SonarApp.account.ownerGeneration.collectAsState()
+    var missed by remember(owner) { mutableStateOf(false) }
+    val title = t("Новинки")
+    if (missed) MissedReleasesSheet(owner, { missed = false }) { group ->
+        missed = false
+        if (group.kind == com.folzy.sonar.core.home.ReleaseGroup.Kind.Album) {
+            onOpenAlbum(group.ref, group.title)
+        } else {
+            val tracks = group.items.mapNotNull { it.track }
+            if (tracks.isNotEmpty()) player.play(tracks, 0, title)
+        }
+    }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text(
-            text = t("Релизы"),
-            style = if (LocalTypeGrid.current.enabled) TypeGrid.section else TypeScale.sub.style(FontWeight.SemiBold),
-            color = Theme.text,
-            modifier = Modifier.padding(horizontal = Sp.gutter),
-        )
+        Row(Modifier.fillMaxWidth().padding(horizontal = Sp.gutter), verticalAlignment = Alignment.CenterVertically) {
+            Text(t("Релизы"), modifier = Modifier.weight(1f), color = Theme.text,
+                style = if (LocalTypeGrid.current.enabled) TypeGrid.section else TypeScale.sub.style(FontWeight.SemiBold))
+            com.folzy.sonar.ui.components.DialogButton(t("Пропущенные релизы"), { missed = true })
+        }
+        if (releases.isEmpty()) return@Column
         val rowState = rememberLazyListState()
         LazyRow(
             state = rowState,

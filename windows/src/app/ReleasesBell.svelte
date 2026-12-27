@@ -12,11 +12,14 @@
   import { tracksText } from '../lib/format'
 
   let open = $state(false)
+  let onlyNew = $state(false)
+  let tracks = $state(false)
+  const rows = $derived(newReleases.feed(onlyNew, tracks))
   let root: HTMLElement | undefined = $state()
 
   function toggle() {
     open = !open
-    if (open) newReleases.markSeen()
+    if (open && !newReleases.fresh.length) void newReleases.check()
   }
 
   function outside(e: PointerEvent) {
@@ -34,16 +37,32 @@
   {#if open}
     <div class="pop" role="dialog" aria-label={t('Новинки')} in:pop={{ y: -6 }} out:pop={{ y: -6 }}>
       <b>{t('Новинки')}</b>
+      {#if newReleases.fresh.length}
+        <div class="tools">
+          <button type="button" aria-pressed={onlyNew} onclick={() => onlyNew = !onlyNew}>{t('Непросмотренные')}</button>
+          <button type="button" aria-pressed={tracks} onclick={() => tracks = !tracks}>{t('Только треки')}</button>
+          {#if rows.some(row => newReleases.isNew(row))}
+            <button type="button" onclick={() => newReleases.markSeen(rows)}>{t('Отметить все просмотренными')}</button>
+          {/if}
+        </div>
+      {/if}
       {#if !newReleases.fresh.length}
         <p class="empty">{t('За неделю у любимых исполнителей ничего нового. Подпишись на исполнителя или лайкни его треки: его релизы появятся здесь.')}</p>
+      {:else if !rows.length}
+        <p class="empty" role="status">{t('Нет совпадений с фильтрами')}</p>
       {:else}
         <div class="rows app-scroll" use:cascade>
-          {#each newReleases.fresh as r (r.key)}
+          {#each rows as r (r.key)}
+            <div class="entry">
             <button class="row" title={r.kind === 'album' ? t('Открыть') : t('Слушать')} onclick={() => ((open = false), newReleases.open(r))}>
               <Cover url={r.cover_url} size={36} source={r.ref} />
-              <span class="txt"><span class="t">{#if newReleases.marked.has(r.ref)}<i class="new" role="img" aria-label={t('Новое')}></i>{/if}{r.title}</span><span class="a">{r.artist}{#if r.count > 1}&nbsp;· {tracksText(r.count)}{/if} · {releaseLabel(r.released) ?? r.released}</span></span>
+              <span class="txt"><span class="t">{#if newReleases.isNew(r)}<i class="new" role="img" aria-label={t('Новое')}></i>{/if}{r.title}</span><span class="a">{r.artist}{#if r.count > 1}&nbsp;· {tracksText(r.count)}{/if} · {releaseLabel(r.released) ?? r.released}</span></span>
               <span class="action" aria-hidden="true"><Icon name={r.kind === 'album' ? 'disc' : 'play'} size={20} filled={r.kind !== 'album'} /></span>
             </button>
+            {#if newReleases.isNew(r)}
+              <button class="ctl" type="button" title={t('Отметить просмотренным')} aria-label={t('Отметить просмотренным') + ' · ' + r.title} onclick={() => newReleases.markOne(r)}><Icon name="check" size={18} /></button>
+            {/if}
+            </div>
           {/each}
         </div>
       {/if}
@@ -105,10 +124,17 @@
     margin: 0 0 8px 2px;
     font-size: calc(14px * var(--fs, 1));
   }
+  .entry, .tools { display:flex; align-items:center }
+  .entry .row { flex:1; min-width:0 }
+  .entry .ctl { flex:none }
+  .tools { flex-wrap:wrap; gap:4px; margin-bottom:8px }
+  .tools button { padding:6px 8px; min-height:32px; border-radius:var(--radius-s); color:var(--text-2) }
+  .tools button:hover { background:var(--hover) }
+  .tools button[aria-pressed=true] { color:var(--accent-ink); background:var(--accent) }
   .rows {
     display: flex;
     flex-direction: column;
-    max-height: 380px;
+    max-height: min(380px, 100dvh - 232px);
     overflow-y: auto;
     padding-right: 4px;
   }
