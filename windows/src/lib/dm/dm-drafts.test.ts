@@ -52,3 +52,18 @@ it('после тайм-аута повторяет id только для ис�
   draft.sending(first)
   expect(draft.submission('первое', [], create).id).not.toBe(first.id)
 })
+
+it('поздний отказ не восстанавливает удалённый текст и не очищает заново набранный', () => {
+  const draft = new ChatDrafts().forThread('me', 1, 'a')
+  draft.text = 'один'
+  const failed = draft.sending()
+  draft.text = 'пишу'
+  draft.text = ''
+  failed()
+  expect(draft.text).toBe('')
+  draft.text = 'один'
+  const late = draft.sending()
+  draft.text = 'один'
+  late()
+  expect(draft.text).toBe('один')
+})
