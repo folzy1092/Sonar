@@ -281,7 +281,10 @@ private fun SetBuilderContent(source: () -> List<Track>, onDismiss: () -> Unit) 
                     ready = ready,
                     canPlay = ready && issue == null && !blendOff && !blendLocked,
                     onPlay = {
-                        review?.beforePlay {
+                        review?.beforePlay(onTimingChanged = {
+                            Toast.makeText(context, t("Скорость или переходы изменились. Проверь длительность ещё раз."),
+                                Toast.LENGTH_SHORT).show()
+                        }) {
                             SonarApp.account.withCurrentOwner(state.ownerGeneration) {
                                 if (valid(play = true)) store.play(SonarApp.blendBridge)
                             }

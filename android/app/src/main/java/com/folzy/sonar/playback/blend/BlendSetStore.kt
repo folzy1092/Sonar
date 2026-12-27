@@ -268,6 +268,15 @@ class BlendSetStore(
         }
     }
 
+    /** Изменившийся прогноз сначала показываем. До повторного нажатия очередь не меняется. */
+    internal fun confirmTiming(snapshot: BlendSetState, fresh: SetTimingInputs): Boolean = synchronized(lock) {
+        if (snapshot !== stateFlow.value || snapshot.session == null) return@synchronized false
+        if (snapshot.minutes == 0 || snapshot.timed?.inputs == fresh) return@synchronized true
+        baselines.clear()
+        select(snapshot)
+        false
+    }
+
     /** Порядок сета; null — треков нет или анализ ещё идёт. */
     fun result(): SetResult? = synchronized(lock) { resultOf(stateFlow.value) }
 

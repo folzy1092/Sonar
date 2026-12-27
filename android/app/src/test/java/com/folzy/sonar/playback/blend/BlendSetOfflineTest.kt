@@ -102,6 +102,18 @@ class BlendSetOfflineTest {
         assertEquals(other, check().alternative?.track)
     }
 
+    @Test fun newFileAtAnExistingSourceRefRequiresASecondReviewBeforeSwap() = runBlocking {
+        val source = local(2)
+        local(3)
+        open(listOf(track(1), source, source))
+        val before = store.state.value
+        val offer = assertNotNull(check().alternative)
+        files.getValue(source.ref).appendBytes(byteArrayOf(1))
+        assertEquals(SetSwap.STALE, replace(0, offer))
+        assertSame(before, store.state.value)
+        assertEquals(SetSwap.APPLIED, replace(0, check().alternative))
+    }
+
     @Test fun staleCardAndChangedSourceDurationDoNotPassAsTheSameRecording() = runBlocking {
         val list = listOf(track(1), local(2))
         val alt = local(3)

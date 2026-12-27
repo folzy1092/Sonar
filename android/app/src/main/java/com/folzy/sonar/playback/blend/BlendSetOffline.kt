@@ -19,7 +19,10 @@ class SetFileVersion internal constructor(
         other != null && key == other.key && bytes == other.bytes && changed == other.changed
 }
 
-internal data class LocalSetTrack(val track: Track, val analysis: BlendAnalysis?, val version: SetFileVersion)
+internal data class LocalSetTrack(
+    val track: Track, val analysis: BlendAnalysis?, val version: SetFileVersion,
+    val originals: Map<String, SetFileVersion> = emptyMap(),
+)
 
 internal enum class SetSwap { APPLIED, PINNED, TOO_LONG, STALE }
 
@@ -81,10 +84,13 @@ internal class BlendSetOffline(
     ): Boolean {
         for (slot in before) {
             active()
-            val source = file(snapshot.tracks[slot])
+            val track = snapshot.tracks[slot]
+            val source = file(track)
             if (slot == missing) {
                 if (source != null) return false
-            } else if (source == null || source.key == offer.version.key) return false
+            } else if (source == null || source.key == offer.version.key ||
+                offer.originals[track.ref]?.matches(source) != true
+            ) return false
         }
         return offer.version.key !in sourceFiles(snapshot, active) &&
             sameCard(offer.track) && offer.version.matches(file(offer.track))
@@ -95,6 +101,7 @@ internal class BlendSetOffline(
     ): OfflineSetCheck {
         val missing = mutableListOf<Int>()
         val files = mutableMapOf<Any, Long>()
+        val originals = mutableMapOf<String, SetFileVersion>()
         var analyzed = 0
         for (row in result.rows) {
             active()
@@ -104,12 +111,15 @@ internal class BlendSetOffline(
             val stale = slot == snapshot.replacedSlot && (file == null ||
                 snapshot.replacementVersion?.matches(file) != true || !sameCard(track) ||
                 file.key in sourceFiles(snapshot, active))
-            if (file == null || stale) missing.add(slot) else files[file.key] = file.bytes
+            if (file == null || stale) missing.add(slot) else {
+                files[file.key] = file.bytes
+                originals[track.ref] = file
+            }
             if (!stale && snapshot.found[track.ref]?.matches(track) == true) analyzed++
         }
         val slot = missing.singleOrNull()
         val alternative = if (slot != null && slot !in snapshot.pins && snapshot.replacedSlot == null) {
-            replacement(snapshot, slot, files.keys, active)
+            replacement(snapshot, slot, files.keys, active)?.copy(originals = originals)
         } else null
         return OfflineSetCheck(result.rows.size, missing, files.values.sum(), analyzed, alternative)
     }

@@ -19,6 +19,12 @@ import com.folzy.sonar.core.blend.SetResult
 import com.folzy.sonar.core.blend.SetRow
 import com.folzy.sonar.core.blend.SetSlots
 
+/** Настройки и вокальные подсказки именно того расчёта, который сейчас виден на экране. */
+data class SetTimingInputs(
+    val settings: BlendSettings, val crossfadeSec: Double, val linked: Boolean,
+    val vocals: List<BlendVocalTiming?>,
+)
+
 /** Прогноз одного прохода по порядку. Все интервалы — миллисекунды на часах слушателя. */
 data class TimedSet(
     val result: SetResult,
@@ -30,6 +36,7 @@ data class TimedSet(
     val nextMs: Double? = null,
     val fallbacks: Int = 0,
     val unknown: Int = 0,
+    val inputs: SetTimingInputs? = null,
 ) {
     val tempoMs: Double get() = durationMs - dryMs + overlapMs + skippedMs
 }
@@ -134,6 +141,7 @@ internal object BlendSetTime {
             result = SetResult(rows, rows.count { it.jump }, rows.count { it.analyzed }),
             durationMs = duration, remainingMs = (target - duration).coerceAtLeast(0.0), overlapMs = overlap, skippedMs = skipped,
             dryMs = dry, nextMs = next, fallbacks = fallbacks,
+            inputs = SetTimingInputs(settings, crossfadeSec, input.firstOrNull()?.linked == true, input.map { it.vocals }),
             unknown = (if (preserveOccurrences) input.size else seen.size) - pool.size,
         )
     }

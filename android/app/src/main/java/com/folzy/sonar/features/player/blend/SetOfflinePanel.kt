@@ -23,6 +23,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.SonarApp
+import com.folzy.sonar.playback.PlaybackCommands
+import com.folzy.sonar.playback.blend.SetTimingInputs
 import com.folzy.sonar.core.blend.SetResult
 import com.folzy.sonar.core.downloads.DownloadPlan
 import com.folzy.sonar.core.i18n.t
@@ -89,7 +91,7 @@ internal class SetFileReview(
         }
     }
 
-    fun check(play: (() -> Unit)? = null) = run {
+    fun check(play: (suspend () -> Unit)? = null) = run {
         val next = withContext(Dispatchers.IO) {
             val job = currentCoroutineContext()
             local.check(snapshot, result) { job.ensureActive() }
@@ -99,8 +101,27 @@ internal class SetFileReview(
         if (next.missing.isEmpty() || (!offline && snapshot.replacedSlot !in next.missing)) play?.invoke()
     }
 
-    fun beforePlay(play: () -> Unit) {
-        if (offline || snapshot.replacedSlot != null) check(play) else if (current()) play()
+    fun beforePlay(onTimingChanged: () -> Unit, play: () -> Unit) {
+        val intent = PlaybackCommands.intentGeneration
+        suspend fun verify() {
+            if (snapshot.minutes > 0) {
+                val vocals = withContext(Dispatchers.Default) {
+                    snapshot.tracks.map { track ->
+                        currentCoroutineContext().ensureActive()
+                        snapshot.found[track.ref]?.let { SonarApp.lyrics.blendVocals(track.ref, it.durationMs)?.timing }
+                    }
+                }
+                if (!current() || intent != PlaybackCommands.intentGeneration) return
+                val bridge = SonarApp.blendBridge
+                val fresh = SetTimingInputs(bridge.settings(), bridge.crossfadeSec, bridge.pitchLinked, vocals)
+                if (!SonarApp.blendSets.confirmTiming(snapshot, fresh)) {
+                    onTimingChanged()
+                    return
+                }
+            }
+            if (current() && intent == PlaybackCommands.intentGeneration) play()
+        }
+        if (offline || snapshot.replacedSlot != null) check { verify() } else run { verify() }
     }
 
     fun swap(undo: Boolean) = run {
