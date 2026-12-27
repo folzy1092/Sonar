@@ -10,6 +10,8 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import socket
+from http.client import HTTPConnection, HTTPException
 from tempfile import TemporaryDirectory
 import time
 import wave
@@ -90,8 +92,70 @@ def attach(pw, profile, app):
     raise RuntimeError(f"WebView2 connection failed, exit={app.poll()}, {last}")
 
 
-def connect(pw, profile, app):
-    browser = attach(pw, profile, app)
+def driver_request(port, method, path, data=None, timeout=5):
+    client = HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        body = json.dumps(data).encode() if data is not None else None
+        client.request(method, path, body, {"Content-Type": "application/json"})
+        response = client.getresponse()
+        result = json.load(response)["value"]
+        if response.status != 200:
+            raise RuntimeError(f"EdgeDriver {response.status}: {result.get('message', '')[:200]}")
+        return result
+    finally:
+        client.close()
+
+
+def driver_address(caps):
+    address = caps.get("ms:edgeOptions", {}).get("debuggerAddress", "")
+    match = re.fullmatch(r"(127\.0\.0\.1|localhost|\[::1\]):(\d{1,5})", address)
+    if not match or not 0 < int(match[2]) <= 65535:
+        raise RuntimeError("EdgeDriver did not provide a local WebView2 address")
+    return "http://" + address
+
+
+@contextmanager
+def driven_webview(pw, driver, exe, profile):
+    # Launch, а не attach. EdgeDriver сам создаёт процесс и ждёт готовности
+    # WebView2. После старта к тому же окну подключаем существующие сценарии.
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    report["driver"] = subprocess.check_output([driver, "--version"], timeout=10, text=True).strip()[:100]
+    env = dict(os.environ, WEBVIEW2_USER_DATA_FOLDER=str(profile))
+    proc = subprocess.Popen([driver, f"--port={port}"], env=env, stdout=subprocess.DEVNULL)
+    sid = None
+    try:
+        for _ in range(80):
+            if proc.poll() is not None:
+                raise RuntimeError("EdgeDriver exited before startup")
+            try:
+                if driver_request(port, "GET", "/status", timeout=1).get("ready"):
+                    break
+            except (OSError, HTTPException):
+                pass
+            time.sleep(.25)
+        else:
+            raise RuntimeError("EdgeDriver did not become ready")
+        caps = {"browserName": "webview2", "ms:edgeOptions": {"binary": str(exe)}}
+        session = driver_request(port, "POST", "/session", {"capabilities": {"alwaysMatch": caps}}, timeout=90)
+        sid = session["sessionId"]
+        report["driver_started"] = True
+        address = driver_address(session["capabilities"])
+        browser = pw.chromium.connect_over_cdp(address, is_local=True, no_defaults=True, timeout=12000)
+        yield browser
+    finally:
+        if sid:
+            try:
+                driver_request(port, "DELETE", f"/session/{sid}", timeout=15)
+            except (OSError, HTTPException, RuntimeError):
+                issue("EdgeDriver session cleanup failed")
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=10)
+
+
+def connect(browser):
     deadline = time.monotonic() + 25
     while time.monotonic() < deadline:
         for ctx in browser.contexts:
@@ -343,6 +407,15 @@ def inspect_track(page, title):
         heart(page, f"{title}-returned", ".on-cover", True)
 
 
+def inspect_window(page, root):
+    try:
+        clips(page)
+        local_player(page, root / "Music")
+    except Exception:
+        page.screenshot(path=OUT / "stopped.png")
+        raise
+
+
 def run():
     if os.name != "nt" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
         raise SystemExit("Requires a fresh GitHub-hosted Windows runner")
@@ -363,17 +436,19 @@ def run():
         if not exe.is_file():
             raise RuntimeError("NSIS did not install sonar.exe in /D")
         profile = root / "WebView2"
+        driver = Path(os.environ["EDGEWEBDRIVER"]) / "msedgedriver.exe" if os.getenv("EDGEWEBDRIVER") else None
+        if os.getenv("GITHUB_REF") == "refs/heads/dev" and driver and driver.is_file():
+            try:
+                with driven_webview(pw, driver, exe, profile) as browser:
+                    inspect_window(connect(browser), root)
+            finally:
+                report["profile_created"] = profile.is_dir()
+            return
         env = dict(os.environ, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-address=127.0.0.1 --remote-debugging-port=0",
                    WEBVIEW2_USER_DATA_FOLDER=str(profile))
         app = subprocess.Popen([exe], env=env)
         try:
-            page = connect(pw, profile, app)
-            try:
-                clips(page)
-                local_player(page, root / "Music")
-            except Exception:
-                page.screenshot(path=OUT / "stopped.png")
-                raise
+            inspect_window(connect(attach(pw, profile, app)), root)
         finally:
             report["profile_created"] = (root / "WebView2").is_dir()
             if app.poll() is None:
