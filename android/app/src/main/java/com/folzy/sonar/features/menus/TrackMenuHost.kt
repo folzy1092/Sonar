@@ -41,6 +41,8 @@ import com.folzy.sonar.features.library.AddToPlaylistSheet
 import com.folzy.sonar.features.offline.DownloadMenuLogic
 import com.folzy.sonar.features.player.DevicePickerSheet
 import com.folzy.sonar.features.player.SleepButtonSetting
+import com.folzy.sonar.features.player.BookmarkSource
+import com.folzy.sonar.features.player.TrackBookmarkSheet
 import com.folzy.sonar.features.player.SleepTimerSheet
 import com.folzy.sonar.features.player.blend.BlendSheet
 import com.folzy.sonar.playback.PlayerController
@@ -84,6 +86,7 @@ fun TrackMenuHost(
     val scope = rememberCoroutineScope()
     var request by remember { mutableStateOf<TrackMenuRequest?>(null) }
     var adding by remember { mutableStateOf<TrackMenuRequest?>(null) }
+    var bookmarks by remember { mutableStateOf<BookmarkSource?>(null) }
     var sleepOpen by remember { mutableStateOf(false) }
     var devicesOpen by remember { mutableStateOf(false) }
     var blendOpen by remember { mutableStateOf(false) }
@@ -141,7 +144,7 @@ fun TrackMenuHost(
         }
     }
 
-    val anyOpen = request != null || adding != null || sleepOpen || devicesOpen || blendOpen
+    val anyOpen = bookmarks != null || request != null || adding != null || sleepOpen || devicesOpen || blendOpen
     LaunchedEffect(anyOpen) { onOpenChanged(anyOpen) }
     // хост ушёл из композиции с открытым листом — не оставляем корню «открыто»
     DisposableEffect(Unit) { onDispose { onOpenChanged(false) } }
@@ -240,6 +243,9 @@ fun TrackMenuHost(
                 onShare = closing { prepareLink { share(context, track, ::say) } },
                 onCopyLink = closing { prepareLink { say(copyLink(context, track)) } },
                 onSaveCover = closing { saveCover(track.coverUrl) },
+                onBookmarks = if (open.fromPlayer && BookmarkSource.allowed(playing, track.ref)) closing {
+                    bookmarks = BookmarkSource.capture(context.applicationContext as SonarApp, playing)
+                } else null,
                 onSleepTimer = closing { sleepOpen = true },
                 onDevices = closing { devicesOpen = true },
                 onTempo = {
@@ -280,6 +286,7 @@ fun TrackMenuHost(
             },
         )
     }
+    bookmarks?.let { TrackBookmarkSheet(it, player) { bookmarks = null } }
     if (sleepOpen) SleepTimerSheet(onDismiss = { sleepOpen = false })
     if (devicesOpen) DevicePickerSheet(onDismiss = { devicesOpen = false })
     if (blendOpen) BlendSheet(player, onDismiss = { blendOpen = false })
