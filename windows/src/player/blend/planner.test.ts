@@ -5,7 +5,7 @@ import { acousticSpans, voiceContext, vocalOverlap } from './arrangement'
 import pulseVectors from './pulse.fixture.json'
 import { describe, expect, it } from 'vitest'
 import type { BlendAnalysis } from './analysis'
-import { BEATS_PER_BAR, type Phrase } from './structure'
+import { BEATS_PER_BAR, phrasesOf, type Phrase } from './structure'
 import { BLEND_KINDS, ECHO_DRY_FADE_BARS, kindsFor, lengthBars, plan, type PlanOpts, shapeOf, TOP_PLANS } from './planner'
 import { curvesFor, paramsAt, tempoAt } from './curves'
 import { plannedWallMs } from './controller.svelte'
@@ -636,6 +636,25 @@ describe('Сдвиг тона в самом стыке', () => {
 describe('Защита концовки в «Авто»', () => {
   const opts: PlanOpts = { ...OPTS, timing:{mode:'auto'}, cutSec:8 }
   const outgoing = (a: BlendAnalysis, options: PlanOpts) => plan(a, track('b'), options)
+  it('принимает кульминацию от анализатора после четырёх тихих тактов без метки припева', async () => {
+    const { climaxEnd } = await import('./sections')
+    const a = track('a')
+    const bands = Array.from({length:64}, (_,i) => i < 56 ? .55 : i < 60 ? .12 : .95)
+    const chroma = bands.map((_,i) => {
+      const c = new Float32Array(12)
+      c[i < 56 ? 0 : i < 60 ? 3 : 7] = 1
+      return c
+    })
+    a.bars = {energy:bands,low:bands,mid:bands,onsets:bands}
+    a.phrases = phrasesOf(a.bars, chroma)
+    expect(a.phrases).toContainEqual({bar:60,kind:'drop'})
+    expect(climaxEnd(bands,a.phrases,true)).toBe(62)
+    expect(climaxEnd(bands,a.phrases,false)).toBe(0)
+    const choices = outgoing(a,opts)
+    expect(choices[0].endAMs).toBeGreaterThanOrEqual(62 * 4 * a.beatMs)
+    for (const p of choices.filter(p=>p.endAMs < 62 * 4 * a.beatMs)) expect(p.parts.cut).toBeLessThanOrEqual(.15)
+  })
+
   it('бережёт одиночную инструментальную кульминацию до конца двух сильных тактов', () => {
     const a = track('a')
     a.bars.energy.fill(.3)
