@@ -16,6 +16,15 @@ import org.junit.Test
 
 /** Уведомления о новинках — правила те же, что у `ios/App/ReleaseNotifier.swift` и ПК `new-releases.svelte.ts` (чистая часть, без Android). */
 class ReleaseNotifierTest {
+    @Test fun releaseHistoryIsPrivateToServerAndUser() {
+        val a = ReleaseNotices.suffix("https://example.org", "a/b")
+        assertEquals("", ReleaseNotices.suffix("https://example.org", null))
+        assertEquals(a, ReleaseNotices.suffix("https://example.org/", "a/b"))
+        assertTrue(a.matches(Regex("[.][0-9a-f]{64}")))
+        assertFalse(a == ReleaseNotices.suffix("https://example.org", "b"))
+        assertFalse(a == ReleaseNotices.suffix("https://other.example.org", "a/b"))
+    }
+
     private val zone = ZoneId.of("Europe/Riga")
 
     private fun at(month: Int, day: Int, hour: Int = 12, year: Int = 2026): Instant =

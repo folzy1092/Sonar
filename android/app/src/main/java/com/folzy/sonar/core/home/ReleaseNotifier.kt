@@ -79,6 +79,14 @@ import kotlinx.serialization.builtins.serializer
 
 /** Чистые правила уведомлений о новинках: без Android и сети — тесты гоняют на JVM. */
 object ReleaseNotices {
+    /** Старые отметки остаются в гостевом профиле. В имени файла нет адреса и идентификатора пользователя. */
+    internal fun suffix(server: String, user: String?): String {
+        if (user.isNullOrBlank()) return ""
+        val input = server.trimEnd('/') + "\u0000" + user
+        return "." + java.security.MessageDigest.getInstance("SHA-256")
+            .digest(input.toByteArray()).joinToString("") { "%02x".format(it) }
+    }
+
     /** Выключатель — Профиль → «Уведомления» → «Новинки исполнителей»; общий ключ с ПК и iPhone, по умолчанию включён. */
     const val KEY = "notify.releases"
     const val SEEN_KEY = "notify.releases_seen"
@@ -272,8 +280,9 @@ object ReleaseNotifier {
     @Volatile
     private var appContext: Context? = null
 
-    @Volatile
-    private var feed: List<ReleaseItem>? = null
+    private fun profile() = ReleaseNotices.suffix(
+        com.folzy.sonar.core.account.ServerAddress.resolve(null).orEmpty(), SonarApp.account.user?.id,
+    )
 
     /** Окно приложения ставит, пока видно: запускает системный запрос разрешения (`SonarActivity`). Окна нет — не спрашиваем. */
     @Volatile
@@ -353,7 +362,7 @@ object ReleaseNotifier {
     suspend fun checkIfStale(now: Instant = Instant.now()) {
         val context = app() ?: return
         if (!isEnabled(context)) return
-        val last = prefs(context).getLong(ReleaseNotices.CHECKED_KEY, 0L)
+        val last = prefs(context).getLong(ReleaseNotices.CHECKED_KEY + profile(), 0L)
         if (!ReleaseNotices.isDue(last, now.toEpochMilli())) return
         runCheck(now, foreground = true)
     }
@@ -372,25 +381,29 @@ object ReleaseNotifier {
         if (!isEnabled(context) || OfflineFlag.isOn) return
         if (!checking.tryLock()) return
         try {
+            val owner = SonarApp.account.ownerGeneration.value
+            val suffix = profile()
             val artists = artistRefs()
-            if (artists.isEmpty()) return
+            fun current() = owner == SonarApp.account.ownerGeneration.value && suffix == profile() &&
+                !OfflineFlag.isOn && isEnabled(context)
+            if (artists.isEmpty() || !current()) return
             val fresh = SonarApp.music.releaseFeed(artists)
             // сеть не ответила (или Keystore заперт в фоне) — проверка не считается сделанной
-            if (fresh.isEmpty()) return
+            if (fresh.isEmpty() || !current() || artists.toSet() != artistRefs().toSet()) return
             // в фоне процесс могут убить сразу после проверки — пишем синхронно (`commit`), чтобы «уведомили» не пропало
-            write(prefs(context).edit().putLong(ReleaseNotices.CHECKED_KEY, now.toEpochMilli()), foreground)
-            feed = fresh
-            withContext(Dispatchers.IO) { ReleaseFeedFile(File(context.filesDir, FEED_FILE)).save(fresh) }
-            val seen = memory(context, ReleaseNotices.SEEN_KEY)
-            val toasted = memory(context, ReleaseNotices.TOASTED_KEY)
+            write(prefs(context).edit().putLong(ReleaseNotices.CHECKED_KEY + suffix, now.toEpochMilli()), foreground)
+            withContext(Dispatchers.IO) { ReleaseFeedFile(File(context.filesDir, FEED_FILE + suffix)).save(fresh) }
+            if (!current()) return
+            val seen = memory(context, ReleaseNotices.SEEN_KEY + suffix)
+            val toasted = memory(context, ReleaseNotices.TOASTED_KEY + suffix)
             val pending = ReleaseNotices.pending(fresh, seen, toasted, now)
             if (pending.isEmpty()) return
             // «увидел» меняется только в ленте, «уведомили» — только то, что реально отправлено: без
             // разрешения или при сбое запись остаётся новой, и ПК не теряет свой колокольчик и тост
-            val sent = post(context, pending, foreground)
+            val sent = post(context, pending, foreground, owner, ::current)
             if (sent.isEmpty()) return
-            val updated = ReleaseMath.toastedAfter(sent, memory(context, ReleaseNotices.TOASTED_KEY), ReleaseNotices.MEMORY_LIMIT)
-            write(prefs(context).edit().putString(ReleaseNotices.TOASTED_KEY, ReleaseNotices.encodeMemory(updated)), foreground)
+            val updated = ReleaseMath.toastedAfter(sent, memory(context, ReleaseNotices.TOASTED_KEY + suffix), ReleaseNotices.MEMORY_LIMIT)
+            write(prefs(context).edit().putString(ReleaseNotices.TOASTED_KEY + suffix, ReleaseNotices.encodeMemory(updated)), foreground)
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
@@ -413,19 +426,22 @@ object ReleaseNotifier {
         val artists = artistRefs()
         if (artists.isEmpty()) return emptyList()
         val rows = SonarApp.music.releaseFeed(artists)
-        if (owner != SonarApp.account.ownerGeneration.value) return emptyList()
+        if (OfflineFlag.isOn || owner != SonarApp.account.ownerGeneration.value || artists.toSet() != artistRefs().toSet()) return emptyList()
         val now = Instant.now()
         return ReleaseMath.group(rows.filter { ReleaseMath.isFresh(it.released, now) })
     }
 
-    fun viewed(): Set<String> = app()?.let { memory(it, ReleaseNotices.SEEN_KEY).toSet() }.orEmpty()
+    fun viewed(): Set<String> = app()?.let { memory(it, ReleaseNotices.SEEN_KEY + profile()).toSet() }.orEmpty()
 
     fun markViewed(owner: Long, rows: List<ReleaseGroup>) {
         val context = app() ?: return
         if (owner != SonarApp.account.ownerGeneration.value || rows.isEmpty()) return
-        val marks = ReleaseMath.remember(rows.flatMap(ReleaseMath::groupMarks),
-            memory(context, ReleaseNotices.SEEN_KEY), ReleaseNotices.MEMORY_LIMIT)
-        prefs(context).edit().putString(ReleaseNotices.SEEN_KEY, ReleaseNotices.encodeMemory(marks)).apply()
+        SonarApp.account.withCurrentOwner(owner) {
+            val key = ReleaseNotices.SEEN_KEY + profile()
+            val marks = ReleaseMath.remember(rows.flatMap(ReleaseMath::groupMarks),
+                memory(context, key), ReleaseNotices.MEMORY_LIMIT)
+            prefs(context).edit().putString(key, ReleaseNotices.encodeMemory(marks)).apply()
+        }
     }
 
     private fun artistRefs(): List<String> = ReleaseArtists.refs(
@@ -439,8 +455,12 @@ object ReleaseNotifier {
     )
 
     /** Сохранённая лента: по тапу трек берётся отсюда. */
-    private fun loadedFeed(context: Context): List<ReleaseItem> =
-        feed ?: ReleaseFeedFile(File(context.filesDir, FEED_FILE)).load().also { feed = it }
+    private fun loadedFeed(context: Context): List<ReleaseItem> {
+        val owner = SonarApp.account.ownerGeneration.value
+        val suffix = profile()
+        val rows = ReleaseFeedFile(File(context.filesDir, FEED_FILE + suffix)).load()
+        return if (owner == SonarApp.account.ownerGeneration.value && suffix == profile()) rows else emptyList()
+    }
 
     /** Трек из последней ленты — сыграть по тапу на уведомление; нет в ленте — `null`. */
     suspend fun track(context: Context, ref: String): Track? = withContext(Dispatchers.IO) {
@@ -492,7 +512,9 @@ object ReleaseNotifier {
      * которым уведомление реально показано.
      */
     @SuppressLint("MissingPermission")
-    private fun post(context: Context, groups: List<ReleaseGroup>, foreground: Boolean): List<ReleaseGroup> {
+    private fun post(context: Context, groups: List<ReleaseGroup>, foreground: Boolean,
+                     owner: Long, current: () -> Boolean): List<ReleaseGroup> {
+        if (!current()) return emptyList()
         val manager = NotificationManagerCompat.from(context)
         ensureChannel(manager)
         if (!canPost(manager)) {
@@ -519,8 +541,12 @@ object ReleaseNotifier {
                 .build()
             try {
                 // тот же ключ записи — то же уведомление (на iPhone — идентификатор `release-<ключ>`)
-                manager.notify("release-${group.key}", 0, notification)
-                sent += group
+                SonarApp.account.withCurrentOwner(owner) {
+                    if (current()) {
+                        manager.notify("release-${group.key}", 0, notification)
+                        sent += group
+                    }
+                }
             } catch (error: SecurityException) {
                 Log.w(TAG, "уведомление не показано: ${error.javaClass.simpleName}")
             }
