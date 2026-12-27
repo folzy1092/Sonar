@@ -461,6 +461,8 @@
           class="line"
           class:active={i === active}
           class:bg={line.isBackground}
+          class:reply={line.agent === 'v2' || (line.isBackground && line.agent !== 'v1')}
+          dir="auto"
           class:pause={!line.text}
           style:opacity={look.opacity}
           style:transform={look.transform}
@@ -625,6 +627,13 @@
     will-change: transform, opacity;
     overflow-wrap: anywhere;
   }
+  .line.reply {
+    text-align: right;
+    transform-origin: right center;
+    padding-inline: 0;
+    padding-left: 9%;
+    padding-right: 0.25em;
+  }
   .line.bg,
   .w.bg {
     font-size: 0.84em;
@@ -634,8 +643,10 @@
 
   .w,
   .h {
+    max-width: 100%;
+    overflow-wrap: anywhere;
     display: inline-block;
-    white-space: pre;
+    white-space: pre-wrap;
     transform-origin: center bottom;
   }
   /* «Обычная»: слово заливается слева направо, будущие — 55 %, прошедшие — ярко */
@@ -746,6 +757,10 @@
     /* строки текста без времени — с воздухом между ними (владелец 2026-11-22: «вплотную») */
     line-height: 1.6;
     color: rgba(var(--ink), 0.82);
+  }
+  .plain p, .plain .pick, .tr {
+    overflow-wrap: anywhere;
+    unicode-bidi: plaintext;
   }
   .plain p {
     margin: 0 0 0.28em;

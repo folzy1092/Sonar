@@ -11,6 +11,7 @@
   import { router } from '../../src/app/router.svelte'
   import { player } from '../../src/player/player.svelte'
   import { library } from '../../src/lib/library.svelte'
+  import { importJob } from '../../src/lib/import.svelte'
   import { accountScopeChanged } from '../../src/lib/library-scope'
   import { trackMenu } from '../../src/lib/menu.svelte'
   const query = new URLSearchParams(location.search)
@@ -107,7 +108,41 @@
   router.go('search')
   let scroller = $state()
   $effect(() => { void router.key; scroller?.scrollTo({top:0}) })
+  // TRIAL13. Ответы A можно выдать в любом порядке уже после показа B.
+  let owner = 'A'
+  const writes = []
+  let finishImport
+  if (query.has('switch')) {
+    settings.verifiedProfileStamp = () => owner
+    api.importCheckpoint = async (stamp, op) => {
+      if (op.kind !== 'read') writes.push([stamp, op])
+      return null
+    }
+    api.importCancel = async () => {}
+    api.importLink = async (link, _, stamp) => {
+      const track = song('sc:'+stamp, 'Импорт '+stamp)
+      const result = {
+        head:{source:link,service:'sc',owner:stamp,title:track.title,total:1,album:false,cover_url:null},
+        tracks:[track],steps:[{index:0,status:'found',track}],
+      }
+      if (stamp === 'B') return result
+      return new Promise(resolve => { finishImport = () => resolve(result) })
+    }
+    api.cacheTracks = async items => { writes.push([owner, items]) }
+    api.addSearchHistory = async (item, stamp) => { writes.push([stamp, item]) }
+  }
   window.audit = {
+    get pending() { return Boolean(finishImport) && held.length > 0 },
+    get current() { return importJob.state.head?.title },
+    writes,
+    begin() { this.oldRead = importJob.start('scpl:1') },
+    async nextOwner() {
+      owner = 'B'
+      accountScopeChanged(true)
+      await importJob.start('scpl:2')
+    },
+    async complete() { finishImport(); await this.oldRead },
+
     read, play, trackMenu, resolved, additions, saved,
     get scans() { return scans },
     finish(ref) { cards.get('scpl:'+ref)?.() },

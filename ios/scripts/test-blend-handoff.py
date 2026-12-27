@@ -171,6 +171,9 @@ swift+=r"""
  func transfer(_ e:Host,_ b:BlendPlayerDeck){
    var accepted=false
    e.promote(b,listenedMs:9504){accepted=true}
+   if !baseline {
+     ok(e.intervals.spans.count == 1 && abs(e.intervals.spans[0].end.timeIntervalSince(e.intervals.spans[0].start) - 9.504) < 0.001, "heard part of B")
+   }
    ok(accepted && e.currentItem===b.item && e.player===b.player,"take over exactly this rolling B")
  }
  if !baseline {

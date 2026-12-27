@@ -4,6 +4,13 @@ import XCTest
 /// Ядро текста: часы, текущая строка, прогресс, паузы, сдвиг (порт `core.test.ts`) и формулы вида
 /// (порт `motion.test.ts`), аннотации (`annotations.test.ts`).
 final class LyricsCoreTests: XCTestCase {
+    func testExplicitVoicesPreserveOrderAndUnknownTags() {
+        let rows = LyricsParser.parseLRC("[00:01.00][00:05.00]v1: A\n[00:02.00]v2: B\n[00:03.00]bg: C\n[00:04.00]X: D", trackLength: 6)
+        XCTAssertEqual(rows.map(\.agent), ["v1", "v2", nil, nil, "v1"])
+        XCTAssertTrue(rows[2].isBackground)
+        XCTAssertEqual(rows.map(\.text), ["A", "B", "C", "X: D", "A"])
+    }
+
     private func line(_ start: Double, _ duration: Double = 1, _ text: String? = nil, id: Int = 0) -> LyricLine {
         LyricLine(id: id, start: start, end: start + duration, text: text ?? String(start), words: [])
     }

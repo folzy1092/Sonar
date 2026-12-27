@@ -221,7 +221,13 @@ pub fn parse_lrc(text: &str, track_len: f64) -> Vec<Line> {
       continue;
     }
     let line_t = times.iter().copied().fold(f64::INFINITY, f64::min);
-    let (body, words) = parse_words(&raw[end..], shift, line_t);
+    // Только явно размеченная партия, без угадывания голоса по тексту или исполнителю.
+    let value = raw[end..].trim_start();
+    let (agent, value) = match value.split_once(':') {
+      Some((tag @ ("v1" | "v2" | "bg"), rest)) if !rest.trim().is_empty() => (Some(tag), rest.trim_start()),
+      _ => (None, value),
+    };
+    let (body, words) = parse_words(value, shift, line_t);
     for t in times {
       let time = (t - shift).max(0.0);
       // у повтора строки (несколько таймкодов) слова сдвигаются вместе с ней
@@ -234,8 +240,8 @@ pub fn parse_lrc(text: &str, track_len: f64) -> Vec<Line> {
         duration: 0.0,
         text: body.clone(),
         translation: None,
-        agent: None,
-        is_background: is_background(&body),
+        agent: agent.filter(|name| *name != "bg").map(str::to_owned),
+        is_background: agent == Some("bg") || is_background(&body),
         words,
       });
     }
@@ -409,6 +415,14 @@ pub async fn fetch_track(http: &reqwest::Client, track: &Track, recheck: bool) -
 
 #[cfg(test)]
 mod tests {
+  #[test]
+  fn explicit_voice_tags_preserve_occurrences_and_unknown_prefixes() {
+    let rows = super::parse_lrc("[00:01.00][00:05.00]v1: A\n[00:02.00]v2: B\n[00:03.00]bg: C\n[00:04.00]X: D", 6.0);
+    assert_eq!(rows.iter().map(|line| line.agent.as_deref()).collect::<Vec<_>>(), [Some("v1"), Some("v2"), None, None, Some("v1")]);
+    assert!(rows[2].is_background);
+    assert_eq!(rows[3].text, "X: D");
+  }
+
   use super::*;
 
   #[test]

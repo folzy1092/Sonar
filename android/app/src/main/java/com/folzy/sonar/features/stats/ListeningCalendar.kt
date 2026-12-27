@@ -26,6 +26,8 @@ import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.nav.PageEnv
+import com.folzy.sonar.core.history.PlayLog
+import com.folzy.sonar.core.storage.PlaylistStore
 import com.folzy.sonar.app.nav.PageScrollEffects
 import com.folzy.sonar.core.account.DeepAccess
 import com.folzy.sonar.core.account.FreeTestMode
@@ -75,8 +77,17 @@ internal fun CalendarEntry(open: () -> Unit) {
 }
 
 @Composable
-internal fun ListeningCalendar(env: PageEnv, owner: Long, close: () -> Unit) {
-    val log = SonarApp.playLog
+internal fun ListeningCalendar(
+    env: PageEnv,
+    owner: Long,
+    log: PlayLog = SonarApp.playLog,
+    store: PlaylistStore = SonarApp.playlists,
+    hide: (String) -> Boolean = { id ->
+        val privacy = SonarApp.privacy
+        id in privacy.hiddenPlaylists() || privacy.toggleHiddenPlaylist(id)
+    },
+    close: () -> Unit,
+) {
     val revision by log.revision.collectAsState()
     var customZone by remember { mutableStateOf<ZoneId?>(null) }
     val zone = customZone ?: ZoneId.systemDefault()
@@ -134,14 +145,14 @@ internal fun ListeningCalendar(env: PageEnv, owner: Long, close: () -> Unit) {
             val report = load.report
             item("sessions") {
                 Column(verticalArrangement = Arrangement.spacedBy(Sp.s1)) {
-                    Title(dayLabel.format(date) + " · " + StatsLogic.durationText(report.month.getValue(date)))
+                    Title(dayLabel.format(date) + " · " + formatDuration(report.month.getValue(date).toInt()))
                     if (report.sessions.isEmpty()) Note(t("За этот день нет прослушиваний"))
                     else Note(t("Новая сессия начинается после паузы от 30 минут."))
                 }
             }
             report.sessions.forEachIndexed { index, session ->
                 item("session-$index") {
-                    Title(t("Сессия") + " ${index + 1} · ${at(session.start)}–${at(session.end)} · " + StatsLogic.durationText(session.ms))
+                    Title(t("Сессия") + " ${index + 1} · ${at(session.start)}–${at(session.end)} · " + formatDuration(session.ms.toInt()))
                 }
                 items(session.plays) { play ->
                     val detail = listOfNotNull(
@@ -173,7 +184,7 @@ internal fun ListeningCalendar(env: PageEnv, owner: Long, close: () -> Unit) {
                 items(report.rediscoveries, key = { "return-${it.ref}" }) {
                     HistoryTrack(load.tracks[it.ref], dayLabel.format(it.previous) + " → " + dayLabel.format(it.day))
                 }
-                item("save") { PrivatePlaylist(load, owner) }
+                item("save") { PrivatePlaylist(load, owner, log, store, hide) }
             }
         }
         item("end") { Spacer(Modifier.height(env.padding.calculateBottomPadding())) }
@@ -213,7 +224,7 @@ private fun CalendarMonth(
                         val at = month.atDay(n)
                         val on = at == date
                         val duration = entries[at] ?: 0L
-                        val label = at.toString() + " · " + StatsLogic.durationText(duration)
+                        val label = at.toString() + " · " + formatDuration(duration.toInt())
                         val ink = when {
                             on -> Theme.accentInk
                             at > today -> Theme.textTertiary
@@ -273,8 +284,9 @@ private fun HistoryTrack(track: Track?, detail: String) {
 }
 
 @Composable
-private fun PrivatePlaylist(load: CalendarLoad, owner: Long) {
-    val store = SonarApp.playlists
+private fun PrivatePlaylist(
+    load: CalendarLoad, owner: Long, log: PlayLog, store: PlaylistStore, hide: (String) -> Boolean,
+) {
     val lists by store.playlists.collectAsState()
     val tracks = remember(load) { load.report.rediscoveries.mapNotNull { load.tracks[it.ref] } }
     val limited = FreeTestMode.quotasOn(SonarApp.account.user)
@@ -295,13 +307,10 @@ private fun PrivatePlaylist(load: CalendarLoad, owner: Long) {
             Action(t("Создать личный плейлист")) {
                 if (saved) return@Action
                 val id = SonarApp.account.withCurrentOwner(owner) {
-                    if (SonarApp.playLog.revision.value != load.revision ||
+                    if (log.revision.value != load.revision ||
                         limited != FreeTestMode.quotasOn(SonarApp.account.user)) return@withCurrentOwner null
                     val name = PlaylistMath.freeName(t("Возвращения"), store.playlists.value.map { it.name })
-                    store.createPrivate(name, tracks) { id ->
-                        val privacy = SonarApp.privacy
-                        id in privacy.hiddenPlaylists() || privacy.toggleHiddenPlaylist(id)
-                    }
+                    store.createPrivate(name, tracks, hide)
                 }
                 saved = id != null
                 error = if (saved) null else t("Не удалось сохранить плейлист. Попробуй ещё раз.")

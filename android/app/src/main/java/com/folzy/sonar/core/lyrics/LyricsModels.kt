@@ -33,6 +33,7 @@ data class LyricLine(
     val words: List<LyricWord>,
     /** Строка целиком в скобках — бэк-вокал. */
     val isBackground: Boolean = false,
+    val agent: String? = null,
 ) {
     val duration: Double get() = maxOf(0.0, end - start)
     val isPause: Boolean get() = text.isEmpty()

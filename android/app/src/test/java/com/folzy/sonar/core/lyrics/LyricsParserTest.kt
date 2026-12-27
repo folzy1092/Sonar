@@ -7,6 +7,14 @@ import org.junit.Test
 
 /** Разбор LRC, enhanced-LRC и простого текста — те же случаи, что `LyricsSourceTests.swift` и Rust-тесты `lyrics/mod.rs`. */
 class LyricsParserTest {
+    @Test
+    fun explicitVoicesPreserveOrderAndUnknownTags() {
+        val rows = LyricsParser.parseLRC("[00:01.00][00:05.00]v1: A\n[00:02.00]v2: B\n[00:03.00]bg: C\n[00:04.00]X: D", 6.0)
+        assertEquals(listOf("v1", "v2", null, null, "v1"), rows.map { it.agent })
+        assertTrue(rows[2].isBackground)
+        assertEquals(listOf("A", "B", "C", "X: D", "A"), rows.map { it.text })
+    }
+
     private val delta = 1e-9
 
     @Test

@@ -85,6 +85,7 @@ struct Fades {static func crossOut(_ v:Double)->Double{1-v}}
  var rate:Float=1,effectiveRate:Float=1,space=0,spaceLast=0,currentTempoRate:Double?,pitchLinked=false,pitch=0.0,reverb=0.0,inRoom=false
  var pitchAlgorithm:Pitch {pitchLinked ? .varispeed : .timeDomain}
  var snapshots=[Double](),handed=0
+ // LISTENING_INTERVALS
  var current:Track? {Track(ref:pos==0 ? "A":"B")}
  var sleep:Sleep?,recapGain=1.0,gain=1.0,blendDecks:[ObjectIdentifier:BlendPlayerDeck]=[:]
  var outgoing:(deck:Player,start:Date,span:Double,gain:Double)?,fadeIn:Int?,rampStart:Date?
@@ -114,6 +115,7 @@ var failures=0,total=0
 for slot in 0...1 {
  let e=Engine(slot);e.a.item.audioTimePitchAlgorithm = .varispeed;e.a.item.writes=0
  e.handoff()
+ // CHECK_INTERVALS
  check("committed from slot \(slot)",e.handed==1 && e.currentItem === e.b.item && e.active==1-slot)
  check("retiring A receives no new pitch / slot \(slot)",e.a.item.writes==0 && e.a.item.audioTimePitchAlgorithm == .varispeed)
  check("playing B receives no equivalent volume or pitch / slot \(slot)",e.b.player.writes==0 && e.b.item.writes==0)
@@ -139,6 +141,12 @@ check("negative native position not persisted",negative.snapshots==[0])
 print("\(total-failures)/\(total) checks; \(failures) failures")
 exit(failures == 0 ? 0 : 1)
 """
+# Старые версии для сравнения ещё не сохраняли интервалы второй деки.
+intervals = root / "ios/Sonar/Core/Stats/ListeningIntervals.swift"
+if intervals.exists():
+    swift = intervals.read_text() + "\n" + swift.replace("// LISTENING_INTERVALS", "var intervals = ListeningIntervals()")
+    swift = swift.replace("// CHECK_INTERVALS", ' check("heard part of B", e.intervals.spans.count == 1 && abs(e.intervals.spans[0].end.timeIntervalSince(e.intervals.spans[0].start) - 10) < 0.001)')
+
 with tempfile.TemporaryDirectory(prefix="sonar-dj-handoff-") as directory:
     d = Path(directory)
     source = d / "main.swift"

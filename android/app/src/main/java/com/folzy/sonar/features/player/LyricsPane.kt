@@ -32,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -381,6 +382,8 @@ private fun LyricLineRow(
     val scale by animateFloatAsState(look.scale, tween(LINE_ANIM_MS), label = "line-scale")
     val blur by animateFloatAsState(look.blur, tween(LINE_ANIM_MS), label = "line-blur")
     val isCurrent = delta == 0 && lyrics.synced && !reading
+    val reply = line.agent == "v2" || (line.isBackground && line.agent != "v1")
+    val align = if (reply) TextAlign.End else TextAlign.Start
     Box(
         Modifier
             .fillMaxWidth()
@@ -401,9 +404,10 @@ private fun LyricLineRow(
                 this.alpha = alpha
                 scaleX = scale
                 scaleY = scale
-                transformOrigin = TransformOrigin(0f, 0.5f)
+                transformOrigin = TransformOrigin(if (reply) 1f else 0f, 0.5f)
             }
             .blur(blur.dp, BlurredEdgeTreatment.Unbounded),
+        contentAlignment = if (reply) Alignment.CenterEnd else Alignment.CenterStart,
     ) {
         when {
             line.isPause && lyrics.synced -> GapDots(
@@ -411,8 +415,8 @@ private fun LyricLineRow(
                 time = { if (isCurrent) time() else 0.0 },
             )
             line.isPause -> InstrumentalNote()
-            isCurrent -> KaraokeText(line, lyrics.wordSynced, time)
-            else -> LineText(line.text)
+            isCurrent -> KaraokeText(line, lyrics.wordSynced, time, align)
+            else -> LineText(line, align)
         }
     }
 }
@@ -434,20 +438,22 @@ private fun InstrumentalNote() {
 }
 
 @Composable
-private fun LineText(text: String) {
-    Text(text, style = TypeScale.display.style(FontWeight.Bold).copy(fontSize = LyricsPaneLogic.FONT_SP.sp), color = Theme.text)
+private fun LineText(line: LyricLine, align: TextAlign) {
+    Text(line.text, style = TypeScale.display.style(if (line.isBackground) FontWeight.Medium else FontWeight.Bold)
+        .copy(fontSize = (LyricsPaneLogic.FONT_SP * if (line.isBackground) 0.84f else 1f).sp), color = Theme.text, textAlign = align)
 }
 
 /** Текущая строка по словам: спетые — яркие, ещё нет — приглушённые, текущее слово — между. */
 @Composable
-private fun KaraokeText(line: LyricLine, wordSynced: Boolean, time: () -> Double) {
+private fun KaraokeText(line: LyricLine, wordSynced: Boolean, time: () -> Double, align: TextAlign) {
     val base = Theme.text
     val text = buildAnnotatedString {
         for (word in LyricsPaneLogic.karaoke(line, time(), wordSynced)) {
             withStyle(SpanStyle(color = base.copy(alpha = word.alpha))) { append(word.text) }
         }
     }
-    Text(text, style = TypeScale.display.style(FontWeight.Bold).copy(fontSize = LyricsPaneLogic.FONT_SP.sp))
+    Text(text, style = TypeScale.display.style(if (line.isBackground) FontWeight.Medium else FontWeight.Bold)
+        .copy(fontSize = (LyricsPaneLogic.FONT_SP * if (line.isBackground) 0.84f else 1f).sp), textAlign = align)
 }
 
 /** Пауза между строками: три точки наливаются по очереди и чуть дышат. Состояние читается при рисовании — без перекомпоновки. */

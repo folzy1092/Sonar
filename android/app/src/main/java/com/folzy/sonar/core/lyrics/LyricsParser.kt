@@ -40,7 +40,7 @@ object LyricsParser {
     /** Черновое слово: конец ещё не известен (`end < 0`) — считается потом. */
     private data class RawWord(val start: Double, val end: Double, val text: String, val spaceAfter: Boolean)
 
-    private class RawLine(val start: Double, val text: String, val words: List<RawWord>)
+    private class RawLine(val start: Double, val text: String, val words: List<RawWord>, val voice: String? = null)
 
     /** Кусок текста строки между тегами; `time` — тег перед ним (`null` — текст до первого тега). */
     private class Segment(val time: Double?, val text: StringBuilder = StringBuilder())
@@ -140,7 +140,10 @@ object LyricsParser {
                 times += seconds(tag.groupValues[1], tag.groupValues[2])
             }
             if (times.isEmpty()) continue
-            val (body, words) = parseWords(raw.substring(end), shift, times.min())
+            val payload = raw.substring(end).trim()
+            val voice = payload.take(2).takeIf { payload.length > 3 && payload[2] == ':' && (it == "v1" || it == "v2" || it == "bg") }
+            val value = if (voice == null) payload else payload.drop(3).trimStart()
+            val (body, words) = parseWords(value, shift, times.min())
             for (t in times) {
                 val time = max(0.0, t - shift)
                 // у повтора строки (несколько таймкодов) слова сдвигаются вместе с ней
@@ -151,7 +154,7 @@ object LyricsParser {
                         end = if (word.end >= 0) time + max(0.0, word.end - base) else word.end,
                     )
                 }
-                raws += RawLine(time, body, moved)
+                raws += RawLine(time, body, moved, voice)
             }
         }
         // sortedBy устойчивая — как sort_by в Rust
@@ -189,7 +192,7 @@ object LyricsParser {
                     isBackground = isBackground(w.text),
                 )
             }
-            LyricLine(i, line.start, lineEnd, line.text, words, isBackground(line.text))
+            LyricLine(i, line.start, lineEnd, line.text, words, line.voice == "bg" || isBackground(line.text), line.voice?.takeUnless { it == "bg" })
         }
 
     /** Обычный текст (plain из lrclib, Genius) — строки без таймкодов; подряд пустые — одна. */

@@ -3,6 +3,18 @@ import XCTest
 
 /// Карточка строк (Core/Share/LyricCardLayout.swift): та же раскладка, что у ПК, по общему примеру.
 final class LyricCardLayoutTests: XCTestCase {
+    func testLongWordAndMixedScriptsKeepCharactersTogether() {
+        let unit = "a\u{0308}"
+        let rows = LyricCardLayout.wrap(String(repeating: unit, count: 6), size: 10, width: 3) { text, _ in
+            Double(text.utf16.count)
+        }
+        XCTAssertEqual(rows, Array(repeating: unit, count: 6))
+        let mixed = String(repeating: "123 العربية 測試", count: 6)
+        let pieces = LyricCardLayout.wrap(mixed, size: 10, width: 7) { text, _ in Double(text.utf16.count) }
+        XCTAssertEqual(pieces.joined().filter { !$0.isWhitespace }, mixed.filter { !$0.isWhitespace })
+        XCTAssertTrue(pieces.allSatisfy { $0.utf16.count <= 7 })
+    }
+
     private struct Fixture: Decodable {
         struct Weights: Decodable {
             let cjk: Double

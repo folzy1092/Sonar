@@ -262,6 +262,23 @@ final class PlaylistStore {
         return id
     }
 
+    /// Скрываем новый идентификатор до того, как список станет виден наблюдателям и синхронизации.
+    func createPrivate(name: String, tracks: [Track], settings: SettingsStore = .shared,
+                       canCommit: @MainActor () -> Bool) -> String? {
+        guard !degraded, canCommit(), !tracks.isEmpty, let clean = PlaylistMath.cleanName(name),
+              SonarDeep.roomForPlaylist(count: playlists.count),
+              !SonarDeep.myQuotasOn || tracks.count <= PlaylistCompare.freeRows else { return nil }
+        let id = "pl_" + String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16)).lowercased()
+        let stamp = now()
+        let list = SonarPlaylist(id: id, name: clean, tracks: tracks, hidden: false, sourceRef: nil,
+                                 createdAt: stamp, updatedAt: stamp)
+        guard !HiddenPlaylists.isHidden(id, in: settings), HiddenPlaylists.toggle(id, in: settings),
+              HiddenPlaylists.isHidden(id, in: settings) else { return nil }
+        if commitImport([list] + playlists, imports, canCommit: canCommit) { return id }
+        if canCommit(), HiddenPlaylists.isHidden(id, in: settings) { HiddenPlaylists.toggle(id, in: settings) }
+        return nil
+    }
+
     func importUndo(_ id: String) -> ImportUndo? {
         guard !degraded, let receipt = imports[id], receipt.owner == ImportReceipt.currentOwner,
               let list = playlist(id), list.owner == nil, !list.isCollab,

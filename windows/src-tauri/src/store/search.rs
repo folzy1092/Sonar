@@ -143,6 +143,10 @@ mod tests {
     }
     assert!(store.tracks(&["sc:178".to_owned()]).unwrap().is_empty());
     assert!(store.playlist_by_source("scpl:7").unwrap().is_none());
+    // TRIAL13. После повторного открытия нет и косвенных следов в подборе.
+    assert!(store.recent_recommendation_refs(250).unwrap().is_empty());
+    assert!(store.wave_style_reserve("sc").unwrap().is_empty());
+    assert_eq!(store.starter_play_count().unwrap(), 0);
     drop(store);
     let _ = std::fs::remove_dir_all(dir);
   }

@@ -1,6 +1,24 @@
 package com.folzy.sonar.core.importer
 
 import android.app.Activity
+import android.app.Instrumentation
+import android.content.Intent
+import android.os.Bundle
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.folzy.sonar.SonarActivity
+import com.folzy.sonar.SonarApp
+import com.folzy.sonar.app.nav.PageEnv
+import com.folzy.sonar.core.downloads.DownloadFetcher
+import com.folzy.sonar.core.downloads.DownloadStore
+import com.folzy.sonar.core.history.PlayLog
+import com.folzy.sonar.core.history.PlaySpan
 import com.folzy.sonar.core.lyrics.LyricLine
 import com.folzy.sonar.core.lyrics.Lyrics
 import com.folzy.sonar.core.lyrics.LyricsCache
@@ -9,24 +27,6 @@ import com.folzy.sonar.core.lyrics.LyricsProviding
 import com.folzy.sonar.core.lyrics.LyricsQuery
 import com.folzy.sonar.core.lyrics.LyricsState
 import com.folzy.sonar.core.lyrics.LyricsStore
-import com.folzy.sonar.features.player.LyricsMenuSheet
-import android.app.Instrumentation
-import android.content.Intent
-import android.os.Bundle
-import androidx.activity.compose.setContent
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.padding
-import com.folzy.sonar.core.downloads.DownloadFetcher
-import com.folzy.sonar.core.downloads.DownloadStore
-import com.folzy.sonar.features.settings.PlaylistPack
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import com.folzy.sonar.SonarActivity
-import com.folzy.sonar.SonarApp
-import com.folzy.sonar.app.nav.PageEnv
 import com.folzy.sonar.core.model.ServiceID
 import com.folzy.sonar.core.model.ServicePlaylist
 import com.folzy.sonar.core.model.Track
@@ -35,6 +35,9 @@ import com.folzy.sonar.core.storage.PlaylistStore
 import com.folzy.sonar.features.library.ImportScreen
 import com.folzy.sonar.features.library.ImportSession
 import com.folzy.sonar.features.library.ImportUndoDialog
+import com.folzy.sonar.features.player.LyricsMenuSheet
+import com.folzy.sonar.features.settings.PlaylistPack
+import com.folzy.sonar.features.stats.ListeningCalendar
 import com.folzy.sonar.ui.theme.SonarTheme
 import com.folzy.sonar.ui.theme.Theme
 import java.io.File
@@ -84,6 +87,7 @@ class ImportRecoveryCheck : Instrumentation() {
                         "preview" -> preview()
                         "travel" -> travel()
                         "drift" -> drift()
+                        "calendar" -> calendar()
                         else -> error("mode")
                     }
                 }
@@ -155,6 +159,36 @@ class ImportRecoveryCheck : Instrumentation() {
         }
         lyrics.state.first { it is LyricsState.Found && it.lyrics == source }
         return "four corrected and reset"
+    }
+
+    /** Календарь на изолированной истории. Смена зоны, возврат к исходному дню и личный список. */
+    private suspend fun calendar(): String {
+        val activity = startActivitySync(Intent(targetContext, SonarActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as SonarActivity
+        val log = PlayLog(File.createTempFile("journal", ".json", directory).apply { delete() })
+        val store = PlaylistStore(File.createTempFile("returns", ".json", directory).apply { delete() })
+        val now = System.currentTimeMillis() - 10_000
+        fun play(index: Int, from: Long, to: Long) {
+            val start = now + from * 1000
+            log.started(tracks[index], start, ((to - from) * 1000).toInt(), listOf(PlaySpan(start, now + to * 1000)))
+        }
+        play(1, -3500000, -3499900)
+        play(1, -3200, -3100)
+        play(2, -160, -70)
+        play(3, -76, 0)
+        val hidden = mutableSetOf<String>()
+        val owner = SonarApp.account.ownerGeneration.value
+        runOnMainSync {
+            activity.setContent {
+                SonarTheme {
+                    val env = PageEnv(PaddingValues(vertical = 44.dp), Modifier.fillMaxSize().background(Theme.background), true, 0) {}
+                    ListeningCalendar(env, owner, log, store, hidden::add) {}
+                }
+            }
+        }
+        val saved = store.playlists.first { it.isNotEmpty() }.single()
+        check(saved.id in hidden && saved.tracks.map { it.ref } == listOf(tracks[1].ref))
+        return "private return list"
     }
 
     private suspend fun travel(): String {

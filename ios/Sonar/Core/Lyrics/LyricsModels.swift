@@ -28,6 +28,7 @@ struct LyricLine: Sendable, Equatable, Codable, Identifiable {
     var words: [LyricWord]
     /// Строка целиком в скобках — бэк-вокал.
     var isBackground: Bool = false
+    var agent: String? = nil
 
     var duration: Double { max(0, end - start) }
     var isPause: Bool { text.isEmpty }

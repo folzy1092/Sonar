@@ -9,7 +9,7 @@ url = os.environ.get('SONAR_FIXTURE', 'http://127.0.0.1:5274')
 data = []
 with sync_playwright() as runner:
     browser = runner.chromium.launch(executable_path=os.environ.get('SONAR_CHROMIUM'), args=['--mute-audio'])
-    page = browser.new_page(viewport={'width':1280,'height':720})
+    page = browser.new_page(locale='ru-RU',viewport={'width':1280,'height':720},reduced_motion='reduce')
     page.set_default_timeout(120000)
     page.on('pageerror',lambda e: print('pageerror',str(e)[:200]))
     page.on('response',lambda r: print('response', r.status, r.url[:140]) if r.status >= 400 else None)
@@ -21,7 +21,7 @@ with sync_playwright() as runner:
         info = page.evaluate('''() => {
           const visible = el => {const r=el.getBoundingClientRect(); return r.width>1 && r.y>=0 && r.bottom<innerHeight-68 && r.x>=0 && r.right<=innerWidth}
           const count = sel=>[...document.querySelectorAll(sel)].filter(visible).length
-          return {queue:count('.pane .row-slot'), tiles:count('.page .tile, .page .mix'), art:count('.fs .art'), overflow:document.documentElement.scrollWidth>innerWidth}
+          return {queue:document.querySelector('.fs .art')?0:count('.pane .row-slot'), covers:count('.page .mix .art'), titles:count('.page .mix .title'), art:count('.fs .art'), overflow:document.documentElement.scrollWidth>innerWidth}
         }''')
         print(name,info,flush=True)
         page.screenshot(path=out/name,animations='disabled')
@@ -41,5 +41,7 @@ with sync_playwright() as runner:
         page.mouse.move(2, 2)
         for style in ['classic','type','color']:
             capture(view,style)
+            assert not data[-1][1]['overflow'],data[-1]
+            if view == 'home' and style == 'type': assert data[-1][1]['titles'] > 0, data[-1]
     browser.close()
 (out/'metrics.json').write_text(json.dumps(data,ensure_ascii=False,indent=2))

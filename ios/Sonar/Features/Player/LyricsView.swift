@@ -268,7 +268,11 @@ struct LyricsView: View {
         let picking = LyricPick.shared.on
         let picked = picking ? LyricPick.shared.picked.contains(index) :
             (selecting ? reading.selection?.contains(index) == true : reading.found == index)
-        VStack(alignment: .center, spacing: 6) {
+        let reply = line.agent == "v2" || (line.isBackground && line.agent != "v1")
+        let lead = line.agent == "v1"
+        let side: HorizontalAlignment = reply ? .trailing : lead ? .leading : .center
+        let textSide: TextAlignment = reply ? .trailing : lead ? .leading : .center
+        VStack(alignment: side, spacing: 6) {
             Group {
                 if line.isPause, lyrics.synced {
                     // проигрыш: три точки наливаются, пока он идёт
@@ -287,27 +291,27 @@ struct LyricsView: View {
                         .foregroundStyle(Color.white)
                 }
             }
-            .font(.system(size: look.size.points, weight: .bold))
+            .font(.system(size: look.size.points * (line.isBackground ? 0.84 : 1), weight: line.isBackground ? .medium : .bold))
             .tracking(m.letterSpacing * look.size.points)
-            .multilineTextAlignment(.center)
+            .multilineTextAlignment(textSide)
             .fixedSize(horizontal: false, vertical: true)
             // транслитерация с сервера Sonar (PACK_2 §3) — как читается строка, под ней перевод
             if let spelled = LyricsStore.shared.shownTransliteration[line.id], !spelled.isEmpty {
                 Text(spelled)
                     .font(.system(size: look.size.points * 0.5, weight: .medium).italic())
                     .foregroundStyle(Color.white.opacity(0.6))
-                    .multilineTextAlignment(.center)
+                    .multilineTextAlignment(textSide)
                     .transition(.opacity)
             }
             if let translated = translation[line.id], !translated.isEmpty {
                 Text(translated)
                     .font(.system(size: look.size.points * 0.55, weight: .semibold))
                     .foregroundStyle(Color.white.opacity(0.7))
-                    .multilineTextAlignment(.center)
+                    .multilineTextAlignment(textSide)
                     .transition(.opacity)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .center)
+        .frame(maxWidth: .infinity, alignment: Alignment(horizontal: side, vertical: .center))
         .background {
             // выбранная для карточки строка — подложкой, без сдвига разметки
             RoundedRectangle(cornerRadius: 14, style: .continuous)

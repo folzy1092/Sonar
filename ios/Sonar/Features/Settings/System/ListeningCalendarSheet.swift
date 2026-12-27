@@ -193,7 +193,7 @@ struct ListeningCalendarSheet: View {
                 SystemButtonRow(icon: .plus, title: t("Создать личный плейлист"), enabled: reason == nil) {
                     guard saved != request, log.read == request.read, reason == nil else { return }
                     let title = PlaylistCopy.freeName(t("Возвращения"), taken: store.playlists.map(\.name))
-                    if store.create(name: title, tracks: songs, canCommit: { log.read == request.read }) != nil {
+                    if store.createPrivate(name: title, tracks: songs, canCommit: { log.read == request.read }) != nil {
                         saved = request
                         error = nil
                     } else { error = t("Не удалось сохранить плейлист") }
