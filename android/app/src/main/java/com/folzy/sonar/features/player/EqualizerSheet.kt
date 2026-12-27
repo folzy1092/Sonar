@@ -186,6 +186,7 @@ internal fun EqualizerContent() {
                 },
             )
         }
+        if (!showCommunity && !naming) StereoCheckRow()
     }
     if (showCommunity) CommunityEqScreen(onDismiss = { showCommunity = false })
     if (naming) {
