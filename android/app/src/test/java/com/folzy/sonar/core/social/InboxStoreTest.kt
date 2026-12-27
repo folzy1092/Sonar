@@ -97,6 +97,24 @@ class InboxStoreTest {
     }
 
     @Test
+    fun openingChecksExactCardAndSuppressesAnotherOwnersDelayedResult() = runBlocking {
+        val question = item("q")
+        store.receive(question)
+        assertEquals(track, store.resolveCurrent(question))
+        for (wrong in listOf(null, track.copy(available = false), track.copy(ref = "sc:2"))) {
+            lookup = { wrong }
+            assertEquals("missing_track", assertFailsWith<ApiError> { store.resolveCurrent(question) }.code)
+        }
+        val gate = CompletableDeferred<Unit>()
+        lookup = { gate.await(); track }
+        val opening = async(start = CoroutineStart.UNDISPATCHED) { store.resolveCurrent(question) }
+        store.contactChanged("kostya")
+        gate.complete(Unit)
+        assertNull(opening.await())
+        assertTrue(api.calls.isEmpty())
+    }
+
+    @Test
     fun readingKeepsPendingAndDoesNotToastMissingTrack() = runBlocking<Unit> {
         val s = item("s")
         val r = item("r", "reaction").copy(track = null)

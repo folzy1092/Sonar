@@ -1,9 +1,11 @@
 package com.folzy.sonar.features.friends
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -43,12 +45,14 @@ import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.nav.PageEnv
 import com.folzy.sonar.app.nav.PageScrollEffects
 import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.account.ApiError
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.social.FriendMember
 import com.folzy.sonar.core.social.FriendRequest
 import com.folzy.sonar.core.social.FriendsCore
 import com.folzy.sonar.core.social.InboxAnswer
 import com.folzy.sonar.core.social.InboxItem
+import com.folzy.sonar.core.social.InboxStore
 import com.folzy.sonar.features.offline.toast
 import com.folzy.sonar.features.settings.LinkRow
 import com.folzy.sonar.features.settings.SettingsCard
@@ -178,8 +182,8 @@ fun FriendsScreen(
                 searchResults(nick, found, searching, searchFailed, known, friends, busy, onOpenUser, ::add)
                 requestSections(incoming, outgoing, onOpenUser, ::act)
                 friendsSection(friends, listFailed, onOpenUser) { scope.launch { store.refresh() } }
-                eventSection("reaction", reactions, answering, player, ::act)
-                eventSection("suggestion", suggested, answering, player, ::act)
+                eventSection("reaction", reactions, answering, inbox, ::act) { item, action -> answerSuggestion(item, action, player) }
+                eventSection("suggestion", suggested, answering, inbox, ::act) { item, action -> answerSuggestion(item, action, player) }
                 outgoingSection(outgoing, onOpenUser, ::act)
             }
         }
@@ -268,12 +272,13 @@ private fun LazyListScope.friendsSection(
     }
 }
 
-private fun LazyListScope.eventSection(
+internal fun LazyListScope.eventSection(
     kind: String,
     suggested: List<InboxItem>,
     answering: Set<String>,
-    player: PlayerController,
+    inbox: InboxStore,
     act: (String?, suspend () -> Unit) -> Unit,
+    answer: suspend (InboxItem, InboxAnswer) -> Unit,
 ) {
     if (suggested.isEmpty()) return
     item("$kind-header") {
@@ -282,8 +287,14 @@ private fun LazyListScope.eventSection(
     }
     items(suggested.size, key = { "suggest:" + suggested[it].id }) { index ->
         val item = suggested[index]
-        EventRow(item, busy = item.id in answering, onRead = { act(null) { SonarApp.inbox.markRead(item) } }) {
-            action -> act(null) { answerSuggestion(item, action, player) }
+        EventRow(item, inbox, busy = item.id in answering, onRead = { act(null) { inbox.markRead(item) } }) { action, missing ->
+            act(null) {
+                try {
+                    answer(item, action)
+                } catch (error: ApiError) {
+                    if (error.code == "missing_track") missing() else throw error
+                }
+            }
         }
     }
 }
@@ -327,7 +338,7 @@ private fun SearchField(value: String, onChange: (String) -> Unit) {
 @Composable
 private fun SectionHeader(title: String, count: Int) {
     Row(Modifier.padding(top = Sp.s3), horizontalArrangement = Arrangement.spacedBy(Sp.s2), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, style = TypeScale.sub.style(), color = Theme.text, maxLines = 1)
+        Text(title, Modifier.weight(1f, fill = false), style = TypeScale.sub.style(), color = Theme.text)
         if (count > 0) Text("$count", style = TypeScale.meta.style(), color = Theme.textSecondary, maxLines = 1)
     }
 }
@@ -364,13 +375,17 @@ private fun PersonRow(member: FriendMember, onOpenUser: (String) -> Unit, action
 
 /** «Предложили мне» за неделю: ответил — подпись, нет — три кнопки (как ПК `FriendsPage` и iPhone). */
 @Composable
-private fun EventRow(item: InboxItem, busy: Boolean, onRead: () -> Unit, onAnswer: (InboxAnswer) -> Unit) {
+private fun EventRow(
+    item: InboxItem, inbox: InboxStore, busy: Boolean, onRead: () -> Unit, onAnswer: (InboxAnswer, () -> Unit) -> Unit,
+) {
     val card = item.track
     val scope = rememberCoroutineScope()
     val menu = LocalTrackMenu.current
-    var missing by remember(item.id, card?.ref) { mutableStateOf(false) }
+    var missing by rememberSaveable(item.id, card?.ref) { mutableStateOf(false) }
     var showNotice by remember(item.id, card?.ref) { mutableStateOf(false) }
     var looking by remember(item.id) { mutableStateOf(false) }
+    fun unavailable() { missing = true; showNotice = true }
+    BackHandler(showNotice) { showNotice = false }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
         Row(horizontalArrangement = Arrangement.spacedBy(Sp.s3), verticalAlignment = Alignment.CenterVertically) {
             CoverImage(card?.coverUrl, RowCover, 8.dp)
@@ -379,18 +394,20 @@ private fun EventRow(item: InboxItem, busy: Boolean, onRead: () -> Unit, onAnswe
                 looking = true
                 scope.launch {
                     try {
-                        val track = if (card != null && !OfflineFlag.isOn) SonarApp.music.sharedTrack(card.ref) else null
+                        val track = inbox.resolveCurrent(item) ?: return@launch
                         if (owner == SonarApp.account.ownerGeneration.value) {
-                            missing = track == null || menu == null || OfflineFlag.isOn
-                            showNotice = missing
-                            if (!missing && track != null) menu?.open(track, null)
+                            if (menu == null || !inbox.available) unavailable()
+                            else {
+                                missing = false
+                                showNotice = false
+                                menu.open(track, null)
+                            }
                         }
                     } catch (cancel: CancellationException) {
                         throw cancel
                     } catch (_: Exception) {
                         if (owner == SonarApp.account.ownerGeneration.value) {
-                            missing = true
-                            showNotice = true
+                            unavailable()
                         }
                     } finally {
                         looking = false
@@ -417,16 +434,20 @@ private fun EventRow(item: InboxItem, busy: Boolean, onRead: () -> Unit, onAnswe
             item.answer?.let { Text(t(FriendsLogic.answerKey(it)), style = TypeScale.meta.style(), color = Theme.textSecondary, maxLines = 1) }
         }
         if (showNotice) {
-            Text(if (OfflineFlag.isOn) t("Нет сети") else t("Объект больше недоступен"), color = Theme.textSecondary)
-            FriendPill(t("Назад"), onClick = { showNotice = false })
+            Text(if (!inbox.available) t("Нет сети") else t("Объект больше недоступен"), color = Theme.textSecondary)
+            FriendPill(t("навигация::Назад"), onClick = { showNotice = false })
         }
         if (item.kind == "suggestion" && card != null && item.answer == null) {
-            Row(Modifier.padding(start = RowCover + Sp.s3), horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
+            FlowRow(
+                Modifier.padding(start = RowCover + Sp.s3),
+                horizontalArrangement = Arrangement.spacedBy(Sp.s2),
+                verticalArrangement = Arrangement.spacedBy(Sp.s2),
+            ) {
                 if (!missing) {
-                    FriendPill(t("Играть следом"), primary = true, enabled = !busy && !looking, onClick = { onAnswer(InboxAnswer.Next) })
-                    FriendPill(t("В очередь"), enabled = !busy && !looking, onClick = { onAnswer(InboxAnswer.Queue) })
+                    FriendPill(t("Играть следом"), primary = true, enabled = !busy && !looking, onClick = { onAnswer(InboxAnswer.Next, ::unavailable) })
+                    FriendPill(t("В очередь"), enabled = !busy && !looking, onClick = { onAnswer(InboxAnswer.Queue, ::unavailable) })
                 }
-                FriendPill(t("Не надо"), enabled = !busy, onClick = { onAnswer(InboxAnswer.No) })
+                FriendPill(t("Не надо"), enabled = !busy, onClick = { onAnswer(InboxAnswer.No, ::unavailable) })
             }
         }
     }

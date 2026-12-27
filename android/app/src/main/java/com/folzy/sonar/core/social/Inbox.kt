@@ -376,14 +376,35 @@ class InboxStore(
         }
     }
 
+    /** Один запрос для кнопок и открытия карточки. Отложенный ответ не должен открыть трек исчезнувшего события. */
+    internal suspend fun resolveCurrent(item: InboxItem): Track? {
+        val who = myUsername()
+        val source = synchronized(lock) {
+            if (!belongsToOwner(item)) return null
+            revision
+        }
+        requireClient()
+        val ref = item.track?.ref
+        val found = try {
+            ref?.let { resolveTrack(it) }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            null
+        }
+        if (who != myUsername() || synchronized(lock) { source != revision || !belongsToOwner(item) }) return null
+        requireClient()
+        return found?.takeIf { it.ref == ref && it.available }
+            ?: throw ApiError(404, "missing_track", "Объект больше недоступен")
+    }
+
     /**
      * Для постановки проверяем запись у самого сервиса. Исходная карточка — только подпись события.
      * Сначала ответ серверу (карточка гаснет на всех моих устройствах), потом — [enqueue] (`next` — «Играть следом», иначе
      * в конец). Уже отвечено (здесь, с другого устройства, `409 answered`) — в очередь не ставим, список подтягиваем заново.
      */
     suspend fun answer(item: InboxItem, action: InboxAnswer, enqueue: (Track, Boolean) -> Unit) {
-        val card = item.track ?: return
-        if (item.kind != "suggestion" || item.answer != null) return
+        if (item.track == null || item.kind != "suggestion" || item.answer != null) return
         requireClient()
         val who = myUsername()
         val source = synchronized(lock) {
@@ -393,17 +414,9 @@ class InboxStore(
         }
         try {
             val resolved = if (action == InboxAnswer.No) null else {
-                val found = try {
-                    resolveTrack(card.ref)
-                } catch (cancel: CancellationException) {
-                    throw cancel
-                } catch (_: Exception) {
-                    null
-                }
+                val found = resolveCurrent(item)
                 if (who != myUsername() || synchronized(lock) { source != revision || !belongsToOwner(item) }) return
-                requireClient()
-                found?.takeIf { it.ref == card.ref && it.available }
-                    ?: throw ApiError(404, "missing_track", "Объект больше недоступен")
+                found ?: return
             }
             val saved = try {
                 api.answer(item.id, action)

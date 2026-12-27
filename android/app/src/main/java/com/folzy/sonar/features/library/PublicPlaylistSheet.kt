@@ -34,6 +34,7 @@ import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.account.ApiError
 import com.folzy.sonar.core.i18n.I18n
 import com.folzy.sonar.core.i18n.t
+import com.folzy.sonar.core.share.PlaylistLinks
 import com.folzy.sonar.core.share.PublicPlaylist
 import com.folzy.sonar.core.share.SharedList
 import com.folzy.sonar.core.storage.SonarPlaylist
@@ -55,9 +56,18 @@ import kotlinx.coroutines.withContext
 @OptIn(ExperimentalMaterial3Api::class)
 internal fun PublicPlaylistSheet(list: SonarPlaylist, limited: Boolean, valid: () -> Boolean, dismiss: () -> Unit) {
     val context = LocalContext.current
-    val links = (context.applicationContext as SonarApp).playlistLinks
-    val owner = remember { links.owner() }
-    val username = SonarApp.account.user?.username
+    PublicPlaylistSheet(list, limited, valid, (context.applicationContext as SonarApp).playlistLinks,
+        SonarApp.account.user?.username, { context.startActivity(it) }, dismiss)
+}
+
+@Composable
+@OptIn(ExperimentalMaterial3Api::class)
+internal fun PublicPlaylistSheet(
+    list: SonarPlaylist, limited: Boolean, valid: () -> Boolean, links: PlaylistLinks, username: String?,
+    openChooser: (Intent) -> Unit, dismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val owner = remember(links) { links.owner() }
     val card = remember(list, limited) { PublicPlaylist.preview(list, limited) }
     val scope = rememberCoroutineScope()
     var active by remember { mutableStateOf<String?>(null) }
@@ -98,7 +108,7 @@ internal fun PublicPlaylistSheet(list: SonarPlaylist, limited: Boolean, valid: (
                 lookupFailed = false
                 val url = SharedList.url(code, I18n.lang.code) ?: throw ApiError.badResponse
                 val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, url)
-                context.startActivity(Intent.createChooser(send, t("Поделиться")))
+                if (current()) openChooser(Intent.createChooser(send, t("Поделиться")))
             } catch (e: ApiError) {
                 error = if (revoke != null) t("Не удалось отозвать ссылку")
                     else t("Не получилось сделать ссылку: {error}", mapOf("error" to e.text()))

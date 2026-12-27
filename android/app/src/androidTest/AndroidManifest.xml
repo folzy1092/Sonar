@@ -8,6 +8,9 @@
     <instrumentation
         android:name="com.folzy.sonar.core.history.ListeningDetailsCheck"
         android:targetPackage="com.folzy.sonar" />
+    <instrumentation
+        android:name="com.folzy.sonar.core.social.CardsCheck"
+        android:targetPackage="com.folzy.sonar" />
     <application>
         <!-- Отдельный UID, чтобы Android реально передавал фокус другому приложению. -->
         <activity android:name="com.folzy.sonar.qa.FocusCheckActivity"
