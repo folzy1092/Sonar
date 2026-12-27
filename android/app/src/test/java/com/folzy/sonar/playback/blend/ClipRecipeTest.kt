@@ -2,6 +2,7 @@ package com.folzy.sonar.playback.blend
 
 import com.folzy.sonar.core.blend.BlendFixtures
 import com.folzy.sonar.core.blend.BlendKind
+import com.folzy.sonar.features.player.blend.ClipDraft
 import com.folzy.sonar.playback.PlaybackState
 import com.folzy.sonar.playback.PlaylistOrigin
 import com.folzy.sonar.playback.QueueOrigins
@@ -115,6 +116,67 @@ class ClipRecipeTest {
                 com.folzy.sonar.core.blend.BlendVocalTiming.Role.MAIN)))
         assertEquals(listOf(0f to 0.5f), lanes.intervals(vocals, true))
         assertEquals(emptyList(), lanes.intervals(vocals, false))
+    }
+
+    @Test fun undoAndAutoDoNotOverwriteTheStoredVersion() {
+        val root = Files.createTempDirectory("versions").toFile()
+        try {
+            val e = edit()
+            val saved = e.original.copy(start = -1.0)
+            val file = ClipStore(root, "b".repeat(64))
+            val id = ClipRecipe.edition(e, "first", "second")
+            file.write(e, saved, id) { true }
+            val d = ClipDraft(e)
+            d.apply(saved)
+            d.apply(saved.copy(swap = 16.015625))
+            d.undo()
+            assertEquals(saved, d.marks)
+            d.apply(e.original)
+            assertEquals(e.original, d.marks)
+            d.undo()
+            assertEquals(saved, d.marks)
+            d.close()
+            assertEquals(false, d.canUndo)
+            assertEquals(e.original, d.marks)
+            assertEquals(saved, ClipStore(root, "b".repeat(64)).restore(e, id))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun leaderSkipWhileReadingEitherFileRevokesBothStartAndSave() = kotlinx.coroutines.runBlocking {
+        val root = Files.createTempDirectory("listener").toFile()
+        try {
+            val e = edit()
+            val files = listOf(e.a, e.b).associate { it.ref to File(root, it.ref).apply { writeBytes(ByteArray(131073)) } }
+            val start = PlaybackState(context = "list", accountGeneration = 5, timelineEpoch = 11)
+            val request = ClipPermit(start, 5)
+            for (target in listOf(e.a.ref, e.b.ref)) {
+                var playback = start
+                var skip = false
+                var starts = 0
+                val key = "c".repeat(64)
+                fun current() = request.allows(playback, 5, false)
+                val pair = ClipBinding.open(e, root, key, { ref ->
+                    if (skip && ref == target) playback = start.copy(context = "room:fixture", pos = 1, timelineEpoch = 12)
+                    files[ref]
+                }, ::current)
+                skip = true
+                assertFails {
+                    pair.verify(::current)
+                    starts++
+                }
+                assertEquals("room:fixture", playback.context)
+                assertEquals(1, playback.pos)
+                assertEquals(0, starts)
+                assertFails { pair.store.write(e, e.original, pair.id, ::current) }
+                assertEquals(false, ClipStore(root, key).exists)
+                assertEquals(emptySet(), StitchReaders.active())
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+        Unit
     }
 
     @Test fun bindingRejectsReplacementAndOwnerChange() = kotlinx.coroutines.runBlocking {
