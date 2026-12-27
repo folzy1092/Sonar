@@ -516,6 +516,59 @@ def test_malformed_sync_row_rejects_entire_batch_then_allows_retry(client, devic
     assert len(client.get("/api/sync/pull", headers=h(phone)).json()["changes"]) == 2
 
 
+def test_native_playlist_exchange_after_restart(client, devices, con):
+    """TRIAL15. Штатные клиенты записывают свои пачки в SONAR_TRIAL15_DIR и читают answers.json."""
+    from itertools import permutations
+    import os
+    from pathlib import Path
+
+    from sonar import playlist_quota
+
+    fixtures = Path(__file__).resolve().parents[2] / "docs" / "fixtures"
+    seed = json.loads((fixtures / "trial15.json").read_text(encoding="utf-8"))
+    folder = os.getenv("SONAR_TRIAL15_DIR")
+    if folder:
+        packets = {key: json.loads((Path(folder) / f"{key}.json").read_text(encoding="utf-8"))
+                   for key in ("pc", "ios", "android")}
+    else:
+        packets = json.loads((fixtures / "trial15-push.json").read_text(encoding="utf-8"))
+    added, = [row["key"] for row in packets["android"] if row["type"] == "playlist_item"]
+    deleted, middle, repeat = (row["key"] for row in seed[1:])
+    pc, phone = devices
+    android = client.post("/api/auth/login", json={"login": "mira", "password": "secret-pass",
+                          "device": {"id": "droid-1", "name": "test", "platform": "android"}}).json()["session"]
+    uid = con.execute("SELECT id FROM users WHERE login='mira'").fetchone()[0]
+    tokens = {"pc": pc, "ios": phone, "android": android}
+
+    def send(name, batch, turn):
+        ops = [dict(row, op_id=f"{turn}-{row['op_id']}") for row in batch]
+        response = client.post("/api/sync/push", headers=h(tokens[name]), json={"ops": ops})
+        assert response.status_code == 200, response.text
+        assert response.json()["applied"] == [row["op_id"] for row in ops]
+        return response.json()["rev"]
+
+    answers = []
+    for turn, order in enumerate(permutations(tokens)):
+        start = [op("seed-" + row["key"], row["type"], row["key"], row["value"]) for row in seed]
+        if turn:
+            start.append(op("clear", "playlist_item", added, None))
+        before = send("pc", start, turn)
+        assert playlist_quota.access(con, uid, "pl_1").ordered_ids == (deleted, middle, repeat)
+        for name in order:
+            final = send(name, packets[name], turn)
+        for name in reversed(order):
+            assert send(name, packets[name], turn) == final
+            body = client.get("/api/sync/pull", headers=h(tokens[name]), params={"since": before}).json()
+            assert body["rev"] == final and not body["more"]
+            if name == order[-1]:
+                answers.append(body["changes"])
+            assert body["changes"] == answers[-1]
+        assert playlist_quota.access(con, uid, "pl_1").ordered_ids == (repeat, middle, added)
+    assert len(answers) == 6
+    if folder:
+        (Path(folder) / "answers.json").write_text(json.dumps(answers), encoding="utf-8")
+
+
 def test_offline_reorder_does_not_restore_deleted_duplicate(client, devices, con):
     """TRIAL15. ПК переносит в том числе копию, удалённую на iPhone без сети."""
     from itertools import permutations

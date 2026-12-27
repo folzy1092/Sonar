@@ -1431,6 +1431,45 @@ mod playlist_apply_tests {
   }
 
   #[test]
+  fn trial15_reorder_survives_restart_and_exchange() {
+    let original: Vec<Change> = serde_json::from_str(include_str!("../../../../docs/fixtures/trial15.json")).unwrap();
+    let folder = std::env::var_os("SONAR_TRIAL15_DIR").map(std::path::PathBuf::from);
+    let answers: Vec<Vec<Change>> = folder.as_ref().map(|dir| dir.join("answers.json")).filter(|p| p.exists())
+      .map(|p| serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()).unwrap_or_else(|| vec![vec![]]);
+    assert!(!answers.is_empty());
+    for answer in answers {
+      let dir = crate::local::fixtures::temp_dir("trial15-pc");
+      let path = dir.join("library.db");
+      let mut pc = Store::open(&path).unwrap();
+      let id = "pl_1";
+      pc.apply_changes(&original).unwrap();
+      pc.reorder_playlist(id, &[original[3].key.clone(), original[2].key.clone(), original[1].key.clone()]).unwrap();
+      let plan = pc.pending_ops(100).unwrap();
+      let items: Vec<_> = plan.ops.iter().filter(|o| o.kind == "playlist_item").collect();
+      assert_eq!(items.len(), 2);
+      assert!(items.iter().all(|o| o.move_only));
+      drop(pc);
+      let mut pc = Store::open(&path).unwrap();
+      assert_eq!(pc.pending_ops(100).unwrap().ops, plan.ops);
+      if let Some(dir) = &folder {
+        std::fs::write(dir.join("pc.json"), serde_json::to_vec(&plan.ops).unwrap()).unwrap();
+      }
+      if !answer.is_empty() {
+        pc.mark_pushed(plan.upto).unwrap();
+        pc.apply_changes(&answer).unwrap();
+        drop(pc);
+        pc = Store::open(&path).unwrap();
+        let rows = pc.playlist(id).unwrap().unwrap().tracks.unwrap();
+        assert_eq!(rows.iter().map(|r| r.track.ref_.as_str()).collect::<Vec<_>>(), ["sc:1", "sc:2", "sc:3"]);
+        assert_eq!(rows[0].item_id, original[3].key);
+        assert!(!pc.has_unpushed().unwrap());
+      }
+      drop(pc);
+      std::fs::remove_dir_all(dir).unwrap();
+    }
+  }
+
+  #[test]
   fn offline_reorder_cannot_revive_a_deleted_occurrence() {
     let mut pc = Store::memory().unwrap();
     let mut hub = Store::memory().unwrap();

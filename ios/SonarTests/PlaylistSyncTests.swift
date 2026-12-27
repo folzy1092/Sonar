@@ -170,6 +170,45 @@ final class PlaylistSyncTests: XCTestCase {
         XCTAssertEqual(item, .null)
     }
 
+    func testTrial15OfflineDeletionSurvivesRestartAndExchange() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../docs/fixtures/trial15.json")
+        let original = try JSONDecoder().decode([SyncChange].self, from: Data(contentsOf: file))
+        let folder = ProcessInfo.processInfo.environment["SONAR_TRIAL15_DIR"].map { URL(fileURLWithPath: $0) }
+        let replies = folder?.appendingPathComponent("answers.json")
+        let answers = try replies.flatMap { url in
+            FileManager.default.fileExists(atPath: url.path)
+                ? try JSONDecoder().decode([[SyncChange]].self, from: Data(contentsOf: url)) : nil
+        } ?? []
+        for answer in answers.isEmpty ? [[]] : answers {
+            let phone = Phone("ios")
+            phone.engine.apply(original)
+            XCTAssertEqual(phone.refs, ["sc:1", "sc:2", "sc:1"])
+            let track = try XCTUnwrap(phone.store.playlist("pl_1")?.tracks.first)
+            phone.tick()
+            XCTAssertEqual(phone.store.removeAt([PlaylistSpot(index: 0, track: track)], from: "pl_1").count, 1)
+            phone.engine.scan()
+            let plan = phone.engine.pendingOps()
+            let items = plan.ops.filter { $0.type == "playlist_item" }
+            XCTAssertEqual(items.map(\.key), [original[1].key])
+            XCTAssertEqual(items.first?.value, .null)
+            let retry = Phone("ios", dir: phone.dir)
+            retry.engine.scan()
+            XCTAssertEqual(plan.ops, retry.engine.pendingOps().ops)
+            if let folder {
+                try JSONEncoder().encode(plan.ops).write(to: folder.appendingPathComponent("ios.json"))
+            }
+            if !answer.isEmpty {
+                retry.engine.markPushed(plan.upto)
+                retry.engine.apply(answer)
+                XCTAssertEqual(retry.refs, ["sc:1", "sc:2", "sc:3"])
+                XCTAssertEqual(retry.engine.scan(), 0)
+                XCTAssertTrue(retry.engine.pendingOps().ops.isEmpty)
+                XCTAssertEqual(Phone("ios", dir: phone.dir).refs, retry.refs)
+            }
+        }
+    }
+
     func testRepeatedSetCopyKeepsKeysAfterRestartAndDeletingFirstOccurrence() async throws {
         let server = MemorySyncServer()
         let phone = Phone("first")

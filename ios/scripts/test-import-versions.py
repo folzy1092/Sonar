@@ -132,6 +132,7 @@ func tn(_ n: Int, _ one: String, _ few: String, _ many: String) -> String { one 
     fixture = root / "docs/fixtures/playlist-access.tsv"
     fixture.parent.mkdir(parents=True)
     shutil.copyfile(ios.parent / "docs/fixtures/playlist-access.tsv", fixture)
+    shutil.copyfile(ios.parent / "docs/fixtures/trial15.json", fixture.with_name("trial15.json"))
     original = (tests / "PlaylistImportTests.swift").read_text()
     (suite / "PlaylistImportTests.swift").write_text(
         original.split("    func testAppleMusicIsRefused")[0] +

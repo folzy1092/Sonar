@@ -247,6 +247,39 @@ class PlaylistSyncTest {
         assertEquals(0, b.engine.pendingCount)
     }
 
+    @Test fun trial15OfflineAdditionSurvivesRestartAndExchange() {
+        val original = SonarJson.decodeFromString<List<SyncChange>>(File("../../docs/fixtures/trial15.json").readText())
+        val folder = System.getenv("SONAR_TRIAL15_DIR")?.let { File(it) }
+        val answers = folder?.resolve("answers.json")?.takeIf { it.isFile }?.let {
+            SonarJson.decodeFromString<List<List<SyncChange>>>(it.readText())
+        }.orEmpty()
+        for (answer in answers.ifEmpty { listOf(emptyList()) }) {
+            val dir = tempDir()
+            val phone = StoreDevice("android", dir)
+            phone.engine.apply(original)
+            val id = "pl_1"
+            assertEquals(listOf("sc:1", "sc:2", "sc:1"), phone.refs(id))
+            phone.tick()
+            assertEquals(1, phone.playlists.add(listOf(testTrack(3)), id, atStart = false))
+            phone.engine.scan()
+            val plan = phone.engine.pendingOps()
+            val added = plan.ops.single { it.type == "playlist_item" }
+            assertEquals(PlaylistOrder.itemId(id, "sc:3"), added.key)
+            val retry = StoreDevice("android", dir)
+            retry.engine.scan()
+            assertEquals(plan.ops, retry.engine.pendingOps().ops)
+            folder?.resolve("android.json")?.writeText(SonarJson.encodeToString(plan.ops))
+            if (answer.isNotEmpty()) {
+                retry.engine.markPushed(plan.upto)
+                retry.engine.apply(answer)
+                assertEquals(listOf("sc:1", "sc:2", "sc:3"), retry.refs(id))
+                assertEquals(0, retry.engine.scan())
+                assertEquals(0, retry.engine.pendingCount)
+                assertEquals(retry.refs(id), StoreDevice("android", dir).refs(id))
+            }
+        }
+    }
+
     @Test fun repeatedItemsArriveOutOfOrderWithAGapAndSurviveMovesAndRemoval() = runBlocking {
         val pc = pc()
         val repeat = "${first}_r4"
