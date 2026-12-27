@@ -1400,7 +1400,8 @@ final class PlaybackEngine {
     private func fixedTempoSnapshot(for ref: String) -> FixedTempoSnapshot {
         FixedTempoSnapshot(account: snapAccount, ref: current?.ref, context: contextTitle, inRoom: inRoom,
                            isRecap: isRecapQueue, remote: RemoteControl.shared.isActive,
-                           rate: tempoSeedRate(ref), queueRevision: tempoQueueRevision)
+                           rate: tempoSeedRate(ref), queueRevision: tempoQueueRevision,
+                           pauseSequence: current?.ref == ref && !queueEnded ? nil : handoffPauseSequence)
     }
 
     /// Отдельный подбор не пишет несыгранные треки в статистику обычной волны.
@@ -1414,7 +1415,7 @@ final class PlaybackEngine {
             let state = FixedTempoGuard.check(start: start, now: fixedTempoSnapshot(for: seed.ref),
                                               cancelled: Task.isCancelled || !modeStart.owns(ticket), offline: OfflineFlag.isOn)
             if state != .ok { return state }
-            if playbackBlocked || legacySelection != entry || occurrence?.blockedReason != nil { return .changed }
+            if playbackBlocked || sessionActivation.interrupted || legacySelection != entry || occurrence?.blockedReason != nil { return .changed }
             return .ok
         }
         func failed(_ key: String) -> FixedTempoResult { FixedTempoResult(text: t(key)) }

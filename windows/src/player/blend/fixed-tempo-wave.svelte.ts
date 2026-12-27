@@ -109,12 +109,14 @@ class FixedTempoWave {
     const accountId = identity()
     const context = player.context
     const track = player.current?.ref
+    const pause = player.pauseGeneration
+    const permitted = () => seed.ref === track || pause === player.pauseGeneration
     const entry = entryId()
     const intent = player.recommendationIntentGeneration
     // Protect explicit queue edits without treating a system append as a change of intent.
     const ownsStart = () => !signal.aborted && version === this.version
     const sameTrack = () => accountId === identity() && context === player.context && track === player.current?.ref && entry === entryId()
-    const unchanged = () => ownsStart() && sameTrack() && intent === player.recommendationIntentGeneration
+    const unchanged = () => ownsStart() && permitted() && sameTrack() && intent === player.recommendationIntentGeneration
     const allowed = () => unchanged() && !offline.on
     const result = (status: FixedTempoStatus): FixedTempoStatus => {
       if (ownsStart()) this.status = status
@@ -146,7 +148,7 @@ class FixedTempoWave {
       const tracks = await this.portion(session, allowed, deadline, signal)
       if (!allowed()) return aborted()
       if (!tracks.length) return result('no-matches')
-      const latest = () => ownsStart() && accountId === identity() && !offline.on
+      const latest = () => ownsStart() && permitted() && accountId === identity() && !offline.on
       if (!await player.launchFixedTempo(seed, tracks, session.scope, title, target,
         stream ? { stream, latest } : undefined)) return failed('unsafe')
       if (!ownsStart()) return 'idle'

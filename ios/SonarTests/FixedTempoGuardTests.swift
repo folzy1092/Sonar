@@ -16,6 +16,18 @@ final class FixedTempoGuardTests: XCTestCase {
         FixedTempoSnapshot(account: account ?? start.account, ref: ref ?? start.ref, context: context ?? start.context, inRoom: inRoom, isRecap: isRecap, remote: remote, rate: rate ?? start.rate, queueRevision: queueRevision ?? start.queueRevision)
     }
 
+    func testPauseWhilePreparingDifferentSeedCancelsAutoplay() {
+        var before = FixedTempoSnapshot(account: "a", ref: "playing", context: "list", inRoom: false,
+                                        isRecap: false, remote: false, rate: 1, queueRevision: 1)
+        before.pauseSequence = 1
+        var paused = before
+        paused.pauseSequence = 2
+        XCTAssertEqual(FixedTempoGuard.check(start: before, now: paused, cancelled: false, offline: false), .cancelled)
+        before.pauseSequence = nil
+        paused.pauseSequence = nil
+        XCTAssertEqual(FixedTempoGuard.check(start: before, now: paused, cancelled: false, offline: false), .ok)
+    }
+
     func testSameStateContinues() {
         XCTAssertEqual(verdict(start), .ok)
         XCTAssertNil(FixedTempoGuard.message(for: .ok))

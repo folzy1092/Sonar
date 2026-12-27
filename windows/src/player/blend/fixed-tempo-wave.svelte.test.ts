@@ -5,7 +5,7 @@ const deps = vi.hoisted(() => ({
   player: {
     entryIds: [10, 11], pos: 0,
     context: 'favorites',
-    recommendationIntentGeneration: 0,
+    recommendationIntentGeneration: 0, pauseGeneration: 0,
     current: { ref: 'seed' },
     order: [0, 1],
     upNext: [{ ref: 'old' }],
@@ -109,6 +109,16 @@ it('stays silent for a run replaced by a newer start()', async () => {
   expect(await second).toBe('active')
   expect(await first).toBe('idle')
   expect(fixedTempoWave.status).toBe('active')
+})
+
+it.each([true, false])('пауза при подготовке запрещает только запуск другой записи, текущая %s', async current => {
+  deps.candidates.mockImplementationOnce(async () => {
+    deps.player.pauseGeneration++
+    return [{ ref: 'a' }]
+  })
+  const result = await fixedTempoWave.start(current ? seed : { ref: 'other' } as never, 'Tempo')
+  expect(result).toBe(current ? 'active' : 'unsafe')
+  expect(deps.player.launchFixedTempo).toHaveBeenCalledTimes(current ? 1 : 0)
 })
 
 it('checks B and uses its analysis while A is playing', async () => {

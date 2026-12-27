@@ -989,6 +989,7 @@ class Player {
   private async playPrepared(track: Track, stream: StreamUrl, scope: () => string | null, latest: () => boolean,
     commit?: () => boolean, position = 0, timeout = 15_000): Promise<boolean> {
     const owner = scope(), gen = this.intentGeneration, before = this.snapshotQueue(), wasPlaying = this.playing
+    const pauseAtStart = this.pauseGeneration
     const owns = () => gen === this.intentGeneration && owner === scope()
     this.provisionalRef = track.ref
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -1005,7 +1006,7 @@ class Player {
       }
       if (before) {
         await this.restoreQueue(before, false)
-        if (wasPlaying && owns() && this.current?.ref === before.tracks[before.order[before.pos]]?.ref) await this.play(false)
+        if (wasPlaying && pauseAtStart === this.pauseGeneration && owns() && this.current?.ref === before.tracks[before.order[before.pos]]?.ref) await this.play(false)
       } else this.resetQueueAudio()
       return false
     } finally { clearTimeout(timer); this.provisionalRef = null }
@@ -1425,7 +1426,10 @@ class Player {
     for (const deck of this.decks) deck.pause()
   }
 
+  // Пауза запрещает автозапуск выбранного B, даже если подготовка завершилась позже.
+  pauseGeneration = 0
   pause() {
+    ++this.pauseGeneration
     action('pause')
     ++this.playEpoch
     const pausedBeforeStart = !!this.pendingLoad && this.audio?.paused
