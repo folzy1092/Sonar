@@ -7,6 +7,7 @@ import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.model.ServiceID
 import com.folzy.sonar.core.model.StreamSource
 import com.folzy.sonar.core.net.OfflineFlag
+import com.folzy.sonar.core.storage.LibraryDB
 import com.folzy.sonar.playback.PlaybackCommands
 import com.folzy.sonar.playback.PlaybackService
 import java.io.File
@@ -32,7 +33,17 @@ internal suspend fun checkSourceSwitch(context: Context): String = withContext(D
         } && before.queue.count { it.ref == ref } == 1)
     val service = checkNotNull(PlaybackCommands.handoffService())
     val library = SonarApp.library
-    check(library.source(ref) == null)
+    suspend fun awaitSaved(expected: ServiceID?) = withContext(Dispatchers.IO) {
+        withTimeout(10_000) {
+            checkNotNull(LibraryDB.open(context)).use { db ->
+                while (checkNotNull(db.load()).rows.sources[ref] != expected?.raw) delay(40)
+            }
+        }
+    }
+    // При остановке старого теста до сброса на диске может остаться последнее тестовое назначение.
+    check(library.source(ref) in setOf(null, ServiceID.Ym, ServiceID.Yt))
+    library.rememberSource(null, ref)
+    awaitSaved(null)
     val download = withContext(Dispatchers.IO) { checkNotNull(SonarApp.downloads.localFile(ref)) }
     val latest = withContext(Dispatchers.IO) {
         download.copyTo(File.createTempFile("source-", ".wav", context.cacheDir), overwrite = true)
@@ -94,7 +105,8 @@ internal suspend fun checkSourceSwitch(context: Context): String = withContext(D
         delay(300)
         ready(download, 11_000L)
         check(calls == listOf(ServiceID.Ym, ServiceID.Yt, ServiceID.Ym) && library.source(ref) == ServiceID.Ym) { "$calls" }
-        "TRIAL23 $calls delayed=2 paused=7300 offline=11000 disk=true position=true"
+        awaitSaved(ServiceID.Ym)
+        "TRIAL23 $calls delayed=2 paused=7300 offline=11000 disk=true position=true saved=true"
     } finally {
         withContext(NonCancellable) {
             PlaybackService.resolve = oldResolve
@@ -107,6 +119,7 @@ internal suspend fun checkSourceSwitch(context: Context): String = withContext(D
             val saved = CompletableDeferred<Unit>()
             SonarApp.playbackSnapshots.enqueue { saved.complete(Unit) }
             saved.await()
+            awaitSaved(null)
             latest.delete()
         }
     }
