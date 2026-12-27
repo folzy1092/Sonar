@@ -84,6 +84,13 @@ async def _choose(ctx, q, tag: str):
     """Import only on this owner's tap. Never create a beta/stable row or notify users."""
     con, platform = ctx.accounts.con, builds.platform_of(tag)
     who = f"telegram:{q.from_user.id}"
+    action = ctx.build_action
+    selected = builds.selected_id(con, platform, "dev")
+
+    def current():
+        return (ctx.build_action is action and ctx.is_owner(q.from_user.id)
+                and builds.selected_id(con, platform, "dev") == selected)
+
     try:
         if ctx.github is None:
             raise builds.BuildError("github")
@@ -91,14 +98,16 @@ async def _choose(ctx, q, tag: str):
         active = getattr(ctx, "self_build_imports", None)
         if active is None:
             ctx.self_build_imports = active = set()
-        if platform in active:
-            return S.build_failed("Уже выбираю сборку этой платформы. Дождись результата.")
         active.add(platform)
         try:
             async with asyncio.timeout(30):
                 release = await ctx.github.release(tag)
+                if not current():
+                    return None
                 if not await ctx.github.inbox_on_main(tag):
                     raise builds.BuildError("no_release")
+            if not current():
+                return None
             if not builds.inbox_eligible(release, tag):
                 raise builds.BuildError("no_release")
             b = builds.pinned(con, platform, "dev", tag, any_state=True)
@@ -109,10 +118,14 @@ async def _choose(ctx, q, tag: str):
                                          b.notes if b else _notes(release, tag), who,
                                          audience=list(b.audience) if b and b.audience else None,
                                          minimum=b.minimum if b else None, rollout=b.rollout if b else None,
-                                         deep=b.deep if b else False, inbox_import=True)
+                                         deep=b.deep if b else False, inbox_current=current)
+            elif not await _package_matches(ctx, "dev", b.tag, b.sha256):
+                raise builds.BuildError("no_file")
             with tx(con):
-                b = builds.pinned(con, platform, "dev", tag)
-                if not b or not builds.file_path(ctx.settings.data_dir, b).is_file():
+                if not current():
+                    return None
+                if (builds.pinned(con, platform, "dev", tag) != b
+                        or not builds.file_path(ctx.settings.data_dir, b).is_file()):
                     raise builds.BuildError("no_file")
                 builds.check_inbox_artifact(con, b)
                 if b.published_by == "ci":
@@ -428,10 +441,25 @@ def _revoke_beta(ctx, q, login: str) -> S.Screen:
     return _testers(ctx, f"{e('ok')} Бета у @{h(login)} убрана.")
 
 
+def _begin_build_action(ctx, act=""):
+    """Новый экран владельца отменяет незавершённый выбор и старые подтверждения."""
+    ctx.build_action = object()
+    if act != "send2":
+        ctx.build_cast_preview = None
+    if act != "private":
+        ctx.private_beta_preview = None
+    if act != "accept":
+        ctx.subscriber_beta_preview = None
+    if act != "publish2":
+        ctx.public_release_preview = None
+    return ctx.build_action
+
+
 @router.message(Command("builds"), F.chat.type == "private")
 async def cmd_builds(msg: Message, ctx):
     if not ctx.is_owner(msg.from_user.id):
         return
+    _begin_build_action(ctx)
     await ctx.shower.send(msg.chat.id, _home(ctx))
 
 
@@ -440,6 +468,7 @@ async def cmd_beta(msg: Message, command: CommandObject, ctx):
     """`/beta логин` — выдать бету; без логина — список тестеров."""
     if not ctx.is_owner(msg.from_user.id):
         return
+    _begin_build_action(ctx)
     login = (command.args or "").strip().split()[0] if (command.args or "").strip() else ""
     if not login:
         return await ctx.shower.send(msg.chat.id, _testers(ctx))
@@ -457,25 +486,26 @@ async def bld_button(q: CallbackQuery, ctx):
     if (not ctx.is_owner(q.from_user.id) or q.message is None
             or q.message.chat.id != q.from_user.id):
         return await q.answer("Только для владельца", show_alert=True)
-    await q.answer()
-    edit = lambda s: ctx.shower.edit(q.message, s)  # noqa: E731
     act, _, arg = (q.data or "")[4:].partition(":")
-    if act != "send2":
-        ctx.build_cast_preview = None
-    if act != "private":
-        ctx.private_beta_preview = None
-    if act != "accept":
-        ctx.subscriber_beta_preview = None
-    if act != "publish2":
-        ctx.public_release_preview = None
+    if (act == "self" and builds.TAG_RE.fullmatch(arg)
+            and builds.platform_of(arg) in getattr(ctx, "self_build_imports", ())):
+        return await q.answer("Уже выбираю сборку этой платформы. Дождись результата.", show_alert=True)
+    # Последний переход владельца заменяет прежнюю карточку даже при задержке ответа Telegram.
+    action = _begin_build_action(ctx, act)
+    await q.answer()
+    if ctx.build_action is not action or not ctx.is_owner(q.from_user.id):
+        return
+
+    async def edit(screen):
+        if screen is not None and ctx.build_action is action and ctx.is_owner(q.from_user.id):
+            return await ctx.shower.edit(q.message, screen)
+
     if act == "publish2":
-        screen = await _release_confirmed(ctx, q, arg)
-        return await edit(screen) if screen is not None else None
+        return await edit(await _release_confirmed(ctx, q, arg))
     if act == "mine" and arg in PLATFORMS:
         return await edit(_personal(ctx, arg))
     if act == "private":
-        screen = await _grant_testers(ctx, q, arg)
-        return await edit(screen) if screen is not None else None
+        return await edit(await _grant_testers(ctx, q, arg))
     if act == "review" and builds.TAG_RE.fullmatch(arg):
         return await edit(_review_beta(ctx, arg))
     if act == "accept":

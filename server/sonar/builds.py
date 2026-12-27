@@ -19,6 +19,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -788,7 +789,7 @@ def prune(con: sqlite3.Connection, data_dir: Path, platform: str, channel: str, 
 async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str, channel: str,
                   notes: dict[str, str], admin: str, audience: list[str] | None = None,
                   minimum: str | None = None, rollout: int | None = None, deep: bool = False, *,
-                  inbox_import: bool = False) -> Build:
+                  inbox_current: Callable[[], bool] | None = None) -> Build:
     """Скачать сборку `tag` с GitHub и выпустить в канал. Повторный выпуск того же тега обновляет описание,
     перекачивает файлы и снимает отзыв; дата выпуска не меняется — старая сборка не становится «текущей»."""
     chan = channel_of(channel)
@@ -797,7 +798,7 @@ async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str,
     minimum = clean_minimum(platform_of(tag), minimum)
     clean = clean_notes(notes)
     release = await gh.release(tag)
-    if inbox_import and (chan != "dev" or not inbox_eligible(release, tag)):
+    if inbox_current is not None and (chan != "dev" or not inbox_eligible(release, tag)):
         raise BuildError("no_release")
     p = plan(release)
     if con.execute(f"SELECT 1 FROM builds WHERE platform = ? AND tag = ? AND channel != ? AND {PAUSED_SQL}",
@@ -850,11 +851,14 @@ async def publish(con: sqlite3.Connection, data_dir: Path, gh: GitHub, tag: str,
             except (UnicodeError, update_signing.SigningError):
                 raise BuildError("invalid_artifact_signature") from None
             (stage / ARTIFACT_SIGNATURE).unlink()
-        if inbox_import and update_keys.artifact_keys() and signed is None:
+        if inbox_current is not None and update_keys.artifact_keys() and signed is None:
             raise BuildError("invalid_artifact_signature")
         rel = f"{chan}/{p.platform}/{tag}/{name}"
         with tx(con):
-            if inbox_import:
+            if inbox_current is not None:
+                # Карточка или полномочия могли измениться за время загрузки.
+                if not inbox_current():
+                    raise BuildError("bad_target")
                 live = pinned(con, p.platform, chan, tag, any_state=True)
                 if (live != was or (live is not None and (live.revoked or not live.removed))
                         or con.execute(f"SELECT 1 FROM builds WHERE platform=? AND tag=? AND {PAUSED_SQL}",

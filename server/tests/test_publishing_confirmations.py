@@ -1,12 +1,14 @@
 """SVC-09. Только локальные файлы, SQLite и синтетические ответы бота."""
+import asyncio
 import hashlib
+from types import SimpleNamespace
 
 import pytest
 
 from sonar import build_access, builds
 from sonar.bot import publishing
 from test_build_channels import login
-from test_builds import APK, EXE, IPA
+from test_builds import APK, EXE, IPA, NOTES
 from test_publishing import buttons, ctx, press, query  # noqa: F401
 
 
@@ -117,3 +119,91 @@ def test_confirmation_rechecked_after_reading_package(ctx, con, monkeypatch, tar
         fresh = next(x for x in buttons(ctx.shower.shown[-1]) if x.startswith(("bld:private:", "bld:publish2:")))
         press(ctx, fresh)
         assert builds.pinned(con, "android", target, tag)
+
+
+@pytest.mark.parametrize("change", ["owner_on_answer", "owner_on_download", "new_card"])
+def test_personal_choice_requires_current_owner_and_card(ctx, con, monkeypatch, change):
+    tag = "ios-build-776"
+    q = query("bld:self:" + tag)
+    owner = ctx.is_owner
+    original = ctx.github.download
+
+    async def answer():
+        ctx.is_owner = lambda uid: False
+
+    async def downloading(*args, **kwargs):
+        result = await original(*args, **kwargs)
+        if change == "new_card":
+            await publishing.bld_button(query("bld:in:ios:1"), ctx)
+        else:
+            ctx.is_owner = lambda uid: False
+        return result
+
+    if change == "owner_on_answer":
+        q.answer = answer
+    else:
+        monkeypatch.setattr(ctx.github, "download", downloading)
+    asyncio.run(publishing.bld_button(q, ctx))
+    assert builds.pinned(con, "ios", "dev", tag, any_state=True) is None
+    assert builds.selected_id(con, "ios", "dev") is None
+    assert not con.execute("SELECT 1 FROM admin_audit WHERE action='select_build'").fetchone()
+    assert not any(path.is_file() for path in ctx.settings.data_dir.rglob("*"))
+    if change == "new_card":
+        assert len(ctx.shower.shown) == 1
+        assert q.data in buttons(ctx.shower.shown[-1])
+
+    ctx.is_owner = owner
+    monkeypatch.setattr(ctx.github, "download", original)
+    press(ctx, q.data)
+    assert builds.selected_id(con, "ios", "dev") == builds.pinned(con, "ios", "dev", tag).id
+
+
+def test_personal_choice_checks_local_copy_before_selecting_it(ctx, con):
+    tag = "ios-build-776"
+    b = asyncio.run(builds.publish(con, ctx.settings.data_dir, ctx.github, tag, "dev", NOTES, "ci"))
+    path = builds.file_path(ctx.settings.data_dir, b)
+    path.write_bytes(IPA[:-1] + b"!")
+    press(ctx, "bld:self:" + tag)
+    assert builds.selected_id(con, "ios", "dev") is None
+    assert builds.get(con, b.id).published_by == "ci"
+    path.write_bytes(IPA)
+    press(ctx, "bld:self:" + tag)
+    assert builds.selected_id(con, "ios", "dev") == b.id
+
+
+def test_double_tap_keeps_one_personal_selection(ctx, con, monkeypatch):
+    tag = "ios-build-776"
+    second = query("bld:self:" + tag)
+    original = ctx.github.download
+
+    async def downloading(*args, **kwargs):
+        await publishing.bld_button(second, ctx)
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(ctx.github, "download", downloading)
+    press(ctx, second.data)
+    assert len(second.answers) == 1 and "Уже выбираю" in second.answers[0]
+    assert len(ctx.shower.shown) == 1
+    assert builds.selected_id(con, "ios", "dev") == builds.pinned(con, "ios", "dev", tag).id
+    assert con.execute("SELECT COUNT(*) FROM admin_audit WHERE action='select_build'").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("command", ["/builds", "/beta"])
+@pytest.mark.parametrize("target", ["beta", "release"])
+def test_reopening_owner_menu_expires_previous_confirmation(ctx, con, command, target):
+    from test_bot_builds import message
+
+    tag = "android-build-14"
+    select(ctx, tag)
+    if target == "release":
+        press(ctx, confirmation(ctx, tag, "beta"))
+    cb = confirmation(ctx, tag, target)
+    msg, sent = message(ctx, command)
+    if command == "/builds":
+        asyncio.run(publishing.cmd_builds(msg, ctx))
+    else:
+        asyncio.run(publishing.cmd_beta(msg, SimpleNamespace(args=None), ctx))
+    assert sent
+    press(ctx, cb)
+    assert builds.pinned(con, "android", target, tag) is None
+    assert "устарело" in ctx.shower.shown[-1].html

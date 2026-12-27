@@ -158,3 +158,60 @@ def test_beta_relogin_replaces_only_one_device_session(client, con, tmp_path, gh
         assert denied["valid_until_ms"] is denied["offline_until_ms"] is None
     for who in (current, other):
         assert get(client, who=who)["allowed"]
+
+
+def test_beta_warning_restart_and_return_after_offline_grant(tmp_path, gh):
+    """SVC-08. Холодное открытие БД, прежний аккаунт и только локальная копия приложения."""
+    from contextlib import closing
+
+    from sonar import build_access, installed_build_access, rollout_guard
+    from sonar.db import connect
+    from test_rollout_guard import DAY, H, NOW, add_build, fill
+
+    path = tmp_path / "rollout.db"
+    tag = "ios-build-751"
+
+    def check(db, at):
+        return installed_build_access.decide(db, "ios", 751, tag, tester, owner_tg_id=None, now=at)
+
+    with closing(connect(path)) as db:
+        login(db, "tester", "fixture")
+        tester = build_access.grant_beta(db, "tester", True, "fixture")
+        add_build(db, channel="beta", tag="ios-build-750", build=750, published_at=NOW - 10 * DAY)
+        candidate = pub(db, tmp_path, gh, tag, "beta")
+        db.execute("UPDATE builds SET published_at=? WHERE id=?", (NOW - 3 * DAY, candidate.id))
+        candidate = builds.get(db, candidate.id)
+        builds.select_build(db, candidate.id, True)
+        package = builds.file_path(tmp_path, candidate)
+        contents = package.read_bytes()
+        granted = check(db, NOW)
+        assert granted["allowed"] and granted["channel"] == "beta"
+        assert granted["valid_until_ms"] == NOW + 5 * 60_000
+        assert granted["offline_until_ms"] == NOW + H
+        fill(db, 750, 40, 0, channel="beta")
+        fill(db, 751, 40, 20, channel="beta")
+        [alert] = rollout_guard.evaluate(db, NOW, "warn")
+        assert (alert["kind"], alert["build_id"], alert["sample"]["crashes"]) == ("would_pause", candidate.id, 20)
+        assert check(db, NOW) == granted
+
+    with closing(connect(path)) as db:
+        [retry] = rollout_guard.evaluate(db, NOW + 1, "warn")
+        assert (retry["kind"], retry["build_id"]) == ("would_pause", candidate.id)
+        rollout_guard.confirm(db, retry)
+        assert check(db, NOW) == granted
+        build_access.grant_beta(db, "tester", False, "fixture")
+
+    with closing(connect(path)) as db:
+        assert rollout_guard.evaluate(db, NOW + H, "warn") == []
+        assert not db.execute("SELECT 1 FROM build_pauses").fetchone()
+        assert builds.selected_id(db, "ios", "beta") == candidate.id
+        assert builds.pinned(db, "ios", "beta", tag) == candidate
+        assert package.read_bytes() == contents
+        for at in (NOW + 2, granted["offline_until_ms"], NOW + H + 1):
+            denied = check(db, at)
+            assert not denied["allowed"] and denied["reason"] == "access_denied"
+            assert denied["valid_until_ms"] is denied["offline_until_ms"] is None
+        build_access.grant_beta(db, "tester", True, "fixture")
+        assert check(db, NOW + H + 2)["allowed"]
+        builds.set_revoked(db, candidate.id, True)
+        assert check(db, NOW + H + 3)["reason"] == "unavailable"
