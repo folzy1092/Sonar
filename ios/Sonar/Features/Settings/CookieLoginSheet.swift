@@ -49,6 +49,8 @@ struct SoundCloudLoginSheet: View {
         CookieLoginSheet(title: t("Вход в SoundCloud"), url: URL(string: "https://soundcloud.com/signin")!,
                          cookie: SoundCloudWebStore.cookie, domain: SoundCloudWebStore.domain,
                          store: SoundCloudWebStore.shared, ignore: ignore, done: done)
+            // WebKit сам прокручивает поле пароля над клавиатурой. Оставляем высоту листа стабильной.
+            .ignoresSafeArea(.keyboard, edges: .bottom)
     }
 }
 
@@ -101,13 +103,14 @@ private struct CookieLoginWebView: UIViewRepresentable {
     }
 
     @MainActor
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKHTTPCookieStoreObserver {
         let cookie: String
         let domain: String
         let ignore: String?
         let done: @MainActor (String) -> Void
         /// Всплывающее окно входа (Google / Apple / Facebook) — поверх страницы сервиса.
         private var popup: WKWebView?
+        private var observedStore: WKHTTPCookieStore?
         private var timer: Timer?
         private weak var view: WKWebView?
         private var finished = false
@@ -119,15 +122,28 @@ private struct CookieLoginWebView: UIViewRepresentable {
             self.done = done
         }
 
-        /// Cookie проверяем раз в секунду и после каждой загрузки страницы.
+        /// Основная страница SoundCloud и окно Apple используют общее хранилище.
+        /// Пока пользователь печатает, не опрашиваем WebKit по таймеру.
         func start(_ view: WKWebView) {
             self.view = view
+            if domain == SoundCloudWebStore.domain {
+                observedStore = view.configuration.websiteDataStore.httpCookieStore
+                observedStore?.add(self)
+                return
+            }
             timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.check() }
             }
         }
 
+        nonisolated func cookiesDidChange(in cookieStore: WKHTTPCookieStore) {
+            Task { @MainActor [weak self] in self?.check() }
+        }
+
         func stop() {
+            finished = true
+            observedStore?.remove(self)
+            observedStore = nil
             timer?.invalidate()
             timer = nil
         }
@@ -169,7 +185,6 @@ private struct CookieLoginWebView: UIViewRepresentable {
                 guard let value else { return }
                 MainActor.assumeIsolated {
                     guard let self, !self.finished else { return }
-                    self.finished = true
                     self.stop()
                     self.done(value)
                 }

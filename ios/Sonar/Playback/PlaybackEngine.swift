@@ -210,7 +210,9 @@ final class PlaybackEngine {
     /// Название источника очереди для плашки: с «Похожее ·», когда играют похожие автоплея.
     var contextLabel: String {
         if inRoom { return t("Комната") }
-        let base = contextTitle.isEmpty ? t("Очередь") : contextTitle
+        let prefix = "friend:"
+        let source = contextTitle.hasPrefix(prefix) ? String(contextTitle.dropFirst(prefix.count)) : contextTitle
+        let base = source.isEmpty ? t("Очередь") : source
         return isInAuto ? "\(t("Похожее")) · \(base)" : base
     }
 

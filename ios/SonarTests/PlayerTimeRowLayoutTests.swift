@@ -47,6 +47,17 @@ final class PlayerTimeRowLayoutTests: XCTestCase {
     }
 
     @MainActor
+    func testShortNextTrackFitsItsContentBetweenTimestamps() {
+        let footer = PlayerNextFooter(title: "VVS", artist: "Yanix", coverURL: nil, openQueue: {})
+            .dynamicTypeSize(.medium)
+        let host = UIHostingController(rootView: footer)
+        let wide = host.sizeThatFits(in: CGSize(width: 280, height: 100))
+        let narrow = host.sizeThatFits(in: CGSize(width: 220, height: 100))
+        XCTAssertLessThan(wide.width, 220)
+        XCTAssertEqual(wide.width, narrow.width, accuracy: 1)
+    }
+
+    @MainActor
     func testRealNextFooterStaysWithinItsSingleLineTouchRowForLongTrack() {
         let width: CGFloat = 280
         let names = ["Один", String(repeating: "Очень длинное название следующего трека ", count: 8)]

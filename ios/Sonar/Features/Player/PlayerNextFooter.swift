@@ -19,16 +19,20 @@ struct PlayerNextFooter: View {
                 CoverImage(url: coverURL, cornerRadius: 5)
                     .frame(width: 23, height: 23)
                     .accessibilityHidden(true)
-                if reduceMotion {
+                ViewThatFits(in: .horizontal) {
                     Text(verbatim: line)
                         .font(.caption.weight(.semibold))
                         .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    MarqueeText(text: line, font: .caption.weight(.semibold), color: Color(PlayerMetrics.text),
-                                speed: 24, gap: 24, initialPause: 1.2)
-                        .layoutPriority(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    if reduceMotion {
+                        Text(verbatim: line)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    } else {
+                        MarqueeText(text: line, font: .caption.weight(.semibold), color: Color(PlayerMetrics.text),
+                                    speed: 24, gap: 24, initialPause: 1.2)
+                    }
                 }
             }
             // Обложка физически слева при любом языке интерфейса; строка
