@@ -54,11 +54,56 @@ data class Room(
     val closed: Boolean,
     /** Нет поля у старого сервера — слушаем на 1×, настройка недоступна. */
     val speed: Double? = null,
+    val blend: RoomBlend? = null,
 ) {
     fun isMember(username: String): Boolean = members.any { it.username == username }
 
     val speedHundredths: Int get() = RoomCore.validSpeed(speed) ?: 100
     val rate: Double get() = speedHundredths / 100.0
+}
+
+/** R6. Общий план двух вхождений. Время и коэффициенты задаёт серверный снимок. */
+@Serializable
+data class RoomBlend(
+    val id: String, val stage: String, val a: String, val b: String, val version: Int,
+    @SerialName("a_end_ms") val aEnd: Long, @SerialName("a_out_ms") val aOut: Long,
+    @SerialName("b_in_ms") val bIn: Long, @SerialName("b_end_ms") val bEnd: Long,
+    @SerialName("duration_ms") val duration: Long, @SerialName("start_ms") val start: Long?,
+    val gains: List<List<Double>>, val rates: List<Double>, val ready: List<String>,
+) {
+    data class Frame(val aMs: Long, val bMs: Long, val aGain: Double, val bGain: Double,
+                     val runB: Boolean, val finished: Boolean)
+
+    fun matches(room: Room, lengthA: Long, lengthB: Long): Boolean {
+        if (version != 1 || rates != listOf(1.0, 1.0) || room.closed || room.speed != 1.0 ||
+            room.queue.getOrNull(room.pos)?.entryId != a || room.queue.getOrNull(room.pos + 1)?.entryId != b ||
+            a == b || duration !in 500..30000 || listOf(aEnd, aOut, bIn, bEnd, lengthA, lengthB).any { it !in 0..86_400_000 } ||
+            aOut + duration != aEnd || bIn + duration >= bEnd || kotlin.math.abs(lengthA - aEnd) > 100 ||
+            kotlin.math.abs(lengthB - bEnd) > 100 || gains.size != 33 ||
+            gains.first() != listOf(1.0, 0.0) || gains.last() != listOf(0.0, 1.0)) return false
+        return gains.indices.all { i ->
+            val angle = i * kotlin.math.PI / 64
+            val row = gains[i]
+            row.size == 2 && kotlin.math.abs(row[0] - kotlin.math.cos(angle)) < 0.000001 &&
+                kotlin.math.abs(row[1] - kotlin.math.sin(angle)) < 0.000001
+        }
+    }
+
+    fun frame(room: Room, now: Long, lengthA: Long, lengthB: Long, held: Boolean): Frame? {
+        val time = 0L..9_007_199_254_740_991L
+        if (stage != "armed" || room.blend != this || !matches(room, lengthA, lengthB) ||
+            room.anchor.position !in 0..86_400_000 || room.anchor.serverTs !in time || now !in time ||
+            start != (if (room.playing) room.anchor.serverTs + aOut - room.anchor.position else null)) return null
+        val elapsed = RoomCore.anchorPosition(room, now) - aOut
+        val fraction = elapsed.coerceIn(0, duration) * 32.0 / duration
+        val index = minOf(31, fraction.toInt())
+        fun gain(side: Int): Double {
+            val x = gains[index][side]
+            return x + (gains[index + 1][side] - x) * (fraction - index)
+        }
+        return Frame(minOf(aEnd, aOut + elapsed), minOf(bEnd, bIn + maxOf(0, elapsed)), gain(0), gain(1),
+            !held && room.playing && elapsed >= 0 && bIn + elapsed < bEnd, elapsed >= duration)
+    }
 }
 
 enum class RoomRole(val title: String) {

@@ -64,6 +64,7 @@ struct Room: Codable, Hashable, Sendable {
     var rev: Int
     var closed: Bool
     var speed: Double?
+    var blend: RoomBlend?
 
     /// На старом сервере играем на 1× без возможности менять общий темп.
     var sharedSpeed: Double { speed.flatMap { RoomCore.validSpeed($0) ? $0 : nil } ?? 1 }
@@ -75,6 +76,64 @@ struct Room: Codable, Hashable, Sendable {
     }
 
     func isMember(_ username: String) -> Bool { members.contains { $0.username == username } }
+}
+
+/// R6. Полученный от сервера план относится к двум вхождениям одной комнаты.
+/// Время и коэффициенты задаёт общий снимок. Личные настройки скорости на него не влияют.
+struct RoomBlend: Codable, Hashable, Sendable {
+    let id, stage, a, b: String
+    let version, aEnd, aOut, bIn, bEnd, duration: Int
+    let start: Int?
+    let gains: [[Double]]
+    let rates: [Double]
+    let ready: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case id, stage, version, a, b, gains, rates, ready
+        case aEnd = "a_end_ms", aOut = "a_out_ms", bIn = "b_in_ms", bEnd = "b_end_ms"
+        case start = "start_ms", duration = "duration_ms"
+    }
+
+    struct Frame: Equatable {
+        let aMs, bMs: Int
+        let aGain, bGain: Double
+        let runB: Bool
+        let finished: Bool
+    }
+
+    func matches(_ room: Room, lengths: (Int, Int)) -> Bool {
+        let ms = 0...86_400_000
+        guard version == 1, rates == [1, 1], !room.closed, room.speed == 1,
+              room.queue.indices.contains(room.pos), room.nextEntry?.entryID == b,
+              a != b, room.queue[room.pos].entryID == a, (500...30000).contains(duration),
+              [aEnd, aOut, bEnd, bIn, lengths.0, lengths.1].allSatisfy(ms.contains),
+              aOut + duration == aEnd, bIn + duration < bEnd,
+              abs(lengths.0 - aEnd) <= 100, abs(lengths.1 - bEnd) <= 100,
+              gains.count == 33, gains.first == [1, 0], gains.last == [0, 1] else { return false }
+        return gains.enumerated().allSatisfy { i, row in
+            let angle = Double(i) * Double.pi / 64
+            return row.count == 2 && abs(row[0] - cos(angle)) < 0.000001 && abs(row[1] - sin(angle)) < 0.000001
+        }
+    }
+
+    func frame(_ room: Room, now: Int, lengths: (Int, Int), held: Bool) -> Frame? {
+        guard stage == "armed", room.blend == self, matches(room, lengths: lengths),
+              (0...86_400_000).contains(room.anchor.position),
+              (0...9_007_199_254_740_991).contains(room.anchor.serverTs),
+              (0...9_007_199_254_740_991).contains(now),
+              start == (room.playing ? room.anchor.serverTs + aOut - room.anchor.position : nil) else { return nil }
+        let elapsed = RoomCore.anchorPosition(room, serverNow: now) - aOut
+        let fraction = Double(min(duration, max(0, elapsed))) * 32 / Double(duration)
+        let index = min(31, Int(fraction))
+        func gain(_ side: Int) -> Double {
+            let x = gains[index][side]
+            return x + (gains[index + 1][side] - x) * (fraction - Double(index))
+        }
+        return Frame(aMs: min(aEnd, aOut + elapsed), bMs: min(bEnd, bIn + max(0, elapsed)),
+                     aGain: gain(0), bGain: gain(1),
+                     runB: !held && room.playing && elapsed >= 0 && bIn + elapsed < bEnd,
+                     finished: elapsed >= duration)
+    }
 }
 
 enum RoomRole: String, Sendable {

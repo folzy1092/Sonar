@@ -25,6 +25,47 @@ final class RoomCoreTests: XCTestCase {
         return ok(RoomCore.apply(r, by: "host", .djSet(username: "dj", on: true), serverNow: 1000))
     }
 
+    func testSharedBlendUsesServerClockAndLocalHold() throws {
+        var r = room()
+        r.queue = [RoomItem(ref: "sc:1", addedBy: "host", entryID: "r2"),
+                   RoomItem(ref: "sc:1", addedBy: "host", entryID: "r3")]
+        r.speed = 1
+        r.playing = true
+        r.anchor = RoomAnchor(serverTs: 1000, position: 0)
+        let gains = (0...32).map { i -> [Double] in
+            let angle = Double(i) * Double.pi / 64
+            return [(cos(angle) * 1e7).rounded() / 1e7, (sin(angle) * 1e7).rounded() / 1e7]
+        }
+        let body: [String: Any] = ["id": "b9", "version": 1, "a": "r2", "b": "r3", "stage": "armed",
+            "a_end_ms": 30000, "a_out_ms": 24000, "b_in_ms": 1100, "b_end_ms": 30000,
+            "duration_ms": 6000, "start_ms": 25000, "gains": gains, "rates": [1, 1], "ready": ["host"]]
+        func decode(_ data: [String: Any]) throws -> RoomBlend {
+            try JSONDecoder().decode(RoomBlend.self, from: JSONSerialization.data(withJSONObject: data))
+        }
+        let plan = try decode(body)
+        r.blend = plan
+        let lengths = (30000, 30000)
+        let mix = try XCTUnwrap(plan.frame(r, now: 28000, lengths: lengths, held: false))
+        XCTAssertTrue(mix.runB)
+        XCTAssertEqual(mix.aMs, 27000)
+        XCTAssertEqual(mix.bMs, 4100)
+        XCTAssertEqual(mix.aGain, 0.7071068, accuracy: 1e-7)
+        XCTAssertEqual(mix.bGain, mix.aGain)
+        XCTAssertEqual(plan.frame(r, now: 28000, lengths: lengths, held: true)?.runB, false)
+        XCTAssertEqual(plan.frame(r, now: 24999, lengths: lengths, held: false)?.runB, false)
+        XCTAssertEqual(plan.frame(r, now: 31100, lengths: lengths, held: false)?.bMs, 7200)
+        XCTAssertEqual(plan.frame(r, now: 31100, lengths: lengths, held: false)?.finished, true)
+        XCTAssertFalse(plan.matches(r, lengths: (30000, 31000)))
+        r.playing = false
+        r.anchor.position = 27000
+        var paused = body
+        paused["start_ms"] = NSNull()
+        r.blend = try decode(paused)
+        XCTAssertEqual(r.blend?.frame(r, now: 58000, lengths: lengths, held: false)?.bMs, 4100)
+        r.queue.reverse()
+        XCTAssertFalse(plan.matches(r, lengths: lengths))
+    }
+
     private func withChoices() -> Room {
         var source = room()
         for i in source.members.indices { source.members[i].queueEditor = false }

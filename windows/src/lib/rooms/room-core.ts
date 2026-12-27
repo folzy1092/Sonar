@@ -41,6 +41,7 @@ export interface Room {
   playing: boolean
   /** Общая скорость. Прежний сервер не присылает поле и всегда играет на 1×. */
   speed?: number
+  blend?: import('./room-blend').RoomBlend
   anchor: RoomAnchor
   /** Номер версии: растёт на каждую принятую операцию. */
   rev: number
