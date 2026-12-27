@@ -16,6 +16,7 @@ const settingWrites: unknown[] = []
 let delayed: (() => void) | null = null
 let hold = false
 let fail = false
+const responses: Array<(value: object) => void> = []
 
 function user(id: string) {
   account.sessionGeneration++
@@ -32,6 +33,10 @@ mockIPC(async (cmd, input) => {
   const { method, path, body } = (input ?? {}) as { method: string; path: string; body: unknown }
   if (cmd === 'account_api') {
     requests.push({ user: account.user?.id, method, path, body })
+    if (location.search === '?deep') {
+      if (method !== 'GET') throw new Error('Только чтение')
+      return path === 'me/subscription' ? new Promise<object>(resolve => responses.push(resolve)) : []
+    }
     if (method === 'POST') return { ...first, ...body as object, id: 'mine', author_display_name: 'Свое имя', is_mine: true }
     if (method === 'DELETE') return null
     if (fail) { fail = false; throw new Error('test disconnection') }
@@ -60,7 +65,7 @@ mockIPC(async (cmd, input) => {
 
 Object.assign(window, {
   fixture: {
-    requests, settingWrites, eq, user, offline, settingsPanel,
+    requests, settingWrites, eq, user, offline, settingsPanel, responses, settings,
     hold: () => { hold = true },
     fail: () => { fail = true },
     release: () => { delayed?.(); delayed = null },

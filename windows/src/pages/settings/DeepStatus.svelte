@@ -2,7 +2,7 @@
   // «Подписка → Sonar Deep», верх: своя Deep с сервера (`GET /me/subscription`), места в ней (раздаёт владелец
   // Echo · Pod · Fleet — юр-текст «Тарифы и места»), уйти с чужого места и внутренний баланс с рефералки (тратится
   // только на Deep). Без входа или без сервера — ничего не показывает: тарифы ниже работают и так.
-  import { onMount } from 'svelte'
+  import { onMount, untrack } from 'svelte'
   import Icon from '../../components/Icon.svelte'
   import { account } from '../../lib/account.svelte'
   import { cascade } from '../../lib/cascade'
@@ -35,7 +35,13 @@
 
   let { plan, period, total }: { plan: PlanId; period: PeriodId; total: number } = $props()
 
-  let info = $state<SubState | null>(null)
+  // Окно настроек может оставаться открытым при смене профиля, включая A → B → A.
+  const owner = $derived(account.signedIn && account.user?.id
+    ? JSON.stringify([account.server, account.user.id, account.sessionGeneration])
+    : null)
+  let reply = $state<{ owner: string; data: SubState } | null>(null)
+  const info = $derived(reply?.owner === owner ? reply.data : null)
+  let sequence = 0
   let busy = $state(false)
 
   const planName = (id: PlanId | null) => PLANS.find((p) => p.id === id)?.name ?? ''
@@ -45,28 +51,32 @@
   const empty = $derived(seatsEmpty(friends.list ? friends.list.length : null))
 
   async function load() {
-    if (!account.signedIn) return
-    try {
-      info = await serverApi<SubState>('GET', 'me/subscription')
-    } catch {
-      info = null   // сервер молчит — карточку не показываем, тарифы ниже работают
-    }
+    const scope = owner
+    if (!scope || busy) return
+    const request = ++sequence
+    const data = await serverApi<SubState>('GET', 'me/subscription').catch(() => null)
+    if (owner === scope && request === sequence) reply = data ? { owner: scope, data } : null
   }
 
   /** Действие с местом или балансом: сервер отвечает новым состоянием; `/me` обновляем — замки Deep пересчитаются. */
   async function act(run: () => Promise<SubState>, done: string): Promise<boolean> {
-    if (busy) return false
+    const scope = owner
+    if (!scope || !info || busy) return false
+    const request = ++sequence
+    const current = () => owner === scope && request === sequence
     busy = true
     try {
-      info = await run()
+      const data = await run()
+      if (!current()) return false
+      reply = { owner: scope, data }
       void account.refresh()
       toast.show(done)
       return true
     } catch (e) {
-      toast.show(errorText(e))
+      if (current()) toast.show(errorText(e))
       return false
     } finally {
-      busy = false
+      if (current()) busy = false
     }
   }
 
@@ -79,10 +89,17 @@
   const payBalance = () =>
     act(() => serverApi<SubState>('POST', 'me/subscription/balance', { plan, period }), t('Оплачено с баланса'))
 
+  $effect(() => {
+    reply = null
+    busy = false
+    if (owner) untrack(() => {
+      void load()
+      // «нет друзей» и «у всех уже есть Deep» различаем по списку друзей
+      if (!friends.list) void friends.refresh()
+    })
+  })
+
   onMount(() => {
-    void load()
-    // «нет друзей» и «у всех уже есть Deep» различаем по списку друзей
-    if (!friends.list) void friends.refresh()
     // вернулся с сайта после оплаты — подтянуть подписку
     const onFocus = () => {
       void load()
