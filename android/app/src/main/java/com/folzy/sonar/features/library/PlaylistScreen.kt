@@ -25,6 +25,7 @@ import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.offline.OfflineFilter
+import com.folzy.sonar.core.share.PublicPlaylist
 import com.folzy.sonar.core.storage.ImportUndo
 import com.folzy.sonar.core.storage.SonarPlaylist
 import com.folzy.sonar.core.storage.PlaylistStore
@@ -183,6 +184,7 @@ private fun PlaylistMenu(
     var undoImport by remember(playlist.id) { mutableStateOf<ImportUndo?>(null) }
     val tools = rememberListToolsState()
     val owner = SonarApp.account.ownerGeneration.collectAsState().value
+    var publicCard by remember(owner, playlist.id) { mutableStateOf(false) }
     val dupes = DupesSource.Playlist(playlist.id)
     // скрыт ли от других в публичном профиле: id в `privacy.hidden_playlists`, уходит на сервер синком
     val privacyValues by SonarApp.privacy.values.collectAsState()
@@ -207,6 +209,8 @@ private fun PlaylistMenu(
             onDismiss = { menu = false },
             items = listOfNotNull(
                 MenuItem(t("Переименовать"), onClick = { renaming = true }),
+                if (PublicPlaylist.source(playlist) != null)
+                    MenuItem(t("Публичная карточка"), onClick = { edit { publicCard = true } }) else null,
                 if (playlist.owner == null && !playlist.isCollab)
                     MenuItem(t("Версии плейлиста"), onClick = { showVersions = true }) else null,
                 MenuItem(
@@ -231,6 +235,8 @@ private fun PlaylistMenu(
         )
     }
     ListToolsSheets(tools, playlist.name, playlist.tracks, dupes, showUndo, playable, playable, valid, remove, setList)
+    if (publicCard && PublicPlaylist.source(playlist) != null)
+        PublicPlaylistSheet(playlist, store.limited(), valid) { publicCard = false }
     if (showVersions) PlaylistVersionsSheet(store, playlist, owner) { showVersions = false }
     undoImport?.let { preview ->
         ImportUndoDialog(

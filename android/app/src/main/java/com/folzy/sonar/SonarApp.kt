@@ -245,6 +245,11 @@ class SonarApp : Application() {
         ApiClient(sessionVault, baseUrl = ::serverBaseUrl, noActiveNetwork = { networkStatus.hasNoActiveNetwork() }, onSessionEnded = { accountStore.sessionEnded(it) })
     }
 
+    private val publicPlaylistPrefs by lazy { getSharedPreferences("public_playlists", Context.MODE_PRIVATE) }
+    internal val playlistLinks by lazy {
+        com.folzy.sonar.core.share.PlaylistLinks.create(apiClient, playlists, accountStore, publicPlaylistPrefs)
+    }
+
     private val communityEqApi by lazy { CommunityEqApi(apiClient) }
 
     private val communityEqShelf by lazy {
@@ -284,6 +289,7 @@ class SonarApp : Application() {
             selectLocalSettings = ::selectLocalSettings,
             onSessionBoundary = {
                 accountEpoch.incrementAndGet()
+                publicPlaylistPrefs.edit().clear().apply()
                 if (updateCheckerDelegate.isInitialized()) updateChecker.invalidateSource()
                 com.folzy.sonar.core.share.SettingsProfileInbox.invalidate()
                 if (BuildConfig.SONAR_INSTALLED_BUILD_GATE) installedBuild.invalidate()
@@ -1071,6 +1077,7 @@ class SonarApp : Application() {
                         }
                     }
                 }
+                appScope.launch(Dispatchers.IO) { playlistLinks.observe(playlists, store) }
                 store.start()
                 // профиль свежий (`build_channels`) — можно спрашивать ленту обновлений
                 updateChecker.startAutomatic(appScope)

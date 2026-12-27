@@ -28,7 +28,7 @@ import kotlinx.serialization.SerializationException
 // Зеркало iOS `Core/Storage/PlaylistStore.swift` (там же `PlaylistMath`, `PlaylistDuration`) и ПК `store/mod.rs`
 // «плейлисты» (DB.md `playlists` + `playlist_items`). **Менять во всех местах: iOS, Windows, Android.**
 // Имена полей JSON — как `CodingKeys` на iPhone: `collections.json` одинаковый.
-// Отличия от iOS: `ListShareLive` (живая ссылка «Поделиться») появится с экраном «Поделиться»; `now` — Long (мс).
+// Живая ссылка «Поделиться» следит за изменениями playlists в PlaylistLinks. Время now — Long (мс).
 
 /** Только в collections.json. Места до удаления различают даже две соседние одинаковые карточки. */
 @Serializable

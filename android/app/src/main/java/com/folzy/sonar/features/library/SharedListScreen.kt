@@ -28,6 +28,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.folzy.sonar.R
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.nav.PageEnv
@@ -88,12 +91,36 @@ fun SharedListScreen(
 ) {
     val offline by OfflineFlag.state.collectAsState()
     var attempt by remember { mutableIntStateOf(0) }
-    var opened by remember(code) { mutableStateOf<SharedOpened?>(null) }
-    // выключили офлайн-режим — ссылка открывается сама (текст на экране это обещает); уже открытый плейлист офлайн не трогает
-    LaunchedEffect(code, offline, attempt) {
-        if (opened is SharedOpened.Ready) return@LaunchedEffect
-        opened = null
-        opened = SharedList.open(code, offline) { api.fetchSharedList(it) }
+    var opened by remember(code, ownerGeneration, offline, attempt) { mutableStateOf<SharedOpened?>(null) }
+    LaunchedEffect(code, ownerGeneration, offline, attempt) {
+        var saved: SharedOpened? = null
+        var supportsHead = true
+        ProcessLifecycleOwner.get().lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val previous = saved.takeIf { supportsHead }
+            val result = previous ?: SharedList.open(code, offline) { api.fetchSharedList(it) }.also { saved = it }
+            if (result !is SharedOpened.Ready) {
+                opened = result
+                return@repeatOnLifecycle
+            }
+            try {
+                if (!supportsHead) {
+                    opened = result
+                    kotlinx.coroutines.awaitCancellation()
+                }
+                val stopped = SharedList.watch(code, resume = previous != null, show = { opened = result }) {
+                    api.call("HEAD", "share/p/$it")
+                }
+                if (stopped == null) {
+                    supportsHead = false
+                    kotlinx.coroutines.awaitCancellation()
+                }
+                saved = stopped
+                opened = stopped
+            } finally {
+                // После фона не показываем даже на один кадр старую карточку до проверки ссылки.
+                if (saved === result) opened = null
+            }
+        }
     }
     val ready = (opened as? SharedOpened.Ready)?.snapshot
     if (ready == null) {
