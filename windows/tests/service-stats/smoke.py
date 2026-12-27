@@ -1,11 +1,14 @@
 """Render real ServiceCard and Stats settings with controlled, non-network fixtures."""
 import os, re
+from urllib.parse import urlsplit
 from playwright.sync_api import expect, sync_playwright
 base = os.environ.get('SONAR_FIXTURE', 'http://127.0.0.1:5188')
+assert urlsplit(base).hostname == '127.0.0.1'
 with sync_playwright() as pw:
     browser = pw.chromium.launch(executable_path=os.environ.get('SONAR_CHROMIUM', '/usr/bin/chromium'), args=['--disable-gpu'])
     p = browser.new_page(viewport={'width': 1280, 'height': 850}, reduced_motion='reduce')
-    p.route('https://**', lambda route: route.abort())
+    p.set_default_navigation_timeout(90000)
+    p.route('**/*', lambda route: route.continue_() if route.request.url.startswith((base+'/', 'data:', 'blob:')) else route.abort())
     p.route('https://fixture.invalid/**', lambda route: route.fulfill(status=404) if 'broken' in route.request.url else route.fulfill(content_type='image/svg+xml', body='<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect width="100" height="100" fill="blue"/></svg>'))
     p.goto(base + '/tests/service-stats/fixture.html')
     p.locator('.svc').first.wait_for()

@@ -1,12 +1,16 @@
 """Настройки Windows. Проверки локальных статусов и поиска на синтетических ответах."""
 import os
 from playwright.sync_api import expect, sync_playwright
+from urllib.parse import urlsplit
 
 base = os.environ.get('SONAR_FIXTURE', 'http://127.0.0.1:5188').rstrip('/') + '/tests/service-stats/fixture.html'
+assert urlsplit(base).hostname == '127.0.0.1'
+origin = base.split('/tests/',1)[0]
 with sync_playwright() as pw:
     browser = pw.chromium.launch(executable_path=os.environ.get('SONAR_CHROMIUM'), args=['--disable-gpu'])
     page = browser.new_page(viewport={'width':1280,'height':720}, locale='ru-RU', reduced_motion='reduce')
-    page.route('https://**', lambda route: route.abort())
+    page.route('**/*', lambda route: route.continue_() if route.request.url.startswith((origin+'/', 'data:', 'blob:')) else route.abort())
+    page.set_default_navigation_timeout(90000)
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
     cards = page.locator('.svc')
@@ -140,6 +144,35 @@ with sync_playwright() as pw:
     page.evaluate('fixture.answer(true)')
     expect(sp).to_contain_text('Не подключён')
     assert page.evaluate('fixture.disconnectCalls()') == 2
+    # WIN-A06. Не считать успешный вход правом на поток, а старый Plus
+    # действующим после повторного входа или смены пользователя.
+    visit('signed-out')
+    expect(button(ym,'Войти через Яндекс')).to_be_enabled()
+    expect(ym.locator('.pill')).to_have_count(0)
+    visit('without')
+    expect(ym.locator('.pill')).to_have_text('Без Плюса')
+    expect(button(ym,'Управлять')).to_be_visible()
+    visit('unknown')
+    expect(ym).to_contain_text('Listener')
+    expect(ym.locator('.pill')).to_have_count(0)
+    expect(button(ym,'Управлять')).to_be_visible()
+    visit('expired')
+    expect(ym).to_contain_text('Нужно войти заново')
+    expect(ym.locator('.pill')).to_have_count(0)
+    button(ym,'Войти заново').press('Enter')
+    expect(ym).to_contain_text('New listener')
+    expect(ym).not_to_contain_text('Нужно войти заново')
+    expect(ym.locator('.pill')).to_have_count(0)
+    visit('healthy')
+    expect(ym.locator('.pill')).to_have_text('Яндекс Плюс')
+    button(ym,'Управлять').press('Enter')
+    button(ym,'Другой аккаунт').press('Enter')
+    page.wait_for_function('fixture.confirm() !== null')
+    page.evaluate('fixture.answer(true)')
+    expect(ym).to_contain_text('New listener')
+    expect(ym.locator('.pill')).to_have_count(0)
+    assert page.evaluate('[fixture.disconnectCalls(),fixture.loginCalls()]') == [1,1]
+    print('PASS Yandex disconnected, without Plus, unknown, expired, Plus, account replacement', flush=True)
     visit('mixed')
     expect(button(sc,'Войти заново')).to_be_visible()
     expect(sc).not_to_contain_text('Подключён как')

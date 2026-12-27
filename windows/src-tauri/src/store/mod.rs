@@ -514,13 +514,16 @@ impl Store {
            cover_url = COALESCE(NULLIF(?7, ''), cover_url), url = COALESCE(NULLIF(?8, ''), url), fetched_at = ?9,
            tags = COALESCE(NULLIF(?10, ''), tags), release_year = COALESCE(?11, release_year)",
       )?;
+      let mut old = db.prepare_cached(
+        "SELECT artists_json FROM tracks WHERE ref = ?1 AND artists_json IS NOT NULL AND artists_json <> '[]'",
+      )?;
       let now = now_ms();
       for t in tracks {
         st.execute(params![
           t.ref_,
           t.title,
           t.artist,
-          serde_json::to_string(&t.artists)?,
+          artist_saved::track_credits(t, &mut old)?,
           t.album.as_ref().map(serde_json::to_string).transpose()?,
           t.duration_ms as i64,
           t.cover_url,
@@ -755,6 +758,14 @@ impl Store {
   // ——— кэш альбомов и исполнителей (для вкладок медиатеки) ———
 
   pub fn put_catalog(&self, r: &str, kind: &str, json: &serde_json::Value) -> Result<()> {
+    let merged;
+    let json = if kind == "artist" {
+      let Some(card) = self.merge_artist_card(r, json)? else { return Ok(()) };
+      merged = card;
+      &merged
+    } else {
+      json
+    };
     self.db.execute(
       "INSERT INTO catalog (ref, kind, json, fetched_at) VALUES (?1, ?2, ?3, ?4)
        ON CONFLICT(ref) DO UPDATE SET json = ?3, fetched_at = ?4",
@@ -1255,6 +1266,57 @@ mod tests {
     assert_eq!(after.track_count, 3);
     assert_eq!(after.name, before.name);
     assert_eq!(after.tracks.unwrap()[0].item_id, before.tracks.unwrap()[0].item_id);
+  }
+
+  #[test]
+  fn partial_artist_sync_keeps_photos_by_exact_service_id() {
+    let mut store = Store::memory().unwrap();
+    let mut a = track("sc:1");
+    a.artists[0].avatar_url = Some("first".into());
+    a.artists.push(ArtistRef { ref_: "sca:2".into(), name: "b".into(), avatar_url: Some("second".into()) });
+    store.upsert_tracks(&[a.clone()]).unwrap();
+    let sync = |t: &Track, rev| sync::Change {
+      kind: "like".into(), key: t.ref_.clone(), rev, value: Some(serde_json::json!({"track":t,"added_at":99})),
+    };
+    a.artists.reverse();
+    a.artists[0].avatar_url = Some(" ".into());
+    a.artists[1].avatar_url = None;
+    store.apply_changes(&[sync(&a, 1)]).unwrap();
+    let saved = store.tracks(&["sc:1".into()]).unwrap().remove(0);
+    assert_eq!(saved.artists[0].avatar_url.as_deref(), Some("second"));
+    assert_eq!(saved.artists[1].avatar_url.as_deref(), Some("first"));
+    a.artists[1].ref_ = "sca:99".into();
+    store.apply_changes(&[sync(&a, 2)]).unwrap();
+    assert_eq!(store.artist_face("a").unwrap(), (Some("sca:99".into()), None));
+    a.artists[1].avatar_url = Some("replacement".into());
+    store.apply_changes(&[sync(&a, 3)]).unwrap();
+    assert_eq!(store.artist_face("a").unwrap(), (Some("sca:99".into()), Some("replacement".into())));
+  }
+
+  #[test]
+  fn partial_artist_sync_prefers_the_opened_card_and_keeps_it_when_incomplete() {
+    let mut store = Store::memory().unwrap();
+    let mut a = track("sc:1");
+    a.artists[0].avatar_url = Some("old".into());
+    store.upsert_tracks(&[a]).unwrap();
+    let key = "sca:1";
+    let full = serde_json::json!({"ref":key,"name":"a","avatar_url":"new","followers":30,"url":"profile"});
+    store.put_catalog(key, "artist", &full).unwrap();
+    assert_eq!(store.artist_face("a").unwrap(), (Some(key.into()), Some("new".into())));
+    let sync = |card: serde_json::Value, rev| sync::Change {
+      kind: "like".into(), key: key.into(), rev, value: Some(serde_json::json!({"artist":card,"added_at":99})),
+    };
+    for card in [
+      serde_json::json!({"ref":key,"name":"a","avatar_url":null}),
+      serde_json::json!({"ref":key}),
+      serde_json::json!({"ref":"sca:2","name":"a","avatar_url":"wrong"}),
+    ] {
+      store.apply_changes(&[sync(card, 1)]).unwrap();
+      assert_eq!(store.catalog_card(key).unwrap(), full);
+    }
+    store.apply_changes(&[sync(serde_json::json!({"ref":key,"name":"a","avatar_url":"updated"}), 2)]).unwrap();
+    assert_eq!(store.artist_face("a").unwrap(), (Some(key.into()), Some("updated".into())));
+    assert_eq!(store.catalog_card(key).unwrap()["followers"], 30);
   }
 
   #[test]

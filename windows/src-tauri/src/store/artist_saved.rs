@@ -8,6 +8,46 @@ use crate::providers::{Artist, ArtistPage, ArtistRef};
 use anyhow::Result;
 use rusqlite::{params, OptionalExtension};
 
+/// Синк может принести те же кредиты в другом порядке, без фотографий.
+/// Не переносим фото по индексу или по имени тёзки.
+pub(super) fn track_credits(t: &crate::providers::Track, lookup: &mut rusqlite::Statement<'_>) -> Result<String> {
+  let missing = |a: &ArtistRef| a.avatar_url.as_deref().is_none_or(|url| url.trim().is_empty());
+  if !t.artists.iter().any(missing) {
+    return Ok(serde_json::to_string(&t.artists)?);
+  }
+  let json: Option<String> = lookup.query_row([&t.ref_], |row| row.get(0)).optional()?;
+  let Some(old) = json.and_then(|s| serde_json::from_str::<Vec<ArtistRef>>(&s).ok()) else {
+    return Ok(serde_json::to_string(&t.artists)?);
+  };
+  let mut artists = t.artists.clone();
+  for a in artists.iter_mut().filter(|a| missing(a)) {
+    a.avatar_url = old.iter().find(|prev| {
+      !a.ref_.is_empty() && a.ref_ == prev.ref_ && a.name.trim() == prev.name.trim() && !missing(prev)
+    }).and_then(|prev| prev.avatar_url.clone());
+  }
+  Ok(serde_json::to_string(&artists)?)
+}
+
+/// Неполная карточка из лайков не должна стирать фотографию и данные страницы артиста.
+impl Store {
+  pub(super) fn merge_artist_card(&self, id: &str, incoming: &serde_json::Value) -> Result<Option<serde_json::Value>> {
+    let Some(name) = incoming["name"].as_str().filter(|s| !s.trim().is_empty()) else { return Ok(None) };
+    if incoming["ref"].as_str() != Some(id) {
+      return Ok(None);
+    }
+    let mut card = incoming.clone();
+    if let Some(old) = self.saved_artist(id)?.filter(|old| old.ref_ == id && old.name.trim() == name.trim()) {
+      let prev = serde_json::to_value(old)?;
+      for key in ["avatar_url", "url", "followers", "listeners"] {
+        if !prev[key].is_null() && (card[key].is_null() || card[key].as_str().is_some_and(|s| s.trim().is_empty())) {
+          card[key] = prev[key].clone();
+        }
+      }
+    }
+    Ok(Some(card))
+  }
+}
+
 /// Сколько треков берём из кэша: страница всё равно показывает 10, остальное — по «Показать все».
 const SAVED_TRACKS_LIMIT: i64 = 300;
 
