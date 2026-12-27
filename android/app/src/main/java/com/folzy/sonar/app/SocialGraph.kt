@@ -76,6 +76,7 @@ class SocialGraph(
             isOffline = { OfflineFlag.isOn },
             hasSession = hasSession,
             myUsername = { listOf(baseUrl(), username(), ownerGeneration()).toString() },
+            resolveTrack = { ref -> music().sharedTrack(ref) },
         )
     }
 

@@ -363,12 +363,13 @@ private fun EventRow(item: InboxItem, busy: Boolean, onRead: () -> Unit, onAnswe
     val card = item.track
     val scope = rememberCoroutineScope()
     val menu = LocalTrackMenu.current
-    var missing by remember(item.id) { mutableStateOf(false) }
+    var missing by remember(item.id, card?.ref) { mutableStateOf(false) }
+    var showNotice by remember(item.id, card?.ref) { mutableStateOf(false) }
     var looking by remember(item.id) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
         Row(horizontalArrangement = Arrangement.spacedBy(Sp.s3), verticalAlignment = Alignment.CenterVertically) {
             CoverImage(card?.coverUrl, RowCover, 8.dp)
-            Column(Modifier.weight(1f).clickable(enabled = !looking) {
+            Column(Modifier.weight(1f).clickable(enabled = !looking && !busy) {
                 val owner = SonarApp.account.ownerGeneration.value
                 looking = true
                 scope.launch {
@@ -376,12 +377,16 @@ private fun EventRow(item: InboxItem, busy: Boolean, onRead: () -> Unit, onAnswe
                         val track = if (card != null && !OfflineFlag.isOn) SonarApp.music.sharedTrack(card.ref) else null
                         if (owner == SonarApp.account.ownerGeneration.value) {
                             missing = track == null || menu == null || OfflineFlag.isOn
+                            showNotice = missing
                             if (!missing && track != null) menu?.open(track, null)
                         }
                     } catch (cancel: CancellationException) {
                         throw cancel
                     } catch (_: Exception) {
-                        missing = true
+                        if (owner == SonarApp.account.ownerGeneration.value) {
+                            missing = true
+                            showNotice = true
+                        }
                     } finally {
                         looking = false
                     }
@@ -406,14 +411,16 @@ private fun EventRow(item: InboxItem, busy: Boolean, onRead: () -> Unit, onAnswe
                 onRead, size = 44.dp, iconSize = 18.dp)
             item.answer?.let { Text(t(FriendsLogic.answerKey(it)), style = TypeScale.meta.style(), color = Theme.textSecondary, maxLines = 1) }
         }
-        if (missing) {
+        if (showNotice) {
             Text(if (OfflineFlag.isOn) t("Нет сети") else t("Объект больше недоступен"), color = Theme.textSecondary)
-            FriendPill(t("Назад"), onClick = { missing = false })
+            FriendPill(t("Назад"), onClick = { showNotice = false })
         }
-        if (!missing && item.kind == "suggestion" && card != null && item.answer == null) {
+        if (item.kind == "suggestion" && card != null && item.answer == null) {
             Row(Modifier.padding(start = RowCover + Sp.s3), horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
-                FriendPill(t("Играть следом"), primary = true, enabled = !busy, onClick = { onAnswer(InboxAnswer.Next) })
-                FriendPill(t("В очередь"), enabled = !busy, onClick = { onAnswer(InboxAnswer.Queue) })
+                if (!missing) {
+                    FriendPill(t("Играть следом"), primary = true, enabled = !busy && !looking, onClick = { onAnswer(InboxAnswer.Next) })
+                    FriendPill(t("В очередь"), enabled = !busy && !looking, onClick = { onAnswer(InboxAnswer.Queue) })
+                }
                 FriendPill(t("Не надо"), enabled = !busy, onClick = { onAnswer(InboxAnswer.No) })
             }
         }

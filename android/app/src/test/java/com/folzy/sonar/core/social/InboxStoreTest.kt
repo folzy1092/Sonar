@@ -69,7 +69,8 @@ class InboxStoreTest {
     private var me = "ann"
     private var notify = true
     private var time = now
-    private val store = InboxStore(api, isOffline = { offline }, hasSession = { session }, myUsername = { me }, notifyReactions = { notify }, clock = { time })
+    private var lookup: suspend (String) -> Track? = { track }
+    private val store = InboxStore(api, resolveTrack = { lookup(it) }, isOffline = { offline }, hasSession = { session }, myUsername = { me }, notifyReactions = { notify }, clock = { time })
 
     @Test
     fun readingKeepsPendingAndDoesNotToastMissingTrack() = runBlocking<Unit> {
@@ -114,7 +115,7 @@ class InboxStoreTest {
                 }
             }
         }
-        val caughtUp = InboxStore(paged, { false }, { true }, { me }, { true }, { now })
+        val caughtUp = InboxStore(paged, { false }, { true }, { me }, { track }, { true }, { now })
         caughtUp.load()
         caughtUp.receive(item("103", updated = 103))
         caughtUp.load()
@@ -237,17 +238,91 @@ class InboxStoreTest {
     @Test
     fun answerQueueAppendsAndNoDoesNotEnqueue() = runBlocking<Unit> {
         val question = item("i_1")
+        store.receive(question)
         api.answered = InboxAnswered(question.copy(answer = "queue", updatedAt = now), repeated = false)
         val queued = mutableListOf<Boolean>()
         store.answer(question, InboxAnswer.Queue) { _, next -> queued += next }
-        api.answered = InboxAnswered(question.copy(answer = "no", updatedAt = now), repeated = false)
-        store.answer(question, InboxAnswer.No) { _, next -> queued += next }
+        val declined = item("i_2")
+        store.receive(declined)
+        lookup = { error("No не обращается к сервису") }
+        api.answered = InboxAnswered(declined.copy(answer = "no", updatedAt = now), repeated = false)
+        store.answer(declined, InboxAnswer.No) { _, next -> queued += next }
+        assertEquals("no", store.items.value.single { it.id == declined.id }.answer)
         assertEquals(listOf(false), queued)
+    }
+
+    @Test
+    fun unavailableOrChangedTrackDoesNotSendAnAnswerEvenAfterRetry() = runBlocking<Unit> {
+        val question = item("i_1")
+        store.receive(question)
+        val queued = mutableListOf<Track>()
+        for (result in listOf(null, track.copy(available = false), track.copy(ref = "sc:2"))) {
+            lookup = { result }
+            for (action in listOf(InboxAnswer.Next, InboxAnswer.Queue)) {
+                val failure = assertFailsWith<ApiError> { store.answer(question, action) { t, _ -> queued += t } }
+                assertEquals("missing_track", failure.code)
+                assertTrue(store.answering.value.isEmpty())
+            }
+        }
+        assertTrue(api.calls.isEmpty())
+        assertTrue(queued.isEmpty())
+        assertEquals(listOf(question), store.waiting())
+        val fresh = track.copy(title = "Актуальное название")
+        lookup = { fresh }
+        api.answered = InboxAnswered(question.copy(answer = "queue", updatedAt = now), repeated = false)
+        store.answer(question, InboxAnswer.Queue) { t, _ -> queued += t }
+        assertEquals(listOf(fresh), queued)
+    }
+
+    @Test
+    fun lateLookupAfterAccountChangeOrAnswerOnAnotherDeviceNeverPosts() = runBlocking<Unit> {
+        val question = item("i_1")
+        store.receive(question)
+        val pause = CompletableDeferred<Unit>()
+        lookup = { pause.await(); track }
+        val first = async(start = CoroutineStart.UNDISPATCHED) {
+            store.answer(question, InboxAnswer.Next) { _, _ -> error("старый запрос") }
+        }
+        store.answer(question, InboxAnswer.Next) { _, _ -> error("дубль") }
+        me = "другой вход"
+        store.receive(question)
+        pause.complete(Unit)
+        first.await()
+        lookup = {
+            store.receive(question.copy(answer = "no", updatedAt = now))
+            track
+        }
+        store.answer(question, InboxAnswer.Queue) { _, _ -> error("уже отклонено") }
+        assertTrue(api.calls.isEmpty())
+        assertTrue(store.answering.value.isEmpty())
+    }
+
+    @Test
+    fun newOfflineStatePreventsPostingOrEnqueueing() = runBlocking<Unit> {
+        val question = item("i_1")
+        store.receive(question)
+        lookup = { offline = true; track }
+        assertFailsWith<ApiError> { store.answer(question, InboxAnswer.Next) { _, _ -> error("офлайн") } }
+        assertTrue(api.calls.isEmpty())
+        offline = false
+        lookup = { track }
+        val pause = CompletableDeferred<Unit>()
+        api.gate = pause
+        api.answered = InboxAnswered(question.copy(answer = "next", updatedAt = now), repeated = false)
+        val first = async(start = CoroutineStart.UNDISPATCHED) {
+            store.answer(question, InboxAnswer.Next) { _, _ -> error("уже офлайн") }
+        }
+        offline = true
+        pause.complete(Unit)
+        first.await()
+        assertTrue(store.answering.value.isEmpty())
+        assertEquals("next", store.items.value.single().answer)
     }
 
     @Test
     fun repeatedAnswerDoesNotEnqueueAgain() = runBlocking<Unit> {
         val question = item("i_1")
+        store.receive(question)
         api.answered = InboxAnswered(question.copy(answer = "next", updatedAt = now), repeated = true)
         var count = 0
         store.answer(question, InboxAnswer.Next) { _, _ -> count++ }
@@ -265,7 +340,7 @@ class InboxStoreTest {
         val loading = object : InboxApi by api {
             override suspend fun list(since: Long, sinceId: String?): List<InboxItem> = api.inbox
         }
-        val withReload = InboxStore(loading, { offline }, { session }, { me }, clock = { time })
+        val withReload = InboxStore(loading, { offline }, { session }, { me }, { track }, clock = { time })
         withReload.receive(question)
         var count = 0
         withReload.answer(question, InboxAnswer.Queue) { _, _ -> count++ }
@@ -277,6 +352,7 @@ class InboxStoreTest {
     @Test
     fun otherServerErrorIsThrownAndReleasesLock() {
         val question = item("i_1")
+        store.receive(question)
         api.failing = ApiError(404, "not_found", "Нет такого")
         assertEquals("not_found", assertFailsWith<ApiError> { runBlocking { store.answer(question, InboxAnswer.Next) { _, _ -> } } }.code)
         assertTrue(store.answering.value.isEmpty())
@@ -285,6 +361,7 @@ class InboxStoreTest {
     @Test
     fun secondTapWhileAnsweringIsIgnored() = runBlocking<Unit> {
         val question = item("i_1")
+        store.receive(question)
         api.answered = InboxAnswered(question.copy(answer = "next", updatedAt = now), repeated = false)
         val gate = CompletableDeferred<Unit>()
         api.gate = gate

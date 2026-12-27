@@ -187,6 +187,7 @@ class InboxStore(
     private val hasSession: () -> Boolean,
     /** Область входящих учитывает сервер, владельца и текущий вход. */
     private val myUsername: () -> String,
+    private val resolveTrack: suspend (String) -> Track?,
     /** `notify.reactions` (по умолчанию включено): показывать ли тост о реакции. */
     private val notifyReactions: () -> Boolean = { true },
     private val clock: () -> Long = System::currentTimeMillis,
@@ -230,7 +231,7 @@ class InboxStore(
     }
 
     suspend fun markRead(item: InboxItem) {
-        if (item.readAt != null || itemsFlow.value.none { it.id == item.id }) return
+        if (item.readAt != null || !belongsToOwner(item)) return
         requireClient()
         val who = myUsername()
         val saved = api.markRead(item.id)
@@ -339,17 +340,41 @@ class InboxStore(
         api.suggest(username, track)
     }
 
+    private fun belongsToOwner(item: InboxItem): Boolean = synchronized(lock) {
+        owner == myUsername() && itemsFlow.value.any {
+            it.id == item.id && it.kind == item.kind && it.from.username == item.from.username &&
+                it.track?.ref == item.track?.ref && it.answer == item.answer
+        }
+    }
+
     /**
+     * Для постановки проверяем запись у самого сервиса. Исходная карточка — только подпись события.
      * Сначала ответ серверу (карточка гаснет на всех моих устройствах), потом — [enqueue] (`next` — «Играть следом», иначе
      * в конец). Уже отвечено (здесь, с другого устройства, `409 answered`) — в очередь не ставим, список подтягиваем заново.
      */
     suspend fun answer(item: InboxItem, action: InboxAnswer, enqueue: (Track, Boolean) -> Unit) {
         val card = item.track ?: return
-        if (item.answer != null || item.id in answeringFlow.value) return
+        if (item.kind != "suggestion" || item.answer != null) return
         requireClient()
         val who = myUsername()
-        answeringFlow.update { it + item.id }
+        synchronized(lock) {
+            if (!belongsToOwner(item) || item.id in answeringFlow.value) return
+            answeringFlow.value += item.id
+        }
         try {
+            val resolved = if (action == InboxAnswer.No) null else {
+                val found = try {
+                    resolveTrack(card.ref)
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    null
+                }
+                if (who != myUsername() || !belongsToOwner(item)) return
+                requireClient()
+                found?.takeIf { it.ref == card.ref && it.available }
+                    ?: throw ApiError(404, "missing_track", "Объект больше недоступен")
+            }
             val saved = try {
                 api.answer(item.id, action)
             } catch (error: ApiError) {
@@ -357,11 +382,17 @@ class InboxStore(
                 load()
                 return
             }
-            if (who != myUsername() || !hasSession()) return
-            synchronized(lock) { itemsFlow.value = InboxCore.merge(itemsFlow.value, listOf(saved.item)) }
-            if (action != InboxAnswer.No && !saved.repeated) enqueue(card.toTrack(), action == InboxAnswer.Next)
+            synchronized(lock) {
+                if (who != owner || who != myUsername() || !hasSession() || saved.item.id != item.id) return
+                itemsFlow.value = InboxCore.merge(itemsFlow.value, listOf(saved.item))
+            }
+            if (resolved != null && !saved.repeated && saved.item.answer == action.raw &&
+                saved.item.track?.ref == resolved.ref && who == myUsername() && available
+            ) enqueue(resolved, action == InboxAnswer.Next)
         } finally {
-            answeringFlow.update { it - item.id }
+            synchronized(lock) {
+                if (owner == who) answeringFlow.value -= item.id
+            }
         }
     }
 
