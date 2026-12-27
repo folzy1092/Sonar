@@ -294,7 +294,10 @@
               <path d="M0 24H300" stroke="currentColor" opacity=".22" />
               <polyline points={curve} stroke="currentColor" stroke-width="1.8" fill="none" />
             </svg>
-            <small>{t('Максимальное усиление')} +{response.peak.toFixed(1)} dB · {response.rate / 1000} kHz</small>
+            <small>{t('Нужный запас')} {(Math.ceil(response.peak * 10) / 10).toFixed(1)} {t('дБ')} · {t('Расчёт для {rate} Гц', { rate: response.rate })}</small>
+            {#if EQ_FREQS.some(f => f >= response!.rate / 2)}
+              <small>{t('Недоступные полосы')} · {EQ_FREQS.filter(f => f >= response!.rate / 2).map(freqLabel).join(', ')} {t('Гц')}</small>
+            {/if}
             <button class="head" role="switch" aria-checked={compensate} disabled={normalizing}
               onclick={() => settings.set('audio.eq_headroom', !compensate)}>
               <span class="ht">{t('Компенсация усиления')}

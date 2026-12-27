@@ -14,6 +14,7 @@
   import FallbackOrder from '../../components/settings/FallbackOrder.svelte'
   import Choice from '../../components/settings/Choice.svelte'
   import BlendSettings from './BlendSettings.svelte'
+  import StereoCheck from './StereoCheck.svelte'
   import Headphones from './Headphones.svelte'
   import { applyMode, transitionMode, type TransitionMode } from '../../player/blend/settings'
   import { settings } from '../../lib/settings.svelte'
@@ -105,6 +106,8 @@
   options={devices.map((d) => ({ id: d.id, label: !d.id ? t(d.label) : d.label || t('Устройство {n}', { n: d.n ?? 1 }), sub: t(d.sub), icon: 'speaker' as const }))}
   onchange={setDevice}
 />
+
+<StereoCheck />
 
 <Rows
   title={t('Какое качество?')}
