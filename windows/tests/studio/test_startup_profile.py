@@ -23,7 +23,7 @@ class StartupProfile(TestCase):
             with self.assertRaises(RuntimeError):
                 smoke.webview_ws(45678, url)
 
-    def test_only_direct_webview_child_owns_test_port(self):
+    def test_only_webview_in_test_process_tree_owns_port(self):
         ps = SimpleNamespace(CONN_LISTEN="LISTEN", NoSuchProcess=ProcessLookupError)
         parent, web, other, gone = Mock(), Mock(), Mock(), Mock()
         gone.name.side_effect = ProcessLookupError
@@ -34,7 +34,7 @@ class StartupProfile(TestCase):
         listener = SimpleNamespace(status="LISTEN", laddr=("127.0.0.1", 45678))
         web.net_connections.return_value = [listener]
         self.assertTrue(smoke.own_listener(parent, 45678, ps, flags))
-        parent.children.assert_called_once_with(recursive=False)
+        parent.children.assert_called_once_with(recursive=True)
         other.net_connections.assert_not_called()
         self.assertTrue(flags["runtime"])
         self.assertFalse(smoke.own_listener(parent, 45677, ps, flags))
@@ -43,6 +43,25 @@ class StartupProfile(TestCase):
             self.assertFalse(smoke.own_listener(parent, 45678, ps, flags))
         web.net_connections.return_value = [listener, listener]
         self.assertFalse(smoke.own_listener(parent, 45678, ps, flags))
+
+    def test_local_address_matches_one_owner_even_with_dual_stack(self):
+        ps = SimpleNamespace(CONN_LISTEN="LISTEN", NoSuchProcess=ProcessLookupError)
+        parent, web, second = Mock(), Mock(pid=101), Mock(pid=102)
+        web.name.return_value = second.name.return_value = "msedgewebview2.exe"
+        parent.children.return_value = [web]
+        ipv6 = SimpleNamespace(status="LISTEN", laddr=("::1", 45678))
+        ipv4 = SimpleNamespace(status="LISTEN", laddr=("127.0.0.1", 45678))
+        web.net_connections.return_value = [ipv6]
+        self.assertEqual(smoke.own_listener(parent, 45678, ps, {}), "::1")
+        suffix = ":45678/devtools/browser/ca4cdd87-ae6a-417f-8fa5-f29ac9b37e15"
+        self.assertEqual(smoke.webview_ws(45678, "ws://localhost" + suffix, "::1"), "ws://[::1]" + suffix)
+        web.net_connections.return_value = [ipv6, ipv4]
+        self.assertEqual(smoke.own_listener(parent, 45678, ps, {}), "127.0.0.1")
+        parent.children.return_value = [web, second]
+        second.net_connections.return_value = [ipv4]
+        self.assertIsNone(smoke.own_listener(parent, 45678, ps, {}))
+        with self.assertRaises(RuntimeError):
+            smoke.webview_endpoint(45678, "other")
 
     def test_reject_wrong_job_before_creating_profile(self):
         with TemporaryDirectory() as tmp, patch.dict(smoke.os.environ, {}, clear=True):

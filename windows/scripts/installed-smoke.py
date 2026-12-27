@@ -92,32 +92,45 @@ def attach(pw, profile, app):
     raise RuntimeError(f"WebView2 connection failed, exit={app.poll()}, {last}")
 
 
-def webview_ws(port, address):
+def webview_ws(port, address, host='127.0.0.1'):
     # Не принимаем переадресацию или адрес вне временного локального стенда.
     match = re.fullmatch(r"ws://(?:localhost|127\.0\.0\.1|\[::1\]):(\d{1,5})(/devtools/browser/[0-9a-fA-F-]{32,36})", address)
     if match is None or int(match[1]) != port or not 0 < port < 65536:
         raise RuntimeError("Unexpected WebView2 endpoint")
-    return f"ws://127.0.0.1:{port}{match[2]}"
+    if host not in ("127.0.0.1", "::1"):
+        raise RuntimeError("Unexpected local address")
+    local = "[::1]" if host == "::1" else host
+    return f"ws://{local}:{port}{match[2]}"
 
 
 def own_listener(parent, port, psutil, flags):
     # Только дочерний WebView2 запущенного тестового Sonar. У процесса несколько
     # потомков с тем же именем, а порт должен принадлежать ровно одному из них.
-    owners = 0
-    for child in parent.children(recursive=False):
+    owners = {}
+    for child in parent.children(recursive=True):
         try:
             if child.name().lower() != "msedgewebview2.exe":
                 continue
             flags["runtime"] = True
-            for item in child.net_connections(kind="tcp4"):
-                if item.status == psutil.CONN_LISTEN and item.laddr == ("127.0.0.1", port):
-                    owners += 1
+            for item in child.net_connections(kind="tcp"):
+                if item.status != psutil.CONN_LISTEN or item.laddr[1] != port:
+                    continue
+                host = item.laddr[0]
+                if host not in ("127.0.0.1", "::1"):
+                    return None
+                sockets = owners.setdefault(child.pid, set())
+                if host in sockets:
+                    return None
+                sockets.add(host)
         except psutil.NoSuchProcess:
             continue
-    return owners == 1
+    if len(owners) != 1:
+        return None
+    hosts = next(iter(owners.values()))
+    return "127.0.0.1" if "127.0.0.1" in hosts else "::1"
 
 
-def webview_child_ready(app, port):
+def webview_child_ready(app, port, profile):
     # Не блокируем весь прогон на запуске PowerShell и опросе WMI.
     import psutil
     flags = report["startup"] = {"runtime": False, "listener": False}
@@ -125,26 +138,37 @@ def webview_child_ready(app, port):
     deadline = time.monotonic() + 43
     while app.poll() is None and time.monotonic() < deadline:
         try:
-            flags["listener"] = own_listener(parent, port, psutil, flags)
+            flags["profile_created"] = any(profile.iterdir())
+            host = own_listener(parent, port, psutil, flags)
+            flags["listener"] = bool(host)
         except psutil.NoSuchProcess:
             break
         if flags["listener"] and app.poll() is None:
-            print("Test WebView2 listener ready", flush=True)
-            return
+            flags["ipv6"] = host == "::1"
+            try:
+                endpoint = webview_endpoint(port, host)
+            except (OSError, json.JSONDecodeError):
+                # Порт может открыться раньше готовности канала управления.
+                time.sleep(0.25)
+                continue
+            if app.poll() is None and own_listener(parent, port, psutil, flags) == host:
+                return endpoint
         time.sleep(0.25)
     raise RuntimeError(f"No test WebView2 listener, exit={app.poll()}, runtime={flags['runtime']}")
 
 
-def webview_endpoint(port):
+def webview_endpoint(port, host):
     # Python обращается прямо к локальному адресу. Не используем настройки HTTP-прокси
     # раннера и не зависим от размещения DevToolsActivePort в профиле EdgeDriver.
-    client = HTTPConnection("127.0.0.1", port, timeout=5)
+    if host not in ("127.0.0.1", "::1"):
+        raise RuntimeError("Unexpected local address")
+    client = HTTPConnection(host, port, timeout=5)
     try:
         client.request("GET", "/json/version")
         response = client.getresponse()
         if response.status != 200:
             raise RuntimeError(f"WebView2 metadata HTTP {response.status}")
-        return webview_ws(port, json.loads(response.read(65536)).get("webSocketDebuggerUrl", ""))
+        return webview_ws(port, json.loads(response.read(65536)).get("webSocketDebuggerUrl", ""), host)
     finally:
         client.close()
 
@@ -162,8 +186,7 @@ def driven_webview(pw, exe, profile):
                WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-address=127.0.0.1 --remote-debugging-port={port}")
     app = subprocess.Popen([exe], env=env)
     try:
-        webview_child_ready(app, port)
-        endpoint = webview_endpoint(port)
+        endpoint = webview_child_ready(app, port, profile)
         report["endpoint_ready"] = True
         browser = pw.chromium.connect_over_cdp(endpoint, is_local=True, no_defaults=True, timeout=15000)
         yield browser
