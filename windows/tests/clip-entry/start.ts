@@ -1,5 +1,8 @@
 import '../../src/app.css'
 import { mount } from 'svelte'
+import { deviceVideo } from '../../src/lib/local-video/device.svelte'
+import { clips } from '../../src/lib/clips/session.svelte'
+import { remoteFlags } from '../../src/lib/remote-flags.svelte'
 import { lyrics } from '../../src/lyrics/lyrics.svelte'
 import { player } from '../../src/player/player.svelte'
 import TrackMenu from '../../src/app/TrackMenu.svelte'
@@ -9,7 +12,7 @@ const fixtures = ['sc:42', 'sc:44'].map(ref => ({ref, title:ref, artist:'Fixture
 player.tracks = fixtures; player.order = [0,1]; player.pos = 0
 const opened: string[] = []
 api.openUrl = async u => { opened.push(u) }
-Object.assign(window, {fixture: {player, opened, lyrics}})
+Object.assign(window, {fixture: {player, opened, lyrics, api, clips, deviceVideo, remoteFlags}})
 mount(FullPlayer, {target: document.querySelector('#fixture')!})
 mount(TrackMenu, {target: document.body})
 

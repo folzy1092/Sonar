@@ -24,11 +24,7 @@ with TemporaryDirectory() as tmp, sync_playwright() as pw:
     p.goto(URL)
     p.wait_for_function('!!window.fixture')
     p.evaluate("""async () => {
-      const {api} = await import('/src/lib/api.ts')
-      const {remoteFlags} = await import('/src/lib/remote-flags.svelte.ts')
-      const {clips} = await import('/src/lib/clips/session.svelte.ts')
-      const {deviceVideo} = await import('/src/lib/local-video/device.svelte.ts')
-      const {player} = fixture
+      const {api, remoteFlags, clips, deviceVideo, player} = fixture
       const direct = await api.clipSearch('Fixture', ['Artist']).catch(e => e.message)
       if (direct !== 'clip_search_disabled') throw new Error('Direct API not disabled: ' + direct)
       Object.assign(fixture, {clips, deviceVideo, calls: 0,
