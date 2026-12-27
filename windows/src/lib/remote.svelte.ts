@@ -147,8 +147,8 @@ class Remote {
         repeat: player.repeat,
         shuffle: player.shuffle,
         liked: library.isLiked(player.current?.ref),
-        upNext: player.upNext,
-        contextTitle: player.contextTitle,
+        upNext: player.privateQueue ? [] : player.upNext,
+        contextTitle: player.privateQueue ? null : player.contextTitle,
       },
       Date.now(),
     )

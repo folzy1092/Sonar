@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { api, type Track } from '../lib/api'
+import { privateSession } from '../lib/private-session.svelte'
 import { account } from '../lib/account.svelte'
 import type { Room } from '../lib/rooms/room-core'
 import { RoomPlayback } from '../lib/rooms/room-playback.svelte'
@@ -204,7 +205,7 @@ it('Q07 при перезапуске комната дожидается лич
     await flush()
     expect(player.snapshotQueue()).toEqual(personal)
     expect(player['restoredUntouched']).toBe(true)
-    expect(load).toHaveBeenCalledExactlyOnceWith(false, personal.positionMs)
+    expect(load).toHaveBeenCalledExactlyOnceWith(false, personal.positionMs, false, 0, undefined, privateSession.mark())
   } finally {
     release()
     player['initialQueue'] = null

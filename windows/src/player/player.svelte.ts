@@ -105,6 +105,8 @@ async function mountStream(el: HTMLAudioElement, s: StreamUrl, atSec: number): P
 
 /** Снимок очереди плеера (`snapshotQueue` / `restoreQueue`). */
 export interface QueueSnapshot {
+  hiddenTrack?: boolean
+  hiddenQueue?: boolean
   tracks: Track[]
   order: number[]
   pos: number
@@ -409,6 +411,9 @@ class Player {
   private startedAt = 0
   private playPrivacy = $state<number | null>(privateSession.mark())
   private privacyEntry: number | undefined
+  // После выхода новый трек публичен, соседи из приватной очереди остаются на устройстве.
+  private hiddenQueue = $state(false)
+  get privateQueue() { return this.hiddenQueue || this.privatePlayback }
 
   get privatePlayback() {
     return privateSession.active || (!!this.current && !privateSession.publicSince(this.playPrivacy))
@@ -423,7 +428,7 @@ class Player {
   /** Главная продолжает тот же слот деки без повторной сборки очереди. */
   get canContinueAtHome() {
     if (this.playing || this.loading || this.ended || this.error || this.installedBuildBlocked ||
-        this.sharedSessionProtected || !privateSession.publicSince(this.playPrivacy) || !this.current ||
+        this.sharedSessionProtected || this.privateQueue || !this.current ||
         !this.current.available || !this.permits(this.current) || !offline.allows(this.current) ||
         removedTracks.refs.has(this.current.ref) || !this.context || !/^(album:|playlist:pl_)/.test(this.context)) return false
     const index = this.order[this.pos]
@@ -923,6 +928,7 @@ class Player {
     this.finishingEntry = null
     this.tracks = tracks
     this.entryIds = this.freshIds(tracks.length)
+    this.hiddenQueue = !privateSession.publicSince(privacy)
     // Временная очередь проверки источника не завершает прежний подбор.
     // При отказе restoreQueue вернёт его контекст, если пользователь сам не вышел.
     if (!prepared && this.fixedTempo?.scope !== context) this.fixedTempo = null
@@ -1098,6 +1104,7 @@ class Player {
     const { tracks } = playableQueue(all, 0, row => this.permits(row, limited) && offline.allows(row))
     if (!tracks.length) return
     if (!this.current) return this.playList(tracks, 0, 'queue')
+    if (this.privatePlayback) this.hiddenQueue = true
     this.touch(!auto && !atTail)
     void api.cacheTracks(tracks).catch(() => {})
     const order = this.order
@@ -1628,6 +1635,8 @@ class Player {
     if (!this.current) return null
     const q = this.projection.complete(this.queueSlice())
     return {
+      ...(this.privatePlayback && { hiddenTrack: true }),
+      ...(this.privateQueue && { hiddenQueue: true }),
       tracks: q.tracks.slice(),
       order: q.order.slice(),
       pos: q.pos,
@@ -1649,6 +1658,7 @@ class Player {
   /** Вернуть очередь из снимка: тот же трек, позиция и порядок, всегда на паузе. */
   async restoreQueue(snap: QueueSnapshot, user = true) {
     if (user) this.touch()
+    const privacy = snap.hiddenTrack ? null : privateSession.mark()
     const request = ++this.playlistRequest
     try {
       const limited = snap.tracks.some(sourceOf) && myQuotasOn()
@@ -1666,7 +1676,9 @@ class Player {
       this.autoIndices = new Set(snap.autoIndices)
       this.manualIndices = new Set(snap.manualIndices)
       const moved = limited && snap.tracks.some(row => !this.permits(row, true)) && this.projectPlaylist()
-      if (this.current) await this.load(false, moved ? 0 : snap.positionMs)
+      this.hiddenQueue = !!snap.hiddenQueue || !privateSession.publicSince(privacy)
+      this.bindPrivacy(privacy)
+      if (this.current) await this.load(false, moved ? 0 : snap.positionMs, false, 0, undefined, privacy)
     } finally {
       this.setRecapFade(1)
     }
@@ -2281,7 +2293,7 @@ class Player {
 
   private saveState() {
     // Выключение режима не превращает предыдущий трек в публичное продолжение.
-    if (!privateSession.publicSince(this.playPrivacy)) return
+    if (this.privateQueue) return
     // очередь итогов не сохраняем: закрыли приложение посреди итогов — вернётся то, что играло до них
     if (this.provisionalRef || !this.current || this.context === RECAP_CONTEXT || isRoomContext(this.context)) return
     this.snap.schedule()
@@ -2362,12 +2374,12 @@ class Player {
 
   /** Тело снимка из текущего состояния; итоги и пустой плеер не пишем (как `saveState`). */
   private snapshotBody(acc: string, seq: number): SnapshotBody | null {
-    if (!privateSession.publicSince(this.playPrivacy)) return null
+    if (this.privateQueue) return null
     if (settings.get('general.restore') === 'none') return null // «При запуске: ничего» — снимков не ведём
     if (isRoomContext(this.context)) {
       // Отложенная запись может начаться уже после смены контекста. Общий трек не подменяет личный снимок.
       const saved = this.beforeRoom
-      if (!saved || saved.session !== account.sessionGeneration) return null
+      if (!saved || saved.snap.hiddenQueue || saved.session !== account.sessionGeneration) return null
       return buildSnapshot({ ...saved.snap, account: acc, seq, savedAt: Date.now(), shuffle: saved.shuffle, repeat: saved.repeat })
     }
     if (this.provisionalRef || !this.current || this.context === RECAP_CONTEXT) return null
@@ -2482,6 +2494,7 @@ class Player {
     this.tracks = []
     this.order = []
     this.entryIds = []
+    this.hiddenQueue = false
     this.pos = 0
     this.autoIndices = new Set()
     this.manualIndices = new Set()
@@ -2588,6 +2601,7 @@ class Player {
     const only = mode === 'track'
     this.tracks = only ? [q.tracks[q.order[q.pos]]] : q.tracks
     this.entryIds = this.freshIds(this.tracks.length)
+    this.hiddenQueue = false
     this.order = only ? [0] : q.order
     this.pos = only ? 0 : q.pos
     this.bindPrivacy(privateSession.mark())
@@ -2645,6 +2659,7 @@ class Player {
     const found = tracks.findIndex((t) => t.ref === state.ref)
     this.tracks = tracks
     this.entryIds = this.freshIds(tracks.length)
+    this.hiddenQueue = false
     this.bindPrivacy(privateSession.mark())
     this.context = state.context
     this.repeat = state.repeat

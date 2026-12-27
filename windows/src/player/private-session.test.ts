@@ -14,7 +14,7 @@ beforeEach(() => {
   privateSession.set(false)
   settings.replaceProfileOverrides({ values: [], scopeToken:scope })
   Object.assign(player,{ tracks:[track, {...track,ref:'sc:13'}], order:[0,1], entryIds:[12,13], pos:0, snapScope:scope,
-    snapAccount:'a', context:'favorites', contextTitle:'Collection', startedAt:1, listenedMs:56_000,
+    hiddenQueue:false, privacyEntry:undefined, snapAccount:'a', context:'favorites', contextTitle:'Collection', startedAt:1, listenedMs:56_000,
     playing:true, positionMs:56_000, durationMs:60_000, playPrivacy:privateSession.mark() })
   vi.spyOn(api,'savePlayerState').mockResolvedValue(undefined)
   vi.spyOn(api,'recordPlay').mockResolvedValue(undefined)
@@ -127,4 +127,24 @@ it('R02 · поздняя загрузка и повторный запрос т
   player.pos = 1
   player['bindPrivacy'](privateSession.mark())
   expect(player.privatePlayback).toBe(false)
+})
+
+it('R02 · возврат из временной очереди не открывает прежний трек или соседей', async () => {
+  privateSession.set(true)
+  const previous = player.snapshotQueue()!
+  privateSession.set(false)
+  Object.assign(player,{ entryIds:[20,21], pos:0 })
+  player['bindPrivacy'](privateSession.mark())
+  expect(player.privatePlayback).toBe(false)
+  vi.spyOn(player as any,'load').mockResolvedValue(undefined)
+  await player.restoreQueue(previous, false)
+  expect(player.privatePlayback).toBe(true)
+  expect(remote['snapshot']()).toMatchObject({ track:null, queue:[], context_title:null })
+  expect(player['snapshotBody']('a',8)).toBeNull()
+  player.pos = 1
+  player['bindPrivacy'](privateSession.mark())
+  expect(player.privatePlayback).toBe(false)
+  expect(remote['snapshot']()).toMatchObject({ track:{ref:'sc:13'}, queue:[], context_title:null })
+  player['saveState']()
+  expect(api.savePlayerState).not.toHaveBeenCalled()
 })
