@@ -2,6 +2,7 @@ package com.folzy.sonar.core.importer
 
 import android.app.Activity
 import android.app.Instrumentation
+import com.folzy.sonar.core.sync.checkPairedSync
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.setContent
@@ -107,6 +108,7 @@ class ImportRecoveryCheck : Instrumentation() {
                         "drift" -> drift()
                         "calendar" -> calendar()
                         "storage" -> storage()
+                        "sync-pair" -> checkPairedSync()
                         "sync" -> syncRows()
                         "grid" -> typeGrid()
                         "density" -> densityCheck()
