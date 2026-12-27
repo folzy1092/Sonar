@@ -23,6 +23,16 @@ final class RelativeTimelineScrubTests: XCTestCase {
         XCTAssertEqual(scrub.sample(x: 170, y: 12, timestamp: 100.2, key: key, ended: true), .commit(45))
     }
 
+    func testFineScrubUsesOnlyNewMovementAndCommitsOnce() throws {
+        var scrub = try start(at: 20)
+        XCTAssertEqual(scrub.sample(x: 40, y: 10, timestamp: 100.1, key: key, ended: false), .preview(70))
+        XCTAssertEqual(scrub.sample(x: 40, y: -22, timestamp: 100.2, key: key, ended: false), .preview(70))
+        XCTAssertEqual(scrub.sample(x: 80, y: -22, timestamp: 100.3, key: key, ended: false), .preview(75))
+        XCTAssertEqual(scrub.sample(x: 60, y: 86, timestamp: 100.4, key: key, ended: false), .preview(74))
+        XCTAssertEqual(scrub.sample(x: 60, y: 10, timestamp: 100.5, key: key, ended: true), .commit(74))
+        XCTAssertEqual(scrub.sample(x: 90, y: 10, timestamp: 100.6, key: key, ended: true), .none)
+    }
+
     func testClampDoesNotMoveOrigin() throws {
         var scrub = try start(at: 80, position: 5)
         XCTAssertEqual(scrub.sample(x: 0, y: 10, timestamp: 100.1, key: key, ended: false), .preview(0))

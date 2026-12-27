@@ -1,4 +1,4 @@
-/// Жест полосы: позиция и масштаб фиксируются при касании, а не пересчитываются
+/// Исходная позиция и ширина фиксируются при касании и не пересчитываются
 /// от бегущих часов или новой геометрии посреди жеста.
 struct RelativeTimelineScrub {
     struct Key: Equatable {
@@ -34,6 +34,8 @@ struct RelativeTimelineScrub {
     private let x: Double
     private let y: Double
     private let timestamp: Double
+    private var lastX: Double
+    private var translated = 0.0
     private var dragging = false
     private var finished = false
 
@@ -43,6 +45,7 @@ struct RelativeTimelineScrub {
         self.playback = playback
         self.width = width
         self.x = x
+        lastX = x
         self.y = y
         self.timestamp = timestamp
     }
@@ -57,7 +60,11 @@ struct RelativeTimelineScrub {
             dragging = true
         }
         if dragging {
-            let position = clamp(playback.position + dx / width * playback.duration)
+            // Меняем чувствительность только для нового движения, без скачка при смене уровня.
+            let divisor = abs(dy) >= 76 ? 10.0 : (abs(dy) >= 32 ? 4.0 : 1.0)
+            translated += (x - lastX) / divisor
+            lastX = x
+            let position = clamp(playback.position + translated / width * playback.duration)
             if ended {
                 finished = true
                 return .commit(position)

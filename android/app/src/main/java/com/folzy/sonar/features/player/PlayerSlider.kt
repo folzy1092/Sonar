@@ -114,6 +114,7 @@ internal fun PlayerSlider(
                             downY = down.position.y,
                             touchSlop = viewConfiguration.touchSlop,
                             longPressMs = viewConfiguration.longPressTimeoutMillis,
+                            pixelsPerDp = density,
                         )
                         // DOWN is not consumed: parent vertical scroll / pull-to-close can still win slop.
                         try {

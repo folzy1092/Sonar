@@ -23,6 +23,13 @@ with sync_playwright() as pw:
     bar = page.locator('.fs .seek input[type=range]').first
     bar.wait_for()
     page.evaluate('document.fonts.ready')
+    # Во время входа полноэкранного плеера масштаб меняет фактическую область захвата.
+    bar.click(trial=True)
+    bar.evaluate("""async el => {
+        const motion = document.getAnimations().filter(a =>
+            a.effect?.target?.contains?.(el) && Number.isFinite(a.effect.getTiming().iterations))
+        await Promise.allSettled(motion.map(a => a.finished))
+    }""")
     box = bar.bounding_box()
     x,y = box['x'] + box['width'] * .33, box['y'] + box['height']/2
     duration = float(bar.get_attribute('max'))
