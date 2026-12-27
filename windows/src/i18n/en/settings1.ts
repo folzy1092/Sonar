@@ -1,5 +1,6 @@
 // Английский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Выбрать до этого трека': 'Select through this track',
   'Длинный переход': 'Long transition',
   'Сыграет после текущего': 'Will play after the current track',
   'Сыграет следующим': 'Will play next',

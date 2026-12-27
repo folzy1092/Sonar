@@ -1,5 +1,6 @@
 // Польский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Выбрать до этого трека': 'Zaznacz do tego utworu',
   'Длинный переход': 'Długie przejście',
   'Сыграет после текущего': 'Zagra po bieżącym utworze',
   'Сыграет следующим': 'Zagra jako następny',

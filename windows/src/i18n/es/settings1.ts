@@ -1,5 +1,6 @@
 // Испанский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Выбрать до этого трека': 'Seleccionar hasta esta pista',
   'Длинный переход': 'Transición larga',
   'Сыграет после текущего': 'Sonará después de la pista actual',
   'Сыграет следующим': 'Sonará a continuación',

@@ -1,5 +1,6 @@
 // Немецкий словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Выбрать до этого трека': 'Bis zu diesem Titel auswählen',
   'Длинный переход': 'Langer Übergang',
   'Сыграет после текущего': 'Wird nach dem aktuellen Titel abgespielt',
   'Сыграет следующим': 'Wird als Nächstes abgespielt',
