@@ -124,6 +124,10 @@ class ImportRecoveryCheck : Instrumentation() {
                             startActivitySync(Intent(targetContext, SonarActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                             checkEqAudition(targetContext)
                         }
+                        "demo-queue", "demo-blend", "demo-return" -> {
+                            startActivitySync(Intent(targetContext, SonarActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            checkDemoQueue(targetContext, mode)
+                        }
                         "home-write", "home-restore" -> {
                             startActivitySync(Intent(targetContext, SonarActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                             checkHomeRelaunch(targetContext, mode == "home-restore")

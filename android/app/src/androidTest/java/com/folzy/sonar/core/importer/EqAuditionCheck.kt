@@ -1,6 +1,7 @@
 package com.folzy.sonar.core.importer
 
 import android.content.Context
+import androidx.media3.common.Player
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.playback.EqLayer
 import com.folzy.sonar.playback.PlaybackCommands
@@ -26,6 +27,8 @@ internal suspend fun checkEqAudition(context: Context): String = withContext(Dis
     check(initial.eqEnabled && profiles.state.value.session == null && !profiles.state.value.trackOn)
     val temporary = List(12) { if (it in 2..6) 4.0 else -2.0 }
     profiles.toggleSession(profiles.state.value)
+    val deck = service.exo
+    var listener: Player.Listener? = null
     try {
         check(profiles.state.value.layer == EqLayer.Session)
         profiles.edit(temporary)
@@ -41,6 +44,16 @@ internal suspend fun checkEqAudition(context: Context): String = withContext(Dis
                 " playing=${exo.isPlaying} wanted=${exo.playWhenReady} player=${exo.playbackState}" +
                 " ready=${compare.ready} ended=${compare.ended} buffer=${exo.totalBufferedDuration}")
         }
+        listener = object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (events.containsAny(Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_PLAY_WHEN_READY_CHANGED,
+                        Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_AUDIO_SESSION_ID, Player.EVENT_IS_PLAYING_CHANGED)) {
+                    note("event " + (0 until events.size()).joinToString { events[it].toString() })
+                }
+            }
+        }
+        deck.addListener(listener)
+        note("started")
         waitFor { compare.ready || compare.ended }
         note("measured")
         check(compare.ready && !compare.ended)
@@ -59,11 +72,16 @@ internal suspend fun checkEqAudition(context: Context): String = withContext(Dis
         waitFor { compare.ended && !state.value.isPlaying }
         "Y01 live PCM ready, 18 toggles, same epoch, ${start}→${last}ms, stopped on pause"
     } finally {
+        listener?.let(deck::removeListener)
         PlaybackCommands.pause()
-        profiles.toggleSession(profiles.state.value)
+        if (profiles.state.value.session != null) profiles.toggleSession(profiles.state.value)
         check(sound.state.value.eqGains == initial.eqGains)
         PlaybackCommands.seek(before.positionMs)
         waitFor { !state.value.isPlaying && state.value.queue == before.queue && state.value.pos == before.pos &&
             kotlin.math.abs(state.value.positionMs - before.positionMs) < 250L }
+        service.flushSnapshot()
+        val saved = kotlinx.coroutines.CompletableDeferred<Unit>()
+        SonarApp.playbackSnapshots.enqueue { saved.complete(Unit) }
+        saved.await()
     }
 }
