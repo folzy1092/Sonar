@@ -1,5 +1,9 @@
 // Немецкий словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Длина перехода': 'Übergangsdauer',
+  'Эквалайзер включён': 'Equalizer aktiviert',
+  'Свои пресеты эквалайзера': 'Eigene Equalizer-Voreinstellungen',
+  'Кнопка таймера': 'Timer-Taste',
   'Получена только часть ответа. Сохранили готовые строки. Повтори поиск для остальных.': 'Nur ein Teil der Antwort kam an. Fertige Einträge sind gespeichert. Suche erneut nach den übrigen.',
   'Переместить в папку': 'In Ordner verschieben',
   'Новая папка': 'Neuer Ordner',

@@ -1,5 +1,9 @@
 // Испанский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Длина перехода': 'Duración de la transición',
+  'Эквалайзер включён': 'Ecualizador activado',
+  'Свои пресеты эквалайзера': 'Preajustes de ecualizador personalizados',
+  'Кнопка таймера': 'Botón del temporizador',
   'Получена только часть ответа. Сохранили готовые строки. Повтори поиск для остальных.': 'Solo llegó parte de la respuesta. Se guardaron las filas completas. Vuelve a buscar las demás.',
   'Переместить в папку': 'Mover a carpeta',
   'Новая папка': 'Nueva carpeta',

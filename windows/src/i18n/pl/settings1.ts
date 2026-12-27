@@ -1,5 +1,9 @@
 // Польский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Длина перехода': 'Czas trwania przejścia',
+  'Эквалайзер включён': 'Korektor włączony',
+  'Свои пресеты эквалайзера': 'Własne ustawienia korektora',
+  'Кнопка таймера': 'Przycisk minutnika',
   'Получена только часть ответа. Сохранили готовые строки. Повтори поиск для остальных.': 'Otrzymano tylko część odpowiedzi. Gotowe wiersze zapisano. Ponów wyszukiwanie pozostałych.',
   'Переместить в папку': 'Przenieś do folderu',
   'Новая папка': 'Nowy folder',
