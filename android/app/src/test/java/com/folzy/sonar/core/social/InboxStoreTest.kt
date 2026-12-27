@@ -115,6 +115,26 @@ class InboxStoreTest {
     }
 
     @Test
+    fun missingSuggestionOnlyHidesItsOwnOverlayAcrossReadAndUntilRetryOrLogout() = runBlocking<Unit> {
+        val one = item("one")
+        val two = item("two")
+        api.inbox = listOf(one, two)
+        store.load()
+        lookup = { null }
+        assertFailsWith<ApiError> { store.resolveCurrent(one) }
+        store.markRead(one)
+        assertEquals(2, store.waiting().size)
+        assertEquals(listOf(two), store.waiting().filterNot { it.target in store.missing.value })
+        lookup = { track }
+        assertEquals(track, store.resolveCurrent(one))
+        assertTrue(store.missing.value.isEmpty())
+        lookup = { null }
+        assertFailsWith<ApiError> { store.resolveCurrent(two) }
+        store.reset()
+        assertTrue(store.missing.value.isEmpty())
+    }
+
+    @Test
     fun readingKeepsPendingAndDoesNotToastMissingTrack() = runBlocking<Unit> {
         val s = item("s")
         val r = item("r", "reaction").copy(track = null)

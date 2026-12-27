@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -50,6 +51,7 @@ import com.folzy.sonar.core.social.FriendMember
 import com.folzy.sonar.core.social.InboxAnswer
 import com.folzy.sonar.core.social.InboxCore
 import com.folzy.sonar.core.social.InboxItem
+import com.folzy.sonar.core.social.InboxStore
 import com.folzy.sonar.features.menus.TrackMenuLogic
 import com.folzy.sonar.features.offline.toast
 import com.folzy.sonar.playback.PlayerController
@@ -296,7 +298,7 @@ internal suspend fun answerSuggestion(item: InboxItem, action: InboxAnswer, play
  * Ответ уходит на сервер (карточка гаснет на всех моих устройствах), потом трек — в очередь.
  */
 @Composable
-fun SuggestionCard(item: InboxItem, more: Int, player: PlayerController, modifier: Modifier = Modifier) {
+private fun SuggestionCard(item: InboxItem, more: Int, onAnswer: suspend (InboxItem, InboxAnswer) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var busy by remember(item.id) { mutableStateOf(false) }
@@ -309,7 +311,7 @@ fun SuggestionCard(item: InboxItem, more: Int, player: PlayerController, modifie
         busy = true
         scope.launch {
             try {
-                answerSuggestion(item, action, player)
+                onAnswer(item, action)
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
@@ -320,7 +322,7 @@ fun SuggestionCard(item: InboxItem, more: Int, player: PlayerController, modifie
     }
 
     Column(
-        modifier.fillMaxWidth().background(Theme.raisedHigh, shape).padding(Sp.s3).semantics { contentDescription = whole },
+        Modifier.fillMaxWidth().background(Theme.raisedHigh, shape).padding(Sp.s3).semantics { contentDescription = whole },
         verticalArrangement = Arrangement.spacedBy(Sp.s3),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(Sp.s3), verticalAlignment = Alignment.CenterVertically) {
@@ -344,18 +346,22 @@ fun SuggestionCard(item: InboxItem, more: Int, player: PlayerController, modifie
                 ) { Text("+$more", style = TypeScale.meta.style(FontWeight.SemiBold), color = Theme.text, maxLines = 1) }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
-            AnswerChip(t("Играть следом"), primary = true, enabled = !busy, modifier = Modifier.weight(1f)) { answer(InboxAnswer.Next) }
-            AnswerChip(t("В очередь"), primary = false, enabled = !busy, modifier = Modifier.weight(1f)) { answer(InboxAnswer.Queue) }
-            AnswerChip(t("Не надо"), primary = false, enabled = !busy, modifier = Modifier.weight(1f)) { answer(InboxAnswer.No) }
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(Sp.s2, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(Sp.s2),
+        ) {
+            AnswerChip(t("Играть следом"), primary = true, enabled = !busy) { answer(InboxAnswer.Next) }
+            AnswerChip(t("В очередь"), primary = false, enabled = !busy) { answer(InboxAnswer.Queue) }
+            AnswerChip(t("Не надо"), primary = false, enabled = !busy) { answer(InboxAnswer.No) }
         }
     }
 }
 
 @Composable
-private fun AnswerChip(text: String, primary: Boolean, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun AnswerChip(text: String, primary: Boolean, enabled: Boolean, onClick: () -> Unit) {
     Box(
-        modifier
+        Modifier
             .heightIn(min = AnswerChipHeight)
             .graphicsLayer { alpha = if (enabled) 1f else CHIP_DISABLED_ALPHA }
             .pressable(scale = 0.96f, enabled = enabled, onClick = onClick)
@@ -366,9 +372,9 @@ private fun AnswerChip(text: String, primary: Boolean, enabled: Boolean, modifie
             text,
             style = TypeScale.small.style(FontWeight.SemiBold),
             color = if (primary) Theme.accentInk else Theme.text,
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = Sp.s2),
+            modifier = Modifier.padding(horizontal = Sp.s3),
         )
     }
 }
@@ -379,17 +385,28 @@ private fun AnswerChip(text: String, primary: Boolean, enabled: Boolean, modifie
  */
 @Composable
 fun SuggestionOverlay(visible: Boolean, player: PlayerController, modifier: Modifier = Modifier) {
-    val items by SonarApp.inbox.items.collectAsState()
-    val waiting = remember(items) { SonarApp.inbox.waiting() }
+    SuggestionOverlay(visible, SonarApp.inbox, modifier) { item, action -> answerSuggestion(item, action, player) }
+}
+
+@Composable
+internal fun SuggestionOverlay(
+    visible: Boolean, inbox: InboxStore, modifier: Modifier, answer: suspend (InboxItem, InboxAnswer) -> Unit,
+) {
+    val items by inbox.items.collectAsState()
+    val missing by inbox.missing.collectAsState()
+    val waiting = remember(items, missing) { inbox.waiting().filterNot { it.target in missing } }
     val shown = remember { mutableStateOf<InboxItem?>(null) }
     val first = waiting.firstOrNull()
     if (first != null) shown.value = first
+    else if (shown.value?.target?.let { target -> target in missing || items.none { it.target == target } } == true) {
+        shown.value = null
+    }
     AnimatedVisibility(
         visible = visible && first != null,
         modifier = modifier,
         enter = fadeIn() + slideInVertically { it / 2 },
         exit = fadeOut() + slideOutVertically { it / 2 },
     ) {
-        shown.value?.let { item -> key(item.id) { SuggestionCard(item, more = maxOf(0, waiting.size - 1), player = player) } }
+        shown.value?.let { item -> key(item.id) { SuggestionCard(item, more = maxOf(0, waiting.size - 1), onAnswer = answer) } }
     }
 }

@@ -24,6 +24,7 @@ import com.folzy.sonar.core.share.ShareOwner
 import com.folzy.sonar.core.storage.PlaylistStore
 import com.folzy.sonar.core.storage.SonarPlaylist
 import com.folzy.sonar.features.friends.eventSection
+import com.folzy.sonar.features.friends.SuggestionOverlay
 import com.folzy.sonar.features.library.PublicPlaylistSheet
 import com.folzy.sonar.features.library.SharedListScreen
 import com.folzy.sonar.ui.components.pressable
@@ -99,14 +100,19 @@ class CardsCheck : Instrumentation() {
                     val events by inbox.items.collectAsState()
                     val busy by inbox.answering.collectAsState()
                     val groups = remember(events) { listOf("reaction", "suggestion").associateWith(inbox::events) }
-                    LazyColumn(
-                        Modifier.fillMaxSize().background(Theme.background).padding(horizontal = 16.dp, vertical = 56.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                    ) {
-                        for ((kind, rows) in groups) {
-                            eventSection(kind, rows, busy, inbox, { _, action -> scope.launch { action() } }) { item, action ->
-                                inbox.answer(item, action) { _, _ -> error("enqueue") }
+                    Box(Modifier.fillMaxSize()) {
+                        LazyColumn(
+                            Modifier.fillMaxSize().background(Theme.background).padding(horizontal = 16.dp, vertical = 56.dp),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            for ((kind, rows) in groups) {
+                                eventSection(kind, rows, busy, inbox, { _, action -> scope.launch { action() } }) { item, action ->
+                                    inbox.answer(item, action) { _, _ -> error("enqueue") }
+                                }
                             }
+                        }
+                        SuggestionOverlay(true, inbox, Modifier.align(Alignment.BottomCenter).padding(24.dp)) { item, action ->
+                            inbox.answer(item, action) { _, _ -> error("enqueue") }
                         }
                     }
                 }
@@ -114,6 +120,7 @@ class CardsCheck : Instrumentation() {
         }
         read.await()
         delay(2000)
+        check(inbox.missing.value == setOf(question.target))
         check(inbox.events("reaction") == listOf(reaction))
         check(inbox.waiting().single().let { it.readAt != null && it.answer == null })
         return "inbox reads=1 attempts=${attempts.get()} queue=0"
