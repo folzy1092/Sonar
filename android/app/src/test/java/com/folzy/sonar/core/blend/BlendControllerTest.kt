@@ -971,6 +971,39 @@ class BlendControllerTest {
     }
 
     @Test
+    fun delayedTickAcceptsOnlyRunningAlignedQuietOutputOnce() {
+        val s = Rig(RigSetup(type = BlendType.SMOOTH))
+        s.toPreroll()
+        s.until { s.bPlaying }
+        s.delayedTick(0.70)
+        assertEquals(1, s.named("TRANSITION_B_OUTPUT_READY").size)
+        s.until { s.promoted.isNotEmpty() }
+        s.advance(3.0)
+        assertEquals(1, s.promoted.size)
+        assertEquals(1, s.named("TRANSITION_SECOND_DECK_STARTED").size)
+        assertTrue(s.named("TRANSITION_FAILED").isEmpty())
+    }
+
+    @Test
+    fun lateOutputWithPhaseErrorNoPcmOrMissedWindowLeavesAPlaying() {
+        for (issue in listOf("phase", "silence", "late")) {
+            val s = Rig(RigSetup(type = BlendType.SMOOTH))
+            s.toPreroll()
+            s.until { s.bPlaying }
+            val b = need(s.deckB)
+            if (issue == "phase") b.currentTime -= 0.45
+            if (issue == "silence") b.hasPcm = false
+            s.delayedTick(if (issue == "late") 1.0 else 0.70)
+            assertEquals(1, s.named("TRANSITION_FAILED").size, issue)
+            assertTrue(s.deckA.gain > 0.99)
+            assertTrue(s.named("TRANSITION_B_OUTPUT_READY").isEmpty())
+            s.advance(1.0)
+            assertTrue(s.promoted.isEmpty())
+            assertEquals(1, s.named("TRANSITION_SECOND_DECK_STARTED").size)
+        }
+    }
+
+    @Test
     fun clockAloneIsNotOutputAndForcingTheNextTrackStillFallsBack() {
         val s = Rig()
         var fallbacks = 0
