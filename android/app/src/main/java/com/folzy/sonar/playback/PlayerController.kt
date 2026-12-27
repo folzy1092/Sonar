@@ -457,7 +457,7 @@ fun rememberPlayer(): PlayerController {
         PlayerController(context.applicationContext, binding) { launcher.launch(Manifest.permission.POST_NOTIFICATIONS) }
     }
     DisposableEffect(controller) {
-        onDispose { controller.release(rotating = owner != null && activity?.isChangingConfigurations == true) }
+        onDispose { controller.release(rotating = owner != null && activity.isChangingConfigurations) }
     }
     LaunchedEffect(controller) { controller.restoreAtLaunch() }
     val playback by controller.state.collectAsState()

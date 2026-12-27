@@ -44,6 +44,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -331,7 +332,7 @@ private fun NameField(name: String, onChange: (String) -> Unit) {
         decorationBox = { inner ->
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
                 if (name.isEmpty()) {
-                    Text(t("Например, «Вечерний топ»"), style = TypeScale.h2.style(), color = Theme.textTertiary, maxLines = 1)
+                    Text(t("Например, «Вечерний топ»"), Modifier.clearAndSetSemantics { }, style = TypeScale.h2.style(), color = Theme.textTertiary, maxLines = 1)
                 }
                 inner()
             }
@@ -734,7 +735,7 @@ private fun NumberField(value: Int, label: String, onChange: (Int) -> Unit) {
             .semantics { contentDescription = label },
         decorationBox = { inner ->
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                if (text.isEmpty()) Text("0", style = TypeScale.small.style(mono = true), color = Theme.textTertiary)
+                if (text.isEmpty()) Text("0", Modifier.clearAndSetSemantics { }, style = TypeScale.small.style(mono = true), color = Theme.textTertiary)
                 inner()
             }
         },
@@ -752,7 +753,7 @@ internal fun TextBox(value: String, placeholder: String, modifier: Modifier = Mo
         modifier = modifier.height(ChipHeight).background(Theme.surface, CircleShape).semantics { contentDescription = placeholder },
         decorationBox = { inner ->
             Box(Modifier.fillMaxSize().padding(horizontal = Sp.s3), contentAlignment = Alignment.CenterStart) {
-                if (value.isEmpty()) Text(placeholder, style = TypeScale.small.style(), color = Theme.textTertiary, maxLines = 1)
+                if (value.isEmpty()) Text(placeholder, Modifier.clearAndSetSemantics { }, style = TypeScale.small.style(), color = Theme.textTertiary, maxLines = 1)
                 inner()
             }
         },

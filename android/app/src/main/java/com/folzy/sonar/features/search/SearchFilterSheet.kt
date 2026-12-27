@@ -17,6 +17,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
@@ -173,24 +174,29 @@ private fun RangeRow(title: String, from: Int?, to: Int?, digits: Int, change: (
     Column(Modifier.fillMaxWidth().padding(Sp.s4), verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
         Text(title, style = TypeScale.body.style(), color = Theme.text)
         Row(horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
-            NumberBox(from, t("От"), digits, Modifier.weight(1f)) { change(it, to) }
-            NumberBox(to, t("До"), digits, Modifier.weight(1f)) { change(from, it) }
+            NumberBox(from, t("От"), digits, Modifier.weight(1f), title) { change(it, to) }
+            NumberBox(to, t("До"), digits, Modifier.weight(1f), title) { change(from, it) }
         }
     }
 }
 
 @Composable
-private fun NumberBox(value: Int?, label: String, digits: Int, modifier: Modifier = Modifier.width(108.dp), set: (Int?) -> Unit) {
+private fun NumberBox(
+    value: Int?, label: String, digits: Int, modifier: Modifier = Modifier.width(108.dp), group: String? = null,
+    set: (Int?) -> Unit,
+) {
     BasicTextField(
         value = value?.toString().orEmpty(),
         onValueChange = { set(it.filter(Char::isDigit).take(digits).toIntOrNull()) },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true,
         textStyle = TypeScale.small.style(mono = true).copy(color = Theme.text, textAlign = TextAlign.Center),
         cursorBrush = SolidColor(Theme.text),
-        modifier = modifier.heightIn(min = 48.dp).background(Theme.surface, CircleShape).semantics { contentDescription = label },
+        modifier = modifier.heightIn(min = 48.dp).background(Theme.surface, CircleShape).semantics {
+            contentDescription = if (group == null) label else "$group · $label"
+        },
         decorationBox = { inner ->
             Box(Modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
-                if (value == null) Text(label, style = TypeScale.small.style(), color = Theme.textSecondary)
+                if (value == null) Text(label, Modifier.clearAndSetSemantics { }, style = TypeScale.small.style(), color = Theme.textSecondary)
                 inner()
             }
         },

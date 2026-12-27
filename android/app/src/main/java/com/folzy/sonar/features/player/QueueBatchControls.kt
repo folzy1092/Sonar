@@ -116,12 +116,12 @@ internal fun BatchTools(state: PlaybackState, player: PlayerController, edit: Qu
 internal fun SelectableQueueRow(track: Track, position: Int, edit: QueueSelection, dense: Boolean, colors: TrackRowColors) {
     val picked = position in edit.rows
     val toggle = { edit.toggle(position) }
-    Row(Modifier.fillMaxWidth().background(if (picked) Theme.accentSoft else Theme.surface0)
-        .semantics { selected = picked }, verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().background(if (picked) Theme.accentSoft else Theme.surface0), verticalAlignment = Alignment.CenterVertically) {
         CircleButton(if (picked) R.drawable.ic_check else R.drawable.ic_circle,
             "${track.title} · ${queuePositionLabel(position, edit.end)}", toggle, size = 44.dp, iconSize = 18.dp)
         CompositionLocalProvider(LocalTrackMenu provides null) {
-            TrackRow(track, onClick = toggle, dense = dense, colors = colors, modifier = Modifier.weight(1f))
+            TrackRow(track, onClick = toggle, dense = dense, colors = colors, modifier = Modifier.weight(1f),
+                actionSemantics = Modifier.semantics { selected = picked })
         }
         if (picked) Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
             Icon(painterResource(R.drawable.ic_drag), t("Переместить выделенные треки"), tint = Theme.textSecondary, modifier = Modifier.size(22.dp))

@@ -54,6 +54,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -212,7 +213,7 @@ private fun SearchField(
         Icon(painterResource(R.drawable.ic_search), contentDescription = null, tint = Theme.text, modifier = Modifier.size(22.dp))
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
             if (value.text.isEmpty()) {
-                Text(t("Поиск"), style = TypeScale.body.style(), color = Theme.textTertiary, maxLines = 1)
+                Text(t("Поиск"), Modifier.clearAndSetSemantics { }, style = TypeScale.body.style(), color = Theme.textTertiary, maxLines = 1)
             }
             BasicTextField(
                 value = value,
@@ -225,7 +226,8 @@ private fun SearchField(
                 cursorBrush = SolidColor(Theme.text),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
                 keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
-                modifier = Modifier.fillMaxWidth().focusRequester(requester).onFocusChanged { onFocus(it.isFocused) },
+                modifier = Modifier.fillMaxWidth().focusRequester(requester).onFocusChanged { onFocus(it.isFocused) }
+                    .semantics { contentDescription = t("Поиск") },
             )
         }
         if (value.text.isNotEmpty()) {
@@ -466,10 +468,10 @@ private fun LazyListScope.trackRows(
         val opener = menu?.let { TrackMenuOpener { _, _ -> open() } }
         CompositionLocalProvider(LocalTrackMenu provides opener) {
             TrackRow(track, onClick = { select(); onPlay(all, index + offset) },
+                actionSemantics = Modifier.semantics { selected = chosen },
                 modifier = SideGutter
                     .background(if (chosen) Theme.raised else androidx.compose.ui.graphics.Color.Transparent,
                         androidx.compose.foundation.shape.RoundedCornerShape(Sp.s3))
-                    .semantics { selected = chosen }
                     .onFocusChanged { if (it.hasFocus) select() }
                     .onPreviewKeyEvent { event ->
                         val key = event.nativeKeyEvent

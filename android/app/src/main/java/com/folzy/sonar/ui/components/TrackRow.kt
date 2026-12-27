@@ -98,6 +98,8 @@ fun TrackRow(
     downloadError: String? = null,
     locked: Boolean = false,
     valid: (() -> Boolean)? = null,
+    /** Номер вхождения и действия TalkBack относятся к кнопке воспроизведения, не ко всей строке с меню. */
+    actionSemantics: Modifier = Modifier,
     playlistOrigin: (() -> PlaylistOrigin?)? = null,
 ) {
     val metrics = libraryDensity ?: if (dense) LibraryDensity.Compact else LibraryDensity.Normal
@@ -126,6 +128,7 @@ fun TrackRow(
         Row(
             Modifier
                 .weight(1f)
+                .then(actionSemantics)
                 .heightIn(min = metrics.rowHeight)
                 .pressable(
                     scale = 0.98f,

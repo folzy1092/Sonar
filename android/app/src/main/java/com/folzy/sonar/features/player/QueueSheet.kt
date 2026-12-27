@@ -157,13 +157,16 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
                     itemsIndexed(history, key = { index, _ -> historyKeys[index] }) { index, track ->
                         if (index > 0 && origins.startsGroup(index)) SectionTitle(t(origins.labelAt(index)))
                         TrackRow(track, dense = dense, colors = historyColors,
-                            modifier = Modifier.semantics { stateDescription = queuePositionLabel(index, state.queue.size) },
+                            actionSemantics = Modifier.semantics { stateDescription = queuePositionLabel(index, state.queue.size) },
                             onClick = { player.jumpToQueueRow(index, state.queueLayoutEpoch) })
                     }
                 }
                 if (current != null) {
                     item(key = "header-current") { SectionTitle(title(t("Сейчас играет"), state.pos)) }
-                    item(key = "current") { TrackRow(current, onClick = {}, playing = true, dense = dense, colors = colors) }
+                    item(key = "current") {
+                        TrackRow(current, onClick = {}, playing = true, dense = dense, colors = colors,
+                            actionSemantics = Modifier.semantics { stateDescription = queuePositionLabel(state.pos, state.queue.size) })
+                    }
                 }
                 if (upcoming.isNotEmpty()) {
                     item(key = "header-upcoming") { SectionTitle(title(t("Далее"), state.pos + 1)) }
@@ -271,7 +274,7 @@ private fun UpcomingRow(
                     colors = colors,
                     dense = LocalTypeGrid.current.enabled,
                     onClick = { player.jumpToQueueRow(target.position, target.epoch) },
-                    modifier = Modifier.semantics {
+                    actionSemantics = Modifier.semantics {
                         stateDescription = queuePositionLabel(target.position, pos + 1 + count)
                         customActions = actions.map { item ->
                             CustomAccessibilityAction(item.label) {
@@ -309,7 +312,16 @@ private fun queueMenuItems(
             QueueAction.Remove -> MenuItem(t("Убрать из очереди"), onClick = { close(); player.removeUpcoming(target) }, destructive = true)
         }
     }
-    val more = openTrackMenu?.let { opener -> MenuItem(t("Меню трека"), onClick = { close(); opener.open(track, null) }) }
+    val more = openTrackMenu?.let { opener ->
+        MenuItem(t("Меню трека"), onClick = {
+            close()
+            opener.openChecked(track, null, valid = {
+                val live = player.state.value
+                target.offset(live.pos, live.queueLayoutEpoch, live.queue.size) != null &&
+                    live.queue.getOrNull(target.position)?.ref == track.ref
+            }, origin = null)
+        })
+    }
     return if (more != null) items + more else items
 }
 
