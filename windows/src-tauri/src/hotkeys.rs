@@ -12,6 +12,32 @@ use tauri::plugin::TauriPlugin;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
+/// У каждого окна свой WebView2, в том числе у созданных после старта мини-плеера и входа.
+/// Отключаем команды браузера (Ctrl+J, печать, перезагрузка), оставляя клавиши странице и редакторам.
+pub fn browser_keys<R: Runtime>() -> TauriPlugin<R> {
+  tauri::plugin::Builder::new("sonar-browser-keys")
+    .on_webview_ready(|_view: tauri::Webview<R>| {
+      #[cfg(windows)]
+      {
+        use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+        use windows::core::Interface;
+
+        if let Err(e) = _view.with_webview(|webview| unsafe {
+          let result = webview.controller().CoreWebView2()
+            .and_then(|core| core.Settings())
+            .and_then(|settings| settings.cast::<ICoreWebView2Settings3>())
+            .and_then(|settings| settings.SetAreBrowserAcceleratorKeysEnabled(false));
+          if let Err(e) = result {
+            log::warn!("Не удалось отключить сочетания клавиш WebView2: {e}");
+          }
+        }) {
+          log::warn!("Нет доступа к настройкам WebView2: {e}");
+        }
+      }
+    })
+    .build()
+}
+
 /// Действия, которые можно повесить на клавиши.
 /// Тот же порядок, что `HOTKEY_ACTIONS` в `src/lib/hotkeys-core.ts` без `local` (сверяет тест vitest).
 pub const ACTIONS: &[&str] = &[
