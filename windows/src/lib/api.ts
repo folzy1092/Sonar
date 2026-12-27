@@ -471,6 +471,7 @@ export type DownloadJob = { state: 'queued' } | { state: 'active' } | { state: '
 /** Очередь скачивания целиком (`downloads.rs` `Snapshot`): `done` — скачано в текущей пачке, `left` — ещё в работе. */
 export interface DownloadsSnapshot {
   paused: boolean
+  waiting_space?: boolean
   done: number
   left: number
   jobs: Record<string, DownloadJob>

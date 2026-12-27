@@ -26,7 +26,7 @@ fn cache(r: &str, wav: &[u8]) {
   assert!(w.finish());
 }
 
-async fn transfer(jobs: &mut Queue, wav: &[u8], available: u64) -> String {
+async fn transfer(store: &Store, jobs: &mut Queue, wav: &[u8], available: u64) -> String {
   let r = jobs.take(offline::is_on()).unwrap().ref_;
   let mut reads = 0;
   let outcome = save_audio(&r, async {
@@ -44,6 +44,7 @@ async fn transfer(jobs: &mut Queue, wav: &[u8], available: u64) -> String {
   } else {
     assert_eq!(outcome, Outcome::Done);
     assert_eq!(reads, wav.len().div_ceil(CHUNK));
+    confirm_audio(store, &r).unwrap();
   }
   jobs.finish(&r, outcome);
   r
@@ -118,11 +119,11 @@ async fn download_retry_offline_set() {
   let mut jobs = Queue::default();
   assert_eq!(jobs.add(tracks.clone()), 3);
   for id in 1..=2 {
-    assert_eq!(transfer(&mut jobs, &signal(id, DURATION), u64::MAX).await, format!("sc:{id}"));
+    assert_eq!(transfer(&store, &mut jobs, &signal(id, DURATION), u64::MAX).await, format!("sc:{id}"));
   }
   let remaining = CHUNK as u64;
   let last = signal(3, DURATION);
-  assert_eq!(transfer(&mut jobs, &last, remaining).await, "sc:3");
+  assert_eq!(transfer(&store, &mut jobs, &last, remaining).await, "sc:3");
   sync();
   assert_eq!(jobs.snapshot().done, 2);
   assert!(!jobs.busy() && !track_cache::is_pinned("sc:3"));
@@ -149,10 +150,15 @@ async fn download_retry_offline_set() {
   }
   jobs.retry();
   assert_eq!(jobs.snapshot().left, 1);
-  assert_eq!(transfer(&mut jobs, &last, remaining + freed).await, "sc:3");
+  assert_eq!(transfer(&store, &mut jobs, &last, remaining + freed).await, "sc:3");
   sync();
   assert_eq!(jobs.snapshot().done, 3);
   assert!(jobs.snapshot().jobs.is_empty());
+  // Потерянный индекс при целой аудиозаписи восстанавливается по кнопке повтора, без сети.
+  store.offline_drop_file(&format!("{}.audio", track_cache::key("sc:3")), crate::store::OFFLINE_KIND_PINNED).unwrap();
+  assert!(store.test_set_files(&refs, &core.local)[2].is_none());
+  assert_eq!(save_audio("sc:3", async { panic!("не нужно скачивать готовый файл") }).await, Outcome::Done);
+  confirm_audio(&store, "sc:3").unwrap();
   offline::set_on(true);
   assert_eq!(offline::blocked(), 0);
   let ready = store.test_set_files(&refs, &core.local);

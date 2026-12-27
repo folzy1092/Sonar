@@ -5,7 +5,7 @@
 pub mod travel;
 #[cfg(test)]
 mod trial14;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use serde::Serialize;
@@ -50,11 +50,12 @@ enum Outcome {
 struct Queue {
   order: VecDeque<String>,
   jobs: HashMap<String, (Track, Job)>,
-  active: usize,
+  /// Отменённая передача удерживает ref до выхода своего worker.
+  active: HashSet<String>,
   limited: bool,
   buffering: bool,
   /// При нехватке места не запрашиваем оставшиеся потоки этой пачки до повтора.
-  waiting_space: bool,
+  space_blockers: HashSet<String>,
   next_ref: Option<String>,
   paused: bool,
   /// Скачано в текущей пачке (обнуляется, когда очередь опустела и пришла новая пачка).
@@ -65,6 +66,7 @@ struct Queue {
 #[derive(Clone, Debug, Serialize)]
 pub struct Snapshot {
   paused: bool,
+  waiting_space: bool,
   done: u64,
   /// Ещё в работе: в очереди и качается.
   left: u64,
@@ -87,22 +89,20 @@ impl Queue {
       if matches!(self.jobs.get(&t.ref_), Some((_, Job::Queued | Job::Active))) {
         continue;
       }
+      self.space_blockers.remove(&t.ref_);
       self.order.push_back(t.ref_.clone());
       self.jobs.insert(t.ref_.clone(), (t, Job::Queued));
       n += 1;
     }
-    if n > 0 && (fresh || !self.space_failed()) { self.waiting_space = false; }
+    // Старые ошибки видны для повтора, но не ставят новую пачку на паузу.
+    if n > 0 && fresh { self.space_blockers.clear(); }
     n
-  }
-
-  fn space_failed(&self) -> bool {
-    self.jobs.values().any(|(_, job)| matches!(job, Job::Failed { error } if error == "no_space"))
   }
 
   /// Следующий трек в работу, если есть место и не пауза.
   fn take(&mut self, offline: bool) -> Option<Track> {
     let slots = if self.limited { 1 } else { PARALLEL };
-    if self.paused || self.buffering || self.waiting_space || offline || self.active >= slots {
+    if self.paused || self.buffering || !self.space_blockers.is_empty() || offline || self.active.len() >= slots {
       return None;
     }
     // Только внутри уже подтверждённого набора. При отмене не добавляем трек обратно.
@@ -111,10 +111,11 @@ impl Queue {
         if let Some(r) = self.order.remove(index) { self.order.push_front(r); }
       }
     }
-    while let Some(r) = self.order.pop_front() {
+    while let Some(index) = self.order.iter().position(|r| !self.active.contains(r)) {
+      let r = self.order.remove(index)?;
       if let Some((t, job @ Job::Queued)) = self.jobs.get_mut(&r) {
         *job = Job::Active;
-        self.active += 1;
+        self.active.insert(r);
         return Some(t.clone());
       }
     }
@@ -127,7 +128,7 @@ impl Queue {
   }
 
   fn finish(&mut self, track_ref: &str, outcome: Outcome) {
-    self.active = self.active.saturating_sub(1);
+    if !self.active.remove(track_ref) { return; }
     // отменили, пока качалось, — строки уже нет (или трек поставили заново, тогда он ждёт своей очереди)
     let Some((_, job)) = self.jobs.get_mut(track_ref) else { return };
     if *job != Job::Active {
@@ -144,7 +145,7 @@ impl Queue {
       }
       Outcome::Unsupported => *job = Job::Unsupported,
       Outcome::Failed(e) => {
-        if e == "no_space" { self.waiting_space = true; }
+        if e == "no_space" { self.space_blockers.insert(track_ref.to_owned()); }
         *job = Job::Failed { error: e };
       }
     }
@@ -152,7 +153,7 @@ impl Queue {
 
   /// Упавшие — снова в очередь (нескачиваемые — нет: повтор ничего не даст).
   fn retry(&mut self) {
-    self.waiting_space = false;
+    self.space_blockers.clear();
     for (r, (_, job)) in self.jobs.iter_mut() {
       if matches!(job, Job::Failed { .. }) {
         *job = Job::Queued;
@@ -164,15 +165,16 @@ impl Queue {
   fn cancel(&mut self, refs: &[String]) {
     for r in refs {
       self.jobs.remove(r);
+      self.space_blockers.remove(r);
     }
     let jobs = &self.jobs;
     self.order.retain(|r| jobs.contains_key(r));
-    if !self.space_failed() { self.waiting_space = false; }
   }
 
   fn snapshot(&self) -> Snapshot {
     Snapshot {
       paused: self.paused,
+      waiting_space: !self.space_blockers.is_empty(),
       done: self.done,
       left: self.jobs.values().filter(|(_, j)| matches!(j, Job::Queued | Job::Active)).count() as u64,
       jobs: self.jobs.iter().map(|(r, (_, j))| (r.clone(), j.clone())).collect(),
@@ -233,6 +235,22 @@ async fn save_audio(r: &str, fetch: impl std::future::Future<Output = Result<(),
   }
 }
 
+pub(crate) fn index_failure(error: anyhow::Error) -> String {
+  if error.downcast_ref::<rusqlite::Error>().and_then(|e| e.sqlite_error_code()) == Some(rusqlite::ErrorCode::DiskFull) {
+    "no_space".into()
+  } else {
+    err(error)
+  }
+}
+
+// Порядок операций тот же, что при очистке. Сначала блокировка БД, затем проверка актуального файла.
+fn confirm_audio(store: &crate::store::Store, r: &str) -> Res<()> {
+  let (_, mime, bytes) = track_cache::pinned_dir().and_then(|dir| track_cache::pinned_in(dir, r))
+    .ok_or("файл не записался")?;
+  let file = format!("{}.audio", track_cache::key(r));
+  store.confirm_pinned(r, &file, &mime, bytes).map_err(index_failure)
+}
+
 /// Пакет на трек: аудио (из автокэша, если там уже лежит), потом обложка и текст — они не обязательны.
 async fn download(app: &AppHandle, core: &Core, track: &Track) -> Outcome {
   let r = track.ref_.as_str();
@@ -241,6 +259,17 @@ async fn download(app: &AppHandle, core: &Core, track: &Track) -> Outcome {
   if audio != Outcome::Done { return audio; }
   if !queue().keeps(r) {
     return Outcome::Stopped;
+  }
+  {
+    let db = app.state::<Db>();
+    let store = db.0.lock().unwrap();
+    if let Err(reason) = confirm_audio(&store, r) {
+      return Outcome::Failed(reason);
+    }
+  }
+  // Событие фоновой записи уже могло уйти после ошибки. При повторе аудио не перезаписываем.
+  if let Err(e) = app.emit(crate::offline_index::EVENT, ()) {
+    log::warn!("скачивание: событие индекса не ушло — {e}");
   }
   if let Some(url) = &track.cover_url {
     if let Err(e) = crate::stream::pin_cover(core, url).await {
@@ -285,10 +314,14 @@ fn err(e: impl std::fmt::Display) -> String {
 /// «Скачать»: трек, плейлист, Любимые, альбом. Локальные и уже скачанные — мимо. Возвращает, сколько встало в очередь.
 #[tauri::command]
 pub fn download_tracks(app: AppHandle, db: State<'_, Db>, tracks: Vec<Track>) -> Res<usize> {
-  let tracks: Vec<Track> =
-    tracks.into_iter().filter(|t| !crate::local::is_local_ref(&t.ref_) && !track_cache::is_pinned(&t.ref_)).collect();
-  // снимок трека — в `tracks`: по нему офлайн-индекс покажет название без сети
-  db.0.lock().unwrap().upsert_tracks(&tracks).map_err(err)?;
+  let tracks = {
+    let mut store = db.0.lock().unwrap();
+    let indexed: HashSet<_> = store.offline_pinned_refs().map_err(index_failure)?.into_iter().collect();
+    let pending: Vec<_> = tracks.into_iter().filter(|t| !crate::local::is_local_ref(&t.ref_) &&
+      (!indexed.contains(&t.ref_) || !track_cache::is_pinned(&t.ref_))).collect();
+    store.upsert_tracks(&pending).map_err(index_failure)?;
+    pending
+  };
   let n = queue().add(tracks);
   pump(&app);
   Ok(n)
@@ -452,7 +485,7 @@ mod tests {
     q.cancel(&["d".into()]);
     assert_eq!(take_all(&mut q), ["b"]);
     assert!(!q.jobs.contains_key("e"));
-    assert_eq!(q.active, 2);
+    assert_eq!(q.active.len(), 2);
     q.limited = true;
     q.add(vec![tr("f")]);
     q.finish("a", Outcome::Done);
@@ -530,6 +563,45 @@ mod tests {
     q.finish("a", Outcome::Failed("no_space".into()));
     q.add(vec![tr("new")]);
     assert_eq!(take_all(&mut q), ["new"]);
+  }
+
+  #[test]
+  fn earlier_no_space_never_blocks_the_next_batch_after_a_single_retry_or_cancel() {
+    for retry in [false, true] {
+      let mut q = Queue::default();
+      q.add(vec![tr("old")]);
+      assert_eq!(take_all(&mut q), ["old"]);
+      q.finish("old", Outcome::Failed("no_space".into()));
+      assert!(q.snapshot().waiting_space);
+      q.add(vec![tr("b"), tr("c"), tr("d")]);
+      assert!(!q.snapshot().waiting_space);
+      assert_eq!(take_all(&mut q), ["b", "c"]);
+      q.finish("b", Outcome::Failed("no_space".into()));
+      q.finish("c", Outcome::Done);
+      assert!(q.snapshot().waiting_space && q.take(false).is_none());
+      if retry { q.add(vec![tr("b")]); } else { q.cancel(&["b".into()]); }
+      assert!(!q.snapshot().waiting_space);
+      assert!(matches!(q.snapshot().jobs["old"], Job::Failed { .. }));
+      assert_eq!(q.take(false).unwrap().ref_, "d");
+    }
+  }
+
+  #[test]
+  fn cancelled_worker_cannot_finish_a_later_order_for_the_same_file() {
+    let mut q = Queue::default();
+    q.add(vec![tr("a")]);
+    assert_eq!(take_all(&mut q), ["a"]);
+    q.cancel(&["a".into()]);
+    q.add(vec![tr("a"), tr("b")]);
+    assert!(!q.keeps("a"));
+    assert_eq!(take_all(&mut q), ["b"]);
+    q.finish("a", Outcome::Failed("no_space".into()));
+    assert!(!q.snapshot().waiting_space);
+    assert_eq!(take_all(&mut q), ["a"]);
+    assert!(q.keeps("a"));
+    q.finish("b", Outcome::Done);
+    q.finish("a", Outcome::Done);
+    assert_eq!(q.snapshot().done, 2);
   }
 
   #[test]

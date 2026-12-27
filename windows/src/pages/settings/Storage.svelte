@@ -107,7 +107,7 @@
   const queueShown = $derived(downloads.queue.left > 0 || downloads.failed > 0)
   const queueText = $derived.by(() => {
     const left = downloads.queue.left
-    const full = Object.values(downloads.queue.jobs).some(job => job.state === 'failed' && job.error === 'no_space')
+    const full = downloads.queue.waiting_space ?? Object.values(downloads.queue.jobs).some(job => job.state === 'failed' && job.error === 'no_space')
     if (!left || full) {
       const count = t('Не скачалось: {n}', { n: downloads.failed })
       const reason = full ? `${count} · ${t('Не хватает места для загрузки')}` : count

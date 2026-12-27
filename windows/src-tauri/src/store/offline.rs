@@ -63,6 +63,16 @@ impl Store {
     Ok(())
   }
 
+  /// Для явной загрузки событие кэша не является подтверждением записи индекса.
+  pub(crate) fn confirm_pinned(&self, track_ref: &str, file: &str, mime: &str, bytes: u64) -> Result<()> {
+    let indexed: bool = self.db.query_row(
+      "SELECT EXISTS(SELECT 1 FROM offline_tracks WHERE ref=?1 AND file=?2 AND mime=?3 AND bytes=?4 AND kind=?5)",
+      params![track_ref, file, mime, bytes as i64, KIND_PINNED], |row| row.get(0),
+    )?;
+    if !indexed { self.offline_put(track_ref, file, mime, bytes, KIND_PINNED)?; }
+    Ok(())
+  }
+
   /// Скачанные руками треки.
   pub fn offline_pinned_refs(&self) -> Result<Vec<String>> {
     let mut st = self.db.prepare("SELECT ref FROM offline_tracks WHERE kind = ?1")?;
@@ -256,6 +266,26 @@ mod tests {
 
   fn key(r: &str) -> String {
     crate::track_cache::key(r)
+  }
+
+  #[test]
+  fn sqlite_full_during_download_can_repair_the_index_without_reopening() {
+    let mut s = Store::memory().unwrap();
+    let source = track("sc:1", &"a".repeat(256 * 1024));
+    s.upsert_tracks(&[source]).unwrap();
+    let pages: i64 = s.db.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+    let limit = |n| s.db.query_row(&format!("PRAGMA max_page_count={n}"), [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(limit(pages), pages);
+    let confirm = || s.confirm_pinned("sc:1", "sc_1.audio", "audio/wav", 9000);
+    let error = confirm().unwrap_err();
+    assert_eq!(crate::downloads::index_failure(error), "no_space");
+    assert!(s.offline_pinned_refs().unwrap().is_empty());
+    assert!(limit(pages + 512) > pages);
+    confirm().unwrap();
+    let writes = s.db.total_changes();
+    confirm().unwrap();
+    assert_eq!(s.db.total_changes(), writes);
+    assert_eq!(s.offline_pinned_refs().unwrap(), ["sc:1"]);
   }
 
   #[test]
