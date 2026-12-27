@@ -1364,6 +1364,7 @@ pub struct WaveRequest {
   #[serde(default)]
   mode: Option<String>,
   discovery: Option<String>,
+  source: Option<ServiceId>,
   track_language: Option<String>,
   genre: Option<String>,
   /// Смещение часового пояса (`Date.getTimezoneOffset()`) — для времени суток.
@@ -1803,7 +1804,11 @@ pub async fn wave_portion(
     .into_iter()
     .filter(|r| (has_ym || !is_kind(r, ServiceId::Ym, RefKind::Track)) && !is_kind(r, ServiceId::Vk, RefKind::Track))
     .collect();
-  let platform = platform_service(platform.as_deref(), has_ym);
+  let source = req.source;
+  if matches!(source, Some(ServiceId::Local | ServiceId::Vk)) || (source == Some(ServiceId::Ym) && !has_ym) {
+    return Err("wave_provider_unavailable".into());
+  }
+  let platform = source.unwrap_or_else(|| platform_service(platform.as_deref(), has_ym));
   let mut taste = taste;
   taste.starter_refs.extend(starter_known);
   let mut starter_pool = Vec::new();
@@ -1956,7 +1961,7 @@ pub async fn wave_portion(
   filter.fresh = fresh.iter().map(|t| t.ref_.clone()).collect();
   // свои забытые лайки (docs/WAVE.md 4.1): «Обычное» — 3 из 10, настроение — до 2, на места 2, 5, 8
   let k = crate::wave::liked_share(&mode, req.seed.is_some());
-  let pool = if k > 0 {
+  let mut pool = if k > 0 {
     scope.store(|store| {
       let mut pool = store.forgotten_likes(30, 40).unwrap_or_default();
       // треки со своим тегом под это настроение — туда же, даже если не в Любимых (кроме недавно игравших)
@@ -1967,10 +1972,13 @@ pub async fn wave_portion(
       Ok(pool)
     })?
   } else { Vec::new() };
+  let allowed_source = |track: &Track| source.is_none_or(|s| is_kind(&track.ref_, s, RefKind::Track));
+  pool.retain(allowed_source);
+  cands.retain(allowed_source);
   if style.active() {
     // A selected track remains a related-only seed, and "fresh" remains release-date based.
     let can_widen = req.seed.is_none() && mode != "fresh";
-    let sources = wave_style_sources(platform, has_ym);
+    let sources = source.map_or_else(|| wave_style_sources(platform, has_ym), |s| vec![s]);
     if can_widen {
       let cached = scope.store(|store| {
         Ok(sources.iter().flat_map(|source| store.wave_style_reserve(source.as_str()).unwrap_or_default()).collect::<Vec<_>>())
@@ -2020,8 +2028,11 @@ pub async fn wave_portion(
     filter.forgotten = liked.iter().map(|p| p.track.ref_.clone()).collect();
     cands.extend(liked.into_iter().map(|p| p.track));
   }
+  // Добор из соседей и резерва тоже подчиняется явному выбору сервиса.
+  cands.retain(allowed_source);
+  let constrained = style.active() || source.is_some();
   let (mut out, mut repeats) = pick_with_stats(cands.clone(), &taste, &origin, &session, &filter, Some(prefer), &mode, n, false, &mut rng);
-  let minimum = if style.active() { n } else { n.min(3) };
+  let minimum = if constrained { n } else { n.min(3) };
   if out.len() < minimum && mode != "fresh" {
     let relaxed = pick_with_stats(cands, &taste, &origin, &session, &filter, Some(prefer), &mode, n, true, &mut rng);
     if relaxed.0.len() > out.len() { (out, repeats) = relaxed; }
@@ -2030,8 +2041,10 @@ pub async fn wave_portion(
   if repeats.relaxed_gap + repeats.relaxed_cap > 0 {
     log::info!("волна: повторы ослаблены — интервал {}, лимит {}, нехватка {}, не пустили правила {}", repeats.relaxed_gap, repeats.relaxed_cap, repeats.short, repeats.blocked);
   }
-  let shortage = (style.active() && out.len() < n).then_some(if provider_failed { "provider" } else { "matches" });
-  if out.is_empty() && style.active() {
+  let unknown = out.iter().filter(|p| !crate::wave::is_known(&p.track, &taste)).count();
+  let discovery_short = filter.discovery.is_some_and(|d| d.short(out.len(), unknown));
+  let shortage = (constrained && out.len() < n).then_some(if provider_failed { "provider" } else { "matches" });
+  if out.is_empty() && constrained {
     return Err(if provider_failed { "wave_provider_unavailable" } else { "Мало совпадений. Попробуй другой язык или жанр" }.into());
   }
   let tracks: Vec<Track> = out.iter().map(|p| p.track.clone()).collect();
@@ -2079,6 +2092,7 @@ pub async fn wave_portion(
         v["why"] = why;
         if index == 0 {
           if let Some(reason) = shortage { v["wave_shortage"] = reason.into(); }
+          if discovery_short { v["wave_discovery_short"] = true.into(); }
         }
         v
       })

@@ -826,3 +826,72 @@ it('команда Mix с пульта утратила право во врем
   expect(wave.loading).toBe(false)
   expect(api.wavePortion).toHaveBeenCalledTimes(1)
 })
+
+describe('K04, K05 и MIX-03 · управление будущими рекомендациями', () => {
+  it('смена настроения сохраняет текущее вхождение и ручную вставку, устаревшая выдача отбрасывается', async () => {
+    api.wavePortion.mockResolvedValueOnce(batch('mood', 6))
+    await wave.start()
+    const id = player.entryIds[0]
+    await player.addToQueue([tr('manual')])
+    let finish!: (rows: never[]) => void
+    api.wavePortion.mockImplementationOnce(() => new Promise<never[]>(resolve => { finish = resolve }))
+    const pending = wave.more()
+    api.wavePortion.mockResolvedValueOnce(batch('calm', 4))
+    const switching = wave.setMode('calm', true)
+    finish(batch('old', 4))
+    await Promise.all([switching, pending])
+    expect(player.entryIds[0]).toBe(id)
+    expect(refs()).toEqual(['mood0','manual','calm0','calm1','calm2','calm3'])
+    expect(api.wavePortion.mock.calls.at(-1)?.[0].mode).toBe('calm')
+  })
+
+  it('меньше такого убирает соавтора и дубли других сервисов, отмена возвращает только рекомендации', async () => {
+    const row = (ref: string, artist: string, title = ref) => Object.assign({}, tr(ref) as object, {artist,title}) as never
+    const pick = row('sc:a','Guest')
+    api.wavePortion.mockResolvedValueOnce([pick, row('ym:b','GUEST'), row('yt:c','Host','Song (feat. Guest)'), ...batch('ok',4)])
+    await wave.start()
+    await player.addToQueue([row('manual','Guest')])
+    api.wavePortion.mockResolvedValueOnce([row('sc:x','Guest'),row('ym:y','New')])
+    wave.lessLike(pick)
+    await flush()
+    expect(refs()).toEqual(['sc:a','ok0','ok1','ok2','ok3','manual','ym:y'])
+    expect(api.wavePortion.mock.calls.at(-1)?.[0].paused_artists).toContain('guest')
+    const undo = toast.show.mock.calls.find(call => call[2]?.run)?.[2]
+    undo.run()
+    expect(refs().slice(-2)).toEqual(['ym:b','yt:c'])
+    expect(wave.canReduce(pick)).toBe(true)
+    expect(api.waveFeedback).not.toHaveBeenCalled()
+  })
+
+  it('отмена из предыдущего микса не меняет новую очередь', async () => {
+    api.wavePortion.mockResolvedValueOnce(batch('old',5)).mockResolvedValueOnce(batch('extra',4))
+    await wave.start()
+    wave.lessLike(player.current as never)
+    await flush()
+    const undo = toast.show.mock.calls.find(call => call[2]?.run)?.[2]
+    api.wavePortion.mockResolvedValueOnce(batch('new',5))
+    await wave.start()
+    const before = refs()
+    undo.run()
+    expect(refs()).toEqual(before)
+  })
+
+  it('дефицит новых имён и фильтр сервиса действуют только на текущую выдачу', async () => {
+    api.wavePortion.mockResolvedValueOnce([Object.assign({}, tr('sc:1') as object, {wave_discovery_short:true}),...batch('sc:b',5)])
+    await wave.start()
+    expect(wave.discoveryShort).toBe(true)
+    api.wavePortion.mockResolvedValueOnce([...batch('yt:',5),tr('sc:foreign')])
+    try {
+      wave.setSource('yt')
+      await flush()
+      expect(api.wavePortion.mock.calls.at(-1)?.[0].source).toBe('yt')
+      expect(refs()).toEqual(['sc:1','yt:0','yt:1','yt:2','yt:3','yt:4'])
+      expect(wave.discoveryShort).toBe(false)
+    } finally {
+      player.context = null
+      api.wavePortion.mockResolvedValueOnce([])
+      wave.setSource(null)
+      await flush()
+    }
+  })
+})

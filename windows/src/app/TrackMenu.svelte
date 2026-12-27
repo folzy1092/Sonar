@@ -476,6 +476,9 @@
       {/if}
       <hr />
       {@render item('heart', liked ? t('Удалить из Любимых') : t('В Любимые'), () => library.toggleLike(opened.track), liked)}
+      {#if wave.canReduce(opened.track)}
+        {@render item('minus', t('Меньше такого'), () => wave.lessLike(opened.track))}
+      {/if}
       {@render item('dislike', wave.isDisliked(opened.track.ref) ? t('Убрать из «Не нравится»') : t('Не нравится'), () => wave.dislike(opened.track), wave.isDisliked(opened.track.ref))}
       {#if main.key}
         <!-- вкус по артисту (у совместного трека — по главному): Чаще · Реже · Никогда -->

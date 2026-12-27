@@ -113,10 +113,14 @@
   const waveNotice = $derived.by(() => {
     if (wave.shortage === 'provider') return { text: t(WAVE_PROVIDER_UNAVAILABLE), action: 'retry' } as const
     const picked = waveChoices(settings.get('wave.discovery'), settings.get('wave.track_language'), settings.get('wave.genre'))
-    const filtered = picked.track_language !== 'any' || picked.genre !== 'any'
+    const filtered = !!wave.source || picked.track_language !== 'any' || picked.genre !== 'any'
     if (wave.shortage === 'matches' || (filtered && wave.error === t(WAVE_FILTER_EMPTY))) {
-      return { text: t(WAVE_FILTER_EMPTY), action: filtered ? 'reset' : null } as const
+      return { text: wave.source ? t('Мало совпадений. Попробуй другой сервис или сбрось фильтры') : t(WAVE_FILTER_EMPTY), action: filtered ? 'reset' : null } as const
     }
+    if (wave.discoveryShort) return {
+      text: t('Новых исполнителей меньше, чем выбрано. Добавь другие источники или расширь фильтры.'),
+      action: filtered ? 'reset' : null,
+    } as const
     return null
   })
   function retryWave() {
@@ -128,6 +132,7 @@
     listen?.focus({ preventScroll: true })
     settings.set('wave.track_language', 'any')
     settings.set('wave.genre', 'any')
+    wave.setSource(null)
   }
 
   function playSimilar(i: number) {

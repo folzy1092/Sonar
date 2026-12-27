@@ -85,6 +85,7 @@ export interface Track {
   why?: WaveWhy
   /** Optional diagnostic on the first result of a partial Windows Wave response. */
   wave_shortage?: 'matches' | 'provider'
+  wave_discovery_short?: boolean
 }
 
 /** Откуда трек пришёл в волну: `liked` — свой забытый лайк, `artist` — популярное у любимого
@@ -803,6 +804,7 @@ export const api = {
     n?: number
     mode?: string
     discovery?: string
+    source?: ServiceId
     starter_artists?: { ref: string; name: string }[]
     track_language?: string
     genre?: string

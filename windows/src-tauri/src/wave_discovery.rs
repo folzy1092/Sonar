@@ -17,6 +17,10 @@ impl Discovery {
     }
   }
 
+  pub fn short(self, count: usize, unknown: usize) -> bool {
+    unknown < self.target(count)
+  }
+
   fn target(self, count: usize) -> usize {
     let tenths = match self {
       Self::Low => 1,
@@ -98,6 +102,28 @@ mod tests {
   use std::collections::{HashMap, HashSet};
 
   static NONE: Keys = Keys { strong: Vec::new(), weak: Vec::new() };
+
+  #[test]
+  fn hundred_portions_per_setting_and_shortage() {
+    let refs: Vec<_> = (0..80).map(|i| format!("artist{i}")).collect();
+    for (mode, expected) in [(Discovery::Low, 100), (Discovery::Medium, 400), (Discovery::High, 700)] {
+      let mut total = 0;
+      for offset in 0..100 {
+        let mut ranked: Vec<_> = refs.iter().enumerate().map(|(i, r)| Choice {
+          reference: r, artist: r, keys: &NONE, seed: None, known: i < 40, fresh: false, forgotten: false, evidence: 0,
+        }).collect();
+        ranked.rotate_left(offset % refs.len());
+        let out = order(&ranked, mode, 10, &HashMap::new(), &HashSet::new(), 2, 4, 4, &Repeats::default());
+        let unknown = out.iter().filter(|&&i| !ranked[i].known).count();
+        assert_eq!(out.len(), 10);
+        assert!(!mode.short(out.len(), unknown));
+        total += unknown;
+      }
+      assert_eq!(total, expected);
+      assert!(mode.short(10, 0));
+      assert!(!mode.short(0, 0));
+    }
+  }
 
   #[test]
   fn discovery_common_fixture() {

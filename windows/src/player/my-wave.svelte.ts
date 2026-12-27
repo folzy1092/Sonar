@@ -9,6 +9,8 @@
 // фитом или в названии перезалива) — не больше двух раз на 10 треков (Rust, по порядку `served`). Стиль сессии (режим и «волна по треку») держится, пока волна играет —
 // перемотка меняет трек, а не стиль. Два ранних пропуска подряд (`skip-series.ts`) пересобирают
 // «Далее»: ещё не игравшие треки волны уходят, кроме ближайшего, и тут же приходит новая порция.
+import { serviceOf, type ServiceId } from '../lib/services'
+import { trackKeys } from '../lib/artist-prefs-core'
 import { untrack } from 'svelte'
 import { api, errorText, type Track } from '../lib/api'
 import { firstArtists } from '../lib/first-artists.svelte'
@@ -80,7 +82,42 @@ const REPEAT_HISTORY = 9
 /** Сколько раз подряд старт Sonar Mix перезапускается из-за смены настроек во время загрузки (как MAX_RESTARTS на Android). */
 const MAX_START_RESTARTS = 3
 
+const normalized = (name: string) => name.normalize('NFKC').trim().toLowerCase().replace(/[\s\p{P}]+/gu, ' ').trim()
+function credits(track: Track) {
+  const names = trackKeys(track)
+  // Явный фит иногда есть лишь в названии перезалива.
+  for (const text of [track.title, track.artist]) {
+    const guest = text?.match(/(?:\s|\(|\[)(?:feat\.?|ft\.?|featuring|при участии)\s+([^()[\]]+)/iu)
+    if (guest) names.push(...guest[1].split(/[,;&]/))
+  }
+  return names.map(normalized).filter(Boolean)
+}
+
 class Wave {
+  source = $state<ServiceId | null>(null)
+  discoveryShort = $state(false)
+  private less = new Map<string, string>()
+  private sourceRevision = $state(0)
+  private eligible(track: Track, session: boolean) {
+    if (track.available === false || this.disliked.has(track.ref) || (this.source && serviceOf(track.ref) !== this.source)) return false
+    const names = credits(track)
+    if (session && (names.some(name => this.less.has(name)) || this.paused.has(artistKey(track)))) return false
+    return !Object.entries(settings.get('wave.artist_prefs') ?? {}).some(([name, pref]) =>
+      pref.level === 'never' && names.includes(normalized(name)))
+  }
+
+  setSource(next: ServiceId | null) {
+    if (this.source === next) return
+    this.source = next
+    this.sourceRevision++
+    this.preview = []
+    this.observedOptions = this.preferencesKey()
+    this.shortage = this.error = null
+    this.discoveryShort = false
+    if (this.active) void this.replan()
+    else void this.prefetch(true)
+  }
+
   loading = $state(false)
   error = $state<string | null>(null)
   shortage = $state<WaveShortage | null>(null)
@@ -124,7 +161,7 @@ class Wave {
     return JSON.stringify([account.user?.id ?? null, this.ownerRevision])
   }
   private preferencesKey() {
-    return JSON.stringify([this.ownerKey(), settings.waveOptionsRevision, firstArtists.selected.map(a => a.ref)])
+    return JSON.stringify([this.ownerKey(), this.sourceRevision, settings.waveOptionsRevision, firstArtists.selected.map(a => a.ref)])
   }
   /** Сессия играющей волны — id для `wave_events`. */
   private sid = ''
@@ -175,6 +212,8 @@ class Wave {
       this.dislikeEdits.clear()
       if (changed) {
         this.ownerRevision++
+        this.source = null
+        this.discoveryShort = false
         this.resetSession('', null)
         this.preview = []
         this.covers = []
@@ -207,12 +246,15 @@ class Wave {
         const key = this.preferencesKey()
         untrack(() => {
           if (this.observedOptions === key) return
+          const replan = this.observedOptions !== '' && this.active && !offline.on
           this.observedOptions = key
+          if (replan) void this.replan()
           if (this.previewFilter === key) return
           this.preview = []
           this.previewFilter = ''
           this.error = null
           this.shortage = null
+          this.discoveryShort = false
           if (!this.active) this.covers = []
         })
       })
@@ -261,15 +303,18 @@ class Wave {
     const current = () => !offline.on && epoch === this.epoch && id === this.loadId && key === this.preferencesKey()
     try {
       const sid = newSessionId()
-      const tracks = await api.wavePortion({ exclude: [], paused_artists: [], ...ctx(sid) })
+      const tracks = await api.wavePortion({ source: this.source ?? undefined, exclude: [], paused_artists: [], ...ctx(sid) })
       if (!current()) return
-      this.preview = tracks
+      this.preview = tracks.filter(row => this.eligible(row, false))
       this.previewFilter = key
       this.previewSid = sid
       this.previewAt = Date.now()
       if (!this.active || !this.covers.length) this.covers = this.preview.slice(0, 3)
       this.error = null
-      if (!this.active) this.shortage = waveShortageFromTracks(tracks)
+      if (!this.active) {
+        this.discoveryShort = !!tracks[0]?.wave_discovery_short
+        this.shortage = waveShortageFromTracks(tracks)
+      }
       this.retries = 0
     } catch (e) {
       if (!current()) return
@@ -337,7 +382,7 @@ class Wave {
         this.preview = []
       } else {
         sid = newSessionId()
-        tracks = await api.wavePortion({ seed: seed ?? null, ...ctx(sid) })
+        tracks = await api.wavePortion({ source: this.source ?? undefined, seed: seed ?? null, ...ctx(sid) })
       }
       if (current()) {
         this.error = null
@@ -356,7 +401,8 @@ class Wave {
       if (!retry) this.finishLoad(id)
     }
     if (stale) return retry ? this.startWithRestarts(seed, withSeed, firstRef, restartsLeft - 1, signal, allowed) : undefined
-    const rest = seed ? tracks.filter((t) => t.ref !== seed.ref) : tracks
+    this.discoveryShort = !!tracks[0]?.wave_discovery_short
+    const rest = tracks.filter(row => row.ref !== seed?.ref && this.eligible(row, false))
     let list = seed && withSeed ? [seed, ...rest] : rest
     // «С этого трека» — клик по обложке на главной: он играет первым, остальные — следом
     const at = firstRef ? list.findIndex((t) => t.ref === firstRef) : -1
@@ -381,6 +427,8 @@ class Wave {
 
   private resetSession(sid: string, seed: Track | null) {
     this.sid = sid
+    this.observedOptions = this.preferencesKey()
+    this.less.clear()
     this.served = new Set()
     this.generatedEntries.clear()
     this.paused = new Set()
@@ -410,14 +458,21 @@ class Wave {
     await this.setMode(WAVE_MODES[(i + 1) % WAVE_MODES.length].id)
   }
 
-  /** Режим волны (настроение). Волна играет или `play` — сразу включается в новом режиме,
-   *  иначе заранее подбирается порция под него. Быстрое окно (Ctrl+K) включает сразу. */
+  /** В активном миксе меняется только будущая выдача. Быстрое окно может запустить неактивный микс. */
   async setMode(mode: WaveMode, play = false) {
+    const previous = this.mode
     settings.set('wave.mode', mode)
+    if (this.active) {
+      if (previous === mode) return
+      this.preview = []
+      this.observedOptions = this.preferencesKey()
+      await this.replan()
+      return
+    }
     this.preview = []
     this.seed = null
     this.covers = []
-    if (this.active || play) await this.start()
+    if (play) await this.start()
     else await this.prefetch(true)
   }
 
@@ -464,7 +519,8 @@ class Wave {
         const tracks = await api.wavePortion({
           exclude: [...excluded],
           repeat_history: refs.slice(-REPEAT_HISTORY),
-          paused_artists: [...this.paused],
+          source: this.source ?? undefined,
+          paused_artists: [...new Set([...this.paused, ...this.less.values()])],
           seed: this.seed,
           session: this.good.slice(-SESSION_SEEDS),
           skipped_artists: [...this.skipped],
@@ -478,7 +534,7 @@ class Wave {
         if (!current()) return
         if (JSON.stringify(this.orderedTracks().map(t => t.ref)) !== fingerprint) continue
         const fresh = tracks.filter(t => {
-          if (excluded.has(t.ref)) return false
+          if (excluded.has(t.ref) || !this.eligible(t, true)) return false
           excluded.add(t.ref)
           return true
         })
@@ -494,6 +550,7 @@ class Wave {
         if (current()) {
           this.error = null
           this.shortage = waveShortageFromTracks(tracks)
+          this.discoveryShort = !!tracks[0]?.wave_discovery_short
         }
         return
       }
@@ -531,10 +588,55 @@ class Wave {
   /** Серия ранних пропусков: «Далее» подобрано под вкус, которого сейчас нет. Убираем ещё не
    *  игравшие треки волны, кроме ближайшего, и просим новую порцию с учётом пропусков. */
   private rebuild() {
-    if (player.context !== WAVE_CONTEXT) return
+    if (!this.active || !this.removeFuture(1, () => true).length) return
+    this.refillEpoch++
+    void this.refill()
+  }
+
+  private async replan() {
+    if (offline.on || !this.active) return
+    this.refillEpoch++
+    this.removeFuture(player.blend?.started() ? 1 : 0, () => true)
+    await this.refill()
+  }
+
+  canReduce(track: Track) {
+    const name = normalized(artistKey(track))
+    return this.active && !!name && !this.less.has(name) && (track.ref === player.current?.ref ||
+      player.order.some(i => player.tracks[i]?.ref === track.ref && this.generatedEntries.has(player.entryIds[i])))
+  }
+
+  lessLike(track: Track) {
+    if (!this.canReduce(track)) return
+    const name = artistKey(track), key = normalized(name)
+    const sid = this.sid, owner = this.ownerKey(), options = this.preferencesKey()
+    this.less.set(key, name)
+    this.refillEpoch++
+    const removed = this.removeFuture(player.blend?.started() ? 1 : 0, row => credits(row).includes(key))
+    void this.refill()
+    toast.show(t('В этом миксе будет меньше треков этого артиста.'), 6500, {
+      label: t('Отменить'),
+      run: () => {
+        if (!this.active || owner !== this.ownerKey() || this.sid !== sid || !this.less.delete(key)) return
+        this.refillEpoch++
+        const refs = new Set(this.orderedTracks().map(row => row.ref))
+        const restore = options === this.preferencesKey() && !offline.on
+          ? removed.filter(row => !refs.has(row.ref) && this.eligible(row, true)) : []
+        if (restore.length) {
+          const before = player.entryIds, first = player.tracks.length
+          for (const row of restore) this.serve(row)
+          void player.addToQueue(restore, false, false, true)
+          this.tagGeneratedEntries(before, first)
+        } else void this.refill()
+      },
+    })
+  }
+
+  private removeFuture(keep: number, match: (row: Track) => boolean) {
     const ids = player.entryIds
-    const gone = player.dropUpNext(1, (_, i) => this.generatedEntries.has(ids[i]), false)
-    if (!gone.length) return
+    const gone = player.dropUpNext(keep, (row, i) =>
+      (this.generatedEntries.has(ids[i]) || (!this.sid && !player.manualIndices?.has(i))) && match(row), false)
+    if (!gone.length) return gone
     const remaining = new Set(player.entryIds)
     const today = dayKey(new Date())
     for (const id of ids) {
@@ -544,17 +646,16 @@ class Wave {
       if (receipt && receipt.day === today && receipt.generation === telemetry.mixGeneration) telemetry.mixServed(receipt.mode, -1, today)
       this.generatedEntries.delete(id)
     }
-    this.refillEpoch++
     // убранные не звучали — вернуть их в пул, иначе до конца сессии они выпадут из волны
     for (const t of gone) this.unserve(t)
-    void this.refill()
+    return gone
   }
 
   private async refill() {
     // запрос, что шёл до пересборки, закончится и выбросит свою порцию — ждём его и просим заново
-    const current = captureLibraryScope()
+    const current = captureLibraryScope(), generation = this.refillEpoch, sid = this.sid
     await this.moreRun
-    if (current() && player.context === WAVE_CONTEXT) await this.more()
+    if (current() && generation === this.refillEpoch && sid === this.sid && player.context === WAVE_CONTEXT) await this.more()
   }
 
   private async loadDisliked() {
