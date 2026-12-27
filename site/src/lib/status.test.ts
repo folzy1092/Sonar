@@ -104,6 +104,10 @@ describe('historyWindow', () => {
     expect(result.days).toEqual([day])
     expect(result.incidents).toEqual([incident])
     expect(historyWindow({ days: [] }, now).incidents).toBeNull()
+    const tomorrow = { date: '2026-11-19', items: { api: 50 } }
+    const midnight = historyWindow({ days: [day, tomorrow], incidents: [incident] }, now + 60_000)
+    expect(midnight.days).toEqual([tomorrow])
+    expect(midnight.incidents).toEqual([])
   })
 })
 

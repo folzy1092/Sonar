@@ -170,6 +170,8 @@ export function initAccount(root: HTMLElement): void {
     const labelled = !btn.hasAttribute('data-logout-icon')
     btn.addEventListener('click', async () => {
       logoutBtns.forEach((b) => (b.disabled = true))
+      // Ответ об оплате может прийти раньше подтверждения выхода.
+      ownerTopup.reset()
       if (labelled) btn.textContent = s.loggingOut
       setError(logoutError, '')
       try {
@@ -179,6 +181,7 @@ export function initAccount(root: HTMLElement): void {
       } catch (err) {
         console.warn('account: выход не удался', err)
         setError(logoutError, s.logoutFailed)
+        void ownerTopup.load()
       } finally {
         logoutBtns.forEach((b) => (b.disabled = false))
         if (labelled) btn.textContent = s.logout

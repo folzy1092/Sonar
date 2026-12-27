@@ -23,9 +23,11 @@ async def run():
             path = f"https://sonar.test/{prefix}account/"
             checkout = "https://checkout.test/fixture-only"
             posts, checkouts, errors = [], [], []
+            username = "owner"
             mode = "new"
             state = {"enabled": True, "order_id": None, "status": None, "amount": None, "balance": 0, "can_start": True}
             gate = asyncio.Event()
+            logout_entered, logout_release = asyncio.Event(), asyncio.Event()
             page.on("pageerror", lambda e: errors.append(str(e)))
 
             async def serve(route):
@@ -43,8 +45,12 @@ async def run():
                         return await route.fulfill(json={"url": checkout, **({"amount": posts[-1]["amount"]}
                             if mode != "legacy" else {})})
                     return await route.fulfill(status=404 if mode == "forbidden" else 200, json=state)
+                if u.path == "/api/web/logout":
+                    logout_entered.set()
+                    await logout_release.wait()
+                    return await route.fulfill(status=503 if mode == "logout_failed" else 200, json={})
                 if u.path in ("/api/web/me", "/api/web/profile"):
-                    return await route.fulfill(json={"user": {"username": "owner"}})
+                    return await route.fulfill(json={"user": {"username": username}})
                 if u.path.startswith("/api/"):
                     return await route.fulfill(json={})
                 f = (DIST / u.path.lstrip("/")).resolve()
@@ -85,6 +91,20 @@ async def run():
             await recheck.click()
             await expect(card.locator("[data-topup-status]")).to_contain_text("partial" if prefix else "Частичный")
             assert "10" not in await card.locator("[data-topup-status]").inner_text()
+            plan = page.locator("[data-plan-line]").first
+            await expect(plan).not_to_have_text("")
+            initial_plan = await plan.text_content()
+            label = card.locator("[data-topup-status]")
+            for status, balance in [("pending", 0), ("failed", 0), ("mismatch", 0),
+                                    ("paid", 73), ("refunded", 0), ("canceled", 0)]:
+                previous = await label.text_content()
+                state.update(status=status, balance=balance)
+                await recheck.click()
+                await expect(label).not_to_have_text(previous)
+                await expect(label).not_to_have_text("")
+                await expect(card.locator("[data-topup-balance]")).to_contain_text(str(balance))
+                await expect(plan).to_have_text(initial_plan)
+                await expect(start).to_be_hidden()
             state.update(status="test_reviewed", can_start=True)
             await recheck.click()
             await expect(start).to_be_enabled()
@@ -99,6 +119,39 @@ async def run():
             mode = "forbidden"
             await recheck.click()
             await expect(card).to_be_hidden()
+            mode = "new"
+            state.update(order_id=None, status=None, amount=None, can_start=True)
+            await page.goto(path)
+            gate.clear()
+            await amount.fill("79")
+            async with page.expect_request(lambda r: r.method == "POST" and r.url.endswith("/test-topup")):
+                await start.click()
+            await page.locator("[data-logout]:visible").first.click()
+            await asyncio.wait_for(logout_entered.wait(), 6)
+            async with page.expect_response(lambda r: r.url.endswith("/test-topup")) as completed:
+                gate.set()
+            await (await completed.value).finished()
+            await page.wait_for_timeout(250)
+            logout_release.set()
+            assert len(checkouts) == 1 and page.url == path, (checkouts, page.url)
+            await expect(page.locator('[data-view="login"]')).to_be_visible()
+            await expect(card).to_be_hidden()
+            username, mode = "guest", "forbidden"
+            await ctx.add_cookies([{"name": "sonar_who", "value": username, "url": "https://sonar.test"}])
+            async with page.expect_response(lambda r: r.url.endswith("/test-topup") and r.status == 404):
+                await page.goto(path)
+            await expect(page.locator('[data-view="app"]')).to_be_visible()
+            await expect(card).to_be_hidden()
+            assert not (await card.locator("[data-topup-balance]").text_content()).strip()
+            username, mode = "owner", "logout_failed"
+            await ctx.add_cookies([{"name": "sonar_who", "value": username, "url": "https://sonar.test"}])
+            await page.goto(path)
+            await expect(start).to_be_visible()
+            state.update(order_id="last", status="pending", amount=79, can_start=False)
+            await page.locator("[data-logout]:visible").first.click()
+            await expect(card.locator("[data-topup-order-amount]")).to_contain_text("79")
+            await expect(start).to_be_hidden()
+            assert len(posts) == 3 and len(checkouts) == 1
             assert not errors, errors
             await ctx.close()
         await browser.close()
