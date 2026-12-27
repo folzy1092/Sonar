@@ -22,14 +22,15 @@ struct TransitionClip: Sendable {
                       bpmA: a.bpm, bpmB: b.bpm, barA: BlendPlanner.barMs(a), barB: BlendPlanner.barMs(b))
     }
 
-    init(_ plan: TransitionPlan, curves: BlendCurves, bpmA: Double, bpmB: Double, barA: Double, barB: Double) throws {
+    init(_ plan: TransitionPlan, curves: BlendCurves, bpmA: Double, bpmB: Double, barA: Double, barB: Double,
+         previewBars: Double? = nil) throws {
         guard bpmA > 0, bpmB > 0, barA > 0, barB > 0, plan.inMs >= 0, plan.inAtBar >= 0,
               Double(plan.inAtBar) <= curves.endBar, (0...128).contains(curves.endBar) else { throw Failure.length }
         let gain = pow(10, plan.gainDb / 20)
         first = BlendDeckProgram(curves: curves, side: .a, gainMul: gain, map: .init(bar0: 0, ms0: plan.outMs, msPerBar: barA))
         second = BlendDeckProgram(curves: curves, side: .b, gainMul: gain, map: .init(bar0: Double(plan.inAtBar), ms0: plan.inMs, msPerBar: plan.beatRatio * barB))
         endA = plan.endAMs
-        func tempo(_ bar: Double) -> Double { BlendMix.tempoAt(plan, bar: bar) ?? plan.tempoA }
+        func tempo(_ bar: Double) -> Double { BlendMix.tempoAt(plan, bar: bar, previewBars: previewBars) ?? plan.tempoA }
         func rateB(_ bar: Double) -> Double { (plan.sync ? tempo(bar) * plan.beatRatio : plan.tempoB) / bpmB }
         var bar = 0.0, seconds = 12.0, x = plan.outMs, y = plan.inMs
         let start = x - seconds * 1000 * tempo(0) / bpmA

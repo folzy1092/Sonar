@@ -30,7 +30,7 @@ import PackageDescription
 let package = Package(name: "SetVersionsHost", platforms: [.macOS(.v15)],
     targets: [.target(name: "Sonar"), .testTarget(name: "SonarTests", dependencies: ["Sonar"])])
 """)
-    for name in ('SetBuilder SetOffline SetSlots SetBuilderTime SetDraft SetVersion SetTransition BlendAnalysis BlendCamelot '
+    for name in ('SetBuilder SetOffline SetSlots SetBuilderTime SetDraft SetVersion SetTransition BlendPreview BlendRecipe BlendAnalysis BlendCamelot '
                  'BlendCurves+Kinds BlendCurves BlendDeckAutomation BlendFixedTempo BlendLoudness BlendPlanner+Score '
                  'BlendPlanner BlendTempo BlendTimeline BlendTailAnalysis BlendFFT BlendFeatures BlendGroove '
                  'BlendPulse BlendKey BlendSections BlendSettings').split():
@@ -68,8 +68,11 @@ let package = Package(name: "SetVersionsHost", platforms: [.macOS(.v15)],
     support = (ios / 'SonarTests/TestSupport.swift').read_text()
     (tests / 'TestSupport.swift').write_text('import Foundation\n@testable import Sonar\n' +
         block(support, 'func makeTrack(') + '\n' + block(support, 'func tempDirectory('))
-    for name in ('SetOfflineTests', 'BlendPartyTests', 'BlendFixtures', 'SetBuilderTimeTests', 'SetSlotsTests', 'SetEnergyTests', 'SetVersionTests', 'SetTransitionTests'):
+    for name in ('SetOfflineTests', 'BlendPartyTests', 'BlendFixtures', 'SetBuilderTimeTests', 'SetSlotsTests', 'SetEnergyTests', 'SetVersionTests', 'SetTransitionTests', 'BlendPreviewTests'):
         shutil.copy(ios / 'SonarTests' / f'{name}.swift', tests)
+    recipes = Path('shared/studio/recipes.json')
+    (root / recipes).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(ios.parent / recipes, root / recipes)
     for name in ('time', 'energy'):
         ref = Path(f'windows/src/player/blend/set-builder-{name}.fixture.json')
         (root / ref).parent.mkdir(parents=True, exist_ok=True)
