@@ -79,6 +79,8 @@ class RoomLiveTest {
         var onLimits: suspend () -> Unit = {}
         var onList: suspend () -> Unit = {}
         var onEnter: suspend (String, String) -> Room = { _, _ -> error("unexpected enter") }
+        var onRemove: suspend (String, String, Int) -> Room = { _, _, _ -> error("unexpected remove") }
+        override suspend fun removeMember(id: String, username: String, rev: Int) = onRemove(id, username, rev)
         var onAccess: suspend (String, JsonObject?) -> RoomAccess = { _, _ -> error("unexpected access") }
         override suspend fun enter(id: String, password: String) = onEnter(id, password)
         override suspend fun roomAccess(id: String, body: JsonObject?) = onAccess(id, body)
@@ -501,6 +503,124 @@ class RoomLiveTest {
         rig.onList = { rig.live.receive(state(joined.copy(rev = 2))) }
         rig.live.load()
         assertEquals(2, rig.live.room.value?.rev)
+    }
+
+    private suspend fun Rig.enableRemove() {
+        onAccess = { _, _ -> RoomAccess(1, false, false, true) }
+        assertEquals(true, live.access("r1", live.session)?.canRemove)
+        assertTrue(live.canRemove.value)
+    }
+
+    @Test
+    fun removeRequiresServerCapabilityAndMatchingVisitMemberAndRevision() = runTest {
+        val rig = joined(room(members = listOf("ann"), rev = 8))
+        val live = rig.live
+        val old = SonarJson.decodeFromString(RoomAccess.serializer(),
+            """{"version":0,"paused":false,"password_required":false}""")
+        assertFalse(old.canRemove)
+        val enabled = SonarJson.decodeFromString(RoomAccess.serializer(),
+            """{"version":0,"paused":false,"password_required":false,"can_remove":true}""")
+        assertTrue(enabled.canRemove)
+        var calls = 0
+        rig.onRemove = { id, username, rev ->
+            calls++
+            assertEquals("r1", id)
+            assertEquals(obj("""{"username":"ann","rev":8}"""), RoomRest.removeBody(username, rev))
+            room(rev = 9)
+        }
+        rig.onAccess = { _, _ -> old }
+        live.access("r1", live.session)
+        live.removeMember("r1", "ann", 8, live.session)
+        settle()
+        assertEquals(0, calls)
+        rig.enableRemove()
+        live.removeMember("r1", "host", 8, live.session)
+        live.removeMember("r1", "other", 8, live.session)
+        live.removeMember("r1", "ann", 7, live.session)
+        live.removeMember("r1", "ann", 8, live.session - 1)
+        live.removeMember("r2", "ann", 8, live.session)
+        settle()
+        assertEquals(0, calls)
+        repeat(2) { live.removeMember("r1", "ann", 8, live.session) }
+        assertTrue(live.removing.value)
+        assertTrue(live.room.value!!.isMember("ann"))
+        settle()
+        assertEquals(1, calls)
+        assertFalse(live.removing.value)
+        assertEquals(room(rev = 9), live.room.value)
+        live.receive(state(room(members = listOf("ann"), rev = 8)))
+        assertFalse(live.room.value!!.isMember("ann"))
+    }
+
+    @Test
+    fun removeConflictRefreshesWithoutRetryOrClosingHost() = runTest {
+        for (code in listOf("stale", "not_member", "not_found")) {
+            val rig = joined(room(members = listOf("ann")))
+            rig.enableRemove()
+            val changed = room(members = listOf("tom"), rev = 2)
+            rig.rooms = listOf(changed)
+            val loads = rig.listCalls
+            var calls = 0
+            rig.onRemove = { _, _, _ -> calls++; throw ApiError(if (code == "not_found") 404 else 409, code, "") }
+            rig.live.removeMember("r1", "ann", 1, rig.live.session)
+            settle()
+            assertEquals(1, calls)
+            assertEquals(loads + 1, rig.listCalls)
+            assertEquals(changed, rig.live.room.value)
+            if (code == "not_member") assertEquals(RoomLive.roomErrorText("no_user"), rig.said.last())
+            assertEquals(code != "not_found", rig.live.canRemove.value)
+            assertFalse(rig.live.removing.value)
+        }
+    }
+
+    @Test
+    fun removeCannotReplaceNewerSnapshotOrCrossAccounts() = runTest {
+        val initial = room(members = listOf("ann"))
+        val rig = joined(initial)
+        rig.enableRemove()
+        val advanced = initial.copy(rev = 3)
+        rig.onRemove = { _, _, _ ->
+            rig.live.receive(state(advanced))
+            room(rev = 2)
+        }
+        rig.live.removeMember("r1", "ann", 1, rig.live.session)
+        settle()
+        assertEquals(advanced, rig.live.room.value)
+        rig.onRemove = { _, _, _ ->
+            rig.generation++
+            rig.live.syncUsable()
+            room(rev = 4)
+        }
+        rig.live.removeMember("r1", "ann", 3, rig.live.session)
+        settle()
+        assertNull(rig.live.room.value)
+        assertFalse(rig.live.canRemove.value)
+        assertFalse(rig.live.removing.value)
+    }
+
+    @Test
+    fun removedGuestStopsAndLeavesOnlyOnNewCompleteSnapshot() = runTest {
+        val initial = room(host = "ann", members = listOf("host"), playing = true, rev = 4)
+        val rig = joined(initial)
+        val live = rig.live
+        val stops = rig.follower.stops
+        var finishes = 0
+        live.finishHook = { finishes++ }
+        assertNull(live.access("r1", live.session))
+        live.removeMember("r1", "ann", 4, live.session)
+        assertFalse(live.removing.value)
+        val removed = initial.copy(members = listOf(RoomMember("ann")), rev = 5)
+        live.receive(state(removed.copy(rev = 4)))
+        live.receive(state(removed.copy(members = emptyList())))
+        assertEquals(initial, live.room.value)
+        assertEquals(0, finishes)
+        live.receive(state(removed))
+        live.receive(state(removed))
+        assertNull(live.room.value)
+        assertTrue(rig.follower.stops > stops)
+        assertFalse(rig.keep.last())
+        assertEquals(1, finishes)
+        assertEquals(RoomLive.roomErrorText("not_member"), rig.said.last())
     }
 
     // --- not_member, закрытие, выход из аккаунта

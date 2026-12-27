@@ -72,6 +72,9 @@ object RoomRest {
 
     fun inviteBody(username: String): JsonObject = ApiClient.obj("username" to JsonPrimitive(username))
 
+    fun removeBody(username: String, rev: Int): JsonObject =
+        ApiClient.obj("username" to JsonPrimitive(username), "rev" to JsonPrimitive(rev))
+
     fun createBody(invite: List<String>): JsonObject = ApiClient.obj("invite" to JsonArray(invite.map(::JsonPrimitive)))
 }
 
@@ -185,6 +188,12 @@ class RoomLiveDepsLive(
         val session = sessionToken() ?: throw SocialErrors.signedOut()
         return client().sendForSession(if (body == null) "GET" else "POST", "rooms/${SocialErrors.pathId(id)}/access",
             RoomAccess.serializer(), session, body = body)
+    }
+
+    override suspend fun removeMember(id: String, username: String, rev: Int): Room {
+        val session = sessionToken() ?: throw SocialErrors.signedOut()
+        return client().sendForSession("POST", "rooms/${SocialErrors.pathId(id)}/remove",
+            Room.serializer(), session, body = RoomRest.removeBody(username, rev))
     }
 
     override suspend fun enter(id: String, password: String): Room {

@@ -12,6 +12,7 @@ data class RoomAccess(
     val version: Long,
     val paused: Boolean,
     @SerialName("password_required") val passwordRequired: Boolean,
+    @SerialName("can_remove") val canRemove: Boolean = false,
 ) {
     init { require(version >= 0) }
 

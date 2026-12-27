@@ -351,6 +351,7 @@ internal fun MembersCard(room: Room, capacity: Int, live: RoomLive) {
 private fun MemberRow(room: Room, member: RoomMember, live: RoomLive) {
     val name = live.nameOf(member.username)
     val mine = member.username == live.me
+    val canRemove by live.canRemove.collectAsState()
     Column(
         Modifier
             .fillMaxWidth()
@@ -363,6 +364,28 @@ private fun MemberRow(room: Room, member: RoomMember, live: RoomLive) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(LineGap)) {
                 Text(name, style = TypeScale.body.style(FontWeight.Medium), color = Theme.text)
                 Text(RoomsLogic.memberSubtitle(room, member.username), style = TypeScale.small.style(), color = Theme.textTertiary)
+            }
+            if (canRemove && !mine && room.host == live.me) {
+                val session = live.session
+                val removing by live.removing.collectAsState()
+                val closing by live.closing.collectAsState()
+                val pending by live.awaitingConfirmation.collectAsState()
+                val enabled = !removing && !closing && !pending
+                var confirm by remember(session, room.id, member.username, room.rev) { mutableStateOf(false) }
+                val label = t("Исключить из комнаты")
+                CircleButton(R.drawable.ic_trash, "$label · @${member.username}", { confirm = true },
+                    size = 44.dp, iconSize = SideIcon, enabled = enabled)
+                if (confirm && enabled) ConfirmDialog(
+                    title = label,
+                    message = t("Чтобы вернуться, @{name} понадобится новое приглашение", mapOf("name" to member.username)),
+                    confirmLabel = label,
+                    destructive = true,
+                    onConfirm = {
+                        confirm = false
+                        live.removeMember(room.id, member.username, room.rev, session)
+                    },
+                    onDismiss = { confirm = false },
+                )
             }
         }
         if (RoomsLogic.canGiveRoles(room, live.me, member)) {

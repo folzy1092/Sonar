@@ -67,6 +67,7 @@ interface RoomLiveDeps {
 
     suspend fun list(): RoomList
 
+    suspend fun removeMember(id: String, username: String, rev: Int): Room
     suspend fun roomAccess(id: String, body: JsonObject?): RoomAccess
 
     suspend fun enter(id: String, password: String): Room
@@ -128,6 +129,10 @@ class RoomLive(
     private val _entryId = MutableStateFlow<String?>(null)
     val entryId = _entryId.asStateFlow()
     var finishHook: (() -> Unit)? = null
+    private val _canRemove = MutableStateFlow(false)
+    val canRemove = _canRemove.asStateFlow()
+    private val _removing = MutableStateFlow(false)
+    val removing = _removing.asStateFlow()
     private val _closing = MutableStateFlow(false)
     val closing = _closing.asStateFlow()
     private var cancelCloseTimer: (() -> Unit)? = null
@@ -150,6 +155,8 @@ class RoomLive(
         set(value) {
             // Даже выход до получения первого ответа и повторный вход в ту же комнату отменяют старое чтение.
             roomGeneration++
+            _canRemove.value = false
+            _removing.value = false
             field = value
         }
     private var confirmed: Room? = null
@@ -831,12 +838,61 @@ class RoomLive(
             confirmed?.host == me && !_closing.value
         if (!valid()) return null
         return try {
-            deps.roomAccess(id, body).takeIf { valid() }
+            deps.roomAccess(id, body).takeIf { valid() }?.also { _canRemove.value = it.canRemove }
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (error: Exception) {
-            if (valid() && body != null) say(entryError(error))
+            if (valid()) {
+                _canRemove.value = false
+                if (body != null) say(entryError(error))
+            }
             null
+        }
+    }
+
+    /** Подтверждение относится к конкретному составу и посещению. При конфликте обновляем состав без повтора. */
+    fun removeMember(id: String, username: String, rev: Int, expectedSession: Long) {
+        val source = visit()
+        fun host() = current(source) && owner == source.account && session == expectedSession && roomId == id &&
+            confirmed?.host == me && !_closing.value
+        fun ready() = host() && _canRemove.value && username.isNotBlank() && username != me && pending.isEmpty() &&
+            confirmed?.let { it.rev == rev && it.isMember(username) && !it.closed } == true
+        if (_removing.value || !ready()) return
+        _removing.value = true
+        scope.launch {
+            try {
+                if (!ready()) return@launch
+                val update = deps.removeMember(id, username, rev)
+                if (!host()) return@launch
+                if (update.id != id || update.host != me || update.rev <= rev || update.closed ||
+                    !update.isMember(me) || update.isMember(username) || update.members.any { it.username.isBlank() }) {
+                    say(roomErrorText(""))
+                    load()
+                } else onState(update)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                if (!host()) return@launch
+                val api = error as? ApiError
+                when {
+                    api?.status == 409 && api.code == "not_member" -> {
+                        say(t("Этого участника уже нет в комнате"))
+                        load()
+                    }
+                    api?.status == 409 && api.code == "stale" -> {
+                        say(entryError(api))
+                        load()
+                    }
+                    api?.status == 404 -> {
+                        _canRemove.value = false
+                        say(entryError(api))
+                        load()
+                    }
+                    else -> say(entryError(error))
+                }
+            } finally {
+                if (session == expectedSession) _removing.value = false
+            }
         }
     }
 
