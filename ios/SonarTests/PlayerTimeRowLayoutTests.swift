@@ -54,12 +54,103 @@ final class PlayerTimeRowLayoutTests: XCTestCase {
             let footer = PlayerNextFooter(title: title, artist: "Исполнитель", coverURL: nil,
                                           openQueue: {})
             // Геометрия именно боевой кнопки, включая обложку, название и исполнителя, без отсчета.
-            let host = UIHostingController(rootView: footer)
+            let host = UIHostingController(rootView: footer.environment(SettingsStore.shared))
             let size = host.sizeThatFits(in: CGSize(width: width, height: 300))
             XCTAssertGreaterThan(size.width, 23)
             XCTAssertLessThanOrEqual(size.width, width + 1)
             XCTAssertGreaterThanOrEqual(size.height, 44)
             XCTAssertLessThanOrEqual(size.height, 52)
+        }
+    }
+
+    @MainActor
+    func testMaterialsAtBothEndsAndMatteInCompactAndLargeTextLayouts() throws {
+        let suite = "sonar.test.chrome." + UUID().uuidString
+        let storage = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { storage.removePersistentDomain(forName: suite) }
+        let settings = SettingsStore(storage: storage)
+        settings.set(LookKey.glassType, .string(GlassType.noBlur.rawValue))
+        settings.set(LookKey.background, .string(BackdropMode.standard.rawValue))
+        let title = "Длинное название следующей записи на узком экране"
+        for large in [false, true] {
+            let width: CGFloat = large ? 320 : 390
+            var surfaces = [Data]()
+            for (material, opacity) in [(PlayerSurfaceMaterial.glass, 5), (.glass, 100), (.matte, 5)] {
+                PlayerSurfacePreferences.setMaterial(material, in: settings)
+                PlayerSurfacePreferences.setOpacity(Double(opacity), in: settings)
+                let prefs = PlayerSurfacePreferences.current(settings)
+                XCTAssertEqual(prefs.material, material)
+                XCTAssertEqual(prefs.opacity, opacity)
+                let footer = PlayerTimeRowLayout {
+                    Text("1:20").background(Marker(id: "elapsed"))
+                    Text("4:02").background(Marker(id: "total"))
+                    PlayerNextFooter(title: title, artist: "Группа и солист", coverURL: nil, openQueue: {})
+                        .background(Marker(id: "next"))
+                }
+                let sample = VStack(spacing: 14) {
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            PinnedBarSlot(height: 60)
+                            Marker(id: "body").frame(width: 44, height: 44)
+                            Color.clear.frame(height: 1500)
+                        }
+                    }
+                    .pinnedTopBar {
+                        Text("Настройки").background(Marker(id: "header"))
+                    }
+                    .frame(height: 150)
+                    footer
+                    HStack {
+                        GlassFill(shape: Circle(), overScrollingContent: true).frame(width: 52, height: 52)
+                        GlassFill(shape: Capsule(), overScrollingContent: true).frame(height: 52)
+                    }
+                    MiniPlayerSurface(height: 54, pageTrack: makeTrack("sc:7", "A"))
+                        .frame(height: 54)
+                }
+                .padding(12)
+                .frame(width: width)
+                .background(LinearGradient(colors: [.orange, .purple, .blue], startPoint: .topLeading, endPoint: .bottomTrailing))
+                .environment(settings)
+                .environment(PlaybackEngine.shared)
+                .dynamicTypeSize(large ? .accessibility2 : .large)
+                .preferredColorScheme(.dark)
+                let host = UIHostingController(rootView: sample)
+                let window = UIWindow(frame: CGRect(x: 0, y: 0, width: width, height: 560))
+                window.rootViewController = host
+                window.isHidden = false
+                defer { window.isHidden = true }
+                window.layoutIfNeeded()
+                host.view.layoutIfNeeded()
+                func frame(_ id: String) throws -> CGRect {
+                    let marker = try XCTUnwrap(view(in: host.view, withID: id))
+                    return marker.convert(marker.bounds, to: window)
+                }
+                let next = try frame("next")
+                XCTAssertGreaterThanOrEqual(next.height, 44)
+                XCTAssertFalse(next.intersects(try frame("elapsed")))
+                XCTAssertFalse(next.intersects(try frame("total")))
+                XCTAssertGreaterThanOrEqual(next.minX, 0)
+                XCTAssertLessThanOrEqual(next.maxX, window.bounds.width)
+                let header = try frame("header")
+                let row = try frame("body")
+                var ancestor = view(in: host.view, withID: "body")?.superview
+                while let here = ancestor, !(here is UIScrollView) { ancestor = here.superview }
+                let scroll = try XCTUnwrap(ancestor as? UIScrollView)
+                scroll.setContentOffset(CGPoint(x: 0, y: 180), animated: false)
+                host.view.layoutIfNeeded()
+                XCTAssertEqual(try frame("header").minY, header.minY, accuracy: 1)
+                XCTAssertLessThan(try frame("body").minY, row.minY - 100)
+                let image = UIGraphicsImageRenderer(bounds: host.view.bounds).image { _ in
+                    host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+                }
+                let attachment = XCTAttachment(image: image)
+                attachment.name = "IOS07-\(Int(width))-\(material.rawValue)-\(opacity)"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+                surfaces.append(try XCTUnwrap(image.pngData()))
+            }
+            XCTAssertNotEqual(surfaces[0], surfaces[1])
+            XCTAssertNotEqual(surfaces[0], surfaces[2])
         }
     }
 
