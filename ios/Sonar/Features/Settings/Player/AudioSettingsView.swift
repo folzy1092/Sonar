@@ -206,6 +206,7 @@ struct AudioSettingsView: View {
 
 /// Проверку включаем только при открытой панели на активном экране.
 struct PlaybackRouteHint: View {
+    var reportRate: ((Double) -> Void)? = nil
     @Environment(PlaybackEngine.self) private var engine
     @Environment(\.scenePhase) private var scenePhase
     @State private var route: PlaybackRoute?
@@ -219,6 +220,7 @@ struct PlaybackRouteHint: View {
             guard scenePhase == .active else { return }
             var monitor = PlaybackRoute.Monitor()
             while !Task.isCancelled {
+                reportRate?(engine.equalizerSampleRate)
                 let next = engine.processingRoute(&monitor)
                 if next != route { route = next }
                 do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
@@ -253,6 +255,7 @@ struct EqualizerSheet: View {
 
     @Environment(SettingsStore.self) private var settings
     @Environment(PlaybackEngine.self) private var engine
+    @State private var sampleRate = EqualizerCurve.sampleRate
     @State private var gains: [Double]
     @State private var dragging: Int?
     @State private var naming = false
@@ -285,6 +288,19 @@ struct EqualizerSheet: View {
         }
         .scrollIndicators(.hidden)
         .scrollDisabled(dragging != nil)
+        .onChange(of: engine.current?.ref, initial: true) { old, new in
+            if old != new {
+                dragging = nil
+                pressed = nil
+                _ = gate.cancel()
+                peek = nil
+                gains = engine.eqGains
+            }
+            updateRate(engine.equalizerSampleRate)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification).receive(on: RunLoop.main)) { _ in
+            updateRate(engine.equalizerSampleRate)
+        }
         .animation(Motion.spring, value: enabled)
         .onAppear {
             if !editorOpened {
@@ -321,7 +337,7 @@ struct EqualizerSheet: View {
                 HintCard(icon: .sliders, text: t("У этого трека свой звук: кривая сохранится только для него"))
             }
 
-            if engine.current != nil { PlaybackRouteHint() }
+            if engine.current != nil { PlaybackRouteHint(reportRate: updateRate) }
 
             bands
         }
@@ -348,7 +364,7 @@ struct EqualizerSheet: View {
                 .overlay(Theme.line)
                 .padding(.horizontal, 14)
 
-            EqualizerCurveView(gains: shown, active: dragging, enabled: enabled)
+            EqualizerCurveView(gains: shown, active: dragging, enabled: enabled, sampleRate: sampleRate, showSummary: true)
                 .padding(.horizontal, 14)
 
             communityPresetRow
@@ -375,7 +391,19 @@ struct EqualizerSheet: View {
         .background(Theme.card, in: RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous))
     }
 
+    private func updateRate(_ rate: Double) {
+        guard rate != sampleRate else { return }
+        if let dragging, !Equalizer.supports(Equalizer.frequencies[dragging], sampleRate: rate) {
+            // Полоса исчезла посреди жеста. Не записываем незавершённую правку.
+            self.dragging = nil
+            gains = engine.eqGains
+            if enabled { push(gains) }
+        }
+        sampleRate = rate
+    }
+
     private func row(_ i: Int) -> some View {
+        let available = Equalizer.supports(Equalizer.frequencies[i], sampleRate: sampleRate)
         let gain = i < shown.count ? shown[i] : 0
         let active = dragging == i
         return HStack(spacing: 12) {
@@ -405,6 +433,7 @@ struct EqualizerSheet: View {
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { drag in
+                            guard Equalizer.supports(Equalizer.frequencies[i], sampleRate: sampleRate) else { return }
                             if dragging != i {
                                 dragging = i
                                 Haptics.select()
@@ -419,13 +448,14 @@ struct EqualizerSheet: View {
                             AudioTap.params.update(gains: gains, eqEnabled: true, normalize: settings.bool("audio.normalize"))
                         }
                         .onEnded { _ in
+                            guard dragging == i else { return }
                             withAnimation(Motion.spring) { dragging = nil }
                             save()
                         }
                 )
             }
             .frame(height: 36)
-            Text(gain == 0 ? "0" : String(format: "%+.1f", gain))
+            Text(!available ? "—" : gain == 0 ? "0" : String(format: "%+.1f", gain))
                 .font(.system(size: 14, weight: .semibold).monospacedDigit())
                 .foregroundStyle(active ? Theme.text : Theme.textSecondary)
                 .contentTransition(.numericText(value: gain))
@@ -434,7 +464,7 @@ struct EqualizerSheet: View {
         .animation(Motion.quick, value: active)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(t("{f} Гц", ["f": String(Int(Equalizer.frequencies[i]))]))
-        .accessibilityValue(t("{gain} дБ", ["gain": gain.formatted(.number.precision(.fractionLength(0...1)))]))
+        .accessibilityValue(available ? t("{gain} дБ", ["gain": gain.formatted(.number.precision(.fractionLength(0...1)))]) : t("Недоступные полосы"))
         .accessibilityAdjustableAction { direction in
             switch direction {
             case .increment: adjust(i, step: 1)
@@ -443,11 +473,14 @@ struct EqualizerSheet: View {
             }
         }
         .accessibilityAction(named: t("Сбросить")) { adjust(i, step: 0) }
-        .disabled(!enabled || peek != nil)
+        .disabled(!enabled || peek != nil || !available)
+        .allowsHitTesting(available)
+        .opacity(available ? 1 : 0.45)
     }
 
     private func adjust(_ index: Int, step: Int) {
-        guard let updated = VoiceOverEditing.adjust(gains, band: index, step: step, enabled: enabled,
+        guard Equalizer.supports(Equalizer.frequencies[index], sampleRate: sampleRate),
+              let updated = VoiceOverEditing.adjust(gains, band: index, step: step, enabled: enabled,
                                                    busy: peek != nil || dragging != nil) else { return }
         gains = updated
         push(updated)

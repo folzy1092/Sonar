@@ -4999,6 +4999,16 @@ final class NowPlaying {
 // MARK: - Локальная очередь с одним аппаратным выходом
 
 extension PlaybackEngine {
+    /// Не берём частоту подготовленной B. Пока текущего DSP нет, это прогноз для выбранного выхода.
+    var equalizerSampleRate: Double {
+        if let rendered, let rate = rendered.voice.dsp.equalizerRate { return rate }
+        if rendered == nil, !isHLS, let item = currentItem, item === player.currentItem, item.audioMix != nil,
+           let deck = blendDecks[ObjectIdentifier(item)], deck.item === item, let rate = deck.dsp.equalizerRate {
+            return rate
+        }
+        return EqualizerCurve.validRate(AVAudioSession.sharedInstance().sampleRate)
+    }
+
     /// Считывается только открытой панелью звука. После смены деки или
     /// маршрута нужен свежий блок текущего владельца на этом выходе.
     func processingRoute(_ monitor: inout PlaybackRoute.Monitor) -> PlaybackRoute {

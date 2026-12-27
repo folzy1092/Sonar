@@ -7,12 +7,22 @@ struct EqualizerCurveView: View {
     let gains: [Double]
     var active: Int?
     var enabled = true
+    var sampleRate: Double = EqualizerCurve.sampleRate
+    var showSummary = false
 
     var body: some View {
+        let plot = EqualizerCurve.plot(gains, rate: sampleRate, count: showSummary ? 256 : 96)
+        VStack(alignment: .leading, spacing: Sp.s2) {
+            graph(plot)
+            if showSummary { summary(plot) }
+        }
+    }
+
+    private func graph(_ plot: EqualizerCurve.Plot) -> some View {
         GeometryReader { proxy in
             let size = proxy.size
-            let points = EqualizerCurve.points(gains)
-            let y: (Double) -> CGFloat = { db in size.height * CGFloat(0.5 - db / (2 * Equalizer.maxDb)) * 0.86 + size.height * 0.07 }
+            let points = plot.points
+            let y: (Double) -> CGFloat = { db in size.height * CGFloat(0.5 - db / (2 * plot.scale)) * 0.86 + size.height * 0.07 }
             ZStack {
                 // сетка: 0 дБ и ±6
                 ForEach([-6.0, 0, 6], id: \.self) { db in
@@ -42,12 +52,14 @@ struct EqualizerCurveView: View {
                 .stroke(Theme.accent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
                 // точки полос
                 ForEach(Equalizer.frequencies.indices, id: \.self) { i in
-                    let gain = i < gains.count ? gains[i] : 0
-                    let on = active == i
-                    Circle()
-                        .fill(on ? Theme.accent : Theme.text)
-                        .frame(width: on ? 11 : 6, height: on ? 11 : 6)
-                        .position(x: size.width * CGFloat(EqualizerCurve.position(of: Equalizer.frequencies[i])), y: y(gain))
+                    if let combined = plot.bands[i] {
+                        let on = active == i
+                        let part = EqualizerCurve.position(of: Equalizer.frequencies[i], rate: plot.rate)
+                        Circle()
+                            .fill(on ? Theme.accent : Theme.text)
+                            .frame(width: on ? 11 : 6, height: on ? 11 : 6)
+                            .position(x: size.width * CGFloat(part), y: y(combined))
+                    }
                 }
             }
         }
@@ -57,5 +69,28 @@ struct EqualizerCurveView: View {
         .animation(Motion.spring, value: gains)
         .animation(Motion.quick, value: active)
         .accessibilityHidden(true)
+    }
+
+    private func summary(_ plot: EqualizerCurve.Plot) -> some View {
+        let missing = plot.bands.indices.compactMap { i -> String? in
+            guard plot.bands[i] == nil else { return nil }
+            return t("{f} Гц", ["f": String(Int(Equalizer.frequencies[i]))])
+        }
+        return VStack(alignment: .leading, spacing: Sp.s1) {
+            Text(t("Расчёт для {rate} Гц", ["rate": String(Int(plot.rate.rounded()))]))
+            Text(t("Максимальное усиление") + " " + decibels(plot.peak))
+            Text(t("Нужный запас") + " " + decibels(plot.headroom))
+            if !missing.isEmpty { Text(t("Недоступные полосы") + " " + missing.joined(separator: ", ")) }
+        }
+        .sonarFont(.meta)
+        .foregroundStyle(Theme.textSecondary)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(t("Суммарная кривая эквалайзера"))
+    }
+
+    private func decibels(_ value: Double) -> String {
+        t("{gain} дБ", ["gain": value.formatted(.number.precision(.fractionLength(1)))])
     }
 }

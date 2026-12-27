@@ -416,6 +416,12 @@ final class BlendDeckDSP: @unchecked Sendable {
     private var seen = 0
     private var ready = false
     private var fresh = false
+    /// Частота фильтров деки может отличаться от аппаратного выхода.
+    private let preparedRate = Atomic<Double>(0)
+    var equalizerRate: Double? {
+        let rate = preparedRate.load(ordering: .acquiring)
+        return rate > 0 && rate.isFinite ? rate : nil
+    }
     private var sampleRate = 44100.0
     private var channels = 0
     private var automation = BlendDeckAutomation()
@@ -692,9 +698,11 @@ final class BlendDeckDSP: @unchecked Sendable {
         clear()
         lastFilters = Self.filters(lastValues, sampleRate: sampleRate)
         ready = channels > 0
+        preparedRate.store(ready ? sampleRate : 0, ordering: .releasing)
     }
 
     func unprepare() {
+        preparedRate.store(0, ordering: .releasing)
         monitor.withLock {
             $0.unprepares &+= 1
             let boundary = mach_absolute_time()
