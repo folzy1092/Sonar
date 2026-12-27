@@ -1329,3 +1329,109 @@ def test_guest_proposal_vote_ready_and_queue_revocation_over_live(client, tok):
     guest.send_json({"type": "room.suggest", "room": rid, "ref": "sc:2"})
     assert host.receive_json() == suggestion
     quiet(editor)
+
+
+def test_vote_rejoin_and_readiness_follow_entry_over_live(client, tok, con, monkeypatch):
+    """Даже у двух копий трека один голос. Отказ гостя не останавливает остальных."""
+    # Несколько минут действий за один такт. Лимит проверяется в test_throttled_window_slides.
+    monkeypatch.setattr(rooms, "OPS_PER_WINDOW", 12)
+    rid = make_room(client, tok, ["kostya"])["id"]
+    host, guest = (open_ws(client, tok, name) for name in ("mira", "kostya"))
+    join(host, rid)
+    state = join(guest, rid)["room"]
+    assert host.receive_json()["room"] == state
+
+    def publish(sender, kind, **fields):
+        nonlocal state
+        sender.send_json({"type": "room.op", "room": rid, "client_rev": state["rev"],
+                          "op": {"type": kind, **fields}})
+        sender.send_json({"type": "ping", "t0": 811})
+        update = sender.receive_json()
+        assert update["type"] == "room.state" and update["room"]["rev"] == state["rev"] + 1
+        assert sender.receive_json()["type"] == "pong"
+        assert (guest if sender is host else host).receive_json() == update
+        state = update["room"]
+
+    for ref in ("sc:1", "sc:2", "sc:2"):
+        publish(host, "queue.add", ref=ref)
+    first, second = [q["entry_id"] for q in state["queue"][1:]]
+    assert first != second
+    publish(host, "play", position_ms=1000)
+    anchor = state["anchor"]
+    publish(guest, "queue.vote", entry_id=first, on=True)
+    publish(host, "queue.ready", entry_id=first, ready=True)
+    publish(guest, "queue.ready", entry_id=first, ready=False)
+    assert state["playing"] and state["anchor"] == anchor
+    assert {m["username"]: m["next_ready"] for m in state["members"]} == {"mira": True, "kostya": False}
+    publish(host, "queue.move", **{"from": 2, "to": 1})
+    assert all(m["next_ready"] is None for m in state["members"])
+    assert [m["vote_entry"] for m in state["members"] if m["vote_entry"]] == [first]
+    guest.send_json({"type": "room.op", "room": rid, "client_rev": state["rev"],
+                     "op": {"type": "queue.ready", "entry_id": first, "ready": True}})
+    assert guest.receive_json()["code"] == "bad_index"
+    quiet(host)
+    guest.send_json({"type": "room.leave", "room": rid})
+    state = guest.receive_json()["room"]
+    assert host.receive_json()["room"] == state
+    assert [m["username"] for m in state["members"]] == ["mira"]
+    assert con.execute("SELECT COUNT(*) FROM room_participation WHERE room_id=?", (rid,)).fetchone()[0] == 0
+    assert client.post(f"/api/rooms/{rid}/invite", headers=h(tok["mira"]), json={"username": "kostya"}).json()["sent"]
+    assert guest.receive_json()["type"] == "room.invite"
+    state = join(guest, rid)["room"]
+    assert host.receive_json()["room"] == state
+    assert all(m["vote_entry"] is None for m in state["members"])
+    publish(guest, "queue.vote", entry_id=first, on=True)
+    guest.send_json({"type": "room.op", "room": rid, "client_rev": state["rev"],
+                     "op": {"type": "queue.vote", "entry_id": first, "on": True}})
+    quiet(guest)
+    quiet(host)
+    publish(guest, "queue.vote", entry_id=second, on=True)
+    assert [m["vote_entry"] for m in state["members"] if m["vote_entry"]] == [second]
+    publish(guest, "queue.ready", entry_id=second, ready=False)
+    publish(host, "next")
+    assert state["playing"] and state["pos"] == 1 and state["queue"][1]["entry_id"] == second
+    assert all(m["next_ready"] is None and m["vote_entry"] is None for m in state["members"])
+
+
+def test_reconnected_former_leader_gets_current_controls_without_second_advance(client, tok):
+    rid = make_room(client, tok, ["kostya"])["id"]
+    host, guest = (open_ws(client, tok, name) for name in ("mira", "kostya"))
+    join(host, rid)
+    state = join(guest, rid)
+    assert host.receive_json() == state
+
+    def commit(kind, sender=host, **fields):
+        sender.send_json({"type": "room.op", "room": rid, "client_rev": state["room"]["rev"],
+                          "op": {"type": kind, **fields}})
+        sender.send_json({"type": "ping", "t0": 411})
+        result = sender.receive_json()
+        assert result["type"] == "room.state" and result["room"]["rev"] == state["room"]["rev"] + 1
+        assert sender.receive_json()["type"] == "pong"
+        assert (guest if sender is host else host).receive_json() == result
+        return result
+
+    state = commit("queue.add", ref="sc:1")
+    state = commit("leader.set", username="kostya")
+    state = commit("queue.add", sender=guest, ref="sc:2")
+    late = {"type": "room.op", "room": rid, "client_rev": state["room"]["rev"], "op": {"type": "next"}}
+    state = commit("leader.set", username="mira")
+    # Устаревший пульт потерял смену ведущего, а на новом соединении уже идёт подписка.
+    second = open_ws(client, tok, "kostya")
+    assert join(second, rid) == state
+    guest.send_json(late)
+    guest.send_json({"type": "ping", "t0": 411})
+    assert guest.receive_json()["code"] == "forbidden"
+    assert guest.receive_json() == state
+    assert guest.receive_json()["type"] == "pong"
+    assert join(second, rid) == state
+    quiet(host)
+    state = commit("next")
+    assert state["room"]["pos"] == 1 and second.receive_json() == state
+    # Поздний повтор уже принятой команды от действующего ведущего.
+    host.send_json({**late, "client_rev": state["room"]["rev"] - 1})
+    host.send_json({"type": "ping", "t0": 412})
+    assert host.receive_json()["code"] == "stale"
+    assert host.receive_json() == state
+    assert host.receive_json()["type"] == "pong"
+    quiet(guest)
+    quiet(second)

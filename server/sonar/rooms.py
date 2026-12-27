@@ -860,9 +860,9 @@ async def _on_op(conn: Conn, con: sqlite3.Connection, hub: Hub, room_id: str, op
         peers = hub.channels.get(channel(room_id), ())
         compatible = conn in peers and all(peer.room_transport.get(channel(room_id), 1) >= 2 for peer in peers)
     room, err = apply(con, room_id, conn.user_id, op, client_rev=client_rev, speed_supported=compatible)
-    # При пропущенной рассылке об отзыве прав старый пульт всё ещё показывает редактирование.
-    check_rights = (err == "forbidden" and op["type"] in ("queue.add", "queue.remove", "queue.move")
-                    and type(client_rev) is int and client_rev > 0)
+    # После пропуска смены ведущего или отзыва прав вернём старому пульту новый состав.
+    role_ops = ("queue.add", "queue.remove", "queue.move", "seek", "next", "prev", "jump", "speed.set")
+    check_rights = err == "forbidden" and op["type"] in role_ops and type(client_rev) is int and client_rev > 0
     if err in ("stale", "incompatible") or check_rights:
         await conn.send(_error(room_id, err))
         snapshot = load(con, room_id)
