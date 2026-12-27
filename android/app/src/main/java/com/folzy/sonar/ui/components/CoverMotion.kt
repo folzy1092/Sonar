@@ -62,6 +62,14 @@ internal class CoverMotion {
     var full: CoverPoint? = null
     var hop by mutableStateOf<CoverHop?>(null)
     var active by mutableStateOf(false)
+    var progress by mutableFloatStateOf(0f)
+
+    fun fullAlpha(ref: String): Float {
+        val moving = hop
+        // Обложка в карточке должна проявиться только вместе с уходом движущегося слоя.
+        if (moving == null || !moving.full || moving.ref != ref) return 1f
+        return ((progress - .95f) * 20f).coerceIn(0f, 1f)
+    }
 
     fun launch(point: CoverPoint?, expand: Boolean) {
         cancel()
@@ -71,6 +79,7 @@ internal class CoverMotion {
 
     fun cancel() {
         active = false
+        progress = 0f
         hop = null
     }
 
@@ -102,6 +111,8 @@ internal fun Modifier.coverEnd(motion: CoverMotion?, point: CoverPoint?) =
     if (motion == null || point == null) this else onGloballyPositioned {
         point.layout = it
         motion.full = point
+    }.graphicsLayer {
+        alpha = motion.fullAlpha(point.ref)
     }
 
 internal fun coverFrame(from: Rect, to: Rect, fraction: Float) = lerp(from, to, fraction.coerceIn(0f, 1f))
@@ -110,7 +121,6 @@ internal fun coverFrame(from: Rect, to: Rect, fraction: Float) = lerp(from, to, 
 @Composable
 internal fun CoverTransfer(motion: CoverMotion?, playerOpen: Boolean, miniRef: String?) {
     val route = motion?.hop ?: return
-    var progress by remember(route) { mutableFloatStateOf(0f) }
     var destination by remember(route) { mutableStateOf<CoverPoint?>(null) }
     LaunchedEffect(route, playerOpen) {
         try {
@@ -125,7 +135,7 @@ internal fun CoverTransfer(motion: CoverMotion?, playerOpen: Boolean, miniRef: S
                 animate(0f, 1f, animationSpec = tween(if (route.full) 270 else 225, easing = FastOutSlowInEasing)) { value, _ ->
                     if (motion.hop !== route || motion.destination(route) !== point || point.bounds(motion.root) == null)
                         throw CancellationException()
-                    progress = value
+                    motion.progress = value
                 }
                 break
             }
@@ -141,10 +151,10 @@ internal fun CoverTransfer(motion: CoverMotion?, playerOpen: Boolean, miniRef: S
     val clip = remember { Path() }
     Canvas(Modifier.fillMaxSize()) {
         val to = target.bounds(motion.root) ?: return@Canvas
-        val p = progress
+        val p = motion.progress
         val box = coverFrame(route.from, to, p)
         val radius = route.radius.toPx() * (1 - p) + target.radius.toPx() * p
-        val fade = if (route.full) ((1 - p) * 5).coerceIn(0f, 1f) else 1f
+        val fade = if (route.full) 1f - motion.fullAlpha(route.ref) else 1f
         clip.reset()
         clip.addRoundRect(RoundRect(box, CornerRadius(radius)))
         clipPath(clip) {

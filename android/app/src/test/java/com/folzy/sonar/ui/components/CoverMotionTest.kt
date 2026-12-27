@@ -32,8 +32,16 @@ class CoverMotionTest {
         assertSame(motion.mini, motion.destination(route))
         assertSame(motion.full, motion.destination(player))
         motion.hop = player
+        assertEquals(0f, motion.fullAlpha("sc:2"))
+        assertEquals(1f, motion.fullAlpha("sc:1"))
         motion.active = true
+        motion.progress = .83f
+        assertEquals(0f, motion.fullAlpha("sc:2"))
+        motion.progress = .975f
+        assertEquals(.5f, motion.fullAlpha("sc:2"), .0001f)
         motion.cancel()
+        assertEquals(1f, motion.fullAlpha("sc:2"))
+        assertEquals(0f, motion.progress)
         assertNull(motion.hop)
         assertFalse(motion.active)
         motion.launch(motion.mini, true)
