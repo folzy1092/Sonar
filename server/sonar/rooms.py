@@ -581,6 +581,26 @@ def apply(con: sqlite3.Connection, room_id: str, user_id: str, op: dict, now: in
         return new, None
 
 
+def separate_blocked(con: sqlite3.Connection, by: str, peer: str) -> list[tuple[Room, str]]:
+    """В транзакции блокировки. Только хозяин может исключить другого участника."""
+    shared = con.execute(
+        "SELECT r.id, r.host_id FROM rooms r JOIN room_members a ON a.room_id=r.id"
+        " JOIN room_members b ON b.room_id=r.id WHERE a.user_id=? AND b.user_id=? AND r.closed_at IS NULL",
+        (by, peer)).fetchall()
+    # Старые приглашения третьих лиц не должны ожить после снятия блокировки.
+    for member, guest in ((by, peer), (peer, by)):
+        con.execute("DELETE FROM room_invites WHERE user_id=? AND room_id IN"
+                    " (SELECT room_id FROM room_members WHERE user_id=?)", (guest, member))
+    changes = []
+    for row in shared:
+        left = peer if row["host_id"] == by else by
+        room, err = apply(con, row["id"], left, {"type": "leave"})
+        if room is None:
+            raise F.FriendError(409, err or "stale", "Состав комнаты изменился")
+        changes.append((room, left))
+    return changes
+
+
 def invited(con: sqlite3.Connection, room_id: str, user_id: str, now: int) -> bool:
     invite = con.execute("SELECT i.from_id FROM room_invites i JOIN room_members m"
                          " ON m.room_id = i.room_id AND m.user_id = i.from_id"

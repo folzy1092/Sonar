@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
 import sqlite3
@@ -236,19 +237,51 @@ def remove(con: sqlite3.Connection, user_id: str, username: str) -> None:
         raise FriendError(404, "not_friends", "Вы не друзья")
 
 
-def block(con: sqlite3.Connection, user_id: str, username: str, now: int | None = None) -> None:
-    other = user_by_name(con, username)["id"]
-    if other == user_id:
-        raise FriendError(400, "self", "Себя не заблокировать")
-    x, y = pair(user_id, other)
+@dataclass
+class BlockChange:
+    user: str
+    other: str
+    notify_other: bool
+    departures: list[tuple[dict, str]]
+
+    async def publish(self, con: sqlite3.Connection, hub) -> None:
+        from . import rooms
+        if self.departures:
+            await asyncio.gather(*(rooms.publish(hub, room, left=left) for room, left in self.departures))
+        # Причину не раскрываем. Постороннему без контакта не отправляем даже имя.
+        pairs = [(self.user, self.other)]
+        if self.notify_other:
+            pairs.append((self.other, self.user))
+        events = []
+        for target, peer in pairs:
+            row = user_row(con, peer)
+            if row:
+                events.append(hub.to_users([target], {"type": "social.changed", "peer": row["username"]}))
+        await asyncio.gather(*events)
+
+
+def block(con: sqlite3.Connection, user_id: str, username: str, now: int | None = None) -> BlockChange:
+    from . import collab, rooms
     with tx(con):
-        con.execute("INSERT OR IGNORE INTO user_blocks (user_id, blocked_id, created_at) VALUES (?,?,?)",
-                    (user_id, other, now or now_ms()))
-        con.execute("DELETE FROM friends WHERE a = ? AND b = ?", (x, y))
+        other = user_by_name(con, username)["id"]
+        if other == user_id:
+            raise FriendError(400, "self", "Себя не заблокировать")
+        x, y = pair(user_id, other)
+        inserted = con.execute("INSERT OR IGNORE INTO user_blocks (user_id, blocked_id, created_at) VALUES (?,?,?)",
+                               (user_id, other, now or now_ms())).rowcount
+        pending = con.execute("SELECT 1 FROM friend_requests WHERE state='pending' AND"
+                              " ((from_id=? AND to_id=?) OR (from_id=? AND to_id=?))",
+                              (user_id, other, other, user_id)).fetchone()
+        was_friend = con.execute("DELETE FROM friends WHERE a = ? AND b = ?", (x, y)).rowcount
         con.execute("DELETE FROM friend_requests WHERE (from_id = ? AND to_id = ?) OR (from_id = ? AND to_id = ?)",
                     (user_id, other, other, user_id))
-        from . import collab   # не наверху: collab сам импортирует этот модуль
+        had_thread = con.execute(
+            "SELECT 1 FROM dm_members a JOIN dm_members b ON a.thread_id=b.thread_id"
+            " JOIN dm_threads t ON t.id=a.thread_id WHERE a.user_id=? AND b.user_id=? AND t.room_id IS NULL",
+            (user_id, other)).fetchone()
         collab.drop_shared(con, user_id, other)
+        departures = rooms.separate_blocked(con, user_id, other)
+        return BlockChange(user_id, other, bool(departures or was_friend or pending or (inserted and had_thread)), departures)
 
 
 def unblock(con: sqlite3.Connection, user_id: str, username: str) -> None:
@@ -345,11 +378,12 @@ def search(con: sqlite3.Connection, viewer_id: str, query: str) -> list[dict]:
         return []
     like = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
     rows = con.execute(
-        "SELECT id, username, display_name FROM users WHERE banned = 0 AND id != ? AND username LIKE ? ESCAPE '\\'"
+        "SELECT id, username, display_name, EXISTS(SELECT 1 FROM user_blocks"
+        " WHERE user_id=? AND blocked_id=users.id) AS blocked FROM users WHERE banned = 0 AND id != ? AND username LIKE ? ESCAPE '\\'"
         " AND id NOT IN (SELECT user_id FROM user_blocks WHERE blocked_id = ?)"
         " ORDER BY username = ? DESC, length(username), username LIMIT ?",
-        (viewer_id, like, viewer_id, q, SEARCH_MAX)).fetchall()
-    return [member(con, r) for r in rows]
+        (viewer_id, viewer_id, like, viewer_id, q, SEARCH_MAX)).fetchall()
+    return [{**member(con, r), "blocked": bool(r["blocked"])} for r in rows]
 
 
 # ---- «Сейчас слушают друзья» (полоска на Главной, API.md «Друзья» `GET /friends/now`) ----

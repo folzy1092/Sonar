@@ -53,6 +53,7 @@ async def serve_web(con, settings, status, ctx) -> None:
                      updater=ctx.updater)
     app.state.on_telegram_linked = lambda tg_id, user: telegram_linked(ctx, tg_id, user)
     app.state.on_friend = lambda kind, tg_id, username, display, rid: friend_notice(ctx, kind, tg_id, username, display, rid)
+    ctx.hub = app.state.hub
     app.state.on_dm = lambda tg_id, username, display, msg: dm_notice(ctx, tg_id, username, display, msg)
     app.state.on_group = lambda tg_id, chat, msg, mention: group_notice(ctx, tg_id, chat, msg, mention)
     app.state.on_reaction = lambda tg_id, item: reaction_notice(ctx, tg_id, item)

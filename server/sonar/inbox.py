@@ -162,7 +162,7 @@ def answer(con: sqlite3.Connection, me: str, item_id: str, action, now: int | No
     with tx(con):
         r = con.execute("SELECT * FROM inbox WHERE id = ? AND to_id = ? AND kind = 'suggestion' AND created_at > ?",
                         (item_id, me, now - RETENTION_MS)).fetchone()
-        if r is None:
+        if r is None or F.either_blocked(con, me, r["from_id"]):
             raise InboxError(404, "not_found", "Предложения нет")
         if r["answer"] == action:
             return {**item(con, r), "repeat": True}, r["from_id"]
@@ -197,7 +197,8 @@ def listing(con: sqlite3.Connection, me: str, since: int = 0, now: int | None = 
     rows = con.execute(
         "SELECT * FROM inbox WHERE to_id = ? AND (updated_at > ? OR (updated_at = ? AND id > ?)) AND created_at > ?"
         " AND from_id NOT IN (SELECT blocked_id FROM user_blocks WHERE user_id = ?)"
-        " ORDER BY updated_at, id LIMIT ?", (me, since, since, since_id, now - RETENTION_MS, me, LIST_MAX)).fetchall()
+        " AND from_id NOT IN (SELECT user_id FROM user_blocks WHERE blocked_id = ?)"
+        " ORDER BY updated_at, id LIMIT ?", (me, since, since, since_id, now - RETENTION_MS, me, me, LIST_MAX)).fetchall()
     return [item(con, r) for r in rows]
 
 

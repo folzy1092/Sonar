@@ -16,6 +16,7 @@ from .. import builds, subs, web_login_codes
 from ..accounts import Accounts, User
 from ..config import Settings
 from ..db import now_ms
+from ..live import Hub
 from ..logs import LogGroup
 from ..releases import Releases
 from ..status import Status
@@ -77,6 +78,8 @@ class Ctx:
     bot_username: str = "SonarMusicApp"
     updater: Updater | None = None
     github: builds.GitHub | None = None     # выпуск сборок из бота (bot/publishing.py)
+
+    hub: Hub | None = None
 
     def is_owner(self, tg_id: int) -> bool:
         return bool(self.settings.owner_tg_id) and tg_id == self.settings.owner_tg_id

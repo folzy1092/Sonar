@@ -30,7 +30,12 @@ def _publish(request: Request, thread_id: str, event: dict, sender: str | None =
     con = request.app.state.con
     hub = request.app.state.hub
     who = dm.members(con, thread_id)
-    _keep(request, hub.to_users(who, event))
+
+    async def deliver():
+        if not dm.hidden(con, thread_id):
+            await hub.to_users(who, event)
+
+    _keep(request, deliver())
     if sender is None or event.get("type") != "dm.message":
         return
     hook = getattr(request.app.state, "on_dm", None)

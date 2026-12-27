@@ -25,8 +25,15 @@ def _invite_event(request: Request, room_id: str, from_id: str, to_ids: list[str
     if not to_ids:
         return
     me = F.user_row(request.app.state.con, from_id)
-    _keep(request, request.app.state.hub.to_users(to_ids, {"type": "room.invite", "room_id": room_id,
-                                                           "from": me["username"] if me else ""}))
+
+    async def deliver():
+        con = request.app.state.con
+        active = [uid for uid in to_ids if rooms.invited(con, room_id, uid, now_ms())]
+        if active and me:
+            await request.app.state.hub.to_users(active, {"type": "room.invite", "room_id": room_id,
+                                                          "from": me["username"]})
+
+    _keep(request, deliver())
 
 
 @router.post("/rooms", status_code=201)

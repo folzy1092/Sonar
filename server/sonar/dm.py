@@ -103,9 +103,26 @@ def members(con: sqlite3.Connection, thread_id: str) -> list[str]:
     return [r[0] for r in con.execute("SELECT user_id FROM dm_members WHERE thread_id = ?", (thread_id,))]
 
 
+# t — проверяемый диалог. Проверяем блокировку в том же снимке, что и членство.
+_HIDDEN = """t.room_id IS NULL AND EXISTS (
+    SELECT 1 FROM dm_members a JOIN dm_members b ON a.thread_id=b.thread_id
+    JOIN user_blocks u ON u.user_id=a.user_id AND u.blocked_id=b.user_id
+    WHERE a.thread_id=t.id
+)"""
+
+
+def hidden(con: sqlite3.Connection, thread_id: str) -> bool:
+    return con.execute(f"SELECT 1 FROM dm_threads t WHERE t.id=? AND {_HIDDEN}", (thread_id,)).fetchone() is not None
+
+
 def _member_of(con: sqlite3.Connection, thread_id: str, user_id: str) -> None:
-    if user_id not in members(con, thread_id):
+    access = con.execute(
+        f"SELECT {_HIDDEN} FROM dm_threads t JOIN dm_members m ON m.thread_id=t.id"
+        " WHERE t.id=? AND m.user_id=?", (thread_id, user_id)).fetchone()
+    if access is None:
         raise DMError(404, "not_found", "Такого треда нет")
+    if access[0]:
+        raise DMError(403, "not_allowed", "Диалог недоступен")
 
 
 def _message(con: sqlite3.Connection, r: sqlite3.Row) -> dict:
@@ -130,7 +147,7 @@ def threads(con: sqlite3.Connection, me: str) -> list[dict]:
     """Мои треды, свежие сверху: собеседник, последнее сообщение, непрочитанные, отметки прочтения."""
     out = []
     for t in con.execute("SELECT t.id, t.room_id, m.read_at FROM dm_threads t JOIN dm_members m ON m.thread_id = t.id"
-                         " WHERE m.user_id = ?", (me,)).fetchall():
+                         f" WHERE m.user_id = ? AND NOT ({_HIDDEN})", (me,)).fetchall():
         others = [u for u in members(con, t["id"]) if u != me]
         peer_row = F.user_row(con, others[0]) if len(others) == 1 and not t["room_id"] else None
         last = con.execute("SELECT * FROM dm_messages WHERE thread_id = ? ORDER BY sent_at DESC, id DESC LIMIT 1",

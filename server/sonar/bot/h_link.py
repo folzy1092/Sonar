@@ -206,7 +206,9 @@ async def dm_button(q: CallbackQuery, ctx: Ctx):
         if sender is None:
             return
         try:
-            F.block(con, user.id, sender["username"])
+            change = F.block(con, user.id, sender["username"])
+            if getattr(ctx, "hub", None) is not None:
+                await change.publish(con, ctx.hub)
         except F.FriendError:
             return
         screen = S.dm_blocked(sender["username"])

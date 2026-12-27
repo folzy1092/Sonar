@@ -261,6 +261,17 @@ def test_inbox_since_and_retention_and_blocks(client, con, tok):
     assert client.get("/api/inbox", headers=h(tok["kostya"])).json()["items"] == []   # от заблокированных — нет
 
 
+def test_old_suggestions_are_unavailable_in_both_directions_after_block(client, tok):
+    to_kostya = suggest(client, tok).json()
+    to_mira = suggest(client, tok, "kostya", "mira").json()
+    assert client.post("/api/users/mira/block", headers=h(tok["kostya"])).status_code == 204
+    for recipient, item in (("kostya", to_kostya), ("mira", to_mira)):
+        auth = h(tok[recipient])
+        assert client.get("/api/inbox", headers=auth).json()["items"] == []
+        assert client.post(f"/api/suggestions/{item['id']}/answer", headers=auth, json={"action": "next"}).status_code == 404
+        assert client.post(f"/api/inbox/{item['id']}/read", headers=auth).status_code == 404
+
+
 def test_inbox_needs_session(client):
     assert client.get("/api/inbox").status_code == 401
     assert client.post("/api/reactions", json={}).status_code == 401

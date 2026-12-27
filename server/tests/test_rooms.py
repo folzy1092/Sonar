@@ -691,6 +691,37 @@ def join_room(client, tok, room_id, names):
     return wss
 
 
+@pytest.mark.parametrize(("by", "peer", "left"), [
+    ("mira", "kostya", "kostya"), ("kostya", "mira", "kostya"), ("kostya", "lev", "kostya"),
+])
+def test_block_in_open_room_updates_all_sessions_and_keeps_host(client, tok, con, by, peer, left):
+    rid = make_room(client, tok, ["kostya", "lev"])["id"]
+    guests = [open_ws(client, tok, "kostya") for _ in range(2)]
+    for ws in guests:
+        join(ws, rid)
+    lev = open_ws(client, tok, "lev")
+    before = join(lev, rid)["room"]
+    for ws in guests:
+        assert ws.receive_json()["room"] == before
+    host = open_ws(client, tok, "mira")
+    assert join(host, rid)["room"] == before
+    assert client.post(f"/api/users/{peer}/block", headers=h(tok[by])).status_code == 204
+    after = rooms.load(con, rid)
+    assert after["rev"] == before["rev"] + 1 and not after["closed"]
+    assert {m["username"] for m in after["members"]} == {"mira", "lev"}
+    for who, sock in [("mira", host), ("lev", lev), *[(left, ws) for ws in guests]]:
+        assert sock.receive_json() == {"type": "room.state", "room": after}
+        if who in (by, peer):
+            assert sock.receive_json() == {"type": "social.changed", "peer": peer if who == by else by}
+        quiet(sock)
+    for ws in guests:
+        assert join(ws, rid)["code"] == "not_member"
+    send_op(host, rid, type="queue.add", ref="sc:3")
+    assert lev.receive_json()["room"]["queue"][0]["ref"] == "sc:3"
+    for ws in guests:
+        quiet(ws)
+
+
 def test_block_with_host_forbids_invite_by_another_member(client, tok):
     room = make_room(client, tok, ["kostya"])
     join_room(client, tok, room["id"], ["kostya"])
