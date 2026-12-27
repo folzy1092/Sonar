@@ -10,6 +10,7 @@
   import { tempo } from '../../src/player/tempo.svelte'
   import { blendAnalysis } from '../../src/player/blend/analyze.svelte'
   import { setBuilder } from '../../src/player/blend/set-builder.svelte'
+  import { account } from '../../src/lib/account.svelte'
   import { accountScopeChanged } from '../../src/lib/library-scope'
   const q = new URLSearchParams(location.search)
   const style = STYLES.find(s => s.id === q.get('theme')) ?? STYLES[0]
@@ -25,6 +26,8 @@
   settings.mirror('audio.blend_tempo', 8)
   settings.mirror('audio.blend_key', true)
   settings.mirror('audio.crossfade', 6)
+  account.checked = true
+  account.server = 'https://example.invalid'
   settings.verifiedProfileStamp = () => 'fixture'
   tempo.rate = Number(q.get('rate') || 1)
   tempo.keep = !q.has('once')

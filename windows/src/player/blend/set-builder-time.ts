@@ -4,7 +4,7 @@ import type { BlendAnalysis } from './analysis'
 import { MIN_TRACK_MS, expectedB, plannedWallMs, startBar, type BlendSettings } from './controller.svelte'
 import { curvesFor } from './curves'
 import { preferForPair, type PairBinding } from './pair-feedback'
-import { barMs, plan, type TransitionPlan } from './planner'
+import { barMs, plan, type BlendKind, type TransitionPlan } from './planner'
 import { buildSet, isJump, type SetCurve, type SetResult } from './set-builder'
 import type { VocalTiming } from './tail'
 import type { EnergyEdit } from './set-builder-energy'
@@ -23,7 +23,12 @@ export interface TimedTrack {
   vocals?: VocalTiming
   first?: { rate: number; linked: boolean }
 }
+export type SetPoint<T = number> = { from: T; to: T } & (
+  | { kind: 'unknown' }
+  | { kind: BlendKind | 'crossfade'; outMs: number; inMs: number; overlapMs: number }
+)
 export interface TimedSet extends SetResult {
+  points: Array<SetPoint<string>>
   durationMs: number
   remainingMs: number
   overlapMs: number
@@ -76,7 +81,7 @@ async function transition(left: TimedTrack, right: TimedTrack, cursor: number, o
   if (!(next >= 0 && next < b.durationMs) || chosen.outMs < cursor) return
   const heard = plannedWallMs(chosen, 0, end, false)
   return {
-    next,
+    next, kind: chosen.kind, outMs: chosen.outMs, inMs: chosen.inMs,
     // Включаем тишину до вступления и после ухода, у «Эха» учитываем полтакта затухания.
     skippedMs: Math.max(0, a.durationMs - chosen.outMs - end * barMs(a)) / left.rate + chosen.inMs / right.rate,
     overlapMs: plannedWallMs(chosen, Math.max(0, chosen.inAtBar), end, false),
@@ -87,9 +92,9 @@ async function transition(left: TimedTrack, right: TimedTrack, cursor: number, o
 
 /** Целые треки в порядке G04. Слишком длинный можно пропустить, но не обрывать на середине. */
 export async function timeSet(
-  tracks: readonly TimedTrack[], curve: SetCurve, minutes: Exclude<SetLength, 0>, opts: Options,
+  tracks: readonly TimedTrack[], curve: SetCurve, minutes: SetLength, opts: Options,
 ): Promise<TimedSet> {
-  const target = minutes * 60_000
+  const target = minutes ? minutes * 60_000 : Number.MAX_SAFE_INTEGER
   const seen = new Set<string>()
   const pool = new Map<string, TimedTrack>()
   for (const track of tracks) {
@@ -120,7 +125,7 @@ async function measure(
   ranked: SetResult, pool: Map<string, TimedTrack>, target: number, unknown: number, opts: Options,
 ): Promise<TimedSet> {
   const result: TimedSet = {
-    rows: [], jumps: 0, analyzed: 0, unknown,
+    points: [], rows: [], jumps: 0, analyzed: 0, unknown,
     durationMs: 0, remainingMs: target, overlapMs: 0, dryMs: 0, fallbacks: 0,
     skippedMs: 0, tempoMs: 0, nextMs: null,
   }
@@ -153,6 +158,14 @@ async function measure(
     result.rows.push({ ...row, jump })
     if (jump) result.jumps++
     if (row.analyzed) result.analyzed++
+    if (previous) {
+      const from = previous.ref, to = track.ref
+      result.points.push(blend
+        ? { from, to, kind: blend.kind, outMs: blend.outMs, inMs: blend.inMs, overlapMs: blend.overlapMs }
+        : fallback > 0
+          ? { from, to, kind: 'crossfade', outMs: Math.max(0, previous.durationMs - fallback * previous.rate), inMs: 0, overlapMs: fallback }
+          : { from, to, kind: 'unknown' })
+    }
     if (previous && !blend) result.fallbacks++
     result.overlapMs += blend?.overlapMs ?? fallback
     result.skippedMs += blend?.skippedMs ?? 0

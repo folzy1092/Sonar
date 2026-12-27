@@ -3,6 +3,7 @@
 // (`set-builder.ts`) под выбранную кривую энергии. «Играть со сведением» — очередь в порядке сета и включённое
 // Сведение, ⊕ «В мои плейлисты» — свой плейлист «Сет · <имя> (копия)» (COMMUNITY Э10).
 
+import { setSource, sameSource, versionPoints, writeVersion, type SetVersion } from './set-versions'
 import { playlistRow } from '../playlist-queue'
 import { api, type ListTrack, type SetFile, type Track, type TrackSound } from '../../lib/api'
 import { onLibraryScopeChange } from '../../lib/library-scope'
@@ -63,7 +64,7 @@ const inputOf = (ref: string, a?: BlendAnalysis | null): SetInput => ({
 
 class SetBuilderStore {
   /** Открытая шторка: имя источника (плейлист, «Выбранное») и треки в порядке экрана. */
-  open = $state<{ name: string; tracks: Track[]; playlist?: string } | null>(null)
+  open = $state<{ name: string; tracks: Track[]; playlist?: string; source: string } | null>(null)
   /** Сколько треков не вошло (больше `SET_MAX`) — шторка говорит об этом. */
   cut = $state(0)
   curve = $state<SetCurve>('wave')
@@ -147,7 +148,7 @@ class SetBuilderStore {
   }
 
   /** Нумеруем вхождения после допуска и до первой сортировки. Анализ общий для одного ref. */
-  async start(tracks: Track[], name: string, playlist?: string) {
+  async start(tracks: Track[], name: string, playlist?: string, source = playlist ? 'playlist:' + playlist : 'selection') {
     if (!tracks.length) return
     this.close()
     const seq = ++this.#seq
@@ -169,7 +170,7 @@ class SetBuilderStore {
     const selected = admitted.slice(0, SET_MAX)
     this.excluded = tracks.length - admitted.length
     this.cut = admitted.length - selected.length
-    this.open = { name, tracks: selected, playlist }
+    this.open = { name, tracks: selected, playlist, source }
     this.done = 0
     const counts = new Map<string, number>()
     for (const tr of selected) counts.set(tr.ref, (counts.get(tr.ref) ?? 0) + 1)
@@ -344,18 +345,7 @@ class SetBuilderStore {
       if (!current()) return
       const prefs = currentBlendSettings()
       const cf = Number(settings.get('audio.crossfade'))
-      const rows = tracks.map((track, i) => {
-        const saved = sounds.get(track.ref) ?? null
-        const sound = ownSound(saved, tempo.keep, tempo.nextSound)
-        // tempo.trackChanged оставляет разовую скорость только при первом запуске
-        // или повторе текущей записи. Остальные берут профиль либо общую скорость.
-        const first = player.current?.ref === track.ref || (!player.current && !saved && !tempo.keep)
-          ? { rate: tempo.rate, linked: tempo.linked } : undefined
-        return {
-          ref: String(i), durationMs: track.duration_ms, rate: sound.rate, linked: sound.linked, first,
-          analysis: analysis(track.ref) ?? null, vocals: player.blendVocalsOf(track.ref)?.timing,
-        }
-      })
+      const rows = this.#timingRows(tracks, sounds, analysis)
       const crossfadeMs = Number.isFinite(cf) && cf > 0 ? cf * 1000 : 6000
       const key = JSON.stringify([curve, order, prefs, crossfadeMs, pairNotes.version,
         rows.map(({ ref, durationMs, rate, linked, first, vocals }) => [ref, durationMs, rate, linked, first, vocals])])
@@ -375,6 +365,21 @@ class SetBuilderStore {
           this.notice = t('Не удалось узнать скорость треков. Выбери длительность ещё раз.')
           if (offline.on || this.#monitor) void this.checkFiles()
         } else this.failed = true
+      }
+    })
+  }
+
+  #timingRows(tracks: Track[], sounds: Map<string, TrackSound | null>, analysis: (ref: string) => BlendAnalysis | null | undefined) {
+    return tracks.map((track, i) => {
+      const saved = sounds.get(track.ref) ?? null
+      const sound = ownSound(saved, tempo.keep, tempo.nextSound)
+      // tempo.trackChanged оставляет разовую скорость только при первом запуске
+      // или повторе текущей записи. Остальные берут профиль либо общую скорость.
+      const first = player.current?.ref === track.ref || (!player.current && !saved && !tempo.keep)
+        ? { rate: tempo.rate, linked: tempo.linked } : undefined
+      return {
+        ref: String(i), durationMs: track.duration_ms, rate: sound.rate, linked: sound.linked, first,
+        analysis: analysis(track.ref) ?? null, vocals: player.blendVocalsOf(track.ref)?.timing,
       }
     })
   }
@@ -411,6 +416,84 @@ class SetBuilderStore {
     // ещё не начатые анализы этого сета больше не нужны — снять из очереди (идущие доработают)
     if (this.open) blendAnalysis.cancel(this.open.tracks.map((tr) => tr.ref))
     this.open = null
+  }
+
+  async version(key: string, restore?: SetVersion) {
+    const open = this.open, preview = this.#preview
+    if (!open || !preview || !this.result?.rows.length || this.busy || this.validating || this.checking || this.analyzing) return
+    this.validating = true
+    const seq = this.#seq, revision = ++this.#revision
+    const current = () => seq === this.#seq && revision === this.#revision && this.#owner === importStamp()
+    try {
+      if (!this.#owner || !current()) throw new Error('session')
+      const tracks = open.tracks
+      let swap: Replacement | null = null
+      if (restore) {
+        if (!sameSource(restore, tracks)) return 'changed'
+        if (restore.replacement) {
+          const r = restore.replacement
+          swap = await replacement({ slot: String(r.slot), track: tracks[r.slot] },
+            tracks, this.#original, this.#owner, current, r) ?? null
+          if (!current()) return
+          if (!swap) return 'changed'
+        }
+      }
+      const order = this.rows.map(r => Number(r.slot))
+      const effective = tracks.map((t, i) => this.swap?.slot === String(i) ? this.swap.track : t)
+      let forecast = preview.timed
+      if (!forecast) {
+        const sounds = await (this.#profiles ??= this.#loadProfiles(effective, seq))
+        if (!current()) return
+        const rows = this.#timingRows(effective, sounds, ref => this.#found.get(ref))
+        const cf = Number(settings.get('audio.crossfade'))
+        forecast = await timeSet(rows, this.curve, 0, {
+          settings: currentBlendSettings(), current, order: order.map(String), frozen: true,
+          crossfadeMs: Number.isFinite(cf) && cf > 0 ? cf * 1000 : 6000,
+          feedback: (a, b) => pairNotes.bind(a, b).catch(() => undefined),
+        })
+      }
+      if (!current()) return
+      const s = this.swap
+      const versions = writeVersion(key, {
+        v: 1, id: crypto.randomUUID(), createdMs: Date.now(), undo: !!restore,
+        source: setSource(tracks), order, pins: [...this.pins].map(Number),
+        baseOrder: preview.order?.map(Number), basePins: [...preview.pins].map(Number),
+        curve: this.curve, minutes: this.minutes, energy: this.energy,
+        replacement: s ? { slot: Number(s.slot), ref: s.track.ref, durationMs: s.track.duration_ms,
+          bytes: s.checked.bytes, stamp: s.checked.stamp } : undefined,
+        estimateMs: forecast.rows.length === order.length ? forecast.durationMs : undefined,
+        transitions: versionPoints(order, forecast),
+      })
+      if (!restore) return versions
+      // Сначала сохраняем черновик. Ни ошибка записи, ни поздний ответ не меняют редактор.
+      this.#resetReport()
+      this.#profiles = null
+      this.#baselines.clear()
+      if (this.swap) this.#found.delete(this.swap.track.ref)
+      if (swap) this.#found.set(swap.track.ref, swap.analysis)
+      this.swap = swap
+      this.curve = restore.curve
+      this.energy = restore.energy
+      this.editingEnergy = !!restore.energy
+      this.minutes = restore.minutes
+      this.pins = new Set(restore.pins.map(String))
+      const pins = restore.basePins.length === this.pins.size && restore.basePins.every(i => this.pins.has(String(i)))
+        ? this.pins : new Set(restore.basePins.map(String))
+      const input = tracks.map((t, i) => inputOf(String(i), this.#found.get(swap?.slot === String(i) ? swap.track.ref : t.ref)))
+      const result = rankInOrder(input, restore.order.map(String))
+      this.#preview = { result, timed: null, minutes: this.minutes, curve: this.curve, energy: this.energy,
+        pins, order: restore.baseOrder?.map(String) }
+      this.notice = t('Версия восстановлена')
+      return versions
+    } catch {
+      if (current()) this.#profiles = null
+      return
+    } finally {
+      if (seq === this.#seq) {
+        this.validating = false
+        if ((offline.on || this.#monitor) && !this.report) void this.checkFiles()
+      }
+    }
   }
 
   /** Треки в порядке сета. */
