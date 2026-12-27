@@ -1,5 +1,7 @@
 package com.folzy.sonar.features.home
 
+import com.folzy.sonar.playback.wave.WaveSources
+import com.folzy.sonar.core.model.Service
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -55,7 +57,7 @@ import com.folzy.sonar.ui.theme.TypeScale
 
 // Настроения Sonar Mix — порт `WaveModeSheet` iPhone (`ios/Sonar/Features/Home/WaveModeSheet.swift`). Режимы те же, что на
 // ПК (`wave.rs` MODES) и в `WaveMode`. Плитки в две колонки, у каждой свой цвет: подсветка справа и значок; выбранная —
-// белая. «Готово» закрывает; если волна играет, она перезапускается в новом настроении (`PlayerController.setWaveMode`).
+// белая. «Готово» закрывает; настроение меняет только будущие предложения (`PlayerController.setWaveMode`).
 // Менять в обоих местах: iOS, Android (значки и цвета — `WaveModeStyle`).
 
 private val TileHeight = 58.dp
@@ -162,6 +164,7 @@ fun WaveModeSheet(player: PlayerController, onDismiss: () -> Unit) {
 private fun MixOptionsRows() {
     val store = SonarApp.waveMixOptions
     val picked by store.choices.collectAsState()
+    val catalog by WaveSources.state.collectAsState()
     Column(Modifier.padding(top = Sp.s4), verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
         Text(t("Подбор музыки"), color = Theme.text, style = TypeScale.body.style(FontWeight.Bold))
         MixChoices("Сколько нового?", picked.discovery,
@@ -180,10 +183,14 @@ private fun MixOptionsRows() {
         MixChoices("Жанр", picked.genre, listOf("any" to "Любой жанр", "rap" to "Рэп и хип-хоп")) {
             store.set(WaveOptionsStore.GENRE, it)
         }
-        if (picked.filtered) {
+        MixChoices("Источник", catalog.service?.raw ?: "any",
+            listOf("any" to "Любой сервис") + Service.entries.map { it.id.raw to it.title }) { id ->
+            WaveSources.select(Service.entries.firstOrNull { it.id.raw == id }?.id)
+        }
+        if (picked.filtered || catalog.service != null) {
             Text(text = t("Фильтры сработают при следующем подборе."), color = Theme.textSecondary, style = TypeScale.body.style())
             Text(text = t("Сбросить фильтры"), color = Theme.text,
-                modifier = Modifier.pressable(role = Role.Button, onClick = store::resetFilters).padding(10.dp))
+                modifier = Modifier.pressable(role = Role.Button, onClick = { WaveSources.select(null); store.resetFilters() }).padding(10.dp))
         }
     }
 }

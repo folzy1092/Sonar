@@ -465,6 +465,7 @@ object PlaybackCommands {
         val publicGuest = privateListening.mark()
         val boundary = accountEpoch.incrementAndGet()
         privateListening.changeOwner()
+        com.folzy.sonar.playback.wave.WaveSources.select(null, ownerChanged = true)
         poster {
             discardOlderThan(boundary)
             if (boundary == accountGeneration) service?.adoptAccount(publicGuest) ?: ifDetached()
@@ -475,6 +476,7 @@ object PlaybackCommands {
     fun forgetQueue(ifDetached: () -> Unit = {}) {
         val boundary = accountEpoch.incrementAndGet()
         privateListening.changeOwner()
+        com.folzy.sonar.playback.wave.WaveSources.select(null, ownerChanged = true)
         poster {
             discardOlderThan(boundary)
             service?.forgetForSignOut() ?: ifDetached()

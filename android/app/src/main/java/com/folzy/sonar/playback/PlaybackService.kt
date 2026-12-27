@@ -65,6 +65,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -299,6 +301,14 @@ class PlaybackService : MediaLibraryService() {
             (application as SonarApp).installedBuild.state.collect {
                 if (!SonarApp.buildPlaybackAllowed()) pauseForBuildAccess()
             }
+        }
+        scope.launch {
+            combine(SonarApp.waveMixOptions.choices, com.folzy.sonar.playback.wave.WaveSources.state,
+                SonarApp.artistPrefs.prefs) { options, source, artists -> Triple(options, source, artists) }
+                .drop(1).collect {
+                    if (waveState.value.active && !waveState.value.loading && playbackOwner == PlaybackCommands.accountGeneration &&
+                        playbackAccount == accountKey()) waveDriver.retune()
+                }
         }
         scope.launch { SonarApp.offline.queuePrune.collect { offlineGuard.onOffline() } }
         // Действует и при погашенном экране, без открытой страницы плейлиста.
@@ -978,6 +988,8 @@ class PlaybackService : MediaLibraryService() {
     }
 
     /** При принятом B новая команда меняет только продолжение после стыка. */
+    internal val keepWaveHead get() = keepPartyHead || decks.probingNext
+
     private val keepPartyHead: Boolean get() {
         if (!decks.blend.isActive && decks.blend.phase != BlendPhase.PREROLLING) return false
         val pair = decks.blend.next ?: return false
@@ -1792,6 +1804,24 @@ class PlaybackService : MediaLibraryService() {
         )
     }
 
+    internal fun retuneWave(mode: WaveMode) {
+        if (playbackOwner == PlaybackCommands.accountGeneration && playbackAccount == accountKey()) waveDriver.retune(mode)
+    }
+
+    internal fun waveFeedback(expected: WaveState, epoch: Long, undo: Boolean) {
+        if (waveState.value !== expected || !expected.active || expected.loading || !publicListening ||
+            timelineEpoch.current != epoch || playbackOwner != PlaybackCommands.accountGeneration ||
+            playbackAccount != accountKey() || PlaybackCommands.forwarder?.isActive == true) return
+        if (undo) {
+            val key = expected.lastReduced ?: return
+            waveDriver.retune(undo = key)
+        } else {
+            val current = order.getOrNull(pos) ?: return
+            if (current !in origins.automatic || current in origins.manual) return
+            waveDriver.retune(reduce = currentTrack ?: return)
+        }
+    }
+
     internal fun cancelPendingWave() {
         if (waveState.value.loading) waveDriver.cancelPendingStart()
     }
@@ -1991,6 +2021,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** Вход из «без аккаунта» (`SessionHooks.adoptPlayback`): снимок `local` — прочь, очередь пишется под новым id. */
     internal fun adoptAccount(publicGuest: Long?) {
+        waveDriver.reset()
         listening.discardFailure()
         if (currentTrack != null && (publicGuest == null || playPrivacy != publicGuest)) clearQueueForSignOut()
         playPrivacy = privateListening.mark()

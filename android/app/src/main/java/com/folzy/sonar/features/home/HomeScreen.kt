@@ -1,5 +1,8 @@
 package com.folzy.sonar.features.home
 
+import com.folzy.sonar.playback.PlaybackCommands
+import com.folzy.sonar.playback.wave.WaveSources
+import com.folzy.sonar.playback.privateListening
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -276,6 +279,7 @@ private fun HomeList(
                 modifier = Modifier.padding(top = WaveTop),
             )
         }
+        item(key = "wave-feedback") { MixFeedback(player, wave) }
         item(key = "wave-filter-notice") { WaveFilterNotice(player) }
         for (section in layout.visible(grid)) {
             item(key = section.name) {
@@ -296,15 +300,61 @@ private fun HomeList(
 }
 
 @Composable
+private fun MixFeedback(player: PlayerController, wave: WaveState) {
+    if (!wave.active || wave.loading || privateListening.state.collectAsState().value.active) return
+    if (wave.shortage) {
+        Text(t("Новых исполнителей меньше, чем выбрано. Добавь другие источники или расширь фильтры."),
+            style = TypeScale.small.style(), color = Theme.textSecondary,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = Sp.gutter).padding(top = Sp.s2))
+    }
+    val target by remember(player) {
+        player.state.map { state ->
+            val item = state.current
+            if (item == null || state.isRecap || !privateListening.publicSince(state.visibilityMark)) null
+            else Triple(item, state.timelineEpoch, state.pos in state.queueOrigins.automatic && state.pos !in state.queueOrigins.manual)
+        }.distinctUntilChanged()
+    }.collectAsState(initial = null)
+    val (track, epoch, suggested) = target ?: return
+    val reason = wave.reasons[track.ref]?.takeIf { suggested }
+    val previous = wave.lastReduced
+    if (reason == null && previous == null) return
+    Column(Modifier.fillMaxWidth().padding(horizontal = Sp.gutter).padding(top = Sp.s2)) {
+        if (reason != null) {
+            Text(track.title + " · " + t(reason.text), style = TypeScale.small.style(), color = Theme.textSecondary,
+                maxLines = 3, overflow = TextOverflow.Ellipsis)
+            if (track.mainArtistName.isNotBlank() && previous != track.mainArtistName) {
+                Text(t("Меньше такого"), style = TypeScale.small.style(FontWeight.SemiBold), color = Theme.text,
+                    modifier = Modifier.pressable(role = Role.Button, onClick = {
+                        PlaybackCommands.handoffService()?.waveFeedback(wave, epoch, undo = false)
+                    }).padding(vertical = Sp.s4))
+            }
+        }
+        if (previous != null) {
+            Text(previous + " · " + t("В этом миксе будет меньше треков этого артиста."),
+                style = TypeScale.small.style(), color = Theme.textSecondary)
+            Text(t("Отменить"), style = TypeScale.small.style(FontWeight.SemiBold), color = Theme.text,
+                modifier = Modifier.pressable(role = Role.Button, onClick = {
+                    PlaybackCommands.handoffService()?.waveFeedback(wave, epoch, undo = true)
+                }).padding(vertical = Sp.s4))
+        }
+    }
+}
+
+@Composable
 private fun WaveFilterNotice(player: PlayerController) {
     val options = SonarApp.waveMixOptions
     val choice by options.choices.collectAsState()
     val error by remember(player) { player.state.map { it.error }.distinctUntilChanged() }.collectAsState(null)
-    if (!choice.filtered || error != t(WaveOptionsStore.NO_MATCH)) return
+    val catalog by WaveSources.state.collectAsState()
+    val message = when {
+        catalog.service != null && error == t(WaveSources.EMPTY) -> t(WaveSources.EMPTY)
+        choice.filtered && error == t(WaveOptionsStore.NO_MATCH) -> t(WaveOptionsStore.NO_MATCH)
+        else -> return
+    }
     Column(Modifier.fillMaxWidth().padding(horizontal = Sp.gutter, vertical = Sp.s2)) {
-        Text(text = t(WaveOptionsStore.NO_MATCH), style = TypeScale.body.style(), color = Theme.textSecondary)
+        Text(text = message, style = TypeScale.body.style(), color = Theme.textSecondary)
         Text(text = t("Сбросить фильтры"), color = Theme.text,
-            modifier = Modifier.pressable(role = Role.Button, onClick = options::resetFilters).padding(vertical = Sp.s2))
+            modifier = Modifier.pressable(role = Role.Button, onClick = { WaveSources.select(null); options.resetFilters() }).padding(vertical = Sp.s2))
     }
 }
 

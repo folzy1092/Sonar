@@ -244,15 +244,13 @@ class PlayerController internal constructor(
         PlaybackService.commands.startWave(seed, mode)
     }
 
-    /**
-     * Сменить режим волны и запомнить; волна играет или ещё грузится — перезапустить в новом режиме (по тому же треку, если
-     * была «по треку»; пока грузится, `wave.seed` — сид идущего старта).
-     */
+    /** Играющий или приостановленный Mix меняет только будущие предложения. */
     fun setWaveMode(mode: WaveMode) {
         if (mode == waveMode) return
         WaveStore.saveMode(context, mode)
         val wave = waveState.value
-        if (wave.loading || wave.active) startWave(wave.seed, mode)
+        if (wave.active) PlaybackCommands.handoffService()?.retuneWave(mode)
+        else if (wave.loading) startWave(wave.seed, mode)
     }
 
     // Очередь (экран очереди): `state.queue` — в порядке игры, `state.upcoming` — «Далее»

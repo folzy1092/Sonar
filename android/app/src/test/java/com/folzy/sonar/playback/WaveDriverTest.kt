@@ -101,6 +101,31 @@ class WaveDriverTest {
         override fun refresh() = Unit
     }
 
+    private class RealQueue : WaveHost {
+        lateinit var queue: QueueModel<Track>
+        var starts = 0
+        override var keepNext = false
+        override val size get() = queue.order.size
+        override val position get() = queue.pos
+        override fun replace(tracks: List<Track>, context: String?, firstSuggestion: Int) {
+            starts++
+            queue = QueueModel(tracks, tracks.indices.toList(), 0,
+                QueueOrigins(automatic = (firstSuggestion until tracks.size).toSet()))
+        }
+        override fun append(tracks: List<Track>): Boolean {
+            queue = queue.appended(tracks)
+            return true
+        }
+        override fun truncate(keep: Int): List<Track> {
+            val gone = queue.origins.waveTail(queue.order, position, keep)
+            val removed = gone.map(queue.items::get)
+            queue = queue.withoutUpcoming(gone.toSet())
+            return removed
+        }
+        override fun refresh() = Unit
+        fun tracks() = queue.order.map(queue.items::get)
+    }
+
     private val scope = CoroutineScope(Dispatchers.Unconfined)
     private val source = FakeSource()
     private val inputs = FakeInputs()
@@ -121,6 +146,58 @@ class WaveDriverTest {
         val driver = WaveDriver(ContextWrapper(null), scope, host, ::createWave, storedMode = { WaveMode.Own })
         driver.start(null, WaveMode.Own)
         return driver
+    }
+
+    @Test
+    fun moodAndFeedbackReplaceOnlyFutureSuggestionsAndKeepAcceptedB() {
+        val host = RealQueue()
+        val driver = startedDriver(host)
+        val initial = host.tracks()
+        val a = initial[0]
+        val b = initial[1]
+        val manual = makeTrack("sc:manual", "Manual")
+        host.queue = host.queue.append(listOf(manual))
+        host.keepNext = true
+        driver.retune(WaveMode.Calm)
+        assertEquals(WaveMode.Calm, WaveStore.state.value.mode)
+        assertEquals(initial.take(2) + manual, host.tracks().take(3))
+        assertTrue(host.tracks().size > 3)
+        assertEquals(1, host.starts)
+        assertTrue(host.queue.order[2] in host.queue.origins.manual)
+        assertTrue(WaveStore.state.value.reasons.containsKey(b.ref))
+        driver.retune(reduce = b)
+        assertEquals(initial.take(2) + manual, host.tracks().take(3))
+        assertTrue(host.tracks().drop(3).none { it.artistKey == b.artistKey })
+        assertEquals(b.mainArtistName, WaveStore.state.value.lastReduced)
+        host.keepNext = false
+        driver.retune(undo = b.artistKey)
+        assertEquals(null, WaveStore.state.value.lastReduced)
+        assertEquals(a, host.tracks().first())
+        assertEquals(manual, host.tracks()[1])
+        assertTrue(host.tracks().drop(2).any { it.artistKey == b.artistKey })
+        assertEquals(1, host.starts)
+        assertEquals(1, created.size)
+    }
+
+    @Test
+    fun pendingSelectionCannotAppendAfterRetuneOrUserQueueReplacement() {
+        val host = RealQueue()
+        val driver = startedDriver(host)
+        val a = host.tracks().first()
+        val waiting = CompletableDeferred<Unit>()
+        source.onFirstCall = { waiting.await() }
+        driver.retune(WaveMode.Calm)
+        assertEquals(listOf(a), host.tracks())
+        driver.retune(WaveMode.Hard)
+        val fresh = host.tracks()
+        assertTrue(fresh.size > 1)
+        waiting.complete(Unit)
+        assertEquals(fresh, host.tracks())
+        assertEquals(WaveMode.Hard, WaveStore.state.value.mode)
+        driver.queueReplaced()
+        driver.retune(WaveMode.Own)
+        assertEquals(fresh, host.tracks())
+        assertTrue(WaveStore.state.value.reasons.isEmpty())
     }
 
     @Test

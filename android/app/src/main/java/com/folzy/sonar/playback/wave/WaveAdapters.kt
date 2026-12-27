@@ -24,6 +24,8 @@ class SonarWaveInputs : WaveInputs {
 
     override fun discovery(): String = SonarApp.waveMixOptions.choices.value.discovery
 
+    override fun catalog() = WaveSources.state.value
+
     override fun optionRevision(): Long = SonarApp.waveMixOptions.revision()
 
     override fun ownerId(): String? = SonarApp.account.user?.id

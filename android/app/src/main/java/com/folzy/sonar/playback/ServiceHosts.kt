@@ -38,6 +38,8 @@ internal class ServiceRecapHost(private val service: PlaybackService) : RecapHos
 
 /** Волна: размер и позиция очереди, замена, порция в конец, обрезка «Далее». */
 internal class ServiceWaveHost(private val service: PlaybackService, private val recap: RecapSession) : WaveHost {
+    override val keepNext: Boolean get() = service.keepWaveHead
+    override val canRetune: Boolean get() = !recap.isActive && !service.inRoom
     override val size: Int get() = service.order.size
     override val position: Int get() = service.pos
 
