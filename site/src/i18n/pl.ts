@@ -2,6 +2,22 @@
 import type { Dict } from '.'
 
 const pl: Dict = {
+  "Разобраться с подключением": "Sprawdź połączenie",
+  "Какой сервис не работает?": "Który serwis nie działa?",
+  "Не удаётся войти": "Nie mogę się zalogować",
+  "Вошёл, но треков нет": "Po zalogowaniu brak utworów",
+  "Треки есть, но не играют": "Utwory są, ale nie grają",
+  "На каком этапе возникла проблема?": "Na którym etapie pojawił się problem?",
+  "Нет свежих данных о сервисе. Проверь, открывается ли его сайт на этом устройстве.": "Brak aktualnych danych. Sprawdź, czy na tym urządzeniu otwiera się strona serwisu.",
+  "Сервис отвечает. Личный вход и звук можно проверить только в приложении.": "Serwis odpowiada. Logowanie do konta i dźwięk sprawdzisz tylko w aplikacji.",
+  "Сервис работает с перебоями. Повтори попытку чуть позже.": "Serwis działa z przerwami. Spróbuj ponownie później.",
+  "Сервис сейчас недоступен. Дождись восстановления и попробуй снова.": "Serwis jest niedostępny. Spróbuj ponownie, gdy zacznie działać.",
+  "Заверши вход в окне сервиса. Вернись в Sonar и проверь статус в Настройках → Сервисы.": "Dokończ logowanie w oknie serwisu. Wróć do Sonar i sprawdź stan w Ustawieniach → Serwisy.",
+  "Запроси новый код в Sonar. Введи его на странице Яндекса и вернись в приложение. Не отправляй код в поддержку.": "Poproś o nowy kod w Sonar. Wpisz go na stronie Yandex i wróć do aplikacji. Nie wysyłaj kodu do pomocy technicznej.",
+  "Проверь аккаунт в Настройках → Сервисы. Найди знакомый трек в поиске этого сервиса. Если он есть, а плейлист пуст, обнови плейлист.": "Sprawdź konto w Ustawieniach → Serwisy. Wyszukaj znany utwór w tym serwisie. Jeśli jest, ale playlista jest pusta, odśwież ją.",
+  "Запусти другой трек из того же сервиса. Если играет, проверь доступность первой песни в самом сервисе. Если звука нет нигде, проверь громкость и устройство вывода.": "Odtwórz inny utwór z tego samego serwisu. Jeśli gra, sprawdź dostępność pierwszej piosenki w serwisie. Jeśli nic nie słychać, sprawdź głośność i urządzenie wyjściowe.",
+  "На шаг назад": "Wróć o krok",
+  "Вернуться к инструкции": "Wróć do instrukcji",
   "Два тестовых сигнала": "Dwa dźwięki testowe",
   "Послушать переход": "Odtwórz przejście",
   "Остановить пример": "Zatrzymaj przykład",

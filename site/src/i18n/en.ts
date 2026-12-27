@@ -2,6 +2,22 @@
 import type { Dict } from '.'
 
 const en: Dict = {
+  "Разобраться с подключением": "Troubleshoot connection",
+  "Какой сервис не работает?": "Which service isn’t working?",
+  "Не удаётся войти": "I can’t sign in",
+  "Вошёл, но треков нет": "I’m signed in but tracks are missing",
+  "Треки есть, но не играют": "Tracks appear but won’t play",
+  "На каком этапе возникла проблема?": "Where did you get stuck?",
+  "Нет свежих данных о сервисе. Проверь, открывается ли его сайт на этом устройстве.": "No recent status available. Try opening the service’s website on this device.",
+  "Сервис отвечает. Личный вход и звук можно проверить только в приложении.": "The service responds. You can only check your sign-in and audio in the app.",
+  "Сервис работает с перебоями. Повтори попытку чуть позже.": "The service is having intermittent issues. Try again later.",
+  "Сервис сейчас недоступен. Дождись восстановления и попробуй снова.": "The service is unavailable. Try again when it’s back online.",
+  "Заверши вход в окне сервиса. Вернись в Sonar и проверь статус в Настройках → Сервисы.": "Sign in through the service window. Return to Sonar and check Settings → Services.",
+  "Запроси новый код в Sonar. Введи его на странице Яндекса и вернись в приложение. Не отправляй код в поддержку.": "Request a new code in Sonar. Enter it on Yandex and return to the app. Don’t send the code to support.",
+  "Проверь аккаунт в Настройках → Сервисы. Найди знакомый трек в поиске этого сервиса. Если он есть, а плейлист пуст, обнови плейлист.": "Check your account under Settings → Services. Search this service for a familiar track. If it appears but the playlist is empty, refresh the playlist.",
+  "Запусти другой трек из того же сервиса. Если играет, проверь доступность первой песни в самом сервисе. Если звука нет нигде, проверь громкость и устройство вывода.": "Play another track from the same service. If it plays, check the first track’s availability on the service. If nothing plays, check the volume and audio output.",
+  "На шаг назад": "Back one step",
+  "Вернуться к инструкции": "Back to instructions",
   "Два тестовых сигнала": "Two test tones",
   "Послушать переход": "Play transition",
   "Остановить пример": "Stop example",

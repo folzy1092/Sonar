@@ -4,6 +4,7 @@ import { LINKS } from '../../config'
 import { FAQ } from '../../content/faq'
 import { useT, type Lang } from '../../i18n'
 import { normalize, plainText } from '../../lib/faq'
+import ServiceCheck from './ServiceCheck.astro'
 import Icon from '../Icon.astro'
 import RichText from '../RichText.astro'
 
@@ -20,7 +21,9 @@ const groups = FAQ.map((g) => ({
   items: g.items.map((item) => {
     const q = t(item.q)
     const a = item.a.map((p) => t(p))
-    return { id: item.id, q, a, search: normalize([q, ...a.map(plainText)].join(' ')) }
+    const keywords = [q, ...a.map(plainText)]
+    if (item.id === 'connect') keywords.push(t('Разобраться с подключением'))
+    return { id: item.id, q, a, search: normalize(keywords.join(' ')) }
   }),
 }))
 
@@ -65,6 +68,7 @@ const strings = { copied: t('Ссылка скопирована'), copy: t('С�
                   {item.a.map((p) => (
                     <RichText lang={lang} text={p} />
                   ))}
+                  {item.id === 'connect' && <ServiceCheck lang={lang} />}
                   <button class="qa__copy" type="button" data-qa-copy aria-label={strings.copy}>
                     <Icon name="mc:link-line" />
                     <span data-qa-copy-label>#{item.id}</span>
@@ -188,6 +192,8 @@ const strings = { copied: t('Ссылка скопирована'), copy: t('С�
 
   .qa__inner :global(p) { max-width: 70ch; }
 
+  .qa__inner.checking > :global(p),
+  .qa__inner.checking > .qa__copy { display: none; }
   .qa__copy {
     justify-self: start;
     display: inline-flex;

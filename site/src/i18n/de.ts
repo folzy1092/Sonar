@@ -2,6 +2,22 @@
 import type { Dict } from '.'
 
 const de: Dict = {
+  "Разобраться с подключением": "Verbindung prüfen",
+  "Какой сервис не работает?": "Welcher Dienst funktioniert nicht?",
+  "Не удаётся войти": "Anmeldung fehlgeschlagen",
+  "Вошёл, но треков нет": "Nach der Anmeldung fehlen Titel",
+  "Треки есть, но не играют": "Titel lassen sich nicht abspielen",
+  "На каком этапе возникла проблема?": "Wo hakt es?",
+  "Нет свежих данных о сервисе. Проверь, открывается ли его сайт на этом устройстве.": "Keine aktuellen Daten. Prüfe, ob die Website des Dienstes auf diesem Gerät erreichbar ist.",
+  "Сервис отвечает. Личный вход и звук можно проверить только в приложении.": "Der Dienst antwortet. Deine Anmeldung und den Ton kannst du nur in der App prüfen.",
+  "Сервис работает с перебоями. Повтори попытку чуть позже.": "Der Dienst hat zeitweise Probleme. Versuche es später erneut.",
+  "Сервис сейчас недоступен. Дождись восстановления и попробуй снова.": "Der Dienst ist derzeit nicht erreichbar. Versuche es erneut, wenn er wieder verfügbar ist.",
+  "Заверши вход в окне сервиса. Вернись в Sonar и проверь статус в Настройках → Сервисы.": "Schließe die Anmeldung im Fenster des Dienstes ab. Prüfe dann in Sonar den Status unter Einstellungen → Dienste.",
+  "Запроси новый код в Sonar. Введи его на странице Яндекса и вернись в приложение. Не отправляй код в поддержку.": "Fordere in Sonar einen neuen Code an. Gib ihn auf der Yandex-Seite ein und kehre zur App zurück. Schicke den Code nicht an den Support.",
+  "Проверь аккаунт в Настройках → Сервисы. Найди знакомый трек в поиске этого сервиса. Если он есть, а плейлист пуст, обнови плейлист.": "Prüfe dein Konto unter Einstellungen → Dienste. Suche bei diesem Dienst nach einem bekannten Titel. Findest du ihn, aber die Playlist ist leer, aktualisiere die Playlist.",
+  "Запусти другой трек из того же сервиса. Если играет, проверь доступность первой песни в самом сервисе. Если звука нет нигде, проверь громкость и устройство вывода.": "Spiele einen anderen Titel desselben Dienstes ab. Funktioniert das, prüfe den ersten Titel direkt beim Dienst. Hörst du gar nichts, prüfe Lautstärke und Ausgabegerät.",
+  "На шаг назад": "Einen Schritt zurück",
+  "Вернуться к инструкции": "Zurück zur Anleitung",
   "Два тестовых сигнала": "Zwei Testtöne",
   "Послушать переход": "Übergang anhören",
   "Остановить пример": "Beispiel stoppen",

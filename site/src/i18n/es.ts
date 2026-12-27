@@ -2,6 +2,22 @@
 import type { Dict } from '.'
 
 const es: Dict = {
+  "Разобраться с подключением": "Revisar la conexión",
+  "Какой сервис не работает?": "¿Qué servicio no funciona?",
+  "Не удаётся войти": "No puedo iniciar sesión",
+  "Вошёл, но треков нет": "He entrado, pero no veo canciones",
+  "Треки есть, но не играют": "Veo canciones, pero no suenan",
+  "На каком этапе возникла проблема?": "¿Dónde surgió el problema?",
+  "Нет свежих данных о сервисе. Проверь, открывается ли его сайт на этом устройстве.": "Sin datos recientes. Comprueba si puedes abrir la web del servicio en este dispositivo.",
+  "Сервис отвечает. Личный вход и звук можно проверить только в приложении.": "El servicio responde. Solo puedes comprobar tu sesión y el audio en la aplicación.",
+  "Сервис работает с перебоями. Повтори попытку чуть позже.": "El servicio funciona de forma intermitente. Vuelve a intentarlo más tarde.",
+  "Сервис сейчас недоступен. Дождись восстановления и попробуй снова.": "El servicio no está disponible. Vuelve a intentarlo cuando se restablezca.",
+  "Заверши вход в окне сервиса. Вернись в Sonar и проверь статус в Настройках → Сервисы.": "Completa el inicio de sesión en la ventana del servicio. Vuelve a Sonar y comprueba el estado en Ajustes → Servicios.",
+  "Запроси новый код в Sonar. Введи его на странице Яндекса и вернись в приложение. Не отправляй код в поддержку.": "Pide otro código en Sonar. Introdúcelo en la página de Yandex y vuelve a la aplicación. No envíes el código a soporte.",
+  "Проверь аккаунт в Настройках → Сервисы. Найди знакомый трек в поиске этого сервиса. Если он есть, а плейлист пуст, обнови плейлист.": "Comprueba tu cuenta en Ajustes → Servicios. Busca una canción conocida en ese servicio. Si aparece, pero la lista está vacía, actualiza la lista.",
+  "Запусти другой трек из того же сервиса. Если играет, проверь доступность первой песни в самом сервисе. Если звука нет нигде, проверь громкость и устройство вывода.": "Reproduce otra canción del mismo servicio. Si suena, comprueba la disponibilidad de la primera en el servicio. Si no suena nada, revisa el volumen y la salida de audio.",
+  "На шаг назад": "Volver al paso anterior",
+  "Вернуться к инструкции": "Volver a las instrucciones",
   "Два тестовых сигнала": "Dos tonos de prueba",
   "Послушать переход": "Escuchar transición",
   "Остановить пример": "Detener ejemplo",
