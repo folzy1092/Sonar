@@ -158,7 +158,7 @@ internal fun SettingsProfileSection() {
         }
         create.launch(if (portable) "Sonar.sonarprefs" else "Sonar-Android.sonarprefs")
     }
-    SettingsSection(title = t("Профиль настроек"), footer = t("Профиль не содержит паролей, аккаунтов или музыки.")) {
+    SettingsSection(title = t("Профиль настроек"), footer = t("Ссылка переносит только несколько настроек, не полный профиль.") + " " + t("Профиль не содержит паролей, аккаунтов или музыки.")) {
         ActionRow(t("Скопировать ссылку на настройки"), onClick = {
             context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(
                 ClipData.newPlainText(t("Профиль настроек"), SettingsProfile.SITE + snapshot(context)))

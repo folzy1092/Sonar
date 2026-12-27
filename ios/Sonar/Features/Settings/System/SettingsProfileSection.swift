@@ -35,7 +35,7 @@ struct SettingsProfileSection: View {
     @State private var document: SettingsProfileDocument?
 
     var body: some View {
-        SystemSection(title: t("Профиль настроек"), footer: t("Профиль не содержит паролей, аккаунтов или музыки.")) {
+        SystemSection(title: t("Профиль настроек"), footer: t("Ссылка переносит только несколько настроек, не полный профиль.") + " " + t("Профиль не содержит паролей, аккаунтов или музыки.")) {
             SystemButtonRow(icon: .link, title: t("Скопировать ссылку на настройки")) {
                 UIPasteboard.general.string = SettingsProfile.snapshot(settings).link
                 router.say(t("Ссылка скопирована"))
