@@ -1,3 +1,7 @@
+import { remote } from '../lib/remote.svelte'
+import { ChatDrafts } from '../lib/dm/dm-drafts.svelte'
+import { roomLive } from '../lib/rooms/room-live.svelte'
+import { tempo } from './tempo.svelte'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { api, type Track } from '../lib/api'
 import { privateSession } from '../lib/private-session.svelte'
@@ -257,5 +261,93 @@ it('Q07 повторный вход в аккаунт во время ожида
   } finally {
     release()
     player['initialQueue'] = null
+  }
+})
+
+it.each(['современный', 'без pause_check'])('TRIAL16. Пульт, локальная пауза гостя, возврат и другой профиль, сервер %s', async protocol => {
+  const scope = account.sessionGeneration
+  const original = roomLive['playback']
+  const initial = player.snapshotQueue()
+  const drafts = new ChatDrafts()
+  const first = drafts.forThread('guest', scope, 'thread')
+  first.text = 'Личный черновик'
+  const beforeRate = tempo.rate
+  const command = player.roomCommandHook
+  const media = vi.spyOn(api, 'mediaUpdate').mockResolvedValue(undefined)
+  vi.mocked(player['updateMedia']).mockRestore()
+  vi.spyOn(roomLive, 'usable', 'get').mockReturnValue(true)
+  vi.spyOn(roomLive, 'me', 'get').mockReturnValue('guest')
+  vi.spyOn(player, 'play').mockImplementation(async () => { player.playing = true })
+  vi.spyOn(player, 'pause').mockImplementation(() => { player.playing = false })
+  let release!: (tracks: Track[]) => void
+  vi.spyOn(api, 'cachedTracks').mockReturnValueOnce(new Promise<Track[]>(resolve => { release = resolve }))
+  const shared = { ...tr('sc:10'), cover_url: 'https://example.invalid/room.png' }
+  resolve.mockResolvedValueOnce(shared)
+  const current = room({
+    playing:true, speed:1.25,
+    members:['alice','guest'].map(username => ({username,display_name:username,avatar_url:null})),
+  })
+  const pending = remote.run({type:'queue_add',ref:'sc:99',next:true})
+  try {
+    tempo.rate = .9
+    roomLive['playback'] = follower
+    Object.assign(roomLive, {owner:'guest',ownerSession:scope,roomId:current.id,tracks:new Map([[shared.ref,shared]])})
+    player.roomCommandHook = (context, cmd, ms) => roomLive.transport(cmd, context, ms)
+    roomLive['onState'](current)
+    await flush()
+    expect(player.context).toBe('room:winter')
+    expect(player.speedTarget).toBeCloseTo(1.25)
+    expect(player.playing).toBe(true)
+    await remote.run({type:'toggle'})
+    expect(roomLive.localPaused).toBe(true)
+    expect(player.playing).toBe(false)
+    // Сервер не участвует в локальной паузе слушателя. Повтор прежнего
+    // снимка и новая ревизия с playing не должны снять её.
+    if (protocol === 'без pause_check') roomLive['onState'](current)
+    else roomLive['onState'](current,'old-check')
+    roomLive['onState']({...current,rev:2})
+    await flush()
+    expect(player.playing).toBe(false)
+    player.refreshMedia()
+    expect(media.mock.calls.at(-1)?.[0]).toMatchObject({track_ref:'sc:10',cover_url:shared.cover_url,playing:false})
+    const view = remote['snapshot']()
+    expect(view).toMatchObject({track:{ref:'sc:10'},queue:[],repeat:'off',shuffle:false,context_title:null})
+    await remote.run({type:'queue_add',ref:'sc:11',track:tr('sc:11'),next:false})
+    await remote.run({type:'play',wave:false,ref:'sc:12',track:tr('sc:12')})
+    expect(player.tracks.map(t=>t.ref)).toEqual(['sc:10'])
+    roomLive['clear']()
+    await flush()
+    release([tr('sc:99')])
+    await pending
+    expect(player.snapshotQueue()).toEqual(initial)
+    expect(player.speedTarget).toBeCloseTo(.9)
+    expect(player.playing).toBe(false)
+    expect(drafts.forThread('guest',scope,'thread').text).toBe('Личный черновик')
+    player.refreshMedia()
+    expect(media.mock.calls.at(-1)?.[0]).toMatchObject({track_ref:'sc:1',cover_url:null,playing:false})
+    tempo.trackChanged('sc:1',{rate:1.35, pitch:0,linked:false,reverb:0,eq:null})
+    expect(tempo.rate).toBe(1.35)
+    Object.assign(player,{snapAccount:'owner-a',snapScope:undefined})
+    account.sessionGeneration++
+    player['onAccountKey']('owner-b', undefined)
+    roomLive['resetIfOtherAccount']()
+    expect(media.mock.calls.at(-1)?.[0]).toEqual({active:false,playing:false})
+    expect(player.current).toBeFalsy()
+    expect(player.upNext).toEqual([])
+    expect(tempo.perTrack).toBe(false)
+    expect(tempo.hasTrack).toBe(false)
+    expect(player.speedTarget).toBeCloseTo(.9)
+    expect(remote['snapshot']()).toMatchObject({track:null,queue:[],context_title:null,playing:false,shuffle:false,repeat:'off'})
+    expect(drafts.forThread('guest',account.sessionGeneration,'thread').text).toBe('')
+    expect(roomLive.tracks.size).toBe(0)
+    expect(roomLive.localPaused).toBe(false)
+  } finally {
+    release([])
+    await pending
+    roomLive['clear']()
+    roomLive['playback'] = original
+    player.roomCommandHook = command
+    player['snapAccount'] = null
+    tempo.rate = beforeRate
   }
 })

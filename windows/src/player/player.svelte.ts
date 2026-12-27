@@ -146,6 +146,10 @@ class Player {
   private playlistRanks = $state.raw(new Map<string, PlaylistRank>())
   private projection = new PlaylistProjection()
   private playlistEpoch = 0
+  // Команда пульта может ждать метаданные весь цикл «личное → комната → личное».
+  // Не используем playlistEpoch: несколько явных команд к своей очереди идут по порядку.
+  private roomEpoch = 0
+  get remoteEpoch() { return this.roomEpoch }
   private playlistRequest = 0
   private playlistRevisions = new Map<string, number>()
   private accessPending: Promise<boolean> | null = null
@@ -989,6 +993,10 @@ class Player {
     const { tracks, index } = playableQueue(rows, start, offline.allows)
     if (!tracks.length) return
     const inRoom = isRoomContext(context)
+    if (inRoom !== isRoomContext(this.context) || (inRoom && this.context !== context)) {
+      this.roomEpoch++
+      if (!inRoom) this.setRoomRate(null)
+    }
     if (inRoom) {
       // Снимаем очередь только после успешного поиска, до первого изменения дек.
       if (!isRoomContext(this.context)) {
@@ -1049,6 +1057,7 @@ class Player {
       this.context = context
       return
     }
+    this.roomEpoch++
     const personal = this.beforeRoom
     this.beforeRoom = null
     if (!personal || personal.session !== account.sessionGeneration) return
@@ -2661,6 +2670,11 @@ class Player {
     if (this.snapTimer) clearInterval(this.snapTimer)
     this.snapTimer = null
     this.snapAccount = next
+    this.roomEpoch++
+    this.roomRate = this.roomBaseRate = null
+    this.repeat = 'off'
+    this.shuffle = false
+    tempo.leaveAccount()
     this.beforeRoom = null
     this.resetQueueAudio()
     if (this.snapScope) void this.resumeWriter(next, this.snapScope)
@@ -2702,6 +2716,11 @@ class Player {
     this.manualIndices = new Set()
     this.context = null
     this.contextTitle = null
+    this.via = null
+    this.source = null
+    this.quality = null
+    this.streamInfo = null
+    this.explicitPreview = false
     this.lastExtra = ''
     this.positionMs = 0
     this.durationMs = 0
