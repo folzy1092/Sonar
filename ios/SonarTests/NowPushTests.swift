@@ -219,6 +219,23 @@ final class NowPushTests: XCTestCase {
         XCTAssertEqual(sends.first?.body, sends.last?.body)
     }
 
+    func testPrivateSessionDropsRetryAndLateCaptureWithoutLosingNextPublicTrack() async {
+        let server = StreamAPI(putFailures: 1)
+        let sender = pusher(Recorder(failLeft: 0), sleep: { _ in try await Task.sleep(for: .seconds(60)) })
+        let client = streamClient(server)
+        await sender.submit(state(0), client: client, captureSequence: 1)
+        let before = await sender.isRetrying
+        XCTAssertTrue(before)
+        await sender.cancelPending(through: 3)
+        let retrying = await sender.isRetrying
+        XCTAssertFalse(retrying)
+        await sender.submit(state(1), client: client, captureSequence: 2)
+        await sender.submit(state(2), client: client, captureSequence: 4)
+        await sender.cancelPending(through: 3)
+        let calls = await server.calls
+        XCTAssertEqual(calls.compactMap(\.sequence), ["1", "4"])
+    }
+
     func testOrderedProbeAllowsOldServerButStreamConflictDoesNotDowngrade() async {
         let old = StreamAPI(probeStatus: 404)
         let oldSender = pusher(Recorder(failLeft: 0))

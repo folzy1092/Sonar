@@ -24,7 +24,11 @@ struct DevicesView: View {
                     SecondaryButton(title: t("Попробовать снова")) { Task { await load() } }
                 }
             } else {
-                transferPanel
+                if PrivateSession.shared.active {
+                    Text(t("Приватный сеанс")).foregroundStyle(Theme.textSecondary)
+                } else {
+                    transferPanel
+                }
                 if let current = account.currentDevice {
                     SystemSection(title: t("Это устройство")) {
                         row(current)

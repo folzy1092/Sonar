@@ -987,6 +987,42 @@ final class PlaybackEngine {
     /// Сколько реально прослушано у текущего трека (мс) — для истории и сигналов волны.
     @ObservationIgnored private var listenedMs: Double = 0
     // Незавершённое прослушивание не переходит в другой профиль даже при сохранённой очереди.
+    private var privacy = PlaybackPrivacy(PrivateSession.shared.mark)
+    @ObservationIgnored private var privacySlot: Int?
+    @ObservationIgnored private var hiddenOverlap = false
+
+    private var visiblePlayback: Bool { privacy.permits(PrivateSession.shared.mark) }
+
+    /// Смена ссылки, перемотка или возврат из комнаты продолжают то же
+    /// прослушивание. На новый трек переходим только при фактической смене.
+    private func selectPrivacy(_ previous: PlaybackPrivacy? = nil) {
+        privacy = previous ?? PlaybackPrivacy(PrivateSession.shared.mark)
+        privacySlot = legacySelection?.trackIndex
+        hiddenOverlap = false
+    }
+
+    private func advancePrivacy() {
+        privacy.selection = hiddenOverlap ? nil : PrivateSession.shared.mark
+        privacySlot = legacySelection?.trackIndex
+        hiddenOverlap = false
+    }
+
+    func setPrivateSession(_ enabled: Bool) {
+        guard PrivateSession.shared.set(enabled) else { return }
+        guard enabled else { return }
+        if blendHold || renderTail != nil { hiddenOverlap = true }
+        DeviceHandoff.shared.cancel()
+        RemoteControl.shared.useThisPhone()
+        cancelPendingPresence()
+        resetListening()
+    }
+
+    private func cancelPendingPresence() {
+        Self.nowCaptureSequence += 1
+        let sequence = Self.nowCaptureSequence
+        Task { await NowPusher.shared.cancelPending(through: sequence) }
+    }
+
     @ObservationIgnored private var listeningSession = AccountStore.shared.sessionStamp
     @ObservationIgnored private var lastTick: Double?
     @ObservationIgnored private var intervals = ListeningIntervals()
@@ -1038,7 +1074,9 @@ final class PlaybackEngine {
     /// Сведение (docs/BLEND.md §13): контроллер, деки поверх элементов и «держим скорость и тон» на время перехода.
     @ObservationIgnored private(set) lazy var blend: BlendController = {
         let controller = BlendController(host: self)
-        controller.onFallback = { TelemetryLive.shared.blendFallback($0) }
+        controller.onFallback = { [weak self] stat in
+            if self?.visiblePlayback == true { TelemetryLive.shared.blendFallback(stat) }
+        }
         return controller
     }()
     @ObservationIgnored private var blendHold = false
@@ -1359,6 +1397,7 @@ final class PlaybackEngine {
             queueId += 1; deadQueue = ""; lastFailedRef = nil
             removeFutureAutoplay(restoring: true)
             if let current { pendingStart = legacySelection?.savedStart(ref: current.ref, seconds: snapshot.position) }
+            selectPrivacy(snapshot.privacy)
             load(autoplay: wasPlaying)
         } else { dropQueueInMemory() }
         return false
@@ -1404,6 +1443,7 @@ final class PlaybackEngine {
         deadQueue = ""
         order = QueueMath.makeOrder(length: list.count, current: index, shuffle: shuffle)
         pos = shuffle ? 0 : index
+        selectPrivacy()
         load(autoplay: !inRoom, prepared: prepared, userSelection: !recap && !inRoom)
     }
 
@@ -1590,6 +1630,7 @@ final class PlaybackEngine {
             pos = 0
             contextTitle = title
             queueId += 1
+            privacySlot = 0
             autoIndices = []
             deadQueue = ""
         }
@@ -1643,7 +1684,7 @@ final class PlaybackEngine {
               !playingPreview, !holdsOfflineStop, provisionalItem == nil, !sessionActivation.interrupted,
               let origin = homeOrigin, let selection = legacySelection, let track = current,
               lastFailedRef != track.ref, !failedListening, !RemovedTracks.shared.refs.contains(track.ref),
-              PlaybackOrigin.canResume(track, position: position, duration: duration, hidden: false,
+              PlaybackOrigin.canResume(track, position: position, duration: duration, hidden: !visiblePlayback || privacy.queue != PrivateSession.shared.mark,
                                        unavailable: OfflineMode.shared.isOn && !Self.isLocal(track.ref), automatic: isInAuto)
         else { return nil }
         let row: Int, total: Int, title: String
@@ -2364,6 +2405,7 @@ final class PlaybackEngine {
         if next && !protect { dropPreload() }
         if order.count == 1 {
             pos = 0
+            selectPrivacy()
             load(autoplay: true)
         }
         saveSnapshot(force: true)
@@ -2665,6 +2707,10 @@ final class PlaybackEngine {
             pos = target
         }
         guard let track = current else { return }
+        if !fresh, privacySlot != legacySelection?.trackIndex || userSelection {
+            hiddenOverlap = false
+            advancePrivacy()
+        }
         // A user seek of the still-unloaded restored row belongs to this exact previous selection.
         let restoredBeforeLoad = pendingStart?.target(for: legacySelection)
         let personalRate = resumedRoomSelection != nil && resumedRoomSelection == legacySelection ? rate : nil
@@ -3209,6 +3255,7 @@ final class PlaybackEngine {
         retried = false
         safeRetried = false
         brokenTried = false
+        advancePrivacy()
         resetListening()
         // The DJ incoming item is already rolling, sometimes tens of seconds in. Publish
         // its own clock to Now Playing and sync on the first frame; never seek the item.
@@ -3507,7 +3554,7 @@ final class PlaybackEngine {
     /// min(30 с, половины трека) — как Windows `plays`.
     private func listened(at seconds: Double) {
         defer { lastTick = seconds }
-        guard isPlaying else { intervals.pause(); return }
+        guard isPlaying, visiblePlayback else { intervals.pause(); return }
         let delta = seconds - (lastTick ?? seconds)
         intervals.tick(Date(), delta: delta)
         guard delta > 0, delta < 2 else { return }
@@ -3516,7 +3563,7 @@ final class PlaybackEngine {
            QueueMath.countsAsPlay(listenedMs: Int(listenedMs), durationMs: track.durationMs > 0 ? track.durationMs : Int(duration * 1000)) {
             counted = true
             if !isRecapQueue, listeningSession == AccountStore.shared.sessionStamp {
-                PlayHistory.shared.record(track, spans: intervals.spans)
+                PlayHistory.shared.record(track, spans: intervals.spans, privacy: privacy)
             }
         }
         // короткая память последних треков: отыгравший 12 с — на телефон (пролистанные не качаются)
@@ -3526,7 +3573,7 @@ final class PlaybackEngine {
     /// Трек сменился: дослушан / пропущен — в историю, исход — волне. Вызывать до смены позиции.
     private func finishPlay(skipped: Bool, toWave: Bool = true) {
         guard let track = current, listenedMs > 0 else { return }
-        if failedListening || currentItem?.status == .failed || listeningSession != AccountStore.shared.sessionStamp {
+        if !visiblePlayback || failedListening || currentItem?.status == .failed || listeningSession != AccountStore.shared.sessionStamp {
             resetListening()
             return
         }
@@ -3541,7 +3588,7 @@ final class PlaybackEngine {
         TrackCache.heard(track, listenedMs: listened, durationMs: track.durationMs > 0 ? track.durationMs : Int(duration * 1000))
         let reward = PlayHistory.shared.ended(track, listenedMs: listened, manualSkip: skipped,
                                               liked: library.isLiked(track), disliked: library.isDisliked(track.ref),
-                                              spans: intervals.spans, recorded: counted)
+                                              spans: intervals.spans, recorded: counted, privacy: privacy)
         resetListening()
         guard isWave, toWave else { return }
         if wave.ended(track, reward: reward, manualSkip: skipped, listenedMs: listened) {
@@ -4055,6 +4102,7 @@ final class PlaybackEngine {
     /// Волна без сети: следующие треки волны — в кэш (на Wi‑Fi), сыгранное — из кэша вон. Заодно — кольцо
     /// короткой памяти последних треков (`RecentCache`, COMMUNITY Э8).
     private func refreshWaveCache() {
+        guard visiblePlayback, privacy.queue == PrivateSession.shared.mark else { return }
         WaveCache.shared.update(upcoming: upNext, current: current, isWave: isWave,
                                 enabled: SettingsStore.shared.bool("storage.wave_offline"))
         RecentCache.shared.update(queue: order.map { tracks[$0] }, pos: pos)
@@ -4086,7 +4134,7 @@ final class PlaybackEngine {
         return PlaybackSnapshot(tracks: tracks, order: order, pos: pos, position: position, context: contextTitle,
                                 shuffle: shuffle, repeatMode: repeatMode, autoRefs: indices.map { tracks[$0].ref },
                                 source: isWave ? .wave : (isMix ? .mix : .queue), autoIndices: indices, playlistQueue: playlistQueue,
-                                origin: playingPreview ? nil : homeOrigin)
+                                origin: playingPreview ? nil : homeOrigin, privacy: privacy)
     }
 
     /// Запомнить, что играло до итогов (один раз, пока не вернули). Зовут до `playRecap`.
@@ -4143,6 +4191,7 @@ final class PlaybackEngine {
             waveReasons = wave.reasons
         }
         removeFutureAutoplay(restoring: true)
+        selectPrivacy(snapshot.privacy)
         load(autoplay: false)
     }
 
@@ -4184,6 +4233,7 @@ final class PlaybackEngine {
         queueId += 1
         if let target = roomTempo?.fixed { fixedTempo = (queueId, target) }
         removeFutureAutoplay(restoring: true)
+        selectPrivacy(saved.privacy)
         restoredUntouched = true
         guard refreshPlaylistQueue(continuous: false) else { return }
         if let track = current {
@@ -4201,12 +4251,13 @@ final class PlaybackEngine {
     /// Что писать в снимок: итоги идут своей очередью — в файл тогда то, что играло до них (закрыли приложение — вернётся оно).
     private func snapshotToPersist() -> PlaybackSnapshot? {
         // «При запуске: ничего» — снимков не ведём
-        guard provisionalItem == nil, RestoreMode.current(SettingsStore.shared) != .none else { return nil }
+        guard visiblePlayback, provisionalItem == nil, RestoreMode.current(SettingsStore.shared) != .none else { return nil }
         if inRoom {
             guard let saved = roomReturn else { return nil }
-            return saved.personalQueue(account: snapAccount, roomID: saved.roomID, context: contextTitle)
+            return saved.personalQueue(account: snapAccount, roomID: saved.roomID, context: contextTitle)?
+                .publicSnapshot(at: PrivateSession.shared.mark)
         }
-        return isRecapQueue ? recapBefore : currentSnapshot()
+        return (isRecapQueue ? recapBefore : currentSnapshot())?.publicSnapshot(at: PrivateSession.shared.mark)
     }
 
     /// Пользователь что-то сделал с плеером: восстановленное состояние теперь его, и на сервер оно уходит как обычно.
@@ -4219,16 +4270,20 @@ final class PlaybackEngine {
 
     /// Запомнить, что играет: при смене трека и паузе сразу, во время игры — раз в 10 с.
     private func saveSnapshot(force: Bool = false) {
-        guard provisionalItem == nil, force || Date().timeIntervalSince(lastSnapshot) > 10 else { return }
+        guard visiblePlayback, provisionalItem == nil, force || Date().timeIntervalSince(lastSnapshot) > 10 else { return }
         lastSnapshot = Date()
         snapshotWriter.schedule()
         // в итогах на сервер ничего не уходит (как на ПК)
-        if !isRecapQueue, !restoredUntouched { pushNowPlaying(currentSnapshot()) }
+        if !isRecapQueue, !restoredUntouched {
+            pushNowPlaying(currentSnapshot()?.publicSnapshot(at: PrivateSession.shared.mark))
+        }
     }
 
     /// Вышли из аккаунта (`AccountStore.signedOut`): звук стоп, очередь в памяти пуста, снимки стёрты (на фоне), запоздалая
     /// запись старого аккаунта не воскреснет (`SnapshotWriter`). Следующему пользователю очередь не достаётся.
     func accountSignedOut() {
+        PrivateSession.shared.reset()
+        cancelPendingPresence()
         snapAccount = PlaybackSnapshotStore.localAccount
         snapshotWriter.switchAccount(erase: .all)
         dropQueueInMemory()
@@ -4239,7 +4294,15 @@ final class PlaybackEngine {
     /// другой пользователь — стоп, очередь и снимки прежнего прочь.
     func accountChanged(to next: String) {
         let prev = snapAccount
-        switch AccountChange.decide(prev: prev, next: next) {
+        let change = AccountChange.decide(prev: prev, next: next)
+        if case .none = change { return }
+        let keepVisible = visiblePlayback
+        let keepQueue = keepVisible && privacy.queue == PrivateSession.shared.mark
+        PrivateSession.shared.reset()
+        cancelPendingPresence()
+        if keepQueue { selectPrivacy() }
+        else if keepVisible { privacy.selection = PrivateSession.shared.mark }
+        switch change {
         case .none:
             return
         case .adopt:
@@ -4347,7 +4410,11 @@ final class PlaybackEngine {
                                   playerDurationMs: Int(duration * 1000), playedAlias: alias)
         Self.nowCaptureSequence += 1
         let sequence = Self.nowCaptureSequence
-        Task { await NowPusher.shared.submit(state, client: APIClient(base: base, token: token), captureSequence: sequence) }
+        let mark = PrivateSession.shared.mark
+        Task {
+            guard PrivateSession.shared.publicSince(mark) else { return }
+            await NowPusher.shared.submit(state, client: APIClient(base: base, token: token), captureSequence: sequence)
+        }
     }
 }
 
@@ -4811,7 +4878,7 @@ extension PlaybackEngine: BlendHost {
         intervals.promoted(seconds: listenedMs / 1000, now: Date())
         isPlaying = true
         updateFades()
-        if let done = blend.done {
+        if visiblePlayback, let done = blend.done {
             BlendRatings.shared.open(done)
             TelemetryLive.shared.blendDone(done)
         }
@@ -5470,7 +5537,7 @@ private extension PlaybackEngine {
         accepted()
         advanceRender(b, to: target, listened: listened)
         blendPromoted = true
-        if let done = blend.done {
+        if visiblePlayback, let done = blend.done {
             BlendRatings.shared.open(done)
             TelemetryLive.shared.blendDone(done)
         }
@@ -5489,6 +5556,7 @@ private extension PlaybackEngine {
         retried = false
         safeRetried = false
         brokenTried = false
+        advancePrivacy()
         resetListening()
         listenedMs = listened
         intervals.promoted(seconds: listened / 1000, now: Date())
@@ -5663,6 +5731,7 @@ extension PlaybackEngine {
     @MainActor final class Transfer: HandoffPlayer {
         private let engine = PlaybackEngine.shared
         private let session = ListeningSession.current
+        private let mark = PrivateSession.shared.mark
         private let account = AccountStore.shared
         private var generation = PlaybackEngine.shared.loadToken
         private var selection = PlaybackEngine.shared.legacySelection
@@ -5682,7 +5751,7 @@ extension PlaybackEngine {
         }
 
         var current: Bool {
-            ownsSelection && engine.refreshPlaylistQueue() && engine.finishingPlaylistSlot == nil &&
+            PrivateSession.shared.publicSince(mark) && ownsSelection && engine.refreshPlaylistQueue() && engine.finishingPlaylistSlot == nil &&
                 !engine.playbackBlocked && !OfflineFlag.isOn &&
                 !engine.sharedSessionProtected && !engine.sessionActivation.interrupted &&
                 !engine.blendHold && engine.renderTail == nil && !engine.holdsOfflineStop &&
@@ -5695,7 +5764,7 @@ extension PlaybackEngine {
         }
 
         var offer: (track: HandoffTrack, position: Int)? {
-            guard current, let track = engine.current, track.available, engine.servedBy == nil,
+            guard current, engine.visiblePlayback, let track = engine.current, track.available, engine.servedBy == nil,
                   !engine.playingPreview, !engine.isLoading, engine.provisionalItem == nil,
                   engine.loadIntent.autoplay, !engine.queueEnded, engine.outputSeekPending == nil else { return nil }
             let observed = engine.playbackPresentation

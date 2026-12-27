@@ -20,10 +20,11 @@ commands = "\n".join(method(signature) for signature in [
 ])
 stubs = r'''
 import Foundation
-struct Track: Hashable, Sendable { let ref:String; var durationMs=200000 }
+struct Track: Hashable, Sendable { let ref:String; var durationMs=200000; var available=true }
+enum PlaybackOrigin {case playlist}
 struct PlaylistSpot { let itemID:String? }
 struct SonarPlaylist {
-    var id="pl1", createdAt=1, updatedAt=1, owner:String?, isCollab=false
+    var id="pl1", createdAt=1, updatedAt=1, owner:String?, isCollab=false, hidden=false
     var tracks=(0..<510).map {Track(ref:"r\($0)")}
     var keys=(0..<510).map {"slot\($0)"}
     func personalLimit(_ limit:Int?)->Int? {limit}

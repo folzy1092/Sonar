@@ -47,7 +47,7 @@ final class RemoteControl {
     var measuring = false {
         didSet { if measuring != oldValue, connection != nil { startPing() } }
     }
-    var isActive: Bool { target != nil && state != nil && !measuring }
+    var isActive: Bool { !PrivateSession.shared.active && target != nil && state != nil && !measuring }
     /// Последний замер «туда-обратно» до ПК по ping / pong, мс (для поправки на полпути).
     private(set) var rttMs: Double?
     @ObservationIgnored private var pingSentAt: Date?
@@ -123,6 +123,7 @@ final class RemoteControl {
 
     /// Выбрали ПК: есть ключ — входим им, нет — просим код.
     func choose(_ pc: RemotePC) {
+        guard !PrivateSession.shared.active else { return }
         guard pc != target || !isConnected else { return }
         disconnect()
         target = pc
@@ -138,6 +139,7 @@ final class RemoteControl {
 
     /// Код с экрана ПК (6 цифр).
     func submit(code: String) {
+        guard !PrivateSession.shared.active else { return }
         let code = RemoteProtocol.cleanCode(code)
         guard target != nil, RemoteProtocol.isCode(code) else { return }
         codeError = nil
@@ -146,6 +148,7 @@ final class RemoteControl {
 
     /// QR с экрана ПК (`sonar://remote/pair?…`) — системная камера открывает ссылку.
     func pair(_ link: RemotePairLink) {
+        guard !PrivateSession.shared.active else { return }
         disconnect()
         target = pcs.first { $0.id == link.pc.id } ?? link.pc
         state = nil
@@ -156,6 +159,7 @@ final class RemoteControl {
 
     /// Вернулись в приложение / открыли «Где играть» — связь с выбранным ПК потерялась, пробуем снова.
     func reconnectIfNeeded() {
+        guard !PrivateSession.shared.active else { return }
         guard let pc = target, connection == nil, phase != .needsCode, let key = Self.key(for: pc.id) else { return }
         retries = 0
         connect(.hello(Self.device, key: key))
@@ -164,6 +168,7 @@ final class RemoteControl {
     // MARK: - Команды
 
     func send(_ command: RemoteCommand) {
+        guard !PrivateSession.shared.active else { return }
         guard !command.requiresQueueControls || canChangeQueueControls else { return }
         guard isConnected, let connection else {
             if target != nil { PlaybackEngine.shared.message = t("Нет связи с {name}", ["name": pcName]) }

@@ -84,7 +84,7 @@ struct Fades {static func crossOut(_ v:Double)->Double{1-v}}
  var endCap:Double?,endCapHit=false,duration=10.0,flightStarted:(Int,Double,Int)?
  var rate:Float=1,effectiveRate:Float=1,space=0,spaceLast=0,currentTempoRate:Double?,pitchLinked=false,pitch=0.0,reverb=0.0,inRoom=false
  var pitchAlgorithm:Pitch {pitchLinked ? .varispeed : .timeDomain}
- var snapshots=[Double](),handed=0
+ var snapshots=[Double](),handed=0,visiblePlayback=true
  // LISTENING_INTERVALS
  var current:Track? {Track(ref:pos==0 ? "A":"B")}
  var sleep:Sleep?,recapGain=1.0,gain=1.0,blendDecks:[ObjectIdentifier:BlendPlayerDeck]=[:]
@@ -94,7 +94,7 @@ struct Fades {static func crossOut(_ v:Double)->Double{1-v}}
  func checkSleep(){};func stopOutgoing(){outgoing=nil};func fadeFactor(now:Date)->Double{gain}
  func currentSeconds()->Double{player.currentItem?.t ?? 0}
  func preloadTargetMatches(_ p:Int,ref:String)->Bool {p==1 && ref=="B"}
- func finishPlay(skipped:Bool){};func resetListening(){};func refreshHeldDeckRate(){};func applyRate(_ r:Float){}
+ func finishPlay(skipped:Bool){};func resetListening(){};func advancePrivacy(){};func refreshHeldDeckRate(){};func applyRate(_ r:Float){}
  func traceAttempt(_ l:Lane,ref:String)->Trace{Trace()};func beginClockTrace(_ t:Trace){};func expectClock(_ t:Trace){}
  static func traceItem(_ i:Item)->[PlaybackTrace.Field]{[]};func announce(_ v:Via?,ref:String){}
  func applyTrackSound(for ref:String){applyTempo()};func attach(_ item:Item){currentItem=item}

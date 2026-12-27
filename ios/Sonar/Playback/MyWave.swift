@@ -710,6 +710,7 @@ final class MyWave {
     private var styleMemo = WaveStyle.Memo()
     /// Журнал выдач для синка; nil — не пишем (тесты подбора).
     private let log: WaveEventLog?
+    private var privacy = PrivateSession.shared.mark
     /// Сессия журнала: новая на каждый `start`.
     private(set) var sessionId = UUID().uuidString.lowercased()
     /// Обезличенная суточная сводка (`privacy.improve_mix`); nil — не пишем (подбор впрок, тесты).
@@ -750,6 +751,7 @@ final class MyWave {
     }
 
     private func recordServed(_ items: [ServedTrack], count: Int) {
+        guard PrivateSession.shared.publicSince(privacy) else { return }
         if stagedServes != nil {
             stagedServes?.append(ServedBatch(count: count, items: items))
             return
@@ -765,6 +767,7 @@ final class MyWave {
 
     /// Новая сессия и первая порция. seed — «Волна по треку»: он играет первым; mode — режим волны.
     func start(seed: Track?, mode: WaveMode = .own) async throws -> [Track] {
+        privacy = PrivateSession.shared.mark
         session = WaveSession(seed: seed, mode: mode)
         sessionId = UUID().uuidString.lowercased()
         reasons = [:]
@@ -794,7 +797,9 @@ final class MyWave {
 
     /// Исход трека волны. true — пора пересобрать «Далее».
     func ended(_ track: Track, reward: Double, manualSkip: Bool, listenedMs: Int = 0, now: Date = Date()) -> Bool {
-        log?.finish(sessionId: sessionId, ref: track.ref, reward: reward, listenedMs: listenedMs)
+        if PrivateSession.shared.publicSince(privacy) {
+            log?.finish(sessionId: sessionId, ref: track.ref, reward: reward, listenedMs: listenedMs)
+        }
         // исход, темп и тон из анализа сведения, если он есть в кэше; без названий и id. Жанра у трека нет — nil
         if let telemetry {
             let analysis = BlendAnalysisHub.shared.peek(track.ref)
@@ -830,7 +835,7 @@ final class MyWave {
     /// Выданные треки так и не прозвучали — вернуть в пул.
     func unserve(_ tracks: [Track]) {
         for track in tracks { session.unserve(track) }
-        if !tracks.isEmpty { telemetry?.mixServed(mode: statMode, n: -tracks.count) }
+        if PrivateSession.shared.publicSince(privacy), !tracks.isEmpty { telemetry?.mixServed(mode: statMode, n: -tracks.count) }
     }
 
     /// «Почему этот трек» для порции: от какого сида (трек или артист) волна его взяла.

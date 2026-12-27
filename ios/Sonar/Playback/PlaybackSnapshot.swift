@@ -54,6 +54,22 @@ enum PlaybackOrigin: Codable, Equatable, Sendable {
     }
 }
 
+/// Поколения очереди и конкретного вхождения хранятся только в памяти,
+/// чтобы возврат из комнаты или итогов не сделал приватное прослушивание публичным.
+struct PlaybackPrivacy: Equatable, Sendable {
+    let queue: UInt64?
+    var selection: UInt64?
+
+    init(_ mark: UInt64?) {
+        queue = mark
+        selection = mark
+    }
+
+    func permits(_ mark: UInt64?) -> Bool {
+        mark != nil && selection == mark
+    }
+}
+
 /// Что играло — для «Продолжить с прошлого раза» (`general.restore`, как Windows `player_state`):
 /// очередь, порядок, позиция в порядке и секунда трека. Тот же тип идёт в «сейчас играет» (`NowPush`) и в итоги.
 struct PlaybackSnapshot: Equatable, Sendable {
@@ -72,6 +88,23 @@ struct PlaybackSnapshot: Equatable, Sendable {
     var autoIndices: [Int]? = nil
     var playlistQueue: PlaylistQueue? = nil
     var origin: PlaybackOrigin? = nil
+    var privacy: PlaybackPrivacy? = nil
+
+    /// После выхода из режима на новом треке можно сохранить только его.
+    /// Состав, позиция в очереди и источник вновь доступны с новой очереди.
+    func publicSnapshot(at mark: UInt64?) -> PlaybackSnapshot? {
+        guard let mark, let privacy, privacy.permits(mark) else { return nil }
+        guard privacy.queue == mark else {
+            guard var single = restored(.track) else { return nil }
+            single.context = ""
+            single.origin = nil
+            single.privacy = nil
+            return single
+        }
+        var copy = self
+        copy.privacy = nil
+        return copy
+    }
 
     var automatic: Set<Int> {
         if let autoIndices { return Set(autoIndices) }
@@ -94,7 +127,7 @@ struct PlaybackSnapshot: Equatable, Sendable {
             return PlaybackSnapshot(tracks: [current], order: [0], pos: 0, position: position, context: context,
                                     shuffle: shuffle, repeatMode: repeatMode, autoRefs: [],
                                     playlistQueue: playlistQueue?.remapped([order[pos]: 0], single: true),
-                                    origin: origin?.remapped([order[pos]: 0]))
+                                    origin: origin?.remapped([order[pos]: 0]), privacy: privacy)
         case .queue:
             return self
         }

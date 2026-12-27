@@ -28,7 +28,7 @@ import PackageDescription
 let package = Package(name: "SonarImportHost", platforms: [.macOS(.v15)],
     targets: [.target(name: "Sonar"), .testTarget(name: "SonarTests", dependencies: ["Sonar"])])
 """)
-    for path in ("Models/ServiceRegistry", "Models/Track", "Search/Autocomplete", "Search/SearchMatch",
+    for path in ("Account/PrivateSession", "Account/NowPush", "Models/ServiceRegistry", "Models/Track", "Search/Autocomplete", "Search/SearchMatch",
                  "Search/SearchHistory", "Search/SearchSeed", "Storage/PlayHistory", "Text/Pattern", "Text/TrackText", "Lyrics/TitleSplit",
                  "Providers/Matching", "Providers/Links", "Import/PlaylistImportMatcher", "Import/ImportCheckpoint",
                  "Import/ImportUndo", "Library/PlaylistAccess", "Storage/PlaylistRows", "Library/PlaylistEditPlan", "Library/VoiceOverEditing", "Storage/PlaylistStore", "Library/PlaylistVersions", "Library/PlaylistCompare",
@@ -37,6 +37,14 @@ let package = Package(name: "SonarImportHost", platforms: [.macOS(.v15)],
         shutil.copyfile(swift, src / swift.name)
     for name in ("Queue", "PlaylistQueue", "PlaybackSnapshot", "PlaybackSnapshotStore", "PlaybackLegacyOwnership", "PlayerDSP"):
         shutil.copyfile(ios / f"Sonar/Playback/{name}.swift", src / f"{name}.swift")
+    # Порядок кадров, повтор и отмену проверяем с настоящим клиентом и только локальным Fetch.
+    client = (core / "Account/APIClient.swift").read_text()
+    (src / "APIClient.swift").write_text(client.replace(
+        section(client, "        self.fetch = fetch ??", "    /// Живые сессии"),
+        "        self.fetch = fetch ?? { _ in fatalError(\"Запрос вне стенда\") }\n    }\n"))
+    (suite / "FakeAPI.swift").write_text((tests / "AccountTests.swift").read_text().split("let userJSON")[0])
+    for name in ("PrivateSessionTests", "NowPushTests"):
+        shutil.copyfile(tests / f"{name}.swift", suite / f"{name}.swift")
     archive = (core / "Storage/ListeningArchive.swift").read_text()
     (src / "ListeningArchive.swift").write_text("import Foundation\n" + archive[archive.index("@MainActor\nfinal class ListeningArchive"):])
     fallback = (core / "Providers/Fallback.swift").read_text()
@@ -67,8 +75,12 @@ struct PlaySpan {}
     func ended(_ track: Track, listenedMs: Int, now: Date, spans: [PlaySpan]?) {}
     func clear() {}
 }
-enum APIClient { static let encoder = JSONEncoder() }
-struct APIError: Error { let status: Int }
+extension CrashLog { static func note(_ text: String) {} }
+@MainActor final class BackgroundHold {
+    static let shared = BackgroundHold()
+    func begin(_ text: String) -> Int { 0 }
+    func end(_ token: Int) {}
+}
 struct ListeningSession: Equatable, Sendable {
     let owner = ListeningOwner.current
     static let current = Self()

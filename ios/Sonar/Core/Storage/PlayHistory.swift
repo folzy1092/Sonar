@@ -120,10 +120,13 @@ final class PlayHistory {
     @ObservationIgnored private var prepared = 0
     private var revision = 0
     @ObservationIgnored private let now: () -> Date
+    private let session: PrivateSession
     /// Журнал для «Статистики» (`PlayLog`): у `shared` — общий, в тестах — свой или нет.
     @ObservationIgnored var log: PlayLog?
 
-    init(file: URL? = nil, owner: (@MainActor () -> ListeningOwner)? = nil, now: @escaping () -> Date = Date.init) {
+    init(file: URL? = nil, owner: (@MainActor () -> ListeningOwner)? = nil,
+         session: PrivateSession = .shared, now: @escaping () -> Date = Date.init) {
+        self.session = session
         archive = ListeningArchive(file: file, name: "history.json", owner: owner, empty: Snapshot.init)
         self.now = now
     }
@@ -142,8 +145,8 @@ final class PlayHistory {
     // MARK: - Запись
 
     /// Трек засчитан как прослушанный: наверх «Недавнего» и сигнал `play`.
-    func record(_ track: Track, spans: [PlaySpan]? = nil) {
-        guard let value = snapshot else { return }
+    func record(_ track: Track, spans: [PlaySpan]? = nil, privacy: PlaybackPrivacy? = nil) {
+        guard !session.active, privacy?.permits(session.mark) != false, let value = snapshot else { return }
         value.recent.removeAll { $0.ref == track.ref }
         value.recent.insert(track, at: 0)
         if value.recent.count > Self.recentLimit { value.recent.removeLast(value.recent.count - Self.recentLimit) }
@@ -154,13 +157,13 @@ final class PlayHistory {
 
     /// Дослушан (f ≥ 0.8).
     func finished(_ track: Track) {
-        guard let value = snapshot else { return }
+        guard !session.active, let value = snapshot else { return }
         append(PlaySignal(ref: track.ref, artists: track.artistKeys, kind: .finish, weight: 1, at: now()), to: value)
     }
 
     /// Пропущен вручную с минусом. reward — оценка исхода (−1 ранний, −0.4 мягкий).
     func skipped(_ track: Track, reward: Double = -1) {
-        guard reward < 0, let value = snapshot else { return }
+        guard !session.active, reward < 0, let value = snapshot else { return }
         append(PlaySignal(ref: track.ref, artists: track.artistKeys, kind: .skip, weight: min(2, -reward), at: now()), to: value)
     }
 
@@ -168,7 +171,8 @@ final class PlayHistory {
     /// и 👎) — её берёт волна. Само прослушивание пишет `record`, не это.
     @discardableResult
     func ended(_ track: Track, listenedMs: Int, manualSkip: Bool, liked: Bool = false, disliked: Bool = false,
-               spans: [PlaySpan]? = nil, recorded: Bool = true) -> Double {
+               spans: [PlaySpan]? = nil, recorded: Bool = true, privacy: PlaybackPrivacy? = nil) -> Double {
+        guard !session.active, privacy?.permits(session.mark) != false else { return 0 }
         if recorded { log?.ended(track, listenedMs: listenedMs, now: now(), spans: spans) }
         let plain = Outcome.reward(listenedMs: listenedMs, durationMs: track.durationMs, manualSkip: manualSkip)
         if plain >= 1 {
