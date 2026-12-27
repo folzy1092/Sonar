@@ -12,6 +12,7 @@ import com.folzy.sonar.playback.PlaybackCommands
 import com.folzy.sonar.playback.PlaybackService
 import com.folzy.sonar.playback.PlaybackSnapshot
 import com.folzy.sonar.playback.QueueRestore
+import com.folzy.sonar.playback.queueOrigins
 import com.folzy.sonar.playback.RepeatMode
 import com.folzy.sonar.playback.RestoreMode
 import com.folzy.sonar.playback.UpcomingRowTarget
@@ -93,7 +94,58 @@ internal suspend fun Instrumentation.checkQueueRecovery(directory: File): String
             check(service.order == listOf(1, 2, 3, 5) && service.order[service.pos] == 3)
             verifyPreload()
             check(requests.toList() == listOf("sc:101", "sc:103", "sc:103"))
-            "dup 3, 42000 -> 0 -> 37000 ms, stale tap dropped, paused ${service.order}, requests $requests"
+            val restored = "dup 3, 42000 -> 0 -> 37000 ms, stale tap dropped, paused ${service.order}, requests $requests"
+            val lists = SonarApp.playlists
+            val originalLimit = lists.limited
+            check(!originalLimit())
+            val rows = (1..502).map { index ->
+                Track("sc:${if (index == 501) 500 else index}", "Запись $index", "Sonar", durationMs = 60_000)
+            }
+            val id = checkNotNull(lists.createSetCopy("Проверка очереди", rows))
+            try {
+                val selection = lists.selection(checkNotNull(lists.playlist(id)), lists.ownerGeneration(), false)
+                val visible = listOf(498, 499, 500, 501)
+                val links = selection.queueOrigins(visible, visible)
+                // До конца 23 секунды, то есть уже внутри окна предварительной загрузки.
+                service.startQueue(visible.map(rows::get), 1, "Проверка", startMs = 37000, sources = links)
+                withTimeout(15000) {
+                    while (!service.exo.isPlaying || service.exo.mediaItemCount != 2) delay(50)
+                }
+                check(service.exo.getMediaItemAt(1).mediaId == "sc:500")
+                val allowed = links.playlists.getValue(1).queueId
+                val forbidden = links.playlists.getValue(2).queueId
+                check(allowed != forbidden)
+                // Две копии одного ref. Убираем допуск именно у подготовленного B.
+                lists.limited = { true }
+                check(!service.canPrepareNext())
+                lists.rename(id, "Только первые 500")
+                withTimeout(6000) {
+                    while (service.order.size != 2 || service.exo.mediaItemCount > 1) delay(50)
+                }
+                check(service.origins.playlists[service.order[service.pos]]?.queueId == allowed)
+                check(service.order.none { service.origins.playlists[it]?.queueId == forbidden })
+                check(service.exo.isPlaying)
+                service.pause()
+                lists.limited = { false }
+                lists.rename(id, "Весь список")
+                withTimeout(6000) { while (service.order.size != 4) delay(50) }
+                check(!service.exo.playWhenReady)
+                service.startQueue(visible.map(rows::get), 2, "Проверка", sources = links)
+                withTimeout(15000) { while (!service.exo.isPlaying || service.loading) delay(50) }
+                check(service.origins.playlists[service.order[service.pos]]?.queueId == forbidden)
+                lists.limited = { true }
+                lists.rename(id, "Доигрывание")
+                withTimeout(6000) { while (service.order.size != 3) delay(50) }
+                check(service.exo.isPlaying && !service.canPrepareNext())
+                service.pause()
+                withTimeout(6000) { while (service.order.size != 2) delay(50) }
+                check(!service.exo.playWhenReady && !service.exo.isPlaying)
+                check(service.order.none { service.origins.playlists[it]?.queueId == forbidden })
+                "$restored. T04/T10/T12 preload 501 dropped, 500 playing, 4 restored paused, 501 stopped on pause"
+            } finally {
+                lists.limited = originalLimit
+                lists.delete(id)
+            }
         }
     } finally {
         PlaybackService.resolve = original
