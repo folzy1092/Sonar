@@ -3,6 +3,7 @@ package com.folzy.sonar.features.menus
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.AlbumRef
 import com.folzy.sonar.core.model.ArtistRef
+import com.folzy.sonar.core.model.RefKind
 import com.folzy.sonar.core.model.ServiceID
 import com.folzy.sonar.core.model.ServiceRegistry
 import com.folzy.sonar.core.model.Track
@@ -13,7 +14,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 // Какие пункты в меню трека — без Compose, чтобы гонять в JVM-тесте. Порт состава `TrackSheet` iPhone
 // (`Features/Menus/TrackSheet.swift`) в части, которая работает на Android: ♥, «+», «В очередь» (на iPhone — кнопки капсулы),
 // «Следующим», артист, альбом, «Скачать» / «Удалить загрузку» (состояние строки — `DownloadMenuLogic`), «Скачать обложку», «Устройства» (где играет музыка — пульт ПК), «Сведение» (у играющего), «Таймер сна», «Удалить из плейлиста», «Поделиться» и «Копировать ссылку» (короткая ссылка Sonar — `core/share/ShareLink.kt`). Очередь есть у любого трека, как на iPhone, — `available`
-// пункты не прячет (там только бледнеет строка). Нет здесь: Sonar Mix по треку, аватары исполнителей, «Играть из»,
+// пункты не прячет (там только бледнеет строка). Нет здесь: Sonar Mix по треку, аватары исполнителей,
 // настроение, «Не интересно», «Чаще · Реже · Никогда» — они появятся вместе со своими функциями.
 // **Менять в обоих местах: iOS `TrackSheet.swift`, Android.**
 
@@ -23,6 +24,12 @@ enum class TrackMenuAction {
 }
 
 object TrackMenuLogic {
+    fun canSelectSource(track: Track, removed: Set<String>): Boolean {
+        val ref = ServiceRegistry.parse(track.ref) ?: return false
+        return track.available && track.ref !in removed && ref.kind == RefKind.Track &&
+            track.ref.substringAfter(':').isNotBlank() && ref.info.id != ServiceID.Local && ref.info.id !in ServiceRegistry.retired
+    }
+
     /**
      * Пункты сверху вниз. [canRemove] — меню открыто из своего плейлиста (строка знает, как убрать себя). Артист, альбом и
      * ссылка — только если у трека они есть: пункт без цели ничего бы не открыл. [coverAvailable] — есть картинка и сеть

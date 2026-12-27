@@ -188,6 +188,40 @@ class PlaybackSourceTest {
     private val track = Track(ref = "sc:1", title = "t", artist = "a", durationMs = 1000)
 
     @Test
+    fun explicitOtherProviderBeatsOriginalDownloadOnlyWhenOnline() = runBlocking<Unit> {
+        val disk = object : LocalSources by FakeSources(mapOf(track.ref to downloaded)) {
+            override fun preferNetwork(ref: String) = ref == track.ref
+        }
+        var offline = false
+        val provider = CountingNetwork()
+        val resolver = localFirst(provider.resolver, disk, isOffline = { offline })
+        assertTrue(resolver(track, false, false, false).url.startsWith("https:"))
+        offline = true
+        assertTrue(resolver(track, false, false, false).url.startsWith("file:"))
+        assertEquals(1, provider.calls)
+        offline = false
+        assertTrue(resolver(track, false, false, false).url.startsWith("https:"))
+        assertEquals(2, provider.calls)
+    }
+
+    @Test
+    fun networkDropsBeforeOfflineFlagAndSelectedProviderDoesNotAnswer() = runBlocking<Unit> {
+        val disk = object : LocalSources by FakeSources(mapOf(track.ref to downloaded)) {
+            override fun preferNetwork(ref: String) = true
+        }
+        var calls = 0
+        val resolver = localFirst({ _, _, _, _ ->
+            calls++
+            throw ServiceError("offline")
+        }, disk, isOffline = { false })
+        assertEquals(PlaybackSourcePlan.streamOf(downloaded), resolver(track, false, false, false))
+        assertEquals(1, calls)
+        // Вторая попытка после ошибки чтения не должна снова открыть тот же файл.
+        assertFailsWith<ServiceError> { resolver(track, true, false, false) }
+        assertEquals(2, calls)
+    }
+
+    @Test
     fun resolverPlaysLocalFileWithoutTouchingNetworkOffline() = runBlocking {
         val network = CountingNetwork()
         val resolver = localFirst(network.resolver, FakeSources(downloaded = mapOf("sc:1" to downloaded)), isOffline = { true })

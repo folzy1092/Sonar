@@ -20,6 +20,18 @@ class TrackMenuLogicTest {
     )
 
     @Test
+    fun manualSourceOnlyForAccessibleServiceRecordings() {
+        for (ref in listOf("sc:1", "ym:2", "sp:abc", "yt:xyz")) {
+            assertEquals(true, TrackMenuLogic.canSelectSource(full.copy(ref = ref), emptySet()), ref)
+        }
+        for (ref in listOf("local:42", "unknown:1", "vk:1", "sc:", "sca:5", "scalb:1")) {
+            assertEquals(false, TrackMenuLogic.canSelectSource(full.copy(ref = ref), emptySet()), ref)
+        }
+        assertEquals(false, TrackMenuLogic.canSelectSource(full.copy(available = false), emptySet()))
+        assertEquals(false, TrackMenuLogic.canSelectSource(full, setOf(full.ref)))
+    }
+
+    @Test
     fun searchRowHasEverythingExceptRemove() {
         assertEquals(
             listOf(

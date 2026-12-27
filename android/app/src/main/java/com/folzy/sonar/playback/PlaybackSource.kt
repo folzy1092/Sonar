@@ -4,6 +4,7 @@ import android.net.Uri
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.ServiceError
+import com.folzy.sonar.core.model.ServiceRegistry
 import com.folzy.sonar.core.model.StreamSource
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.OfflineFlag
@@ -73,6 +74,7 @@ internal object PlaybackSourcePlan {
 
 /** Что лежит на телефоне: скачанное и кэш волны. */
 internal interface LocalSources {
+    fun preferNetwork(ref: String): Boolean = false
     fun downloaded(ref: String): LocalAudio?
 
     fun waveCached(ref: String): LocalAudio?
@@ -83,6 +85,10 @@ internal interface LocalSources {
 
 /** Приложение: `SonarApp.downloads` и `SonarApp.waveCache`. */
 internal object AppLocalSources : LocalSources {
+    override fun preferNetwork(ref: String): Boolean =
+        SonarApp.library.source(ref)?.let { it != ServiceRegistry.serviceOf(ref) } == true
+
+
     /**
      * Из памяти (список скачанного и кэша волны, `DownloadStore.isDownloaded`), без `File.exists`: зовут с главного потока
      * (чистка очереди при офлайне, ошибка ExoPlayer). Файл пропал с диска — запись уйдёт при следующем чтении диска.
@@ -138,8 +144,11 @@ internal fun localFirst(
         throw ServiceError(t("Нет в офлайне — скачай трек, пока есть сеть"))
     }
     val first = pick()
+    // У локальной копии нет метки сервиса. При явном выборе другого сервиса в сети
+    // сначала пробуем его. В офлайне и при ошибке сети оставляем файл в приоритете.
+    val explicit = first is SourcePick.Local && !isOffline() && sources.preferNetwork(track.ref)
     when {
-        first != SourcePick.Network -> local(first)
+        first != SourcePick.Network && !explicit -> local(first)
         isOffline() -> local(pick(forceDisk = true))
         else -> {
             val stream = try {
@@ -148,7 +157,7 @@ internal fun localFirst(
                 throw cancel
             } catch (failure: Exception) {
                 currentCoroutineContext().ensureActive()
-                if (!isOffline()) throw failure
+                if (!explicit && !isOffline()) throw failure
                 null
             }
             // Сеть могла вернуться после отмены. Файл, появившийся во время запроса,

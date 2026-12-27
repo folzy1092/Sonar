@@ -170,6 +170,7 @@ class PlaybackService : MediaLibraryService() {
     private val timelineEpoch = PlaybackTimelineEpoch()
     private var resolveJob: Job? = null
     internal var loading = false
+    private var resolvingPin: ServiceID? = null
     private val pendingLoad = PendingLoadTransport()
 
     /** Выбрали «Sonar Mix» в машине: пока волна подбирает очередь, `play()` сессии идёт в [QueueHost.setWantPlay], а не в старый трек. */
@@ -341,7 +342,7 @@ class PlaybackService : MediaLibraryService() {
                 // Не прерываем уже звучащую запись при синхронизации библиотеки. При открытии
                 // или буферизации новый выбор сразу заменяет запрос к прежнему сервису.
                 if (changed(currentTrack) && (loading || exo.playbackState == Player.STATE_BUFFERING)) {
-                    reloadSource()
+                    currentTrack?.let { sourceChanged(it.ref) }
                 } else if (changed(deckHost.upcoming)) {
                     invalidatePreparedSource()
                 }
@@ -1479,6 +1480,7 @@ class PlaybackService : MediaLibraryService() {
         val resolver = localFirst(resolve, AppLocalSources)
         val offlineAtStart = OfflineFlag.isOn
         val pin = SonarApp.library.source(track.ref)
+        resolvingPin = pin
         val owner = SonarApp.account.ownerGeneration.value
         resolveJob = scope.launch {
             fun accept(source: StreamSource?): Boolean {
@@ -1588,6 +1590,15 @@ class PlaybackService : MediaLibraryService() {
     }
 
     internal val offlineTimeline: Long get() = timelineEpoch.current
+
+    /** Выбор из меню применяется и на паузе. Наблюдатель источников и меню могут сообщить
+     * об одной правке подряд, поэтому уже начатую загрузку этого сервиса не отменяем. */
+    internal fun sourceChanged(ref: String) {
+        if (!personalQueueAvailable || fromSnapshot || OfflineFlag.isOn || currentTrack?.ref != ref ||
+            decks.blend.isActive || decks.blend.phase == BlendPhase.PREROLLING || SonarApp.blendParty.isActive ||
+            loading && resolvingPin == SonarApp.library.source(ref)) return
+        reloadSource()
+    }
 
     private fun reloadSource() {
         loadCurrent(isWantingToPlay(), Attempt.Plain, snapshotPositionMs(), resetRate = false, privacy = playPrivacy)

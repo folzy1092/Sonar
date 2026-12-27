@@ -16,6 +16,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -71,6 +72,7 @@ import kotlinx.coroutines.withContext
 private class TrackMenuRequest(
     val track: Track, val remove: (() -> Unit)?, val fromPlayer: Boolean = false, val valid: () -> Boolean = { true },
     val origin: PlaylistOrigin? = null,
+    val owner: Long = SonarApp.account.ownerGeneration.value,
 )
 
 @Composable
@@ -157,6 +159,11 @@ fun TrackMenuHost(
 
     request?.let { open ->
         val track = open.track
+        val owner by SonarApp.account.ownerGeneration.collectAsState()
+        if (owner != open.owner) {
+            LaunchedEffect(open) { if (request === open) request = null }
+            return@let
+        }
         val liked by library.likedRefs.collectAsState()
         val downloads = SonarApp.downloads
         // строка «Скачать» живёт состоянием очереди и списком скачанного: прогресс идёт, пока лист открыт
@@ -213,6 +220,10 @@ fun TrackMenuHost(
                 else say(t("Не получилось"))
             }
         }
+        fun canPickSource() = request === open && open.valid() && !SonarApp.blendParty.isActive &&
+            PlaybackService.commands.forwarder?.isActive != true && SonarApp.existingRooms?.room?.value == null &&
+            !RoomContext.isRoom(PlaybackService.state.value.context) &&
+            TrackMenuLogic.canSelectSource(track, SonarApp.removedTracks.refs.value)
         TrackSheet(
             track = track,
             liked = track.ref in liked,
@@ -236,6 +247,18 @@ fun TrackMenuHost(
                 roomPlaying = RoomContext.isRoom(playing.context),
                 roomEdit = roomEdit,
                 onRoom = roomAction,
+                sourceRow = if (activeRoom != null || !TrackMenuLogic.canSelectSource(track, removed) ||
+                    RoomContext.isRoom(playing.context) || SonarApp.blendParty.isActive ||
+                    PlaybackService.commands.forwarder?.isActive == true) null else ({
+                    key(open) {
+                        TrackSourceRow(track, owner, ::canPickSource) { message ->
+                            if (request === open) {
+                                request = null
+                                say(message)
+                            }
+                        }
+                    }
+                }),
                 onToggleLike = { if (open.valid()) library.toggleLike(track) },
                 onAddToPlaylist = closing { adding = open },
                 onAddToQueue = closing {
