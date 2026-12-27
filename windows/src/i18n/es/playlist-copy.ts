@@ -1,5 +1,12 @@
 // Испанский словарь (playlist-copy).
 export default {
+  'Версии сета': 'Versiones del set',
+  'Точки переходов': 'Puntos de transición',
+  'Источник изменился': 'La fuente ha cambiado',
+  'Не удалось сохранить версию': 'No se pudo guardar la versión',
+  'Не удалось восстановить версию': 'No se pudo restaurar la versión',
+  'Настройки звука останутся текущими.': 'Se mantendrán los ajustes de sonido actuales.',
+  'Без точек перехода': 'Sin puntos de transición',
   'Добавить первые {n} треков из {total}?': '¿Añadir las primeras {n} canciones de {total}?',
   'Свободных мест в плейлисте — {n}': 'Espacios disponibles en la lista: {n}',
   'В очередь не попадут {n}': 'Quedarán fuera de la cola: {n}',

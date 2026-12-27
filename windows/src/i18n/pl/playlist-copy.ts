@@ -1,5 +1,12 @@
 // Польский словарь (playlist-copy).
 export default {
+  'Версии сета': 'Wersje setu',
+  'Точки переходов': 'Punkty przejść',
+  'Источник изменился': 'Źródło się zmieniło',
+  'Не удалось сохранить версию': 'Nie udało się zapisać wersji',
+  'Не удалось восстановить версию': 'Nie udało się przywrócić wersji',
+  'Настройки звука останутся текущими.': 'Bieżące ustawienia dźwięku zostaną zachowane.',
+  'Без точек перехода': 'Bez punktów przejścia',
   'Добавить первые {n} треков из {total}?': 'Dodać pierwsze {n} z {total} utworów?',
   'Свободных мест в плейлисте — {n}': 'Wolne miejsca na playliście: {n}',
   'В очередь не попадут {n}': 'Poza kolejką: {n}',

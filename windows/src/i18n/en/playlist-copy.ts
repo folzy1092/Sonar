@@ -1,5 +1,12 @@
 // Английский словарь (playlist-copy).
 export default {
+  'Версии сета': 'Set versions',
+  'Точки переходов': 'Transition points',
+  'Источник изменился': 'Source changed',
+  'Не удалось сохранить версию': 'Could not save this version',
+  'Не удалось восстановить версию': 'Could not restore this version',
+  'Настройки звука останутся текущими.': 'Your current sound settings will be kept.',
+  'Без точек перехода': 'No transition points',
   'Добавить первые {n} треков из {total}?': 'Add the first {n} of {total} tracks?',
   'Свободных мест в плейлисте — {n}': 'Free slots in this playlist: {n}',
   'В очередь не попадут {n}': 'Excluded from the queue: {n}',
