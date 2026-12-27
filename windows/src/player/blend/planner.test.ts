@@ -794,3 +794,59 @@ it('записанная пауза перед ударом остаётся б�
   expect(paramsAt(curves,variant.bars-.5).a.gain).toBe(1)
   expect(paramsAt(curves,curves.endBar).b.gain).toBe(1)
 })
+
+it('длинный стык без синка снижает избыток локальной громкости относительно equal-power', async () => {
+  const { loudnessOf } = await import('./loudness')
+  const { balanceAmbient } = await import('./planner')
+  const local: number[] = []
+  const signal = Float32Array.from({length:11025*16}, (_, i) =>
+    (.01 + .009 * Math.sin(Math.PI*i/(11025*16))) * Math.sin(2*Math.PI*440*i/11025))
+  loudnessOf(signal,local)
+  expect(local).toHaveLength(16)
+  const a = track('sc:a', {gridStable:false,bpm:120}), b = track('ym:b', {gridStable:false,bpm:120})
+  a.version = b.version = 2
+  a.localLufs = [...Array(104).fill(-45), ...local, ...Array(8).fill(-45)]
+  b.localLufs = [...local,...Array(112).fill(-45)]
+  const rows = plan(a,b,{...OPTS,timing:{mode:'auto'},cutSec:0})
+  expect(rows.some(x=>x.ambientTrim && !x.sync)).toBe(true)
+  const raw: TransitionPlan = {...rows[0],kind:'smooth',sync:false,bars:8,outMs:104000,endAMs:120000,inAtBar:0,inMs:0}
+  delete raw.ambientTrim
+  const aligned = balanceAmbient(raw,a,b)
+  const mix = curvesFor(aligned,22050)
+  let base = 0, actual = 0
+  for (let i=1;i<16;i++) {
+    const {a:left,b:right} = paramsAt(mix,i/2)
+    const target = local[0] + (local[15]-local[0])*i/16
+    base += Math.abs(local[i]-target)
+    actual += Math.abs(local[i]+10*Math.log10(left.gain**2+right.gain**2)-target)
+  }
+  expect(actual).toBeLessThan(.2*base)
+  expect(paramsAt(mix,0).a.gain).toBe(1)
+  expect(paramsAt(mix,8).b.gain).toBe(1)
+  delete b.localLufs
+  expect(balanceAmbient(raw,a,b)).toBe(raw)
+})
+
+it('верхние атаки уступают основной строке другой деки, без меток и после окончания всё как прежде', async () => {
+  const { protectVoice } = await import('./planner')
+  const a = track('sc:a', {bpm:120}), b = track('ym:b', {bpm:120})
+  b.bars.highAttack = b.bars.energy.map(() => .75)
+  b.bars.energy.fill(.75)
+  b.bars.onsets.fill(.75)
+  const options = {...OPTS, vocalsA:{confidence:.9, spans:[{startMs:113000,endMs:116000,role:'main' as const}]}}
+  const raw: TransitionPlan = {...plan(a,b,OPTS)[0],kind:'smooth',sync:false,bars:8,outMs:104000,endAMs:120000,inAtBar:0,inMs:0}
+  const guarded = protectVoice(raw,a,b,options)
+  expect(guarded.highTrimB?.[20]).toBe(-4.5)
+  expect(guarded.highTrimA).toBeUndefined()
+  for (const hz of [22050,24000]) {
+    const original = curvesFor(raw,hz), next = curvesFor(guarded,hz)
+    const v = paramsAt(original,5), actual = paramsAt(next,5)
+    expect(actual.b.high).toBeCloseTo(v.b.high - 4.5)
+    expect(actual.a).toEqual(v.a)
+    expect(actual.b.mid).toBe(v.b.mid)
+    expect(paramsAt(next,8)).toEqual(paramsAt(original,8))
+  }
+  expect(protectVoice(raw,a,b,{...options,vocalsA:{...options.vocalsA,confidence:.5}})).toBe(raw)
+  delete b.bars.highAttack
+  expect(protectVoice(raw,a,b,options)).toBe(raw)
+})

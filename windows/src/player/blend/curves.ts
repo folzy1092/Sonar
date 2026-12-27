@@ -229,6 +229,20 @@ export function curvesFor(plan: TransitionPlan, nyquist: number): BlendCurves {
     drop: () => drop(plan),
   }
   const { a, b } = byKind[plan.kind]()
+  const trim = plan.ambientTrim
+  if (plan.kind === 'smooth' && !plan.sync && plan.phraseEndBar == null && trim && trim.length >= 3 && trim.length <= 65 &&
+      trim[0] === 1 && trim.at(-1) === 1 && trim.every(v => v >= .5 && v <= 1)) {
+    const n = trim.length - 1
+    a.gain = trim.map((v,i) => k(plan.bars * i / n, i === n ? 0 : v * Math.cos(i * Math.PI / (2*n))))
+    b.gain = trim.map((v,i) => k(plan.bars * i / n, v * Math.sin(i * Math.PI / (2*n))))
+    // Спокойная фактура не требует изоляции полос. Измеряем весь спектр.
+    delete a.mid
+    delete a.high
+    delete a.low
+    delete b.mid
+    delete b.high
+    delete b.low
+  }
   const end = plan.phraseEndBar
   if (plan.kind === 'smooth' && end !== undefined && end >= .25 && end + .25 <= plan.bars) {
     // Последняя строка остаётся в центре спектра A, по краям уже слышно вступление B.
@@ -244,6 +258,17 @@ export function curvesFor(plan: TransitionPlan, nyquist: number): BlendCurves {
     delete a.feedback
     a.gain = [k(0, 1), k(plan.bars, 1), k(plan.bars + barsOf(plan, DROP_SEC), 0)]
   }
+  function protect(deck: DeckCurves, mask?: number[]) {
+    if (!mask || mask.length !== plan.bars * 4 + 1 || mask[0] !== 0 || mask.at(-1) !== 0 ||
+        !mask.every(v => v >= -4.5 && v <= 0)) return
+    const times = new Set(mask.map((_, i) => i / 4))
+    for (const key of deck.high ?? []) times.add(key.bar)
+    const atten = mask.map((v, i) => k(i / 4, v))
+    deck.high = [...times].sort((x, y) => x - y).map(t =>
+      k(t, Math.max(-40, valueAt(deck.high, 0, t) + valueAt(atten, 0, t))))
+  }
+  protect(a, plan.highTrimA)
+  protect(b, plan.highTrimB)
   const lastKey = Math.max(...[a, b].flatMap((d) => Object.values(d).flatMap((c) => c.map((x) => x.bar))))
   return {
     a,

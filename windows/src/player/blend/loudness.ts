@@ -58,8 +58,16 @@ function filter(x: Float32Array, [b0, b1, b2, a1, a2]: Biquad): Float32Array {
 
 const lufs = (meanSquare: number) => -0.691 + 10 * Math.log10(meanSquare)
 
-export function loudnessOf(mono: Float32Array): number {
+export function loudnessOf(mono: Float32Array, local?: number[]): number {
   const k = filter(filter(mono, highShelf(SHELF_HZ, SHELF_DB, SHELF_Q)), highPass(HPF_HZ, HPF_Q))
+  // Та же K-коррекция для секундных окон. Шкала не зависит от обнаружения долей.
+  if (local) for (let first = 0; first < k.length; first += SAMPLE_RATE) {
+    const last = Math.min(first + SAMPLE_RATE, k.length)
+    let power = 0
+    for (let i = first; i < last; ++i) power += k[i] * k[i]
+    const value = lufs(power / (last - first))
+    local.push(Number.isFinite(value) ? Math.max(SILENT_LUFS, Math.round(value * 10) / 10) : SILENT_LUFS)
+  }
   const block = Math.round((BLOCK_MS / 1000) * SAMPLE_RATE)
   const step = Math.round((STEP_MS / 1000) * SAMPLE_RATE)
   const blocks: number[] = []

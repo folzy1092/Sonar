@@ -372,7 +372,7 @@
             <div class="card">
               {#if card.state === 'plan'}
                 <div class="plan-head">
-                  <b>{card.variant === 'phrase' ? t('Последняя фраза') : card.variant === 'break' ? t('Пауза и удар') : t(KIND_TEXT[card.kind].name)} · {timeUnit(card.sec * 1000)}</b>
+                  <b>{card.variant === 'ambient' ? t('Длинный переход') : card.variant === 'phrase' ? t('Последняя фраза') : card.variant === 'break' ? t('Пауза и удар') : t(KIND_TEXT[card.kind].name)} · {timeUnit(card.sec * 1000)}</b>
                   <span>{t('момент {rank} из {total}', { rank: card.rank, total: card.total })}</span>
                 </div>
                 <div class="tracks">

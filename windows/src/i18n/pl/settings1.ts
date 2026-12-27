@@ -1,5 +1,6 @@
 // Польский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Длинный переход': 'Długie przejście',
   'Сыграет после текущего': 'Zagra po bieżącym utworze',
   'Сыграет следующим': 'Zagra jako następny',
   'Для привязки нужен активный аудиовыход с постоянным адресом.': 'Do przypisania potrzebne jest aktywne wyjście audio ze stałym adresem.',

@@ -20,6 +20,7 @@ export interface Bars {
   low: number[]
   mid: number[]
   onsets: number[]
+  highAttack?: number[]
   kicks?: number[]
   pulse?: number[]
   accents?: number[]
@@ -56,17 +57,20 @@ function normalized(xs: number[]): number[] {
 
 /** Средние признаки кадров каждого такта + хрома такта (для новизны). */
 export function barFeatures(f: Frames, starts: number[], barMs: number): { bars: Bars; chroma: Float32Array[] } {
+  const highAttack: number[] = []
   const raw = { energy: [] as number[], low: [] as number[], mid: [] as number[], onsets: [] as number[] }
   const chroma: Float32Array[] = []
   for (const t of starts) {
     const a = Math.max(0, Math.round(frameAt(t)))
     const b = Math.min(f.count, Math.max(a + 1, Math.round(frameAt(t + barMs))))
+    let high = 0
     let [rms, low, mid, onsets] = [0, 0, 0, 0]
     const c = new Float32Array(12)
     for (let i = a; i < b; i++) {
       rms += f.rms[i]
       low += f.low[i]
       mid += f.mid[i]
+      high += f.fluxHigh[i]
       onsets += f.fluxLow[i] + f.fluxMid[i] + f.fluxHigh[i]
       for (let k = 0; k < 12; k++) c[k] += f.chroma[i * 12 + k]
     }
@@ -75,11 +79,12 @@ export function barFeatures(f: Frames, starts: number[], barMs: number): { bars:
     raw.low.push(low / n)
     raw.mid.push(mid / n)
     raw.onsets.push(onsets / n)
+    highAttack.push(onsets > 1e-8 ? high / onsets : 0)
     chroma.push(c)
   }
   const kicks = kickMasks(f, starts, barMs)
   return {
-    bars: { energy: normalized(raw.energy), low: normalized(raw.low), mid: normalized(raw.mid), onsets: normalized(raw.onsets), kicks,
+    bars: { highAttack, energy: normalized(raw.energy), low: normalized(raw.low), mid: normalized(raw.mid), onsets: normalized(raw.onsets), kicks,
       ...localPulse(f, starts, barMs, kicks), ...tonalWindows(chroma) },
     chroma,
   }

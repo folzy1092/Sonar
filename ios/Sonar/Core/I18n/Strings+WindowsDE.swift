@@ -717,6 +717,7 @@ extension I18n {
         "Длина сета": "Setlänge",
         "Длинно": "Lang",
         "Длинное наложение без резких мест": "Lange Überlappung ohne harte Stellen",
+        "Длинный переход": "Langer Übergang",
         "Длительность": "Dez",
         "Длительность кроссфейда": "Crossfade-Dauer",
         "Длительность очереди неизвестна": "Dauer der Warteschlange unbekannt",

@@ -119,6 +119,9 @@ export interface TransitionPlan {
   phraseEndBar?: number
   /** В A есть естественная пауза перед сильной долей B. */
   naturalBreak?: boolean
+  ambientTrim?: number[]
+  highTrimA?: number[]
+  highTrimB?: number[]
 }
 
 export interface Shape {
@@ -489,6 +492,62 @@ function byScore(x: TransitionPlan, y: TransitionPlan): number {
   )
 }
 
+// Для длинного несинхронного плавного стыка. Подавляем избыток мощности,
+// не усиливая паузы и фон. Ограничение в 6 дБ и плавный возврат на краях.
+export function balanceAmbient(p: TransitionPlan, a: BlendAnalysis, b: BlendAnalysis): TransitionPlan {
+  const left = a.localLufs, right = b.localLufs
+  const seconds = p.bars * 240 / p.tempoA
+  if (p.kind !== 'smooth' || p.sync || p.phraseEndBar != null || p.inAtBar ||
+      !left?.length || !right?.length || !Number.isFinite(seconds) || seconds < 8) return p
+  const size = Math.min(64, Math.ceil(seconds))
+  const spanA = p.endAMs - p.outMs, spanB = p.bars * (p.tempoB / p.tempoA) * barMs(b)
+  const at = (bins: number[], ms: number) => bins[Math.floor(ms / 1000)]
+  const start = at(left, p.outMs), finish = at(right, p.inMs + spanB - .01)
+  const good = (x: number) => Number.isFinite(x) && x > -60 && x < 12
+  if (!good(start) || !good(finish)) return p
+  const trim = [1]
+  for (let i = 1; i < size; i++) {
+    const t = i / size
+    const x = at(left, p.outMs + spanA * t) - Math.max(0, p.gainDb) * t
+    const y = at(right, p.inMs + spanB * t) + Math.min(0, p.gainDb) * (1 - t)
+    if (!good(x) || !good(y)) return p
+    const weight = Math.sin(t * Math.PI / 2) ** 2
+    const mixed = 10 * Math.log10((1 - weight) * 10 ** (x / 10) + weight * 10 ** (y / 10))
+    const target = start + (finish - start) * t
+    trim.push(10 ** (clamp(target - mixed, -6, 0) / 20))
+  }
+  trim.push(1)
+  return { ...p, ambientTrim: trim }
+}
+
+// Работаем только с надёжными метками ведущего голоса. В противолежащей
+// деке ищем долю верхних атак в суммарном потоке, отдельно от общей плотности.
+export function protectVoice(p: TransitionPlan, a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): TransitionPlan {
+  if (p.inAtBar || p.bars < 2 || p.bars > 32 || !['smooth', 'filter', 'bass'].includes(p.kind)) return p
+  const av = reliableSpans(opts.vocalsA, a.durationMs)
+  const bv = reliableSpans(opts.vocalsB, b.durationMs)
+  if (!av.length && !bv.length) return p
+  const active = (lines: typeof av, start: number, length: number) =>
+    lines.some(s => s.role === 'main' && s.startMs < start + length && s.endMs > start)
+  function hats(track: BlendAnalysis, ms: number) {
+    const index = Math.floor(((ms - track.firstBeatMs) / track.beatMs - track.downbeat) / 4)
+    const high = track.bars.highAttack?.[index] ?? 0
+    return high >= .35 && high <= 1 && track.bars.onsets[index] >= .45 && track.bars.energy[index] >= .15
+  }
+  const stepA = barMs(a) / 4
+  const stepB = (p.sync ? p.beatRatio : p.tempoB / p.tempoA) * barMs(b) / 4
+  const left = [0], right = [0]
+  for (let i = 1; i < p.bars * 4; ++i) {
+    const ams = p.outMs + stepA * i, bms = p.inMs + stepB * i
+    const va = active(av, ams - stepA / 2, stepA), vb = active(bv, bms - stepB / 2, stepB)
+    left.push(!va && vb && hats(a, ams) ? -4.5 : 0)
+    right.push(!vb && va && hats(b, bms) ? -4.5 : 0)
+  }
+  if (left.some(Boolean)) p = { ...p, highTrimA: [...left, 0] }
+  if (right.some(Boolean)) p = { ...p, highTrimB: [...right, 0] }
+  return p
+}
+
 /** Лучшие варианты A → B. Выбранный момент имеет приоритет, затем обычная оценка. */
 export function plan(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): TransitionPlan[] {
   if (![a.bpm, b.bpm, a.beatMs, b.beatMs, a.durationMs, b.durationMs, opts.rateA, opts.rateB].every(
@@ -535,6 +594,8 @@ export function plan(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Transi
     }
   }
   const out = [...choices.values()].sort(byRank)
+  const finish = (x: Ranked) => adaptive
+    ? protectVoice(balanceAmbient(x.plan, a, b), a, b, opts) : x.plan
   if (adaptive && out.length > TOP_PLANS) {
     // В «Другом моменте» оставляем по одному лучшему для доступных длин,
     // затем заполняем оставшиеся места по исходной оценке без повторов.
@@ -547,9 +608,9 @@ export function plan(a: BlendAnalysis, b: BlendAnalysis, opts: PlanOpts): Transi
       if (selected.size === TOP_PLANS) break
       selected.add(item)
     }
-    return out.filter(item => selected.has(item)).map(x => x.plan)
+    return out.filter(item => selected.has(item)).map(finish)
   }
-  return out.slice(0, TOP_PLANS).map(x => x.plan)
+  return out.slice(0, TOP_PLANS).map(finish)
 }
 
 /** `reason` пуст — план ранжирован по выбранному моменту, но не попал ни в один из них. */

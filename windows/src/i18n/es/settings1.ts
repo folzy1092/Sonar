@@ -1,5 +1,6 @@
 // Испанский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Длинный переход': 'Transición larga',
   'Сыграет после текущего': 'Sonará después de la pista actual',
   'Сыграет следующим': 'Sonará a continuación',
   'Для привязки нужен активный аудиовыход с постоянным адресом.': 'Para vincular el perfil necesitas una salida de audio activa con dirección fija.',

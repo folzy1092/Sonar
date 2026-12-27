@@ -717,6 +717,7 @@ extension I18n {
         "Длина сета": "Długość setu",
         "Длинно": "Długo",
         "Длинное наложение без резких мест": "Długie nałożenie bez ostrych miejsc",
+        "Длинный переход": "Długie przejście",
         "Длительность": "gru",
         "Длительность кроссфейда": "Czas crossfade’u",
         "Длительность очереди неизвестна": "Czas kolejki nieznany",
