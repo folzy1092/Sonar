@@ -45,6 +45,7 @@ import { account } from '../lib/account.svelte'
 import { privateSession } from '../lib/private-session.svelte'
 import { accountChange, accountKeyOf, buildSnapshot, orderOf, pickSnapshot, restorableQueue, SnapshotWriter, SNAPSHOT_INTERVAL_MS, useLegacyRestore, type SnapshotBody } from './snapshot'
 import { queueOwner, rememberQueue, recallQueue } from './queue-shelf'
+import { plannedSlot, type Placement } from './queue-plan'
 import { queueWallMs } from './queue-time'
 import { editTail, undoTail, type EditRow, type QueueChange } from './queue-edit'
 import { countsAsPlay, dropUpcoming, insertBatch, upcomingIndex, fallbackSkipPos, makeOrder, nextPos, nextRepeat, prevPos, queueExtra, restoreQueue, uniqueAutoIndices } from './queue'
@@ -1103,12 +1104,16 @@ class Player {
   /** «Следующим» (`next`) или «В очередь» (в конец, но перед похожими автоплея). Пустая очередь —
    *  сразу играет. `auto` — обычный автоплей с отметкой; `atTail` — фоновая порция Mix/темпа
    *  без отметки автоплея и без изменения последнего явного запроса подбора. */
-  async addToQueue(all: Track[], next: boolean, auto = false, atTail = false) {
+  async addToQueue(all: Track[], next: boolean | 'album' | 'manual', auto = false, atTail = false) {
+    const anchor = this.entryIds[this.order[this.pos]], session = account.sessionGeneration
     const limited = all.some(sourceOf) && myQuotasOn()
     if (limited) {
       const request = this.playlistRequest
       if (!await this.readRanks(all) || request !== this.playlistRequest) return
     }
+    if (session !== account.sessionGeneration) return
+    const planned = typeof next === 'string'
+    if (planned && (anchor === undefined || anchor !== this.entryIds[this.order[this.pos]] || !this.canPlan(next))) return
     const { tracks } = playableQueue(all, 0, row => this.permits(row, limited) && offline.allows(row))
     if (!tracks.length) return
     if (!this.current) return this.playList(tracks, 0, 'queue')
@@ -1138,7 +1143,8 @@ class Player {
     // Mix и режим темпа считают стык по хвосту очереди, включая восстановленные отметки автоплея.
     const firstAuto = next || auto || atTail ? -1 : order.findIndex((i, k) => k > pos && this.autoIndices.has(i))
     const first = list.length
-    const at = next ? pos + 1 : firstAuto >= 0 ? firstAuto : order.length
+    const at = next ? plannedSlot(this, order, next === true ? 'next' : next) : firstAuto >= 0 ? firstAuto : order.length
+    if (at === null) return
     const marked = new Set(auto ? this.autoIndices : this.manualIndices)
     for (const t of tracks) {
       if (auto || !atTail) marked.add(list.length)
@@ -1151,6 +1157,17 @@ class Player {
     this.entryIds = ids
     this.order = insertBatch(order, at, first, tracks.length)
     this.saveState()
+    if (next && this.repeatMode === 'one') this.explainRepeat()
+  }
+
+  canPlan(where: Placement, id?: number) {
+    if (!this.current || isRoomContext(this.context) || isPartyContext(this.context) || this.context === RECAP_CONTEXT) return false
+    const order = id === undefined ? this.order : this.order.filter(i => this.entryIds[i] !== id)
+    return plannedSlot(this, order, where) !== null
+  }
+
+  private explainRepeat() {
+    toast.show(t('Повтор трека включён. Для перехода нажми «Далее».'))
   }
 
   /** Принимаем B до конца передачи дек. В promoting она уже текущая. */
@@ -1164,15 +1181,17 @@ class Player {
     return head !== undefined && (id === undefined ? at === 0 : id === this.entryIds[head])
   }
 
-  /** В меню очереди уже есть точное место. Вне сета сохраняем прежнее добавление. */
-  playNextFromMenu(track: Track, id?: number) {
-    if (id === undefined) return this.addToQueue([track], true)
+  /** Внутри очереди переносим точное вхождение. Вне очереди добавляем новое. */
+  playNextFromMenu(track: Track, id?: number, where: Placement = 'next') {
+    if (id === undefined) return this.addToQueue([track], where === 'next' ? true : where)
     const i = upcomingIndex(this.order, this.pos, this.entryIds, id)
     if (i === undefined || this.tracks[i].ref !== track.ref || this.partyEntryHeld(0, id)) return
-    if (!isPartyContext(this.context)) return this.addToQueue([track], true)
-    if (!offline.allows(this.tracks[i])) return
-    const at = this.pos + (this.protectPartyNext ? 2 : 1)
+    const party = isPartyContext(this.context)
+    if (!party && (!this.canPlan(where, id) || this.order.indexOf(i) < this.firstEditable)) return
+    if (!offline.allows(this.tracks[i]) || !this.permits(this.tracks[i])) return
     const order = this.order.filter(index => index !== i)
+    const at = party ? this.pos + (this.protectPartyNext ? 2 : 1) : plannedSlot(this, order, where)
+    if (at === null) return
     order.splice(at, 0, i)
     this.touch()
     if (this.autoIndices.has(i)) {
@@ -1183,6 +1202,7 @@ class Player {
     this.manualIndices = new Set(this.manualIndices).add(i)
     this.order = order
     this.saveState()
+    if (this.repeatMode === 'one') this.explainRepeat()
   }
 
   /** Пока меню открыто, строка могла сдвинуться, уйти в «Ранее» или исчезнуть. */

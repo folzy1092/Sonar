@@ -1,4 +1,4 @@
-"""J04. Реальные окно очереди и IndexedDB в изолированном профиле с синтетическими треками."""
+"""J04–05. Реальные окно очереди и IndexedDB в изолированном профиле с синтетическими треками."""
 import os
 import sys
 from pathlib import Path
@@ -86,4 +86,41 @@ with sync_playwright() as pw:
     expect(root.get_by_text('Дорога', exact=True)).to_have_count(0)
     assert not errors, errors
     print('J04 · two queues, reopen after restart, order with duplicates, shuffle, pause, no additional play, cancel/delete')
+    button('Мои очереди').click()
+    run("""() => {
+        p.context='wave'
+        p.order=p.tracks.map((_,i)=>i)
+        p.pos=0
+        p.shuffle=false
+        p.repeat='one'
+        p.entryIds=p.order.map(i=>100+i)
+        p.lastEntryId=Math.max(...p.entryIds)
+        p.tracks=p.tracks.map((row, i)=>({...row, album:{ref:i<3?'a':'b', title:'Тест'}}))
+        window.requests=0
+        fixture.api.wavePortion=async()=> ++requests===1
+          ? new Promise(resolve=>window.respond=()=>resolve([{...p.current,ref:'sc:99991'}]))
+          : [{...p.current,ref:'sc:99992'}]
+        window.more=studio.wave.more()
+    }""")
+    page.wait_for_function("typeof respond==='function'")
+    def insert(i, name):
+        row = root.locator(f'[data-queue-entry="{i}"] .row.queue')
+        row.click(button='right')
+        item = page.get_by_role('menuitem', name=name, exact=True)
+        expect(item).to_be_visible()
+        if name=='После этого альбома':
+            page.screenshot(path=out/'plan.png', animations='disabled')
+        item.click()
+    insert(105, 'После этого альбома')
+    assert run('p.order.slice(0,6)') == [0,1,2,5,3,4]
+    assert run("p.repeat==='one' && p.manualIndices.has(5) && p.order.length===40")
+    run('respond(); more')
+    assert run("requests===2 && p.order.length===41 && p.tracks.at(-1).ref==='sc:99992'")
+    insert(107, 'После ручных')
+    assert run('p.order.slice(0,7)') == [0,1,2,5,3,7,4]
+    insert(103, 'Следующим')
+    assert run('p.order.slice(0,7)') == [0,3,1,2,5,7,4]
+    assert run('p.entryIds[p.order[1]]===103 && p.order.length===41 && p.positionMs===65000')
+    assert not errors, errors
+    print('J05 · exact occurrence, album and manual placement, repeat one, delayed Mix response')
     browser.close()

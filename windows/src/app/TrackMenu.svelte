@@ -446,6 +446,12 @@
         </div>
       {:else}
         {@render item('playNext', t('Следующим'), () => player.playNextFromMenu(playlistRow(opened.track, opened.playlistId), opened.queueAt === undefined ? undefined : opened.queueId))}
+        {#if player.canPlan('album', opened.queueAt === undefined ? undefined : opened.queueId)}
+          {@render item('playNext', t('После этого альбома'), () => player.playNextFromMenu(playlistRow(opened.track, opened.playlistId), opened.queueAt === undefined ? undefined : opened.queueId, 'album'))}
+        {/if}
+        {#if player.canPlan('manual', opened.queueAt === undefined ? undefined : opened.queueId)}
+          {@render item('queue', t('После ручных'), () => player.playNextFromMenu(playlistRow(opened.track, opened.playlistId), opened.queueAt === undefined ? undefined : opened.queueId, 'manual'))}
+        {/if}
         {#if opened.queueAt !== undefined}
           {@const at = opened.queueAt}
           {@const id = opened.queueId}
