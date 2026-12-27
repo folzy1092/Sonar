@@ -214,7 +214,9 @@ private fun LazyListScope.searchResults(
         PersonRow(member, onOpenUser) {
             val state = FriendsLogic.foundState(member, friends, known)
             val label = FriendsLogic.foundLabel(state)
-            if (label != null) {
+            if (state == FoundState.Blocked) {
+                FriendPill(t("Разблокировать"), onClick = { onOpenUser(member.username) })
+            } else if (label != null) {
                 Text(t(label), style = TypeScale.meta.style(), color = Theme.textSecondary, maxLines = 1)
             } else {
                 FriendPill(t("Добавить"), onClick = { onAdd(member) }, primary = true, enabled = member.username !in busy)

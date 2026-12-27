@@ -22,6 +22,8 @@ data class FriendMember(
     val username: String,
     @SerialName("display_name") val displayName: String = "",
     @SerialName("avatar_url") val avatarUrl: String? = null,
+    /** В поиске эта строка ведёт в профиль, чтобы можно было снять свою блокировку. */
+    val blocked: Boolean = false,
 ) {
     val id: String get() = username
 }

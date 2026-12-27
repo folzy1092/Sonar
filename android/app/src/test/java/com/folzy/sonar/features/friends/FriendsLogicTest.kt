@@ -36,6 +36,15 @@ class FriendsLogicTest {
         assertNull(FriendsLogic.allowedTaste(likes.copy(tracks = emptyList()), both, hideLikes + hideArtists))
     }
 
+    @Test
+    fun blockedSearchResultCanOnlyBeOpened() {
+        val row = FriendMember("ann", blocked = true)
+        val state = FriendsLogic.foundState(row, emptyList(), emptySet())
+        assertEquals(FoundState.Blocked, state)
+        assertEquals("Разблокировать", FriendsLogic.foundLabel(state))
+        assertEquals(state, FriendsLogic.foundState(row, listOf(row), setOf("ann")))
+    }
+
     private fun member(name: String, display: String = "") = FriendMember(name, display)
 
     private fun track(ref: String) = Track(ref = ref, title = ref, artist = "a")

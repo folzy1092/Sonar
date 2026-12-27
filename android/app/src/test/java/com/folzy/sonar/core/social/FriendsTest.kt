@@ -400,6 +400,14 @@ class ApiFriendsTest {
     }
 
     @Test
+    fun searchMarksOnlyPeersIBlocked() = runBlocking<Unit> {
+        server.enqueue(json("""{"users":[{"username":"mira","blocked":true},{"username":"ann"}]}"""))
+        val found = api().search("mi")
+        assertTrue(found.first().blocked)
+        assertFalse(found.last().blocked)
+    }
+
+    @Test
     fun listAndRequestsAreParsed() = runBlocking<Unit> {
         server.enqueue(json("""{"friends":[{"username":"k","display_name":"К","avatar_url":null,"since":1}]}"""))
         server.enqueue(json("""{"incoming":[{"id":"fr_1","user":{"username":"m","display_name":"М","avatar_url":null},"created_at":3}],"outgoing":[]}"""))
