@@ -353,7 +353,7 @@ final class BlendController {
     @ObservationIgnored private weak var failedDeckA: (any BlendDeckControl)?
     /// Для пары не нашлось плана при этих настройках, скорости, темпе и тексте (`key`, как ПК `noPlan`): не пересчитываем
     /// на каждом тике, но пересчитаем, как только что-то из этого поменяется (пришёл текст, сменили настройку).
-    @ObservationIgnored private var noPlan: (pair: String, key: String, settings: BlendSettings, durationB: Double)?
+    @ObservationIgnored private var noPlan: (pair: String, key: String, settings: BlendSettings, durationB: Double, preservePause: Bool)?
     @ObservationIgnored private var options: [TransitionPlan] = []
     @ObservationIgnored private var prefer: (pairKey: String, plan: TransitionPlan)?
     @ObservationIgnored private var token = 0
@@ -400,7 +400,7 @@ final class BlendController {
         }
         // отключено дистанционно, а B уже звучит (ещё до `running`): переход доигрываем, музыку не обрываем
         if !c.enabled, host.blendDisabledRemotely(), live?.bPlaying == true { return true }
-        guard c.enabled, let b = c.b, c.durMs >= Self.minTrackMs else { return drop() }
+        guard c.enabled, let b = c.b, c.durMs >= Self.minTrackMs else { noPlan = nil; return drop() }
         let pairKey = "\(c.a)>\(b)"
         // Repeat or direct launch may produce the same refs on a new item.
         // Only the outgoing item that actually failed gets a plain handoff.
@@ -600,6 +600,7 @@ final class BlendController {
 
     /// A failed live handoff must not immediately be retried by ordinary overlap.
     func needsSingleDeckFallback(_ a: String, _ b: String, on deckA: (any BlendDeckControl)?) -> Bool {
+        if let noPlan, noPlan.pair == "\(a)>\(b)", noPlan.preservePause { return true }
         guard let deckA else { return false }
         return failedDeckA === deckA && failed == "\(a)>\(b)"
     }
@@ -640,15 +641,18 @@ final class BlendController {
         let pairKey = "\(c.a)>\(b)"
         // первый из топа, у которого старт B ещё впереди (§7.1), или момент, выбранный «Другим моментом»
         var fits = options.filter { Self.ahead($0, anA, anB, posMs: c.posMs, rateA: c.rateA) }
+        let pause = settings.type == .auto && settings.timing == .auto ? BlendTailAnalysis.protectedPauseEnd(anA) : nil
         if fits.isEmpty, settings.timing != .cutLimit {
             opts.timing = .cutLimit
             options = BlendPlanner.plan(anA, anB, opts: opts)
+            if let pause { options.removeAll { $0.outMs < pause } }
             fits = options.filter { Self.ahead($0, anA, anB, posMs: c.posMs, rateA: c.rateA) }
         }
         let wanted = prefer.flatMap { p in p.pairKey == pairKey ? fits.first { Self.sameMoment($0, p.plan) } : nil }
         guard let plan = wanted ?? fits.first else {
             setPair(nil)
-            noPlan = (pairKey, key, settings, anB.durationMs)
+            // Запасной кроссфейд до 12 с не должен занять подтверждённую паузу.
+            noPlan = (pairKey, key, settings, anB.durationMs, pause.map { anA.durationMs - $0 <= 12_000 * c.rateA } ?? false)
             onFallback?(Self.stat(of: nil, anA, anB))
             return true
         }

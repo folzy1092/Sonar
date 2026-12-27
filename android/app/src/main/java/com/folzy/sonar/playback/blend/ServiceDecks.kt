@@ -299,6 +299,7 @@ internal class ServiceDecks(
         if (overlap <= 0 || host.repeatOne || host.endOfTrack || outgoing != null) return false
         val next = host.upcoming ?: return false
         if (failedFade == (track.ref to next.ref) || blend.failedOutputFor(track.ref, next.ref)) return false
+        if (blend.preservesPauseFor(track.ref, next.ref)) return false
         if (CrossfadeMath.shouldPrepare(durationMs, positionMs, overlap)) prepareNext()
         startCrossfadeIfDue(durationMs, positionMs, rate, overlap)
         return false

@@ -289,6 +289,7 @@ function setup(over: Setup = {}) {
     toPreroll,
     consider,
     clock,
+    analysis: (ref: string) => analyses.get(ref)!,
     /** Время файла дека встало (`waiting` на ровном месте) — для `DECK_STALL`. */
     freeze: (d: Deck, on: boolean) => (on ? frozen.add(d) : frozen.delete(d)),
     setEnabled: (v: boolean) => (enabled = v),
@@ -1271,4 +1272,21 @@ describe('F07 • уточнения по паре', () => {
       expect(s.ctl.next?.plan).toBe(s.ctl.next?.feedback?.baseline)
     }
   })
+})
+
+it('не заменяет защищённую паузу выбором CutLimit или запасным кроссфейдом', async () => {
+  const s = setup({ settings: { type: 'auto', timing: { mode: 'auto' } } })
+  const a = s.analysis('a')
+  a.sections = [
+    { bar: 55, role: 'break', confidence: 0.8 },
+    { bar: 63, role: 'outro', confidence: 0.8 },
+  ]
+  s.deckA.el.currentTime = 60
+  await s.advance(STEP)
+  expect(s.ctl.next).toBeNull()
+  expect(s.ctl.needsStraightHandoff('a', 'b')).toBe(true)
+  expect(s.ctl.needsStraightHandoff('a', 'c')).toBe(false)
+  s.setEnabled(false)
+  expect(s.consider()).toBe(false)
+  expect(s.ctl.needsStraightHandoff('a', 'b')).toBe(false)
 })

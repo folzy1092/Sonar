@@ -17,6 +17,30 @@ data class BlendTail(
 }
 
 object BlendTailAnalysis {
+    /** Только внутренняя пауза с возвратом музыки, без догадок по тишине на краю файла. */
+    fun protectedPauseEnd(a: BlendAnalysis): Double? {
+        if (!a.gridStable) return null
+        val sections = a.sections ?: return null
+        for (i in sections.size - 2 downTo 0) {
+            val section = sections[i]
+            val next = sections[i + 1].bar
+            if (section.role != BlendSectionRole.BREAK || !(section.confidence >= 0.7) || next <= section.bar) continue
+            val end = BlendPlanner.barTime(a, next)
+            if (end > a.startMs && end < a.endMs) return end
+        }
+        return null
+    }
+
+    /** Проверка EOF в планировщике независима от длины звучащего материала. */
+    fun fitsMaterial(a: BlendAnalysis, b: BlendAnalysis, outMs: Double, endAMs: Double,
+                     inMs: Double, usedB: Double, auto: Boolean): Boolean {
+        if (!(outMs >= 0 && outMs < a.endMs && endAMs > outMs && inMs >= 0 && usedB > 0 &&
+                inMs + usedB <= b.endMs + 0.1 && inMs + usedB > b.startMs)) return false
+        if (!auto) return true
+        val pause = protectedPauseEnd(a) ?: return true
+        return outMs >= pause
+    }
+
     private const val WINDOW = 6
     private const val STEADY = 0.65
     private const val MIN_RHYTHM = 0.12

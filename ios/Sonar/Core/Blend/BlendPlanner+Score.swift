@@ -148,6 +148,8 @@ extension BlendPlanner {
         let ratio = sync ? p.beatRatio : p.tempoB / p.tempoA
         let usedB = Double(kind == .drop ? 2 : keyBarsA) * ratio * barMs(b)
         guard inMs + usedB <= b.durationMs - endSafeMs else { return nil }
+        guard BlendTailAnalysis.fitsMaterial(a, b, outMs: outMs, endAMs: endAMs, inMs: inMs,
+                                             usedB: usedB, automatic: automatic) else { return nil }
         let spanB = ceil(Double(keyBarsA) * ratio)
         guard let keyBarsB = Int(exactly: max(1, spanB)) else { return nil }
         let key = keyFor(p, kind, sync: sync, out: outBar + shape.inAtBar, entry: entry,

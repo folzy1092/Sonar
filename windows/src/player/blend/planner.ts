@@ -17,7 +17,7 @@ import type { BlendAnalysis } from './analysis'
 import { BEATS_PER_BAR, type PhraseKind } from './structure'
 import { SILENT_LUFS } from './loudness'
 import { type KeyMatch, keyMatch } from './camelot'
-import { analyzeBlendTail, rhythmicEntries, type VocalTiming } from './tail'
+import { analyzeBlendTail, fitsBlendMaterial, rhythmicEntries, type VocalTiming } from './tail'
 
 export const BLEND_KINDS = ['bass', 'filter', 'echo', 'smooth', 'drop'] as const
 export type BlendKind = (typeof BLEND_KINDS)[number]
@@ -372,6 +372,7 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
   const ratio = sync ? p.beatRatio : p.tempoB / p.tempoA
   const usedB = (c.kind === 'drop' ? 2 : together) * ratio * barMs(b)
   if (inMs + usedB > b.durationMs - END_SAFE_MS) return null
+  if (!fitsBlendMaterial(a, b, outMs, endAMs, inMs, usedB, auto)) return null
   const keyBarsB = Math.max(1, Math.ceil(together * ratio))
   const key = keyFor(p, c.kind, sync, outBar + shape.inAtBar, c.entry, together, keyBarsB)
   const cutOutMs = Math.max(0, a.endMs - endAMs)

@@ -465,6 +465,20 @@ private final class Rig: BlendHost {
 
 @MainActor
 final class BlendControllerTests: XCTestCase {
+    func testPauseSurvivesCutLimitRetryAndFallback() {
+        let rig = Rig(.init(type: .auto, timing: .auto))
+        rig.analyses["a"]?.sections = [.init(bar: 55, role: .pause, confidence: 0.8),
+                                       .init(bar: 63, role: .outro, confidence: 0.8)]
+        rig.deckA.currentTime = 60
+        rig.consider()
+        XCTAssertNil(rig.ctl.next)
+        XCTAssertTrue(rig.ctl.needsSingleDeckFallback("a", "b", on: rig.deckA))
+        XCTAssertFalse(rig.ctl.needsSingleDeckFallback("a", "c", on: rig.deckA))
+        rig.enabled = false
+        XCTAssertFalse(rig.consider())
+        XCTAssertFalse(rig.ctl.needsSingleDeckFallback("a", "b", on: rig.deckA))
+    }
+
     func testFixedTempoKeepsOneTargetAcrossCandidatesAndHandoff() throws {
         let target = try XCTUnwrap(BlendFixedTempoTarget(BlendFixtures.track("a", bpm: 150), effectiveRate: 1))
         for bpm in [145.0, 156, 149.7, 152, 144, 158, 143, 148, 155, 151] {

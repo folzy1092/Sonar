@@ -29,6 +29,27 @@ struct BlendTail {
 }
 
 enum BlendTailAnalysis {
+    /// Только внутренняя пауза с возвратом музыки, без догадок по тишине на краю файла.
+    static func protectedPauseEnd(_ a: BlendAnalysis) -> Double? {
+        guard a.gridStable, let sections = a.sections else { return nil }
+        for i in sections.indices.dropLast().reversed() {
+            let section = sections[i], next = sections[i + 1].bar
+            guard section.role == .pause, section.confidence >= 0.7, next > section.bar else { continue }
+            let end = BlendPlanner.barTime(a, next)
+            if end > a.startMs, end < a.endMs { return end }
+        }
+        return nil
+    }
+
+    /// Проверка EOF в планировщике независима от длины звучащего материала.
+    static func fitsMaterial(_ a: BlendAnalysis, _ b: BlendAnalysis, outMs: Double, endAMs: Double,
+                             inMs: Double, usedB: Double, automatic: Bool) -> Bool {
+        guard outMs >= 0, outMs < a.endMs, endAMs > outMs, inMs >= 0, usedB > 0,
+              inMs + usedB <= b.endMs + 0.1, inMs + usedB > b.startMs else { return false }
+        guard automatic, let pause = protectedPauseEnd(a) else { return true }
+        return outMs >= pause
+    }
+
     private static let window = 6
     private static let steady = 0.65
     private static let minRhythm = 0.12

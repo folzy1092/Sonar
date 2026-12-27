@@ -116,7 +116,7 @@ class BlendController(internal val host: BlendHost) {
      */
     internal data class NoPlan(
         val pair: String, val key: String, val settings: BlendSettings, val durationB: Double,
-        val versionA: Int, val versionB: Int,
+        val versionA: Int, val versionB: Int, val preservePause: Boolean,
     )
     internal var noPlan: NoPlan? = null
     internal var options: List<TransitionPlan> = emptyList()
@@ -156,7 +156,10 @@ class BlendController(internal val host: BlendHost) {
         // отключено дистанционно, а B уже звучит (ещё до RUNNING): переход доигрываем, музыку не обрываем
         if (!c.enabled && host.disabledRemotely() && live?.bPlaying == true) return true
         val b = c.b
-        if (!c.enabled || b == null || c.durMs < MIN_TRACK_MS) return drop()
+        if (!c.enabled || b == null || c.durMs < MIN_TRACK_MS) {
+            noPlan = null
+            return drop()
+        }
         val pairKey = "${c.a}>$b"
         if (failed == pairKey) return false
         val settings = host.settings()
@@ -344,6 +347,9 @@ class BlendController(internal val host: BlendHost) {
     /** A timing decision, not a decoder/output failure: only this means “no suitable moment”. */
     internal fun noMomentFor(a: String, b: String) = noPlan?.pair == "$a>$b"
 
+    internal fun preservesPauseFor(a: String, b: String) =
+        noPlan?.let { it.pair == "$a>$b" && it.preservePause } == true
+
     internal fun failedOutputFor(a: String, b: String) = failedOutput == "$a>$b"
 
     internal fun clearOutputFallback() {
@@ -377,8 +383,11 @@ class BlendController(internal val host: BlendHost) {
         val pairKey = "${c.a}>$b"
         // первый из топа, у которого старт B ещё впереди (§7.1), или момент, выбранный «Другим моментом»
         var fits = options.filter { ahead(it, anA, anB, c.posMs, c.rateA) }
+        val pause = if (settings.type == BlendType.AUTO && settings.timing == BlendTiming.Auto)
+            BlendTailAnalysis.protectedPauseEnd(anA) else null
         if (fits.isEmpty() && settings.timing != BlendTiming.CutLimit) {
             options = BlendPlanner.plan(anA, anB, opts.copy(timing = BlendTiming.CutLimit))
+            if (pause != null) options = options.filter { it.outMs >= pause }
             fits = options.filter { ahead(it, anA, anB, c.posMs, c.rateA) }
         }
         val pref = prefer
@@ -386,7 +395,9 @@ class BlendController(internal val host: BlendHost) {
         val plan = wanted ?: fits.firstOrNull()
         if (plan == null) {
             choosePair(null)
-            noPlan = NoPlan(pairKey, key, settings, anB.durationMs, anA.version, anB.version)
+            // Запасной кроссфейд до 12 с не должен занять подтверждённую паузу.
+            noPlan = NoPlan(pairKey, key, settings, anB.durationMs, anA.version, anB.version,
+                pause != null && anA.durationMs - pause <= 12_000 * c.rateA)
             onFallback?.invoke(stat(null, anA, anB))
             return false // no DJ plan owns this tick: let the ordinary crossfade start now
         }

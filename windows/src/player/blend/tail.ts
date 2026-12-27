@@ -132,3 +132,26 @@ export function rhythmicEntries(a: BlendAnalysis): (number | undefined)[] {
   }
   return result
 }
+
+/** Внутренняя пауза подтверждена возвратом музыки. Тишина на краю файла сама по себе не пауза. */
+export function protectedPauseEnd(a: BlendAnalysis): number | undefined {
+  if (!a.gridStable || !a.sections) return
+  for (let i = a.sections.length - 2; i >= 0; --i) {
+    const section = a.sections[i]
+    const next = a.sections[i + 1].bar
+    if (section.role !== 'break' || !(section.confidence >= 0.7) || next <= section.bar) continue
+    const end = position(a, next)
+    if (end > a.startMs && end < a.endMs) return end
+  }
+}
+
+/** Запас до физического EOF проверяется в планировщике отдельно. Заполнять переход
+ * конечной тишиной B нельзя, даже если длина файла позволяет. Время — в мс записи. */
+export function fitsBlendMaterial(a: BlendAnalysis, b: BlendAnalysis, outMs: number, endAMs: number,
+  inMs: number, usedB: number, auto: boolean): boolean {
+  if (!(outMs >= 0 && outMs < a.endMs && endAMs > outMs && inMs >= 0 && usedB > 0 &&
+    inMs + usedB <= b.endMs + 0.1 && inMs + usedB > b.startMs)) return false
+  if (!auto) return true
+  const pause = protectedPauseEnd(a)
+  return pause === undefined || outMs >= pause
+}

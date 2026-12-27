@@ -145,6 +145,7 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
     // После дропа B должен выдержать ещё два такта хвоста A.
     val usedB = (if (kind == BlendKind.DROP) 2 else together) * ratio * barMs(b)
     if (inMs + usedB > b.durationMs - END_SAFE_MS) return null
+    if (!BlendTailAnalysis.fitsMaterial(a, b, outMs, endAMs, inMs, usedB, auto)) return null
     val key = keyFor(p, kind, sync, outBar + shape.inAtBar, entry, together)
     val cutOutMs = max(0.0, a.endMs - endAMs)
     val cutInMs = max(0.0, inMs - b.startMs)

@@ -7,6 +7,8 @@ import com.folzy.sonar.core.blend.BlendFixtures
 import com.folzy.sonar.core.blend.BlendLogBudget
 import com.folzy.sonar.core.blend.BlendPhase
 import com.folzy.sonar.core.blend.BlendRamp
+import com.folzy.sonar.core.blend.BlendSection
+import com.folzy.sonar.core.blend.BlendSectionRole
 import com.folzy.sonar.core.blend.BlendSettings
 import com.folzy.sonar.core.blend.BlendSound
 import com.folzy.sonar.core.blend.BlendTimer
@@ -1042,6 +1044,25 @@ class ServiceDecksBlendTest {
         blendOn = true
         tracks = listOf(FakeHost.track("a", 122_000), FakeHost.track("b", 122_000))
         analyses = this@ServiceDecksBlendTest.analyses
+    }
+
+    @Test
+    fun noFallbackCrossfadeOverProtectedPause() {
+        val r = rig()
+        val a = analyses.getValue("a").copy(sections = listOf(
+            BlendSection(55, BlendSectionRole.BREAK, 0.8), BlendSection(63, BlendSectionRole.OUTRO, 0.8),
+        ))
+        r.host.analyses = analyses + ("a" to a)
+        r.main.durationMs = 122_000
+        r.seekMain(114.0)
+        r.run(1.0)
+        assertTrue(r.decks.blend.preservesPauseFor("a", "b"))
+        assertFalse(r.decks.blend.preservesPauseFor("a", "c"))
+        r.seekMain(119.0)
+        r.run(0.5)
+        assertTrue(r.host.prepares.isEmpty())
+        assertTrue(r.host.promotions.isEmpty())
+        assertTrue(r.main.isPlaying)
     }
 
     private fun loadedForBlend(r: Rig) {
