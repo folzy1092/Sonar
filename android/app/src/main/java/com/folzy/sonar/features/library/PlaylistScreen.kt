@@ -27,6 +27,9 @@ import com.folzy.sonar.core.offline.OfflineFilter
 import com.folzy.sonar.core.storage.ImportUndo
 import com.folzy.sonar.core.storage.SonarPlaylist
 import com.folzy.sonar.core.storage.PlaylistStore
+import com.folzy.sonar.core.storage.PlaylistAccess
+import com.folzy.sonar.core.storage.entryIds
+import com.folzy.sonar.core.account.FreeTestMode
 import com.folzy.sonar.features.offline.DownloadAllButton
 import com.folzy.sonar.ui.components.CircleButton
 import com.folzy.sonar.ui.components.ConfirmDialog
@@ -67,7 +70,24 @@ fun PlaylistScreen(
     val viewer = (accountState as? AccountState.SignedIn)?.user?.username
     val downloaded by SonarApp.downloads.downloaded.collectAsState()
     // офлайн: только то, что есть на телефоне (`docs/OFFLINE.md` §6)
-    val tracks = remember(allTracks, offline, downloaded) { if (offline) SonarApp.offline.filter.tracks(allTracks) else allTracks }
+    val testing by FreeTestMode.owner.collectAsState()
+    val limited = remember(current, accountState, testing) {
+        current != null && current.owner == null && !current.isCollab &&
+            FreeTestMode.quotasOn((accountState as? AccountState.SignedIn)?.user)
+    }
+    // Ранги вычисляем по полному списку, позиции строк после фильтра — по исходным вхождениям.
+    val access = remember(current, limited) {
+        if (!limited || current == null) null
+        else PlaylistAccess(store.syncEntryIds(current) ?: current.entryIds(), 500)
+    }
+    val indices = remember(allTracks, offline, downloaded) {
+        allTracks.indices.filter { !offline || SonarApp.offline.isAvailable(allTracks[it].ref) }
+    }
+    val tracks = remember(allTracks, indices) { if (offline) indices.map(allTracks::get) else allTracks }
+    val allowed = remember(access, indices) {
+        access?.let { policy -> indices.indices.filterTo(hashSetOf()) { policy.allowsIndex(indices[it]) } }
+    }
+    val playable = remember(tracks, allowed) { if (allowed == null) tracks else tracks.filterIndexed { i, _ -> i in allowed } }
     val title = current?.name ?: name
     TrackListScreen(
         showDownloads = true,
@@ -94,13 +114,20 @@ fun PlaylistScreen(
         empty = TrackListLogic.emptyKind(tracks, liked = false, filteredOffline = offline && allTracks.isNotEmpty()),
         currentRef = playing,
         env = env,
-        onPlay = { list, index -> onPlay(list, index, title) },
+        allowed = allowed,
+        onPlay = { list, index ->
+            val live = SonarApp.account.user
+            if (current != null && store.playlist(id) == current &&
+                limited == (current.owner == null && !current.isCollab && FreeTestMode.quotasOn(live)) &&
+                viewer == live?.username && index in list.indices
+            ) onPlay(list, index, title)
+        },
         onRemove = { index, track -> TrackListLogic.undoFor(backend.remove(index, track)) },
         onUndo = { backend.restore(it.spots) },
         removable = !offline,
         titleInHeader = true,
         removeInMenu = !offline,
-        actions = { DownloadAllButton(tracks) },
+        actions = { DownloadAllButton(playable) },
         headerMenu = { showUndo ->
             when {
                 current == null -> Unit

@@ -112,6 +112,7 @@ fun TrackListScreen(
     onQueueShown: ((List<Track>) -> Unit)? = null,
     headerMenu: (@Composable (showUndo: (ListUndo) -> Unit) -> Unit)? = null,
     listState: LazyListState = rememberLazyListState(),
+    allowed: Set<Int>? = null,
     actions: @Composable RowScope.(showUndo: (ListUndo) -> Unit) -> Unit = {},
 ) {
     PageScrollEffects(listState, env)
@@ -144,6 +145,10 @@ fun TrackListScreen(
     }
     val view = found.orEmpty()
     val shown = remember(view, tracks) { view.map { tracks[it] } }
+    val playableIndices = remember(view, allowed) { if (allowed == null) view else view.filter { it in allowed } }
+    val playable = remember(playableIndices, tracks, shown) {
+        if (playableIndices.size == shown.size) shown else playableIndices.map(tracks::get)
+    }
     val filtering = view.size != tracks.size
     val keys = remember(shown) { TrackListLogic.keys(shown) }
     // Сначала считываем видимую строку при прежней высоте, затем одним кадром применяем выбор и позицию.
@@ -184,13 +189,13 @@ fun TrackListScreen(
             ) {
                 item(key = "header") {
                     ListHeader(
-                        title, titleInHeader, subtitle, kicker, art, if (onQueueShown == null) tracks else shown, onPlay,
+                        title, titleInHeader, subtitle, kicker, art, if (allowed != null) playable else if (onQueueShown == null) tracks else shown, onPlay,
                         actions = { bar ->
                             if (onQueueShown != null) {
                                 CircleButton(
                                     icon = R.drawable.ic_queue,
                                     contentDescription = t("В очередь"),
-                                    onClick = { if (shown.isNotEmpty()) onQueueShown(shown) },
+                                    onClick = { if (playable.isNotEmpty()) onQueueShown(playable) },
                                     size = Ctl.l,
                                 )
                             }
@@ -224,11 +229,15 @@ fun TrackListScreen(
                     items(shown.size, key = { keys[it] }) { index ->
                         val track = shown[index]
                         val origin = view[index]
+                        val locked = allowed != null && origin !in allowed
                         val row = @Composable {
                             TrackRow(
                                 track,
-                                onClick = { onPlay(shown, index) },
-                                playing = track.ref == currentRef,
+                                onClick = {
+                                    if (!locked) onPlay(playable, if (allowed == null) index else playableIndices.indexOf(origin))
+                                },
+                                locked = locked,
+                                playing = !locked && track.ref == currentRef,
                                 libraryDensity = rows,
                                 downloadError = if (showDownloads) downloadProblem(track.ref) else null,
                                 onRemove = if (removeInMenu) ({ showRemoval(onRemove(origin, track)) }) else null,

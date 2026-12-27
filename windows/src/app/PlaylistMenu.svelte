@@ -16,7 +16,7 @@
   import SourceIcon from '../components/SourceIcon.svelte'
   import LogoMark from '../components/LogoMark.svelte'
   import type { IconName } from '../components/icons'
-  import { playlistMenu, withOwn, withFav } from '../lib/playlist-menu.svelte'
+  import { playlistMenu, withOwn, withPlayableOwn, withFav } from '../lib/playlist-menu.svelte'
   import { api, errorText, type ServicePlaylist, type Track } from '../lib/api'
   import { library } from '../lib/library.svelte'
   import { toast } from '../lib/toast.svelte'
@@ -403,12 +403,12 @@
       </form>
     {:else}
       <div in:rise={{ y: 6, duration: 220 }}>
-        {@render item('play', t('Слушать'), () => withOwn((list, pl) => player.playList(list, 0, ctx, pl.name)))}
-        {@render item('shuffle', t('Слушать вперемешку'), () => withOwn((list, pl) => player.playShuffled(list, ctx, pl.name)))}
-        {@render item('waveform', t('Собрать сет'), () => withOwn((list, pl) => setBuilder.start(list, pl.name, pl.id)))}
+        {@render item('play', t('Слушать'), () => withPlayableOwn((list, pl) => player.playList(list, 0, ctx, pl.name)))}
+        {@render item('shuffle', t('Слушать вперемешку'), () => withPlayableOwn((list, pl) => player.playShuffled(list, ctx, pl.name)))}
+        {@render item('waveform', t('Собрать сет'), () => withPlayableOwn((list, pl) => setBuilder.start(list, pl.name, pl.id)))}
         <hr />
-        {@render item('playNext', t('Следующими'), () => withOwn((list) => player.addToQueue(list, true), t('Треки будут играть следующими')))}
-        {@render item('queue', t('В очередь'), () => withOwn((list) => player.addToQueue(list, false), t('Треки добавлены в очередь')))}
+        {@render item('playNext', t('Следующими'), () => withPlayableOwn((list) => player.addToQueue(list, true), t('Треки будут играть следующими')))}
+        {@render item('queue', t('В очередь'), () => withPlayableOwn((list) => player.addToQueue(list, false), t('Треки добавлены в очередь')))}
         <hr />
         {@render item('heart', t('Лайкнуть все треки'), () =>
           withOwn(async (list) => {
@@ -456,7 +456,7 @@
         {:else}
           {@render item('x', t('Выйти из совместного плейлиста'), () => leaveOwn(own.id))}
         {/if}
-        {@render item('cloudDown', t('Скачать плейлист'), () => withOwn((list) => downloads.download(list)))}
+        {@render item('cloudDown', t('Скачать плейлист'), () => withPlayableOwn((list) => downloads.download(list)))}
         {@render pinEntry(own.id, () => pins.toggleOwn(own))}
         {#if own.covers[0]?.startsWith('https://') && !offline.on}
           {@const cover = own.covers[0]}

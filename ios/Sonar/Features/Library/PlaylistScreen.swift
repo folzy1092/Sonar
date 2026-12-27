@@ -136,10 +136,24 @@ struct PlaylistScreen: View {
         }
     }
 
+    // Индекс видимой строки меняется при поиске. Ранг вхождения берём до него.
+    private var allowedIndices: Set<Int>? {
+        guard let playlist = own, playlist.owner == nil, !playlist.isCollab,
+              playlist.tracks.count > 500, SonarDeep.myQuotasOn else { return nil }
+        let ids = PlaylistVersion.keys(playlist)
+        let policy = PlaylistAccess(ids: ids, limit: 500)
+        return Set(ids.indices.filter { policy.allows(ids[$0]) })
+    }
+
+    private var availableQueue: [Track] {
+        guard let allowed = allowedIndices else { return tracks }
+        return PlaylistRows(allTracks, allowed: allowed) { offline.filter.isAvailable($0.ref) }.playable
+    }
+
     private var shown: PlaylistRows {
         let q = query.trimmingCharacters(in: .whitespaces)
         let available = offline.filter
-        return PlaylistRows(allTracks) { track in
+        return PlaylistRows(allTracks, allowed: allowedIndices) { track in
             filter.keeps(track.ref) && available.isAvailable(track.ref)
                 && (q.isEmpty || track.title.localizedCaseInsensitiveContains(q) || track.artist.localizedCaseInsensitiveContains(q))
         }
@@ -597,13 +611,13 @@ struct PlaylistScreen: View {
             case .start: play(shuffle: false)
             }
         }
-        .disabled(tracks.isEmpty)
+        .disabled(tracks.isEmpty || (allowedIndices != nil && shown.playable.isEmpty))
     }
 
     @ViewBuilder
     private var secondaryActions: some View {
         CircleButton(icon: .shuffle, label: t("Перемешать")) { play(shuffle: true) }
-            .disabled(tracks.isEmpty)
+            .disabled(tracks.isEmpty || (allowedIndices != nil && shown.playable.isEmpty))
         if editable {
             CircleButton(icon: .edit, label: "Редактировать", action: startEditing)
                 .disabled(tracks.isEmpty)
@@ -749,9 +763,17 @@ struct PlaylistScreen: View {
             LazyVStack(spacing: 4) {
                 ForEach(Array(rows.visible.enumerated()), id: \.element) { index, spot in
                     let track = spot.track
-                    TrackRow(track: track, playing: engine.current?.ref == track.ref, remove: removal(for: spot, in: rows, owner: owner),
-                             note: note(for: track)) {
-                        engine.play(list, at: index, context: title, tapped: true, mix: isMixSource)
+                    let locked = rows.position(of: spot) == nil
+                    TrackRow(track: track, playing: !locked && engine.current?.ref == track.ref,
+                             remove: removal(for: spot, in: rows, owner: owner), swipes: !locked,
+                             note: note(for: track), locked: locked) {
+                        guard owner == .current else { return }
+                        let current = shown
+                        guard let position = current.position(of: spot) else {
+                            router.say(t("За лимитом этого плейлиста"))
+                            return
+                        }
+                        engine.play(current.playable, at: position, context: title, tapped: true, mix: isMixSource)
                     }
                     .coverPrefetch(list, from: index)
                 }
@@ -903,6 +925,8 @@ struct PlaylistScreen: View {
         let selected = draft.selected
         let none = selected.isEmpty
         let chosen = draft.chosen
+        let permitted = allowedIndices
+        let canEnqueue = selected.contains { permitted?.contains($0) != false }
         let allLiked = !chosen.isEmpty && (source == .liked || chosen.allSatisfy { library.isLiked($0) })
         return HStack(spacing: 4) {
             Text(none ? "Нажмите на треки, чтобы выбрать" : "Выбрано " + tracksCount(selected.count))
@@ -916,9 +940,11 @@ struct PlaylistScreen: View {
             panelButton(.listCheck, label: selected.count == draft.rows.count ? "Снять выбор" : "Выбрать все", enabled: !draft.rows.isEmpty) {
                 draft.toggleAll()
             }
-            panelButton(.queue, label: "В очередь", enabled: !none) {
-                for track in chosen { engine.enqueue(track, next: false) }
-                router.say("В очереди: " + tracksCount(chosen.count))
+            panelButton(.queue, label: "В очередь", enabled: canEnqueue) {
+                let allowed = allowedIndices
+                let queued = draft.rows.filter { selected.contains($0.index) && allowed?.contains($0.index) != false }
+                for row in queued { engine.enqueue(row.track, next: false) }
+                router.say("В очереди: " + tracksCount(queued.count))
             }
             panelButton(.heart, filled: allLiked, label: allLiked ? "Убрать из Любимых" : "В Любимые", enabled: !none) {
                 if source == .liked {
@@ -997,7 +1023,7 @@ struct PlaylistScreen: View {
     // MARK: - Действия
 
     private func play(shuffle: Bool) {
-        let list = shown.visible.map(\.track)
+        let list = shown.playable
         guard !list.isEmpty else { return }
         if shuffle != engine.shuffle { engine.toggleShuffle() }
         engine.play(list, at: shuffle ? Int.random(in: 0 ..< list.count) : 0, context: title, mix: isMixSource)
@@ -1018,7 +1044,7 @@ struct PlaylistScreen: View {
     }
 
     private func downloadAll() {
-        let missing = tracks.filter { !downloads.isDownloaded($0.ref) && !downloads.isQueued($0.ref) }
+        let missing = availableQueue.filter { !downloads.isDownloaded($0.ref) && !downloads.isQueued($0.ref) }
         guard !missing.isEmpty else {
             router.say(t("Уже скачано"))
             return
@@ -1056,11 +1082,11 @@ struct PlaylistScreen: View {
         if !list.isEmpty {
             rows.append(.init(icon: .next, title: t("Следующими"), subtitle: t("Сыграют после текущего")) {
                 // каждый встаёт сразу за текущим — идём с конца, чтобы порядок сохранился
-                for track in list.reversed() { engine.enqueue(track, next: true) }
+                for track in availableQueue.reversed() { engine.enqueue(track, next: true) }
                 router.say(t("Треки будут играть следующими"))
             })
             rows.append(.init(icon: .queue, title: t("В очередь"), subtitle: t("В конец очереди")) {
-                for track in list { engine.enqueue(track, next: false) }
+                for track in availableQueue { engine.enqueue(track, next: false) }
                 router.say(t("Треки добавлены в очередь"))
             })
             if source != .liked {

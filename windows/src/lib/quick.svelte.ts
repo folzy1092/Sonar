@@ -3,6 +3,8 @@
 // после ввода, по реестру lib/services.ts. Поиск нечёткий (lib/quick-core.ts): по началам слов и
 // в другой раскладке (ghbdtn → привет).
 import type { IconName } from '../components/icons'
+import { playableEntries } from './playlist-access'
+import { myQuotasOn } from './my-subscription.svelte'
 import { api, errorText, looksLikeLink, type Artist, type Track } from './api'
 import { listShareCode } from './list-share'
 import { openImport } from './import.svelte'
@@ -218,7 +220,8 @@ async function playOwn(id: string, title: string) {
   }
   const pl = await api.playlist(id)
   if (!current()) return
-  if (pl.tracks?.length) await player.playList(pl.tracks, 0, `playlist:${id}`, title)
+  const entries = playableEntries(pl, myQuotasOn())
+  if (entries.length) await player.playList(entries, 0, `playlist:${id}`, title)
   else toast.show(t('В плейлисте нет треков'))
 }
 

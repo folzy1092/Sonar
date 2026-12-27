@@ -1,5 +1,7 @@
 // Меню плейлиста — правый клик по плитке в медиатеке: плейлист сервиса (SoundCloud / Яндекс) или свой
 // плейлист Sonar. Одно на окно, открывается и закрывается только кликом (правило владельца), как меню трека.
+import { playableEntries } from './playlist-access'
+import { myQuotasOn } from './my-subscription.svelte'
 import { api, errorText, type Playlist, type ServicePlaylist, type Track } from './api'
 import { importScopeEpoch } from './import-scope'
 import { t } from './i18n.svelte'
@@ -74,6 +76,14 @@ export async function withOwn(fn: (tracks: Track[], pl: Playlist) => unknown, do
   } catch (e) {
     if (epoch === importScopeEpoch()) toast.show(errorText(e))
   }
+}
+
+export function withPlayableOwn(fn: Parameters<typeof withOwn>[0], done?: string) {
+  return withOwn((_, full) => {
+    const entries = playableEntries(full, myQuotasOn())
+    if (!entries.length) return t('За лимитом этого плейлиста')
+    return fn(entries, full)
+  }, done)
 }
 
 /** Действие с Любимыми: треки берутся из базы при каждом действии. */

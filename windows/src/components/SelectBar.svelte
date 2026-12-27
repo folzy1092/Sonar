@@ -18,6 +18,7 @@
   interface Props {
     /** Отмеченные треки в порядке списка на экране. */
     tracks: Track[]
+    playable?: Track[]
     /** Сколько треков в списке сейчас (с учётом поиска): «Выбрать все» / «Снять выбор». */
     total: number
     title: string
@@ -35,7 +36,8 @@
     onremove: () => void | Promise<void>
   }
 
-  let { tracks, total, title, removable, fromPlaylist, dupesId, canLike = true, canDownload = true, onall, onnone, onclose, onremove }: Props = $props()
+  let { tracks, playable: allowed, total, title, removable, fromPlaylist, dupesId, canLike = true, canDownload = true, onall, onnone, onclose, onremove }: Props = $props()
+  const playable = $derived(allowed ?? tracks)
 
   const n = $derived(tracks.length)
   const all = $derived(n > 0 && n >= total)
@@ -69,10 +71,10 @@
     }
   }
 
-  const play = () => void player.playList(tracks, 0, null, title)
+  const play = () => void player.playList(playable, 0, null, title)
 
   function queue(next: boolean) {
-    void player.addToQueue(tracks, next)
+    void player.addToQueue(playable, next)
     toast.show(next ? t('Треки будут играть следующими') : t('Треки добавлены в очередь'))
   }
 
@@ -109,15 +111,18 @@
 <div class="sel" in:pop={{ y: -4 }}>
   <button class="round" aria-label={t('Выйти из выбора')} title={t('Выйти из выбора')} onclick={onclose}><Icon name="x" size={16} /></button>
   <span class="count" aria-live="polite">{t('Выбрано: {tracks}', { tracks: tracksText(n) })}</span>
+  {#if playable.length < n}
+    <span class="count" aria-live="polite">{t('За лимитом этого плейлиста')} · {tracksText(n - playable.length)}</span>
+  {/if}
   <button class="text" onclick={all ? onnone : onall}>{all ? t('Снять выбор') : t('Выбрать все')}</button>
 
   <span class="spacer"></span>
 
-  <button class="tool plain" aria-label={t('Слушать')} title={t('Слушать')} disabled={!n} onclick={play}><Icon name="play" size={16} filled /></button>
-  <button class="tool plain" aria-label={t('Следующими')} title={t('Следующими')} disabled={!n} onclick={() => queue(true)}><Icon name="playNext" size={16} /></button>
-  <button class="tool plain" aria-label={t('В очередь')} title={t('В очередь')} disabled={!n} onclick={() => queue(false)}><Icon name="queue" size={16} /></button>
+  <button class="tool plain" aria-label={t('Слушать')} title={t('Слушать')} disabled={!playable.length} onclick={play}><Icon name="play" size={16} filled /></button>
+  <button class="tool plain" aria-label={t('Следующими')} title={t('Следующими')} disabled={!playable.length} onclick={() => queue(true)}><Icon name="playNext" size={16} /></button>
+  <button class="tool plain" aria-label={t('В очередь')} title={t('В очередь')} disabled={!playable.length} onclick={() => queue(false)}><Icon name="queue" size={16} /></button>
 
-  <button class="tool plain" aria-label={t('Собрать сет')} title={t('Собрать сет')} disabled={n < 2} onclick={() => setBuilder.start(tracks, title, fromPlaylist)}><Icon name="waveform" size={16} /></button>
+  <button class="tool plain" aria-label={t('Собрать сет')} title={t('Собрать сет')} disabled={playable.length < 2} onclick={() => setBuilder.start(playable, title, fromPlaylist)}><Icon name="waveform" size={16} /></button>
 
   <span class="sep" aria-hidden="true"></span>
 
@@ -146,7 +151,7 @@
     <button class="tool plain" aria-label={t('В Любимые')} title={t('В Любимые')} disabled={!n} onclick={like}><Icon name="heart" size={16} /></button>
   {/if}
   {#if canDownload}
-    <button class="tool plain" aria-label={t('Скачать')} title={t('Скачать')} disabled={!n} onclick={() => downloads.download(tracks)}><Icon name="cloudDown" size={16} /></button>
+    <button class="tool plain" aria-label={t('Скачать')} title={t('Скачать')} disabled={!playable.length} onclick={() => downloads.download(playable)}><Icon name="cloudDown" size={16} /></button>
   {/if}
   {#if dupesId}
     <!-- «Найти дубли» ищет по всему списку, а не по отмеченному — отдельная кнопка, не пункт над выбором -->

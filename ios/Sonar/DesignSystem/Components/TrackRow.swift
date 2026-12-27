@@ -116,6 +116,7 @@ struct TrackRow: View {
     var swipes = true
     /// Строка под исполнителем — почему трек здесь (подборки Главной); пусто — нет строки.
     var note: String = ""
+    var locked = false
     /// Своё меню трека вместо общего `router.trackMenu` — для листов, поверх которых общий лист не покажется.
     var onMenu: (@MainActor () -> Void)?
     let action: @MainActor () -> Void
@@ -137,6 +138,7 @@ struct TrackRow: View {
                     HStack(spacing: Sp.s2) {
                         CoverImage(url: track.coverURL, cornerRadius: TrackLine.coverRadius)
                             .frame(width: Self.coverSide, height: Self.coverSide)
+                            .opacity(locked ? 0.3 : 1)
                         if stacked { metadata }
                     }
                     labels.frame(maxWidth: .infinity, alignment: .leading)
@@ -149,14 +151,14 @@ struct TrackRow: View {
 
             if !stacked { metadata }
 
-            Button(action: open) {
-                SonarIcon(.more, size: TrackLine.actionIcon)
+            Button(action: { if locked { remove?() } else { open() } }) {
+                SonarIcon(locked ? .trash : .more, size: TrackLine.actionIcon)
                     .foregroundStyle(Theme.textSecondary)
                     .frame(width: TrackLine.touch, height: TrackLine.touch)
                     .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle(scale: 0.85))
-            .accessibilityLabel(t("Меню трека"))
+            .accessibilityLabel(locked ? t("Убрать из плейлиста") : t("Меню трека"))
         }
         .padding(.vertical, stacked ? Sp.s2 : 0)
         .frame(minHeight: density.minHeight)
@@ -170,6 +172,13 @@ struct TrackRow: View {
         let lines = TrackLine.lines(for: textSize)
         return VStack(alignment: .leading, spacing: 1) {
             TrackTitle(track: track, playing: playing, lines: lines)
+                .opacity(locked ? 0.7 : 1)
+            if locked {
+                HStack(spacing: Sp.s1) {
+                    SonarIcon(.lock, size: TrackLine.statusIcon)
+                    Text(t("За лимитом этого плейлиста")).sonarFont(.meta)
+                }.foregroundStyle(Theme.textSecondary)
+            }
             if !note.isEmpty { detail(note, lines: lines) }
             if playing, let from = engine.playsFrom(for: track) {
                 detail(from, lines: lines).transition(.opacity)
@@ -193,6 +202,7 @@ struct TrackRow: View {
     }
 
     private func open() {
+        if locked { router.say(t("За лимитом этого плейлиста")); return }
         if let onMenu { onMenu() } else { router.showMenu(track, remove: remove) }
     }
 

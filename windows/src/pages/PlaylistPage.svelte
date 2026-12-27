@@ -15,6 +15,9 @@
   import { api, errorText, onLocalFilesChanged, type ListTrack, type Playlist, type Track } from '../lib/api'
   import { adderOf, isCollab, isOwner } from '../lib/collab'
   import { account } from '../lib/account.svelte'
+  import { myQuotasOn } from '../lib/my-subscription.svelte'
+  import { ordinaryAccess } from '../lib/playlist-access'
+  import { confirm } from '../lib/confirm.svelte'
   import { durationText, tracksText } from '../lib/format'
   import { library } from '../lib/library.svelte'
   import { openImport } from '../lib/import.svelte'
@@ -86,6 +89,7 @@
   let importing = $state(false)
 
   const sort = $derived(sorts[sortIdx])
+  const access = $derived(kind === 'own' ? ordinaryAccess(members, items, myQuotasOn()) : null)
   /** В офлайне — только то, что играет без сети (OFFLINE.md §6: недоступное скрыто, не серое). */
   const avail = $derived(offline.only(items))
   const visible = $derived.by(() => {
@@ -225,7 +229,21 @@
   // локальные — заново после скана папок (новый файл, правка тегов, удаление)
   if (kind === 'local') onDestroy(onLocalFilesChanged(() => void load()))
 
-  const play = (i: number) => player.playList(visible, i, context, heading)
+  const playable = $derived(access?.queue(visible) ?? visible)
+  function play(row?: Track & Partial<ListTrack>) {
+    const index = row === undefined ? 0 : playable.indexOf(row)
+    if (index < 0 || !playable.length) return
+    player.playList(playable, index, context, heading)
+  }
+
+  async function removeLocked(row: Track & Partial<ListTrack>) {
+    const key = row.item_id
+    const owner = account.user?.id
+    if (!key || !await confirm.ask({
+      title: t('Убрать из плейлиста'), text: row.title, yes: t('Убрать'), no: t('Отмена'), danger: true,
+    })) return
+    if (owner === account.user?.id && items.includes(row)) await library.removeFromPlaylist(id, [key])
+  }
 
   /** Ключ строки — как у `{#each}` списка. */
   const rowKey = (x: Track & Partial<ListTrack>, i: number) => x.item_id ?? x.ref + i
@@ -383,6 +401,7 @@
 {#snippet selectionBar()}
   <SelectBar
     tracks={selected}
+    playable={access?.queue(selected) ?? selected}
     total={visible.length}
     title={heading}
     removable={kind === 'favorites' ? 'favorites' : kind === 'own' ? 'playlist' : null}
@@ -404,10 +423,10 @@
   icon={headIcon}
   meta={loading ? '' : `${countMeta}${avail.length ? `, ${durationText(total)}` : ''}`}
   {context}
-  disabled={!visible.length}
-  onplay={() => play(0)}
-  onshuffle={() => player.playShuffled(visible, context, heading)}
-  onqueue={() => player.addToQueue(visible, false)}
+  disabled={!playable.length}
+  onplay={() => play()}
+  onshuffle={() => playable.length && player.playShuffled(playable, context, heading)}
+  onqueue={() => playable.length && player.addToQueue(playable, false)}
   selection={selecting ? selectionBar : undefined}
 >
   {#snippet subtitle()}
@@ -543,7 +562,8 @@
             {selecting}
             selected={picked.has(selKey(t))}
             onselect={(shift) => pickRow(i, shift)}
-            onplay={() => play(i)}
+            onlockedremove={access && !access.allows(t.item_id) ? () => removeLocked(t) : undefined}
+            onplay={() => play(t)}
           />
         </div>
       {/each}

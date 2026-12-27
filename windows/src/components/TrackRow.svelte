@@ -10,6 +10,7 @@
   import { pulse } from '../lib/pulse'
   import type { PlaylistMember, Track } from '../lib/api'
   import { library } from '../lib/library.svelte'
+  import { toast } from '../lib/toast.svelte'
   import { trackMenu } from '../lib/menu.svelte'
   import { hasSelection } from '../lib/selection'
   import { openRef, router } from '../app/router.svelte'
@@ -55,11 +56,12 @@
     stat?: string
     /** Подсказка к `stat`. */
     statTitle?: string
+    onlockedremove?: () => void
     onplay: () => void
   }
 
-  let { track, searchKey, index, variant = 'list', addedAt, playlistId, itemId, queueAt, queueEntry, addedBy, note, selecting = false, selected = false, onselect, stat, statTitle, onplay }: Props = $props()
-  const isCurrent = $derived(queueEntry ? player.entryIds[player.order[player.pos]] === queueEntry.id : player.current?.ref === track.ref)
+  let { track, searchKey, index, variant = 'list', addedAt, playlistId, itemId, queueAt, queueEntry, addedBy, note, selecting = false, selected = false, onselect, stat, statTitle, onlockedremove, onplay }: Props = $props()
+  const isCurrent = $derived(onlockedremove ? false : queueEntry ? player.entryIds[player.order[player.pos]] === queueEntry.id : player.current?.ref === track.ref)
   const origin = $derived(queueEntry?.manual ? t('Добавлено вручную') : queueEntry?.auto ? t('Похожее') :
     queueEntry && player.manualIndices.size && player.context !== 'wave' ? t('Из списка') : '')
   /** Текущий трек Spotify играет из другого сервиса — подпись «играет с SoundCloud» (пока источник не найден — пусто). */
@@ -85,6 +87,7 @@
   function activate(e?: Event) {
     if (hasSelection()) return
     if (selecting) return onselect?.((e as MouseEvent | KeyboardEvent | undefined)?.shiftKey ?? false)
+    if (onlockedremove) return toast.show(t('За лимитом этого плейлиста'))
     if (missing) return findInServices()
     if (isCurrent) void player.command('toggle')
     // «Добавлять следующие» выключено — играет только нажатый трек, без хвоста списка
@@ -110,6 +113,7 @@
   class="row {variant}"
   data-track-row
   class:current={isCurrent}
+  class:limited={!!onlockedremove}
   class:off={!track.available && !missing}
   class:missing
   class:numbered={index !== undefined}
@@ -125,6 +129,7 @@
   onkeydown={onKey}
   oncontextmenu={(e) => {
     e.preventDefault()
+    if (onlockedremove) return toast.show(t('За лимитом этого плейлиста'))
     trackMenu.open(target, e.clientX, e.clientY, e.currentTarget)
   }}
 >
@@ -144,7 +149,7 @@
     <span class="art">
       <Cover url={track.cover_url} size={variant === 'list' ? 44 : 42}
         layoutSize={variant === 'list' ? 'var(--library-cover, 44px)' : 'var(--library-cover, 42px)'} source={track.ref} />
-      <span class="hover-play"><Icon name={isCurrent && player.playing ? 'pause' : 'play'} size={16} filled /></span>
+      {#if !onlockedremove}<span class="hover-play"><Icon name={isCurrent && player.playing ? 'pause' : 'play'} size={16} filled /></span>{/if}
     </span>
   {/if}
   <span class="meta">
@@ -161,6 +166,9 @@
       {#if missing && variant !== 'list'}<span class="gone"> · {t('Файл не найден')}</span>{/if}
       {#if playsFrom}<span class="plays-from"> · {playsFrom}</span>{/if}
     </span>
+    {#if onlockedremove}
+      <span class="limit-reason"><Icon name="lock" size={14} />{t('За лимитом этого плейлиста')}</span>
+    {/if}
   </span>
   {#if variant === 'list'}
     <span class="album" title={note || undefined}>{#if missing}<span class="gone">{t('Файл не найден')}</span>{:else if note}{note}{:else}{track.album?.title ?? ''}{/if}</span>
@@ -224,6 +232,12 @@
         {/if}
       </span>
     {/if}
+    {#if onlockedremove}
+      <button class="dots" aria-label={t('Убрать из плейлиста')} title={t('Убрать из плейлиста')}
+        onclick={(e) => { e.stopPropagation(); onlockedremove?.() }}>
+        <Icon name="trash" size={16} />
+      </button>
+    {:else}
     <button
       class="dots"
       aria-label={t('Меню трека')}
@@ -232,6 +246,7 @@
     >
       <Icon name="dots" size={16} />
     </button>
+    {/if}
   </span>
 </div>
 
@@ -248,6 +263,18 @@
     cursor: pointer;
     outline-offset: -2px;
     transition: background var(--fast) var(--ease);
+  }
+  .limited .art { opacity: 0.3; }
+  .limited .title, .limited .artist, .limited .album { color: var(--text-2); }
+  .row.limited .dots { opacity: 1; }
+  .limit-reason {
+    display: grid;
+    grid-template-columns: 14px minmax(0, 1fr);
+    align-items: center;
+    gap: var(--sp-1);
+    overflow-wrap: anywhere;
+    color: var(--text);
+    font-size: var(--library-note);
   }
   .row.numbered {
     grid-template-columns: auto auto minmax(0, 2fr) minmax(0, 1fr) auto;

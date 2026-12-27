@@ -6,11 +6,29 @@ struct PlaylistRows {
     private let original: [Track]
     let visible: [PlaylistSpot]
 
-    init(_ tracks: [Track], where included: (Track) -> Bool) {
+    let playable: [Track]
+    private let positions: [Int: Int]
+
+    init(_ tracks: [Track], allowed: Set<Int>? = nil, where included: (Track) -> Bool) {
         original = tracks
-        visible = tracks.enumerated().compactMap { index, track in
-            included(track) ? PlaylistSpot(index: index, track: track) : nil
+        var shown: [PlaylistSpot] = []
+        var queue: [Track] = []
+        var indices: [Int: Int] = [:]
+        for (index, track) in tracks.enumerated() where included(track) {
+            shown.append(PlaylistSpot(index: index, track: track))
+            if allowed?.contains(index) != false {
+                indices[index] = queue.count
+                queue.append(track)
+            }
         }
+        visible = shown
+        playable = queue
+        positions = indices
+    }
+
+    func position(of spot: PlaylistSpot) -> Int? {
+        guard let i = positions[spot.index], playable[i] == spot.track else { return nil }
+        return i
     }
 
     /// Меню может пережить приход синка. Даже соседние одинаковые ref нельзя

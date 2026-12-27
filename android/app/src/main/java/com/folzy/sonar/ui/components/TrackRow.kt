@@ -92,6 +92,7 @@ fun TrackRow(
     libraryDensity: LibraryDensity? = null,
     onRemove: (() -> Unit)? = null,
     downloadError: String? = null,
+    locked: Boolean = false,
 ) {
     val metrics = libraryDensity ?: if (dense) LibraryDensity.Compact else LibraryDensity.Normal
     val grid = dense || (libraryDensity != null && LocalTypeGrid.current.enabled)
@@ -103,7 +104,9 @@ fun TrackRow(
     val durationColor = colors?.duration ?: if (grid) Theme.textSecondary else Theme.textTertiary
     val menu = LocalTrackMenu.current
     val haptics = LocalHapticFeedback.current
-    val openMenu: (() -> Unit)? = menu?.let { opener -> { opener.open(track, onRemove) } }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val reason = if (locked) t("За лимитом этого плейлиста") else null
+    val openMenu: (() -> Unit)? = if (locked) null else menu?.let { opener -> { opener.open(track, onRemove) } }
     Row(
         modifier
             .fillMaxWidth()
@@ -124,14 +127,17 @@ fun TrackRow(
                             open()
                         }
                     },
-                    onClick = onClick,
+                    onClick = {
+                        if (reason == null) onClick()
+                        else android.widget.Toast.makeText(context, reason, android.widget.Toast.LENGTH_SHORT).show()
+                    },
                 ),
             horizontalArrangement = Arrangement.spacedBy(metrics.gap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             CoverImage(
                 track.coverUrl, metrics.cover, TrackRowStyle.coverRadius,
-                modifier = Modifier.alpha(colors?.coverAlpha ?: 1f),
+                modifier = Modifier.alpha(if (locked) 0.30f else colors?.coverAlpha ?: 1f),
             )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -147,7 +153,7 @@ fun TrackRow(
                     Text(
                         text = track.title,
                         style = if (grid) TypeGrid.rowTitle else TrackRowStyle.title,
-                        color = colors?.title ?: if (playing) Theme.accent else Theme.text,
+                        color = if (locked) secondary else colors?.title ?: if (playing) Theme.accent else Theme.text,
                         maxLines = if (stacked) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
@@ -163,13 +169,22 @@ fun TrackRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                if (reason != null) Row(horizontalArrangement = Arrangement.spacedBy(Sp.s1), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(painterResource(R.drawable.ic_lock), contentDescription = null, tint = secondary, modifier = Modifier.size(14.dp))
+                    Text(reason, style = TrackRowStyle.artist, color = Theme.text)
+                }
                 if (downloadError != null) Text(downloadError, style = TrackRowStyle.artist, color = Theme.danger)
                 // При крупном тексте время не отнимает место у названия и исполнителя.
                 if (stacked) TrackDuration(track.durationMs, durationColor)
             }
             if (!stacked) TrackDuration(track.durationMs, durationColor)
         }
-        if (openMenu != null) MoreButton(openMenu, secondary)
+        if (locked && onRemove != null) {
+            Box(Modifier.size(TrackRowStyle.menuTarget).pressable(onClick = onRemove), contentAlignment = Alignment.Center) {
+                Icon(painterResource(R.drawable.ic_trash), contentDescription = t("Убрать из плейлиста"),
+                    tint = secondary, modifier = Modifier.size(TrackRowStyle.menuIcon))
+            }
+        } else if (openMenu != null) MoreButton(openMenu, secondary)
     }
 }
 
