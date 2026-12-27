@@ -289,7 +289,7 @@ img.fade-img.loaded {
 @keyframes cascade-in {
   from {
     opacity: 0;
-    transform: translateY(10px);
+    transform: translateY(var(--cascade-enter-y, 10px));
   }
 }
 .cascade > :nth-child(2) {
@@ -448,6 +448,16 @@ img.fade-img.loaded {
 .app-scroll::-webkit-scrollbar-thumb:hover {
   background: color-mix(in srgb, var(--text) 40%, transparent) padding-box;
 }
+
+/* Компактная лента движется от верхнего края. Положительный translateY последней
+   строки создаёт ложное переполнение снизу и на миг сужает все строки под скроллбар. */
+.popover-feed {
+  --cascade-enter-y: -6px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .popover-feed.cascade > :nth-child(n) { animation: none; }
+}
+:root.no-motion .popover-feed.cascade > :nth-child(n) { animation: none; }
 
 /* ряд, который листают перетаскиванием (lib/hscroll) */
 .dragging {

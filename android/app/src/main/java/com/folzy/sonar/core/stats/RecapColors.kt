@@ -214,19 +214,20 @@ object CoverAccent {
     private fun roundHalfAway(v: Double): Double = if (v < 0) -kotlin.math.floor(abs(v) + 0.5) else kotlin.math.floor(v + 0.5)
 
     /** Акцент обложки по пикселям ARGB уменьшенной картинки или null (почти серая / чёрно-белая). */
-    fun pick(pixels: IntArray): Rgb? = pick(pixels, allowBase = false)
+    fun pick(pixels: IntArray): Rgb? = roles(pixels).accent
 
     /** Как theme.svelte.ts, для фона плеера берём основной цвет, если для акцента обложка темновата. */
-    internal fun forPlayer(pixels: IntArray): Rgb? = pick(pixels, allowBase = true)
+    internal fun forPlayer(pixels: IntArray): Rgb? = roles(pixels).let { it.accent ?: it.base }
 
-    private fun pick(pixels: IntArray, allowBase: Boolean): Rgb? {
+    internal data class Roles(val accent: Rgb?, val base: Rgb?)
+    internal fun roles(pixels: IntArray): Roles {
         var best: Rgb? = null
         var bestScore = 0.0
         var base: Rgb? = null
         var baseShare = 0.0
         for (cluster in kmeans(pixels)) {
             val (s, l) = sl(cluster.color)
-            if (allowBase && l in 0.06..0.94 && s >= 0.12 && cluster.share > baseShare) {
+            if (l in 0.06..0.94 && s >= 0.12 && cluster.share > baseShare) {
                 base = cluster.color
                 baseShare = cluster.share
             }
@@ -237,7 +238,7 @@ object CoverAccent {
                 best = cluster.color
             }
         }
-        return best ?: base
+        return Roles(best, base)
     }
 }
 

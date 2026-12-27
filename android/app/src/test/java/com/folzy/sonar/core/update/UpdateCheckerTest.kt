@@ -77,8 +77,20 @@ class UpdateCheckerTest {
         assertEquals(listOf("lang" to "ru", "installed" to "10"), src.calls.first().second)
         val history = src.calls[1]
         assertEquals("updates/android/history", history.first)
-        assertEquals(listOf("since" to "10", "channel" to "beta", "lang" to "ru"), history.second)
+        assertEquals(listOf("since" to "10", "channel" to "beta", "lang" to "ru", "steps" to "1"), history.second)
         assertEquals(1_000L, checker.lastChecked.value)
+    }
+
+    @Test
+    fun `exact build notes are final even when the archive has a full release card`() = runTest {
+        val src = FakeSource { _, _ -> UpdateReply(200, feed(11).body
+            .replace("- Новое", "Исправлено:\n- Исправлен шрифт.".replace("\n", "\\n"))
+            .replace("\"enabled\":true", "\"notes_scope\":\"installed_range\",\"enabled\":true")) }
+        val checker = checker(src)
+        checker.check()
+        assertEquals(listOf("Исправлен шрифт."), assertIs<UpdateStatus.Available>(checker.status.value)
+            .release.whatsNew.flatMap { it.items })
+        assertTrue(src.calls.none { it.first.endsWith("history") })
     }
 
     @Test

@@ -204,7 +204,6 @@ class ApiClient(
     private val noActiveNetwork: () -> Boolean = { false },
     private val onSessionEnded: (ApiError) -> Unit = {},
 ) {
-    private val endLock = Any()
     internal fun currentBase(): String? = baseUrl()
 
     /** Отвечает ли сервер (`GET /health`, без сессии). Ворота входа встают только когда да: упавший сервер не запирает приложение. */
@@ -244,8 +243,8 @@ class ApiClient(
     }
 
     /** A write without a response body, bound to the session that initiated it. */
-    internal suspend fun callForSession(method: String, path: String, expectedSession: String) {
-        execute(method, path, expectedSession = expectedSession)
+    internal suspend fun callForSession(method: String, path: String, expectedSession: String, body: JsonElement? = null) {
+        execute(method, path, expectedSession = expectedSession, body = body)
     }
 
     /** Runtime decision: the guest request must not pick up a login which happened after dispatch. */
@@ -319,15 +318,9 @@ class ApiClient(
      * заново — тогда чужой 401 новую сессию не трогает. Событие — только тому, кто стёр.
      */
     private fun endSession(usedToken: String, error: ApiError) {
-        val cleared = synchronized(endLock) {
-            if (vault.token != usedToken) {
-                false
-            } else {
-                vault.clear()
-                true
-            }
-        }
-        if (cleared) onSessionEnded(error)
+        // Все клиенты делят один vault. Сравнение и очистка должны использовать тот же
+        // замок, что и новый вход, а не отдельный замок конкретного ApiClient.
+        if (vault.clearIfCurrent(usedToken)) onSessionEnded(error)
     }
 
     private fun buildRequest(

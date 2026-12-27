@@ -17,7 +17,7 @@
 
   $effect(() => {
     void updater.historyKey
-    if (updater.historyAllowed) untrack(() => void updater.loadChangelog())
+    if (!updater.hasRangeNotes && updater.historyAllowed) untrack(() => void updater.loadChangelog())
   })
 
   const p = $derived(updater.phase)
@@ -38,11 +38,11 @@
 </script>
 
 <div class="veil" role="presentation" onclick={(e) => e.target === e.currentTarget && onclose()}>
-  <div class="box" role="dialog" aria-label={t('Обновление Sonar {version}', { version: updater.version })} in:pop={{ y: 14, scale: 0.95, duration: 300 }} out:pop={{ y: 14, scale: 0.95, duration: 220 }}>
+  <div class="box" role="dialog" aria-label={t('Обновление Sonar {version}', { version: updater.releaseVersion })} in:pop={{ y: 14, scale: 0.95, duration: 300 }} out:pop={{ y: 14, scale: 0.95, duration: 220 }}>
     <header>
       <LogoMark size={40} spin={false} />
       <div class="h">
-        <b>Sonar {updater.version}</b>
+        <b>Sonar {updater.releaseVersion}</b>
         <small>
           {t('у тебя {version}', { version: updater.current })}{#if dateText(updater.date)}{` · ${t('вышла {date}', { date: dateText(updater.date) })}`}{/if}
         </small>
@@ -50,7 +50,7 @@
       <button class="x" aria-label={t('Закрыть')} onclick={onclose}><Icon name="x" size={16} /></button>
     </header>
 
-    {#if !sections.length && updater.historyAllowed && updater.historyPending}
+    {#if !sections.length && !updater.hasRangeNotes && updater.historyAllowed && updater.historyPending}
       <div class="body app-scroll"><div class="skel ph"></div></div>
     {:else if sections.length}
       <div class="body app-scroll">

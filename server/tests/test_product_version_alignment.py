@@ -32,9 +32,9 @@ def test_desktop_and_mobile_package_versions_match():
 def test_v120_notes_can_be_read_for_all_release_targets():
     tags = {"android": "android-build-1501", "ios": "ios-build-1501", "windows": "windows-v1.2.0+425"}
     markers = {
-        "ru": {"windows": "«Вид и текст»", "ios": "по профилю подписи", "android": "с похожим темпом"},
-        "en": {"windows": "one panel for appearance and lyrics", "ios": "your signing profile",
-               "android": "songs with a similar tempo"},
+        "ru": {"windows": "«Быстрый выбор»", "ios": "по профилю подписи", "android": "только скачанные треки"},
+        "en": {"windows": "Quick Pick by artwork", "ios": "your signing profile",
+               "android": "show only downloaded tracks"},
     }
     for platform, tag in tags.items():
         notes = release_notes.curated_notes(platform, "1.2.0", tag)
@@ -46,4 +46,5 @@ def test_v120_notes_can_be_read_for_all_release_targets():
                 assert (marker in body) == (scope == platform)
             assert all(body.count(f"{label}:") <= 1 for label in release_notes._KIND_TITLES[lang].values())
             assert "YouTube" not in body  # Воспроизведение в установленном WebView2 не подтверждено.
-        assert "Sonar Mix" in notes["ru"] and "Sonar Mix" in notes["en"]
+        assert "Сохрани очередь" in notes["ru"] and "Save a queue" in notes["en"]
+        assert "В темпе трека" not in notes["ru"] and "Своё видео" not in notes["ru"]

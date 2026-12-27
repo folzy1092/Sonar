@@ -172,6 +172,7 @@ struct UpdateManifest: Equatable, Sendable {
     var publishedAt: Int?
     var installedAt: Int?
     var pinned = false
+    var hasRangeNotes = false
 
     /// Выключенный манифест разбирается тоже (enabled = false), без сборки — «ничего не объявлено».
     static func parse(_ data: Data) -> UpdateManifest? {
@@ -198,7 +199,8 @@ struct UpdateManifest: Equatable, Sendable {
             minimumBuild: minimumBuild,
             publishedAt: object["published_at"] as? Int,
             installedAt: object["installed_at"] as? Int,
-            pinned: object["pinned"] as? Bool ?? false
+            pinned: object["pinned"] as? Bool ?? false,
+            hasRangeNotes: object["notes_scope"] as? String == "installed_range"
         )
     }
 }
@@ -288,7 +290,7 @@ struct ChangelogEntry: Equatable, Sendable, Identifiable {
                 items: changed, newItems: added, fixedItems: fixed, removedItems: removed
             ))
         }
-        return result.isEmpty ? nil : result.sorted { $0.date > $1.date }
+        return result.isEmpty && root["notes_scope"] as? String != "steps" ? nil : result.sorted { $0.date > $1.date }
     }
 
     /// Пункты для экрана: типизированные с метками, остальные — как есть.
@@ -542,6 +544,7 @@ struct UpdateRelease: Equatable, Sendable {
     var channel = "release"
     /// Личный opt-in на этом устройстве, отдельно от подписанного канала beta и права тестера.
     var reviewedAccountID: String? = nil
+    var hasRangeNotes = false
 
     /// «Что нового» с установленной сборки до этой: изменения всех пропущенных сборок слиты в три раздела. Записи
     /// объявленной сборки в истории нет (сборка ещё не попала в changelog.json) — вместо неё её заметки с сервера.
@@ -582,7 +585,8 @@ enum UpdateStatus: Equatable, Sendable {
             pageURL: manifest.pageURL,
             notes: manifest.notes,
             downloadURL: manifest.downloadURL,
-            isRequired: !manifest.pinned && (installedBuild.map { $0 < manifest.minimumBuild } ?? false)
+            isRequired: !manifest.pinned && (installedBuild.map { $0 < manifest.minimumBuild } ?? false),
+            hasRangeNotes: manifest.hasRangeNotes
         )
         if release.build == installedBuild { return .upToDate(release) }
         if manifest.pinned { return .available(release) }

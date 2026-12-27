@@ -1,5 +1,8 @@
 package com.folzy.sonar.app.nav
 
+import com.folzy.sonar.features.settings.SettingsEntry
+import com.folzy.sonar.features.settings.settingsRoute
+
 import com.folzy.sonar.app.root.Tab
 import com.folzy.sonar.core.stats.RecapRef
 import org.junit.Test
@@ -10,6 +13,18 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class NavTest {
+    @Test
+    fun settingsPagesRestoreToTheCorrectTabAndPopBackToTheOriginalDirectory() {
+        for (pane in SettingsEntry.entries) {
+            val child = pane.settingsRoute()
+            val open = NavStacks().push(Tab.profile, child)
+            val restored = NavStacks.decode(open.encode())
+            assertEquals(child, restored.top(Tab.profile).route)
+            assertEquals(Route.Settings, restored.pop(Tab.profile).top(Tab.profile).route)
+            assertEquals(Route.Home, restored.top(Tab.home).route)
+        }
+    }
+
     @Test
     fun finishRoomPreservesChatEntryAndOtherScreensWithoutRevivingRoom() {
         val chat = NavStacks().push(Tab.search, Route.Thread("dm"))
@@ -325,7 +340,7 @@ class NavTest {
     /** По одному образцу на каждый маршрут. Новый `Route` без образца здесь — красный тест `every route has a sample`. */
     private val samples: List<Route> = listOf(
         Route.Home, Route.Search, Route.Artist("sca:1", "Radiohead"), Route.Album("ymb:2", "OK Computer"), Route.Settings,
-        Route.Services, Route.Library, Route.Liked, Route.Downloaded, Route.Storage, Route.Updates, Route.Update, Route.DailyCapsule,
+        Route.SettingsPage(SettingsEntry.Audio), Route.Services, Route.Library, Route.Liked, Route.Downloaded, Route.Storage, Route.Updates, Route.Update, Route.DailyCapsule,
         Route.Playlist("pl_1", "Дорога"), Route.SmartPlaylist("sm_1"), Route.ServicePlaylist("scpl:1", "Из сервиса"),
         Route.Import, Route.SharedList("abc123"), Route.Stats, Route.Taste, Route.Privacy, Route.AppIcon, Route.Subscription,
         Route.Friends, Route.User("kostya"), Route.Messages, Route.Thread("t_1"), Route.Community, Route.Rooms, Route.Group("public"),

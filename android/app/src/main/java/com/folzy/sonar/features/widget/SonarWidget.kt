@@ -79,7 +79,7 @@ private val INNER_RADIUS = 12.dp
 class SonarWidget : GlanceAppWidget() {
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         // язык ставит окно при создании; виджет мог обновиться без окна — свои словари
-        I18n.ensureInstalled(context.assets)
+        I18n.ensureInstalled(context)
         provideContent {
             // Сессия Glance живёт до ~45 с после последнего обновления и не пересоздаётся от `updateAll`, пока жива, поэтому
             // вид и обложка читаются здесь, внутри содержимого: сменился трек или пауза — перерисуется сама сессия.

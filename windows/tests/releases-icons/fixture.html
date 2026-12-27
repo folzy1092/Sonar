@@ -3,6 +3,8 @@
 import { mount } from 'svelte'
 import '@fontsource-variable/inter/opsz.css'
 import '/src/app.css'
+import HistoryButton from '/src/app/HistoryButton.svelte'
+import { api } from '/src/lib/api.ts'
 import ReleasesBell from '/src/app/ReleasesBell.svelte'
 import { newReleases } from '/src/lib/new-releases.svelte.ts'
 import { settings } from '/src/lib/settings.svelte.ts'
@@ -15,7 +17,7 @@ settings.loadFailed = true
 settings.set('appearance.surface', surface)
 settings.set('general.language', 'ru')
 // Actual palette tokens from the same pure function used in the live app.
-const colors = themeFrom(warm ? [161,98,63] : [58,115,169], surface, false,
+const colors = themeFrom(warm ? [161,98,63] : [58,115,169], surface, params.get('mode') === 'light',
   { strength:'medium', lightness:0.48, confirmedColor:true }, { tint:'full' })
 for (const [key,value] of Object.entries(colors.vars)) document.documentElement.style.setProperty(key,value)
 const cover = (a,b) => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36"><rect width="36" height="36" fill="${a}"/><circle cx="23" cy="12" r="10" fill="${b}"/></svg>`)
@@ -24,9 +26,15 @@ newReleases.fresh = [
   {key:'qa-single',kind:'single',ref:'sc:example',title:'Пример новой композиции',artist:'Исполнитель',cover_url:cover('#664f3f','#987759'),released,count:1,items:[]},
   {key:'qa-album',kind:'album',ref:'ymal:example',title:'Проверка очень длинного названия альбома без перекрытия иконки',artist:'Пример исполнителя',cover_url:cover('#24567a','#679ab1'),released,count:4,items:[]},
 ]
-newReleases.unread = 2
+if (params.has('long')) newReleases.fresh = Array.from({length: 30}, (_, i) => ({
+  ...newReleases.fresh[i % 2], key: 'qa-' + i, ref: 'sc:qa' + i, title: 'Выпуск ' + (i + 1)
+}))
+if (params.get('motion') === 'off') document.documentElement.classList.add('no-motion')
+const history = newReleases.fresh.map(x=>({ref:x.ref,title:x.title,artist:x.artist,cover_url:x.cover_url}))
+api.recentTracks = async () => history
+newReleases.unread = 0
 // Never invoke playback or navigate to catalog providers in this UI fixture.
 window.auditOpened = []
 newReleases.open = group => window.auditOpened.push(group.kind)
-mount(ReleasesBell,{target:document.getElementById('host')})
+mount(params.has('history') ? HistoryButton : ReleasesBell,{target:document.getElementById('host')})
 </script></body></html>

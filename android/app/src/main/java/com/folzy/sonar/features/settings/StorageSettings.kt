@@ -188,20 +188,6 @@ fun StorageScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier) 
                 )
             }
         }
-        item {
-            SettingsSection(
-                title = t("Sonar Mix"),
-                footer = t("Без сети волна играет то, что успела подкачать: на Wi‑Fi следующие 15 треков сохраняются на телефон. Сыгранное удаляется само."),
-            ) {
-                ToggleRow(
-                    icon = R.drawable.ic_cloud_off,
-                    title = t("Волна без сети"),
-                    subtitle = t("Подкачивать следующие треки волны на Wi‑Fi"),
-                    checked = prefs.waveOffline,
-                    onChange = prefs::changeWaveOffline,
-                )
-            }
-        }
     }
 
     if (confirmClear) {
@@ -228,6 +214,23 @@ fun StorageScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier) 
                 enableLiked()
             },
             onDismiss = { likedBatch = null },
+        )
+    }
+}
+
+@Composable
+internal fun QueueOfflineWaveSection() {
+    val prefs = rememberOfflinePrefs()
+    SettingsSection(
+        title = t("Sonar Mix"),
+        footer = t("Без сети волна играет то, что успела подкачать: на Wi‑Fi следующие 15 треков сохраняются на телефон. Сыгранное удаляется само."),
+    ) {
+        ToggleRow(
+            icon = R.drawable.ic_cloud_off,
+            title = t("Волна без сети"),
+            subtitle = t("Подкачивать следующие треки волны на Wi‑Fi"),
+            checked = prefs.waveOffline,
+            onChange = prefs::changeWaveOffline,
         )
     }
 }

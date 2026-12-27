@@ -10,4 +10,8 @@ export default {
   "Закрепить перед перемешиванием": "Fijar antes de mezclar",
   "Снять закрепление треков": "Desfijar pistas",
   "Закреплённые треки": "Pistas fijadas",
+  "Сохранить выбранные как плейлист": "Guardar selección como lista",
+  "Ранее, сейчас и далее, включая треки ниже по списку": "Pistas anteriores, actual y siguientes, incluidas las que están más abajo",
+  "Переставлять, закреплять и удалять можно только следующие треки вне перехода.": "Solo se pueden mover, fijar o quitar pistas siguientes que no estén en una transición.",
+  "Убрать все следующие треки. Текущий трек и история останутся.": "Quita todas las pistas siguientes editables. Conserva la actual y el historial.",
 }

@@ -1,6 +1,9 @@
 package com.folzy.sonar.ui.theme
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.runtime.remember
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -10,14 +13,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-// Цвета интерфейса — порт iPhone: `ios/Sonar/DesignSystem/Theme.swift` (имена `Theme.background`, `.raised`, …) и
-// `ThemeTokens` из `Palette.swift`. На iPhone тема считается из обложки / пресета / поверхности стиля формулами
-// OKLCH (`Palette.theme(from:surface:…)`); здесь пока только тема по умолчанию — тёмная, поверхность «Классика»,
-// ничего не играет (монохром): `LookTheme.tokens(LookInputs(), coverAccent: nil, systemDark: true)`.
-// Числа ниже — результат этих формул (серые, chroma 0), посчитаны по Palette.surfaces[.classic]:
-// bg L .165, s0 среднее bg и s1, s1/s2/s3 L .205/.25/.29, border .27, text .97, t2 .76, t3 .66, accent .95,
-// ink .16, tint .20, glow .70, track = s3. Пресеты, оттенки, светлая тема и тема под обложку — позже: достаточно
-// собрать другой `ThemeTokens` и отдать в `SonarTheme(tokens = …)`.
+// Classic без обложки остается прежним. Настраиваемые поверхности рассчитывает MobileSurfacePalette.
 
 /** Токены темы — `ThemeTokens` из Palette.swift (RGB 0–255 там, `Color` здесь). */
 data class ThemeTokens(
@@ -135,10 +131,27 @@ object Theme {
     val gutter: Dp = 16.dp
 }
 
-/** Тёмная тема на токенах; Material 3 — только база (состояния, ripple, текстовые поля), вид свой. */
+/** Тема на токенах; Material 3 — только база (состояния, ripple, текстовые поля), вид свой. */
 @Composable
-fun SonarTheme(tokens: ThemeTokens = ThemeTokens.dark, content: @Composable () -> Unit) {
-    val scheme = darkColorScheme(
+fun SonarTheme(tokens: ThemeTokens? = null, content: @Composable () -> Unit) {
+    val look = rememberMobileLook()
+    val light = when (look.text(MobileLook.MODE)) { "system" -> !isSystemInDarkTheme(); "light" -> true; else -> false }
+    val preset = if (look.flag(MobileLook.TRACK_COLOR)) "neutral" else look.text(MobileLook.PRESET)
+    val style = look.text(MobileLook.STYLE)
+    val tint = look.text(MobileLook.TINT)
+    val strength = look.text(MobileLook.STRENGTH)
+    val selected = tokens ?: remember(light, preset, style, tint, strength) { mobileTokens(light, preset, style, tint, strength) }
+    CompositionLocalProvider(LocalMobileLook provides look, LocalTypeGrid provides rememberTypeGrid(),
+        LocalLibraryDensity provides rememberLibraryDensity()) { SonarPalette(selected, content) }
+}
+
+@Composable
+internal fun SonarPalette(tokens: ThemeTokens, content: @Composable () -> Unit) {
+    val scheme = if (tokens.light) lightColorScheme(
+        primary = tokens.accent, onPrimary = tokens.ink, background = tokens.bg, onBackground = tokens.text,
+        surface = tokens.s1, onSurface = tokens.text, surfaceVariant = tokens.s2, onSurfaceVariant = tokens.t2,
+        outline = tokens.border, error = Color(0xFFAD293D),
+    ) else darkColorScheme(
         primary = tokens.accent,
         onPrimary = tokens.ink,
         background = tokens.bg,
@@ -152,8 +165,6 @@ fun SonarTheme(tokens: ThemeTokens = ThemeTokens.dark, content: @Composable () -
     )
     CompositionLocalProvider(
         LocalThemeTokens provides tokens,
-        LocalTypeGrid provides rememberTypeGrid(),
-        LocalLibraryDensity provides rememberLibraryDensity(),
     ) {
         MaterialTheme(colorScheme = scheme, content = content)
     }

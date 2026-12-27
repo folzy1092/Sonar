@@ -152,7 +152,9 @@ private fun VersionHeader(release: UpdateRelease?) {
             }
         }
         if (release != null) {
-            Text(UpdateCounts.of(release).text(), style = TypeScale.small.style(), color = Theme.textSecondary)
+            if (!release.manifest.hasRangeNotes) {
+                Text(UpdateCounts.of(release).text(), style = TypeScale.small.style(), color = Theme.textSecondary)
+            }
             if (release.isRequired) {
                 Text(
                     t("ОБЯЗАТЕЛЬНОЕ ОБНОВЛЕНИЕ"),

@@ -41,6 +41,19 @@ beforeEach(() => {
   offline.on = false
 })
 
+describe('Заметки к установленной сборке', () => {
+  it.each(['Исправлено:\n- Исправлен шрифт.', ''])('не подмешивает историю версии в готовый диапазон: %s', async (notes) => {
+    account.user = { id: 'tester', build_channels: ALL }
+    store.set('update.channel', 'beta')
+    invoke.mockImplementation(async (command: string) => command === 'signed_update_check'
+      ? { ...DETAILS, version: '1.2.0+615', notes, has_range_notes: true }
+      : { items: [{ version: '1.2.0+615', notes: 'Добавлено:\n- Старая функция' }] })
+    await updater.check()
+    await updater.loadChangelog()
+    expect(updater.detailSections).toEqual(notes ? [{ kind: 'fixed', items: ['Исправлен шрифт.'] }] : [])
+  })
+})
+
 describe('«Только мне» — подписанный выбор владельца', () => {
   it('проверяет, скачивает и устанавливает только по подписанным серверным командам', async () => {
     account.user = { id: 'me', build_channels: ALL }

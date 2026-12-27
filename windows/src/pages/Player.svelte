@@ -20,7 +20,6 @@
   import Cover from '../components/Cover.svelte'
   import LoadFx from '../components/LoadFx.svelte'
   import NextUp from '../components/NextUp.svelte'
-  import TrackRow from '../components/TrackRow.svelte'
   import Switch from '../components/settings/Switch.svelte'
   import { autoplay } from '../player/autoplay.svelte'
   import SeekBar from '../player/SeekBar.svelte'
@@ -63,10 +62,11 @@
   const coverSize = $derived(sideH ? Math.max(200, Math.min(sideH - SIDE_TOP, Math.max(200, coverMax))) : 320)
   // очередь: «Ранее» (последние сыгранные), «Сейчас играет», «Далее» как в SoundCloud — своя очередь,
   // ниже тумблер «Авто похожие» и похожие автоплея. Ключ строки — стабильный id элемента очереди.
-  const editor = new QueueSelection()
   const queue = $derived(
     queueView({ tracks: player.tracks, order: player.order, pos: player.pos, ids: player.entryIds, autoRefs: player.autoRefs, autoIndices: player.autoIndices, manualIndices: player.manualIndices }),
   )
+  // «Все» относится к разделам списка целиком, не к окну DOM и не только к редактируемому хвосту.
+  const editor = new QueueSelection(() => queue, () => player.context !== WAVE_CONTEXT || isPartyContext(player.context))
   // окно очереди: сразу — {QUEUE_WINDOW} треков после текущего, дальше догружаются при прокрутке (nearEnd);
   // новая очередь (другой источник) — окно снова маленькое
   const viewport = $derived(queueViewport('player', player.context, player.entryIds, settings.verifiedProfileStamp()))
@@ -256,14 +256,8 @@
           <h3>{row.section === 'earlier' ? t('Ранее') : row.section === 'now' ? t('Сейчас играет') : t('Далее')}</h3>
         {:else if row.kind === 'track'}
           {@const entry = row.entry}
-          <div class="dim" class:on={row.section === 'earlier'}>
-          {#if row.section === 'earlier'}
-            <TrackRow track={entry.track} variant="queue" queueEntry={entry} onplay={() => player.playPos(entry.pos, entry.id)} />
-          {:else if row.section === 'now'}
-            <TrackRow track={entry.track} variant="queue" queueEntry={entry} onplay={() => void player.command('toggle')} />
-          {:else}
+          <div class="dim" class:on={row.section === 'earlier' && !editor.enabled}>
             <QueueEditRow {entry} {editor} />
-          {/if}
           </div>
         {:else if row.kind === 'switch'}
           <!-- как «Autoplay related tracks» в SoundCloud: после очереди — похожие, они ниже тумблера -->

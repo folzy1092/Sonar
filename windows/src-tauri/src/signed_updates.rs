@@ -61,6 +61,7 @@ pub(crate) struct SignedFeed {
   pub decision: String,
   pub signature: String,
   pub notes: Option<String>,
+  pub notes_scope: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -431,7 +432,7 @@ mod tests {
       artifact: case.manifest.artifact.clone(),
       decision: case.manifest.decision.clone(),
       signature: "verified-by-tauri".into(),
-      notes: None,
+      notes: None, notes_scope: None,
     }
   }
 

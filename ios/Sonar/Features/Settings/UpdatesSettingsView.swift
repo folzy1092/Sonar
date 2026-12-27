@@ -152,7 +152,7 @@ struct UpdatesSettingsView: View {
                                 Text("Доступно обновление")
                                     .sonarFont(.body, weight: .semibold)
                                     .foregroundStyle(Theme.text)
-                                Text("\(release.label) · \(UpdateCounts(release).text)")
+                                Text(release.hasRangeNotes ? release.label : "\(release.label) · \(UpdateCounts(release).text)")
                                     .sonarFont(.meta)
                                     .foregroundStyle(Theme.textSecondary)
                             }

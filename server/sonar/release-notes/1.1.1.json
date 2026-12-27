@@ -23,5 +23,10 @@
       ],
       "removed": []
     }
+  },
+  "public_tags": {
+    "windows": "windows-v1.1.1+430",
+    "ios": "ios-build-1533",
+    "android": "android-build-1574"
   }
 }

@@ -2,7 +2,7 @@ package com.folzy.sonar.features.settings
 
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Arrangement
@@ -53,7 +53,7 @@ internal fun ToggleRow(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = ToggleRowHeight)
-            .clickable { onChange(!checked) }
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange)
             .padding(horizontal = Sp.s4, vertical = Sp.s2),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Sp.s4),
@@ -70,7 +70,7 @@ internal fun ToggleRow(
         }
         Switch(
             checked = checked,
-            onCheckedChange = onChange,
+            onCheckedChange = null, // Вся подписанная строка — один переключатель для TalkBack и клавиатуры.
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Theme.accentInk,
                 checkedTrackColor = Theme.accent,

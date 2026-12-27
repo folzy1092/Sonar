@@ -68,6 +68,13 @@ describe('пробел и выпадающие списки', () => {
     expect(toggle).not.toHaveBeenCalled()
   })
 
+  it('пробел на выбираемой строке очереди не перехватывается даже в фазе захвата окна', () => {
+    const { e, handled } = space(new FakeElement('DIV', { role: 'button' }, new FakeElement('DIV', { 'data-queue-selection-keys': '' })))
+    expect(handled).toBe(false)
+    expect(hotkeys.handleKey(e as unknown as KeyboardEvent)).toBe(false)
+    expect(e.preventDefault).not.toHaveBeenCalled()
+  })
+
   it.each(['dialog', 'menu', 'listbox'])('пробел открывает локальное меню %s вместо паузы', (kind) => {
     const toggle = vi.spyOn(player, 'toggle').mockImplementation(() => {})
     const { e, handled } = space(new FakeElement('BUTTON', { 'aria-haspopup': kind }))

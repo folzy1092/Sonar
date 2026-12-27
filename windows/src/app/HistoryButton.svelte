@@ -43,7 +43,7 @@
       {:else if !list.length}
         <p class="empty">{t('Здесь появятся треки, которые ты слушал.')}</p>
       {:else}
-        <div class="rows app-scroll" use:cascade>
+        <div class="rows app-scroll popover-feed" use:cascade>
           {#each list as tr, i (tr.ref + i)}
             <button class="row" class:now={player.current?.ref === tr.ref} onclick={() => play(i)}>
               <Cover url={tr.cover_url} size={36} source={tr.ref} />

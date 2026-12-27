@@ -1,5 +1,7 @@
 package com.folzy.sonar.features.player
 
+import com.folzy.sonar.features.settings.ChromeOption
+
 import com.folzy.sonar.ui.components.CoverPoint
 import com.folzy.sonar.ui.components.LocalCoverMotion
 import com.folzy.sonar.ui.components.coverEnd
@@ -92,6 +94,7 @@ fun PlayerCover(
     val currentEpoch by rememberUpdatedState(playbackEpoch)
     val currentToggle by rememberUpdatedState(onToggle)
     val currentIsCurrent by rememberUpdatedState(isCurrent)
+    val tapEnabled = ChromeOption.CoverTap.observe()
     val coverLabel = t("Обложка")
     val toggleLabel = if (playing) t("Пауза") else t("Играть")
     var shiftPx by remember { mutableFloatStateOf(0f) }
@@ -155,8 +158,8 @@ fun PlayerCover(
                         }
                     },
                 )
-                .pointerInput(ref, playbackEpoch) {
-                    if (ref == null) return@pointerInput
+                .pointerInput(ref, playbackEpoch, tapEnabled) {
+                    if (!tapEnabled || ref == null) return@pointerInput
                     awaitEachGesture {
                         val down = awaitFirstDown()
                         val tap = CoverTapGesture(viewConfiguration.touchSlop, viewConfiguration.longPressTimeoutMillis)
@@ -189,7 +192,7 @@ fun PlayerCover(
                     }
                 }
                 .semantics {
-                    if (ref != null) {
+                    if (tapEnabled && ref != null) {
                         role = Role.Button
                         contentDescription = coverLabel
                         onClick(label = toggleLabel) {

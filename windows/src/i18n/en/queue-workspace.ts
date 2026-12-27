@@ -10,4 +10,8 @@ export default {
   "Закрепить перед перемешиванием": "Pin before shuffling",
   "Снять закрепление треков": "Unpin tracks",
   "Закреплённые треки": "Pinned tracks",
+  "Сохранить выбранные как плейлист": "Save selection as a playlist",
+  "Ранее, сейчас и далее, включая треки ниже по списку": "Previous, current and upcoming tracks, including tracks farther down the list",
+  "Переставлять, закреплять и удалять можно только следующие треки вне перехода.": "Only upcoming tracks not already in a transition can be moved, pinned or removed.",
+  "Убрать все следующие треки. Текущий трек и история останутся.": "Remove all editable upcoming tracks. Keep the current track and playback history.",
 }

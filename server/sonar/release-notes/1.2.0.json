@@ -10,84 +10,95 @@
     "common": {
       "ru": {
         "added": [
-          "При первом входе можно выбрать одного-двух любимых артистов, с которых начнётся твоя волна. Этот шаг можно пропустить.",
-          "В Sonar Mix можно настроить, сколько новой музыки включать, а также выбрать язык и жанр треков."
+          "Сохрани очередь под своим названием. На этом устройстве она откроется на том же треке и месте, на паузе.",
+          "Сравни два плейлиста: видно общие и отличающиеся записи. У своего плейлиста можно сохранить версию и позже ее восстановить.",
+          "Ставь закладки в треке, ищи строчки в тексте песни и повторяй фрагмент, если у текста есть таймкоды и трек поддерживает перемотку.",
+          "Сравни два пресета эквалайзера и сохрани свой промежуточный вариант.",
+          "Выбери день в календаре истории, чтобы увидеть свои прослушивания на этом устройстве."
         ],
         "changed": [
-          "В настройках сведения можно выбрать «Начать за…» или оставить момент перехода на усмотрение Sonar в режиме «Авто».",
-          "На странице трека кнопка «Слушать в Sonar» открывает именно ту запись, которой с тобой поделились. Приложение не запускается само при открытии страницы.",
-          "На Главной приветствие меняется по местному времени. В Капсуле дня теперь до 15 треков.",
-          "В обновлениях видно, когда бета недоступна твоему аккаунту или сервер не отвечает."
+          "Перед дорогой можно проверить, какие треки сета есть на устройстве. Проверка не скачивает музыку сама."
         ]
       },
       "en": {
         "added": [
-          "When you first sign in, you can pick one or two favorite artists to start your wave. You can skip this step.",
-          "In Sonar Mix, you can choose how much new music to hear and set the language and genre of tracks."
+          "Save a queue with a name. Reopen it on this device at the same track and position, paused.",
+          "Compare two playlists to see which tracks they share. Save a version of your own playlist to restore later.",
+          "Bookmark a moment in a track, search the lyrics, and loop a passage when timed lyrics and seeking are available.",
+          "Compare two EQ presets and save a blend of the two.",
+          "Pick a day on the listening calendar to see the plays saved on this device."
         ],
         "changed": [
-          "In the blend settings, choose “Start before…” or let Sonar pick the transition point in Auto mode.",
-          "On a shared track page, “Listen in Sonar” opens the exact recording you were sent. Visiting the page no longer launches the app automatically.",
-          "Home greets you by your local time. The Daily Capsule now holds up to 15 tracks.",
-          "The updates screen tells you if beta isn’t available to your account or the server isn’t responding."
-        ]
-      }
-    },
-    "ios": {
-      "ru": {
-        "changed": [
-          "Перед автообновлением Sonar определяет идентификатор приложения по профилю подписи."
-        ]
-      },
-      "en": {
-        "changed": [
-          "Before updating, Sonar determines the app identifier from your signing profile."
-        ]
-      }
-    },
-    "android": {
-      "ru": {
-        "added": [
-          "Из меню трека можно запустить «В темпе трека», чтобы подобрать музыку с похожим темпом."
-        ]
-      },
-      "en": {
-        "added": [
-          "Open “At this track’s tempo” from the track menu to find songs with a similar tempo."
+          "Before going offline, check which tracks in a set are already on this device. The check does not download anything."
         ]
       }
     },
     "windows": {
       "ru": {
         "added": [
-          "В полноэкранном плеере появилась панель «Вид и текст»: настройки оформления и текста песни теперь рядом.",
-          "Своё видео можно поставить фоном для трека и подвинуть его начало. Файл остаётся на компьютере, музыку по-прежнему играет Sonar."
+          "В Sonar Mix появились список ближайших треков и «Быстрый выбор» по обложкам."
         ],
         "changed": [
-          "В «Недавнем» помещается до 30 треков, а из списка можно перейти к исполнителю.",
-          "Кнопки полноэкранного плеера скрываются, когда ты не двигаешь мышь, и остаются на экране, пока открыто меню.",
-          "После «Найти текст заново» видно, нашёлся ли новый текст или изменилось только время подсветки строк.",
-          "В меню звука видно, какие настройки действуют только для этого трека, а какие сохраняются для следующих."
+          "Силу подкраски под обложку теперь можно менять внутри выбранной темы."
         ],
         "fixed": [
-          "Меню трека больше не прячется за нижним краем окна. Можно пролистать длинный список друзей и вернуться назад."
+          "Повторное нажатие «В мои плейлисты» больше не создает копии подборки. Чтобы убрать ее, нажми «Убрать из моих плейлистов»."
+        ],
+        "removed": [
+          "Убраны выбор значка приложения, круглые вкладки и «Обложка в обложке». Положение основной обложки по-прежнему можно менять."
         ]
       },
       "en": {
         "added": [
-          "The fullscreen player now has one panel for appearance and lyrics settings.",
-          "Set a video from your computer as a track’s background and adjust where it starts. The file stays on your device; Sonar still plays the music."
+          "Sonar Mix now shows upcoming tracks and offers Quick Pick by artwork when there are enough choices."
         ],
         "changed": [
-          "Recent shows up to 30 tracks and lets you open an artist from the list.",
-          "Fullscreen controls disappear when the pointer is idle and stay visible while a menu is open.",
-          "Searching for lyrics again tells you whether the words changed or just the line timing.",
-          "The sound menu shows which settings apply just to this track and which carry over to upcoming tracks."
+          "Cover color intensity is now adjusted within the selected theme."
         ],
         "fixed": [
-          "The track menu stays inside the window. You can scroll a long friends list and navigate back."
+          "Saving a recommendation again no longer creates a duplicate. Select Remove from my playlists to undo the save."
+        ],
+        "removed": [
+          "Removed the app icon picker, round tabs and cover-within-cover option. You can still change the main cover position."
+        ]
+      }
+    },
+    "ios": {
+      "ru": {
+        "added": [
+          "При первом входе можно выбрать любимых артистов для Sonar Mix или пропустить этот шаг."
+        ],
+        "changed": [
+          "Для автообновления Sonar определяет идентификатор приложения по профилю подписи.",
+          "У сохраненной подборки видно, что она уже в твоих плейлистах. Ее можно убрать, не затрагивая одноименные списки."
+        ]
+      },
+      "en": {
+        "added": [
+          "At first sign-in you can choose favorite artists for Sonar Mix or skip this step."
+        ],
+        "changed": [
+          "For self-updates Sonar determines the app identifier from your signing profile.",
+          "Saved recommendations show their saved state; removing one leaves other playlists with the same name alone."
+        ]
+      }
+    },
+    "android": {
+      "ru": {
+        "added": [
+          "В поиске можно оставить только скачанные треки или задать длительность найденных записей."
+        ]
+      },
+      "en": {
+        "added": [
+          "Filter search results by duration or show only downloaded tracks."
         ]
       }
     }
+  },
+  "public_from": {
+    "windows": "windows-v1.1.1+430",
+    "ios": "ios-build-1533",
+    "android": "android-build-1574"
   }
 }

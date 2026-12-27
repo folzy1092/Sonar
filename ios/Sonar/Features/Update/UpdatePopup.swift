@@ -41,7 +41,7 @@ struct UpdatePopup: View {
                     .accessibilityLabel("Позже")
                 }
             }
-            let lines = release.changelog.flatMap { $0.lines.map { $0.text } }.prefix(3)
+            let lines = release.whatsNew.flatMap { $0.items }.prefix(3)
             if !lines.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(lines.enumerated()), id: \.offset) { _, line in

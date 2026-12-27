@@ -16,12 +16,11 @@ import { sonarProbe } from './sonar-probe'
 import { SONAR_TRANSPORT, SONAR_SERVER_ERROR } from './sonar-connection'
 import { account } from './account.svelte'
 import { allowedChannels, channelSource, knownRights, updateChannel, type Channel as BuildChannel } from './beta'
-import { displayGroups, whatsNew, stripBuild, compareVersions, humanUpdateError, needsNewDecision, isBeta, mergeReleases, parseChangelog, parseServerHistory, releaseNotes, type ChangelogEntry } from './update-core'
+import { releaseChanges, CHANGE_KINDS, displayGroups, whatsNew, stripBuild, compareVersions, humanUpdateError, needsNewDecision, isBeta, parseChangelog, parseServerHistory, releaseNotes, type ChangelogEntry } from './update-core'
 
 export type UpdatePhase = 'idle' | 'checking' | 'none' | 'available' | 'downloading' | 'ready' | 'installing' | 'error'
 
 const CHANGELOG_URL = 'https://raw.githubusercontent.com/folzy1092/Sonar/main/updates/changelog.json'
-const RELEASES_URL = 'https://api.github.com/repos/folzy1092/Sonar/releases?per_page=60'
 const EVERY = 6 * 3_600_000
 const FIRST_DELAY = 8_000
 /** Как часто мегабайты и полоса в карточке обновляются при скачивании, мс. */
@@ -37,8 +36,10 @@ class Updater {
   releaseVersion = $state('')
   get version() { return stripBuild(this.releaseVersion) }
   date = $state('')
+  private rangeText = $state<string | null>(null)
   private cachedNotes = $state<string[]>([])
   get notes() { return this.routeAllowed() ? this.cachedNotes : [] }
+  get hasRangeNotes() { return this.rangeText !== null }
   got = $state(0)
   total = $state<number | null>(null)
   error = $state('')
@@ -60,6 +61,10 @@ class Updater {
     return !hiddenOffline && this.historyCacheKey === this.historyKey ? this.changelog ?? [] : []
   }
   get detailSections() {
+    if (this.rangeText !== null) {
+      const lines = this.routeAllowed() ? releaseChanges(this.rangeText) : []
+      return displayGroups(CHANGE_KINDS.map(kind => ({ kind, items: lines.filter(line => line.kind === kind).map(line => line.text) })))
+    }
     return displayGroups(whatsNew(this.historyEntries, this.current, this.version, this.notes))
   }
   /** Всплывашка «Доступно обновление»: показывается сама, закрывается только кликом. */
@@ -101,7 +106,7 @@ class Updater {
         previous = scope
       })
     })
-    if (isTauri) void getVersion().then((v) => (this.current = stripBuild(v))).catch(() => {})
+    if (isTauri) void getVersion().then((v) => (this.current = v)).catch(() => {})
     setTimeout(() => void this.auto(), FIRST_DELAY)
     this.timer = setInterval(() => void this.auto(), EVERY)
   }
@@ -129,6 +134,7 @@ class Updater {
     const user = account.user?.id ?? null
     const checkId = ++this.checkId
     this.route = null
+    this.rangeText = null
     this.cachedNotes = []
     this.phase = 'checking'
     // For an explicit update check, diagnose in parallel. Never gate or delay an update on Google.
@@ -153,6 +159,7 @@ class Updater {
       this.hasUpdate = isTauri
       this.releaseVersion = u.version
       this.date = u.date
+      this.rangeText = u.rangeText ?? null
       this.cachedNotes = u.notes
       this.mandatory = u.mandatory
       this.phase = 'available'
@@ -245,6 +252,7 @@ class Updater {
     this.changelog = null
     this.historyCacheKey = ''
     this.historyRequest = null
+    this.rangeText = null
     this.cachedNotes = []
     this.notice = null
     this.mandatory = false
@@ -296,15 +304,9 @@ class Updater {
         return
       }
       const signal = AbortSignal.timeout(10_000)
-      const [log, rel] = await Promise.all([
-        fetch(CHANGELOG_URL, { cache: 'no-store', signal })
-          .then((r) => (r.ok ? r.json() : []))
-          .catch(() => []),
-        fetch(RELEASES_URL, { cache: 'no-store', signal, headers: { Accept: 'application/vnd.github+json' } })
-          .then((r) => (r.ok ? r.json() : []))
-          .catch(() => []),
-      ])
-      storeHistory(mergeReleases(parseChangelog(log), Array.isArray(rel) ? rel : []))
+      // Offline fallback is the editorial archive, not CI commit text from GitHub release bodies.
+      const res = await fetch(CHANGELOG_URL, { cache: 'no-store', signal })
+      storeHistory(res.ok ? parseChangelog(await res.json()) : [])
     } catch {
       storeHistory([])
     } finally {
@@ -321,6 +323,7 @@ interface Found {
   version: string
   date: string
   notes: string[]
+  rangeText?: string
   mandatory: boolean
 }
 
@@ -328,7 +331,7 @@ type DownloadProgress =
   | { event: 'Started'; data: { contentLength?: number } }
   | { event: 'Progress'; data: { chunkLength: number } }
 
-type Details = { version: string; date: string; notes: string | null; mandatory: boolean; pinned: boolean }
+type Details = { version: string; date: string; notes: string | null; has_range_notes?: boolean; mandatory: boolean; pinned: boolean }
 
 /** Серверная лента выбранного канала; dev выбирается только владельцем. */
 export interface Route {
@@ -421,7 +424,7 @@ async function find(r: Route | null): Promise<Found | null> {
     if (!u) return null
     // пре-релизы (-beta, -rc …) — только не в канале «Для всех»; `+N` (номер сборки CI) — не пре-релиз
     if (isBeta(u.version) && context.channel === 'release' && !u.pinned) return null
-    return { version: u.version, date: u.date, notes: releaseNotes(u.notes), mandatory: u.mandatory }
+    return { version: u.version, date: u.date, notes: releaseNotes(u.notes), rangeText: u.has_range_notes ? (u.notes ?? "") : undefined, mandatory: u.mandatory }
   }
   // Превью интерфейса в браузере (npm run dev): показываем пример, чтобы видеть все состояния.
   if (!import.meta.env.DEV) return null

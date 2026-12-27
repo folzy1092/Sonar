@@ -178,15 +178,24 @@ import kotlinx.coroutines.launch
 // Ключи лежат в Android Keystore: само создание его не трогает, вход читается с диска на `Dispatchers.IO` внутри `MusicCore`.
 // Здесь же плеер связывается с приложением (`connectPlayer`): резерв с тостом, Любимые и «сейчас играет» на сервер.
 class SonarApp : Application() {
-    val musicCore: MusicCore by lazy {
+    private val musicCoreDelegate = lazy {
         MusicCore(KeystoreSecretStore(this)).also { core ->
             // качество YouTube Music из настроек (`audio.yt_quality`); потолок Яндекса и «SoundCloud через Яндекс» остаются как были
             core.configure(
-                maxKbps = core.streamMaxKbps,
+                maxKbps = MusicCore.qualityKbps(downloadSettings.quality),
                 soundCloudViaYandex = core.soundCloudViaYandex,
                 youTubeHigh = MusicCore.youTubeHigh(downloadSettings.ytQuality),
             )
         }
+    }
+
+    val musicCore: MusicCore by musicCoreDelegate
+
+    internal fun refreshSourceQuality() {
+        if (!musicCoreDelegate.isInitialized()) return
+        val core = musicCore
+        core.configure(MusicCore.qualityKbps(downloadSettings.quality), core.soundCloudViaYandex,
+            youTubeHigh = MusicCore.youTubeHigh(downloadSettings.ytQuality))
     }
 
     /**
@@ -300,6 +309,7 @@ class SonarApp : Application() {
     }
 
     internal fun refreshLocalSettings() {
+        refreshSourceQuality()
         waveOptions.reloadProfile()
         com.folzy.sonar.playback.SoundPrefs.of(this).reloadProfile()
         com.folzy.sonar.playback.wave.WaveStore.loadMode(this)

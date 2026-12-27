@@ -99,7 +99,7 @@ def test_scoped_120_uses_same_platform_on_app_history_site_and_bot(client, con, 
     })
     mixed = {"ru": "Изменено:\n- Старый общий непроверенный текст", "en": "Changed:\n- Old mixed notes"}
     builds_by_platform = {p: pub(con, tmp_path, gh, tag, notes=mixed) for p, tag in tags.items()}
-    mobile_only = ("по профилю подписи", "с похожим темпом")
+    mobile_only = ("по профилю подписи", "только скачанные треки")
     for lang in ("ru", "en"):
         for platform, tag in tags.items():
             notes = release_notes.curated_notes(platform, version, tag)
@@ -108,7 +108,7 @@ def test_scoped_120_uses_same_platform_on_app_history_site_and_bot(client, con, 
             site = client.get("/api/builds/site").json()[platform][0]
             assert feed["notes"] == history["notes"] == notes[lang] == site["notes"][lang]
             assert feed["sections"] == history["sections"] == site["sections"][lang]
-            section_keys = {"added", "changed", "fixed"} if platform == "windows" else {"added", "changed"}
+            section_keys = {"added", "changed", "fixed", "removed"} if platform == "windows" else {"added", "changed"}
             assert set(feed["sections"]) == section_keys
     for platform, b in builds_by_platform.items():
         assert builds.get(con, b.id).notes == mixed
@@ -117,12 +117,12 @@ def test_scoped_120_uses_same_platform_on_app_history_site_and_bot(client, con, 
             # replace independent notes with the version-wide card just because a v2 exists.
             assert replace(b, channel=channel).display_notes() == mixed
         preview = people.build_html(b)
-        assert ("«Вид и текст»" in preview) == (platform == "windows")
+        assert ("«Быстрый выбор»" in preview) == (platform == "windows")
         for marker, target in zip(mobile_only, ("ios", "android")):
             assert (marker in preview) == (platform == target)
     bot = s_releases.versions(Settings(data_dir=tmp_path), builds_by_platform).html
     assert all(f"Что нового · {platform}:" in bot for platform in ("Windows", "iOS", "Android"))
-    assert all(marker in bot for marker in ("«Вид и текст»", *mobile_only))
+    assert all(marker in bot for marker in ("«Быстрый выбор»", *mobile_only))
 
 
 def test_windows_stored_legacy_and_unknown_build_notes_are_preserved(client, con, tmp_path, gh):

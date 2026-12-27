@@ -28,7 +28,7 @@
       <div class="txt">
         <b>{updater.mandatory ? t('Нужно обновиться') : t('Доступно обновление')}</b>
         <small>
-          Sonar {updater.version}
+          Sonar {updater.releaseVersion}
           {#if p === 'downloading'}· {t('загрузка {percent}%', { percent: Math.round(updater.progress * 100) })}{:else if p === 'ready'}· {t('скачано')}{/if}
         </small>
       </div>

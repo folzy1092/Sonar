@@ -238,7 +238,7 @@ final class UpdateChecker {
         if case var .available(release) = result {
             release.channel = channel
             // Закрытая сборка показывает описание из выбранной записи, не историю входящих сборок.
-            if reviewedScope == nil, channel != "dev", let entries = await loadChangelog() {
+            if !release.hasRangeNotes, reviewedScope == nil, channel != "dev", let entries = await loadChangelog() {
                 release.changelog = ChangelogEntry.changes(installedBuild: installed, announcedBuild: release.build, entries: entries)
             }
             result = .available(release)
@@ -331,7 +331,8 @@ final class UpdateChecker {
         if !verified.pinned, let own = stamp.flatMap(Int.init), verified.publishedAt <= own * 1000 { return nil }
         return UpdateRelease(build: verified.build, version: body["version"] as? String, title: nil,
                              pageURL: url, notes: body["notes"] as? String ?? "", downloadURL: verified.downloadURL,
-                             isRequired: verified.mandatory, signed: verified, channel: channel, reviewedAccountID: reviewedScope)
+                             isRequired: verified.mandatory, signed: verified, channel: channel, reviewedAccountID: reviewedScope,
+                             hasRangeNotes: body["notes_scope"] as? String == "installed_range")
     }
 
     static var currentChannel: String {
@@ -373,7 +374,7 @@ final class UpdateChecker {
         let channel = Self.currentChannel
         let token = Self.reviewScope == nil ? nil : account.sessionToken
         let client = APIClient(base: base, token: token)
-        let query = [("channel", channel), ("lang", currentLang().rawValue)]
+        let query = [("channel", channel), ("lang", currentLang().rawValue), ("steps", "1")]
         guard let data = try? await client.data("GET", "updates/ios/history", query: query) else { return nil }
         return ChangelogEntry.parseServerHistory(data)
     }

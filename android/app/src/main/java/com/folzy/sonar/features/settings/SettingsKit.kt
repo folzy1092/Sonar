@@ -159,11 +159,11 @@ internal fun LinkRow(
             text = title,
             style = TypeScale.body.style(),
             color = Theme.text,
-            maxLines = 1,
-            modifier = Modifier.padding(end = Sp.s1),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
-        Box(Modifier.weight(1f)) {
-            if (value != null) {
+        if (value != null) Box(Modifier.weight(0.65f)) {
                 Text(
                     text = value,
                     style = TypeScale.small.style(),
@@ -172,7 +172,6 @@ internal fun LinkRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.align(Alignment.CenterEnd),
                 )
-            }
         }
         Icon(painterResource(R.drawable.ic_chevron_right), contentDescription = null, tint = Theme.textTertiary, modifier = Modifier.size(IconSide))
     }

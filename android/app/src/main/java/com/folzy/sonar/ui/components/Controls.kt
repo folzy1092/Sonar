@@ -1,5 +1,7 @@
 package com.folzy.sonar.ui.components
 
+import com.folzy.sonar.features.player.PlayerSurfaceRole
+import com.folzy.sonar.features.player.playerSurface
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -33,6 +35,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,13 +89,15 @@ fun CircleButton(
     size: Dp = 52.dp,
     iconSize: Dp = 22.dp,
     enabled: Boolean = true,
+    chromeMaterial: Boolean = false,
 ) {
     Box(
         modifier
             .size(size)
             .pressable(scale = 0.9f, enabled = enabled, onClick = onClick)
             .semantics { this.contentDescription = contentDescription }
-            .background(Theme.raised.copy(alpha = SURFACE_ALPHA), CircleShape),
+            .then(if (chromeMaterial) Modifier.playerSurface(PlayerSurfaceRole.Mini, CircleShape)
+                  else Modifier.background(Theme.raised.copy(alpha = SURFACE_ALPHA), CircleShape)),
         contentAlignment = Alignment.Center,
     ) {
         Icon(painterResource(icon), contentDescription = null, tint = Theme.text, modifier = Modifier.size(iconSize))
@@ -191,7 +196,8 @@ fun ChipPill(text: String, selected: Boolean, onClick: () -> Unit, modifier: Mod
     val shape = CircleShape
     Box(
         modifier
-            .height(Ctl.m)
+            .heightIn(min = Ctl.m)
+            .semantics { this.selected = selected }
             .pressable(scale = 0.94f, role = Role.Tab, onClick = onClick)
             .clip(shape)
             .then(

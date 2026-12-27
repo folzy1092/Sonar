@@ -152,6 +152,7 @@ fun TrackListScreen(
         }
     }
     val view = found.orEmpty()
+    val following = com.folzy.sonar.features.settings.mobileFlag(com.folzy.sonar.features.settings.MobileOption.FOLLOW, true)
     val shown = remember(view, tracks) { view.map { tracks[it] } }
     val playableIndices = remember(view, allowed) { if (allowed == null) view else view.filter { it in allowed } }
     val playable = remember(playableIndices, tracks, shown) {
@@ -254,7 +255,9 @@ fun TrackListScreen(
                                 onClick = {
                                     if (!locked) {
                                         val at = if (allowed == null) index else playableIndices.indexOf(origin)
-                                        if (onPlayIndices != null) onPlayIndices(view, at, false) else onPlay(playable, at)
+                                        if (onPlayIndices != null) {
+                                            if (following) onPlayIndices(view, at, false) else onPlayIndices(listOf(origin), 0, false)
+                                        } else com.folzy.sonar.features.settings.MobilePlaybackRules.row(playable, at, following, onPlay)
                                     }
                                 },
                                 locked = locked,

@@ -12,7 +12,7 @@ import com.folzy.sonar.core.i18n.I18n
 class ReleasesWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         // холодный процесс: язык ставит окно, а его нет — свои словари, иначе тексты уведомления выйдут по-русски (как `SonarWidget`)
-        I18n.ensureInstalled(applicationContext.assets)
+        I18n.ensureInstalled(applicationContext)
         ReleaseNotifier.attach(applicationContext)
         ReleaseNotifier.runInBackground()
         // сеть не ответила — следующая попытка всё равно через период, повтор с задержкой не нужен

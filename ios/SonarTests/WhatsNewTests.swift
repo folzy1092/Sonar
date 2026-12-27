@@ -4,6 +4,16 @@ import XCTest
 // «Что нового» накопительно — в обоих местах с ПК (`windows/src/lib/update-core.ts`, `mergeChanges`). Общий пример —
 // `windows/src/lib/update-changes.fixture.json`: те же записи, границы версий и ожидания, что в vitest.
 final class WhatsNewTests: XCTestCase {
+    func testInstalledRangeCardIncludesOnlyTheOneFontFix() throws {
+        let data = Data(#"{"build":11,"version":"1.2.0","notes_scope":"installed_range","notes":"Исправлено:\n- Исправлен шрифт.","pinned":true}"#.utf8)
+        let manifest = try XCTUnwrap(UpdateManifest.parse(data))
+        guard case let .available(release) = UpdateStatus.from(manifest: manifest, installedBuild: 10) else {
+            return XCTFail("No update")
+        }
+        XCTAssertTrue(release.hasRangeNotes)
+        XCTAssertEqual(release.whatsNew.flatMap { $0.items }, ["Исправлен шрифт."])
+    }
+
     private func fixture() throws -> [String: Any] {
         let url = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

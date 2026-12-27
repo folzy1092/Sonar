@@ -15,7 +15,7 @@ class QueueSelectionDraftTest {
 
     @Test
     fun rotationPreservesTwoDistinctOccurrencesAndEmptySelection() {
-        for (picked in listOf(emptySet(), setOf(2, 4))) {
+        for (picked in listOf(emptySet(), setOf(2, 4), setOf(0, 1, 4))) {
             val saved = QueueSelectionDraft.save(state, picked)
             assertEquals(picked, QueueSelectionDraft.restore(state.copy(positionMs = 5000), saved))
         }
@@ -32,6 +32,6 @@ class QueueSelectionDraftTest {
         assertNull(QueueSelectionDraft.restore(state, saved.copyOf(2)))
         assertNull(QueueSelectionDraft.restore(state, saved + Long.MAX_VALUE))
         assertNull(QueueSelectionDraft.restore(state, saved + 2L))
-        assertNull(QueueSelectionDraft.restore(state, saved + 1L))
+        assertNull(QueueSelectionDraft.restore(state, saved + (-1L)))
     }
 }

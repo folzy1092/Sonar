@@ -110,7 +110,7 @@ export function parseServerHistory(raw: unknown): ChangelogEntry[] | null {
       sections,
     })
   }
-  return list.length ? list.sort((a, b) => b.date.localeCompare(a.date)) : null
+  return list.length || (raw as { notes_scope?: unknown }).notes_scope === 'steps' ? list.sort((a, b) => b.date.localeCompare(a.date)) : null
 }
 
 /** Раздел заметок версии: `name` — как назван в источнике («Новое», «Фиксы», «features» …). */

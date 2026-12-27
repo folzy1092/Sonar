@@ -1,7 +1,6 @@
 <script lang="ts">
   import RoomSelectionView from '../lib/rooms/RoomSelectionView.svelte'
   import { untrack } from 'svelte'
-  import { settingsPanel } from './settings-section.svelte'
   import { shownSonarFailure } from '../lib/sonar-route.svelte'
   // «Сообщество» (глобус, COMMUNITY Э3): кто из друзей играет сейчас, чаты, таблица «Слушатели» (сколько часов музыки за
   // неделю / месяц / всё время — среди друзей или во всём Sonar, своя строка всегда внизу), чарты Sonar и популярные
@@ -89,9 +88,6 @@
   <header class="head">
     <div class="ph">
       <h1>{t('Сообщество')}</h1>
-      {#if account.signedIn}
-        <button class="link press" onclick={() => settingsPanel.show('account', 'profile')}>{t('Мой профиль')}</button>
-      {/if}
       {#if usable && roomLive.usable}
         {@const open = !!roomLive.room || !!roomLive.entryId || roomLive.invites.length > 0}
         <button class="link press" onclick={() => router.go('social', open ? 'room' : 'create')}>

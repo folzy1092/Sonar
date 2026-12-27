@@ -1,0 +1,27 @@
+# Disposable test profile only, fresh local options, Home in RU/EN, Mix idle.
+# Repeat at 320 dp / 200% font and 700 dp / 100%, Classic Light / Dark.
+# No music, network requests for playback, sign-in or subscription changes.
+appId: com.folzy.sonar
+---
+- tapOn: "Настроение Sonar Mix|Sonar Mix mood"
+- assertVisible: "Готово|Done"
+- scrollUntilVisible:
+    element: "Концентрация|Focus"
+    direction: DOWN
+- tapOn: "Концентрация|Focus"
+- assertVisible: "Готово|Done"
+- pressKey: Back
+- tapOn: "Настроение Sonar Mix|Sonar Mix mood"
+- scrollUntilVisible:
+    element: "Концентрация|Focus"
+    direction: DOWN
+- assertVisible:
+    selected: true
+    containsChild:
+      text: "Концентрация|Focus"
+- scrollUntilVisible:
+    element: "Обычное|Normal"
+    direction: UP
+- tapOn: "Обычное|Normal"
+- tapOn: "Готово|Done"
+- assertNotVisible: "Настроения|Moods"

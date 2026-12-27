@@ -3,17 +3,18 @@ package com.folzy.sonar.features.home
 import com.folzy.sonar.playback.privateListening
 import android.widget.Toast
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -31,11 +32,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -274,13 +278,23 @@ fun HomeServerSection(
             )
         }
         if (columns.isNotEmpty()) {
-            SectionTitle(t("Чарты Sonar"))
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(Sp.s4),
-                verticalAlignment = Alignment.Top,
-            ) {
-                for (column in columns) ChartColumnView(column, ::open)
+            Column(Modifier.fillMaxWidth().padding(horizontal = Sp.gutter)) {
+                SectionTitle(t("Чарты Sonar"))
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val fontEm = with(LocalDensity.current) { TypeScale.small.size.sp.toDp() }
+                    // Номер, обложка, два интервала и место для названия с учетом системного шрифта.
+                    val minWidth = maxOf(NumberWidth, fontEm) + Ctl.s + Sp.s1 + Sp.s2 * 2 + fontEm * 11
+                    val count = chartColumnsPerRow(maxWidth.value, Sp.s4.value, minWidth.value, columns.size)
+                    Column(verticalArrangement = Arrangement.spacedBy(Sp.s4)) {
+                        columns.chunked(count).forEach { band ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.s4),
+                                verticalAlignment = Alignment.Top) {
+                                band.forEach { column -> ChartColumnView(column, ::open, Modifier.weight(1f)) }
+                                repeat(count - band.size) { Spacer(Modifier.weight(1f)) }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -407,12 +421,13 @@ private const val DISABLED_ALPHA = 0.6f
 
 /** Колонка чартов: заголовок и до пяти строк «номер · обложка · название и подпись». */
 @Composable
-private fun ChartColumnView(column: ChartColumn, onOpen: (ChartRow) -> Unit) {
-    Column(Modifier.width(ColumnWidth), verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
-        Text(column.title, style = TypeScale.small.style(FontWeight.SemiBold), color = Theme.textSecondary)
+private fun ChartColumnView(column: ChartColumn, onOpen: (ChartRow) -> Unit, modifier: Modifier) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
+        Text(column.title, style = TypeScale.small.style(FontWeight.SemiBold), color = Theme.textSecondary,
+            modifier = Modifier.semantics { heading() })
         column.rows.forEachIndexed { i, row ->
             Row(
-                Modifier.fillMaxWidth().pressable(scale = 0.98f, role = null) { onOpen(row) },
+                Modifier.fillMaxWidth().heightIn(min = Ctl.l).pressable(scale = 0.98f) { onOpen(row) },
                 horizontalArrangement = Arrangement.spacedBy(Sp.s2),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -420,7 +435,7 @@ private fun ChartColumnView(column: ChartColumn, onOpen: (ChartRow) -> Unit) {
                     text = "${i + 1}",
                     style = TypeScale.meta.style(mono = true),
                     color = Theme.textTertiary,
-                    modifier = Modifier.width(NumberWidth),
+                    modifier = Modifier.width(with(LocalDensity.current) { maxOf(NumberWidth, TypeScale.small.size.sp.toDp()) }),
                 )
                 val side = Ctl.s + Sp.s1
                 CoverImage(row.cover, side, if (row.round) side / 2 else Sp.s1 + 2.dp)
@@ -429,14 +444,14 @@ private fun ChartColumnView(column: ChartColumn, onOpen: (ChartRow) -> Unit) {
                         text = row.title,
                         style = TypeScale.small.style(FontWeight.Medium),
                         color = Theme.text,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = row.sub,
                         style = TypeScale.meta.style(),
                         color = Theme.textSecondary,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -445,5 +460,4 @@ private fun ChartColumnView(column: ChartColumn, onOpen: (ChartRow) -> Unit) {
     }
 }
 
-private val ColumnWidth = Ctl.l * 5 - Sp.s2
 private val NumberWidth = 16.dp

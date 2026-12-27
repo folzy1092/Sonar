@@ -1,5 +1,11 @@
 package com.folzy.sonar.features.player
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -15,6 +21,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,6 +46,7 @@ import com.folzy.sonar.playback.QueueBatch
 import com.folzy.sonar.ui.components.CircleButton
 import com.folzy.sonar.ui.components.ConfirmDialog
 import com.folzy.sonar.ui.components.DialogButton
+import com.folzy.sonar.ui.components.LocalCoverMotion
 import com.folzy.sonar.ui.components.LocalTrackMenu
 import com.folzy.sonar.ui.components.MenuItem
 import com.folzy.sonar.ui.components.PopupMenu
@@ -57,19 +65,33 @@ internal class QueueSelection(private val state: PlaybackState, private val play
     var pointer by mutableStateOf<Float?>(null)
     var target by mutableStateOf<Int?>(null)
 
+    val canEdit by derivedStateOf { QueueSelectionRules.editable(rows, start, end) }
+
     fun toggle(position: Int) {
+        if (position !in 0 until end) return
         rows = if (position in rows) rows - position else rows + position
     }
 
     fun apply(at: Int?, picked: Set<Int> = rows) {
+        if (!QueueSelectionRules.editable(picked, start, end)) return
         player.editUpcoming(QueueBatch(state.queueLayoutEpoch, state.accountGeneration, picked, at))
         close()
     }
 
     fun pin(on: Boolean) {
+        if (!canEdit) return
         val batch = QueueBatch(state.queueLayoutEpoch, state.accountGeneration, rows)
         com.folzy.sonar.playback.PlaybackService.commands.pinUpcoming(batch, on, state.pos)
         close()
+    }
+
+    fun titles(): String? {
+        val live = player.state.value
+        if (live.accountGeneration != state.accountGeneration ||
+            live.accountGeneration != com.folzy.sonar.playback.PlaybackCommands.accountGeneration ||
+            live.queueLayoutEpoch != state.queueLayoutEpoch ||
+            live.pos != state.pos || live.keepPartyHead != state.keepPartyHead) return null
+        return QueueSelectionRules.titles(rows, live.queue.size) { i -> live.queue[i].let { it.artist to it.title } }
     }
 
     fun close() {
@@ -84,10 +106,11 @@ internal class QueueSelection(private val state: PlaybackState, private val play
 internal fun BatchTools(state: PlaybackState, player: PlayerController, edit: QueueSelection) {
     var menu by remember(edit) { mutableStateOf(false) }
     var confirm by remember(edit) { mutableStateOf(false) }
-    val all = edit.rows.size == edit.end - edit.start
+    val context = LocalContext.current
+    val all = edit.rows.size == edit.end
     Row(Modifier.fillMaxWidth().padding(horizontal = Sp.s2), verticalAlignment = Alignment.CenterVertically) {
         if (!edit.choosing) {
-            if (edit.start < edit.end) DialogButton(t("Выбрать треки"), { edit.choosing = true })
+            if (edit.end > 0) DialogButton(t("Выбрать треки"), { edit.choosing = true })
             if (state.canUndoQueue) DialogButton(t("Отменить"), {
                 player.undoUpcoming(state.queueLayoutEpoch, state.accountGeneration)
             })
@@ -101,22 +124,41 @@ internal fun BatchTools(state: PlaybackState, player: PlayerController, edit: Qu
                 PopupMenu(expanded = menu, onDismiss = { menu = false }, items = buildList {
                     add(MenuItem(if (all) t("Снять выбор") else t("Выбрать все"), onClick = {
                         menu = false
-                        edit.rows = if (all) emptySet() else (edit.start until edit.end).toSet()
+                        edit.rows = if (all) emptySet() else (0 until edit.end).toSet()
+                    }))
+                    if (edit.rows.isNotEmpty()) add(MenuItem(t("Скопировать названия"), onClick = {
+                        menu = false
+                        val labels = edit.titles()
+                        val clipboard = context.getSystemService(ClipboardManager::class.java)
+                        val copied = labels != null && clipboard != null && try {
+                            clipboard.setPrimaryClip(ClipData.newPlainText("Sonar", labels))
+                            true
+                        } catch (_: RuntimeException) { false }
+                        if (!copied || android.os.Build.VERSION.SDK_INT < 33) Toast.makeText(context,
+                            if (copied) t("Скопировано") else t("Не получилось"), Toast.LENGTH_SHORT).show()
                     }))
                     if (edit.rows.isNotEmpty() && !com.folzy.sonar.SonarApp.blendParty.isActive) {
                         val on = !state.queueOrigins.pinned.containsAll(edit.rows)
                         add(MenuItem(if (on) t("Закрепить перед перемешиванием") else t("Снять закрепление треков"),
-                            onClick = { menu = false; edit.pin(on) }))
+                            onClick = { menu = false; edit.pin(on) }, enabled = edit.canEdit))
                     }
-                    if (edit.rows.isNotEmpty() && !all) {
-                        add(MenuItem(t("Следующими"), onClick = { menu = false; edit.apply(edit.start) }))
-                        add(MenuItem(t("В конец очереди"), onClick = { menu = false; edit.apply(edit.end) }))
-                        add(MenuItem(t("Убрать из очереди"), onClick = { menu = false; edit.apply(null) }, destructive = true))
+                    if (edit.rows.isNotEmpty()) {
+                        add(MenuItem(t("Следующими"), onClick = { menu = false; edit.apply(edit.start) }, enabled = edit.canEdit))
+                        add(MenuItem(t("В конец очереди"), onClick = { menu = false; edit.apply(edit.end) }, enabled = edit.canEdit))
+                        add(MenuItem(t("Убрать из очереди"), onClick = {
+                            menu = false
+                            if (edit.rows.size == edit.end - edit.start) confirm = true else edit.apply(null)
+                        }, destructive = true, enabled = edit.canEdit))
                     }
-                    add(MenuItem(t("Очистить очередь"), onClick = { menu = false; confirm = true }, destructive = true))
+                    if (edit.start < edit.end && (edit.rows.isEmpty() || edit.canEdit)) add(MenuItem(t("Очистить очередь"), onClick = { menu = false; confirm = true }, destructive = true))
                 })
             }
         }
+    }
+    if (edit.choosing && edit.rows.isNotEmpty() && !edit.canEdit) {
+        Text(t("Перемещать, убирать и закреплять можно только треки из «Далее», кроме подготовленного перехода."),
+            color = Theme.textSecondary, style = TypeScale.small.style(),
+            modifier = Modifier.padding(horizontal = Sp.s2))
     }
     if (confirm) ConfirmDialog(t("Очистить очередь?"), tracksCount(edit.end - edit.start), t("Очистить очередь"),
         onConfirm = { confirm = false; edit.apply(null, (edit.start until edit.end).toSet()) },
@@ -124,17 +166,19 @@ internal fun BatchTools(state: PlaybackState, player: PlayerController, edit: Qu
 }
 
 @Composable
-internal fun SelectableQueueRow(track: Track, position: Int, edit: QueueSelection, dense: Boolean, colors: TrackRowColors) {
+internal fun SelectableQueueRow(track: Track, position: Int, edit: QueueSelection, dense: Boolean, colors: TrackRowColors, motion: Boolean, playing: Boolean = false) {
     val picked = position in edit.rows
     val toggle = { edit.toggle(position) }
-    Row(Modifier.fillMaxWidth().background(if (picked) Theme.accentSoft else Theme.surface0), verticalAlignment = Alignment.CenterVertically) {
+    val target = if (picked) Theme.accentSoft else Theme.surface0
+    val tint = if (motion) animateColorAsState(target, tween(140), label = "queue-selection").value else target
+    Row(Modifier.fillMaxWidth().background(tint), verticalAlignment = Alignment.CenterVertically) {
         CircleButton(if (picked) R.drawable.ic_check else R.drawable.ic_circle,
             "${track.title} · ${queuePositionLabel(position, edit.end)}", toggle, size = 44.dp, iconSize = 18.dp)
-        CompositionLocalProvider(LocalTrackMenu provides null) {
-            TrackRow(track, onClick = toggle, dense = dense, colors = colors, modifier = Modifier.weight(1f),
+        CompositionLocalProvider(LocalTrackMenu provides null, LocalCoverMotion provides null) {
+            TrackRow(track, onClick = toggle, playing = playing, dense = dense, colors = colors, modifier = Modifier.weight(1f),
                 actionSemantics = Modifier.semantics { selected = picked })
         }
-        if (picked) Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+        if (picked && edit.canEdit) Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
             Icon(painterResource(R.drawable.ic_drag), t("Переместить выделенные треки"), tint = Theme.textSecondary, modifier = Modifier.size(22.dp))
         }
     }
@@ -143,7 +187,7 @@ internal fun SelectableQueueRow(track: Track, position: Int, edit: QueueSelectio
 /** Жест живёт на списке, поэтому выгрузка исходной строки за краем экрана не прерывает перенос. */
 @Composable
 internal fun queueDrag(edit: QueueSelection, list: LazyListState, firstIndex: Int, firstPosition: Int): Modifier {
-    if (!edit.choosing || edit.rows.isEmpty()) return Modifier
+    if (!edit.choosing || !edit.canEdit) return Modifier
     val edge = with(LocalDensity.current) { 56.dp.toPx() }
     val active = edit.pointer != null
     fun boundary(y: Float): Int? {

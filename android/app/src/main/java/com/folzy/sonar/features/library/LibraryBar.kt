@@ -168,9 +168,9 @@ private fun sortTitle(sort: LibrarySort): String = when (sort) {
 
 /** Поле поиска по медиатеке: фильтрует плитки на ходу, фокус — с первого кадра. */
 @Composable
-fun LibrarySearchField(query: String, onQuery: (String) -> Unit, modifier: Modifier = Modifier, hint: String = t("Найти в медиатеке")) {
+fun LibrarySearchField(query: String, onQuery: (String) -> Unit, modifier: Modifier = Modifier, hint: String = t("Найти в медиатеке"), autoFocus: Boolean = true) {
     val requester = remember { FocusRequester() }
-    LaunchedEffect(Unit) { requester.requestFocus() }
+    LaunchedEffect(autoFocus) { if (autoFocus) requester.requestFocus() }
     Row(
         modifier
             .fillMaxWidth()

@@ -23,6 +23,27 @@ CREATE TABLE IF NOT EXISTS users (
   referred_by   TEXT REFERENCES users(id),
   created_at    INTEGER NOT NULL
 );
+-- Free opt-in draws. No balance, subscription or checkout triggers.
+CREATE TABLE IF NOT EXISTS giveaways (
+  id INTEGER PRIMARY KEY,
+  prize TEXT NOT NULL, places INTEGER NOT NULL CHECK(places BETWEEN 1 AND 25),
+  days INTEGER NOT NULL CHECK(days BETWEEN 1 AND 366), ends_at INTEGER NOT NULL,
+  channel_id INTEGER, channel_handle TEXT,
+  state TEXT NOT NULL DEFAULT 'draft' CHECK(state IN ('draft','open','closed','drawn')),
+  eligible INTEGER, drawn_at INTEGER,
+  publication TEXT NOT NULL DEFAULT 'none' CHECK(publication IN ('none','sending','sent')),
+  post_id INTEGER
+);
+CREATE TABLE IF NOT EXISTS giveaway_entries (
+  draw_id INTEGER NOT NULL REFERENCES giveaways(id) ON DELETE CASCADE,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, tg_id INTEGER NOT NULL,
+  PRIMARY KEY(draw_id,user_id), UNIQUE(draw_id,tg_id)
+);
+CREATE TABLE IF NOT EXISTS giveaway_winners (
+  draw_id INTEGER NOT NULL REFERENCES giveaways(id) ON DELETE CASCADE,
+  place INTEGER NOT NULL, user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  PRIMARY KEY(draw_id,place), UNIQUE(draw_id,user_id)
+);
 CREATE TABLE IF NOT EXISTS onboarding_artists (
   user_id        TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   status         TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','selected','skipped')),

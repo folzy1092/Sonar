@@ -1157,7 +1157,7 @@ pub fn update_history_path(since: &str, channel: &str, lang: &str) -> Option<Str
   if !since_ok || !lang_ok || !matches!(channel, "release" | "beta" | "stable") {
     return None;
   }
-  Some(format!("updates/windows/history?since={since}&channel={channel}&lang={lang}"))
+  Some(format!("updates/windows/history?since={since}&channel={channel}&lang={lang}&steps=1"))
 }
 
 /// История изменений для «Что нового» с нашего сервера (без входа — релиз; с входом бета отдаётся своим логинам).
@@ -1384,8 +1384,8 @@ mod tests {
 
   #[test]
   fn update_history_path_takes_only_known_values() {
-    assert_eq!(update_history_path("0.3.12", "release", "ru").as_deref(), Some("updates/windows/history?since=0.3.12&channel=release&lang=ru"));
-    assert_eq!(update_history_path("", "beta", "en").as_deref(), Some("updates/windows/history?since=&channel=beta&lang=en"));
+    assert_eq!(update_history_path("0.3.12", "release", "ru").as_deref(), Some("updates/windows/history?since=0.3.12&channel=release&lang=ru&steps=1"));
+    assert_eq!(update_history_path("", "beta", "en").as_deref(), Some("updates/windows/history?since=&channel=beta&lang=en&steps=1"));
     assert!(update_history_path("0.3.12-beta.1", "stable", "uk").is_some());
     assert_eq!(update_history_path("0.3.12&x=1", "release", "ru"), None);
     assert_eq!(update_history_path("0.3.12", "release/../me", "ru"), None);

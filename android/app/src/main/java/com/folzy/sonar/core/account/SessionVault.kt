@@ -63,6 +63,18 @@ class SessionVault(private val secrets: SecretStore) {
             if (value == null) secrets.remove(CRED_BASE_KEY) else secrets.put(CRED_BASE_KEY, value)
         }
 
+    @Synchronized internal fun clearIfCurrent(session: String): Boolean {
+        if (token != session) return false
+        clear()
+        return true
+    }
+
+    @Synchronized internal fun saveCredBaseIfCurrent(session: String, json: String): Boolean {
+        if (token != session) return false
+        credBaseJson = json
+        return true
+    }
+
     /** Выход: токен, профиль и база стираются, id устройства остаётся. */
     @Synchronized fun clear() {
         secrets.remove(TOKEN_KEY)

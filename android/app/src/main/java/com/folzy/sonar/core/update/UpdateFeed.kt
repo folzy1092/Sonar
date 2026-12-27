@@ -96,6 +96,7 @@ data class UpdateManifest(
     /** Сборка канала «Только мне» с GitHub (`GithubDevUpdate.kt`): сервер Sonar её не объявлял. */
     val github: GithubDevArtifact? = null,
     val origin: UpdateOrigin? = null,
+    val hasRangeNotes: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_PAGE_URL = "https://try-sonar.ru/#download"
@@ -130,6 +131,7 @@ data class UpdateManifest(
                 publishedAt = root["published_at"].long,
                 installedAt = root["installed_at"].long,
                 pinned = root["pinned"].bool == true,
+                hasRangeNotes = root["notes_scope"].string == "installed_range",
             )
         }
     }

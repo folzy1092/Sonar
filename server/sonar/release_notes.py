@@ -93,6 +93,12 @@ _OLD_SCOPE = {
     "ios": ("На iPhone ", "On iPhone, ", "iPhone: ", "iOS: "),
     "android": ("На Android ", "On Android, ", "Android: "),
 }
+# Old published descriptions remain in historic database cards. These opening phrases
+# occur only in their platform-specific bullets, not in new editorial copy.
+_OLD_SCOPE["windows"] += ("Своё видео можно поставить фоном", "Set a video from your computer as a track’s background",
+                          "В полноэкранном плеере появилась панель «Вид и текст»",
+                          "The fullscreen player now has one panel for appearance and lyrics")
+_OLD_SCOPE["android"] += ("Из меню трека можно запустить «В темпе трека»", "Open “At this track’s tempo” from the track menu")
 _OLD_HOME = {
     "Главная приветствует тебя по местному времени устройства. На ПК ": (
         "Главная приветствует тебя по местному времени устройства.", "windows"),
@@ -198,8 +204,88 @@ def legacy_git_notes(text: str, platform: str, version: str, build: int | None) 
     return len(lines) >= 4 and lines[:3] == [title, next_line, ""] and all(line.startswith("- ") for line in lines[3:])
 
 
+@lru_cache(maxsize=1)
+def _build_deltas() -> dict:
+    try:
+        data = json.loads((VERSION_NOTES / "build-deltas.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data["platforms"] if (isinstance(data, dict) and data.get("schema_version") == 1
+                                 and isinstance(data.get("platforms"), dict)) else {}
+
+
+def _tag_order(platform: str, tag: str) -> tuple[int, ...] | None:
+    if platform in _MOBILE_PLATFORMS:
+        m = re.fullmatch(rf"{platform}-build-([1-9][0-9]{{0,8}})", tag)
+        return (int(m[1]),) if m else None
+    if platform == "windows":
+        m = re.fullmatch(r"windows-v([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})(?:\+([1-9][0-9]{0,8}))?", tag)
+        return tuple(int(n or 0) for n in m.groups()) if m else None
+    return None
+
+
+def build_range(platform: str, start: str, target: str, version: str, *, public: bool = False) -> dict[str, str]:
+    """Only copy reviewed for this exact path. Never join arbitrary builds by number or publish date."""
+    lo, hi = _tag_order(platform, start), _tag_order(platform, target)
+    if lo is None or hi is None or lo >= hi or not _valid_tag(platform, version, target):
+        return {}
+    if public:
+        doc = _version_document(version)
+        if doc and doc.get("public_from", {}).get(platform) == start:
+            return _version_notes(doc, platform, allow_legacy_shared=True) or {}
+    chain = _build_deltas().get(platform, {})
+    if not isinstance(chain, dict):
+        return {}
+    cursor, parts = target, []
+    while cursor != start:
+        edge = chain.get(cursor)
+        if (not isinstance(edge, dict) or not isinstance(edge.get("notes"), dict)
+                or (cursor == target and edge.get("version") != version)):
+            return {}
+        prev = edge.get("from")
+        key = _tag_order(platform, prev) if isinstance(prev, str) else None
+        if key is None or not lo <= key < hi:
+            return {}
+        parts.append(edge["notes"])
+        cursor, hi = prev, key
+    # Don't silently imply full coverage by showing a partially translated range.
+    result = {}
+    for lang in _KIND_TITLES:
+        if all(not item or isinstance(item.get(lang), dict) for item in parts):
+            if body := _body(lang, *(_language(item, lang) for item in parts)):
+                result[lang] = body
+    return result
+
+
+def archived_public_notes(platform: str, version: str, tag: str) -> dict[str, str]:
+    """When older baselines are unavailable, preserve historical editorial cards bound to a known public tag."""
+    old = _load()
+    versions = old.get("versions") if isinstance(old, dict) else None
+    exact = versions.get(version, {}) if isinstance(versions, dict) else {}
+    row = exact.get(platform) if isinstance(exact, dict) else None
+    if isinstance(row, dict) and row.get("tag") == tag:
+        return curated_notes(platform, version, tag) or {}
+    doc = _version_document(version)
+    if doc and doc.get("public_tags", {}).get(platform) == tag:
+        return _version_notes(doc, platform, allow_legacy_shared=True) or {}
+    return {}
+
+
+def candidate_body(platform: str, version: str, tag: str) -> str:
+    """Candidate artifacts have no installed client: use their single reviewed step, never a version-wide card."""
+    notes = candidate_notes(platform, version, tag)
+    return notes.get("ru") or notes.get("en") or _EMPTY_BODY
+
+
+def candidate_notes(platform: str, version: str, tag: str) -> dict[str, str]:
+    edge = _build_deltas().get(platform, {}).get(tag)
+    if not isinstance(edge, dict) or not isinstance(edge.get("from"), str):
+        return {}
+    return build_range(platform, edge["from"], tag, version)
+
+
 def github_body(platform: str, version: str, tag: str) -> str:
-    """Будущий GitHub Release: нет подготовленного текста — только нейтральная строка."""
+    """Полная редакторская карточка публичной версии; не описание промежуточного кандидата."""
     notes = curated_notes(platform, version, tag) or {}
     return notes.get("ru") or notes.get("en") or _EMPTY_BODY
 
@@ -209,5 +295,7 @@ if __name__ == "__main__":
     parser.add_argument("platform", choices=_PLATFORMS)
     parser.add_argument("version")
     parser.add_argument("tag")
+    parser.add_argument("--public", action="store_true", help="общая карточка публичной версии вместо шага сборки")
     args = parser.parse_args()
-    print(github_body(args.platform, args.version, args.tag))
+    render = github_body if args.public else candidate_body
+    print(render(args.platform, args.version, args.tag))

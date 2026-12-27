@@ -119,7 +119,7 @@ fun UpdatesSettingsScreen(onOpenUpdate: () -> Unit, contentPadding: PaddingValue
                 installerRow != null || release != null -> AvailableCard(
                     title = installerRow?.title ?: t("Доступно обновление"),
                     subtitle = installerRow?.detail?.takeIf { it.isNotEmpty() }
-                        ?: release?.let { "${it.label} · ${UpdateCounts.of(it).text()}" }.orEmpty(),
+                        ?: release?.let { if (it.manifest.hasRangeNotes) it.label else "${it.label} · ${UpdateCounts.of(it).text()}" }.orEmpty(),
                     onClick = onOpenUpdate,
                 )
                 else -> StatusBlock()

@@ -47,14 +47,14 @@ class SonarActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // тема только тёмная (светлая и «как в системе» — вместе с настройкой Вида): светлые значки панелей не нужны
+        // Стартовая подложка; после загрузки вида контраст системных значков следует фактической теме.
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
         // смена языка системы пересоздаёт активити (locale не в configChanges), значит, достаточно onCreate
-        I18n.install(assets)
+        I18n.install(this)
         // ядру — тихий вход SoundCloud (скрытый WebView), приложению — плашка «Войди заново»
         SoundCloudRelogin.install(SonarApp.music)
         // ярлыки значка (долгое нажатие) и виджет «Домой» следит за плеером
@@ -62,7 +62,15 @@ class SonarActivity : ComponentActivity() {
         lifecycleScope.launch(Dispatchers.IO) { AppShortcuts.publish(this@SonarActivity) }
         WidgetUpdater.connect(this)
         setContent {
-            SonarTheme {
+            com.folzy.sonar.features.settings.AppFeedback {
+              SonarTheme {
+                val light = com.folzy.sonar.ui.theme.Theme.tokens.light
+                androidx.compose.runtime.SideEffect {
+                    androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
+                        isAppearanceLightStatusBars = light
+                        isAppearanceLightNavigationBars = light
+                    }
+                }
                 InstalledBuildGateHost(application as SonarApp) {
                   Box(Modifier.fillMaxSize()) {
                     RootScreen(rememberPlayer())
@@ -72,6 +80,7 @@ class SonarActivity : ComponentActivity() {
                     com.folzy.sonar.features.settings.PreviousCrash()
                   }
                 }
+              }
             }
         }
         // ссылка, которой открыли приложение; при пересоздании (язык системы) то же намерение второй раз не разбираем

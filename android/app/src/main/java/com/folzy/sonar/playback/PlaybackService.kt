@@ -272,7 +272,7 @@ class PlaybackService : MediaLibraryService() {
     override fun onCreate() {
         super.onCreate()
         // сервис может подняться без окна (кнопка гарнитуры) — язык и словари ставим сами
-        I18n.install(assets)
+        I18n.install(this)
         loadLock = LoadWakeLock(this)
         val http = DefaultDataSource.Factory(this, OkHttpDataSource.Factory(GVideo.rangeClient(Http.client)))
         val firstFx = SoundFx()

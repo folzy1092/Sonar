@@ -240,10 +240,21 @@ class MusicCore(
         }
     }
 
-    private suspend fun <C> saveStored(service: Service, creds: KSerializer<C>, value: StoredService<C>) {
+    /** Publish the durable and in-memory connection together, only for the requesting account. */
+    private suspend fun <C> saveStored(service: Service, creds: KSerializer<C>, value: StoredService<C>,
+                                       commit: CredentialCommit, install: () -> Unit) {
         val text = SonarJson.encodeToString(StoredService.serializer(creds), value)
         try {
-            withContext(ioDispatcher) { secrets.put(vaultKey(service), text) }
+            withContext(ioDispatcher) {
+                commit.run {
+                    locked {
+                        secrets.put(vaultKey(service), text)
+                        install()
+                        streams.clear()
+                        publishStatus()
+                    }
+                }
+            }
         } catch (_: SecretStoreException) {
             throw ServiceError(SecretStoreException.MESSAGE)
         }
@@ -268,7 +279,7 @@ class MusicCore(
         fallbackState.configure(fallback, rulesChanged = viaYandexChanged)
     }
 
-    suspend fun connectSoundCloud(creds: SoundCloudCreds): ServiceAccount {
+    suspend fun connectSoundCloud(creds: SoundCloudCreds, commit: CredentialCommit = CredentialCommit.Direct): ServiceAccount {
         loaded.await()
         val clean = SoundCloudCreds(creds.clientId.trim(), creds.oauthToken?.trim()?.takeIf { it.isNotEmpty() })
         if (clean.clientId.length < SoundCloudManualInput.MIN_CLIENT_ID) throw ServiceError("client_id SoundCloud — строка из 32 символов")
@@ -277,49 +288,41 @@ class MusicCore(
         if (!clean.oauthToken.isNullOrEmpty() && account.uid.isNullOrEmpty()) throw ServiceError("SoundCloud: не удалось проверить аккаунт")
         val stored = StoredService(clean, account)
         withContext(ioDispatcher) {
-            locked {
-                if (soundCloudGeneration != generation) throw CancellationException()
-                val text = SonarJson.encodeToString(StoredService.serializer(SoundCloudCreds.serializer()), stored)
-                try { secrets.put(vaultKey(Service.Soundcloud), text) }
-                catch (_: SecretStoreException) { throw ServiceError(SecretStoreException.MESSAGE) }
-                soundCloud = stored
-                soundCloudGeneration++
-                soundCloudRaw.clear()
-                streams.clear()
-                session.reset()
-                publishStatus()
+            commit.run {
+                locked {
+                    if (soundCloudGeneration != generation) throw CancellationException()
+                    val text = SonarJson.encodeToString(StoredService.serializer(SoundCloudCreds.serializer()), stored)
+                    try { secrets.put(vaultKey(Service.Soundcloud), text) }
+                    catch (_: SecretStoreException) { throw ServiceError(SecretStoreException.MESSAGE) }
+                    soundCloud = stored
+                    soundCloudGeneration++
+                    soundCloudRaw.clear()
+                    streams.clear()
+                    session.reset()
+                    publishStatus()
+                }
             }
         }
         return account
     }
 
-    suspend fun connectYandex(token: String): ServiceAccount {
+    suspend fun connectYandex(token: String, commit: CredentialCommit = CredentialCommit.Direct): ServiceAccount {
         loaded.await()
         val clean = token.trim()
         if (clean.isEmpty()) throw ServiceError("Вставь токен Яндекс Музыки")
         val account = clients.yandex(clean).account()
         val stored = StoredService(YandexCreds(clean), account)
-        saveStored(Service.Yandex, YandexCreds.serializer(), stored)
-        locked {
-            yandex = stored
-            streams.clear()
-            publishStatus()
-        }
+        saveStored(Service.Yandex, YandexCreds.serializer(), stored, commit) { yandex = stored }
         return account
     }
 
     /** Cookie music.youtube.com (из окна входа или вставленный) → проверка аккаунтом → защищённое хранилище. */
-    suspend fun connectYouTube(cookie: String): ServiceAccount {
+    suspend fun connectYouTube(cookie: String, commit: CredentialCommit = CredentialCommit.Direct): ServiceAccount {
         loaded.await()
         val creds = YouTubeCreds(YouTubeAuth.normalize(cookie))
         val account = clients.youtube(creds).account()
         val stored = StoredService(creds, account)
-        saveStored(Service.Youtube, YouTubeCreds.serializer(), stored)
-        locked {
-            youtube = stored
-            streams.clear()
-            publishStatus()
-        }
+        saveStored(Service.Youtube, YouTubeCreds.serializer(), stored, commit) { youtube = stored }
         return account
     }
 

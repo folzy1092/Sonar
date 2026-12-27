@@ -10,4 +10,8 @@ export default {
   "Закрепить перед перемешиванием": "Przypnij przed losowaniem",
   "Снять закрепление треков": "Odepnij utwory",
   "Закреплённые треки": "Przypięte utwory",
+  "Сохранить выбранные как плейлист": "Zapisz zaznaczone jako playlistę",
+  "Ранее, сейчас и далее, включая треки ниже по списку": "Poprzednie, bieżący i następne utwory, także te niżej na liście",
+  "Переставлять, закреплять и удалять можно только следующие треки вне перехода.": "Przenosić, przypinać i usuwać można tylko nadchodzące utwory poza przejściem.",
+  "Убрать все следующие треки. Текущий трек и история останутся.": "Usuń wszystkie edytowalne nadchodzące utwory. Bieżący utwór i historia pozostaną.",
 }

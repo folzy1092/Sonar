@@ -129,6 +129,7 @@
   }
 
   function openArtist(e: MouseEvent, ref: string) {
+    if (selecting) return // клик на имя в режиме выбора должен дойти до строки
     e.stopPropagation()
     if (!hasSelection()) openRef(ref)
   }
@@ -156,6 +157,7 @@
   onkeydown={onKey}
   oncontextmenu={(e) => {
     e.preventDefault()
+    if (queueEntry && selecting) return
     if (onlockedremove) return toast.show(t('За лимитом этого плейлиста'))
     trackMenu.open(target, e.clientX, e.clientY, e.currentTarget)
   }}
@@ -421,6 +423,8 @@
     gap: var(--sp-2);
   }
   .row.queue.selecting .end { display: none; }
+  .row.queue.selecting .pick { animation: queue-pick-in var(--fast) var(--ease); }
+  @keyframes queue-pick-in { from { opacity: 0; } to { opacity: 1; } }
   .row.queue.numbered,
   .row.top.numbered {
     grid-template-columns: auto auto minmax(0, 1fr) auto;

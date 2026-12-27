@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -77,9 +78,10 @@ fun ArtistTracksScreen(
             is PageState.Loaded -> {
                 item(key = "gap") { Spacer(Modifier.height(Sp.s3)) }
                 items(list.size, key = { list[it].ref }) { index ->
+                    val prefContext = androidx.compose.ui.platform.LocalContext.current
                     TrackRow(
                         list[index],
-                        onClick = { onPlay(list, index) },
+                        onClick = { com.folzy.sonar.features.settings.MobilePlaybackRules.row(list, index, com.folzy.sonar.features.settings.followRows(prefContext), onPlay) },
                         playing = list[index].ref == playing,
                         libraryDensity = LocalLibraryDensity.current.choice,
                         modifier = Modifier.padding(horizontal = PageGutter),
@@ -115,7 +117,7 @@ private fun TracksHeader(
             modifier = Modifier.padding(top = Sp.s1),
         )
         LazyRow(
-            modifier = Modifier.padding(top = Sp.s4),
+            modifier = Modifier.padding(top = Sp.s4).selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(Sp.s2),
         ) {
             items(ArtistTrackSort.entries.size, key = { ArtistTrackSort.entries[it].name }) { index ->
