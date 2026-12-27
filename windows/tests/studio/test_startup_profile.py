@@ -123,6 +123,37 @@ class StartupProfile(TestCase):
         self.assertTrue(all(len(rows) == 100 for rows in batches.values()))
         self.assertEqual(len({row["ref"] for rows in batches.values() for row in rows}), 10000)
 
+    def test_native_time_is_separate_and_checks_all_three_observations(self):
+        valid = dict(launch_to_button_ms=311, launch_to_library_tab_ms=445, tray_to_library_tab_ms=152)
+        result = smoke.native_times(json.dumps(valid))
+        self.assertEqual(result["tracks"], 10000)
+        self.assertEqual(result["source"], "UI Automation")
+        for invalid in [dict(valid, launch_to_button_ms=450), dict(valid, tray_to_library_tab_ms=0),
+                        dict(valid, launch_to_library_tab_ms=True), {}, [], dict(valid, more=5)]:
+            with self.assertRaises(RuntimeError):
+                smoke.native_times(json.dumps(invalid))
+
+    def test_native_fixture_never_overwrites_and_is_retired_on_error(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            db = root / "app" / "sonar.db"
+            original = root / "t08-guest.db"
+            original.write_bytes(b"test")
+            with self.assertRaisesRegex(ValueError, "measurement"):
+                with smoke.isolated_fixture(root, db):
+                    self.assertTrue(db.samefile(original))
+                    db.with_name("sonar.db-wal").touch()
+                    raise ValueError("measurement")
+            self.assertFalse(any(db.parent.glob("sonar.db*")))
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                path = db.with_name("sonar.db" + suffix)
+                path.write_bytes(b"existing")
+                with self.assertRaises(RuntimeError):
+                    with smoke.isolated_fixture(root, db):
+                        self.fail()
+                self.assertEqual(path.read_bytes(), b"existing")
+                path.unlink()
+
     def test_clock_order(self):
         marks = {"origin": 1200, "interactive": 500, "ready": 650}
         self.assertEqual(smoke.startup_times({"started": 1000}, marks),

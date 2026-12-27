@@ -1221,6 +1221,37 @@ mod tests {
     }
   }
 
+  /// Одноразовая гостевая база для замера установленного приложения. Запись только в новый файл.
+  #[test]
+  #[ignore = "T08: нужен путь к новой базе во временной папке"]
+  fn startup_fixture_t08() -> Result<()> {
+    let dir = std::path::PathBuf::from(std::env::var_os("SONAR_T08_FIXTURE").expect("временная папка"));
+    assert!(dir.is_absolute());
+    let path = dir.join("t08-guest.db");
+    std::fs::File::create_new(&path)?;
+    {
+      let mut s = Store::open(&path)?;
+      s.set_setting("system.tray", &serde_json::json!(true))?;
+      s.set_setting("general.offline", &serde_json::json!(true))?;
+      s.set_setting("general.language", &serde_json::json!("en"))?;
+      for k in 0..100 {
+        let rows: Vec<_> = (k * 100..(k + 1) * 100).map(|i| Track {
+          title: format!("T08 {i}"), artist: "T08".into(), artists: Vec::new(),
+          duration_ms: 120_000, ..track(&format!("sc:t08-{i}"))
+        }).collect();
+        s.upsert_tracks(&rows)?;
+        let refs: Vec<_> = rows.into_iter().map(|t| t.ref_).collect();
+        s.create_playlist(&format!("T08 {k:03}"), &refs, None)?;
+      }
+    }
+    let s = Store::open(&path)?;
+    let lists = s.playlists()?;
+    assert_eq!(lists.len(), 100);
+    assert!(lists.iter().all(|p| p.track_count == 100));
+    assert_eq!(s.db.query_row("SELECT count(*) FROM tracks", [], |r| r.get::<_, i64>(0))?, 10_000);
+    Ok(())
+  }
+
   fn save_import(store: &mut Store, source: &str, name: &str, tracks: &[Track]) -> anyhow::Result<String> {
     store.import_tracks("scope", "scope", Some(source), name, tracks)
   }

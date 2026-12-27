@@ -814,6 +814,53 @@ def measure_startup(page, db, exe, expected):
     return times
 
 
+def native_times(output):
+    fields = {"launch_to_button_ms", "launch_to_library_tab_ms", "tray_to_library_tab_ms"}
+    times = json.loads(output)
+    if (not isinstance(times, dict) or times.keys() != fields
+            or not all(type(t) is int and t > 0 for t in times.values())
+            or times["launch_to_button_ms"] > times["launch_to_library_tab_ms"]):
+        raise RuntimeError("Invalid T08 UI Automation timeline")
+    return dict(times, tracks=10000, playlists=100, source="UI Automation")
+
+
+@contextmanager
+def isolated_fixture(root, db):
+    # Копируем только свою новую базу. Пользовательские файлы не заменяем.
+    db.parent.mkdir(parents=True, exist_ok=True)
+    if any(db.parent.glob("sonar.db*")):
+        raise RuntimeError("T08 needs an empty library")
+    fixture = root / "t08-guest.db"
+    os.link(fixture, db)
+    try:
+        yield
+    finally:
+        if not db.samefile(fixture):
+            raise RuntimeError("T08 database was replaced")
+        for suffix in ("-wal", "-shm", "-journal", ""):
+            path = db.with_name(db.name + suffix)
+            if path.exists():
+                path.rename(root / ("used.db" + suffix))
+
+
+def native_startup(exe, root):
+    # Этот замер не зависит от порта WebView. Он включает опрос интерфейса,
+    # поэтому его нельзя смешивать с performance.mark внутри страницы.
+    db = fresh_guest_database()
+    subprocess.run(["cargo", "test", "--locked", "--lib", "store::tests::startup_fixture_t08",
+                    "--", "--exact", "--ignored"], cwd="src-tauri", check=True, timeout=105,
+                   env=dict(os.environ, SONAR_T08_FIXTURE=str(root)))
+    profile = root / "WebView2-native"
+    profile.mkdir()
+    script = Path(__file__).with_name("startup-uia.ps1")
+    with isolated_fixture(root, db):
+        output = subprocess.check_output(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script.read_text(encoding="utf-8")],
+            timeout=144, text=True, env=dict(os.environ, SONAR_CHECK_EXE=str(exe),
+                                              WEBVIEW2_USER_DATA_FOLDER=str(profile)))
+        return native_times(output)
+
+
 def run():
     if os.name != "nt" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
         raise SystemExit("Requires a fresh GitHub-hosted Windows runner")
@@ -835,6 +882,11 @@ def run():
             raise RuntimeError("NSIS did not install sonar.exe in /D")
         profile = root / "WebView2"
         if os.getenv("GITHUB_REF") == "refs/heads/dev":
+            try:
+                report["checks"]["T08-native"] = native_startup(exe, root)
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                issue(f"T08 UI Automation: {type(exc).__name__}")
+                installed_process(exe, "closed")
             db = fresh_guest_database()
             try:
                 with driven_webview(pw, exe, profile) as browser:
