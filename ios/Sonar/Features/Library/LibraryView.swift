@@ -54,6 +54,7 @@ struct LibraryView: View {
     @State private var loadedScope: RemoteLibraryScope?
     @State private var playlistLoadID = UUID()
     @State private var creating = false
+    @State private var folderSheet: LibraryFolderSheet.Request?
     @State private var smartEditor: SmartDraft?
     @State private var loadingPlaylists = false
     /// Какие сервисы были подключены при последней загрузке плейлистов (подключил новый — перезагрузить).
@@ -135,6 +136,15 @@ struct LibraryView: View {
         .confirmImportUndo($undoImport) { _ in }
         .newPlaylistAlert(isPresented: $creating) { id in
             router.push(.sonarPlaylist(id: id), on: .library, chrome: chrome)
+        }
+        .sheet(item: $folderSheet) { request in
+            LibraryFolderSheet(request: request) { id in
+                guard request.owner == .current else { return }
+                router.push(.sonarPlaylist(id: id), on: .library, chrome: chrome)
+            }
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(30)
+            .presentationBackground(Theme.background)
         }
         .sheet(item: $smartEditor) { draft in
             SmartEditorSheet(draft: draft) { id in
@@ -333,6 +343,11 @@ struct LibraryView: View {
     /// Долгое нажатие на свой плейлист: переименовать (только владелец совместного) и ⊕ «Сделать копию».
     @ViewBuilder
     private func ownMenu(_ playlist: SonarPlaylist) -> some View {
+        let owner = ListeningSession.current
+        Button(t("Переместить в папку")) {
+            guard owner == .current, store.playlist(playlist.id)?.createdAt == playlist.createdAt else { return }
+            folderSheet = .init(owner: owner, moving: .playlist(playlist.id))
+        }
         if playlist.owned(by: AccountStore.shared.user?.username) {
             Button(t("Переименовать")) {
                 nameDraft = playlist.name
@@ -443,6 +458,11 @@ struct LibraryView: View {
                         router.push(.downloaded, on: .library, chrome: chrome)
                     }
                     .cascade(1)
+                }
+                if section == .playlists, matches(t("Папки")) {
+                    LibraryTile(title: t("Папки"), subtitle: t("Все плейлисты"), icon: .library) {
+                        folderSheet = .init(owner: .current, moving: nil)
+                    }
                 }
                 let own = ownPlaylists
                 ForEach(Array(own.enumerated()), id: \.element.id) { index, playlist in

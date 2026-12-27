@@ -87,6 +87,7 @@ final class SettingsStore {
     @ObservationIgnored private var cachedOverrides: [String: SettingValue] = [:]
     @ObservationIgnored private var portable = SettingsFileV3.Record()
     private var overlayRevision = 0
+    private var folderRevision = 0
 
     init(storage: UserDefaults = .standard, owner: @escaping @MainActor () -> String = { "guest" }) {
         self.owner = owner
@@ -295,5 +296,40 @@ final class SettingsStore {
             storage.set(data, forKey: Self.storageKey)
         }
         onChange?(key)
+    }
+}
+
+extension SettingsStore {
+    // Вне общих настроек: сброс интерфейса и перенос аудиопрофиля не затрагивают организацию библиотеки.
+    var folderOwner: String { owner() }
+    private var folderStorageKey: String { "sonar.library.folders.v1." + folderOwner }
+
+    var folderRows: [String: String] {
+        _ = folderRevision
+        guard let data = storage.data(forKey: folderStorageKey),
+              let rows = try? JSONDecoder().decode([String: String].self, from: data) else { return [:] }
+        return rows.filter { LibraryFolders.Field($0.key)?.accepts($0.value) == true }
+    }
+
+    @discardableResult
+    private func storeFolders(_ rows: [String: String], changes: [String]) -> Bool {
+        guard let data = try? JSONEncoder().encode(rows) else { return false }
+        storage.set(data, forKey: folderStorageKey)
+        folderRevision &+= 1
+        for key in changes { onChange?(key) }
+        return true
+    }
+
+    func applyFolderEdit(_ edit: LibraryFolders.Edit, owner: String) -> Bool {
+        guard owner == folderOwner, let updated = LibraryFolders(folderRows).applying(edit) else { return false }
+        return storeFolders(updated, changes: edit.after.keys.map(\.key).sorted())
+    }
+
+    func applyFolderSync(_ key: String, value: String?, owner: String) -> Bool {
+        guard owner == folderOwner, let field = LibraryFolders.Field(key), field.accepts(value ?? "") else { return false }
+        var rows = folderRows
+        if rows[key] == value { return true }
+        rows[key] = value
+        return storeFolders(rows, changes: [key])
     }
 }

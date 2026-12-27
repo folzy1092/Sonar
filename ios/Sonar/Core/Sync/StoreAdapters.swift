@@ -320,9 +320,11 @@ extension ReleaseMemory {
 final class SettingsSyncAdapter: SyncAdapter {
     let types: Set<String> = ["setting"]
     private let settings: SettingsStore
+    private let folderOwner: String
 
     init(settings: SettingsStore) {
         self.settings = settings
+        folderOwner = settings.folderOwner
     }
 
     static func json(_ value: SettingValue) -> JSONValue {
@@ -346,7 +348,12 @@ final class SettingsSyncAdapter: SyncAdapter {
 
     func snapshot(journal: SyncJournal) -> [SyncKey: JSONValue] {
         var out: [SyncKey: JSONValue] = [:]
+        if settings.folderOwner == folderOwner {
+            for (key, value) in settings.folderRows { out[SyncKey("setting", key)] = .string(value) }
+        }
         for (key, value) in settings.storedValues where SyncPolicy.settingSyncs(key) {
+            // Прежний клиент мог принять незнакомый ключ без привязки к учётной записи.
+            if key.hasPrefix(LibraryFolders.prefix) { continue }
             // вкус по артистам на ПК — объект JSON, у телефона он строкой (`ArtistPrefs`)
             if key == ArtistPrefs.key, case let .string(raw) = value {
                 out[SyncKey("setting", key)] = ArtistPrefs.json(ArtistPrefs.decode(raw))
@@ -374,6 +381,13 @@ final class SettingsSyncAdapter: SyncAdapter {
 
     func apply(_ change: SyncChange, journal: SyncJournal) -> Bool {
         guard SyncPolicy.settingSyncs(change.key) else { return false }
+        if change.key.hasPrefix(LibraryFolders.prefix) {
+            switch change.value {
+            case .null: return settings.applyFolderSync(change.key, value: nil, owner: folderOwner)
+            case let .string(value): return settings.applyFolderSync(change.key, value: value, owner: folderOwner)
+            default: return false
+            }
+        }
         if change.value.isNull {
             settings.remove(change.key)
             return true
