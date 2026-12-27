@@ -592,6 +592,40 @@ final class RoomPlaybackTests: XCTestCase {
         playback.stop()
     }
 
+    func testChoicesDoNotReleaseExternalPauseOrRetryFailureEvenAcrossReconnect() async {
+        for paused in [true, false] {
+            let player = FakePlayer()
+            player.state = local()
+            player.pausedOutsideRoom = paused
+            player.lastFailedRef = paused ? nil : "sc:1"
+            player.stuck = !paused
+            var source = room()
+            source.members[0].queueEditor = false
+            source.members.append(RoomMember(username: "ann", queueEditor: false))
+            let playback = await follow(source, player: player)
+            for change in 0...3 {
+                source.rev += 1
+                switch change {
+                case 0: source.members[1].nextReady = false
+                case 1: source.members[1].voteEntry = "q1"
+                case 2: source.members[1].queueEditor = true
+                default: source.rev += 3
+                }
+                playback.follow(source)
+                await playback.run()
+                XCTAssertFalse(player.calls.contains("release"))
+                XCTAssertFalse(player.calls.contains("resume"))
+            }
+            source.rev += 1
+            source.anchor.position = 5000
+            playback.follow(source)
+            await playback.run()
+            XCTAssertTrue(player.calls.contains("release"))
+            XCTAssertTrue(player.calls.contains("resume"))
+            playback.stop()
+        }
+    }
+
     func testSystemPauseIsNotLiftedByTickUntilNewRoomState() async {
         let player = FakePlayer()
         player.state = RoomLocal(ref: "sc:1", positionMs: 0, durationMs: 200_000, playing: false)

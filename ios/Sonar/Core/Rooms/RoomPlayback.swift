@@ -211,6 +211,15 @@ final class RoomPlayback {
     /// Следовать за комнатой; новый снимок — сразу сверка.
     func follow(_ room: Room) {
         if let known = self.room, known.id != room.id { stop() }
+        // Голос, ответ о готовности и роль в очереди меняют rev, но не транспорт.
+        // Даже пропустив промежуточные ответы при переподключении, не снимаем внешнюю паузу.
+        if let known = self.room, known.hasChoices, room.hasChoices, !room.closed,
+           known.queue == room.queue, known.pos == room.pos, known.playing == room.playing,
+           known.anchor == room.anchor, known.sharedSpeed == room.sharedSpeed, known.leader == room.leader {
+            if stalled?.rev == known.rev { stalled?.rev = room.rev }
+            self.room = room
+            return
+        }
         let wasPlaying = self.room?.playing == true
         if self.room?.id != room.id { queueGeneration = player.roomQueueGeneration }
         if let known = self.room, known.rev != room.rev, !localPaused, queueGeneration == player.roomQueueGeneration {
