@@ -564,6 +564,19 @@ final class DownloadStore {
 
     /// Удалить скачанный (или прервать загрузку).
     func remove(_ ref: String) {
+        _ = removeFile(ref, verified: nil)
+    }
+
+    /// Для подтверждённого пакета ошибка диска должна оставить строку доступной для повтора.
+    func removeVerified(_ ref: String, stamp: AudioFileStamp) -> Bool {
+        removeFile(ref, verified: stamp)
+    }
+
+    private func removeFile(_ ref: String, verified: AudioFileStamp?) -> Bool {
+        if let verified {
+            guard progress[ref] == nil, let file = localURL(ref), AudioFileStamp(path: file.path) == verified else { return false }
+            do { try FileManager.default.removeItem(at: file) } catch { return false }
+        }
         if progress[ref] != nil {
             if active.contains(ref) {
                 cancelled.insert(ref)
@@ -574,8 +587,8 @@ final class DownloadStore {
         }
         failed.remove(ref)
         quiet.remove(ref)
-        guard let entry = entries.removeValue(forKey: ref) else { return }
-        try? FileManager.default.removeItem(at: directory.appendingPathComponent(entry.file))
+        guard let entry = entries.removeValue(forKey: ref) else { return false }
+        if verified == nil { try? FileManager.default.removeItem(at: directory.appendingPathComponent(entry.file)) }
         // обложку — только если она больше ни у кого из скачанных
         if let cover = entry.cover, !entries.values.contains(where: { $0.cover == cover }) {
             try? FileManager.default.removeItem(at: coversDirectory.appendingPathComponent(cover))
@@ -584,6 +597,7 @@ final class DownloadStore {
         downloaded.removeAll { $0.ref == ref }
         save()
         onRemoved?(ref)
+        return true
     }
 
     /// Удалить все загрузки (Хранилище).

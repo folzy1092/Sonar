@@ -52,6 +52,7 @@ struct PlaylistScreen: View {
     @State private var setSession: BlendSetStore.Session?
     /// «Найти дубли» — лист для своего плейлиста.
     @State private var showDupes = false
+    @State private var libraryBatch: LibraryBatchSheet.Request?
     @State private var editions: SongEditionsSheet.Request?
     @State private var comparison: PlaylistCompareSheet.Request?
     /// «Удалить скачанное» — подтверждение с числом треков и местом.
@@ -472,6 +473,13 @@ struct PlaylistScreen: View {
         .sheet(isPresented: $showConvert) {
             ConvertSheet(title: title, tracks: tracks)
                 .presentationDetents([.large])
+                .presentationCornerRadius(30)
+                .presentationBackground(Theme.background)
+        }
+        .sheet(item: $libraryBatch) { request in
+            LibraryBatchSheet(request: request)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
                 .presentationCornerRadius(30)
                 .presentationBackground(Theme.background)
         }
@@ -1085,7 +1093,21 @@ struct PlaylistScreen: View {
         let canEnqueue = !liveSelection.queue.isEmpty
         let allLiked = !chosen.isEmpty && (source == .liked || chosen.allSatisfy { library.isLiked($0) })
         return HStack(spacing: 4) {
-            Text(none ? "Нажмите на треки, чтобы выбрать" : "Выбрано " + tracksCount(selected.count))
+            Button {
+                openBatch()
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    if !none, dupesSource != nil {
+                        Text(t("Изменить")).font(.subheadline).foregroundStyle(Theme.accent)
+                    }
+                    Text(none ? "Нажмите на треки, чтобы выбрать" : "Выбрано " + tracksCount(selected.count))
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+                .buttonStyle(.plain)
+                .disabled(none || dupesSource == nil)
+                .accessibilityHint(t("Изменить выбранные треки"))
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
@@ -1138,6 +1160,23 @@ struct PlaylistScreen: View {
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.35)
         .accessibilityLabel(label)
+    }
+
+    private func openBatch() {
+        guard editOwner == ListeningSession.current, let source = dupesSource else { return }
+        let key = source.scanKey
+        let limit = SonarDeep.myPlaylistLimit
+        let selection = draft.selection(in: own, limit: limit) { _ in true }
+        let locked = selection.locked.intersection(draft.selected).count
+        guard selection.queue.count + locked == draft.selected.count,
+              own != nil || Set(draft.chosen).isSubset(of: Set(key.tracks ?? [])) else {
+            router.say(t("Данные изменились. Проверь список ещё раз."))
+            return
+        }
+        guard !selection.queue.isEmpty else { router.say(t("За лимитом этого плейлиста")); return }
+        libraryBatch = .init(owner: key.session, tracks: selection.queue.map(\.track), excluded: locked) {
+            source.scanKey == key && SonarDeep.myPlaylistLimit == limit
+        }
     }
 
     private func startEditing() {

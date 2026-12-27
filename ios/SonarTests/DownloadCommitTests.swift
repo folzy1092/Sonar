@@ -153,6 +153,24 @@ final class DownloadCommitTests: XCTestCase {
         }
     }
 
+    func testBatchRemovalRequiresTheReviewedCopy() async throws {
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let original = try await seed(dir)
+        let store = DownloadStore(fetcher: FakeFetcher(body: new), directory: dir)
+        let stamp = try XCTUnwrap(AudioFileStamp(path: original.path))
+        let replacement = Data(repeating: 1, count: old.count)
+        try replacement.write(to: original, options: .atomic)
+        XCTAssertFalse(store.removeVerified(first.ref, stamp: stamp))
+        XCTAssertEqual(try Data(contentsOf: original), replacement)
+        XCTAssertTrue(store.isDownloaded(first.ref))
+        let current = try XCTUnwrap(AudioFileStamp(path: original.path))
+        XCTAssertTrue(store.removeVerified(first.ref, stamp: current))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: original.path))
+        let restarted = DownloadStore(fetcher: FakeFetcher(body: new), directory: dir)
+        XCTAssertFalse(restarted.isDownloaded(first.ref))
+    }
+
     func testStorageStatusRequiresAReadableFileAndRetryReplacesStaleRow() async throws {
         let dir = tempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
