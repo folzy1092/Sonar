@@ -41,6 +41,17 @@ mockIPC(async (cmd, input) => {
         delayed = () => resolve({ items: [{ ...first, name: 'Устаревший ответ', id: 'old' }], next_before: null })
       })
     }
+    if (location.search === '?hundred') {
+      const offset = Number(new URLSearchParams(path.split('?')[1]).get('before') ?? 0)
+      const size = Math.min(24, 100 - offset)
+      return {
+        items: Array.from({ length: size }, (_, i) => ({
+          ...first, id: 'row-' + (offset + i), name: 'Ночь в городе ' + (offset + i),
+          created_at: first.created_at - i - offset, is_mine: i % 2 === 0,
+        })),
+        next_before: offset + size < 100 ? String(offset + size) : null,
+      }
+    }
     return path.includes('before=') ? { items: [first, next], next_before: null } : { items: [first], next_before: 'cursor/1' }
   }
   if (cmd === 'set_setting' && String((input as { key?: string })?.key).startsWith('audio.')) settingWrites.push(input)

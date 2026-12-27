@@ -246,7 +246,11 @@
 
 {#if settings.get('queue.show')}
 <section data-queue-scroll class="panel queue player-material player-material-layer" class:compact={settings.get('queue.view') === 'normal'} transition:slide={{ duration: 260 }}>
-  <button class="chip player-material" onclick={openContext} title={t('Открыть источник очереди')}><Icon name={contextIcon} size={14} filled={contextIcon === 'heart'} /> {chipTitle}{#if player.shuffle}<Icon name="shuffle" size={14} />{/if}</button>
+  <button class="chip player-material" onclick={openContext} title="{t('Открыть источник очереди')} · {chipTitle}">
+    <Icon name={contextIcon} size={14} filled={contextIcon === 'heart'} />
+    <span>{chipTitle}</span>
+    {#if player.shuffle}<Icon name="shuffle" size={14} />{/if}
+  </button>
 
   <QueueTools {editor} />
   <!-- одна лента на все разделы: трек из «Далее» переезжает в «Сейчас играет», оттуда в «Ранее»;
@@ -664,6 +668,7 @@
   }
   .chip {
     display: inline-flex;
+    max-width: 100%;
     align-items: center;
     gap: 8px;
     height: 32px;
@@ -674,6 +679,11 @@
     color: var(--text-2);
     background: var(--material-bg);
     backdrop-filter: var(--material-backdrop);
+  }
+  .chip > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   h3 {
     margin: 16px 6px 6px;
