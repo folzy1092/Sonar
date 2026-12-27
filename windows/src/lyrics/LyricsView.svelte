@@ -8,7 +8,7 @@
   import IconButton from '../components/IconButton.svelte'
   import { lineMatches, lineRange, selectLine, includesLine, type LineSelection } from './core/reading'
   import { Clock } from './core/clock'
-  import { findLine } from './core/find'
+  import { findLine, firstVoice } from './core/find'
   import { progress } from './core/progress'
   import { scrollsSmoothly, shouldAutoScroll, shouldPaint } from './core/follow'
   import { holdLook, lineLook, synthWords, wordLook, type TextAnim, type TextStyle } from './core/motion'
@@ -52,6 +52,7 @@
   const anim = $derived((lyrics.animation === 'ladder' ? 'normal' : lyrics.animation) as TextAnim)
 
   let active = $state(-1)
+  const firstActive = $derived(firstVoice(lines, active))
   let scroller: HTMLDivElement | undefined = $state()
   const els: HTMLElement[] = $state([])
   let reading = $state(false)
@@ -129,8 +130,9 @@
 
   const clock = new Clock()
   const reduced = reducedMotion()
-  /** Строка, слова которой сейчас раскрашены, — при смене строки стили слов снимаются. */
+  // Храним обе границы, чтобы снять подсветку и после замены текста.
   let painted = -1
+  let paintedFirst = -1
 
   $effect(() => {
     lyrics.line = active
@@ -286,12 +288,16 @@
 
   /** Подсветка внутри текущей строки — прямо в DOM, без перерисовки Svelte на каждый кадр. */
   function paint(t: number) {
-    const i = active
-    if (painted !== i) {
-      clearWords(painted)
-      painted = i
+    if (painted !== active || paintedFirst !== firstActive) {
+      for (let j = paintedFirst; j >= 0 && j <= painted; j++) clearWords(j)
+      paintedFirst = firstActive
+      painted = active
     }
-    const el = i >= 0 ? els[i] : null
+    for (let j = firstActive; j >= 0 && j <= active; j++) paintLine(j, t)
+  }
+
+  function paintLine(i: number, t: number) {
+    const el = els[i]
     if (!el) return
     const line = lines[i]
     if (!line.text) {
@@ -385,7 +391,7 @@
       const i = findLine(lines, t, active)
       if (i !== active) active = i
       if (i === -1) introProgress(t)
-      else paint(t)
+      paint(t)
     }
     raf = requestAnimationFrame(frame)
 
@@ -456,10 +462,11 @@
         </div>
       {/if}
       {#each lines as line, i (i)}
-        {@const look = lineLook(style, anim, i - active, true, line.isBackground, reduced)}
+        {@const singing = i >= firstActive && i <= active}
+        {@const look = lineLook(style, anim, singing ? 0 : i - active, true, line.isBackground, reduced)}
         <button
           class="line"
-          class:active={i === active}
+          class:active={singing}
           class:bg={line.isBackground}
           class:reply={line.agent === 'v2' || (line.isBackground && line.agent !== 'v1')}
           dir="auto"

@@ -169,6 +169,8 @@ mod tests {
       assert!(pick(&rows, 120.0, name).synced.unwrap().ends_with(mark));
     }
     assert!(pick(&rows[..3], 120.0, "North").synced.is_none());
+    let late = rec("North", 15.0, Some("[00:10.00]<00:14.00>A <00:18.00>B"), None);
+    assert!(pick(&[late], 15.0, "North").synced.is_none());
     assert_eq!(version("Live Forever"), 0);
   }
 

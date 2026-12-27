@@ -1,11 +1,20 @@
 import { describe, expect, it } from 'vitest'
 import { Clock } from './clock'
-import { findLine } from './find'
+import { findLine, firstVoice } from './find'
 import { progress } from './progress'
 import { clampOffset, formatOffset, fromMs, toMs } from './offset'
 import type { Line } from './types'
 
 const L = (time: number, duration = 1): Line => ({ time, duration, text: String(time), isBackground: false })
+
+it('оставляет один якорь для одновременных голосов при переходе и перемотке', () => {
+  const lines = [L(2), L(4), L(4), L(4), L(6)]
+  let last = -1
+  for (const [time, start, end] of [[0, -1, -1], [5, 1, 3], [6, 4, 4], [4, 1, 3], [2, 0, 0]]) {
+    last = findLine(lines, time, last)
+    expect([firstVoice(lines, last), last]).toEqual([start, end])
+  }
+})
 
 describe('Clock', () => {
   it('идёт плавно между редкими timeupdate', () => {
