@@ -93,6 +93,16 @@ async def answer(item_id: str, request: Request, s: Session = Depends(session)):
     return item
 
 
+@router.post("/inbox/{item_id}/read")
+async def mark_read(item_id: str, request: Request, s: Session = Depends(session)):
+    try:
+        item = inbox.mark_read(request.app.state.con, s.user_id, item_id)
+    except inbox.InboxError as e:
+        raise _err(e) from None
+    _deliver(request, s.user_id, item)
+    return item
+
+
 @router.get("/inbox")
 async def listing(request: Request, response: Response, since: int = Query(0, ge=0, le=2**62),
                   since_id: str | None = Query(None, max_length=128), s: Session = Depends(session)):

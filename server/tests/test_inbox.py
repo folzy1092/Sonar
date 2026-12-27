@@ -319,3 +319,23 @@ def test_poll_cursor_catches_later_event_in_same_millisecond(client, con, tok, m
     for params in [cursor, {"since": cursor["since"]}]:
         newer = client.get("/api/inbox", headers=headers, params=params).json()["items"]
         assert newer == [expected]
+
+
+def test_read_is_independent_idempotent_and_only_for_recipient(client, con, tok):
+    first = suggest(client, tok).json()
+    play(con, "kostya")
+    second = react(client, tok).json()
+    assert first["read_at"] is None and second["read_at"] is None
+    path = "/api/inbox/" + first["id"] + "/read"
+    assert client.post(path, headers=h(tok["mira"])).status_code == 404
+    assert client.post(path, headers=h(tok["lev"])).status_code == 404
+    recipient = h(tok["kostya"])
+    seen = client.post(path, headers=recipient).json()
+    assert seen["read_at"] and seen["answer"] is None and seen["updated_at"] > second["updated_at"]
+    assert client.post(path, headers=recipient).json() == seen
+    assert client.get("/api/inbox", headers=recipient, params={"since": second["updated_at"]}).json()["items"] == [seen]
+    answer = client.post("/api/suggestions/" + first["id"] + "/answer", headers=recipient, json={"action": "next"}).json()
+    assert answer["read_at"] == seen["read_at"] and answer["answer"] == "next"
+    assert client.get("/api/inbox", headers=recipient).json()["items"][0]["read_at"] is None
+    con.execute("DELETE FROM inbox WHERE id = ?", (first["id"],))
+    assert client.post(path, headers=recipient).status_code == 404

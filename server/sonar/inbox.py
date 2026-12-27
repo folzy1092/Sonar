@@ -60,7 +60,7 @@ def item(con: sqlite3.Connection, r: sqlite3.Row) -> dict:
     body = json.loads(r["body_json"])
     return {"id": r["id"], "kind": r["kind"], "from": _sender(con, r["from_id"]), "track": body.get("track"),
             "emoji": body.get("emoji"), "answer": r["answer"], "created_at": r["created_at"],
-            "updated_at": r["updated_at"]}
+            "updated_at": r["updated_at"], "read_at": body.get("read_at")}
 
 
 def _next_update(con: sqlite3.Connection, to_id: str, now: int) -> int:
@@ -171,6 +171,23 @@ def answer(con: sqlite3.Connection, me: str, item_id: str, action, now: int | No
         con.execute("UPDATE inbox SET answer = ?, updated_at = ? WHERE id = ?", (action, _next_update(con, me, now),
                                                                                  item_id))
     return item(con, con.execute("SELECT * FROM inbox WHERE id = ?", (item_id,)).fetchone()), r["from_id"]
+
+
+def mark_read(con: sqlite3.Connection, me: str, item_id: str, now: int | None = None) -> dict:
+    """Отдельная отметка получателя. Чтение предложения не отвечает на него."""
+    now = now or now_ms()
+    with tx(con):
+        row = con.execute("SELECT * FROM inbox WHERE id = ? AND to_id = ? AND created_at > ?",
+                          (item_id, me, now - RETENTION_MS)).fetchone()
+        if not row or F.either_blocked(con, me, row["from_id"]):
+            raise InboxError(404, "not_found", "Объект больше недоступен")
+        body = json.loads(row["body_json"])
+        if body.get("read_at") is not None:
+            return item(con, row)
+        body["read_at"] = now
+        con.execute("UPDATE inbox SET body_json = ?, updated_at = ? WHERE id = ?",
+                    (json.dumps(body, ensure_ascii=False), _next_update(con, me, now), item_id))
+        return item(con, con.execute("SELECT * FROM inbox WHERE id = ?", (item_id,)).fetchone())
 
 
 def listing(con: sqlite3.Connection, me: str, since: int = 0, now: int | None = None,
