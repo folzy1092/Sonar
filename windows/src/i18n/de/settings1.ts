@@ -1,5 +1,16 @@
 // Немецкий словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Проверка стереоканалов': 'Stereokanäle testen',
+  'Два тихих сигнала за 2 секунды. Сначала слева, затем справа.': 'Zwei leise Töne in 2 Sekunden. Erst links, dann rechts.',
+  'Левый канал': 'Linker Kanal',
+  'Правый канал': 'Rechter Kanal',
+  'Приостанови воспроизведение перед проверкой.': 'Halte die Wiedergabe vor dem Test an.',
+  'Звук выключен': 'Ton stummgeschaltet',
+  'Не удалось проверить каналы': 'Kanäle konnten nicht getestet werden',
+  'Нужный запас': 'Benötigte Aussteuerungsreserve',
+  'Недоступные полосы': 'Nicht verfügbare Bänder',
+  'Расчёт для {rate} Гц': 'Berechnung für {rate} Hz',
+  'дБ': 'dB',
   '{gain} дБ': '{gain} dB',
   'Волна на полосе перемотки': 'Wellenform in der Zeitleiste',
   'Показывать пики звука для локальных файлов. Без анализа останется обычная полоса.': 'Pegelspitzen lokaler Dateien anzeigen. Ohne Analyse bleibt die normale Leiste sichtbar.',

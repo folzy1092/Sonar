@@ -1,5 +1,16 @@
 // Английский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Проверка стереоканалов': 'Stereo channel test',
+  'Два тихих сигнала за 2 секунды. Сначала слева, затем справа.': 'Two soft tones in 2 seconds. Left first, then right.',
+  'Левый канал': 'Left channel',
+  'Правый канал': 'Right channel',
+  'Приостанови воспроизведение перед проверкой.': 'Pause playback before testing.',
+  'Звук выключен': 'Sound is muted',
+  'Не удалось проверить каналы': 'Couldn’t test the channels',
+  'Нужный запас': 'Required headroom',
+  'Недоступные полосы': 'Unavailable bands',
+  'Расчёт для {rate} Гц': 'Estimate at {rate} Hz',
+  'дБ': 'dB',
   '{gain} дБ': '{gain} dB',
   'Волна на полосе перемотки': 'Waveform on the seek bar',
   'Показывать пики звука для локальных файлов. Без анализа останется обычная полоса.': 'Show audio peaks for local files. The standard bar stays visible when no analysis is available.',

@@ -1,5 +1,16 @@
 // Испанский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Проверка стереоканалов': 'Prueba de canales estéreo',
+  'Два тихих сигнала за 2 секунды. Сначала слева, затем справа.': 'Dos tonos suaves en 2 segundos. Primero a la izquierda y luego a la derecha.',
+  'Левый канал': 'Canal izquierdo',
+  'Правый канал': 'Canal derecho',
+  'Приостанови воспроизведение перед проверкой.': 'Pausa la reproducción antes de la prueba.',
+  'Звук выключен': 'Sonido silenciado',
+  'Не удалось проверить каналы': 'No se pudieron probar los canales',
+  'Нужный запас': 'Margen necesario',
+  'Недоступные полосы': 'Bandas no disponibles',
+  'Расчёт для {rate} Гц': 'Cálculo a {rate} Hz',
+  'дБ': 'dB',
   '{gain} дБ': '{gain} dB',
   'Волна на полосе перемотки': 'Forma de onda en la barra de reproducción',
   'Показывать пики звука для локальных файлов. Без анализа останется обычная полоса.': 'Muestra los picos de audio de los archivos locales. Sin análisis, se mantiene la barra normal.',
