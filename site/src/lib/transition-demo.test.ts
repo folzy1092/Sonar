@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { duration, levels, paths, signal } from './transition-demo'
+import { duration, levels, middleLevel, paths, signal } from './transition-demo'
 
 describe('Сравнение двух длин сведения на странице', () => {
   it('отличается ширина перехода, общий центр и сумма мощностей совпадают', () => {
@@ -29,6 +29,28 @@ describe('Сравнение двух длин сведения на стран�
       expect(amplitude(.1,319)).toBeCloseTo(.08,2)
       expect(amplitude(4.6,637)).toBeCloseTo(.08,2)
       for (const hz of [319,637]) expect(amplitude(2.4,hz)).toBeCloseTo(.056,2)
+    }
+  })
+
+  it('на одном времени линейный и плавный варианты различаются только в области наложения', () => {
+    expect(middleLevel('smooth')).toBe(71)
+    expect(middleLevel('linear')).toBe(50)
+    const rate = 48000
+    for (const width of [1,4] as const) {
+      const a = new Float32Array(rate * duration), b = new Float32Array(a.length)
+      signal(a, rate, width, 'smooth')
+      signal(b, rate, width, 'linear')
+      expect(paths(width, 'smooth')).not.toEqual(paths(width, 'linear'))
+      const from = rate * (duration - width) / 2
+      expect(b.slice(0, from).every((v,i) => v === a[i])).toBe(true)
+      expect(b.slice(-from).every((v,i) => Math.abs(v - a[a.length-from+i]) < 1e-7)).toBe(true)
+      expect(b.every(v => Number.isFinite(v) && Math.abs(v) < .081)).toBe(true)
+      for (const part of [.25,.5,.75]) {
+        const at = from / rate + width * part
+        expect(levels(at, width, 'linear')).toEqual([1-part, part])
+      }
+      const i = a.length / 2 + 2
+      expect(b[i] / a[i]).toBeCloseTo(Math.SQRT1_2, 3)
     }
   })
 })

@@ -1,11 +1,12 @@
 ---
 import { useT, type Lang } from '../../i18n'
-import { paths } from '../../lib/transition-demo'
+import { middleLevel, paths } from '../../lib/transition-demo'
 import Icon from '../Icon.astro'
 
 interface Props { lang: Lang }
 const { t } = useT(Astro.props.lang)
 const curves = paths(4)
+const middle = (curve: 'smooth' | 'linear') => t('В середине по {n}%', { n: middleLevel(curve) })
 ---
 <div class="demo" data-transition-demo data-start={t('Послушать переход')} data-stop={t('Остановить пример')}>
   <div class="caption">
@@ -17,16 +18,21 @@ const curves = paths(4)
     <line x1="0" x2="0" y1="0" y2="58" stroke="currentColor" stroke-width="1" opacity="0" />
   </svg>
   <div class="controls" hidden>
+    <div class="shapes" role="group" aria-label={t('Форма перехода')}>
+      <button type="button" data-curve="smooth" data-level={middle('smooth')} aria-pressed="true">{t('Плавный')}</button>
+      <button type="button" data-curve="linear" data-level={middle('linear')} aria-pressed="false">{t('Линейный')}</button>
+    </div>
     <button type="button" class="listen btn" aria-label={t('Послушать переход')}>
       <Icon name="mc:play-fill" size={20} class="start" />
       <Icon name="mc:stop-fill" size={20} class="stop" />
     </button>
+    <span class="level" aria-live="polite" aria-atomic="true">{middle('smooth')}</span>
     <div role="group" aria-label={t('Длина перехода')}>
       <button type="button" data-width="1" aria-pressed="false">{t('{n} с', {n:1})}</button>
       <button type="button" data-width="4" aria-pressed="true">{t('{n} с', {n:4})}</button>
     </div>
   </div>
-  <span class="static">{t('Длина перехода')} · {t('{n} с', {n:4})}</span>
+  <span class="static">{t('Плавный')} · {t('{n} с', {n:4})} · {middle('smooth')}</span>
   <span role="status" hidden>{t('Звук недоступен. Попробуй ещё раз.')}</span>
 </div>
 <script>
@@ -37,12 +43,14 @@ const curves = paths(4)
 <style>
   .demo { width:100%; min-width:0; display:grid; gap:5px; color:var(--text); font-size:14px; line-height:1.35 }
   .demo [hidden],.demo:not(.playing) :global(.stop),.playing :global(.start) { display:none }
-  .caption,.controls,.controls [role=group] { display:flex; align-items:center; gap:8px }
+  .caption,.controls [role=group] { display:flex; align-items:center; gap:8px }
   .caption { justify-content:space-between; flex-wrap:wrap; row-gap:0 }
-  output,.static { color:var(--text-2); font-variant-numeric:tabular-nums }
-  .graph { width:100%; height:56px; overflow:visible }
-  .demo:has([role=status]:not([hidden])) .graph { height:28px }
-  .controls { gap:18px; justify-content:space-between }
+  output,.static,.level { color:var(--text-2); font-variant-numeric:tabular-nums }
+  .graph { width:100%; height:48px; overflow:visible }
+  .controls { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:6px 10px }
+  .shapes { grid-column:1/-1 }
+  .shapes button { flex:1; padding:4px 8px; overflow-wrap:anywhere }
+  .level { font-size:13px; text-align:center; text-wrap:balance }
   .controls button { color:var(--text); min-height:44px; min-width:48px; cursor:pointer; border:0; font:inherit; font-weight:600; border-radius:50px }
   .controls button:focus-visible { outline:2px solid var(--deep); outline-offset:3px }
   .controls button:hover { background:var(--surface-3) }
