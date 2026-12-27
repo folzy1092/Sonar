@@ -35,7 +35,7 @@ class BlendSetOfflineTest {
         val track = track(n, seconds)
         cards.add(track)
         files[track.ref] = File(directory, "t$n.m4a").apply { writeBytes(ByteArray(size)) }
-        if (analyzed) maps[track.ref] = BlendFixtures.an(track.ref, -10.0).copy(durationMs = seconds * 1000.0, endMs = seconds * 1000.0)
+        if (analyzed) maps[track.ref] = BlendFixtures.an(track.ref, -10.0).copy(durationMs = seconds * 1000.0, endMs = seconds * 1000.0, localLufs = List(seconds) { -10.0 })
         return track
     }
     private fun open(list: List<Track>) {
@@ -56,7 +56,7 @@ class BlendSetOfflineTest {
         val empty = local(2, size = 0)
         maps[empty.ref] = maps.getValue(a.ref)
         val part = local(3, seconds = 210, analyzed = true)
-        maps[part.ref] = maps.getValue(part.ref).copy(durationMs = 30_000.0, endMs = 30_000.0)
+        maps[part.ref] = maps.getValue(part.ref).copy(durationMs = 30_000.0, endMs = 30_000.0, localLufs = List(30) { -10.0 })
         files[part.ref] = File(directory, "unfinished.part").apply { writeText("part") }
         open(listOf(a, empty, a, part))
         val result = check()

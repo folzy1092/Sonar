@@ -248,6 +248,7 @@ class BlendAnalysisTest {
     fun resultShapeAndJsonRoundTrip() {
         val a = BlendAnalyzer.analyze(Synth.clicks(20.0, 128.0), "ym:42")
         assertEquals(BLEND_ANALYSIS_VERSION, a.version)
+        assertEquals(20, a.localLufs?.size)
         assertEquals("ym:42", a.ref)
         assertEquals(20000.0, a.durationMs)
         assertEquals(60000 / a.bpm, a.beatMs, 0.05)
@@ -263,7 +264,7 @@ class BlendAnalysisTest {
             assertNotNull(obj[name], "нет ключа $name")
         }
         assertEquals(
-            setOf("energy", "low", "mid", "onsets", "kicks", "pulse", "accents", "localKey", "localKeyConf"),
+            setOf("energy", "low", "mid", "onsets", "kicks", "pulse", "accents", "localKey", "localKeyConf", "highAttack"),
             obj["bars"]!!.jsonObject.keys,
         )
         assertEquals(a.bars.low.size, assertNotNull(a.bars.kicks).size)

@@ -172,13 +172,24 @@ object BlendMix {
     }
 
     fun curvesFor(plan: TransitionPlan, nyquist: Double): BlendCurves {
-        val (a, b) = when (plan.kind) {
+        val (left, right) = when (plan.kind) {
             BlendKind.BASS -> bass(plan)
             BlendKind.FILTER -> filter(plan, nyquist)
             BlendKind.ECHO -> echo(plan)
             BlendKind.SMOOTH -> smooth(plan)
             BlendKind.DROP -> drop(plan)
         }
+        fun protect(deck: BlendDeckCurves, mask: List<Double>?): BlendDeckCurves {
+            if (mask == null || plan.bars !in 2..32 || mask.size != plan.bars * 4 + 1 ||
+                mask.first() != 0.0 || mask.last() != 0.0 || !mask.all { it in -4.5..0.0 }) return deck
+            val curve = deck[DeckParam.HIGH]
+            val atten = mask.mapIndexed { i, v -> key(i / 4.0, v) }
+            val times = (curve.orEmpty() + atten).map { it.bar }.toSortedSet()
+            val high = times.map { t -> key(t, maxOf(-40.0, valueAt(curve, 0.0, t) + valueAt(atten, 0.0, t))) }
+            return deck + (DeckParam.HIGH to high)
+        }
+        val a = protect(left, plan.highTrimA)
+        val b = protect(right, plan.highTrimB)
         val lastKey = (listOf(a, b).flatMap { d -> d.values.flatMap { c -> c.map { it.bar } } }).maxOrNull()
             ?: Double.NEGATIVE_INFINITY
         return BlendCurves(

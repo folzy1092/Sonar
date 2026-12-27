@@ -77,11 +77,22 @@ object BlendLoudness {
     private fun lufs(meanSquare: Double): Double = -0.691 + 10 * log10(meanSquare)
 
     /** Интегральная громкость моно 11 025 Гц, ~LUFS с точностью 0.1. */
-    fun loudness(mono: FloatArray, checkActive: () -> Unit = {}): Double {
+    fun loudness(mono: FloatArray, checkActive: () -> Unit = {}): Double =
+        loudness(mono, null, checkActive)
+
+    fun loudness(mono: FloatArray, local: MutableList<Double>?, checkActive: () -> Unit): Double {
         // Биквад хранит предыдущее состояние отдельно, второй проход может писать в тот же буфер.
         val k = FloatArray(mono.size)
         filter(mono, highShelf(SHELF_HZ, SHELF_DB, SHELF_Q), k, checkActive)
         filter(k, highPass(HPF_HZ, HPF_Q), k, checkActive)
+        if (local != null) for (first in k.indices step SR.toInt()) {
+            checkActive()
+            val last = minOf(first + SR.toInt(), k.size)
+            var power = 0.0
+            for (i in first until last) power += k[i].toDouble() * k[i]
+            val value = lufs(power / (last - first))
+            local.add(if (value.isFinite()) maxOf(SILENT_LUFS, BlendMath.round(value, 1)) else SILENT_LUFS)
+        }
         val block = BlendMath.jsRoundInt((BLOCK_MS / 1000) * SR)
         val step = BlendMath.jsRoundInt((STEP_MS / 1000) * SR)
         val blocks = ArrayList<Double>()

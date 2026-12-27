@@ -160,6 +160,7 @@ object BlendView {
             variant = when {
                 p.phraseEndBar != null -> "Последняя фраза"
                 p.naturalBreak == true -> "Пауза и удар"
+                p.ambientTrim != null -> "Длинный переход"
                 else -> null
             },
             kind = p.kind,

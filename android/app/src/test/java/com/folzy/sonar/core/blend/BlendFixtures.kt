@@ -21,7 +21,8 @@ object BlendFixtures {
             key = null,
             keyConf = 0.0,
             loudness = loudness,
-            bars = BlendBars(emptyList(), emptyList(), emptyList(), emptyList(), kicks = emptyList()),
+            localLufs = List(200) { loudness },
+            bars = BlendBars(emptyList(), emptyList(), emptyList(), emptyList(), kicks = emptyList(), highAttack = emptyList()),
             phrases = emptyList(),
         )
 

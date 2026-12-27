@@ -109,6 +109,19 @@ internal fun BlendMix.echo(plan: TransitionPlan): Pair<BlendDeckCurves, BlendDec
 internal fun BlendMix.smooth(plan: TransitionPlan): Pair<BlendDeckCurves, BlendDeckCurves> {
     val n = plan.bars.toDouble()
     val end = plan.phraseEndBar
+    val trim = plan.ambientTrim
+    if (!plan.sync && end == null && trim != null && trim.size in 3..65 &&
+        trim.first() == 1.0 && trim.last() == 1.0 && trim.all { it in 0.5..1.0 }) {
+        val left = trim.mapIndexed { i, v ->
+            val t = i.toDouble() / trim.lastIndex
+            key(n * t, if (i == trim.lastIndex) 0.0 else v * kotlin.math.cos(t * kotlin.math.PI / 2))
+        }
+        val right = trim.mapIndexed { i, v ->
+            val t = i.toDouble() / trim.lastIndex
+            key(n * t, v * kotlin.math.sin(t * kotlin.math.PI / 2))
+        }
+        return mapOf(DeckParam.GAIN to left) to mapOf(DeckParam.GAIN to right)
+    }
     val a: BlendDeckCurves = mapOf(
         DeckParam.GAIN to listOf(key(0.0, 1.0), key(n, 0.0, Shape.EQ)),
         DeckParam.LOW to listOf(key((3 * n) / 8, 0.0), key(n / 2, SMOOTH_MEET_DB), key((3 * n) / 4, OFF_DB)),

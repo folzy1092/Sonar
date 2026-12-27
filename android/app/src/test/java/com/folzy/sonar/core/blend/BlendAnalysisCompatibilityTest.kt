@@ -17,9 +17,18 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class BlendAnalysisCompatibilityTest {
     private val old = BlendFixtures.an("sc:7", -9.0).copy(
-        version = 1, bars = BlendBars(listOf(0.9), listOf(0.7), listOf(0.8), listOf(0.8)),
+        version = 1, localLufs = null, bars = BlendBars(listOf(0.9), listOf(0.7), listOf(0.8), listOf(0.8)),
     )
-    private val fresh = old.copy(version = 2, bars = old.bars.copy(kicks = listOf(65535)))
+    private val previous = old.copy(version = 2, bars = old.bars.copy(kicks = listOf(65535)))
+    private val fresh = previous.copy(version = BLEND_ANALYSIS_VERSION, localLufs = List(200) { -9.0 },
+        bars = previous.bars.copy(highAttack = listOf(0.4)))
+
+    @Test fun v2RemainsReadableAndV3NeedsBothMeasurements() {
+        assertEquals(previous, BlendAnalysis.fromJson(previous.toJson()))
+        assertNull(BlendAnalysis.fromJson(fresh.copy(localLufs = emptyList()).toJson()))
+        assertNull(BlendAnalysis.fromJson(fresh.copy(bars = previous.bars).toJson()))
+        assertNull(BlendAnalysis.fromJson(fresh.copy(version = 4).toJson()))
+    }
 
     @Test fun masksMustBeCompleteIntegersAndInRange() {
         assertEquals(fresh, BlendAnalysis.fromJson(fresh.toJson()))
@@ -57,7 +66,7 @@ class BlendAnalysisCompatibilityTest {
                     first = false
                     gate.await()
                 }
-                mapOf(old.ref to old)
+                mapOf(old.ref to previous)
             },
             compute = { fresh },
             save = { saved.add(it) },

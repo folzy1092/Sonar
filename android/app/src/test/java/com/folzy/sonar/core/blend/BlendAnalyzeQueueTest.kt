@@ -54,7 +54,8 @@ private class Manual(var stored: Map<String, BlendAnalysis> = emptyMap()) {
 
 private fun result(ref: String, version: Int = BLEND_ANALYSIS_VERSION): BlendAnalysis {
     val a = BlendFixtures.an(ref, -10.0)
-    return if (version == BLEND_ANALYSIS_VERSION) a else a.copy(version = version, bars = a.bars.copy(kicks = null))
+    return if (version == BLEND_ANALYSIS_VERSION) a else a.copy(version = version, localLufs = null,
+        bars = a.bars.copy(kicks = if (version == 1) null else emptyList(), highAttack = null))
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -113,7 +114,7 @@ class BlendAnalyzeQueueTest {
         assertTrue(m.started.isEmpty())
         val fresh = async { q.request("old") }
         runCurrent()
-        assertEquals(result("old", 1), q.peek("old"))
+        assertEquals(result("old", BLEND_ANALYSIS_VERSION - 1), q.peek("old"))
         assertTrue(q.pending("old"))
         m.ok("old")
         runCurrent()

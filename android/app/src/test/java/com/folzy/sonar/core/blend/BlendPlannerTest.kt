@@ -1,6 +1,7 @@
 package com.folzy.sonar.core.blend
 
 import org.junit.Test
+import kotlin.math.pow
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
@@ -19,6 +20,44 @@ class BlendPlannerTest {
         BlendPlanner.plan(a, b, opts)
 
     private fun <T : Any> unwrap(x: T?): T = assertNotNull(x)
+
+    @Test
+    fun onlyHighAttacksYieldToVoice() {
+        val a = f.track("sc:a", bpm = 120.0)
+        val values = a.bars.energy.map { 0.8 }
+        val b = a.copy(ref = "ym:b", bars = a.bars.copy(highAttack = values, energy = values, onsets = values))
+        val raw = f.planOf(BlendKind.SMOOTH).copy(bars = 8, inAtBar = 0, inMs = 0.0, outMs = 104000.0, sync = false)
+        val voice = BlendVocalTiming(0.9, listOf(BlendVocalTiming.Span(113000.0, 116000.0, BlendVocalTiming.Role.MAIN)))
+        val result = BlendPlanner.protectVoice(raw, a, b, f.opts.copy(vocalsA = voice))
+        assertEquals(null, result.highTrimA)
+        assertEquals(-4.5, result.highTrimB?.get(20))
+        for (hz in listOf(22050.0, 24000.0)) {
+            val dry = BlendMix.curvesFor(raw, hz)
+            val wet = BlendMix.curvesFor(result, hz)
+            val base = BlendMix.paramsAt(dry, 5.0).second
+            val line = BlendMix.paramsAt(wet, 5.0).second
+            assertEquals(base.high - 4.5, line.high, 1e-6)
+            assertEquals(base.mid, line.mid)
+            assertEquals(0.0, BlendMix.paramsAt(wet, 8.0).second.high)
+        }
+        assertEquals(null, BlendPlanner.protectVoice(raw, a, b, f.opts.copy(vocalsA = voice.copy(confidence = 0.5))).highTrimB)
+    }
+
+    @Test
+    fun longTransitionWithoutReliableGrid() {
+        val a = f.track("sc:a", bpm = 120.0, gridStable = false).copy(version = 2, localLufs = List(134) { -30.0 })
+        val b = a.copy(ref = "ym:b", localLufs = List(134) { if (it == 8) -24.0 else -30.0 })
+        val opts = f.opts.copy(timing = BlendTiming.Auto, cutSec = 0.0)
+        val p = plan(a, b, opts).first { it.ambientTrim != null }
+        assertFalse(p.sync)
+        val raw = f.planOf(BlendKind.SMOOTH).copy(sync = false, bars = 8, tempoA = 120.0, tempoB = 120.0,
+            inMs = 0.0, inAtBar = 0, outMs = 104000.0, endAMs = 120000.0, gainDb = 0.0)
+        val mix = BlendMix.curvesFor(BlendPlanner.balanceAmbient(raw, a, b), 24000.0)
+        val (x, y) = BlendMix.paramsAt(mix, 4.0)
+        assertEquals(1.0, x.gain * x.gain + 10.0.pow(0.6) * y.gain * y.gain, 0.001)
+        assertEquals(1.0, BlendMix.paramsAt(mix, 8.0).second.gain)
+        assertEquals(raw, BlendPlanner.balanceAmbient(raw, a, b.copy(localLufs = null)))
+    }
 
     @Test
     fun lastLineProtectsMidBandUntilEnd() {
