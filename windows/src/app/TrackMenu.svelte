@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { focusLayer, ownsLayer } from '../lib/focus-layer'
   import { playlistRow } from '../player/playlist-queue'
   // Меню трека по pc/Screenshot_29. Открывается и закрывается только кликом (правило владельца):
   // клик мимо, Esc или выбор пункта. «Добавить в плейлист ›» — тоже по клику, список внутри меню.
@@ -127,6 +128,7 @@
   const canDownload = $derived(canTrackFile || canCover || artists.length > 0)
 
   function focusFirst() {
+    if (!el || !ownsLayer(el)) return
     el?.querySelector<HTMLElement>('.back, .scroll button:not(:disabled), .scroll input:not([hidden])')?.focus({ preventScroll: true })
   }
 
@@ -202,6 +204,7 @@
   }
 
   function onPointerDown(e: PointerEvent) {
+    if (e.button > 2 || !el || !ownsLayer(el)) return
     // нажатие по той же ⋮ не закрываем здесь — её клик сам закроет меню (иначе оно закрылось бы и открылось снова)
     if (trackMenu.useAnchorRect && trackMenu.anchor?.contains(e.target as Node)) return
     if (target && el && !el.contains(e.target as Node)) trackMenu.close()
@@ -209,22 +212,15 @@
 
   function onKey(e: KeyboardEvent) {
     if (!target || !el) return
-    if (e.key === 'Escape' || (e.key === 'ArrowLeft' && view !== 'main' && !(e.target instanceof HTMLInputElement))) {
+    if (e.key === 'ArrowLeft' && view !== 'main' && !(e.target instanceof HTMLInputElement)) {
       e.preventDefault(); e.stopImmediatePropagation()
-      if (view !== 'main') back(); else closeToOpener()
+      back()
       return
     }
     if (!el.contains(document.activeElement)) return
     if (e.key === 'ArrowRight' && document.activeElement instanceof HTMLElement && document.activeElement.dataset.open) {
       e.preventDefault(); e.stopImmediatePropagation(); document.activeElement.click(); return
     }
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'Tab'].includes(e.key) || (e.target instanceof HTMLInputElement && e.key !== 'Tab')) return
-    const rows = [...el.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled):not([hidden])')]
-    if (!rows.length) return
-    const index = rows.indexOf(document.activeElement as HTMLElement)
-    const n = e.key === 'Home' ? 0 : e.key === 'End' ? rows.length - 1 :
-      (index + (e.key === 'ArrowUp' || (e.key === 'Tab' && e.shiftKey) ? -1 : 1) + rows.length) % rows.length
-    e.preventDefault(); e.stopImmediatePropagation(); rows[n].focus()
   }
 
   $effect(() => {
@@ -383,7 +379,7 @@
   <SignalDetails onclose={() => audioDetails = false} />
 {/if}
 
-<svelte:window onpointerdown={onPointerDown} onkeydowncapture={onKey} onblur={() => { if (view !== 'localVideo') trackMenu.close() }} />
+<svelte:window onpointerdown={onPointerDown} onblur={() => { if (view !== 'localVideo') trackMenu.close() }} />
 
 {#snippet item(icon: IconName, label: string, fn: () => unknown, filled = false)}
   <button class="item" class:selected={filled} role="menuitem" title={label} onclick={() => run(fn)}>
@@ -402,6 +398,7 @@
   <div
     class="menu"
     role="menu"
+    use:focusLayer={{kind:'menu', back:() => view !== 'main' ? back() : closeToOpener(), keys:onKey}}
     tabindex="-1"
     bind:this={el}
     aria-label={t('Меню трека')}

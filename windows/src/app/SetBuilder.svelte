@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { focusLayer } from '../lib/focus-layer'
   // Шторка сет-билдера (docs/PACK_2.md §1, player/blend/set-builder.svelte.ts): кривая энергии, прогресс
   // анализа, порядок с темпом и тональностью у каждой строки, «гладкий / есть скачки» и действия.
   // Закрывается кликом мимо, Esc или «Отмена» — как окно подтверждения.
@@ -70,22 +71,12 @@
     historyFor = null
     void tick().then(() => versionsButton?.focus())
   }
-
-  function onKey(e: KeyboardEvent) {
-    if (open && e.key === 'Escape') {
-      e.stopPropagation()
-      if (history) back()
-      else setBuilder.close()
-    }
-  }
 </script>
-
-<svelte:window onkeydowncapture={onKey} />
 
 {#if open}
   <div class="back" transition:fade={{ duration: 200 }} onclick={() => setBuilder.close()} role="presentation"></div>
   <div class="wrap" role="presentation">
-    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="set-title" in:pop={{ y: 14, scale: 0.97, duration: 260 }} out:pop={{ y: 8 }}>
+    <div class="sheet" role="dialog" use:focusLayer={{kind:'sheet', back:() => history ? back() : setBuilder.close()}} aria-modal="true" aria-labelledby="set-title" in:pop={{ y: 14, scale: 0.97, duration: 260 }} out:pop={{ y: 8 }}>
       <header>
         <h2 id="set-title">{history ? t('Версии сета') : t('Сет · {name}', { name: open.name })}</h2>
         {#if !history}

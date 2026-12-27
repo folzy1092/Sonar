@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { backLayer, hasLayer } from './lib/focus-layer'
   import { clearFx } from './lib/fx-layer'
   import SidePane from './app/SidePane.svelte'
   import { sidePane } from './app/side-pane.svelte'
@@ -284,6 +285,7 @@
     if (e.button !== 3 && e.button !== 4) return
     e.preventDefault()
     if (e.type !== 'mouseup') return
+    if (e.button === 3 ? backLayer() : hasLayer()) return
     if (e.button === 3) {
       if (lyrics.fullscreen) lyrics.close()
       else if (settingsPanel.open) settingsPanel.close()
@@ -385,6 +387,7 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    if (e.defaultPrevented || hasLayer()) return
     const scale = hotkeys.suspended ? undefined : scaleShortcut(e, settings.get('appearance.scale_window'))
     if (scale !== undefined) {
       e.preventDefault()
@@ -404,7 +407,7 @@
   const paneOn = $derived(sidePane.open && !!player.current && router.page !== 'player')
 </script>
 
-<svelte:window onmousedown={(e) => hasBuildAccess && mouseNav(e)} onmouseup={(e) => hasBuildAccess && mouseNav(e)} onkeydowncapture={(e) => hasBuildAccess && hotkeys.handleSpace(e)} onkeydown={(e) => hasBuildAccess && onKey(e)} onkeyup={(e) => hasBuildAccess && hotkeys.handleKeyUp(e)} onfocus={() => { focused = true; checkBuild() }} onblur={() => (focused = false)} ononline={checkBuild} />
+<svelte:window onmousedown={(e) => hasBuildAccess && mouseNav(e)} onmouseup={(e) => hasBuildAccess && mouseNav(e)} onkeydowncapture={(e) => hasBuildAccess && !hasLayer() && hotkeys.handleSpace(e)} onkeydown={(e) => hasBuildAccess && onKey(e)} onkeyup={(e) => hasBuildAccess && hotkeys.handleKeyUp(e)} onfocus={() => { focused = true; checkBuild() }} onblur={() => (focused = false)} ononline={checkBuild} />
 <svelte:document onvisibilitychange={() => { hidden = document.hidden; if (!hidden) checkBuild() }} />
 
 {#if hasBuildAccess}

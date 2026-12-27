@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { focusLayer } from '../../lib/focus-layer'
   // Конструктор умного плейлиста (NEXT_PROMPT, этап 6): окно по центру с затемнением, как у
   // подтверждения. Шаблоны (только у нового) → источник → условия → сортировка и лимит; внизу —
   // живой счётчик «подходит N треков» (Rust считает те же правила, что и при открытии плейлиста).
@@ -135,20 +136,11 @@
     smartLists.close()
     if (isNew) router.go('playlist', id)
   }
-
-  function onKey(e: KeyboardEvent) {
-    if (smartLists.draft && e.key === 'Escape') {
-      e.stopPropagation()
-      smartLists.close()
-    }
-  }
 </script>
-
-<svelte:window onkeydowncapture={onKey} />
 
 {#if draft}
   <div class="back" transition:fade={{ duration: 200 }} onclick={() => smartLists.close()} role="presentation"></div>
-  <div class="wrap" role="dialog" aria-modal="true" aria-labelledby="smart-title">
+  <div class="wrap" role="dialog" use:focusLayer={{kind:'sheet', back:() => smartLists.close()}} aria-modal="true" aria-labelledby="smart-title">
     <form
       class="card"
       in:pop={{ y: 10, scale: 0.95, duration: 240 }}

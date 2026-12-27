@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { focusLayer, ownsLayer } from '../lib/focus-layer'
+  import { tick } from 'svelte'
   import { playlistRows } from '../player/playlist-queue'
   // Меню плейлиста (правый клик по плитке в медиатеке): открыть, слушать, перемешать, следующими, в
   // очередь, скопировать название. У плейлиста сервиса ещё ⊕ «В мои плейлисты» и сайт сервиса, у своего
@@ -111,6 +113,7 @@
   })
 
   function onPointerDown(e: PointerEvent) {
+    if (e.button > 2 || !el || !ownsLayer(el)) return
     if ((p || own || fav) && el && !el.contains(e.target as Node)) playlistMenu.close()
   }
 
@@ -212,6 +215,7 @@
   }
   $effect(() => {
     own
+    inviting = false
     confirmDelete = false
   })
   async function removeOwn() {
@@ -275,10 +279,36 @@
     withTracks((list, pl) => saveExport(format, pl.title, list))
   }
 
-  function onKey(e: KeyboardEvent) {
-    if (e.key !== 'Escape') return
-    if (view !== 'main') view = 'main'
+  let parentRow = -1
+  function enter(next: 'rename' | 'export') {
+    parentRow = [...(el?.querySelectorAll('[role=menuitem]') ?? [])].indexOf(document.activeElement!)
+    view = next
+    void tick().then(() => {
+      if (el && ownsLayer(el)) el.querySelector<HTMLElement>('.back, .rename input')?.focus()
+    })
+  }
+
+  function back() {
+    if (view !== 'main') {
+      view = 'main'
+      void tick().then(() => {
+        if (!el || !ownsLayer(el)) return
+        const rows = el.querySelectorAll<HTMLElement>('[role=menuitem]')
+        ;(rows[parentRow] ?? rows[0])?.focus()
+      })
+    } else if (confirmDelete) confirmDelete = false
+    else if (inviting) inviting = false
     else playlistMenu.close()
+  }
+
+  function onKey(e: KeyboardEvent) {
+    if (e.key === 'ArrowLeft' && view === 'export') {
+      e.preventDefault()
+      back()
+    } else if (e.key === 'ArrowRight' && document.activeElement?.matches('[aria-haspopup=menu]')) {
+      e.preventDefault()
+      enter('export')
+    }
   }
 
   /** Адрес на сайте сервиса: у Яндекса он собирается из ref, у SoundCloud без адреса — пункта нет. */
@@ -288,10 +318,10 @@
 {#if versions}<PlaylistVersions id={versions} onclose={() => versions = ''} />{/if}
 {#if history}<ImportHistory id={history} onclose={() => history = ''} />{/if}
 
-<svelte:window onpointerdown={onPointerDown} onkeydown={onKey} onblur={() => playlistMenu.close()} />
+<svelte:window onpointerdown={onPointerDown} onblur={() => playlistMenu.close()} />
 
 {#snippet exportEntry()}
-  <button class="item" role="menuitem" onclick={() => (view = 'export')}>
+  <button class="item" role="menuitem" aria-haspopup="menu" onclick={() => enter('export')}>
     <Icon name="download" size={17} />
     <span>{t('Экспорт')}</span>
     <Icon name="chevronRight" size={15} />
@@ -322,6 +352,7 @@
   <div
     class="menu"
     role="menu"
+    use:focusLayer={{kind:'menu', back, keys:onKey}}
     tabindex="-1"
     bind:this={el}
     style:left="{pos.left}px"
@@ -342,7 +373,7 @@
     </div>
 
     {#if view === 'export'}
-      <ExportItems onback={() => (view = 'main')} onpick={exportAs} />
+      <ExportItems onback={back} onpick={exportAs} />
     {:else}
       <!-- переход локальный: при открытии меню строки не «въезжают», только при возврате из «Экспорт» -->
       <div in:rise={{ y: 6, duration: 220 }}>
@@ -375,6 +406,7 @@
   <div
     class="menu"
     role="menu"
+    use:focusLayer={{kind:'menu', back, keys:onKey}}
     tabindex="-1"
     bind:this={el}
     style:left="{pos.left}px"
@@ -395,7 +427,7 @@
     </div>
 
     {#if view === 'export'}
-      <ExportItems onback={() => (view = 'main')} onpick={exportAs} />
+      <ExportItems onback={back} onpick={exportAs} />
     {:else if view === 'rename'}
       <form class="rename" in:rise={{ y: 6, duration: 220 }} onsubmit={(e) => (e.preventDefault(), renameOwn())}>
         <!-- svelte-ignore a11y_autofocus -->
@@ -420,7 +452,7 @@
         <!-- ⊕ — одна кнопка «в свои» везде (COMMUNITY Э10); у своего это новая копия «(копия)» -->
         {@render item('addCircle', t('Сделать копию'), () => withOwn((list, pl) => saveToMine({ name: pl.name, tracks: list })))}
         {#if isOwner(own, account.user?.username)}
-          {@render item('pencil', t('Переименовать'), () => ((newName = own.name), (view = 'rename')))}
+          {@render item('pencil', t('Переименовать'), () => ((newName = own.name), enter('rename')))}
         {/if}
         {@render item('copy', t('Копировать название'), copyOwnTitle)}
         {@render item('share', t('Поделиться'), () => withOwn((list, pl) => shareList(listShareBody('playlist', pl.name, list, { playlistId: pl.id }), listShareSource(pl.id) ?? undefined), undefined, true))}
@@ -482,6 +514,7 @@
   <div
     class="menu"
     role="menu"
+    use:focusLayer={{kind:'menu', back, keys:onKey}}
     tabindex="-1"
     bind:this={el}
     style:left="{pos.left}px"
@@ -502,7 +535,7 @@
     </div>
 
     {#if view === 'export'}
-      <ExportItems onback={() => (view = 'main')} onpick={exportAs} />
+      <ExportItems onback={back} onpick={exportAs} />
     {:else}
       <div in:rise={{ y: 6, duration: 220 }}>
         {@render item('play', t('Слушать'), () => withTracks((list, pl) => player.playList(list, 0, ctx, pl.title)))}

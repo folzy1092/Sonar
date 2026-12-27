@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { focusLayer } from '../lib/focus-layer'
   // Окно подтверждения (lib/confirm.svelte.ts): затемнение с размытием, карточка по центру. «Нет» —
   // в фокусе по умолчанию; «Да» с `delay` — недоступна, на ней отсчёт и полоса, которая тает за это время.
   import { fade } from 'svelte/transition'
@@ -7,7 +8,6 @@
 
   const q = $derived(confirm.current)
   let left = $state(0)
-  let noBtn: HTMLButtonElement | undefined = $state()
 
   // отсчёт зависит только от окна: `left` здесь лишь пишется — иначе каждое «−1» перезапускало бы эффект
   // и он снова ставил полную задержку (на кнопке навсегда висело «3»)
@@ -24,26 +24,13 @@
     }, 1000)
     return () => clearInterval(timer)
   })
-
-  $effect(() => {
-    if (q) queueMicrotask(() => noBtn?.focus())
-  })
-
-  function onKey(e: KeyboardEvent) {
-    if (q && e.key === 'Escape') {
-      e.stopPropagation()
-      confirm.answer(false)
-    }
-  }
 </script>
-
-<svelte:window onkeydowncapture={onKey} />
 
 {#if q}
   <div class="back" transition:fade={{ duration: 200 }} onclick={() => confirm.answer(false)} role="presentation"></div>
   {#key q.id}
     <div class="wrap" role="presentation">
-      <div class="card" class:preview={!!q.preview} role="alertdialog" aria-modal="true" aria-labelledby="confirm-title-{q.id}" in:pop={{ y: 10, scale: 0.94, duration: 240 }} out:pop={{ y: 6 }}>
+      <div class="card" class:preview={!!q.preview} role="alertdialog" use:focusLayer={{kind:'confirm', back:() => confirm.answer(false), first:'[data-cancel]'}} aria-modal="true" aria-labelledby="confirm-title-{q.id}" in:pop={{ y: 10, scale: 0.94, duration: 240 }} out:pop={{ y: 6 }}>
         <h2 id="confirm-title-{q.id}">{q.title}</h2>
         {#if q.text}<p>{q.text}</p>{/if}
         {#if q.preview}
@@ -64,7 +51,7 @@
           {/if}
         {/if}
         <div class="actions">
-          <button class="btn no" bind:this={noBtn} onclick={() => confirm.answer(false)}>{q.no}</button>
+          <button class="btn no" data-cancel onclick={() => confirm.answer(false)}>{q.no}</button>
           <button
             class="btn yes"
             class:danger={q.danger}
@@ -86,7 +73,7 @@
   .back {
     position: fixed;
     inset: 0;
-    z-index: 70;
+    z-index: 72;
     background: rgba(0, 0, 0, 0.45);
     backdrop-filter: blur(14px) saturate(1.1);
     -webkit-backdrop-filter: blur(14px) saturate(1.1);
@@ -94,7 +81,7 @@
   .wrap {
     position: fixed;
     inset: 0;
-    z-index: 71;
+    z-index: 73;
     display: grid;
     place-items: center;
     pointer-events: none;

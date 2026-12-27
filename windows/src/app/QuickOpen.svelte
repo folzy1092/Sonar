@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { allowQuickOpen, focusLayer } from '../lib/focus-layer'
   // Быстрое окно (Ctrl+K, Система → Горячие клавиши → «Быстрое окно»): по центру поверх всего — поле
   // и список. Ищет действия, настройки, медиатеку и историю сразу, треки и артистов сервисов — чуть
   // позже (lib/quick.svelte.ts). Клавиши: ↑↓ — строка, Enter / Shift+Enter, Tab — следующая группа,
@@ -21,9 +22,6 @@
   let input: HTMLInputElement | undefined = $state()
   let list: HTMLElement | undefined = $state()
   let active = $state(0)
-  /** Куда вернуть фокус после закрытия. */
-  let before: HTMLElement | null = null
-
   const sections = $derived(quick.sections)
   const local = $derived(sections.filter((s) => s.id !== 'tracks' && s.id !== 'artists'))
   const remote = $derived(sections.filter((s) => s.id === 'tracks' || s.id === 'artists'))
@@ -43,13 +41,6 @@
     if (active >= flat.length) active = Math.max(0, flat.length - 1)
   })
 
-  $effect(() => {
-    if (!quick.open) return
-    before = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    void tick().then(() => input?.focus())
-    return () => before?.focus?.()
-  })
-
   // выбранная строка всегда видна (стрелки и Tab)
   $effect(() => {
     const key = flat[active]?.key
@@ -60,18 +51,13 @@
   /** Сочетание быстрого окна — открыть / закрыть. Пока в настройках записывают сочетание — молчим. */
   function onWindowKey(e: KeyboardEvent) {
     const combo = settings.get('hotkeys.quick')
-    if (e.isComposing || e.defaultPrevented) return
+    if (e.isComposing || e.defaultPrevented || !allowQuickOpen()) return
     if (combo && !hotkeys.suspended && !typing(e.target) && comboFrom(e) === combo) {
       e.preventDefault()
       e.stopPropagation()
       // зажатое сочетание повторяется — окно не должно мигать
       if (!e.repeat) quick.toggle()
       return
-    }
-    if (quick.open && e.key === 'Escape') {
-      e.preventDefault()
-      e.stopPropagation()
-      quick.hide()
     }
   }
 
@@ -169,7 +155,7 @@
 {#if quick.open}
   <div class="back" transition:fade={{ duration: 160 }} onclick={() => quick.hide()} role="presentation"></div>
   <div class="wrap" role="presentation">
-    <div class="box" role="dialog" aria-modal="true" aria-label={t('Быстрое окно')} in:pop={{ y: 0, scale: 0.98, duration: 220 }} out:pop={{ y: 0, scale: 0.98 }}>
+    <div class="box" role="dialog" use:focusLayer={{kind:'quick', back:() => quick.hide(), first:'input'}} aria-modal="true" aria-label={t('Быстрое окно')} in:pop={{ y: 0, scale: 0.98, duration: 220 }} out:pop={{ y: 0, scale: 0.98 }}>
       <label class="field">
         <Icon name="search" size={18} />
         <input
