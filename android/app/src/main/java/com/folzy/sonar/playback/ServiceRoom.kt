@@ -1,6 +1,8 @@
 package com.folzy.sonar.playback
 
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.rooms.Room
+import com.folzy.sonar.core.rooms.RoomOverlap
 import com.folzy.sonar.core.rooms.RoomContext
 import com.folzy.sonar.core.rooms.RoomGeneration
 import com.folzy.sonar.core.rooms.RoomLocal
@@ -147,6 +149,9 @@ class ServiceRoomPlayer(
         PlaybackCommands.playRoom(track, context)
         return RoomOpen.Queued
     }
+
+    override suspend fun prepareBlend(room: Room, track: Track, stale: () -> Boolean): RoomOverlap? =
+        PlaybackCommands.handoffService()?.prepareRoomBlend(room, track, stale)
 
     override fun syncRate(rate: Double?) = PlaybackCommands.controlRoom(state().context) { it.setRoomRate(rate?.toFloat()) }
 

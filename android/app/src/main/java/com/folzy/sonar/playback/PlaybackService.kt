@@ -42,6 +42,8 @@ import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.Http
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.providers.GVideo
+import com.folzy.sonar.core.rooms.Room
+import com.folzy.sonar.core.rooms.RoomOverlap
 import com.folzy.sonar.core.rooms.RoomContext
 import com.folzy.sonar.core.rooms.RoomCommand
 import com.folzy.sonar.core.rooms.RoomControl
@@ -852,6 +854,41 @@ class PlaybackService : MediaLibraryService() {
 
     internal fun livePositionMs(): Long? = if (loading || currentTrack == null) null else exo.currentPosition.coerceAtLeast(0)
 
+    internal suspend fun prepareRoomBlend(snapshot: Room, track: Track, stale: () -> Boolean): RoomOverlap? {
+        val plan = snapshot.blend ?: return null
+        val ref = snapshot.queue.getOrNull(snapshot.pos)?.ref ?: return null
+        val a = exo
+        val owner = PlaybackCommands.roomGeneration
+        // Решает метка загруженного MediaItem, даже если через резерв тот же ref открывается ещё раз.
+        fun original(player: ExoPlayer): Boolean =
+            (player.currentMediaItem?.localConfiguration?.tag as? AudioSignal)?.original == true
+        fun usable() = owner == PlaybackCommands.roomGeneration && PlaybackCommands.handoffService() === this &&
+            context == RoomContext.of(snapshot.id) && !loading && exo === a && currentTrack?.ref == ref &&
+            a.currentMediaItem?.mediaId == ref && a.playerError == null && canPrepareNext() &&
+            SonarApp.buildPlaybackAllowed() && !deckHost.blendDisabledRemotely &&
+            ref !in SonarApp.removedTracks.refs.value && track.ref !in SonarApp.removedTracks.refs.value
+        if (!usable() || stale() || !original(a) || currentTrack?.available != true || !track.available) return null
+        while (a.playbackState == Player.STATE_BUFFERING) {
+            if (!usable() || stale()) return null
+            delay(50)
+        }
+        if (a.playbackState != Player.STATE_READY || a.duration <= 0 ||
+            kotlin.math.abs(a.duration - plan.aEnd) > 100) return null
+        return decks.prepareRoom(track, plan.bIn, stale, ::usable, canRun = {
+            !room.pausedOutside && a.playWhenReady && a.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+                (a.isPlaying || a.playbackState == Player.STATE_ENDED)
+        }, beforePlay = { deck ->
+            val player = (deck as BlendPlayerDeck).exo
+            if (!original(player)) return@prepareRoom false
+            fxByPlayer.getValue(player).applyEqualizer(soundFor(player, heardSound()))
+            true
+        }, promote = { deck, heard ->
+            tracks = listOf(track)
+            rebuildQueueView()
+            onDecksPromoted(deck as BlendPlayerDeck, heard)
+        })
+    }
+
     /** Скорость комнаты (подтяжка к часам сервера); null — 1×. Свои скорость и тон в комнате не действуют (`RoomSound`). */
     internal fun setRoomRate(rate: Float?) {
         if (room.setRate(rate)) applySound()
@@ -860,8 +897,8 @@ class PlaybackService : MediaLibraryService() {
     /** Пауза по воле комнаты (лидер остановил, трек ещё не стартовал): это не «пауза не от комнаты». */
     internal fun pauseForRoom() {
         room.pauseForRoom {
-            // В том числе когда новый источник ещё открывается, а звук идёт со старой деки.
-            decks.onLoadCurrent()
+            // Общая и личная пауза останавливают обе деки, не отзывая подготовленный план.
+            if (inRoom) decks.onPause() else decks.onLoadCurrent()
             pendingLoad.wantsPlay = false
             exo.pause()
         }
@@ -2015,7 +2052,7 @@ class PlaybackService : MediaLibraryService() {
         val service = if (local) null else core.fallbackState.route(track.ref)?.service ?: ServiceRegistry.serviceOf(track.ref)
         val ceiling = if (service == ServiceID.Ym) core.streamMaxKbps.coerceAtMost(if (safe) 320 else Int.MAX_VALUE) else null
         val high = if (service == ServiceID.Yt) core.streamYouTubeHigh else null
-        return item.buildUpon().setTag(AudioSignal(local, service, ceiling, high, source is StreamSource.Hls)).build()
+        return item.buildUpon().setTag(AudioSignal(local, service, ceiling, high, source is StreamSource.Hls, original = source.original)).build()
     }
 
     /** Только на главном потоке, до и после фонового чтения. Путь не попадает в снимок плеера. */

@@ -281,6 +281,7 @@ internal class ServiceDecks(
     /** Громкость от сна, итогов или офлайна: главный дек (и уходящий на перекрытии) берут её сразу, фейд — с множителем. */
     fun setExternalGain(gain: Float) {
         externalGain = gain.coerceIn(0f, 1f)
+        roomPair?.let { return it.refreshGain() }
         if (fadeIn == null) main.volume = externalGain
         // A DJ envelope lives in DSP, not in player.volume. Both physical decks need the outer gain;
         // an ordinary outgoing deck is set by applyFade(), a pending ordinary B stays muted.
@@ -290,6 +291,7 @@ internal class ServiceDecks(
 
     /** Каждый тик играющего трека. true — переход ведёт сведение (обычная подгрузка не нужна). */
     fun tick(rate: Double, linked: Boolean): Boolean {
+        if (roomPair != null) return true
         traceGraph(host.nowSec())
         syncMode()
         val track = host.currentTrack
@@ -508,6 +510,40 @@ internal class ServiceDecks(
         }
     }
 
+    private var roomPair: RoomDeckPair? = null
+
+    /** R6 владеет резервной декой до отмены либо снимка с B в качестве текущей записи. */
+    suspend fun prepareRoom(
+        track: Track, startMs: Long, stale: () -> Boolean, usable: () -> Boolean, canRun: () -> Boolean,
+        beforePlay: (DeckPlayer) -> Boolean, promote: (DeckPlayer, Long) -> Unit,
+    ): RoomDeckPair? {
+        if (stale() || !usable() || host.endOfTrack) return null
+        onLoadCurrent()
+        blend.finishPendingReleases()
+        val b = standby
+        val pair = RoomDeckPair(main, b, track.ref, { !host.endOfTrack && usable() }, canRun,
+            { externalGain }, host::nowSec) { transfer, heard ->
+            roomPair = null
+            if (transfer) {
+                host.finishPlay()
+                swapDecks()
+                promote(main, heard)
+                standby.reset()
+            }
+        }
+        roomPair = pair
+        fun obsolete() = roomPair !== pair || stale() || !usable()
+        var retained = false
+        try {
+            if (!host.prepareDeck(b, track, startMs, {}, ::obsolete) || obsolete() || !pair.valid) return null
+            if (!beforePlay(b)) return null
+            retained = true
+            return pair
+        } finally {
+            if (!retained) pair.close()
+        }
+    }
+
     private fun swapDecks() {
         val old = main
         main = standby
@@ -518,6 +554,7 @@ internal class ServiceDecks(
 
     /** Пауза: уходящий затихает сразу; B уже текущий — довести переход, иначе часы перехода и B на паузу. */
     fun onPause() {
+        roomPair?.pause()
         if (fadeProbe != null) dropPrepared()
         stopOutgoing()
         cancelFadeIn() // without the outgoing deck the remaining track must resume at its normal gain
@@ -561,6 +598,7 @@ internal class ServiceDecks(
 
     /** Новый трек загружается обычным путём (выбрали сами, ушло по ошибке): всё второе — в покой. */
     fun onLoadCurrent() {
+        roomPair?.close()
         retainAnalysis()
         failedFade = null
         blend.clearOutputFallback()
@@ -573,6 +611,7 @@ internal class ServiceDecks(
 
     /** Таймер «до конца трека» включили: следующий не начинается, уходящий замолкает. */
     fun onSleepEndOfTrack() {
+        roomPair?.close()
         host.keepAnalysis(null, null)
         dropPrepared()
         stopOutgoing()
@@ -596,6 +635,7 @@ internal class ServiceDecks(
 
     /** Ошибка плеера [deck]. true — сведение или перекрытие обработали её сами. */
     fun onDeckError(deck: DeckPlayer): Boolean {
+        roomPair?.close()
         if (blend.onDeckError(deck)) return true
         if (deck !== standby || (prepared == null && preparingRef == null)) return false
         fadeProbe?.let { failedFade = it.from to it.to }
@@ -620,6 +660,7 @@ internal class ServiceDecks(
     fun previewAtMs(): Double? = if (planMatchesQueue()) blend.previewAtMs() else null
 
     fun release() {
+        roomPair?.close()
         host.keepAnalysis(null, null)
         if (fadeProbe != null) dropPrepared() else clearFadeProbe()
         fadeTimer?.cancel()

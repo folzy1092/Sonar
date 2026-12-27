@@ -142,7 +142,7 @@ internal class ServiceDeckHost(
 
     /** Со сведением SoundCloud играет склеенный файл (`BlendStitchCache`), если он есть: сеть и локальные файлы — как были. */
     suspend fun withStitch(track: Track, source: StreamSource, fresh: Boolean): StreamSource {
-        if (!blendOn || !source.url.startsWith("http")) return source
+        if (service.inRoom || !blendOn || !source.url.startsWith("http")) return source
         val file = withContext(Dispatchers.IO) { stitches.localFile(track.ref, touch = true) }
         return BlendStitchPlan.source(track.ref, blendOn = true, fresh = fresh, stitched = file) ?: source
     }

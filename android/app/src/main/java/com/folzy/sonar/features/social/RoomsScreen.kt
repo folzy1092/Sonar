@@ -105,6 +105,10 @@ fun RoomsScreen(env: PageEnv, modifier: Modifier = Modifier) {
             RoomsLogic.Content.Room -> if (current != null) {
                 val capacity = RoomsLogic.capacity(limit, current, live.me, SonarDeep.mine(SonarApp.account.user).deep)
                 item("now") { NowPlayingCard(current, RoomsLogic.currentTrack(current, tracks), live, personal) }
+                if (limit.blend && (current.blend != null ||
+                    current.host == live.me && current.queue.getOrNull(current.pos + 1)?.entryId != null)) {
+                    item("blend") { RoomBlendCard(current, tracks, live) }
+                }
                 if (current.host == live.me) {
                     item("access:${current.id}") { HostAccessCard(live, current.id, live.session) }
                 }

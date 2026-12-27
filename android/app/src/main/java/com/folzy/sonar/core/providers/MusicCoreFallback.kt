@@ -24,7 +24,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 // Отмена (`CancellationException`) нигде не глотается: `try?` из Swift — это `attempt` с перевыбросом.
 
 /** Что играть: поток и, если не свой, откуда он (`via`) — для тоста и плашки качества. */
-data class Playable(val source: StreamSource, val via: FallbackVia?)
+data class Playable(val source: StreamSource, val via: FallbackVia?, val preview: Boolean = false) {
+    /** Провайдерский ответ не меняем. Метка следует только с конкретной загрузкой в плеер. */
+    internal val playbackSource get() = if (via == null && !preview) source else source.alternate()
+}
 
 private const val ALIAS_SEARCH_LIMIT = 8
 
@@ -169,7 +172,7 @@ suspend fun MusicCore.playable(
             tryAlias(track, from, service, reason, fresh)?.let { return it }
         }
     }
-    Unplayable.preview(failure)?.let { return Playable(it, null) }
+    Unplayable.preview(failure)?.let { return Playable(it, null, preview = true) }
     throw failure
 }
 

@@ -127,6 +127,7 @@ class MusicCoreFallbackTest {
     fun ownStreamPlaysWithoutFallback() = runBlocking<Unit> {
         val played = core().playable(song)
         assertEquals(scStream, played.source)
+        assertTrue(played.playbackSource.original)
         assertNull(played.via)
         assertEquals(0, count("/ym/search"))
     }
@@ -143,6 +144,7 @@ class MusicCoreFallbackTest {
         val core = core()
         val played = core.playable(song)
         assertEquals(StreamSource.File(yandexLink, "MP3 320 · Яндекс Музыка"), played.source)
+        assertTrue(!played.playbackSource.original)
         assertEquals(FallbackVia("ym:77", ServiceID.Ym, ServiceID.Sc, FallbackReason.Preview, YM_77_URL), played.via)
         // замена запомнена: повторный запрос играет её же и не ищет заново
         val searches = count("/ym/search")
@@ -156,6 +158,7 @@ class MusicCoreFallbackTest {
         yandexHasTwin = false
         val played = core().playable(song)
         assertEquals(scStream, played.source)
+        assertTrue(played.preview && !played.playbackSource.original)
         assertNull(played.via)
     }
 
@@ -164,6 +167,7 @@ class MusicCoreFallbackTest {
         scPolicy = "SNIP"
         val played = core(connectYandex = false).playable(song)
         assertEquals(scStream, played.source)
+        assertTrue(played.preview && !played.playbackSource.original)
         assertNull(played.via)
         assertEquals(0, count("/ym/search"))
     }

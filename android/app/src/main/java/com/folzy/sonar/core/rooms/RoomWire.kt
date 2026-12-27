@@ -23,7 +23,7 @@ data class RoomInvite(
 
 data class RoomSuggestion(val by: String, val ref: String)
 
-data class RoomLimit(val free: Int, val deep: Int) {
+data class RoomLimit(val free: Int, val deep: Int, val blend: Boolean = false) {
     companion object {
         val standard = RoomLimit(free = RoomCore.MAX_MEMBERS, deep = RoomCore.MAX_MEMBERS_DEEP)
     }
@@ -94,10 +94,17 @@ object RoomWire {
         ),
     )
 
-    fun join(room: String, pauseCheck: String? = null): String = json(buildMap {
+    internal fun blend(room: Room, command: RoomBlendCommand): String = json(mapOf(
+        "type" to JsonPrimitive("room.op"),
+        "room" to JsonPrimitive(room.id),
+        "op" to command.body(),
+        "client_rev" to JsonPrimitive(room.rev),
+    ))
+
+    fun join(room: String, pauseCheck: String? = null, blend: Boolean = false): String = json(buildMap {
         put("type", JsonPrimitive("room.join"))
         put("room", JsonPrimitive(room))
-        put("transport_version", JsonPrimitive(2))
+        put("transport_version", JsonPrimitive(if (blend) 3 else 2))
         if (pauseCheck != null) put("pause_check", JsonPrimitive(pauseCheck))
     })
 

@@ -13,6 +13,8 @@ import com.folzy.sonar.core.blend.BlendSettings
 import com.folzy.sonar.core.blend.BlendSound
 import com.folzy.sonar.core.blend.BlendTimer
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.rooms.RoomBlend
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -295,6 +297,77 @@ private class Rig(configure: FakeHost.() -> Unit = {}) {
 
     fun seekMain(sec: Double) {
         main.timeSec = sec
+    }
+}
+
+class RoomDecksTest {
+    @Test
+    fun usesRealStandbyAfterConfirmedOutputAndPromotesOnce() = runTest {
+        val r = Rig()
+        var transfer: DeckPlayer? = null
+        val pair = assertNotNull(r.decks.prepareRoom(r.host.tracks[1], 1100, { false }, { true }, { true }, { true }) { b, _ ->
+            transfer = b
+        })
+        assertTrue(r.standby.isPaused)
+        assertEquals(1100L, r.standby.positionMs)
+        val frame = RoomBlend.Frame(27000, 4100, 0.7, 0.7, true, false)
+        pair.render(frame)
+        assertEquals(4100L, r.standby.positionMs)
+        assertEquals(0f, r.standby.outputVolume)
+        assertEquals(1f, r.main.outputVolume)
+        assertFalse(pair.promote())
+        r.standby.step(0.05)
+        pair.render(frame)
+        assertEquals(0.7f, r.main.outputVolume)
+        assertEquals(0.7f, r.standby.outputVolume)
+        r.decks.setExternalGain(0.5f)
+        assertEquals(0.35f, r.main.outputVolume)
+        assertEquals(0.35f, r.standby.outputVolume)
+        r.decks.onTransportChanged(true, true)
+        assertTrue(r.standby.isPaused)
+        assertEquals(0.5f, r.main.outputVolume)
+        pair.render(frame.copy(bMs = 5900))
+        assertEquals(5900L, r.standby.positionMs)
+        r.standby.step(0.05)
+        pair.render(frame.copy(bMs = 5950))
+        assertTrue(pair.promote())
+        assertFalse(pair.promote())
+        assertSame(r.second, transfer)
+        assertSame(r.second, r.main)
+        assertEquals(0.5f, r.main.outputVolume)
+        assertNull(r.first.ref)
+        assertEquals(1, r.host.finishPlays)
+    }
+
+    @Test
+    fun rejectsSubstitutesOrPreviewsBeforeAnySound() = runTest {
+        val r = Rig()
+        val original = com.folzy.sonar.core.model.StreamSource.Hls("test", "AAC")
+        assertTrue(original.original)
+        val preview = original.alternate()
+        assertNull(r.decks.prepareRoom(r.host.tracks[1], 0, { false }, { true }, { true },
+            { preview.original }) { _, _ -> error("no transfer") })
+        assertNull(r.standby.ref)
+        assertEquals(1f, r.main.outputVolume)
+        assertTrue(r.main.isPlaying)
+    }
+
+    @Test
+    fun lateOrFailedSecondDeckDoesNotDuckAOrStartAfterCancellation() = runTest {
+        for (cancel in listOf(true, false)) {
+            val r = Rig()
+            val pair = assertNotNull(r.decks.prepareRoom(r.host.tracks[1], 0, { false }, { true }, { true }, { true }) { _, _ ->
+                error("no transfer")
+            })
+            val frame = RoomBlend.Frame(27000, 3000, 0.5, 0.86, true, false)
+            pair.render(frame)
+            if (cancel) r.decks.onLoadCurrent() else r.host.nowValue = 5.0
+            pair.render(frame)
+            assertFalse(pair.valid)
+            assertNull(r.standby.ref)
+            assertEquals(1f, r.main.outputVolume)
+            assertTrue(r.main.isPlaying)
+        }
     }
 }
 

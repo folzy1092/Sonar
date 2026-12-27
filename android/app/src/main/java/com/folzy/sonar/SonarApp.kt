@@ -72,6 +72,7 @@ import com.folzy.sonar.core.update.PackageSignerCheck
 import com.folzy.sonar.core.update.PrefsBuildChannels
 import com.folzy.sonar.core.update.SignedUpdateVerifier
 import com.folzy.sonar.core.flags.FeatureFlags
+import com.folzy.sonar.core.account.SonarDeep
 import com.folzy.sonar.core.flags.FileFlagsStorage
 import com.folzy.sonar.core.flags.RemoteFlags
 import kotlinx.serialization.json.JsonObject
@@ -926,7 +927,9 @@ class SonarApp : Application() {
                         } == true
                     },
                 )
+                live.hostBlendAllowed = { !remoteFlags.isOff(FeatureFlags.BLEND) && SonarDeep.mine(account.user).deep }
                 RoomPlayback(
+                    blendReady = live::blendReady,
                     player = ServiceRoomPlayer(ensureService = PlayerController::ensureService),
                     resolve = live::track,
                     serverNow = live::now,
@@ -1204,7 +1207,7 @@ class SonarApp : Application() {
         PlaybackService.resolve = { track, fresh, safe, broken ->
             val playable = musicCore.playable(track, fresh = fresh, safe = safe, broken = broken, pin = library.source(track.ref))
             announcer.resolved(track.ref, playable.via)?.let(::showToast)
-            playable.source
+            playable.playbackSource
         }
         // хуки `isLiked` и `resolve` зовут не с IO, а `removedTracks` читает TrackRow на главном потоке: открываем и читаем
         // заранее, а не по первому вызову оттуда

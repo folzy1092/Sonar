@@ -39,6 +39,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.folzy.sonar.R
+import com.folzy.sonar.SonarApp
+import com.folzy.sonar.core.account.SonarDeep
+import com.folzy.sonar.core.flags.FeatureFlags
+import com.folzy.sonar.core.rooms.RoomBlendCommand
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.rooms.Room
@@ -625,5 +629,56 @@ private fun QueueRow(row: RoomsLogic.QueueRow, index: Int, room: Room, live: Roo
             }
         }
         if (row.canRemove) RoomRemoveButton(t("Убрать")) { live.queueRowOp(room, RoomOp.QueueRemove(index)) }
+    }
+}
+
+@Composable
+internal fun RoomBlendCard(room: Room, tracks: Map<String, Track>, live: RoomLive) {
+    val p = room.blend
+    val host = room.host == live.me
+    val waiting by live.awaitingConfirmation.collectAsState()
+    var now by remember(room) { mutableLongStateOf(live.now()) }
+    LaunchedEffect(room) {
+        while (host && room.playing && (p == null || p.stage == "preparing")) {
+            delay(500)
+            now = live.now()
+        }
+    }
+    val a = room.queue.getOrNull(room.pos)
+    val b = room.queue.getOrNull(room.pos + 1)
+    val lengthA = p?.aEnd ?: tracks[a?.ref]?.durationMs?.toLong() ?: 0L
+    val lengthB = p?.bEnd ?: tracks[b?.ref]?.durationMs?.toLong() ?: 0L
+    val issue = when {
+        !host || (p != null && p.stage != "preparing") -> null
+        SonarApp.remoteFlags.isOff(FeatureFlags.BLEND) -> t("Сведение временно отключено. Ваша настройка сохранится.")
+        !SonarDeep.mine(SonarApp.account.user).deep -> t("Для сведения в комнате нужен Deep у хоста.")
+        room.speed != 1.0 -> t("Для сведения выбери скорость 1×.")
+        lengthA <= 0 || lengthB <= 0 -> t("Загружаю…")
+        lengthA - RoomCore.anchorPosition(room, now) < (p?.duration ?: RoomBlendCommand.DURATION) + 2_000 ||
+            lengthB <= (p?.duration ?: RoomBlendCommand.DURATION) -> t("До конца трека слишком мало времени для сведения.")
+        p != null && !room.playing -> t("Продолжи воспроизведение, чтобы подтвердить переход.")
+        else -> null
+    }
+    SettingsSection(title = t("Сведение"), footer = issue) {
+        if (p != null) RoomInfoRow(when (p.stage) {
+            "armed" -> t("Переход согласован · {s} с", mapOf("s" to (p.duration / 1000.0).toString().removeSuffix(".0")))
+            "preparing" -> t("Готовы к сведению · {n} из {total}",
+                mapOf("n" to p.ready.size.toString(), "total" to room.members.size.toString()))
+            else -> t("Не все устройства могут воспроизвести переход. Треки пойдут по очереди.")
+        })
+        if (host) {
+            val command = when {
+                p == null && a?.entryId != null && b?.entryId != null ->
+                    RoomBlendCommand.Offer(a.entryId, b.entryId, lengthA, lengthB)
+                p?.stage == "preparing" -> RoomBlendCommand.Start(p.id)
+                else -> null
+            }
+            if (command != null) RoomActionRow(R.drawable.ic_wave,
+                if (p == null) t("Подготовить сведение на 6 с") else t("Свести треки"),
+                onClick = { live.hostBlend(room, command) },
+                enabled = !waiting && issue == null && command.hostAction(room, now, true))
+            if (p != null) RoomActionRow(R.drawable.ic_close, t("Без сведения"),
+                onClick = { live.hostBlend(room, RoomBlendCommand.Cancel(p.id)) }, enabled = !waiting)
+        }
     }
 }

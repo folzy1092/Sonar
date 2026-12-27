@@ -82,7 +82,7 @@ class RoomLiveTest {
         var onRemove: suspend (String, String, Int) -> Room = { _, _, _ -> error("unexpected remove") }
         override suspend fun removeMember(id: String, username: String, rev: Int) = onRemove(id, username, rev)
         var onAccess: suspend (String, JsonObject?) -> RoomAccess = { _, _ -> error("unexpected access") }
-        override suspend fun enter(id: String, password: String) = onEnter(id, password)
+        override suspend fun enter(id: String, password: String, blend: Boolean) = onEnter(id, password)
         override suspend fun roomAccess(id: String, body: JsonObject?) = onAccess(id, body)
         var usable = true
         var localNow = 1000L
@@ -94,6 +94,7 @@ class RoomLiveTest {
         val timers = mutableListOf<FakeTimer>()
         val said = mutableListOf<String>()
         val saidActions = mutableListOf<List<RoomToastAction>>()
+        var blend = false
         var socketOn = false
         var listCalls = 0
         var listError: Throwable? = null
@@ -131,7 +132,7 @@ class RoomLiveTest {
 
         override suspend fun limits(): RoomLimit? {
             onLimits()
-            return RoomLimit(3, 6)
+            return RoomLimit(3, 6, blend)
         }
 
         override suspend fun create(invite: List<String>): Room {
@@ -235,6 +236,127 @@ class RoomLiveTest {
         rig.live.load()
         settle()
         return rig
+    }
+
+    @Test
+    fun blendRequiresAdvertisedProtocolAndDeepHostWithoutElevatingGuest() = runTest {
+        val source = blendRoom().copy(blend = null)
+        val offer = RoomBlendCommand.Offer("r2", "r3", 30000, 30000)
+        val old = joined(source)
+        old.socketOn = true
+        old.live.hostBlendAllowed = { true }
+        old.live.hostBlend(source, offer)
+        settle()
+        assertTrue(old.sentOps.isEmpty())
+        assertEquals("2", obj(old.sent.first())["transport_version"].toString())
+        val rig = Rig(backgroundScope).apply {
+            blend = true
+            socketOn = true
+            rooms = listOf(source)
+        }
+        rig.live.load()
+        rig.live.hostBlend(source, offer)
+        settle()
+        assertTrue(rig.sentOps.isEmpty())
+        assertEquals("3", obj(rig.sent.first())["transport_version"].toString())
+        rig.live.hostBlendAllowed = { true }
+        rig.live.hostBlend(source, offer)
+        settle()
+        assertEquals(listOf("blend.offer"), rig.sentOps)
+        val message = obj(rig.sent.last())
+        assertEquals("9", message["client_rev"].toString())
+        assertEquals(setOf("type", "a", "b", "version", "a_end_ms", "b_end_ms", "b_in_ms", "duration_ms"),
+            message.getValue("op").jsonObject.keys)
+        assertEquals(source, rig.live.room.value)
+        val plan = blendRoom().copy(rev = 10)
+        rig.live.onState(plan)
+        rig.live.hostBlend(source, offer)
+        rig.live.hostBlend(plan, RoomBlendCommand.Start("b9"))
+        settle()
+        assertEquals(1, rig.sentOps.size)
+        val prepared = plan.copy(rev = 11, blend = plan.blend!!.copy(ready = listOf("host", "guest")))
+        rig.live.onState(prepared)
+        rig.live.hostBlend(prepared, RoomBlendCommand.Start("b9"))
+        settle()
+        assertEquals("blend.start", rig.sentOps.last())
+        rig.live.hostBlendAllowed = { false }
+        rig.live.hostBlend(prepared, RoomBlendCommand.Cancel("b9"))
+        settle()
+        assertEquals("blend.cancel", rig.sentOps.last())
+    }
+
+    @Test
+    fun guestRetriesLocalReadyUntilRevisionChangesAndStopsOnAccountChange() = runTest {
+        val room = blendRoom()
+        val rig = Rig(backgroundScope).apply {
+            blend = true
+            socketOn = true
+            me = "guest"
+            rooms = listOf(room)
+        }
+        rig.live.load()
+        rig.live.hostBlendAllowed = { true }
+        rig.live.hostBlend(room, RoomBlendCommand.Cancel("b9"))
+        rig.live.blendReady(room, true)
+        settle()
+        rig.fire(3000)
+        settle()
+        assertEquals(listOf("blend.ready", "blend.ready"), rig.sentOps)
+        val ack = room.copy(rev = room.rev + 1, blend = room.blend!!.copy(ready = listOf("guest")))
+        rig.live.onState(ack)
+        rig.live.blendReady(ack, true)
+        rig.fire(3000)
+        settle()
+        assertEquals(2, rig.sentOps.size)
+        rig.live.blendReady(ack, false)
+        settle()
+        assertEquals("false", obj(rig.sent.last()).getValue("op").jsonObject["ready"].toString())
+        rig.generation++
+        rig.fire(3000)
+        settle()
+        assertEquals(3, rig.sentOps.size)
+    }
+
+    @Test
+    fun unsupportedArmedPlanCannotRestartBWithAnOrdinaryNext() = runTest {
+        val source = blendRoom("armed")
+        val rig = Rig(backgroundScope).apply {
+            socketOn = true
+            rooms = listOf(source)
+            tracks["sc:1"] = makeTrack("sc:1", "A", 30_000)
+        }
+        rig.live.load()
+        settle()
+        rig.fire(30_000)
+        settle()
+        assertTrue(rig.sentOps.isEmpty())
+        assertNull(rig.follower.followed.last().blend)
+    }
+
+    @Test
+    fun onlyLeaderFinishesArmedPairWithServerDurationAndRetriesLostFinish() = runTest {
+        val source = blendRoom("armed").copy(leader = "guest")
+        val rig = Rig(backgroundScope).apply {
+            blend = true
+            me = "guest"
+            rooms = listOf(source)
+            tracks["sc:1"] = makeTrack("sc:1", "A", 27_000)
+        }
+        rig.live.load()
+        settle()
+        rig.fire(27000)
+        rig.fire(30000) // обрыв в момент конца A
+        settle()
+        assertTrue(rig.sentOps.isEmpty())
+        rig.socketOn = true
+        repeat(2) { rig.fire(3000); settle() }
+        assertEquals(listOf("blend.finish", "blend.finish"), rig.sentOps)
+        assertEquals(0, rig.live.room.value?.pos)
+        rig.live.onState(source.copy(rev = 10, blend = null, pos = 1, anchor = RoomAnchor(31000, 7100)))
+        rig.fire(3000)
+        settle()
+        assertEquals(2, rig.sentOps.size)
+        assertEquals(1, rig.live.room.value?.pos)
     }
 
     // --- вход и предсказание

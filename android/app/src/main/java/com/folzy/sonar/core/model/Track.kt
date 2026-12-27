@@ -136,9 +136,16 @@ sealed interface StreamSource {
     val url: String
     val quality: String
 
-    data class File(override val url: String, override val quality: String) : StreamSource
+    /** Метка конкретного результата разрешения. Резерв и отрывок не подходят для общего сведения. */
+    val original: Boolean
+    fun alternate(): StreamSource = when (this) {
+        is File -> copy(original = false)
+        is Hls -> copy(original = false)
+    }
 
-    data class Hls(override val url: String, override val quality: String) : StreamSource
+    data class File(override val url: String, override val quality: String, override val original: Boolean = true) : StreamSource
+
+    data class Hls(override val url: String, override val quality: String, override val original: Boolean = true) : StreamSource
 }
 
 /**

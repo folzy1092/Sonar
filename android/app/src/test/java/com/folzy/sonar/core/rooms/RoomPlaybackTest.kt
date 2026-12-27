@@ -195,6 +195,12 @@ class RoomPlaybackTest {
     private class FakePlayer : RoomPlayer {
         override var generation = RoomGeneration(0, 0)
         var state: RoomLocal? = null
+        var prepared: RoomOverlap? = null
+        override suspend fun prepareBlend(room: Room, track: Track, stale: () -> Boolean): RoomOverlap? {
+            calls += "prepare:" + track.ref
+            return prepared
+        }
+
         var opening = false
         var result = RoomOpen.Opened
         val calls = mutableListOf<String>()
@@ -242,6 +248,122 @@ class RoomPlaybackTest {
             calls += if (leaving) "end" else "clear"
             state = null
             opening = false
+        }
+    }
+
+    private class PairDecks : RoomOverlap {
+        override var lengthA = 30000L
+        override var lengthB = 30000L
+        override var valid = true
+        val frames = mutableListOf<RoomBlend.Frame>()
+        var paused = false
+        var accepted = false
+        override fun pause() { paused = true }
+        override fun promote(): Boolean { accepted = true; return true }
+        override fun close() { valid = false }
+        override fun render(frame: RoomBlend.Frame) {
+            frames += frame
+            paused = !frame.runB
+        }
+    }
+
+    @Test
+    fun preparesOnceUsesLiveClockAndHandsOffDuplicateOnlyOnServerEntry() = runTest {
+        val pair = PairDecks()
+        val player = FakePlayer().apply {
+            state = RoomLocal("sc:1", 26000, 30000, true)
+            prepared = pair
+        }
+        val replies = mutableListOf<Boolean>()
+        var now = 27000L
+        val playback = RoomPlayback(player, ::makeTrack, { now }, backgroundScope) { _, ok -> replies += ok }
+        playback.follow(blendRoom())
+        runCurrent()
+        assertEquals(listOf(true), replies)
+        assertTrue(pair.frames.isEmpty())
+        playback.follow(blendRoom("armed").copy(rev = 11))
+        advanceTimeBy(110)
+        assertEquals(3100L, pair.frames.last().bMs)
+        assertTrue(pair.frames.last().runB)
+        playback.pauseLocally()
+        assertTrue(pair.paused)
+        now = 29000
+        advanceTimeBy(60)
+        assertFalse(pair.frames.last().runB)
+        playback.resyncNow()
+        advanceTimeBy(40)
+        assertEquals(5100L, pair.frames.last().bMs)
+        assertTrue(pair.frames.last().runB)
+        assertEquals(1, player.calls.count { it.startsWith("prepare:") })
+        now = 31500
+        advanceTimeBy(1000)
+        assertTrue(pair.frames.last().finished)
+        assertFalse(pair.accepted)
+        playback.follow(blendRoom().copy(rev = 12, blend = null, pos = 1, anchor = RoomAnchor(now, 7600)))
+        runCurrent()
+        assertTrue(pair.accepted)
+        assertFalse(player.calls.any { it == "clear" || it.startsWith("open:") })
+        playback.stop()
+    }
+
+    @Test
+    fun missingAOrBAndChangedLengthRejectInsteadOfBlockingTheRoom() = runTest {
+        for (failure in listOf("a", "b", "short-a", "long-b", "denied")) {
+            val pair = PairDecks().apply {
+                if (failure == "short-a") lengthA -= 101
+                if (failure == "long-b") lengthB += 101
+            }
+            val player = FakePlayer().apply {
+                if (failure == "a") lastFailedRef = "sc:1"
+                else state = RoomLocal("sc:1", 1000, 30000, true)
+                if (failure != "denied") prepared = pair
+            }
+            val replies = mutableListOf<Boolean>()
+            val playback = RoomPlayback(player, { makeTrack(it).copy(available = failure != "b") },
+                { 2000L }, backgroundScope) { _, ok -> replies += ok }
+            playback.follow(blendRoom())
+            runCurrent()
+            assertEquals(listOf(false), replies, failure)
+            assertTrue(pair.frames.isEmpty())
+            assertFalse(pair.accepted)
+            playback.stop()
+        }
+    }
+
+    @Test
+    fun missingOriginalWhenBIsAvailableRejectsWithoutWaitingForWholeTimeout() = runTest {
+        val source = blendRoom().let {
+            it.copy(queue = listOf(it.queue.first(), it.queue.last().copy(ref = "sc:2")))
+        }
+        val player = FakePlayer().apply { prepared = PairDecks() }
+        val replies = mutableListOf<Boolean>()
+        val playback = RoomPlayback(player, { if (it == "sc:1") error("no source") else makeTrack(it) },
+            { 2000L }, backgroundScope) { _, ok -> replies += ok }
+        playback.follow(source)
+        advanceTimeBy(200)
+        assertEquals(listOf(false), replies)
+        assertFalse(player.calls.any { it.startsWith("prepare:") })
+        playback.stop()
+    }
+
+    @Test
+    fun differentEntryAndPersonalQueueRevokePreparedBWithoutPromotion() = runTest {
+        for (personal in listOf(true, false)) {
+            val pair = PairDecks()
+            val player = FakePlayer().apply {
+                state = RoomLocal("sc:1", 26000, 30000, true)
+                prepared = pair
+            }
+            val playback = RoomPlayback(player, ::makeTrack, { 27000L }, backgroundScope)
+            playback.follow(blendRoom("armed"))
+            runCurrent()
+            if (personal) player.generation = RoomGeneration(0, 1)
+            else playback.follow(blendRoom().copy(rev = 11, pos = 1, blend = null,
+                queue = listOf(RoomItem("sc:1", "host", "r2"), RoomItem("sc:1", "host", "r4"))))
+            advanceTimeBy(200)
+            assertFalse(pair.valid)
+            assertFalse(pair.accepted)
+            playback.stop()
         }
     }
 
