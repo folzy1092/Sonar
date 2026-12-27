@@ -1217,6 +1217,74 @@ class RoomLiveTest {
     }
 
     @Test
+    fun fourHostPausesAcrossControlsSendOnceAndStaySilentAfterLostSendAndOldPlayingRevision() = runTest {
+        val initial = room(playing = true, rev = 12)
+        val rig = Rig(backgroundScope)
+        rig.tracks["sc:1"] = makeTrack("sc:1", "A", durationMs = 10_000)
+        rig.rooms = listOf(initial)
+        val live = rig.live
+        live.load()
+        settle()
+        rig.localNow += 9_999
+        val attempts = mutableListOf<JsonObject>()
+        rig.beforeSend = { message ->
+            val request = obj(message)
+            if (request["op"]?.jsonObject?.get("type")?.string == "pause") {
+                attempts += request
+                throw IOException("offline")
+            }
+        }
+        val previous = rig.follower.followed.size
+        for (control in listOf(RoomControl.Player, RoomControl.MediaSession, RoomControl.MediaSession, RoomControl.Room))
+            live.transport("r1", RoomCommand.SetPlaying(false), control)
+        settle()
+        assertEquals(12, attempts.single()["client_rev"]!!.jsonPrimitive.int)
+        assertEquals(9_999, attempts.single()["op"]!!.jsonObject["position_ms"]!!.jsonPrimitive.int)
+        rig.fire(RoomLive.PREDICT_TTL_MS)
+        settle()
+        assertTrue(rig.sent.any { obj(it)["pause_check"]?.string != null })
+        live.receive(state(initial))
+        assertFalse(rig.follower.followed.drop(previous).any { it.playing })
+        assertFalse(live.canPlay("room:r1", "sc:1"))
+        assertTrue(live.awaitingConfirmation.value)
+        live.receive(state(initial.copy(rev = 13, playing = false)))
+        assertFalse(live.awaitingConfirmation.value)
+        live.transport("r1", RoomCommand.SetPlaying(true), RoomControl.Player)
+        settle()
+        assertEquals(listOf("play"), rig.sentOps)
+        assertEquals(1, attempts.size)
+        assertEquals(true, live.room.value?.playing)
+    }
+
+    @Test
+    fun fourGuestPausesAreLocalAndCannotFollowAnotherAccount() = runTest {
+        val initial = room("other", members = listOf("host"), playing = true)
+        val rig = joined(initial)
+        val live = rig.live
+        val session = live.session
+        for (control in listOf(RoomControl.Player, RoomControl.MediaSession, RoomControl.MediaSession, RoomControl.Room))
+            live.transport("r1", RoomCommand.SetPlaying(false), control)
+        val next = initial.copy(rev = 2, pos = 1)
+        repeat(2) { live.receive(state(next)) }
+        settle()
+        assertTrue(live.localPaused.value)
+        assertEquals(1, rig.follower.pauses)
+        assertTrue(rig.sentOps.isEmpty())
+        assertFalse(live.canPlay("room:r1", "sc:2"))
+        rig.generation++
+        rig.rooms = emptyList()
+        live.load()
+        settle()
+        assertFalse(live.localPaused.value)
+        assertNull(live.room.value)
+        assertTrue(live.tracks.value.isEmpty())
+        live.receive(state(next.copy(rev = 3)))
+        live.transport("r1", RoomCommand.SetPlaying(false), RoomControl.MediaSession, session)
+        assertNull(live.room.value)
+        assertTrue(rig.sentOps.isEmpty())
+    }
+
+    @Test
     fun hostPauseFromEachControlIsIdempotentAndWaitsForAnActualReply() = runTest {
         for (source in RoomControl.entries) {
             val initial = room(leader = "guest", members = listOf("guest"), playing = true)
