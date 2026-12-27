@@ -7,11 +7,18 @@ import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.os.Handler
 import android.os.SystemClock
 import android.view.KeyEvent
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
 import com.folzy.sonar.SonarApp
 import com.folzy.sonar.playback.PlaybackCommands
 import com.folzy.sonar.playback.PlaybackService
+import com.folzy.sonar.playback.blend.BlendPlayerDeck
+import com.folzy.sonar.playback.blend.ServiceDecks
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -19,7 +26,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
 /** Только офлайн-стенд. Не очищает снимок и не подменяет очередь синтетической вне теста. */
-internal suspend fun checkTransport(context: Context, restoreOnly: Boolean): String = withContext(Dispatchers.Main) {
+internal suspend fun checkTransport(context: Context, restoreOnly: Boolean, fallback: Boolean): String = withContext(Dispatchers.Main) {
     val state = PlaybackService.state
     suspend fun until(timeout: Long = 8_000, test: () -> Boolean) = withTimeout(timeout) {
         while (!test()) delay(80)
@@ -79,8 +86,22 @@ internal suspend fun checkTransport(context: Context, restoreOnly: Boolean): Str
         val target = service.exo.duration - 45_000
         system.transportControls.seekTo(target)
         until { abs(first.currentPosition - target) < 2000 && synchronizedWith(current.title) }
-        until(75_000) { state.value.current?.ref == next.ref }
-        check(service === PlaybackCommands.handoffService() && service.exo !== first)
+        val route = if (fallback) {
+            val probe = DelayedStandby(service, current.ref, next.ref)
+            try {
+                until(75_000) { probe.sawFailureWhileAPlayed() }
+                until(30_000) { state.value.current?.ref == next.ref && synchronizedWith(next.title) }
+                check(service.exo === first)
+                probe.result()
+            } finally {
+                probe.detach()
+            }
+        } else {
+            until(75_000) { state.value.current?.ref == next.ref }
+            check(service.exo !== first)
+            "deck changed"
+        }
+        check(service === PlaybackCommands.handoffService())
         until { synchronizedWith(next.title) }
         val transfer = service.exo.currentPosition
         button(KeyEvent.KEYCODE_MEDIA_PAUSE)
@@ -92,9 +113,65 @@ internal suspend fun checkTransport(context: Context, restoreOnly: Boolean): Str
         button(KeyEvent.KEYCODE_MEDIA_PAUSE)
         until { !service.exo.isPlaying && !first.isPlaying && system.playbackState?.state == PlaybackState.STATE_PAUSED }
         check(state.value.current?.ref == next.ref && state.value.pos == before.pos + 1 && tokens() == listOf(token))
-        "A->B transfer=${transfer}ms one notification and session token, deck changed, metadata/duration/rate/clock, seek A+B, pause/play/pause"
+        "A->B transfer=${transfer}ms one notification and session token, $route, metadata/duration/rate/clock, seek A+B, pause/play/pause"
     } finally {
         if (service.exo.playWhenReady) service.pauseByUser()
         service.flushSnapshot()
+    }
+}
+
+/**
+ * Только в тестовом APK задерживаем поток декодирования B на 1,1 с при его первом запуске.
+ * Не блокируем главный поток, воспроизведение A и таймер ожидания вывода второго дека.
+ */
+@OptIn(UnstableApi::class)
+private class DelayedStandby(service: PlaybackService, val from: String, val to: String) {
+    // Закрытый второй плеер нужен только стенду. Не добавляем в сервис команды управления им.
+    private val decks = PlaybackService::class.java.getDeclaredField("decks")
+        .apply { isAccessible = true }.get(service) as ServiceDecks
+    private val first: ExoPlayer = service.exo
+    private val second = (decks.standby as BlendPlayerDeck).exo
+    private var launches = 0
+    private var ended = false
+    private var startMs: Long? = null
+    private var opens = 0
+    private val observeFirst = object : Player.Listener {
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_ENDED) ended = true
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (mediaItem?.mediaId != to) return
+            opens++
+            startMs = first.currentPosition
+        }
+    }
+    private val delaySecond = object : Player.Listener {
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (!playWhenReady || second.currentMediaItem?.mediaId != to || ++launches != 1) return
+            check(Handler(second.playbackLooper).postAtFrontOfQueue { SystemClock.sleep(1_100) })
+            second.seekTo(500L)
+        }
+    }
+
+    init {
+        check(second.playbackLooper !== first.playbackLooper && second.playbackLooper !== first.applicationLooper)
+        first.addListener(observeFirst)
+        second.addListener(delaySecond)
+    }
+
+    fun sawFailureWhileAPlayed(): Boolean = launches == 1 && decks.blend.failedOutputFor(from, to) &&
+        first.currentMediaItem?.mediaId == from && first.isPlaying && !second.playWhenReady
+
+    fun result(): String {
+        check(ended && opens == 1 && startMs == 0L && launches == 1 && !second.playWhenReady) {
+            "ended=$ended opens=$opens startMs=$startMs launches=$launches"
+        }
+        return "B delayed 1100ms, A EOF, same deck B from 0ms"
+    }
+
+    fun detach() {
+        first.removeListener(observeFirst)
+        second.removeListener(delaySecond)
     }
 }

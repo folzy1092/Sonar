@@ -1075,6 +1075,67 @@ class ServiceDecksBlendTest {
         }
     }
 
+    /** Дек B уже получил play, но остался в буферизации. Важно не запустить его повторно через кроссфейд. */
+    private fun bufferingAfterPlay(): Rig = rig().also { r ->
+        loadedForBlend(r)
+        r.second.frozen = true
+        var steps = 0
+        while (!r.second.isPlaying && steps++ < 250) r.run(STEP)
+        assertTrue(r.second.isPlaying)
+        assertEquals(0f, r.second.outputVolume)
+        r.second.isReady = false
+        r.second.suppressed = true
+        r.second.timeSec = 0.5
+        assertTrue(r.host.lines.any { "TRANSITION_SECOND_DECK_STARTED" in it })
+    }
+
+    @Test
+    fun delayedDjTickReleasesBufferingBAndLetsAReachNormalEnd() {
+        val r = bufferingAfterPlay()
+        val start = r.first.positionMs
+        // Один опоздавший callback вместо регулярных тиков, как на загруженном устройстве.
+        r.first.step(1.087)
+        r.host.elapse(1.087)
+        assertTrue(r.first.positionMs > start)
+        assertTrue(r.decks.blend.failedOutputFor("a", "b"))
+        assertEquals(BlendPhase.FALLBACK, r.decks.blend.phase)
+        assertTrue(r.first.isPlaying)
+        assertEquals(1f, r.first.outputVolume)
+        assertFalse(r.decks.holdingRate)
+        assertNull(r.second.ref)
+        assertTrue(r.second.isPaused)
+        r.second.suppressed = false
+        r.second.frozen = false
+        r.run((r.first.durationMs - r.first.positionMs) / 1000.0)
+        assertEquals(1, r.host.prepares.size)
+        assertEquals(1, r.host.lines.count { "TRANSITION_FAILED" in it && "нет_вывода_B" in it })
+        assertSame(r.first, r.main)
+        assertTrue(r.first.isPlaying)
+        assertEquals(0, r.host.finishPlays)
+        assertTrue(r.host.promotions.isEmpty())
+        assertEquals("b", r.host.upcoming?.ref)
+        assertFalse(r.decks.onItemEnded(), "После конца A сервис должен открыть B обычным путём")
+        r.host.index++
+        r.decks.onLoadCurrent()
+        assertFalse(r.decks.blend.failedOutputFor("a", "b"))
+        assertEquals(0, r.host.activeTimers)
+    }
+
+    @Test
+    fun endBeforeDelayedDjTickCancelsThePendingConfirmation() {
+        val r = bufferingAfterPlay()
+        r.first.timeSec = r.first.durationMs / 1000.0
+        assertFalse(r.decks.onItemEnded())
+        r.host.advance(2.0)
+        assertTrue(r.decks.blend.failedOutputFor("a", "b"))
+        assertEquals(1, r.host.lines.count { "TRANSITION_FAILED" in it })
+        assertTrue(r.host.promotions.isEmpty())
+        assertEquals(0, r.host.finishPlays)
+        assertTrue(r.second.isPaused)
+        assertNull(r.second.ref)
+        assertEquals(0, r.host.activeTimers)
+    }
+
     @Test
     fun djStandbyInheritsExistingSleepGainEvenIfLoadingFinishesLater() {
         val r = rig()

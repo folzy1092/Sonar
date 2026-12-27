@@ -112,10 +112,10 @@ class ImportRecoveryCheck : Instrumentation() {
                         "density" -> densityCheck()
                         "queue-recovery" -> checkQueueRecovery(directory)
                         "waveform" -> checkWaveform(context, directory)
-                        "system-session", "restored" -> {
+                        "system-session", "system-fallback", "restored" -> {
                             startActivitySync(Intent(targetContext, SonarActivity::class.java)
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                            checkTransport(targetContext, restoreOnly = mode == "restored")
+                            checkTransport(targetContext, restoreOnly = mode == "restored", fallback = mode == "system-fallback")
                         }
                         "clip" -> {
                             startActivitySync(Intent(targetContext, SonarActivity::class.java)
