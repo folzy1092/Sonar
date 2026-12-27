@@ -214,7 +214,17 @@ fun BlendPlanner.evaluate(p: BlendPair, kind: BlendKind, anchor: Int, entry: Int
     }
     if (tight && kind == BlendKind.FILTER) parts[ScorePart.FIT] = 1.0
     if (tight && kind == BlendKind.SMOOTH) parts[ScorePart.FIT] = 0.0
+    val end = (p.lastWordEnd - outMs) / barMs(a)
+    val word = p.firstWord?.let { (it - inMs) / (ratio * barMs(b)) } ?: Double.POSITIVE_INFINITY
+    val phrase = auto && kind == BlendKind.SMOOTH && shape.bars >= 2 &&
+        end >= 0.25 && end + 0.25 <= minOf(shape.bars.toDouble(), word)
+    val pause = auto && kind == BlendKind.DROP && sync && facts.dropB && anchor >= 2 &&
+        anchor <= a.bars.energy.size && entry < b.bars.energy.size && entry < b.bars.onsets.size &&
+        a.bars.energy[anchor - 1] <= 0.08 && a.bars.energy[anchor - 2] >= 0.35 &&
+        b.bars.energy[entry] >= 0.55 && b.bars.onsets[entry] >= 0.45 && p.lastWordEnd <= endAMs - barMs(a)
     val result = TransitionPlan(
+        phraseEndBar = if (phrase) end else null,
+        naturalBreak = if (pause) true else null,
         kind = kind,
         sync = sync,
         bars = shape.bars,

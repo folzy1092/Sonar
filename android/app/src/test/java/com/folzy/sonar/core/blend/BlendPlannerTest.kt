@@ -21,6 +21,37 @@ class BlendPlannerTest {
     private fun <T : Any> unwrap(x: T?): T = assertNotNull(x)
 
     @Test
+    fun lastLineProtectsMidBandUntilEnd() {
+        val a = f.track("sc:a", energy = 0.15).copy(version = 2)
+        val b = f.track("ym:b", energy = 0.15).copy(version = 2)
+        val voice = BlendVocalTiming(0.9, listOf(BlendVocalTiming.Span(a.endMs - 7200, a.endMs - 2500, BlendVocalTiming.Role.MAIN)))
+        val opts = f.opts.copy(timing = BlendTiming.Auto, cutSec = 0.0, vocalsA = voice,
+            vocalsB = BlendVocalTiming(0.9, listOf(BlendVocalTiming.Span(29000.0, 32000.0, BlendVocalTiming.Role.MAIN))))
+        val v = plan(a, b, opts).first { it.phraseEndBar != null }
+        val end = assertNotNull(v.phraseEndBar)
+        val curves = BlendMix.curvesFor(v, 22050.0)
+        val line = BlendMix.paramsAt(curves, end)
+        assertEquals(0.0, line.first.mid)
+        assertEquals(-18.0, line.second.mid)
+        assertEquals(0.0, BlendMix.paramsAt(curves, end + 0.25).second.mid)
+        assertFalse(plan(a, b, opts.copy(vocalsA = voice.copy(confidence = 0.3))).any { it.phraseEndBar != null })
+    }
+
+    @Test
+    fun pauseComesOnlyFromRecording() {
+        val a = f.track("sc:a", energy = 0.8).copy(version = 2)
+        val b = f.track("ym:b", energy = 0.85).copy(version = 2, phrases = listOf(BlendPhrase(0, PhraseKind.DROP)))
+        val opts = f.opts.copy(timing = BlendTiming.Auto, cutSec = 0.0)
+        assertFalse(plan(a, b, opts).any { it.naturalBreak == true })
+        val quiet = a.copy(bars = a.bars.copy(energy = a.bars.energy.toMutableList().also { it[63] = 0.02 }))
+        val v = plan(quiet, b, opts).first { it.naturalBreak == true }
+        val curves = BlendMix.curvesFor(v, 24000.0)
+        assertFalse(DeckParam.ECHO_SEND in curves.a)
+        assertFalse(DeckParam.FEEDBACK in curves.a)
+        assertEquals(1.0, BlendMix.paramsAt(curves, v.bars - 0.5).first.gain)
+    }
+
+    @Test
     fun lengthBarsWholeBarsTwoToThirtyTwo() {
         assertEquals(8, BlendPlanner.lengthBars(15.0, 128.0))
         assertEquals(16, BlendPlanner.lengthBars(30.0, 128.0))

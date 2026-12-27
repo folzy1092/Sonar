@@ -40,7 +40,7 @@ object BlendScreensLogic {
 
     fun planLines(plan: BlendView.PlanCard, fromTitle: String, toTitle: String): PlanLines {
         val head = listOf(
-            t(BlendView.kindText(plan.kind).name), if (plan.sync) t("бит в бит") else t("Без синхронизации"),
+            t(plan.variant ?: BlendView.kindText(plan.kind).name), if (plan.sync) t("бит в бит") else t("Без синхронизации"),
             t("{n} с", mapOf("n" to number(plan.sec))),
             t("момент {rank} из {total}", mapOf("rank" to plan.rank.toString(), "total" to plan.total.toString())),
         ).joinToString(" · ")

@@ -232,6 +232,17 @@ extension BlendPlanner {
             result.bassSwapBar = bassTransfer(a, b, out: outBar, entry: entry, bars: shape.bars, ratio: p.beatRatio)
         }
         if p.vocalPickup { result.vocalPickup = true }
+        if automatic && kind == .smooth && shape.bars >= 2 && p.lastWordEnd > outMs {
+            let end = (p.lastWordEnd - outMs) / barMs(a)
+            let word = p.firstWord.map { ($0 - inMs) / (ratio * barMs(b)) } ?? Double.infinity
+            if end >= 0.25 && end + 0.25 <= min(Double(shape.bars), word) { result.phraseEndBar = end }
+        }
+        if automatic && kind == .drop && sync && facts.dropB && anchor >= 2 &&
+            anchor <= a.bars.energy.count && entry < b.bars.energy.count && entry < b.bars.onsets.count &&
+            a.bars.energy[anchor - 1] <= 0.08 && a.bars.energy[anchor - 2] >= 0.35 &&
+            b.bars.energy[entry] >= 0.55 && b.bars.onsets[entry] >= 0.45 && p.lastWordEnd <= endAMs - barMs(a) {
+            result.naturalBreak = true
+        }
         if automatic && !p.voiceA.spans.isEmpty && !p.voiceB.spans.isEmpty {
             let conflict = vocalOverlap(result, p, cache: &voiceCurves)
             result.parts[.vocal] = 1 - p.voiceWeight * (1 - 1 / (1 + 2 * conflict))
@@ -303,6 +314,7 @@ extension BlendPlanner {
         let join: Int
         let swap: Double?
         let vocalPickup: Bool
+        let phraseEndBar: Double?
     }
 
     static func vocalOverlap(_ plan: TransitionPlan, _ pair: BlendPair) -> Double {
@@ -327,7 +339,7 @@ extension BlendPlanner {
         guard ai < a.count, first < b.count, a[ai].startMs < plan.outMs + until * barA,
               b[first].startMs < timeB(until) else { return 0 }
         let id = VocalShape(kind: plan.kind, bars: plan.bars, join: plan.inAtBar,
-                            swap: plan.bassSwapBar, vocalPickup: plan.vocalPickup == true)
+                            swap: plan.bassSwapBar, vocalPickup: plan.vocalPickup == true, phraseEndBar: plan.phraseEndBar)
         let curves: BlendCurves
         if let previous = cache[id] {
             curves = previous

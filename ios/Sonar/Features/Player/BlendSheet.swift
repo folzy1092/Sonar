@@ -235,7 +235,7 @@ struct BlendSheet: View {
     @ViewBuilder
     private func planLines(_ plan: BlendView.PlanCard) -> some View {
         let head = [
-            t(BlendView.kindText(plan.kind).name),
+            t(plan.variant ?? BlendView.kindText(plan.kind).name),
             plan.sync ? t("бит в бит") : t("без бита"),
             t("{n} с", ["n": String(format: "%g", plan.sec)]),
             t("момент {rank} из {total}", ["rank": "\(plan.rank)", "total": "\(plan.total)"]),

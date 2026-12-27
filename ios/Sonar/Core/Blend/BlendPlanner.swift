@@ -108,6 +108,8 @@ struct TransitionPlan: Codable, Hashable, Sendable {
     var bassSwapBar: Double? = nil
     /// Перед главным вокалом не хватает четверти секунды. B входит короткой огибающей.
     var vocalPickup: Bool? = nil
+    var phraseEndBar: Double? = nil
+    var naturalBreak: Bool? = nil
 }
 
 enum BlendPlanner {

@@ -115,6 +115,10 @@ export interface TransitionPlan {
   bassSwapBar?: number
   /** Укороченная атака B, чтобы было слышно затакт. */
   vocalPickup?: boolean
+  /** Конец достоверной строки A в тактах общего времени. */
+  phraseEndBar?: number
+  /** В A есть естественная пауза перед сильной долей B. */
+  naturalBreak?: boolean
 }
 
 export interface Shape {
@@ -453,6 +457,17 @@ function evaluate(p: Pair, c: Candidate): TransitionPlan | null {
   if (auto && sync && c.kind === 'bass') {
     const swap = bassTransfer(a, b, outBar, c.entry, shape.bars, p.beatRatio)
     if (swap !== undefined) result.bassSwapBar = swap
+  }
+  if (auto && c.kind === 'smooth' && shape.bars >= 2 && p.lastWordEnd > outMs) {
+    const end = (p.lastWordEnd - outMs) / barMs(a)
+    const word = p.firstWord === undefined ? Infinity : (p.firstWord - inMs) / (ratio * barMs(b))
+    // Не приглушаем первое слово B, когда ему уже тесно. У такой пары остаётся обычный план.
+    if (end >= .25 && end + .25 <= Math.min(shape.bars, word)) result.phraseEndBar = end
+  }
+  if (auto && c.kind === 'drop' && sync && facts.dropB && c.anchor >= 2 &&
+      a.bars.energy[c.anchor - 1] <= .08 && a.bars.energy[c.anchor - 2] >= .35 &&
+      b.bars.energy[c.entry] >= .55 && b.bars.onsets[c.entry] >= .45 && p.lastWordEnd <= endAMs - barMs(a)) {
+    result.naturalBreak = true
   }
   if (auto && p.voice.a.length && p.voice.b.length) {
     const conflict = vocalOverlap(result, p.voice, barMs(a), barMs(b), opts.heldTempo)

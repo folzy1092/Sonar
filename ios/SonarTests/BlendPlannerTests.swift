@@ -17,6 +17,45 @@ final class BlendPlannerTests: XCTestCase {
         BlendPlanner.plan(a, b, opts: opts)
     }
 
+    func testLastLineProtectsMidBandUntilEnd() throws {
+        var a = F.track("sc:a", energy: 0.15)
+        var b = F.track("ym:b", energy: 0.15)
+        a.version = 2
+        b.version = 2
+        var opts = F.opts
+        opts.timing = .auto
+        opts.cutSec = 0
+        opts.vocalsA = .init(confidence: 0.9, spans: [.init(startMs: a.endMs - 7200, endMs: a.endMs - 2500, role: .main)])
+        opts.vocalsB = .init(confidence: 0.9, spans: [.init(startMs: 29000, endMs: 32000, role: .main)])
+        let v = try XCTUnwrap(plan(a, b, opts).first { $0.phraseEndBar != nil })
+        let end = try XCTUnwrap(v.phraseEndBar)
+        let curves = BlendMix.curvesFor(v, nyquist: 22050)
+        let line = BlendMix.paramsAt(curves, bar: end)
+        XCTAssertEqual(line.a.mid, 0)
+        XCTAssertEqual(line.b.mid, -18)
+        XCTAssertEqual(BlendMix.paramsAt(curves, bar: end + 0.25).b.mid, 0)
+        opts.vocalsA?.confidence = 0.3
+        XCTAssertFalse(plan(a, b, opts).contains { $0.phraseEndBar != nil })
+    }
+
+    func testPauseComesOnlyFromRecording() throws {
+        var a = F.track("sc:a", energy: 0.8)
+        var b = F.track("ym:b", energy: 0.85)
+        a.version = 2
+        b.version = 2
+        b.phrases = [.init(bar: 0, kind: .drop)]
+        var opts = F.opts
+        opts.timing = .auto
+        opts.cutSec = 0
+        XCTAssertFalse(plan(a, b, opts).contains { $0.naturalBreak == true })
+        a.bars.energy[63] = 0.02
+        let v = try XCTUnwrap(plan(a, b, opts).first { $0.naturalBreak == true })
+        let curves = BlendMix.curvesFor(v, nyquist: 24000)
+        XCTAssertNil(curves.a[.echoSend])
+        XCTAssertNil(curves.a[.feedback])
+        XCTAssertEqual(BlendMix.paramsAt(curves, bar: Double(v.bars) - 0.5).a.gain, 1)
+    }
+
     func testLengthBarsWholeBarsTwoToThirtyTwo() {
         XCTAssertEqual(BlendPlanner.lengthBars(15, tempo: 128), 8)
         XCTAssertEqual(BlendPlanner.lengthBars(30, tempo: 128), 16)

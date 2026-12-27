@@ -58,13 +58,13 @@ internal object BlendArrangement {
     }
 
     class VoiceContext(val a: List<BlendVocalTiming.Span>, val b: List<BlendVocalTiming.Span>) {
-        private data class Shape(val kind: BlendKind, val bars: Int, val entry: Int, val swap: Double?, val pickup: Boolean?)
+        private data class Shape(val kind: BlendKind, val bars: Int, val entry: Int, val swap: Double?, val pickup: Boolean?, val phrase: Double?)
         private val curves = HashMap<Shape, BlendCurves>()
         val startA = SpanIndex(a)
         val startB = SpanIndex(b)
 
         /** У одной пары одинаковы исходный темп и громкость. Варианты отличаются формой огибающих. */
-        fun curves(plan: TransitionPlan) = curves.getOrPut(Shape(plan.kind, plan.bars, plan.inAtBar, plan.bassSwapBar, plan.vocalPickup)) {
+        fun curves(plan: TransitionPlan) = curves.getOrPut(Shape(plan.kind, plan.bars, plan.inAtBar, plan.bassSwapBar, plan.vocalPickup, plan.phraseEndBar)) {
             BlendMix.curvesFor(plan, 24_000.0)
         }
     }

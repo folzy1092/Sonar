@@ -70,7 +70,7 @@ export function vocalOverlap(plan: TransitionPlan, ctx: ReturnType<typeof voiceC
   const bi = ctx.startB(plan.inMs)
   if (ai >= a.length || bi >= b.length || a[ai].startMs >= plan.outMs + until * barA ||
       b[bi].startMs >= startB(until)) return 0
-  const id = `${plan.kind}:${plan.bars}:${join}:${plan.bassSwapBar ?? ''}:${plan.vocalPickup ? 1 : 0}`
+  const id = `${plan.kind}:${plan.bars}:${join}:${plan.bassSwapBar ?? ''}:${plan.vocalPickup ? 1 : 0}:${plan.phraseEndBar ?? ''}`
   let curves = ctx.curves.get(id)
   if (!curves) {
     curves = curvesFor(plan,24000)

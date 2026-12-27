@@ -229,6 +229,21 @@ export function curvesFor(plan: TransitionPlan, nyquist: number): BlendCurves {
     drop: () => drop(plan),
   }
   const { a, b } = byKind[plan.kind]()
+  const end = plan.phraseEndBar
+  if (plan.kind === 'smooth' && end !== undefined && end >= .25 && end + .25 <= plan.bars) {
+    // Последняя строка остаётся в центре спектра A, по краям уже слышно вступление B.
+    a.mid = [k(0, 0), k(end, 0), k(end + .25, -12)]
+    b.mid = [k(0, -18), k(end, -18), k(end + .25, 0)]
+    a.gain = [k(0, 1), k(end, .87), k(plan.bars, 0, 'eq')]
+    b.gain = [k(0, 0), k(end, .48, 'eq'), k(plan.bars, 1, 'eq')]
+    b.high = [k(0, -6), k(end, -2), k(end + .25, 0)]
+  }
+  if (plan.kind === 'drop' && plan.naturalBreak) {
+    // Не заполняем записанную паузу эхом и не добавляем разрыв в фонограмму.
+    delete a.echoSend
+    delete a.feedback
+    a.gain = [k(0, 1), k(plan.bars, 1), k(plan.bars + barsOf(plan, DROP_SEC), 0)]
+  }
   const lastKey = Math.max(...[a, b].flatMap((d) => Object.values(d).flatMap((c) => c.map((x) => x.bar))))
   return {
     a,

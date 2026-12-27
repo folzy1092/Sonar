@@ -108,6 +108,7 @@ internal fun BlendMix.echo(plan: TransitionPlan): Pair<BlendDeckCurves, BlendDec
 
 internal fun BlendMix.smooth(plan: TransitionPlan): Pair<BlendDeckCurves, BlendDeckCurves> {
     val n = plan.bars.toDouble()
+    val end = plan.phraseEndBar
     val a: BlendDeckCurves = mapOf(
         DeckParam.GAIN to listOf(key(0.0, 1.0), key(n, 0.0, Shape.EQ)),
         DeckParam.LOW to listOf(key((3 * n) / 8, 0.0), key(n / 2, SMOOTH_MEET_DB), key((3 * n) / 4, OFF_DB)),
@@ -120,12 +121,29 @@ internal fun BlendMix.smooth(plan: TransitionPlan): Pair<BlendDeckCurves, BlendD
         DeckParam.MID to listOf(key(0.0, SMOOTH_FADE_DB), key(n, 0.0)),
         DeckParam.HIGH to listOf(key(0.0, SMOOTH_FADE_DB), key(n, 0.0)),
     )
+    if (end != null && end >= 0.25 && end + 0.25 <= n) {
+        return (a + mapOf(
+            DeckParam.MID to listOf(key(0.0, 0.0), key(end, 0.0), key(end + 0.25, -12.0)),
+            DeckParam.GAIN to listOf(key(0.0, 1.0), key(end, 0.87), key(n, 0.0, Shape.EQ)),
+        )) to (b + mapOf(
+            DeckParam.MID to listOf(key(0.0, -18.0), key(end, -18.0), key(end + 0.25, 0.0)),
+            DeckParam.GAIN to listOf(key(0.0, 0.0), key(end, 0.48, Shape.EQ), key(n, 1.0, Shape.EQ)),
+            DeckParam.HIGH to listOf(key(0.0, -6.0), key(end, -2.0), key(end + 0.25, 0.0)),
+        ))
+    }
     return a to b
 }
 
 internal fun BlendMix.drop(plan: TransitionPlan): Pair<BlendDeckCurves, BlendDeckCurves> {
     val n = plan.bars.toDouble()
     val cut = barsOf(plan, DROP_SEC)
+    if (plan.naturalBreak == true) {
+        return mapOf(
+            DeckParam.GAIN to listOf(key(0.0, 1.0), key(n, 1.0), key(n + cut, 0.0)),
+            DeckParam.HP_HZ to listOf(key(0.0, HP_FROM), key(n, DROP_HP_TO, Shape.EXP)),
+            DeckParam.MID to listOf(key(n - 1, 0.0), key(n, DROP_MID_DB)),
+        ) to mapOf(DeckParam.GAIN to listOf(key(n, 0.0), key(n + cut, 1.0)))
+    }
     val tail = n + 2
     val a: BlendDeckCurves = mapOf(
         DeckParam.GAIN to listOf(key(0.0, 1.0), key(n, dropGain), key(n + cut, 0.0)),

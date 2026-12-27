@@ -122,6 +122,8 @@ data class TransitionPlan(
     val timingReason: BlendTimingReason? = null,
     val bassSwapBar: Double? = null,
     val vocalPickup: Boolean? = null,
+    val phraseEndBar: Double? = null,
+    val naturalBreak: Boolean? = null,
 )
 
 object BlendPlanner {

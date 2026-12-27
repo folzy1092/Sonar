@@ -167,12 +167,25 @@ enum BlendMix {
     }
 
     static func curvesFor(_ plan: TransitionPlan, nyquist: Double) -> BlendCurves {
-        let (a, b): (BlendDeckCurves, BlendDeckCurves) = switch plan.kind {
+        var (a, b): (BlendDeckCurves, BlendDeckCurves) = switch plan.kind {
         case .bass: bass(plan)
         case .filter: filter(plan, nyquist: nyquist)
         case .echo: echo(plan)
         case .smooth: smooth(plan)
         case .drop: drop(plan)
+        }
+        let n = Double(plan.bars)
+        if plan.kind == .smooth, let end = plan.phraseEndBar, end >= 0.25, end + 0.25 <= n {
+            a[.mid] = [key(0, 0), key(end, 0), key(end + 0.25, -12)]
+            b[.mid] = [key(0, -18), key(end, -18), key(end + 0.25, 0)]
+            a[.gain] = [key(0, 1), key(end, 0.87), key(n, 0, .eq)]
+            b[.gain] = [key(0, 0), key(end, 0.48, .eq), key(n, 1, .eq)]
+            b[.high] = [key(0, -6), key(end, -2), key(end + 0.25, 0)]
+        }
+        if plan.kind == .drop && plan.naturalBreak == true {
+            a[.echoSend] = nil
+            a[.feedback] = nil
+            a[.gain] = [key(0, 1), key(n, 1), key(n + barsOf(plan, dropSec), 0)]
         }
         let lastKey = [a, b].flatMap { $0.values.flatMap { $0.map(\.bar) } }.max() ?? -.infinity
         return BlendCurves(

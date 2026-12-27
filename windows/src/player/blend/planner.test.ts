@@ -761,3 +761,36 @@ it('один поздний фильтр отображается раз, даж
   expect(filters[0]).toMatchObject({bars:2, inAtBar:1, outMs:148800, endAMs:153600, inMs:0})
   expect(plan(a,b,{...options,type:'filter'})[0].bars).toBe(4)
 })
+
+it('конец достоверной строки A освобождает середину перед голосом B', () => {
+  const a = track('sc:a', { energy: .15 }), b = track('ym:b', { energy: .15 })
+  a.version = b.version = 2
+  const opts: PlanOpts = { ...OPTS, timing: { mode:'auto' }, cutSec: 0,
+    vocalsA:{ confidence:.9, spans:[{ startMs:a.endMs - 7200, endMs:a.endMs - 2500, role:'main' }] },
+    vocalsB:{ confidence:.9, spans:[{ startMs:29000, endMs:32000, role:'main' }] } }
+  const variant = plan(a,b,opts).find(x => x.phraseEndBar !== undefined)!
+  expect(variant?.kind).toBe('smooth')
+  const end = variant.phraseEndBar!, curves = curvesFor(variant, 22050)
+  const line = paramsAt(curves,end)
+  expect([line.a.mid,line.b.mid]).toEqual([0,-18])
+  expect(line.b.high).toBeGreaterThan(line.b.mid)
+  expect(paramsAt(curves,end+.25).b.mid).toBe(0)
+  expect(plan(a,b,{...opts, vocalsA:{ ...opts.vocalsA!, confidence:.3 }}).some(x => x.phraseEndBar)).toBe(false)
+  expect(plan(a,b,{...opts, vocalsB:{ confidence:1, spans:[{startMs:300,endMs:2000,role:'main'}] }}).some(x => x.phraseEndBar)).toBe(false)
+})
+
+it('записанная пауза перед ударом остаётся без эха, активный такт не заглушаем', () => {
+  const a = track('sc:a', {energy:.8}), b = track('ym:b', {energy:.85})
+  a.version = b.version = 2
+  b.phrases = [{bar:0,kind:'drop'}]
+  const opts: PlanOpts = {...OPTS, timing:{mode:'auto'},cutSec:0}
+  expect(plan(a,b,opts).some(x => x.naturalBreak)).toBe(false)
+  a.bars.energy[63] = .02
+  const variant = plan(a,b,opts).find(x => x.naturalBreak)!
+  expect(variant?.kind).toBe('drop')
+  const curves = curvesFor(variant,24000)
+  expect(curves.a.feedback).toBeUndefined()
+  expect(curves.a.echoSend).toBeUndefined()
+  expect(paramsAt(curves,variant.bars-.5).a.gain).toBe(1)
+  expect(paramsAt(curves,curves.endBar).b.gain).toBe(1)
+})
