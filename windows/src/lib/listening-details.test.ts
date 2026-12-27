@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { collaborators, correction, highlights, links, listeningExport } from './listening-details'
 import { DAY, period, timeline, type Listen } from './listening-history'
@@ -49,6 +50,16 @@ describe('Исправление записи', () => {
 })
 
 describe('Экспорт выбранного периода', () => {
+  it('S08. Совпадает с форматом телефонов при двух местных 02:30 и не округляет миллисекунды', () => {
+    const expected = JSON.parse(readFileSync('../android/app/src/test/resources/sonar-s08-format.json','utf8'))
+    const rows = [21000, 30123].map((listened_ms, i) => ({
+      ...play(i+1,'sc:1',[],Date.UTC(2026,9,25,i,30,0,i)), listened_ms, title:'Тест «曲»', artist:'А и Б',
+    }))
+    const monday = Date.UTC(2026,9,19) / DAY
+    const week = period(timeline(rows,'Europe/Berlin'),monday+6,7)
+    const saved = listeningExport(week,'Europe/Berlin','ru',true,true,key => key)
+    expect(JSON.parse(JSON.stringify(saved))).toEqual(expected)
+  })
   const first = { ...play(1,'file:/private/song',['A','B'],DAY-10_000), title:'Песня', excluded:true, original_ms:80_000 }
   const span = period(timeline([first,play(2,'b',[],2*DAY)],'Europe/Berlin'),1,1)
   const exportAs = (names:boolean,times:boolean) => JSON.parse(JSON.stringify(
