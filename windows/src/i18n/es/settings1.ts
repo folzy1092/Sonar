@@ -1,5 +1,8 @@
 // Испанский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Скорость или переходы изменились. Проверь длительность ещё раз.': 'Han cambiado la velocidad o las transiciones. Revisa la duración.',
+  'Открыть ссылку?': '¿Abrir enlace?',
+  'Ссылка получена до входа в аккаунт.': 'Recibiste el enlace antes de iniciar sesión.',
   'Проверь год и границы диапазонов.': 'Comprueba el año y los límites de los intervalos.',
   'Меню трека — Shift + F10, поставить следующим — Ctrl + Enter.': 'Menú de pista — Mayús + F10, reproducir después — Ctrl + Intro.',
   'Выбери не больше {n} файлов': 'Elige hasta {n} archivos',

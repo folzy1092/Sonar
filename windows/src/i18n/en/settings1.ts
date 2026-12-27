@@ -1,5 +1,8 @@
 // Английский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Скорость или переходы изменились. Проверь длительность ещё раз.': 'Speed or transitions changed. Check the duration again.',
+  'Открыть ссылку?': 'Open link?',
+  'Ссылка получена до входа в аккаунт.': 'This link arrived before you signed in.',
   'Проверь год и границы диапазонов.': 'Check the year and range limits.',
   'Меню трека — Shift + F10, поставить следующим — Ctrl + Enter.': 'Track menu — Shift + F10, play next — Ctrl + Enter.',
   'Выбери не больше {n} файлов': 'Select up to {n} files',

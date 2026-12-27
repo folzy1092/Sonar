@@ -1,5 +1,8 @@
 // Немецкий словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Скорость или переходы изменились. Проверь длительность ещё раз.': 'Tempo oder Übergänge haben sich geändert. Prüfe die Dauer erneut.',
+  'Открыть ссылку?': 'Link öffnen?',
+  'Ссылка получена до входа в аккаунт.': 'Der Link wurde vor der Anmeldung empfangen.',
   'Проверь год и границы диапазонов.': 'Prüfe das Jahr und die Bereichsgrenzen.',
   'Меню трека — Shift + F10, поставить следующим — Ctrl + Enter.': 'Titelmenü — Umschalt + F10, als Nächstes spielen — Strg + Eingabe.',
   'Выбери не больше {n} файлов': 'Wähle höchstens {n} Dateien aus',
