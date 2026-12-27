@@ -1783,6 +1783,10 @@ struct QueueSheet: View {
     @Environment(\.dismiss) private var dismiss
     /// Сохранённая из шторки очередь (COMMUNITY Э10): строка «Очередь сохранена · Открыть» сверху списка.
     @State private var savedQueue: String?
+    private enum QueueFocus: Hashable { case current, row(QueueUpcomingSelection?) }
+    @AccessibilityFocusState(for: .voiceOver) private var focus: QueueFocus?
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @State private var requestedFocus: QueueFocus?
     @State private var choosing = false
     @State private var selected = Set<QueueUpcomingSelection>()
     @State private var pendingUndo: QueueBatchEdit?
@@ -1850,7 +1854,10 @@ struct QueueSheet: View {
                                 row(current, playing: true, automatic: engine.isInAuto)
                                 RemainingQueueTime(estimate: engine.queueTime)
                             }
-                            .id("current").listRowInsets(trackInsets)
+                            .id(QueueFocus.current)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityFocused($focus, equals: .current)
+                            .listRowInsets(trackInsets)
                         }
                     }
                     if choosing {
@@ -1869,6 +1876,10 @@ struct QueueSheet: View {
                                     }
                                     .buttonStyle(.plain)
                                     .accessibilityAddTraits(selected.contains(entry) ? .isSelected : [])
+                                    .accessibilityValue(ordinal(offset))
+                                    .accessibilityActions { rowActions(entry, offset: offset) }
+                                    .accessibilityFocused($focus, equals: .row(entry))
+                                    .id(QueueFocus.row(entry))
                                     .disabled(engine.holdsNextForEdit && offset == 0)
                                     .moveDisabled(engine.holdsNextForEdit && offset == 0)
                                     .listRowInsets(trackInsets)
@@ -1918,9 +1929,18 @@ struct QueueSheet: View {
                 .onChange(of: engine.pos) { _, _ in pruneSelection() }
                 .onChange(of: AccountStore.shared.sessionStamp) { _, _ in
                     pendingUndo = nil
+                    requestedFocus = nil
                     stopChoosing()
                 }
-                .onAppear { proxy.scrollTo("current", anchor: .top) }
+                .onAppear { proxy.scrollTo(QueueFocus.current, anchor: .top) }
+                .task(id: requestedFocus) {
+                    guard let target = requestedFocus, voiceOver else { return }
+                    proxy.scrollTo(target, anchor: .center)
+                    await Task.yield()
+                    guard !Task.isCancelled, target == requestedFocus else { return }
+                    focus = target
+                    requestedFocus = nil
+                }
             }
             .navigationTitle(engine.contextLabel)
             .navigationBarTitleDisplayMode(.inline)
@@ -1978,6 +1998,57 @@ struct QueueSheet: View {
         guard let edit = engine.editUpcoming(group, action: action) else { return }
         pendingUndo = edit
         stopChoosing()
+        restoreFocus(edit, moved: group)
+    }
+
+    private func ordinal(_ offset: Int) -> String {
+        t("{n} из {total}", ["n": String(offset + 1), "total": String(engine.order.count - engine.pos - 1)])
+    }
+
+    @ViewBuilder private func rowActions(_ entry: QueueUpcomingSelection?, offset: Int) -> some View {
+        let first = engine.holdsNextForEdit ? 1 : 0
+        if let entry, !engine.inRoom, !engine.playbackBlocked, offset >= first {
+            if offset > first { Button(t("Выше")) { editRow(entry, step: -1) } }
+            if offset + 1 < engine.order.count - engine.pos - 1 {
+                Button(t("Ниже")) { editRow(entry, step: 1) }
+            }
+            Button(t("Убрать из очереди"), role: .destructive) { editRow(entry, step: nil) }
+        }
+    }
+
+    private func editRow(_ entry: QueueUpcomingSelection, step: Int?) {
+        guard let offset = engine.upcomingOffset(for: entry) else { return }
+        let action: QueueBatchEdit.Action
+        if let step {
+            guard let move = VoiceOverEditing.step(offset: offset, direction: step, order: engine.order,
+                                                  pos: engine.pos, hold: engine.holdsNextForEdit) else { return }
+            action = move
+        } else {
+            action = .remove
+        }
+        guard let edit = engine.editUpcoming([entry], action: action) else { return }
+        pendingUndo = edit
+        pruneSelection()
+        restoreFocus(edit, moved: [entry])
+        Haptics.select()
+    }
+
+    private func restoreFocus(_ edit: QueueBatchEdit, moved: Set<QueueUpcomingSelection>) {
+        guard voiceOver else { return }
+        let focused: Int? = if case let .row(entry) = focus { entry?.trackIndex } else { nil }
+        let ids = Set(moved.map(\.trackIndex))
+        let target: Int?
+        if edit.deleted.isEmpty {
+            target = focused.flatMap { ids.contains($0) ? $0 : nil } ?? edit.original.first(where: ids.contains)
+        } else {
+            target = VoiceOverEditing.afterRemoval(edit.original, removing: edit.deleted, focused: focused)
+        }
+        if let target, let at = edit.updated.firstIndex(of: target),
+           let next = engine.upcomingSelection(at: at - engine.pos - 1) {
+            requestedFocus = .row(next)
+        } else {
+            requestedFocus = .current
+        }
     }
 
     @ViewBuilder private var editBar: some View {
@@ -2047,7 +2118,10 @@ struct QueueSheet: View {
             swiped(action, track: track, offset: live)
         })
         .disabled(engine.inRoom || engine.playbackBlocked || (offset == 0 && engine.protectingPartyNext))
-        .id(selection)
+        .accessibilityValue(ordinal(offset))
+        .accessibilityActions { rowActions(selection, offset: offset) }
+        .accessibilityFocused($focus, equals: .row(selection))
+        .id(QueueFocus.row(selection))
         .listRowInsets(trackInsets)
     }
 

@@ -31,11 +31,11 @@ let package = Package(name: "SonarImportHost", platforms: [.macOS(.v15)],
     for path in ("Models/ServiceRegistry", "Models/Track", "Search/Autocomplete", "Search/SearchMatch",
                  "Search/SearchHistory", "Search/SearchSeed", "Storage/PlayHistory", "Text/Pattern", "Text/TrackText", "Lyrics/TitleSplit",
                  "Providers/Matching", "Providers/Links", "Import/PlaylistImportMatcher", "Import/ImportCheckpoint",
-                 "Import/ImportUndo", "Library/PlaylistAccess", "Storage/PlaylistRows", "Library/PlaylistEditPlan", "Storage/PlaylistStore", "Library/PlaylistVersions", "Library/PlaylistCompare",
+                 "Import/ImportUndo", "Library/PlaylistAccess", "Storage/PlaylistRows", "Library/PlaylistEditPlan", "Library/VoiceOverEditing", "Storage/PlaylistStore", "Library/PlaylistVersions", "Library/PlaylistCompare",
                  "Models/JSONValue", "Sync/SyncModels", "Sync/SyncJournal", "Sync/PlaylistSync"):
         swift = core / (path + ".swift")
         shutil.copyfile(swift, src / swift.name)
-    for name in ("Queue", "PlaylistQueue", "PlaybackSnapshot"):
+    for name in ("Queue", "PlaylistQueue", "PlaybackSnapshot", "PlayerDSP"):
         shutil.copyfile(ios / f"Sonar/Playback/{name}.swift", src / f"{name}.swift")
     archive = (core / "Storage/ListeningArchive.swift").read_text()
     (src / "ListeningArchive.swift").write_text("import Foundation\n" + archive[archive.index("@MainActor\nfinal class ListeningArchive"):])
@@ -117,6 +117,7 @@ func tn(_ n: Int, _ one: String, _ few: String, _ many: String) -> String { one 
                      "        var adapters: [SyncAdapter] = []\n"))
     shutil.copyfile(tests / "PlaylistAccessTests.swift", suite / "PlaylistAccessTests.swift")
     shutil.copyfile(tests / "PlaylistQueueTests.swift", suite / "PlaylistQueueTests.swift")
+    shutil.copyfile(tests / "VoiceOverEditingTests.swift", suite / "VoiceOverEditingTests.swift")
     fixture = root / "docs/fixtures/playlist-access.tsv"
     fixture.parent.mkdir(parents=True)
     shutil.copyfile(ios.parent / "docs/fixtures/playlist-access.tsv", fixture)

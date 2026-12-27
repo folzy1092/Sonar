@@ -154,8 +154,12 @@ struct PlaylistDraft {
     }
 
     mutating func removeSelection() {
-        rows.removeAll { selected.contains($0.index) }
-        selected = []
+        remove(selected)
+    }
+
+    mutating func remove(_ indices: Set<Int>) {
+        rows.removeAll { indices.contains($0.index) }
+        selected.subtract(indices)
     }
 
     mutating func move(_ index: Int, by distance: Int) -> Int {

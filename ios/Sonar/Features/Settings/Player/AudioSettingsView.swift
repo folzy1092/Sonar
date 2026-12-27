@@ -429,6 +429,27 @@ struct EqualizerSheet: View {
                 .frame(width: 44, alignment: .trailing)
         }
         .animation(Motion.quick, value: active)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(t("{f} Гц", ["f": String(Int(Equalizer.frequencies[i]))]))
+        .accessibilityValue(t("{gain} дБ", ["gain": gain.formatted(.number.precision(.fractionLength(0...1)))]))
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: adjust(i, step: 1)
+            case .decrement: adjust(i, step: -1)
+            @unknown default: break
+            }
+        }
+        .accessibilityAction(named: t("Сбросить")) { adjust(i, step: 0) }
+        .disabled(!enabled || peek != nil)
+    }
+
+    private func adjust(_ index: Int, step: Int) {
+        guard let updated = VoiceOverEditing.adjust(gains, band: index, step: step, enabled: enabled,
+                                                   busy: peek != nil || dragging != nil) else { return }
+        gains = updated
+        push(updated)
+        engine.saveEq(updated)
+        Haptics.select()
     }
 
     private var communityPresetRow: some View {

@@ -80,6 +80,10 @@ struct PlaylistScreen: View {
     @FocusState private var searchFocused: Bool
 
     // режим выбора
+    private enum EditFocus: Hashable { case row(Int), done }
+    @AccessibilityFocusState(for: .voiceOver) private var editFocus: EditFocus?
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @State private var pendingEditFocus: EditFocus?
     @State private var editing = false
     @State private var draft = PlaylistDraft()
     @State private var editOwner: ListeningSession?
@@ -322,7 +326,17 @@ struct PlaylistScreen: View {
     }
 
     private var observedPlaylist: some View {
-        playlistContent
+        ScrollViewReader { proxy in
+            playlistContent
+                .task(id: pendingEditFocus) {
+                    guard let target = pendingEditFocus, editing, voiceOver else { return }
+                    if case .row = target { proxy.scrollTo(target, anchor: .center) }
+                    await Task.yield()
+                    guard !Task.isCancelled, editing, pendingEditFocus == target else { return }
+                    editFocus = target
+                    pendingEditFocus = nil
+                }
+        }
         .animation(reduceMotion ? nil : Motion.spring, value: editing)
         .animation(reduceMotion ? nil : Motion.spring, value: searching)
         .animation(Motion.spring, value: tracks.count)
@@ -503,6 +517,7 @@ struct PlaylistScreen: View {
                     .transition(.scale.combined(with: .opacity))
                 Spacer()
                 CircleButton(icon: .check, label: "Готово") { finishEditing(apply: true) }
+                    .accessibilityFocused($editFocus, equals: .done)
                     .transition(.scale.combined(with: .opacity))
             } else {
                 CircleButton(icon: .back, label: "Назад") { dismiss() }
@@ -928,7 +943,7 @@ struct PlaylistScreen: View {
     private var editList: some View {
         let locks = liveSelection.locked
         return VStack(spacing: 0) {
-            ForEach(draft.rows, id: \.index) { spot in
+            ForEach(Array(draft.rows.enumerated()), id: \.element.index) { position, spot in
                 let track = spot.track
                 let locked = locks.contains(spot.index)
                 let isSelected = draft.selected.contains(spot.index)
@@ -971,7 +986,27 @@ struct PlaylistScreen: View {
                     draft.toggle(spot.index)
                     Haptics.select()
                 }
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .id(EditFocus.row(spot.index))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel([track.title, track.artist, locked ? t("За лимитом этого плейлиста") : ""]
+                    .filter { !$0.isEmpty }.joined(separator: ", "))
+                .accessibilityValue(t("{n} из {total}", ["n": String(position + 1), "total": String(draft.rows.count)]))
+                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+                .accessibilityAction {
+                    guard editing, editOwner == ListeningSession.current else { return }
+                    draft.toggle(spot.index)
+                    Haptics.select()
+                }
+                .accessibilityFocused($editFocus, equals: .row(spot.index))
+                .accessibilityActions {
+                    if reorderable, position > 0 {
+                        Button(t("Выше")) { moveInEditor(spot.index, by: -1) }
+                    }
+                    if reorderable, position + 1 < draft.rows.count {
+                        Button(t("Ниже")) { moveInEditor(spot.index, by: 1) }
+                    }
+                    Button(t("Удалить"), role: .destructive) { removeInEditor([spot.index]) }
+                }
                 .background(
                     RoundedRectangle(cornerRadius: 14, style: .continuous)
                         .fill(Theme.raised)
@@ -988,6 +1023,23 @@ struct PlaylistScreen: View {
         }
         .animation(Motion.spring, value: draft.rows.map(\.index))
         .animation(Motion.quick, value: draft.selected)
+    }
+
+    private func moveInEditor(_ index: Int, by step: Int) {
+        guard editing, editOwner == ListeningSession.current, editable, reorderable, dragIndex == nil,
+              draft.move(index, by: step) != 0 else { return }
+        Haptics.select()
+        if voiceOver { pendingEditFocus = .row(index) }
+    }
+
+    private func removeInEditor(_ indices: Set<Int>) {
+        guard editing, editOwner == ListeningSession.current, editable, dragIndex == nil, !indices.isEmpty else { return }
+        if voiceOver {
+            let focused: Int? = if case let .row(index) = editFocus { index } else { nil }
+            let next = VoiceOverEditing.afterRemoval(draft.rows.map(\.index), removing: indices, focused: focused)
+            pendingEditFocus = next.map(EditFocus.row) ?? .done
+        }
+        draft.remove(indices)
     }
 
     /// Тянем за ≡: строка едет за пальцем, соседи расступаются, когда она проходит половину строки.
@@ -1045,14 +1097,14 @@ struct PlaylistScreen: View {
             panelButton(.heart, filled: allLiked, label: allLiked ? "Убрать из Любимых" : "В Любимые", enabled: !none) {
                 if source == .liked {
                     // Like the trash button, defer removal from this list until Done; × cancels it.
-                    draft.removeSelection()
+                    removeInEditor(draft.selected)
                 } else {
                     if allLiked { SyncService.shared.allowMassDelete(removing: chosen.count) }
                     for track in chosen where library.isLiked(track) == allLiked { library.toggleLike(track) }
                 }
             }
             panelButton(.trash, label: "Удалить", tint: Theme.danger, enabled: !none) {
-                draft.removeSelection()
+                removeInEditor(draft.selected)
             }
             .padding(.trailing, 8)
         }
@@ -1114,6 +1166,7 @@ struct PlaylistScreen: View {
         }
         editOwner = nil
         editing = false
+        pendingEditFocus = nil
         draft = PlaylistDraft()
         dragIndex = nil
         dragOffset = 0
