@@ -8,11 +8,12 @@
   import { trackMenu } from '../../src/lib/menu.svelte'
   import { playlistMenu } from '../../src/lib/playlist-menu.svelte'
   import { quick } from '../../src/lib/quick.svelte'
+  import { blendAnalysis } from '../../src/player/blend/analyze.svelte'
   import { setBuilder } from '../../src/player/blend/set-builder.svelte'
   import { settingsPanel } from '../../src/pages/settings-section.svelte'
   if (location.hostname !== '127.0.0.1' || window.__TAURI_INTERNALS__) throw new Error('local fixture')
   window.layers = {
-    privateSession, BUILT_SET, account, trackMenu, playlistMenu, quick, setBuilder, settingsPanel,
+    blendAnalysis, privateSession, BUILT_SET, account, trackMenu, playlistMenu, quick, setBuilder, settingsPanel,
     ask(delay=0) {
       void confirm.ask({title:'Подтвердить действие', yes:'Согласен', no:'Отмена', delay}).then(answer=>window.answer=answer)
     },
