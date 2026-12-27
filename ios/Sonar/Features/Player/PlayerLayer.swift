@@ -17,6 +17,7 @@ private struct PlayerLayer<Player: View>: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .disabled(isPresented)
             .allowsHitTesting(!isPresented)
             .accessibilityHidden(isPresented)
             .overlay {

@@ -48,10 +48,10 @@ struct FullPlayerView: View {
 
     private var style: PlayerStyle { .current(settings) }
     @State private var scrubbing: Double?
-    @State private var showQueue = false
-    @AccessibilityFocusState(for: .voiceOver) private var queueEntryFocused: Bool
+    @State private var dialogs = PlayerDialogs()
+    @AccessibilityFocusState(for: .voiceOver) private var entryFocus: PlayerDialogs.Source?
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var timeRowHeight = PlayerMetrics.Bottom.timeRowHeight
-    @State private var showSpeed = false
     /// Звук — одна панель для эквалайзера и сведения, четвёртая кнопка капсулы.
     @State private var soundPanel = PlayerSoundPanelState()
     @State private var dragDown: CGFloat = 0
@@ -60,26 +60,18 @@ struct FullPlayerView: View {
     /// Кнопки спрятаны: текст открыт, экран не трогали ~2,5 с, и сменилась строка.
     @State private var chromeHidden = false
     @State private var lastTouch = Date()
-    @State private var showLyricsMenu = false
     @State private var readingTools = false
-    /// Карточка строк (PACK_2 §5): выбранные строки ушли в лист.
-    @State private var cardItem: LyricCardRequest?
     /// Т зажата — кнопка чуть проседает, как остальные.
     @State private var lyricsPressed = false
-    /// ＋ — свои плейлисты Sonar (`AddToPlaylistSheet`).
-    @State private var addToPlaylist = false
-    /// Меню трека (⋮). Своё: общий лист в RootView не показывается поверх полноэкранного плеера.
-    @State private var trackMenu: TrackMenuItem?
     @Environment(ChromeState.self) private var chrome
 
     private var lyricsStore: LyricsStore { LyricsStore.shared }
-    /// «Где играть»: этот iPhone или Sonar на ПК (пульт).
-    @State private var showDevices = false
-
     var body: some View {
         Group {
             if RemoteControl.shared.isActive {
-                RemotePlayerView(showDevices: $showDevices)
+                RemotePlayerView(showDevices: Binding(get: { dialogs.source == .devices }, set: { show in
+                    if show { present(.devices, from: .devices) }
+                }))
                     .transition(.opacity)
             } else {
                 localPlayer
@@ -89,12 +81,89 @@ struct FullPlayerView: View {
         .animation(.easeInOut(duration: 0.35), value: RemoteControl.shared.isActive)
         .onAppear { Haptics.preparePlayer() }
         .accessibilityAction(.escape, leavePlayerLayer)
-        .sheet(isPresented: $showDevices) {
+        .sheet(item: $dialogs.route, onDismiss: dialogDismissed, content: playerDialog)
+        .onChange(of: AccountStore.shared.sessionStamp) { _, _ in
+            dialogs.route = nil
+            entryFocus = nil
+        }
+        .onChange(of: RemoteControl.shared.isActive) { _, _ in dialogs.route = nil }
+    }
+
+    private func present(_ content: PlayerDialogs.Content, from source: PlayerDialogs.Source) {
+        guard swipeIntent.canPresentPlayerSheet(dragging: dragging || headerDragging, presenting: dialogs.busy),
+              dialogs.present(content, from: source) else { return }
+        cancelCoverTaps()
+        touched()
+        dragDown = 0
+        entryFocus = nil
+        if source == .sound { soundPanel.open() }
+    }
+
+    private func dialogDismissed() {
+        guard let origin = dialogs.dismissed() else { return }
+        soundPanel.isPresented = false
+        guard router.playerOpen, !RemoteControl.shared.isActive, !coverOnly else { return }
+        touched()
+        guard voiceOver, !LyricPick.shared.on else { return }
+        switch origin {
+        case .devices: break
+        case .footer where engine.nextTrackPreview == nil: entryFocus = showLyrics ? .lyrics : .queue
+        case .chip where engine.ownSoundParts == nil: entryFocus = .speed
+        default: entryFocus = origin
+        }
+    }
+
+    private func openLyricsMenu() {
+        if let track = engine.current { present(.lyrics(track), from: .lyrics) }
+    }
+
+    @ViewBuilder
+    private func playerDialog(_ route: PlayerDialogs.Route) -> some View {
+        switch route.content {
+        case .devices:
             DevicePickerSheet()
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
                 .presentationCornerRadius(30)
                 .presentationBackground(Theme.background)
+        case .lyrics(let track):
+            LyricsMenuSheet(track: track) {
+                guard dialogs.close(route.id), engine.current?.ref == track.ref else { return }
+                startPick()
+            }
+            .presentationDetents([.fraction(0.7), .large])
+            .presentationContentInteraction(.scrolls)
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(30)
+            .presentationBackground(Theme.background)
+        case .card(let request):
+            LyricCardSheet(request: request)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(30)
+                .presentationBackground(Theme.background)
+        case .track(let item):
+            TrackSheet(item: item, fromFullPlayer: true)
+        case .add(let track):
+            AddToPlaylistSheet(tracks: [track]) { message in
+                guard dialogs.close(route.id) else { return }
+                engine.message = message
+            }
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .presentationCornerRadius(30)
+            .presentationBackground(Theme.background)
+        case .queue:
+            QueueSheet()
+                .presentationDetents([.large])
+                .presentationBackground { PlayerSurfaceFill(shape: Rectangle(), role: .queue) }
+        case .speed:
+            SpeedSheet()
+                .presentationDetents([.height(PlayerMetrics.Sheets.speedHeight), .large])
+                .presentationBackground(.ultraThinMaterial)
+        case .sound:
+            PlayerSoundPanel(selection: $soundPanel.selection)
+                .soundPanelPresentation()
         }
     }
 
@@ -154,12 +223,12 @@ struct FullPlayerView: View {
                 .onEnded { value in
                     let dx = value.translation.width, dy = value.translation.height
                     defer { swipeIntent = .undecided }
-                    if swipeIntent == .carousel, onCover(value.startLocation), !showLyrics, abs(dx) > abs(dy) {
+                    if swipeIntent == .carousel, onCover(value.startLocation), !showLyrics, abs(dx) > abs(dy) * 1.4 {
                         coverReleased(dx: dx, predicted: value.predictedEndTranslation.width)
                         withAnimation(Motion.spring) { dragDown = 0 }
                         return
                     }
-                    if swipeIntent == .sheet, dy > 140, abs(dy) > abs(dx) {
+                    if swipeIntent == .sheet, dy > 140, dy > abs(dx) * 1.2 {
                         leavePlayerLayer()
                         return
                     }
@@ -231,55 +300,7 @@ struct FullPlayerView: View {
         }
         .statusBarHidden(coverOnly || (showLyrics && chromeHidden))
         .persistentSystemOverlays(coverOnly || (showLyrics && chromeHidden) ? .hidden : .automatic)
-        .sheet(isPresented: $showLyricsMenu) {
-            if let track = engine.current {
-                LyricsMenuSheet(track: track, onCard: startPick)
-                    .presentationDetents([.fraction(0.7), .large])
-                    .presentationContentInteraction(.scrolls)
-                    .presentationDragIndicator(.visible)
-                    .presentationCornerRadius(30)
-                    .presentationBackground(Theme.background)
-            }
-        }
-        .sheet(item: $cardItem) { request in
-            LyricCardSheet(request: request)
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(30)
-                .presentationBackground(Theme.background)
-        }
-        .sheet(item: $trackMenu) { item in
-            TrackSheet(item: item, fromFullPlayer: true)
-        }
-        .sheet(isPresented: $addToPlaylist) {
-            if let track = engine.current {
-                AddToPlaylistSheet(tracks: [track]) { message in
-                    addToPlaylist = false
-                    // тост Router рисуется под слоем плеера — поверх него показываем только свой
-                    engine.message = message
-                }
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-                .presentationCornerRadius(30)
-                .presentationBackground(Theme.background)
-            }
-        }
-        .sheet(isPresented: $showQueue, onDismiss: {
-            if router.playerOpen { touched(); queueEntryFocused = true }
-        }) {
-            QueueSheet()
-                .presentationDetents([.large])
-                .presentationBackground { PlayerSurfaceFill(shape: Rectangle(), role: .queue) }
-        }
-        .sheet(isPresented: $showSpeed) {
-            SpeedSheet()
-                .presentationDetents([.height(PlayerMetrics.Sheets.speedHeight), .large])
-                .presentationBackground(.ultraThinMaterial)
-        }
-        .sheet(isPresented: $soundPanel.isPresented) {
-            PlayerSoundPanel(selection: $soundPanel.selection)
-                .soundPanelPresentation()
-        }
+        .onChange(of: voiceOver) { _, _ in touched() }
         .playerToast()
         .animation(.easeInOut(duration: 0.45), value: style)
         .onChange(of: engine.isPlaying, initial: true) { _, playing in
@@ -316,6 +337,8 @@ struct FullPlayerView: View {
                 .opacity(chromeHidden ? 0 : 1)
                 .offset(y: chromeHidden ? -16 : 0)
                 .allowsHitTesting(!chromeHidden)
+                .accessibilityHidden(chromeHidden)
+                .disabled(chromeHidden)
                 if showLyrics {
                     Spacer(minLength: 20)
                 } else {
@@ -363,6 +386,8 @@ struct FullPlayerView: View {
                 .opacity(chromeHidden ? 0 : 1)
                 .offset(y: chromeHidden ? 24 : 0)
                 .allowsHitTesting(!chromeHidden)
+                .accessibilityHidden(chromeHidden)
+                .disabled(chromeHidden)
             }
             .zIndex(2)
         }
@@ -761,7 +786,7 @@ struct FullPlayerView: View {
             .onLongPressGesture(minimumDuration: 0.45) {
                 guard !LyricPick.shared.on else { return }
                 Haptics.hold()
-                showLyricsMenu = true
+                openLyricsMenu()
             }
         }
     }
@@ -801,7 +826,7 @@ struct FullPlayerView: View {
                 // ⋮ — то же меню трека, что и без текста; меню текста (там же перевод) — зажать текст или кнопку текста
                 Button {
                     touched()
-                    if let track = engine.current { trackMenu = TrackMenuItem(track: track) }
+                    if let track = engine.current { present(.track(TrackMenuItem(track: track)), from: .track) }
                 } label: {
                     SonarIcon(.more, size: more.moreIcon)
                         .foregroundStyle(Color(more.foreground))
@@ -812,6 +837,7 @@ struct FullPlayerView: View {
                 .buttonStyle(PressableStyle(scale: PlayerControlsLayout.pressedScale))
                 .padding(.trailing, more.moreEdge)
                 .accessibilityLabel(menuLabel(engine.current?.ref))
+                .accessibilityFocused($entryFocus, equals: .track)
             }
         }
         .padding(.top, m.topOffset)
@@ -864,9 +890,7 @@ struct FullPlayerView: View {
 
     private var idleDeadline: Date? {
         guard scenePhase == .active, showLyrics, !readingTools, !chromeHidden, engine.isPlaying,
-              !showLyricsMenu, trackMenu == nil, !showQueue, !addToPlaylist, !showSpeed,
-              !soundPanel.isPresented, !showDevices, dragDown == 0, scrubbing == nil,
-              !LyricPick.shared.on, cardItem == nil else { return nil }
+              !voiceOver, !dialogs.busy, dragDown == 0, scrubbing == nil, !LyricPick.shared.on else { return nil }
         return lastTouch.addingTimeInterval(2.5)
     }
 
@@ -875,7 +899,6 @@ struct FullPlayerView: View {
     /// Из меню текста: меню закрывается, кнопки возвращаются, тап по строке теперь её отмечает.
     private func startPick() {
         readingTools = false
-        showLyricsMenu = false
         chromeHidden = false
         lastTouch = Date()
         LyricPick.shared.start()
@@ -886,7 +909,7 @@ struct FullPlayerView: View {
         let lines = LyricPick.shared.texts(in: lyrics.lines)
         guard !lines.isEmpty else { return }
         LyricPick.shared.cancel()
-        cardItem = LyricCardRequest(lines: lines, track: track)
+        present(.card(LyricCardRequest(lines: lines, track: track)), from: .lyrics)
     }
 
     /// Низ плеера в выборе строк: сколько выбрано, «Отмена» и «Сделать карточку».
@@ -940,12 +963,15 @@ struct FullPlayerView: View {
         DragGesture(minimumDistance: 12, coordinateSpace: .global)
             .updating($headerDragging) { _, state, _ in state = true }
             .onChanged { value in
-                let dy = value.translation.height
-                if dy > 0, dy > abs(value.translation.width) { dragDown = dy }
+                let dx = value.translation.width, dy = value.translation.height
+                swipeIntent.begin(x: value.startLocation.x, dx: dx, dy: dy, horizontal: false, vertical: true)
+                dragDown = swipeIntent == .sheet ? max(0, dy) : 0
             }
             .onEnded { value in
                 let dy = value.translation.height
-                if dy > 0, dy > abs(value.translation.width), dy > 120 || value.predictedEndTranslation.height > 320 {
+                defer { swipeIntent = .undecided }
+                if swipeIntent == .sheet, dy > abs(value.translation.width) * 1.2,
+                   dy > 120 || value.predictedEndTranslation.height > 320 {
                     close()
                     return
                 }
@@ -1029,7 +1055,7 @@ struct FullPlayerView: View {
                 .padding(.leading, m.backEdge)
                 Spacer(minLength: 0)
                 Button {
-                    if let track = engine.current { trackMenu = TrackMenuItem(track: track) }
+                    if let track = engine.current { present(.track(TrackMenuItem(track: track)), from: .track) }
                 } label: {
                     SonarIcon(.more, size: m.moreIcon)
                         .foregroundStyle(primaryColor)
@@ -1041,6 +1067,7 @@ struct FullPlayerView: View {
                 .padding(.trailing, m.moreEdge)
                 .disabled(engine.current == nil)
                 .accessibilityLabel(menuLabel(engine.current?.ref))
+                .accessibilityFocused($entryFocus, equals: .track)
             }
         }
         .padding(.top, m.topOffset)
@@ -1054,7 +1081,7 @@ struct FullPlayerView: View {
         let queue = t("Очередь")
         // На большой обложке действие видно до потенциального усечения источника.
         let title = style == .large && context != queue ? "\(queue) · \(context)" : context
-        return Button(action: openQueue) {
+        return Button { openQueue() } label: {
             CappedWidth(limit: PlayerMetrics.headerCapsuleMaxWidth(screenWidth: playerSize.width)) {
                 HStack(spacing: m.contextGap) {
                     SonarIcon(PlayerContextIcon.of(context: engine.contextTitle, isWave: engine.isWave), filled: true,
@@ -1082,15 +1109,11 @@ struct FullPlayerView: View {
         .animation(Motion.spring, value: engine.shuffle)
         .accessibilityLabel(t("Очередь"))
         .accessibilityValue(context)
-        .accessibilityFocused($queueEntryFocused)
+        .accessibilityFocused($entryFocus, equals: .queue)
     }
 
-    private func openQueue() {
-        guard swipeIntent.canOpenQueue(dragging: dragging || headerDragging, presenting: showQueue) else { return }
-        cancelCoverTaps()
-        touched()
-        dragDown = 0
-        showQueue = true
+    private func openQueue(from source: PlayerDialogs.Source = .queue) {
+        present(.queue, from: source)
     }
 
     /// Тени текста названия и исполнителя (PLAYER_D4 §2.3): `0 1 3 rgba(0,0,0,.4)` и `0 1 16 rgba(0,0,0,.5)`.
@@ -1146,7 +1169,8 @@ struct FullPlayerView: View {
                 .accessibilityLabel("Почему этот трек: \(reason)")
             }
             if let parts = engine.ownSoundParts {
-                OwnSoundChip(parts: parts) { showSpeed = true }
+                OwnSoundChip(parts: parts) { present(.speed, from: .chip) }
+                    .accessibilityFocused($entryFocus, equals: .chip)
             }
         }
         .frame(maxWidth: .infinity, alignment: frameAlign)
@@ -1249,8 +1273,9 @@ struct FullPlayerView: View {
             Text(Self.time(engine.duration)).fixedSize(horizontal: true, vertical: false)
             if let next {
                 PlayerNextFooter(title: next.title, artist: next.artist, coverURL: next.coverURL, cue: blendCue(for: next)) {
-                    openQueue()
+                    openQueue(from: .footer)
                 }
+                .accessibilityFocused($entryFocus, equals: .footer)
             }
         }
         .font(TrackLine.time)
@@ -1322,7 +1347,9 @@ struct FullPlayerView: View {
 
     /// ＋ — в плейлист.
     private var addButton: some View {
-        Button { touched(); addToPlaylist = true } label: {
+        Button {
+            if let track = engine.current { present(.add(track), from: .add) }
+        } label: {
             capsuleCell {
                 SonarIcon(.plus, size: PlayerMetrics.Bottom.IconCapsule.addIcon)
                     .foregroundStyle(capsuleIconColor)
@@ -1330,6 +1357,7 @@ struct FullPlayerView: View {
         }
         .disabled(engine.current == nil)
         .accessibilityLabel(t("Добавить в плейлист"))
+        .accessibilityFocused($entryFocus, equals: .add)
     }
 
     /// Значок текста: тап — текст ⇄ обложка, зажать — меню текста; с открытым текстом — белый круг. Нет текста — серая.
@@ -1360,24 +1388,26 @@ struct FullPlayerView: View {
         .onLongPressGesture(minimumDuration: 0.45) {
             Haptics.hold()
             touched()
-            showLyricsMenu = true
+            openLyricsMenu()
         } onPressingChanged: { lyricsPressed = $0 }
         .accessibilityElement()
         .accessibilityAddTraits(showLyrics ? AccessibilityTraits([.isButton, .isSelected]) : .isButton)
         .accessibilityLabel(t("Текст песни"))
+        .accessibilityFocused($entryFocus, equals: .lyrics)
         .accessibilityHint(noLyrics ? t("Текста нет") : "")
-        .accessibilityAction(named: t("Меню текста")) { showLyricsMenu = true }
+        .accessibilityAction(named: t("Меню текста")) { openLyricsMenu() }
     }
 
     /// Единственная кнопка звука в нижней капсуле; открывается с эквалайзера независимо от прошлой вкладки.
     private var soundButton: some View {
-        Button { touched(); soundPanel.open() } label: {
+        Button { present(.sound, from: .sound) } label: {
             capsuleCell {
                 SonarIcon(.equalizer, size: PlayerMetrics.Bottom.IconCapsule.equalizerIcon)
                     .foregroundStyle(capsuleIconColor)
             }
         }
         .accessibilityLabel(t("Звук"))
+        .accessibilityFocused($entryFocus, equals: .sound)
         .accessibilityHint(PlayerSoundSection.allCases.map { t($0.title) }.joined(separator: ", "))
         .accessibilityIdentifier("player.quickSound")
     }
@@ -1388,7 +1418,7 @@ struct FullPlayerView: View {
         let label = engine.inRoom ? RoomSpeedControl.value(Double(engine.displayRate))
             : PlayerControlsLayout.speedLabel(rate: engine.displayRate)
         let changed = PlayerControlsLayout.speedChanged(rate: engine.displayRate, semitones: engine.displaySemitones)
-        return Button { touched(); showSpeed = true } label: {
+        return Button { present(.speed, from: .speed) } label: {
             capsuleCell {
                 Text(label)
                     .font(.system(size: c.speedFont, weight: .semibold).monospacedDigit())
@@ -1398,6 +1428,7 @@ struct FullPlayerView: View {
             }
         }
         .accessibilityLabel(t("Скорость и тональность"))
+        .accessibilityFocused($entryFocus, equals: .speed)
         .accessibilityValue(engine.inRoom ? t("В комнате {speed}", ["speed": label]) : label)
     }
 

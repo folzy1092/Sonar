@@ -18,7 +18,7 @@ enum SwipeIntent: Equatable {
         }
     }
 
-    func canOpenQueue(dragging: Bool, presenting: Bool) -> Bool {
+    func canPresentPlayerSheet(dragging: Bool, presenting: Bool) -> Bool {
         self == .undecided && !dragging && !presenting
     }
 
