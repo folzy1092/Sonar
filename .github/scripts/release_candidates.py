@@ -222,6 +222,48 @@ def read_run(platform, sha, run_id, link, enforced, initial):
     raise PendingRunMetadataError(link, reason)
 
 
+class CandidateRunError(ValueError):
+    def __init__(self, link, reason):
+        self.report = f"[запуск]({link}) — {reason}"
+        super().__init__(self.report)
+
+
+def ios_failure(run_id, attempt):
+    """Повтор безопасен только до начала выпуска и без ошибок запущенных шагов."""
+    fallback = "сбой iOS, причину см. в заданиях запуска"
+    try:
+        page = api(f"actions/runs/{run_id}/attempts/{attempt}/jobs")
+    except (subprocess.SubprocessError, ValueError):
+        return fallback, False
+    jobs = page.get("jobs") if isinstance(page, dict) else None
+    if not isinstance(jobs, list) or not all(isinstance(j, dict) and isinstance(j.get("name"), str)
+                                             and j.get("conclusion") for j in jobs):
+        return fallback, False
+    by_name = {job["name"]: job for job in jobs}
+    if len(by_name) != len(jobs) or len(jobs) != page.get("total_count"):
+        return fallback, False
+    labels = {"translations": "проверка переводов", "build": "сборка IPA",
+              "test": "тесты iOS", "release": "подготовка кандидата"}
+    for name in labels:
+        if by_name.get(name, {}).get("conclusion") in ("failure", "timed_out"):
+            return f"не прошёл этап «{labels[name]}»", False
+    if (by_name.keys() != labels.keys() or by_name["release"]["conclusion"] != "skipped"
+            or by_name["translations"]["conclusion"] != "success"):
+        return fallback, False
+    waiting = []
+    for name in ("build", "test"):
+        job = by_name[name]
+        if job["conclusion"] == "success":
+            continue
+        if (job["conclusion"] != "cancelled" or job.get("runner_id") != 0
+                or job.get("runner_name") != "" or job.get("steps") != []):
+            return fallback, False
+        waiting.append(labels[name])
+    if not waiting:
+        return fallback, False
+    return "GitHub не выделил Mac — " + ", ".join(waiting), True
+
+
 def prepare(platform, sha, tags, keys, mobile_build, win_version, require_build_access=False):
     def package_tag(run):
         return (f'windows-v{win_version}+{run["run_number"]}' if platform == "windows"
@@ -292,7 +334,16 @@ def prepare(platform, sha, tags, keys, mobile_build, win_version, require_build_
             raise ValueError(f"{link}: номер подтвержденного запуска изменился")
         if run["status"] == "completed" and run["run_attempt"] >= attempt:
             if run["conclusion"] != "success":
-                raise ValueError(f'{link}: {run["conclusion"]}')
+                reason = run["conclusion"]
+                if platform == "ios" and reason == "failure":
+                    reason, no_mac = ios_failure(run_id, run["run_attempt"])
+                    if no_mac and run["run_attempt"] == attempt == 1 and not existing:
+                        print(f"::warning::{link} — {reason}. Повторяем один раз.", flush=True)
+                        api(f"actions/runs/{run_id}/rerun", {})
+                        attempt = 2
+                        time.sleep(20)
+                        continue
+                raise CandidateRunError(link, reason)
             tag = package_tag(run)
             try:
                 return verify_candidate(platform, tag, sha, keys)
@@ -334,6 +385,10 @@ def main():
                 tag_url = quote(error.tag, safe="")
                 message = (f"[{error.tag}](https://github.com/{REPO}/releases/tag/{tag_url}) уже есть, но не подтвержден. "
                            "Проверь пакет; если он неполный, нужен новый комплект с нового SHA.")
+                print(f"{jobs[job]}: {error}", file=sys.stderr)
+            except CandidateRunError as error:
+                success = False
+                message = error.report
                 print(f"{jobs[job]}: {error}", file=sys.stderr)
             except PendingRunMetadataError as error:
                 success = False
