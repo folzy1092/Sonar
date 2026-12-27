@@ -61,7 +61,7 @@
   {#if player.current}
     <form onsubmit={remember}>
       <input type="text" aria-label={t('Название очереди')} placeholder={t('Название очереди')}
-        bind:value={name} maxlength="80" autocomplete="off" />
+        bind:value={name} disabled={busy} maxlength="80" autocomplete="off" />
       <IconButton icon="bookmark" label={t('Сохранить')} size={17} disabled={busy || !name.trim()} />
     </form>
   {/if}

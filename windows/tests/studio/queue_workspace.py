@@ -1,4 +1,4 @@
-"""J04–05. Реальные окно очереди и IndexedDB в изолированном профиле с синтетическими треками."""
+"""J04–06. Реальные окно очереди и IndexedDB в изолированном профиле с синтетическими треками."""
 import os
 import sys
 from pathlib import Path
@@ -53,7 +53,11 @@ with sync_playwright() as pw:
     def remember(name):
         field = root.get_by_role('textbox', name='Название очереди')
         field.fill(name)
-        field.press('Enter')
+        expect(button('Сохранить')).to_be_enabled()
+        if name=='С закреплениями':
+            button('Сохранить').click()
+        else:
+            field.press('Enter')
         expect(field).to_have_value('')
 
     prepare()
@@ -123,4 +127,51 @@ with sync_playwright() as pw:
     assert run('p.entryIds[p.order[1]]===103 && p.order.length===41 && p.positionMs===65000')
     assert not errors, errors
     print('J05 · exact occurrence, album and manual placement, repeat one, delayed Mix response')
+    run("p.repeat='off'; p.context='favorites'")
+    button('Выбрать треки').click()
+    root.locator('[data-queue-entry="103"] .row.queue').click()
+    root.locator('[data-queue-entry="101"] .row.queue').click()
+    button('Закрепить перед перемешиванием').click()
+    expect(root.locator('.queue-pin')).to_have_text(['1','2'])
+    shuffle = lambda on: page.get_by_role('button',name='Перемешивание: ' + ('вкл' if on else 'выкл'),exact=True).first.click()
+    shuffle(False)
+    assert run('p.shuffle && p.positionMs===65000 && p.order.length===41')
+    original = run('p.order.slice()')
+    assert original[:3]==[0,3,1]
+    page.screenshot(path=out/'pins.png', animations='disabled')
+    run("p.addToQueue([{...p.current, ref:'sc:99000'}],false)")
+    shuffle(True)
+    shuffle(False)
+    assert run('p.order.filter(i=>i!==41)')==original
+    assert run("p.positionMs===65000 && p.pinRanks.get(103)===1 && p.pinRanks.get(101)===2")
+    run("p.removeUpcoming(p.order.indexOf(41)-1)")
+    assert run('p.order.slice()')==original
+    run("fixture.settings.mirror('general.restore', 'none')")
+    assert run("p.snapshotBody('local', 9)===null")
+    run("fixture.settings.mirror('general.restore', 'queue')")
+    snapshot = run("JSON.stringify(p.snapshotBody('local', 9))")
+    assert run('p.snapshotBody("local", 9).pinned_indices')==[3,1]
+    button('Мои очереди').click()
+    remember('С закреплениями')
+    prepare()
+    button('Мои очереди').click()
+    root.get_by_text('С закреплениями', exact=True).click()
+    expect(root.locator('.queue-pin')).to_have_text(['1','2'])
+    assert run('p.order.slice()')==original
+    # Имитация загрузки той же строки из хранилища при старте плеера.
+    run("""async raw => {
+        const {parseSnapshot}=await import('/src/player/snapshot.ts')
+        p.resetQueueAudio()
+        await p.applySnapshot(parseSnapshot(raw,'local'),'queue')
+    }""", snapshot)
+    assert run('p.order.slice()')==original
+    expect(root.locator('.queue-pin')).to_have_text(['1','2'])
+    assert run('p.pinRanks.get(p.entryIds[3])===1 && p.pinRanks.get(p.entryIds[1])===2')
+    button('Выбрать треки').click()
+    root.locator('[data-queue-entry] .row.queue').first.click()
+    button('Снять закрепление треков').click()
+    expect(root.locator('.queue-pin')).to_have_text(['1'])
+    assert run('p.pinRanks.get(p.entryIds[1])===1 && !p.pinRanks.has(p.entryIds[3])')
+    assert not errors, errors
+    print('J06 · pins across repeated shuffle, append/remove, named and startup restore, unpin a duplicate')
     browser.close()

@@ -635,7 +635,7 @@ class Wave {
   private removeFuture(keep: number, match: (row: Track) => boolean) {
     const ids = player.entryIds
     const gone = player.dropUpNext(keep, (row, i) =>
-      !player.manualIndices?.has(i) && (this.generatedEntries.has(ids[i]) || !this.sid) && match(row), false)
+      !player.pinnedIds?.has(ids[i]) && !player.manualIndices?.has(i) && (this.generatedEntries.has(ids[i]) || !this.sid) && match(row), false)
     if (!gone.length) return gone
     const remaining = new Set(player.entryIds)
     const today = dayKey(new Date())

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { isPartyContext } from '../player/blend/party-core'
   import { isTauri } from '../lib/tauri'
   import { MAX_QUEUE_FILES, copySelection, reviewFiles } from '../player/queue-files'
   import { isLocalRef } from '../lib/services'
@@ -17,6 +18,7 @@
     : player.queueWallTime == null ? t('Длительность очереди неизвестна')
     : t('В очереди ≈ {time}', { time: remainingClock(player.queueWallTime, player.positionMs, player.speedTarget) }))
   const n = $derived(editor.selected.size)
+  const pinned = $derived(n > 0 && [...editor.selected].every(id => player.pinRanks.has(id)))
   const copying = $derived(isTauri && player.current && !player.sharedSessionProtected
     ? copySelection(editor.enabled ? editor.selected : new Set([player.entryIds[player.order[player.pos]]])) : null)
   const tooMany = $derived(copying && copying.refs.length > MAX_QUEUE_FILES)
@@ -39,6 +41,13 @@
       <span aria-live="polite">{t('Выбрано: {tracks}', {tracks: tracksText(n)})}</span>
       <button class="press" onclick={editor.all}>{n === editor.entries.length ? t('Снять выбор') : t('Выбрать все')}</button>
       {#if !editor.confirm}
+        {#if !isPartyContext(player.context)}
+          {@const label = pinned ? t('Снять закрепление треков') : t('Закрепить перед перемешиванием')}
+          <button class="press" aria-label={label} title={label} disabled={!n}
+            onclick={() => { if (player.pinUpcoming(editor.selected, !pinned)) editor.close() }}>
+            <Icon name="pin" size={17} />{#if n}{label}{/if}
+          </button>
+        {/if}
         <button class="press" aria-label={t('Следующими')} title={t('Следующими')} disabled={!n} onclick={() => editor.apply('first')}><Icon name="playNext" size={17} /></button>
         <button class="press" aria-label={t('В конец очереди')} title={t('В конец очереди')} disabled={!n} onclick={() => editor.apply('last')}><Icon name="queue" size={17} /></button>
         <button class="press" aria-label={t('Убрать из очереди')} title={t('Убрать из очереди')} disabled={!n} onclick={() => n === editor.entries.length ? editor.clear() : editor.apply('remove')}><Icon name="trash" size={16} /></button>

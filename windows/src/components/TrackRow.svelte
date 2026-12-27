@@ -73,6 +73,7 @@
     if (ownContext) return player.context === ownContext && !!itemId && (player.current as Partial<ListTrack>).item_id === itemId
     return !player.context?.startsWith('playlist:pl_')
   })
+  const pin = $derived(queueEntry ? player.pinRanks.get(queueEntry.id) : undefined)
   const origin = $derived(queueEntry?.manual ? t('Добавлено вручную') : queueEntry?.auto ? t('Похожее') :
     queueEntry && player.manualIndices.size && player.context !== 'wave' ? t('Из списка') : '')
   /** Текущий трек Spotify играет из другого сервиса — подпись «играет с SoundCloud» (пока источник не найден — пусто). */
@@ -175,7 +176,7 @@
   {/if}
   <span class="meta">
     {#if queueLabel}<span class="queue-label" title={queueLabel}>{queueLabel}</span>{/if}
-    <span class="title">{track.title.trim() ? track.title : t('Неизвестный трек')}{#if track.explicit}<span class="e" title={t('Нецензурная лексика')}>E</span>{/if}</span>
+    <span class="title">{#if pin}<span class="queue-pin" role="img" aria-label={t('Закреплённые треки') + ' · ' + pin} title={t('Закреплённые треки')}><Icon name="pin" size={13} />{pin}</span>{/if}{track.title.trim() ? track.title : t('Неизвестный трек')}{#if track.explicit}<span class="e" title={t('Нецензурная лексика')}>E</span>{/if}</span>
     <span class="artist" title={origin || undefined}>
       {#if origin}<span class="plays-from short-origin">{origin} · </span>{/if}
       {#each track.artists as a, i (a.ref + i)}{#if i},&nbsp;{/if}<span
@@ -487,6 +488,7 @@
   .row.queue .like, .row.queue .dots { opacity: 1; }
   .queue .like:not(.on), .queue .dots { color: var(--text-2); }
   .queue .like :global(svg) { width: 18px; height: 18px; }
+  .queue-pin { display:inline-flex; align-items:center; gap:2px; margin-right:var(--sp-1); color:var(--accent); font-size:var(--fs-meta); }
   .queue-label, .service-name { display: none; }
   @container queue-track (min-width: 718px) {
     .queue .src { display: inline-flex; gap: var(--sp-2); min-width: 132px; }

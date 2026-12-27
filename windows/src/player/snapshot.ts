@@ -32,6 +32,7 @@ export interface SnapshotBody {
   auto?: string[]
   auto_indices?: number[]
   manual_indices?: number[]
+  pinned_indices?: number[]
   playlist_entries?: SavedOrigin[]
   album_rows?: number[]
 }
@@ -62,6 +63,7 @@ export interface SnapshotInput {
   autoRefs: Iterable<string>
   autoIndices?: ReadonlySet<number>
   manualIndices?: ReadonlySet<number>
+  pinnedIndices?: ReadonlySet<number>
 }
 
 /** Параметры адреса вроде токена или подписи — в снимок не идут. */
@@ -168,6 +170,7 @@ export function buildSnapshot(input: SnapshotInput, fullQueue = false): Snapshot
   }
   if (input.autoIndices) body.auto_indices = project(input.autoIndices)
   if (input.manualIndices?.size) body.manual_indices = project(input.manualIndices)
+  if (input.pinnedIndices?.size) body.pinned_indices = project(input.pinnedIndices)
   return body
 }
 
@@ -271,6 +274,11 @@ export function parseSnapshot(raw: string | null | undefined, account: string): 
   }
   if (order) body.shuffle_order = order as number[]
   if (auto) body.auto = auto as string[]
+  // Закрепление независимо от происхождения. Ошибка необязательных меток
+  // не должна лишить владельца всей очереди.
+  const pins = data.pinned_indices
+  if (Array.isArray(pins) && pins.length <= tracks.length && new Set(pins).size === pins.length &&
+      pins.every(i => Number.isInteger(i) && i >= 0 && i < tracks.length)) body.pinned_indices = pins
   const marked = new Set<number>()
   for (const key of ['auto_indices', 'manual_indices'] as const) {
     const indices = data[key]

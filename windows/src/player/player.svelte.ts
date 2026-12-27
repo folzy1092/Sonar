@@ -45,6 +45,7 @@ import { account } from '../lib/account.svelte'
 import { privateSession } from '../lib/private-session.svelte'
 import { accountChange, accountKeyOf, buildSnapshot, orderOf, pickSnapshot, restorableQueue, SnapshotWriter, SNAPSHOT_INTERVAL_MS, useLegacyRestore, type SnapshotBody } from './snapshot'
 import { queueOwner, rememberQueue, recallQueue } from './queue-shelf'
+import { orderWithPins } from './queue-pins'
 import { plannedSlot, type Placement } from './queue-plan'
 import { queueWallMs } from './queue-time'
 import { editTail, undoTail, type EditRow, type QueueChange } from './queue-edit'
@@ -118,6 +119,7 @@ export interface QueueSnapshot {
   contextTitle: string | null
   autoIndices: Set<number>
   manualIndices: Set<number>
+  pinnedIndices?: Set<number>
   autoRefs: Set<string>
 }
 
@@ -362,6 +364,44 @@ class Player {
    *  отдельным блоком под тумблером, свои «В очередь» встают перед ними. Новая очередь — пусто. */
   autoIndices = $state(new Set<number>())
   manualIndices = $state(new Set<number>())
+  pinnedIds = $state.raw(new Set<number>())
+  readonly pinRanks = $derived.by(() => {
+    const ranks = new Map<number, number>()
+    if (this.pinnedIds.size) for (let p = this.pos + 1; p < this.order.length; p++) {
+      const id = this.entryIds[this.order[p]]
+      if (this.pinnedIds.has(id)) ranks.set(id, ranks.size + 1)
+    }
+    return ranks
+  })
+
+  private pinIndices(queue: QueueSlice) {
+    const indices = new Set<number>()
+    if (this.pinnedIds.size) for (let p = queue.pos + 1; p < queue.order.length; p++) {
+      const i = queue.order[p]
+      if (this.pinnedIds.has(queue.entryIds[i])) indices.add(i)
+    }
+    return indices
+  }
+
+  pinUpcoming(selection: ReadonlySet<number>, on: boolean) {
+    if (!selection.size || isRoomContext(this.context) || isPartyContext(this.context)) return false
+    const entries = new Set(this.editableEntries)
+    if ([...selection].some(id => !entries.has(id))) return false
+    const pins = new Set(this.pinnedIds)
+    for (const id of selection) {
+      if (on) pins.add(id)
+      else pins.delete(id)
+    }
+    this.touch()
+    this.pinnedIds = pins
+    if (on) {
+      const tail = this.order.slice(this.firstEditable)
+      const pinned = (i: number) => pins.has(this.entryIds[i])
+      this.order = [...this.order.slice(0, this.firstEditable), ...tail.filter(pinned), ...tail.filter(i => !pinned(i))]
+    }
+    this.saveState()
+    return true
+  }
   /** Обратная совместимость и подбор похожих. Не исключать ручные повторы из числа исходных треков. */
   autoRefs = $derived.by(() => {
     const refs = new Set<string>()
@@ -936,6 +976,7 @@ class Player {
     this.projection.reset()
     this.finishingEntry = null
     this.tracks = tracks
+    this.pinnedIds = new Set()
     this.entryIds = this.freshIds(tracks.length)
     this.hiddenQueue = !privateSession.publicSince(privacy)
     // Временная очередь проверки источника не завершает прежний подбор.
@@ -1083,6 +1124,7 @@ class Player {
     const currentEntryId = this.syncedIds()[this.order[this.pos]]
     this.projection.reset()
     this.tracks = [this.current!, ...tracks.slice(1)]
+    this.pinnedIds = new Set()
     this.entryIds = [currentEntryId, ...this.freshIds(tracks.length - 1)]
     this.order = this.tracks.map((_, i) => i)
     this.pos = 0
@@ -1300,7 +1342,7 @@ class Player {
     const auto = this.autoIndices
     if (!auto.size) return
     // dropEntries уже перенёс метки оставшихся строк. История и текущая не меняют происхождение.
-    if (!this.dropEntries((_, i) => auto.has(i)).length) return
+    if (!this.dropEntries((_, i) => auto.has(i) && !this.pinnedIds.has(this.entryIds[i])).length) return
     this.touch()
     this.saveState()
   }
@@ -1425,8 +1467,16 @@ class Player {
     this.touch()
     this.shuffle = !this.shuffle
     const cur = this.order[this.pos] ?? 0
-    this.order = makeOrder(this.tracks.length, cur, this.shuffle)
-    this.pos = this.shuffle ? 0 : cur
+    if (this.pinRanks.size) {
+      const front = this.order.slice(this.pos + 1).filter((i, n) =>
+        this.pos + 1 + n < this.firstEditable || this.pinRanks.has(this.entryIds[i]))
+      const next = orderWithPins(this.tracks, cur, front, this.shuffle)
+      this.order = next.order
+      this.pos = next.pos
+    } else {
+      this.order = makeOrder(this.tracks.length, cur, this.shuffle)
+      this.pos = this.shuffle ? 0 : cur
+    }
     this.saveState()
   }
 
@@ -1674,6 +1724,7 @@ class Player {
       contextTitle: this.contextTitle,
       autoIndices: new Set(q.autoIndices),
       manualIndices: new Set(q.manualIndices),
+      pinnedIndices: this.pinIndices(q),
       autoRefs: new Set(this.autoRefs),
     }
   }
@@ -1703,6 +1754,7 @@ class Player {
       this.contextTitle = snap.contextTitle
       this.autoIndices = new Set(snap.autoIndices)
       this.manualIndices = new Set(snap.manualIndices)
+      this.pinnedIds = new Set([...(snap.pinnedIndices ?? [])].map(i => this.entryIds[i]))
       const moved = limited && snap.tracks.some(row => !this.permits(row, true)) && this.projectPlaylist()
       this.hiddenQueue = !!snap.hiddenQueue || !privateSession.publicSince(privacy)
       this.bindPrivacy(privacy)
@@ -2427,6 +2479,7 @@ class Player {
       autoRefs: this.autoRefs,
       autoIndices: q.autoIndices,
       manualIndices: q.manualIndices,
+      pinnedIndices: this.pinIndices(q),
     })
   }
 
@@ -2522,6 +2575,7 @@ class Player {
     this.tracks = []
     this.order = []
     this.entryIds = []
+    this.pinnedIds = new Set()
     this.hiddenQueue = false
     this.pos = 0
     this.autoIndices = new Set()
@@ -2688,6 +2742,7 @@ class Player {
     }
     this.autoIndices = restoreMarks(saved)
     this.manualIndices = restoreMarks(body.manual_indices ?? [])
+    this.pinnedIds = new Set([...restoreMarks(body.pinned_indices ?? [])].map(i => this.entryIds[i]))
     this.restoredUntouched = true
     const removed = limited && this.tracks.some(row => !this.permits(row, true)) && this.projectPlaylist()
     if (!this.current) return
@@ -2731,6 +2786,7 @@ class Player {
     if (!tracks.length) return
     const found = tracks.findIndex((t) => t.ref === state.ref)
     this.tracks = tracks
+    this.pinnedIds = new Set()
     this.entryIds = this.freshIds(tracks.length)
     this.hiddenQueue = false
     this.bindPrivacy(privateSession.mark())
