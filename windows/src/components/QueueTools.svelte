@@ -4,12 +4,15 @@
   import { isLocalRef } from '../lib/services'
   import { player } from '../player/player.svelte'
   import { remainingClock } from '../player/queue-time'
+  import QueueShelf from './QueueShelf.svelte'
   import Icon from './Icon.svelte'
   import { t } from '../lib/i18n.svelte'
   import { tracksText } from '../lib/format'
   import type { QueueSelection } from '../player/queue-selection.svelte'
 
   let { editor }: { editor: QueueSelection } = $props()
+  let shelf = $state(false)
+  $effect(() => { if (!player.queueShelf || editor.enabled) shelf = false })
   const remaining = $derived(player.queueUnbounded ? t('Без ограничения по времени')
     : player.queueWallTime == null ? t('Длительность очереди неизвестна')
     : t('В очереди ≈ {time}', { time: remainingClock(player.queueWallTime, player.positionMs, player.speedTarget) }))
@@ -20,10 +23,13 @@
   $effect(() => { if (!editor.entries.length && editor.enabled) editor.close() })
 </script>
 
-{#if player.current}
+{#if player.current || player.queueShelf}
   <div class="queue-tools" class:active={editor.enabled}>
-    {#if !editor.enabled}<span class="remaining">{remaining}</span>{/if}
-    {#if isTauri && !player.sharedSessionProtected && (editor.enabled ? n && !editor.confirm : isLocalRef(player.current.ref))}
+    {#if player.current && !editor.enabled}<span class="remaining">{remaining}</span>{/if}
+    {#if !editor.enabled && player.queueShelf}
+      <button class="press" aria-expanded={shelf} onclick={() => shelf = !shelf}><Icon name="bookmark" size={15} />{t('Мои очереди')}</button>
+    {/if}
+    {#if player.current && isTauri && !player.sharedSessionProtected && (editor.enabled ? n && !editor.confirm : isLocalRef(player.current.ref))}
       <button class="press copy" disabled={!copying || !!tooMany} onclick={() => copying && reviewFiles(copying)}>
         <Icon name="copy" size={15} />{tooMany ? t('Выбери не больше {n} файлов', { n: MAX_QUEUE_FILES }) : copying ? t('Скопировать файлы') : t('Только локальные файлы')}
       </button>
@@ -40,6 +46,11 @@
       <button class="press" class:danger={editor.confirm} onclick={editor.clear}>{editor.confirm ? t('Очистить очередь?') : t('Очистить очередь')}</button>
     {:else if editor.entries.length}
       <button class="press" onclick={() => editor.enabled = true}><Icon name="check" size={15} />{t('Выбрать треки')}</button>
+    {/if}
+    {#if shelf && player.queueShelf}
+      {#key player.queueShelf}
+        <QueueShelf owner={player.queueShelf} close={() => shelf = false} />
+      {/key}
     {/if}
   </div>
 {/if}

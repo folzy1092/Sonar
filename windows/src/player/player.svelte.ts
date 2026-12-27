@@ -44,6 +44,7 @@ import { Clock } from '../lyrics/core/clock'
 import { account } from '../lib/account.svelte'
 import { privateSession } from '../lib/private-session.svelte'
 import { accountChange, accountKeyOf, buildSnapshot, orderOf, pickSnapshot, restorableQueue, SnapshotWriter, SNAPSHOT_INTERVAL_MS, useLegacyRestore, type SnapshotBody } from './snapshot'
+import { queueOwner, rememberQueue, recallQueue } from './queue-shelf'
 import { queueWallMs } from './queue-time'
 import { editTail, undoTail, type EditRow, type QueueChange } from './queue-edit'
 import { countsAsPlay, dropUpcoming, insertBatch, upcomingIndex, fallbackSkipPos, makeOrder, nextPos, nextRepeat, prevPos, queueExtra, restoreQueue, uniqueAutoIndices } from './queue'
@@ -2590,20 +2591,63 @@ class Player {
     }
   }
 
+  get queueShelf() {
+    if (!settings.verifiedProfileStamp() || this.privateQueue || isRoomContext(this.context) ||
+        isPartyContext(this.context) || this.context === RECAP_CONTEXT || this.fixedTempoActive) return null
+    return queueOwner(account.server, this.accountKey())
+  }
+
+  async remember(name: string) {
+    const owner = this.queueShelf, key = this.accountKey()
+    const snap = this.snapshotQueue()
+    if (!owner || !key || !snap || snap.hiddenQueue || snap.hiddenTrack || this.provisionalRef) return false
+    const body = buildSnapshot({ ...snap, account: key, seq: 0, savedAt: Date.now(),
+      repeat: this.repeat, shuffle: this.shuffle }, true)
+    if (!body) return false
+    await rememberQueue(owner, name, body)
+    return owner === this.queueShelf
+  }
+
+  async recall(name: string) {
+    const owner = this.queueShelf, key = this.accountKey()
+    if (!owner || !key) return false
+    const session = account.sessionGeneration, intent = this.intentGeneration
+    const request = ++this.playlistRequest, scope = settings.verifiedProfileStamp()
+    const valid = () => owner === this.queueShelf && session === account.sessionGeneration &&
+      request === this.playlistRequest && intent === this.intentGeneration &&
+      scope === settings.verifiedProfileStamp() && !this.transitioning && !this.provisionalRef
+    const body = await recallQueue(owner, name, key)
+    if (!body || !valid() || isRoomContext(body.context) || isPartyContext(body.context) ||
+      body.context === RECAP_CONTEXT) return false
+    return !!await this.applySnapshot(body, 'queue', valid)
+  }
+
   /** Поднять очередь из снимка на паузе: недоступный текущий — ближайший доступный, остальная очередь цела. */
-  private async applySnapshot(body: SnapshotBody, mode: RestoreMode | null | undefined) {
+  private async applySnapshot(body: SnapshotBody, mode: RestoreMode | null | undefined, replace?: () => boolean) {
     const scope = this.snapScope
     // в офлайне играет только то, что есть на диске (зеркало `offline` ещё может не прогрузиться)
     const offRefs = (await api.offlineState()) ? new Set(await api.offlineRefs()) : null
-    if (this.current || !this.sameSession(body.account, scope)) return
+    const ready = replace ?? (() => !this.current && this.sameSession(body.account, scope))
+    if (!ready()) return
     const { order, pos } = orderOf(body)
     const playable = (t: Track) => (offRefs ? offRefs.has(t.ref) : t.available !== false)
     const saved = body.auto_indices ?? [...uniqueAutoIndices(body.tracks.map(t => t.ref), body.auto ?? [])]
     const rows = restoreOrigins(body.tracks, body.context, body.playlist_entries, new Set(body.manual_indices), new Set(saved))
     const limited = rows.some(sourceOf) && myQuotasOn()
-    if (limited && (!await this.readRanks(rows) || this.current || !this.sameSession(body.account, scope))) return
-    const q = restorableQueue(rows, order, pos, !!offRefs, playable)
+    if (limited && (!await this.readRanks(rows) || !ready())) return
+    const available = (row: Track) => playable(row) && !removedTracks.refs.has(row.ref) && this.permits(row)
+    if (replace && !rows.some(available)) return
+    const q = restorableQueue(rows, order, pos, !!offRefs, replace && !offRefs ? available : playable)
     if (!q) return
+    if (replace) {
+      // Только после всех проверок завершаем реальное прослушивание. Новому
+      // вхождению до нажатия Play не назначаем время старта и не монтируем поток.
+      const ranks = this.playlistRanks
+      this.touch()
+      this.finishPlay()
+      this.resetQueueAudio()
+      this.playlistRanks = ranks
+    }
     // «При запуске: трек» — только сам трек, без очереди
     const only = mode === 'track'
     this.tracks = only ? [q.tracks[q.order[q.pos]]] : q.tracks
@@ -2632,6 +2676,8 @@ class Player {
     this.place(q.moved || removed ? 0 : body.position_ms)
     this.updateMedia()
     trackBackfill.enqueue([], this.current)
+    if (replace) this.snap.schedule()
+    return true
   }
 
   /** Первый запуск после обновления (снимков ещё не было): прежний путь через `player_state` и `queue_extra`. */

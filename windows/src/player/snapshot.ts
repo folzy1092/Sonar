@@ -118,10 +118,10 @@ function clampPosition(positionMs: number, durationMs: number): number {
 }
 
 /** Состояние плеера → тело снимка. Пустая очередь или битый порядок — null (писать нечего). */
-export function buildSnapshot(input: SnapshotInput): SnapshotBody | null {
+export function buildSnapshot(input: SnapshotInput, fullQueue = false): SnapshotBody | null {
   const { tracks, order, pos } = input
   if (!tracks.length || order.length !== tracks.length || pos < 0 || pos >= order.length) return null
-  const { start, end } = windowOf(order, pos)
+  const { start, end } = fullQueue ? { start: 0, end: order.length } : windowOf(order, pos)
   const kept = order.slice(start, end)
   const keptSet = new Set(kept)
   // старые индексы → новые: треки остаются в порядке списка, выброшенные выпадают

@@ -90,11 +90,11 @@
       {#if mode === 'lyrics'}
         <div class="lyr"><LyricsView /></div>
       {:else}
+        <QueueTools {editor} />
         {#if player.tracks.length}
           <!-- ⊕ «Сохранить очередь» (COMMUNITY Э10): вся сессия — сыгранные, текущий, следующие и похожие -->
-          <QueueTools {editor} />
           <div class="q-tools">
-            <button class="save press" disabled={saving} onclick={save}><Icon name="addCircle" size={15} />{t('Сохранить очередь')}</button>
+            <button class="save press" disabled={saving} onclick={save}><Icon name="addCircle" size={15} />{t('Сохранить как плейлист')}</button>
           </div>
         {/if}
         <div class="rows" use:cascade>
