@@ -72,6 +72,27 @@ function setText(root: HTMLElement, selector: string, text: string): void {
   root.querySelectorAll<HTMLElement>(selector).forEach((el) => (el.textContent = text))
 }
 
+async function checkoutKey(kind: 'form' | 'order', value: string) {
+  const bytes = new TextEncoder().encode(value)
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+  return 'sonar.checkout.' + kind + '.' + Array.from(digest, n => n.toString(16).padStart(2, '0')).join('')
+}
+
+// Удаляем только завершённую попытку. Поздняя проверка старого заказа
+// не должна снять ограничение с новой попытки по тем же параметрам.
+async function finishCheckout(order: string) {
+  try {
+    const receipt = await checkoutKey('order', order)
+    const raw = sessionStorage.getItem(receipt)
+    if (!raw) return
+    const { key, id } = JSON.parse(raw)
+    if (typeof key === 'string' && key.startsWith('sonar.checkout.form.') && sessionStorage.getItem(key) === id) {
+      sessionStorage.removeItem(key)
+    }
+    sessionStorage.removeItem(receipt)
+  } catch { /* хранилище недоступно */ }
+}
+
 export function initPay(root: HTMLElement): void {
   const stringsEl = root.querySelector('[data-pay-strings]')
   if (!stringsEl?.textContent) return
@@ -303,18 +324,13 @@ function enableForm(
   // без адреса кассы, ника, суммы и промокода. Изменение языка не меняет попытку.
   const ordinaryAttempts = new Map<string, string>()
   async function ordinaryAttempt(username: string, plan: string, period: string, method: number) {
-    const bytes = new TextEncoder().encode(JSON.stringify([username.toLowerCase(), plan, period, method]))
-    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
-    const key = 'sonar.checkout.' + Array.from(digest, n => n.toString(16).padStart(2, '0')).join('')
+    const key = await checkoutKey('form', JSON.stringify([username.toLowerCase(), plan, period, method]))
     let id = ordinaryAttempts.get(key)
     try { id ??= sessionStorage.getItem(key) ?? undefined } catch { /* доступна память страницы */ }
     id ??= crypto.randomUUID()
     ordinaryAttempts.set(key, id)
     try { sessionStorage.setItem(key, id) } catch { /* см. выше */ }
-    return { id, clear() {
-      ordinaryAttempts.delete(key)
-      try { sessionStorage.removeItem(key) } catch { /* хранилище недоступно */ }
-    } }
+    return { key, id }
   }
   let attemptKey = ''
   let attemptId = ''
@@ -478,6 +494,12 @@ function enableForm(
       const { ok, status, data } = await getJson(quote ? '/api/web/pay/promo/orders' : '/api/pay/orders', { method: 'POST', credentials: 'same-origin', body, headers: { 'Content-Type': 'application/json' } })
       const url = ok && data && typeof data === 'object' ? (data as { url?: unknown }).url : null
       if (typeof url === 'string' && url.startsWith('https://')) {
+        const order = (data as { order_id?: unknown }).order_id
+        if (attempt && typeof order === 'string' && orderFromQuery('?order=' + order) === order) {
+          try {
+            sessionStorage.setItem(await checkoutKey('order', order), JSON.stringify(attempt))
+          } catch { /* переход к кассе доступен и без хранилища */ }
+        }
         location.assign(url)
         return
       }
@@ -485,8 +507,9 @@ function enableForm(
       // An unknown provider result may already have reserved a code. Keep the
       // confirmed quote and attempt ID on transport/5xx/pending errors so the
       // next click repeats the same request instead of creating another invoice.
-      // Касса отказала до выдачи ссылки, сервер уже пометил заказ failed.
-      if (status === 502 && code === 'provider_error') attempt?.clear()
+      // Включая тайм-аут кассы после отправки запроса. Новый номер выдаётся
+      // только после проверки конечного состояния заказа.
+      if (attempt && code === 'provider_error') return fail(strings.errors.checkout_uncertain)
       const uncertain = status >= 500 || code === 'promo_pending' || ok
       if (quote && !uncertain) {
         promo.invalidate()
@@ -555,6 +578,7 @@ async function watchOrder(root: HTMLElement, strings: PayStrings, order: string,
       return
     }
     if (view && view.state !== 'pending') {
+      if (view.state !== 'support') await finishCheckout(order)
       show(again, view.state !== 'support')
       show(retry, view.state === 'failed' || view.state === 'support')
       showResult(box, view.state, resultText(strings, view).replace('{order}', order))

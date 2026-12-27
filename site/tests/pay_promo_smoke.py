@@ -88,6 +88,7 @@ async def test_checkout():
             pay = page.locator("[data-pay-btn]")
             status = page.locator("[data-promo-status]")
             await expect(field).to_be_visible()
+            await page.locator("[data-cookie-ok]").click()
             # Consent does not create an order. Quote preview is not a reservation.
             await page.locator("[data-agree]").check()
             # The cloud headless binary may omit synthetic insertion events.
@@ -96,10 +97,14 @@ async def test_checkout():
                 await locator.evaluate("(el,value) => {el.value=value; el.dispatchEvent(new Event('input',{bubbles:true}));}",value)
 
             await fill_input(field, "OLD")
-            await apply.click()
+            async with page.expect_request("**/api/web/pay/promo/quote") as pending:
+                await apply.click()
+            assert (await pending.value).post_data_json["promo_code"] == "OLD"
             await expect(status).to_have_text("Checking promo code…")
             await fill_input(field, "NEW")
-            await apply.click()
+            async with page.expect_response("**/api/web/pay/promo/quote") as current:
+                await apply.click()
+            assert (await current.value).request.post_data_json["promo_code"] == "NEW"
             await expect(status).to_have_text("Promo code applied")
             assert not creates
             assert await page.locator("[data-sum-total]").all_text_contents() == ["125 ₽", "125 ₽"], await page.locator("[data-sum-total]").all_text_contents()

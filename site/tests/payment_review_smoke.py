@@ -52,6 +52,14 @@ def check(browser):
             return route.fulfill(status=404)
         return route.fulfill(path=file, content_type=mimetypes.guess_type(str(file))[0])
 
+    def next_order():
+        # Событие request может опередить перехват route на один оборот цикла.
+        for _ in range(200):
+            if writes:
+                return writes.pop(0)
+            page.wait_for_timeout(10)
+        raise AssertionError("Не перехвачен заказ")
+
     page.route('**/*', handle)
     pay = page.locator('[data-pay-btn]')
     agree = page.locator('[data-agree]')
@@ -63,7 +71,7 @@ def check(browser):
     try:
         for mode in ('off', 'unsupported', '503'):
             with page.expect_response('**/api/config'):
-                page.goto(url)
+                page.goto(url + "&case=" + mode)
             if mode == 'off':
                 page.locator('[data-cookie-ok]').click()
             expect(pay).to_be_disabled()
@@ -89,11 +97,31 @@ def check(browser):
         expect(pay).to_be_disabled()
         expect(agree).to_be_disabled()
         expect(page.locator('[data-user]')).to_be_disabled()
-        writes.pop().fulfill(status=503, json={'error': {'code': 'generic'}})
+        first = next_order()
+        attempt = first.request.post_data_json["checkout_id"]
+        first.fulfill(status=502, json={'error': {'code': 'provider_error'}})
         expect(pay).to_be_enabled()
         expect(page.locator('[data-pay-error]')).to_be_visible()
 
-        page.goto(url + '&order=' + ORDER)
+        expect(page.locator('[data-pay-error]')).to_contain_text('Касса не подтвердила заказ')
+        with page.expect_request('**/api/pay/orders'):
+            pay.click()
+        recovered = next_order()
+        assert recovered.request.post_data_json["checkout_id"] == attempt
+        recovered.fulfill(status=409, json={'error': {'code': 'checkout_exists'}})
+        expect(page.locator('[data-pay-error]')).to_contain_text('Заказ уже отправлен')
+        page.locator('label:has(input[name="period"][value="1m"])').click()
+        agree.check()
+        with page.expect_request('**/api/pay/orders'):
+            pay.click()
+        fresh = next_order()
+        original = attempt
+        attempt = fresh.request.post_data_json['checkout_id']
+        assert attempt != original
+        # Тестовый возврат на локальную страницу, без внешней навигации.
+        fresh.fulfill(status=201, json={'url': url + '&order=' + ORDER, 'order_id': ORDER})
+        page.wait_for_url(url + '&order=' + ORDER)
+        assert attempt in page.evaluate("JSON.stringify(sessionStorage)")
         expect(result).to_have_attribute('data-state', 'pending')
         expect(form).to_be_hidden()
         expect(pay).to_be_disabled()
@@ -104,6 +132,8 @@ def check(browser):
         order = 'failed'
         retry.click()
         expect(result).to_have_attribute('data-state', 'failed')
+        page.wait_for_function("attempt=>!JSON.stringify(sessionStorage).includes(attempt)", arg=attempt)
+        assert original in page.evaluate("JSON.stringify(sessionStorage)")
         expect(choose).to_be_visible()
         expect(retry).to_be_visible()
         order = 'paid'
@@ -127,7 +157,7 @@ def check(browser):
         page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
         expect(page.locator('[data-name]')).to_have_text('second')
         expect(page.locator('[data-sub-payto]')).to_contain_text('@second')
-        writes.pop().fulfill(json={'url': 'https://mock-checkout.invalid/old'})
+        next_order().fulfill(json={'url': 'https://mock-checkout.invalid/old'})
         page.wait_for_timeout(300)
         assert not writes and not external and not errors
         assert page.url.startswith(ORIGIN + '/account/')
