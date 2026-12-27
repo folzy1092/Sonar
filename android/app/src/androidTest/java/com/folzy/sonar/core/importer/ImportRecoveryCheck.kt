@@ -146,6 +146,7 @@ class ImportRecoveryCheck : Instrumentation() {
                         "widget" -> checkWidgetHost(startActivitySync(Intent(targetContext, SonarActivity::class.java)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)))
                         "social" -> checkSocial(directory)
+                        "isolated-update" -> checkIsolatedUpdate(targetContext)
                         "source" -> {
                             startActivitySync(Intent(targetContext, SonarActivity::class.java)
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
