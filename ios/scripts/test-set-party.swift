@@ -55,7 +55,14 @@ func t(_ key: String, _ values: [String: String]) -> String { key + (values["nam
     func touch() {}
     func dropPreload() { preloadDrops += 1 }
     func saveSnapshot(force: Bool) {}
-    func settings() -> BlendSettings { .defaults }
+    var preferences = BlendSettings.defaults
+    var rates = [String: Double]()
+    var singing = [String: BlendVocalTiming]()
+    func settings() -> BlendSettings { preferences }
+    func sound(_ ref: String) -> (rate: Double, linked: Bool) { (rates[ref] ?? 1, false) }
+    func vocals(_ ref: String, durationMs: Double) -> (revision: Int, timing: BlendVocalTiming)? {
+        singing[ref].map { (1, $0) }
+    }
     func play(_ list: [Track], at index: Int, context: String) {
         contextTitle = context
         roomQueueGeneration += 1
@@ -73,6 +80,28 @@ func t(_ key: String, _ values: [String: String]) -> String { key + (values["nam
 }
 
 final class PartyHostTests: XCTestCase {
+    @MainActor func testScoreUsesIncomingSpeedLyricsAndHeldTempo() throws {
+        let player = PlaybackEngine.shared, hub = BlendAnalysisHub.shared, party = BlendPartyStore.shared
+        defer { party.end(); hub.maps = [:]; player.preferences = .defaults; player.rates = [:]; player.singing = [:] }
+        let a = BlendFixtures.track("sc:1", bpm: 120), b = BlendFixtures.track("sc:2", bpm: 120)
+        hub.maps[a.ref] = a
+        player.preferences.timing = .auto
+        let settings = player.preferences
+        for speed in [1.0, 1.04, 0.85, 1.0] {
+            player.rates[b.ref] = speed
+            player.singing[a.ref] = speed == 1 ? nil : .init(confidence: 0.95, spans: [
+                .init(startMs: a.durationMs - 24_000, endMs: a.durationMs - 600, role: .main)])
+            player.singing[b.ref] = speed == 1 ? nil : .init(confidence: 0.95, spans: [
+                .init(startMs: 200, endMs: 10_000, role: .main)])
+            let opts = PlanOpts(type: settings.type, lengthSec: settings.lengthSec, cutSec: settings.cutSec,
+                tempoTolPct: settings.tempoTolPct, keyShift: settings.keyShift, rateA: Double(player.rate),
+                rateB: speed, linkedA: player.pitchLinked, linkedB: false, ratings: settings.ratings,
+                timing: settings.timing, vocalsA: player.singing[a.ref], vocalsB: player.singing[b.ref], heldTempo: true)
+            let expected = BlendPlanner.plan(a, b, opts: opts).first?.score ?? 0
+            XCTAssertEqual(party.inspectScore(a.ref, b), expected)
+        }
+    }
+
     @MainActor func testManualOverrideProtectedPairRemovalAndReturn() throws {
         let player = PlaybackEngine.shared
         let hub = BlendAnalysisHub.shared
@@ -140,4 +169,8 @@ final class PartyHostTests: XCTestCase {
         party.step()
         XCTAssertFalse(party.isActive)
     }
+}
+
+extension BlendPartyStore {
+    func inspectScore(_ current: String, _ next: BlendAnalysis) -> Double { score(current, next) }
 }

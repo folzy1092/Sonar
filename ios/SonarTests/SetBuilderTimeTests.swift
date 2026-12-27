@@ -183,7 +183,12 @@ final class SetBuilderTimeTests: XCTestCase {
         let next = BlendTimeline.expectedB(plan, anB, bar: end)
         let heard = BlendTimeline.plannedWallMs(plan, fromBar: 0, toBar: end, held: true)
         let set = try build([a, b], curve: .flat)
-        XCTAssertEqual(set.durationMs, plan.outMs + heard + (b.durationMs - next) / b.rate, accuracy: 0.001)
+        let direct = plan.outMs + heard + (b.durationMs - next) / b.rate
+        let held = 2000.0 * (1 - 1 / b.rate)
+        XCTAssertEqual(set.durationMs, direct + held, accuracy: 0.001)
+        var rendered = b
+        rendered.directReturn = true
+        XCTAssertEqual(try build([a, rendered], curve: .flat).durationMs, direct, accuracy: 0.001)
         XCTAssertEqual(set.fallbacks, 0)
         XCTAssertEqual(set.overlapMs, BlendTimeline.plannedWallMs(plan, fromBar: Double(plan.inAtBar),
                                                                   toBar: end, held: true), accuracy: 0.001)

@@ -46,6 +46,7 @@ struct SetTransition: Codable, Equatable, Identifiable, Sendable {
     let first, second: Timing
     let plan: TransitionPlan
     let curves: BlendCurves
+    var directReturn: Bool?
 
     var playable: Bool {
         a.available && b.available && first.duration <= 600_000 && second.duration <= 600_000
@@ -88,11 +89,11 @@ struct SetTransitionRun: Sendable {
     }
 
     mutating func accepted(from: Int, to: Int, a: BlendAnalysis, b: BlendAnalysis,
-                           plan: TransitionPlan, curves: BlendCurves) {
+                           plan: TransitionPlan, curves: BlendCurves, directReturn: Bool? = nil) {
         guard slots.indices.contains(from), slots.indices.contains(to), from != to,
               slots[from].ref == a.ref, slots[to].ref == b.ref else { return }
         let pair = SetTransition(id: UUID(), source: source, a: slots[from], b: slots[to],
-                                 first: .init(a), second: .init(b), plan: plan, curves: curves)
+                                 first: .init(a), second: .init(b), plan: plan, curves: curves, directReturn: directReturn)
         guard pair.valid else { return }
         // Повтор всего сета не раздувает историю. В карте остаётся последний сыгранный вариант каждого стыка.
         pairs.removeAll { $0.a.index == pair.a.index && $0.b.index == pair.b.index }

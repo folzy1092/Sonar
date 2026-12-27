@@ -5543,6 +5543,10 @@ private extension PlaybackEngine {
             guard tracks.indices.contains(index) else { return false }
             refs.insert(tracks[index].ref)
         }
+        return Self.renderIndexContains(refs)
+    }
+
+    private static func renderIndexContains(_ refs: Set<String>) -> Bool {
         var rest = refs.subtracting(DownloadStore.shared.downloaded.map(\.ref))
         if !rest.isEmpty { rest.subtract(WaveCache.shared.renderRefs) }
         if !rest.isEmpty { rest.subtract(RecentCache.shared.renderRefs) }
@@ -6378,11 +6382,23 @@ extension PlaybackEngine {
         playedSet = PlayedSet(owner: owner, service: service, privacy: PrivateSession.shared.mark, run: run)
     }
 
+    var directBlendReturn: Bool { rendered != nil }
+
+    /// Оценка до запуска. Фактический путь для повтора запоминаем отдельно
+    /// при передаче дека, поскольку файл может исчезнуть во время подготовки.
+    func predictsRender(_ list: [Track]) -> Bool {
+        let access = renderAccess
+        guard list.count > 1, let account = access.accountID, access.permits(account: account) else { return false }
+        // Прогноз опирается на индекс. Не открываем все файлы списка в главном потоке.
+        return Self.renderIndexContains(Set(list.map(\.ref)))
+    }
+
     private func rememberSetTransition(_ plan: TransitionPlan, _ curves: BlendCurves, _ a: BlendAnalysis, _ b: BlendAnalysis) {
         guard playedSet?.current == true, visiblePlayback, !playingPreview, !inRoom,
               order.indices.contains(pos),
               let next = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false) else { return }
-        playedSet?.run.accepted(from: order[pos], to: order[next], a: a, b: b, plan: plan, curves: curves)
+        playedSet?.run.accepted(from: order[pos], to: order[next], a: a, b: b, plan: plan, curves: curves,
+                                directReturn: directBlendReturn)
     }
 
     var playedTransitions: [SetTransition] {

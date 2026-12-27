@@ -21,7 +21,7 @@ struct BlendPreviewBinding: Identifiable {
               let store = try? BlendPreviewStore(lease.address, directory: directory),
               let first = TransitionClipSession.file(next.from), let second = TransitionClipSession.file(next.to) else { return nil }
         let tool = BlendPreview(plan: next.plan, bpmA: a.bpm, bpmB: b.bpm, durationA: a.durationMs,
-                                durationB: b.durationMs, stableA: a.gridStable, stableB: b.gridStable)
+                                durationB: b.durationMs, stableA: a.gridStable, stableB: b.gridStable, directReturn: engine.directBlendReturn)
         guard tool.clip(nil) != nil else { return nil }
         self.tool = tool
         self.next = next

@@ -211,7 +211,7 @@ struct BlendSheet: View {
                         let position = engine.position
                         let queue = engine.roomQueueGeneration, track = engine.roomSelectionGeneration
                         let handoff = DeviceHandoff.shared.generation, room = RoomLive.shared.previewGeneration
-                        clip.start(next, alternate: alternate, index: i, a: a, b: b) {
+                        clip.start(next, alternate: alternate, index: i, a: a, b: b, directReturn: engine.directBlendReturn) {
                             !engine.isPlaying && !engine.isLoading && engine.position == position &&
                                 engine.blend.next == next && RemoteLibraryScope.ownerKey == owner && !engine.inRoom &&
                                 engine.roomQueueGeneration == queue && engine.roomSelectionGeneration == track &&

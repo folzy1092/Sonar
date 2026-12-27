@@ -162,12 +162,13 @@ final class BlendSetStore {
         let settings = engine.settings()
         let configured = Double(PlayerPrefs.crossfade(SettingsStore.shared))
         let crossfadeMs = 1000 * (configured > 0 ? configured : BlendPrefs.crossfadeDefaultSec)
+        let direct = engine.predictsRender(list)
         let input = list.map { track -> (SetTimeTrack, (lyrics: Lyrics, offset: Double)?) in
             let map = replacement?.track.ref == track.ref ? replacement?.analysis : found[track.ref] ?? nil
             let sound = engine.sound(track.ref)
             let source = settings.timing == .cutLimit || map == nil || !track.available ? nil : LyricsStore.shared.loadedVocals(track.ref)
             let item = SetTimeTrack(ref: track.ref, durationMs: Double(track.durationMs), analysis: map,
-                                    rate: sound.rate, linked: sound.linked, available: track.available)
+                                    rate: sound.rate, linked: sound.linked, available: track.available, directReturn: direct)
             return (item, source)
         }
         return Timing(input: input, settings: settings, crossfadeMs: crossfadeMs)

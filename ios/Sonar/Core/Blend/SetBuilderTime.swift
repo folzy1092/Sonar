@@ -14,6 +14,7 @@ struct SetTimeTrack: Equatable, Sendable {
     var linked = false
     var vocals: BlendVocalTiming?
     var available = true
+    var directReturn = false
 
     /// Отрывок потока не заменяет длительность целой записи. Те же пороги, что в truncated.ts.
     mutating func useFullAnalysis() {
@@ -117,13 +118,19 @@ enum SetBuilderTime {
         guard let plan = chosen, plan.outMs >= cursor else { return nil }
         // Передача наступает в конце сухой A. Хвост эха и уже прозвучавшее вступление B
         // не увеличивают время сета повторно.
-        let end = BlendMix.curvesFor(plan, nyquist: 24_000).promoteBar
+        let curves = BlendMix.curvesFor(plan, nyquist: 24_000)
+        let end = curves.promoteBar
         let heard = BlendTimeline.plannedWallMs(plan, fromBar: 0, toBar: end, held: true)
         let overlap = BlendTimeline.plannedWallMs(plan, fromBar: Double(plan.inAtBar), toBar: end, held: true)
         let next = plan.sync ? BlendTimeline.expectedB(plan, b, bar: end) : plan.inMs + overlap * right.rate
         guard next >= 0, next < b.durationMs else { return nil }
         let skipped = max(0, a.durationMs - plan.outMs - end * BlendPlanner.barMs(a)) / left.rate + plan.inMs / right.rate
-        let delta = heard - (a.durationMs - plan.outMs) / left.rate + (b.durationMs - next) / right.rate
+        let held = plan.sync ? plan.tempoA * plan.beatRatio / b.bpm : right.rate
+        let ramp = BlendTimeline.plannedWallMs(plan, fromBar: end, toBar: curves.endBar, held: true)
+        let delay = BlendRateReturn.returnDelay(held: held, target: right.rate, direct: right.directReturn)
+        let after = min((b.durationMs - next) / held, ramp + 1000 * delay)
+        let rest = after + (b.durationMs - next - after * held) / right.rate
+        let delta = heard - (a.durationMs - plan.outMs) / left.rate + rest
         return Transition(plan: plan, next: next, delta: delta, overlap: overlap, skipped: skipped)
     }
 

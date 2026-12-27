@@ -60,6 +60,41 @@ final class SetTransitionRenderTests: XCTestCase {
         XCTAssertLessThan(after.map { abs($0.x) }.max() ?? 1, 0.001)
     }
 
+    func testIncomingSignalKeepsSyncAndReturnsOnTheSelectedTransport() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let tracks = [makeTrack("sc:17", "A"), makeTrack("sc:19", "B")]
+        let entries = try tracks.enumerated().map { try fixture(dir, track: $0.element, channel: $0.offset) }
+        try JSONEncoder().encode(entries).write(to: dir.appendingPathComponent("downloads.json"))
+        let store = DownloadStore(fetcher: CoreDownloadFetcher(), directory: dir)
+        let a = try XCTUnwrap(store.singleOutputAuthorization(ref: tracks[0].ref))
+        let b = try XCTUnwrap(store.singleOutputAuthorization(ref: tracks[1].ref))
+        let plan = BlendFixtures.planOf(.bass) {
+            $0.outMs = 14_000; $0.endAMs = 30_000; $0.tempoA = 120; $0.tempoB = 126
+        }
+        let rate = TransitionClip.rate
+        for direct in [false, true] {
+            let clip = try TransitionClip(plan, a: BlendFixtures.track(tracks[0].ref, bpm: 120),
+                                          b: BlendFixtures.track(tracks[1].ref, bpm: 126), directReturn: direct)
+            let pcm = try await clip.render(a, b)
+            XCTAssertEqual(pcm.count, 43 * rate)
+            // Канал B — 440 Гц без коррекции тона. В середине и конце наложения
+            // частота измеряет фактическую скорость, а не только метаданные.
+            func hz(_ second: Int) -> Double {
+                let start = second * rate
+                var count = 0
+                for i in start..<(start + rate) where pcm[i].y <= 0 && pcm[i + 1].y > 0 { count += 1 }
+                return Double(count)
+            }
+            let sync = 440.0 * 120 / 126
+            XCTAssertEqual(hz(24), sync, accuracy: 2)
+            XCTAssertEqual(hz(26), sync, accuracy: 2)
+            XCTAssertEqual(hz(29), direct ? 440 : sync, accuracy: 2)
+            XCTAssertEqual(hz(31), 440, accuracy: 2)
+        }
+    }
+
     /// IOS-02/06. Два полных перехода, повтор одного и смена выхода в паузе.
     /// До завершения замены не отдаём очередь MainActor задачам старых перемоток.
     func testRenderLateSeekAndReleaseOnABARepeatAndRouteRestart() async throws {

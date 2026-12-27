@@ -62,6 +62,10 @@ let package = Package(name: "SetVersionsHost", platforms: [.macOS(.v15)],
     (files / 'Support.swift').write_text('import Foundation\n' + block(store, 'struct AudioFileStamp:') +
         '\nenum Fades {\n' + block(extras, 'static func overlapSpan(') + '\n}\nenum BlendController {\n' +
         '\n'.join(constants) + '\n' + block(controller, 'nonisolated static func ahead(') + '\n}\n')
+    back = (src / 'Playback/BlendRateReturn.swift').read_text()
+    limits = [line for line in back.splitlines() if 'static let delaySec =' in line or 'static let epsRel =' in line]
+    (files / 'RateReturn.swift').write_text('enum BlendRateReturn {\n' + '\n'.join(limits) + '\n' +
+        block(back, 'nonisolated static func same(') + '\n' + block(back, 'nonisolated static func returnDelay(') + '\n}\n')
     analysis = (src / 'Playback/BlendAnalysisStore.swift').read_text()
     (files / 'Files.swift').write_text('import Foundation\n' + block(analysis, 'enum BlendAnalysisFiles {') +
         '\nenum StoredAudio {\n' + block(store, 'static func partial(') + '\n}\nenum DownloadStore {\n' +
