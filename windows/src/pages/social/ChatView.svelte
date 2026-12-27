@@ -1,5 +1,7 @@
 <script lang="ts">
   // Личные и групповые чаты. Быстрое приглашение в комнату доступно только в личном диалоге.
+  import { messageMoments, momentBody, momentLink, momentTime, type TrackMoment } from '../../lib/dm/moment'
+  import { openMoment } from '../../lib/track-link-live'
   import { account } from '../../lib/account.svelte'
   import { clientId } from '../../lib/dm/dm-live.svelte'
   import { chatDrafts } from '../../lib/dm/dm-drafts.svelte'
@@ -165,6 +167,35 @@
   const trackAttachment = (tr: { ref: string; title: string; artist: string; cover_url: string | null }): DMAttachment => ({
     kind: 'track', ref: tr.ref, title: tr.title, artist: tr.artist, cover_url: tr.cover_url,
   })
+
+  const shareMoment = $derived(player.canShareMoment && player.current ? momentLink({
+    ref: player.current.ref, at: Math.floor(player.positionMs), duration: Math.round(player.durationMs),
+  }) : null)
+
+  function appendMoment() {
+    const link = shareMoment
+    if (!link || composer.editing) return
+    if (!composer.text.split(/\s+/).includes(link)) composer.text += (composer.text ? '\n' : '') + link + ' '
+    field?.focus()
+  }
+
+  let opening = 0
+  let pendingMoment = $state(false)
+  $effect(() => {
+    void composer
+    pendingMoment = false
+    return () => { opening++ }
+  })
+  async function listenAt(moment: TrackMoment) {
+    const request = ++opening
+    const draft = composer
+    pendingMoment = true
+    try {
+      await openMoment(moment, () => request === opening && draft === composer)
+    } finally {
+      if (request === opening) pendingMoment = false
+    }
+  }
 
   function attachCurrent() {
     const tr = player.current
@@ -362,7 +393,14 @@
               {#if m.deleted}
                 <i>{t('Сообщение удалено')}</i>
               {:else}
-                {#if m.text}<p>{m.text}</p>{/if}
+                {@const moments = messageMoments(m.text)}
+                {@const body = momentBody(m.text, moments)}
+                {#if body}<p>{body}</p>{/if}
+                {#each moments as moment}
+                  <button class="join press" disabled={pendingMoment} onclick={() => listenAt(moment)}>
+                    {t('Слушать с {time}', { time: momentTime(moment.at) })}
+                  </button>
+                {/each}
                 {#each m.attachments as a, i (i)}
                   <!-- вся карточка нажимается (attachment-action.ts): трек играет, правый клик — меню трека, плейлист и комната открываются -->
                   {#if a.kind === 'track'}
@@ -445,6 +483,12 @@
         <button class="mini press" disabled={!player.current || !!composer.editing} aria-label={t('Прикрепить, что играет')} title={t('Прикрепить, что играет')} onclick={attachCurrent}>
           <Icon name="music" size={16} />
         </button>
+        {#if player.current && !composer.editing}
+          <button class="mini press" disabled={!shareMoment} aria-label={t('Поделиться моментом')}
+            title={shareMoment ? t('Поделиться моментом') : t('Версия или длительность трека отличается')} onclick={appendMoment}>
+            <Icon name="clock" size={16} />
+          </button>
+        {/if}
         <textarea bind:this={field} bind:value={composer.text} rows="1" placeholder={t('Сообщение…')} onkeydown={onkey}></textarea>
         <button class="send press" aria-label={t('Отправить')} title={t('Отправить')} onclick={submit}><Icon name="send" size={16} /></button>
       </div>

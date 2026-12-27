@@ -6,6 +6,11 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import com.folzy.sonar.core.downloads.DownloadFetcher
+import com.folzy.sonar.core.downloads.DownloadStore
+import com.folzy.sonar.features.settings.PlaylistPack
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
@@ -68,6 +73,7 @@ class ImportRecoveryCheck : Instrumentation() {
                         "write" -> write()
                         "resume" -> resume()
                         "preview" -> preview()
+                        "travel" -> travel()
                         else -> error("mode")
                     }
                 }
@@ -109,6 +115,37 @@ class ImportRecoveryCheck : Instrumentation() {
         cp.clear()
         check(cp.load() == null)
         return "100 -> 50, 134 distinct / 135 original order"
+    }
+
+    /** O07. Выбрать два списка с общим треком и подтвердить набор. Реальная сеть не используется. */
+    private suspend fun travel(): String {
+        val activity = startActivitySync(Intent(targetContext, SonarActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as SonarActivity
+        val lists = PlaylistStore(File.createTempFile("travel", ".json", directory).apply { delete() })
+        val sample = tracks.take(3).map { it.copy(coverUrl = "https://cover.invalid/" + it.ref) }
+        lists.create("December A", sample.take(2))
+        lists.create("December B", sample.takeLast(2))
+        val fetcher = object : DownloadFetcher {
+            override suspend fun source(track: Track) = error("unexpected lookup")
+            override suspend fun fetch(url: String, destination: File, progress: (Double) -> Unit) = error("unexpected network")
+        }
+        val owner = SonarApp.account.ownerGeneration.value
+        val store = DownloadStore(fetcher, File(directory, "travel"), scope, mayStart = { false }, isOffline = { false })
+        store.load()
+        check(store.states.value.isEmpty())
+        runOnMainSync {
+            activity.setContent {
+                SonarTheme {
+                    Column(Modifier.fillMaxSize().background(Theme.background).padding(vertical = 44.dp)) {
+                        PlaylistPack(owner, false, store, lists)
+                    }
+                }
+            }
+        }
+        val pending = store.states.first { it.isNotEmpty() }
+        check(pending.keys == sample.map { it.ref }.toSet())
+        check(store.downloaded.value.isEmpty())
+        return "3 unique in queue, no transfer"
     }
 
     private suspend fun preview(): String {

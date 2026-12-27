@@ -44,6 +44,10 @@ import kotlin.math.sin
 
 /** Числа перекрытия — как `Fades` (`PlayerExtras.swift`) и `PlaybackEngine.tick`. */
 internal object CrossfadeMath {
+    /** До первого тика дек состояние карточки ещё пустое. Прогноз и сам плеер берут одно решение. */
+    fun blendEnabled(enabled: Boolean, party: Boolean, fixed: Boolean, remoteOff: Boolean, locked: Boolean): Boolean =
+        (enabled || party || fixed) && !remoteOff && (fixed || !locked)
+
     /** Запасная длина перекрытия, когда кроссфейд не задан, а сведение включено (пара может не сложиться). */
     fun overlapSec(crossfadeSec: Double, blendOn: Boolean): Double =
         if (crossfadeSec > 0) crossfadeSec else if (blendOn) BlendPrefs.CROSSFADE_DEFAULT_SEC else 0.0

@@ -637,6 +637,71 @@ mod tests {
   }
 
   #[test]
+  fn restart_on_each_side_of_audio_rename() {
+    const CHILD: &str = "SONAR_TEST_RENAME_CHILD";
+    if let Some(dir) = std::env::var_os(CHILD) {
+      let dir = PathBuf::from(dir);
+      let mut w = Writer::open(&dir, true, "sc:42", "audio/mpeg", Some(4)).unwrap();
+      w.write(b"data");
+      w.file.take().unwrap().sync_all().unwrap();
+      if std::env::var_os("SONAR_TEST_AFTER_RENAME").is_some() {
+        assert!(w.commit_admitted(0));
+      }
+      // Не вызывать Drop. Никаких событий индекса до повторного запуска.
+      std::process::exit(72)
+    }
+    for after in [false, true] {
+      let dir = crate::local::fixtures::temp_dir("rename-boundary");
+      let old = paths(&dir, "sc:previous").0;
+      fs::write(&old, b"previous").unwrap();
+      let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+      child.args(["--exact", std::thread::current().name().unwrap()]).env(CHILD, &dir);
+      child.env_remove("SONAR_TEST_AFTER_RENAME");
+      if after { child.env("SONAR_TEST_AFTER_RENAME", "1"); }
+      assert_eq!(child.status().unwrap().code(), Some(72));
+      prepare(&dir);
+      assert_eq!(fs::read(&old).unwrap(), b"previous");
+      let next = found(&dir, "sc:42");
+      assert_eq!(next.is_some(), after);
+      if let Some((path, _, len)) = next {
+        assert_eq!(len, 4);
+        assert_eq!(fs::read(path).unwrap(), b"data");
+      }
+      assert_eq!(disk_files_in(&dir).unwrap().len(), 1 + usize::from(after));
+      assert!(!fs::read_dir(&dir).unwrap().flatten().any(|e| e.path().extension().is_some_and(|x| x == "part")));
+      fs::remove_dir_all(dir).unwrap();
+    }
+  }
+
+  // Для отдельного маленького тестового тома. Верхняя граница записи — 32 МБ.
+  #[test]
+  #[ignore = "требует отдельного тома с менее чем 32 МБ свободного места"]
+  fn full_test_volume_never_publishes_a_partial_track() {
+    let dir = PathBuf::from(std::env::var_os("SONAR_LIMITED_TEST_VOLUME").unwrap())
+      .join(format!("sonar-write-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let old = paths(&dir, "sc:previous").0;
+    fs::write(&old, b"previous").unwrap();
+    let mut w = Writer::open(&dir, true, "sc:42", "audio/mpeg", None).unwrap();
+    w.temp = true;
+    let block = vec![0x55; 262144];
+    let mut full = false;
+    for _ in 0..128 {
+      w.write(&block);
+      if w.file.is_none() {
+        full = std::io::Error::last_os_error().kind() == std::io::ErrorKind::StorageFull;
+        break;
+      }
+    }
+    let done = w.finish();
+    assert!(full && !done);
+    assert_eq!(fs::read(old).unwrap(), b"previous");
+    assert!(found(&dir, "sc:42").is_none());
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    fs::remove_dir_all(dir).unwrap();
+  }
+
+  #[test]
   fn incomplete_parts_and_rename_errors_never_replace_audio() {
     let dir = std::env::temp_dir().join(format!("sonar-pinned-{}-{}", std::process::id(),
       SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_nanos()));

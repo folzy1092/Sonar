@@ -295,6 +295,11 @@ private class Rig(configure: FakeHost.() -> Unit = {}) {
 class CrossfadeMathTest {
     @Test
     fun overlapUsesCrossfadeThenBlendFallbackThenZero() {
+        assertEquals(true, CrossfadeMath.blendEnabled(true, false, false, false, false))
+        assertEquals(true, CrossfadeMath.blendEnabled(false, true, false, false, false))
+        assertEquals(false, CrossfadeMath.blendEnabled(true, false, false, false, true))
+        assertEquals(true, CrossfadeMath.blendEnabled(false, false, true, false, true))
+        assertEquals(false, CrossfadeMath.blendEnabled(true, true, true, true, false))
         assertEquals(4.0, CrossfadeMath.overlapSec(4.0, blendOn = true))
         assertEquals(4.0, CrossfadeMath.overlapSec(4.0, blendOn = false))
         assertEquals(6.0, CrossfadeMath.overlapSec(0.0, blendOn = true))

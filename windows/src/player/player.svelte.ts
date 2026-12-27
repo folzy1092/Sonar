@@ -756,9 +756,15 @@ class Player {
   }
 
   /** Only a user action changes intentGeneration. Internal install/restore cannot invalidate a newer URL. */
-  async playShared(track: Track, stream: StreamUrl, scope: () => string | null, latest: () => boolean): Promise<boolean> {
+  get canShareMoment() {
+    return !!this.current && !this.loading && !this.error && !this.via && !this.explicitPreview &&
+      !this.provisionalRef && (!this.source || this.current.ref.startsWith(this.source + ':'))
+  }
+
+  async playShared(track: Track, stream: StreamUrl, scope: () => string | null, latest: () => boolean, at = 0): Promise<boolean> {
     if (!this.audio || !offline.allows(track) || !track.available || this.sharedSessionProtected) return false
-    return this.playPrepared(track, stream, scope, latest)
+    if (at && (stream.via || stream.preview || !Number.isSafeInteger(at) || at < 0 || at >= track.duration_ms)) return false
+    return this.playPrepared(track, stream, scope, latest, undefined, at)
   }
 
   get transferAvailable() {

@@ -531,6 +531,26 @@ class SyncEngine(
         return apply(changes)
     }
 
+    enum class PendingGroup { Library, Plays }
+
+    val pendingPlays: Int get() = plays?.invoke(locked { state.playsUploadedAt })?.size ?: 0
+
+    /** Явный повтор одной исходящей категории. Курсор приёма и соседняя очередь остаются прежними. */
+    suspend fun retry(group: PendingGroup, transport: SyncTransport) {
+        val gen = currentGeneration()
+        try {
+            when (group) {
+                PendingGroup.Library -> {
+                    lockedAt(gen) { scanLocked(false) }
+                    pushPending(gen, transport, false)
+                }
+                PendingGroup.Plays -> uploadPlays(gen, transport)
+            }
+        } catch (_: StaleExchange) {
+            // Владелец изменился во время запроса.
+        }
+    }
+
     /**
      * Один полный обмен. `allowMassDelete` — явное «Отправить на сервер» (или открытое [allowMassDelete]): и сверка с
      * хранилищем, и `push` идут с флагом. Окно читается на каждой пачке отправки, как на ПК: открытое посреди многопачечной

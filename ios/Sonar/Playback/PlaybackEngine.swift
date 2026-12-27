@@ -1081,6 +1081,13 @@ final class PlaybackEngine {
         }
     }
 
+    var shareableMoment: TrackMoment? {
+        guard let current, !playingPreview, servedAlias == nil, !isLoading, provisionalItem == nil,
+              let at = Int(exactly: (position * 1000).rounded(.down)),
+              let durationMs = Int(exactly: (duration * 1000).rounded()) else { return nil }
+        return TrackMoment(ref: current.ref, at: at, duration: durationMs)
+    }
+
     func prepareShared(_ track: Track) async throws -> SharedItem? {
         let playable = try await Self.source(for: track, fresh: false, blend: blendOn)
         try Task.checkCancellation()

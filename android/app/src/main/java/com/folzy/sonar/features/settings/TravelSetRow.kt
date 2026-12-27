@@ -14,6 +14,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import com.folzy.sonar.core.downloads.DownloadPlan
+import com.folzy.sonar.core.downloads.DownloadStore
+import com.folzy.sonar.core.storage.PlaylistStore
 import com.folzy.sonar.core.storage.TravelPlaylists
 import com.folzy.sonar.features.offline.rememberDownloadSettings
 import kotlinx.coroutines.CancellationException
@@ -132,15 +134,19 @@ private suspend fun packToast(hours: Int, context: android.content.Context): Str
 }
 
 @Composable
-private fun PlaylistPack(owner: Long, offline: Boolean) {
+internal fun PlaylistPack(
+    owner: Long,
+    offline: Boolean,
+    store: DownloadStore = SonarApp.downloads,
+    playlists: PlaylistStore = SonarApp.playlists,
+) {
     var open by remember { mutableStateOf(false) }
     ActionRow(t(if (open) "Закрыть" else "Выбрать плейлисты"), onClick = { open = !open })
     if (!open) return
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val store = SonarApp.downloads
     val settings = rememberDownloadSettings()
-    val all by SonarApp.playlists.playlists.collectAsState()
+    val all by playlists.playlists.collectAsState()
     val lists = remember(all) { all.filter { !it.hidden && it.tracks.isNotEmpty() } }
     var ids by remember { mutableStateOf(emptySet<String>()) }
     val selected = remember(lists, ids) { lists.filter { it.id in ids } }
@@ -201,7 +207,7 @@ private fun PlaylistPack(owner: Long, offline: Boolean) {
                         val now = estimate()
                         val count = withContext(Dispatchers.IO) {
                             SonarApp.account.withCurrentOwner(owner) {
-                                val current = SonarApp.playlists.playlists.value.filter { !it.hidden && it.id in ids }
+                                val current = playlists.playlists.value.filter { !it.hidden && it.id in ids }
                                 if (current != plan.source || !plan.accepts(now) || settings.quality != plan.quality) null
                                 else store.enqueueReviewed(now.pending)
                             }?.also { if (it > 0) store.resume() }

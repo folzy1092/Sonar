@@ -9,6 +9,7 @@ import { offline } from './offline.svelte'
 import { toast } from './toast.svelte'
 import { trackMenu } from './menu.svelte'
 import { sharedLinkDrain, sharedLinkOpener, trackOpener } from './track-link'
+import { matchesMoment, validMoment, type TrackMoment } from './dm/moment'
 import { importScopeEpoch } from './import-scope'
 
 async function exactTrack(ref: string, latest: () => boolean): Promise<Track | undefined> {
@@ -56,4 +57,32 @@ export async function watchSharedLinks(): Promise<void> {
   const drain = sharedLinkDrain(() => invoke('take_shared_link'), open, accountScope)
   await listen('shared-link:ready', drain)
   drain()
+}
+
+/** Клик по времени заново разрешает источник. Запоздавшая проверка не переключает открытый диалог. */
+export async function openMoment(moment: TrackMoment, current: () => boolean, fromStart = false) {
+  if (!validMoment(moment)) return
+  const scope = () => JSON.stringify([account.sessionGeneration, importScopeEpoch(), offline.on])
+  const owner = scope(), generation = player.intentGeneration
+  const latest = () => current() && owner === scope() && generation === player.intentGeneration
+  try {
+    const track = await exactTrack(moment.ref, latest)
+    if (!latest()) return
+    if (!track?.available || track.ref !== moment.ref || !offline.allows(track)) throw new Error()
+    if (player.sharedSessionProtected) return trackMenu.open({track}, innerWidth / 2, innerHeight / 2)
+    const stream = await api.streamUrl(track.ref, track)
+    if (!latest()) return
+    if (!fromStart && !matchesMoment(moment, track.ref, track.duration_ms, !!stream.via || !!stream.preview ||
+        (!!stream.source && !track.ref.startsWith(stream.source + ':')))) {
+      toast.show(t('Версия или длительность трека отличается'), 9000, {
+        label: t('Слушать с начала'),
+        run: () => latest() && openMoment(moment, current, true),
+      })
+      return
+    }
+    const ok = await player.playShared(track, stream, scope, latest, fromStart ? 0 : moment.at)
+    if (latest() && !ok) toast.show(t('Трек не найден'))
+  } catch {
+    if (latest()) toast.show(t('Трек не найден'))
+  }
 }

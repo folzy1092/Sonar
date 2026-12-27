@@ -120,6 +120,81 @@ class DownloadStoreTest {
     }
 
     @Test
+    fun fullTestVolumeKeepsCompletedDownload() {
+        val volume = System.getenv("SONAR_LIMITED_TEST_VOLUME")
+        org.junit.Assume.assumeTrue("Нужен отдельный тестовый том менее 32 МБ", volume != null)
+        val root = File(checkNotNull(volume))
+        check(root.usableSpace in 1L until 32L * 1024 * 1024)
+        val folder = Files.createTempDirectory(root.toPath(), "android-downloads").toFile()
+        try {
+            val fetcher = FakeFetcher()
+            val first = store(fetcher, dir = folder)
+            first.download(track("sc:1"))
+            poll { first.isDownloaded("sc:1") }
+            fetcher.body = ByteArray(32 * 1024 * 1024) { 1 }
+            first.download(track("sc:2"))
+            poll { first.isFailed("sc:2") }
+            assertFalse(first.isDownloaded("sc:2"))
+            assertFalse(folder.listFiles().orEmpty().any { it.extension == "part" })
+            val cold = store(FakeFetcher(), dir = folder)
+            assertEquals("ID3", cold.localFile("sc:1")?.readText())
+            assertNull(cold.localFile("sc:2"))
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
+
+    /** Дочерняя JVM останавливается до переноса .part или после переноса, пока индекс прежний. */
+    object RestartChild {
+        @JvmStatic
+        fun main(args: Array<String>) {
+            val holder = DownloadStoreTest()
+            holder.directory = File(args[0])
+            holder.scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val target = holder.store(FakeFetcher())
+            val part = holder.directory.resolve("incoming.part")
+            part.writeText("ID3new")
+            fun waitForParent() {
+                holder.directory.resolve("ready").writeText(args[1])
+                Thread.sleep(30000)
+                error("Родитель не остановил тестовую JVM")
+            }
+            if (args[1] == "before") waitForParent()
+            target.beforeCommit = { waitForParent() }
+            runBlocking { target.adopt(holder.track("sc:2"), part, quality = "MP3") }
+        }
+    }
+
+    @Test
+    fun forcedExitAroundMoveKeepsPreviousIndex() {
+        val classpath = generateSequence(javaClass.classLoader) { it.parent }
+            .filterIsInstance<java.net.URLClassLoader>().flatMap { it.getURLs().asSequence() }
+            .filter { it.protocol == "file" }.map { File(it.toURI()).path }
+            .plus(System.getProperty("java.class.path")).distinct().joinToString(File.pathSeparator)
+        val first = store(FakeFetcher())
+        first.download(track("sc:1"))
+        poll { first.isDownloaded("sc:1") }
+        val marker = directory.resolve("ready")
+        for (stage in listOf("before", "after")) {
+            marker.delete()
+            val process = ProcessBuilder(File(System.getProperty("java.home"), "bin/java").path,
+                "-cp", classpath, RestartChild::class.java.name, directory.path, stage)
+                .redirectErrorStream(true).redirectOutput(directory.resolve("worker.log")).start()
+            try {
+                poll { !process.isAlive || (marker.exists() && marker.readText() == stage) }
+                assertTrue(process.isAlive, directory.resolve("worker.log").readText())
+                assertEquals(stage == "before", directory.resolve("incoming.part").exists())
+            } finally {
+                process.destroyForcibly().waitFor()
+            }
+            val cold = store(FakeFetcher())
+            assertEquals("ID3", cold.localFile("sc:1")?.readText())
+            assertNull(cold.localFile("sc:2"))
+            assertFalse(directory.resolve("incoming.part").exists())
+        }
+    }
+
+    @Test
     fun downloadsTrackToFileAndPersistsNewestFirst() {
         val fetcher = FakeFetcher()
         val first = store(fetcher)

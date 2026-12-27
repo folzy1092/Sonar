@@ -23,6 +23,7 @@ final class SyncService {
     /// Неотправленных строк. Хранится, а не считается из журнала: журнал не наблюдаемый, и карточка в настройках
     /// иначе не узнала бы, что после правки (до обмена) «всё синхронизировано» уже неправда. Обновляется — `refreshPending`.
     private(set) var pending = 0
+    private(set) var pendingPlays = 0
 
     /// Файл плейлистов или лайков на телефоне не разобрался: они не синкаются (`canScan` адаптеров), пока его не починят.
     var storageDegraded: Bool { PlaylistStore.shared.degraded || LibraryStore.shared.degraded }
@@ -47,6 +48,7 @@ final class SyncService {
 
     private func refreshPending() {
         pending = engine?.journal.pendingCount ?? 0
+        pendingPlays = engine?.pendingPlays ?? 0
     }
 
     /// Пересчитать `activeTarget` (экран зовёт при появлении: настройки сервера и привязка ПК меняются вне `start`).
@@ -122,6 +124,10 @@ final class SyncService {
         stop()
         engine?.reset()
         engine = nil
+        lastSyncAt = nil
+        target = .none
+        lastReport = nil
+        lastError = nil
         refreshPending()
         refreshTarget()
         AppOpen.clear()
@@ -147,20 +153,31 @@ final class SyncService {
     /// Обмен сейчас (кнопка «Синхронизировать», «потянуть вниз» своего плейлиста). `false` — именно этот обмен
     /// не удался (не прошлая ошибка); не с кем или уже идёт — `true`, показывать нечего.
     @discardableResult
-    func syncNow() async -> Bool {
+    func syncNow() async -> Bool { await exchange(only: nil) }
+
+    func retry(_ group: SyncEngine.PendingGroup) async {
+        _ = await exchange(only: group)
+    }
+
+    private func exchange(only: SyncEngine.PendingGroup?) async -> Bool {
         guard running == nil else { return true }
         let task = Task { [self] in
             defer { running = nil }
-            return await runExchange()
+            return await runExchange(only: only)
         }
         running = task
         return await task.value
     }
 
-    private func runExchange() async -> Bool {
+    private func runExchange(only: SyncEngine.PendingGroup?) async -> Bool {
         let target = currentTarget()
         guard !Task.isCancelled, !syncing, let engine, let tag = target.tag else { return true }
-        engine.use(target: tag)
+        if let only {
+            guard target == activeTarget, target == self.target, (engine.journal.target ?? "server") == tag,
+                  only != .plays || target == .server else { return false }
+        } else {
+            engine.use(target: tag)
+        }
         let generation = engine.exchangeGeneration
         let session = account.sessionStamp
         func current() -> Bool {
@@ -174,13 +191,18 @@ final class SyncService {
                 syncing = false
             }
         }
-        self.target = target
+        if only == nil { self.target = target }
         do {
             switch target {
             case .server:
                 guard let base = account.apiBaseURL, let token = account.sessionToken else { return true }
                 let client = APIClient(base: base, token: token)
-                let report = try await engine.syncOnce(HTTPSyncTransport(client: client))
+                let transport = HTTPSyncTransport(client: client)
+                if let only {
+                    try await engine.retry(only, on: transport)
+                    return true
+                }
+                let report = try await engine.syncOnce(transport)
                 guard current() else { return true }
                 lastReport = report
                 await syncCredentials(client)
@@ -193,6 +215,10 @@ final class SyncService {
                 let transport = LANSyncTransport(pcID: pcID, key: key, device: RemoteControl.device,
                                                  known: RemoteControl.shared.target)
                 defer { transport.close() }
+                if let only {
+                    try await engine.retry(only, on: transport)
+                    return true
+                }
                 let report = try await engine.syncOnce(transport)
                 guard current() else { return true }
                 lastReport = report
@@ -216,7 +242,8 @@ final class SyncService {
         } catch let error as RemoteSyncError {
             lastError = t(error.russian)
         } catch {
-            lastError = error.localizedDescription
+            lastError = error.localizedDescription == APIError.routeMessage
+                ? APIError.routeMessage : t("Не удалось синхронизировать. Попробуй ещё раз.")
         }
         return false
     }
@@ -263,7 +290,8 @@ final class SyncService {
         } catch let error as APIError where error.endsSession {
             account.sessionEnded(error)
         } catch {
-            lastError = error.localizedDescription
+            lastError = error.localizedDescription == APIError.routeMessage
+                ? APIError.routeMessage : t("Не удалось синхронизировать. Попробуй ещё раз.")
         }
         return false
     }

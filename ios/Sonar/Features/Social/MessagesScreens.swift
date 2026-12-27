@@ -72,6 +72,9 @@ struct ThreadScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(PlaybackEngine.self) private var engine
     @State private var store = DMStore.shared
+    @Environment(Router.self) private var router
+    @State private var momentTask: Task<Void, Never>?
+    @State private var momentRequest = UUID()
     @State private var draft = MessageDraft()
     @State private var loadingOlder = false
 
@@ -126,7 +129,12 @@ struct ThreadScreen: View {
             await store.loadThread(threadID)
             await store.run()
         }
-        .onDisappear { if store.openThread == threadID { store.openThread = nil } }
+        .onDisappear {
+            momentTask?.cancel()
+            momentRequest = UUID()
+            momentTask = nil
+            if store.openThread == threadID { store.openThread = nil }
+        }
     }
 
     private var composer: some View {
@@ -143,6 +151,18 @@ struct ThreadScreen: View {
                             .background(draft.track != nil ? Theme.accent : Theme.raised, in: Circle())
                     }
                     .accessibilityLabel(t("Прикрепить «{title}»", ["title": track.title]))
+                }
+                if let track = engine.current {
+                    CircleButton(icon: .clock, size: Ctl.m, iconSize: 18, label: t("Поделиться моментом")) {
+                        guard let moment = engine.shareableMoment, moment.ref == track.ref else {
+                            router.say(t("Версия или длительность трека отличается"))
+                            return
+                        }
+                        if !TrackMoment.parse(draft.text).contains(moment) {
+                            draft.text += (draft.text.isEmpty ? "" : "\n") + moment.link + " "
+                        }
+                    }
+                    .disabled(draft.sending)
                 }
                 TextField(t("Сообщение"), text: $draft.text, axis: .vertical)
                     .lineLimit(1 ... 5)
@@ -162,6 +182,49 @@ struct ThreadScreen: View {
         .padding(.vertical, Sp.s2)
     }
 
+    private func openMoment(_ moment: TrackMoment, fromStart: Bool = false) {
+        guard momentTask == nil else { return }
+        let stamp = AccountStore.shared.sessionStamp
+        let intent = engine.intentGeneration
+        let offline = OfflineMode.shared.isOn
+        let request = UUID()
+        momentRequest = request
+        momentTask = Task { @MainActor in
+            defer { if momentRequest == request { momentTask = nil } }
+            @MainActor func current() -> Bool {
+                !Task.isCancelled && stamp == AccountStore.shared.sessionStamp &&
+                intent == engine.intentGeneration && offline == OfflineMode.shared.isOn && momentRequest == request
+            }
+            let known = offline ? OfflineMode.shared.availableTracks.first { $0.ref == moment.ref } :
+                engine.tracks.first { $0.ref == moment.ref && $0.available }
+            let track: Track?
+            if let known { track = known }
+            else if !offline { track = await MusicCore.shared.track(ref: moment.ref) }
+            else { track = nil }
+            guard current() else { return }
+            guard let track, track.available, track.ref == moment.ref else { router.say(t("Трек не найден")); return }
+            guard !engine.sharedSessionProtected else { router.showMenu(track); return }
+            let item = try? await engine.prepareShared(track)
+            guard current() else { return }
+            guard var item else { router.say(t("Трек не найден")); return }
+            if !fromStart {
+                let alternate = item.playable.via != nil || item.playable.preview
+                guard moment.matches(track.ref, durationMs: track.durationMs, alternate: alternate) else {
+                    router.say(t("Версия или длительность трека отличается"), seconds: 9, actions: [
+                        .init(label: t("Слушать с начала")) {
+                            if current() { openMoment(moment, fromStart: true) }
+                        }
+                    ])
+                    return
+                }
+                item.handoffTime = Double(moment.at) / 1000
+            }
+            if !(await engine.playShared(track, prepared: item, context: t("Из сообщений"))), current() {
+                router.say(t("Трек не найден"))
+            }
+        }
+    }
+
     private func submit() {
         guard let request = draft.begin() else { return }
         let session = AccountStore.shared.sessionStamp
@@ -179,10 +242,23 @@ struct ThreadScreen: View {
             if m.deleted {
                 Text(t("Сообщение удалено")).sonarFont(.small).italic().foregroundStyle(Theme.textTertiary)
             } else {
-                if !m.text.isEmpty {
-                    Text(m.text).sonarFont(.body).foregroundStyle(mine ? Theme.accentInk : Theme.text)
+                let moments = TrackMoment.parse(m.text)
+                let content = TrackMoment.body(m.text, moments: moments)
+                if !content.isEmpty {
+                    Text(content).sonarFont(.body).foregroundStyle(mine ? Theme.accentInk : Theme.text)
                         .padding(.horizontal, Sp.s3).padding(.vertical, 8)
                         .background(mine ? Theme.accent : Theme.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+                ForEach(moments, id: \.self) { moment in
+                    Button { openMoment(moment) } label: {
+                        HStack {
+                            SonarIcon(.clock, size: 18)
+                            Text(t("Слушать с {time}", ["time": moment.time])).sonarFont(.small, weight: .medium)
+                        }
+                        .foregroundStyle(Theme.accent)
+                        .frame(minHeight: 44)
+                    }
+                    .disabled(momentTask != nil)
                 }
                 ForEach(Array(m.attachments.enumerated()), id: \.offset) { _, a in
                     AttachmentCard(attachment: a, context: t("Из сообщений"),

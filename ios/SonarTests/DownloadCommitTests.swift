@@ -25,6 +25,42 @@ final class DownloadCommitTests: XCTestCase {
         return try XCTUnwrap(store.localURL(first.ref))
     }
 
+    #if os(macOS)
+    func testProcessExitOnEitherSideOfRename() async throws {
+        let env = ProcessInfo.processInfo.environment
+        if let path = env["SONAR_TEST_SWIFT_RENAME"] {
+            let dir = URL(fileURLWithPath: path)
+            let after = env["SONAR_TEST_SWIFT_STAGE"] == "after"
+            let io = DownloadStore.CommitIO(move: { part, final in
+                if after { try FileManager.default.moveItem(at: part, to: final) }
+                Darwin._exit(72)
+            })
+            let store = DownloadStore(fetcher: FakeFetcher(body: new), directory: dir, commitIO: io)
+            store.download(second)
+            try await wait { !store.isQueued(second.ref) }
+            XCTFail("Точка переноса не достигнута")
+            return
+        }
+        for stage in ["before", "after"] {
+            let dir = tempDirectory()
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let original = try await seed(dir)
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+            process.arguments = ["xctest", "-XCTest", "SonarTests.DownloadCommitTests/testProcessExitOnEitherSideOfRename",
+                                 Bundle(for: DownloadCommitTests.self).bundlePath]
+            process.environment = env.merging(["SONAR_TEST_SWIFT_RENAME": dir.path, "SONAR_TEST_SWIFT_STAGE": stage]) { _, new in new }
+            try process.run()
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 72)
+            let cold = DownloadStore(fetcher: FakeFetcher(body: new), directory: dir)
+            XCTAssertEqual(cold.downloaded, [first])
+            XCTAssertNil(cold.localURL(second.ref))
+            XCTAssertEqual(try Data(contentsOf: original), old)
+        }
+    }
+    #endif
+
     func testMoveAndIndexFailuresPreserveFilesAndIndexUntilRetry() async throws {
         let dir = tempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }

@@ -1,5 +1,9 @@
 // Испанский словарь (dm).
 export default {
+  'Поделиться моментом': 'Compartir este momento',
+  'Слушать с {time}': 'Escuchar desde {time}',
+  'Версия или длительность трека отличается': 'La versión o la duración de la canción es distinta',
+  'Слушать с начала': 'Escuchar desde el principio',
   'Сообщения': 'Mensajes',
   'Написать': 'Escribir',
   'Трек': 'Pista',

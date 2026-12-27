@@ -3,6 +3,25 @@ import XCTest
 
 /// Личные сообщения (`DMCore`) — те же случаи, что ПК `dm-core.test.ts`.
 final class DMCoreTests: XCTestCase {
+    func testMomentMatchesWindowsAndRequiresSameVersion() throws {
+        let item = try XCTUnwrap(TrackMoment(ref: "sc:42", at: 62500, duration: 180000))
+        let token = "sonar://track/sc:42?at=62500&duration=180000"
+        XCTAssertEqual(item.link, token)
+        XCTAssertEqual(TrackMoment.body("слова\n" + token, moments: [item]), "слова")
+        XCTAssertEqual(TrackMoment.body(token + "&x=1", moments: [item]), token + "&x=1")
+        XCTAssertEqual(item.time, "1:02")
+        XCTAssertEqual(TrackMoment.parse("послушай\n" + token + " " + token), [item])
+        XCTAssertTrue(item.matches("sc:42", durationMs: 179000, alternate: false))
+        XCTAssertFalse(item.matches("sp:42", durationMs: 180000, alternate: false))
+        XCTAssertFalse(item.matches("sc:42", durationMs: 180000, alternate: true))
+        XCTAssertFalse(item.matches("sc:42", durationMs: 178999, alternate: false))
+        XCTAssertNil(TrackMoment(ref: "local:42", at: 1, duration: 10))
+        for invalid in ["0", "180000", "-2", "1.3", "9&at=3", "0002", "999999999999"] {
+            XCTAssertTrue(TrackMoment.parse(token.replacingOccurrences(of: "62500", with: invalid)).isEmpty)
+        }
+        XCTAssertTrue(TrackMoment.parse(token + "&x=1").isEmpty)
+    }
+
     private func msg(_ id: String, _ from: String, _ at: Int, _ text: String = "привет") -> DMMessage {
         DMMessage(id: id, threadID: "t1", from: from, text: text, sentAt: at)
     }

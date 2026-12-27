@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 import { invalidateImportScope } from './import-scope'
-import { watchSharedLinks } from './track-link-live'
+import { openMoment, watchSharedLinks } from './track-link-live'
 
 const io = vi.hoisted(() => ({
   invoke: vi.fn(), listen: vi.fn(), go: vi.fn(), cached: vi.fn(), fill: vi.fn(), stream: vi.fn(),
@@ -104,4 +104,42 @@ it('old inbox read and old track lookup are fenced even after A → B → A', as
   io.invoke.mockResolvedValueOnce(playlist)
   await warm()
   expect(io.go).toHaveBeenCalledExactlyOnceWith('shared', playlist.code)
+})
+
+const moment = { ref: item.ref, at: 62500, duration: 180000 }
+
+it('открывает проверенную запись с отмеченной позиции', async () => {
+  io.cached.mockResolvedValue([{...item, duration_ms: 180000}])
+  await openMoment(moment, () => true)
+  expect(io.playShared).toHaveBeenCalledOnce()
+  expect(io.playShared.mock.calls[0][4]).toBe(62500)
+})
+
+it.each([{ via: { service: 'sp' } }, { preview: true }, { source: 'ym' }])('при другой версии предлагает начало и ждёт явного выбора', async stream => {
+  io.cached.mockResolvedValue([{...item, duration_ms: 180000}])
+  io.stream.mockResolvedValue(stream)
+  await openMoment(moment, () => true)
+  expect(io.playShared).not.toHaveBeenCalled()
+  const action = io.toast.mock.calls[0][2]
+  expect(action.label).toBe('Слушать с начала')
+  await action.run()
+  expect(io.playShared.mock.calls[0][4]).toBe(0)
+})
+
+it('переход в другой диалог отменяет поздний ответ и кнопку начала', async () => {
+  let active = true
+  const response = gate<unknown>()
+  io.stream.mockReturnValue(response.promise)
+  const pending = openMoment(moment, () => active)
+  await vi.waitFor(() => expect(io.stream).toHaveBeenCalledOnce())
+  active = false
+  response.resolve({})
+  await pending
+  expect(io.playShared).not.toHaveBeenCalled()
+  expect(io.toast).not.toHaveBeenCalled()
+  active = true
+  await openMoment(moment, () => active)
+  active = false
+  await io.toast.mock.calls[0][2].run()
+  expect(io.playShared).not.toHaveBeenCalled()
 })

@@ -1,5 +1,9 @@
 // Английский словарь (dm).
 export default {
+  'Поделиться моментом': 'Share this moment',
+  'Слушать с {time}': 'Play from {time}',
+  'Версия или длительность трека отличается': 'The track version or length differs',
+  'Слушать с начала': 'Play from the start',
   'Сообщения': 'Messages',
   'Написать': 'Message',
   'Трек': 'Track',

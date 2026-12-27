@@ -53,6 +53,9 @@ import com.folzy.sonar.playback.RepeatMode
 import com.folzy.sonar.playback.wave.WaveStore
 import com.folzy.sonar.playback.blend.CrossfadeMath
 import com.folzy.sonar.features.player.blend.rememberBlendPrefs
+import com.folzy.sonar.features.player.blend.rememberBlendRemoteOff
+import com.folzy.sonar.features.player.blend.rememberBlendDeepUser
+import com.folzy.sonar.features.player.blend.BlendDeepLock
 import com.folzy.sonar.playback.UpcomingRowTarget
 import com.folzy.sonar.playback.QueueOrigins
 import com.folzy.sonar.ui.components.LocalTrackMenu
@@ -307,11 +310,13 @@ private fun RemainingQueueTime(player: PlayerController, state: PlaybackState) {
         val sound by player.sound.collectAsState()
         val heard by player.heardRate.collectAsState()
         val rate = room?.room?.rate ?: SoundSheetLogic.shownRate(sound, rateDrag = null, heard = heard)
-        val overlap = CrossfadeMath.overlapSec(prefs.crossfadeSec, blend.on || blend.active)
+        val enabled = CrossfadeMath.blendEnabled(prefs.enabled, com.folzy.sonar.SonarApp.blendParty.isActive,
+            state.fixedTempoBpm != null, rememberBlendRemoteOff(), BlendDeepLock.locked(rememberBlendDeepUser()))
+        val overlap = CrossfadeMath.overlapSec(prefs.crossfadeSec, enabled || blend.active)
         val first = state.current ?: return
         val second = state.queue.getOrNull(state.pos + 1)
         val plan = blend.current?.takeIf { it.from == first.ref && it.to == second?.ref }?.plan
-            ?: blend.next?.takeIf { it.from == first.ref && it.to == second?.ref && blend.on }?.plan
+            ?: blend.next?.takeIf { it.from == first.ref && it.to == second?.ref && enabled }?.plan
         val estimate = remember(state.queue, state.pos, state.durationMs, first, plan, rate, overlap) {
             val entry = plan?.takeIf { it.bars > 0 && it.inAtBar in 0..it.bars }?.let {
                 val delay = (it.endAMs - it.outMs) * it.inAtBar / it.bars

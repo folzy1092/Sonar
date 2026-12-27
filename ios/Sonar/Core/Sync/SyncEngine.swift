@@ -525,60 +525,80 @@ final class SyncEngine {
         try await syncOnce(transport, allowMassDelete: explicit, start: exchange)
     }
 
-    private func syncOnce(_ transport: SyncTransport, allowMassDelete explicit: Bool, start: Exchange) async throws -> SyncReport {
+    enum PendingGroup { case library, plays }
+
+    var pendingPlays: Int {
+        let start = exchange
+        let owner = start.session?.owner.accountKey
+        guard start.session == nil || owner != nil else { return 0 }
+        return playsSource?(journal.playsCursor(owner)).count ?? 0
+    }
+
+    func retry(_ group: PendingGroup, on transport: SyncTransport) async throws {
+        _ = try await syncOnce(transport, allowMassDelete: false, start: exchange, only: group)
+    }
+
+    private func syncOnce(_ transport: SyncTransport, allowMassDelete explicit: Bool, start: Exchange,
+                          only: PendingGroup? = nil) async throws -> SyncReport {
         guard start == exchange, !Task.isCancelled else { throw CancellationError() }
         var report = SyncReport()
-        scan(allowMassDelete: explicit)
-        while true {
-            let plan = pendingOps()
-            if plan.ops.isEmpty {
-                markPushed(plan.upto)
-                break
-            }
-            // тело ≤ 16 КБ: пачка режется по размеру, курсор сдвигается по каждой отправленной части
-            let parts = Self.chunks(plan.ops)
-            for (index, part) in parts.enumerated() {
-                let reply = try await checkedReply(for: start) {
-                    try await transport.push(part, allowMassDelete: explicit || massDeleteWindowIsOpen)
-                }
-                let applied = Set(reply.applied)
-                // сервер подтверждает каждую операцию; не все — курсор не сдвигаем, повторим позже
-                if part.contains(where: { !applied.contains($0.opId) }) {
-                    throw SyncError.partial(applied: reply.applied.count, sent: part.count)
-                }
-                report.pushed += part.count
-                if index + 1 < parts.count, let next = parts[index + 1].first {
-                    markPushed(next.rev - 1)
-                } else {
-                    markPushed(plan.upto)
-                }
-            }
-            if plan.ops.count < Self.pushBatch { break }
-        }
-        let owner = start.session?.owner.accountKey
-        // Гостевые прослушивания и строки до подтверждения профиля серверу не принадлежат.
-        // В автономном движке без сессий прежний источник и курсор сохраняют свой контракт.
-        if let playsSource, transport.sendsPlays, start.session == nil || owner != nil {
+        if only != .plays {
+            scan(allowMassDelete: explicit)
             while true {
-                guard start == exchange, !Task.isCancelled else { throw CancellationError() }
-                let all = playsSource(journal.playsCursor(owner))
-                let candidates = Array(all.prefix(Self.playsBatch))
-                guard var batch = Self.chunks(candidates).first else { break }
-                // курсор — `playedAt` последнего, источник отдаёт строго позже: резать можно только между разными
-                // `playedAt`, иначе второе прослушивание с той же меткой потеряется (UNIQUE на сервере повтор не удвоит)
-                if batch.count < all.count, all[batch.count].playedAt == batch[batch.count - 1].playedAt {
-                    var cut = batch.count
-                    while cut > 0, all[cut].playedAt == all[cut - 1].playedAt { cut -= 1 }
-                    if cut > 0 { batch = Array(batch.prefix(cut)) } // иначе вся пачка с одной меткой — шлём как есть
+                let plan = pendingOps()
+                if plan.ops.isEmpty {
+                    markPushed(plan.upto)
+                    break
                 }
-                guard let last = batch.last?.playedAt else { break }
-                _ = try await checkedReply(for: start) { try await transport.plays(batch) }
-                report.plays += batch.count
-                journal.confirmPlays(owner, through: last)
-                save()
-                if batch.count == all.count { break }
+                // тело ≤ 16 КБ: пачка режется по размеру, курсор сдвигается по каждой отправленной части
+                let parts = Self.chunks(plan.ops)
+                for (index, part) in parts.enumerated() {
+                    let reply = try await checkedReply(for: start) {
+                        try await transport.push(part, allowMassDelete: explicit || massDeleteWindowIsOpen)
+                    }
+                    let applied = Set(reply.applied)
+                    // сервер подтверждает каждую операцию; не все — курсор не сдвигаем, повторим позже
+                    if part.contains(where: { !applied.contains($0.opId) }) {
+                        throw SyncError.partial(applied: reply.applied.count, sent: part.count)
+                    }
+                    report.pushed += part.count
+                    if index + 1 < parts.count, let next = parts[index + 1].first {
+                        markPushed(next.rev - 1)
+                    } else {
+                        markPushed(plan.upto)
+                    }
+                }
+                if plan.ops.count < Self.pushBatch { break }
             }
         }
+        if only != .library {
+            let owner = start.session?.owner.accountKey
+            // Гостевые прослушивания и строки до подтверждения профиля серверу не принадлежат.
+            // В автономном движке без сессий прежний источник и курсор сохраняют свой контракт.
+            if let playsSource, transport.sendsPlays, start.session == nil || owner != nil {
+                while true {
+                    guard start == exchange, !Task.isCancelled else { throw CancellationError() }
+                    let all = playsSource(journal.playsCursor(owner))
+                    let candidates = Array(all.prefix(Self.playsBatch))
+                    guard var batch = Self.chunks(candidates).first else { break }
+                    // курсор — `playedAt` последнего, источник отдаёт строго позже: резать можно только между разными
+                    // `playedAt`, иначе второе прослушивание с той же меткой потеряется (UNIQUE на сервере повтор не удвоит)
+                    if batch.count < all.count, all[batch.count].playedAt == batch[batch.count - 1].playedAt {
+                        var cut = batch.count
+                        while cut > 0, all[cut].playedAt == all[cut - 1].playedAt { cut -= 1 }
+                        if cut > 0 { batch = Array(batch.prefix(cut)) } // иначе вся пачка с одной меткой — шлём как есть
+                    }
+                    guard let last = batch.last?.playedAt else { break }
+                    _ = try await checkedReply(for: start) { try await transport.plays(batch) }
+                    report.plays += batch.count
+                    journal.confirmPlays(owner, through: last)
+                    save()
+                    if batch.count == all.count { break }
+                }
+            }
+        }
+        // Кнопка повтора не трогает входящие изменения и соседнюю категорию.
+        if only != nil { return report }
         let reply = try await checkedReply(for: start) { try await transport.pull(since: journal.pulledRev) }
         report.pulled = apply(reply.changes)
         if failedApply { throw CocoaError(.fileWriteUnknown) }

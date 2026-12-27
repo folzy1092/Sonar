@@ -356,6 +356,26 @@ class SyncEngineTest {
     // --- прослушивания
 
     @Test
+    fun retryOnlyUploadsChosenPendingCategory() = runBlocking {
+        val server = MemorySyncServer()
+        val played = mutableListOf(PlayUpload("sc:1", 1000, 200_000))
+        val adapter = MapAdapter().apply { fill(0..2) }
+        val engine = engineOf(adapter, plays = { since -> played.filter { it.playedAt > since } })
+        engine.scan()
+        assertEquals(3, engine.pendingCount)
+        assertEquals(1, engine.pendingPlays)
+        engine.retry(SyncEngine.PendingGroup.Plays, server)
+        assertEquals(0, engine.pendingPlays)
+        assertEquals(3, engine.pendingCount)
+        played += PlayUpload("sc:2", 2000, 30_000)
+        engine.retry(SyncEngine.PendingGroup.Library, server)
+        assertEquals(0, engine.pendingCount)
+        assertEquals(1, engine.pendingPlays)
+        assertEquals(0L, engine.journal.pulledRev)
+        assertEquals(1, server.playsCount)
+    }
+
+    @Test
     fun playsUploadOnceAndOnlyNewOnes() = runBlocking {
         val server = MemorySyncServer()
         val played = mutableListOf(PlayUpload("sc:1", playedAt = 1000, listenedMs = 200_000))

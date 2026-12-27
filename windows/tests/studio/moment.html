@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<title>Sonar · Момент в сообщениях</title>
+<main></main>
+<script type="module">
+import '@fontsource-variable/inter/opsz.css'
+import '../../src/app.css'
+import { mockIPC } from '@tauri-apps/api/mocks'
+import { mount, unmount } from 'svelte'
+const track = {ref:'sc:42',title:'Линия прилива',artist:'Парус',duration_ms:180000,available:true,artists:[],cover_url:null}
+const plays = [], sent = []
+mockIPC(async (cmd) => {
+  if (cmd === 'all_settings') return {'general.language':'ru','appearance.animations':false}
+  if (cmd === 'stream_url') return { via: window.otherVersion ? {service:'ym'} : null }
+  if (cmd === 'cached_tracks') return [track]
+  return null
+}, {shouldMockEvents:true})
+const { settings } = await import('../../src/lib/settings.svelte')
+const { theme } = await import('../../src/theme/theme.svelte')
+const { player } = await import('../../src/player/player.svelte')
+const { default: Chat } = await import('../../src/pages/social/ChatView.svelte')
+const { default: Toast } = await import('../../src/app/Toast.svelte')
+await settings.load()
+theme.init()
+Object.assign(player, {tracks:[track],order:[0],pos:0,positionMs:62500,durationMs:180000})
+player.playShared = async (hit,stream,scope,current,ms) => {
+  if (!current()) return false
+  plays.push([hit.ref,ms])
+  return true
+}
+mount(Toast,{target:document.body})
+let instance
+async function show(){
+  if(instance) await unmount(instance)
+  const chat = {threads:[{id:'t',peer:'test',room_id:null,peer_read_at:0,my_read_at:0}],messages:[...sent]}
+  instance = mount(Chat,{target:document.querySelector('main'),props:{
+    chat,me:'studio',names:new Map([['test','Тестовый диалог']]),byRef:new Map(),onreplace(){},onread(){},
+    onopenroom(){},onsend(m){sent.push(m);return true}
+  }})
+}
+await show()
+window.momentCheck = {plays,sent,show,player}
+</script>
+</html>
