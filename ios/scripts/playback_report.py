@@ -56,6 +56,17 @@ def session_html(device, build, report):
             if row:
                 output.append('<strong>Тишина подтверждена слушателем. Причина неизвестна.</strong>')
                 output.append(ANSWERS.get(row.get('outcome'), 'Нет ответа после метки'))
+                if 'post_snapshot' in row:
+                    output.append(f'<div>Контроль после метки: +{row["post_snapshot"]["sinceMarkMs"]} мс, без оценки слышимости.</div>')
+                    action = row.get('last_action', {})
+                    if action.get('kind') == 'seek' and action['atMs'] <= row['post_snapshot']['elapsedMs']:
+                        output.append('<div>Перемотка уже запрошена до контроля: это не проверка естественного возврата звука.</div>')
+                elif 'post_missed_ms' in row:
+                    output.append('<div>Контрольное окно пропущено.</div>')
+                seek = row.get('seek', {})
+                if 'finished' in seek:
+                    result = 'завершен' if seek['finished'] else 'не завершен'
+                    output.append(f'<div>Повтор с позиции: {result}, {seek["durationMs"]} мс. Это ответ транспорта, не оценка слуха.</div>')
             else:
                 output.append('<div>Нет метки слушателя. Слышимость не проверена.</div>')
             level = f'{snap["outDb"]} дБ' if 'outDb' in snap else 'нет замера'

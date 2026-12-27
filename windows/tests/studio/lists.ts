@@ -13,6 +13,7 @@ import { settingsPanel } from '../../src/pages/settings-section.svelte'
 import { hotkeys } from '../../src/lib/hotkeys.svelte'
 import { api } from '../../src/lib/api'
 import { library } from '../../src/lib/library.svelte'
+import { downloads } from '../../src/lib/downloads.svelte'
 import { router } from '../../src/app/router.svelte'
 import { invalidateImportScope } from '../../src/lib/import-scope'
 import { playlistMenu } from '../../src/lib/playlist-menu.svelte'
@@ -20,4 +21,4 @@ import { offline } from '../../src/lib/offline.svelte'
 import { smartLists } from '../../src/lib/smart-lists.svelte'
 import { blankRules } from '../../src/lib/smart'
 import { eq } from '../../src/player/eq.svelte'
-Object.assign(window, { listFixture: { homeServer, tempo, STYLES, account, privateSession, albumRow, playlistRows, watchDownloadPressure, eq, hotkeys, settingsPanel, api, library, router, invalidateImportScope, playlistMenu, offline, smartLists, blankRules } })
+Object.assign(window, { listFixture: { homeServer, tempo, STYLES, account, privateSession, albumRow, playlistRows, watchDownloadPressure, eq, hotkeys, settingsPanel, api, library, downloads, router, invalidateImportScope, playlistMenu, offline, smartLists, blankRules } })

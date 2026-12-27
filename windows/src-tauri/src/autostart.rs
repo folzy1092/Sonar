@@ -118,6 +118,12 @@ pub fn reconcile(setting: Option<bool>) -> Option<bool> {
   from_installer
 }
 
+#[cfg(any(windows, test))]
+fn registry_missing(code: i32) -> bool {
+  // HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND).
+  matches!(code as u32, 0x8007_0002 | 0x8007_0003)
+}
+
 #[cfg(windows)]
 mod sys {
   use super::{Registry, RUN_VALUE};
@@ -131,33 +137,46 @@ mod sys {
   /// «Включено» в StartupApproved: первый байт 2, остальные нули (так пишет Диспетчер задач).
   const APPROVED_ON: [u8; 12] = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
+  // windows-registry 0.6.1 converts Win32 errors into HRESULTs. Only absent
+  // keys/values are optional, not access denied, invalid data or other failures.
+  fn optional<T>(result: windows_registry::Result<T>) -> anyhow::Result<Option<T>> {
+    match result {
+      Ok(value) => Ok(Some(value)),
+      Err(e) if super::registry_missing(e.code().0) => Ok(None),
+      Err(e) => Err(e.into()),
+    }
+  }
+
   pub fn read() -> anyhow::Result<Registry> {
-    let Ok(key) = CURRENT_USER.open(RUN) else { return Ok(Registry::Missing) };
-    let Ok(command) = key.get_string(RUN_VALUE) else { return Ok(Registry::Missing) };
-    // Диспетчер задач выключает запись нечётным первым байтом (3); нет значения — «вкл»
-    let approved = CURRENT_USER
-      .open(APPROVED)
-      .and_then(|k| k.get_value(RUN_VALUE))
-      .map(|v| v.first().map_or(true, |b| b % 2 == 0))
-      .unwrap_or(true);
+    let Some(key) = optional(CURRENT_USER.open(RUN))? else { return Ok(Registry::Missing) };
+    let Some(command) = optional(key.get_string(RUN_VALUE))? else { return Ok(Registry::Missing) };
+    // Диспетчер задач выключает запись нечётным первым байтом (3); нет значения — «вкл».
+    let approved = if let Some(key) = optional(CURRENT_USER.open(APPROVED))? {
+      if let Some(value) = optional(key.get_value(RUN_VALUE))? {
+        anyhow::ensure!(value.ty() == windows_registry::Type::Bytes && !value.is_empty(),
+          "Invalid StartupApproved data");
+        value[0] % 2 == 0
+      } else { true }
+    } else { true };
     Ok(Registry::Registered { command, approved })
   }
 
   pub fn write(command: &str) -> anyhow::Result<()> {
     CURRENT_USER.create(RUN)?.set_string(RUN_VALUE, command)?;
     // включение из Sonar снимает и запрет из Диспетчера задач — иначе тумблер «вкл», а запуска нет
-    if let Ok(k) = CURRENT_USER.create(APPROVED) {
-      let _ = k.set_bytes(RUN_VALUE, windows_registry::Type::Bytes, &APPROVED_ON);
-    }
+    CURRENT_USER.create(APPROVED)?.set_bytes(RUN_VALUE, windows_registry::Type::Bytes, &APPROVED_ON)?;
+    anyhow::ensure!(matches!(read()?, Registry::Registered { command: actual, approved: true }
+      if actual == command), "Autostart enable not confirmed by registry");
     Ok(())
   }
 
   pub fn remove() -> anyhow::Result<()> {
-    if let Ok(k) = CURRENT_USER.open(RUN) {
-      if k.get_string(RUN_VALUE).is_ok() {
-        k.remove_value(RUN_VALUE)?;
-      }
+    // open() alone takes KEY_READ, which cannot remove a registry value.
+    // Open with write access without creating a missing Run key.
+    if let Some(key) = optional(CURRENT_USER.options().write().open(RUN))? {
+      optional(key.remove_value(RUN_VALUE))?;
     }
+    anyhow::ensure!(matches!(read()?, Registry::Missing), "Autostart disable not confirmed by registry");
     Ok(())
   }
 
@@ -212,6 +231,15 @@ mod tests {
 
   fn reg(command: &str, approved: bool) -> Registry {
     Registry::Registered { command: command.into(), approved }
+  }
+
+  #[test]
+  fn registry_absence_is_not_access_denied_or_invalid_data() {
+    assert!(registry_missing(0x8007_0002u32 as i32));
+    assert!(registry_missing(0x8007_0003u32 as i32));
+    assert!(!registry_missing(0x8007_0005u32 as i32));
+    assert!(!registry_missing(0x8007_000Du32 as i32));
+    assert!(!registry_missing(0));
   }
 
   #[test]

@@ -62,6 +62,7 @@
   const initial = $derived(profileInitial({ display_name: name, username: username || null }))
 
   function go(tab: SettingsTab, s: string) {
+    ++jumpEpoch
     query = ''
     settingsPanel.show(tab, s)
   }
@@ -132,16 +133,28 @@
     })
   })
 
+  let jumpEpoch = 0
+
   /** Пункт из поиска: открыть его раздел, дождаться страницы и докрутить до самой настройки. */
   async function pick(entry: CatalogEntry) {
+    const epoch = ++jumpEpoch
+    const panelEpoch = focusEpoch
     query = ''
     settingsPanel.show(entry.tab, entry.sub)
+    const current = () => epoch === jumpEpoch && panelEpoch === focusEpoch && settingsPanel.open &&
+      settingsPanel.tab === entry.tab && sub === entry.sub && !query.trim()
     await tick()
+    if (!current()) return
     if (entry.key === 'appearance.cover_strength' || entry.key === 'appearance.tint') {
       scroller?.querySelector<HTMLButtonElement>('.theme-more[aria-expanded="false"]')?.click()
       await tick()
     }
-    requestAnimationFrame(() => scroller && void jumpToSetting(scroller, t(entry.title)))
+    // Never enable a setting as a side effect of search. A hidden dependency
+    // leads to its controlling option (e.g. opacity when glass is off).
+    const title = entry.key === 'appearance.opacity' && !settings.get('appearance.glass') ? 'Прозрачность'
+      : entry.key === 'appearance.cover_strength' && !settings.get('appearance.cover_theme') ? 'Под трек'
+      : entry.title
+    if (current() && scroller) await jumpToSetting(scroller, t(title), current)
   }
 
   // Единая шторка сверху вниз, отдельно от положения вкладок.
@@ -212,6 +225,7 @@
       class="me press"
       class:on={!searching && settingsPanel.tab === 'account' && sub === 'profile'}
       onclick={() => go('account', 'profile')}
+      aria-label={t('Профиль')}
       title={t('Профиль')}
     >
       <span class="ava">
@@ -249,6 +263,7 @@
                   class:on={!searching && settingsPanel.tab === it.tab && (sub === it.sub || (it.sub === 'community-home' && sub === 'community-eq'))}
                   class:off={info.soon || info.lock}
                   disabled={info.soon || info.lock}
+                  aria-label={t(info.title)}
                   title={info.soon ? t('{label}: скоро', { label: t(info.title) }) : t(info.title)}
                   onclick={() => go(it.tab, it.sub)}
                 >
@@ -263,10 +278,10 @@
       {/each}
     </div>
 
-    <div class="find-row">
-      <SettingsSearch bind:query />
-    </div>
   </nav>
+  <div class="find-row">
+    <SettingsSearch bind:query />
+  </div>
 
   <div class="main">
   <div class="scroll" bind:this={scroller}>
@@ -428,9 +443,10 @@
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: 236px minmax(0, 1fr);
+    grid-template: "side main" minmax(0, 1fr) "find main" auto / 236px minmax(0, 1fr);
   }
   .side {
+    grid-area: side;
     display: flex;
     flex-direction: column;
     gap: 12px;
@@ -590,6 +606,10 @@
     cursor: default;
   }
   .find-row {
+    grid-area: find;
+    min-width: 0;
+    padding: 0 10px 12px 14px;
+    border-right: 1px solid var(--border);
     display: flex;
   }
   .find-row :global(.find) {
@@ -597,6 +617,7 @@
     max-width: none;
   }
   .main {
+    grid-area: main;
     display: flex;
     flex-direction: column;
     min-width: 0;
@@ -614,12 +635,15 @@
   /* узкая панель — меню одними значками */
   @container (max-width: 640px) {
     .layout {
-      grid-template-columns: 64px minmax(0, 1fr);
+      grid-template: "side find" auto "side main" minmax(0, 1fr) / 64px minmax(0, 1fr);
+    }
+    .find-row {
+      padding: 8px 16px 0;
+      border-right: 0;
     }
     .who,
     .item span,
-    .gtitle,
-    .find-row {
+    .gtitle {
       display: none;
     }
     .me,

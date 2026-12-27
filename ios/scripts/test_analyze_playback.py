@@ -28,6 +28,46 @@ def speed(at):
 
 
 class PlaybackAnalysis(unittest.TestCase):
+    def test_one_tap_windows_and_seek_are_not_acoustic_results(self):
+        for backend in ('avplayer', 'render'):
+            r = report(play('output.marker', f'marker=1 backend={backend} route=a2dp'),
+                       play('output.seek_begin','marker=1 ticket=8',t=200),
+                       play('output.seek_complete','marker=1 ticket=7 finished=1 seekMs=4',t=204),
+                       play('output.seek_complete','marker=1 ticket=8 finished=0 seekMs=16',t=216),
+                       play('output.post_marker',f'marker=1 backend={backend} sinceMarkMs=2030 mixerFrames=901',t=2130))
+            o = r['playback_ops'][0]['observed_output']
+            m = o['user_reports'][0]
+            self.assertFalse(o['acoustic_measurement'])
+            self.assertNotIn('outcome',m)
+            self.assertEqual(m['post_snapshot']['sinceMarkMs'],2030)
+            self.assertEqual('mixerFrames' in m['post_snapshot'],backend=='render')
+            self.assertEqual(m['seek'],{'ticket':8,'beganMs':200,'finished':False,'completedMs':216,'durationMs':16})
+
+    def test_stale_route_item_marker_and_late_post_not_joined(self):
+        r = report(play('output.marker','marker=4'),
+                   play('output.seek_begin','marker=4 ticket=1'),
+                   play('output.seek_complete','marker=5 ticket=1 finished=1 seekMs=20'),
+                   play('output.seek_complete','marker=4 ticket=1 finished=1 seekMs=20', op=2),
+                   play('output.post_marker','marker=4 sinceMarkMs=9000',t=9100),
+                   play('output.post_missed','marker=4 sinceMarkMs=9000',t=9100))
+        m=r['playback_ops'][0]['observed_output']['user_reports'][0]
+        self.assertNotIn('finished',m['seek'])
+        self.assertNotIn('post_snapshot',m)
+        self.assertEqual(m['post_missed_ms'],9000)
+
+    def test_post_pcm100_actual_window_both_decks_rejects_outside_row(self):
+        header='PCM100 v1 op=1 gen=2 phase={phase} marker=4 atMs=90000 slot=1 path=0 serial=6 epoch=2 graphAgeMs=20000 windowMs=2401 otherGraph=0 edge=0 dropTotal=0 rows=1 omitted=0'
+        row='B,-2300,-2220,1,0,0,1,0,0,0,-12,-12,10,10,-2225,0,0,0,0,0'
+        chunks = [header.format(phase=12), PCM100_COLS, row, header.format(phase=13), PCM100_COLS, row.replace('-2300','-2402')]
+        result=analyze(io.BytesIO(PCM100_SECTION+b'\n'+'\n'.join(chunks).encode()), include_pcm100=True)['pcm100']
+        self.assertEqual([(r['phase'],r['valid_rows'],r['complete_encoding']) for r in result],[(12,1,True),(13,0,False)])
+
+    def test_cancelled_window_keeps_original_marker_and_reason(self):
+        r=report(play('output.marker','marker=7'),play('output.post_missed','marker=7 sinceMarkMs=280 reason=route_changed',t=380))
+        m=r['playback_ops'][0]['observed_output']['user_reports'][0]
+        self.assertEqual((m['post_missed_reason'],m['post_missed_ms']),('route_changed',280))
+        self.assertNotIn('post_snapshot',m)
+
     def test_listener_marker_survives_tap_signal_and_later_recovery(self):
         data = report(play('output.marker', 'marker=1 route=a2dp sampleScope=current sampleAgeMs=40 outDb=-2 condition=liveTap title=PRIVATE'),
                       play('output.outcome', 'marker=1 markOp=1 nowOp=1 sameItem=1 heard=1'),

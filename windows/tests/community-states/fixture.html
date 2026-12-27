@@ -1,0 +1,75 @@
+<!doctype html><meta charset="utf-8">
+<main id="root" style="padding:24px;width:min(100%,960px);box-sizing:border-box"></main>
+<script type="module">
+import { mount, unmount } from 'svelte'
+import { mockIPC, mockWindows } from '@tauri-apps/api/mocks'
+import '/src/app.css'
+mockWindows('main')
+const requested=[], held=[], plays=[]
+let mode=new URL(location.href).searchParams.get('case') || 'community'
+mockIPC((cmd,args)=>{
+  if(cmd==='all_settings') return {'general.language':new URL(location.href).searchParams.get('lang')||'ru'}
+  if(cmd!=='account_api') return null
+  const path=args.path; requested.push(path)
+  if(path.startsWith('community/playlists?') || path==='friends' || path.startsWith('public/users/') || path.startsWith('users/search?'))
+    return new Promise((ok,no)=>held.push({path,ok,no}))
+  if(path==='friends/requests') return {incoming:[],outgoing:[]}
+  if(path==='friends/now') return {friends:[],now:1}
+  if(path.startsWith('community/listeners?')) return {items:[]}
+  if(path.endsWith('/relation')) return {relation:mode==='self'?'self':'friend'}
+  return null
+},{shouldMockEvents:true})
+const {settings}=await import('/src/lib/settings.svelte.ts')
+await settings.load()
+const {account}=await import('/src/lib/account.svelte.ts')
+const {offline}=await import('/src/lib/offline.svelte.ts')
+const {friends}=await import('/src/lib/friends.svelte.ts')
+const {community}=await import('/src/lib/community.svelte.ts')
+const {homeServer}=await import('/src/lib/home-server.svelte.ts')
+const {router}=await import('/src/app/router.svelte.ts')
+const {player}=await import('/src/player/player.svelte.ts')
+const {dmLive}=await import('/src/lib/dm/dm-live.svelte.ts')
+const {groups}=await import('/src/lib/groups/groups-live.svelte.ts')
+const {inbox}=await import('/src/lib/inbox.svelte.ts')
+const {wave}=await import('/src/player/my-wave.svelte.ts')
+const {home}=await import('/src/pages/home-data.svelte.ts')
+const {api}=await import('/src/lib/api.ts')
+account.signedIn=true; account.reachable=true
+account.user={id:'fixture-account-a',username:'owner',display_name:'Owner'}
+dmLive.loaded=true; groups.load=async()=>{}; inbox.load=async()=>{}
+const chart=(ref,title)=>({ref,title,artist:'Test',listeners:2,cover_url:null,duration_ms:1000,artists:[],available:true})
+function charts(title){homeServer.charts={week:[],rising:[chart('sc:1',title)],fresh:[chart('sc:2','Second')],artists:[],albums:[]}}
+charts('Short')
+player.playList=(tracks,index)=>plays.push(tracks[index].ref)
+const root=document.querySelector('#root')
+if(mode==='community') mount((await import('/src/pages/CommunityPage.svelte')).default,{target:root})
+if(mode==='friendlist') mount((await import('/src/pages/FriendsPage.svelte')).default,{target:root})
+if(mode==='avatar') {
+  const component=(await import('/src/app/AvatarPanel.svelte')).default
+  const anchor=document.createElement('button');anchor.textContent='Avatar';root.append(anchor)
+  let panel; const show=()=>{panel=mount(component,{target:root,props:{open:true,anchor,placement:'below',onclose:()=>unmount(panel)}})}
+  anchor.onclick=show;show()
+}
+if(mode==='user'||mode==='self'){router.go('user',mode==='self'?'owner':'peer');mount((await import('/src/pages/UserPage.svelte')).default,{target:root})}
+if(mode==='own'){const {fromServerProfile}=await import('/src/lib/friends-core.ts');mount((await import('/src/pages/profile/ProfileView.svelte')).default,{target:root,props:{profile:fromServerProfile({username:'owner'}),loading:false,own:true}})}
+if(mode==='mix'){
+  home.load=async()=>false
+  home.loadSimilar=async()=>{}
+  api.wavePortion=async()=>Array.from({length:8},(_,i)=>chart('sc:'+i,'Preview '+i))
+  wave.start=async()=>{plays.push('start')}
+  router.go('home','wave')
+  mount((await import('/src/pages/Home.svelte')).default,{target:root})
+}
+function resolve(prefix,result,fail=false,last=false){
+  const list=held.filter(h=>h.path.startsWith(prefix)),item=list.at(last?-1:0)
+  if(!item) throw new Error('no pending '+prefix)
+  held.splice(held.indexOf(item),1);if(fail)item.no('Не удалось выполнить запрос к Sonar. Попробуй еще раз.');else item.ok(result)
+}
+const {accountScopeChanged}=await import('/src/lib/library-scope.ts')
+const {settingsPanel}=await import('/src/pages/settings-section.svelte.ts')
+function switchOwner(which) {
+  accountScopeChanged(true);account.sessionGeneration++
+  account.user={id:'fixture-account-'+which,username:'owner'+which,display_name:'Owner '+which}
+}
+window.testUI={settingsPanel,switchOwner,requested,held,resolve,charts,plays,account,offline,friends,community,router,wave,settings}
+</script>

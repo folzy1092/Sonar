@@ -69,6 +69,15 @@ class FriendsCoreTest {
     }
 
     @Test
+    fun sharedArtistDecodingRequiresARealVerifiedRef() {
+        val json = """{"percent":50,"level":"some","artists":[{"name":"old"},{"name":"old id","ref":"sca:8"},{"name":"verified","ref":"sca:8","ref_verified":true,"avatar_url":"https://img.example/photo","cover_url":"https://img.example/cover"},{"name":"bad","ref":"sca:8/other","ref_verified":true}],"tracks":[]}"""
+        val tiles = SonarJson.decodeFromString(ServerTaste.serializer(), json).artists.map { it.tile() }
+        assertEquals(listOf(null,null,"sca:8",null), tiles.map { it.verifiedRef })
+        assertEquals("https://img.example/photo", tiles[2].avatarUrl)
+        assertEquals("https://img.example/cover", tiles[2].coverUrl)
+    }
+
+    @Test
     fun decodesProfileFromServer() {
         val profile = SonarJson.decodeFromString(
             FriendProfile.serializer(),

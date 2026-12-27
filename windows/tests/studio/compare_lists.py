@@ -19,6 +19,8 @@ with sync_playwright() as pw:
     run = page.evaluate
     run("""async () => {
       studio.setup()
+      // Synthetic update notices belong to their own fixture, not the comparison target.
+      studio.updater.popup=false;studio.updater.check=async()=>{}
       const {api,library,router,invalidateImportScope,playlistMenu,offline}=listFixture
       const {player:p,settings:s}=fixture
       const row=(i,id) => ({...p.tracks[i],ref:'sc:'+i,item_id:'item'+id,added_at:id,available:true})
@@ -31,7 +33,10 @@ with sync_playwright() as pw:
       const test=window.compareTest={api,library,router,playlistMenu,offline,a,b,c,saved:[],scope:'A',invalidateImportScope}
       s.verifiedProfileStamp=()=>test.scope
       api.favorites=async()=>[]
-      api.playlists=async()=>[a,b,c,...test.saved].map(p=>({...p,tracks:null}))
+      api.playlists=async()=>{
+        if(test.failRead){test.failRead=false;throw Error('fixture reread')}
+        return [a,b,c,...test.saved].map(p=>({...p,tracks:null}))
+      }
       api.playlist=async id=>{
         if(test.block===id) await new Promise(res=>test.resume=res)
         if(test.error===id) throw new Error('Ошибка чтения')
@@ -79,13 +84,16 @@ with sync_playwright() as pw:
     create.click()
     page.wait_for_function('Boolean(compareTest.finish)')
     assert create.is_disabled()
-    run('compareTest.finish(); compareTest.slow=false')
+    run('compareTest.failRead=true; compareTest.finish(); compareTest.slow=false')
     modal.wait_for(state='hidden')
     assert refs()==[['sc:0','sc:1','sc:0','sc:2','sc:3','sc:3','sc:0','sc:4','sp:5','sc:4']]
     assert run('compareTest.saved[0].name') == 'Новый маршрут'
+    assert run('compareTest.library.playlists.some(p=>p.id===compareTest.saved[0].id)')
     assert run('JSON.stringify([compareTest.a, compareTest.b])')==before
 
     open_button.click()
+    # The acknowledged new playlist is now in the selector; reopen with the original pair.
+    select('В дорогу')
     item('Общие треки · 2').wait_for()
     run('compareTest.a.tracks.shift()')
     create.click()
@@ -108,6 +116,7 @@ with sync_playwright() as pw:
 
     run("compareTest.error='pl_b'; compareTest.playlistMenu.openOwn(compareTest.a,180,140)")
     page.get_by_role('menuitem',name='Сравнить плейлисты',exact=True).click()
+    select('В дорогу')
     modal.get_by_role('alert').wait_for()
     run('compareTest.error=null')
     item('Повторить').click()

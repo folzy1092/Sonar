@@ -1,6 +1,7 @@
 package com.folzy.sonar.features.friends
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -85,14 +86,32 @@ fun UserProfileScreen(
     val privacy by SonarApp.privacy.values.collectAsState()
     val offline by OfflineFlag.state.collectAsState()
     val revision by SonarApp.friends.revision.collectAsState()
-    key(username, owner, privacy, offline, revision) {
+    // A snapshot only survives toggling offline in this open profile; a new account,
+    // username, privacy policy or relationship invalidates every cached tile immediately.
+    key(username, owner, privacy, revision) {
+        var visible by remember { mutableStateOf(VisibleArtists()) }
         if (offline) {
-            Text(t("Нет доступа к сети: включён офлайн-режим"), modifier.padding(env.padding), color = Theme.textSecondary)
+            Column(modifier.padding(env.padding), verticalArrangement = Arrangement.spacedBy(Sp.s2)) {
+                Text(t("Нет доступа к сети: включён офлайн-режим"), color = Theme.textSecondary)
+                if (visible.common.isNotEmpty()) {
+                    Text(t("Общие исполнители"), color = Theme.text)
+                    ArtistShelf(visible.common, {}, enabled = false)
+                }
+                if (visible.top.isNotEmpty()) {
+                    Text(t("Чаще всего слушает"), color = Theme.text)
+                    ArtistShelf(visible.top, {}, enabled = false)
+                }
+            }
         } else {
-            ProfileContent(username, env, player, currentRef, onOpenUser, onOpenArtist, onSearchArtist, modifier, onOpenThread)
+            ProfileContent(username, env, player, currentRef, onOpenUser, onOpenArtist, onSearchArtist, modifier, onOpenThread) { visible = it }
         }
     }
 }
+
+private data class VisibleArtists(
+    val common: List<FriendProfile.TopArtist> = emptyList(),
+    val top: List<FriendProfile.TopArtist> = emptyList(),
+)
 
 @Composable
 private fun ProfileContent(
@@ -105,6 +124,7 @@ private fun ProfileContent(
     onSearchArtist: (String) -> Unit,
     modifier: Modifier,
     onOpenThread: ((String) -> Unit)?,
+    onVisibleArtists: (VisibleArtists) -> Unit,
 ) {
     val store = SonarApp.friends
     val context = LocalContext.current
@@ -132,6 +152,7 @@ private fun ProfileContent(
         nextLikes = null
         likesExhausted = false
         data = ProfileData()
+        onVisibleArtists(VisibleArtists())
         val profile = store.profile(username)
         data = try {
             val relation = store.relation(username)
@@ -145,6 +166,10 @@ private fun ProfileContent(
         } catch (error: Exception) {
             ProfileData(failed = FriendsLogic.errorText(error))
         }
+        onVisibleArtists(VisibleArtists(
+            data.taste?.artists.orEmpty().take(FriendsLogic.TASTE_ARTISTS_SHOWN).map { it.tile() },
+            data.profile?.topArtists.orEmpty(),
+        ))
     }
 
     // Действие над отношением: ошибка — тост, успех — профиль заново.
@@ -237,7 +262,10 @@ private fun ProfileContent(
         nowItems(username, data, offline, player)
         data.failed?.let { message -> item("failed") { Text(message, style = TypeScale.small.style(), color = Theme.textSecondary) } }
         actionItems(data, busy, onOpenThread?.let { open -> { openThread(open) } }, ::press)
-        taste(data)
+        taste(data) { artist ->
+            val ref = artist.verifiedRef
+            if (ref != null) onOpenArtist(ref, artist.name) else onSearchArtist(artist.name)
+        }
         profile?.friends?.takeIf { it.users.isNotEmpty() }?.let { friends -> item("friends") { FriendsOfFriend(friends, onOpenUser) } }
         likesItems(username, liked, profile, playingRef, likesExhausted, offline, loadingLikes, player, ::loadMoreLikes)
         profile?.playlists?.takeIf { it.isNotEmpty() }?.let { lists ->
@@ -246,7 +274,7 @@ private fun ProfileContent(
         profile?.topArtists?.takeIf { it.isNotEmpty() }?.let { artists ->
             item("artists") {
                 TopArtistsSection(artists) { artist ->
-                    val ref = artist.ref
+                    val ref = artist.verifiedRef
                     if (!ref.isNullOrEmpty()) onOpenArtist(ref, artist.name) else onSearchArtist(artist.name)
                 }
             }
@@ -333,9 +361,9 @@ private fun LazyListScope.actionItems(data: ProfileData, busy: Boolean, onWrite:
     }
 }
 
-private fun LazyListScope.taste(data: ProfileData) {
+private fun LazyListScope.taste(data: ProfileData, onOpen: (FriendProfile.TopArtist) -> Unit) {
     val taste = data.taste ?: return
-    item("taste") { TasteCard(taste) }
+    item("taste") { TasteCard(taste, onOpen) }
 }
 
 private fun LazyListScope.likesItems(

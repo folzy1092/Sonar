@@ -26,6 +26,7 @@ PLAYS = {'resolve.begin', 'resolve.ok', 'resolve.failed', 'resolve.retry', 'retr
          'session.route', 'session.volume', 'session.media_lost', 'session.media_reset',
          'session.interruption.began', 'session.interruption.ended', 'session.category.failed', 'session.activate.failed', 'player.control',
          'play.requested', 'play.not_requested', 'output.flight', 'output.monitor', 'output.stale', 'output.dsp_silent', 'output.unknown',
+         'output.post_marker', 'output.post_missed', 'output.seek_begin', 'output.seek_complete',
          'output.recovered', 'output.marker', 'output.outcome', 'output.action', 'output.attached', 'output.unheld', 'output.released',
          'retire.armed','retire.ineligible','retire.park','retire.pause','retire.detach','retire.legacy','output.retire_park','output.retire_pause'}
 ROUTE_FAMILIES = {'a2dp','hfp','bt_le','speaker','receiver','headphones','none','other'}
@@ -119,12 +120,20 @@ def output_snapshot(f, elapsed):
         for key in ('tapSourceMs','tapMinusItemMs','dipMilli','fxMask','program'):
             if (v := number(f.get(key))) is not None:
                 snap[key] = v
+    if f.get('backend') in ('avplayer', 'render'):
+        snap['backend'] = f['backend']
+    if f.get('backend') == 'render':
+        for k in ('mixerFrames', 'peakLeftMilli', 'peakRightMilli', 'underruns', 'seeking'):
+            v = number(f.get(k))
+            if v is not None and v >= 0:
+                snap[k] = v
     return snap
 
 
 FLIGHT_PHASES = {1:'incoming_handoff', 2:'outgoing_retirement', 3:'early', 4:'middle', 5:'late',
-                 6:'marked_no_sound', 7:'outcome', 8:'manual_export',9:'peer_at_mark',10:'peer_at_outcome',11:'peer_at_export'}
-FLIGHT_INTS = set('''oldOp path slot deckSerial epoch graphAgeMs fenceAgeMs seekPending posMs state rateMilli
+                 6:'marked_no_sound', 7:'outcome', 8:'manual_export',9:'peer_at_mark',10:'peer_at_outcome',11:'peer_at_export',
+                 12:'after_marker',13:'peer_after_marker'}
+FLIGHT_INTS = set('''voiceGainMilli voicePlaying sampleAgeMs inDb outDb underruns oldOp path slot deckSerial epoch graphAgeMs fenceAgeMs seekPending posMs state rateMilli
 volumeMilli muted intent interrupted hold duck ramp systemVolumeMilli captureMs livePhase liveAgeMs
 bufferAheadMs itemStatus empty keepUp ranges fromMs toMs bins otherGraph crossEdge dropTotal
 firstMs lastMs valid invalid unknown quiet atten signal frames requested drops cadenceMs budgetMs sourceMs
@@ -147,7 +156,7 @@ def bounded_scalar(key, raw):
     n = number(raw)
     if n is None:
         return None
-    if key in {'inputMaxDb','outputMaxDb','preLDb','preRDb','postLDb','postRDb'}:
+    if key in {'inDb','outDb','inputMaxDb','outputMaxDb','preLDb','preRDb','postLDb','postRDb'}:
         return n if -120<=n<=24 else None
     if key in {'preCorrMilli','postCorrMilli'}:
         return n if -1000<=n<=1000 else None
@@ -273,6 +282,8 @@ def finish_flight(v):
         v['localization'] = answer
 
     v['coverage'] = 'sampled_bins_with_unknown_intervals' if any(b.get('bins',0)>0 for b in bins) else 'no_matching_bins'
+    if h.get('path') == 5:
+        v['coverage'] = 'render_voice_snapshot_only'
     v['physical_output'] = 'not_measured'
     if v['phase'].startswith('peer_'):
         v['scope']='peer_deck_only'
@@ -334,6 +345,21 @@ def playback_row(ops, counters, match):
             reports = o.setdefault('user_reports', [])
             reports.append({'marker': marker, 'snapshot': output_snapshot(f, elapsed)})
             del reports[:-8]  # bounded history, not just the final "heard" response
+        elif event in ('output.post_marker','output.post_missed','output.seek_begin','output.seek_complete') and marker is not None:
+            row = next((r for r in reversed(o.get('user_reports', [])) if r['marker'] == marker), None)
+            if row and elapsed >= row['snapshot']['elapsedMs']:
+                since, ticket = number(f.get('sinceMarkMs')), number(f.get('ticket'))
+                if event == 'output.post_marker' and since is not None and 2000 <= since <= 3000:
+                    row['post_snapshot'] = {**output_snapshot(f, elapsed), 'sinceMarkMs': since}
+                elif event == 'output.post_missed' and since is not None and since >= 0:
+                    row['post_missed_ms'] = since
+                    row['post_missed_reason'] = allowed(f.get('reason'), {'owner_changed','new_marker','route_changed','interruption','media_lost','media_reset','graph_changed','late_wake'})
+                elif event == 'output.seek_begin' and ticket is not None and ticket > 0:
+                    row['seek'] = {'ticket':ticket, 'beganMs':elapsed}
+                elif event == 'output.seek_complete' and row.get('seek', {}).get('ticket') == ticket and ticket is not None:
+                    duration = number(f.get('seekMs'))
+                    if f.get('finished') in ('0','1') and duration is not None and duration >= 0 and elapsed >= row['seek']['beganMs']:
+                        row['seek'].update(finished=f['finished']=='1', completedMs=elapsed, durationMs=duration)
         elif event in ('output.action','output.outcome') and marker is not None:
             report = next((r for r in reversed(o.get('user_reports', [])) if r['marker'] == marker), None)
             if report is not None:
@@ -418,7 +444,7 @@ def pcm100_index(lines, include):
         if line.startswith((b'PCM100 v1 ', b'PCM100 v2 ')):
             schema = PCM100_V2_COLS if line.startswith(b'PCM100 v2 ') else PCM100_COLS
             cur, columns, last = None, False, None
-            if len(line)>768 or len(idx)>=6:
+            if len(line)>768 or len(idx)>=8:
                 continue
             words = line.split()[2:]
             if len(words) != len(PCM100_KEYS):
@@ -432,8 +458,10 @@ def pcm100_index(lines, include):
             if len(nums) != len(words):
                 continue
             meta = dict(zip(PCM100_KEYS,nums))
-            if not (6<=meta['phase']<=11 and 0<=meta['rows']<=450 and 0<=meta['omitted']<=450
-                    and meta['windowMs']==40000 and 0<=meta['path']<=4 and -1<=meta['slot']<=1):
+            post = meta['phase'] in (12,13)
+            window_ok = 2000 <= meta['windowMs'] <= 3000 if post else meta['windowMs']==40000
+            if not (6<=meta['phase']<=13 and 0<=meta['rows']<=450 and 0<=meta['omitted']<=450
+                    and window_ok and 0<=meta['path']<=4 and -1<=meta['slot']<=1):
                 continue
             cur = dict(meta, valid_rows=0, malformed_rows=0)
             expected_cols = schema.split(',')
@@ -465,7 +493,7 @@ def pcm100_index(lines, include):
         ok=len(vals)==len(expected_cols)
         if ok:
             a,b=vals[:2]; numbers=vals[2:9]+[vals[16]]
-            ok= (-40000<=a<=b<=0 and (last is None or a>=last)
+            ok= (-cur['windowMs']<=a<=b<=0 and (last is None or a>=last)
                  and all(0<=n<=2**63-1 for n in numbers) and sum(vals[4:9])==vals[2]
                  and all(n is None or -120<=n<=24 for n in vals[9:11])
                  and all(n is None or 0<=n<=999999999 for n in [vals[11],vals[12],vals[14],vals[15]])

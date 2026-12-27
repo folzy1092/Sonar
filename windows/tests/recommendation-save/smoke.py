@@ -49,6 +49,19 @@ with sync_playwright() as pw:
     page.evaluate('fixture.switchScope();fixture.resolve();fixture.pause(false)')
     expect(add).to_be_enabled()
     assert page.evaluate('fixture.count()')==1
+    # Both reads may fail after commit; the receipt, counter and checked button survive.
+    page.evaluate('fixture.refuse(true)')
+    add.click();expect(remove).to_be_enabled()
+    assert page.evaluate('fixture.ui().includes(fixture.saved().id)')
+    expect(page.locator('#toast')).to_contain_text('Не удалось обновить остальные плейлисты.')
+    page.evaluate('fixture.reopen()')
+    retry=page.get_by_role('button',name='Повторить',exact=True)
+    expect(retry).to_be_enabled()
+    assert add.count()==0
+    page.evaluate('fixture.refuse(false)');retry.click();expect(remove).to_be_enabled()
+    page.evaluate('fixture.refuse(true)')
+    remove.click();page.get_by_role('button',name='Удалить',exact=True).click();expect(add).to_be_enabled()
+    assert page.evaluate('fixture.ui().length===1 && fixture.count()===1')
     assert not errors,errors
     print('PASS: add, 3 rapid clicks, reopen, exact confirm/remove, new snapshot, stale confirmation and stale add; unrelated preserved')
     browser.close()

@@ -31,7 +31,8 @@ vi.mock('./library.svelte', () => ({
     get playlists() {
       return h.playlists
     },
-    refreshPlaylists: async () => {},
+    applyPlaylistReceipt: () => {},
+    refreshPlaylists: async () => true,
     roomForPlaylist: () => h.room,
   },
 }))

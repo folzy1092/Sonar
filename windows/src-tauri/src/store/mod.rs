@@ -354,6 +354,9 @@ pub struct Playlist {
   pub source_ref: Option<String>,
   pub created_at: i64,
   pub updated_at: i64,
+  /// Ревизия локального заголовка; текст сохраняет точность i64 в WebView.
+  #[serde(default)]
+  pub revision: String,
   pub track_count: i64,
   pub duration_ms: i64,
   /// До 4 обложек первых треков — для коллажа.
@@ -891,6 +894,7 @@ impl Store {
       source_ref: row.get(3)?,
       created_at: row.get(4)?,
       updated_at: row.get(5)?,
+      revision: row.get::<_, i64>(7)?.to_string(),
       track_count: 0,
       duration_ms: 0,
       covers: vec![],
@@ -940,7 +944,7 @@ impl Store {
   /// Все плейлисты без треков, новые сверху.
   pub fn playlists(&self) -> Result<Vec<Playlist>> {
     let mut st = self.db.prepare(
-      "SELECT id, name, hidden, source_ref, created_at, updated_at, collab_json FROM playlists
+      "SELECT id, name, hidden, source_ref, created_at, updated_at, collab_json, rev FROM playlists
        WHERE user_id = ?1 AND deleted = 0 ORDER BY created_at DESC",
     )?;
     let mut list: Vec<Playlist> = st.query_map([LOCAL_USER], |r| self.summary(r))?.collect::<rusqlite::Result<_>>()?;
@@ -954,7 +958,7 @@ impl Store {
     let p = self
       .db
       .query_row(
-        "SELECT id, name, hidden, source_ref, created_at, updated_at, collab_json FROM playlists
+        "SELECT id, name, hidden, source_ref, created_at, updated_at, collab_json, rev FROM playlists
          WHERE user_id = ?1 AND id = ?2 AND deleted = 0",
         [LOCAL_USER, id],
         |r| self.summary(r),

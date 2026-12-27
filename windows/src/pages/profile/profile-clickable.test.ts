@@ -23,7 +23,7 @@ describe('профиль друга', () => {
 
   it('подтверждённый артист открывается напрямую, если рефа нет — обычный поиск, только онлайн', () => {
     expect(src).toMatch(/<ProfileArtist\b/)
-    expect(profileArtistTarget({ name: 'Исполнитель', ref: 'sca:42' }, true)).toEqual({ page: 'artist', ref: 'sca:42' })
+    expect(profileArtistTarget({ name: 'Исполнитель', ref: 'sca:42', ref_verified: true }, true)).toEqual({ page: 'artist', ref: 'sca:42' })
     expect(profileArtistTarget({ name: ' Исполнитель ', ref: 'sc:42' }, false)).toEqual({ page: 'search', name: 'Исполнитель' })
     expect(profileArtistTarget({ name: 'Исполнитель', ref: null }, true)).toBeNull()
   })

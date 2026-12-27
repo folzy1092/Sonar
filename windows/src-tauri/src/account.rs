@@ -483,6 +483,14 @@ fn matching_profile_user(owner:ProfileOwner,cached:Option<Value>)->(ProfileOwner
   }
 }
 
+/// Проверка владельца совместного списка без сети. Область передает только удерживаемый нативный профиль.
+pub(crate) fn owns_reviewed_list(scope: &str, username: &str) -> bool {
+  let Ok([account, namespace, id]) = serde_json::from_str::<[String; 3]>(scope) else { return false };
+  if account != "account" || username.is_empty() { return false; }
+  let (_, cached) = matching_profile_user(ProfileOwner::Account { namespace, id }, crate::secrets::load(USER));
+  cached.as_ref().and_then(|u| u["username"].as_str()) == Some(username)
+}
+
 /// Обычный writer меняет origin под PROFILE_REVIEWS. Даже A → B → A с тем же
 /// сохраненным токеном делает ранее отправленный account response неактуальным.
 pub(crate) fn profile_origin_changed() {

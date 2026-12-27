@@ -19,6 +19,7 @@
   import { importScopeEpoch } from '../lib/import-scope'
   import { importJob } from '../lib/import.svelte'
   import { APPLE_MUSIC, IMPORT_PAGE, importPage, importReport, importSelection, importStep, manualQuery, progressShare, unreadCount, type ImportService, type ImportStep } from '../lib/import'
+  import { receiptText } from '../lib/playlist-receipt'
   import { library } from '../lib/library.svelte'
   import { toast } from '../lib/toast.svelte'
   import { tracksText } from '../lib/format'
@@ -79,9 +80,11 @@
       if (!job.review.added.length) return
       const p = await job.create(name.trim() || head.title)
       if (!p || job.revision !== epoch) return // предел бесплатного или черновик уже сменился
-      await library.refreshPlaylists(() => scope === importScopeEpoch())
+      const current = () => scope === importScopeEpoch()
+      library.applyPlaylistReceipt(p, current)
+      const refreshed = await library.refreshPlaylists(current, false)
       if (job.revision !== epoch) return
-      toast.show(job.capped ?? t('Плейлист «{name}» теперь в медиатеке', { name: p.name }), job.capped ? 6000 : undefined)
+      toast.show(receiptText(job.capped ?? t('Плейлист «{name}» теперь в медиатеке', { name: p.name }), refreshed), job.capped ? 6000 : undefined)
     } catch (e) {
       if (job.revision === epoch) toast.show(errorText(e))
     } finally {

@@ -39,7 +39,7 @@ export function searchResults(node: HTMLElement, initial: Params) {
     // В объединённом поиске нужный сервис может ответить позже остальных.
     if (place.key && !found) return
     if (scroll) scroll.scrollTop = place.top
-    if (found && document.activeElement === document.body) {
+    if (found && (document.activeElement === document.body || document.activeElement?.closest('[data-route-history]'))) {
       if (found.parentElement) found.parentElement.scrollLeft = place.left
       found.focus({ preventScroll: true })
       const rect = found.getBoundingClientRect(), area = scroll?.getBoundingClientRect()

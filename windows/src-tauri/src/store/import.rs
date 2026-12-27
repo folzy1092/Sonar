@@ -8,7 +8,46 @@ use std::collections::HashSet;
 
 pub(crate) const STALE_IMPORT: &str = "Аккаунт изменился. Начни перенос заново.";
 
+pub(crate) const COPY_CHANGED: &str = "Плейлист изменился. Открой его заново.";
+
 impl Store {
+  /// Убираем только ту обычную привязанную копию, которую слушатель подтвердил.
+  /// Проверка и пометка синхронизации атомарны; отказ не продвигает ревизию.
+  pub(crate) fn remove_saved_copy(&mut self, id: &str, source: &str, revision: &str, updated: i64) -> Result<()> {
+    ensure!(!id.is_empty() && !source.is_empty(), COPY_CHANGED);
+    self.remove_reviewed_playlist(id, Some(source), revision, updated, None)
+  }
+
+  /// Для явного удаления из медиатеки допускается и совместный плейлист своего владельца.
+  /// Ник проверяется вызывающей стороной по текущему подтвержденному аккаунту, не берется из интерфейса.
+  pub(crate) fn remove_reviewed_playlist(&mut self, id: &str, source: Option<&str>, revision: &str, updated: i64, shared_owner: Option<&str>) -> Result<()> {
+    let expected = revision.parse::<i64>().ok().filter(|n| n.to_string() == revision)
+      .ok_or_else(|| anyhow::anyhow!(COPY_CHANGED))?;
+    let tx = self.db.transaction()?;
+    let raw_collab: Option<String> = if let Some(owner) = shared_owner {
+      let raw: String = tx.query_row("SELECT collab_json FROM playlists WHERE id=?1 AND user_id=?2", params![id, LOCAL_USER], |r|r.get(0))?;
+      let collab: super::Collab = serde_json::from_str(&raw)?;
+      ensure!(collab.owner.as_ref().is_some_and(|m| m.username == owner) && !owner.is_empty(), COPY_CHANGED);
+      Some(raw)
+    } else { None };
+    let rev: i64 = tx.query_row("UPDATE sync_rev SET value=value+1 WHERE id=1 RETURNING value", [], |r| r.get(0))?;
+    let n = tx.execute(
+      "UPDATE playlists SET deleted=1, updated_at=?6, rev=?7 WHERE user_id=?1 AND id=?2 AND source_ref IS ?3
+       AND rev=?4 AND updated_at=?5 AND deleted=0 AND collab_json IS ?8",
+      params![LOCAL_USER, id, source, expected, updated, now_ms(), rev, raw_collab],
+    )?;
+    ensure!(n == 1, COPY_CHANGED);
+    tx.commit()?;
+    Ok(())
+  }
+
+  /// Проверенный импорт дописывает отсутствующие строки. Повторное сохранение
+  /// источника не меняет ни существующую копию, ни ее карточки.
+  pub(crate) fn save_source_copy(&mut self, expected: &str, current: &str, source: &str, name: &str, tracks: &[Track]) -> Result<String> {
+    ensure!(!source.is_empty(), COPY_CHANGED);
+    self.write_import(expected, current, Some(source), name, tracks, None, true)
+  }
+
   pub(crate) fn import_tracks(
     &mut self, expected: &str, current: &str, source: Option<&str>, name: &str, tracks: &[Track],
   ) -> Result<String> {
@@ -19,6 +58,13 @@ impl Store {
     &mut self, expected: &str, current: &str, source: Option<&str>, name: &str, tracks: &[Track],
     review: Option<(&str, &str, bool)>,
   ) -> Result<String> {
+    self.write_import(expected, current, source, name, tracks, review, false)
+  }
+
+  fn write_import(
+    &mut self, expected: &str, current: &str, source: Option<&str>, name: &str, tracks: &[Track],
+    review: Option<(&str, &str, bool)>, save_only: bool,
+  ) -> Result<String> {
     let tx = self.db.transaction()?;
     ensure!(!expected.is_empty() && expected == current, STALE_IMPORT);
     let planned = if let Some((_,stamp,keep_repeats)) = review {
@@ -26,11 +72,15 @@ impl Store {
       ensure!(plan.stamp == stamp, "import_changed");
       Some(plan)
     } else { None };
-    Self::upsert_tracks_on(&tx, tracks)?;
     let existing: Option<String> = tx.query_row(
       "SELECT id FROM playlists WHERE user_id=?1 AND source_ref=?2 AND deleted=0",
       params![LOCAL_USER, source], |r| r.get(0),
     ).optional()?;
+    if save_only && let Some(id) = existing.as_ref() {
+      tx.commit()?;
+      return Ok(id.clone());
+    }
+    Self::upsert_tracks_on(&tx, tracks)?;
     let id = existing.clone().unwrap_or_else(|| new_id("pl"));
     let mut seen = HashSet::new();
     let mut position: Option<f64> = None;
@@ -84,6 +134,48 @@ impl Store {
 mod tests {
   use super::*;
   use super::super::stub_track;
+
+  #[test]
+  fn shared_or_unknown_collaboration_never_removes_copy_or_advances_revision() {
+    let mut store = Store::memory().unwrap();
+    let id = store.import_tracks("a", "a", Some("ympl:1"), "Один", &[stub_track("ym:1")]).unwrap();
+    let p = store.playlist(&id).unwrap().unwrap();
+    let rev = |s: &Store| s.db.query_row("SELECT value FROM sync_rev WHERE id=1", [], |r| r.get::<_, i64>(0)).unwrap();
+    let original = rev(&store);
+    for metadata in [r#"{"owner":{"username":"test"},"collaborators":[]}"#, "{}", "bad"] {
+      store.db.execute("UPDATE playlists SET collab_json=?1 WHERE id=?2", params![metadata,id]).unwrap();
+      assert!(store.remove_saved_copy(&id, "ympl:1", &p.revision, p.updated_at).is_err());
+      assert_eq!(rev(&store), original);
+      assert_eq!(store.playlist(&id).unwrap().unwrap().track_count, 1);
+    }
+  }
+
+  #[test]
+  fn shared_list_keeps_explicit_owner_delete_but_not_ordinary_remove_or_wrong_owner() {
+    let mut store = Store::memory().unwrap();
+    let id = store.save_source_copy("fixture", "fixture", "scpl:12", "Общий", &[stub_track("sc:12")]).unwrap();
+    let p = store.playlist(&id).unwrap().unwrap();
+    store.db.execute("UPDATE playlists SET collab_json=?1 WHERE id=?2",
+      params![r#"{"owner":{"username":"owner"},"collaborators":[{"username":"guest"}]}"#,id]).unwrap();
+    for actor in [None, Some("guest")] {
+      assert!(store.remove_reviewed_playlist(&id, Some("scpl:12"), &p.revision, p.updated_at, actor).is_err());
+    }
+    assert!(store.remove_reviewed_playlist(&id, Some("scpl:12"), &p.revision, p.updated_at, Some("owner")).is_ok());
+    assert!(store.playlist(&id).unwrap().is_none());
+  }
+
+  #[test]
+  fn repeated_save_after_another_window_or_sync_never_appends_to_their_copy() {
+    let mut store = Store::memory().unwrap();
+    let id = store.save_source_copy("a", "a", "scpl:1", "Один", &[stub_track("sc:1")]).unwrap();
+    store.db.execute("UPDATE playlists SET collab_json=?1 WHERE id=?2",
+      params![r#"{"owner":{"username":"someone"},"collaborators":[{"username":"fixture"}]}"#,id]).unwrap();
+    let before = store.playlist(&id).unwrap().unwrap();
+    assert!(store.save_source_copy("old", "a", "scpl:1", "Другой", &[stub_track("sc:2")]).is_err());
+    assert_eq!(store.save_source_copy("a", "a", "scpl:1", "Другой", &[stub_track("sc:2")]).unwrap(), id);
+    assert_eq!(store.playlist(&id).unwrap().unwrap(), before);
+    assert!(store.tracks(&["sc:2".into()]).unwrap().is_empty());
+  }
 
   #[test]
   fn abort_mid_import_rolls_back_cache_header_rows_and_revision() {

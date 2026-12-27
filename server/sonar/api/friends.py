@@ -204,8 +204,12 @@ async def taste(username: str, request: Request, response: Response, s: Session 
     # Карточки не в часовом кэше схожести: скрытый прямо сейчас плейлист/лайк больше не источник фото и ссылки.
     if stats_open and result["artists"]:
         visible = public_profile.for_viewer(con, owner["id"], s.user_id, settings)
+        peer_visible = public_profile.for_viewer(con, s.user_id, owner["id"], mine)
         if not likes_open:
-            visible["privacy.likes"] = "nobody"
-        cards = public_profile.artist_cards(con, owner["id"], [a["name"] for a in result["artists"]], visible)
+            visible["privacy.likes"] = peer_visible["privacy.likes"] = "nobody"
+        if not shared("playlists"):
+            peer_visible["privacy.playlists"] = "nobody"
+        cards = public_profile.artist_cards(con, owner["id"], [a["name"] for a in result["artists"]], visible,
+                                            peer=(s.user_id, peer_visible))
         result = {**result, "artists": [{**a, **cards.get(a["name"], {})} for a in result["artists"]]}
     return {**result, "user": F.member(con, owner)}

@@ -199,3 +199,16 @@ it('K08 · ссылка прошлого открытия не закрывае�
   expect(search.query).toBe('')
   expect(quick.open).toBe(true)
 })
+
+it('обычный Enter по тексту не запускает одноимённую команду и сохраняет офлайн-намерение', async () => {
+  quick.setQuery('Играть')
+  expect(quick.sections[0].items[0].key).toBe('all-results')
+  expect(quick.sections.flatMap(s => s.items).some(i => i.key === 'action:toggle')).toBe(true)
+  offline.on = true
+  vi.spyOn(offline, 'pool').mockResolvedValue([track('local:1')])
+  quick.setQuery('Аврора')
+  await vi.advanceTimersByTimeAsync(350)
+  const rows = quick.sections.flatMap(s => s.items)
+  expect(rows[0].key).toBe('all-results')
+  expect(rows.some(i => i.hint === 'play')).toBe(true)
+})

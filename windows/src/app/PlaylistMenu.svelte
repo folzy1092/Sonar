@@ -20,7 +20,7 @@
   import LogoMark from '../components/LogoMark.svelte'
   import type { IconName } from '../components/icons'
   import { playlistMenu, withOwn, withPlayableOwn, withFav, withPlayableFav } from '../lib/playlist-menu.svelte'
-  import { api, errorText, type ServicePlaylist, type Track } from '../lib/api'
+  import { api, errorText, type Playlist, type ServicePlaylist, type Track } from '../lib/api'
   import { library } from '../lib/library.svelte'
   import { toast } from '../lib/toast.svelte'
   import { tracksText } from '../lib/format'
@@ -45,7 +45,7 @@
   import { listShareBody, listShareSource } from '../lib/list-share'
   import { shareList } from '../lib/list-share-action'
   import { importScopeEpoch } from '../lib/import-scope'
-  import { importStamp, saveToMine } from '../lib/save-mine.svelte'
+  import { importStamp, removeOwnedList, saveToMine } from '../lib/save-mine.svelte'
 
   let comparing = $state('')
   let versions = $state('')
@@ -113,7 +113,8 @@
   })
 
   function onPointerDown(e: PointerEvent) {
-    if (e.button > 2 || !el || !ownsLayer(el)) return
+    // Primary dismissal is atomic in focusLayer. Right-click may open another menu.
+    if ((e.button !== 1 && e.button !== 2) || !el || !ownsLayer(el)) return
     if ((p || own || fav) && el && !el.contains(e.target as Node)) playlistMenu.close()
   }
 
@@ -181,7 +182,7 @@
   }
 
   // удаление — в два клика: первый превращает пункт в красное «Точно удалить?», второй удаляет
-  let confirmDelete = $state(false)
+  let confirmDelete = $state.raw<{ list: Playlist; stamp: string } | null>(null)
   /** Раскрыт список друзей «Пригласить друга». */
   let inviting = $state(false)
 
@@ -216,24 +217,18 @@
   $effect(() => {
     own
     inviting = false
-    confirmDelete = false
+    confirmDelete = null
   })
   async function removeOwn() {
     const pl = own
     if (!pl) return
     if (!confirmDelete) {
-      confirmDelete = true
+      confirmDelete = { list: $state.snapshot(pl), stamp: importStamp() }
       return
     }
+    const review = confirmDelete
     playlistMenu.close()
-    try {
-      await api.deletePlaylist(pl.id)
-      await library.refreshPlaylists()
-      toast.show(t('Плейлист «{title}» удалён', { title: pl.name }))
-      if (router.page === 'playlist' && router.param === pl.id) router.back()
-    } catch (e) {
-      toast.show(errorText(e))
-    }
+    if (await removeOwnedList(review.list, review.stamp) && router.page === 'playlist' && router.param === review.list.id) router.back()
   }
 
   async function copyOwnTitle() {
@@ -296,7 +291,7 @@
         const rows = el.querySelectorAll<HTMLElement>('[role=menuitem]')
         ;(rows[parentRow] ?? rows[0])?.focus()
       })
-    } else if (confirmDelete) confirmDelete = false
+    } else if (confirmDelete) confirmDelete = null
     else if (inviting) inviting = false
     else playlistMenu.close()
   }
@@ -352,7 +347,7 @@
   <div
     class="menu"
     role="menu"
-    use:focusLayer={{kind:'menu', back, keys:onKey}}
+    use:focusLayer={{kind:'menu', back, dismiss:() => playlistMenu.close(), keys:onKey}}
     tabindex="-1"
     bind:this={el}
     style:left="{pos.left}px"
@@ -406,7 +401,7 @@
   <div
     class="menu"
     role="menu"
-    use:focusLayer={{kind:'menu', back, keys:onKey}}
+    use:focusLayer={{kind:'menu', back, dismiss:() => playlistMenu.close(), keys:onKey}}
     tabindex="-1"
     bind:this={el}
     style:left="{pos.left}px"
@@ -514,7 +509,7 @@
   <div
     class="menu"
     role="menu"
-    use:focusLayer={{kind:'menu', back, keys:onKey}}
+    use:focusLayer={{kind:'menu', back, dismiss:() => playlistMenu.close(), keys:onKey}}
     tabindex="-1"
     bind:this={el}
     style:left="{pos.left}px"

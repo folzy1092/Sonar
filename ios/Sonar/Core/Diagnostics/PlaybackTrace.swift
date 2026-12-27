@@ -99,7 +99,7 @@ enum PlaybackTrace {
         private struct Chunk { let op, phase, marker: Int; let text: String }
         private var chunks: [Chunk] = []
         mutating func save(op: Int, phase: Int, marker: Int, text: String) {
-            guard !text.isEmpty, text.utf8.count <= 6144, (1...11).contains(phase) else { return }
+            guard !text.isEmpty, text.utf8.count <= 6144, (1...13).contains(phase) else { return }
             chunks.removeAll { $0.op == op && $0.phase == phase && $0.marker == marker }
             if phase == 8 { chunks.removeAll { $0.phase == 8 || $0.phase == 11 } } // latest explicitly requested export
             chunks.append(.init(op: op, phase: phase, marker: marker, text: text))
@@ -107,7 +107,7 @@ enum PlaybackTrace {
             let manual = Set(chunks.filter { $0.marker > 0 }.map(\.marker)).sorted().suffix(2)
             chunks.removeAll { ($0.phase < 6 && !automatic.contains($0.op)) || ($0.marker > 0 && !manual.contains($0.marker)) }
         }
-        // At most (3*5 + 2*4 + 2) complete entries of 6 KiB.
+        // At most (3*5 + 2*6 + 2) complete entries of 6 KiB.
         var text: String { chunks.map(\.text).joined(separator: "\n") }
     }
 
@@ -115,25 +115,28 @@ enum PlaybackTrace {
     /// each has a primary and optional peer. The aggregate archive separately retains two markers.
     struct CompactFlights {
         static let chunkLimit = 64 * 1024
+        // Two ≤3-second post windows, not two extra 40-second chunks.
+        static func limit(for phase: Int) -> Int { phase == 12 || phase == 13 ? 8192 : chunkLimit }
         private var byPhase: [Int: String] = [:]
         private var currentMarker: Int?
         mutating func save(phase: Int, marker: Int, text: String?) {
             switch phase {
             case 6:
                 currentMarker = marker
-                for p in [6,7,9,10] { byPhase.removeValue(forKey:p) }
-            case 7,9,10:
+                for p in [6,7,9,10,12,13] { byPhase.removeValue(forKey:p) }
+            case 7,9,10,12,13:
                 guard marker > 0, currentMarker == marker else { return }
                 if phase == 7 { byPhase.removeValue(forKey:10) }
+                if phase == 12 { byPhase.removeValue(forKey:13) }
             case 8: byPhase.removeValue(forKey:11)
             case 11: break
             default: return
             }
             byPhase.removeValue(forKey:phase)
-            guard let text, !text.isEmpty, text.utf8.count <= Self.chunkLimit else { return }
+            guard let text, !text.isEmpty, text.utf8.count <= Self.limit(for: phase) else { return }
             byPhase[phase] = text
         }
-        var text: String { [6,9,7,10,8,11].compactMap { byPhase[$0] }.joined(separator:"\n") }
+        var text: String { [6,9,12,13,7,10,8,11].compactMap { byPhase[$0] }.joined(separator:"\n") }
     }
 
     /// Whole records with amortized O(1) eviction. Only playback milestones enter this ring,

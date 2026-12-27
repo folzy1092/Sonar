@@ -76,7 +76,7 @@ with sync_playwright() as pw:
         run('layers.trackMenu.open({track:fixture.player.current}, 100, 80)')
         focused(rows.first)
         run('layers.quick.show()')
-        quick = page.get_by_role('combobox')
+        quick = page.get_by_role('combobox', name='Ctrl+K', exact=True)
         focused(quick)
         run('layers.ask()')
         focused(cancel)

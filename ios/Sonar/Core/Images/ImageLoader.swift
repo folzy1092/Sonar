@@ -31,6 +31,7 @@ final class ImageLoader: @unchecked Sendable {
     private var generation = 0
     private var observer: NSObjectProtocol?
     private var failed = Set<String>()
+    private var portraitRetries: [String: TimeInterval] = [:]
     private var queue: [(url: URL, px: Int)] = []
     private var prefetchRunning = 0
 
@@ -82,6 +83,26 @@ final class ImageLoader: @unchecked Sendable {
     /// Отмена ожидания одной строки не мешает соседней строке с той же обложкой.
     func image(_ url: URL, px: Int) async -> UIImage? {
         await image(url, px: px, prefetch: nil)
+    }
+
+    /// A temporarily unavailable verified portrait must not stay failed for the whole session.
+    /// Only the portrait path can unlock its own negative entry, at most once per minute.
+    /// Normal success still uses the shared decoded cache and coalesced image flight.
+    func retryFriendPortrait(_ url: URL, px: Int) async -> UIImage? {
+        guard !Task.isCancelled, px > 0 else { return nil }
+        if !OfflineFlag.isOn {
+            let key = Self.key(Self.request(url, px: px), px: px)
+            let now = ProcessInfo.processInfo.systemUptime
+            lock.withLock {
+                guard failed.contains(key) else { return }
+                if let last = portraitRetries[key], now - last < 60 { return }
+                if portraitRetries.count >= 128 { portraitRetries = portraitRetries.filter { now - $0.value < 60 } }
+                guard portraitRetries.count < 128 else { return }
+                portraitRetries[key] = now
+                failed.remove(key)
+            }
+        }
+        return await image(url, px: px)
     }
 
     private func image(_ url: URL, px: Int, prefetch: Int?) async -> UIImage? {

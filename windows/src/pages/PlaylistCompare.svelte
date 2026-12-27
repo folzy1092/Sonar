@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { openFocusDialog } from '../lib/focus-layer'
   import { onMount } from 'svelte'
   import './playlist-actions.css'
   import Choice from '../components/settings/Choice.svelte'
@@ -12,6 +13,7 @@
   import { tracksText, durationText } from '../lib/format'
   import { IMPORT_PAGE, importPage } from '../lib/import'
   import { importScopeEpoch, onImportScopeChange } from '../lib/import-scope'
+  import { receiptText } from '../lib/playlist-receipt'
   import { library } from '../lib/library.svelte'
   import { myQuotasOn, mySubscription, quotaTestNote, testFreeOn } from '../lib/my-subscription.svelte'
   import { compareLists, sameComparison, FREE_ROWS, type Comparison, type CompareSource, type Selection } from '../lib/playlist-compare'
@@ -117,10 +119,11 @@
       const rows = compareLists(fresh, repeats, limit).rows[selection]
       const created = await api.createPlaylist(title, rows, stamp)
       if (!current()) return
-      await library.refreshPlaylists(current)
+      library.applyPlaylistReceipt(created, current)
+      const refreshed = await library.refreshPlaylists(current, false)
       if (ticket !== revision || !current()) return
       onclose()
-      toast.show(t('Плейлист «{name}» теперь в медиатеке', { name: created.name }), 4000,
+      toast.show(receiptText(t('Плейлист «{name}» теперь в медиатеке', { name: created.name }), refreshed), 4000,
         { label: t('Открыть'), run: () => current() && router.go('playlist', created.id) })
     } catch (error) {
       if (ticket === revision && current()) notice = errorText(error, 'list')
@@ -132,12 +135,12 @@
   onMount(() => {
     const modal = dialog
     const stop = onImportScopeChange(onclose)
-    modal.showModal()
+    const dismiss = openFocusDialog(modal)
     if (options.length) void load(options[0].id)
     return () => {
       revision++
       stop()
-      modal.close()
+      dismiss()
     }
   })
 </script>

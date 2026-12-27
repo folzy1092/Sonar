@@ -164,6 +164,7 @@
     padding: 0;
     list-style: none;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--sp-1);
   }
   .row {

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte'
+  import { focusLayer } from '../lib/focus-layer'
   import Flag from '../components/Flag.svelte'
   import Icon from '../components/Icon.svelte'
   import { t } from '../lib/i18n.svelte'
@@ -24,20 +24,11 @@
     if (focus) trigger?.focus({ preventScroll: true })
   }
 
-  async function toggle() {
-    if (active) { close(); return }
-    active = true
-    await tick()
-    if (active) panel?.querySelector<HTMLButtonElement>('button[aria-pressed=true]')?.focus({ preventScroll: true })
-  }
-
-  function pointer(event: PointerEvent) {
-    if (active && event.target instanceof Node
-        && !musicTrigger?.contains(event.target) && !panel?.contains(event.target)) close(false)
-  }
-  function keyboard(event: KeyboardEvent) {
-    if (active && event.key === 'Escape') { event.preventDefault(); close() }
-  }
+  $effect(() => {
+    if (active && panel && musicTrigger) return focusLayer(panel, {
+      kind:'popover', anchor:musicTrigger, first:'button[aria-pressed=true]', back:() => close()
+    }).destroy
+  })
 
   function place(node: HTMLElement) {
     const anchor = node.parentElement
@@ -76,9 +67,8 @@
   }
 </script>
 
-<svelte:window onpointerdown={pointer} onkeydown={keyboard} />
 <button bind:this={musicTrigger} class="trigger press" class:on={active || activeFilters} type="button" aria-haspopup="dialog" aria-expanded={active}
-  aria-label={t('Подбор музыки')} title={t('Подбор музыки') + ' · ' + t(selection.title)} onclick={() => toggle()}>
+  aria-label={t('Подбор музыки')} title={t('Подбор музыки') + ' · ' + t(selection.title)} onclick={() => active ? close() : active = true}>
   <Icon name="adjustments" size={18} />
 </button>
 {#if active}

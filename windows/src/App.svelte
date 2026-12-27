@@ -334,6 +334,8 @@
    *  плеере «назад» сворачивает его. mousedown гасим, чтобы WebView не трогал свою историю. */
   function mouseNav(e: MouseEvent) {
     if (e.button !== 3 && e.button !== 4) return
+    // A nested list's outside-mousedown must not dismiss it before Back on mouseup.
+    e.stopImmediatePropagation()
     e.preventDefault()
     if (e.type !== 'mouseup') return
     if (e.button === 3 ? backLayer() : hasLayer()) return
@@ -462,7 +464,7 @@
   const paneOn = $derived(sidePane.open && !!player.current && router.page !== 'player')
 </script>
 
-<svelte:window onmousedown={(e) => hasBuildAccess && mouseNav(e)} onmouseup={(e) => hasBuildAccess && mouseNav(e)} onkeydowncapture={(e) => hasBuildAccess && !hasLayer() && hotkeys.handleSpace(e)} onkeydown={(e) => hasBuildAccess && onKey(e)} onkeyup={(e) => hasBuildAccess && hotkeys.handleKeyUp(e)} onfocus={() => { focused = true; checkBuild() }} onblur={() => (focused = false)} ononline={checkBuild} />
+<svelte:window onmousedowncapture={(e) => hasBuildAccess && mouseNav(e)} onmouseupcapture={(e) => hasBuildAccess && mouseNav(e)} onkeydowncapture={(e) => hasBuildAccess && !hasLayer() && hotkeys.handleSpace(e)} onkeydown={(e) => hasBuildAccess && onKey(e)} onkeyup={(e) => hasBuildAccess && hotkeys.handleKeyUp(e)} onfocus={() => { focused = true; checkBuild() }} onblur={() => (focused = false)} ononline={checkBuild} />
 <svelte:document onvisibilitychange={() => { hidden = document.hidden; if (!hidden) checkBuild() }} />
 
 {#if hasBuildAccess}
@@ -500,7 +502,7 @@
     {#if floatHeader && !notchTabs}<div class="drag-strip" data-tauri-drag-region></div>{/if}
     <header class="top" data-tauri-drag-region>
       {#if withSearch.includes(router.page)}
-        <SearchBar />
+        <SearchBar sourcesOnly={titleTabs} />
       {/if}
       <div class="spacer" data-tauri-drag-region></div>
     </header>
@@ -520,7 +522,7 @@
   {#if !titleTabs}
     <div class="island" class:with-corner={notchTabs} bind:this={island} bind:clientWidth={islandW} data-tauri-drag-region>
       {#if notchTabs}<NavCorner />{/if}
-      <WindowControls />
+      <WindowControls history />
     </div>
   {/if}
   {#if notchTabs}

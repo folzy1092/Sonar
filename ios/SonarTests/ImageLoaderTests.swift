@@ -48,6 +48,27 @@ final class ImageLoaderTests: XCTestCase {
         XCTAssertEqual(CountingProtocol.count, 1, "вторая выдача — из памяти, без сети")
     }
 
+    func testVerifiedPortraitCanRecoverSameURLWithoutUnboundedRetries() async {
+        let old = OfflineFlag.isOn
+        OfflineFlag.set(false)
+        defer { OfflineFlag.set(old) }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CountingProtocol.self]
+        let loader = ImageLoader(session: URLSession(configuration: config))
+        for recovered in [true, false] {
+            CountingProtocol.reset()
+            let path = recovered ? "transient" : "missing"
+            let url = URL(string: "https://tile.invalid/\(path)")!
+            let initial = await loader.image(url, px: 72)
+            XCTAssertNil(initial)
+            for _ in 0..<4 {
+                let result = await loader.retryFriendPortrait(url, px: 72)
+                XCTAssertEqual(result != nil, recovered)
+            }
+            XCTAssertEqual(CountingProtocol.count, 2)
+        }
+    }
+
     @MainActor
     func testProfileAvatarUsesOfflineCacheAndRetriesAfterMissingPhoto() async throws {
         let previous = OfflineFlag.isOn
@@ -115,6 +136,12 @@ private final class CountingProtocol: URLProtocol, @unchecked Sendable {
 
     override func startLoading() {
         Self.count += 1
+        if let url = request.url, url.path == "/missing" || (url.path == "/transient" && Self.count == 1) {
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!,
+                                cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
         let png = UIGraphicsImageRenderer(size: CGSize(width: 300, height: 300)).pngData { ctx in
             UIColor.red.setFill()
             ctx.fill(CGRect(x: 0, y: 0, width: 300, height: 300))

@@ -8,6 +8,7 @@
   import { tracksText } from '../../lib/format'
   import { errorText } from '../../lib/api'
   import { toast } from '../../lib/toast.svelte'
+  import { captureLibraryScope } from '../../lib/library-scope'
   import { library } from '../../lib/library.svelte'
   import { player } from '../../player/player.svelte'
   import { router, openRef } from '../router.svelte'
@@ -80,9 +81,11 @@
 
   async function makePlaylist() {
     if (busy || members.length < 2) return
+    const current = captureLibraryScope()
     busy = 'cluster'
     try {
       const tracks = await mapApi.clusterTracks(members.map((m) => m.name), CLUSTER_LIMIT)
+      if (!current()) return
       if (!tracks.length) {
         toast.show(t('В этой кучке нет треков из медиатеки'))
         return
@@ -90,7 +93,7 @@
       const created = await library.createPlaylist(clusterTitle(members[0].name), tracks)
       if (created) router.go('playlist', created.id)
     } catch (e) {
-      toast.show(errorText(e))
+      if (current()) toast.show(errorText(e))
     } finally {
       busy = null
     }

@@ -165,6 +165,9 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  func resetPreview() { active = false }
 }
 @MainActor final class Engine {
+ struct MarkerSeek:Sendable {}
+ func finishMarkedSeek(_ mark:MarkerSeek?,finished:Bool){}
+ func invalidateMarkerRoute(_ reason:StaticString="route_changed"){}
  var roomDeck:(a:Item,frame:Double?,output:Deck)?
  func discardRoomBlend(){roomDeck?.output.pause();roomDeck=nil}
  let equalizer = EqProbe()

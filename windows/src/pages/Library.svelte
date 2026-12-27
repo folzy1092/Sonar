@@ -72,6 +72,8 @@
   /** Статус сервисов уже запрошен (успешно или нет) — дальше не скелет, а ответ. */
   let servicesTried = $state(false)
   let creating = $state(false)
+  let writing = $state(false), mounted = true
+  onDestroy(() => { mounted = false })
   /** Всплывашка «Перенести по ссылке» (этап 5): любая ссылка на плейлист или альбом → экран импорта. */
   let linking = $state(false)
   let linkText = $state('')
@@ -287,11 +289,15 @@
 
   async function create() {
     const name = newName.trim()
-    if (!name) return
-    const p = await library.createPlaylist(name)
-    creating = false
-    newName = ''
-    if (p) router.go('playlist', p.id)
+    if (!name || writing) return
+    writing = true
+    try {
+      const p = await library.createPlaylist(name)
+      if (!mounted || !p || !creating) return
+      creating = false
+      newName = ''
+      if (router.page === 'library') router.go('playlist', p.id)
+    } finally { writing = false }
   }
 
   function openLink() {
@@ -567,15 +573,15 @@
 
 <div class="dock">
   {#if creating}
-    <form class="create" onsubmit={(e) => (e.preventDefault(), create())} in:pop={{ y: 8 }} out:pop={{ y: 8 }}>
+    <form class="create" aria-busy={writing} onsubmit={(e) => (e.preventDefault(), create())} in:pop={{ y: 8 }} out:pop={{ y: 8 }}>
       <b>{t('Новый плейлист')}</b>
       <!-- svelte-ignore a11y_autofocus -->
-      <input placeholder={t('Название')} bind:value={newName} autofocus spellcheck="false" onkeydown={(e) => e.key === 'Escape' && (creating = false)} />
+      <input placeholder={t('Название')} bind:value={newName} disabled={writing} autofocus spellcheck="false" onkeydown={(e) => e.key === 'Escape' && (creating = false)} />
       <div class="btns">
-        <button type="button" class="ghost" onclick={() => (creating = false)}>{t('Отмена')}</button>
-        <button type="submit" class="primary" disabled={!newName.trim()}>{t('Создать')}</button>
+        <button type="button" class="ghost" disabled={writing} onclick={() => (creating = false)}>{t('Отмена')}</button>
+        <button type="submit" class="primary" disabled={writing || !newName.trim()}>{t('Создать')}</button>
       </div>
-      <button type="button" class="smart" onclick={createSmart}><Icon name="adjustments" size={15} /> {t('Умный плейлист — по правилам')}</button>
+      <button type="button" class="smart" disabled={writing} onclick={createSmart}><Icon name="adjustments" size={15} /> {t('Умный плейлист — по правилам')}</button>
     </form>
   {/if}
   {#if linking}
@@ -591,9 +597,9 @@
     </form>
   {/if}
   <div class="actions">
-    <button class:on={creating} aria-label={t('Создать плейлист')} title={t('Создать плейлист')} onclick={() => ((creating = !creating), (linking = false))}><NavIcon name="add" size={18} /></button>
+    <button class:on={creating} disabled={writing} aria-label={t('Создать плейлист')} title={t('Создать плейлист')} onclick={() => ((creating = !creating), (linking = false))}><NavIcon name="add" size={18} /></button>
     {#if !offline.on}
-      <button class:on={linking} aria-label={t('Перенести по ссылке')} title={t('Перенести по ссылке')} onclick={() => ((linking = !linking), (creating = false))}><Icon name="link" size={18} /></button>
+      <button class:on={linking} disabled={writing} aria-label={t('Перенести по ссылке')} title={t('Перенести по ссылке')} onclick={() => ((linking = !linking), (creating = false))}><Icon name="link" size={18} /></button>
       <button aria-label={t('Перенос плейлистов сервисов')} title={t('Перенос плейлистов сервисов')} onclick={() => (tab = 'Плейлисты')}><NavIcon name="transfer" size={18} /></button>
     {/if}
     <button aria-label={t('список::Обновить')} title={t('список::Обновить')} onclick={refresh}><NavIcon name="refresh" size={18} /></button>

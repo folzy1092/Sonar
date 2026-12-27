@@ -77,7 +77,7 @@ impl Store {
     Ok(artist.map(|artist| ArtistPage { artist, top, albums: Vec::new() }))
   }
 
-  pub(super) fn saved_artist(&self, artist_ref: &str) -> Result<Option<Artist>> {
+  pub(crate) fn saved_artist(&self, artist_ref: &str) -> Result<Option<Artist>> {
     let json: Option<String> = self
       .db
       .query_row("SELECT json FROM catalog WHERE ref = ?1 AND kind = 'artist'", [artist_ref], |r| r.get(0))

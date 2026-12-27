@@ -836,6 +836,28 @@ pub async fn artist_page(core: State<'_, Arc<Core>>, db: State<'_, Db>, artist_r
   Ok(page)
 }
 
+/// Только метаданные подтверждённого артиста. Кэш — без сети; online только SC user.
+#[tauri::command]
+pub async fn artist_header(core: State<'_, Arc<Core>>, db: State<'_, Db>, artist_ref: String, cached_only: bool, scope_token: String) -> Res<Option<crate::providers::Artist>> {
+  use crate::services::artist_header::{canonical_artist_ref, usable_header};
+  if canonical_artist_ref(&artist_ref).is_none() { return Ok(None); }
+  let token = search_scope(Some(&scope_token))?;
+  if cached_only {
+    return search_write(&crate::settings_profile::PROFILE_REVIEWS, &db, &token, |store, _| {
+      Ok(store.saved_artist(&artist_ref).map_err(err)?.and_then(|a| usable_header(a, &artist_ref)))
+    });
+  }
+  crate::offline::guard()?;
+  let header = core.profile_artist_header(&artist_ref).await.map_err(err)?;
+  crate::offline::guard()?;
+  search_write(&crate::settings_profile::PROFILE_REVIEWS, &db, &token, |store, _| {
+    if let Some(ref a) = header {
+      store.put_catalog(&artist_ref, "artist", &serde_json::to_value(a).map_err(err)?).map_err(err)?;
+    }
+    Ok(header)
+  })
+}
+
 /// Страница исполнителя из сохранённого, когда сервис не отвечает (PACK_3 §2.5): без сети, `null` — ничего нет.
 #[tauri::command]
 pub async fn artist_page_saved(db: State<'_, Db>, artist_ref: String) -> Res<Option<ArtistPage>> {
@@ -945,20 +967,13 @@ pub fn playlist(db: State<'_, Db>, id: String) -> Res<Playlist> {
 }
 
 #[tauri::command]
-pub fn create_playlist(db: State<'_, Db>, name: String, tracks: Option<Vec<Track>>, scope_token: Option<String>) -> Res<Playlist> {
+pub fn create_playlist(db: State<'_, Db>, name: String, tracks: Option<Vec<Track>>, scope_token: String) -> Res<Playlist> {
   let name = name.trim();
   if name.is_empty() {
     return Err("Дай плейлисту название".into());
   }
   let tracks = tracks.unwrap_or_default();
-  if let Some(token) = scope_token {
-    return crate::import_link::commit_import(&crate::settings_profile::PROFILE_REVIEWS, &db, &token, None, name, &tracks);
-  }
-  let mut store = db.0.lock().unwrap();
-  store.upsert_tracks(&tracks).map_err(err)?;
-  let refs: Vec<String> = tracks.iter().map(|t| t.ref_.clone()).collect();
-  let id = store.create_playlist(name, &refs, None).map_err(err)?;
-  store.playlist(&id).map_err(err)?.ok_or_else(|| "плейлист пропал".into())
+  crate::import_link::commit_import(&crate::settings_profile::PROFILE_REVIEWS, &db, &scope_token, None, name, &tracks)
 }
 
 #[tauri::command]
@@ -967,8 +982,15 @@ pub fn update_playlist(db: State<'_, Db>, id: String, name: Option<String>, hidd
 }
 
 #[tauri::command]
-pub fn delete_playlist(db: State<'_, Db>, id: String) -> Res<()> {
-  db.0.lock().unwrap().delete_playlist(&id).map_err(err)
+pub fn delete_playlist(db: State<'_, Db>, id: String, source: Option<String>, revision: String, updated_at: i64, shared_owner: Option<String>, scope_token: String) -> Res<()> {
+  use crate::store::import::{COPY_CHANGED, STALE_IMPORT};
+  crate::settings_profile::PROFILE_REVIEWS.with_expected_owner(&scope_token, |scope| {
+    if shared_owner.as_deref().is_some_and(|name| !crate::account::owns_reviewed_list(scope, name)) {
+      return Ok(Err(COPY_CHANGED.to_owned()))
+    }
+    let mut store = db.0.lock().map_err(|_| crate::settings_profile_v2_codec::ProfileError::Unavailable)?;
+    Ok(store.remove_reviewed_playlist(&id, source.as_deref(), &revision, updated_at, shared_owner.as_deref()).map_err(err))
+  }).map_err(|_| STALE_IMPORT.to_owned())?
 }
 
 /// Добавить треки; `position` — "start" или "end" (настройка `library.add_position`).

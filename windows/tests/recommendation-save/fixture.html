@@ -7,12 +7,13 @@ import '/src/app.css'
 const rows=Array.from({length:30},(_,i)=>({ref:'sc:'+(i+1),title:'Трек '+(i+1),artist:'Исполнитель',artists:[],album:null,cover_url:null,duration_ms:90000,available:true,url:null,explicit:false}))
 const calls=[]
 const stores=new Map()
-let scope=0, seq=0, pause=false, pending=null
+let scope=0, seq=0, pause=false, pending=null, refuse=false
 const accountRows=()=>{ if(!stores.has(scope)) stores.set(scope,[{id:'pl_unrelated_'+scope,name:'Мой список',source_ref:null,tracks:[],track_count:0,owner:null,collaborators:[],covers:[],duration_ms:0,hidden:false,created_at:0,updated_at:0}]); return stores.get(scope) }
 const key=(shelf,refs)=>JSON.stringify([shelf,[...new Set(refs)]])
 let pcopy=(p)=>structuredClone(p)
 const linked=(shelf,refs)=>accountRows().find(p=>p.source_ref===key(shelf,refs))??null
 mockIPC((cmd,args)=>{
+  if(refuse && (cmd==='recommendation_state'||cmd==='playlists')) throw Error('fixture reread')
   if(cmd==='recommendation_state') return {scopeToken:'scope-'+scope,playlist:pcopy(linked(args.shelf,args.refs))}
   if(cmd==='save_recommendation'){
     calls.push({cmd,scope:args.scopeToken,refs:args.tracks.map(t=>t.ref)})
@@ -56,7 +57,7 @@ router.go('mix','new')
 let page=mount(MixPage,{target:document.querySelector('#screen')})
 mount(ConfirmDialog,{target:document.querySelector('#dialog')})
 mount(Toast,{target:document.querySelector('#toast')})
-window.fixture={calls, count:()=>accountRows().length, ids:()=>accountRows().map(p=>p.id), saved:()=>pcopy(linked('discoveries',mixes.newTracks.map(t=>t.ref))), paused:()=>!!pending,
+window.fixture={calls,refuse:on=>refuse=on, ui:()=>library.playlists.map(p=>p.id), count:()=>accountRows().length, ids:()=>accountRows().map(p=>p.id), saved:()=>pcopy(linked('discoveries',mixes.newTracks.map(t=>t.ref))), paused:()=>!!pending,
   pause:on=>pause=on, resolve:()=>pending?.(), scope:()=>scope, switchScope:()=>{scope++;invalidateImportScope();library.playlists=pcopy(accountRows());mixes.newTracks=rows},
   setSnapshot:n=>{mixes.newTracks=n===0?rows:[...rows.slice(0,29),{...rows[29],ref:'sc:999'}]},
   reopen:async()=>{await unmount(page);router.go('home');router.go('mix','new');page=mount(MixPage,{target:document.querySelector('#screen')})}}

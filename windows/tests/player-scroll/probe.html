@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>Scroll fixture</title><style>
+html,body{margin:0}#pane{width:400px;height:718px;display:grid;min-height:0}#lib{width:960px;height:718px;overflow:auto}#full{position:relative;width:100vw;height:100vh}
+</style></head><body><main></main><script type="module">
+import { mount, unmount, tick } from 'svelte'
+import SidePane from '/src/app/SidePane.svelte'
+import Library from '/src/pages/Library.svelte'
+import FullPlayer from '/src/player/FullPlayer.svelte'
+import Player from '/src/pages/Player.svelte'
+import { sidePane } from '/src/app/side-pane.svelte.ts'
+import { player } from '/src/player/player.svelte.ts'
+import { lyrics } from '/src/lyrics/lyrics.svelte.ts'
+import { api } from '/src/lib/api.ts'
+import { settings } from '/src/lib/settings.svelte.ts'
+import { theme } from '/src/theme/theme.svelte.ts'
+import '/src/app.css'
+const q = new URLSearchParams(location.search), type = q.get('scene') || 'queue'
+const n = Number(q.get('n') || 500)
+const target = document.querySelector('main')
+target.id = type === 'library' ? 'lib' : type === 'full' || type === 'player' ? 'full' : 'pane'
+const repeat = q.get('duplicate') === '1', identity = i => repeat ? i % 2 : i
+const tracks = Array.from({length:n}, (_, i) => ({ref:'local:test-'+identity(i),title:'Трек '+identity(i),artist:'Исполнитель',artists:[],duration_ms:600000,available:true,cover_url:null}))
+const text = {source:'sonar',isSynced:true,lines:tracks.map((_,i)=>({time:i,duration:1,text:'Тестовая строка '+i,isBackground:false}))}
+api.allSettings = async () => ({'appearance.mode':'dark','appearance.surface':'classic','general.language':'ru','player.visualizer_full':false,'queue.show':true,'queue.position':'right'})
+api.playlists = async () => tracks.map((_,i) => ({id:'test-'+i,name:'Список '+i,source_ref:null,owner:null,tracks:null,track_count:0,duration_ms:0,hidden:false,covers:[],collaborators:[],created_at:0,updated_at:0}))
+api.likedCatalog = api.likedRefs = api.lyricsAnnotations = async () => []
+api.servicesStatus = async () => ({})
+api.lyrics = async () => ({lyrics:text,revision:1})
+api.lyricsOffset = async () => 0
+api.setSetting = async () => {}
+await settings.reload(); theme.init()
+const commands = []
+player.command = async (c) => { commands.push(c) }
+player.play = async () => { commands.push('play') }
+player.load = async () => { commands.push('load') }
+player.saveState = () => {}
+player.tracks = tracks; player.entryIds = tracks.map((_, i) => i+1); player.order=tracks.map((_,i)=>i)
+player.context = 'synthetic'; player.pos = 0; player.playing = false
+lyrics.ref = tracks[0].ref; lyrics.data = text; lyrics.status = 'ready'
+sidePane.pick(type === 'lyrics' ? 'lyrics' : 'queue')
+const queueOnly = !!q.get('bench') && type === 'queue'
+if (queueOnly) target.style.height = '720px'
+const props = queueOnly ? {queueOnly:true} : {}
+const component = type === 'library' ? Library : type === 'full' ? FullPlayer : type === 'player' ? Player : SidePane
+let app = mount(component, {target,props})
+await tick()
+window.probe = { player, lyrics, sidePane, commands, async reopen(){await unmount(app);app=mount(component,{target,props});await tick()} }
+</script></body></html>

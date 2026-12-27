@@ -5,6 +5,8 @@ export default {
   'Сохранённых версий пока нет.': 'Noch keine gespeicherten Versionen.',
   'Версии сета': 'Set-Versionen',
   'Точки переходов': 'Übergangspunkte',
+  'Не удалось обновить остальные плейлисты.': 'Die übrigen Playlists konnten nicht aktualisiert werden.',
+  'Плейлист изменился. Открой его заново.': 'Die Playlist wurde geändert. Öffne sie erneut.',
   'Источник изменился': 'Quelle geändert',
   'Не удалось сохранить версию': 'Version konnte nicht gespeichert werden',
   'Не удалось восстановить версию': 'Version konnte nicht wiederhergestellt werden',

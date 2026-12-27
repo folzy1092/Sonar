@@ -204,8 +204,9 @@
   }
 
   function onPointerDown(e: PointerEvent) {
-    if (e.button > 2 || !el || !ownsLayer(el)) return
-    // нажатие по той же ⋮ не закрываем здесь — её клик сам закроет меню (иначе оно закрылось бы и открылось снова)
+    // The full primary gesture is handled by focusLayer. Keep right-click
+    // (open another context menu) and middle-click behaviour independent.
+    if ((e.button !== 1 && e.button !== 2) || !el || !ownsLayer(el)) return
     if (trackMenu.useAnchorRect && trackMenu.anchor?.contains(e.target as Node)) return
     if (target && el && !el.contains(e.target as Node)) trackMenu.close()
   }
@@ -399,7 +400,8 @@
   <div
     class="menu"
     role="menu"
-    use:focusLayer={{kind:'menu', back:() => view !== 'main' ? back() : closeToOpener(), keys:onKey}}
+    use:focusLayer={{kind:'menu', back:() => view !== 'main' ? back() : closeToOpener(), dismiss:closeToOpener,
+      anchor:trackMenu.useAnchorRect ? trackMenu.anchor ?? undefined : undefined, keys:onKey}}
     tabindex="-1"
     bind:this={el}
     aria-label={t('Меню трека')}

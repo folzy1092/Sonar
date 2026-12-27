@@ -170,7 +170,7 @@ class Hotkeys {
   private focusSearch() {
     if (router.page !== 'search') router.go('search')
     // строка поиска появляется вместе со страницей — ждём кадр
-    requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.bar .field input')?.focus())
+    requestAnimationFrame(() => document.querySelector<HTMLInputElement>('[data-music-query]')?.focus())
   }
 
   set(action: HotkeyAction, combo: string) {

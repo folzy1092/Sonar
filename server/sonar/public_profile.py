@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import unicodedata
 from collections import defaultdict
@@ -192,35 +193,73 @@ def _image_https(value) -> str | None:
         return None
 
 
-def artist_cards(con: sqlite3.Connection, user_id: str, names: list[str], settings: dict) -> dict[str, dict[str, str | bool | None]]:
-    """Только точные кредиты `artists[]` уже видимых карточек и только однозначный ref. Обложка трека — отдельно."""
+# Only globally comparable recordings can bridge two independent accounts. Local IDs,
+# opaque cache keys, malformed values and provider *artist* refs are not recording IDs.
+_BRIDGE_TRACK = re.compile(r"(?:sc:[1-9][0-9]{0,20}|ym:[1-9][0-9]{0,20}|sp:[A-Za-z0-9]{22}|yt:[A-Za-z0-9_-]{11})")
+
+
+def artist_cards(con: sqlite3.Connection, user_id: str, names: list[str], settings: dict,
+                 peer: tuple[str, dict] | None = None) -> dict[str, dict[str, str | bool | None]]:
+    """У владельца — точный видимый кредит; у второго участника — только тот же видимый трек.
+    Не склеиваем одноименных артистов, разные платформы и закрытые коллекции. Изображения
+    намеренно вычисляются после кэша рейтинга, включая отсутствие после отзыва видимости."""
     if not names or not _open(settings, "stats"):
         return {}
     wanted = {_artist_name(n) for n in names}
     matches: dict[str, dict[str, str | None]] = defaultdict(dict)
-    for _, card in _open_cards(con, user_id, settings):
+    covers: dict[str, str] = {}
+    linked_tracks: dict[str, set[str]] = defaultdict(set)
+
+    def visit(key, card, other=False):
+        track = _text(card.get("ref")) or key
+        if peer and (not _BRIDGE_TRACK.fullmatch(track) or (key and key != track)):
+            track = ""
+        display = _artist_name(_text(card.get("artist")))
+        if peer and not other and display in wanted:
+            if track:
+                linked_tracks[track].add(display)
+            if cover := _image_https(card.get("cover_url")):
+                covers.setdefault(display, cover)
         credits = card.get("artists")
         if not isinstance(credits, list):
-            continue
+            return
         for a in credits:
             if not isinstance(a, dict):
                 continue
             name = _artist_name(_text(a.get("name")))
-            if not name or name not in wanted:
+            if name not in wanted or (other and name not in linked_tracks.get(track, ())):
                 continue
             ref = _text(a.get("ref"))
             prefix, sep, suffix = ref.partition(":")
             pattern = ARTIST_ID.get(prefix[:-1]) if prefix.endswith("a") else None
             if not sep or pattern is None or not pattern.fullmatch(suffix):
                 continue
+            # This bridge proves a credit on the same provider's recording. A different
+            # service's artist ID needs an explicit cross-provider identity, not a homonym.
+            if other and prefix[:-1] != track.partition(":")[0]:
+                continue
+            if peer and not other and track:
+                linked_tracks[track].add(name)
             by_ref = matches[name]
             by_ref[ref] = by_ref.get(ref) or _image_https(a.get("avatar_url"))
+
+    for key, card in _open_cards(con, user_id, settings):
+        visit(key, card)
+    if peer and _open(peer[1], "stats") and linked_tracks:
+        for key, card in _open_cards(con, *peer):
+            visit(key, card, other=True)
     out = {}
     for name in names:
-        cards = matches.get(_artist_name(name), {})
+        key = _artist_name(name)
+        cards = matches.get(key, {})
+        row = {}
         if len(cards) == 1:
             ref, avatar = next(iter(cards.items()))
-            out[name] = {"ref": ref, "avatar_url": avatar, "ref_verified": True}
+            row.update(ref=ref, avatar_url=avatar, ref_verified=True)
+        if peer and key in covers:
+            row["cover_url"] = covers[key]
+        if row:
+            out[name] = row
     return out
 
 

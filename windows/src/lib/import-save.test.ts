@@ -65,7 +65,7 @@ it('ответ со старым списком после смены аккау
 it('в текущем аккаунте сохраняет и сообщает об изменении один раз', async () => {
   io.invoke.mockResolvedValueOnce(old).mockResolvedValueOnce([old])
   expect(await saveToMine(draft)).toEqual(old)
-  expect(io.invoke).toHaveBeenCalledWith('import_create', { ...draft, name: 'Источник (копия)' })
+  expect(io.invoke).toHaveBeenCalledWith('import_create', { ...draft, name: 'Источник (копия)', saveOnly: true })
   expect(edited).toHaveBeenCalledTimes(1)
   expect(library.playlists).toEqual([old])
   expect(io.toast).toHaveBeenCalledOnce()
@@ -218,4 +218,78 @@ it('T15. Меню не передаёт прежний список после �
   await withPlayableOwn(action)
   expect(action).not.toHaveBeenCalled()
   expect(io.invoke).not.toHaveBeenCalled()
+})
+
+it('отказ перечитывания не отменяет подтвержденный id, повтор не пишет второй раз', async () => {
+  io.invoke.mockResolvedValueOnce(old).mockRejectedValueOnce('read failed')
+  expect(await saveToMine(draft)).toEqual(old)
+  expect(library.playlists).toEqual([old])
+  expect(io.toast.mock.calls.at(-1)?.[0]).toContain('Не удалось обновить остальные плейлисты.')
+  expect(await saveToMine(draft)).toBeNull()
+  expect(io.invoke.mock.calls.filter(([cmd]) => cmd === 'import_create')).toHaveLength(1)
+})
+
+it('позднее чтение до коммита не откатывает две независимые записи и удаление', async () => {
+  let complete!: (p: Playlist[]) => void
+  io.invoke.mockImplementationOnce(() => new Promise<Playlist[]>(r => { complete = r }))
+  const stale = library.refreshPlaylists()
+  const current = () => true
+  library.applyPlaylistReceipt(old, current)
+  library.applyPlaylistReceipt(fresh, current)
+  library.applyPlaylistReceipt({removed: old.id}, current)
+  complete([old])
+  await stale
+  expect(library.playlists).toEqual([fresh])
+})
+
+it('два входа к одному источнику не отправляют два IPC; другой источник не блокируется', async () => {
+  let release!: () => void
+  io.invoke.mockImplementation(async (cmd, args) => {
+    if (cmd === 'import_create') {
+      if (args.source === draft.source) await new Promise<void>(r => { release = r })
+      return args.source === draft.source ? old : fresh
+    }
+    throw Error('read failed')
+  })
+  const one = saveToMine(draft), two = saveToMine(draft)
+  expect(await saveToMine({...draft,source:'scpl:2'})).toEqual(fresh)
+  release()
+  expect(await one).toEqual(old)
+  expect(await two).toBeNull()
+  expect(library.playlists.map(p=>p.id).sort()).toEqual(['fresh','old'])
+  expect(io.invoke.mock.calls.filter(([cmd]) => cmd === 'import_create')).toHaveLength(2)
+})
+
+it.each(['removeSavedPlaylist','deletePlaylist'] as const)('отложенный %s не отправляет событие в другой профиль', async command => {
+  const { api } = await import('./api')
+  const p = { ...old, revision: '42', updated_at: 21, owner: null, collaborators: [] }
+  let finish!: () => void
+  io.invoke.mockImplementationOnce(() => new Promise<void>(r=>{finish=r}))
+  const pending = command === 'deletePlaylist' ? api.deletePlaylist(p, 'first') : api.removeSavedPlaylist(p, draft.source, 'first')
+  io.stamp='next'
+  invalidateImportScope()
+  finish()
+  await pending
+  expect(io.invoke.mock.calls[0][1]).toMatchObject({scopeToken:'first',id:old.id,source:draft.source,revision:'42',updatedAt:21})
+  expect(edited).not.toHaveBeenCalled()
+})
+
+it('не привязывает кнопку и не сообщает об успехе по ответу другого источника', async () => {
+  io.invoke.mockResolvedValueOnce(fresh)
+  expect(await saveToMine(draft)).toBeNull()
+  expect(library.playlists).toEqual([])
+  expect(io.toast.mock.calls.at(-1)?.[0]).toBe('Плейлист изменился. Открой его заново.')
+  expect(edited).not.toHaveBeenCalled()
+})
+
+it('создание из Медиатеки со старым или неподтвержденным профилем не меняет модель; при отказе чтения оставляет свою квитанцию', async () => {
+  io.stamp=''
+  expect(await library.createPlaylist('Пустой')).toBeNull()
+  expect(io.invoke).not.toHaveBeenCalled()
+  io.stamp='first'
+  io.invoke.mockResolvedValueOnce(old).mockRejectedValueOnce('read failed')
+  expect(await library.createPlaylist('Пустой')).toEqual(old)
+  expect(io.invoke).toHaveBeenCalledWith('create_playlist', {name:'Пустой',tracks:[],scopeToken:'first'})
+  expect(library.playlists).toEqual([old])
+  expect(io.toast.mock.calls.at(-1)?.[0]).toContain('Не удалось обновить остальные плейлисты.')
 })

@@ -189,7 +189,7 @@ PublicTrack = {ref, title, artist, cover_url | null, duration_ms | null}
 ```
 TasteMatch = {percent: 0…100, level: "very" | "similar" | "different",
               user: {username, display_name, avatar_url},           // владелец профиля
-              artists: [{name, ref, avatar_url, plays}],            // общие, сначала те, кого оба слушают больше, до 24
+              artists: [{name, ref?, ref_verified?, avatar_url?, cover_url?, plays}], // общие, сначала те, кого оба слушают больше, до 24
               tracks: [PublicTrack]}                                // общие лайки, до 5, в порядке Любимых смотрящего
 ```
 
@@ -203,7 +203,7 @@ TasteMatch = {percent: 0…100, level: "very" | "similar" | "different",
 - `percent` = round(√(0.7 · исполнители + 0.3 · лайки) · 100); нет лайков у кого-то — только исполнители, нет топа —
   только лайки; `level`: ≥ 85 — `very` («Очень похожие вкусы»), ≥ 60 — `similar`, ниже — `different`.
 
-Сервер считает при запросе (кэш на 1 ч на пару пользователей), клиенты показывают ответ как есть. До сервера блок
+Сервер считает при запросе (кэш рейтинга на 1 ч на пару пользователей). Метаданные карточек пересчитываются отдельно с текущей видимостью: прямой однозначный кредит видимой записи либо подтвержденный кредит второго участника только для той же видимой записи с точным provider track ref. Конфликт ref не разрешается по имени. `ref_verified` подтверждает этот ID; `cover_url` — необязательная обложка разрешенной записи, не фото артиста. Отзыв доступа исключает скрытые кредиты, даже при горячем кэше. Статистика схожести и порядок списка не меняются. До сервера блок
 виден только в предпросмотре «Друг» на ПК (`pages/ProfilePage.svelte`, демо-друг — `demoFriendTaste`).
 
 `device` = `{id, name, platform, os, app_version, build}`, например
@@ -885,7 +885,9 @@ YouTube Music (`list=…`, в том числе `watch?v=…&list=…` — кр�
 |---|---|
 | `import_link` | `{link, job}` (ссылка или ref плейлиста/альбома сервиса; `job` — id задачи) → `{head, tracks, steps}` |
 | `import_cancel` | `{job}` — остальные треки не ищутся (ушли на другой импорт) |
-| `import_create` | `{name, source: head.source, tracks: [Track]}` → `Playlist` (`source_ref = source`: повторный импорт дописывает недостающее, как «Перенести в Sonar») |
+| `import_create` | `{name, source: head.source, tracks: [Track]}` → `Playlist` (`source_ref = source`: повторный импорт дописывает недостающее, как «Перенести в Sonar»; кнопка сохранения передает `saveOnly: true` и возвращает уже связанную копию без дописывания) |
+| `create_playlist` / `delete_playlist` | Windows: обязательный `scopeToken` для записи из UI; удаление своей строки дополнительно сверяет `id, source, revision, updatedAt`, а для совместной — подтвержденного владельца. |
+| `remove_saved_playlist` | Windows: `{scopeToken, id, source, revision, updatedAt}` → удалить подтвержденную обычную копию источника. `revision` — строка из локального ответа `Playlist`, а не номер серверной версии; при смене аккаунта, версии или совместного доступа изменений нет. |
 
 Событие `import:progress` (по мере готовности, шаги — в любом порядке):
 

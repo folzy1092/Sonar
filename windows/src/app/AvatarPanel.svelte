@@ -2,6 +2,8 @@
   // Живёт недолго: данные тянем при открытии (не чаще раза в 30 с), без интервала. Закрывается Esc, кликом мимо (кнопка-якорь не «мимо»:
   // её клик сам переключает) и выбором любого пункта.
   import { untrack } from 'svelte'
+  import { focusLayer } from '../lib/focus-layer'
+  import { shownSonarFailure } from '../lib/sonar-route.svelte'
   import UserFace from '../components/UserFace.svelte'
   import { pop } from '../lib/motion'
   import { friends } from '../lib/friends.svelte'
@@ -47,6 +49,16 @@
   )
 
   let lastLoad = 0
+  let lastScope = -1
+  let pendingScope = $state<number | null>(null)
+  const pending = $derived(pendingScope === account.sessionGeneration)
+
+  async function refresh() {
+    const scope = account.sessionGeneration
+    if (pendingScope === scope || !usable) return
+    pendingScope = scope
+    try { await friends.refresh() } finally { if (pendingScope === scope) pendingScope = null }
+  }
 
   function place() {
     if (!anchor) return
@@ -58,33 +70,24 @@
     place()
   })
   $effect(() => {
+    const scope = account.sessionGeneration
     if (!open || !usable) return
     untrack(() => {
       const at = Date.now()
-      if (at - lastLoad < LOAD_EVERY_MS) return
+      if (lastScope === scope && at - lastLoad < LOAD_EVERY_MS) return
+      lastScope = scope
       lastLoad = at
       void friends.loadNow()
-      if (friends.list === null) void friends.refresh()
+      if (friends.list === null) void refresh()
     })
   })
 
-  // Фокус — в панель, чтобы Esc и Tab работали с неё, а не с того, что было под курсором.
   $effect(() => {
-    if (open && panel) panel.focus({ preventScroll: true })
+    if (open && panel && anchor) return focusLayer(panel, {
+      kind:'popover', anchor, first:':scope',
+      back:() => { onclose(); anchor?.focus({preventScroll:true}) }
+    }).destroy
   })
-
-  function onkey(e: KeyboardEvent) {
-    if (!open || e.key !== 'Escape') return
-    onclose()
-    anchor?.focus()
-  }
-
-  function outside(e: PointerEvent) {
-    if (!open || !panel) return
-    const target = e.target as Node
-    if (panel.contains(target) || anchor?.contains(target)) return
-    onclose()
-  }
 
   function pick(action: () => void) {
     action()
@@ -93,7 +96,7 @@
 
 </script>
 
-<svelte:window onpointerdown={outside} bind:innerWidth={viewport} onresize={() => open && place()} onkeydown={onkey} />
+<svelte:window bind:innerWidth={viewport} onresize={() => open && place()} />
 
 {#if open && pos}
   <div
@@ -103,6 +106,8 @@
     role="dialog"
     aria-label={t('Друзья')}
     bind:this={panel}
+    onoutrostart={e => { e.currentTarget.inert = true }}
+    onintrostart={e => { e.currentTarget.inert = false }}
     style:left="{pos.left}px"
     style:top={pos.top === null ? null : `${pos.top}px`}
     style:bottom={pos.bottom === null ? null : `${pos.bottom}px`}
@@ -116,6 +121,12 @@
       {#if !usable}
         <p class="notice">{notice}</p>
       {:else}
+        {#if pending}
+          <p class="notice" role="status">{t('Загружаю…')}</p>
+        {:else if friends.trouble === 'error'}
+          <p class="notice" role="status">{t(shownSonarFailure(friends.listIssue))}</p>
+          <button type="button" class="row" onclick={refresh}>{t('Повторить')}</button>
+        {/if}
         {#if people.length}
           <section style:--columns={columns}>
             <h3>{t('Друзья')}</h3>
@@ -130,8 +141,8 @@
               </button>
             {/each}
           </section>
-        {:else}
-          <p class="notice">{t('Друзья')} · {friends.list === null ? '…' : '0'}</p>
+        {:else if !pending && friends.trouble !== 'error'}
+          <p class="notice">{friends.list === null ? t('Загружаю…') : t('Друзья') + ' · 0'}</p>
         {/if}
       {/if}
     </div>

@@ -1,0 +1,47 @@
+<!doctype html><meta charset="utf-8">
+<div id="a"></div><div id="a2"></div><div id="b"></div><div id="confirm"></div><div id="toast"></div>
+<script type="module">
+import { mount, unmount } from 'svelte'
+import { mockIPC } from '@tauri-apps/api/mocks'
+import '/src/app.css'
+let generation=1, seq=0, reads=0, pause='', pending=null, failRead=true, failWrite=false
+const scope=()=>'owner-'+generation
+const stores=new Map([[scope(),[]]]), db=()=>stores.get(scope()), calls=[]
+const summary=(source)=>({id:'pl_'+(++seq),name:'Одно имя',source_ref:source,revision:String(seq),created_at:seq,updated_at:seq,
+  tracks:null,covers:[],track_count:1,duration_ms:1,hidden:false,owner:null,collaborators:[]})
+mockIPC(async (cmd,args)=>{
+  if(cmd==='all_settings') return {'general.language':'ru'}
+  if(cmd==='playlists'){reads++;if(failRead)throw Error('fixture reread');return structuredClone(db())}
+  if(!['import_create','remove_saved_playlist'].includes(cmd))return null
+  calls.push({cmd,...args})
+  if(pause===cmd&&!pending)await new Promise(r=>pending=r)
+  if(args.scopeToken!==scope()) throw Error('profile_stale')
+  if(failWrite) throw Error('fixture refused')
+  if(cmd==='import_create'){
+    const p=summary(args.source);db().push(p);return structuredClone(p)
+  }
+  const i=db().findIndex(p=>p.id===args.id&&p.source_ref===args.source&&p.revision===args.revision&&p.updated_at===args.updatedAt&&!p.owner&&!p.collaborators.length)
+  if(i<0) throw Error('fixture changed')
+  db().splice(i,1)
+},{shouldMockEvents:true})
+const {settings}=await import('/src/lib/settings.svelte.ts')
+await settings.load()
+settings.verifiedProfileStamp=scope
+const {library}=await import('/src/lib/library.svelte.ts')
+const {saveToMine}=await import('/src/lib/save-mine.svelte.ts')
+const {accountScopeChanged}=await import('/src/lib/library-scope.ts')
+const {default:Save}=await import('/src/components/SavePlaylist.svelte')
+const {default:Confirm}=await import('/src/app/ConfirmDialog.svelte')
+const {default:Toast}=await import('/src/app/Toast.svelte')
+library.roomForPlaylist=()=>true
+const mountAt=id=>{
+  const source=id==='b'?'ympl:1':'scpl:1'
+  return mount(Save,{target:document.getElementById(id),props:{source,save:()=>saveToMine({name:'Одно имя',source,scopeToken:scope(),tracks:[{ref:'sc:1'}]})}})
+}
+let buttons=['a','a2','b'].map(mountAt)
+mount(Confirm,{target:document.querySelector('#confirm')});mount(Toast,{target:document.querySelector('#toast')})
+window.fixture={calls,db,ui:()=>library.playlists.map(p=>p.id),reads:()=>reads,
+  pause:v=>pause=v,waiting:()=>!!pending,release(){pause='';pending?.();pending=null},fail:v=>failWrite=v,
+  switchOwner(){generation++;stores.set(scope(),[summary('ympl:1')]);accountScopeChanged(true);library.playlists=structuredClone(db())},
+  reopen:async()=>{for(const b of buttons)await unmount(b);buttons=['a','a2','b'].map(mountAt)}}
+</script>

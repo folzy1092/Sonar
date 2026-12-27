@@ -1,13 +1,20 @@
+import { readonly, writable } from 'svelte/store'
 // Порядок совпадает с z-index приложения. Модальный HTML dialog браузер помещает выше всех слоёв.
-const levels = { menu: 58, recap: 59, quick: 67, sheet: 71, confirm: 73 }
+const levels = { popover: 57, menu: 58, recap: 59, quick: 67, sheet: 71, confirm: 73 }
 type Options = {
   kind: keyof typeof levels
   back: () => void
   first?: string
   keys?: (e: KeyboardEvent) => void
+  anchor?: HTMLElement
+  /** Outside dismiss closes the entire menu; Back/Esc may only leave its nested view. */
+  dismiss?: () => void
 }
 interface Layer extends Options { node: HTMLElement; opener: HTMLElement | null }
 const layers: Layer[] = []
+const depth = writable(0)
+/** Registered layers can consume Back even on the first route. */
+export const layerDepth = readonly(depth)
 const tabbable = 'button:enabled,input:enabled:not([type=hidden]),textarea:enabled,select:enabled,a[href],[tabindex]'
 function controls(node: HTMLElement) {
   return [...node.querySelectorAll<HTMLElement>(tabbable)].filter(el =>
@@ -23,7 +30,24 @@ function front() {
   return top
 }
 
-const nativeDialog = () => document.querySelector<HTMLDialogElement>('dialog:modal')
+const nativeDialog = () => document.activeElement?.closest<HTMLDialogElement>('dialog:modal') ??
+  document.querySelector<HTMLDialogElement>('dialog:modal')
+
+/** Svelte can detach the dialog before onDestroy, when native close() no longer restores focus. */
+export function openFocusDialog(dialog: HTMLDialogElement) {
+  const active = document.activeElement
+  const parent = layers.findLast(layer => layer.node.contains(active))
+  const candidates = [active, parent?.opener]
+  dialog.showModal()
+  return () => {
+    dialog.close()
+    if (document.activeElement !== document.body && !dialog.contains(document.activeElement)) return
+    const top = nativeDialog() ?? front()?.node
+    const target = candidates.find((el): el is HTMLElement => el instanceof HTMLElement && el !== document.body &&
+      el.isConnected && !el.closest('[inert],[hidden]') && (!top || top.contains(el)))
+    target?.focus({ preventScroll:true })
+  }
+}
 export const hasLayer = () => !!front() || !!nativeDialog()
 export const ownsLayer = (node: HTMLElement) => front()?.node === node && !nativeDialog()
 export const allowQuickOpen = () => !nativeDialog() && levels[front()?.kind ?? 'menu'] <= levels.quick
@@ -32,6 +56,9 @@ export const allowQuickOpen = () => !nativeDialog() && levels[front()?.kind ?? '
 export function backLayer() {
   const dialog = nativeDialog()
   if (dialog) {
+    const active = document.activeElement
+    if (active?.closest('[role=listbox]') && dialog.contains(active) &&
+        !active.dispatchEvent(new KeyboardEvent('keydown', { key:'Escape', bubbles:true, cancelable:true }))) return true
     if (dialog.dispatchEvent(new Event('cancel', { cancelable:true }))) dialog.close()
     return true
   }
@@ -55,6 +82,8 @@ function onKey(e: KeyboardEvent) {
     if (!e.repeat) top.back()
     return
   }
+  // A non-modal popover lets Tab reach its neighbouring controls.
+  if (kind === 'popover') return
   top.keys?.(e)
   if (e.defaultPrevented) return
   const tab = e.key === 'Tab'
@@ -71,12 +100,54 @@ function onKey(e: KeyboardEvent) {
   rows[next].focus()
 }
 
+// Keep the panel open for the entire outside gesture. Preventing pointerdown alone
+// does not cancel the click; closing early lets the control underneath start playback.
+let outsideGuard: AbortController | undefined
+function onPointerDown(e: PointerEvent) {
+  if (!e.isPrimary || e.button !== 0) return
+  outsideGuard?.abort()
+  const top = front()
+  if (!top || nativeDialog()) return
+  const dismiss = top.dismiss ?? (top.kind === 'popover' ? top.back : undefined)
+  if (!dismiss) return
+  const path = e.composedPath()
+  if (path.includes(top.node) || (top.anchor && path.includes(top.anchor))) return
+  const swallow = (ev: Event) => { ev.preventDefault(); ev.stopImmediatePropagation() }
+  swallow(e)
+  const id = e.pointerId
+  const guard = outsideGuard = new AbortController()
+  guard.signal.addEventListener('abort', () => { if (outsideGuard === guard) outsideGuard = undefined }, {once:true})
+  const capture = { capture:true, signal:guard.signal }
+  const done = () => guard.abort()
+  const same = (ev: PointerEvent) => ev.pointerId === id
+  window.addEventListener('pointerup', ev => {
+    if (!same(ev)) return
+    swallow(ev)
+    // A drag need not synthesize click. Never retain a guard across a new gesture.
+    const expiry = setTimeout(done, 750)
+    guard.signal.addEventListener('abort', () => clearTimeout(expiry), {once:true})
+  }, capture)
+  window.addEventListener('click', ev => {
+    if (!ev.detail || (ev instanceof PointerEvent && !same(ev))) return
+    swallow(ev)
+    done()
+    if (top === front() && !nativeDialog()) dismiss()
+  }, capture)
+  window.addEventListener('pointercancel', ev => { if (same(ev)) done() }, capture)
+  window.addEventListener('pointerdown', ev => { if (same(ev)) done() }, capture)
+  // Do not drop a held gesture on blur: its click can arrive after focus returns.
+}
+
 /** Один обработчик для всех открытых слоёв. При замене окна его фокус не возвращается за новым окном. */
 export function focusLayer(node: HTMLElement, options: Options) {
-  const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  const opener = options.anchor ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
   const layer: Layer = { node, opener, ...options }
-  if (!layers.length) window.addEventListener('keydown', onKey, true)
+  if (!layers.length) {
+    window.addEventListener('keydown', onKey, true)
+    window.addEventListener('pointerdown', onPointerDown, true)
+  }
   layers.push(layer)
+  depth.set(layers.length)
   queueMicrotask(() => {
     if (!ownsLayer(node) || node.contains(document.activeElement)) return
     const first = layer.first === ':scope' ? node : layer.first ? node.querySelector<HTMLElement>(layer.first) : null
@@ -85,7 +156,11 @@ export function focusLayer(node: HTMLElement, options: Options) {
   return {
     destroy() {
       layers.splice(layers.indexOf(layer),1)
-      if (!layers.length) window.removeEventListener('keydown', onKey, true)
+      depth.set(layers.length)
+      if (!layers.length) {
+        window.removeEventListener('keydown', onKey, true)
+        window.removeEventListener('pointerdown', onPointerDown, true)
+      }
       for (const other of layers) if (node.contains(other.opener)) other.opener = layer.opener
       const opener = layer.opener
       if (!opener || !opener.isConnected || opener.closest('[inert]') || nativeDialog()) return

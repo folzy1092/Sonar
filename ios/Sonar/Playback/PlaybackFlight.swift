@@ -2,10 +2,11 @@ import Foundation
 
 /// A flight is fixed numeric summaries only: no audio, resource URL, account or port name.
 enum PlaybackFlightPhase: Int, Sendable {
-    case attached = 1, retiring, early, middle, late, marker, outcome, export, peerMarker, peerOutcome, peerExport
+    case attached = 1, retiring, early, middle, late, marker, outcome, export, peerMarker, peerOutcome, peerExport, afterMarker, peerAfterMarker
     var edges: [Int] {
         switch self {
         case .attached, .retiring: return [-30, -20, -10, -5, -2, -1, 0]
+        case .afterMarker, .peerAfterMarker: return [-2, -1, 0]
         case .early: return [-3, -2, -1, 0]
         case .middle, .late: return [-20, -15, -10, -5, -2, 0]
         case .marker, .outcome, .export, .peerMarker, .peerOutcome, .peerExport: return [-40, -30, -20, -10, -5, -2, -1, 0]
@@ -28,19 +29,26 @@ enum PlaybackFlight {
     /// Runs on the journal queue, not on the audio thread. Whole measured bins only; '?' is not 0.
     /// The caller records capture/slot/graph/fence in the header, never guessed from a media title.
     static func csv(_ report: BlendPCMFlightReport?, now: Double, graph: Double?, phase: PlaybackFlightPhase,
-                    op: Int, gen: Int, marker: Int, at: Int, slot: Int, path: Int, serial: Int, epoch: Int) -> String? {
+                    op: Int, gen: Int, marker: Int, at: Int, slot: Int, path: Int, serial: Int, epoch: Int,
+                    postStart: Double? = nil) -> String? {
         guard phase.rawValue >= PlaybackFlightPhase.marker.rawValue else { return nil }
-        let start = now - 40, all = report?.buckets ?? []
+        let post = phase == .afterMarker || phase == .peerAfterMarker
+        let start: Double
+        if post {
+            guard let postStart, (2...3).contains(now - postStart) else { return nil }
+            start = postStart
+        } else { start = now - 40 }
+        let all = report?.buckets ?? []
         let eligible = all.filter { graph != nil && path == 0 && $0.graphStartSec == graph &&
             $0.firstSec >= start && $0.lastSec >= $0.firstSec && $0.lastSec <= now }
         let other = all.filter { graph != nil && $0.graphStartSec != graph }.count
         let edges = all.filter { $0.firstSec < start && $0.lastSec >= start || $0.firstSec <= now && $0.lastSec > now }.count
         let stereo = eligible.contains { $0.channelMask != 0 }
         let columns = stereo ? csvColumns + "," + stereoColumns : csvColumns
-        let base = "PCM100 v\(stereo ? 2 : 1) op=\(op) gen=\(gen) phase=\(phase.rawValue) marker=\(marker) atMs=\(at) slot=\(slot) path=\(path) serial=\(serial) epoch=\(epoch) graphAgeMs=\(graph.map { ms(now-$0) } ?? -1) windowMs=40000 otherGraph=\(other) edge=\(edges) dropTotal=\(report?.droppedTotal ?? -1)"
+        let base = "PCM100 v\(stereo ? 2 : 1) op=\(op) gen=\(gen) phase=\(phase.rawValue) marker=\(marker) atMs=\(at) slot=\(slot) path=\(path) serial=\(serial) epoch=\(epoch) graphAgeMs=\(graph.map { ms(now-$0) } ?? -1) windowMs=\(post ? ms(now-start) : 40000) otherGraph=\(other) edge=\(edges) dropTotal=\(report?.droppedTotal ?? -1)"
         // Reserve exact framing plus the largest possible count text. On overflow prefer the recent
         // tail, explicitly reporting every excluded eligible row. Formatting never invents empty bins.
-        var left = PlaybackTrace.CompactFlights.chunkLimit - (base + " rows=450 omitted=450\n" + columns).utf8.count
+        var left = PlaybackTrace.CompactFlights.limit(for: phase.rawValue) - (base + " rows=450 omitted=450\n" + columns).utf8.count
         var rows: [String] = []
         func time(_ ms: Double) -> String { ms >= 0 && ms.isFinite ? String(Self.ms(ms/1000)) : "?" }
         for b in eligible.suffix(450).reversed() {

@@ -5,6 +5,7 @@
   import Icon from '../components/Icon.svelte'
   import EmptyState from '../components/EmptyState.svelte'
   import { captureLibraryScope } from '../lib/library-scope'
+  import { settingsPanel } from './settings-section.svelte'
   import ProfileView from './profile/ProfileView.svelte'
   import { onSocialChange } from '../lib/social-change'
   import { friends } from '../lib/friends.svelte'
@@ -73,7 +74,7 @@
   }
 
   $effect(() => {
-    if (!account.signedIn) {
+    if (!account.signedIn || offline.on) {
       loadId++
       profile = null; relation = null; taste = null
       failed = t('Войди в аккаунт Sonar, чтобы открыть профиль')
@@ -82,7 +83,7 @@
   })
 
   $effect(() => onSocialChange(peer => {
-    if (account.signedIn && peer === username) void load(username, true)
+    if (account.signedIn && !offline.on && peer === username) void load(username, true)
   }))
 
   const button = $derived(relationButton(relation))
@@ -186,10 +187,18 @@
 </script>
 
 <div class="page">
-  {#if failed}
+  {#if offline.on}
+    <EmptyState icon="wifiOff" title={t('Офлайн-режим')} text={t('Нет доступа к сети: включён офлайн-режим')} />
+  {:else if failed}
     <EmptyState icon="user" title={t('Профиль не открыть')} text={failed} />
+    {#if account.signedIn && username}
+      <button class="pill retry" onclick={() => load(username, true)}>{t('Повторить')}</button>
+    {/if}
   {:else if profile}
     <div class="bar">
+      {#if relation?.relation === 'self'}
+        <button class="pill" onclick={() => settingsPanel.show('account', 'profile')}><Icon name="user" size={16} />{t('Мой профиль')}</button>
+      {/if}
       {#if button}
         <button class="pill" class:primary={button.primary} disabled={!button.action || busy} onclick={press}>
           <Icon name={relation?.relation === 'friend' ? 'check' : 'user'} size={16} />{t(button.label)}
@@ -211,7 +220,7 @@
     {#if relation?.relation === 'friend' && profile.now_playing && !offline.on}
       <ReactRow {username} track={profile.now_playing} />
     {/if}
-    <ProfileView {profile} loading={false} look={profile.look} {taste} />
+    <ProfileView {profile} loading={false} look={profile.look} {taste} own={relation?.relation === 'self'} />
   {:else}
     <p class="none">{t('Загружаю…')}</p>
   {/if}
@@ -242,6 +251,7 @@
     font-weight: 600;
     transition: background var(--fast) var(--ease);
   }
+  .retry { align-self: center; }
   .pill:hover:not(:disabled) {
     background: var(--hover);
   }

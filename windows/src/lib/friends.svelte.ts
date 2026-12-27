@@ -66,6 +66,7 @@ class Friends {
     if (!this.ready()) return
     const current = captureLibraryScope()
     const revision = ++this.listRevision
+    this.trouble = null
     let issue = ''
     const [list, req] = await Promise.all([
       serverApi<{ friends: Friend[] }>('GET', 'friends').catch((e) => { issue = sonarFailureKey(e); return null }),

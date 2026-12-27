@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { settings } from '../lib/settings.svelte'
   import { isTauri } from '../lib/tauri'
   // Правая панель «Очередь / Текст» (app/side-pane.svelte.ts). Очередь — те же строки, что в плеере
   // (queueView / queueItems), текст — LyricsView в уменьшенном масштабе. Выезжает справа, закрывается
@@ -16,6 +17,7 @@
   import QueueEditRow from '../components/QueueEditRow.svelte'
   import { QueueSelection } from '../player/queue-selection.svelte'
   import { growLimit, QUEUE_WINDOW, queueItems, queueView } from '../player/queue-view'
+  import { queueViewport, rememberQueueScroll } from '../player/queue-viewport'
   import { isPartyContext } from '../player/blend/party-core'
   import { nearEnd } from '../lib/near-end'
   import { WAVE_CONTEXT } from '../player/my-wave.svelte'
@@ -46,11 +48,9 @@
   )
   // окно очереди: сразу — {QUEUE_WINDOW} треков после текущего, дальше догружаются при прокрутке (nearEnd);
   // новая очередь (другой источник) — окно снова маленькое
+  const viewport = $derived(queueViewport(queueOnly ? 'full' : 'side', player.context, player.entryIds, settings.verifiedProfileStamp()))
   let limit = $state(QUEUE_WINDOW)
-  $effect.pre(() => {
-    void player.context
-    limit = QUEUE_WINDOW
-  })
+  $effect.pre(() => { limit = viewport.limit })
   const rows = $derived(queueItems(queue, { autoSection: player.context !== WAVE_CONTEXT, autoOn: autoplay.on, limit, party: isPartyContext(player.context) }))
   const queueTotal = $derived(queue.own.length + queue.auto.length)
 
@@ -85,7 +85,7 @@
   {#key mode}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (the named queue is keyboard-scrollable) -->
     <div
-      class="body" data-queue-scroll
+      class="body" data-queue-scroll use:rememberQueueScroll={mode === 'queue' ? viewport : null}
       role={mode === 'queue' ? 'region' : undefined}
       aria-label={mode === 'queue' ? t('Очередь') : undefined}
       tabindex={mode === 'queue' ? 0 : undefined}
@@ -102,7 +102,7 @@
         {/if}
         <div class="rows">
           {#each rows as row (row.key)}
-            <div class="row-slot">
+            <div class="row-slot" data-queue-anchor={row.kind === 'track' ? row.entry.id : undefined}>
               {#if row.kind === 'head'}
                 <h3>{row.section === 'earlier' ? t('Ранее') : row.section === 'now' ? t('Сейчас играет') : t('Далее')}</h3>
               {:else if row.kind === 'track'}
@@ -124,7 +124,7 @@
                   <Switch title={t('Авто похожие')} hint={autoplay.on ? (autoplay.loading && !queue.auto.length ? t('Подбираю похожие…') : t('После очереди играют похожие треки')) : t('Очередь доиграет и остановится')} on={autoplay.on} onchange={(v) => autoplay.set(v)} />
                 </div>
               {:else if row.kind === 'more'}
-                <div class="more" use:nearEnd={{ key: limit, onreach: () => (limit = growLimit(limit, queueTotal)) }}></div>
+                <div class="more" use:nearEnd={{ key: limit, onreach: () => (limit = viewport.limit = growLimit(limit, queueTotal)) }}></div>
               {:else if row.kind === 'party'}
                 <p class="empty">{t('остальное по ходу')}</p>
               {:else if row.kind === 'empty'}
