@@ -56,6 +56,14 @@ class Downloads {
 
   stateOf = (ref: string): RowState => this.queue.jobs[ref]?.state ?? (this.refs.has(ref) ? 'done' : null)
 
+  reconcileFile(ref: string, present: boolean) {
+    if (this.refs.has(ref) === present || this.queue.jobs[ref]) return
+    const next = new Set(this.refs)
+    if (present) next.add(ref)
+    else next.delete(ref)
+    this.refs = next
+  }
+
   /** Доля готового в текущей пачке. */
   get share(): number {
     return progress(this.queue.done, this.queue.left)

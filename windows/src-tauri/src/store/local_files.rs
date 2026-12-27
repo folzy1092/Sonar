@@ -323,6 +323,37 @@ mod relocation_tests {
   }
 
   #[test]
+  fn moved_folder_keeps_legacy_refs_after_first_complete_scan() {
+    let dir = temp_dir("move-folder");
+    let before = dir.join("old");
+    let after = dir.join("new");
+    std::fs::create_dir_all(before.join("nested")).unwrap();
+    let song = before.join("nested/song.wav");
+    write_wav(&song, 300);
+    let original = std::fs::read(&song).unwrap();
+    let key = local_ref(&song);
+    let mut db = Store::open(&dir.join("catalog.sqlite")).unwrap();
+    let mut initial = scan(std::slice::from_ref(&before), &[], None).upserts;
+    initial[0].fingerprint = None;
+    db.apply_local_scan(&initial, &[]).unwrap();
+    let rescan = |db: &mut Store, folders: &[std::path::PathBuf]| {
+      let result = scan(folders, &db.local_files().unwrap(), None);
+      db.apply_local_scan(&result.upserts, &result.removed).unwrap();
+    };
+    rescan(&mut db, std::slice::from_ref(&before));
+    assert!(db.local_file(&key).unwrap().unwrap().fingerprint.is_some());
+    std::fs::rename(&before, &after).unwrap();
+    rescan(&mut db, std::slice::from_ref(&before));
+    assert!(db.local_choices().unwrap().is_empty());
+    rescan(&mut db, &[before, after.clone()]);
+    let moved = after.join("nested/song.wav");
+    assert_eq!(db.local_file(&key).unwrap().unwrap().path, moved.to_string_lossy());
+    assert_eq!(std::fs::read(moved).unwrap(), original);
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
+  }
+
+  #[test]
   fn equal_tags_and_size_are_not_a_match() {
     let dir=temp_dir("not-same");
     let old=dir.join("old.wav");

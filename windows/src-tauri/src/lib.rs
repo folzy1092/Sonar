@@ -356,6 +356,7 @@ pub fn run() {
       downloads::travel::travel_playlists,
       downloads::downloads_state,
       downloads::downloads_schedule,
+      track_cache::track_audio_storage,
       downloads::downloaded_refs,
       downloads::downloads_pause,
       downloads::downloads_retry,

@@ -103,6 +103,21 @@
   const canPickSource = $derived(!!target && !isLocalRef(target.track.ref) && !offline.on)
   const choices = $derived(target && sourcesFor === target.track.ref ? sourceChoices(target.track.ref, sources) : [])
   /** Скачивание (`docs/OFFLINE.md` §8): файлу с компьютера не нужно — он и так на диске. */
+  let storage = $state<Awaited<ReturnType<typeof api.trackAudioStorage>>>()
+  $effect(() => {
+    storage = undefined
+    const opened = target
+    const state = dl
+    if (!opened || state === undefined || state === 'active' || state === 'queued') return
+    const ref = opened.track.ref
+    let alive = true
+    void api.trackAudioStorage(ref).then(kind => {
+      if (!alive || target !== opened || dl !== state || !kind) return
+      storage = kind
+      downloads.reconcileFile(ref, kind === 'downloaded')
+    }).catch(() => { /* При ошибке IPC статус неизвестен. */ })
+    return () => { alive = false }
+  })
   const dl = $derived(target && !isLocalRef(target.track.ref) ? downloads.stateOf(target.track.ref) : undefined)
 
   const canTrackFile = $derived(dl === 'done' || dl === 'active' || dl === 'queued' || (dl !== undefined && dl !== 'unsupported' && !offline.on))
@@ -389,6 +404,10 @@
       <div class="meta">
         <b title={opened.track.title}>{opened.track.title}</b>
         <span title={opened.track.artist}>{opened.track.artist}</span>
+        {#if storage}
+          <small>{storage === 'downloaded' ? t('Скачано') : storage === 'temporary' ? t('Временный кэш')
+            : storage === 'prepared' ? t('Подготовлено для сведения') : t('Только онлайн')}</small>
+        {/if}
         {#if added}<small>{t('Добавлен')} <b>{added}</b></small>{/if}
       </div>
       {#if svc && ICONS[svc]}<span class="svc"><SourceIcon service={svc} size={20} plain /></span>{/if}

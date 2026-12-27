@@ -46,7 +46,14 @@ import com.folzy.sonar.playback.PlaybackService
 import com.folzy.sonar.playback.SleepStore
 import com.folzy.sonar.ui.components.LocalTrackMenu
 import com.folzy.sonar.ui.components.TrackMenuOpener
+import com.folzy.sonar.features.offline.DownloadRow
+import com.folzy.sonar.features.offline.StoredAudio
+import com.folzy.sonar.playback.blend.BlendAnalysisHub
+import com.folzy.sonar.playback.blend.BlendStitchCache
+import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // Один хост меню трека на всё приложение (корень, над вкладками): строки списков открывают его через `LocalTrackMenu`,
 // а он держит состояние «меню для трека X, а убрать из списка — вот так» и показывает `TrackSheet` или
@@ -138,9 +145,18 @@ fun TrackMenuHost(
         // строка «Скачать» живёт состоянием очереди и списком скачанного: прогресс идёт, пока лист открыт
         val states by downloads.states.collectAsState()
         val downloaded by downloads.downloaded.collectAsState()
-        val downloadRow = remember(track, states, downloaded) {
-            DownloadMenuLogic.row(track, downloads.isDownloaded(track.ref), states[track.ref])
+        val state = states[track.ref]
+        var stored by remember(open, downloaded, state) { mutableStateOf<StoredAudio?>(null) }
+        LaunchedEffect(open, downloaded, state) {
+            val row = DownloadMenuLogic.row(track, false, state)
+            if (row != DownloadRow.Download && row !is DownloadRow.Retry) return@LaunchedEffect
+            stored = withContext(Dispatchers.IO) {
+                StoredAudio.status(downloads.localFile(track.ref), { SonarApp.waveCache.localFile(track.ref) }) {
+                    BlendStitchCache(File(context.cacheDir, BlendAnalysisHub.STITCH_DIR)).localFile(track.ref)
+                }
+            }
         }
+        val downloadRow = DownloadMenuLogic.row(track, stored == StoredAudio.Downloaded, state)
         // таймер сна — только у играющего трека и с настройкой `player.sleep_button` (как на iPhone)
         val playing by PlaybackService.state.collectAsState()
         val sleepSetting = SleepButtonSetting.rememberIsOn()
@@ -156,6 +172,13 @@ fun TrackMenuHost(
             liked = track.ref in liked,
             canRemove = open.remove != null,
             download = downloadRow,
+            storageLabel = when (stored) {
+                StoredAudio.Downloaded -> t("Скачано")
+                StoredAudio.Temporary -> t("Временный кэш")
+                StoredAudio.Prepared -> t("Подготовлено для сведения")
+                StoredAudio.Online -> t("Только онлайн")
+                null -> null
+            },
             sleepTimerOn = sleepRow,
             isCurrent = playing.current?.ref == track.ref,
             fromPlayer = open.fromPlayer,

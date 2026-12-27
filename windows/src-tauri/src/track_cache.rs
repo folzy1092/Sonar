@@ -229,9 +229,27 @@ pub fn pinned_in(dir: &Path, track_ref: &str) -> Option<(PathBuf, String, u64)> 
   found(dir, track_ref)
 }
 
+/// Проверка не обновляет LRU. Имя из индекса само по себе не доказывает, что файл доступен.
+fn readable_audio(dir: &Path, track_ref: &str) -> bool {
+  let (path, _) = paths(dir, track_ref);
+  fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() > 0)
+    && File::open(path).and_then(|mut f| f.read_exact(&mut [0])).is_ok()
+}
+
+fn storage_kind(dirs: [Option<&PathBuf>; 4], track_ref: &str) -> &'static str {
+  dirs.into_iter().zip(["downloaded", "temporary", "temporary", "prepared"])
+    .find_map(|(dir, kind)| readable_audio(dir?, track_ref).then_some(kind))
+    .unwrap_or("online")
+}
+
+#[tauri::command]
+pub async fn track_audio_storage(track_ref: String) -> &'static str {
+  storage_kind([PINNED.get(), DIR.get(), RECENT.get(), BLEND.get()], &track_ref)
+}
+
 /// Трек скачан руками.
 pub fn is_pinned(track_ref: &str) -> bool {
-  PINNED.get().is_some_and(|d| found(d, track_ref).is_some())
+  PINNED.get().is_some_and(|d| readable_audio(d, track_ref))
 }
 
 /// Перенести копию из автокэша в скачанное (без сети). false — на диске трека нет.
@@ -594,6 +612,35 @@ pub fn hls_parts(playlist: &str, base: &url::Url) -> Option<(Option<String>, Vec
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn storage_requires_readable_complete_files_and_respects_playback_order() {
+    let root = crate::local::fixtures::temp_dir("track-storage");
+    let dirs = ["saved", "cache", "recent", "blend"].map(|d| root.join(d));
+    let status = || storage_kind(dirs.each_ref().map(Some), "sc:77");
+    for dir in &dirs { fs::create_dir_all(dir).unwrap(); }
+    let [saved, cache, recent, blend] = dirs.each_ref().map(|d| paths(d, "sc:77").0);
+    fs::write(saved.with_extension("audio.part"), b"bytes").unwrap();
+    fs::write(&saved, b"").unwrap();
+    fs::create_dir(&cache).unwrap();
+    assert_eq!(status(), "online");
+    fs::write(&blend, b"b").unwrap();
+    assert_eq!(status(), "prepared");
+    fs::write(&recent, b"r").unwrap();
+    assert_eq!(status(), "temporary");
+    fs::remove_file(&recent).unwrap();
+    fs::remove_dir(&cache).unwrap();
+    fs::write(&cache, b"c").unwrap();
+    assert_eq!(status(), "temporary");
+    fs::write(&saved, b"s").unwrap();
+    assert_eq!(status(), "downloaded");
+    fs::remove_file(&saved).unwrap();
+    #[cfg(unix)] {
+      std::os::unix::fs::symlink(&cache, &saved).unwrap();
+      assert_eq!(status(), "temporary");
+    }
+    fs::remove_dir_all(root).unwrap();
+  }
 
   #[test]
   fn missing_volume_is_not_an_empty_volume() {

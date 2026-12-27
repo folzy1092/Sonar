@@ -907,6 +907,7 @@ export const api = {
     call<void>('downloads_schedule', { limited, nextRef, buffering }),
   downloadTracks: (tracks: Track[]) => call<number>('download_tracks', { tracks }),
   downloadsState: () => call<DownloadsSnapshot>('downloads_state'),
+  trackAudioStorage: (trackRef: string) => call<'downloaded' | 'temporary' | 'prepared' | 'online'>('track_audio_storage', { trackRef }),
   downloadedRefs: () => call<string[]>('downloaded_refs'),
   downloadsPause: (paused: boolean) => call<void>('downloads_pause', { paused }),
   downloadsRetry: () => call<void>('downloads_retry'),

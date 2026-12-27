@@ -330,7 +330,14 @@ class DownloadStore(
             accountChanged()
             if (owner() != user) return
             if (!silent) quiet.remove(ref)
-            if (entries.containsKey(ref) || progress.containsKey(ref)) return
+            if (progress.containsKey(ref)) return
+            if (entries.containsKey(ref)) {
+                // Индекс мог пережить удаление или обрыв файла. Перепроверяем вне потока интерфейса.
+                if (!silent) scope.launch(io) {
+                    if (enqueueReviewed(listOf(track), user) > 0) resume()
+                }
+                return
+            }
             if (isOffline()) {
                 if (!silent) messageFlow.value = t("Нет доступа к сети: включён офлайн-режим")
                 return

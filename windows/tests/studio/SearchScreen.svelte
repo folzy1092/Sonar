@@ -6,6 +6,7 @@
   import { api } from '../../src/lib/api'
   import { settings } from '../../src/lib/settings.svelte'
   import { theme } from '../../src/theme/theme.svelte'
+  import { downloads } from '../../src/lib/downloads.svelte'
   import { offline } from '../../src/lib/offline.svelte'
   import { search } from '../../src/app/search.svelte'
   import { router } from '../../src/app/router.svelte'
@@ -43,6 +44,11 @@
   let scans = 0
   const held = []
   const hold = value => new Promise(resolve => held.push(()=>resolve(value)))
+  if (query.has('storage')) downloads.refs = new Set(['sc:4'])
+  api.trackAudioStorage = async ref => {
+    if (ref === 'sc:5' && query.has('storage')) return hold('downloaded')
+    return ({'sc:1':'downloaded','sc:2':'temporary','sc:3':'prepared'})[ref] ?? 'online'
+  }
   api.recentTracks = api.searchHistory = async () => []
   api.favorites = async () => [song('sc:151','Далёкий берег','Серебро')]
   api.addSearchHistory = async () => {}
@@ -143,7 +149,7 @@
     },
     async complete() { finishImport(); await this.oldRead },
 
-    read, play, trackMenu, resolved, additions, saved,
+    downloads, read, play, trackMenu, resolved, additions, saved,
     get scans() { return scans },
     finish(ref) { cards.get('scpl:'+ref)?.() },
     // Для проверки больших библиотек. Виртуальные ответы без IPC и реальной сети.

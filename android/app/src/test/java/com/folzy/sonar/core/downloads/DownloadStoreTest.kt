@@ -375,6 +375,20 @@ class DownloadStoreTest {
     }
 
     @Test
+    fun manualRetryRestoresVanishedFileOnce() {
+        val fetcher = FakeFetcher()
+        val store = store(fetcher)
+        val song = track("sc:22")
+        store.download(song)
+        poll { store.localFile(song.ref) != null && store.states.value.isEmpty() }
+        assertTrue(store.localFile(song.ref)!!.delete())
+        repeat(2) { store.download(song) }
+        poll { store.localFile(song.ref) != null && store.states.value.isEmpty() }
+        assertEquals(2, fetcher.sources.get())
+        assertEquals(1, store.downloaded.value.size)
+    }
+
+    @Test
     fun queueRunsTwoAtATime() {
         val fetcher = FakeFetcher(gated = true)
         val store = store(fetcher)

@@ -76,6 +76,7 @@ fun TrackSheet(
     liked: Boolean,
     canRemove: Boolean,
     download: DownloadRow,
+    storageLabel: String? = null,
     /** «Таймер сна»: `null` — строки нет (трек не играет или настройка выключена), иначе — идёт ли таймер. */
     sleepTimerOn: Boolean?,
     /** Трек играет сейчас — есть строка «Устройства» (куда играть: этот телефон или ПК). */
@@ -133,7 +134,7 @@ fun TrackSheet(
                         subtitle = TrackMenuLogic.album(track)?.title,
                         onClick = actions.onOpenAlbum,
                     )
-                    TrackMenuAction.Download -> DownloadMenuRow(download, actions)
+                    TrackMenuAction.Download -> DownloadMenuRow(download, actions, storageLabel)
                     TrackMenuAction.SaveCover -> SheetMenuRow(
                         icon = R.drawable.ic_image_plus,
                         title = t("Скачать обложку"),
@@ -191,19 +192,19 @@ private fun TempoMenuRow(pending: Boolean, active: Boolean, bpm: Double?, onClic
 
 /** «Скачать» / «Скачивается… N %» / «Удалить загрузку» — `downloadRow` iPhone; в офлайне «Удалить загрузку» остаётся. */
 @Composable
-private fun DownloadMenuRow(row: DownloadRow, actions: TrackSheetActions) {
+private fun DownloadMenuRow(row: DownloadRow, actions: TrackSheetActions, storageLabel: String?) {
     when (row) {
         DownloadRow.Hidden -> Unit
         DownloadRow.Download -> SheetMenuRow(
             icon = R.drawable.ic_download,
             title = t("Скачать"),
-            subtitle = t("В файл на телефоне — играет без интернета"),
+            subtitle = storageLabel ?: t("В файл на телефоне — играет без интернета"),
             onClick = actions.onDownload,
         )
         is DownloadRow.Retry -> SheetMenuRow(
             icon = R.drawable.ic_download,
             title = t("Повторить скачивание"),
-            subtitle = row.reason,
+            subtitle = listOfNotNull(storageLabel, row.reason).joinToString(" · "),
             onClick = actions.onDownload,
         )
         DownloadRow.Queued -> SheetMenuRow(
@@ -222,7 +223,7 @@ private fun DownloadMenuRow(row: DownloadRow, actions: TrackSheetActions) {
         DownloadRow.Remove -> SheetMenuRow(
             icon = R.drawable.ic_trash,
             title = t("Удалить загрузку"),
-            subtitle = t("Освободит место на телефоне"),
+            subtitle = storageLabel ?: t("Освободит место на телефоне"),
             onClick = actions.onRemoveDownload,
         )
     }
