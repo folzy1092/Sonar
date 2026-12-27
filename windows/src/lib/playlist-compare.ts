@@ -1,6 +1,7 @@
 // Первым всегда идёт список, из которого открыли сравнение. Берём его сохранённый
 // порядок. Поиск, временная сортировка и офлайн-фильтр страницы сюда не попадают.
 import type { ListTrack } from './api'
+import { FREE_ROWS } from './playlist-access'
 
 export interface CompareSource {
   id: string
@@ -12,7 +13,7 @@ export type Comparison = [CompareSource, CompareSource]
 export type Selection = 'common' | 'first' | 'second' | 'both'
 
 /** Как и в сборщике сета, только при действующем ограничении Free. */
-export const FREE_ROWS = 500
+export { FREE_ROWS }
 
 export function compareLists([a, b]: Comparison, repeats: boolean, limited: boolean) {
   const take = (list: CompareSource) => limited && list.id !== 'favorites'

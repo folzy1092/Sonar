@@ -1,4 +1,5 @@
 // Меню трека (pc/Screenshot_29): открывается правым кликом по строке или кнопкой ⋮ — одно на окно.
+import { onImportScopeChange } from './import-scope'
 import type { Track } from './api'
 
 export interface MenuTarget {
@@ -10,6 +11,8 @@ export interface MenuTarget {
   /** Свой плейлист, из которого открыли меню: появится «Убрать из плейлиста». */
   playlistId?: string
   itemId?: string
+  canAct?: () => boolean
+  remove?: () => void
   /** Трек из «Далее» в очереди (номер в upNext): вместо «В очередь» — «Убрать из очереди». */
   queueAt?: number
   queueId?: number
@@ -49,3 +52,5 @@ class TrackMenu {
 }
 
 export const trackMenu = new TrackMenu()
+
+onImportScopeChange(() => trackMenu.close())

@@ -33,6 +33,12 @@ class ImportJob {
   }
 
   review = $state.raw<(ImportPreview & { included: Set<number>; additions: Set<number> }) | null>(null)
+  get reviewIssue() {
+    if (!this.review?.added.length) return null
+    const destination = this.review.playlist ? library.playlists.find(p => p.id === this.review?.playlist) : null
+    return destination === undefined ? null : library.additionIssue(destination, this.review.added.length)
+  }
+
   async preview() {
     if (!this.canEdit() || !this.state.head) return
     const epoch = this.revision
@@ -288,16 +294,29 @@ class ImportJob {
     const head = this.state.head
     if (!head) throw new Error('Переносить нечего: ни один трек не нашёлся')
     // Страница могла открыться заново, пока прежний экземпляр сохраняет тот же черновик.
-    if (this.running || this.saved || this.savingEpoch === this.draftEpoch || (!this.review?.playlist && !library.roomForPlaylist())) return null
+    if (this.running || this.saved || this.savingEpoch === this.draftEpoch) return null
     const selection = importSelection(this.state, this.keepRepeats)
     const all = selection.tracks
-    const cap = importCap(all.length, mySubscription(), myQuotasOn())
     const epoch = this.draftEpoch
     let p: Playlist
+    let cap: number
     this.savingEpoch = epoch
     try {
-      p = this.review
-        ? await api.importCreate(name, head.source, all.slice(0, cap), this.owner, this.review.stamp, this.keepRepeats)
+      // Предел операции ограничивает проверенную выборку. Место в списке занимают только новые вхождения.
+      const review = this.review
+      if (review?.playlist && myQuotasOn() && review.added.length) {
+        const destination = await api.playlist(review.playlist)
+        if (epoch !== this.draftEpoch || review !== this.review || destination.id !== review.playlist) return null
+        const issue = library.additionIssue(destination, review.added.length)
+        if (issue) throw new Error(issue)
+      }
+      cap = importCap(all.length, mySubscription(), myQuotasOn())
+      if (review && review.included.size !== cap) {
+        throw new Error(t('Источник изменился. Проверь список перед импортом.'))
+      }
+      if (!review?.playlist && !library.roomForPlaylist(review?.added.length ?? cap)) return null
+      p = review
+        ? await api.importCreate(name, head.source, all.slice(0, cap), this.owner, review.stamp, this.keepRepeats)
         : await api.importCreate(name, head.source, all.slice(0, cap), this.owner)
     } catch (e) {
       if (epoch !== this.draftEpoch) return null

@@ -226,8 +226,13 @@
     e.preventDefault(); e.stopImmediatePropagation(); rows[n].focus()
   }
 
+  $effect(() => {
+    if (target?.canAct && !target.canAct()) untrack(closeToOpener)
+  })
+
   function run(fn: () => unknown) {
     if (acted || !target) return
+    if (target.canAct && !target.canAct()) return closeToOpener()
     acted = true
     // Restore before the action: a confirmation dialog or route may take focus itself.
     if (opener?.isConnected) opener.focus({preventScroll:true})
@@ -363,6 +368,7 @@
 
   async function createWithTrack() {
     if (!target || !newName.trim()) return
+    if (target.canAct && !target.canAct()) return closeToOpener()
     const tracks = [target.track]
     trackMenu.close()
     await library.createPlaylist(newName.trim(), tracks)
@@ -477,10 +483,8 @@
         </div>
       {/if}
       {@render sub('playlists', 'playlistAdd', t('Добавить в плейлист'), () => enter('playlists'))}
-      {#if opened.playlistId && opened.itemId}
-        {@const pid = opened.playlistId}
-        {@const iid = opened.itemId}
-        {@render item('trash', t('Убрать из плейлиста'), () => library.removeFromPlaylist(pid, [iid]))}
+      {#if opened.remove}
+        {@render item('trash', t('Убрать из плейлиста'), opened.remove)}
       {/if}
       {@render sub('mood', 'hash', t('Настроение трека'), () => opened && openMoods(opened.track))}
       {#if opened.track.ref === player.current?.ref && player.quality}
@@ -632,7 +636,14 @@
       </form>
       <div class="lists">
         {#each playlists as p (p.id)}
-          {@render item('music', p.name, () => library.addToPlaylist(p, [opened.track]))}
+          {@const reason = library.additionIssue(p, 1)}
+          {#if reason}
+            <button class="item unavailable" role="menuitem" disabled title={p.name}>
+              <Icon name="lock" size={17} /><span>{p.name}<small>{reason}</small></span>
+            </button>
+          {:else}
+            {@render item('music', p.name, () => library.addToPlaylist(p, [opened.track], opened.canAct))}
+          {/if}
         {:else}
           <p class="none">{t('Своих плейлистов пока нет')}</p>
         {/each}
@@ -771,6 +782,17 @@
   .item:disabled {
     opacity: 0.45;
     cursor: default;
+  }
+  .item.unavailable {
+    opacity: 1;
+    height: auto;
+    padding-block: var(--sp-2);
+  }
+  .item.unavailable small {
+    display: block;
+    color: var(--text-2);
+    white-space: normal;
+    font-size: var(--fs-meta);
   }
   .item span.src {
     flex: none;

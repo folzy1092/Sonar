@@ -14,11 +14,12 @@
     /** Начинать нечего (нет треков или фильтр всё спрятал) — блокирует только «Слушать» с начала:
      *  пауза и продолжение играющей подборки работают и так. */
     disabled?: boolean
+    disabledReason?: string
     /** Начать подборку с начала. */
     onplay: () => void
   }
 
-  let { context = null, disabled = false, onplay }: Props = $props()
+  let { context = null, disabled = false, disabledReason, onplay }: Props = $props()
 
   const action = $derived(listenAction(context, { context: player.context, playing: player.playing, hasCurrent: !!player.current, ended: player.ended }))
   const playing = $derived(action === 'pause')
@@ -34,7 +35,7 @@
   }
 </script>
 
-<button class="listen" disabled={blocked} {onclick} style:width={innerWidth ? `${innerWidth}px` : null}>
+<button class="listen" disabled={blocked} title={disabledReason} aria-label={disabledReason ? `${label}. ${disabledReason}` : undefined} {onclick} style:width={innerWidth ? `${innerWidth}px` : null}>
   <span class="inner" bind:offsetWidth={innerWidth}>
     <PlayPause {playing} size={16} />
     {#key label}<span class="label" in:xfade={{ duration: 180 }}>{label}</span>{/key}

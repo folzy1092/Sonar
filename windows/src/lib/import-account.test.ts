@@ -2,14 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ImportProgress, ImportResult } from './import'
 
 // Real sign-in, session revocation and route history; only I/O and non-import services are mocked.
-const io = vi.hoisted(() => ({ stamp: 'entry-1', invoke: vi.fn(), listen: vi.fn(), read: vi.fn(), retry: vi.fn(), cancel: vi.fn(), save: vi.fn() }))
+const io = vi.hoisted(() => ({ stamp: 'entry-1', quota: false, playlist: vi.fn(), preview: vi.fn(), issue: vi.fn(), invoke: vi.fn(), listen: vi.fn(), read: vi.fn(), retry: vi.fn(), cancel: vi.fn(), save: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: io.invoke }))
 vi.mock('./api', () => ({ onImportProgress: io.listen, errorText: String,
-  api: { importLink: io.read, importRetry: io.retry, importCancel: io.cancel, importCreate: io.save } }))
+  api: { playlist: io.playlist, importPreview: io.preview, importLink: io.read, importRetry: io.retry, importCancel: io.cancel, importCreate: io.save } }))
 vi.mock('./actions', () => ({ action: () => {} }))
 vi.mock('./i18n.svelte', () => ({ t: (s: string) => s }))
-vi.mock('./library.svelte', () => ({ library: { roomForPlaylist: () => true } }))
-vi.mock('./my-subscription.svelte', () => ({ myQuotasOn: () => false, mySubscription: () => ({ unlimited: true }) }))
+vi.mock('./library.svelte', () => ({ library: { additionIssue: io.issue, roomForPlaylist: () => true } }))
+vi.mock('./my-subscription.svelte', () => ({ myQuotasOn: () => io.quota, mySubscription: () => ({ unlimited: !io.quota }) }))
 vi.mock('./free-test.svelte', () => ({ freeTest: { sync: () => {} } }))
 vi.mock('./settings.svelte', () => ({ settings: { changeLibrary: async () => {}, verifiedProfileStamp: () => io.stamp, get: () => [], set: () => {} } }))
 vi.mock('./offline.svelte', () => ({ offline: { on: false } }))
@@ -32,6 +32,7 @@ beforeEach(async () => {
   io.invoke.mockImplementation(async (cmd: string) => ['account_login','account_me'].includes(cmd) ? { id: uid, username: uid, display_name: uid } : undefined)
   io.cancel.mockResolvedValue(undefined)
   io.listen.mockReturnValue({ ready: Promise.resolve(), off: vi.fn() })
+  io.quota = false
   io.stamp = 'entry-1'
   await enter('A')
 })
@@ -148,6 +149,22 @@ describe('остановленный и повторный импорт', () => 
     expect(importJob.state.steps).toEqual([draft.steps[0], null])
     expect(importJob.error).toBeNull()
     expect(importJob.running).toBe(false)
+  })
+
+  it('T15. Смена тарифа после проверки импорта сохраняет черновик и не пишет в полный список', async () => {
+    io.read.mockResolvedValueOnce(draft)
+    await importJob.start('source')
+    io.preview.mockResolvedValueOnce({ stamp: 'full', playlist: 'pl_q', added: [0] })
+    await importJob.preview()
+    io.quota = true
+    const target = { id: 'pl_q', track_count: 500 }
+    io.playlist.mockResolvedValueOnce(target)
+    io.issue.mockReturnValueOnce('Недостаточно места')
+    await expect(importJob.create('Список')).rejects.toThrow('Недостаточно места')
+    expect(io.issue).toHaveBeenCalledWith(target, 1)
+    expect(io.save).not.toHaveBeenCalled()
+    expect(importJob.state.head).toEqual(draft.head)
+    expect(importJob.review).toBeNull()
   })
 
   it('повторное открытие того же черновика во время сохранения не создаёт второй плейлист', async () => {

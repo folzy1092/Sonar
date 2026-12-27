@@ -19,6 +19,7 @@
     icon?: IconName
     round?: boolean
     disabled?: boolean
+    disabledReason?: string
     /** Контекст очереди этой подборки: играет она — «Слушать» становится «Пауза» (ListenButton). */
     context?: string | null
     onplay: () => void
@@ -32,7 +33,7 @@
     selection?: Snippet
   }
 
-  let { title, titleIcon, subtitle, meta, image = null, covers = [], icon = 'music', round = false, disabled = false, context = null, onplay, onshuffle, onqueue, actions, tools, selection }: Props = $props()
+  let { title, titleIcon, subtitle, meta, image = null, covers = [], icon = 'music', round = false, disabled = false, disabledReason, context = null, onplay, onshuffle, onqueue, actions, tools, selection }: Props = $props()
   let failed = $state(false)
 </script>
 
@@ -59,7 +60,7 @@
   {#if selection}
     {@render selection()}
   {:else}
-    <ListenButton {context} {disabled} {onplay} />
+    <ListenButton {context} {disabled} {disabledReason} {onplay} />
     <button class="round-btn" aria-label={t('Перемешать')} title={t('Перемешать')} {disabled} onclick={onshuffle}><Icon name="shuffle" size={17} /></button>
     <button class="pill" {disabled} onclick={onqueue}><Icon name="queue" size={16} /> {t('В очередь')}</button>
     {#if actions}{@render actions()}{/if}

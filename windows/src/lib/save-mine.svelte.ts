@@ -50,7 +50,7 @@ export async function saveToMine(o: SaveMine): Promise<Playlist | null> {
     })
     return null
   }
-  if (!library.roomForPlaylist()) return null
+  if (!library.roomForPlaylist(o.tracks.length)) return null
   try {
     const name = copyName(o.name, names(), t('копия'))
     // `import_create` помнит источник (`source_ref`): по нему второе нажатие и узнаёт, что уже сохраняли
@@ -71,7 +71,7 @@ export async function saveToMine(o: SaveMine): Promise<Playlist | null> {
 /** «Сохранить очередь»: вся сессия в порядке игры, имя «<откуда> · 1 дек». */
 export async function saveQueue(): Promise<Playlist | null> {
   const tracks = queueTracks(player.tracks, player.order)
-  if (!tracks.length || !library.roomForPlaylist()) return null
+  if (!tracks.length || !library.roomForPlaylist(tracks.length)) return null
   const epoch = importScopeEpoch()
   const scopeToken = importStamp()
   if (!scopeToken) {

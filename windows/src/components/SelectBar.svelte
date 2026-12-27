@@ -2,6 +2,9 @@
   // Панель режима выбора треков (кнопка «Выбрать треки» в плейлисте / Любимых): стоит на месте строки
   // «Слушать · В очередь», пока выбираешь. Слева — выйти и «Выбрано: N», справа — действия над отмеченным.
   // Меню «в плейлист» открывается и закрывается только кликом (правило владельца).
+  import { onDestroy } from 'svelte'
+  import { myQuotasOn } from '../lib/my-subscription.svelte'
+  import { selKey } from '../lib/track-select'
   import Icon from './Icon.svelte'
   import type { Track } from '../lib/api'
   import { downloads } from '../lib/downloads.svelte'
@@ -44,7 +47,12 @@
   const playlists = $derived(library.playlists.filter((p) => p.id !== fromPlaylist))
   let picker = $state(false)
   let newName = $state('')
-  let sure = $state(false)
+  const newListIssue = $derived(library.additionIssue(null, n))
+  const stamp = $derived(JSON.stringify([fromPlaylist, myQuotasOn(), tracks.map(selKey)]))
+  let confirming = $state<string | null>(null)
+  const sure = $derived(confirming === stamp)
+  let mounted = true
+  onDestroy(() => { mounted = false })
   let wrap: HTMLElement | undefined = $state()
 
   $effect(() => {
@@ -52,7 +60,8 @@
   })
   // выбор опустел — подтверждение и список плейлистов закрываются
   $effect(() => {
-    if (!n) sure = picker = false
+    if (!n) picker = false
+    if (!n || confirming !== stamp) confirming = null
   })
 
   function onPointerDown(e: PointerEvent) {
@@ -71,9 +80,12 @@
     }
   }
 
-  const play = () => void player.playList(playable, 0, null, title)
+  function play() {
+    if (playable.length) void player.playList(playable, 0, fromPlaylist ? `playlist:${fromPlaylist}` : null, title)
+  }
 
   function queue(next: boolean) {
+    if (!playable.length) return
     void player.addToQueue(playable, next)
     toast.show(next ? t('Треки будут играть следующими') : t('Треки добавлены в очередь'))
   }
@@ -85,12 +97,13 @@
 
   async function addTo(p: (typeof playlists)[number]) {
     picker = false
-    await library.addToPlaylist(p, tracks)
+    const pending = stamp
+    await library.addToPlaylist(p, tracks, () => mounted && stamp === pending)
   }
 
   async function createWith() {
     const name = newName.trim()
-    if (!name) return
+    if (!name || !n || newListIssue) return
     picker = false
     newName = ''
     await library.createPlaylist(name, tracks)
@@ -98,10 +111,10 @@
 
   async function remove() {
     if (!sure) {
-      sure = true
+      confirming = stamp
       return
     }
-    sure = false
+    confirming = null
     await onremove()
   }
 </script>
@@ -135,11 +148,16 @@
         <form class="new" onsubmit={(e) => (e.preventDefault(), createWith())}>
           <!-- svelte-ignore a11y_autofocus -->
           <input placeholder={t('Новый плейлист…')} bind:value={newName} autofocus spellcheck="false" />
-          <button type="submit" aria-label={t('Создать')} title={t('Создать')} disabled={!newName.trim()}><Icon name="plus" size={16} /></button>
+          <button type="submit" aria-label={t('Создать')} title={t('Создать')} disabled={!newName.trim() || !!newListIssue}><Icon name="plus" size={16} /></button>
         </form>
+        {#if newListIssue}<p class="none">{newListIssue}</p>{/if}
         <div class="lists">
           {#each playlists as p (p.id)}
-            <button class="item" role="menuitem" onclick={() => addTo(p)}><Icon name="music" size={17} /><span>{p.name}</span></button>
+            {@const reason = library.additionIssue(p, n)}
+            <button class="item" role="menuitem" disabled={!!reason} title={p.name} onclick={() => addTo(p)}>
+              <Icon name={reason ? 'lock' : 'music'} size={17} />
+              <span>{p.name}{#if reason}<small>{reason}</small>{/if}</span>
+            </button>
           {:else}
             <p class="none">{t('Своих плейлистов пока нет')}</p>
           {/each}
@@ -158,7 +176,7 @@
     <button class="tool plain" aria-label={t('Найти дубли')} title={t('Найти дубли')} onclick={() => router.go('dupes', dupesId)}><Icon name="stack" size={16} /></button>
   {/if}
   {#if removable}
-    <button class="tool plain danger" class:sure aria-label={removable === 'favorites' ? t('Удалить из Любимых') : t('Убрать из плейлиста')} title={removable === 'favorites' ? t('Удалить из Любимых') : t('Убрать из плейлиста')} disabled={!n} onclick={remove} onblur={() => (sure = false)}>
+    <button class="tool plain danger" class:sure aria-label={removable === 'favorites' ? t('Удалить из Любимых') : t('Убрать из плейлиста')} title={removable === 'favorites' ? t('Удалить из Любимых') : t('Убрать из плейлиста')} disabled={!n} onclick={remove} onblur={() => (confirming = null)}>
       <Icon name="trash" size={16} />{#if sure} {t('Удалить?')}{/if}
     </button>
   {/if}
@@ -317,7 +335,17 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .item:hover {
+  .item:disabled {
+    height: auto;
+    padding-block: var(--sp-2);
+    cursor: default;
+  }
+  .item small {
+    display: block;
+    white-space: normal;
+    font-size: var(--fs-meta);
+  }
+  .item:hover:not(:disabled) {
     background: var(--hover);
     color: var(--text);
   }

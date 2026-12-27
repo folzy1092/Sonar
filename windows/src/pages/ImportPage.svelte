@@ -199,11 +199,12 @@
   {#if job.review && !job.saved}
     <p role="status">{job.review.added.length ? t('Будет добавлено треков — {n}', {n:job.review.added.length}) : t('Новых треков нет')}</p>
   {/if}
+  {#if job.reviewIssue && !job.saved}<p role="status" class="hint">{job.reviewIssue}</p>{/if}
   <form class="save" onsubmit={(e) => (e.preventDefault(), create())}>
     {#if !job.review?.playlist}
     <input class="playlist-name" placeholder={head.title} bind:value={name} spellcheck="false" aria-label={t('Название')} disabled={!!job.saved} />
     {/if}
-    <button type="submit" class="btn playlist-btn primary press" class:done={!!job.saved} disabled={saving || job.running || ((!summary.matched || job.review?.added.length === 0) && !job.saved)}>
+    <button type="submit" class="btn playlist-btn primary press" class:done={!!job.saved} disabled={saving || job.running || ((!summary.matched || !!job.reviewIssue || job.review?.added.length === 0) && !job.saved)}>
       {#key !!job.saved}
         <span class="lbl" in:pop={{ y: 4 }}>
           {#if job.saved}<Icon name="check" size={16} /> {t('Открыть плейлист')}{:else if !job.review}{t('Проверить список')}{:else}<Icon name="playlistAdd" size={16} /> {job.review.playlist ? t('Добавить в этот плейлист') : t('Создать плейлист')}{/if}

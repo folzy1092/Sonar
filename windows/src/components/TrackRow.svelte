@@ -8,7 +8,7 @@
   import { serviceOf } from '../lib/services'
   import { playsFromLabel } from '../lib/fallback'
   import { pulse } from '../lib/pulse'
-  import type { PlaylistMember, Track } from '../lib/api'
+  import type { ListTrack, PlaylistMember, Track } from '../lib/api'
   import { library } from '../lib/library.svelte'
   import { toast } from '../lib/toast.svelte'
   import { trackMenu } from '../lib/menu.svelte'
@@ -57,17 +57,31 @@
     /** Подсказка к `stat`. */
     statTitle?: string
     onlockedremove?: () => void
+    canAct?: (row: Track) => boolean
+    onremove?: (row: Track) => void
     onplay: () => void
   }
 
-  let { track, searchKey, index, variant = 'list', addedAt, playlistId, itemId, queueAt, queueEntry, addedBy, note, selecting = false, selected = false, onselect, stat, statTitle, onlockedremove, onplay }: Props = $props()
-  const isCurrent = $derived(onlockedremove ? false : queueEntry ? player.entryIds[player.order[player.pos]] === queueEntry.id : player.current?.ref === track.ref)
+  let { track, searchKey, index, variant = 'list', addedAt, playlistId, itemId, queueAt, queueEntry, addedBy, note, selecting = false, selected = false, onselect, stat, statTitle, onlockedremove, canAct, onremove, onplay }: Props = $props()
+  const ownContext = $derived(playlistId ? `playlist:${playlistId}` : null)
+  const isCurrent = $derived.by(() => {
+    if (onlockedremove) return false
+    if (queueEntry) return player.entryIds[player.order[player.pos]] === queueEntry.id
+    if (player.current?.ref !== track.ref) return false
+    if (ownContext) return player.context === ownContext && !!itemId && (player.current as Partial<ListTrack>).item_id === itemId
+    return !player.context?.startsWith('playlist:pl_')
+  })
   const origin = $derived(queueEntry?.manual ? t('Добавлено вручную') : queueEntry?.auto ? t('Похожее') :
     queueEntry && player.manualIndices.size && player.context !== 'wave' ? t('Из списка') : '')
   /** Текущий трек Spotify играет из другого сервиса — подпись «играет с SoundCloud» (пока источник не найден — пусто). */
   const playsFrom = $derived(isCurrent ? playsFromLabel(track.ref, player.via, player.source) : null)
   const liked = $derived(library.isLiked(track.ref))
-  const target = $derived({ track, addedAt, playlistId, itemId, queueAt, queueId: queueEntry?.id })
+  const target = $derived.by(() => {
+    // Меню может пережить смену позиции или состава списка.
+    const row = track, check = canAct, remove = onremove
+    return { track, addedAt, playlistId, itemId, queueAt, queueId: queueEntry?.id,
+      canAct: check && (() => check(row)), remove: remove && (() => remove(row)) }
+  })
   /** Файл с этого компьютера пропал — серая строка «Файл не найден» и «Найти в сервисах». */
   const missing = $derived(isMissingLocal(track))
   /** Скачивание (`docs/OFFLINE.md` §8.2): в очереди, качается, скачано или не скачалось. */
@@ -88,10 +102,11 @@
     if (hasSelection()) return
     if (selecting) return onselect?.((e as MouseEvent | KeyboardEvent | undefined)?.shiftKey ?? false)
     if (onlockedremove) return toast.show(t('За лимитом этого плейлиста'))
+    if (canAct && !canAct(track)) return
     if (missing) return findInServices()
     if (isCurrent) void player.command('toggle')
     // «Добавлять следующие» выключено — играет только нажатый трек, без хвоста списка
-    else if (!settings.get('queue.add_following') && variant !== 'queue') void player.playList([track], 0, null)
+    else if (!settings.get('queue.add_following') && variant !== 'queue') void player.playList([track], 0, ownContext)
     else onplay()
   }
 
@@ -112,6 +127,7 @@
 <div
   class="row {variant}"
   data-track-row
+  data-item-id={itemId}
   class:current={isCurrent}
   class:limited={!!onlockedremove}
   class:off={!track.available && !missing}

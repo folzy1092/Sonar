@@ -16,7 +16,8 @@
   import { adderOf, isCollab, isOwner } from '../lib/collab'
   import { account } from '../lib/account.svelte'
   import { myQuotasOn } from '../lib/my-subscription.svelte'
-  import { ordinaryAccess } from '../lib/playlist-access'
+  import { captureLibraryScope, onLibraryScopeChange } from '../lib/library-scope'
+  import { FREE_ROWS, ordinaryAccess } from '../lib/playlist-access'
   import { confirm } from '../lib/confirm.svelte'
   import { durationText, tracksText } from '../lib/format'
   import { library } from '../lib/library.svelte'
@@ -30,7 +31,7 @@
   import { listShareBody } from '../lib/list-share'
   import { shareList } from '../lib/list-share-action'
   import { settingsPanel } from './settings-section.svelte'
-  import { onDestroy, untrack } from 'svelte'
+  import { onDestroy, tick, untrack } from 'svelte'
   import { PixelCollage } from '../lib/pixel-collage.svelte'
   import { offline } from '../lib/offline.svelte'
   import { downloads } from '../lib/downloads.svelte'
@@ -113,7 +114,7 @@
   const context = kind === 'favorites' ? 'favorites' : kind === 'local' ? 'local' : kind === 'offline' ? 'offline' : kind === 'downloads' ? 'downloads' : `playlist:${id}`
   const headIcon = kind === 'favorites' ? 'heart' : kind === 'local' ? 'monitor' : kind === 'downloads' ? 'cloudDown' : kind === 'offline' ? (group?.kind === 'artist' ? 'user' : 'disc') : 'music'
   // в офлайне часть треков скрыта — индексы на экране не совпадают с плейлистом, порядок не трогаем
-  const canReorder = $derived(kind === 'own' && sort.id === 'custom' && !filter.trim() && !offline.on)
+  let reordering = $state(false)
 
   async function clearDownloads() {
     const usage = await api.storageUsage().catch(() => null)
@@ -156,6 +157,27 @@
     }
   }
 
+  let latestLoad = Promise.resolve()
+  let ownRequest = 0
+  let ownRevision = $state(-1)
+  let scopeRevision = $state(0)
+  const sourceReady = $derived(kind !== 'own' || (!reordering && ownRevision === library.version))
+  const canReorder = $derived(kind === 'own' && sourceReady && sort.id === 'custom' && !filter.trim() && !offline.on)
+  if (kind === 'own') {
+    onDestroy(onLibraryScopeChange(changed => {
+      ownRequest++
+      ownRevision = -1
+      closeSelect()
+      if (changed) {
+        items = []
+        title = ''
+        pc.set([])
+      }
+      scopeRevision++
+    }))
+    onDestroy(() => { ownRequest = -1; ownRevision = -1 })
+  }
+
   async function load() {
     error = null
     // плейлист сервиса — только из сети (OFFLINE.md §5.1)
@@ -167,6 +189,9 @@
       await readService()
       return
     }
+    const request = kind === 'own' ? ++ownRequest : 0
+    const revision = library.version
+    const current = () => kind !== 'own' || (request === ownRequest && revision === library.version)
     try {
       if (kind === 'favorites') {
         items = await api.favorites()
@@ -188,6 +213,8 @@
         pc.set(items)
       } else if (kind === 'own') {
         const p = await api.playlist(id)
+        if (!current() || p.id !== id) return
+        ownRevision = revision
         title = p.name
         hidden = p.hidden
         members = { owner: p.owner, collaborators: p.collaborators }
@@ -196,9 +223,9 @@
         pc.set(items, p.covers)
       }
     } catch (e) {
-      error = errorText(e, 'list')
+      if (current()) error = errorText(e, 'list')
     } finally {
-      loading = false
+      if (current()) loading = false
     }
   }
 
@@ -206,11 +233,12 @@
   $effect(() => {
     if (kind === 'service') return
     library.version
+    void scopeRevision
     // офлайн-группа — заново, когда кэш докачал или вытеснил трек
     if (kind === 'offline') void offline.refs
     // «Скачанное» — заново, когда трек докачался или удалён
     if (kind === 'downloads') void downloads.refs
-    void load()
+    latestLoad = load()
   })
   $effect(() => {
     if (kind === 'service' && !offline.on) void load()
@@ -229,20 +257,45 @@
   // локальные — заново после скана папок (новый файл, правка тегов, удаление)
   if (kind === 'local') onDestroy(onLocalFilesChanged(() => void load()))
 
-  const playable = $derived(access?.queue(visible) ?? visible)
+  const playable = $derived(sourceReady ? (access?.queue(visible) ?? visible) : [])
+  const limited = $derived(access && access.playableCount < items.length)
+  const onlyLocked = $derived(sourceReady && limited && visible.length > 0 && !playable.length)
+  const limitNote = $derived(limited ? t('В этом плейлисте можно слушать первые {n} треков', { n: FREE_ROWS }) : '')
+  const resumeHere = $derived(!access || !player.current ||
+    playable.some(x => x.item_id === (player.current as Partial<ListTrack>).item_id && x.ref === player.current?.ref))
+
+  function rowReady(row: Track & Partial<ListTrack>) {
+    return sourceReady && visible.includes(row) && (!access || access.allows(row.item_id))
+  }
   function play(row?: Track & Partial<ListTrack>) {
     const index = row === undefined ? 0 : playable.indexOf(row)
     if (index < 0 || !playable.length) return
     player.playList(playable, index, context, heading)
   }
 
-  async function removeLocked(row: Track & Partial<ListTrack>) {
+  async function removeRows(rows: (Track & Partial<ListTrack>)[]) {
+    if (!sourceReady || !rows.length || rows.some(row => !row.item_id)) return
+    const current = captureLibraryScope()
+    const index = shown.indexOf(rows[0])
+    const count = await library.removeFromPlaylist(id, rows.map(row => row.item_id!))
+    if (!count || !current()) return
+    closeSelect()
+    await tick()
+    // Перечитывание списка может завершиться уже после обновления счётчика медиатеки.
+    if (!sourceReady) await latestLoad
+    await tick()
+    if (!current() || !sourceReady || index < 0) return
+    const targets = tracksEl?.querySelectorAll<HTMLElement>('[data-track-row]')
+    targets?.[Math.min(index, targets.length - 1)]?.focus({ preventScroll: true })
+  }
+
+  async function removeRow(row: Track & Partial<ListTrack>) {
     const key = row.item_id
-    const owner = account.user?.id
+    const current = captureLibraryScope()
     if (!key || !await confirm.ask({
       title: t('Убрать из плейлиста'), text: row.title, yes: t('Убрать'), no: t('Отмена'), danger: true,
     })) return
-    if (owner === account.user?.id && items.includes(row)) await library.removeFromPlaylist(id, [key])
+    if (current() && items.includes(row)) await removeRows([row])
   }
 
   /** Ключ строки — как у `{#each}` списка. */
@@ -322,16 +375,24 @@
   async function drop(to: number) {
     const from = dragFrom
     dragFrom = dragOver = null
-    if (from === null || from === to) return
+    if (!canReorder || from === null || from === to || !items[from] || !items[to]) return
+    const current = captureLibraryScope()
+    const revision = library.version
     const next = items.slice()
     const [moved] = next.splice(from, 1)
     next.splice(to, 0, moved)
-    items = next
+    // Доступность меняется только после записи нового порядка.
+    reordering = true
     try {
       await api.reorderPlaylist(id, next.map((t) => t.item_id!))
+      if (current() && library.version === revision) items = next
     } catch (e) {
-      toast.show(errorText(e))
-      void load()
+      if (current()) {
+        toast.show(errorText(e))
+        await load()
+      }
+    } finally {
+      reordering = false
     }
   }
   let tracksEl: HTMLDivElement | undefined = $state()
@@ -376,8 +437,7 @@
       const n = await library.unlikeAll(list)
       toast.show(t('Убрано {tracks}', { tracks: tracksText(n) }))
     } else if (kind === 'own') {
-      await library.removeFromPlaylist(id, list.map((x) => x.item_id!))
-      toast.show(t('Убрано {tracks}', { tracks: tracksText(list.length) }))
+      return removeRows(list)
     }
     closeSelect()
   }
@@ -400,8 +460,8 @@
 
 {#snippet selectionBar()}
   <SelectBar
-    tracks={selected}
-    playable={access?.queue(selected) ?? selected}
+    tracks={sourceReady ? selected : []}
+    playable={sourceReady ? (access?.queue(selected) ?? selected) : []}
     total={visible.length}
     title={heading}
     removable={kind === 'favorites' ? 'favorites' : kind === 'own' ? 'playlist' : null}
@@ -422,15 +482,17 @@
   {covers}
   icon={headIcon}
   meta={loading ? '' : `${countMeta}${avail.length ? `, ${durationText(total)}` : ''}`}
-  {context}
+  context={sourceReady && resumeHere ? context : null}
   disabled={!playable.length}
+  disabledReason={onlyLocked ? t('За лимитом этого плейлиста') : undefined}
   onplay={() => play()}
   onshuffle={() => playable.length && player.playShuffled(playable, context, heading)}
   onqueue={() => playable.length && player.addToQueue(playable, false)}
   selection={selecting ? selectionBar : undefined}
 >
   {#snippet subtitle()}
-    {#if kind === 'favorites'}{t('Лайкнутые треки')}
+    {#if limitNote}{limitNote}
+    {:else if kind === 'favorites'}{t('Лайкнутые треки')}
     {:else if kind === 'local'}{t('Папки с музыкой')}
     {:else if kind === 'downloads'}{t('На этом компьютере, без сети')}
     {:else if kind === 'offline'}{owner ? `${owner} · ` : ''}{group?.kind === 'artist' ? t('Исполнитель · офлайн') : t('Альбом · офлайн')}
@@ -562,7 +624,9 @@
             {selecting}
             selected={picked.has(selKey(t))}
             onselect={(shift) => pickRow(i, shift)}
-            onlockedremove={access && !access.allows(t.item_id) ? () => removeLocked(t) : undefined}
+            canAct={kind === 'own' ? rowReady : undefined}
+            onremove={kind === 'own' ? removeRow : undefined}
+            onlockedremove={access && !access.allows(t.item_id) ? () => removeRow(t) : undefined}
             onplay={() => play(t)}
           />
         </div>

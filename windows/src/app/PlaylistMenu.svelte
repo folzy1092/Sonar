@@ -16,7 +16,7 @@
   import SourceIcon from '../components/SourceIcon.svelte'
   import LogoMark from '../components/LogoMark.svelte'
   import type { IconName } from '../components/icons'
-  import { playlistMenu, withOwn, withPlayableOwn, withFav } from '../lib/playlist-menu.svelte'
+  import { playlistMenu, withOwn, withPlayableOwn, withFav, withPlayableFav } from '../lib/playlist-menu.svelte'
   import { api, errorText, type ServicePlaylist, type Track } from '../lib/api'
   import { library } from '../lib/library.svelte'
   import { toast } from '../lib/toast.svelte'
@@ -345,12 +345,12 @@
     {:else}
       <!-- переход локальный: при открытии меню строки не «въезжают», только при возврате из «Экспорт» -->
       <div in:rise={{ y: 6, duration: 220 }}>
-        {@render item('play', t('Слушать'), () => withFav((list) => player.playList(list, 0, 'favorites', t('Любимые'))))}
-        {@render item('shuffle', t('Слушать вперемешку'), () => withFav((list) => player.playShuffled(list, 'favorites', t('Любимые'))))}
-        {@render item('waveform', t('Собрать сет'), () => withFav((list) => setBuilder.start(list, t('Любимые'))))}
+        {@render item('play', t('Слушать'), () => withPlayableFav((list) => player.playList(list, 0, 'favorites', t('Любимые'))))}
+        {@render item('shuffle', t('Слушать вперемешку'), () => withPlayableFav((list) => player.playShuffled(list, 'favorites', t('Любимые'))))}
+        {@render item('waveform', t('Собрать сет'), () => withPlayableFav((list) => setBuilder.start(list, t('Любимые'))))}
         <hr />
-        {@render item('playNext', t('Следующими'), () => withFav((list) => player.addToQueue(list, true), t('Треки будут играть следующими')))}
-        {@render item('queue', t('В очередь'), () => withFav((list) => player.addToQueue(list, false), t('Треки добавлены в очередь')))}
+        {@render item('playNext', t('Следующими'), () => withPlayableFav((list) => player.addToQueue(list, true), t('Треки будут играть следующими')))}
+        {@render item('queue', t('В очередь'), () => withPlayableFav((list) => player.addToQueue(list, false), t('Треки добавлены в очередь')))}
         <hr />
         {@render item('copy', t('Сравнить плейлисты'), () => playlistMenu.runAndClose(() => comparing = 'favorites'))}
         {@render item('stack', t('Найти дубли'), () => {

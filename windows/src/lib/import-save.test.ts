@@ -1,17 +1,18 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { onPlaylistEdited, type Playlist, type Track } from './api'
 import { invalidateImportScope } from './import-scope'
+import { offline } from './offline.svelte'
 import { library } from './library.svelte'
-import { playlistMenu, withOwn, withFav } from './playlist-menu.svelte'
+import { playlistMenu, withOwn, withPlayableOwn, withFav } from './playlist-menu.svelte'
 import { saveQueue, saveToMine } from './save-mine.svelte'
 
-const io = vi.hoisted(() => ({ stamp: 'first', invoke: vi.fn(), toast: vi.fn() }))
+const io = vi.hoisted(() => ({ stamp: 'first', quota: false, invoke: vi.fn(), toast: vi.fn() }))
 vi.mock('@tauri-apps/api/core', () => ({ invoke: io.invoke }))
 vi.mock('./settings.svelte', () => ({ settings: { verifiedProfileStamp: () => io.stamp } }))
 vi.mock('./tauri', () => ({ isTauri: true }))
 vi.mock('./toast.svelte', () => ({ toast: { show: io.toast } }))
 vi.mock('./downloads.svelte', () => ({ downloads: {} }))
-vi.mock('./my-subscription.svelte', () => ({ myQuotasOn: () => false, mySubscription: () => ({ unlimited: true }) }))
+vi.mock('./my-subscription.svelte', () => ({ myQuotasOn: () => io.quota, mySubscription: () => ({ unlimited: true }) }))
 vi.mock('./i18n.svelte', () => ({ t: (s: string) => s, lang: () => 'ru' }))
 vi.mock('../app/router.svelte', () => ({ router: { go: vi.fn() } }))
 vi.mock('../player/player.svelte', () => ({ player: { tracks: [{ ref: 'sc:1' }, { ref: 'ym:1' }], order: [0, 1, 0], context: null, contextTitle: null } }))
@@ -22,6 +23,9 @@ const fresh = { id: 'fresh', name: 'Своё название', source_ref: 'scp
 const edited = vi.fn()
 let off: () => void
 beforeEach(() => {
+  io.quota = false
+  offline.on = false
+  offline.refs = new Set()
   io.stamp = 'first'
   library.playlists = []
   off = onPlaylistEdited(edited)
@@ -187,4 +191,31 @@ it('«Найти дубли» получает id открытого плейл�
     expect(go).toHaveBeenLastCalledWith('dupes', pl.id)
     expect(playlistMenu.own).toBeNull()
   }
+})
+
+
+it('T11 и T15. Открытое меню применяет новый режим Free до фильтра по скачанным файлам', async () => {
+  const tracks = Array.from({ length: 2000 }, (_, i) => ({ ref: 'sc:' + (i + 1), item_id: 'k' + (i + 1) }))
+  const pl = { ...old, id: 'pl_q', collaborators: [], owner: null }
+  playlistMenu.openOwn(pl, 0, 0)
+  io.invoke.mockResolvedValueOnce({ ...pl, tracks })
+  const play = vi.fn()
+  const pending = withPlayableOwn(play)
+  io.quota = true
+  const downloaded = [...tracks.slice(470, 500), ...tracks.slice(500, 512)].map(x => x.ref)
+  offline.refs = new Set(downloaded)
+  offline.on = true
+  await pending
+  expect(play.mock.calls[0][0]).toEqual(tracks.slice(470, 500))
+  expect([...offline.refs]).toEqual(downloaded)
+  expect(io.invoke.mock.calls).toEqual([['playlist', { id: pl.id }]])
+})
+
+it('T15. Меню не передаёт прежний список после смены профиля до нажатия', async () => {
+  playlistMenu.openOwn(old, 0, 0)
+  invalidateImportScope()
+  const action = vi.fn()
+  await withPlayableOwn(action)
+  expect(action).not.toHaveBeenCalled()
+  expect(io.invoke).not.toHaveBeenCalled()
 })

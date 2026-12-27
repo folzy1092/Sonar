@@ -15,6 +15,7 @@ const deps = vi.hoisted(() => ({
         steps: tracks.map((track, index) => ({ index, status: 'found', track })),
       }
     }),
+    importPreview: vi.fn(async (_source: string, tracks: unknown[]) => ({ stamp: 'new', playlist: null, added: tracks.map((_, i) => i) })),
     importCreate: vi.fn(async (name: string, _source: string, _tracks: unknown[]) => ({ id: 'imp', name })),
     playlists: vi.fn(async () => [] as unknown[]),
   },
@@ -59,6 +60,7 @@ beforeEach(() => {
   library.playlists = []
   deps.toast.show.mockClear()
   deps.api.createPlaylist.mockClear()
+  deps.api.importPreview.mockClear()
   deps.api.importCreate.mockClear()
 })
 
@@ -178,24 +180,33 @@ describe('действия реально закрыты, данные целы'
     expect(library.roomForPlaylist()).toBe(true)
   })
 
-  it('перенос в тесте режется до 2000 треков с объяснением, вне теста — целиком', async () => {
+  it('Тест Free. Из 2500 проверяются 2000, новый список вмещает 500. Весь черновик сохранён', async () => {
     login('dev', DEV_NO_PAY)
     await importJob.start('ympl:1')
     my.setTestFree(true)
-    await importJob.create('X')
-    expect(deps.api.importCreate.mock.calls[0][2]).toHaveLength(FREE_LIMITS.import_tracks)
-    expect(importJob.capped).toContain('2000')
+    await importJob.preview()
+    expect(deps.api.importPreview.mock.calls[0][1]).toHaveLength(FREE_LIMITS.import_tracks)
+    expect(importJob.reviewIssue).toContain('500')
+    await expect(importJob.create('X')).resolves.toBeNull()
+    expect(deps.api.importCreate).not.toHaveBeenCalled()
+    expect(importJob.state.tracks).toHaveLength(2500)
     my.setTestFree(false)
-    // Смена режима не даёт сохранить один черновик второй раз. Новый импорт снова читает источник.
+    // Граница изменилась. Сначала надо показать все проверяемые вхождения.
+    await expect(importJob.create('X')).rejects.toThrow('Проверь список')
+    expect(deps.api.importCreate).not.toHaveBeenCalled()
+    await importJob.preview()
+    expect(importJob.reviewIssue).toBeNull()
+    await importJob.create('X')
+    expect(deps.api.importCreate.mock.calls[0][2]).toHaveLength(2500)
+    expect(importJob.capped).toBeNull()
+    // После успешного сохранения повторный вызов не дублирует список.
     await expect(importJob.create('X')).resolves.toBeNull()
     expect(deps.api.importCreate).toHaveBeenCalledTimes(1)
-    expect(importJob.capped).toContain('2000')
     await importJob.start('ympl:1', true)
     expect(deps.api.importLink).toHaveBeenCalledTimes(2)
     await importJob.create('X')
     expect(deps.api.importCreate).toHaveBeenCalledTimes(2)
     expect(deps.api.importCreate.mock.calls[1][2]).toHaveLength(2500)
-    expect(importJob.capped).toBeNull()
   })
 
   it('реверб и пространство в тесте не звучат, а сохранённые значения не меняются и возвращаются на выходе', () => {

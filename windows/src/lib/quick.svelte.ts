@@ -212,17 +212,18 @@ function settingItems(): { item: QuickItem; texts: string[] }[] {
 async function playOwn(id: string, title: string) {
   const current = captureLibraryScope()
   if (id === 'favorites') {
-    const tracks = await api.favorites()
+    const tracks = offline.only(await api.favorites())
     if (!current()) return
     if (tracks.length) await player.playList(tracks, 0, 'favorites', t('Любимые'))
-    else toast.show(t('В Любимых пока пусто'))
+    else toast.show(offline.on ? t('Офлайн: здесь ничего нет') : t('В Любимых пока пусто'))
     return
   }
   const pl = await api.playlist(id)
-  if (!current()) return
-  const entries = playableEntries(pl, myQuotasOn())
+  if (!current() || pl.id !== id) return
+  const entries = offline.only(playableEntries(pl, myQuotasOn()))
   if (entries.length) await player.playList(entries, 0, `playlist:${id}`, title)
-  else toast.show(t('В плейлисте нет треков'))
+  else if (offline.on && !offline.only(pl.tracks ?? []).length) toast.show(t('Офлайн: здесь ничего нет'))
+  else toast.show(pl.tracks?.length ? t('За лимитом этого плейлиста') : t('В плейлисте нет треков'))
 }
 
 function libraryItems(): { item: QuickItem; texts: string[] }[] {
