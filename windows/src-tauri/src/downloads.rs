@@ -50,6 +50,7 @@ struct Queue {
   jobs: HashMap<String, (Track, Job)>,
   active: usize,
   limited: bool,
+  buffering: bool,
   next_ref: Option<String>,
   paused: bool,
   /// Скачано в текущей пачке (обнуляется, когда очередь опустела и пришла новая пачка).
@@ -91,7 +92,7 @@ impl Queue {
   /// Следующий трек в работу, если есть место и не пауза.
   fn take(&mut self, offline: bool) -> Option<Track> {
     let slots = if self.limited { 1 } else { PARALLEL };
-    if self.paused || offline || self.active >= slots {
+    if self.paused || self.buffering || offline || self.active >= slots {
       return None;
     }
     // Только внутри уже подтверждённого набора. При отмене не добавляем трек обратно.
@@ -112,7 +113,7 @@ impl Queue {
 
   /// Продолжать ли качать трек: его не отменили, не пауза.
   fn keeps(&self, track_ref: &str) -> bool {
-    !self.paused && matches!(self.jobs.get(track_ref), Some((_, Job::Active)))
+    !self.paused && !self.buffering && matches!(self.jobs.get(track_ref), Some((_, Job::Active)))
   }
 
   fn finish(&mut self, track_ref: &str, outcome: Outcome) {
@@ -270,10 +271,11 @@ pub fn download_tracks(app: AppHandle, db: State<'_, Db>, tracks: Vec<Track>) ->
 }
 
 #[tauri::command]
-pub fn downloads_schedule(app: AppHandle, limited: bool, next_ref: Option<String>) {
+pub fn downloads_schedule(app: AppHandle, limited: bool, next_ref: Option<String>, buffering: bool) {
   let wake = {
     let mut q = queue();
-    let wake = q.limited && !limited && !q.order.is_empty();
+    let wake = ((q.limited && !limited) || q.buffering) && !buffering && !q.order.is_empty();
+    q.buffering = buffering;
     q.limited = limited;
     q.next_ref = next_ref;
     wake
@@ -387,6 +389,29 @@ mod tests {
 
   fn take_all(q: &mut Queue) -> Vec<String> {
     std::iter::from_fn(|| q.take(false)).map(|t| t.ref_).collect()
+  }
+
+  #[test]
+  fn buffering_returns_slots_without_releasing_manual_pause() {
+    let mut q = Queue::default();
+    q.add(vec![tr("a"), tr("b"), tr("c")]);
+    assert_eq!(take_all(&mut q), ["a", "b"]);
+    q.buffering = true;
+    for name in ["a", "b"] {
+      assert!(!q.keeps(name));
+      q.finish(name, Outcome::Stopped);
+    }
+    assert!(q.take(false).is_none());
+    q.paused = true;
+    q.buffering = false;
+    q.limited = true;
+    q.next_ref = Some("c".into());
+    assert!(q.take(false).is_none());
+    q.paused = false;
+    assert_eq!(take_all(&mut q), ["c"]);
+    q.finish("c", Outcome::Done);
+    q.limited = false;
+    assert_eq!(take_all(&mut q), ["b", "a"]);
   }
 
   #[test]

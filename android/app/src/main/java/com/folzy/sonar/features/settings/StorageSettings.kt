@@ -122,13 +122,12 @@ fun StorageScreen(contentPadding: PaddingValues, modifier: Modifier = Modifier) 
         ),
         verticalArrangement = Arrangement.spacedBy(Sp.s5),
     ) {
+        item("audio-usage") { AudioStorageSection() }
         item {
             SettingsSection(
                 title = t("Скачанные"),
                 footer = t("Играют без сети. Удалить отдельный трек можно в его меню."),
             ) {
-                InfoRow(R.drawable.ic_download, t("Скачанные треки"), StorageLogic.downloadedLine(downloaded.size, bytes))
-                RowDivider()
                 ToggleRow(
                     icon = R.drawable.ic_cellphone,
                     title = t("Только по Wi‑Fi"),

@@ -211,6 +211,8 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  func advance(to next:Pre){pos=next.pos;load(autoplay:true)}
  func activateSession()->Bool{!sessionActivation.interrupted}
  func updateFades(){}
+ var downloadPriorityUpdates=0
+ func updateDownloadPriority(){downloadPriorityUpdates+=1}
  func topUpFixedTempo(){}
  func considerBlend(seconds:Double)->Bool{considers+=1;return false}
  func topUpAutoplay(){}
@@ -280,8 +282,10 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
    do { let e=Engine();e.player.timeControlStatus = .paused;e.emitControl(.paused,sender:Deck())
      test("an old player from the same slot cannot publish even a matching pause", e.isPlaying && e.snapshotCount==0 && e.nowPlaying.calls==0) }
    do { let e=Engine();e.player.timeControlStatus = .paused;e.emitControl(.paused,slot:1)
+     test("an old slot cannot change download priority",e.downloadPriorityUpdates==0)
      test("an inactive slot cannot publish state", e.isPlaying && e.nowPlaying.calls==0) }
    do { let e=Engine();e.player.timeControlStatus = .paused;e.emitControl(.paused)
+     test("live pause recomputes download priority once",e.downloadPriorityUpdates==1)
      test("live pause still records the user state", !e.isPlaying && e.snapshotCount==1 && e.nowPlaying.calls==1) }
    do { let e=Engine(),a=e.currentItem!
      e.beginInterruption();e.endInterruption(allow:false);e.emitEnded(a)

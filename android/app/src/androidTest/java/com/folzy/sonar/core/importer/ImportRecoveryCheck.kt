@@ -19,6 +19,13 @@ import com.folzy.sonar.core.downloads.DownloadFetcher
 import com.folzy.sonar.core.downloads.DownloadStore
 import com.folzy.sonar.core.history.PlayLog
 import com.folzy.sonar.core.history.PlaySpan
+import com.folzy.sonar.features.settings.AccountSyncRows
+import com.folzy.sonar.core.sync.SyncStatus
+import com.folzy.sonar.core.sync.SyncEngine
+import com.folzy.sonar.features.settings.AudioStorageRows
+import com.folzy.sonar.playback.blend.AudioStorage
+import com.folzy.sonar.playback.blend.BlendAnalysisFiles
+import com.folzy.sonar.playback.blend.StitchReaders
 import com.folzy.sonar.core.lyrics.LyricLine
 import com.folzy.sonar.core.lyrics.Lyrics
 import com.folzy.sonar.core.lyrics.LyricsCache
@@ -88,6 +95,8 @@ class ImportRecoveryCheck : Instrumentation() {
                         "travel" -> travel()
                         "drift" -> drift()
                         "calendar" -> calendar()
+                        "storage" -> storage()
+                        "sync" -> syncRows()
                         else -> error("mode")
                     }
                 }
@@ -162,6 +171,76 @@ class ImportRecoveryCheck : Instrumentation() {
     }
 
     /** Календарь на изолированной истории. Смена зоны, возврат к исходному дню и личный список. */
+    private suspend fun syncRows(): String {
+        val activity = startActivitySync(Intent(targetContext, SonarActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as SonarActivity
+        val status = androidx.compose.runtime.mutableStateOf(SyncStatus(libraryPending = 7, playsPending = 3))
+        val sends = kotlinx.coroutines.channels.Channel<SyncEngine.PendingGroup?>(4)
+        runOnMainSync {
+            activity.setContent {
+                SonarTheme {
+                    Column(Modifier.fillMaxSize().background(Theme.background).padding(24.dp)) {
+                        AccountSyncRows(status.value, false) { sends.trySend(it) }
+                    }
+                }
+            }
+        }
+        check(sends.receive() == null)
+        runOnMainSync {
+            status.value = status.value.copy(lastSyncAt = 1_700_000_000_000, target = "server", lastError = "test-response-must-not-appear")
+        }
+        for (group in listOf(SyncEngine.PendingGroup.Library, SyncEngine.PendingGroup.Plays)) {
+            check(sends.receive() == group)
+            runOnMainSync { status.value = status.value.copy(syncing = true) }
+            delay(4500)
+            check(sends.tryReceive().isFailure)
+            runOnMainSync {
+                status.value = status.value.copy(syncing = false, lastError = null, libraryPending = 0,
+                    playsPending = if (group == SyncEngine.PendingGroup.Library) 3 else 0)
+            }
+        }
+        delay(3000)
+        return "full, library, plays"
+    }
+
+    private suspend fun storage(): String {
+        val activity = startActivitySync(Intent(targetContext, SonarActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as SonarActivity
+        val root = java.nio.file.Files.createTempDirectory(directory.toPath(), "audio").toFile()
+        try {
+            val saved = root.resolve("saved").apply { mkdir() }
+            val wave = root.resolve("wave").apply { mkdir() }
+            val blend = root.resolve("blend").apply { mkdir() }
+            fun File.put(name: String, mb: Int) = resolve("$name.mp3").apply { writeBytes(ByteArray(mb * 1_000_000)) }
+            val original = saved.put("keep", 5)
+            // Жёсткие ссылки проверяет AudioStorageTest. Android запрещает их создание приложению.
+            wave.put("auto", 1)
+            for (i in 1..4) blend.put(BlendAnalysisFiles.stem("sc:$i"), 2)
+            val files = AudioStorage(saved, wave, blend, { setOf("sc:1", "sc:2") })
+            val owner = SonarApp.account.ownerGeneration.value
+            StitchReaders.reading("sc:3") {
+                val preview = files.snapshot()
+                check(preview.bytes == 14_000_000L && preview.available == 2_000_000L)
+                runOnMainSync {
+                    activity.setContent {
+                        SonarTheme {
+                            Column(
+                                Modifier.fillMaxSize().background(Theme.background).padding(24.dp)
+                            ) { AudioStorageRows(files, owner, Unit, 1) }
+                        }
+                    }
+                }
+                while (preview.candidates.keys.single().exists()) kotlinx.coroutines.delay(150)
+                val after = files.snapshot()
+                check(after.bytes == 12_000_000L && after.available == 0L && original.canRead())
+                kotlinx.coroutines.delay(3000)
+            }
+            return "storage 14 MB minus 2 MB"
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     private suspend fun calendar(): String {
         val activity = startActivitySync(Intent(targetContext, SonarActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as SonarActivity

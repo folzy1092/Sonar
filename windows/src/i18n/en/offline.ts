@@ -1,5 +1,7 @@
 // Английский словарь (офлайн-режим, docs/OFFLINE.md): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Из кэша сведения удалятся только неиспользуемые файлы. Скачанные треки останутся.': 'Only unused files in the blend cache will be removed. Downloads will stay.',
+  'Состав кэша изменился. Проверь новый расчёт.': 'The cache has changed. Check the new estimate.',
   'Сеть': 'Network',
   'Офлайн-режим': 'Offline mode',
   'Sonar не выходит в интернет и показывает только скачанные и локальные треки. Для роуминга и слабой сети': 'Sonar stays off the internet and shows only downloaded and local tracks. For roaming and weak connections',

@@ -73,6 +73,8 @@ final class WaveCache {
         network.onChange = { [weak self] in self?.reapply() }
     }
 
+    func audioWaiting(_ waiting: Bool) { store.audioWaiting(waiting) }
+
     var isOnline: Bool { network.isOnline }
 
     var renderRefs: Set<String> { Set(store.downloaded.map(\.ref)) }

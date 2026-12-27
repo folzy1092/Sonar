@@ -950,6 +950,13 @@ class SonarApp : Application() {
                     network.state.map { it.isOnline }.distinctUntilChanged().collect { offline.networkChanged(it) }
                 }
                 launch {
+                    PlaybackService.state.map { it.isLoading || it.waitingForAudio }.distinctUntilChanged().collectLatest { waiting ->
+                        if (waiting) delay(750)
+                        store.audioWaiting(waiting)
+                        waveCache.audioWaiting(waiting)
+                    }
+                }
+                launch {
                     val playback = PlaybackService.state.map {
                         (it.isLoading || it.waitingForAudio) to it.nextTrackPreview?.ref.takeIf { _ -> it.lyricsLoop == null }
                     }.distinctUntilChanged()

@@ -383,8 +383,21 @@ final class DownloadStore {
         pump()
     }
 
+    @ObservationIgnored private var buffering = false
+
+    /// Слоты освобождаются через обычную отмену. Неопубликованные файлы возвращаются в очередь.
+    func audioWaiting(_ waiting: Bool) {
+        guard waiting != buffering else { return }
+        buffering = waiting
+        if waiting {
+            for task in tasks.values { task.cancel() }
+        } else {
+            pump()
+        }
+    }
+
     private func pump() {
-        guard !pending.isEmpty, active.count < DownloadPlan.parallel, !OfflineFlag.isOn, mayStart() else { return }
+        guard !buffering, !pending.isEmpty, active.count < DownloadPlan.parallel, !OfflineFlag.isOn, mayStart() else { return }
         let policy = scheduling()
         let slots = policy.limited ? 1 : DownloadPlan.parallel
         while active.count < slots, !pending.isEmpty {

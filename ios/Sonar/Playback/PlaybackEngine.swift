@@ -53,7 +53,43 @@ final class PlaybackEngine {
     /// Очередь доиграла до конца (стоит на последнем треке, пауза): «Слушать» на экране подборки начинает
     /// её заново (`ListenAction`), а не повторяет последний трек. Снимается при загрузке трека и при игре.
     private(set) var queueEnded = false
-    private(set) var isLoading = false
+    private(set) var isLoading = false {
+        didSet { if isLoading != oldValue { updateDownloadPriority() } }
+    }
+
+    @ObservationIgnored private var downloadDelay: Task<Void, Never>?
+    @ObservationIgnored private var yieldedDownloads = false
+
+    /// Короткий seek не должен начинать скачивание заново. Смотрим именно на текущую деку.
+    private func updateDownloadPriority() {
+        let waiting = isLoading || (rendered == nil && player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
+        if !waiting {
+            downloadDelay?.cancel()
+            downloadDelay = nil
+            if yieldedDownloads {
+                yieldedDownloads = false
+                DownloadStore.shared.audioWaiting(false)
+                WaveCache.shared.audioWaiting(false)
+            }
+            return
+        }
+        guard downloadDelay == nil else { return }
+        downloadDelay = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(750))
+            guard !Task.isCancelled, let self else { return }
+            guard self.isLoading || (self.rendered == nil && self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
+            else { self.downloadDelay = nil; return }
+            self.yieldedDownloads = true
+            DownloadStore.shared.audioWaiting(true)
+            WaveCache.shared.audioWaiting(true)
+            // Уже звучавшая вторая дека после передачи не всегда присылает новое событие.
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(250))
+                if !Task.isCancelled { self.updateDownloadPriority() }
+            }
+        }
+    }
+
     /// Секунды.
     private(set) var position: Double = 0
     private(set) var duration: Double = 0
@@ -1037,6 +1073,7 @@ final class PlaybackEngine {
                        native === item || (self.preloaded?.onStandby == false && self.preloaded?.item === native) {
                         self.lastPlayingGeneration = self.loadToken
                     }
+                    self.updateDownloadPriority()
                     self.isPlaying = status != .paused
                     if status != .paused { self.queueEnded = false }
                     self.nowPlaying.update()

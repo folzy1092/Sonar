@@ -99,6 +99,29 @@ final class DownloadPlanTests: XCTestCase {
 
     // MARK: очередь
 
+    func testAudioWaitingReturnsBothSlotsThenResumesTheRequestedNextTrack() async throws {
+        let gate = FetchGate()
+        let dir = tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = DownloadStore(fetcher: GatedFetcher(gate: gate), directory: dir)
+        for ref in ["sc:1", "sc:2", "sc:3"] { store.download(track(ref)) }
+        try await poll { await gate.running == 2 }
+        store.audioWaiting(true)
+        try await poll { await gate.aborted == 2 }
+        store.scheduling = { (true, "sc:3") }
+        store.resume()
+        let paused = await gate.entered
+        XCTAssertEqual(paused, 2)
+        XCTAssertTrue(store.downloaded.isEmpty)
+        store.audioWaiting(false)
+        try await poll { await gate.entered == 3 }
+        let order = await gate.started
+        XCTAssertEqual(order.last, "sc:3")
+        await gate.release()
+        try await poll { store.progress.isEmpty }
+        XCTAssertEqual(store.downloaded.count, 3)
+    }
+
     func testConstrainedQueuePrioritizesOnlyRequestedNextTrack() async throws {
         let gate = FetchGate()
         let wifi = GateFlag()

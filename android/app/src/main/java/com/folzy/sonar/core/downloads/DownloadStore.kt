@@ -8,6 +8,7 @@ import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.core.net.OfflineFlag
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.delay
 import java.io.File
 import java.io.IOException
@@ -157,6 +158,7 @@ class DownloadStore(
     /** Ждут своей очереди (уже в `progress` с 0). */
     private val pending = ArrayList<Track>()
     private var limited = false
+    private var buffering = false
     private var nextRef: String? = null
 
     /** Меняем только порядок уже заказанных файлов. Активную загрузку не начинаем заново. */
@@ -166,6 +168,17 @@ class DownloadStore(
             nextRef = next
         }
         pump()
+    }
+
+    /** Уступаем полосу плееру. Части файлов не публикуются, отменённые запросы возвращаются в очередь. */
+    internal fun audioWaiting(waiting: Boolean) {
+        val pause = synchronized(lock) {
+            if (buffering == waiting) return
+            buffering = waiting
+            if (waiting) tasks.values.toList() else emptyList()
+        }
+        pause.forEach { it.cancel() }
+        if (!waiting) pump()
     }
 
     /** Качаются сейчас. */
@@ -387,24 +400,29 @@ class DownloadStore(
             val job = synchronized(lock) {
                 accountChanged()
                 val slots = if (limited) 1 else DownloadPlan.PARALLEL
-                if (active.size >= slots || pending.isEmpty() || isOffline() || !mayStart()) return
+                if (buffering || !scope.isActive || active.size >= slots || pending.isEmpty() || isOffline() || !mayStart()) return
                 val priority = nextRef?.let { ref -> pending.indexOfFirst { it.ref == ref } } ?: -1
                 val track = pending.removeAt(priority.coerceAtLeast(0))
                 active.add(track.ref)
+                var started = false
                 scope.launch(io, start = CoroutineStart.LAZY) {
-                    try {
-                        run(track)
-                    } finally {
+                    started = true
+                    run(track)
+                }.also { next ->
+                    tasks[track.ref] = next
+                    // Отменить можно и между выбором трека и job.start(). Тогда finally внутри задачи не вызовется.
+                    next.invokeOnCompletion {
                         synchronized(lock) {
+                            if (!started && !cancelled.remove(track.ref) && progress.containsKey(track.ref)) requeueFirst(track)
                             active.remove(track.ref)
                             tasks.remove(track.ref)
                             lastPublished.remove(track.ref)
                             if (!progress.containsKey(track.ref)) quiet.remove(track.ref)
                             publish()
                         }
-                        pump()
+                        if (scope.isActive) pump()
                     }
-                }.also { tasks[track.ref] = it }
+                }
             }
             job.start()
         }

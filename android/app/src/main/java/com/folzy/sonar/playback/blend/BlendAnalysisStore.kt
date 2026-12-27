@@ -80,7 +80,7 @@ class BlendAnalysisStore(
 ) : BlendAnalysisBackend {
     override val deps: BlendAnalyzeDeps = BlendAnalyzeDeps(
         load = { refs -> withContext(io) { BlendAnalysisFiles.read(refs, directory) } },
-        compute = { ref -> computeFor(ref) },
+        compute = { ref -> StitchReaders.reading(ref) { computeFor(ref) } },
         save = { analysis -> withContext(io) { BlendAnalysisFiles.write(analysis, directory) } },
     )
 

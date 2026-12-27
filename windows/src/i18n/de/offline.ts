@@ -1,5 +1,7 @@
 // Немецкий словарь (офлайн-режим, docs/OFFLINE.md): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  'Из кэша сведения удалятся только неиспользуемые файлы. Скачанные треки останутся.': 'Nur ungenutzte Dateien im Mix-Cache werden gelöscht. Downloads bleiben erhalten.',
+  'Состав кэша изменился. Проверь новый расчёт.': 'Der Cache hat sich geändert. Prüfe die neue Schätzung.',
   'Сеть': 'Netzwerk',
   'Офлайн-режим': 'Offlinemodus',
   'Sonar не выходит в интернет и показывает только скачанные и локальные треки. Для роуминга и слабой сети': 'Sonar geht nicht ins Internet und zeigt nur heruntergeladene und lokale Titel. Für Roaming und schwaches Netz',

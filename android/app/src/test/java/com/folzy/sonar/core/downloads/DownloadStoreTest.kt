@@ -316,6 +316,27 @@ class DownloadStoreTest {
     }
 
     @Test
+    fun playbackStallYieldsBothTransfersAndResumesOnlyRequestedNext() {
+        val fetcher = FakeFetcher(gated = true)
+        val store = store(fetcher)
+        store.download(listOf(track("sc:1"), track("sc:2"), track("sc:3")))
+        poll { fetcher.running.get() == 2 }
+        store.audioWaiting(true)
+        poll { fetcher.aborted.get() == 2 }
+        store.schedule(true, "sc:3")
+        store.resume()
+        assertEquals(2, fetcher.entered.get())
+        assertTrue(store.downloaded.value.isEmpty())
+        store.audioWaiting(false)
+        poll { fetcher.entered.get() == 3 }
+        assertEquals("sc:3", fetcher.requested.last())
+        assertEquals(1, fetcher.running.get())
+        fetcher.open = true
+        poll { store.downloaded.value.size == 3 }
+        assertEquals(5, fetcher.entered.get())
+    }
+
+    @Test
     fun constrainedQueueSelectsOnlyRequestedNextAndRestoresSlots() {
         val fetcher = FakeFetcher(gated = true)
         val allowed = java.util.concurrent.atomic.AtomicBoolean(false)
