@@ -51,6 +51,7 @@ export const SET_MAX = 100
 interface Preview {
   result: SetResult
   timed: TimedSet | null
+  timingKey?: string
   minutes: SetLength
   curve: SetCurve
   energy: SetEnergy | null
@@ -307,7 +308,7 @@ class SetBuilderStore {
       ]
     }
     const edit = energy && !changing ? { points: energy, pins, before: order ?? [], rebuild } : undefined
-    const accept = (result: SetResult, timed: TimedSet | null) => {
+    const accept = (result: SetResult, timed: TimedSet | null, timingKey?: string) => {
       if (!current()) return
       this.busy = false
       if (changing && (result.rows.length !== before.length || result.rows.some((row, i) => row.ref !== before[i]))) {
@@ -330,7 +331,7 @@ class SetBuilderStore {
         this.#profiles = null
         this.#baselines.clear()
       }
-      this.#preview = { result, timed, minutes, curve, energy, order: changing ? undefined : order, pins: changing ? new Set<string>() : pins }
+      this.#preview = { result, timed, timingKey, minutes, curve, energy, order: changing ? undefined : order, pins: changing ? new Set<string>() : pins }
       if (offline.on || this.#monitor) void this.checkFiles()
     }
     if (!minutes) {
@@ -343,17 +344,13 @@ class SetBuilderStore {
       : this.#profiles ??= this.#loadProfiles(tracks, this.#seq)
     void profiles.then(async sounds => {
       if (!current()) return
-      const prefs = currentBlendSettings()
-      const cf = Number(settings.get('audio.crossfade'))
-      const rows = this.#timingRows(tracks, sounds, analysis)
-      const crossfadeMs = Number.isFinite(cf) && cf > 0 ? cf * 1000 : 6000
-      const key = JSON.stringify([curve, order, prefs, crossfadeMs, pairNotes.version,
-        rows.map(({ ref, durationMs, rate, linked, first, vocals }) => [ref, durationMs, rate, linked, first, vocals])])
+      const { rows, prefs, crossfadeMs, timingKey } = this.#inputs(tracks, sounds, analysis)
+      const key = JSON.stringify([curve, order, timingKey])
       const timed = await timeSet(rows, curve, minutes, {
         settings: prefs, current, order, frozen: changing, crossfadeMs, energy: edit, base: changing ? undefined : { key, cache: this.#baselines },
         feedback: (a, b) => pairNotes.bind(a, b).catch(() => undefined),
       })
-      accept(timed, timed)
+      accept(timed, timed, timingKey)
     }).catch(() => {
       if (current()) {
         this.#profiles = null
@@ -367,6 +364,17 @@ class SetBuilderStore {
         } else this.failed = true
       }
     })
+  }
+
+  #inputs(tracks: Track[], sounds: Map<string, TrackSound | null>, analysis: (ref: string) => BlendAnalysis | null | undefined) {
+    const prefs = currentBlendSettings()
+    const cf = Number(settings.get('audio.crossfade'))
+    const crossfadeMs = Number.isFinite(cf) && cf > 0 ? cf * 1000 : 6000
+    const rows = this.#timingRows(tracks, sounds, analysis)
+    const timingKey = JSON.stringify([prefs, crossfadeMs, pairNotes.version,
+      rows.map(({ ref, durationMs, rate, linked, first, vocals }) =>
+        [ref, durationMs, rate, linked, first?.rate ?? rate, first?.linked ?? linked, vocals])])
+    return { rows, prefs, crossfadeMs, timingKey }
   }
 
   #timingRows(tracks: Track[], sounds: Map<string, TrackSound | null>, analysis: (ref: string) => BlendAnalysis | null | undefined) {
@@ -511,6 +519,23 @@ class SetBuilderStore {
     const intent = player.intentGeneration
     this.validating = true
     try {
+      // При смене длины можно повторно использовать профиль. При запуске нужен
+      // свежий снимок: скорость могла поменяться даже без закрытия шторки.
+      const timingKey = play && this.#preview?.timingKey
+      const effective = open.tracks.map((t, i) => this.swap?.slot === String(i) ? this.swap.track : t)
+      let sounds: Map<string, TrackSound | null> | undefined
+      if (timingKey) {
+        try {
+          sounds = await this.#loadProfiles(effective, seq)
+        } catch {
+          if (seq === this.#seq) {
+            this.#profiles = null
+            this.notice = t('Не удалось узнать скорость треков. Выбери длительность ещё раз.')
+          }
+          return
+        }
+        if (seq !== this.#seq || intent !== player.intentGeneration) return
+      }
       if (open.playlist && myQuotasOn()) {
         // Допуск проверяется у исходных вхождений, в том числе у заменённого.
         const source = this.rows.map(row => open.tracks[Number(row.slot)])
@@ -558,6 +583,20 @@ class SetBuilderStore {
       if (deepLocked(mySubscription())) return toast.show(deepReason())
       if ((offline.on || this.swap || this.pins.size) && playableQueue(list, 0, offline.allows).tracks.length !== list.length) {
         this.notice = t('Не все треки доступны. Собери сет заново.')
+        return
+      }
+      if (sounds && this.#owner !== importStamp()) {
+        this.notice = t('Аккаунт изменился. Начни перенос заново.')
+        return
+      }
+      if (sounds && timingKey !== this.#inputs(effective, sounds, ref => this.#found.get(ref)).timingKey) {
+        // Не меняем очередь, повтор и сведение. Пересчёт подчиняется тем же
+        // правилам закреплений, что ручная смена цели.
+        this.#profiles = Promise.resolve(sounds)
+        this.#baselines.clear()
+        this.validating = false
+        this.select(this.minutes)
+        this.notice = t('Скорость или переходы изменились. Проверь длительность ещё раз.')
         return
       }
       if (open.playlist) {

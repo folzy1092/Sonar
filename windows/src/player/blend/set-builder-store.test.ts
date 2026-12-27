@@ -4,27 +4,31 @@ import { accountScopeChanged } from '../../lib/library-scope'
 
 const fixture = vi.hoisted(() => ({
   offline: false, files: vi.fn(), candidates: vi.fn(),
+  sound: vi.fn(), crossfade: 6,
   quota: false, intent: 0, stamp: 'guest-1',
   playlist: vi.fn<() => Promise<{ id: string; tracks: ListTrack[] }>>(),
   request: vi.fn(async () => null), play: vi.fn(), save: vi.fn(), write: vi.fn(), show: vi.fn(),
   missing: new Set<string>(),
 }))
-vi.mock('../../lib/api', () => ({ api: { playlist: fixture.playlist, offlineSetFiles: fixture.files, offlineSetCandidates: fixture.candidates } }))
+vi.mock('../../lib/api', () => ({ api: {
+  trackSoundRefs: async () => ['sc:1'], trackSound: fixture.sound,
+  playlist: fixture.playlist, offlineSetFiles: fixture.files, offlineSetCandidates: fixture.candidates,
+} }))
 vi.mock('../../lib/my-subscription.svelte', () => ({
   myQuotasOn: () => fixture.quota, mySubscription: () => ({ enforced: false }), deepReason: () => '',
 }))
 vi.mock('../../lib/remote-flags.svelte', () => ({ remoteFlags: { off: () => false } }))
-vi.mock('../../lib/settings.svelte', () => ({ settings: { set: fixture.write } }))
+vi.mock('../../lib/settings.svelte', () => ({ settings: { get: () => fixture.crossfade, set: fixture.write } }))
 vi.mock('../../lib/toast.svelte', () => ({ toast: { show: fixture.show } }))
 vi.mock('../../lib/i18n.svelte', () => ({ t: (key: string) => key }))
 vi.mock('../../lib/offline.svelte', () => ({
   offline: { get on() { return fixture.offline }, onChange: vi.fn(), allows: (tr: ListTrack) => !fixture.missing.has(tr.item_id) },
 }))
 vi.mock('../../lib/save-mine.svelte', () => ({ saveToMine: fixture.save, importStamp: () => fixture.stamp }))
-vi.mock('../player.svelte', () => ({ player: { playList: fixture.play, shuffle: false, get intentGeneration() { return fixture.intent } } }))
-vi.mock('../tempo.svelte', () => ({ tempo: {} }))
+vi.mock('../player.svelte', () => ({ player: { playList: fixture.play, shuffle: false, blendVocalsOf: () => null, get intentGeneration() { return fixture.intent } } }))
+vi.mock('../tempo.svelte', () => ({ tempo: { keep: true } }))
 vi.mock('./analyze.svelte', () => ({ blendAnalysis: { request: fixture.request, cancel: vi.fn() } }))
-vi.mock('./player-host', () => ({ currentBlendSettings: vi.fn(), ownSound: vi.fn() }))
+vi.mock('./player-host', () => ({ currentBlendSettings: () => ({ type: 'auto' }), ownSound: (s: unknown) => s ?? { rate: 1, linked: false } }))
 vi.mock('./pair-notes.svelte', () => ({ pairNotes: {} }))
 
 const { setBuilder } = await import('./set-builder.svelte')
@@ -40,6 +44,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   fixture.missing.clear()
   fixture.stamp = 'guest-1'
+  fixture.crossfade = 6
+  fixture.sound.mockResolvedValue({ rate: 2, linked: false })
   fixture.offline = false
   fixture.quota = true
   fixture.playlist.mockResolvedValue({ id, tracks })
@@ -297,5 +303,72 @@ describe('G05 · офлайн проверяет каждое вхождение
     expect(setBuilder.report).toBeNull()
     expect(setBuilder.checking).toBe(false)
     expect(setBuilder.ordered()).toEqual([tracks[8],tracks[9]])
+  })
+})
+
+describe('G01 · повторная проверка времени перед запуском', () => {
+  const items = tracks.slice(0, 10).map((track, i) => ({ ...track, ref: 'sc:' + (i + 1) }))
+  async function prepared() {
+    await start(items)
+    setBuilder.select(20)
+    await vi.waitFor(() => expect(setBuilder.timed?.durationMs).toBe(1_134_000))
+    expect(setBuilder.rows).toHaveLength(7)
+  }
+
+  it('при смене скорости с 2× на 0,5× меняет прогноз, запускает только после повторного выбора', async () => {
+    await prepared()
+    fixture.sound.mockResolvedValue({ rate: .5, linked: false })
+    await setBuilder.play()
+    await vi.waitFor(() => expect(setBuilder.timed?.durationMs).toBe(1_056_000))
+    expect(setBuilder.rows).toHaveLength(5)
+    expect(setBuilder.notice).toContain('длительность')
+    expect(fixture.play).not.toHaveBeenCalled()
+    expect(fixture.write).not.toHaveBeenCalled()
+    await setBuilder.play()
+    expect(fixture.play.mock.calls[0][0]).toEqual(items.slice(0, 5))
+    expect(fixture.write).toHaveBeenCalledExactlyOnceWith('audio.blend', true)
+  })
+
+  it('проверяет запасное перекрытие, даже если скорость не менялась', async () => {
+    await prepared()
+    fixture.crossfade = 3
+    await setBuilder.play()
+    await vi.waitFor(() => expect(setBuilder.timed?.durationMs).toBe(1_152_000))
+    expect(setBuilder.timed?.overlapMs).toBe(18_000)
+    expect(fixture.play).not.toHaveBeenCalled()
+  })
+
+  it('не сдвигает закреплённое место, если по новому прогнозу оно не помещается', async () => {
+    await prepared()
+    setBuilder.toggle('6')
+    fixture.sound.mockResolvedValue({ rate: .5, linked: false })
+    await setBuilder.play()
+    await vi.waitFor(() => expect(setBuilder.notice).toContain('Закреплённые'))
+    expect(setBuilder.rows[6].track).toEqual(items[6])
+    expect(setBuilder.pins.has('6')).toBe(true)
+    expect(fixture.play).not.toHaveBeenCalled()
+    expect(fixture.write).not.toHaveBeenCalled()
+  })
+
+  it('поздняя смена профиля без уведомления не запускает чужую очередь', async () => {
+    await prepared()
+    fixture.sound.mockImplementationOnce(() => { fixture.stamp = 'guest-2'; return null })
+    await setBuilder.play()
+    expect(setBuilder.notice).toContain('Аккаунт')
+    expect(fixture.play).not.toHaveBeenCalled()
+    expect(fixture.write).not.toHaveBeenCalled()
+  })
+
+  it('при ошибке чтения или смене сессии сохраняет очередь', async () => {
+    await prepared()
+    fixture.sound.mockRejectedValueOnce(new Error())
+    await setBuilder.play()
+    expect(setBuilder.notice).toContain('скорость')
+    expect(setBuilder.rows).toHaveLength(7)
+    fixture.sound.mockImplementationOnce(() => { accountScopeChanged(true); return null })
+    await setBuilder.play()
+    expect(setBuilder.open).toBeNull()
+    expect(fixture.play).not.toHaveBeenCalled()
+    expect(fixture.write).not.toHaveBeenCalled()
   })
 })
