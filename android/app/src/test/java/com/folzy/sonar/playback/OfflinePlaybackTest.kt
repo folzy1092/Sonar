@@ -9,6 +9,18 @@ import org.junit.Test
 
 /** Очередь при включении офлайна: что уходит из «Далее» и «Было», когда гасить текущий (`OfflinePrunePlan`). */
 class OfflinePlaybackTest {
+    @Test fun changingEntryOrGoingOnlineDuringAnyFadeStepCannotPauseTheNewSource() = kotlinx.coroutines.runBlocking {
+        for (cancelAt in 0..OfflineQueue.FADE_STEPS + 1) {
+            var step = 0
+            var pauses = 0
+            val volumes = mutableListOf<Float>()
+            fadeWhileCurrent(.7f, { step < cancelAt }, { volumes.add(it) }, { pauses++ }, { step++ })
+            assertEquals(minOf(cancelAt, OfflineQueue.FADE_STEPS), volumes.size)
+            assertEquals(if (cancelAt > OfflineQueue.FADE_STEPS) 1 else 0, pauses)
+            assertTrue(volumes.zipWithNext().all { (a,b) -> b < a })
+        }
+    }
+
     private val tracks = listOf("a", "b", "c", "d", "e").map { Track(ref = "sc:$it", title = it, artist = "x", durationMs = 1000) }
     private fun local(vararg names: String): (String) -> Boolean = { ref -> ref in names.map { "sc:$it" } }
 

@@ -329,7 +329,13 @@ class PlaybackService : MediaLibraryService() {
                         playbackAccount == accountKey()) waveDriver.retune()
                 }
         }
-        scope.launch { SonarApp.offline.queuePrune.collect { offlineGuard.onOffline() } }
+        scope.launch {
+            var previous = false
+            SonarApp.offline.state.collect { on ->
+                if (previous != on) offlineGuard.onModeChanged(on)
+                previous = on
+            }
+        }
         // Действует и при погашенном экране, без открытой страницы плейлиста.
         scope.launch { SonarApp.playlists.playlists.collect { refreshPlaylist() } }
         scope.launch { SonarApp.playlists.versionRevision.collect { refreshPlaylist() } }
@@ -507,6 +513,7 @@ class PlaybackService : MediaLibraryService() {
     }
 
     override fun onDestroy() {
+        offlineGuard.cancelFade()
         stopEqComparison()
         clearLyricsLoop()
         unregisterReceiver(noisyRoute)
@@ -940,6 +947,7 @@ class PlaybackService : MediaLibraryService() {
     internal val hasLyricsLoop: Boolean get() = lyricsLoop != null
 
     private fun replaceTimeline() {
+        offlineGuard.cancelFade()
         stopEqComparison()
         playedSet.dismiss()
         clearLyricsLoop()
@@ -1280,7 +1288,7 @@ class PlaybackService : MediaLibraryService() {
     private fun liveLibrary() = QueueLibrary(SonarApp.playlists, OfflineFlag.isOn, SonarApp.offline::isAvailable)
 
     /** Перед таймером Blend ничего не перестраиваем под его стеком. Устаревший B не получит play. */
-    internal fun canPrepareNext(): Boolean = !checkingPlaylist && finishing == null &&
+    internal fun canPrepareNext(): Boolean = !mustStopOffline() && !checkingPlaylist && finishing == null &&
         (origins.playlists.isEmpty() || (checkedOrigins === origins && queueLibrary?.current() == true))
 
     /** false — запрошенное вхождение уже исчезло. Нельзя переносить команду на соседнюю строку. */
@@ -1498,7 +1506,26 @@ class PlaybackService : MediaLibraryService() {
         resyncPreloaded()
     }
 
-    /** Встать на текущем треке без загрузки: ExoPlayer в IDLE — «играть» с уведомления откроет текущий трек заново (`QueuePlayer`), а не прежний. */
+    internal val offlineTimeline: Long get() = timelineEpoch.current
+
+    internal fun mustStopOffline(): Boolean =
+        OfflineFlag.isOn && currentTrack?.let { !AppLocalSources.isLocal(it.ref) } == true
+
+    internal fun hideOfflinePreload() {
+        invalidatePreload()
+        clearLyricsLoop()
+        decks.onLoadCurrent()
+        exo.repeatMode = Player.REPEAT_MODE_OFF
+        if (exo.mediaItemCount > 1) exo.removeMediaItems(1, exo.mediaItemCount)
+    }
+
+    internal fun stopOfflineSource() {
+        offlineGuard.cancelFade()
+        hideOfflinePreload()
+        stopAtCurrent()
+    }
+
+    /** Сохранить позицию, чтобы при следующем Play открыть текущую строку заново. */
     private fun stopAtCurrent() {
         shared?.let { finishShared(it.result, false); return }
         loadGen += 1
@@ -1554,6 +1581,7 @@ class PlaybackService : MediaLibraryService() {
 
     /** Пора подгружать следующий (`PlaybackPlan.shouldPreload`): зовётся из тикера и когда трек сменился или заиграл. */
     private fun maybePreload() {
+        if (mustStopOffline()) return
         if (!refreshPlaylist() || finishing != null) return
         if (hasLyricsLoop || shared?.handoff == true) return
         // в комнате очередь общая: Волна и «похожие» к ней не дописываются
@@ -1607,6 +1635,7 @@ class PlaybackService : MediaLibraryService() {
             if (loading || mediaItem != exo.currentMediaItem) return
             // доиграл сам (в том числе круг повтора одного трека) — не пропуск
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
+                if (mustStopOffline()) return stopOfflineSource()
                 if (!refreshPlaylist(allowFinish = false, autoTransition = true)) return
                 replaceTimeline()
                 endListening(manualSkip = false)
@@ -1645,6 +1674,7 @@ class PlaybackService : MediaLibraryService() {
                     maybePreload()
                 }
                 Player.STATE_ENDED -> {
+                    if (mustStopOffline()) return stopOfflineSource()
                     // Перемотка в конец на паузе или запоздалый конец A не запускают B.
                     if (!refreshPlaylist(allowFinish = false) || !exo.playWhenReady) return
                     // У последней строки ENDED может обогнать доставку сообщения с границы.
