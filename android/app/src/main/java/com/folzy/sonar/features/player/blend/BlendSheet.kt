@@ -62,6 +62,10 @@ import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
 import com.folzy.sonar.features.player.PlayerAudioSheet
 import com.folzy.sonar.features.player.DrumRuler
+import com.folzy.sonar.playback.PlaybackCommands
+import com.folzy.sonar.playback.PlaybackService
+import com.folzy.sonar.playback.PlaybackState
+import com.folzy.sonar.playback.blend.ClipPermit
 import com.folzy.sonar.playback.PlayerController
 import com.folzy.sonar.playback.RepeatMode
 import com.folzy.sonar.ui.components.pressable
@@ -128,8 +132,10 @@ internal fun BlendSheetContent(player: PlayerController) {
         if (remote) Text(t("Играет ПК: переходами управляет он"), style = TypeScale.small.style(), color = Theme.textSecondary)
         if (rating.ask != null) RateRow(rating, player, remote)
         var showPairs by remember { mutableStateOf(false) }
-        if (on && !showPairs) NextCard(player, isDev && prefs.debug, remote)
-        if (!remote) SetMapButton(showPairs, !locked, { showPairs = it })
+        val inRoom = RoomContext.isRoom(playback.context)
+        LaunchedEffect(inRoom, remote) { if (inRoom || remote) showPairs = false }
+        if (on && !showPairs && !inRoom) NextCard(player, isDev && prefs.debug, remote)
+        if (!remote && !inRoom) SetMapButton(showPairs, !locked, { showPairs = it })
         OptionsCard(prefs, editor)
         PartyButton(player, partyActive, remote)
         if (on && isDev && prefs.debug) DebugCard(player)
@@ -230,21 +236,34 @@ private fun NextCard(player: PlayerController, showDev: Boolean, remote: Boolean
         }
         val suggestion = blend.next
         if (suggestion != null && !remote && !blend.active && suggestion.from == a && suggestion.to == b) {
-            ClipControls(suggestion, blend.alternate, playback.isPlaying || playback.isLoading, playback.positionMs, playback.timelineEpoch)
+            val alternate = blend.alternate
+            ClipControls(suggestion, alternate, playback) {
+                val current = player.blend.value
+                !current.active && current.next == suggestion && current.alternate == alternate
+            }
         }
     }
 }
 
 @Composable
 internal fun ClipControls(
-    next: BlendNext, alternate: TransitionPlan?, playing: Boolean, position: Long, epoch: Long,
-    replay: SetPair? = null, allowed: () -> Boolean = { true },
+    next: BlendNext, alternate: TransitionPlan?, snapshot: PlaybackState,
+    replay: SetPair? = null, allowed: () -> Boolean,
 ) {
     val context = LocalContext.current.applicationContext
     val lifecycle = LocalView.current.findViewTreeLifecycleOwner()?.lifecycle
-    val owner by SonarApp.account.ownerGeneration.collectAsState()
+    val owner = SonarApp.account.ownerGeneration.collectAsState().value
+    val epoch = snapshot.timelineEpoch
+    val position = snapshot.positionMs
+    val playing = snapshot.isPlaying || snapshot.isLoading
+    val permit = remember(owner, snapshot.context, snapshot.accountGeneration, epoch,
+        snapshot.queueLayoutEpoch, snapshot.pos, snapshot.current?.ref, position, playing) {
+        ClipPermit(snapshot, owner)
+    }
+    fun permitted() = permit.allows(PlaybackService.state.value, SonarApp.account.ownerGeneration.value,
+        PlaybackCommands.forwarder?.isActive == true)
     var available by remember(next, owner) { mutableStateOf<Boolean?>(null) }
-    var selected by remember(next, alternate, owner, playing, position, epoch) { mutableStateOf(-1) }
+    var selected by remember(next, alternate, permit) { mutableStateOf(-1) }
     val requested = selected >= 0
     var output by remember(next, alternate, owner) { mutableStateOf<ClipComparison?>(null) }
     var alternativeFailed by remember(next, alternate, owner) { mutableStateOf(false) }
@@ -262,15 +281,16 @@ internal fun ClipControls(
         lifecycle?.addObserver(observer)
         onDispose { lifecycle?.removeObserver(observer) }
     }
-    LaunchedEffect(requested, next, alternate, owner, playing, epoch, position) {
+    LaunchedEffect(requested, next, alternate, permit) {
         if (!requested || playing || a == null || b == null) return@LaunchedEffect
         failed = false
         loading = true
         try {
-            check(allowed())
+            if (!permitted() || !allowed()) return@LaunchedEffect
             val clip = if (replay == null) TransitionClip(next.plan, a, b)
                 else TransitionClip(next.plan, a, b, replay.curves)
             val data = ClipOutput.render(clip, next.from, next.to, context)
+            if (!permitted() || !allowed()) return@LaunchedEffect
             val second = alternate?.takeUnless { alternativeFailed }?.let {
                 try {
                     ClipOutput.render(TransitionClip(it, a, b), next.from, next.to, context)
@@ -286,8 +306,8 @@ internal fun ClipControls(
             output = comparison
             comparison.selected.set(selected)
             loading = false
-            check(allowed())
-            if (requested && lifecycle?.currentState == Lifecycle.State.RESUMED) ClipOutput.play(context, comparison)
+            if (!permitted() || !allowed()) return@LaunchedEffect
+            if (requested && lifecycle?.currentState == Lifecycle.State.RESUMED) ClipOutput.play(context, comparison) { permitted() }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

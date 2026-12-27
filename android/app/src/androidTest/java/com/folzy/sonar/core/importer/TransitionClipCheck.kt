@@ -85,7 +85,7 @@ internal suspend fun checkTransitionClip(context: Context, directory: File): Str
         check(peak(10, 0) > 0.14 && peak(10, 1) == 0f)
         check(peak(40, 1) > 0.14 && peak(40, 0) == 0f)
         val pair = ClipComparison(pcm, FloatArray(pcm.size) { pcm[it] * 0.6f })
-        val output = launch { ClipOutput.play(context, pair) }
+        val output = launch { ClipOutput.play(context, pair) { true } }
         repeat(25) { pair.selected.set(it % 2); delay(50) }
         check(output.isActive)
         output.cancelAndJoin()

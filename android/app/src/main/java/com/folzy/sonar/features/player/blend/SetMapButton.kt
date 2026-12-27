@@ -24,7 +24,7 @@ import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.blend.BlendNext
 import com.folzy.sonar.core.blend.BlendView
 import com.folzy.sonar.core.i18n.t
-import com.folzy.sonar.playback.PlaybackCommands
+import com.folzy.sonar.core.rooms.RoomContext
 import com.folzy.sonar.playback.PlaybackService
 import com.folzy.sonar.playback.PlaylistOrigin
 import com.folzy.sonar.playback.QueueLibrary
@@ -56,6 +56,11 @@ private fun SetPair.canReplay(): Boolean {
 internal fun SetMapButton(open: Boolean, enabled: Boolean, show: (Boolean) -> Unit, entry: Boolean = true) {
     val app = LocalContext.current.applicationContext as SonarApp
     val owner = SonarApp.account.ownerGeneration.collectAsState().value
+    val snapshot = PlaybackService.state.collectAsState().value
+    if (RoomContext.isRoom(snapshot.context)) {
+        LaunchedEffect(open) { if (open) show(false) }
+        return
+    }
     val user = SonarApp.account.user?.id
     val server = app.apiClient.currentBase()
     val privacy = privateListening.state.collectAsState().value
@@ -143,12 +148,9 @@ internal fun SetMapButton(open: Boolean, enabled: Boolean, show: (Boolean) -> Un
                     }
                     if (expanded) {
                         if (enabled && row.canReplay()) {
-                            val playing by PlaybackService.state.collectAsState()
                             ClipControls(BlendNext(row.from.ref, row.to.ref, row.plan, 1, 1), null,
-                                playing.isPlaying || playing.isLoading, playing.positionMs, playing.timelineEpoch, row) {
-                                val now = PlaybackService.state.value
-                                valid() && !now.isPlaying && !now.isLoading && now.timelineEpoch == playing.timelineEpoch &&
-                                    PlaybackCommands.forwarder?.isActive != true && row.canReplay()
+                                snapshot, row) {
+                                valid() && row.canReplay()
                             }
                         } else Text(t("Недоступно"), style = TypeScale.small.style(), color = Theme.textSecondary)
                         BlendPill(if (savedPair) t("Убрать из сохранённых пар?") else t("Сохранить пару"),
