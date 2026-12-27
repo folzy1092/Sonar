@@ -192,11 +192,16 @@ private fun LocalFullPlayerScreen(
                         PlayerCover(
                             ref = track.ref,
                             coverUrl = track.coverUrl,
-                            canGo = { CoverSwipe.hasNeighbor(it, state) },
+                            queueEpoch = state.queueLayoutEpoch,
+                            canGo = { direction ->
+                                if (room == null) CoverSwipe.hasNeighbor(direction, player.state.value)
+                                else if (direction == SwipeDirection.Left) room.canNext else room.canPrevious
+                            },
                             onSwipe = { direction ->
                                 when (direction) {
                                     SwipeDirection.Left -> player.next()
-                                    SwipeDirection.Right -> player.jumpTo(state.pos - 1)
+                                    SwipeDirection.Right -> if (room != null) player.previous()
+                                        else player.jumpToQueueRow(state.pos - 1, state.queueLayoutEpoch)
                                 }
                             },
                             playbackEpoch = coverEpoch,
@@ -204,7 +209,9 @@ private fun LocalFullPlayerScreen(
                             onToggle = player::toggleIfCurrent,
                             isCurrent = {
                                 val live = player.state.value
-                                live.current?.ref == track.ref && live.timelineEpoch == coverEpoch
+                                live.current?.ref == track.ref && live.timelineEpoch == coverEpoch &&
+                                    live.pos == state.pos && live.context == state.context &&
+                                    live.queueLayoutEpoch == state.queueLayoutEpoch
                             },
                             modifier = size.padding(top = CoverTopGap),
                             showCard = split || grid,

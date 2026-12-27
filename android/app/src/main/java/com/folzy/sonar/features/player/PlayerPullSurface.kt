@@ -19,7 +19,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
@@ -74,7 +73,9 @@ internal fun rememberCloseDrag(zonePx: Float, onClose: () -> Unit): CloseDrag {
         var settling: Job? = null
         try {
             awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                // Ждём DOWN в Main. Иначе awaitVerticalTouchSlop повторно читает этот же DOWN
+                // и видит его потреблённым защитным слоем detectTapGestures в Final.
+                val down = awaitFirstDown(requireUnconsumed = false)
                 if (down.position.y > zonePx) return@awaitEachGesture
                 val slop = awaitVerticalTouchSlopOrCancellation(down.id) { change, over ->
                     if (over > 0f || shift.floatValue > 0f) {
