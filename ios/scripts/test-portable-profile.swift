@@ -2,6 +2,10 @@ import Foundation
 
 @main struct CheckPortableProfile {
     @MainActor static func main() throws {
+        if CommandLine.arguments[1] == "--appearance" {
+            try appearance()
+            return
+        }
         try boundaries()
         let output = URL(fileURLWithPath: CommandLine.arguments[1])
         for path in CommandLine.arguments.dropFirst(2) {
@@ -88,5 +92,93 @@ import Foundation
         store.clearProfile()
         precondition(!store.hasLocalProfile && !store.canUndoPortable)
         print("P08: ограничения 64 поля и 64 КиБ, разделение v2/v3, неполный профиль и откат")
+    }
+}
+
+extension CheckPortableProfile {
+    @MainActor static func appearance() throws {
+        let suite = "appearance-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = SettingsStore(storage: defaults, owner: { "A" })
+        func wire(_ rows: String) -> SettingsProfile {
+            SettingsProfile(file: Data(#"["sonarprefs",3,"android",[\#(rows)]]"#.utf8))!
+        }
+        func encode(_ store: SettingsStore) throws -> [String: SettingValue] {
+            let bytes = try SettingsFileV3.export(store)
+            let pairs = (try JSONSerialization.jsonObject(with: bytes) as! [Any])[3] as! [[Any]]
+            return Dictionary(uniqueKeysWithValues: pairs.compactMap { pair in
+                guard let field = pair[0] as? String, field.hasPrefix("x.appearance_"), let value = pair[1] as? String else { return nil }
+                return (field, .string(value))
+            })
+        }
+        let standard = try encode(store)
+        precondition(standard == ["x.appearance_style":.string("classic"), "x.appearance_surface":.string("classic")])
+        let v1 = SettingsProfile(file: Data("v1.ios.animations=off".utf8))!
+        precondition(store.apply(v1) && !store.bool("appearance.animations"))
+        let old = SettingsProfile(file: Data(#"["sonarprefs",2,"ios",[["appearance.style","echo"],["appearance.surface","echo"]]]"#.utf8))!
+        precondition(store.apply(old))
+        let previous = store.storedValues
+        var changes = 0
+        store.onChange = { _ in changes += 1 }
+        for preset in StylePreset.all {
+            let profile = wire(#"["x.appearance_style","\#(preset.id)"]"#)
+            precondition(store.string(LookKey.style) == "echo")
+            precondition(profile.updates.count == preset.axes.count+1)
+            for (key,value) in preset.axes { precondition(profile.updates[key] == value) }
+            precondition(store.apply(profile))
+            let reopened = SettingsStore(storage: defaults, owner: { "A" })
+            let exported = try encode(reopened)
+            precondition(exported["x.appearance_style"] == .string(preset.id))
+            precondition(exported["x.appearance_surface"] == .string(preset.surface.rawValue))
+            precondition(reopened.storedValues == previous)
+            store.undoPortable()
+            precondition(store.string(LookKey.style) == "echo" && store.string(LookKey.surface) == "echo")
+        }
+        let surface = wire(#"["x.appearance_surface","tactile"]"#)
+        precondition(surface.updates == [LookKey.surface:.string("tactile")])
+        precondition(store.apply(surface))
+        precondition(store.string(LookKey.style) == "echo")
+        store.undoPortable()
+        for (id,material) in [("unknown","monolith"), ("sonar","other")] {
+            let unsupported = wire(#"["x.appearance_style","\#(id)"],["x.appearance_surface","\#(material)"]"#)
+            precondition(unsupported.updates.isEmpty && store.apply(unsupported))
+            precondition(store.string(LookKey.style) == "echo" && store.string(LookKey.surface) == "echo")
+            let exported = try encode(store)
+            precondition(exported == unsupported.portable?.retained)
+        }
+        let data = try CommandLine.arguments.count == 4
+            ? Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[3]))
+            : Data(#"["sonarprefs",3,"windows",[["x.appearance_style","sonar"],["x.appearance_surface","monolith"]]]"#.utf8)
+        let profile = SettingsProfile(file: data)!
+        precondition(profile.updates[LookKey.style] == .string("sonar"))
+        precondition(store.apply(profile))
+        let reopened = SettingsStore(storage: defaults, owner: { "A" })
+        precondition(reopened.portableExtras.retained.isEmpty && reopened.string(LookKey.surface) == "monolith")
+        let exported = try SettingsFileV3.export(reopened)
+        let read = SettingsProfile(file: exported)!
+        precondition(read.updates[LookKey.style] == .string("sonar") && read.updates[LookKey.surface] == .string("monolith"))
+        try exported.write(to: URL(fileURLWithPath: CommandLine.arguments[2]), options: .atomic)
+        precondition(changes == 0 && reopened.storedValues == previous)
+        let other = SettingsStore(storage: defaults, owner: { "B" })
+        precondition(!other.hasLocalProfile && other.string(LookKey.style) == "classic")
+        reopened.set("appearance.icon_stroke", .double(1.5))
+        let changed = try encode(reopened)
+        precondition(changed["x.appearance_style"] == nil && changed["x.appearance_surface"] == .string("monolith"))
+        reopened.undoPortable()
+        precondition(reopened.double("appearance.icon_stroke") == 1.5)
+        precondition(reopened.string(LookKey.style) == "echo")
+        precondition(reopened.portableExtras.retained["x.appearance_surface"] == .string("other"))
+        reopened.clearProfile()
+        reopened.set(LookKey.style, .string("custom:private"))
+        let localOnly = try encode(reopened)
+        precondition(localOnly.isEmpty)
+        let extras = (0..<63).map { #"["windows.a\#($0)",true]"# }
+        let limit = wire((extras + [#"["x.appearance_style","sonar"]"#]).joined(separator: ","))
+        precondition(reopened.apply(limit))
+        let packed = try SettingsFileV3.export(reopened)
+        let unpacked = SettingsProfile(file: packed)!
+        precondition(unpacked.portable?.retained.count == 63 && unpacked.updates[LookKey.style] == .string("sonar"))
+        print("H08: v1, v2, семь стилей v3, только поверхность, неизвестная пара, 64 поля, отмена и ручная правка")
     }
 }

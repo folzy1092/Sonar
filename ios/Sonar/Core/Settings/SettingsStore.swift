@@ -146,7 +146,7 @@ final class SettingsStore {
     func undoPortable() {
         var next = overrides
         guard let undo = portable.undo else { return }
-        for (key, value) in undo.applied where SettingsFileV3.common.contains(key) && next[key] == value {
+        for (key, value) in undo.applied where SettingsFileV3.applicableKeys.contains(key) && next[key] == value {
             if let previous = undo.before[key], SettingsFileV2.valid(key, previous) { next[key] = previous }
             else { next[key] = nil }
         }
@@ -238,8 +238,12 @@ final class SettingsStore {
         if let local = profile.local {
             let prior = overrides
             if var extras = profile.portable {
-                extras.retained = portable.extras.retained.merging(extras.retained) { _, new in new }
-                guard extras.retained.count + local.count <= SettingsFileV3.countLimit else { return false }
+                var retained = portable.extras.retained
+                if SettingsFileV3.appearance.contains(where: { extras.retained[$0] != nil || extras.preferred.contains($0) }) {
+                    for key in SettingsFileV3.appearance { retained[key] = nil }
+                }
+                extras.retained = retained.merging(extras.retained) { _, new in new }
+                guard extras.retained.count + extras.preferred.count <= SettingsFileV3.countLimit else { return false }
                 let undo = SettingsFileV3.Undo(before: prior.filter { local[$0.key] != nil },
                                                 applied: local, extras: portable.extras)
                 savePortable(.init(extras: extras, undo: undo))

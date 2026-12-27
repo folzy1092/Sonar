@@ -1,8 +1,7 @@
 import Foundation
 
-/// Файл для переноса между устройствами. Только четыре общих ключа имеют
-/// поведение на телефоне. Остальные проходят отдельную проверку для повторного
-/// экспорта и никогда не попадают в настройки воспроизведения или синк.
+/// Файл для переноса между устройствами. Общие ключи и известная пара оформления
+/// применяются только локально. Незнакомые поля после проверки остаются в документе.
 struct SettingsFileV3: Codable {
     struct Extras: Codable, Equatable, Sendable {
         var retained: [String: SettingValue] = [:]
@@ -22,6 +21,40 @@ struct SettingsFileV3: Codable {
 
     static let common = [Equalizer.gainsKey, Equalizer.enabledKey, EqualizerUserPresets.key, "appearance.animations"]
     static let countLimit = 64
+    private static let styleKey = "x.appearance_style"
+    private static let surfaceKey = "x.appearance_surface"
+    static let appearance = [styleKey, surfaceKey]
+    static let applicableKeys = Set(common + [LookKey.style] + (StylePreset.named("classic")?.axes.keys.map { $0 } ?? []))
+
+    /// Неподдерживаемая половина пары оставляет обе части для следующего устройства.
+    private static func expand(_ raw: [String: SettingValue]) -> [String: SettingValue]? {
+        var values: [String: SettingValue] = [:]
+        if let style = raw[styleKey] {
+            guard case let .string(id) = style, let preset = StylePreset.named(id) else { return nil }
+            values = preset.axes
+            values[LookKey.style] = style
+        }
+        if let surface = raw[surfaceKey] { values[LookKey.surface] = surface }
+        return values.allSatisfy { SettingsFileV2.valid($0.key, $0.value) } ? values : nil
+    }
+
+    @MainActor private static func appearanceFields(_ store: SettingsStore, _ extras: Extras) -> [String: SettingValue] {
+        guard !appearance.contains(where: { extras.retained[$0] != nil }),
+              let style = StylePreset.named(store.string(LookKey.style)),
+              let surface = store.value(LookKey.surface), SettingsFileV2.valid(LookKey.surface, surface) else { return [:] }
+        let requested = appearance.contains(where: extras.preferred.contains)
+        // Обычный переброс аудиопрофиля между старыми клиентами не добавляет ему классическое оформление.
+        if !requested, !extras.preferred.isEmpty, style.id == "classic", surface == .string("classic") { return [:] }
+        var result = [surfaceKey: surface]
+        let matches = style.axes.allSatisfy { key, value in
+            guard key != LookKey.surface, let current = store.value(key) else { return true }
+            // JSON восстанавливает 2.0 как целое число.
+            if case let .double(n) = value, case let .int(i) = current { return Double(i) == n }
+            return current == value
+        }
+        if matches { result[styleKey] = .string(style.id) }
+        return result
+    }
     private static let denied = ["token", "secret", "pass", "path", "auth", "email", "login", "user", "url", "key", "cookie"]
 
     let local: [String: SettingValue]
@@ -84,6 +117,12 @@ struct SettingsFileV3: Codable {
                 extras.retained[key] = value
             }
         }
+        if let values = Self.expand(extras.retained) {
+            for key in Self.appearance where extras.retained.removeValue(forKey: key) != nil {
+                extras.preferred.append(key)
+            }
+            local.merge(values) { _, new in new }
+        }
         self.local = local
         self.extras = extras
     }
@@ -99,8 +138,11 @@ struct SettingsFileV3: Codable {
         try file.encode(3)
         try file.encode("ios")
         var rows = file.nestedUnkeyedContainer()
-        for key in Self.common + extras.retained.keys.sorted() {
-            guard let value = local[key] ?? extras.retained[key] else { continue }
+        var extended = extras.retained
+        if extras.preferred.contains(Self.styleKey), let style = local[LookKey.style] { extended[Self.styleKey] = style }
+        if extras.preferred.contains(Self.surfaceKey), let surface = local[LookKey.surface] { extended[Self.surfaceKey] = surface }
+        for key in Self.common + extended.keys.sorted() {
+            guard let value = local[key] ?? extended[key] else { continue }
             var pair = rows.nestedUnkeyedContainer()
             try pair.encode(key)
             if key == Equalizer.gainsKey, case let .string(raw) = value {
@@ -114,13 +156,18 @@ struct SettingsFileV3: Codable {
     }
 
     @MainActor static func export(_ store: SettingsStore) throws -> Data {
-        let extras = store.portableExtras
+        var extras = store.portableExtras
         let invalid = CocoaError(.fileWriteUnknown)
         guard extras.retained.count <= countLimit, extras.retained.allSatisfy({ allowed($0.key, $0.value) }) else {
             throw invalid
         }
         var local: [String: SettingValue] = [:]
         let preferred = Set(extras.preferred)
+        let look = appearanceFields(store, extras)
+        for key in appearance where preferred.contains(key) {
+            if let value = look[key] { extras.retained[key] = value }
+        }
+        guard extras.retained.count + common.filter(preferred.contains).count <= countLimit else { throw invalid }
         let order = common.filter { preferred.contains($0) } + common.filter { !preferred.contains($0) }
         for key in order where local.count + extras.retained.count < countLimit {
             guard var value = store.value(key) ?? SettingsFileV2.extra[key] else { continue }
@@ -130,6 +177,8 @@ struct SettingsFileV3: Codable {
             guard SettingsFileV2.valid(key, value) else { throw invalid }
             local[key] = value
         }
+        let complete = extras.retained.merging(look) { old, _ in old }
+        if local.count + complete.count <= countLimit { extras.retained = complete }
         let data = try JSONEncoder().encode(Self(local: local, extras: extras))
         guard data.count <= SettingsFileV2.limit, !local.isEmpty || !extras.retained.isEmpty else { throw invalid }
         return data

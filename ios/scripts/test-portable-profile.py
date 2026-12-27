@@ -9,6 +9,8 @@ src = ios / "Sonar"
 parser = ArgumentParser()
 parser.add_argument("inputs", nargs="*", type=Path)
 parser.add_argument("--output", type=Path)
+parser.add_argument("--appearance", type=Path, help="Реальный экспорт Sonar/monolith")
+parser.add_argument("--appearance-output", type=Path)
 args = parser.parse_args()
 inputs = args.inputs or [ios.parent / "shared/studio/portable-profile.json"]
 
@@ -33,7 +35,7 @@ struct AccountStore {
     let apiBaseURL: URL? = nil
 }
 enum SettingsDefaults {
-    static let look: [String: SettingValue] = [:]
+    static let look: [String: SettingValue] = ["appearance.style": .string("classic"), "appearance.surface": .string("classic")]
     static let player: [String: SettingValue] = ["audio.eq": .string(""), "audio.eq_enabled": .bool(true)]
     static let system: [String: SettingValue] = [:]
 }
@@ -51,7 +53,9 @@ extension PlayerSurfacePreferences {
     binary = folder / "test"
     files = ["Core/Settings/" + item for item in
              ("SettingsFileV2", "SettingsFileV3", "SettingsProfile", "SettingsStore")]
-    files += ["Core/Models/JSONValue", "Core/Appearance/CustomStyles", "Playback/Gestures", "Playback/WavePickRevision"]
+    files += ["Core/Library/LibraryFolders", "Core/Models/JSONValue", "Core/Appearance/CustomStyles", "Playback/Gestures", "Playback/WavePickRevision"]
     subprocess.run(["swiftc", "-swift-version", "6", *[src / (file + ".swift") for file in files],
                     deps, ios / "scripts/test-portable-profile.swift", "-o", binary], check=True, timeout=90)
     subprocess.run([binary, args.output or folder / "ios.sonarprefs", *inputs], check=True, timeout=60)
+    subprocess.run([binary, "--appearance", args.appearance_output or folder / "style.sonarprefs",
+                    *([args.appearance] if args.appearance else [])], check=True, timeout=60)

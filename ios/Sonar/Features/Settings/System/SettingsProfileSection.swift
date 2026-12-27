@@ -213,6 +213,8 @@ struct SettingsProfileReviewSheet: View {
                 let names = CustomStyles.decode(raw).map(\.name)
                 return names.isEmpty ? "—" : names.joined(separator: ", ")
             }
+            if key == LookKey.style, let preset = StylePreset.named(raw) { return t(preset.title) }
+            if key == LookKey.surface, let surface = Surface(rawValue: raw) { return t(surface.title) }
             if key == LookKey.style, case let .string(styles) = request.profile.local?[CustomStyles.key],
                let selected = CustomStyles.named(raw, in: CustomStyles.decode(styles)) { return selected.name }
             if key == EqualizerUserPresets.key {
