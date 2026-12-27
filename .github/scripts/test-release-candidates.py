@@ -117,25 +117,27 @@ class Routing(unittest.TestCase):
     def test_ios_no_mac_retries_same_run_once(self):
         failed = run("ios", conclusion="failure")
         posts = []
-        with patch.object(r, "ios_failure", return_value=("нет Mac", True)):
+        with patch.object(r, "ios_failure", return_value=("нет Mac", "actions/jobs/456/rerun")):
             tag = result("ios", posts=posts, state=[failed, failed, run("ios", run_attempt=2)])
             self.assertEqual(tag, "ios-build-32")
-            self.assertEqual(posts[1:], [("actions/runs/123/rerun", {})])
+            self.assertEqual(posts[1:], [("actions/jobs/456/rerun", {})])
             posts.clear()
             with self.assertRaisesRegex(r.CandidateRunError, "нет Mac"):
                 result("ios", posts=posts, state=[failed, dict(failed, run_attempt=2)])
-            self.assertEqual(posts[1:], [("actions/runs/123/rerun", {})])
+            self.assertEqual(posts[1:], [("actions/jobs/456/rerun", {})])
 
     def test_ios_retry_requires_unassigned_mac_and_skipped_release(self):
         jobs = [{"name": "translations", "conclusion": "success"},
                 {"name": "release", "conclusion": "skipped"},
                 {"name": "test", "conclusion": "success"},
-                {"name": "build", "conclusion": "cancelled", "steps": [], "runner_id": 0, "runner_name": ""}]
+                {"id": 456, "name": "build", "conclusion": "cancelled", "steps": [], "runner_id": 0, "runner_name": ""}]
         page = {"total_count": 4, "jobs": jobs}
         with patch.object(r, "api", return_value=page) as api:
-            self.assertTrue(r.ios_failure(123, 1)[1])
+            self.assertEqual(r.ios_failure(123, 1)[1], "actions/jobs/456/rerun")
             api.assert_called_once_with("actions/runs/123/attempts/1/jobs")
-            for idx, changes in [(3, {"runner_id": 42}), (3, {"steps": [{}]}),
+            with patch.dict(jobs[2], dict(jobs[3], name="test", id=789)):
+                self.assertEqual(r.ios_failure(123, 1)[1], "actions/runs/123/rerun")
+            for idx, changes in [(3, {"id": None}), (3, {"runner_id": 42}), (3, {"steps": [{}]}),
                                  (1, {"conclusion": "success"}), (2, {"conclusion": "failure"}),
                                  (0, {"conclusion": "cancelled"})]:
                 with patch.dict(jobs[idx], changes):
@@ -145,7 +147,7 @@ class Routing(unittest.TestCase):
 
     def test_ios_test_failure_report_includes_link_without_retry(self):
         posts = []
-        with patch.object(r, "ios_failure", return_value=("тесты iOS", False)):
+        with patch.object(r, "ios_failure", return_value=("тесты iOS", None)):
             with self.assertRaisesRegex(r.CandidateRunError, "actions/runs/123.*тесты iOS"):
                 result("ios", posts=posts, state=[run("ios", conclusion="failure")])
         self.assertEqual(len(posts), 1)

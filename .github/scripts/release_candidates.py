@@ -234,34 +234,38 @@ def ios_failure(run_id, attempt):
     try:
         page = api(f"actions/runs/{run_id}/attempts/{attempt}/jobs")
     except (subprocess.SubprocessError, ValueError):
-        return fallback, False
+        return fallback, None
     jobs = page.get("jobs") if isinstance(page, dict) else None
     if not isinstance(jobs, list) or not all(isinstance(j, dict) and isinstance(j.get("name"), str)
                                              and j.get("conclusion") for j in jobs):
-        return fallback, False
+        return fallback, None
     by_name = {job["name"]: job for job in jobs}
     if len(by_name) != len(jobs) or len(jobs) != page.get("total_count"):
-        return fallback, False
+        return fallback, None
     labels = {"translations": "проверка переводов", "build": "сборка IPA",
               "test": "тесты iOS", "release": "подготовка кандидата"}
     for name in labels:
         if by_name.get(name, {}).get("conclusion") in ("failure", "timed_out"):
-            return f"не прошёл этап «{labels[name]}»", False
+            return f"не прошёл этап «{labels[name]}»", None
     if (by_name.keys() != labels.keys() or by_name["release"]["conclusion"] != "skipped"
             or by_name["translations"]["conclusion"] != "success"):
-        return fallback, False
+        return fallback, None
     waiting = []
     for name in ("build", "test"):
         job = by_name[name]
         if job["conclusion"] == "success":
             continue
-        if (job["conclusion"] != "cancelled" or job.get("runner_id") != 0
+        if (not positive_int(job.get("id")) or job["conclusion"] != "cancelled" or job.get("runner_id") != 0
                 or job.get("runner_name") != "" or job.get("steps") != []):
-            return fallback, False
-        waiting.append(labels[name])
+            return fallback, None
+        waiting.append(name)
     if not waiting:
-        return fallback, False
-    return "GitHub не выделил Mac — " + ", ".join(waiting), True
+        return fallback, None
+    reason = "GitHub не выделил Mac — " + ", ".join(labels[name] for name in waiting)
+    # Один свободный Mac получить проще, чем два. Сохраняем удачный тест или готовую IPA.
+    if len(waiting) == 1:
+        return reason, f"actions/jobs/{by_name[waiting[0]]['id']}/rerun"
+    return reason, f"actions/runs/{run_id}/rerun"
 
 
 def prepare(platform, sha, tags, keys, mobile_build, win_version, require_build_access=False):
@@ -336,10 +340,10 @@ def prepare(platform, sha, tags, keys, mobile_build, win_version, require_build_
             if run["conclusion"] != "success":
                 reason = run["conclusion"]
                 if platform == "ios" and reason == "failure":
-                    reason, no_mac = ios_failure(run_id, run["run_attempt"])
-                    if no_mac and run["run_attempt"] == attempt == 1 and not existing:
+                    reason, retry_path = ios_failure(run_id, run["run_attempt"])
+                    if retry_path and run["run_attempt"] == attempt == 1 and not existing:
                         print(f"::warning::{link} — {reason}. Повторяем один раз.", flush=True)
-                        api(f"actions/runs/{run_id}/rerun", {})
+                        api(retry_path, {})
                         attempt = 2
                         time.sleep(20)
                         continue
