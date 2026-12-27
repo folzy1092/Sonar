@@ -2072,6 +2072,37 @@ class PlaybackService : MediaLibraryService() {
         publish()
     }
 
+    private fun shelfCurrent(shown: PlaybackState): Boolean =
+        SonarApp.buildPlaybackAllowed() && snapshotHost.snapshotAllowed && !privateListening.active &&
+            privateListening.publicSince(shown.visibilityMark) && !SonarApp.blendParty.isActive &&
+            !PlaybackCommands.sessionProtected() && shown.accountGeneration == playbackOwner &&
+            queueLayoutEpoch.accepts(shown.queueLayoutEpoch) && shown.pos == pos &&
+            shown.timelineEpoch == state.value.timelineEpoch && shown.current?.ref == currentTrack?.ref
+
+    internal fun captureQueue(shown: PlaybackState): QueueCapture? {
+        if (!shelfCurrent(shown) || !refreshPlaylist(allowFinish = false) || !shelfCurrent(shown)) return null
+        return QueueCapture(tracks, order, pos, snapshotPositionMs(), shuffle, ownRepeat, context, origins)
+    }
+
+    internal fun openQueue(shown: PlaybackState, queue: RestoredQueue): Boolean {
+        if (!shelfCurrent(shown) || !privateListening.publicSince(queue.visibilityMark)) return false
+        val checked = QueueModel(queue.tracks, queue.order, queue.pos, queue.origins)
+            .checked(liveLibrary(), null, queue.shuffle)
+        val model = checked.queue
+        val removed = SonarApp.removedTracks.refs.value
+        val target = nearestAvailable(model.ordered, model.pos) { track ->
+            track.available && track.ref !in removed && (!OfflineFlag.isOn || AppLocalSources.isLocal(track.ref))
+        } ?: return false
+        val prepared = queue.copy(tracks = model.items, order = model.order, origins = model.origins, pos = target,
+            positionMs = if (checked.currentRemoved || target != model.pos) 0 else queue.positionMs)
+        PlaybackCommands.pauseRequested()
+        PlaybackCommands.personalQueueChosen()
+        clearActiveQueue(null)
+        restoreQueue(prepared)
+        snapshots.flush()
+        return true
+    }
+
     /** Выход из аккаунта (`SessionHooks.resetPlayback`). */
     internal fun forgetForSignOut() {
         listening.discardFailure()

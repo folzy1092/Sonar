@@ -3,6 +3,7 @@ package com.folzy.sonar.features.player
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.safeDrawingPadding
@@ -135,14 +136,17 @@ fun QueueSheet(player: PlayerController, onDismiss: () -> Unit) {
         ),
     ) {
         Column(Modifier.playerSurface(PlayerSurfaceRole.Queue, RectangleShape).safeDrawingPadding()) {
-            Text(
-                text = PlayerContext.label(state.contextLabel, t("Очередь")),
-                style = if (dense) TypeGrid.section else TypeScale.sub.style(),
-                color = Theme.text,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = Sp.gutter, vertical = Sp.s2),
-            )
+            Row(Modifier.fillMaxWidth().padding(horizontal = Sp.gutter), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = PlayerContext.label(state.contextLabel, t("Очередь")),
+                    style = if (dense) TypeGrid.section else TypeScale.sub.style(),
+                    color = Theme.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(vertical = Sp.s2),
+                )
+                if (!edit.choosing && !state.isRecap && !RoomContext.isRoom(state.context)) QueueShelfEntry(state)
+            }
             if (current != null) RemainingQueueTime(player, state)
             if (!state.isRecap && !RoomContext.isRoom(state.context) && current != null) BatchTools(state, player, edit)
             val marker = Theme.accent
