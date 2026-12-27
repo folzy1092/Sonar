@@ -21,6 +21,9 @@ const strings = {
   timeout: t('Не получилось. Попробуй ещё раз'),
   tracksForms: t('трек|трека|треков'),
   partial: t('здесь первые {n}'),
+  openTrack: t('Открыть трек'),
+  copied: t('Ссылка скопирована'),
+  copyManual: t('Выделенная ссылка готова к копированию.'),
 }
 ---
 
@@ -91,6 +94,13 @@ const strings = {
               <Icon name="mc:download-2-line" size={20} />
               <span>{t('Скачать')}</span>
             </a>
+          </div>
+          <div class="share">
+            <p class="fine muted">{t('В Sonar можно слушать эту подборку или сохранить её копию. Доступность треков зависит от источников.')}</p>
+            <p class="fine muted" data-open-help role="status" hidden>{t('Если Sonar не открылся, разреши браузеру открыть приложение или скачай его. Ссылку можно скопировать ниже.')}</p>
+            <button type="button" class="btn share__copy" data-copy>{t('Скопировать ссылку')}</button>
+            <input type="text" class="share__url" data-copy-url readonly hidden dir="ltr" aria-label={t('Ссылка на подборку')} />
+            <p class="fine muted" data-copy-status role="status"></p>
           </div>
         </div>
       </header>
@@ -205,6 +215,10 @@ const strings = {
   .btn--big { min-height: 48px; padding: 6px 22px; font-size: 16px; gap: 8px; }
 
   .fine { font-size: 13px; margin: 0; }
+  .share { display: grid; justify-items: start; gap: 6px; min-width: 0; margin-top: 6px; }
+  .share__copy { min-height: 44px; font-size: 14px; }
+  .share__url { width: 100%; min-width: 0; border: 1px solid var(--border); border-radius: var(--r-md); color: var(--text); background: var(--surface-1); font: inherit; padding: 10px; }
+  [data-copy-status]:empty { display: none; }
   .card { padding: clamp(18px, 3vw, 26px); }
   .sec-title { font-size: clamp(20px, 2.4vw, 26px); }
   .tracks { display: grid; gap: 12px; }
@@ -278,6 +292,7 @@ const strings = {
     .cover { width: 100%; border-radius: var(--r-md); }
     .title { font-size: clamp(22px, 6vw, 28px); line-height: 1.12; }
     .count, .eyebrow { font-size: 14px; }
+    .hero .share { grid-column: 1 / -1; }
     .hero .actions { grid-column: 1 / -1; gap: 8px; margin: 0; }
     .actions .btn--big { flex: 1 1 0; padding-inline: 8px; font-size: 15px; gap: 4px; line-height: 1.22; }
     .actions:has([data-open]:not([hidden])) [data-install] { flex: 0 0 48px; }

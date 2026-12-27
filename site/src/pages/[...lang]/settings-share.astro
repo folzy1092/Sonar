@@ -7,19 +7,21 @@ const lang=langParam(Astro.params.lang)
 const {t}=useT(lang)
 const labels=Object.fromEntries(Object.entries(profileLabels).map(([field,label])=>[field,t(label)]))
 ---
-<Base lang={lang} path="/settings-share/" title={t('Профиль настроек')} description={t('Профиль не содержит паролей, аккаунтов или музыки.')} noindex noReferrer>
+<Base lang={lang} path="/settings-share/" title={t('Короткий пресет')} description={t('В пресете нет паролей, аккаунтов или музыки.')} noindex noReferrer>
  <section class="wrap profile" data-settings-profile data-labels={JSON.stringify(labels)}>
-  <h1>{t('Профиль настроек')}</h1>
+  <h1>{t('Короткий пресет')}</h1>
   <div data-preview hidden>
-    <p>{t('Профиль для')} <strong data-platform></strong></p>
+    <p>{t('Пресет для')} <strong data-platform></strong></p>
     <dl></dl>
-    <p data-link-scope>{t('Файл с этой страницы содержит только настройки из ссылки. Полный профиль со стилем и эквалайзером можно сохранить в приложении.')}</p>
+    <p data-link-scope>{t('Пресет V1 меняет только перечисленные настройки. Полный профиль V2 можно сохранить в приложении Sonar как файл .sonarprefs.')}</p>
     <p>{t('Заменятся только перечисленные настройки. Если понадобится вернуть прежние, сначала сохрани свой профиль в файл.')}</p>
     <p>{t('Общие настройки могут измениться и на других устройствах, если включена синхронизация.')}</p>
-    <a class="btn primary" data-open>{t('Показать настройки в Sonar')}</a>
-    <a class="btn" data-file>{t('Сохранить настройки из ссылки')}</a>
+    <div class="profile-actions">
+      <a class="btn btn--primary" data-open>{t('Показать настройки в Sonar')}</a>
+      <a class="btn" data-file>{t('Сохранить пресет V1')}</a>
+    </div>
   </div>
-  <p data-invalid hidden>{t('Профиль повреждён или предназначен для другой платформы')}</p>
+  <p data-invalid hidden>{t('В ссылке нет корректного пресета V1. Файл полного профиля V2 открой в приложении Sonar.')}</p>
   <noscript><p class="muted">{t('Чтобы пользоваться этой страницей, включи JavaScript.')}</p></noscript>
  </section>
 </Base>
@@ -33,17 +35,19 @@ const labels=Object.fromEntries(Object.entries(profileLabels).map(([field,label]
  function show(){
    const data=parseProfile(location.hash.slice(1)), list=root.querySelector('dl')!
    preview.hidden=!data; bad.hidden=!!data; list.replaceChildren(); button.removeAttribute('href'); file.removeAttribute('href');file.removeAttribute('download')
+   // Только проверенный переносимый V1; недействительный фрагмент не переносим.
+   const raw = data ? encodeProfile(data) : ''
+   for (const link of document.querySelectorAll<HTMLAnchorElement>('[data-lang-link]')) link.hash=raw
    if(!data) return
    root.querySelector('[data-platform]')!.textContent={windows:'Windows',ios:'iPhone',android:'Android'}[data.platform]
    for(const [key,value] of Object.entries(data.values)){
      const name=document.createElement('dt'), setting=document.createElement('dd')
      name.textContent=labels[key]; setting.textContent=value; list.append(name,setting)
    }
-   const raw=encodeProfile(data)
    button.href='sonar://settings/'+raw
    file.href='data:text/plain;charset=us-ascii,'+encodeURIComponent(raw)
    file.download='Sonar-'+data.platform+'.sonarprefs'
  }
  show(); window.addEventListener('hashchange',show)
 </script>
-<style>.profile{max-width:42rem;min-height:60vh;padding-block:4rem}.profile h1{margin-bottom:1.75rem;overflow-wrap:anywhere}.profile p{margin-block:1.1rem}.profile dl{display:grid;grid-template-columns:1fr auto;gap:.45rem 1rem;margin:1.5rem 0}.profile .btn{max-width:100%;white-space:normal;text-align:center}.profile dt{min-width:0;overflow-wrap:anywhere}.profile dd{margin:0;font-variant-numeric:tabular-nums}.profile [hidden]{display:none}</style>
+<style>.profile{max-width:42rem;min-height:60vh;padding-block:4rem}.profile h1{margin-bottom:1.75rem;overflow-wrap:anywhere}.profile p{margin-block:1.1rem}.profile dl{display:grid;grid-template-columns:1fr auto;gap:.45rem 1rem;margin:1.5rem 0}.profile-actions{display:flex;flex-wrap:wrap;gap:10px}.profile .btn{max-width:100%;white-space:normal;text-align:center}.profile dt{min-width:0;overflow-wrap:anywhere}.profile dd{margin:0;font-variant-numeric:tabular-nums}.profile [hidden]{display:none}</style>

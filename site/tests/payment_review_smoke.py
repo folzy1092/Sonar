@@ -17,6 +17,8 @@ def check(browser):
     page.on('pageerror', lambda error: errors.append(str(error)))
     mode = 'off'
     order = 'pending'
+    returned_id = ORDER
+    until = 4102444800000
     methods = [{'id': 2, 'key': 'sbp'}, {'id': 3, 'key': 'unknown'}]
     user = 'first'
     # Только для теста длинного ожидания. Число попыток и обработка настоящего ответа не меняются.
@@ -39,7 +41,7 @@ def check(browser):
             return route.fulfill(json={'user': {'id': user, 'username': user, 'display_name': user}})
         if url.path.startswith('/api/pay/orders/'):
             reads.append((request.method, url.path))
-            return route.fulfill(json={'status': order, 'username': 'demo'})
+            return route.fulfill(json={'id': returned_id, 'status': order, 'username': 'demo', 'deep_until': until})
         if url.path == '/api/pay/orders':
             writes.append(route)
             return
@@ -129,6 +131,19 @@ def check(browser):
         expect(retry).to_be_visible(timeout=12000)
         assert len(reads) == 40 and not writes
         expect(result).to_contain_text('не заплатить дважды')
+        returned_id = 'p_foreignabcdefghijklmnop'
+        order = 'paid'
+        retry.click()
+        expect(result).to_have_attribute('data-state', 'unknown')
+        expect(choose).to_be_hidden()
+        assert attempt in page.evaluate("JSON.stringify(sessionStorage)")
+        returned_id = ORDER
+        order = 'disputed'
+        retry.click()
+        expect(result).to_have_attribute('data-state', 'disputed')
+        expect(result).to_contain_text('Платёж оспорен')
+        expect(choose).to_be_hidden()
+        assert attempt in page.evaluate("JSON.stringify(sessionStorage)")
         order = 'failed'
         retry.click()
         expect(result).to_have_attribute('data-state', 'failed')
@@ -137,11 +152,16 @@ def check(browser):
         expect(choose).to_be_visible()
         expect(retry).to_be_visible()
         order = 'paid'
+        until = 1
+        retry.click()
+        expect(result).to_have_attribute('data-state', 'receipt')
+        expect(result).to_contain_text('Заказ оплачен')
+        until = 4102444800000
         retry.click()
         expect(result).to_have_attribute('data-state', 'paid')
         expect(result).to_contain_text('@demo')
         expect(retry).to_be_hidden()
-        assert reads == [('GET', '/api/pay/orders/' + ORDER)] * 42
+        assert reads == [('GET', '/api/pay/orders/' + ORDER)] * 45
         assert not writes
         choose.click()
         expect(form).to_be_visible()

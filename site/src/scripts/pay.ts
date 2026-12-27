@@ -28,6 +28,7 @@ import {
   readOrder,
   readPayments,
   type OrderView,
+  isFinalReceipt,
   type PaymentsLive,
 } from '../lib/pay-live'
 import { ownPromo, promoBody, promosEnabled, PromoPreview, readPromoQuote } from '../lib/pay-promo'
@@ -52,7 +53,8 @@ interface PayStrings {
   errors: Record<string, string>
   result: {
     paid: string
-    paidNoDate: string
+    receipt: string
+    disputed: string
     pending: string
     slow: string
     failed: string
@@ -534,7 +536,6 @@ function enableForm(
 
 function resultText(strings: PayStrings, view: OrderView): string {
   if (view.state === 'paid') {
-    if (!view.until) return strings.result.paidNoDate.replace('{u}', view.username)
     const date = new Date(view.until).toLocaleDateString(strings.locale, { day: 'numeric', month: 'long', year: 'numeric' })
     return fillDate(strings.result.paid.replace('{u}', view.username), date)
   }
@@ -559,28 +560,27 @@ async function watchOrder(root: HTMLElement, strings: PayStrings, order: string,
   show(retry, false)
   showResult(box, 'pending', strings.result.pending)
   try {
-    let needsLogin = false
     const view = await pollOrder(async () => {
       const { ok, status, data } = await getJson(`/api/pay/orders/${encodeURIComponent(order)}`, {
         signal: AbortSignal.timeout(10_000), credentials: 'same-origin',
       })
       if (!ok && (status === 401 || status === 403 || status === 404)) {
-        needsLogin = true
         // Stop polling; don't disclose an order's status without a session.
-        return { state: 'support', username: '', until: null }
+        return { state: 'login' }
       }
-      return ok ? readOrder(data) : null
+      return ok ? readOrder(data, order) : null
     })
-    if (needsLogin) {
+    if (view?.state === 'login') {
       show(login, true)
       showResult(box, 'support', strings.result.login)
       show(retry, true)
       return
     }
     if (view && view.state !== 'pending') {
-      if (view.state !== 'support') await finishCheckout(order)
-      show(again, view.state !== 'support')
-      show(retry, view.state === 'failed' || view.state === 'support')
+      const final = isFinalReceipt(view)
+      if (final) await finishCheckout(order)
+      show(again, final)
+      show(retry, view.state !== 'paid' && view.state !== 'returned')
       showResult(box, view.state, resultText(strings, view).replace('{order}', order))
       return
     }

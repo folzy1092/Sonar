@@ -1,12 +1,17 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { PAYMENTS_OFF, POLL_TRIES, orderBody, orderFromQuery, pickUsername, pollOrder, readOrder, readPayments } from './pay-live'
+import { PAYMENTS_OFF, POLL_TRIES, orderBody, orderFromQuery, pickUsername, isFinalReceipt, pollOrder, readOrder, readPayments } from './pay-live'
+
+const ORDER = 'p_abcdefghijklmnopqrstuv'
+const NOW = 1700000000000
+const UNTIL = NOW + 100000
+const parseReceipt = (o: Record<string, unknown>, now = NOW) => readOrder({ id: ORDER, ...o }, ORDER, now)
 
 describe('pollOrder', () => {
   afterEach(() => vi.useRealTimers())
 
   test('keeps waiting after a network failure and returns a later payment', async () => {
     vi.useFakeTimers()
-    const paid = readOrder({ status: 'paid', username: 'bob' })
+    const paid = parseReceipt({ status: 'paid', username: 'bob', deep_until: UNTIL })
     const read = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(paid)
     const result = pollOrder(read)
     await vi.runAllTimersAsync()
@@ -16,7 +21,7 @@ describe('pollOrder', () => {
 
   test('returns the last pending result even when the final request fails', async () => {
     vi.useFakeTimers()
-    const pending = readOrder({ status: 'pending' })
+    const pending = parseReceipt({ status: 'pending' })
     let calls = 0
     const read = async () => {
       if (++calls === POLL_TRIES) throw new Error('offline')
@@ -78,16 +83,26 @@ describe('pay-live', () => {
     expect(live).toEqual({ enabled: true, methods: [{ id: 2, key: 'sbp' }, { id: 7, key: 'crypto' }] })
   })
 
-  test('статус заказа сводится к трём состояниям', () => {
-    expect(readOrder({ status: 'paid', username: 'bob', deep_until: 5 })).toEqual({ state: 'paid', username: 'bob', until: 5 })
-    expect(readOrder({ status: 'canceled' })?.state).toBe('failed')
-    expect(readOrder({ status: 'pending' })?.state).toBe('pending')
-    expect(readOrder({ status: 'disputed' })?.state).toBe('paid')
-    expect(readOrder({ status: 'refunded' })?.state).toBe('returned')
-    expect(readOrder({ status: 'chargeback' })?.state).toBe('returned')
-    expect(readOrder({ status: 'mismatch' })?.state).toBe('support')
-    expect(readOrder({ status: 'weird' })?.state).toBe('pending')
-    expect(readOrder({})).toBeNull()
+  test('заказ не подтверждает существование активной подписки без актуального срока', () => {
+    expect(parseReceipt({ status: 'paid', username: 'bob', deep_until: UNTIL })).toEqual({ state: 'paid', username: 'bob', until: UNTIL })
+    for (const until of [null, NOW, NOW-1, Number.NaN, Number.MAX_SAFE_INTEGER, 'future']) {
+      expect(parseReceipt({ status: 'paid', username: 'bob', deep_until: until })).toEqual({ state: 'receipt' })
+    }
+    expect(parseReceipt({ status: 'paid', username: '<script>', deep_until: UNTIL })).toEqual({ state: 'receipt' })
+    expect(parseReceipt({ status: 'paid', username: 'bob', deep_until: UNTIL, id: 'foreign' })).toEqual({ state: 'unknown' })
+    expect(readOrder({ status: 'paid' }, ORDER)).toEqual({ state: 'unknown' })
+    expect(readOrder({}, ORDER)).toBeNull()
+  })
+  test('спор не становится успешной оплатой и не снимает ограничение повторной попытки', () => {
+    for (const [status,state] of [['canceled','failed'], ['pending','pending'], ['disputed','disputed'], ['refunded','returned'], ['chargeback','returned'], ['mismatch','support'], ['weird','pending']]) {
+      expect(parseReceipt({ status })?.state).toBe(state)
+    }
+    expect(isFinalReceipt({ state: 'disputed' })).toBe(false)
+    expect(isFinalReceipt({ state: 'unknown' })).toBe(false)
+    expect(isFinalReceipt({ state: 'login' })).toBe(false)
+    expect(isFinalReceipt({ state: 'support' })).toBe(false)
+    expect(isFinalReceipt({ state: 'receipt' })).toBe(true)
+    expect(isFinalReceipt({ state: 'returned' })).toBe(true)
   })
 
   test('номер заказа — только похожий на серверный', () => {

@@ -312,6 +312,44 @@ def playback(browser):
         context.close()
 
 
+def share_links(browser):
+    for platform,ua in [
+        ("Windows", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"),
+        ("iPhone", "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"),
+        ("Android", "Mozilla/5.0 (Linux; Android 15; Pixel 8)"),
+        ("Linux", "Mozilla/5.0 (X11; Linux x86_64)"),
+    ]:
+        context = browser.new_context(viewport={"width":320,"height":700},user_agent=ua)
+        try:
+            fixture(context, 200)
+            page = context.new_page()
+            page.add_init_script("""Object.defineProperty(navigator,'clipboard',{value:{writeText: async t => {
+              if (window.rejectCopy) throw new Error('not available')
+              window.copiedURL=t
+            }},configurable:true})
+            document.addEventListener('click',e=>{if(e.target.closest('[data-open]'))e.preventDefault()},true)""")
+            page.goto(f"{ORIGIN}/en/p/{CODE}?extra=discard#private")
+            expect(page.locator("[data-title]")).to_have_text("Net test")
+            assert not page.locator("iframe").count()
+            expect(page.locator("[data-rows] a").first).to_have_attribute("aria-label", "Open track: Synthetic track — Test artist")
+            if platform != "Linux":
+                expect(page.locator("[data-open]")).to_have_attribute("href",f"sonar://playlist/{CODE}")
+                page.locator("[data-open]").press("Enter")
+                expect(page.locator("[data-open-help]")).to_be_visible()
+            else:
+                expect(page.locator("[data-open]")).to_be_hidden()
+            page.locator("[data-copy]").press("Enter")
+            expect(page.locator("[data-copy-status]")).to_have_text("Link copied")
+            assert page.evaluate("window.copiedURL") == f"{ORIGIN}/en/p/{CODE}"
+            page.evaluate("window.rejectCopy=true")
+            page.locator("[data-copy]").press("Enter")
+            expect(page.locator("[data-copy-url]")).to_have_value(f"{ORIGIN}/en/p/{CODE}")
+            expect(page.locator("[data-copy-url]")).to_be_focused()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth+1")
+        finally:
+            context.close()
+
+
 if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=os.getenv("SONAR_CHROMIUM"), headless=True)
@@ -330,5 +368,6 @@ if __name__ == "__main__":
         narrow(browser)
         print("Layout OK")
         playback(browser)
+        share_links(browser)
         browser.close()
         print("PASS: /p/ denied states and privacy, bounded manual retry, playback, compact view in 6 languages")

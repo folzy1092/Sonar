@@ -35,6 +35,12 @@ def test_preview():
             assert page.locator("[data-file]").get_attribute("href").startswith("data:text/plain;")
             assert page.locator("dl dd").all_inner_texts()==["focus","en"]
             assert page.locator('[data-link-scope]').is_visible()
+            assert all(link.endswith('#'+raw) for link in page.locator('[data-lang-link]').evaluate_all('xs=>xs.map(a=>a.href)'))
+            other = 'de' if lang == 'en' else 'en'
+            other_url = page.locator(f'[data-lang-link="{other}"]').get_attribute('href')
+            page.goto(other_url)
+            page.wait_for_selector('[data-preview]:visible')
+            assert page.locator('dl dd').all_inner_texts()==['focus','en']
             assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
             file=page.locator('[data-file]')
             extra = "pitchLinked=on" if platform=="android" else "lyricsSize=XL~lyricsMode=words~lyricsStyle=blur~animations=off"
@@ -58,6 +64,7 @@ def test_preview():
                 assert not button.is_visible() and button.get_attribute("href") is None
                 assert file.get_attribute("href") is None and file.get_attribute("download") is None
                 assert not page.locator("dl dt").count() and not errors
+                assert not any("#" in link for link in page.locator("[data-lang-link]").evaluate_all("xs=>xs.map(a=>a.href)"))
                 page.evaluate("v=>location.hash=v",raw)
                 page.wait_for_selector("[data-preview]:visible")
                 assert page.locator("dl dd").all_inner_texts()==["focus","en"]

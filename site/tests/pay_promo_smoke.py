@@ -54,7 +54,7 @@ async def test_checkout():
                     return await route.fulfill(json=quote)
                 if u.path.startswith("/api/pay/orders/p_"):
                     return await route.fulfill(status=200 if state["session"] else 404,
-                        json={"status": "paid", "username": "bob"} if state["session"] else {})
+                        json={"id": u.path.split("/")[-1], "status": "paid", "username": "bob", "deep_until": 4102444800000} if state["session"] else {})
                 if u.path in ("/api/web/pay/promo/orders", "/api/pay/orders"):
                     body = route.request.post_data_json
                     creates.append((u.path, body))

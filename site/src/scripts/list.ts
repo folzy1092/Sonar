@@ -16,6 +16,9 @@ interface Strings {
   timeout: string
   tracksForms: string
   partial: string
+  openTrack: string
+  copied: string
+  copyManual: string
 }
 
 /** Каскад строк — только первые, дальше всё появляется сразу: длинный список не должен «течь» секундами. */
@@ -228,6 +231,7 @@ function rows(root: HTMLElement, s: Strings, data: ListSnapshot, code: string): 
       const a = document.createElement('a')
       a.className = 'row'
       a.href = trackHref(t, s.lang, data.by, code)
+      a.setAttribute('aria-label', `${s.openTrack}: ${t.title}${t.artist ? ` — ${t.artist}` : ''}`)
       const num = document.createElement('span')
       num.className = 'row__num'
       num.textContent = String(i + 1)
@@ -254,14 +258,35 @@ function rows(root: HTMLElement, s: Strings, data: ListSnapshot, code: string): 
 }
 
 /** «Открыть в Sonar» — по нажатию на поддерживаемой платформе. */
-function openInApp(root: HTMLElement, code: string): void {
+function openInApp(root: HTMLElement, s: Strings, code: string): void {
   const platform = browserPlatform(navigator.userAgent, navigator.maxTouchPoints)
-  if (!platform) return
-  for (const link of root.querySelectorAll<HTMLAnchorElement>('[data-install]')) link.hash = platform
-  const app = listAppLink(code)
   const open = $<HTMLAnchorElement>(root, '[data-open]')!
-  open.href = app
-  open.hidden = false
+  if (platform) {
+    for (const link of root.querySelectorAll<HTMLAnchorElement>('[data-install]')) link.hash = platform
+    open.href = listAppLink(code)
+    open.hidden = false
+    open.addEventListener('click', () => { $(root, '[data-open-help]')!.hidden = false })
+  }
+  // Никакого автоматического запуска. Копируем только собственную страницу, без query/hash.
+  const copy = $<HTMLButtonElement>(root, '[data-copy]')!
+  const manual = $<HTMLInputElement>(root, '[data-copy-url]')!
+  const status = $(root, '[data-copy-status]')!
+  const url = `${location.origin}${location.pathname}`
+  manual.value = url
+  copy.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(url)
+      if (!copy.isConnected) return
+      manual.hidden = true
+      status.textContent = s.copied
+    } catch {
+      if (!copy.isConnected) return
+      manual.hidden = false
+      manual.focus()
+      manual.select()
+      status.textContent = s.copyManual
+    }
+  })
 }
 
 // Один официальный виджет за раз. Только явное действие начинает сеанс.
@@ -341,6 +366,6 @@ function show(root: HTMLElement, s: Strings, data: ListSnapshot, code: string): 
   document.title = `${data.name}${data.artist ? ` — ${data.artist}` : ''} · Sonar`
   header(root, s, data)
   rows(root, s, data, code)
-  openInApp(root, code)
+  openInApp(root, s, code)
   return playlistPlayer(root, s, data, code)
 }
