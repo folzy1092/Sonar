@@ -67,6 +67,16 @@ with sync_playwright() as pw:
         pins.nth(-2).press('Home')
         assert pins.first.evaluate('el=>el === document.activeElement')
 
+    load('n=8&adjacent&queue')
+    queue = page.evaluate('audit.snapshot()')
+    for length in (0, 2):
+        choose(length)
+        refs = page.evaluate('audit.setBuilder.rows.map(row => row.track.ref)')
+        assert len(refs) == len(set(order())) == 8
+        assert all(a != b for a, b in zip(refs, refs[1:])), refs
+        assert page.evaluate('audit.snapshot()') == queue
+    print('four adjacent pairs separated in both full and timed drafts')
+
     load('n=12&dupes&queue&own')
     queue = page.evaluate('audit.snapshot()')
     assert queue['pair'] == ['item-3', 'item-4'] and queue['manual'] == [3,0] and queue['playing']

@@ -16,6 +16,7 @@ export type SetLength = typeof SET_LENGTHS[number]
 
 export interface TimedTrack {
   ref: string
+  sourceRef?: string
   durationMs: number
   analysis: BlendAnalysis | null
   rate: number
@@ -110,8 +111,8 @@ export async function timeSet(
     if (!(durationMs > 0 && Number.isFinite(durationMs) && track.rate >= .5 && track.rate <= 2)) continue
     pool.set(track.ref, { ...track, analysis, durationMs })
   }
-  const input = [...pool.values()].map(({ ref, analysis: a }) => ({
-    ref, bpm: a?.bpm ?? null, key: a?.key ?? null, loudness: a?.loudness ?? null,
+  const input = [...pool.values()].map(({ ref, sourceRef, analysis: a }) => ({
+    ref, sourceRef, bpm: a?.bpm ?? null, key: a?.key ?? null, loudness: a?.loudness ?? null,
   }))
   const order = opts.frozen && opts.order ? [...opts.order, ...pool.keys()] : opts.order
   const ranked = order ? rankInOrder(input, order) : buildSet(input, curve)

@@ -59,8 +59,8 @@ interface Preview {
   pins: ReadonlySet<string>
 }
 
-const inputOf = (ref: string, a?: BlendAnalysis | null): SetInput => ({
-  ref, bpm: a?.bpm ?? null, key: a?.key ?? null, loudness: a?.loudness ?? null,
+const inputOf = (ref: string, sourceRef: string, a?: BlendAnalysis | null): SetInput => ({
+  ref, sourceRef, bpm: a?.bpm ?? null, key: a?.key ?? null, loudness: a?.loudness ?? null,
 })
 
 class SetBuilderStore {
@@ -289,7 +289,7 @@ class SetBuilderStore {
     const current = () => revision === this.#revision
     const previous = this.#preview
     const before = previous?.result.rows.map(row => row.ref) ?? []
-    const input = tracks.map((tr, i) => inputOf(String(i), analysis(tr.ref)))
+    const input = tracks.map((tr, i) => inputOf(String(i), tr.ref, analysis(tr.ref)))
     const pins = this.pins
     let order: string[] | undefined
     if (changing) {
@@ -386,7 +386,7 @@ class SetBuilderStore {
       const first = player.current?.ref === track.ref || (!player.current && !saved && !tempo.keep)
         ? { rate: tempo.rate, linked: tempo.linked } : undefined
       return {
-        ref: String(i), durationMs: track.duration_ms, rate: sound.rate, linked: sound.linked, first,
+        ref: String(i), sourceRef: track.ref, durationMs: track.duration_ms, rate: sound.rate, linked: sound.linked, first,
         analysis: analysis(track.ref) ?? null, vocals: player.blendVocalsOf(track.ref)?.timing,
       }
     })
@@ -487,7 +487,7 @@ class SetBuilderStore {
       this.pins = new Set(restore.pins.map(String))
       const pins = restore.basePins.length === this.pins.size && restore.basePins.every(i => this.pins.has(String(i)))
         ? this.pins : new Set(restore.basePins.map(String))
-      const input = tracks.map((t, i) => inputOf(String(i), this.#found.get(swap?.slot === String(i) ? swap.track.ref : t.ref)))
+      const input = tracks.map((t, i) => inputOf(String(i), t.ref, this.#found.get(swap?.slot === String(i) ? swap.track.ref : t.ref)))
       const result = rankInOrder(input, restore.order.map(String))
       this.#preview = { result, timed: null, minutes: this.minutes, curve: this.curve, energy: this.energy,
         pins, order: restore.baseOrder?.map(String) }

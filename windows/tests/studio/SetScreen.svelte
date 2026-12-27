@@ -33,7 +33,7 @@
   tempo.keep = !q.has('once')
   const names = ['Медленный свет','Точка на карте','Долина','Северный берег','Шаг за шагом','Мост','Вечерний трамвай','Первая звезда']
   const tracks = Array.from({length:Number(q.get('n') || 48)}, (_,i) => ({
-    ref:'sc:'+(q.has('dupes') && [3,8].includes(i) ? 1 : i+1), item_id:'item-'+(i+1), title:names[i%names.length]+' · '+(i+1), artist:'Синтетика', artists:[],
+    ref:'sc:'+(q.has('adjacent') ? 1+Math.floor(i/2) : q.has('dupes') && [3,8].includes(i) ? 1 : i+1), item_id:'item-'+(i+1), title:names[i%names.length]+' · '+(i+1), artist:'Синтетика', artists:[],
     duration_ms:q.has('unknown') ? 0 : q.has('huge') ? 1270000 : 180000, available:true, album:null, cover_url:null, url:null, explicit:false,
   }))
   if (q.has('queue')) {
