@@ -299,6 +299,29 @@ final class RenderOutputTests: XCTestCase {
         return try XCTUnwrap(store.singleOutputAuthorization(ref: ref))
     }
 
+    func testOneClockDuringRapidComparison() throws {
+        let a = [SIMD2<Float>](repeating: SIMD2(0.2, 0), count: 9600)
+        let b = [SIMD2<Float>](repeating: SIMD2(0, 0.7), count: 9600)
+        let mix = try ClipComparison(a, b)
+        var left = [Float](repeating: 0, count: 96), right = left
+        for i in 0..<100 {
+            mix.selected.store((1...10).contains(i) ? 1 : i % 2, ordering: .releasing)
+            mix.read(&left, &right, count: 96)
+            if i < 98 {
+                for j in left.indices { XCTAssertEqual(left[j] + right[j], 0.2, accuracy: 1e-6) }
+            }
+            if i == 8 { XCTAssertEqual(right[0], 0.2, accuracy: 1e-6) }
+            XCTAssertEqual(mix.finished.load(ordering: .acquiring), i == 99)
+        }
+        let longer = try ClipComparison(a, Array(b.prefix(480)))
+        for _ in 0..<20 { longer.read(&left, &right, count: 96) }
+        XCTAssertFalse(longer.finished.load(ordering: .acquiring))
+        longer.selected.store(1, ordering: .releasing)
+        longer.read(&left, &right, count: 96)
+        XCTAssertTrue(longer.finished.load(ordering: .acquiring))
+        XCTAssertThrowsError(try ClipComparison(a, [.zero]))
+    }
+
     func testIndependentTransitionClip() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }

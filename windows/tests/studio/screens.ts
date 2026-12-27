@@ -3,6 +3,7 @@ import '../full-player-polish/start'
 import { sidePane } from '../../src/app/side-pane.svelte'
 import { home } from '../../src/pages/home-data.svelte'
 import { mixes } from '../../src/pages/mixes.svelte'
+import { theme, coverInfo } from '../../src/theme/theme.svelte'
 import { player } from '../../src/player/player.svelte'
 import { lyrics } from '../../src/lyrics/lyrics.svelte'
 import { settings } from '../../src/lib/settings.svelte'
@@ -29,6 +30,7 @@ function art(i: number) {
 const artSet = Array.from({ length: 12 }, (_, i) => art(i))
 const client = window as any
 client.studio = {
+  theme, coverInfo,
   setup(cool = false, long = false) {
     client.fixture.setup('dark')
     sidePane.close()

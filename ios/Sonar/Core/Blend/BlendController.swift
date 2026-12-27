@@ -573,6 +573,11 @@ final class BlendController {
         return false
     }
 
+    var previewAlternative: TransitionPlan? {
+        guard phase == .planned, let next else { return nil }
+        return options.first { $0 != next.plan }
+    }
+
     /// С какой мс A слушать предпросмотр перехода (за 8 с до старта B).
     func previewAtMs() -> Double? {
         guard let pair, !started() else { return nil }

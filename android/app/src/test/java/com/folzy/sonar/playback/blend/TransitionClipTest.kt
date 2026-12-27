@@ -41,6 +41,32 @@ class TransitionClipTest {
         assertEquals(0f, abs(result.last()))
     }
 
+    @Test fun comparisonUsesOneClockAndOneMatchedStereoOutput() {
+        val left = FloatArray(19200) { if (it % 2 == 0) .2f else 0f }
+        val right = FloatArray(19200) { if (it % 2 == 0) 0f else .7f }
+        val pair = ClipComparison(left, right)
+        val block = FloatArray(192)
+        var read = 0
+        repeat(100) { n ->
+            pair.selected.set(if (n in 1..10) 1 else n % 2)
+            read += pair.read(block)
+            for (i in block.indices step 2) {
+                val total = block[i] + block[i+1]
+                if (n < 98) assertEquals(.2f, total, .000001f)
+                if (n == 8) assertEquals(.2f, block[i+1], .000001f)
+            }
+        }
+        assertEquals(19200, read)
+        assertEquals(0, pair.read(block))
+        val longer = ClipComparison(left, right.copyOf(960))
+        var total = 0
+        repeat(100) { total += longer.read(block) }
+        assertEquals(left.size, total)
+        longer.selected.set(1)
+        assertEquals(0, longer.read(block))
+        assertFails { ClipComparison(left, FloatArray(128)) }
+    }
+
     @Test fun rejectsShortFilesAndTruncatedReads() {
         val plan = BlendFixtures.planOf(BlendKind.DROP)
         assertFails { TransitionClip(plan.copy(outMs = 1000.0), a, b) }

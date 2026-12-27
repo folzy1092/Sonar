@@ -328,7 +328,7 @@ mod relocation_tests {
     let before = dir.join("old");
     let after = dir.join("new");
     std::fs::create_dir_all(before.join("nested")).unwrap();
-    let song = before.join("nested/song.wav");
+    let song = before.join("nested").join("song.wav");
     write_wav(&song, 300);
     let original = std::fs::read(&song).unwrap();
     let key = local_ref(&song);
@@ -346,7 +346,7 @@ mod relocation_tests {
     rescan(&mut db, std::slice::from_ref(&before));
     assert!(db.local_choices().unwrap().is_empty());
     rescan(&mut db, &[before, after.clone()]);
-    let moved = after.join("nested/song.wav");
+    let moved = after.join("nested").join("song.wav");
     assert_eq!(db.local_file(&key).unwrap().unwrap().path, moved.to_string_lossy());
     assert_eq!(std::fs::read(moved).unwrap(), original);
     drop(db);

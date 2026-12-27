@@ -43,7 +43,7 @@ internal object ClipOutput {
         data
     }
 
-    suspend fun play(context: Context, data: FloatArray) = withContext(Dispatchers.IO) {
+    suspend fun play(context: Context, data: ClipComparison) = withContext(Dispatchers.IO) {
         val rate = TransitionClip.RATE
         val mask = AudioFormat.CHANNEL_OUT_STEREO
         val encoding = AudioFormat.ENCODING_PCM_FLOAT
@@ -60,15 +60,22 @@ internal object ClipOutput {
             try {
                 currentCoroutineContext().ensureActive()
                 track.play()
-                withTimeout(5000L + data.size * 500L / rate) {
-                    var pos = 0
-                    while (pos < data.size) {
-                        ensureActive()
-                        val n = track.write(data, pos, minOf(data.size - pos, 4096), AudioTrack.WRITE_NON_BLOCKING)
-                        check(n >= 0)
-                        if (n == 0) delay(8) else pos += n
+                withTimeout(5000L + data.frames * 1000L / rate) {
+                    val block = FloatArray(960)
+                    var queued = 0
+                    while (true) {
+                        val size = data.read(block)
+                        if (size == 0) break
+                        queued += size / 2
+                        var pos = 0
+                        while (pos < size) {
+                            ensureActive()
+                            val n = track.write(block, pos, size - pos, AudioTrack.WRITE_NON_BLOCKING)
+                            check(n >= 0)
+                            if (n == 0) delay(5) else pos += n
+                        }
                     }
-                    while (track.playbackHeadPosition < data.size / 2) delay(12)
+                    while (track.playbackHeadPosition < queued) delay(12)
                 }
             } finally {
                 try { track.pause(); track.flush() } finally { track.release() }

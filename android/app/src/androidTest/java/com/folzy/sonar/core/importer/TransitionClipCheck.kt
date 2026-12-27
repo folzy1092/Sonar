@@ -8,6 +8,7 @@ import com.folzy.sonar.core.blend.BlendKind
 import com.folzy.sonar.core.blend.TransitionPlan
 import com.folzy.sonar.playback.PlaybackService
 import com.folzy.sonar.playback.blend.ClipOutput
+import com.folzy.sonar.playback.blend.ClipComparison
 import com.folzy.sonar.playback.blend.MediaCodecBlendDecoder
 import com.folzy.sonar.playback.blend.TransitionClip
 import java.io.File
@@ -53,8 +54,9 @@ internal suspend fun checkTransitionClip(context: Context, directory: File): Str
         fun peak(sec: Int, ch: Int) = (sec * rate until (sec + 1) * rate).maxOf { abs(pcm[it*2+ch]) }
         check(peak(10, 0) > 0.14 && peak(10, 1) == 0f)
         check(peak(40, 1) > 0.14 && peak(40, 0) == 0f)
-        val output = launch { ClipOutput.play(context, pcm) }
-        delay(1250)
+        val pair = ClipComparison(pcm, FloatArray(pcm.size) { pcm[it] * 0.6f })
+        val output = launch { ClipOutput.play(context, pair) }
+        repeat(25) { pair.selected.set(it % 2); delay(50) }
         check(output.isActive)
         output.cancelAndJoin()
         val after = PlaybackService.state.value

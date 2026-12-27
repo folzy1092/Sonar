@@ -1,5 +1,6 @@
 import AVFoundation
 import Observation
+import Synchronization
 
 /// Временная шкала не обращается к основной очереди. Шаг 1/64 такта совпадает с preview.ts.
 struct TransitionClip: Sendable {
@@ -105,6 +106,62 @@ struct TransitionClip: Sendable {
     }
 }
 
+/// Единственный читатель — аудиопоток. На нём нет декодирования, выделения памяти или ожидания.
+final class ClipComparison: @unchecked Sendable {
+    private let first: [SIMD2<Float>]
+    private let second: [SIMD2<Float>]
+    let hasAlternative: Bool
+    let selected = Atomic<Int>(0)
+    let finished = Atomic<Bool>(false)
+    private var cursor = 0
+    private var mix: Float = 0
+    private let gainA: Float
+    private let gainB: Float
+
+    init(_ first: [SIMD2<Float>], _ second: [SIMD2<Float>]? = nil) throws {
+        func level(_ data: [SIMD2<Float>]) throws -> (Double, Double) {
+            var sum = 0.0, peak = 0.0
+            for s in data {
+                sum += Double(s.x) * Double(s.x) + Double(s.y) * Double(s.y)
+                peak = max(peak, Double(abs(s.x)), Double(abs(s.y)))
+            }
+            let rms = sqrt(sum / (2 * Double(data.count)))
+            guard rms.isFinite, rms > 1e-6 else { throw TransitionClip.Failure.silence }
+            return (rms, peak)
+        }
+        let a = try level(first)
+        let b = try second.map(level) ?? a
+        let target = min(a.0, b.0, a.0 * 0.9 / a.1, b.0 * 0.9 / b.1)
+        gainA = Float(target / a.0)
+        gainB = Float(target / b.0)
+        self.first = first
+        self.second = second ?? first
+        hasAlternative = second != nil
+    }
+
+    func read(_ left: UnsafeMutablePointer<Float>, _ right: UnsafeMutablePointer<Float>, count: Int) {
+        let goal: Float = selected.load(ordering: .acquiring) == 1 ? 1 : 0
+        let frames = goal == 1 ? second.count : first.count
+        if cursor == 0 { mix = goal }
+        for i in 0..<count {
+            guard cursor < frames else {
+                left[i] = 0
+                right[i] = 0
+                continue
+            }
+            mix += min(1 / 288, max(-1 / 288, goal - mix))
+            let fade = min(1, Float(frames - 1 - cursor) / 192)
+            let a = cursor < first.count ? first[cursor] : .zero
+            let b = cursor < second.count ? second[cursor] : .zero
+            let sample = a * (gainA * (1 - mix)) + b * (gainB * mix)
+            left[i] = sample.x * fade
+            right[i] = sample.y * fade
+            cursor += 1
+        }
+        if cursor >= frames { finished.store(true, ordering: .releasing) }
+    }
+}
+
 /// Отдельный короткоживущий выход без очереди, пульта и публикации прослушивания.
 @MainActor @Observable
 final class TransitionClipSession {
@@ -113,7 +170,9 @@ final class TransitionClipSession {
     private(set) var failed = false
     private var serial = 0
     @ObservationIgnored private var task: Task<Void, Never>?
-    @ObservationIgnored private var node: AVAudioPlayerNode?
+    private(set) var selected = -1
+    private(set) var unavailable: TransitionPlan?
+    @ObservationIgnored private var comparison: ClipComparison?
     @ObservationIgnored private var output: AVAudioEngine?
 
     static func file(_ ref: String) -> RenderStream.File? {
@@ -125,31 +184,52 @@ final class TransitionClipSession {
         serial &+= 1
         task?.cancel()
         task = nil
-        node?.stop()
         output?.stop()
-        node = nil
+        selected = -1
+        comparison = nil
         output = nil
         loading = false
         playing = false
         failed = false
     }
 
-    func start(_ next: BlendNext, a: BlendAnalysis, b: BlendAnalysis, valid: @escaping @MainActor () -> Bool) {
+    func start(_ next: BlendNext, alternate: TransitionPlan?, index: Int, a: BlendAnalysis, b: BlendAnalysis, valid: @escaping @MainActor () -> Bool) {
         stop()
         guard valid(), let first = Self.file(next.from), let second = Self.file(next.to) else { failed = true; return }
+        if alternate != nil { unavailable = nil }
         let run = serial
+        selected = index
         loading = true
         task = Task { [weak self] in
             let render = Task.detached(priority: .userInitiated) {
                 let clip = try TransitionClip(next.plan, a: a, b: b)
-                return try await clip.render(first, second)
+                let data = try await clip.render(first, second)
+                guard let alternate else { return try ClipComparison(data) }
+                try Task.checkCancellation()
+                do {
+                    let other = try TransitionClip(alternate, a: a, b: b)
+                    return try await ClipComparison(data, other.render(first, second))
+                } catch {
+                    try Task.checkCancellation()
+                    return try ClipComparison(data)
+                }
             }
             do {
                 let audio = try await withTaskCancellationHandler { try await render.value } onCancel: { render.cancel() }
                 guard let self, serial == run else { return }
                 guard valid(), Self.file(next.from) == first, Self.file(next.to) == second else { stop(); return }
-                try play(audio, run: run)
-                task = nil
+                if let alternate, !audio.hasAlternative {
+                    unavailable = alternate
+                    if selected == 1 { stop(); failed = true; return }
+                }
+                try play(audio)
+                while !audio.finished.load(ordering: .acquiring) {
+                    try await Task.sleep(for: .milliseconds(50))
+                    guard serial == run else { return }
+                    guard valid(), output?.isRunning == true else { stop(); return }
+                }
+                try await Task.sleep(for: .milliseconds(80))
+                if serial == run { stop() }
             } catch {
                 guard let self, serial == run else { return }
                 stop()
@@ -158,28 +238,28 @@ final class TransitionClipSession {
         }
     }
 
-    private func play(_ samples: [SIMD2<Float>], run: Int) throws {
-        guard let format = AVAudioFormat(standardFormatWithSampleRate: Double(TransitionClip.rate), channels: 2),
-              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
-              let channels = buffer.floatChannelData else { throw TransitionClip.Failure.missing }
-        buffer.frameLength = buffer.frameCapacity
-        for i in samples.indices {
-            channels[0][i] = samples[i].x
-            channels[1][i] = samples[i].y
+    func choose(_ index: Int) {
+        if index == selected { stop(); return }
+        selected = index
+        comparison?.selected.store(index, ordering: .releasing)
+    }
+
+    private func play(_ audio: ClipComparison) throws {
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: Double(TransitionClip.rate), channels: 2)
+        else { throw TransitionClip.Failure.missing }
+        let engine = AVAudioEngine()
+        let source = AVAudioSourceNode(format: format) { _, _, n, list in
+            let buffers = UnsafeMutableAudioBufferListPointer(list)
+            guard buffers.count == 2, let left = buffers[0].mData, let right = buffers[1].mData else { return kAudio_ParamError }
+            audio.read(left.assumingMemoryBound(to: Float.self), right.assumingMemoryBound(to: Float.self), count: Int(n))
+            return noErr
         }
-        let engine = AVAudioEngine(), player = AVAudioPlayerNode()
-        engine.attach(player)
-        engine.connect(player, to: engine.mainMixerNode, format: format)
-        node = player
+        audio.selected.store(selected, ordering: .releasing)
+        comparison = audio
+        engine.attach(source)
+        engine.connect(source, to: engine.mainMixerNode, format: format)
         output = engine
         try engine.start()
-        player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.serial == run else { return }
-                self.stop()
-            }
-        }
-        player.play()
         loading = false
         playing = true
     }

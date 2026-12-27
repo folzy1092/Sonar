@@ -25,6 +25,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import com.folzy.sonar.core.blend.BlendNext
+import com.folzy.sonar.core.blend.TransitionPlan
+import com.folzy.sonar.playback.blend.ClipComparison
 import com.folzy.sonar.playback.blend.ClipOutput
 import com.folzy.sonar.playback.blend.TransitionClip
 import kotlinx.coroutines.CancellationException
@@ -218,18 +220,21 @@ private fun NextCard(player: PlayerController, showDev: Boolean, remote: Boolean
         }
         val suggestion = blend.next
         if (suggestion != null && !remote && !blend.active && suggestion.from == a && suggestion.to == b) {
-            ClipControls(suggestion, playback.isPlaying || playback.isLoading, playback.positionMs, playback.timelineEpoch)
+            ClipControls(suggestion, blend.alternate, playback.isPlaying || playback.isLoading, playback.positionMs, playback.timelineEpoch)
         }
     }
 }
 
 @Composable
-private fun ClipControls(next: BlendNext, playing: Boolean, position: Long, epoch: Long) {
+private fun ClipControls(next: BlendNext, alternate: TransitionPlan?, playing: Boolean, position: Long, epoch: Long) {
     val context = LocalContext.current.applicationContext
     val lifecycle = LocalView.current.findViewTreeLifecycleOwner()?.lifecycle
     val owner by SonarApp.account.ownerGeneration.collectAsState()
     var available by remember(next, owner) { mutableStateOf<Boolean?>(null) }
-    var requested by remember(next, owner, playing, position, epoch) { mutableStateOf(false) }
+    var selected by remember(next, alternate, owner, playing, position, epoch) { mutableStateOf(-1) }
+    val requested = selected >= 0
+    var output by remember(next, alternate, owner) { mutableStateOf<ClipComparison?>(null) }
+    var alternativeFailed by remember(next, alternate, owner) { mutableStateOf(false) }
     var loading by remember(next, owner) { mutableStateOf(false) }
     var failed by remember(next, owner) { mutableStateOf(false) }
     val a = SonarApp.blend.peek(next.from)
@@ -240,38 +245,63 @@ private fun ClipControls(next: BlendNext, playing: Boolean, position: Long, epoc
             withContext(Dispatchers.IO) { ClipOutput.file(context, next.from) != null && ClipOutput.file(context, next.to) != null }
     }
     DisposableEffect(lifecycle, requested) {
-        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_PAUSE) requested = false }
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_PAUSE) selected = -1 }
         lifecycle?.addObserver(observer)
         onDispose { lifecycle?.removeObserver(observer) }
     }
-    LaunchedEffect(requested, next, owner, playing, epoch, position) {
+    LaunchedEffect(requested, next, alternate, owner, playing, epoch, position) {
         if (!requested || playing || a == null || b == null) return@LaunchedEffect
         failed = false
         loading = true
         try {
             val clip = TransitionClip(next.plan, a, b)
             val data = ClipOutput.render(clip, next.from, next.to, context)
+            val second = alternate?.takeUnless { alternativeFailed }?.let {
+                try {
+                    ClipOutput.render(TransitionClip(it, a, b), next.from, next.to, context)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    alternativeFailed = true
+                    if (selected == 1) return@LaunchedEffect
+                    null
+                }
+            }
+            val comparison = withContext(Dispatchers.Default) { ClipComparison(data, second) }
+            output = comparison
+            comparison.selected.set(selected)
             loading = false
-            if (requested && lifecycle?.currentState == Lifecycle.State.RESUMED) ClipOutput.play(context, data)
+            if (requested && lifecycle?.currentState == Lifecycle.State.RESUMED) ClipOutput.play(context, comparison)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             failed = true
         } finally {
             loading = false
-            requested = false
+            output = null
+            selected = -1
         }
     }
     val hint = when {
         playing -> t("Поставь плеер на паузу для сравнения.")
         available == null || loading -> t("Загрузка…")
         available != true -> t("Для сравнения нужны два локальных файла до 10 минут каждый.")
-        failed -> t("Не удалось подготовить фрагменты. Проверь длину и доступность файлов.")
+        failed || alternativeFailed -> t("Не удалось подготовить фрагменты. Проверь длину и доступность файлов.")
         else -> t("12 с до перехода и 15 с после. Без коррекции высоты тона.")
     }
     Text(hint, style = TypeScale.small.style(), color = Theme.textSecondary)
-    BlendPill(if (requested) t("Остановить") else t("Слушать"), selected = requested,
-        enabled = !playing && available == true, modifier = Modifier.fillMaxWidth()) { requested = !requested }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Sp.s2)) {
+        val plans = listOfNotNull(next.plan, alternate?.takeUnless { alternativeFailed })
+        plans.forEachIndexed { i, _ ->
+            val title = if (selected == i) t("Остановить") else t("Слушать")
+            val text = if (plans.size == 1) title else (if (i == 0) "A" else "B") + " · " + title
+            BlendPill(text, selected = selected == i, enabled = !playing && available == true,
+                modifier = Modifier.weight(1f)) {
+                selected = if (selected == i) -1 else i
+                if (selected >= 0) output?.selected?.set(selected)
+            }
+        }
+    }
 }
 
 @Composable

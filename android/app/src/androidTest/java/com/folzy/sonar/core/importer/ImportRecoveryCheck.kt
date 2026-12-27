@@ -46,6 +46,14 @@ import com.folzy.sonar.features.player.LyricsMenuSheet
 import com.folzy.sonar.features.settings.PlaylistPack
 import com.folzy.sonar.features.stats.ListeningCalendar
 import com.folzy.sonar.ui.theme.SonarTheme
+import com.folzy.sonar.ui.theme.TypeGrid
+import com.folzy.sonar.ui.theme.TypeGridShelf
+import com.folzy.sonar.ui.theme.TypeGridSetting
+import com.folzy.sonar.ui.theme.LocalTypeGrid
+import com.folzy.sonar.ui.components.TrackRow
+import com.folzy.sonar.features.home.MosaicCard
+import com.folzy.sonar.features.player.PlayerTitleBlock
+import com.folzy.sonar.features.settings.ToggleRow
 import com.folzy.sonar.ui.theme.Theme
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
@@ -97,6 +105,7 @@ class ImportRecoveryCheck : Instrumentation() {
                         "calendar" -> calendar()
                         "storage" -> storage()
                         "sync" -> syncRows()
+                        "grid" -> typeGrid()
                         "clip" -> {
                             startActivitySync(Intent(targetContext, SonarActivity::class.java)
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -176,6 +185,49 @@ class ImportRecoveryCheck : Instrumentation() {
     }
 
     /** Календарь на изолированной истории. Смена зоны, возврат к исходному дню и личный список. */
+    private suspend fun typeGrid(): String {
+        val activity = startActivitySync(Intent(targetContext, SonarActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as SonarActivity
+        val tracks = listOf(
+            Track("sc:301", "Вечерний рейс", "Северный берег", durationMs = 198000),
+            Track("sc:302", "Цвет холодного неба", "Полдень", durationMs = 276000),
+            Track("sc:303", "Zwischen den Häusern und den Gärten", "Nachthafen", durationMs = 234000),
+        )
+        val changes = kotlinx.coroutines.channels.Channel<Boolean>(2)
+        val prefs = targetContext.getSharedPreferences("test_type_grid", 0)
+        prefs.edit().clear().commit()
+        val look = TypeGridSetting(prefs)
+        runOnMainSync {
+            activity.setContent {
+                SonarTheme {
+                    androidx.compose.runtime.CompositionLocalProvider(LocalTypeGrid provides look) {
+                        Column(Modifier.fillMaxSize().background(Theme.background)
+                            .padding(horizontal = 20.dp, vertical = 48.dp),
+                            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
+                            ToggleRow(com.folzy.sonar.R.drawable.ic_grid, "Крупный шрифт и плотная сетка", null,
+                                look.enabled, { look.select(it); changes.trySend(it) })
+                            TypeGridShelf(148.dp, 12.dp) { side, gap ->
+                                androidx.compose.foundation.layout.Row(
+                                    horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(gap)) {
+                                    for (item in tracks.take(if (look.enabled) 3 else 2)) {
+                                        MosaicCard(item.title, item.artist, emptyList(), {}, side = side)
+                                    }
+                                }
+                            }
+                            if (look.enabled) PlayerTitleBlock(tracks.first(), false, {}, titleSize = TypeGrid.titleSize(350f, 1f))
+                            else PlayerTitleBlock(tracks.first(), false, {})
+                            for (track in tracks) TrackRow(track, {}, dense = look.enabled)
+                        }
+                    }
+                }
+            }
+        }
+        check(changes.receive() && TypeGridSetting(prefs).enabled)
+        check(!changes.receive() && !TypeGridSetting(prefs).enabled)
+        delay(1800)
+        return "grid toggled and restored"
+    }
+
     private suspend fun syncRows(): String {
         val activity = startActivitySync(Intent(targetContext, SonarActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as SonarActivity

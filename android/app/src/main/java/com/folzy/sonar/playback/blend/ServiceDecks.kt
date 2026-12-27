@@ -169,6 +169,7 @@ data class BlendUiState(
     val phaseErrMs: Double = 0.0,
     /** Для текущей пары планировщик не нашел подходящего момента. Ошибка загрузки или вывода B — другая причина. */
     val failed: Boolean = false,
+    val alternate: com.folzy.sonar.core.blend.TransitionPlan? = null,
 )
 
 internal class ServiceDecks(
@@ -624,6 +625,7 @@ internal class ServiceDecks(
             phase = blend.phase,
             active = blend.isActive,
             next = next,
+            alternate = next?.let { chosen -> blend.options.firstOrNull { it != chosen.plan } },
             current = blend.current,
             done = blend.done,
             phaseErrMs = blend.phaseErrMs,

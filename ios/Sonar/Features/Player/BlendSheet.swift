@@ -156,6 +156,7 @@ struct BlendSheet: View {
     private func clipControls(_ next: BlendNext, _ a: BlendAnalysis, _ b: BlendAnalysis) -> some View {
         let paused = !engine.isPlaying && !engine.isLoading
         let running = clip.loading || clip.playing
+        let alternate = engine.blend.previewAlternative.flatMap { $0 == clip.unavailable ? nil : $0 }
         let owner = RemoteLibraryScope.ownerKey
         let available = (1...600_000).contains(a.durationMs) && (1...600_000).contains(b.durationMs) &&
             TransitionClipSession.file(next.from) != nil && TransitionClipSession.file(next.to) != nil
@@ -166,12 +167,18 @@ struct BlendSheet: View {
             t("12 с до перехода и 15 с после. Без коррекции высоты тона.")
         return VStack(alignment: .leading, spacing: 8) {
             Text(hint).font(.footnote).foregroundStyle(Theme.textSecondary).fixedSize(horizontal: false, vertical: true)
-            pill(running ? t("Остановить") : t("Слушать"), selected: running, enabled: running || (paused && available)) {
-                if running { clip.stop(); return }
-                let position = engine.position
-                clip.start(next, a: a, b: b) {
-                    !engine.isPlaying && !engine.isLoading && engine.position == position &&
-                        engine.blend.next == next && RemoteLibraryScope.ownerKey == owner && !engine.inRoom
+            HStack(spacing: 8) {
+                ForEach(0..<(alternate == nil ? 1 : 2), id: \.self) { i in
+                    let title = clip.selected == i ? t("Остановить") : t("Слушать")
+                    let label = alternate == nil ? title : (i == 0 ? "A" : "B") + " · " + title
+                    pill(label, selected: clip.selected == i, enabled: running || (paused && available)) {
+                        if running { clip.choose(i); return }
+                        let position = engine.position
+                        clip.start(next, alternate: alternate, index: i, a: a, b: b) {
+                            !engine.isPlaying && !engine.isLoading && engine.position == position &&
+                                engine.blend.next == next && RemoteLibraryScope.ownerKey == owner && !engine.inRoom
+                        }
+                    }
                 }
             }
         }
