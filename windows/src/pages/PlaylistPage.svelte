@@ -625,6 +625,22 @@
     overflow-y: auto;
     scrollbar-width: none;
   }
+  .tracks:has(> :global(.empty)) {
+    container: list-state / size;
+  }
+  @container list-state (max-height: 300px) {
+    .tracks > :global(.empty) {
+      padding: var(--sp-3) var(--sp-4);
+      gap: var(--sp-2);
+      overflow-wrap: anywhere;
+    }
+    .tracks > :global(.empty p) {
+      max-width: 56ch;
+    }
+    .tracks > :global(.empty .badge) {
+      display: none;
+    }
+  }
   .tracks::-webkit-scrollbar {
     display: none;
   }

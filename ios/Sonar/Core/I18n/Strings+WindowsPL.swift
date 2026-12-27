@@ -742,6 +742,7 @@ extension I18n {
         "Добавить вебхук": "Dodaj webhook",
         "Добавить к себе": "Dodaj do moich presetów",
         "Добавить папку": "Dodaj folder",
+        "Добавить первые {n} треков из {total}?": "Dodać pierwsze {n} z {total} utworów?",
         "Добавить, что играет у меня": "Dodaj to, co u mnie gra",
         "Добавлен": "Dodano",
         "Добавлен за последние": "Dodano w ciągu ostatnich",

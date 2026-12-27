@@ -1,5 +1,6 @@
 // Английский словарь (playlist-copy).
 export default {
+  'Добавить первые {n} треков из {total}?': 'Add the first {n} of {total} tracks?',
   'Свободных мест в плейлисте — {n}': 'Free slots in this playlist: {n}',
   'В очередь не попадут {n}': 'Excluded from the queue: {n}',
   'В плейлисте поместится до {n} треков': 'This playlist can hold up to {n} tracks',

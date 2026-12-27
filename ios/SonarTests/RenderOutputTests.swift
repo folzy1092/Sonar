@@ -58,6 +58,81 @@ final class RenderOutputTests: XCTestCase {
         return input
     }
 
+    /// IOS-03. На выходе одного и того же микшера различаем стерео, моно,
+    /// выключенную громкость и поток из нулей, у которого всё равно идёт время.
+    func testStereoIdentityBeforeAndAfterDSPAndTransfer() throws {
+        try start()
+        defer { output.stop() }
+        func install(_ slot: Int, eq: Bool, mono: Bool = false, zero: Bool = false) -> RenderBus.Input {
+            let params = AudioTapParams()
+            var gains = Equalizer.flat
+            gains[4] = 4
+            params.update(gains: gains, eqEnabled: eq, normalize: false)
+            let stream = RenderStream(origin: 0, end: 48_000)
+            XCTAssertTrue(stream.append(48_000) { i in
+                if zero { return SIMD2<Float>.zero }
+                let t = Double(i) * 2 * .pi / 48_000
+                let l = Float(0.28 * sin(400 * t))
+                return SIMD2(l, mono ? l : Float(0.16 * cos(600 * t)))
+            })
+            let voice = RenderVoice(leveler: false, params: params)
+            voice.playing.store(true, ordering: .releasing)
+            let input = RenderBus.Input(voice, stream)
+            output.bus.install(input, at: slot)
+            return input
+        }
+        func inspect(_ tag: String, mono: Bool = false) throws -> SIMD2<Float> {
+            _ = try pull(2400)
+            let frames = try pull(2400)
+            var peak = SIMD2<Float>.zero
+            var left = 0.0, right = 0.0, cross = 0.0
+            var frequency = SIMD2<Int>.zero
+            for (i, f) in frames.enumerated() {
+                let x = Double(f.x), y = Double(f.y)
+                left += x * x
+                right += y * y
+                cross += x * y
+                for k in 0..<2 {
+                    peak[k] = max(peak[k], abs(f[k]))
+                    if i > 0 && frames[i-1][k] <= 0 && f[k] > 0 { frequency[k] += 20 }
+                }
+            }
+            let correlation = cross / sqrt(left * right)
+            print("IOS-03 \(tag) hz=\(frequency) peaks=\(peak) corr=\(correlation)")
+            XCTAssertEqual(frequency.x, 400, accuracy: 20)
+            XCTAssertEqual(frequency.y, mono ? 400 : 600, accuracy: 20)
+            XCTAssertEqual(correlation, mono ? 1 : 0, accuracy: 0.005)
+            XCTAssertGreaterThan(peak.x, 0.05)
+            XCTAssertGreaterThan(peak.y, 0.05)
+            return peak
+        }
+
+        let a = install(0, eq: false)
+        let dry = try inspect("dry")
+        XCTAssertEqual(dry.x, 0.28, accuracy: 0.005)
+        XCTAssertEqual(dry.y, 0.16, accuracy: 0.005)
+        let b = install(1, eq: true)
+        a.voice.fadeOut(frames: 1920)
+        b.voice.fadeIn(frames: 1920)
+        _ = try pull(1920)
+        output.bus.install(nil, at: 0)
+        let wet = try inspect("eq")
+        XCTAssertGreaterThan(wet.x, dry.x * 1.05)
+        XCTAssertGreaterThan(wet.y, dry.y * 1.05)
+        b.voice.gain.store(0, ordering: .releasing)
+        let muted = try pull(2400)
+        XCTAssertTrue(muted.allSatisfy { $0 == .zero })
+        XCTAssertEqual(b.stream.position.load(ordering: .acquiring), 9120)
+        output.bus.install(nil, at: 1)
+        _ = install(0, eq: true, mono: true)
+        _ = try inspect("mono", mono: true)
+        let silent = install(0, eq: true, zero: true)
+        let zeros = try pull(2400)
+        XCTAssertTrue(zeros.allSatisfy { $0 == .zero })
+        XCTAssertEqual(silent.stream.position.load(ordering: .acquiring), 2400)
+        XCTAssertEqual(clips, 0)
+    }
+
     func testAlternatingMixerWithStarvationAnd63msReuse() throws {
         try start()
         defer { output.stop() }

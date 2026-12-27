@@ -1,5 +1,6 @@
 // Польский словарь (playlist-copy).
 export default {
+  'Добавить первые {n} треков из {total}?': 'Dodać pierwsze {n} z {total} utworów?',
   'Свободных мест в плейлисте — {n}': 'Wolne miejsca na playliście: {n}',
   'В очередь не попадут {n}': 'Poza kolejką: {n}',
   'В плейлисте поместится до {n} треков': 'Ta playlista może pomieścić do {n} utworów',

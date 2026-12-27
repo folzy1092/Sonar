@@ -1,5 +1,6 @@
 // Испанский словарь (playlist-copy).
 export default {
+  'Добавить первые {n} треков из {total}?': '¿Añadir las primeras {n} canciones de {total}?',
   'Свободных мест в плейлисте — {n}': 'Espacios disponibles en la lista: {n}',
   'В очередь не попадут {n}': 'Quedarán fuera de la cola: {n}',
   'В плейлисте поместится до {n} треков': 'En la lista caben hasta {n} canciones',

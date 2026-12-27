@@ -1,5 +1,6 @@
 // Немецкий словарь (playlist-copy).
 export default {
+  'Добавить первые {n} треков из {total}?': 'Die ersten {n} von {total} Titeln hinzufügen?',
   'Свободных мест в плейлисте — {n}': 'Freie Plätze in der Playlist: {n}',
   'В очередь не попадут {n}': 'Nicht in der Warteschlange: {n}',
   'В плейлисте поместится до {n} треков': 'In diese Playlist passen bis zu {n} Titel',
