@@ -5,16 +5,13 @@
 import base64
 from contextlib import contextmanager
 import hashlib
-from http.client import HTTPConnection, HTTPException
 import json
 import os
 from pathlib import Path
 import re
-import socket
 import subprocess
 from tempfile import TemporaryDirectory
 import time
-from urllib.parse import urlsplit
 import wave
 
 from playwright.sync_api import sync_playwright, expect, Error
@@ -54,34 +51,47 @@ def runtime_version():
     return None
 
 
-def attach(pw, port, app):
-    deadline = time.monotonic() + 40
-    last = "process stopped before connection"
-    while time.monotonic() < deadline and app.poll() is None:
-        client = HTTPConnection("127.0.0.1", port, timeout=2)
+def active_endpoint(profile):
+    # Номер выбирает сам WebView2. При фиксированном свободном порте между bind и
+    # запуском оставалась гонка. Читаем только файл созданного этим прогоном профиля.
+    for marker in (profile / "EBWebView" / "DevToolsActivePort", profile / "DevToolsActivePort"):
         try:
-            client.request("GET", "/json/version")
-            response = client.getresponse()
-            if response.status != 200:
-                raise HTTPException(f"version endpoint returned {response.status}")
-            endpoint = urlsplit(json.load(response)["webSocketDebuggerUrl"])
-            if endpoint.scheme != "ws" or endpoint.hostname not in ("localhost", "127.0.0.1", "::1") or endpoint.port != port:
-                raise RuntimeError("Unexpected WebView2 endpoint")
-            report["endpoint_ready"] = True
-            # Подключаемся к существующему WebView напрямую. Не меняем настройки загрузок и эмуляции.
-            return pw.chromium.connect_over_cdp(f"ws://127.0.0.1:{port}{endpoint.path}",
-                                                is_local=True, no_defaults=True, timeout=8000)
-        except (OSError, HTTPException, ValueError, KeyError, Error) as exc:
-            detail = re.sub(r"ws://\S+", "<loopback>", str(exc)).splitlines()
-            last = f"{type(exc).__name__}: {detail[0][:140] if detail else 'no details'}"
-        finally:
-            client.close()
+            lines = marker.read_text(encoding="ascii").splitlines()
+            if len(lines) < 2 or not lines[0].isdecimal():
+                continue
+            port = int(lines[0])
+            if 0 < port < 65536 and re.fullmatch(r"/devtools/browser/[a-fA-F0-9-]{32,36}", lines[1]):
+                return port, lines[1]
+        except (OSError, UnicodeError, ValueError):
+            continue
+    return None
+
+
+def attach(pw, profile, app):
+    deadline = time.monotonic() + 55
+    last = "DevToolsActivePort missing"
+    while time.monotonic() < deadline and app.poll() is None:
+        endpoint = active_endpoint(profile)
+        if not endpoint:
+            time.sleep(.3)
+            continue
+        report["endpoint_ready"] = True
+        port, path = endpoint
+        for host in ("127.0.0.1", "[::1]"):
+            try:
+                browser = pw.chromium.connect_over_cdp(f"ws://{host}:{port}{path}",
+                                                        is_local=True, no_defaults=True, timeout=8000)
+                report["loopback"] = host
+                return browser
+            except Error as exc:
+                detail = re.sub(r"ws://\S+", "<loopback>", str(exc)).splitlines()
+                last = f"{type(exc).__name__}: {detail[0][:140] if detail else 'no details'}"
         time.sleep(.5)
     raise RuntimeError(f"WebView2 connection failed, exit={app.poll()}, {last}")
 
 
-def connect(pw, port, app):
-    browser = attach(pw, port, app)
+def connect(pw, profile, app):
+    browser = attach(pw, profile, app)
     deadline = time.monotonic() + 25
     while time.monotonic() < deadline:
         for ctx in browser.contexts:
@@ -178,6 +188,94 @@ def menus(page):
                 expect(menu).not_to_be_visible()
 
 
+def legacy_queue(page):
+    """Первый запуск со старой очередью. Снимок очищаем до первого воспроизведения."""
+    tracks = {track["title"]: track for track in invoke(page, "local_tracks")}
+    a, c = tracks["Dark"], tracks["Light"]
+    absent = dict(a, ref="sc:851000123", title="Offline gap", url=None, cover_url=None)
+    refs = invoke(page, "offline_refs")
+    assert a["ref"] in refs and c["ref"] in refs and absent["ref"] not in refs
+    invoke(page, "cache_tracks", tracks=[a, absent, c])
+    invoke(page, "set_setting", key="general.restore", value="queue")
+    invoke(page, "set_setting", key="queue.show", value=True)
+    profile = invoke(page, "settings_profile_v2_effective")
+    assert profile["available"] and profile["scopeToken"]
+    scope = dict(account="local", scopeToken=profile["scopeToken"])
+    sequence = [t["ref"] for t in (a, absent, c, a, c)]
+    state = dict(device_id=None, ref=a["ref"], context="local", is_playing=False,
+                 position_ms=25000, queue=sequence, queue_index=3, shuffle=False,
+                 repeat="off", client_ts=int(time.time() * 1000))
+    invoke(page, "save_player_state", state=state, durationMs=90000, **scope)
+    saved = invoke(page, "load_player_state", **scope)
+    assert [t["ref"] for t in saved["tracks"]] == sequence
+    invoke(page, "player_snapshot_clear", **scope)
+    page.evaluate("localStorage.removeItem('sonar.snapshot.legacyDone')")
+    page.reload(wait_until="domcontentloaded")
+    page.locator(".stage").wait_for(timeout=20000)
+    page.locator("#splash").wait_for(state="detached")
+    expect(page.locator("footer.mini .title").first).to_have_text("Dark", timeout=12000)
+    page.locator('button[data-onboard-tip="player"]').click()
+    rows = page.locator("[data-queue-scroll] [data-track-row]")
+    expect(rows.locator(".title")).to_have_text(["Dark", "Light", "Dark", "Light"])
+    expect(page.locator("[data-queue-scroll] [aria-current=true][data-track-row]")).to_have_count(1)
+    expect(rows.nth(2)).to_have_attribute("aria-current", "true")
+    clock = page.locator(".times span").first
+    expect(clock).to_have_text("0:25")
+    expect(page.locator(".seek input[type=range]").first).to_have_value("25000")
+    page.wait_for_timeout(1200)
+    expect(clock).to_have_text("0:25")
+    page.screenshot(path=OUT / "WIN-A02.png")
+    report["checks"]["WIN-A02"] = {"count": 4, "current": 2, "paused_ms": 25000}
+    for index, scenario in [(0, "same"), (1, "changed")]:
+        with check(page, "WIN-A01-" + scenario):
+            late_clock(page, rows, index, scenario)
+
+
+def late_clock(page, rows, index, scenario):
+    # В момент снятия старого src логическая запись уже сменилась. Посылаем одно
+    # опоздавшее событие в слушатели реального элемента до установки нового src.
+    page.evaluate("""() => {
+      const media = HTMLMediaElement.prototype, remove = media.removeAttribute
+      window.oldTick = null
+      window.undoTick = () => { delete media.removeAttribute }
+      media.removeAttribute = function(name) {
+        if (name === 'src' && this instanceof HTMLAudioElement) {
+          undoTick()
+          Object.defineProperties(this, {
+            currentTime:{configurable:true, value:63.5}, readyState:{configurable:true, value:4}
+          })
+          try { this.dispatchEvent(new Event('timeupdate')) }
+          finally { delete this.currentTime; delete this.readyState }
+          queueMicrotask(() => {
+            const bar=document.querySelector('.seek input[type=range]')
+            window.oldTick={time:document.querySelector('.times span')?.textContent,ms:Number(bar?.value)}
+          })
+        }
+        return remove.call(this, name)
+      }
+    }""")
+    try:
+        rows.nth(index).press("Enter")
+        expect(rows.nth(index)).to_have_attribute("aria-current", "true")
+        page.wait_for_function("window.oldTick !== null")
+        snapshot = page.evaluate("window.oldTick")
+        assert snapshot == {"time": "0:00", "ms": 0}, snapshot
+        page.wait_for_function("""() => {
+          const bar=document.querySelector('.seek input[type=range]')
+          const fill=parseFloat(bar?.style.getPropertyValue('--fill'))
+          return bar && Number(bar.value)>=750 && Number(bar.value)<7000 && fill>0 && fill<9
+        }""", timeout=12000)
+        rows.nth(index).press("Enter")
+        page.wait_for_timeout(300)
+        bar = page.locator(".seek input[type=range]").first
+        paused = int(bar.input_value())
+        page.wait_for_timeout(800)
+        assert int(bar.input_value()) == paused and 0 < paused < 10000
+        report["checks"]["WIN-A01-" + scenario] = dict(snapshot, paused_ms=paused)
+    finally:
+        page.evaluate("window.undoTick?.()")
+
+
 def local_player(page, folder):
     invoke(page, "set_setting", key="general.offline", value=True)
     assert invoke(page, "offline_state")
@@ -195,6 +293,9 @@ def local_player(page, folder):
     invoke(page, "set_setting", key="storage.music_folders", value=[str(folder)])
     invoke(page, "local_rescan")
     assert len(invoke(page, "local_tracks")) == 2
+    if os.getenv("GITHUB_REF") == "refs/heads/dev":
+        with check(page, "WIN-A02"):
+            legacy_queue(page)
     for title in covers:
         with check(page, title):
             inspect_track(page, title)
@@ -261,14 +362,12 @@ def run():
         exe = target / "sonar.exe"  # имя пакета в src-tauri/Cargo.toml
         if not exe.is_file():
             raise RuntimeError("NSIS did not install sonar.exe in /D")
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            port = sock.getsockname()[1]
-        env = dict(os.environ, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=f"--remote-debugging-address=127.0.0.1 --remote-debugging-port={port}",
-                   WEBVIEW2_USER_DATA_FOLDER=str(root / "WebView2"))
+        profile = root / "WebView2"
+        env = dict(os.environ, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-address=127.0.0.1 --remote-debugging-port=0",
+                   WEBVIEW2_USER_DATA_FOLDER=str(profile))
         app = subprocess.Popen([exe], env=env)
         try:
-            page = connect(pw, port, app)
+            page = connect(pw, profile, app)
             try:
                 clips(page)
                 local_player(page, root / "Music")

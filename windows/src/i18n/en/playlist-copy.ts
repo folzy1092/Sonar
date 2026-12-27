@@ -1,5 +1,11 @@
 // Английский словарь (playlist-copy).
 export default {
+  'Свободных мест в плейлисте — {n}': 'Free slots in this playlist: {n}',
+  'В очередь не попадут {n}': 'Excluded from the queue: {n}',
+  'В плейлисте поместится до {n} треков': 'This playlist can hold up to {n} tracks',
+  'В этом плейлисте можно слушать первые {n} треков': 'You can play the first {n} tracks in this playlist',
+  'В плейлисте уже {n} треков или больше. Освободи место, чтобы добавить ещё один.': 'This playlist already has {n} tracks or more. Make room to add another one.',
+  'Здесь несколько копий. Убери нужную в самом плейлисте.': 'There are several copies. Open the playlist to remove the one you want.',
   'Трек недоступен': 'Track unavailable',
   'Версии плейлиста': 'Playlist versions',
   'Сохранить версию': 'Save version',

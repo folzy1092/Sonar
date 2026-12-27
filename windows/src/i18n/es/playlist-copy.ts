@@ -1,5 +1,11 @@
 // Испанский словарь (playlist-copy).
 export default {
+  'Свободных мест в плейлисте — {n}': 'Espacios disponibles en la lista: {n}',
+  'В очередь не попадут {n}': 'Quedarán fuera de la cola: {n}',
+  'В плейлисте поместится до {n} треков': 'En la lista caben hasta {n} canciones',
+  'В этом плейлисте можно слушать первые {n} треков': 'Puedes escuchar las primeras {n} canciones de esta lista',
+  'В плейлисте уже {n} треков или больше. Освободи место, чтобы добавить ещё один.': 'Esta lista ya tiene {n} canciones o más. Haz espacio para añadir otra.',
+  'Здесь несколько копий. Убери нужную в самом плейлисте.': 'Hay varias copias. Abre la lista para quitar la que quieras.',
   'Трек недоступен': 'Canción no disponible',
   'Версии плейлиста': 'Versiones de la lista',
   'Сохранить версию': 'Guardar versión',

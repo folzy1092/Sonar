@@ -1,5 +1,11 @@
 // Польский словарь (playlist-copy).
 export default {
+  'Свободных мест в плейлисте — {n}': 'Wolne miejsca na playliście: {n}',
+  'В очередь не попадут {n}': 'Poza kolejką: {n}',
+  'В плейлисте поместится до {n} треков': 'Ta playlista może pomieścić do {n} utworów',
+  'В этом плейлисте можно слушать первые {n} треков': 'Możesz słuchać pierwszych {n} utworów z tej playlisty',
+  'В плейлисте уже {n} треков или больше. Освободи место, чтобы добавить ещё один.': 'Ta playlista ma już co najmniej {n} utworów. Zwolnij miejsce, aby dodać kolejny.',
+  'Здесь несколько копий. Убери нужную в самом плейлисте.': 'Jest tu kilka kopii. Usuń wybraną bezpośrednio z playlisty.',
   'Трек недоступен': 'Utwór niedostępny',
   'Версии плейлиста': 'Wersje playlisty',
   'Сохранить версию': 'Zapisz wersję',

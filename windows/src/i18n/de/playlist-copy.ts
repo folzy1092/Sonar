@@ -1,5 +1,11 @@
 // Немецкий словарь (playlist-copy).
 export default {
+  'Свободных мест в плейлисте — {n}': 'Freie Plätze in der Playlist: {n}',
+  'В очередь не попадут {n}': 'Nicht in der Warteschlange: {n}',
+  'В плейлисте поместится до {n} треков': 'In diese Playlist passen bis zu {n} Titel',
+  'В этом плейлисте можно слушать первые {n} треков': 'Du kannst die ersten {n} Titel dieser Playlist hören',
+  'В плейлисте уже {n} треков или больше. Освободи место, чтобы добавить ещё один.': 'Diese Playlist enthält bereits mindestens {n} Titel. Schaffe Platz für einen weiteren Titel.',
+  'Здесь несколько копий. Убери нужную в самом плейлисте.': 'Es gibt mehrere Kopien. Entferne die gewünschte direkt in der Playlist.',
   'Трек недоступен': 'Titel nicht verfügbar',
   'Версии плейлиста': 'Playlist-Versionen',
   'Сохранить версию': 'Version speichern',
