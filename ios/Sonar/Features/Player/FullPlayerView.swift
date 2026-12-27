@@ -112,6 +112,16 @@ struct FullPlayerView: View {
             entryFocus = nil
         }
         .onChange(of: RemoteControl.shared.isActive) { _, _ in dialogs.route = nil }
+        .onChange(of: pendingSet, initial: true) { _, id in
+            guard id != nil else { return }
+            present(.setMap, from: .sound)
+        }
+    }
+
+    private var pendingSet: UUID? {
+        guard !dialogs.busy, !coverOnly, !RemoteControl.shared.isActive, scenePhase == .active,
+              !dragging, !headerDragging, !LyricPick.shared.on, !readingTools else { return nil }
+        return engine.finishedSet
     }
 
     private func present(_ content: PlayerDialogs.Content, from source: PlayerDialogs.Source) {
@@ -121,7 +131,7 @@ struct FullPlayerView: View {
         touched()
         dragDown = 0
         entryFocus = nil
-        if source == .sound { soundPanel.open() }
+        if case .sound = content { soundPanel.open() }
     }
 
     private func dialogDismissed() {
@@ -193,6 +203,9 @@ struct FullPlayerView: View {
             SpeedSheet()
                 .presentationDetents([.height(PlayerMetrics.Sheets.speedHeight), .large])
                 .presentationBackground(.ultraThinMaterial)
+        case .setMap:
+            SetTransitionSheet()
+                .presentationBackground(Theme.background)
         case .sound:
             PlayerSoundPanel(selection: $soundPanel.selection)
                 .soundPanelPresentation()

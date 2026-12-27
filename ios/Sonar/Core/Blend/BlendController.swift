@@ -338,6 +338,9 @@ final class BlendController {
     /// Переход не состоялся — обычный кроссфейд (плана нет или B не успел загрузиться): сводка для обучения (`TelemetryLive`).
     @ObservationIgnored var onFallback: (@MainActor (TransitionStat) -> Void)?
 
+    /// Строго внутри подтверждения B, до сдвига позиции в очереди.
+    @ObservationIgnored var onAccepted: (@MainActor (TransitionPlan, BlendCurves, BlendAnalysis, BlendAnalysis) -> Void)?
+
     @ObservationIgnored private unowned let host: any BlendHost
     @ObservationIgnored private var pair: Pair?
     /// Что и когда мы последний раз записали в скорость дека (`setRate`).
@@ -1213,6 +1216,7 @@ final class BlendController {
             var stat = Self.stat(of: pair.plan, pair.anA, pair.anB)
             stat.bClockStall = l.bClockStall
             done = BlendDone(from: pair.a, to: pair.b, kind: pair.plan.kind, stat: stat)
+            onAccepted?(pair.plan, pair.curves, pair.anA, pair.anB)
             event("PROMOTE_NEW_DECK_ACTIVATED")
         }
         guard l.promoted else {

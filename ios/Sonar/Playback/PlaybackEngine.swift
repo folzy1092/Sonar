@@ -218,6 +218,8 @@ final class PlaybackEngine {
     /// Очередь доиграла до конца (стоит на последнем треке, пауза): «Слушать» на экране подборки начинает
     /// её заново (`ListenAction`), а не повторяет последний трек. Снимается при загрузке трека и при игре.
     private(set) var queueEnded = false
+    private var playedSet: PlayedSet?
+
     private(set) var isLoading = false {
         didSet { if isLoading != oldValue { updateDownloadPriority() } }
     }
@@ -964,6 +966,7 @@ final class PlaybackEngine {
     @ObservationIgnored private var queueId = 0 {
         didSet {
             queueMarks = QueueMarks()
+            playedSet = nil
             stopAutoplayRequest()
             if let tempoRefill, tempoRefill.queue != queueId { clearTempoRefill() }
         }
@@ -1082,6 +1085,9 @@ final class PlaybackEngine {
     /// Сведение (docs/BLEND.md §13): контроллер, деки поверх элементов и «держим скорость и тон» на время перехода.
     @ObservationIgnored private(set) lazy var blend: BlendController = {
         let controller = BlendController(host: self)
+        controller.onAccepted = { [weak self] plan, curves, a, b in
+            self?.rememberSetTransition(plan, curves, a, b)
+        }
         controller.onFallback = { [weak self] stat in
             if self?.visiblePlayback == true { TelemetryLive.shared.blendFallback(stat) }
         }
@@ -6286,5 +6292,53 @@ extension PlaybackEngine {
             touch()
             saveSnapshot(force: true)
         }
+    }
+}
+
+extension PlaybackEngine {
+    private struct PlayedSet {
+        let id = UUID()
+        let owner: ListeningSession
+        let service: RemoteLibraryScope?
+        let privacy: UInt64?
+        var run: SetTransitionRun
+        var presented = false
+
+        @MainActor var current: Bool {
+            owner == .current && PrivateSession.shared.publicSince(privacy) && service?.isCurrent() != false
+        }
+    }
+
+    func bindPlayedSet(_ run: SetTransitionRun, owner: ListeningSession, service: RemoteLibraryScope?) {
+        guard !RemoteControl.shared.isActive, !inRoom, visiblePlayback, owner == .current,
+              run.slots.map(\.ref) == tracks.map(\.ref) else { return }
+        playedSet = PlayedSet(owner: owner, service: service, privacy: PrivateSession.shared.mark, run: run)
+    }
+
+    private func rememberSetTransition(_ plan: TransitionPlan, _ curves: BlendCurves, _ a: BlendAnalysis, _ b: BlendAnalysis) {
+        guard playedSet?.current == true, visiblePlayback, !playingPreview, !inRoom,
+              order.indices.contains(pos),
+              let next = QueueMath.nextPos(pos, length: order.count, repeat: loopMode, manual: false) else { return }
+        playedSet?.run.accepted(from: order[pos], to: order[next], a: a, b: b, plan: plan, curves: curves)
+    }
+
+    var playedTransitions: [SetTransition] {
+        guard let playedSet, playedSet.current else { return [] }
+        return playedSet.run.pairs
+    }
+
+    var finishedSet: UUID? {
+        guard let playedSet, !playedSet.presented, playedSet.current, !playedSet.run.pairs.isEmpty,
+              queueEnded || (isInAuto && order.indices.contains(pos) &&
+                  !order[pos...].contains(where: playedSet.run.slots.indices.contains)) else { return nil }
+        return playedSet.id
+    }
+
+    func shownSetTransitions() { playedSet?.presented = true }
+
+    var transitionReplayVolume: Float? {
+        guard !stereoCheck.running, !PrivateSession.shared.active, !RemoteFlags.shared.isOff(RemoteFlags.blend),
+              !SonarDeep.locked(SonarDeep.mine()), case let .ready(volume) = stereoCheckAccess else { return nil }
+        return volume
     }
 }

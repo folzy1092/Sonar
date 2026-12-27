@@ -9,6 +9,7 @@ struct BlendSheet: View {
     @Environment(SettingsStore.self) private var settings
     /// «Можно срезать» под пальцем — пока тянешь, настройка не пишется (запишется при отпускании).
     @State private var clip = TransitionClipSession()
+    @State private var showSetMap = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var cutDrag: Double?
     /// «Отправить журнал сведения»: лог с телефона после кривого перехода (жалоба владельца 2026-12-07 — без него
@@ -45,6 +46,10 @@ struct BlendSheet: View {
             .animation(Motion.spring, value: BlendRatings.shared.ask)
         }
         .scrollIndicators(.hidden)
+        .sheet(isPresented: $showSetMap) {
+            SetTransitionSheet()
+                .presentationBackground(Theme.background)
+        }
     }
 
     /// Сведение отключено дистанционно: переключатель неактивен, сохранённая настройка не меняется.
@@ -55,6 +60,22 @@ struct BlendSheet: View {
 
     @ViewBuilder
     private var details: some View {
+        if !PrivateSession.shared.active, ListeningOwner.current != .unverified {
+            Button {
+                clip.stop()
+                showSetMap = true
+            } label: {
+                HStack {
+                    SonarIcon(.history, size: 20)
+                    Text(t("Переходы сета")).sonarFont(.body, weight: .medium)
+                    Spacer()
+                    SonarIcon(.chevronRight, size: 14)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableStyle())
+        }
         if BlendRatings.shared.ask != nil {
             BlendRateRow()
                 .transition(.opacity.combined(with: .move(edge: .top)))

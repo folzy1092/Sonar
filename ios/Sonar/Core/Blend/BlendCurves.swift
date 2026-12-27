@@ -33,7 +33,7 @@ enum DeckParam: String, Codable, CaseIterable, Sendable {
 }
 
 /// Значения всех ручек дека.
-struct DeckValues: Hashable, Sendable {
+struct DeckValues: Codable, Hashable, Sendable {
     var gain: Double
     var low: Double
     var mid: Double
@@ -82,11 +82,11 @@ struct DeckValues: Hashable, Sendable {
 }
 
 /// Как прийти к точке от предыдущей: по прямой, по экспоненте (частоты), с равной мощностью (громкость).
-enum BlendCurveShape: String, Sendable {
+enum BlendCurveShape: String, Codable, Sendable {
     case lin, exp, eq
 }
 
-struct BlendCurveKey: Hashable, Sendable {
+struct BlendCurveKey: Codable, Hashable, Sendable {
     var bar: Double
     var v: Double
     var shape: BlendCurveShape
@@ -99,7 +99,7 @@ enum BlendSide: String, Sendable, CaseIterable {
 
 typealias BlendDeckCurves = [DeckParam: [BlendCurveKey]]
 
-struct BlendCurves: Hashable, Sendable {
+struct BlendCurves: Codable, Hashable, Sendable {
     var a: BlendDeckCurves
     var b: BlendDeckCurves
     /// Такт, где A замолк и B становится текущим (`endAMs`).

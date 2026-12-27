@@ -43,6 +43,9 @@ func t(_ key: String, _ values: [String: String]) -> String { key + (values["nam
     var roomQueueGeneration = 0, tempoQueueRevision = 0
     var pos = 0, duration = 180.0, position = 0.0, rate: Float = 1
     var contextTitle = ""
+    struct QueueMarks { var manual = Set<Int>() }
+    var queueMarks = QueueMarks()
+    var autoIndices = Set<Int>()
     var waveSlots = Set<Int>()
     var tracks = [Track]()
     var order = [Int]()

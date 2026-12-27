@@ -18,17 +18,21 @@ struct TransitionClip: Sendable {
     let endA: Double
 
     init(_ plan: TransitionPlan, a: BlendAnalysis, b: BlendAnalysis) throws {
-        let curves = BlendMix.curvesFor(plan, nyquist: 12_000)
-        guard a.bpm > 0, b.bpm > 0, plan.inMs >= 0, plan.inAtBar >= 0,
+        try self.init(plan, curves: BlendMix.curvesFor(plan, nyquist: 12_000),
+                      bpmA: a.bpm, bpmB: b.bpm, barA: BlendPlanner.barMs(a), barB: BlendPlanner.barMs(b))
+    }
+
+    init(_ plan: TransitionPlan, curves: BlendCurves, bpmA: Double, bpmB: Double, barA: Double, barB: Double) throws {
+        guard bpmA > 0, bpmB > 0, barA > 0, barB > 0, plan.inMs >= 0, plan.inAtBar >= 0,
               Double(plan.inAtBar) <= curves.endBar, (0...128).contains(curves.endBar) else { throw Failure.length }
         let gain = pow(10, plan.gainDb / 20)
-        first = BlendDeckProgram(curves: curves, side: .a, gainMul: gain, map: .a(plan, a))
-        second = BlendDeckProgram(curves: curves, side: .b, gainMul: gain, map: .b(plan, b))
+        first = BlendDeckProgram(curves: curves, side: .a, gainMul: gain, map: .init(bar0: 0, ms0: plan.outMs, msPerBar: barA))
+        second = BlendDeckProgram(curves: curves, side: .b, gainMul: gain, map: .init(bar0: Double(plan.inAtBar), ms0: plan.inMs, msPerBar: plan.beatRatio * barB))
         endA = plan.endAMs
         func tempo(_ bar: Double) -> Double { BlendMix.tempoAt(plan, bar: bar) ?? plan.tempoA }
-        func rateB(_ bar: Double) -> Double { (plan.sync ? tempo(bar) * plan.beatRatio : plan.tempoB) / b.bpm }
+        func rateB(_ bar: Double) -> Double { (plan.sync ? tempo(bar) * plan.beatRatio : plan.tempoB) / bpmB }
         var bar = 0.0, seconds = 12.0, x = plan.outMs, y = plan.inMs
-        let start = x - seconds * 1000 * tempo(0) / a.bpm
+        let start = x - seconds * 1000 * tempo(0) / bpmA
         guard start >= 0, start.isFinite else { throw Failure.length }
         var path = [Point(frame: 0, firstMs: start, secondMs: y),
                     Point(frame: 12 * Self.rate, firstMs: x, secondMs: y)]
@@ -36,12 +40,13 @@ struct TransitionClip: Sendable {
             let next = min(bar + 1.0 / 64, curves.endBar)
             let dt = (next - bar) * 480 / (tempo(bar) + tempo(next))
             guard dt > 0, seconds + dt + 15 <= 150 else { throw Failure.length }
-            x += dt * 500 * (tempo(bar) + tempo(next)) / a.bpm
+            x += dt * 500 * (tempo(bar) + tempo(next)) / bpmA
             if bar >= Double(plan.inAtBar) { y += dt * 500 * (rateB(bar) + rateB(next)) }
             seconds += dt
             path.append(Point(frame: Int((seconds * Double(Self.rate)).rounded()), firstMs: x, secondMs: y))
             bar = next
         }
+        guard path.indices.contains(1 + plan.inAtBar * 64) else { throw Failure.length }
         cue = path[1 + plan.inAtBar * 64].frame
         frames = path.last!.frame + 15 * Self.rate
         path.append(Point(frame: frames, firstMs: x, secondMs: y + 15_000 * rateB(bar)))
@@ -194,20 +199,26 @@ final class TransitionClipSession {
     }
 
     func start(_ next: BlendNext, alternate: TransitionPlan?, index: Int, a: BlendAnalysis, b: BlendAnalysis, valid: @escaping @MainActor () -> Bool) {
+        start(from: next.from, to: next.to, index: index, volume: 1, alternate: alternate,
+              clip: { try TransitionClip($0 ?? next.plan, a: a, b: b) }, valid: valid)
+    }
+
+    func start(from: String, to: String, index: Int = 0, volume: Float, alternate: TransitionPlan? = nil,
+               clip: @escaping @Sendable (TransitionPlan?) throws -> TransitionClip,
+               valid: @escaping @MainActor () -> Bool) {
         stop()
-        guard valid(), let first = Self.file(next.from), let second = Self.file(next.to) else { failed = true; return }
+        guard valid(), volume > 0, volume <= 1, let first = Self.file(from), let second = Self.file(to) else { failed = true; return }
         if alternate != nil { unavailable = nil }
         let run = serial
         selected = index
         loading = true
         task = Task { [weak self] in
             let render = Task.detached(priority: .userInitiated) {
-                let clip = try TransitionClip(next.plan, a: a, b: b)
-                let data = try await clip.render(first, second)
+                let data = try await clip(nil).render(first, second)
                 guard let alternate else { return try ClipComparison(data) }
                 try Task.checkCancellation()
                 do {
-                    let other = try TransitionClip(alternate, a: a, b: b)
+                    let other = try clip(alternate)
                     return try await ClipComparison(data, other.render(first, second))
                 } catch {
                     try Task.checkCancellation()
@@ -217,12 +228,12 @@ final class TransitionClipSession {
             do {
                 let audio = try await withTaskCancellationHandler { try await render.value } onCancel: { render.cancel() }
                 guard let self, serial == run else { return }
-                guard valid(), Self.file(next.from) == first, Self.file(next.to) == second else { stop(); return }
+                guard valid(), Self.file(from) == first, Self.file(to) == second else { stop(); return }
                 if let alternate, !audio.hasAlternative {
                     unavailable = alternate
                     if selected == 1 { stop(); failed = true; return }
                 }
-                try play(audio)
+                try play(audio, volume: volume)
                 while !audio.finished.load(ordering: .acquiring) {
                     try await Task.sleep(for: .milliseconds(50))
                     guard serial == run else { return }
@@ -259,8 +270,9 @@ final class TransitionClipSession {
         return engine
     }
 
-    private func play(_ audio: ClipComparison) throws {
+    private func play(_ audio: ClipComparison, volume: Float) throws {
         let engine = try Self.makeEngine(audio)
+        engine.mainMixerNode.outputVolume = volume
         audio.selected.store(selected, ordering: .releasing)
         comparison = audio
         output = engine

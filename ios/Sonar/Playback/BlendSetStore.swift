@@ -410,10 +410,20 @@ final class BlendSetStore {
         let source = applying(replacement, to: current)
         let list = result.rows.compactMap { $0.slot.map { source[$0] } }
         guard !list.isEmpty else { return false }
+        let slots = result.rows.compactMap { row -> SetTransition.Slot? in
+            guard let index = row.slot, token.source.rows.indices.contains(index) else { return nil }
+            let item = token.source.rows[index]
+            return .init(source[index], index: index, sourceRef: item.ref, itemID: item.itemId)
+        }
+        let key = token.source.key.hasPrefix("sonar:") ? token.source.key : nil
         let context = title
+        let previous = engine.roomQueueGeneration
         SettingsStore.shared.set("audio.blend", .bool(true))
         close(token)
         engine.play(list, at: 0, context: context)
+        if previous != engine.roomQueueGeneration, slots.count == list.count {
+            engine.bindPlayedSet(.init(source: key, slots: slots), owner: token.owner, service: token.service)
+        }
         return true
     }
 
