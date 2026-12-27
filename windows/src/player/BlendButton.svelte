@@ -3,6 +3,7 @@
   // тональность и карточка «Следующий переход» с «Другой момент» / «К переходу». Включено — кнопка
   // подсвечена, на ней короткое имя вида. Escape возвращает фокус на кнопку, как в SpeedButton.
   import { onMount } from 'svelte'
+  import { sourceOf } from './playlist-queue'
   import { boundsFor, watchMenuAnchor } from './anchored-menu'
   import Icon from '../components/Icon.svelte'
   import BlendRate from './BlendRate.svelte'
@@ -131,7 +132,12 @@
     const owner = accountKeyOf(account)
     const i = player.order[player.pos], j = player.order[player.pos+1]
     if (!owner || !Number.isInteger(player.entryIds[i]) || !Number.isInteger(player.entryIds[j])) return null
-    return {owner, context:player.context, refs:[a.ref,b.ref], indices:[i,j], entries:[player.entryIds[i],player.entryIds[j]]}
+    const occurrence = (index: number) => {
+      const row = sourceOf(player.tracks[index])
+      return row?.item ? [row.playlist, row.item] as const : null
+    }
+    return {owner, context:player.context, refs:[a.ref,b.ref], indices:[i,j], entries:[player.entryIds[i],player.entryIds[j]],
+      occurrences:[occurrence(i),occurrence(j)]}
   })
   function bindPair(snapshot: PreviewAddress | null, base: LaneChoice): PreviewBinding | undefined {
     if (!snapshot) return

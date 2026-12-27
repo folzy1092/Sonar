@@ -38,6 +38,16 @@ const KINDS: BlendKind[] = ['bass', 'filter', 'echo', 'smooth', 'drop']
 const sample = (to: number, n = 400) => Array.from({ length: n + 1 }, (_, i) => (to * i) / n)
 
 describe('curvesFor', () => {
+  it.each([1, 1 + 1 / 64, 31 - 1 / 64, 31])('бас на доле %s не создаёт скачка между совпавшими метками', beat => {
+    const curves = curvesFor(planOf('bass', { bassSwapBar: beat / 4 }), NYQUIST)
+    for (const deck of [curves.a, curves.b]) {
+      for (const curve of Object.values(deck)) {
+        for (let i = 1; i < curve.length; i++) expect(curve[i].bar).toBeGreaterThan(curve[i - 1].bar)
+      }
+    }
+  })
+
+
   it.each(KINDS)('%s: в начале B молчит, в конце A молчит, B на полной', (kind) => {
     const c = curvesFor(planOf(kind), NYQUIST)
     expect(paramsAt(c, 0).b.gain).toBe(0)

@@ -94,7 +94,7 @@ function bass(plan: TransitionPlan): Pick<BlendCurves, 'a' | 'b'> {
   // Ведём две рампы последовательно. К атаке B низ уже открыт, встречный сигнал A убран.
   const lead = plan.bassSwapBar == null ? 0 : barsOf(plan, SWAP_SEC) / 2
   // «такт» перехода: на длинных — один такт, на коротких — меньше
-  const d = Math.min(1, n / 8, swap / 2, (n - swap) / 2)
+  const d = Math.min(1, n / 8, swap / 4, (n - swap) / 4)
   const fadeFrom = swap + (n - swap) / 2
   return {
     a: {
