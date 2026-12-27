@@ -2181,6 +2181,9 @@ final class PlaybackEngine {
         let context = RoomContext.of(id)
         if !inRoom {
             BlendPartyStore.shared.enteringRoom()
+            // Принудительно сохраняем позицию до смены контекста. Открытие потока
+            // комнаты может не завершиться до выгрузки приложения системой.
+            snapshotWriter.schedule()
             roomReturn = RoomQueueReturn(account: snapAccount, roomID: id,
                 snapshot: isRecapQueue ? recapBefore : currentSnapshot(),
                 tempo: isRecapQueue ? nil : .init(fixed: scopedTempoTarget, manual: hasTrackSound ? nil : rate))
@@ -4555,7 +4558,8 @@ final class PlaybackEngine {
         let candidate = PlaybackSnapshot(tracks: queue.tracks, order: queue.order, pos: queue.pos,
                                      position: queue.moved ? 0 : saved.position, context: saved.context,
                                      shuffle: saved.shuffle, repeatMode: saved.repeatMode, autoRefs: saved.autoRefs,
-                                     source: saved.source, autoIndices: queue.automatic.sorted(), playlistQueue: queue.playlistQueue, origin: queue.origin, marks: queue.marks)
+                                     source: saved.source, autoIndices: queue.automatic.sorted(), playlistQueue: queue.playlistQueue, origin: queue.origin,
+                                     privacy: saved.privacy, marks: queue.marks)
         guard let snapshot = candidate.restored(mode) else { return }
         install(snapshot, moved: queue.moved, roomTempo: roomTempo, named: false)
     }
