@@ -14,10 +14,13 @@ import logging
 import sqlite3
 import time
 from html import escape
+from pathlib import Path
 
 from aiogram import Bot
 from aiogram.types import User as TgUser
 
+from .config import BACKUP_DATA_TOPIC_ID, LOG_CHAT_ID
+from .backup_telegram import DeliveryError
 from .db import kv_get, kv_set
 from .premium import premiumize
 from .report_fields import error_kind
@@ -185,6 +188,30 @@ class LogGroup:
         except Exception:
             log.warning("Одноразовая диагностика CI не отправлена")
             return False
+
+    async def backup_document(self, path: Path, caption: str) -> None:
+        """Only the owner's known private forum and existing Data topic; no fallback."""
+        from aiogram.types import FSInputFile
+
+        if self.chat_id != LOG_CHAT_ID or not self.owner_id:
+            raise DeliveryError("Лог-группа не совпадает с подтвержденной группой Data.")
+        chat = await self.bot.get_chat(self.chat_id)
+        if (chat.id != self.chat_id or chat.type != "supergroup" or not chat.is_forum
+                or getattr(chat, "username", None) or getattr(chat, "active_usernames", None)
+                or getattr(chat, "linked_chat_id", None)):
+            raise DeliveryError("Группа Data не подтверждена как закрытый форум.")
+        owner = await self.bot.get_chat_member(self.chat_id, self.owner_id)
+        if (owner.user.id != self.owner_id or owner.user.is_bot
+                or owner.status not in ("creator", "administrator")):
+            raise DeliveryError("Владелец не подтвержден в группе Data.")
+        sent = await self.bot.send_document(chat_id=self.chat_id, message_thread_id=BACKUP_DATA_TOPIC_ID,
+                                            document=FSInputFile(path), caption=caption, parse_mode=None,
+                                            request_timeout=300)
+        if (getattr(getattr(sent, "chat", None), "id", None) != self.chat_id
+                or getattr(sent, "message_thread_id", None) != BACKUP_DATA_TOPIC_ID
+                or not getattr(sent, "message_id", None)
+                or getattr(getattr(sent, "document", None), "file_size", None) != path.stat().st_size):
+            raise DeliveryError("Telegram не подтвердил точную тему и размер архива.")
 
     async def backup_notice(self, state: str, message: str) -> None:
         """Только статус, в существующие темы. Планировщик должен узнать об отказе Telegram."""

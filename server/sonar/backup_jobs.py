@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Awaitable, Callable
 
+from .backup_telegram import deliver_local_backup
 from .backup_archive import RUN_PREFIX, BackupError, BackupMetadata, create_archive, remove_stale_workdirs
 from .backup_store import BackupNotVisible, BackupStore, LocalBackupStore, BackupStoreError, backup_name
 from .config import Settings
@@ -115,6 +116,7 @@ async def backup_loop(
     notify: Callable[[str, str], Awaitable[None]], check_every_s: int = 600, *,
     startup_missing_logged: bool = False, startup_missing_sent: bool = False,
     startup_missing_group_explicit: bool = True,
+    send_archive: Callable[[Path, str], Awaitable[None]] | None = None,
 ) -> None:
     def record(state: str, message: str, *, logged: bool = False, detailed: bool = False) -> None:
         current, previous = kv_get(con, CURRENT_STATE), kv_get(con, STATE)
@@ -257,6 +259,9 @@ async def backup_loop(
                     else:
                         record("retention_failed", "Копия сохранена. Не удалось завершить очистку старых копий.")
         await deliver()
+        if send_archive is not None:
+            await deliver_local_backup(con, settings, last_backup_slot(time.time()),
+                                       _kv_number(con, LAST), send_archive, notify)
         until_slot = last_backup_slot(time.time()) + BACKUP_EVERY_S - time.time()
         until_notice = (_kv_number(con, NOTICE_RETRY_AT) - time.time()
                         if kv_get(con, PENDING_NOTICE) else check_every_s)

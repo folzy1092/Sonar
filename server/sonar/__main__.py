@@ -259,6 +259,7 @@ async def _start_backups(con, settings, logs, issues, startup_notice: asyncio.Ta
                              and item.state == "не задано" for item in issues)
     sent = await startup_notice if logged and startup_notice is not None else False
     await backup_jobs.backup_loop(con, settings, logs.backup_notice,
+                                  send_archive=logs.backup_document if settings.backup_local else None,
                                   startup_missing_logged=logged, startup_missing_sent=sent,
                                   startup_missing_group_explicit=(startup_environment.configured_log_group() is not None
                                                                   and settings.log_chat_id == startup_environment.configured_log_group()))

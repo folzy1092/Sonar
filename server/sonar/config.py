@@ -19,6 +19,8 @@ REPO_DIR = SERVER_DIR.parent
 # Группа-форум поддержки (BOT.md §2.10) — не секрет, поэтому значение по умолчанию.
 SUPPORT_GROUP_ID = -1003910646265
 LOG_CHAT_ID = -1002276939424
+# Уже существующая тема Data; не создавать дубли и не отправлять в General.
+BACKUP_DATA_TOPIC_ID = 32139
 
 
 def _int(name: str) -> int | None:
