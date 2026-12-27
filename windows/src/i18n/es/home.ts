@@ -1,5 +1,8 @@
 // Испанский словарь (home).
 export default {
+  'Разделы Главной': 'Secciones de Inicio',
+  'Выше · {name}': 'Subir · {name}',
+  'Ниже · {name}': 'Bajar · {name}',
   'Sonar Mix · По твоему вкусу': 'Sonar Mix · A tu gusto',
   'Sonar Mix · {mode}': 'Sonar Mix · {mode}',
   'Новые релизы': 'Nuevos lanzamientos',

@@ -372,6 +372,7 @@ export const DEFAULTS = {
   'stats.recap_seen': '' as string,
   /** Музыка итогов: с первого слайда играет трек №1 периода (`lib/recap-music-run.svelte.ts`). */
   'stats.recap_music': true,
+  'home.sections': { order: [] as string[], hidden: [] as string[] },
   /** Трек-затравка подборки «Похоже на трек» на Главной (`lib/home-mixes.ts` `SeedTrack`); пусто — последний прослушанный. */
   'home.similar_seed': null as { ref: string; title: string; artist: string; cover_url: string | null } | null,
   'obs.style': 'card' as 'card' | 'island' | 'strip',

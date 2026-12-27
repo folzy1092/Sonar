@@ -34,7 +34,16 @@
   import { watchLocalHour } from '../lib/home-clock'
   import HomeRecent from './HomeRecent.svelte'
   import { offline } from '../lib/offline.svelte'
+  import IconButton from '../components/IconButton.svelte'
+  import { homeLayout } from '../lib/home-sections'
+  import HomeSections from './HomeSections.svelte'
   import OfflineHome from './OfflineHome.svelte'
+
+  let editingSections = $state(false)
+  const layout = $derived(homeLayout(settings.get('home.sections')))
+  const visibleSections = $derived(layout.order.filter(key => !layout.hidden.includes(key)))
+  const section = { pins:pinsBlock, friends:friendsBlock, mixes:mixesBlock, recap:recapBlock,
+    releases:releasesBlock, similar:similarBlock, recent:recentBlock, charts:chartsBlock }
 
   let listen = $state<HTMLButtonElement>()
   let clock = $state(new Date())
@@ -123,47 +132,15 @@
 
 </script>
 
-{#if offline.on}
-  <OfflineHome />
-{:else}
-<section class="hero" data-sonar-home class:on={wave.active}>
-  <div class="hero-text">
-    <h1 class="font-wave" data-fx-title>{t(hello)}{#if name}, <em>{name}</em>{/if}</h1>
-    <div class="mix-entry">
-      <span class="kind">
-        {filterCaption ? t('Sonar Mix · {mode}', { mode: filterCaption }) : mode.id === 'own' ? t('Sonar Mix · По твоему вкусу') : t('Sonar Mix · {mode}', { mode: t(mode.title) })}{#if wave.loading} · {t('подбираю…')}{:else if wave.active && wave.seed} · {t('в стиле «{title}»', { title: wave.seed.title })}{/if}
-      </span>
-      <div class="actions" data-onboard-tip="mix">
-        <button
-          class="listen press"
-          class:busy={wave.loading && !wave.active}
-          bind:this={listen}
-          title={wave.error && !wave.active && !waveNotice ? wave.error : undefined}
-          onclick={() => wave.toggle()}
-        >
-          <PlayPause playing={playingWave} size={18} />
-          {playingWave ? t('Пауза') : t('Слушать')}
-        </button>
-        <WaveOptionsButton />
-      </div>
-      {#if waveNotice}
-        <div class="filter-notice">
-          <span role="status">{waveNotice.text}</span>
-          {#if waveNotice.action === 'reset'}
-            <button type="button" class="reset-filters" onclick={resetWaveFilters}>{t('Сбросить фильтры')}</button>
-          {:else if waveNotice.action === 'retry'}
-            <button type="button" class="reset-filters" disabled={wave.loading} onclick={retryWave}>{t('Повторить')}</button>
-          {/if}
-        </div>
-      {/if}
-    </div>
-  </div>
-  <div class="hero-field"><SonarField playing={player.playing} /></div>
-</section>
-
+{#snippet pinsBlock()}
 <PinShelf withHandoff onRestoreFocus={() => listen?.focus({ preventScroll: true })} />
-<FriendsNow />
+{/snippet}
 
+{#snippet friendsBlock()}
+<FriendsNow />
+{/snippet}
+
+{#snippet mixesBlock()}
 <!-- «Для тебя»: подборки-карточки; клик открывает страницу подборки (MixPage), а не очередь -->
 <!-- «Для тебя» — главное на странице (PC_POLISH 2.1): заголовок крупнее остальных, карточки шире релизов -->
 <section class="block lead">
@@ -187,9 +164,13 @@
     <p class="empty">{t('Послушай что-нибудь, и здесь соберётся подборка под утро, день, вечер и ночь.')}</p>
   {/if}
 </section>
+{/snippet}
 
+{#snippet recapBlock()}
 <RecapInvite />
+{/snippet}
 
+{#snippet releasesBlock()}
 <section class="block">
   <h2>{t('Свежие релизы')}</h2>
   {#if releases.length}
@@ -204,7 +185,9 @@
     <p class="empty">{t('Лайкай треки и исполнителей, и здесь появятся их новые релизы за неделю.')}</p>
   {/if}
 </section>
+{/snippet}
 
+{#snippet similarBlock()}
 <!-- «Похоже на» трёх последних исполнителей: аватар и имя открывают исполнителя -->
 {#if home.similar.length || home.similarLoading}
   <section class="block">
@@ -232,12 +215,63 @@
     {/if}
   </section>
 {/if}
+{/snippet}
 
+{#snippet recentBlock()}
 <HomeRecent tracks={mixes.tracks('recent')} />
+{/snippet}
 
+{#snippet chartsBlock()}
 <!-- Чарты по колонкам «Треки · Плейлисты · Исполнители · Альбомы» (`GET /charts` + `/community/playlists`, API.md §5а);
      без входа и в офлайне блока нет. «Продолжить с …» — `HomeServer` выше. Полок-заглушек «Скоро» нет (PC_POLISH 2.2б). -->
 <SonarCharts home />
+{/snippet}
+
+{#if offline.on}
+  <OfflineHome />
+{:else}
+<section class="hero" data-sonar-home class:on={wave.active}>
+  <div class="hero-text">
+    <h1 class="font-wave" data-fx-title>{t(hello)}{#if name}, <em>{name}</em>{/if}</h1>
+    <div class="mix-entry">
+      <span class="kind">
+        {filterCaption ? t('Sonar Mix · {mode}', { mode: filterCaption }) : mode.id === 'own' ? t('Sonar Mix · По твоему вкусу') : t('Sonar Mix · {mode}', { mode: t(mode.title) })}{#if wave.loading} · {t('подбираю…')}{:else if wave.active && wave.seed} · {t('в стиле «{title}»', { title: wave.seed.title })}{/if}
+      </span>
+      <div class="actions" data-onboard-tip="mix">
+        <button
+          class="listen press"
+          class:busy={wave.loading && !wave.active}
+          bind:this={listen}
+          title={wave.error && !wave.active && !waveNotice ? wave.error : undefined}
+          onclick={() => wave.toggle()}
+        >
+          <PlayPause playing={playingWave} size={18} />
+          {playingWave ? t('Пауза') : t('Слушать')}
+        </button>
+        <WaveOptionsButton />
+        <IconButton icon="sort" label={t('Разделы Главной')} onclick={() => editingSections = true} />
+      </div>
+      {#if waveNotice}
+        <div class="filter-notice">
+          <span role="status">{waveNotice.text}</span>
+          {#if waveNotice.action === 'reset'}
+            <button type="button" class="reset-filters" onclick={resetWaveFilters}>{t('Сбросить фильтры')}</button>
+          {:else if waveNotice.action === 'retry'}
+            <button type="button" class="reset-filters" disabled={wave.loading} onclick={retryWave}>{t('Повторить')}</button>
+          {/if}
+        </div>
+      {/if}
+    </div>
+  </div>
+  <div class="hero-field"><SonarField playing={player.playing} /></div>
+</section>
+
+{#each visibleSections as id (id)}
+  {@render section[id]()}
+{/each}
+{#if editingSections}
+  <HomeSections onclose={() => editingSections = false} />
+{/if}
 {/if}
 
 {#snippet skeleton()}

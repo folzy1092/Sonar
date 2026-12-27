@@ -1,5 +1,8 @@
 // Английский словарь (home).
 export default {
+  'Разделы Главной': 'Home sections',
+  'Выше · {name}': 'Move up · {name}',
+  'Ниже · {name}': 'Move down · {name}',
   'Sonar Mix · По твоему вкусу': 'Sonar Mix · For you',
   'Sonar Mix · {mode}': 'Sonar Mix · {mode}',
   'Новые релизы': 'New releases',
