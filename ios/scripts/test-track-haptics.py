@@ -76,6 +76,7 @@ class Journal {
     var currentRoom: RoomProbe?
     var pos = 0, order = [0,1,1], position = 0.0, queueEnded = false, loopMode = RepeatMode.off
     let blend = Blend()
+    func refreshPlaylistQueue() -> Bool { true }
     func finishPlay(skipped: Bool) {};func load(autoplay: Bool, userSelection: Bool = false) {};func resume() {};func seek(to: Double) { position = to }
 """ + "\n".join(method(engine, name) for name in ("next()", "previous()", "swipe(to")) + "\n}\n@MainActor class Router {\n" + router_open + "\n}\n" + haptics
 swift += """

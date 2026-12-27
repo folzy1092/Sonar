@@ -100,7 +100,7 @@ enum Phase {case retiring}
 @MainActor final class Ratings {static let shared=Ratings();func open(_ s:Int){};func blendDone(_ s:Int){}}
 typealias BlendRatings=Ratings;typealias TelemetryLive=Ratings
 final class RateReturn{var current:PlayerRateDeck?;func promoted(_ d:PlayerRateDeck,heard:Float){current=d}}
-struct Preload {var forBlend=true,onStandby=true,pos=1,ref="test";let item:AVPlayerItem;var blendOwner:PlaybackLegacyOwnership.Handoff?}
+struct Preload {var slot=1;var forBlend=true,onStandby=true,pos=1,ref="test";let item:AVPlayerItem;var blendOwner:PlaybackLegacyOwnership.Handoff?}
 @MainActor final class Blend {
  var done:Int?=nil,traceActive=false,generation=1
  var failures=[ObjectIdentifier]()
@@ -125,6 +125,7 @@ struct Preload {var forBlend=true,onStandby=true,pos=1,ref="test";let item:AVPla
  var sleep:Sleep?
  let sessionActivation=PlaybackSessionActivation()
  var active=0, loadToken=1; var player:AVQueuePlayer{decks[active]};var standby:AVQueuePlayer{decks[1-active]}
+ func playlistAllows(_ slot:Int)->Bool{ true }
  var currentItem:AVPlayerItem?,flightOldItem:AVPlayerItem?,flightNextItem:AVPlayerItem?
  var preloaded:Preload?, preloadStatus:Int?=nil, flightOldHLS=false,isHLS=false,inRoom=false,flightOldOp=0
  var loadIntent=(autoplay:true,id:1),currentTrace:Attempt?=Attempt(id:1,generation:1),blendPromoted=false
@@ -149,6 +150,7 @@ struct Preload {var forBlend=true,onStandby=true,pos=1,ref="test";let item:AVPla
    let item=AVPlayerItem(),p=installBlendStandby(item,gain:gain)
    var row=Preload(pos:QueueMath.nextPos(pos,length:order.count,repeat:loopMode,manual:false)!,item:item)
    // OWNER
+   row.slot = order[row.pos]
    preloaded=row
    let b=BlendPlayerDeck(item,p)
    blendDecks[ObjectIdentifier(item)]=b

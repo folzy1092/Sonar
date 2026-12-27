@@ -35,6 +35,8 @@ let package = Package(name: "SonarImportHost", platforms: [.macOS(.v15)],
                  "Models/JSONValue", "Sync/SyncModels", "Sync/SyncJournal", "Sync/PlaylistSync"):
         swift = core / (path + ".swift")
         shutil.copyfile(swift, src / swift.name)
+    for name in ("Queue", "PlaylistQueue", "PlaybackSnapshot"):
+        shutil.copyfile(ios / f"Sonar/Playback/{name}.swift", src / f"{name}.swift")
     archive = (core / "Storage/ListeningArchive.swift").read_text()
     (src / "ListeningArchive.swift").write_text("import Foundation\n" + archive[archive.index("@MainActor\nfinal class ListeningArchive"):])
     fallback = (core / "Providers/Fallback.swift").read_text()
@@ -55,6 +57,8 @@ let package = Package(name: "SonarImportHost", platforms: [.macOS(.v15)],
         model.replace(section(model, "    static let shared = ImportModel(", "    /// Есть что показать"), "").replace(" = CoreImportBackend()", ""))
     (src / "LocalProfile.swift").write_text("""
 import Foundation
+enum RestoreMode { case none, track, queue }
+enum PlaybackSnapshotStore { static let localAccount = "local" }
 enum IconName { case soundcloud, yandexMusic, youtubeMusic }
 struct PlaySpan {}
 @MainActor final class PlayLog {
@@ -112,6 +116,7 @@ func tn(_ n: Int, _ one: String, _ few: String, _ many: String) -> String { one 
         sync.replace(section(sync, "        let library = LibraryStore", "        if playlists {"),
                      "        var adapters: [SyncAdapter] = []\n"))
     shutil.copyfile(tests / "PlaylistAccessTests.swift", suite / "PlaylistAccessTests.swift")
+    shutil.copyfile(tests / "PlaylistQueueTests.swift", suite / "PlaylistQueueTests.swift")
     fixture = root / "docs/fixtures/playlist-access.tsv"
     fixture.parent.mkdir(parents=True)
     shutil.copyfile(ios.parent / "docs/fixtures/playlist-access.tsv", fixture)

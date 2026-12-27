@@ -119,7 +119,7 @@ struct AVURLAsset {let url:URL}
     func resume(){};func invalidateHandoff(_ s:String){};func onDeckError(_ d:Deck)->Bool {false}
     func pause(){};func abort(){isActive=false;phase = .idle}
 }
-@MainActor struct Pre {var forBlend=false,onStandby=false,withoutOverlap=false,pos=1;var item=Item()}
+@MainActor struct Pre {var ref="B";var forBlend=false,onStandby=false,withoutOverlap=false,pos=1;var item=Item()}
 enum Fades {static func overlapSpan(seconds:Double,outgoing:Double,incoming:Double)->Double{seconds}}
 enum Autoplay {static func needsLastCall(left:Int,remaining:Double)->Bool{false};static let retrySec=1.0}
 struct Lease {var isActive=false}
@@ -150,6 +150,10 @@ struct BackgroundHold {static let shared=Self();func end(_ counter:inout Int) {c
  func transport(_ intent:Intent) { commands.append(intent) }
 }
 @MainActor final class Engine {
+ var finishingPlaylistSlot:Int?
+ @discardableResult func refreshPlaylistQueue(continuous:Bool=true)->Bool {true}
+ func endPlaylistPass()->Bool {false}
+ func preloadTargetMatches(_ target:Int,ref:String)->Bool { order.indices.contains(target) && tracks[order[target]].ref == ref }
  var currentRoom: RoomProbe?
  var rendered:Int?
  var renderRevision=0, output:RenderOutput?, privateRoute=true, renderTail:Int?

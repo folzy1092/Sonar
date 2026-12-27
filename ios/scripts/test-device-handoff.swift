@@ -42,6 +42,8 @@ func t(_ text:String)->String { text }
     func stream(_ ref:String,fresh:Bool) async throws -> String {ref}
 }
 @MainActor final class PlaybackEngine {
+    var finishingPlaylistSlot: Int?
+    func refreshPlaylistQueue() -> Bool { true }
     static var shared = PlaybackEngine()
     var loadToken=0, intentGeneration=0, handoffPauseSequence=0
     var legacySelection: PlaybackLegacyOwnership.Selection? = .init(row:0)

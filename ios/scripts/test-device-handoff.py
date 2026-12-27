@@ -25,7 +25,8 @@ exec(compile(handoff[handoff.index("ACTIVE = "):], "handoff.py", "exec"), api)
 playback = root / "ios/Sonar/Playback"
 transport = (playback / "PlaybackEngine.swift").read_text()
 swift = (root / "ios/scripts/test-device-handoff.swift").read_text()
-swift += "\n" + transport[transport.index("extension DeviceHandoff {"):]
+start = transport.index("extension DeviceHandoff {")
+swift += "\n" + transport[start:transport.index("\n}", transport.index("final class Transfer: HandoffPlayer", start)) + 2]
 with tempfile.TemporaryDirectory() as folder:
     source = Path(folder) / "Checks.swift"
     source.write_text(swift)
