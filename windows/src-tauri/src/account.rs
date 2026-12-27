@@ -1055,19 +1055,39 @@ pub async fn account_api(
 
 /// Короткая ссылка «Поделиться» (docs/PACK_1.md §2, API.md «Ссылки»): код у сервера; ошибка — фронт делает длинную.
 #[tauri::command]
-pub async fn account_share(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>, body: Value) -> Res<Value> {
+pub async fn account_share(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>, body: Value, scope_token: Option<String>) -> Res<Value> {
+  if let Some(expected) = scope_token {
+    return scoped_request(&core, &db.0, reqwest::Method::POST, "share", Some(body), &expected).await;
+  }
   call(&core, &db.0, reqwest::Method::POST, "share", Some(body), true).await
+}
+
+/// Только отправитель может узнать код своей действующей ссылки и отозвать её.
+#[tauri::command]
+pub async fn account_list_link(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>,
+  source: Option<String>, code: Option<String>, scope_token: String,
+) -> Res<Value> {
+  match (source, code) {
+    (Some(source), None) if source.starts_with("pl:") && source.len() <= 83 =>
+      scoped_request(&core, &db.0, reqwest::Method::POST, "share/p/lookup", Some(json!({"source":source})), &scope_token).await,
+    (None, Some(code)) if code.len() == 7 && code.bytes().all(|b| b.is_ascii_alphanumeric()) =>
+      scoped_request(&core, &db.0, reqwest::Method::DELETE, &format!("share/p/{code}"), None, &scope_token).await,
+    _ => Err("bad_code".into()),
+  }
 }
 
 /// Снимок плейлиста или альбома по коду ссылки `/p/<код>` (docs/PACK_2.md §7): открыть можно и без входа.
 #[tauri::command]
-pub async fn account_share_get(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>, code: String) -> Res<Value> {
+pub async fn account_share_get(core: State<'_, std::sync::Arc<Core>>, db: State<'_, Db>, code: String, head: Option<bool>) -> Res<Value> {
   if code.len() != 7 || !code.bytes().all(|b| b.is_ascii_alphanumeric()) {
     return Err("bad_code".into());
   }
-  // «нет такой ссылки» фронт узнаёт по коду, а не по тексту ошибки
-  match request(&core, &db.0, reqwest::Method::GET, &format!("share/p/{code}"), None, false, TIMEOUT).await {
-    Err(CallError::Api(e)) if e.status == 404 => Err("not_found".into()),
+  // HEAD перепроверяет открытую карточку без повторного учёта просмотра.
+  let check = head.unwrap_or(false);
+  let method = if check { reqwest::Method::HEAD } else { reqwest::Method::GET };
+  match request(&core, &db.0, method, &format!("share/p/{code}"), None, false, TIMEOUT).await {
+    Err(CallError::Api(e)) if matches!(e.status, 403 | 404 | 410) => Err("not_found".into()),
+    Err(CallError::Api(e)) if check && e.status == 405 => Err("unsupported".into()),
     other => other.map_err(CallError::into_front),
   }
 }

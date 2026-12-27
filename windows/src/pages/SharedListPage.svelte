@@ -20,6 +20,7 @@
   import { player } from '../player/player.svelte'
   import { community } from '../lib/community.svelte'
   import { onDestroy } from 'svelte'
+  import { watchListAccess } from '../lib/list-share-watch'
   import { importScopeEpoch, onImportScopeChange } from '../lib/import-scope'
   import { importStamp, saveToMine } from '../lib/save-mine.svelte'
   import { friends } from '../lib/friends.svelte'
@@ -34,6 +35,7 @@
   let tracks = $state<Track[]>([])
   let status = $state<'loading' | 'ready' | 'missing' | 'offline' | 'error'>('loading')
   let saving = $state(false)
+  let concealed = $state(false)
   let tracksEl: HTMLDivElement | undefined = $state()
 
   const pc = new PixelCollage()
@@ -96,6 +98,19 @@
 
   void load()
 
+  $effect(() => {
+    if (fromProfile || status !== 'ready' || !snap) return
+    const ticket = revision
+    return watchListAccess(() => account.checkSharedList(code), () => offline.on, (reason) => {
+      if (ticket !== revision) return
+      revision++
+      snap = null
+      tracks = []
+      scopeToken = ''
+      status = reason
+    }, value => concealed = value)
+  })
+
   const play = (i: number) => player.playList(tracks, i, context, title)
 
   async function save() {
@@ -124,7 +139,7 @@
   }
 </script>
 
-{#if status === 'ready' && snap}
+{#if status === 'ready' && snap && !concealed}
   <CollectionHeader
     title={snap.name}
     titleIcon={snap.kind === 'album' ? 'disc' : 'playlist'}
@@ -158,7 +173,7 @@
 
 <ScrollStick target={tracksEl} />
 <div data-library-rows class="tracks" bind:this={tracksEl}>
-  {#if status === 'loading'}
+  {#if status === 'loading' || (status === 'ready' && concealed)}
     <div class="skeleton">{#each { length: 8 } as _, i (i)}<div class="sk"></div>{/each}</div>
   {:else if status === 'offline'}
     <EmptyState icon="wifiOff" title={t('Нужна сеть')} text={t('Ссылку на плейлист открою, когда выключишь офлайн-режим.')} />

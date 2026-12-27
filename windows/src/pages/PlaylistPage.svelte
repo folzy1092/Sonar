@@ -29,7 +29,7 @@
   import { t } from '../lib/i18n.svelte'
   import { byId, playlistWebUrl, serviceOf } from '../lib/services'
   import { pickSelected, rangeKeys, selKey, shareText, toggleKey } from '../lib/track-select'
-  import { listShareBody } from '../lib/list-share'
+  import { listShareBody, listShareSource } from '../lib/list-share'
   import { shareList } from '../lib/list-share-action'
   import { settingsPanel } from './settings-section.svelte'
   import { onDestroy, tick, untrack } from 'svelte'
@@ -447,7 +447,7 @@
    *  без входа или в офлайне — текст «Артист — Название». */
   async function share() {
     if ((kind === 'own' || kind === 'favorites') && account.signedIn && !offline.on) {
-      return shareList(listShareBody('playlist', heading, items, { playlistId: kind === 'own' ? id : null }))
+      return shareList(listShareBody('playlist', heading, items, { playlistId: kind === 'own' ? id : null }), kind === 'own' ? listShareSource(id) ?? undefined : undefined)
     }
     const url = kind === 'service' ? playlistWebUrl(id) : null
     try {
@@ -554,7 +554,7 @@
     <button class="tool plain" aria-label={t('Выбрать треки')} title={t('Выбрать треки')} disabled={!items.length} onclick={() => (selecting = true)}>
       <Icon name="listCheck" size={16} />
     </button>
-    <button class="tool plain" aria-label={t('Поделиться')} title={t('Поделиться')} disabled={!avail.length} onclick={share}>
+    <button class="tool plain" aria-label={t('Поделиться')} title={t('Поделиться')} disabled={!avail.length && !(kind === 'own' && account.signedIn && !offline.on)} onclick={share}>
       <Icon name="share" size={16} />
     </button>
     <button class="tool plain" class:on={sortIdx > 0} title={t('Сортировка: {sort}', { sort: t(sort.label) })} onclick={() => (sortIdx = (sortIdx + 1) % sorts.length)}>

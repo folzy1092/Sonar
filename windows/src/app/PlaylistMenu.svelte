@@ -40,7 +40,7 @@
   import { account } from '../lib/account.svelte'
   import { friends } from '../lib/friends.svelte'
   import { invite, isOwner, leave } from '../lib/collab'
-  import { listShareBody } from '../lib/list-share'
+  import { listShareBody, listShareSource } from '../lib/list-share'
   import { shareList } from '../lib/list-share-action'
   import { importScopeEpoch } from '../lib/import-scope'
   import { importStamp, saveToMine } from '../lib/save-mine.svelte'
@@ -423,7 +423,7 @@
           {@render item('pencil', t('Переименовать'), () => ((newName = own.name), (view = 'rename')))}
         {/if}
         {@render item('copy', t('Копировать название'), copyOwnTitle)}
-        {@render item('share', t('Поделиться'), () => withOwn((list, pl) => shareList(listShareBody('playlist', pl.name, list, { playlistId: pl.id }))))}
+        {@render item('share', t('Поделиться'), () => withOwn((list, pl) => shareList(listShareBody('playlist', pl.name, list, { playlistId: pl.id }), listShareSource(pl.id) ?? undefined), undefined, true))}
         {@render item('copy', t('Сравнить плейлисты'), () => playlistMenu.runAndClose(() => comparing = own.id))}
         {#if !own.owner && !own.collaborators.length}
           {@render item('history', t('Версии плейлиста'), () => playlistMenu.runAndClose(() => versions = own.id))}

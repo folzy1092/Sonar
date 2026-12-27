@@ -9,6 +9,7 @@ export interface ConfirmAsk {
   no: string
   danger?: boolean
   delay?: number
+  preview?: { title: string; lines: string[]; revoke?: { label: string; choose: () => void } }
 }
 
 class Confirm {

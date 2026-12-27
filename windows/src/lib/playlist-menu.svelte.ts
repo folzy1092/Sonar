@@ -61,7 +61,7 @@ export const playlistMenu = new PlaylistMenu()
 onImportScopeChange(() => playlistMenu.close())
 
 /** Список мог поменяться, поэтому при каждом действии читаем его заново. */
-export async function withOwn(fn: (tracks: Track[], pl: Playlist) => unknown, done?: string) {
+export async function withOwn(fn: (tracks: Track[], pl: Playlist) => unknown, done?: string, allowEmpty = false) {
   const pl = playlistMenu.own
   if (!pl) return
   const epoch = importScopeEpoch()
@@ -70,7 +70,7 @@ export async function withOwn(fn: (tracks: Track[], pl: Playlist) => unknown, do
     const full = await api.playlist(pl.id)
     if (epoch !== importScopeEpoch() || pl.id !== full.id) return
     const tracks = full.tracks ?? []
-    if (!tracks.length) return toast.show(t('В плейлисте нет треков'))
+    if (!tracks.length && !allowEmpty) return toast.show(t('В плейлисте нет треков'))
     const result = await fn(tracks, full)
     if (epoch !== importScopeEpoch()) return
     if (typeof result === 'string') toast.show(result)

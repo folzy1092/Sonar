@@ -339,6 +339,7 @@ pub fn run() {
       account::account_link_info,
       account::account_link_decide,
       account::account_share,
+      account::account_list_link,
       account::account_share_get,
       account::account_telemetry,
       account::account_launch_telemetry,

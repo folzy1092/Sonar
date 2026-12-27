@@ -2,6 +2,7 @@
 // плейлисты расшарены, и после правки через ~3 с тишины молча шлёт свежий снимок. Без тостов и без буфера обмена;
 // офлайн или без входа — id ждёт следующего `sync-applied` и уходит тогда; ошибка — в журнал (`console.warn`).
 // Правила общие с iPhone (`ListShareLive.swift`) — менять в обоих местах (перечень — в шапке `list-share-live.ts`).
+import { importScopeEpoch, libraryStamp } from './import-scope'
 import { api, onPlaylistEdited, onSyncApplied } from './api'
 import { account } from './account.svelte'
 import { offline } from './offline.svelte'
@@ -59,12 +60,16 @@ class SharedLive {
       return
     }
     try {
+      const epoch = importScopeEpoch()
+      const stamp = libraryStamp()
+      if (!stamp) return
       const pl = await api.playlist(id)
+      if (!this.ids.has(id) || epoch !== importScopeEpoch() || stamp !== libraryStamp() || pl.id !== id) return
       const body = listShareBody('playlist', pl.name, pl.tracks ?? [], { playlistId: pl.id })
       if (!body) return // в плейлисте не осталось треков сервисов — ссылку не затираем пустотой
       if (this.ledger.isSame(id, body)) return
-      await account.shareCode({ ...body })
-      if (this.ids.has(id)) this.ledger.sent(id, body) // вышли из аккаунта, пока шла отправка, — не запоминаем
+      await account.shareCode({ ...body, update: true }, stamp)
+      if (epoch === importScopeEpoch() && this.ids.has(id)) this.ledger.sent(id, body) // вышли из аккаунта, пока шла отправка, — не запоминаем
     } catch (e) {
       console.warn('живая ссылка плейлиста: снимок не отправился', e)
     }

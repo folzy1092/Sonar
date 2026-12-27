@@ -43,9 +43,19 @@
   <div class="back" transition:fade={{ duration: 200 }} onclick={() => confirm.answer(false)} role="presentation"></div>
   {#key q.id}
     <div class="wrap" role="presentation">
-      <div class="card" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" in:pop={{ y: 10, scale: 0.94, duration: 240 }} out:pop={{ y: 6 }}>
-        <h2 id="confirm-title">{q.title}</h2>
+      <div class="card" class:preview={!!q.preview} role="alertdialog" aria-modal="true" aria-labelledby="confirm-title-{q.id}" in:pop={{ y: 10, scale: 0.94, duration: 240 }} out:pop={{ y: 6 }}>
+        <h2 id="confirm-title-{q.id}">{q.title}</h2>
         {#if q.text}<p>{q.text}</p>{/if}
+        {#if q.preview}
+          <div class="details">
+            <strong>{q.preview.title}</strong>
+            {#each q.preview.lines as line}<div>{line}</div>{/each}
+          </div>
+          {#if q.preview.revoke}
+            {@const action = q.preview.revoke}
+            <button class="btn no revoke" onclick={action.choose}>{action.label}</button>
+          {/if}
+        {/if}
         <div class="actions">
           <button class="btn no" bind:this={noBtn} onclick={() => confirm.answer(false)}>{q.no}</button>
           <button
@@ -105,6 +115,12 @@
     color: var(--text-2);
     line-height: 1.45;
   }
+  .preview { max-height: calc(100dvh - 32px); overflow-y: auto; overflow-wrap: anywhere; }
+  .details { display: grid; gap: var(--sp-1); margin-top: var(--sp-3); text-align: start; line-height: 1.45; }
+  .details div { color: var(--text-2); font-size: calc(var(--fs-2) * var(--fs, 1)); }
+  .preview .btn { height: auto; min-height: 40px; white-space: normal; padding: var(--sp-2) var(--sp-3); }
+  .revoke { margin-top: var(--sp-3); }
+  @media (max-width: 480px) { .preview .actions { grid-template-columns: 1fr; } }
   .actions {
     display: grid;
     grid-template-columns: 1fr 1fr;
