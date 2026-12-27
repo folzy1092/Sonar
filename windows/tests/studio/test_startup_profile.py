@@ -1,6 +1,7 @@
 """T08. Локально проверяется подготовка прогона, само окно измеряется только в Windows CI."""
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+import json
 from tempfile import TemporaryDirectory
 from unittest import TestCase, main
 from unittest.mock import patch
@@ -11,6 +12,24 @@ spec.loader.exec_module(smoke)
 
 
 class StartupProfile(TestCase):
+    def test_v2_export_must_have_all_fields_once(self):
+        keys = smoke.profile_fields()
+        self.assertTrue({'appearance.mode', 'lyrics.size', 'audio.eq', 'hotkeys.quick'} <= keys)
+        rows = [[key, None] for key in sorted(keys)]
+        with TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'fixture.sonarprefs'
+            def write(pairs):
+                target.write_text(json.dumps(['sonarprefs', 2, 'windows', pairs]), encoding='utf-8')
+            write(rows)
+            self.assertEqual(smoke.verified_profile_file(target)[1].keys(), keys)
+            for variant in (rows[1:], rows + [rows[0]], rows + [['unexpected', 0]]):
+                write(variant)
+                with self.assertRaises(AssertionError):
+                    smoke.verified_profile_file(target)
+            target.write_bytes(b' ' * 65537)
+            with self.assertRaises(AssertionError):
+                smoke.verified_profile_file(target)
+
     def test_only_fresh_hosted_dev(self):
         with TemporaryDirectory() as tmp, patch.object(smoke, "os") as system:
             system.name = "nt"

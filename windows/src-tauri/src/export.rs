@@ -462,6 +462,27 @@ mod tests {
   }
 
   #[test]
+  fn profile_v2_writes_the_complete_catalog_and_keeps_an_unconfirmed_file() {
+    use crate::settings_profile_v2_codec::{default_wire, encode, parse, Pairs, FIELDS};
+
+    let dir = temp_dir("profile-v2");
+    let (path, added) = with_extension(dir.join("Настройки Сонар (2)"), Format::SettingsProfile);
+    assert!(added && path.ends_with("Настройки Сонар (2).sonarprefs"));
+    let mut fields: Pairs = FIELDS.iter().map(|f| (f.key.to_owned(), default_wire(f.key, Some("uk")).unwrap())).collect();
+    let raw = encode(&fields).unwrap();
+    write_export(&path, &raw, !added).unwrap();
+    assert_eq!(parse(&std::fs::read(&path).unwrap()).unwrap(), fields);
+    fields.insert("lyrics.size".into(), serde_json::json!("XL"));
+    let changed = encode(&fields).unwrap();
+    assert_ne!(raw, changed);
+    assert_eq!(write_export(&path, &changed, false).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&path).unwrap(), raw);
+    write_export(&path, &changed, true).unwrap();
+    assert_eq!(parse(&std::fs::read(&path).unwrap()).unwrap(), fields);
+    std::fs::remove_dir_all(&dir).unwrap();
+  }
+
+  #[test]
   fn write_replaces_only_a_confirmed_path() {
     let dir = temp_dir("replace");
     let path = dir.join("list.csv");

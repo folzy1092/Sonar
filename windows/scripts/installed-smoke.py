@@ -593,10 +593,10 @@ def installed_palette(page, folder):
         fixture(page, folder, title, color)
     invoke(page, "local_rescan")
     assert {"Amber", "Blue"} <= {t["title"] for t in invoke(page, "local_tracks")}
-    settings = invoke(page, "all_settings")
     patch = {"appearance.cover_theme": True, "appearance.tint": "full", "appearance.cover_strength": "strong",
              "appearance.animations": False, "appearance.opacity": 80}
     defaults = {**patch, "appearance.animations": True, "appearance.mode": "dark", "appearance.glass": False}
+    saved = {key: invoke(page, "get_setting", key=key) for key in defaults}
     try:
         for key, value in patch.items():
             invoke(page, "set_setting", key=key, value=value)
@@ -622,7 +622,106 @@ def installed_palette(page, folder):
                     report["checks"][key] = samples
     finally:
         for key, default in defaults.items():
-            invoke(page, "set_setting", key=key, value=settings.get(key, default))
+            invoke(page, "set_setting", key=key, value=default if saved[key] is None else saved[key])
+
+
+def profile_fields():
+    # Сверка с каталогом сборки ловит пропуски, включая будущие дополнения.
+    codec = Path(__file__).resolve().parents[1] / "src-tauri" / "src" / "settings_profile_v2_codec.rs"
+    catalog = codec.read_text(encoding="utf-8").split("catalog!(", 1)[1].split("\n);", 1)[0]
+    keys = re.findall(r'^\s*\(\s*"([a-z0-9_.]+)"\s*,', catalog, re.M)
+    assert keys and len(set(keys)) == len(keys)
+    return set(keys)
+
+
+def verified_profile_file(target):
+    assert target.is_file() and 0 < target.stat().st_size <= 65536
+    raw = target.read_bytes()
+    data = json.loads(raw)
+    assert len(data) == 4 and data[:3] == ["sonarprefs", 2, "windows"]
+    fields = dict(data[3])
+    assert len(fields) == len(data[3]) and fields.keys() == profile_fields()
+    return raw, fields
+
+
+def save_profile_dialog(page, process, scope, target, cancel):
+    """Только диалог заданного процесса и тестового запуска, без глобальных нажатий клавиш."""
+    assert target.is_absolute() and not target.exists()
+    title = "Sonar WIN-A09 " + ("cancel" if cancel else "save")
+    page.evaluate("""args=>{
+        window.testSaveResult=null
+        setTimeout(()=>window.__TAURI_INTERNALS__.invoke('save_settings_profile_v2',args)
+          .then(name=>{window.testSaveResult={ok:true,name}},()=>{window.testSaveResult={ok:false}}),0)
+    }""", dict(scope, title=title, portable=False))
+    subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", r"""
+        $ErrorActionPreference = 'Stop'
+        Add-Type -AssemblyName UIAutomationClient
+        Add-Type -AssemblyName UIAutomationTypes
+        $root = [Windows.Automation.AutomationElement]::RootElement
+        $match = [Windows.Automation.AndCondition]::new(
+          [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,[int]$env:SONAR_PID),
+          [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$env:SONAR_TITLE))
+        $until = [DateTime]::UtcNow.AddSeconds(15)
+        do {
+          Start-Sleep -Milliseconds 100
+          $dialog = $root.FindFirst([Windows.Automation.TreeScope]::Children, $match)
+        } while (!$dialog -and [DateTime]::UtcNow -lt $until)
+        if (!$dialog) {throw "Missing test dialog"}
+        function Find-Control([string]$id) {
+            $isId = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,$id)
+            return $dialog.FindFirst([Windows.Automation.TreeScope]::Descendants,$isId)
+        }
+        $action='2'
+        if ($env:SONAR_OUTPUT) {
+            $field = Find-Control '1001'
+            if (!$field) {throw "Missing file name field"}
+            $value = $field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+            $value.SetValue($env:SONAR_OUTPUT)
+            if ($value.Current.Value -ne $env:SONAR_OUTPUT) {throw "File name was not accepted"}
+            $action='1'
+        }
+        $button=Find-Control $action
+        $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    """], env=dict(os.environ, SONAR_PID=str(process["pid"]), SONAR_TITLE=title,
+                  SONAR_OUTPUT="" if cancel else str(target)), timeout=24, check=True)
+    page.wait_for_function("window.testSaveResult !== null", timeout=10000)
+    result = page.evaluate("window.testSaveResult")
+    assert result == {"ok": True, "name": None if cancel else target.name}
+    assert target.exists() != cancel
+
+
+def installed_profile(page, db, exe, root):
+    require_test_guest(page, db)
+    process = installed_process(exe, "shown")
+    effective = lambda: invoke(page, "settings_profile_v2_effective")
+    before = effective()
+    assert before["available"] and not before["values"]
+    scope = {"scopeToken": before["scopeToken"], "languageDefault": "ru"}
+    with TemporaryDirectory(dir=root) as temp:
+        target = Path(temp).resolve() / "WIN-A09.sonarprefs"
+        save_profile_dialog(page, process, scope, target, True)
+        assert not list(target.parent.iterdir())
+        save_profile_dialog(page, process, scope, target, False)
+        raw, fields = verified_profile_file(target)
+        # Меняется одна безопасная настройка. Предпросмотр проверяет весь файл,
+        # но в списке изменений должна быть только она.
+        original = fields["lyrics.size"]
+        other = "XL" if original != "XL" else "M"
+        invoke(page, "set_setting", key="lyrics.size", value=other)
+        try:
+            preview = lambda: invoke(page, "preview_settings_profile_v2", bytes=list(raw), **scope)
+            review = preview()
+            assert [(r["key"], r["before"], r["after"]) for r in review["rows"]] == [("lyrics.size", other, original)]
+            invoke(page, "cancel_settings_profile_v2", token=review["token"])
+            assert effective() == before and invoke(page, "get_setting", key="lyrics.size") == other
+            result = invoke(page, "apply_settings_profile_v2", token=preview()["token"])
+            assert dict(result["values"]) == {"lyrics.size": original} and effective() == result
+            reset = invoke(page, "preview_reset_settings_profile_v2", **scope)
+            invoke(page, "apply_settings_profile_v2", token=reset["token"])
+            assert effective() == before and invoke(page, "get_setting", key="lyrics.size") == other
+        finally:
+            invoke(page, "set_setting", key="lyrics.size", value=original)
+        return {"fields": len(fields), "bytes": len(raw), "save_cancel": True, "preview_cancel": True, "reset": True}
 
 
 def installed_icon(exe):
@@ -790,7 +889,10 @@ def run():
                 installed_process(exe, "closed")
                 report["initial_startup"] = report.get("startup")
                 with driven_webview(pw, driver, exe, root / "WebView2-T08") as browser:
-                    report["checks"]["T08"] = measure_startup(connect(browser), db, exe, expected)
+                    page = connect(browser)
+                    report["checks"]["T08"] = measure_startup(page, db, exe, expected)
+                    with check(page, "WIN-A09"):
+                        report["checks"]["WIN-A09"] = installed_profile(page, db, exe, root)
             finally:
                 report["temporary_files_created"] = profile.is_dir() and any(profile.iterdir())
             return
