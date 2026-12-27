@@ -185,13 +185,13 @@ schemes:
 """
 
 
-def build(root, bundle, scheme):
+def build(root, bundle, scheme, scenarios=None):
     host["build"](root)
     (root / "Sources/Sonar/Probe.swift").write_text(probe)
     (root / "Driver").mkdir()
     cases = [[cold, routes[(index + 1) % len(routes)]] for index, cold in enumerate(routes)]
     groups = ",\n".join("[" + ", ".join(f'("{path}", "{value}")' for path, value in group) + "]"
-                         for group in cases + [waiting])
+                         for group in (cases + [waiting] if scenarios is None else scenarios))
     (root / "Driver/Delivery.swift").write_text(uitest.replace("SCHEME", scheme).replace("GROUPS", groups))
     (root / "project.yml").write_text(project.replace(": BUNDLE", ": " + bundle).replace("SCHEME", scheme))
     subprocess.run(["xcodegen", "generate"], cwd=root, check=True, timeout=60)

@@ -18,7 +18,7 @@ title = 'Synthetic private after revoke'
 song = 'Track before revoke'
 
 
-def run(browser, api, prefix, width):
+def run(browser, api, prefix, width, deliver=None):
     device = {"id": "desktop", "name": "Test", "platform": "windows"}
     user = dict(login=f'mira{width}', password='example-only', device=device)
     session = api.post('/api/auth/register', json=user).json()['session']
@@ -66,16 +66,20 @@ def run(browser, api, prefix, width):
     button.press('Enter')
     expect(page.locator('[data-rows] a')).to_have_count(1)
     assert launches == ['sonar://playlist/' + code] and page.url == HOST + prefix + path
+    if deliver:
+        deliver(launches[0], installed=False)
     # Нативное приложение отсутствует. Доступное действие в браузере ведёт на публичную строку.
     with page.expect_navigation(url=HOST + prefix + link, wait_until='domcontentloaded'):
         page.locator('[data-rows] a').first.click()
     expect(page).to_have_url(HOST + prefix + link)
     page.go_back()
     expect(page.locator('[data-title]')).to_have_text(title)
-    # Повторный явный вызов после «установки». Только приём URL, без запуска приложения владельца.
+    # Повторный явный вызов. По умолчанию только наблюдаем, на стенде ставим временный клиент.
     button.press('Enter')
     expect(button).to_have_attribute('href','sonar://playlist/' + code)
     assert launches == ['sonar://playlist/' + code] * 2
+    if deliver:
+        deliver(launches[1], installed=True)
     lang = page.locator('[data-lang-link="de"]').first
     expect(lang).to_have_attribute('href', '/de' + path)
     page.locator('[data-lang-switch] button').first.click()
@@ -95,7 +99,7 @@ def run(browser, api, prefix, width):
     print('TRIAL18', width, 'SSR, language, back, explicit URL, revoke')
 
 
-if __name__ == '__main__':
+def main(deliver=None):
     with tempfile.TemporaryDirectory() as temp, sync_playwright() as pw:
         con = db.connect(':memory:')
         app = create_app(con, Settings(data_dir=Path(temp)), site=SITE)
@@ -103,7 +107,11 @@ if __name__ == '__main__':
         browser = pw.chromium.launch(executable_path=os.getenv('SONAR_CHROMIUM'))
         try:
             for prefix, width in [('/en', 375), ('', 1280)]:
-                run(browser, api, prefix, width)
+                run(browser, api, prefix, width, deliver)
         finally:
             browser.close()
             con.close()
+
+
+if __name__ == '__main__':
+    main()
