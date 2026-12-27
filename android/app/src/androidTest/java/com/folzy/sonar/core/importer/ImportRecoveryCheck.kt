@@ -146,6 +146,11 @@ class ImportRecoveryCheck : Instrumentation() {
                         "widget" -> checkWidgetHost(startActivitySync(Intent(targetContext, SonarActivity::class.java)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)))
                         "social" -> checkSocial(directory)
+                        "source" -> {
+                            startActivitySync(Intent(targetContext, SonarActivity::class.java)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                            checkSourceSwitch(targetContext)
+                        }
                         "room-blend" -> {
                             startActivitySync(Intent(targetContext, SonarActivity::class.java)
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
