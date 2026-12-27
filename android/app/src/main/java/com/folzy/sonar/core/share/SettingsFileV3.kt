@@ -15,6 +15,9 @@ internal data class PortableProfile(
 
 internal object SettingsFileV3 {
     const val MAX_FIELDS = 64
+    const val STYLE = "x.appearance_style"
+    const val SURFACE = "x.appearance_surface"
+    val appearance = setOf(STYLE, SURFACE)
     val supported = setOf("audio.eq", "audio.eq_enabled", "audio.eq_presets")
     private val platforms = setOf("windows", "ios", "android")
     private val keyPattern = Regex("""(x|windows|ios|android)\.[a-z][a-z0-9_.]{0,62}""")
@@ -30,6 +33,7 @@ internal object SettingsFileV3 {
             return
         }
         require(keyPattern.matches(key) && blocked.none { it in key })
+        if (key in appearance) require(value.isString && value.content != "custom")
         if (value.isString) require(option.matches(value.content))
         else if (!flag) require(integer.matches(value.content) && value.content.toInt() in -1_000_000..1_000_000)
     }

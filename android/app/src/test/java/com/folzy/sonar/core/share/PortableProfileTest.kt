@@ -87,4 +87,46 @@ class PortableProfileTest {
         assertNull(SettingsFileV3.decode(fixture.replace("Ночь [L] (2)", "file:///home")))
         assertNull(SettingsFileV2.decode(fixture))
     }
+
+    @Test fun styleRoundTripAndUndoSurviveRestartAndRejectStaleActions() {
+        val profile = layer()
+        val classic = assertNotNull(SettingsFileV3.decode(profile.exportPortable(SettingsFileV2.defaults)))
+        assertEquals(SettingsFileV3.appearance.associateWith { JsonPrimitive("classic") }, classic.preserved)
+        val local = mapOf("player.surface_material" to "glass", "audio.eq_enabled" to false)
+        profile.replace(local)
+        val windows = assertNotNull(SettingsFileV3.decode(file(
+            """["x.appearance_style","sonar"],["x.appearance_surface","monolith"],["audio.eq_enabled",true]""")))
+        profile.applyPortable(windows)
+        assertEquals(local + ("audio.eq_enabled" to true), profile.values.value)
+        val restored = layer()
+        assertEquals(windows.preserved, SettingsFileV3.decode(restored.exportPortable(SettingsFileV2.defaults))?.preserved)
+        val previous = assertNotNull(restored.previous.value)
+        restored.select("other")
+        assertNull(restored.previous.value)
+        assertFalse(restored.undo(previous))
+        restored.select("first")
+        assertFalse(restored.undo(previous))
+        val undo = assertNotNull(restored.previous.value)
+        assertTrue(restored.undo(undo))
+        assertFalse(restored.undo(undo))
+        assertEquals(local, layer().values.value)
+        assertTrue(layer().preserved.value.isEmpty())
+    }
+
+    @Test fun partialAppearanceCannotMixWithAnotherProfileOrOverrideLaterEdits() {
+        val profile = layer()
+        profile.applyPortable(assertNotNull(SettingsFileV3.decode(file(
+            """["x.appearance_style","classic"],["x.appearance_surface","classic"],["x.other",1]"""))))
+        profile.applyPortable(assertNotNull(SettingsFileV3.decode(file(
+            """["x.appearance_style","future"],["audio.eq_enabled",false]"""))))
+        val output = assertNotNull(SettingsFileV3.decode(profile.exportPortable(SettingsFileV2.defaults)))
+        assertEquals(mapOf("x.appearance_style" to JsonPrimitive("future"), "x.other" to JsonPrimitive(1)), output.preserved)
+        val undo = assertNotNull(profile.previous.value)
+        profile.drop("audio.eq_enabled")
+        assertFalse(profile.undo(undo))
+        assertNull(layer().previous.value)
+        for (value in listOf("1", "true", """"custom"""", """"custom:one"""")) {
+            for (key in SettingsFileV3.appearance) assertNull(SettingsFileV3.decode(file("""["$key",$value]""")))
+        }
+    }
 }

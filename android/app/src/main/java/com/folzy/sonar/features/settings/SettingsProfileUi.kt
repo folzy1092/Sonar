@@ -28,6 +28,7 @@ import com.folzy.sonar.SonarApp
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.share.SettingsProfile
 import com.folzy.sonar.core.share.SettingsFileV2
+import com.folzy.sonar.core.share.SettingsFileV3
 import com.folzy.sonar.features.player.blend.BlendDeepLock
 import com.folzy.sonar.playback.fx.EqMath
 import com.folzy.sonar.core.share.SettingsProfileInbox
@@ -161,6 +162,13 @@ internal fun SettingsProfileSection() {
         RowDivider()
         val local by LocalSettings.values.collectAsState()
         val preserved by LocalSettings.layer.preserved.collectAsState()
+        val backup by LocalSettings.layer.previous.collectAsState()
+        backup?.let { saved ->
+            ActionRow(t("Отменить импорт"), onClick = {
+                if (LocalSettings.layer.undo(saved)) (context.applicationContext as SonarApp).refreshLocalSettings()
+            })
+            RowDivider()
+        }
         if (local.isNotEmpty() || preserved.isNotEmpty()) {
             ActionRow(t("Использовать настройки аккаунта"), onClick = {
                 LocalSettings.layer.clear()
@@ -249,7 +257,12 @@ internal fun SettingsProfileHost() {
             if (extras.isNotEmpty()) {
                 Text(t("Сохранится для других устройств"))
                 for ((key, value) in extras) {
-                    val label = if (key == "appearance.animations") t("Анимация") else key
+                    val label = when (key) {
+                        "appearance.animations" -> t("Анимация")
+                        SettingsFileV3.STYLE -> t("Стиль")
+                        SettingsFileV3.SURFACE -> t("Поверхности")
+                        else -> key
+                    }
                     val display = when (value.toString()) {
                         "true" -> t("Включено")
                         "false" -> t("Выключено")

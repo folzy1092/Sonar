@@ -142,56 +142,84 @@ internal object SettingsFileV2 {
 }
 
 /** Отдельный файл SharedPreferences. Для синка по-прежнему читается только базовое значение. */
-internal class ProfileLayer(private val read: (String) -> String?, private val write: (String, String?) -> Unit) {
+internal class ProfileLayer(private val read: (String) -> String?, private val save: (Map<String, String?>) -> Unit) {
+    constructor(read: (String) -> String?, write: (String, String?) -> Unit) :
+        this(read, { entries: Map<String, String?> -> entries.forEach { (key, value) -> write(key, value) } })
+
     private var scope = ""
     val values = MutableStateFlow<Map<String, Any>>(emptyMap())
     val preserved = MutableStateFlow<Map<String, JsonPrimitive>>(emptyMap())
+    class Undo(val local: Map<String, Any>, val extras: Map<String, JsonPrimitive>)
+    val previous = MutableStateFlow<Undo?>(null)
     private val portableKey get() = "portable.$scope"
+    private val undoKey get() = "undo.$scope"
+    private val undoExtras get() = "undo.$portableKey"
+
     @Synchronized fun select(id: String?) {
         scope = id?.let { "account.$it" } ?: "guest"
         values.value = read(scope)?.let(SettingsFileV2::decode).orEmpty()
         preserved.value = read(portableKey)?.let(SettingsFileV3::decode)?.preserved.orEmpty()
+        previous.value = read(undoKey)?.let { raw ->
+            val extras = read(undoExtras)
+            Undo(if (raw.isEmpty()) emptyMap() else SettingsFileV2.decode(raw) ?: return@let null,
+                if (extras == null) emptyMap() else SettingsFileV3.decode(extras)?.preserved ?: return@let null)
+        }
+    }
+
+    private fun install(local: Map<String, Any>, extras: Map<String, JsonPrimitive>, backup: Undo?) {
+        check(scope.isNotEmpty())
+        fun portable(fields: Map<String, JsonPrimitive>) =
+            if (fields.isEmpty()) null else SettingsFileV3.encode(emptyMap(), fields)
+        // Проверяем весь документ до записи. Пустая строка означает откат к настройкам аккаунта.
+        save(mapOf(
+            scope to if (local.isEmpty()) null else SettingsFileV2.encode(local),
+            portableKey to portable(extras),
+            undoKey to backup?.local?.let { if (it.isEmpty()) "" else SettingsFileV2.encode(it) },
+            undoExtras to backup?.extras?.let(::portable),
+        ))
+        values.value = local
+        preserved.value = extras
+        previous.value = backup
     }
 
     @Synchronized fun applyPortable(profile: PortableProfile) {
-        check(scope.isNotEmpty())
-        val extras = preserved.value + profile.preserved
-        val raw = if (extras.isEmpty()) null else SettingsFileV3.encode(emptyMap(), extras)
-        // Обе части должны пройти проверку до первой записи.
+        // Не соединять один параметр нового стиля со второй половиной старого.
+        val old = if (profile.preserved.keys.any { it in SettingsFileV3.appearance })
+            preserved.value - SettingsFileV3.appearance else preserved.value
+        val extras = old + profile.preserved
         SettingsFileV3.encode(profile.applied, extras)
-        if (profile.applied.isNotEmpty()) replace(values.value + profile.applied)
-        write(portableKey, raw)
-        preserved.value = extras
+        install(values.value + profile.applied, extras, Undo(values.value, preserved.value))
     }
 
     @Synchronized fun exportPortable(current: Map<String, Any>): String {
         check(scope.isNotEmpty())
-        val extras = preserved.value
+        // В Android одна встроенная поверхность. При пересылке старого документа сохраняем его состав.
+        val extras = preserved.value.ifEmpty { SettingsFileV3.appearance.associateWith { JsonPrimitive("classic") } }
         val keys = SettingsFileV3.supported.sortedByDescending { it in values.value }
             .take(SettingsFileV3.MAX_FIELDS - extras.size)
         return SettingsFileV3.encode(current.filterKeys { it in keys }, extras)
     }
 
-    @Synchronized fun clear() {
-        replace(emptyMap())
-        write(portableKey, null)
-        preserved.value = emptyMap()
+    @Synchronized fun undo(saved: Undo): Boolean {
+        if (previous.value !== saved) return false
+        install(saved.local, saved.extras, null)
+        return true
     }
-    @Synchronized fun replace(next: Map<String, Any>) {
-        check(scope.isNotEmpty())
-        val raw = if (next.isEmpty()) null else SettingsFileV2.encode(next)
-        write(scope, raw)
-        values.value = next.toMap()
-    }
+
+    @Synchronized fun clear() = install(emptyMap(), emptyMap(), null)
+    @Synchronized fun replace(next: Map<String, Any>) =
+        install(next.toMap(), preserved.value, if (next.isEmpty()) null else Undo(values.value, preserved.value))
     @Synchronized fun drop(vararg keys: String) {
-        if (keys.any { it in values.value }) replace(values.value - keys.toSet())
+        if (keys.any { it in values.value }) install(values.value - keys.toSet(), preserved.value, null)
     }
 }
 
 internal object LocalSettings {
     private var prefs: android.content.SharedPreferences? = null
-    val layer = ProfileLayer({ prefs?.getString(it, null) }, { key, raw ->
-        checkNotNull(prefs).edit().putString(key, raw).apply()
+    val layer = ProfileLayer({ prefs?.getString(it, null) }, { entries: Map<String, String?> ->
+        val editor = checkNotNull(prefs).edit()
+        entries.forEach { (key, raw) -> editor.putString(key, raw) }
+        editor.apply()
     })
     val values get() = layer.values
     operator fun get(key: String) = values.value[key]
