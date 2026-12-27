@@ -192,13 +192,42 @@ enum ShareLinkClient {
 
     static let listTimeout: Duration = .seconds(8)
 
-    /// Код снимка `POST /api/share` (`ListShare.body`).
+    enum ListIntent { case album, publish, update }
+
     @MainActor
-    static func listCode(body: JSONValue) async -> Result<String, ListFailure> {
+    static func listClient() throws -> APIClient {
         let account = AccountStore.shared
-        if OfflineFlag.isOn { return .failure(.offline) }
-        guard let base = account.apiBaseURL, let token = account.sessionToken else { return .failure(.signedOut) }
-        let client = APIClient(base: base, token: token)
+        if OfflineFlag.isOn { throw ListFailure.offline }
+        guard account.signedIn, let base = account.apiBaseURL, let token = account.sessionToken else { throw ListFailure.signedOut }
+        return APIClient(base: base, token: token)
+    }
+
+    @MainActor
+    static func listCode(body: JSONValue, intent: ListIntent) async -> Result<String, ListFailure> {
+        do {
+            return await sendListCode(body: body, intent: intent, client: try listClient())
+        } catch {
+            return .failure(error as? ListFailure ?? .signedOut)
+        }
+    }
+
+    /// Автообновление вправе только заменить снимок действующей ссылки. После отзыва
+    /// новая публикация возможна лишь по явному действию с карточки.
+    static func sendListCode(body original: JSONValue, intent: ListIntent, client: APIClient) async -> Result<String, ListFailure> {
+        guard client.token != nil else { return .failure(.signedOut) }
+        guard case var .object(fields) = original,
+              original["kind"].string == (intent == .album ? "album" : "playlist") else { return .failure(.server("bad_kind")) }
+        fields.removeValue(forKey: "publish")
+        fields.removeValue(forKey: "update")
+        switch intent {
+        case .album: break
+        case .publish: fields["publish"] = .bool(true)
+        case .update:
+            guard let source = original["source"].string, ListShare.liveSource(ListShare.playlistID(ofSource: source)) == source
+            else { return .failure(.server("bad_source")) }
+            fields["update"] = .bool(true)
+        }
+        let body = JSONValue.object(fields)
         return await withTaskGroup(of: Result<String, ListFailure>?.self) { group in
             group.addTask {
                 do {
@@ -220,15 +249,34 @@ enum ShareLinkClient {
         }
     }
 
-    /// «Поделиться» списком без долгого ожидания: код из кэша — сразу, иначе не дольше `ListShareFlow.firstWait`
-    /// (дальше fallback, а запрос идёт дальше и кладёт код в кэш). Публичный код создаётся только отсюда — по тапу.
+    /// Альбом можно переоткрыть из кэша. Для плейлиста код после отзыва может измениться.
     @MainActor
     static func shareList(body: JSONValue) async -> ListShareOutcome {
-        await ListShareFlow.share(
+        guard body["kind"].string == "album" else { return .failed(.server("bad_kind")) }
+        return await ListShareFlow.share(
             body: body, userId: signedInUserId(), cache: .shared, wait: ListShareFlow.firstWait,
             currentUserId: { signedInUserId() },
-            fetch: { await listCode(body: body) },
-            onCode: { ListShareLive.shared.remember(source: body["source"].string) })
+            fetch: { await listCode(body: body, intent: .album) },
+            onCode: {})
+    }
+
+    static func lookup(source: String, client: APIClient) async throws -> String? {
+        guard client.token != nil else { throw ListFailure.signedOut }
+        guard ListShare.liveSource(ListShare.playlistID(ofSource: source)) == source else { throw ListFailure.server("bad_source") }
+        let answer = try await client.send("POST", "share/p/lookup", body: ["source": source], as: JSONValue.self)
+        guard case let .object(fields) = answer, let code = fields["code"] else { throw ListFailure.server("bad_response") }
+        if case .null = code { return nil }
+        guard let value = code.string, ShareLinkCodec.validCode(value) else { throw ListFailure.server("bad_code") }
+        return value
+    }
+
+    static let revoked = Notification.Name("sonar.playlist.revoked")
+
+    static func revoke(code: String, client: APIClient) async throws {
+        guard client.token != nil else { throw ListFailure.signedOut }
+        guard ShareLinkCodec.validCode(code) else { throw ListFailure.server("bad_code") }
+        let answer = try await client.send("DELETE", "share/p/\(code)", as: JSONValue.self)
+        guard case .bool(true) = answer["ok"] else { throw ListFailure.server("bad_response") }
     }
 
     /// Чем кончилось открытие `/p/<код>`: снимок, такого кода нет или сервер не ответил.
@@ -274,15 +322,32 @@ enum ShareLinkClient {
         guard ShareLinkCodec.validCode(code) else { return .missing }
         guard let base = AccountStore.shared.apiBaseURL else { return .failed }
         let client = APIClient(base: base, token: AccountStore.shared.sessionToken)
+        return await readList(code: code, client: client)
+    }
+
+    static func readList(code: String, client: APIClient) async -> Opened {
+        guard ShareLinkCodec.validCode(code) else { return .missing }
         do {
             let raw = try await client.send("GET", "share/p/\(code)", as: JSONValue.self)
             return ListShare.snapshot(raw).map(Opened.ready) ?? .failed
-        } catch let e as APIError where e.status == 404 {
+        } catch let e as APIError where [403, 404, 410].contains(e.status) {
             return .missing
         } catch {
             return .failed
         }
     }
+
+    /// Не считаем временную ошибку сети или старую версию сервера отзывом ссылки.
+    static func unavailable(code: String, client: APIClient) async -> Bool {
+        guard ShareLinkCodec.validCode(code) else { return true }
+        do {
+            try await client.call("HEAD", "share/p/\(code)")
+            return false
+        } catch let error as APIError {
+            return [403, 404, 410].contains(error.status)
+        } catch { return false }
+    }
+
 }
 
 // MARK: - «Поделиться» плейлистом: кэш кода и быстрый ответ
@@ -370,6 +435,14 @@ final class ListCodeCache {
         entries.append(Entry(key: key, code: code))
         if entries.count > Self.limit { entries.removeFirst(entries.count - Self.limit) }
         if let data = try? JSONEncoder().encode(entries) { defaults.set(data, forKey: Self.storageKey) }
+    }
+
+    /// Запоздавший ответ на отзыв старой ссылки не должен стереть новую публикацию.
+    func forget(key: String, matching code: String?, source: String?, live: ListShareLive) {
+        guard self.code(for: key) == code else { return }
+        entries.removeAll { $0.key == key }
+        if let data = try? JSONEncoder().encode(entries) { defaults.set(data, forKey: Self.storageKey) }
+        if let id = ListShare.playlistID(ofSource: source) { live.forget(id) }
     }
 
     func clear() {

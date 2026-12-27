@@ -665,9 +665,14 @@ struct PlaylistScreen: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { actionsWidth = $0 }
     }
 
+    // Удаление последней песни не должно заодно спрятать отзыв действующей ссылки.
+    private var canShareList: Bool {
+        !tracks.isEmpty || (ListShare.liveSource(ownPlaylistID) != nil && !offline.isOn && AccountStore.shared.signedIn)
+    }
+
     /// Сколько круглых кнопок в `secondaryActions` (условия — те же, что там).
     private var circleCount: Int {
-        1 + (editable ? 1 : 0) + (canSaveMine ? 1 : 0) + (tracks.isEmpty ? 0 : 1)
+        1 + (editable ? 1 : 0) + (canSaveMine ? 1 : 0) + (canShareList ? 1 : 0)
     }
 
     private var listenButton: some View {
@@ -700,7 +705,7 @@ struct PlaylistScreen: View {
             .disabled(tracks.isEmpty || (isRecommendation && recoSource == nil))
             .transition(.scale.combined(with: .opacity))
         }
-        if !tracks.isEmpty {
+        if canShareList {
             ListShareButton(kind: "playlist", name: exportName, tracks: tracks, fallback: shareText,
                             playlistID: ownPlaylistID)
         }

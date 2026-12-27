@@ -10,7 +10,29 @@ struct SharedListScreen: View {
     @Environment(ChromeState.self) private var chrome
     @Environment(Router.self) private var router
     @Environment(\.dismiss) private var dismiss
-    @State private var opened: ShareLinkClient.Opened?
+    @Environment(\.scenePhase) private var phase
+    @Environment(OfflineMode.self) private var offline
+    @State private var loaded: ShareLinkClient.Opened?
+    @State private var loadedFor: Request?
+    @State private var revokedCode: String?
+
+    private struct Request: Equatable {
+        let code: String
+        let stamp: AccountStore.SessionStamp
+        let active: Bool
+        let offline: Bool
+    }
+
+    private var request: Request {
+        Request(code: code, stamp: AccountStore.shared.sessionStamp,
+                active: fromProfile != nil || phase == .active, offline: offline.isOn)
+    }
+
+    private var opened: ShareLinkClient.Opened? {
+        if code == revokedCode { return .missing }
+        return loadedFor == request ? loaded : nil
+    }
+
     /// Плейлист друга показан не весь — «В мои плейлисты» сначала спрашивает (как ПК `SharedListPage.save`).
     @State private var confirmPartialSave = false
 
@@ -77,7 +99,7 @@ struct SharedListScreen: View {
             }
             .padding(.horizontal, Theme.gutter)
             .padding(.bottom, BottomChrome.nestedListInset)
-            .animation(Motion.quick, value: opened)
+            .animation(fromProfile != nil ? Motion.quick : nil, value: opened)
         }
         .modifier(LibraryList<Int>())
         .scrollIndicators(.hidden)
@@ -101,11 +123,42 @@ struct SharedListScreen: View {
         .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, offset in
             chrome.scrolled(to: offset)
         }
-        .task(id: code) {
-            if let p = fromProfile {
-                opened = await ShareLinkClient.openProfileList(owner: p.owner, id: p.id)
-            } else {
-                opened = await ShareLinkClient.openList(code: code)
+        .onReceive(NotificationCenter.default.publisher(for: ShareLinkClient.revoked)) { event in
+            if let value = event.object as? String, code == value { hideRevoked() }
+        }
+        .task(id: request) { await refresh(request) }
+    }
+
+    private func hideRevoked() {
+        revokedCode = code
+        loaded = .missing
+        confirmPartialSave = false
+    }
+
+    private func refresh(_ key: Request) async {
+        loaded = nil
+        confirmPartialSave = false
+        guard key.active, key.code != revokedCode else { return }
+        let result: ShareLinkClient.Opened
+        if key.offline {
+            result = .offline
+        } else if let p = fromProfile {
+            result = await ShareLinkClient.openProfileList(owner: p.owner, id: p.id)
+        } else {
+            result = await ShareLinkClient.openList(code: key.code)
+        }
+        guard !Task.isCancelled, key == request, key.code != revokedCode else { return }
+        loadedFor = key
+        loaded = result
+        guard fromProfile == nil, case .ready = result else { return }
+        while !Task.isCancelled {
+            do { try await Task.sleep(for: .seconds(60)) } catch { return }
+            guard key == request, key.code != revokedCode, !OfflineFlag.isOn, let base = AccountStore.shared.apiBaseURL else { return }
+            let client = APIClient(base: base, token: AccountStore.shared.sessionToken)
+            if await ShareLinkClient.unavailable(code: key.code, client: client) {
+                guard !Task.isCancelled, key == request else { return }
+                hideRevoked()
+                return
             }
         }
     }

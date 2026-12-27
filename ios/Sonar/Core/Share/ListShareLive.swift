@@ -103,7 +103,10 @@ final class ListShareLive {
         guard let body = ListShare.body(kind: "playlist", name: list.name, tracks: list.tracks, playlistID: id) else { return }
         // тот же снимок уже ушёл — повторно не шлём
         if lastSent[id] == body { return }
-        switch await ShareLinkClient.listCode(body: body) {
+        let stamp = AccountStore.shared.sessionStamp
+        let result = await ShareLinkClient.listCode(body: body, intent: .update)
+        guard stamp == AccountStore.shared.sessionStamp else { return }
+        switch result {
         case .success:
             // пока шёл запрос, плейлист могли забыть или выйти из аккаунта
             if ids.contains(id) { lastSent[id] = body }
