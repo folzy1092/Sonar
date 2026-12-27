@@ -13,14 +13,37 @@
   import { offline } from '../../lib/offline.svelte'
   import { friends } from '../../lib/friends.svelte'
   import { inbox } from '../../lib/inbox.svelte'
-  import { recent } from '../../lib/inbox-core'
+  import { eventSections, type InboxItem } from '../../lib/inbox-core'
+  import { trackMenu } from '../../lib/menu.svelte'
+  import { exactTrack } from '../../lib/track-link-live'
+  import { isShareService, validId } from '../../lib/share-link'
+  import { onDestroy } from 'svelte'
   import { agoText } from '../../lib/update-core'
   import { errorText } from '../../lib/api'
   import { toast } from '../../lib/toast.svelte'
   import { router } from '../../app/router.svelte'
 
   const live = $derived(account.signedIn && !offline.on)
-  const events = $derived(live ? recent(inbox.items, inbox.clock) : [])
+  const events = $derived(live ? eventSections(inbox.items, inbox.clock) : [])
+  let missing = $state('')
+  let resolving = $state('')
+  let seq = 0
+  onDestroy(() => { seq++ })
+  async function inspect(item: InboxItem, button: HTMLButtonElement) {
+    const request = ++seq, session = account.sessionGeneration
+    const current = () => request === seq && live && session === account.sessionGeneration
+    const ref = item.track?.ref ?? ''
+    const [service, id, ...extra] = ref.split(':')
+    missing = ''
+    resolving = item.id
+    const track = !extra.length && isShareService(service) && validId(service, id)
+      ? await exactTrack(ref, current).catch(() => undefined) : undefined
+    if (request === seq) resolving = ''
+    if (!current()) return
+    if (!track?.available || track.ref !== ref) { missing = item.id; return }
+    const rect = button.getBoundingClientRect()
+    trackMenu.open({ track }, rect.left, rect.bottom)
+  }
   const quiet = $derived(!friends.incoming.length && !events.length)
 
   // `untrack`: `inbox.load` читает и пишет `inbox.items` — без него эффект перезапускается на каждый ответ
@@ -95,17 +118,30 @@
         <button class="pill" onclick={() => act(() => friends.decline(r.id))}>{t('Отклонить')}</button>
       </li>
     {/each}
-    {#each events as i (i.id)}
-      <li>
-        <span class="ic">{#if i.kind === 'reaction'}{i.emoji}{:else}<Icon name="music" size={17} />{/if}</span>
-        <span class="txt">
-          <b><button class="name" onclick={() => router.go('user', i.from.username)}>{who(i.from)}</button></b>
-          <small>
-            {i.kind === 'reaction' ? t('Реакция на «{title}»', { title: i.track?.title ?? '' }) : t('Предложил «{title}»', { title: i.track?.title ?? '' })}
-            · {agoText(i.created_at)}
-          </small>
-        </span>
-      </li>
+    {#each events as section (section.kind)}
+      <li class="section"><b>{section.kind === 'reaction' ? t('Реакции друзей на твой трек') : t('Предложили мне')}</b></li>
+      {#each section.rows as i (i.id)}
+        <li class="event">
+          <span class="ic">{#if i.kind === 'reaction'}{i.emoji}{:else}<Icon name="music" size={17} />{/if}</span>
+          <span class="txt">
+            <b><button class="name" onclick={() => router.go('user', i.from.username)}>{who(i.from)}</button></b>
+            <small>{agoText(i.created_at)}{#if !i.read_at} · {t('Новое')}{/if}</small>
+            <button class="name subject" aria-busy={resolving === i.id} onclick={(e) => inspect(i, e.currentTarget)}>
+              {i.track ? i.track.title + ' — ' + i.track.artist : t('Объект больше недоступен')}
+            </button>
+            {#if missing === i.id}
+              <small role="status">{t('Объект больше недоступен')}</small>
+              <button class="name subject" onclick={(e) => {
+                e.currentTarget.closest('li')?.querySelector<HTMLButtonElement>('button.subject')?.focus()
+                missing = ''
+              }}>{t('Назад')}</button>
+            {/if}
+          </span>
+          {#if !i.read_at}
+            <button class="pill" onclick={() => act(() => inbox.markRead(i))}>{t('Отметить прочитанным')}</button>
+          {/if}
+        </li>
+      {/each}
     {/each}
   </ul>
 {/if}
@@ -159,6 +195,10 @@
     border-radius: 12px;
     background: var(--surface-2);
   }
+  .feed li.section { background: none; padding-inline: 0; }
+  .feed li.event { flex-wrap: wrap; }
+  .event .txt { flex-basis: min(160px, 65%); overflow-wrap: anywhere; }
+  .subject { text-align: start; min-height: var(--ctl-s); }
   .name {
     font: inherit;
     color: inherit;

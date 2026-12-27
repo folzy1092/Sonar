@@ -28,6 +28,7 @@ export interface InboxItem {
   answer: InboxAnswer | null
   created_at: number
   updated_at: number
+  read_at?: number | null
   /** Только в ответе `POST /suggestions/{id}/answer`: так уже ответили (другое устройство, повтор) — в очередь не ставить. */
   repeat?: boolean
 }
@@ -66,6 +67,14 @@ export function cursor(items: readonly InboxItem[]): number {
   return items.reduce((m, i) => Math.max(m, i.updated_at), 0)
 }
 
+/** Сохраняем событие без карточки, чтобы можно было прочитать его и вернуться в ленту. */
+export function eventSections(items: readonly InboxItem[], now: number) {
+  const events = items.filter(i => now - i.created_at < INBOX_KEEP_MS)
+  return (['reaction', 'suggestion'] as const).map(kind => ({
+    kind, rows: events.filter(i => i.kind === kind),
+  })).filter(section => section.rows.length)
+}
+
 export function recent(items: readonly InboxItem[], now: number): InboxItem[] {
   return items.filter((i) => now - i.created_at < INBOX_KEEP_MS && !!i.track)
 }
@@ -81,7 +90,7 @@ export function pending(items: readonly InboxItem[], now: number): InboxItem[] {
 /** Реакции из свежей пачки, которых ещё не было, — для тоста после опроса (как iPhone `newReactions`). */
 export function newReactions(old: readonly InboxItem[], fresh: readonly InboxItem[]): InboxItem[] {
   const known = new Set(old.map((i) => i.id))
-  return fresh.filter((i) => i.kind === 'reaction' && !known.has(i.id))
+  return fresh.filter((i) => i.kind === 'reaction' && !i.read_at && !known.has(i.id))
 }
 
 export function canReact(lastSent: number | undefined, now: number): boolean {

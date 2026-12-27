@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' ws://127.0.0.1:*; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<title>Sonar · События и релизы</title>
+<main style="margin: 2rem auto;max-width: 660px"><div id="bell" style="float:right"></div><div id="events" style="padding-top:40px"></div></main>
+<script type="module">
+  import { mount } from 'svelte'
+  import '../../src/app.css'
+  import { api } from '../../src/lib/api'
+  import { settings } from '../../src/lib/settings.svelte'
+  import { inbox } from '../../src/lib/inbox.svelte'
+  import { account } from '../../src/lib/account.svelte'
+  import { friends } from '../../src/lib/friends.svelte'
+  import { newReleases } from '../../src/lib/new-releases.svelte'
+  import { tasteAuto } from '../../src/lib/taste-auto.svelte'
+  import Notifications from '../../src/pages/settings/Notifications.svelte'
+  import Bell from '../../src/app/ReleasesBell.svelte'
+  if (location.hostname !== '127.0.0.1' || window.__TAURI_INTERNALS__) throw new Error('local fixture')
+  api.allSettings = async () => ({'general.language':'ru','notify.releases':true})
+  api.setSetting = async () => {}
+  friends.refresh = async () => {}
+  api.cachedTracks = async () => []
+  api.fillTracks = async () => ({tracks:[]})
+  await settings.load()
+  const now = Date.now()
+  const track = {ref:'sc:585',title:'Полдень',artist:'Север',duration_ms:120000,cover_url:null}
+  const sender = {username:'sample',display_name:'Мария'}
+  const event = {kind:'reaction', id:'r',from:sender,track,emoji:'❤️',created_at:now,updated_at:now,answer:null}
+  account.user = {id:'fixture',username:'test'}
+  account.signedIn = true
+  inbox.items = [{...event,id:'s',kind:'suggestion',emoji:null},event]
+  const day = new Date(now - 86400000).toISOString().slice(0,10)
+  tasteAuto.releaseFilter = async () => null
+  const album = {kind:'album',ref:'ym:album:35',title:'Утро',artist:'Север',released:day,cover_url:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAEAQH/69qWEQAAAABJRU5ErkJggg=='}
+  api.releaseFeed = async () => [album,{...album,ref:'sp:album:55'},{...track,kind:'track',track,released:day}]
+  await newReleases.check()
+  window.bellState = () => [newReleases.fresh.length,newReleases.unread]
+  mount(Bell,{target:document.getElementById('bell')})
+  mount(Notifications,{target:document.getElementById('events')})
+</script>
+</html>

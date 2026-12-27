@@ -12,7 +12,7 @@ import { sharedLinkDrain, sharedLinkOpener, trackOpener } from './track-link'
 import { matchesMoment, validMoment, type TrackMoment } from './dm/moment'
 import { importScopeEpoch } from './import-scope'
 
-async function exactTrack(ref: string, latest: () => boolean): Promise<Track | undefined> {
+export async function exactTrack(ref: string, latest: () => boolean): Promise<Track | undefined> {
   if (offline.on) return (await api.offlineTracks()).find(tr => tr.ref === ref)
   if (player.current?.ref === ref && player.settledRef(ref)) return player.current
   const cached = (await api.cachedTracks([ref])).find(tr => tr.ref === ref && tr.available)

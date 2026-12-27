@@ -106,11 +106,20 @@ class Inbox {
     const item = ev.item as InboxItem
     const known = this.items.some((i) => i.id === item.id)
     this.items = mergeItems(this.items, [item])
-    if (!known && item.kind === 'reaction') this.toastReaction(item)
+    if (!known && !item.read_at && item.kind === 'reaction') this.toastReaction(item)
   }
 
   private toastReaction(item: InboxItem) {
     if (settings.get('notify.reactions')) toast.show(reactionText(item), TOAST_MS)
+  }
+
+  async markRead(item: InboxItem) {
+    if (!this.usable || item.read_at || !this.items.some(i => i.id === item.id)) return
+    const session = account.sessionGeneration
+    const saved = await serverApi<InboxItem>('POST', 'inbox/' + encodeURIComponent(item.id) + '/read', {})
+    if (session === account.sessionGeneration && saved.id === item.id && this.owner === account.user?.username) {
+      this.items = mergeItems(this.items, [saved])
+    }
   }
 
   canReactTo(username: string): boolean {
@@ -154,9 +163,11 @@ class Inbox {
    *  другого устройства) — в очередь не ставим; ошибка (например, 409 «уже ответили») — список подтягиваем заново. */
   async answer(item: InboxItem, action: InboxAnswer) {
     if (!item.track || item.answer || this.answering.has(item.id)) return
+    const session = account.sessionGeneration
     this.answering = new Set(this.answering).add(item.id)
     try {
       const { repeat, ...saved } = await serverApi<InboxItem>('POST', `suggestions/${encodeURIComponent(item.id)}/answer`, { action })
+      if (session !== account.sessionGeneration) return
       this.items = mergeItems(this.items, [saved])
       if (action !== 'no' && !repeat) await player.addToQueue([cardTrack(item.track)], action === 'next')
     } catch (e) {

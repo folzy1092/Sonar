@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { INBOX_KEEP_MS, REACT_GAP_MS, canReact, cardTrack, cursor, mergeItems, newReactions, pending, recent, trackCard, type InboxItem } from './inbox-core'
+import { INBOX_KEEP_MS, REACT_GAP_MS, canReact, cardTrack, eventSections, cursor, mergeItems, newReactions, pending, recent, trackCard, type InboxItem } from './inbox-core'
 
 const NOW = 1_800_000_000_000
 const card = { ref: 'ym:1', title: 'Трек', artist: 'Артист', cover_url: null, duration_ms: 1000 }
@@ -19,6 +19,14 @@ function item(over: Partial<InboxItem>): InboxItem {
 }
 
 describe('inbox-core', () => {
+  it('разделяет события, хранит удалённый объект и не повторяет прочитанную реакцию', () => {
+    const reaction = item({ id: 'r', kind: 'reaction', track: null, read_at: NOW })
+    const suggestion = item({ id: 's', read_at: NOW })
+    const rows = [suggestion, reaction, item({ created_at: NOW - INBOX_KEEP_MS })]
+    expect(eventSections(rows, NOW).map(group => group.rows)).toEqual([[reaction], [suggestion]])
+    expect(newReactions([], [reaction])).toEqual([])
+    expect(pending(rows, NOW)).toEqual([suggestion])
+  })
   it('mergeItems: свежая версия побеждает, старая — нет; новые сверху', () => {
     const old = [item({ id: 'a', answer: 'next', updated_at: NOW }), item({ id: 'b', created_at: NOW - 5000 })]
     const fresh = [item({ id: 'a', answer: null, updated_at: NOW - 10 }), item({ id: 'c', created_at: NOW })]
