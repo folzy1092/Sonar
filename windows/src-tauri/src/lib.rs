@@ -132,14 +132,6 @@ pub fn run() {
       // офлайн-режим — первым, до любой сетевой задачи (docs/OFFLINE.md §4.1)
       offline::set_on(offline::from_setting(db.setting(offline::KEY)));
 
-      // тексты: неделя с прослушивания, у Любимых — две; в офлайне не чистим — нового текста не взять
-      let pruned = if offline::is_on() { Ok(0) } else { db.prune_lyrics(store::now_ms()) };
-      if let Ok(n) = pruned {
-        if n > 0 {
-          log::info!("[lyrics] удалено старых текстов: {n}");
-        }
-      }
-
       let core = Arc::new(Core::new());
       set_sc_hooks(&core, app.handle());
       // VK убран (2026-11-25): access_key его треков больше не нужны
@@ -541,6 +533,7 @@ pub fn run() {
       commands::set_zoom,
       commands::set_autostart,
       commands::first_paint,
+      commands::prune_old_lyrics,
       commands::autostart_enabled,
       commands::set_tray_mode,
       local::queue::queue_drop_preview,

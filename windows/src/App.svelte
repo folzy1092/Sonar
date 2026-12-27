@@ -62,6 +62,7 @@
   import { watchProfileV2Scope, type ProfileV2Overlay } from './lib/settings-profile-v2-live'
   import { importScopeEpoch, invalidateImportScope, onImportScopeChange } from './lib/import-scope'
   import { watchSharedLinks } from './lib/track-link-live'
+  import { afterWorkspacePaint } from './lib/workspace-start'
   import { isTauri } from './lib/tauri'
   import { mini } from './lib/mini.svelte'
   import { watchQueueFiles } from './player/queue-files'
@@ -154,6 +155,25 @@
   })
   const accessText = $derived(installedBuildText[lang()])
   let accessStarted = $state(false)
+  let workspacePainted = $state(false)
+  let libraryMeasured = false
+  $effect(() => {
+    if (!isTauri || !hasBuildAccess || workspacePainted) return
+    return afterWorkspacePaint(() => {
+      if (!hasBuildAccess) return
+      performance.mark('sonar-interactive')
+      workspacePainted = true
+      void library.load()
+    })
+  })
+  $effect(() => {
+    // Загрузка могла начаться по явному переходу в библиотеку раньше фоновой задачи.
+    if (!workspacePainted || !hasBuildAccess || libraryMeasured || !library.ready) return
+    libraryMeasured = true
+    performance.mark('sonar-library-ready')
+    untrack(() => void pruneAfterStart?.())
+  })
+  let pruneAfterStart: (() => Promise<void>) | undefined
   let startWorkspace: (() => void) | undefined
   let refreshProfileScope: (() => void) | undefined
   const accessScope = () => `${account.sessionGeneration}:${account.signedIn ? account.user?.id ?? '?' : 'guest'}`
@@ -219,10 +239,17 @@
     }) : undefined
     refreshProfileScope = unwatchProfile?.refresh
     let started = false
+    pruneAfterStart = async () => {
+      await unwatchProfile?.firstScope
+      const scopeToken = settings.verifiedProfileStamp()
+      if (disposed || !hasBuildAccess || !scopeToken || offline.on) return
+      await invoke('prune_old_lyrics', { scopeToken }).catch(() => {})
+    }
     startWorkspace = () => {
       if (started || disposed) return
       started = true
       startAllowedWorkspace(accountReady, unwatchProfile?.firstScope)
+      if (!isTauri) void library.load()
     }
     if (isTauri) {
       player.setInstalledBuildBlocked(true)
@@ -231,6 +258,7 @@
     } else startWorkspace()
     accessStarted = true
     return () => {
+      pruneAfterStart = undefined
       if (started) {
         dmLive.stopGlobal()
         groups.stopGlobal()
@@ -270,7 +298,6 @@
     reliability.init()
     // дистанционное отключение функций (сведение; lib/remote-flags.svelte.ts): состояние из файла, запрос при запуске и раз в 30 минут
     initRemoteFlags()
-    void library.load()
     updater.init()
     hotkeys.init()
     remote.init()

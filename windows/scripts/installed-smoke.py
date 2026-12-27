@@ -497,6 +497,128 @@ def inspect_window(page, root):
         raise
 
 
+def fresh_guest_database():
+    # Только одноразовый системный профиль runner. Подмена TEMP у WebView2 сама
+    # по себе не изолирует SQLite в Roaming. Существующую базу не открываем.
+    if (os.name != "nt" or os.getenv("GITHUB_ACTIONS") != "true"
+            or os.getenv("GITHUB_REF") != "refs/heads/dev"
+            or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted"
+            or os.getenv("RUNNER_OS") != "Windows"):
+        raise RuntimeError("T08 requires a new Windows dev runner")
+    db = Path(os.environ["APPDATA"]) / "com.folzy.sonar" / "sonar.db"
+    if not db.is_absolute() or any(db.parent.glob("sonar.db*")):
+        raise RuntimeError("T08 requires an empty guest profile")
+    return db
+
+
+def require_test_guest(page, db):
+    if not db.is_file() or not invoke(page, "offline_state"):
+        raise RuntimeError("T08 requires a local offline database")
+    account = invoke(page, "account_status")
+    scope = invoke(page, "settings_profile_v2_effective")
+    if (account["signed_in"] is not False or account["user"] is not None
+            or not scope["available"] or not scope["scopeToken"]):
+        raise RuntimeError("T08 requires a verified guest")
+
+
+def synthetic_lists():
+    for k in range(100):
+        yield f"T08 {k:03}", [
+            {"ref": f"sc:t08-{i}", "title": f"T08 {i}", "artist": "T08",
+             "artists": [], "duration_ms": 120000, "explicit": False, "available": True}
+            for i in range(100 * k, 100 * (k + 1))
+        ]
+
+
+def seed_startup(page, db):
+    require_test_guest(page, db)
+    if invoke(page, "playlists") or invoke(page, "liked_refs"):
+        raise RuntimeError("T08 requires an empty library")
+    expected = {}
+    for name, tracks in synthetic_lists():
+        row = invoke(page, "create_playlist", name=name, tracks=tracks)
+        assert row["name"] == name and row["track_count"] == len(tracks)
+        expected[row["id"]] = (name, len(tracks))
+    assert len(expected) == 100
+    return expected
+
+
+def installed_process(exe, state):
+    # Не записываем путь, содержимое или заголовки окон. Время ОС и
+    # performance.timeOrigin отсчитываются от одной эпохи в миллисекундах.
+    return json.loads(subprocess.check_output(["pwsh", "-NoProfile", "-NonInteractive", "-Command", r"""
+        $end = [DateTime]::UtcNow.AddSeconds(12)
+        do {
+            $ps = @(Get-Process -Name sonar -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $env:SONAR_CHECK_EXE })
+            if ($ps.Count -eq 0 -and $env:SONAR_STATE -eq "closed") { "null"; exit 0 }
+            if ($ps.Count -eq 1) {
+                $p = $ps[0]
+                $state = if ($p.MainWindowHandle -eq 0) { "hidden" } else { "shown" }
+                if ($state -eq $env:SONAR_STATE) {
+                    @{pid=$p.Id; started=([DateTimeOffset]$p.StartTime).ToUnixTimeMilliseconds()} | ConvertTo-Json -Compress
+                    exit 0
+                }
+            }
+            Start-Sleep -Milliseconds 100
+        } while ([DateTime]::UtcNow -lt $end)
+        exit 1
+    """], env=dict(os.environ, SONAR_CHECK_EXE=str(exe), SONAR_STATE=state), timeout=18, text=True))
+
+
+def startup_times(process, marks):
+    boot = marks["origin"] - process["started"]
+    interactive = boot + marks["interactive"]
+    ready = boot + marks["ready"]
+    if not 0 < interactive <= ready:
+        raise RuntimeError("Invalid T08 startup timeline")
+    return {"process_to_interactive_ms": round(interactive, 1), "process_to_library_ms": round(ready, 1)}
+
+
+def open_tab(page, name):
+    button = page.locator(f'button[data-onboard-tip="{name}"]:visible')
+    expect(button).not_to_have_attribute("aria-current", "page")
+    start = time.perf_counter()
+    button.press("Enter")
+    expect(button).to_have_attribute("aria-current", "page")
+    return round((time.perf_counter() - start) * 1000, 1)
+
+
+def measure_startup(page, db, exe, expected):
+    page.wait_for_function("performance.getEntriesByName('sonar-library-ready').length === 1")
+    marks = page.evaluate("""() => ({
+        origin: performance.timeOrigin,
+        interactive: performance.getEntriesByName('sonar-interactive')[0].startTime,
+        ready: performance.getEntriesByName('sonar-library-ready')[0].startTime
+    })""")
+    process = installed_process(exe, "shown")
+    times = startup_times(process, marks)
+    require_test_guest(page, db)
+    rows = invoke(page, "playlists")
+    assert {p["id"]: (p["name"], p["track_count"]) for p in rows} == expected
+    times.update(playlists=len(rows), tracks=sum(p["track_count"] for p in rows))
+    times["library_key_response_ms"] = open_tab(page, "library")
+    invoke(page, "set_tray_mode", on=True)
+    page.locator(".controls button.close:visible").click()
+    assert installed_process(exe, "hidden") == process
+    # В фоне WebView2 может быть приостановлен. Второй запуск проходит через
+    # штатный обработчик single_instance → tray::show_main, как меню «Открыть».
+    start = time.perf_counter()
+    wake = subprocess.Popen([exe])
+    try:
+        page.wait_for_function("!document.hidden")
+        page.evaluate("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))")
+        times["launch_to_tray_return_ms"] = round((time.perf_counter() - start) * 1000, 1)
+    finally:
+        assert wake.wait(timeout=12) == 0
+    assert installed_process(exe, "shown") == process
+    assert page.evaluate("performance.timeOrigin") == marks["origin"]
+    assert page.evaluate("performance.getEntriesByName('sonar-library-ready').length") == 1
+    expect(page.locator('button[data-onboard-tip="library"]:visible')).to_have_attribute("aria-current", "page")
+    times["player_key_response_ms"] = open_tab(page, "player")
+    invoke(page, "set_tray_mode", on=False)
+    return times
+
+
 def run():
     if os.name != "nt" or os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
         raise SystemExit("Requires a fresh GitHub-hosted Windows runner")
@@ -519,10 +641,20 @@ def run():
         profile = root / "WebView2"
         driver = Path(os.environ["EDGEWEBDRIVER"]) / "msedgedriver.exe" if os.getenv("EDGEWEBDRIVER") else None
         if os.getenv("GITHUB_REF") == "refs/heads/dev":
+            db = fresh_guest_database()
             driver = matching_driver(driver, report["runtime_after"], root)
             try:
                 with driven_webview(pw, driver, exe, profile) as browser:
-                    inspect_window(connect(browser), root)
+                    page = connect(browser)
+                    inspect_window(page, root)
+                    expected = seed_startup(page, db)
+                    invoke(page, "set_tray_mode", on=False)
+                    with page.expect_event("close", timeout=12000):
+                        page.locator(".controls button.close:visible").click(no_wait_after=True)
+                installed_process(exe, "closed")
+                report["initial_startup"] = report.get("startup")
+                with driven_webview(pw, driver, exe, root / "WebView2-T08") as browser:
+                    report["checks"]["T08"] = measure_startup(connect(browser), db, exe, expected)
             finally:
                 report["temporary_files_created"] = profile.is_dir() and any(profile.iterdir())
             return

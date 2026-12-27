@@ -2848,6 +2848,24 @@ pub fn set_zoom(window: tauri::WebviewWindow, kind: String, percent: f64) {
   crate::zoom::set(&window, &kind, percent);
 }
 
+/// Фоновое обслуживание после первого интерактивного кадра. Очистка относится
+/// к подтверждённой библиотеке и не нужна, если музыку слушают без сети.
+#[tauri::command]
+pub async fn prune_old_lyrics(window: tauri::WebviewWindow, scope_token: String) -> Res<()> {
+  if window.label() != "main" || crate::offline::is_on() { return Ok(()) }
+  let app = window.app_handle().clone();
+  tauri::async_runtime::spawn_blocking(move || {
+    let db = app.state::<Db>();
+    search_write(&crate::settings_profile::PROFILE_REVIEWS, &db, &scope_token, |store, _| {
+      if !crate::offline::is_on() {
+        let n = store.prune_lyrics(crate::store::now_ms()).map_err(err)?;
+        if n > 0 { log::info!("[lyrics] удалено старых текстов: {n}"); }
+      }
+      Ok(())
+    })
+  }).await.map_err(err)?
+}
+
 /// Заставка нарисовала первый кадр — можно показать главное окно (tray.rs `show_first`).
 #[tauri::command]
 pub fn first_paint(app: tauri::AppHandle) {
