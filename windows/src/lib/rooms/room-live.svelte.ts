@@ -861,23 +861,34 @@ class RoomLive {
   }
 
   /** Кнопки комнаты и пользовательские команды плеера, включая медиаклавиши. */
-  transport(cmd: PlayerCommand | 'seek', context?: string, ms?: number) {
+  transport(cmd: PlayerCommand | 'seek' | 'output-lost', context?: string, ms?: number) {
     const room = this.room
     if (!room || room.closed || room.id !== this.roomId || !this.usable ||
         this.owner !== this.me || this.ownerSession !== account.sessionGeneration ||
         (context !== undefined && context !== roomContext(room.id))) return
+    if (cmd === 'output-lost') {
+      // Смена выхода у хоста не ставит на паузу остальных слушателей.
+      this.localPaused = true
+      this.follow(room)
+      return
+    }
     if (cmd === 'seek') {
       if (ms !== undefined && Number.isFinite(ms)) this.op({ type: 'seek', position_ms: Math.max(0, Math.round(ms)) })
       return
     }
     if (cmd === 'next' || cmd === 'prev') return this.op({ type: cmd })
     const pause = cmd === 'pause' || (cmd === 'toggle' && room.playing && !this.localPaused)
+    if (this.localPaused && !pause) {
+      this.localPaused = false
+      this.follow(room)
+      this.playback.resyncNow()
+      return
+    }
     if (room.host === this.me) {
       this.op(pause ? { type: 'pause', position_ms: anchorPosition(room, this.now()) } : { type: 'play' })
-    } else if (pause !== this.localPaused) {
-      this.localPaused = pause
+    } else if (pause && !this.localPaused) {
+      this.localPaused = true
       this.follow(room)
-      if (!pause) this.playback.resyncNow()
     }
   }
 

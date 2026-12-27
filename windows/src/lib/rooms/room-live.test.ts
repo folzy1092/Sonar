@@ -937,6 +937,23 @@ describe('управление комнатой через плеер', () => {
     return r
   }
 
+  it.each([{}, { host: 'mira', leader: 'mira' }])('Q02 смена выхода останавливает только это устройство %o', async over => {
+    const r = await setup(over)
+    roomLive.transport('output-lost', 'room:old')
+    expect(roomLive.localPaused).toBe(false)
+    roomLive.transport('output-lost', 'room:r1')
+    expect(roomLive.localPaused).toBe(true)
+    expect(roomLive.room?.playing).toBe(true)
+    for (const rev of [2, 3]) {
+      live({type: 'room.state', room: {...r, rev, pos: rev - 2}})
+      expect(h.follow.mock.calls.at(-1)?.[0].playing).toBe(false)
+    }
+    roomLive.transport('toggle', 'room:r1')
+    expect(roomLive.localPaused).toBe(false)
+    expect(h.follow.mock.calls.at(-1)?.[0].playing).toBe(true)
+    expect(sent().filter(m => m.type === 'room.op')).toHaveLength(0)
+  })
+
   it('TRIAL22 потеря отправки у границы не возобновляет хоста по старому снимку', async () => {
     const r = await setup({ rev: 12 })
     h.follow.mockClear()

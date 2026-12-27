@@ -1674,10 +1674,10 @@ class Player {
   /** Крючок режима клипа (`lib/clips/session.svelte.ts`): пока источник — видео, команды пользователя
    *  (медиаклавиши, пульт, мини-плеер, быстрое окно) идут ему, а не музыке. `true` — команду забрали. */
   commandHook: ((cmd: PlayerCommand) => boolean) | null = null
-  roomCommandHook: ((context: string, cmd: PlayerCommand | 'seek', ms?: number) => void) | null = null
+  roomCommandHook: ((context: string, cmd: PlayerCommand | 'seek' | 'output-lost', ms?: number) => void) | null = null
 
   /** Служебные паузы, автопереходы и подстройка к якорю не меняют общий транспорт. */
-  private routeRoomCommand(cmd: PlayerCommand | 'seek', ms?: number): boolean {
+  private routeRoomCommand(cmd: PlayerCommand | 'seek' | 'output-lost', ms?: number): boolean {
     const context = this.context
     if (!context || !isRoomContext(context)) return false
     if (ms === undefined) this.roomCommandHook?.(context, cmd)
@@ -1794,6 +1794,8 @@ class Player {
     this.intentGeneration++
     this.recommendationIntentGeneration++
     this.playlistRequest++
+    // Останавливаем и повторное выравнивание комнаты, даже если B ещё загружается.
+    this.routeRoomCommand('output-lost')
     if (!this.playing && !this.loading && !this.pendingLoad?.autoplay && this.decks.every(d => d.paused)) return
     this.commandHook?.('pause')
     this.pause()
