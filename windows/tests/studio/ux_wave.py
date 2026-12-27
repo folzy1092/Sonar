@@ -15,7 +15,7 @@ out.mkdir(exist_ok=True, parents=True)
 def check_lyrics(page):
     """WIN-A08. Пустой ответ, ошибка, текст из Sonar и повторный сбой."""
     page.evaluate("""async () => {
-        const {api} = await import('/src/lib/api.ts')
+        const {api} = fixture
         const {player, lyrics} = fixture
         player.playing = false
         lyrics.view = 'both'
@@ -60,11 +60,11 @@ with sync_playwright() as pw:
         page.evaluate("""async () => {
             studio.setup()
             // На стенде отложенное демо обновления может перекрыть меню текста.
-            const {updater} = await import('/src/lib/updater.svelte.ts')
+            const {updater} = studio
             updater.auto = async () => {}
-            window.router=(await import('/src/app/router.svelte.ts')).router
-            const {api} = await import('/src/lib/api.ts')
-            window.wave=(await import('/src/player/my-wave.svelte.ts')).wave
+            window.router=studio.router
+            const {api} = fixture
+            window.wave=studio.wave
             window.fetches = 0
             api.wavePortion=async ()=>{ fetches++; return fixture.player.tracks.slice(1,20) }
             window.state = () => [fixture.player.current.ref,fixture.player.positionMs,fixture.player.playing,
