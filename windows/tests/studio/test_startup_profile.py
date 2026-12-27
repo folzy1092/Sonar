@@ -4,7 +4,8 @@ from pathlib import Path
 import json
 from tempfile import TemporaryDirectory
 from unittest import TestCase, main
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from types import SimpleNamespace
 
 spec = spec_from_file_location("installed_smoke", Path(__file__).parents[2] / "scripts" / "installed-smoke.py")
 smoke = module_from_spec(spec)
@@ -21,6 +22,27 @@ class StartupProfile(TestCase):
                     expected.replace('/browser/', '/page/'), '', 'http://127.0.0.1:45678' + path):
             with self.assertRaises(RuntimeError):
                 smoke.webview_ws(45678, url)
+
+    def test_only_direct_webview_child_owns_test_port(self):
+        ps = SimpleNamespace(CONN_LISTEN="LISTEN", NoSuchProcess=ProcessLookupError)
+        parent, web, other, gone = Mock(), Mock(), Mock(), Mock()
+        gone.name.side_effect = ProcessLookupError
+        web.name.return_value = "msedgewebview2.exe"
+        other.name.return_value = "other.exe"
+        parent.children.return_value = [other, gone, web]
+        flags = {}
+        listener = SimpleNamespace(status="LISTEN", laddr=("127.0.0.1", 45678))
+        web.net_connections.return_value = [listener]
+        self.assertTrue(smoke.own_listener(parent, 45678, ps, flags))
+        parent.children.assert_called_once_with(recursive=False)
+        other.net_connections.assert_not_called()
+        self.assertTrue(flags["runtime"])
+        self.assertFalse(smoke.own_listener(parent, 45677, ps, flags))
+        for host, status in [("0.0.0.0", "LISTEN"), ("127.0.0.1", "ESTABLISHED")]:
+            web.net_connections.return_value = [SimpleNamespace(status=status, laddr=(host, 45678))]
+            self.assertFalse(smoke.own_listener(parent, 45678, ps, flags))
+        web.net_connections.return_value = [listener, listener]
+        self.assertFalse(smoke.own_listener(parent, 45678, ps, flags))
 
     def test_reject_wrong_job_before_creating_profile(self):
         with TemporaryDirectory() as tmp, patch.dict(smoke.os.environ, {}, clear=True):

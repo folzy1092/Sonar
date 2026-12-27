@@ -100,34 +100,39 @@ def webview_ws(port, address):
     return f"ws://127.0.0.1:{port}{match[2]}"
 
 
+def own_listener(parent, port, psutil, flags):
+    # Только дочерний WebView2 запущенного тестового Sonar. У процесса несколько
+    # потомков с тем же именем, а порт должен принадлежать ровно одному из них.
+    owners = 0
+    for child in parent.children(recursive=False):
+        try:
+            if child.name().lower() != "msedgewebview2.exe":
+                continue
+            flags["runtime"] = True
+            for item in child.net_connections(kind="tcp4"):
+                if item.status == psutil.CONN_LISTEN and item.laddr == ("127.0.0.1", port):
+                    owners += 1
+        except psutil.NoSuchProcess:
+            continue
+    return owners == 1
+
+
 def webview_child_ready(app, port):
-    # На одноразовой Windows-машине проверяем только своего прямого потомка и назначенный ему порт.
-    result = subprocess.check_output(["pwsh", "-NoProfile", "-NonInteractive", "-Command", r"""
-        $end = [DateTime]::UtcNow.AddSeconds(43)
-        $flags = @{window=$false; responsive=$false; runtime=$false; listener=$false}
-        do {
-            $app = Get-Process -Id $env:SONAR_CHECK_PID -ErrorAction SilentlyContinue
-            if (!$app) { break }
-            $flags.window = $app.MainWindowHandle -ne 0
-            $flags.responsive = $flags.window -and $app.Responding
-            $runtime = @(Get-CimInstance Win32_Process -Filter ("Name='msedgewebview2.exe' AND ParentProcessId=" + $app.Id) -Property ProcessId -ErrorAction SilentlyContinue)
-            if ($runtime.Count) {
-                $flags.runtime = $true
-                $sockets = @(Get-NetTCPConnection -State Listen -LocalPort $env:SONAR_CHECK_PORT -LocalAddress '127.0.0.1' -ErrorAction SilentlyContinue)
-                if ($sockets.Count -eq 1 -and $runtime.ProcessId -contains $sockets[0].OwningProcess) {
-                    $flags.listener = $true
-                    break
-                }
-            }
-            Start-Sleep -Milliseconds 350
-        } while ([DateTime]::UtcNow -lt $end)
-        $flags | ConvertTo-Json -Compress
-    """], env=dict(os.environ, SONAR_CHECK_PID=str(app.pid), SONAR_CHECK_PORT=str(port)),
-        timeout=55, text=True, encoding="utf8")
-    flags = json.loads(result)
-    report["startup"] = {k: flags.get(k) is True for k in ("window", "responsive", "runtime", "listener")}
-    if app.poll() is not None or not report["startup"]["listener"]:
-        raise RuntimeError("No local listener owned by the test WebView2 process")
+    # Не блокируем весь прогон на запуске PowerShell и опросе WMI.
+    import psutil
+    flags = report["startup"] = {"runtime": False, "listener": False}
+    parent = psutil.Process(app.pid)
+    deadline = time.monotonic() + 43
+    while app.poll() is None and time.monotonic() < deadline:
+        try:
+            flags["listener"] = own_listener(parent, port, psutil, flags)
+        except psutil.NoSuchProcess:
+            break
+        if flags["listener"] and app.poll() is None:
+            print("Test WebView2 listener ready", flush=True)
+            return
+        time.sleep(0.25)
+    raise RuntimeError(f"No test WebView2 listener, exit={app.poll()}, runtime={flags['runtime']}")
 
 
 def webview_endpoint(port):
