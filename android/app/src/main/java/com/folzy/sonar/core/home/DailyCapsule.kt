@@ -273,10 +273,10 @@ fun capsuleStore(
         liked = { library.liked.value },
         isLiked = { library.isLiked(it) },
         isDisliked = { library.isDisliked(it) },
-        recent = { history.recent.value },
+        recent = { history.recommendationRecent() },
         lastPlayed = {
             val last = HashMap<String, Long>()
-            for (row in log.rows) last.merge(row.ref, row.at) { a, b -> maxOf(a, b) }
+            for (row in log.rows) if (!row.excluded) last.merge(row.ref, row.at) { a, b -> maxOf(a, b) }
             last::get
         },
         discoveries = { feed.discoveries.value },

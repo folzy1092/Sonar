@@ -31,6 +31,7 @@ data class PlaySignal(
     val weight: Double,
     /** Миллисекунды Unix. */
     val at: Long,
+    val occurrence: Long? = null,
 ) {
     @Serializable
     enum class Kind {
@@ -145,8 +146,41 @@ class PlayHistory(
     /** Недавно игравшие, новые первыми. */
     val recent: StateFlow<List<Track>> = recentFlow.asStateFlow()
 
-    /** Сигналы по времени, старые первыми (снимок). */
-    val signals: List<PlaySignal> get() = synchronized(lock) { signalList }
+    private var active: Pair<String, Long>? = null
+
+    /** Снимок для рекомендаций, без правок самого history.json. Затрагиваем только одно вхождение. */
+    val signals: List<PlaySignal> get() {
+        val source = synchronized(lock) { signalList }
+        val exclusions = log?.exclusions().orEmpty()
+        if (exclusions.isEmpty()) return source
+        val omitted = exclusions.mapNotNullTo(hashSetOf()) { it.occurrence }
+        val old = exclusions.filter { it.occurrence == null }.mapTo(hashSetOf()) { it.ref to it.at }
+        var oldPlay: PlaySignal? = null
+        return source.filterNot { signal ->
+            val previous = oldPlay
+            oldPlay = null
+            when {
+                signal.occurrence != null -> signal.occurrence in omitted
+                signal.kind == PlaySignal.Kind.Play && (signal.ref to signal.at) in old -> {
+                    oldPlay = signal
+                    true
+                }
+                // В старом формате к прослушиванию можно привязать только непосредственно следующий исход.
+                else -> previous != null && signal.kind != PlaySignal.Kind.Play && signal.ref == previous.ref &&
+                    signal.at - previous.at in 0..21_600_000L
+            }
+        }
+    }
+
+    /** Список «Недавнее» остаётся целым. Затравки подбираются по последнему неисключённому повтору. */
+    internal fun recommendationRecent(): List<Track> {
+        val recent = recentFlow.value
+        val excluded = log?.exclusions().orEmpty()
+        if (excluded.isEmpty()) return recent
+        val affected = excluded.mapTo(hashSetOf()) { it.ref }
+        val last = signals.asSequence().filter { it.kind == PlaySignal.Kind.Play }.associate { it.ref to it.at }
+        return recent.filter { it.ref !in affected || it.ref in last }.sortedByDescending { last[it.ref] }
+    }
 
     /** Новое прослушивание или очистка — сюда придёт синк прослушиваний (не перенесён, см. шапку). */
     @Volatile
@@ -164,24 +198,26 @@ class PlayHistory(
     /** Трек засчитан как прослушанный: наверх «Недавнего» и сигнал `play`. */
     fun record(track: Track, spans: List<PlaySpan> = emptyList()) {
         val at = now()
+        val id = kotlin.random.Random.nextLong()
         synchronized(lock) {
+            active = track.ref to id
             recentFlow.value = (listOf(track) + recentFlow.value.filter { it.ref != track.ref }).take(RECENT_LIMIT)
-            appendLocked(signal(track, PlaySignal.Kind.Play, 1.0, at))
+            appendLocked(signal(track, PlaySignal.Kind.Play, 1.0, at, id))
         }
-        log?.started(track, at, min(COUNT_MS, if (track.durationMs > 0) track.durationMs / 2 else COUNT_MS), spans)
+        log?.started(track, at, min(COUNT_MS, if (track.durationMs > 0) track.durationMs / 2 else COUNT_MS), spans, id)
         onChange?.invoke()
     }
 
     /** Дослушан (f ≥ 0.8). */
-    fun finished(track: Track) {
-        synchronized(lock) { appendLocked(signal(track, PlaySignal.Kind.Finish, 1.0, now())) }
+    fun finished(track: Track, occurrence: Long? = null) {
+        synchronized(lock) { appendLocked(signal(track, PlaySignal.Kind.Finish, 1.0, now(), occurrence)) }
         onChange?.invoke()
     }
 
     /** Пропущен вручную с минусом. [reward] — оценка исхода (−1 ранний, −0.4 мягкий). */
-    fun skipped(track: Track, reward: Double = -1.0) {
+    fun skipped(track: Track, reward: Double = -1.0, occurrence: Long? = null) {
         if (reward >= 0) return
-        synchronized(lock) { appendLocked(signal(track, PlaySignal.Kind.Skip, min(2.0, -reward), now())) }
+        synchronized(lock) { appendLocked(signal(track, PlaySignal.Kind.Skip, min(2.0, -reward), now(), occurrence)) }
         onChange?.invoke()
     }
 
@@ -193,12 +229,17 @@ class PlayHistory(
         track: Track, listenedMs: Int, manualSkip: Boolean, liked: Boolean = false, disliked: Boolean = false,
         spans: List<PlaySpan>? = emptyList(),
     ): Double {
+        val occurrence = synchronized(lock) {
+            val current = active
+            active = null
+            current?.takeIf { spans != null && it.first == track.ref }?.second
+        }
         if (spans != null) log?.ended(track, listenedMs, now(), spans)
         val plain = Outcome.reward(listenedMs, track.durationMs, manualSkip)
         if (plain >= 1) {
-            finished(track)
+            finished(track, occurrence)
         } else if (manualSkip && plain < 0) {
-            skipped(track, plain)
+            skipped(track, plain, occurrence)
         }
         return Outcome.reward(listenedMs, track.durationMs, manualSkip, liked, disliked)
     }
@@ -215,6 +256,7 @@ class PlayHistory(
     fun clear() {
         synchronized(lock) {
             recentFlow.value = emptyList()
+            active = null
             signalList = emptyList()
             save()
         }
@@ -222,8 +264,8 @@ class PlayHistory(
         onChange?.invoke()
     }
 
-    private fun signal(track: Track, kind: PlaySignal.Kind, weight: Double, at: Long) =
-        PlaySignal(track.ref, track.artistKeys, kind, weight, at)
+    private fun signal(track: Track, kind: PlaySignal.Kind, weight: Double, at: Long, occurrence: Long? = null) =
+        PlaySignal(track.ref, track.artistKeys, kind, weight, at, occurrence)
 
     private fun appendLocked(signal: PlaySignal) {
         val cutoff = now() - (Taste.WINDOW_DAYS * 86_400_000).toLong()

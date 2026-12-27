@@ -7,7 +7,7 @@ import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import kotlin.math.roundToInt
 
-internal data class DayPlay(val ref: String, val start: Long, val end: Long, val overlapMs: Long, val estimated: Boolean)
+internal data class DayPlay(val ref: String, val start: Long, val end: Long, val overlapMs: Long, val estimated: Boolean, val index: Int)
 internal data class DaySession(val start: Long, val end: Long, val ms: Long, val plays: List<DayPlay>)
 internal data class Rediscovery(val ref: String, val previous: LocalDate, val day: LocalDate)
 internal data class ListeningSample(
@@ -18,7 +18,7 @@ internal data class ListeningSample(
 
 internal data class ListeningReport(
     val month: Map<LocalDate, Long>, val sessions: List<DaySession>, val samples: List<ListeningSample>,
-    val rediscoveries: List<Rediscovery>,
+    val rediscoveries: List<Rediscovery>, val period: ListeningPeriod,
 )
 
 internal object ListeningHistory {
@@ -59,9 +59,11 @@ internal object ListeningHistory {
         require(days == 7 || days == 30 || days == 90)
         fun start(day: LocalDate) = day.atStartOfDay(zone).toInstant().toEpochMilli()
         fun day(at: Long) = Instant.ofEpochMilli(at).atZone(zone).toLocalDate()
+        val first = selected.minusDays(days - 1L)
         val month = YearMonth.from(selected)
         val calendar = (1..month.lengthOfMonth()).associate { month.atDay(it) to 0L }.toMutableMap()
-        val lower = start(month.atDay(1))
+        val lower = start(minOf(first, month.atDay(1)))
+        val daily = linkedMapOf<LocalDate, Long>()
         val upper = minOf(now, start(month.plusMonths(1).atDay(1)))
         val sessions = mutableListOf<DaySession>()
         var plays = mutableListOf<DayPlay>()
@@ -82,11 +84,12 @@ internal object ListeningHistory {
                 val stop = minOf(end, start(date.plusDays(1)))
                 if (stop <= cursor) break
                 val added = (stop - maxOf(covered, cursor)).coerceAtLeast(0)
-                calendar[date] = calendar.getValue(date) + added
+                if (date in calendar) calendar[date] = calendar.getValue(date) + added
+                if (date in first..selected && added > 0) daily[date] = daily.getOrDefault(date, 0L) + added
                 covered = maxOf(covered, stop)
                 if (date == selected) {
                     if (plays.isNotEmpty() && cursor - until >= SESSION_GAP) finish()
-                    plays += DayPlay(rows[span.index].ref, cursor, stop, stop - cursor - added, span.estimated)
+                    plays += DayPlay(rows[span.index].ref, cursor, stop, stop - cursor - added, span.estimated, span.index)
                     total += added
                     until = maxOf(until, stop)
                 }
@@ -95,7 +98,7 @@ internal object ListeningHistory {
         }
         finish()
 
-        val first = selected.minusDays(days - 1L)
+        val entries = mutableListOf<ListeningEntry>()
         val previous = first.minusDays(days.toLong())
         val known = mutableSetOf<String>()
         val lastPlay = mutableMapOf<String, LocalDate>()
@@ -113,6 +116,7 @@ internal object ListeningHistory {
             val last = lastPlay.put(row.ref, date)
             if (date < previous) continue
             val period = if (date < first) 0 else 1
+            if (period == 1) entries += ListeningEntry(date, at, row)
             if (period == 1 && last != null && ChronoUnit.DAYS.between(last, date) >= RETURN_DAYS) {
                 returns += Rediscovery(row.ref, last, date)
             }
@@ -123,6 +127,9 @@ internal object ListeningHistory {
         val samples = listOf(previous, first).mapIndexed { i, date ->
             ListeningSample(date, date.plusDays(days - 1L), counts[i], artists[i], counts[i] - unique[i].size)
         }
-        return ListeningReport(calendar, sessions, samples, returns.asReversed().distinctBy { it.ref })
+        return ListeningReport(
+            calendar, sessions, samples, returns.asReversed().distinctBy { it.ref },
+            ListeningPeriod(first, selected, zone, entries, daily),
+        )
     }
 }

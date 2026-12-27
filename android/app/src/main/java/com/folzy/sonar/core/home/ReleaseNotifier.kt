@@ -445,7 +445,7 @@ object ReleaseNotifier {
     }
 
     private fun artistRefs(): List<String> = ReleaseArtists.refs(
-        rows = SonarApp.playLog.rows,
+        rows = SonarApp.playLog.rows.filterNot { it.excluded },
         logTracks = SonarApp.playLog.tracks,
         liked = SonarApp.library.liked.value,
         signals = SonarApp.history.signals,

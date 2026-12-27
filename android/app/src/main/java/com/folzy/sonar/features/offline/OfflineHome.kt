@@ -132,7 +132,7 @@ fun OfflineHome(
                                 all = content.all,
                                 liked = liked,
                                 signals = SonarApp.history.signals,
-                                recent = recent,
+                                recent = SonarApp.history.recommendationRecent(),
                                 now = System.currentTimeMillis(),
                                 rand = { Random.nextDouble() },
                             )

@@ -1,0 +1,18 @@
+{
+  "schema": "sonar.listening.v1",
+  "language": "ru",
+  "timeZone": "Europe/Berlin",
+  "from": "2026-10-19",
+  "through": "2026-10-25",
+  "columns": {
+    "day": "Календарь",
+    "listened_ms": "Длительность (ms)",
+    "title": "Название трека",
+    "artist": "Артист",
+    "started_at": "Точное время начала (UTC)"
+  },
+  "rows": [
+    {"day":"2026-10-25","listened_ms":21000,"title":"Тест «曲»","artist":"А и Б","started_at":"2026-10-25T00:30:00.000Z"},
+    {"day":"2026-10-25","listened_ms":30123,"title":"Тест «曲»","artist":"А и Б","started_at":"2026-10-25T01:30:00.001Z"}
+  ]
+}

@@ -82,7 +82,7 @@ internal suspend fun widgetPlan(
         if (!offline) return QuickPlayPlan.WaveStart
         val all = playable(SonarApp.offline.availableTracks)
         if (!OfflineHomeLogic.hasMix(all)) return unavailable
-        val mix = OfflineHomeLogic.mix(all, liked, SonarApp.history.signals, SonarApp.history.recent.value,
+        val mix = OfflineHomeLogic.mix(all, liked, SonarApp.history.signals, SonarApp.history.recommendationRecent(),
             System.currentTimeMillis()) { Random.nextDouble() }
         return if (mix.isEmpty()) unavailable else QuickPlayPlan.Queue(mix, 0, "Sonar Mix офлайн")
     }

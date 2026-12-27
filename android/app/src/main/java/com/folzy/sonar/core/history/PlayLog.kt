@@ -34,7 +34,42 @@ data class PlayRow(
     @SerialName("m") val ms: Int,
     /** Для старых записей известна только длительность. */
     @SerialName("w") val spans: List<PlaySpan> = emptyList(),
-)
+    /** Сигнал и исход соединены даже когда один ref был засчитан дважды за одну мс. */
+    @SerialName("i") val occurrence: Long? = null,
+    @SerialName("d") val correctionMs: Int? = null,
+    @SerialName("x") val excluded: Boolean = false,
+    @kotlinx.serialization.Transient val originalMs: Int? = null,
+    @kotlinx.serialization.Transient private val originalSpans: List<PlaySpan>? = null,
+) {
+    /** Правим снимок для потребителя. Не склеиваем паузы и не переносим вторую деку. */
+    internal fun effective(): PlayRow {
+        var left = correctionMs ?: return this
+        val revised = buildList {
+            for (span in spans) {
+                if (left <= 0) break
+                val take = minOf(left.toLong(), span.end - span.start)
+                if (take <= 0L) continue
+                add(PlaySpan(span.start, span.start + take))
+                left -= take.toInt()
+            }
+            if (left > 0 && isNotEmpty()) {
+                val last = removeAt(lastIndex)
+                add(last.copy(end = last.end + left))
+            }
+        }
+        return copy(ms = correctionMs, spans = revised, originalMs = ms, originalSpans = spans)
+    }
+
+    internal fun maximumMs(now: Long): Int {
+        val source = originalSpans ?: spans
+        val available = if (source.isEmpty()) now - at
+            else source.sumOf { it.end - it.start } + (now - source.last().end)
+        return available.coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
+    }
+
+    internal fun canSet(duration: Int, now: Long): Boolean =
+        duration > 0 && (duration == (originalMs ?: ms) || duration <= maximumMs(now))
+}
 
 /**
  * Журнал прослушиваний. Строки — компактно, треки — отдельно по ref (обложка, название, артисты с аватарами), чтобы
@@ -66,20 +101,21 @@ class PlayLog(
     private val lock = Any()
     private val rowList = ArrayList<PlayRow>()
     private val trackMap = HashMap<String, Track>()
+    private var excludedRows: List<PlayRow>? = null
     private val revisionFlow = MutableStateFlow(0)
 
     /** Меняется на каждую запись — экран статистики пересчитывает. */
     val revision: StateFlow<Int> = revisionFlow.asStateFlow()
 
     /** Строки по времени, старые первыми (снимок). */
-    val rows: List<PlayRow> get() = synchronized(lock) { selectOwner(); rowList.toList() }
+    val rows: List<PlayRow> get() = synchronized(lock) { selectOwner(); rowList.map(PlayRow::effective) }
 
     /** Треки журнала по ref (снимок). */
     val tracks: Map<String, Track> get() = synchronized(lock) { selectOwner(); trackMap.toMap() }
 
     internal fun snapshot(): Pair<List<PlayRow>, Map<String, Track>> = synchronized(lock) {
         selectOwner()
-        rowList.toList() to trackMap.toMap()
+        rowList.map(PlayRow::effective) to trackMap.toMap()
     }
 
     /** Размер файла журнала — для «Хранилища». */
@@ -97,6 +133,7 @@ class PlayLog(
         val next = owner()
         if (activeOwner == next) return
         storeProfile()
+        excludedRows = null
         activeOwner = next
         val selected = if (next == null) local else profiles[next] ?: Profile()
         rowList.clear()
@@ -112,10 +149,10 @@ class PlayLog(
     }
 
     /** Прослушивание засчитано (порог min(30 с, половины трека)). [at] — миллисекунды Unix. */
-    fun started(track: Track, at: Long, listenedMs: Int, spans: List<PlaySpan> = emptyList()) {
+    fun started(track: Track, at: Long, listenedMs: Int, spans: List<PlaySpan> = emptyList(), occurrence: Long? = null) {
         synchronized(lock) {
             selectOwner()
-            rowList.add(PlayRow(track.ref, mainArtist(track), at, maxOf(0, listenedMs), spans.toList()))
+            rowList.add(PlayRow(track.ref, mainArtist(track), at, maxOf(0, listenedMs), spans.toList(), occurrence))
             trackMap[track.ref] = track
             if (rowList.size > rowLimit) trimLocked()
             changedLocked()
@@ -135,6 +172,25 @@ class PlayLog(
         }
     }
 
+    /** Индекс только из той же версии снимка. Полное совпадение ref и времени не отождествляет два повтора. */
+    internal fun adjust(index: Int, revision: Int, expected: PlayRow, duration: Int, exclude: Boolean, now: Long): Boolean =
+        synchronized(lock) {
+            if (owner() != activeOwner || revisionFlow.value != revision) return false
+            val row = rowList.getOrNull(index) ?: return false
+            if (row.effective() != expected || !row.canSet(duration, now)) return false
+            val next = row.copy(correctionMs = duration.takeUnless { it == row.ms }, excluded = exclude)
+            if (row != next) {
+                rowList[index] = next
+                changedLocked()
+            }
+            true
+        }
+
+    internal fun exclusions(): List<PlayRow> = synchronized(lock) {
+        selectOwner()
+        excludedRows ?: rowList.filter { it.excluded }.also { excludedRows = it }
+    }
+
     fun clear() {
         synchronized(lock) {
             selectOwner()
@@ -151,6 +207,7 @@ class PlayLog(
     }
 
     private fun changedLocked() {
+        excludedRows = null
         revisionFlow.value += 1
         storeProfile()
         storage.write(Snapshot(local.rows, local.tracks, profiles.toMap()))

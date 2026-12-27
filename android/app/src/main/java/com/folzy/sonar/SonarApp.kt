@@ -616,7 +616,7 @@ class SonarApp : Application() {
         HomeFeed(
             source = musicCore.homeSource(),
             liked = { library.liked.value },
-            recent = { playHistory.recent.value },
+            recent = { playHistory.recommendationRecent() },
             disliked = library.disliked,
             taste = { playHistory.taste(it) },
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
