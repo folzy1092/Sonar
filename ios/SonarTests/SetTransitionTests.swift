@@ -35,6 +35,21 @@ final class SetTransitionTests: XCTestCase {
         }
     }
 
+    func testMapOnlyAfterActualPairAndLastOriginalOccurrence() {
+        let a = BlendFixtures.track("sc:1"), b = BlendFixtures.track("sc:2")
+        let plan = BlendFixtures.planOf(.bass)
+        var run = SetTransitionRun(source: nil, slots: [slot(a.ref, 0), slot(b.ref, 1)])
+        let id = UUID()
+        XCTAssertNil(run.finishedID(id, ended: true, automatic: false, order: [0,1], pos: 1))
+        run.accepted(from: 0, to: 1, a: a, b: b, plan: plan, curves: BlendMix.curvesFor(plan, nyquist: 24000))
+        XCTAssertNil(run.finishedID(id, ended: false, automatic: false, order: [0,1], pos: 1))
+        XCTAssertNil(run.finishedID(id, ended: false, automatic: true, order: [0,2,1], pos: 1))
+        XCTAssertNil(run.finishedID(id, ended: false, automatic: true, order: [0,1], pos: 2))
+        XCTAssertEqual(run.finishedID(id, ended: false, automatic: true, order: [0,1,2], pos: 2), id)
+        XCTAssertEqual(run.finishedID(id, ended: true, automatic: false, order: [0,1], pos: 1), id)
+        XCTAssertNil(run.finishedID(nil, ended: true, automatic: false, order: [0,1], pos: 1))
+    }
+
     func testArchiveAndDuplicateIsolation() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

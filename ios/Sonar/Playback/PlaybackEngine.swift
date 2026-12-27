@@ -6345,12 +6345,11 @@ extension PlaybackEngine {
 
 extension PlaybackEngine {
     private struct PlayedSet {
-        let id = UUID()
+        var pendingID: UUID? = UUID()
         let owner: ListeningSession
         let service: RemoteLibraryScope?
         let privacy: UInt64?
         var run: SetTransitionRun
-        var presented = false
 
         @MainActor var current: Bool {
             owner == .current && PrivateSession.shared.publicSince(privacy) && service?.isCurrent() != false
@@ -6376,13 +6375,15 @@ extension PlaybackEngine {
     }
 
     var finishedSet: UUID? {
-        guard let playedSet, !playedSet.presented, playedSet.current, !playedSet.run.pairs.isEmpty,
-              queueEnded || (isInAuto && order.indices.contains(pos) &&
-                  !order[pos...].contains(where: playedSet.run.slots.indices.contains)) else { return nil }
-        return playedSet.id
+        guard let playedSet, playedSet.current else { return nil }
+        return playedSet.run.finishedID(playedSet.pendingID, ended: queueEnded,
+                                        automatic: isInAuto, order: order, pos: pos)
     }
 
-    func shownSetTransitions() { playedSet?.presented = true }
+    func shownSetTransitions(_ id: UUID) {
+        guard finishedSet == id else { return }
+        playedSet?.pendingID = nil
+    }
 
     var transitionReplayVolume: Float? {
         guard !stereoCheck.running, !PrivateSession.shared.active, !RemoteFlags.shared.isOff(RemoteFlags.blend),

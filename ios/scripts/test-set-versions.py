@@ -1,4 +1,4 @@
-"""G01–G07. Снимки сета, стыки, ручные точки и порядок. Настоящие Swift-планировщики без приложения и сети."""
+"""G01–G08. Снимки сета, стыки, ручные точки и порядок. Настоящие Swift-планировщики без приложения и сети."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -44,6 +44,12 @@ let package = Package(name: "SetVersionsHost", platforms: [.macOS(.v15)],
     host = (ios / 'scripts/test-set-party.swift').read_text()
     store = (src / 'Playback/BlendPartyStore.swift').read_text()
     (tests / 'PartyHostTests.swift').write_text(host.replace('// ENGINE_ACTIONS', actions) + '\n' + store)
+    view = (src / 'Features/Player/FullPlayerView.swift').read_text()
+    decisions = (ios / 'scripts/test-set-presentation.swift').read_text()
+    (tests / 'PresentationHostTests.swift').write_text(decisions.replace(
+        '// ENGINE_DECISIONS', block(engine, 'var finishedSet:') + '\n' + block(engine, 'func shownSetTransitions(')
+    ).replace('// VIEW_DECISIONS', block(view, 'private var pendingSet:')) + '\n' +
+        (src / 'App/SwipeIntent.swift').read_text())
     model = (src / 'Core/Models/Track.swift').read_text().split('struct Album:')[0]
     (files / 'Track.swift').write_text(model.replace('    var service: Service? { Service(ref: ref) }', ''))
     store = (src / 'Core/Storage/DownloadStore.swift').read_text()

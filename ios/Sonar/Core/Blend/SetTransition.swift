@@ -78,6 +78,15 @@ struct SetTransitionRun: Sendable {
         self.slots = slots
     }
 
+    /// Просмотр во время сета не закрывает итоговую карту. Автоподбор после последнего
+    /// исходного вхождения уже считается концом сета, вставка посреди него ещё нет.
+    func finishedID(_ pending: UUID?, ended: Bool, automatic: Bool, order: [Int], pos: Int) -> UUID? {
+        guard let pending, !pairs.isEmpty else { return nil }
+        if ended { return pending }
+        guard automatic, order.indices.contains(pos), !order[pos...].contains(where: slots.indices.contains) else { return nil }
+        return pending
+    }
+
     mutating func accepted(from: Int, to: Int, a: BlendAnalysis, b: BlendAnalysis,
                            plan: TransitionPlan, curves: BlendCurves) {
         guard slots.indices.contains(from), slots.indices.contains(to), from != to,

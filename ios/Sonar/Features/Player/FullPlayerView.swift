@@ -120,8 +120,9 @@ struct FullPlayerView: View {
     }
 
     private var pendingSet: UUID? {
-        guard !dialogs.busy, !coverOnly, !RemoteControl.shared.isActive, scenePhase == .active,
-              !dragging, !headerDragging, !LyricPick.shared.on, !readingTools else { return nil }
+        guard swipeIntent.canPresentPlayerSheet(dragging: dragging || headerDragging, presenting: dialogs.busy),
+              !coverOnly, !RemoteControl.shared.isActive, scenePhase == .active,
+              !LyricPick.shared.on, !readingTools else { return nil }
         return engine.finishedSet
     }
 

@@ -51,7 +51,9 @@ struct SetTransitionSheet: View {
                 }
             }
         }
-        .onAppear { engine.shownSetTransitions() }
+        .onChange(of: current && scene == .active ? engine.finishedSet : nil, initial: true) { _, id in
+            if let id { engine.shownSetTransitions(id) }
+        }
         .onChange(of: current, initial: true) { _, ok in
             if !ok { clip.stop(); saved = []; dismiss() }
         }
