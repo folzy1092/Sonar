@@ -692,3 +692,37 @@ def test_handoff_expiry_and_session_replacement(client, devices, monkeypatch, st
     send(pc, "offer", **offer)
     phone = client.post("/api/auth/login", json={"login": "mira", "password": "secret-pass", "device": PHONE}).json()["session"]
     assert send(phone, "inbox").json() == {"phase": "none"}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_independent_folder_move_and_rename_survive_reconnect(client, devices, reverse, monkeypatch):
+    pc, phone = devices
+    a = "11111111-2222-4333-8444-555555555555"
+    b = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+    prefix = "library.folders.v1."
+    initial = {f"name.{a}": "Дорога", f"name.{b}": "Вечер", "playlist.list-1": a}
+
+    def push(token, key, value, ts):
+        entry = op(f"folder:{key}:{ts}", "setting", prefix + key, value, ts)
+        response = client.post("/api/sync/push", headers=h(token), json={"ops": [entry]})
+        assert response.status_code == 200
+        assert response.json()["applied"] == [entry["op_id"]]
+
+    for key, value in initial.items():
+        push(pc, key, value, 1)
+    changes = [(phone, f"name.{a}", "Утром", 3), (pc, f"parent.{a}", b, 2)]
+    for edit in changes[::(-1 if reverse else 1)]:
+        push(*edit)
+    # Ответ потерян. При повторе той же операции связь с подборкой и имя не теряются.
+    push(*changes[1])
+    monkeypatch.setattr(sync, "PULL_BUDGET", 128)
+    for token in devices:
+        values, since = {}, 0
+        while True:
+            page = client.get(f"/api/sync/pull?since={since}", headers=h(token)).json()
+            assert page["rev"] > since
+            since = page["rev"]
+            values.update({row["key"].removeprefix(prefix): row["value"] for row in page["changes"]})
+            if not page["more"]:
+                break
+        assert values == {**initial, f"name.{a}": "Утром", f"parent.{a}": b}
