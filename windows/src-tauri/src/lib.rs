@@ -44,6 +44,7 @@ mod now_push;
 mod offline;
 mod offline_index;
 mod monitors;
+mod placement;
 mod obs;
 mod providers;
 mod recent_cache;
@@ -175,6 +176,7 @@ pub fn run() {
       background::init(background::enabled_from_setting(db.setting("system.power_saving").ok().flatten().as_ref()));
       if let Some(w) = app.get_webview_window("main") {
         background::watch(&w);
+        placement::setup(app, &dir);
       }
       tray::setup(app)?;
       // значок приложения (`appearance.app_icon`): основной уже в exe, другой ставим сразу, до показа окна
