@@ -1422,6 +1422,41 @@ mod tests {
   }
 
   #[tokio::test]
+  async fn route_matrix_with_local_dns_failures_and_no_external_requests() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    struct NoDns;
+    impl reqwest::dns::Resolve for NoDns {
+      fn resolve(&self, _: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async { Err(std::io::Error::new(std::io::ErrorKind::NotFound, "fixture dns").into()) })
+      }
+    }
+    let _guard = crate::offline::tests::FLAG.lock().unwrap();
+    let client = reqwest::Client::builder().no_proxy().dns_resolver(std::sync::Arc::new(NoDns)).build().unwrap();
+    for (sonar, control) in [(true, true), (true, false), (false, true), (false, false)] {
+      let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+      let addr = listener.local_addr().unwrap().to_string();
+      let health = format!("http://{}/api", if sonar { addr.as_str() } else { "server.invalid" });
+      let neutral = format!("http://{}/control", if control { addr.as_str() } else { "control.invalid" });
+      let srv = tokio::spawn(async move {
+        for (enabled, path, status, body) in [
+          (control, "/control", "204 No Content", ""),
+          (sonar, "/api/health", "200 OK", r#"{"ok":true}"#),
+        ] {
+          if !enabled { continue }
+          let (mut socket, _) = listener.accept().await.unwrap();
+          let mut req = [0; 4096];
+          let n = socket.read(&mut req).await.unwrap();
+          assert!(String::from_utf8_lossy(&req[..n]).starts_with(&format!("GET {path} HTTP/1.1")));
+          socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+        }
+      });
+      let result = inspect_route(&health, &neutral, &client).await;
+      assert_eq!(result, if sonar { Ok(true) } else if control { Err(SONAR_ROUTE.into()) } else { Err(SONAR_TRANSPORT.into()) });
+      tokio::time::timeout(Duration::from_secs(3), srv).await.unwrap().unwrap();
+    }
+  }
+
+  #[tokio::test]
   async fn neutral_then_health_is_anonymous_and_concurrent_checks_share_one_pair() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let _guard = crate::offline::tests::FLAG.lock().unwrap();

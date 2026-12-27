@@ -64,3 +64,22 @@ it('a failed social request returns immediately, then gets a route hint without 
   expect(io.invoke.mock.calls.filter(([cmd]) => cmd === 'account_api')).toHaveLength(2)
   expect(shownSonarFailure(SONAR_SERVER_ERROR)).toBe(SONAR_SERVER_ERROR)
 })
+
+it('SVC-10 · отказ транспорта сохраняет вход, отзыв текущей сессии снимает его даже при доступной сети', async () => {
+  vi.stubGlobal('navigator', { onLine: true })
+  const failure = { current: SONAR_TRANSPORT }
+  io.invoke.mockImplementation(async (op: string) => {
+    if (op === 'account_status') return { server: 'local', signed_in: true, user: { id: 'fixture' } }
+    if (op === 'account_ping') return true
+    if (op === 'account_me') throw failure.current
+    return null
+  })
+  await account.init()
+  await account.refresh()
+  expect(account.signedIn).toBe(true)
+  failure.current = 'signed_out'
+  await account.refresh()
+  expect(account.signedIn).toBe(false)
+  expect(account.user).toBeNull()
+  expect(account.reachable).toBe(true)
+})
