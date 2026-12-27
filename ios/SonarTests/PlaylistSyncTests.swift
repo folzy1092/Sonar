@@ -170,6 +170,34 @@ final class PlaylistSyncTests: XCTestCase {
         XCTAssertEqual(item, .null)
     }
 
+    func testQ18FreeBoundaryAfterReconnect() throws {
+        guard let path = ProcessInfo.processInfo.environment["SONAR_Q18_DIR"] else {
+            throw XCTSkip("SVC-02 требует выгрузку test_t18_clients_reconnect_at_free_boundary")
+        }
+        let dir = URL(fileURLWithPath: path)
+        let phone = Phone("ios")
+        defer { try? FileManager.default.removeItem(at: phone.dir) }
+        for phase in ["before", "after"] {
+            let changes = try JSONDecoder().decode([SyncChange].self, from: Data(contentsOf: dir.appendingPathComponent("\(phase)-rows.json")))
+            let expected = try JSONDecoder().decode([String].self, from: Data(contentsOf: dir.appendingPathComponent("\(phase)-ids.json")))
+            let active = Phone("ios", dir: phone.dir)
+            active.engine.apply(changes)
+            let reopened = Phone("ios", dir: phone.dir)
+            let list = try XCTUnwrap(reopened.store.playlist("pl_1"))
+            let ids = PlaylistVersion.keys(list)
+            if ids != expected {
+                return XCTFail("\(phase) разные ключи, получено \(ids.count), первое расхождение \(zip(ids, expected).prefix(while: ==).count)")
+            }
+            let allowed = try XCTUnwrap(list.allowedIndices(limit: 500))
+            XCTAssertEqual(allowed, Set(0..<500))
+            let access = PlaylistAccess(ids: ids, limit: 500)
+            XCTAssertEqual(ids.reversed().filter { access.allows($0) }, Array(expected.prefix(500).reversed()))
+            XCTAssertTrue(ids[phase == "before" ? 500 : 499].hasSuffix("_r2"))
+            XCTAssertEqual(reopened.engine.scan(), 0)
+            XCTAssertTrue(reopened.engine.pendingOps().ops.isEmpty)
+        }
+    }
+
     func testTrial15OfflineDeletionSurvivesRestartAndExchange() throws {
         let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("../../docs/fixtures/trial15.json")

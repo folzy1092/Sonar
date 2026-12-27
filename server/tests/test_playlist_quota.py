@@ -2,6 +2,9 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from threading import Barrier
+import json
+import os
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -314,6 +317,58 @@ def test_t13_resume_push_after_reordering_on_another_device(library, tmp_path, m
     expected = ("p-1500", "p-1000", "p-500", *(f"p-{i}" for i in range(1, 2001) if i not in moved))
     assert access.ordered_ids == expected and access.playable_ids == expected[:500]
     assert pc.get("/api/sync/snapshot").json() == phone.get("/api/sync/snapshot").json()
+
+
+def test_t18_clients_reconnect_at_free_boundary(library, tmp_path, monkeypatch):
+    """Три новые сессии видят один порядок после T13, включая второй экземпляр на №501."""
+    clock = 1_900_000_000_000
+    monkeypatch.setattr(subs, "now_ms", lambda: clock)
+    monkeypatch.setattr(playlist_quota, "ENABLED", True)
+    subs.grant(library, "u", "ping", 1, now=clock)
+    pc, phone, tablet = [device(library, tmp_path, side) for side in ("pc", "ios", "android")]
+    with db.tx(library):
+        sync.put(library, "u", "playlist", "pl_1", {"name": "Set", "hidden": False, "created_at": 1, "updated_at": 1}, 1)
+
+    def row(n, position, ts=1):
+        ref = f"sc:{1 if n == 498 else n}"
+        # Штатные ключи PlaylistOrder, у второго вхождения собственный суффикс.
+        h = 0xcbf29ce484222325
+        for byte in f"pl_1|{ref}".encode():
+            h = ((h ^ byte) * 0x100000001b3) & 0xffffffffffffffff
+        key = f"pi_{h:x}" + ("_r2" if n == 498 else "")
+        op = item(key, position, "pl_1", op_id=f"{ts}-{n}")
+        op["client_ts"] = ts
+        op["value"].update(ref=ref, track={"ref": ref, "artist": "A", "title": ref, "duration_ms": 60000,
+                                          "available": True, "explicit": False, "artists": []})
+        return op
+
+    for end in (500, 1000, 1500, 2000):
+        batch = [row(n, n) for n in range(end - 499, end + 1)]
+        received = push(pc, *batch)
+        assert received["applied"] == [op["op_id"] for op in batch]
+        if end < 2000:
+            move = push(phone if end != 1000 else tablet, row(end, -end, 2))
+            assert push(pc, *batch) == {"rev": move["rev"], "applied": received["applied"]}
+    clock += subs.DAY_MS
+    before = playlist_quota.access(library, "u", "pl_1")
+    assert len(before.ordered_ids) == 2000 and before.playable_ids == before.ordered_ids[:500]
+    assert before.ordered_ids[500] == before.ordered_ids[3] + "_r2"
+    output = os.getenv("SONAR_Q18_DIR")
+    clients = [device(library, tmp_path, side) for side in ("pc", "ios", "android")]
+    cursor = 0
+    for phase in ("before", "after"):
+        if phase == "after":
+            assert push(clients[1], dict(row(1, 1, 3), value=None))["applied"] == ["3-1"]
+        access = playlist_quota.access(library, "u", "pl_1")
+        if phase == "after":
+            assert access.ordered_ids == before.ordered_ids[:3] + before.ordered_ids[4:]
+            assert access.playable_ids[-1] == before.ordered_ids[500]
+        replies = [c.get("/api/sync/pull", params={"since": cursor}).json() for c in clients]
+        assert replies[0] == replies[1] == replies[2] and not replies[0].get("more")
+        cursor = replies[0]["rev"]
+        if output:
+            for name, data in (("rows", replies[0]["changes"]), ("ids", access.ordered_ids)):
+                (Path(output) / f"{phase}-{name}.json").write_text(json.dumps(data), encoding="utf-8")
 
 
 def test_t07_undo_ten_deletions_in_same_free_batch(library, tmp_path, monkeypatch):
