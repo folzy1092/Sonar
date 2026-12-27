@@ -66,6 +66,27 @@ fn extension(k:&str, value:&Value)->bool {
       && s.bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b"_-".contains(&b)))
 }
 
+// Android записывает коэффициенты в дБ как Double. Для целого коэффициента
+// сохраняем одно представление, дробные значения оставляем без округления.
+fn normalize_eq(key:&str, value:&mut Value) {
+  fn gains(array:&mut Value) {
+    if let Some(values)=array.as_array_mut(){
+      for gain in values {
+        if let Some(number)=gain.as_f64().filter(|n|n.fract()==0. && n.abs()<=12.) {
+          *gain=json!(number as i64);
+        }
+      }
+    }
+  }
+  match key {
+    "audio.eq"=>gains(value),
+    "audio.eq_presets"=>if let Some(presets)=value.as_array_mut(){
+      for entry in presets {if let Some(values)=entry.get_mut(1){gains(values);}}
+    },
+    _=>{}
+  }
+}
+
 pub(crate) fn decode(raw:&[u8])->Result<Pairs,Error>{
   if raw.len()>codec::MAX_BYTES {return Err(Error::TooLarge)}
   let file:Value=serde_json::from_slice(raw).map_err(|_|Error::Invalid)?;
@@ -79,7 +100,10 @@ pub(crate) fn decode(raw:&[u8])->Result<Pairs,Error>{
     let Some([key,value])=row.as_array().map(Vec::as_slice) else {return Err(Error::Invalid)};
     let k=key.as_str().ok_or(Error::Invalid)?;
     let valid=if FIELDS.contains(&k){codec::valid_wire(k,value)} else {extension(k,value)};
-    if !valid || result.insert(k.into(),value.clone()).is_some(){return Err(Error::Invalid)}
+    if !valid {return Err(Error::Invalid)}
+    let mut input=value.clone();
+    normalize_eq(k,&mut input);
+    if result.insert(k.into(),input).is_some(){return Err(Error::Invalid)}
   }
   Ok(result)
 }
@@ -157,7 +181,11 @@ pub(crate) fn prepare(c:&Connection,scope:&str,user:&str,lang:Option<&str>,input
       }
     }
     let mut applied=codec::plan_import(&old,&common)?.allowed;
-    applied.retain(|k,v|old.get(k)!=Some(v));
+    applied.retain(|k,v|old.get(k).is_none_or(|before| {
+      let mut normalized=before.clone();
+      normalize_eq(k,&mut normalized);
+      &normalized!=v
+    }));
     let previous=local.iter().filter(|(k,_)|applied.contains_key(*k)).map(|(k,v)|(k.clone(),v.clone())).collect();
     local.extend(applied.clone());
     after.saved.extra.extend(extra);
@@ -336,6 +364,24 @@ mod tests {
     let exported=decode(&export(&c,"A",&full).unwrap()).unwrap();
     assert_eq!(exported[SURFACE],"edge");
     assert_eq!(exported[STYLE],"sonar");
+  }
+
+  #[test]
+  fn mobile_eq_integral_gains_are_not_edits_but_fractions_survive(){
+    let mut c=prepare_db();
+    let input=decode(FIXTURE).unwrap();
+    let plan=prepare(&c,"A","u",None,Some(input.clone())).unwrap();
+    apply(&mut c,"A","u",None,plan).unwrap();
+    let wire=json!(["sonarprefs",3,"android",[
+      ["audio.eq",[-3.0,1.0,2.0,0.0,-2.0,1.0,0.0,2.0,1.0,0.0,2.0,-1.0]],
+      ["audio.eq_presets",[["Ночь [L] (2)",[0.0,1.0,2.0,3.0,4.0,5.0,4.0,3.0,2.0,1.0,0.0,-1.0]]]]
+    ]]);
+    let mut back=decode(wire.to_string().as_bytes()).unwrap();
+    assert!(prepare(&c,"A","u",None,Some(back.clone())).unwrap().rows.is_empty());
+    back.get_mut("audio.eq").unwrap()[0]=json!(-3.25);
+    let plan=prepare(&c,"A","u",None,Some(back)).unwrap();
+    assert_eq!(plan.rows.len(),1);
+    assert_eq!(plan.rows[0].2[0],-3.25);
   }
 
   #[test]
