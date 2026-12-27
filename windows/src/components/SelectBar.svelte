@@ -1,4 +1,6 @@
 <script lang="ts">
+  import LibraryBatch from '../pages/LibraryBatch.svelte'
+  import { hasLayer } from '../lib/focus-layer'
   import { playlistRows } from '../player/playlist-queue'
   // Панель режима выбора треков (кнопка «Выбрать треки» в плейлисте / Любимых): стоит на месте строки
   // «Слушать · В очередь», пока выбираешь. Слева — выйти и «Выбрано: N», справа — действия над отмеченным.
@@ -46,6 +48,7 @@
   const n = $derived(tracks.length)
   const all = $derived(n > 0 && n >= total)
   const playlists = $derived(library.playlists.filter((p) => p.id !== fromPlaylist))
+  let batch = $state(false)
   let picker = $state(false)
   let newName = $state('')
   const newListIssue = $derived(library.additionIssue(null, n))
@@ -70,7 +73,7 @@
   }
 
   function onKey(e: KeyboardEvent) {
-    if (trackMenu.target) return
+    if (trackMenu.target || hasLayer()) return
     const field = (e.target as HTMLElement | null)?.closest('input, textarea')
     if (e.key === 'Escape') {
       if (picker) picker = false
@@ -173,6 +176,7 @@
     <button class="tool plain" aria-label={t('Скачать')} title={t('Скачать')} disabled={!playable.length} onclick={() => downloads.download(playable)}><Icon name="cloudDown" size={16} /></button>
   {/if}
   {#if dupesId}
+    <button class="tool plain" aria-label={t('Изменить выбранные треки')} title={t('Изменить выбранные треки')} disabled={!playable.length} onclick={() => batch=true}><Icon name="pencil" size={16}/></button>
     <!-- «Найти дубли» ищет по всему списку, а не по отмеченному — отдельная кнопка, не пункт над выбором -->
     <button class="tool plain" aria-label={t('Найти дубли')} title={t('Найти дубли')} onclick={() => router.go('dupes', dupesId)}><Icon name="stack" size={16} /></button>
   {/if}
@@ -182,6 +186,8 @@
     </button>
   {/if}
 </div>
+
+{#if batch}<LibraryBatch tracks={playable} excluded={n-playable.length} onclose={()=>batch=false}/>{/if}
 
 <style>
   .sel {
