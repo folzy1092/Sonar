@@ -42,7 +42,7 @@ with sync_playwright() as pw:
     run = page.evaluate
     run("""async () => {
         studio.setup()
-        const {account}=await import('/src/lib/account.svelte.ts')
+        const {account}=listFixture
         account.checked=true
         const p=fixture.player
         p.entryIds=p.tracks.map((_,i)=>100+i)
@@ -161,7 +161,7 @@ with sync_playwright() as pw:
     button('Использовать до выхода').click()
     expect(panel).to_contain_text('Сейчас · Сессия · Басы')
     run("""async () => {
-        const {tempo}=await import('/src/player/tempo.svelte.ts')
+        const {tempo}=listFixture
         window.tempo=tempo
         window.persisted=[]
         fixture.api.setTrackSound=async (...args)=>persisted.push(args)
@@ -197,7 +197,7 @@ with sync_playwright() as pw:
         page.set_viewport_size({'width':width, 'height':height})
         run("""async ([lang, style, font]) => {
             const {settings, player} = fixture
-            const {STYLES} = await import('/src/theme/style.ts')
+            const {STYLES} = listFixture
             settings.mirror('appearance.style', style)
             for (const [key, value] of Object.entries(STYLES.find(s => s.id===style).axes))
                 settings.mirror('appearance.' + key, value)
