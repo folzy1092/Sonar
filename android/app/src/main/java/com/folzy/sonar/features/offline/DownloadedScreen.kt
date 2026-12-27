@@ -1,5 +1,6 @@
 package com.folzy.sonar.features.offline
 
+import com.folzy.sonar.playback.blend.SetList
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
@@ -76,7 +77,7 @@ fun DownloadedScreen(
         },
         onUndo = {},
         actions = {
-            ListToolsMenu(title, tracks, dupes = null)
+            ListToolsMenu(title, tracks, dupes = null, setList = SetList("downloads"))
             if (tracks.isNotEmpty()) {
                 CircleButton(R.drawable.ic_trash, t("Удалить скачанное"), onClick = { asking = true }, size = Ctl.l)
             }

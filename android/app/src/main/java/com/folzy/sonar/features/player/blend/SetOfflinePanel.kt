@@ -130,8 +130,21 @@ internal fun rememberSetFileReview(
 ): SetFileReview? {
     if (result == null) return null
     val currentSource by rememberUpdatedState(source)
+    val files = rememberSetFiles()
+    return key(state.session, state.revision, state.pins, offline) {
+        val scope = rememberCoroutineScope()
+        val review = remember(state) { SetFileReview(state, result, offline, scope, files) { currentSource() } }
+        LaunchedEffect(review) {
+            if (offline || state.replacedSlot != null) review.check()
+        }
+        review
+    }
+}
+
+@Composable
+internal fun rememberSetFiles(): BlendSetOffline {
     val context = LocalContext.current.applicationContext
-    val files = remember(context) {
+    return remember(context) {
         BlendSetOffline(
             localFile = { ref -> SonarApp.downloads.localFile(ref) ?: SonarApp.waveCache.localFile(ref) },
             localTracks = {
@@ -143,14 +156,6 @@ internal fun rememberSetFileReview(
             savedAnalysis = { ref -> SonarApp.blend.peek(ref)
                 ?: BlendAnalysisFiles.read(listOf(ref), BlendAnalysisFiles.directory(context.filesDir))[ref] },
         )
-    }
-    return key(state.session, state.revision, state.pins, offline) {
-        val scope = rememberCoroutineScope()
-        val review = remember(state) { SetFileReview(state, result, offline, scope, files) { currentSource() } }
-        LaunchedEffect(review) {
-            if (offline || state.replacedSlot != null) review.check()
-        }
-        review
     }
 }
 

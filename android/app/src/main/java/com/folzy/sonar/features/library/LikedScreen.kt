@@ -1,5 +1,6 @@
 package com.folzy.sonar.features.library
 
+import com.folzy.sonar.playback.blend.SetList
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
@@ -70,7 +71,7 @@ fun LikedScreen(
         removable = !offline,
         actions = { DownloadAllButton(tracks) },
         headerMenu = { showUndo ->
-            ListToolsMenu(title, tracks, DupesSource.Liked.takeIf { !offline }, showUndo, setTracks = allTracks)
+            ListToolsMenu(title, tracks, DupesSource.Liked.takeIf { !offline }, showUndo, setTracks = allTracks, setList = SetList("liked"))
         },
     )
 }

@@ -134,6 +134,13 @@ private fun SetBuilderContent(source: () -> List<Track>, onDismiss: () -> Unit) 
     val review = rememberSetFileReview(state, result, offline, source)
     val issue = state.issue(result, source(), shuffled, offline) { review?.allows(it) == true }
     val ready = result != null && issue != SetIssue.ORDER && review?.busy != true
+    var versions by rememberSaveable(state.session) { mutableStateOf(false) }
+    if (versions && state.sourceList != null && result != null) {
+        SetVersionsSheet(state, source, onDismiss = { versions = false }) {
+            editing = store.state.value.energy != null
+            versions = false
+        }
+    }
     fun valid(play: Boolean): Boolean {
         if (state !== store.state.value) return false
         if (offline != SonarApp.offline.isOn) return false
@@ -245,6 +252,10 @@ private fun SetBuilderContent(source: () -> List<Track>, onDismiss: () -> Unit) 
                         }
                     }
                     if (review != null && issue != SetIssue.ORDER) SetOfflinePanel(review, rebuildMaxWidth)
+                    if (state.sourceList != null) {
+                        BlendPill(t("Версии сета"), false, Modifier.fillMaxWidth().heightIn(min = ACTION_HEIGHT_DP.dp),
+                            enabled = ready) { versions = true }
+                    }
                 }
             }
         }

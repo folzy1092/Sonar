@@ -1,5 +1,6 @@
 package com.folzy.sonar.features.library
 
+import com.folzy.sonar.playback.blend.SetList
 import android.widget.Toast
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -88,6 +89,9 @@ fun PlaylistScreen(
         else indices.indices.filterTo(hashSetOf()) { selection.access.allowsIndex(indices[it]) }
     }
     val playable = remember(tracks, allowed) { if (allowed == null) tracks else tracks.filterIndexed { i, _ -> i in allowed } }
+    val setList = remember(id, keys, allowed) {
+        SetList("playlist", id, itemIds = keys.orEmpty().filterIndexed { i, _ -> allowed == null || i in allowed })
+    }
     val valid = remember(selection, if (offline) downloaded else null) {
         {
             selection?.current(store, SonarApp.account.ownerGeneration.value, OfflineFlag.isOn) == true &&
@@ -157,9 +161,9 @@ fun PlaylistScreen(
             when {
                 current == null -> Unit
                 // свой плейлист: «⋯» с правками и инструментами списка
-                TrackListLogic.showOwnerMenu(current, viewer, offline) -> PlaylistMenu(store, current, showUndo, playable, valid, remove)
+                TrackListLogic.showOwnerMenu(current, viewer, offline) -> PlaylistMenu(store, current, showUndo, playable, valid, remove, setList)
                 // чужой (совместный, где ты участник) и офлайн: правок нет, экспорт — как на iPhone; дубли — не в офлайне
-                else -> ListToolsMenu(title, tracks, DupesSource.Playlist(current.id).takeIf { !offline }, showUndo, setTracks = playable, playable = playable, valid = valid, remove = remove)
+                else -> ListToolsMenu(title, tracks, DupesSource.Playlist(current.id).takeIf { !offline }, showUndo, setTracks = playable, playable = playable, valid = valid, remove = remove, setList = setList)
             }
         },
     )
@@ -169,7 +173,7 @@ fun PlaylistScreen(
 @Composable
 private fun PlaylistMenu(
     store: PlaylistStore, playlist: SonarPlaylist, showUndo: (ListUndo) -> Unit,
-    playable: List<Track>, valid: () -> Boolean, remove: (List<PlaylistSpot>) -> List<PlaylistSpot>,
+    playable: List<Track>, valid: () -> Boolean, remove: (List<PlaylistSpot>) -> List<PlaylistSpot>, setList: SetList,
 ) {
     val context = LocalContext.current
     var menu by remember { mutableStateOf(false) }
@@ -223,10 +227,10 @@ private fun PlaylistMenu(
                         }
                     },
                 ),
-            ) + listToolsItems(tools, playlist.name, playlist.tracks, dupes, owner, playable, playable, valid) + importActions + MenuItem(t("Удалить плейлист"), onClick = { deleting = true }, destructive = true),
+            ) + listToolsItems(tools, playlist.name, playlist.tracks, dupes, owner, playable, playable, valid, setList) + importActions + MenuItem(t("Удалить плейлист"), onClick = { deleting = true }, destructive = true),
         )
     }
-    ListToolsSheets(tools, playlist.name, playlist.tracks, dupes, showUndo, playable, playable, valid, remove)
+    ListToolsSheets(tools, playlist.name, playlist.tracks, dupes, showUndo, playable, playable, valid, remove, setList)
     if (showVersions) PlaylistVersionsSheet(store, playlist, owner) { showVersions = false }
     undoImport?.let { preview ->
         ImportUndoDialog(

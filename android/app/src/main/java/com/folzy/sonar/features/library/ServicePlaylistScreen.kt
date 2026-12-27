@@ -1,5 +1,6 @@
 package com.folzy.sonar.features.library
 
+import com.folzy.sonar.playback.blend.SetList
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,6 +27,8 @@ import com.folzy.sonar.SonarApp
 import com.folzy.sonar.app.nav.PageEnv
 import com.folzy.sonar.core.i18n.t
 import com.folzy.sonar.core.model.Track
+import com.folzy.sonar.core.model.ServiceID
+import com.folzy.sonar.core.model.ServiceRegistry
 import com.folzy.sonar.core.net.OfflineFlag
 import com.folzy.sonar.core.providers.PlaylistContents
 import com.folzy.sonar.core.storage.PlaylistStore
@@ -83,6 +86,16 @@ fun ServicePlaylistScreen(
     val loaded = (state as? PageState.Loaded)?.value
     val tracks = loaded?.tracks.orEmpty()
     val shownTitle = loaded?.head?.title ?: title
+    val serviceStatus by SonarApp.music.status.collectAsState()
+    fun serviceOwner(status: com.folzy.sonar.core.providers.MusicCore.Status) =
+        when (ServiceRegistry.serviceOf(ref)) {
+            ServiceID.Sc -> status.soundCloud
+            ServiceID.Ym -> status.yandex
+            ServiceID.Sp -> status.spotify
+            ServiceID.Yt -> status.youtube
+            else -> null
+        }?.uid
+    val source = remember(model, ref, loaded) { SetList("service", ref, serviceOwner(serviceStatus)) }
     var saved by remember { mutableStateOf<SavedPlaylist?>(null) }
     Box(Modifier.fillMaxSize()) {
         TrackListScreen(
@@ -100,7 +113,13 @@ fun ServicePlaylistScreen(
             titleInHeader = true,
             removable = false,
             placeholder = placeholderFor(state, model::retry),
-            headerMenu = { showUndo -> if (loaded != null) ListToolsMenu(shownTitle, tracks, dupes = null, showUndo = showUndo) },
+            headerMenu = { showUndo ->
+                if (loaded != null && source.serviceOwner == serviceOwner(serviceStatus)) {
+                    ListToolsMenu(shownTitle, tracks, dupes = null, showUndo = showUndo, setList = source,
+                        valid = { model.ownerGeneration == SonarApp.account.ownerGeneration.value &&
+                            source.serviceOwner == serviceOwner(SonarApp.music.status.value) })
+                }
+            },
             actions = {
                 DownloadAllButton(tracks)
                 if (loaded != null && !offline && ServicePlaylistLogic.canSave(tracks.size)) {

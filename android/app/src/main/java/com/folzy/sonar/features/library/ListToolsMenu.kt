@@ -1,5 +1,6 @@
 package com.folzy.sonar.features.library
 
+import com.folzy.sonar.playback.blend.SetList
 import android.widget.Toast
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
@@ -93,12 +94,13 @@ fun listToolsItems(
     setTracks: List<Track> = tracks,
     playable: List<Track> = tracks,
     valid: () -> Boolean = { true },
+    setList: SetList? = null,
 ): List<MenuItem> = buildList {
     if (playable.isNotEmpty()) add(MenuItem(t("Конвертировать"), onClick = { if (valid()) state.converting = true }))
     if (setTracks.size >= 2) {
         add(MenuItem(t("Собрать сет"), onClick = {
             if (ownerGeneration == SonarApp.account.ownerGeneration.value && valid()) {
-                SonarApp.blendSets.start(setTracks, name, ownerGeneration)
+                SonarApp.blendSets.start(setTracks, name, ownerGeneration, setList)
                 state.showSet(SonarApp.blendSets.state.value.session)
             }
         }))
@@ -122,6 +124,7 @@ fun ListToolsSheets(
     playable: List<Track> = tracks,
     valid: (() -> Boolean)? = null,
     remove: ((List<PlaylistSpot>) -> List<PlaylistSpot>)? = null,
+    setList: SetList? = null,
 ) {
     // искать дубли негде (офлайн, чужой список) — открытый лист, в том числе восстановленный, закрываем
     LaunchedEffect(dupes == null) { if (dupes == null) state.finding = false }
@@ -144,7 +147,8 @@ fun ListToolsSheets(
     if (state.building && session != null) {
         SetBuilderSheet(
             session, source = {
-                if (valid != null) {
+                if (setList != SonarApp.blendSets.state.value.sourceList) emptyList()
+                else if (valid != null) {
                     if (valid()) setTracks else emptyList()
                 } else when (dupes) {
                     is DupesSource.Playlist -> SonarApp.playlists.playlist(dupes.id)?.tracks.orEmpty()
@@ -182,15 +186,16 @@ fun ListToolsMenu(
     playable: List<Track> = tracks,
     valid: (() -> Boolean)? = null,
     remove: ((List<PlaylistSpot>) -> List<PlaylistSpot>)? = null,
+    setList: SetList? = null,
 ) {
     val state = rememberListToolsState()
     var open by remember { mutableStateOf(false) }
     val owner = SonarApp.account.ownerGeneration.collectAsState().value
-    val items = listToolsItems(state, name, tracks, dupes, owner, setTracks, playable, valid ?: { true })
+    val items = listToolsItems(state, name, tracks, dupes, owner, setTracks, playable, valid ?: { true }, setList)
     if (items.isEmpty() && !state.finding && !state.exporting && !state.converting && !state.building && !state.choosingDensity) return
     Box {
         CircleButton(R.drawable.ic_more_h, t("Ещё"), onClick = { open = true }, size = Ctl.l)
         PopupMenu(expanded = open, onDismiss = { open = false }, items = items)
     }
-    ListToolsSheets(state, name, tracks, dupes, showUndo, setTracks, playable, valid, remove)
+    ListToolsSheets(state, name, tracks, dupes, showUndo, setTracks, playable, valid, remove, setList)
 }
