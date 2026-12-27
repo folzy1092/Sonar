@@ -119,6 +119,7 @@ class SoundPrefs(private val store: SoundStore) {
     }
 
     fun setEqHeadroom(on: Boolean) {
+        LocalSettings.drop(HEADROOM_KEY)
         mutableState.update { it.copy(eqHeadroom = on) }
         store.putBoolean(HEADROOM_KEY, on)
     }
@@ -141,7 +142,7 @@ class SoundPrefs(private val store: SoundStore) {
             pitch = pitch,
             pitchLinked = LocalSettings[PITCH_LINKED_KEY] as? Boolean ?: store.getBoolean(PITCH_LINKED_KEY, false),
             eqGains = EqMath.parse(LocalSettings[EqMath.GAINS_KEY] as? String ?: store.getString(EqMath.GAINS_KEY).orEmpty()),
-            eqHeadroom = store.getBoolean(HEADROOM_KEY, false),
+            eqHeadroom = LocalSettings[HEADROOM_KEY] as? Boolean ?: store.getBoolean(HEADROOM_KEY, false),
             normalized = LocalSettings["audio.normalize"] as? Boolean ?: store.getBoolean("audio.normalize", false),
             eqEnabled = LocalSettings[EqMath.ENABLED_KEY] as? Boolean ?: store.getBoolean(EqMath.ENABLED_KEY, true),
         )

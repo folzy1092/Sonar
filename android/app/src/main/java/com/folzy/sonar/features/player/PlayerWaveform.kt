@@ -1,5 +1,7 @@
 package com.folzy.sonar.features.player
 
+import androidx.compose.runtime.collectAsState
+import com.folzy.sonar.core.share.LocalSettings
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.foundation.layout.Spacer
@@ -37,6 +39,7 @@ internal object WaveformSetting {
         context.applicationContext.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
     fun set(context: Context, enabled: Boolean) {
+        LocalSettings.drop(KEY)
         prefs(context).edit().putBoolean(KEY, enabled).apply()
     }
 
@@ -51,7 +54,8 @@ internal object WaveformSetting {
             prefs.registerOnSharedPreferenceChangeListener(listener)
             onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
         }
-        return on
+        val local by LocalSettings.values.collectAsState()
+        return local[KEY] as? Boolean ?: on
     }
 }
 

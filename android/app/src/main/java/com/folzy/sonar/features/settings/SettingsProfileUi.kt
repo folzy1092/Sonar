@@ -1,6 +1,9 @@
 package com.folzy.sonar.features.settings
 
 import com.folzy.sonar.core.share.LocalSettings
+import com.folzy.sonar.features.home.HomeLayout
+import com.folzy.sonar.features.library.label
+import com.folzy.sonar.ui.theme.LibraryDensity
 
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -53,9 +56,10 @@ private fun snapshot(context: Context): String {
         "pitchLinked" to if (pitch) "on" else "off"))
 }
 
-private fun fullSnapshot(context: Context, portable: Boolean = false): String {
+internal fun fullSnapshot(context: Context, portable: Boolean = false): String {
     val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
-    val sound = SoundPrefs.of(context).state.value
+    val audio = SoundPrefs.of(context)
+    val sound = audio.state.value
     val options = SonarApp.waveMixOptions.choices.value
     val fields = SettingsFileV2.defaults.mapValues { (key, fallback) ->
         when (key) {
@@ -63,7 +67,11 @@ private fun fullSnapshot(context: Context, portable: Boolean = false): String {
             "player.pitch_linked" -> sound.pitchLinked
             "audio.eq_presets" -> LocalSettings[key] ?: context.getSharedPreferences(SoundPrefs.PREFS_NAME, Context.MODE_PRIVATE)
                 .getString(key, "").orEmpty()
-            "audio.eq" -> EqMath.encode(sound.eqGains)
+            // Привязка к устройству, к треку и временная кривая остаются на этом устройстве.
+            "audio.eq" -> EqMath.encode(audio.profiles.state.value.base)
+            "audio.eq_headroom" -> sound.eqHeadroom
+            "home.sections" -> LocalSettings[key] ?: HomeLayout.read(context.getSharedPreferences("home_view", Context.MODE_PRIVATE)
+                .getString("sections", null).orEmpty()).encode()
             "audio.eq_enabled" -> sound.eqEnabled
             "wave.mode" -> WaveStore.storedMode(context).raw
             "wave.track_language" -> options.language
@@ -79,7 +87,7 @@ private fun fullSnapshot(context: Context, portable: Boolean = false): String {
     return if (portable) LocalSettings.layer.exportPortable(fields) else SettingsFileV2.encode(fields)
 }
 
-private fun applyConfirmed(context: Context, preview: SettingsProfileInbox.Preview) {
+internal fun applyConfirmed(context: Context, preview: SettingsProfileInbox.Preview) {
     val values = preview.values
     if (preview.portable != null) {
         LocalSettings.layer.applyPortable(preview.portable)
@@ -197,6 +205,11 @@ private val profileLabels = mapOf(
     "audio.blend_type" to "Вид сведения",
     "audio.crossfade" to "Кроссфейд",
     "audio.eq" to "Эквалайзер",
+    "audio.eq_headroom" to "Компенсация усиления",
+    "look.type_grid" to "Крупный шрифт и плотная сетка",
+    "look.library_density" to "Плотность списка",
+    "home.sections" to "Разделы Главной",
+    "player.waveform" to "Волна на полосе перемотки",
     "audio.eq_enabled" to "Эквалайзер включён",
     "audio.eq_presets" to "Свои пресеты эквалайзера",
     "general.restore" to "Продолжить с прошлого раза",
@@ -216,6 +229,12 @@ private fun describe(key: String, value: String): String {
         val display = when (key) {
             "audio.eq_presets" -> com.folzy.sonar.features.player.EqualizerUserPresets.parse(value)
                 .joinToString { it.name }.ifEmpty { "—" }
+            "look.library_density" -> LibraryDensity.entries.first { it.id == value }.label()
+            "home.sections" -> HomeLayout.read(value).let { layout ->
+                layout.ordered(false).joinToString { item ->
+                    t(item.label) + if (item in layout.hidden) " (" + t("Выключено") + ")" else ""
+                }
+            }
             "player.surface_opacity" -> "$value%"
             "player.surface_material" -> t(if (value == "glass") "Стекло" else "Матовый")
             "wave.mode" -> t(WaveMode.stored(value).titleKey)

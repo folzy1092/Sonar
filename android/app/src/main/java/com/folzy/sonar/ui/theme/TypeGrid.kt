@@ -1,5 +1,7 @@
 package com.folzy.sonar.ui.theme
 
+import androidx.compose.runtime.collectAsState
+import com.folzy.sonar.core.share.LocalSettings
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -50,10 +52,10 @@ internal object TypeGrid {
     }
 }
 
-/** Предпросмотр принадлежит только этому устройству, не входит в переносимый профиль. */
-internal class TypeGridSetting(private val prefs: SharedPreferences? = null) {
+/** Настройка вида Android. При импорте V2 хранится в слое выбранного аккаунта. */
+internal class TypeGridSetting(private val prefs: SharedPreferences? = null, restored: Boolean? = null) {
     private val key = "look.type_grid"
-    var enabled by mutableStateOf(read())
+    var enabled by mutableStateOf(restored ?: read())
         private set
 
     private fun read(): Boolean = try {
@@ -63,6 +65,7 @@ internal class TypeGridSetting(private val prefs: SharedPreferences? = null) {
     }
 
     fun select(value: Boolean) {
+        if (prefs != null) LocalSettings.drop(key)
         prefs?.edit()?.putBoolean(key, value)?.apply()
         enabled = value
     }
@@ -74,8 +77,10 @@ internal val LocalTypeGrid = compositionLocalOf { TypeGridSetting() }
 internal fun rememberTypeGrid(): TypeGridSetting {
     val context = LocalContext.current
     val preview = LocalInspectionMode.current
-    return remember(context, preview) {
-        TypeGridSetting(if (preview) null else context.getSharedPreferences("settings", Context.MODE_PRIVATE))
+    val local by LocalSettings.values.collectAsState()
+    val restored = (local["look.type_grid"] as? Boolean).takeUnless { preview }
+    return remember(context, preview, restored) {
+        TypeGridSetting(if (preview) null else context.getSharedPreferences("settings", Context.MODE_PRIVATE), restored)
     }
 }
 

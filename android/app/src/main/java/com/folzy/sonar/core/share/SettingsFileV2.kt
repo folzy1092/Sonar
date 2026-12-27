@@ -1,6 +1,7 @@
 package com.folzy.sonar.core.share
 
 import com.folzy.sonar.playback.fx.EqMath
+import com.folzy.sonar.features.home.HomeLayout
 import com.folzy.sonar.features.player.EqualizerUserPresets
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.*
@@ -9,7 +10,7 @@ import kotlinx.serialization.json.*
 internal object SettingsFileV2 {
     const val LIMIT = 65536
     private val choices = mapOf(
-        "player.surface_material" to "matte glass",
+        "player.surface_material" to "matte glass", "look.library_density" to "normal compact roomy",
         "general.restore" to "queue none track",
         "wave.mode" to "own fun calm sad hard night sleep popular focus fresh",
         "wave.discovery" to "medium low high", "wave.track_language" to "any en ru", "wave.genre" to "any rap",
@@ -23,6 +24,8 @@ internal object SettingsFileV2 {
     )
     val defaults: Map<String, Any> = choices.mapValues { it.value.substringBefore(' ') } + mapOf(
         "audio.eq_presets" to "", "audio.eq_enabled" to true, "audio.eq" to EqMath.encode(EqMath.flat), "player.pitch" to 0.0,
+        "look.type_grid" to false, "player.waveform" to false, "audio.eq_headroom" to false,
+        "home.sections" to HomeLayout().encode(),
         "player.pitch_linked" to false, "player.surface_opacity" to 35, "player.sleep_button" to false,
         "audio.blend" to false, "audio.blend_key" to true, "audio.crossfade" to 0,
         "audio.blend_length" to 10, "audio.blend_cut" to 16, "audio.blend_start_before" to 16, "audio.blend_tempo" to 8,
@@ -55,6 +58,10 @@ internal object SettingsFileV2 {
             return EqMath.encode(values)
         }
         val v = el.jsonPrimitive
+        if (key == "home.sections") {
+            require(v.isString && v.content.length <= 256 && HomeLayout.read(v.content).encode() == v.content)
+            return v.content
+        }
         if (key in choices) {
             require(v.isString && v.content in choices.getValue(key).split(' '))
             return v.content
@@ -72,7 +79,7 @@ internal object SettingsFileV2 {
 
     fun parseValues(values: Map<String, String>): Map<String, Any> = values.mapValues { (key, raw) ->
         when (key) {
-            "audio.eq", EqualizerUserPresets.KEY -> raw
+            "audio.eq", EqualizerUserPresets.KEY, "home.sections" -> raw
             "player.pitch" -> raw.toDouble()
             in choices -> raw
             in ranges -> raw.toInt()

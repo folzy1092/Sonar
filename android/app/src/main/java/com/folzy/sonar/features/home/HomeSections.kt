@@ -1,5 +1,7 @@
 package com.folzy.sonar.features.home
 
+import androidx.compose.runtime.collectAsState
+import com.folzy.sonar.core.share.LocalSettings
 import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
@@ -77,7 +79,10 @@ internal fun rememberHomeLayout(): Pair<HomeLayout, (HomeLayout) -> Unit> {
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("home_view", Context.MODE_PRIVATE) }
     var layout by remember(prefs) { mutableStateOf(HomeLayout.read(prefs.getString("sections", null).orEmpty())) }
-    return layout to { next: HomeLayout ->
+    val local by LocalSettings.values.collectAsState()
+    val shown = remember(local, layout) { (local["home.sections"] as? String)?.let(HomeLayout::read) ?: layout }
+    return shown to { next: HomeLayout ->
+        LocalSettings.drop("home.sections")
         layout = next
         prefs.edit().putString("sections", next.encode()).apply()
     }

@@ -113,6 +113,11 @@ class ImportRecoveryCheck : Instrumentation() {
                         "queue-recovery" -> checkQueueRecovery(directory)
                         "waveform" -> checkWaveform(context, directory)
                         "studio-library" -> checkStudioLibrary(directory)
+                        "settings-transfer", "settings-reopen" -> {
+                            // Instrumentation стартует в отдельном потоке до окончания Application.onCreate.
+                            waitForIdleSync()
+                            checkSettingsTransfer(targetContext, mode == "settings-reopen")
+                        }
                         "home-reading" -> checkHomeReading(startActivitySync(Intent(targetContext, SonarActivity::class.java)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)))
                         "eq-audition" -> {

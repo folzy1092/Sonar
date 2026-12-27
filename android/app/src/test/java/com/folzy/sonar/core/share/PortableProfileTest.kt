@@ -129,4 +129,38 @@ class PortableProfileTest {
             for (key in SettingsFileV3.appearance) assertNull(SettingsFileV3.decode(file("""["$key",$value]""")))
         }
     }
+
+    @Test fun nativeLayoutAndEqStayIntactAcrossPortableAndLegacyImports() {
+        val full = SettingsFileV2.defaults + mapOf(
+            "look.type_grid" to true, "look.library_density" to "roomy", "player.waveform" to true,
+            "audio.eq_headroom" to true, "home.sections" to "recent,resume,liked|server",
+            "player.surface_material" to "glass", "player.surface_opacity" to 47,
+        )
+        val raw = SettingsFileV2.encode(full)
+        assertEquals(full, SettingsFileV2.decode(raw))
+        val preview = assertNotNull(SettingsProfile.readDocument(raw.byteInputStream()))
+        val layer = layer()
+        layer.replace(SettingsFileV2.parseValues(preview.values))
+        val data = file("""["x.appearance_style","sonar"],["x.appearance_surface","monolith"],["x.appearance_axis","quiet"],["audio.eq_enabled",false],["audio.eq_presets",[["Ночь [L], (2) 音",[0,1,2,3,4,5,4,3,2,1,0,-1]]]]""")
+        val parsed = assertNotNull(SettingsFileV3.decode(data))
+        layer.applyPortable(parsed)
+        val restarted = layer("first")
+        assertEquals(full + parsed.applied, restarted.values.value)
+        val old = assertNotNull(SettingsFileV2.decode("""["sonarprefs",2,"android",[["player.sleep_button",true]]]"""))
+        restarted.replace(restarted.values.value + old)
+        assertEquals(full + parsed.applied + old, layer("first").values.value)
+        val output = assertNotNull(SettingsFileV3.decode(restarted.exportPortable(restarted.values.value)))
+        assertEquals(parsed.preserved, output.preserved)
+        assertEquals(parsed.applied["audio.eq_presets"], output.applied["audio.eq_presets"])
+        assertTrue(restarted.undo(assertNotNull(restarted.previous.value)))
+        assertEquals(full + parsed.applied, layer("first").values.value)
+    }
+
+    @Test fun nativeLayoutRejectsUnknownSectionsAndUnexpectedTypes() {
+        val raw = SettingsFileV2.encode(mapOf("home.sections" to "recent|liked", "look.library_density" to "normal"))
+        for (invalid in listOf("unknown|", "recent,recent|", "recent|liked,path", "recent||liked", "recent|liked,liked"))
+            assertNull(SettingsFileV2.decode(raw.replace("recent|liked", invalid)))
+        assertNull(SettingsFileV2.decode(raw.replace("normal", "gallery")))
+        assertNull(SettingsFileV2.decode(raw.replace("recent|liked", "../private")))
+    }
 }

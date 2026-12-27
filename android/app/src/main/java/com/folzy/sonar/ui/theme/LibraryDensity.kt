@@ -1,5 +1,7 @@
 package com.folzy.sonar.ui.theme
 
+import androidx.compose.runtime.collectAsState
+import com.folzy.sonar.core.share.LocalSettings
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.runtime.Composable
@@ -33,9 +35,9 @@ internal object TrackRowStyle {
     fun stacked(fontScale: Float) = fontScale >= 1.35f
 }
 
-internal class LibraryDensitySetting(private val prefs: SharedPreferences? = null) {
+internal class LibraryDensitySetting(private val prefs: SharedPreferences? = null, restored: LibraryDensity? = null) {
     private val key = "look.library_density"
-    var choice by mutableStateOf(read())
+    var choice by mutableStateOf(restored ?: read())
         private set
 
     private fun read(): LibraryDensity {
@@ -49,6 +51,7 @@ internal class LibraryDensitySetting(private val prefs: SharedPreferences? = nul
 
     fun select(value: LibraryDensity) {
         if (value == choice) return
+        if (prefs != null) LocalSettings.drop(key)
         prefs?.edit()?.putString(key, value.id)?.apply()
         choice = value
     }
@@ -60,7 +63,9 @@ internal val LocalLibraryDensity = compositionLocalOf { LibraryDensitySetting() 
 internal fun rememberLibraryDensity(): LibraryDensitySetting {
     val context = LocalContext.current
     val preview = LocalInspectionMode.current
-    return remember(context, preview) {
-        LibraryDensitySetting(if (preview) null else context.getSharedPreferences("settings", Context.MODE_PRIVATE))
+    val local by LocalSettings.values.collectAsState()
+    val restored = LibraryDensity.entries.firstOrNull { !preview && it.id == local["look.library_density"] }
+    return remember(context, preview, restored) {
+        LibraryDensitySetting(if (preview) null else context.getSharedPreferences("settings", Context.MODE_PRIVATE), restored)
     }
 }
