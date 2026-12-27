@@ -152,6 +152,16 @@ struct TrackSheet: View {
                     }
                     VStack(spacing: 4) {
                         if fromFullPlayer, isCurrent { outputMarkerRows }
+                        if engine.canReduceWave(track) {
+                            SheetMenuRow(icon: .minusCircle, title: t("Меньше такого"),
+                                         subtitle: t("В этом миксе будет меньше треков этого артиста.")) {
+                                guard permitted(), let undo = engine.reduceWave(track) else { return }
+                                dismiss()
+                                router.say(t("В этом миксе будет меньше треков этого артиста."), seconds: 8, actions: [
+                                    Router.ToastAction(label: t("Отменить")) { [engine] in engine.undoReduceWave(undo) }
+                                ])
+                            }
+                        }
                         SheetMenuRow(icon: .next, title: "Следующим", subtitle: "Сыграет после текущего") {
                             guard permitted() else { return }
                             engine.enqueue(track, next: true, occurrence: item.occurrence)

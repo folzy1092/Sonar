@@ -11,7 +11,13 @@ enum WaveDiscovery: Equatable, Sendable {
         }
     }
 
-    private func target(_ count: Int) -> Int {
+    static let shortage = "Новых исполнителей меньше, чем выбрано. Добавь другие источники или расширь фильтры."
+
+    func hasShortage(_ tracks: [Track], taste: Taste) -> Bool {
+        tracks.lazy.filter { !taste.isKnown($0) }.count < target(tracks.count)
+    }
+
+    func target(_ count: Int) -> Int {
         let tenths = self == .low ? 1 : self == .medium ? 4 : 7
         return count / 10 * tenths + ((count % 10) * tenths + 5) / 10
     }

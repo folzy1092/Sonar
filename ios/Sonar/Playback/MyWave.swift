@@ -173,8 +173,12 @@ struct WaveFilter: Sendable {
     /// Артисты «Никогда» (экран «Вкус»): ни их треков, ни соавторских — даже в ослабленном проходе.
     var neverArtists: Set<String> = []
 
-    func isNever(_ track: Track) -> Bool {
-        !neverArtists.isEmpty && track.artistKeys.contains { neverArtists.contains($0) }
+    var service: Service?
+
+    var exclusions: WaveArtistRule { WaveArtistRule(neverArtists) }
+
+    func excludes(_ track: Track, rule: WaveArtistRule) -> Bool {
+        (service != nil && track.service != service) || rule.excludes(track)
     }
 }
 
@@ -279,11 +283,12 @@ enum WaveMath {
 
     static func starterPool(_ rows: [[Track]], limit: Int, excluded: Set<String>, never: Set<String>) -> [Track] {
         var seen = excluded
+        let exclusions = WaveArtistRule(never)
         var tracks: [Track] = []
         for i in 0..<(rows.map(\.count).max() ?? 0) {
             for row in rows where i < row.count && tracks.count < limit {
                 let t = row[i]
-                if t.available, !t.artistKeys.contains(where: never.contains), seen.insert(t.ref).inserted { tracks.append(t) }
+                if t.available, !exclusions.excludes(t), seen.insert(t.ref).inserted { tracks.append(t) }
             }
         }
         return tracks
@@ -440,10 +445,11 @@ enum WaveMath {
     /// Кандидаты «Свежего»: дата свежая, трек ни разу не играл, без 👎 и «Никогда», доступен; один ref — один раз.
     static func freshPool(_ cands: [DatedTrack], today: Int, played: Set<String>, filter: WaveFilter) -> [Track] {
         var seen = Set<String>()
+        let exclusions = filter.exclusions
         return cands.compactMap { c in
             let t = c.track
             guard isFresh(c.released, today: today), t.available, !played.contains(t.ref), !filter.banned.contains(t.ref),
-                  !filter.isNever(t), seen.insert(t.ref).inserted else { return nil }
+                  !filter.excludes(t, rule: exclusions), seen.insert(t.ref).inserted else { return nil }
             return t
         }
     }
@@ -528,13 +534,14 @@ enum WaveMath {
                      onStats: ((WaveRepeats.Stats) -> Void)? = nil, rules: WaveRepeats.Repeats? = nil) -> [Track] {
         let served = session.servedCount
         var seen = Set<String>()
+        let exclusions = filter.exclusions
         var pool = candidates.filter { track in
             let artist = track.artistKey
             return track.available && seen.insert(track.ref).inserted
                 && !filter.banned.contains(track.ref) && !filter.exclude.contains(track.ref)
                 && (filter.evidence == nil || filter.evidence?[track.ref] != nil)
                 && (relaxed || !filter.recent.contains(track.ref))
-                && !filter.pausedArtists.contains(artist) && !filter.isNever(track)
+                && !filter.pausedArtists.contains(artist) && !filter.excludes(track, rule: exclusions)
                 && (served[artist] ?? 0) < sessionArtistCap
                 && (filter.minPlaysUnknown == 0 || taste.isKnown(track) || (track.plays ?? Int.max) >= filter.minPlaysUnknown)
         }
@@ -657,10 +664,11 @@ enum WaveMath {
                           k: Int, noise: () -> Double) -> [Track] {
         guard k > 0 else { return [] }
         let served = session.servedCount
+        let exclusions = filter.exclusions
         let scored = liked.filter { t in
             t.available && !filter.banned.contains(t.ref) && !filter.exclude.contains(t.ref) && !playedMonth.contains(t.ref)
                 && (filter.evidence == nil || filter.evidence?[t.ref] != nil)
-                && !filter.pausedArtists.contains(t.artistKey) && !filter.isNever(t) && (served[t.artistKey] ?? 0) < sessionArtistCap
+                && !filter.pausedArtists.contains(t.artistKey) && !filter.excludes(t, rule: exclusions) && (served[t.artistKey] ?? 0) < sessionArtistCap
                 && (!session.mode.isMood || moodScore(session.mode, t, own: taste.ownMoods) > 0)
         }
         .map { (score: taste.affinity($0) - 0.6 * min(taste.trackSkips[$0.ref] ?? 0, 2) + noise() * 0.6, track: $0) }
@@ -705,9 +713,12 @@ final class MyWave {
     /// «Свежее»: новинки исполнителей держатся полчаса — не обходить всех на каждой порции.
     private var freshCache: (at: Date, list: [DatedTrack])?
     /// В последней порции «Свежего» есть добор не из новинок — плашку показать один раз за сессию.
+    private(set) var unfamiliarShort = false
     private var freshShort = false
     private var freshNoted = false
     private var styleMemo = WaveStyle.Memo()
+    var feedback = WaveFeedback()
+    var sourceChoice: WaveSourceChoice?
     /// Журнал выдач для синка; nil — не пишем (тесты подбора).
     private let log: WaveEventLog?
     private var privacy = PrivateSession.shared.mark
@@ -739,6 +750,7 @@ final class MyWave {
     func stagingStart() -> MyWave {
         let candidate = MyWave(source: source, library: library, history: history, log: log,
                                telemetry: telemetry, random: random)
+        candidate.sourceChoice = sourceChoice
         candidate.freshCache = freshCache
         candidate.stagedServes = []
         return candidate
@@ -768,6 +780,7 @@ final class MyWave {
     /// Новая сессия и первая порция. seed — «Волна по треку»: он играет первым; mode — режим волны.
     func start(seed: Track?, mode: WaveMode = .own) async throws -> [Track] {
         privacy = PrivateSession.shared.mark
+        feedback = WaveFeedback()
         session = WaveSession(seed: seed, mode: mode)
         sessionId = UUID().uuidString.lowercased()
         reasons = [:]
@@ -784,7 +797,7 @@ final class MyWave {
                 session.repeatHistory.insert(entry, at: 0)
             }
             recordServed([(seed, "seed", nil)], count: 1)
-            reasons[seed.ref] = "С него началась волна"
+            reasons[seed.ref] = t("С него началась волна")
         }
         guard !list.isEmpty else { throw ServiceError(message: "Sonar Mix пока нечего предложить") }
         return list
@@ -839,7 +852,7 @@ final class MyWave {
     }
 
     /// «Почему этот трек» для порции: от какого сида (трек или артист) волна его взяла.
-    private func explain(_ out: [Track], origin: WaveOrigin, taste: Taste, liked: [Track], candidates: [Track], forgotten: [Track]) {
+    private func explain(_ out: [Track], origin: WaveOrigin, taste: Taste, liked: [Track], candidates: [Track], forgotten: [Track], starter: Set<String>) {
         var context = WaveReason.Context(seedOf: origin.seedOf, likes: Set(liked.map(\.ref)), forgotten: Set(forgotten.map(\.ref)),
                                          live: Set(session.good.map(\.ref)), waveSeed: session.seed?.ref, mode: session.mode)
         var pool: [Track] = candidates
@@ -854,7 +867,7 @@ final class MyWave {
             }
         }
         for track in out {
-            reasons[track.ref] = WaveReason.text(for: track, known: taste.isKnown(track), context)
+            reasons[track.ref] = WaveReason.explanation(for: track, known: taste.isKnown(track), starter: starter, context)
         }
     }
 
@@ -866,12 +879,19 @@ final class MyWave {
         let selection = starter.selected
         let settings = SettingsStore.shared
         let choiceRevision = settings.waveOptionsRevision
+        let sourceRevision = sourceChoice?.revision
+        let service = sourceChoice?.service
+        let feedbackRevision = feedback.revision
         let style = WaveStyle.Policy(settings.string(MixOptions.language), settings.string(MixOptions.genre))
         let discovery = WaveDiscovery(settings.string(MixOptions.discovery))
         let liked = library.liked
-        let likeRefs = liked.map(\.ref)
+        let inService = { (track: Track) in service == nil || track.service == service }
+        let fromService = { (ref: String) in service == nil || Service(ref: ref) == service }
+        let likeRefs = liked.filter(inService).map(\.ref)
         let mode = session.mode
         let prefs = ArtistPrefs.split(SettingsStore.shared.artistPrefs)
+        let excludedArtists = prefs.never.union(feedback.artists)
+        let scope = WaveFilter(banned: library.disliked, neverArtists: excludedArtists, service: service)
         // «Свежее» (docs/PACK_2.md §4): хватает новинок — только они; мало — добор похожими, которых нет в прослушиваниях
         let played: Set<String> = mode == .fresh ? history.allPlayedRefs() : []
         var fresh: [Track] = []
@@ -880,17 +900,19 @@ final class MyWave {
             // уже выданные в этой сессии — не «свежие кандидаты»: иначе, когда новинки кончились, порог `freshMin`
             // всё равно проходил и волна вставала вместо добора незнакомым
             fresh = WaveMath.freshPool(dated, today: WaveMath.today(Date()), played: played.union(session.served),
-                                       filter: WaveFilter(banned: library.disliked, neverArtists: prefs.never))
+                                       filter: scope)
         }
         let freshOnly = fresh.count >= WaveMath.freshMin
-        let seedRefs = freshOnly ? [] : WaveMath.seeds(seed: session.seed, good: session.good, likes: likeRefs,
-                                                       finished: history.finishedRefs(limit: 10), recent: history.recent.map(\.ref),
+        let seedRefs = freshOnly ? [] : WaveMath.seeds(seed: session.seed.flatMap { inService($0) ? $0 : nil },
+                                                       good: session.good.filter(inService), likes: likeRefs,
+                                                       finished: history.finishedRefs(limit: 10).filter(fromService),
+                                                       recent: history.recent.filter(inService).map(\.ref),
                                                        mode: session.mode, random: random)
         let playedCount = selection.isEmpty || session.seed != nil || mode != .own ? 20 : min(20, history.allPlayedRefs().count)
         let slots = WaveMath.starterSlots(playedCount)
         var starterPool: [Track] = []
         if slots > 0 {
-            let chosen = Array(selection.filter { !prefs.never.contains($0.name.lowercased()) }.prefix(2))
+            let chosen = Array(selection.filter { fromService($0.ref) && !excludedArtists.contains($0.name.lowercased()) }.prefix(2))
             let excluded = library.disliked.union(session.served)
             let samples = await starter.samples(for: chosen, disliked: library.disliked)
             let source = self.source
@@ -898,18 +920,20 @@ final class MyWave {
                 let similar = (try? await source.similar(to: seed.ref, limit: 9)) ?? []
                 return [seed] + similar
             }.compactMap { $0 }
-            starterPool = WaveMath.starterPool(rows, limit: slots, excluded: excluded, never: prefs.never)
+            starterPool = WaveMath.starterPool(rows.map { $0.filter(inService) }, limit: slots, excluded: excluded, never: excludedArtists)
         }
-        guard !seedRefs.isEmpty || freshOnly || !starterPool.isEmpty else {
+        guard sourceRevision == sourceChoice?.revision, feedbackRevision == feedback.revision, ifCurrent() else { throw CancellationError() }
+        guard !seedRefs.isEmpty || !fresh.isEmpty || !starterPool.isEmpty else {
+            if service != nil { throw ServiceError(message: MixOptions.noSourceMatch) }
             throw ServiceError(message: "Sonar Mix пока не от чего оттолкнуться — лайкни или послушай пару треков.")
         }
         // знакомое в котёл: популярное 1–2 привычных артистов (у волны по треку — его артиста)
         let artists: [String] = if freshOnly {
             []
-        } else if let seed = session.seed {
+        } else if let seed = session.seed, inService(seed) {
             seed.mainArtistRef.map { [$0] } ?? []
         } else {
-            WaveMath.sample(WaveMath.favoriteArtistRefs(liked: liked, recent: history.recent, limit: 15), mode == .own || mode == .popular ? 2 : 1, random: random)
+            WaveMath.sample(WaveMath.favoriteArtistRefs(liked: liked.filter(inService), recent: history.recent.filter(inService), limit: 15), mode == .own || mode == .popular ? 2 : 1, random: random)
         }
         let source = source
         let limit = discovery == .high ? 40 : WaveMath.similarLimit(mode)
@@ -934,7 +958,10 @@ final class MyWave {
             // добор — только то, чего нет в прослушиваниях; свежие — первыми
             candidates = fresh + candidates.filter { !played.contains($0.ref) }
         }
+        guard sourceRevision == sourceChoice?.revision, feedbackRevision == feedback.revision, ifCurrent() else { throw CancellationError() }
+        candidates.removeAll { !inService($0) }
         guard !candidates.isEmpty else {
+            if service != nil { throw ServiceError(message: MixOptions.noSourceMatch) }
             throw ServiceError(message: "Похожих треков не нашлось — проверь сеть или лайкни что-нибудь ещё.")
         }
 
@@ -952,7 +979,8 @@ final class MyWave {
             discovery: discovery,
             fresh: Set(fresh.map(\.ref)),
             minPlaysUnknown: familiar.minPlays,
-            neverArtists: prefs.never
+            neverArtists: excludedArtists,
+            service: service
         )
         if let seed = session.seed { filter.exclude.insert(seed.ref) }
         let noise = random
@@ -965,11 +993,12 @@ final class MyWave {
             let extra = history.recent.filter { tagged.contains($0.ref) && !likedRefs.contains($0.ref) }
             // свои теги ограничены только недельным «недавно» (внутри ownMoodRefs), не месяцем
             playedMonth = history.playedRefs(withinDays: 30).subtracting(tagged)
-            likedPool = liked + extra
+            likedPool = (liked + extra).filter(inService)
         }
         if style.active {
+            let exclusions = filter.exclusions
             let possible = (candidates + likedPool.filter { !playedMonth.contains($0.ref) }).filter { track in
-                track.available && !filter.banned.contains(track.ref) && !filter.exclude.contains(track.ref) && !filter.isNever(track)
+                track.available && !filter.banned.contains(track.ref) && !filter.exclude.contains(track.ref) && !filter.excludes(track, rule: exclusions)
             }
             let originals = style.needsLyrics ? await LyricsStore.shared.waveOriginals(Set(possible.map(\.ref))) : [:]
             var evidence: [String: Int] = [:]
@@ -981,6 +1010,8 @@ final class MyWave {
             filter.evidence = evidence
         }
         guard !Task.isCancelled, ifCurrent(), sessionId == startSession, accountID == AccountStore.shared.user?.id,
+              sourceRevision == sourceChoice?.revision, feedbackRevision == feedback.revision,
+              prefs.never == ArtistPrefs.split(settings.artistPrefs).never, filter.banned == library.disliked,
               choiceRevision == settings.waveOptionsRevision, starterKey == starter.selectedKey,
               style == WaveStyle.Policy(settings.string(MixOptions.language), settings.string(MixOptions.genre)),
               discovery == WaveDiscovery(settings.string(MixOptions.discovery))
@@ -993,16 +1024,18 @@ final class MyWave {
         let out = WaveMath.portion(candidates, taste: taste, origin: origin, session: session, filter: filter, noise: noise,
                                    onStats: { stats = $0 })
         repeatStats = stats
+        unfamiliarShort = discovery.hasShortage(out, taste: taste)
+        if out.isEmpty, service != nil { throw ServiceError(message: MixOptions.noSourceMatch) }
         if out.isEmpty, style.active { throw ServiceError(message: MixOptions.noMatch) }
         for track in out { session.serve(track) }
         let forgottenRefs = Set(forgotten.map(\.ref))
         recordServed(out.map { track in
             forgottenRefs.contains(track.ref) ? (track, "liked", nil) : (track, "similar", origin.seedOf[track.ref])
         }, count: out.count)
-        explain(out, origin: origin, taste: taste, liked: liked, candidates: candidates, forgotten: forgotten)
+        explain(out, origin: origin, taste: taste, liked: liked, candidates: candidates, forgotten: forgotten, starter: Set(starterPool.map(\.ref)))
         if mode == .fresh {
             let freshRefs = Set(fresh.map(\.ref))
-            for track in out where freshRefs.contains(track.ref) { reasons[track.ref] = "Свежий релиз: ты его ещё не слышал" }
+            for track in out where freshRefs.contains(track.ref) { reasons[track.ref] = t("Свежий релиз: ты его ещё не слышал") }
             freshShort = out.contains { !freshRefs.contains($0.ref) }
         } else {
             freshShort = false

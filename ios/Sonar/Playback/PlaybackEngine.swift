@@ -365,6 +365,9 @@ final class PlaybackEngine {
     private(set) var sleep: SleepTimer?
     /// «Почему этот трек» у треков волны: ref → строка.
     private(set) var waveReasons: [String: String] = [:]
+    /// Только автоподбор. Ручное вхождение того же ref остаётся на своём месте.
+    private var waveSlots: Set<Int> = []
+    private(set) var waveShortage = false
 
     var current: Track? {
         order.indices.contains(pos) ? tracks[order[pos]] : nil
@@ -978,8 +981,10 @@ final class PlaybackEngine {
     private func makeWave() -> MyWave {
         let log: WaveEventLog? = WaveEventLog.shared
         let telemetry: TelemetryLive? = TelemetryLive.shared
-        return MyWave(source: MusicCore.shared, library: LibraryStore.shared, history: PlayHistory.shared, log: log,
-                      telemetry: telemetry, random: { Double.random(in: 0 ..< 1) })
+        let wave = MyWave(source: MusicCore.shared, library: LibraryStore.shared, history: PlayHistory.shared, log: log,
+                          telemetry: telemetry, random: { Double.random(in: 0 ..< 1) })
+        wave.sourceChoice = .shared
+        return wave
     }
     /// «Прогулка» от исполнителя (`ArtistWalkFeed`): пока не nil, конец очереди добирает она, а не «Авто похожие».
     @ObservationIgnored private var walk: ArtistWalkFeed?
@@ -2442,7 +2447,7 @@ final class PlaybackEngine {
         applyUpcoming(edit.updated)
         for item in selected {
             if edit.deleted.contains(item.trackIndex) { BlendPartyStore.shared.removed(item.trackIndex) }
-            else { BlendPartyStore.shared.picked(item.trackIndex) }
+            else { waveSlots.remove(item.trackIndex); BlendPartyStore.shared.picked(item.trackIndex) }
         }
         return edit
     }
@@ -2485,6 +2490,7 @@ final class PlaybackEngine {
     func moveUpcoming(_ offset: Int, toEnd: Bool) {
         let upcoming = order.dropFirst(pos + 1)
         guard offset >= 0, offset < upcoming.count else { return }
+        waveSlots.remove(order[pos + 1 + offset])
         BlendPartyStore.shared.picked(order[pos + 1 + offset])
         let hold = protectingPartyNext ? 1 : 0
         let next = QueueMath.moveUpcoming(order: order, pos: pos + hold, offset: offset - hold, toEnd: toEnd)
@@ -3496,7 +3502,7 @@ final class PlaybackEngine {
                   SettingsStore.shared.bool("general.similar_autoplay") else { return }
             // ни один сид не ответил — это сеть, а не «похожих нет»: очередь не хороним, повтор — с тика
             guard !lists.isEmpty else { return }
-            let prefs = SettingsStore.shared.artistPrefs
+            let never = WaveArtistRule(ArtistPrefs.split(SettingsStore.shared.artistPrefs).never)
             let boundary: String? = {
                 guard let root = self.playlistQueue?.source, let list = PlaylistStore.shared.playlist(root.playlistID),
                       list.createdAt == root.createdAt, list.personalLimit(SonarDeep.myPlaylistLimit) == PlaylistCompare.freeRows,
@@ -3504,7 +3510,7 @@ final class PlaybackEngine {
                 return list.tracks[PlaylistCompare.freeRows].ref
             }()
             let fresh = Autoplay.freshSimilar(lists, inQueue: self.tracks, disliked: { $0 == boundary || LibraryStore.shared.isDisliked($0) },
-                                              limit: Autoplay.batch, never: { ArtistPrefs.level(prefs, track: $0) == .never })
+                                              limit: Autoplay.batch, never: { never.excludes($0) })
             guard !fresh.isEmpty else {
                 self.deadQueue = key
                 return
@@ -3692,9 +3698,13 @@ final class PlaybackEngine {
                     self.isMix = false
                     self.waveSeed = seed
                     self.waveReasons = candidate.reasons
+                    self.waveShortage = candidate.unfamiliarShort
+                    self.waveSlots = Set(self.order)
+                    if seed != nil { self.waveSlots.remove(0) }
                     candidate.commitStagedStart()
                     self.refreshWaveCache()
-                    if self.wave.takeFreshNote() { self.message = t("Свежего мало, добавил незнакомое") }
+                    if self.waveShortage { self.message = t(WaveDiscovery.shortage) }
+                    else if self.wave.takeFreshNote() { self.message = t("Свежего мало, добавил незнакомое") }
                     return
                 } catch is CancellationError {
                     switch WaveStartPolicy.cancelOutcome(taskCancelled: Task.isCancelled || !self.modeStart.owns(ticket), restartsLeft: restartsLeft,
@@ -3722,23 +3732,40 @@ final class PlaybackEngine {
     private func topUpWave() {
         guard !OfflineFlag.isOn, !waveMoreLoading, order.count - pos - 1 < Autoplay.left else { return }
         let id = queueId, source = wave
+        let feedbackRevision = source.feedback.revision
+        let sourceRevision = WaveSourceChoice.shared.revision
         waveMoreSource = source
         Task {
             let stillCurrent: @MainActor @Sendable () -> Bool = {
-                self.isWave && self.wave === source && self.queueId == id
+                self.isWave && self.wave === source && self.queueId == id &&
+                    feedbackRevision == source.feedback.revision && sourceRevision == WaveSourceChoice.shared.revision
             }
             defer {
                 if self.waveMoreSource === source { self.waveMoreSource = nil }
                 // Если текущую волну пересобрали, её устаревшую порцию не выдавали. Запросить новую.
-                if self.isWave, self.wave === source, self.queueId != id { self.topUpWave() }
+                if self.isWave, self.wave === source, !stillCurrent() { self.topUpWave() }
             }
-            guard stillCurrent(), let fresh = try? await source.more(ifCurrent: stillCurrent), stillCurrent() else { return }
+            guard stillCurrent() else { return }
+            let fresh: [Track]
+            do {
+                fresh = try await source.more(ifCurrent: stillCurrent)
+            } catch {
+                if stillCurrent(), error.localizedDescription == MixOptions.noSourceMatch || error.localizedDescription == MixOptions.noMatch {
+                    self.message = t(error.localizedDescription)
+                }
+                return
+            }
+            guard stillCurrent() else { return }
             for track in fresh {
+                self.waveSlots.insert(self.tracks.count)
                 self.tracks.append(track)
                 self.order.append(self.tracks.count - 1)
             }
             self.waveReasons = source.reasons
-            if source.takeFreshNote() { self.message = t("Свежего мало, добавил незнакомое") }
+            let warn = source.unfamiliarShort && !self.waveShortage
+            self.waveShortage = source.unfamiliarShort
+            if warn { self.message = t(WaveDiscovery.shortage) }
+            else if source.takeFreshNote() { self.message = t("Свежего мало, добавил незнакомое") }
             self.refreshWaveCache()
         }
     }
@@ -3776,12 +3803,58 @@ final class PlaybackEngine {
     private func rebuildWave() {
         guard isWave, order.indices.contains(pos) else { return }
         let keep = min(order.count, pos + 2)
-        let gone = order[keep...].map { tracks[$0] }
+        let gone = order[keep...].filter(waveSlots.contains)
         guard !gone.isEmpty else { return }
         if let preloaded, preloaded.pos >= keep { dropPreload() }
-        order.removeSubrange(keep...)
-        wave.unserve(gone)
+        order = Array(order[..<keep]) + order[keep...].filter { !waveSlots.contains($0) }
+        wave.unserve(gone.map { tracks[$0] })
         queueId += 1
+        topUpWave()
+    }
+
+    struct LessLikeUndo {
+        let session: String
+        let ticket: WaveFeedback.Ticket
+        let edit: WaveUpcomingEdit
+        let sourceRevision: UInt64
+        let settingsRevision: UInt64
+    }
+
+    func canReduceWave(_ track: Track) -> Bool {
+        guard isWave, !inRoom, !playbackBlocked, order.indices.contains(pos), waveSlots.contains(order[pos]),
+              current?.ref == track.ref, let artist = WaveArtistRule.principal(track) else { return false }
+        return !wave.feedback.artists.contains(artist)
+    }
+
+    func reduceWave(_ track: Track) -> LessLikeUndo? {
+        guard canReduceWave(track), let ticket = wave.feedback.reduce(track) else { return nil }
+        let blocked = WaveArtistRule([ticket.artist])
+        let edit = WaveUpcomingEdit(order: order, pos: pos, automatic: waveSlots, hold: holdsNextForEdit) {
+            blocked.excludes(tracks[$0])
+        }
+        if !edit.removed.isEmpty { applyUpcoming(edit.after) }
+        // Инвалидирует и запрос в полёте. До отмены держим удалённые слоты
+        // в списке уже выданных, чтобы в очередь не пришла вторая копия.
+        topUpWave()
+        return LessLikeUndo(session: wave.sessionId, ticket: ticket, edit: edit,
+                            sourceRevision: WaveSourceChoice.shared.revision, settingsRevision: SettingsStore.shared.waveOptionsRevision)
+    }
+
+    func undoReduceWave(_ undo: LessLikeUndo) {
+        guard isWave, !inRoom, !playbackBlocked, wave.sessionId == undo.session, wave.feedback.undo(undo.ticket) else { return }
+        let settings = SettingsStore.shared
+        let blocked = WaveArtistRule(ArtistPrefs.split(settings.artistPrefs).never.union(wave.feedback.artists))
+        if undo.sourceRevision == WaveSourceChoice.shared.revision, undo.settingsRevision == settings.waveOptionsRevision,
+           let restored = undo.edit.restored(order: order, pos: pos, hold: holdsNextForEdit, allowed: { slot in
+               guard tracks.indices.contains(slot), waveSlots.contains(slot) else { return false }
+               let track = tracks[slot]
+               return !blocked.excludes(track) && track.available && !LibraryStore.shared.isDisliked(track.ref) &&
+                   !RemovedTracks.shared.refs.contains(track.ref) && (!OfflineFlag.isOn || Self.isLocal(track.ref))
+           }) {
+            applyUpcoming(restored)
+        } else {
+            wave.unserve(undo.edit.removed.compactMap { tracks.indices.contains($0) && !order.contains($0) ? tracks[$0] : nil })
+        }
         topUpWave()
     }
 
@@ -3809,14 +3882,15 @@ final class PlaybackEngine {
     /// «Никогда» в меню трека и «Нет» на оттенке «Вкуса» (TASTE_AUTO). Ключи — `ArtistPrefs.key`.
     func dropArtists(_ keys: Set<String>) {
         guard !keys.isEmpty else { return }
+        let blocked = WaveArtistRule(keys)
         let hit = { (index: Int) in
-            (self.isWave || self.autoIndices.contains(index)) && self.tracks[index].artistKeys.contains { keys.contains($0) }
+            ((self.isWave && self.waveSlots.contains(index)) || self.autoIndices.contains(index)) && blocked.excludes(self.tracks[index])
         }
         guard order.indices.contains(pos) else { return }
-        let upcoming = order[(pos + 1)...].filter(hit)
+        let upcoming = order.dropFirst(pos + (holdsNextForEdit ? 2 : 1)).filter(hit)
         if !upcoming.isEmpty {
             let drop = Set(upcoming)
-            dropPreload()
+            if !holdsNextForEdit { dropPreload() }
             order = Array(order[...pos]) + order[(pos + 1)...].filter { !drop.contains($0) }
             saveSnapshot(force: true)
             if isWave { topUpWave() }
@@ -4089,6 +4163,7 @@ final class PlaybackEngine {
     /// «Почему этот трек» — только у трека волны и если включено (`player.wave_why`).
     func waveReason(for track: Track) -> String? {
         guard isWave, SettingsStore.shared.bool("player.wave_why") else { return nil }
+        if current?.ref == track.ref, !waveSlots.contains(order[pos]), waveSeed?.ref != track.ref { return nil }
         return waveReasons[track.ref]
     }
 
@@ -4096,6 +4171,7 @@ final class PlaybackEngine {
     /// (в меню человек спрашивает сам).
     func waveWhy(for track: Track) -> String? {
         guard isWave else { return nil }
+        if current?.ref == track.ref, !waveSlots.contains(order[pos]), waveSeed?.ref != track.ref { return nil }
         return waveReasons[track.ref]
     }
 
@@ -4283,6 +4359,7 @@ final class PlaybackEngine {
     /// запись старого аккаунта не воскреснет (`SnapshotWriter`). Следующему пользователю очередь не достаётся.
     func accountSignedOut() {
         PrivateSession.shared.reset()
+        WaveSourceChoice.shared.reset()
         cancelPendingPresence()
         snapAccount = PlaybackSnapshotStore.localAccount
         snapshotWriter.switchAccount(erase: .all)
@@ -4299,6 +4376,7 @@ final class PlaybackEngine {
         let keepVisible = visiblePlayback
         let keepQueue = keepVisible && privacy.queue == PrivateSession.shared.mark
         PrivateSession.shared.reset()
+        WaveSourceChoice.shared.reset()
         cancelPendingPresence()
         if keepQueue { selectPrivacy() }
         else if keepVisible { privacy.selection = PrivateSession.shared.mark }
