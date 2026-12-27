@@ -951,3 +951,53 @@ def test_no_fee_refund_on_poll_once(client, app, con):
     assert asyncio.run(check_order(app.state, paid)) == "noop"
     assert not subs.effective(con, uid) and payments.balance(con, ref) == 0
     assert con.execute("SELECT count(*) FROM balance_ledger WHERE payment_id=?", (oid,)).fetchone()[0] == 2
+
+
+def test_access_follows_the_request_even_on_the_same_device(client, con, monkeypatch):
+    """SVC-11. Один device_id, три независимые сессии и управляемое время подписки."""
+    owner = add_user(con, "studioowner", token="studio-own")
+    member = add_user(con, "studiomember", token="studio-seat")
+    dev = add_user(con, "studiodev", token="studio-dev")
+    con.execute("UPDATE users SET dev = 1 WHERE id = ?", (dev,))
+    befriend(con, owner, member)
+    start = 1_800_000_000_000
+    now = start
+    monkeypatch.setattr(subs, "now_ms", lambda: now)
+
+    def auth(key):
+        return {"Authorization": "Bearer studio-" + key}
+
+    def check(key, uid, via=None, developer=False):
+        response = client.get("/api/me", headers=auth(key))
+        assert response.status_code == 200
+        profile = response.json()
+        assert profile["id"] == uid
+        state = profile["subscription"]
+        assert state["limits"] is False
+        assert state["dev"] is developer
+        assert state["via"] == via and state["deep"] is (via is not None)
+        assert ("dev" in profile["build_channels"]) is developer
+        assert state["plan"] == ("echo" if via else None)
+        assert state["until"] == (start + subs.DAY_MS if via else None)
+
+    assert client.get("/api/me").status_code == 401
+    check("own", owner)
+    check("dev", dev, developer=True)
+    check("seat", member)
+    subs.grant(con, owner, "echo", 1)
+    subs.add_seat(con, owner, member)
+    check("own", owner, "own")
+    check("seat", member, "seat")
+    path = "/api/me/subscription/seats/studiomember"
+    assert client.delete(path, headers=auth("dev")).status_code == 404
+    check("seat", member, "seat")
+    assert client.delete(path, headers=auth("own")).is_success
+    check("seat", member)
+    subs.add_seat(con, owner, member)
+    now = start + subs.DAY_MS - 1
+    check("seat", member, "seat")
+    now += 1
+    check("seat", member)
+    check("own", owner)
+    check("dev", dev, developer=True)
+    assert client.get("/api/me").status_code == 401
