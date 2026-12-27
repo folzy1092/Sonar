@@ -16,6 +16,8 @@ def check(browser):
     expired = False
     sent = []
     details = []
+    hold = None
+    pending = []
     page = browser.new_page(viewport={'width': 390, 'height': 720}, reduced_motion='reduce')
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
@@ -34,6 +36,11 @@ def check(browser):
                 return route.fulfill(json={'user': {'username': 'same_name', 'id': user_id,
                                                    'display_name': 'Display-' + user_id},
                                            'api_key': {'key': 'dummy-' + user_id}})
+            if path == '/api/web/devices':
+                return route.fulfill(json=[])
+            if path == hold:
+                pending.append(route)
+                return
             if path == '/api/web/support/tickets':
                 if route.request.method == 'POST':
                     sent.append('ticket')
@@ -82,6 +89,8 @@ def check(browser):
         expect(code).to_have_value('')
         expect(page.locator('[name="old"]')).to_have_value('')
         assert '#support/1' not in page.url
+        expect(page.locator('[data-del-nick-label]')).to_have_text('')
+        expect(page.locator('[data-sub-payto]')).to_have_text('')
 
     def signin():
         nonlocal expired
@@ -91,10 +100,23 @@ def check(browser):
         page.locator('[data-login-submit]').click()
         expect(page.locator('[data-view="app"]')).to_be_visible()
 
+    def expire_during_restore(path):
+        nonlocal hold
+        hold = path
+        with page.expect_request(lambda r: urlsplit(r.url).path == path):
+            signin()
+        expect(page.locator('[data-view="app"]')).to_be_visible()
+        hold = None
+        pending.pop().fulfill(status=401, json={'error': {'code': 'unauthorized'}})
+        expect(page.locator('[data-view="login"]')).to_be_visible()
+        expect(draft).to_have_value('')
+        expect(reply).to_have_value('')
+
     try:
         expire()
+        expire_during_restore('/api/web/support/tickets')
         signin()
-        expect(draft).to_have_value('Тестовый черновик', timeout=3500)
+        expect(draft).to_have_value('Тестовый черновик')
         assert draft.evaluate("e=>[e.selectionStart,e.selectionEnd]") == [5, 8]
         assert page.locator('[data-sup-form] [name="platform"]').last.is_checked()
         expect(code).to_have_value('')
@@ -106,6 +128,7 @@ def check(browser):
         expire()
         assert 'dummy-one' not in page.content()
         assert 'Display-one' not in page.content()
+        expire_during_restore('/api/web/support/tickets/1')
         signin()
         expect(reply).to_have_value('Тестовый ответ')
         assert page.url.endswith('#support/1')
@@ -130,7 +153,7 @@ def check(browser):
         expect(reply).to_have_value('')
         assert 'Display-two' not in page.content()
         assert not sent and not errors
-        print('Session expired, same account, same nickname with another ID, no automatic submission OK')
+        print('Session expired, second 401 during restoration, same account, same nickname with another ID, no automatic submission OK')
     finally:
         page.close()
 

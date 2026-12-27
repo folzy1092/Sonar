@@ -119,6 +119,7 @@ export function initAccount(root: HTMLElement): void {
 
   let owner: string | null = null
   let epoch = 0
+  let scrollTarget: { tab: TabId; top: number } | null = null
   // Только оперативная память этой страницы. Никаких данных формы в истории или хранилище.
   let resume: {
     owner: string
@@ -130,8 +131,9 @@ export function initAccount(root: HTMLElement): void {
 
   const toLogin = (message = '', tone: 'error' | 'note' = 'error', reason: 'expired' | 'logout' | 'switch' = 'logout') => {
     epoch++
+    const tab = parseTabHash(location.hash)
     resume = reason === 'expired' && owner ? {
-      owner, tab: parseTabHash(location.hash), top: window.scrollY,
+      owner, tab, top: scrollTarget?.tab === tab ? scrollTarget.top : window.scrollY,
       support: support.snapshot(), subscription: subscription.snapshot(),
     } : null
     if (!views.get('app')?.hidden) {
@@ -139,7 +141,10 @@ export function initAccount(root: HTMLElement): void {
       tabs.select('profile', false)
     }
     owner = null
+    scrollTarget = null
     signedNote.hide()
+    const confirmation = pick('[data-confirm-text]')
+    if (confirmation) confirmation.textContent = ''
     // шапка не должна и дальше показывать кружок человека, которого уже нет
     if (reason !== 'switch') clearWhoCookie()
     applyWho(null)
@@ -187,6 +192,7 @@ export function initAccount(root: HTMLElement): void {
     applyWho(readWho(document.cookie))
     setView('app')
     if (draft) {
+      scrollTarget = { tab: draft.tab, top: draft.top }
       const hash = draft.tab === 'support' ? supportHash(draft.support?.id ?? null) : tabHash(draft.tab)
       history.replaceState(history.state, '', location.pathname + location.search + hash)
       tabs.select(draft.tab, false)
@@ -203,7 +209,9 @@ export function initAccount(root: HTMLElement): void {
     void ownerTopup.load()
     if (draft) {
       await loading[draft.tab]
-      if (current === epoch && parseTabHash(location.hash) === draft.tab) {
+      if (current !== epoch) return
+      scrollTarget = null
+      if (parseTabHash(location.hash) === draft.tab) {
         window.scrollTo({ top: draft.top, behavior: 'instant' })
       }
     } else await loading.profile
@@ -373,7 +381,10 @@ export function initAccount(root: HTMLElement): void {
 function initSignedNote(root: HTMLElement): { show: (text: string, on: boolean) => void; hide: () => void } {
   const box = root.querySelector<HTMLElement>('[data-signed-note]')
   const label = root.querySelector<HTMLElement>('[data-signed-note-text]')
-  const hide = () => show(box, false)
+  const hide = () => {
+    show(box, false)
+    if (label) label.textContent = ''
+  }
   root.querySelector('[data-signed-note-close]')?.addEventListener('click', hide)
   return {
     show: (text, on) => {
@@ -475,6 +486,7 @@ function initLogin(root: HTMLElement, s: AccountStrings, onSignedIn: (data: unkn
     try {
       const res = await api('/login', { method: 'POST', body: { login, password } })
       if (res.ok) {
+        stopTelegram()
         form.reset()
         await onSignedIn(res.data)
         return
@@ -494,6 +506,7 @@ function initLogin(root: HTMLElement, s: AccountStrings, onSignedIn: (data: unkn
 
   const stopTelegram = (message = '') => {
     run++
+    tgLink?.removeAttribute('href')
     show(tgWait, false)
     show(tgStart, true)
     if (tgStart) tgStart.disabled = false
@@ -508,6 +521,7 @@ function initLogin(root: HTMLElement, s: AccountStrings, onSignedIn: (data: unkn
       if (Date.now() > expiresAt) return stopTelegram(s.telegram.expired)
       try {
         const res = await api(`/telegram/poll/${encodeURIComponent(requestId)}`, { method: 'POST' })
+        if (run !== me) return
         if (res.status === 404) return stopTelegram(s.telegram.expired)
         if (res.ok) {
           fails = 0

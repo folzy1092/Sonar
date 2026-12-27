@@ -337,6 +337,7 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
   }
 
   function snapshot(): SupportDraft | null {
+    if (waiting) return waiting
     if (!ready) return null
     const compose = view === 'compose' && form
     const area = (compose || (view === 'detail' && reply) || null)?.querySelector('textarea')
@@ -375,17 +376,14 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
       moreFailedOnce = false
       ready = true
       showState('body')
-      waiting = null
       if (draft) filter = draft.filter
       const id = draft?.id ?? parseSupportHash(location.hash)
       if (id) {
         await openTicket(id, false)
-        if (me !== run || openId !== id) return
-        if (draft && shown?.id === id && !shownClosed) {
-          restoreText(reply, draft)
-          if (scrollBox) scrollBox.scrollTop = draft.scroll
-        }
-      } else if (draft?.view === 'compose' && form) {
+        return
+      }
+      waiting = null
+      if (draft?.view === 'compose' && form) {
         setView('compose')
         for (const input of form.querySelectorAll<HTMLInputElement>('input[type="radio"]')) {
           if (input.name === 'platform') input.checked = input.value === draft.platform
@@ -444,6 +442,7 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
 
   /** «Назад» и «Отмена»: правая часть снова пустая (на телефоне — виден список). */
   function toIdle(): void {
+    waiting = null
     openId = null
     invalidateDetail()
     writeHash(null)
@@ -470,6 +469,7 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
   }
 
   function openCompose(): void {
+    waiting = null
     form?.reset()
     composeFiles?.clear()
     ;[textError, codeError, formError].forEach((e) => setText(e, ''))
@@ -669,7 +669,7 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
       if (me !== detailRun) return
       if (!res.ok && supportErrorKind(res.status, res.data) === 'unauthorized') return onSessionLost()
       const detail = res.ok ? readTicketDetail(res.data) : null
-      if (!detail) throw new Error(`support: карточка ${res.status}`)
+      if (!detail || detail.id !== id) throw new Error(`support: карточка ${res.status}`)
       // сначала показать блок: у скрытого нет высоты, и прокрутка вниз не сработает
       detailState('ticket')
       const first = detail.messages[0]?.id
@@ -678,6 +678,14 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
         renderTicket({ ...detail, nextBefore: shown.nextBefore, messages: [...shown.messages.slice(0, overlap), ...detail.messages] })
       } else {
         renderTicket(detail)
+      }
+      // Пока карточка не открыта, ещё одна 401 или повторное чтение не должны стереть черновик.
+      if (waiting?.id === id) {
+        if (!shownClosed) {
+          restoreText(reply, waiting)
+          if (scrollBox) scrollBox.scrollTop = waiting.scroll
+        }
+        waiting = null
       }
       syncListFrom(detail)
       rememberSeen(detail)
@@ -724,6 +732,7 @@ export function initSupport(root: HTMLElement, onSessionLost: () => void): Suppo
 
   async function openTicket(id: string, userAction = true): Promise<void> {
     invalidateDetail()
+    if (waiting?.id !== id) waiting = null
     openId = id
     reply?.reset()
     replyFiles?.clear()

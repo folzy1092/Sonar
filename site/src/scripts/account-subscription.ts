@@ -240,7 +240,9 @@ export function initSubscription(root: HTMLElement, onSessionLost: () => void): 
     }
   }
 
-  async function load(draft?: { plan: PlanId; period: PeriodId } | null): Promise<void> {
+  let waiting: ReturnType<SubscriptionView['snapshot']> = null
+  async function load(draft = waiting): Promise<void> {
+    waiting = draft
     const me = ++run
     showState('loading')
     try {
@@ -263,6 +265,7 @@ export function initSubscription(root: HTMLElement, onSessionLost: () => void): 
         if (!isPlanLocked(draft.plan, session.deep, Date.now())) plan = draft.plan
         period = draft.period
       }
+      waiting = null
       busy = false
       setupMethods()
       render()
@@ -279,6 +282,7 @@ export function initSubscription(root: HTMLElement, onSessionLost: () => void): 
   /** Сессии нет: из памяти уходит всё, что относилось к прошлому человеку. */
   function reset(): void {
     run++
+    waiting = null
     session = null
     live = PAYMENTS_OFF
     plan = DEFAULT_PLAN
@@ -293,5 +297,5 @@ export function initSubscription(root: HTMLElement, onSessionLost: () => void): 
     showState('loading')
   }
 
-  return { load, reset, snapshot: () => session ? { plan, period } : null }
+  return { load, reset, snapshot: () => session ? { plan, period } : waiting }
 }

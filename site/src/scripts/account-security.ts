@@ -693,6 +693,7 @@ export function initSecurity(root: HTMLElement, hooks: SecurityHooks): SecurityV
     if (tgLinkBtn) tgLinkBtn.disabled = false
     devList?.replaceChildren()
     setText(delDeep, '')
+    setText(delNickLabel, '')
     closeDelete()
     showState('loading')
   }
