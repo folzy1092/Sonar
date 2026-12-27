@@ -45,7 +45,7 @@ player.seek = (ms) => { music.push(ms); player.positionMs = ms }
 
 const ID = 'abcdefghijk'
 Object.assign(window, {fixture: {
-  api, lyrics, settings, clips, player, music, likes, writes,
+  api, lyrics, settings, clips, player, library, music, likes, writes,
   setup(mode: 'dark' | 'light') {
     settings.set('appearance.mode', mode)
     settings.set('appearance.preset', 'neutral')

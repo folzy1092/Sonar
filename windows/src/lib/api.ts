@@ -685,6 +685,8 @@ export const api = {
   /** Сохранить найденное смешанным плейлистом; тот же `source` второй раз дописывает прежний. */
   importPreview: (source: string, tracks: Track[], scopeToken: string, keepRepeats = false) =>
     call<ImportPreview>('import_preview', { source, tracks, scopeToken, keepRepeats }),
+  collectionFolders: (scopeToken: string, expected?: Record<string, string>, changes?: Record<string, string>) =>
+    call<[boolean, Record<string, string>]>('collection_folders', { scopeToken, expected, changes }),
   playlistVersions: (id: string, capture: boolean, scopeToken: string) =>
     call<PlaylistVersion[]>('playlist_versions', { id, capture, scopeToken }),
   reviewVersion: (id: string, key: string, scopeToken: string) =>
