@@ -598,9 +598,14 @@ class SonarApp : Application() {
      * первое обращение: `connectPlayer` греет их на IO. Пишет плеер (`PlaybackService`, `ListeningRecorder`).
      */
     val playLog: PlayLog by lazy {
-        PlayLog(File(filesDir, PlayLog.FILE_NAME), owner = { (accountStore.state.value as? AccountState.SignedIn)?.user?.id })
+        PlayLog(File(filesDir, PlayLog.FILE_NAME), owner = {
+            PlayLog.profileKey(serverBaseUrl(), (accountStore.state.value as? AccountState.SignedIn)?.user?.id)
+        })
     }
-    val playHistory: PlayHistory by lazy { PlayHistory(File(filesDir, PlayHistory.FILE_NAME), log = playLog) }
+    val playHistory: PlayHistory by lazy {
+        PlayHistory(File(filesDir, PlayHistory.FILE_NAME), log = playLog, generation = { accountStore.ownerGeneration.value })
+            .also { history -> syncScope.launch { accountStore.state.collect { history.refreshOwner() } } }
+    }
 
     /** Уровни артистов «Чаще / Реже / Никогда» (`wave.artist_prefs`); синка настроек на Android пока нет — только локально. */
     val artistPrefs: ArtistPrefsStore by lazy {

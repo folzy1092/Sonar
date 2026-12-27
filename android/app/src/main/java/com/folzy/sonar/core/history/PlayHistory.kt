@@ -134,9 +134,22 @@ class PlayHistory(
     internal val now: () -> Long = System::currentTimeMillis,
     writer: Executor = SnapshotFile.defaultWriter,
     @Volatile var log: PlayLog? = null,
+    private val generation: () -> Long = { 0 },
 ) {
     @Serializable
-    private data class Snapshot(val recent: List<Track> = emptyList(), val signals: List<PlaySignal> = emptyList())
+    private data class Profile(val recent: List<Track> = emptyList(), val signals: List<PlaySignal> = emptyList())
+
+    @Serializable
+    private data class Snapshot(
+        val recent: List<Track> = emptyList(), val signals: List<PlaySignal> = emptyList(),
+        val profiles: Map<String, Profile> = emptyMap(),
+    )
+
+    internal data class Owner(val profile: String?, val generation: Long)
+    internal fun owner() = Owner(log?.profile(), generation())
+    private var profile: String? = null
+    private var local = Profile()
+    private val profiles = mutableMapOf<String, Profile>()
 
     private val storage = SnapshotFile(file, Snapshot.serializer(), writer)
     private val lock = Any()
@@ -144,13 +157,28 @@ class PlayHistory(
     private var signalList: List<PlaySignal> = emptyList()
 
     /** Недавно игравшие, новые первыми. */
-    val recent: StateFlow<List<Track>> = recentFlow.asStateFlow()
+    private val recentReadOnly = recentFlow.asStateFlow()
+    val recent: StateFlow<List<Track>> get() {
+        refreshOwner()
+        return recentReadOnly
+    }
 
-    private var active: Pair<String, Long>? = null
+    internal fun refreshOwner() = synchronized(lock) {
+        val next = log?.profile()
+        if (next != profile) {
+            profile = next
+            val selected = if (next == null) local else profiles[next] ?: Profile()
+            signalList = selected.signals
+            recentFlow.value = selected.recent
+        }
+    }
+
+    private data class Active(val ref: String, val id: Long, val owner: Owner)
+    private var active: Active? = null
 
     /** Снимок для рекомендаций, без правок самого history.json. Затрагиваем только одно вхождение. */
     val signals: List<PlaySignal> get() {
-        val source = synchronized(lock) { signalList }
+        val source = synchronized(lock) { refreshOwner(); signalList }
         val exclusions = log?.exclusions().orEmpty()
         if (exclusions.isEmpty()) return source
         val omitted = exclusions.mapNotNullTo(hashSetOf()) { it.occurrence }
@@ -174,7 +202,7 @@ class PlayHistory(
 
     /** Список «Недавнее» остаётся целым. Затравки подбираются по последнему неисключённому повтору. */
     internal fun recommendationRecent(): List<Track> {
-        val recent = recentFlow.value
+        val recent = this.recent.value
         val excluded = log?.exclusions().orEmpty()
         if (excluded.isEmpty()) return recent
         val affected = excluded.mapTo(hashSetOf()) { it.ref }
@@ -188,36 +216,49 @@ class PlayHistory(
 
     init {
         storage.read()?.let {
+            local = Profile(it.recent, it.signals)
+            profiles.putAll(it.profiles)
             recentFlow.value = it.recent
             signalList = it.signals
         }
+        refreshOwner()
     }
 
     // region Запись
 
     /** Трек засчитан как прослушанный: наверх «Недавнего» и сигнал `play`. */
-    fun record(track: Track, spans: List<PlaySpan> = emptyList()) {
+    fun record(track: Track, spans: List<PlaySpan> = emptyList()) = recordFor(owner(), track, spans)
+
+    internal fun recordFor(expected: Owner, track: Track, spans: List<PlaySpan>) {
         val at = now()
         val id = kotlin.random.Random.nextLong()
         synchronized(lock) {
-            active = track.ref to id
+            refreshOwner()
+            if (expected.profile != profile || expected != owner()) return
+            active = Active(track.ref, id, expected)
             recentFlow.value = (listOf(track) + recentFlow.value.filter { it.ref != track.ref }).take(RECENT_LIMIT)
             appendLocked(signal(track, PlaySignal.Kind.Play, 1.0, at, id))
         }
-        log?.started(track, at, min(COUNT_MS, if (track.durationMs > 0) track.durationMs / 2 else COUNT_MS), spans, id)
+        log?.started(track, at, min(COUNT_MS, if (track.durationMs > 0) track.durationMs / 2 else COUNT_MS), spans, id, expected.profile)
         onChange?.invoke()
     }
 
     /** Дослушан (f ≥ 0.8). */
     fun finished(track: Track, occurrence: Long? = null) {
-        synchronized(lock) { appendLocked(signal(track, PlaySignal.Kind.Finish, 1.0, now(), occurrence)) }
+        synchronized(lock) {
+            refreshOwner()
+            appendLocked(signal(track, PlaySignal.Kind.Finish, 1.0, now(), occurrence))
+        }
         onChange?.invoke()
     }
 
     /** Пропущен вручную с минусом. [reward] — оценка исхода (−1 ранний, −0.4 мягкий). */
     fun skipped(track: Track, reward: Double = -1.0, occurrence: Long? = null) {
         if (reward >= 0) return
-        synchronized(lock) { appendLocked(signal(track, PlaySignal.Kind.Skip, min(2.0, -reward), now(), occurrence)) }
+        synchronized(lock) {
+            refreshOwner()
+            appendLocked(signal(track, PlaySignal.Kind.Skip, min(2.0, -reward), now(), occurrence))
+        }
         onChange?.invoke()
     }
 
@@ -229,24 +270,37 @@ class PlayHistory(
         track: Track, listenedMs: Int, manualSkip: Boolean, liked: Boolean = false, disliked: Boolean = false,
         spans: List<PlaySpan>? = emptyList(),
     ): Double {
-        val occurrence = synchronized(lock) {
-            val current = active
-            active = null
-            current?.takeIf { spans != null && it.first == track.ref }?.second
-        }
-        if (spans != null) log?.ended(track, listenedMs, now(), spans)
+        return endFor(owner(), track, listenedMs, manualSkip, liked, disliked, spans) ?: 0.0
+    }
+
+    internal fun endFor(
+        expected: Owner, track: Track, listenedMs: Int, manualSkip: Boolean, liked: Boolean, disliked: Boolean,
+        spans: List<PlaySpan>?,
+    ): Double? {
         val plain = Outcome.reward(listenedMs, track.durationMs, manualSkip)
-        if (plain >= 1) {
-            finished(track, occurrence)
-        } else if (manualSkip && plain < 0) {
-            skipped(track, plain, occurrence)
+        val changed = synchronized(lock) {
+            refreshOwner()
+            if (expected.profile != profile || expected != owner()) return null
+            val current = active?.takeIf { spans != null && it.ref == track.ref }
+            active = null
+            if (current != null && current.owner != expected) return null
+            if (spans != null) log?.ended(track, listenedMs, now(), spans, expected.profile, current?.id)
+            val outcome = when {
+                plain >= 1 -> signal(track, PlaySignal.Kind.Finish, 1.0, now(), current?.id)
+                manualSkip && plain < 0 -> signal(track, PlaySignal.Kind.Skip, min(2.0, -plain), now(), current?.id)
+                else -> null
+            }
+            if (outcome != null) appendLocked(outcome)
+            outcome != null
         }
+        if (changed) onChange?.invoke()
         return Outcome.reward(listenedMs, track.durationMs, manualSkip, liked, disliked)
     }
 
     /** Убрать из «Недавнего» (меню трека) — сигналы вкуса остаются. */
     fun removeRecent(ref: String) {
         synchronized(lock) {
+            refreshOwner()
             recentFlow.value = recentFlow.value.filter { it.ref != ref }
             save()
         }
@@ -254,13 +308,15 @@ class PlayHistory(
 
     /** Очистить историю целиком (Хранилище). */
     fun clear() {
-        synchronized(lock) {
+        val cleared = synchronized(lock) {
+            refreshOwner()
             recentFlow.value = emptyList()
             active = null
             signalList = emptyList()
             save()
+            profile
         }
-        log?.clear()
+        log?.clear(cleared)
         onChange?.invoke()
     }
 
@@ -277,7 +333,10 @@ class PlayHistory(
     }
 
     private fun save() {
-        storage.write(Snapshot(recentFlow.value, signalList))
+        val next = Profile(recentFlow.value, signalList)
+        val id = profile
+        if (id == null) local = next else profiles[id] = next
+        storage.write(Snapshot(local.recent, local.signals, profiles.toMap()))
     }
 
     // endregion

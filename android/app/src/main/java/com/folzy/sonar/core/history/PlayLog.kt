@@ -129,6 +129,8 @@ class PlayLog(
         }
     }
 
+    internal fun profile(): String? = owner()
+
     private fun selectOwner() {
         val next = owner()
         if (activeOwner == next) return
@@ -149,9 +151,10 @@ class PlayLog(
     }
 
     /** Прослушивание засчитано (порог min(30 с, половины трека)). [at] — миллисекунды Unix. */
-    fun started(track: Track, at: Long, listenedMs: Int, spans: List<PlaySpan> = emptyList(), occurrence: Long? = null) {
+    fun started(track: Track, at: Long, listenedMs: Int, spans: List<PlaySpan> = emptyList(), occurrence: Long? = null, expectedProfile: String? = owner()) {
         synchronized(lock) {
             selectOwner()
+            if (activeOwner != expectedProfile) return
             rowList.add(PlayRow(track.ref, mainArtist(track), at, maxOf(0, listenedMs), spans.toList(), occurrence))
             trackMap[track.ref] = track
             if (rowList.size > rowLimit) trimLocked()
@@ -160,10 +163,11 @@ class PlayLog(
     }
 
     /** Трек сменился: итоговое время у последней записи этого трека (если она засчитана недавно). [now] — мс Unix. */
-    fun ended(track: Track, listenedMs: Int, now: Long, spans: List<PlaySpan> = emptyList()) {
+    fun ended(track: Track, listenedMs: Int, now: Long, spans: List<PlaySpan> = emptyList(), expectedProfile: String? = owner(), occurrence: Long? = null) {
         synchronized(lock) {
             selectOwner()
-            val i = rowList.indexOfLast { it.ref == track.ref }
+            if (activeOwner != expectedProfile) return
+            val i = rowList.indexOfLast { it.ref == track.ref && (occurrence == null || it.occurrence == occurrence) }
             if (i < 0) return
             val row = rowList[i]
             if (now - row.at >= FRESH_MS || listenedMs <= row.ms) return
@@ -191,9 +195,10 @@ class PlayLog(
         excludedRows ?: rowList.filter { it.excluded }.also { excludedRows = it }
     }
 
-    fun clear() {
+    fun clear(expectedProfile: String? = owner()) {
         synchronized(lock) {
             selectOwner()
+            if (activeOwner != expectedProfile) return
             rowList.clear()
             trackMap.clear()
             changedLocked()
@@ -218,6 +223,15 @@ class PlayLog(
         const val ROW_LIMIT = 50_000
         const val FILE_NAME = "plays.json"
         private const val FRESH_MS = 6 * 3_600_000L
+
+        /** До разделения по серверам подтверждённый вход поддерживался только на штатном сервере.
+         * Безымянные данные старого формата остаются на диске, но не выдаются новому гостю. */
+        internal fun profileKey(base: String?, userId: String?): String {
+            val server = base.orEmpty().trimEnd('/')
+            if (server == com.folzy.sonar.core.account.ServerAddress.DEFAULT && !userId.isNullOrBlank()) return userId
+            val principal = userId?.takeIf { it.isNotBlank() }?.let { "u:$it" } ?: "guest"
+            return "history:v2:${server.length}:$server:$principal"
+        }
 
         /** Главный артист трека, как показан (`Track.mainArtistName`). */
         fun mainArtist(track: Track): String = track.mainArtistName

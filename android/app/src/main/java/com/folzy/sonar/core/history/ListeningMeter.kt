@@ -109,13 +109,29 @@ class ListeningRecorder(
     private val isDisliked: (String) -> Boolean,
     private val meter: ListeningMeter = ListeningMeter(),
 ) {
+    private var ref: String? = null
+    private var owner: PlayHistory.Owner? = null
+
     fun tick(track: Track, positionMs: Long, playing: Boolean, durationHintMs: Long = 0) {
-        if (meter.tick(track, positionMs, playing, durationHintMs, history.now())) history.record(track, meter.spans().orEmpty())
+        if (track.ref != ref) {
+            ref = track.ref
+            owner = history.owner()
+        }
+        val session = owner ?: return
+        if (session != history.owner()) return
+        if (meter.tick(track, positionMs, playing, durationHintMs, history.now())) {
+            history.recordFor(session, track, meter.spans().orEmpty())
+        }
     }
 
     /** Новый текущий трек уже наиграл [listenedMs] (сведение): счёт продолжается, порог пройден — запись в историю. */
     fun begin(track: Track, listenedMs: Long, positionMs: Long, durationHintMs: Long = 0) {
-        if (meter.begin(track, listenedMs, positionMs, durationHintMs, history.now())) history.record(track, meter.spans().orEmpty())
+        val session = history.owner()
+        owner = session
+        ref = track.ref
+        if (meter.begin(track, listenedMs, positionMs, durationHintMs, history.now())) {
+            history.recordFor(session, track, meter.spans().orEmpty())
+        }
     }
 
     /**
@@ -125,13 +141,22 @@ class ListeningRecorder(
     fun end(manualSkip: Boolean): Double? = endWithListened(manualSkip)?.reward
 
     /** Ошибка транспорта не является оценкой. Повтор того же ref начинает новый замер. */
-    fun discardFailure() = meter.reset()
+    fun discardFailure() {
+        ref = null
+        owner = null
+        meter.reset()
+    }
 
     /** То же, что [end], и сколько реально прослушано, мс (для суточной сводки Sonar Mix — исход трека). */
     fun endWithListened(manualSkip: Boolean): EndedReward? {
+        val session = owner
+        ref = null
+        owner = null
         val spans = meter.spans()
         val done = meter.finish() ?: return null
-        val reward = history.ended(done.track, done.listenedMs, manualSkip, liked = isLiked(done.track), disliked = isDisliked(done.track.ref), spans = spans)
+        if (session == null || session != history.owner()) return null
+        val reward = history.endFor(session, done.track, done.listenedMs, manualSkip,
+            liked = isLiked(done.track), disliked = isDisliked(done.track.ref), spans = spans) ?: return null
         return EndedReward(reward, done.listenedMs)
     }
 }
