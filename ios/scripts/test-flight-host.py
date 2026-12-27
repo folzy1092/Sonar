@@ -34,7 +34,14 @@ class Blend{var traceActive=false; var peer:BlendPlayerDeck?;func diagnosticPeer
 @MainActor class Journal {static let shared=Journal(); var exact=PlaybackTrace.CompactFlights();var history:[(Int,Int,[[PlaybackTrace.Field]])]=[]
  func flight(_ trace:PlaybackTrace.Attempt,phase:Int,marker:Int,rows:[[PlaybackTrace.Field]],compact:(@Sendable ()->String?)?=nil,details:(@Sendable () -> [[PlaybackTrace.Field]])?=nil){exact.save(phase:phase,marker:marker,text:compact?());history.append((phase,marker,rows+(details?() ?? [])))}
  func trace(_ t:PlaybackTrace.Attempt,_ e:StaticString,_ f:[PlaybackTrace.Field]){} }
+class TestRender { let slot = 0 }; class TestOutput {var slots: [TestRender?] = [nil,nil]}
 @MainActor class Engine {
+ typealias MarkerScope = FixtureScope
+ struct FixtureScope:Equatable,Sendable {let marker,op,generation,slot,route:Int;let owner:ObjectIdentifier}
+ var rendered:TestRender?,output:TestOutput?,diagnosticRoute=0,markedScope:MarkerScope?
+ var pendingPost:(trace:PlaybackTrace.Attempt, scope:MarkerScope,start:Double)?
+ var postMarkerTask:Task<Void,Never>?
+ func renderMarkerFlight(_ p:PlaybackFlightPhase,marker:Int){};func renderSnapshot(_ s:StaticString,marker:Int?=nil,extra:[PlaybackTrace.Field]=[]){}
  var renderMarkerCurrent:Bool { false }
  func markRender()->Bool?{nil};func reportRender(_ heard:Bool?)->Bool{false}
  var currentTrace:PlaybackTrace.Attempt?,loadToken=1,active=0,soundMarker:Int?,markerSequence=0
@@ -47,8 +54,9 @@ class Blend{var traceActive=false; var peer:BlendPlayerDeck?;func diagnosticPeer
  static func traceRouteFamily(_ p:[Int])->StaticString{"a2dp"}
  func outputSnapshot(_ s:StaticString,_ f:[PlaybackTrace.Field]){}
  func noteOutput(_ t:PlaybackTrace.Attempt,item:AVPlayerItem,now:Double,explicit:StaticString,extra:[PlaybackTrace.Field]){}
-''' + '\n'.join(method(x) for x in ('    private func recordFlight(', '    private func currentFlight(', '    private func progressFlight(', '    var currentOutputMarker:', '    func markMissingSound()', '    func reportMarkedOutput(')) + '''
+''' + '\n'.join(method(x) for x in ('    private func cancelMarkerWindow(', '    private func markerScope(', '    private func scheduleMarkerWindow()', '    private func captureMarkerWindow(', '    private func recordFlight(', '    private func currentFlight(', '    private func progressFlight(', '    var currentOutputMarker:', '    func markMissingSound()', '    func reportMarkedOutput(')) + '''
  func export(){currentFlight(.export)}
+ func simulateWake(_ scope:MarkerScope?,after:Double){if let scope {captureMarkerWindow(scope,start:100-after,now:100)}}
  func promoted(){currentFlight(.attached);flightStarted=(currentTrace!.id,70,0)}
  func poll(_ now:Double){progressFlight(currentTrace!,now:now)}
 }
@@ -84,7 +92,17 @@ test("exposes old graph and observation losses",exp.contains{$0.contains("otherG
 test("manual mark after 30s has history",e.markMissingSound() && e.currentOutputMarker==1 && strings(Journal.shared.history.last!.2).contains{$0.contains("fromMs=-40000")})
 e.reportMarkedOutput(heard:true)
 test("matching audible return captures second window and clears marker",Journal.shared.history.last!.0==7 && strings(Journal.shared.history.last!.2)[0].contains("heard=1") && e.currentOutputMarker == nil)
+let marked=e.markedScope
+e.simulateWake(marked,after:2.1)
+test("one tap yields two true post-marker bins even after an early listener response",Journal.shared.history.last!.0==12 && strings(Journal.shared.history.last!.2).contains{$0.contains("fromMs=-2000")})
+_ = e.markMissingSound();let lateCount=Journal.shared.history.count;e.simulateWake(e.markedScope,after:7)
+test("suspension cannot fabricate the post window",Journal.shared.history.count==lateCount)
+_ = e.markMissingSound();let routeCount=Journal.shared.history.count;e.diagnosticRoute+=1;e.simulateWake(e.markedScope,after:2.1)
+test("route change suppresses a late measurement",Journal.shared.history.count==routeCount)
 _ = e.markMissingSound();let count=Journal.shared.history.count;e.currentItem=AVPlayerItem();e.player.currentItem=e.currentItem
+e.simulateWake(e.markedScope,after:2.1)
+test("replacement item invalidates automatic measurement",Journal.shared.history.count==count)
+
 test("replaced item invalidates menu marker",e.currentOutputMarker==nil)
 e.reportMarkedOutput(heard:true);test("no snapshot from replacement on stale answer",Journal.shared.history.count==count)
 e.isHLS=true;e.export();let hls=strings(Journal.shared.history.last!.2)
@@ -100,11 +118,11 @@ var store=PlaybackTrace.Flights()
 for op in 1...9 {for phase in 1...8 {store.save(op:op,phase:phase,marker:phase == 6 || phase == 7 ? op:0,text:"op-\\(op)-\\(phase);")}}
 test("flight archive bounds labels by recent automatic ops and last two marker pairs",!store.text.contains("op-6-") && store.text.contains("op-7-1;") && !store.text.contains("op-7-6;") && store.text.contains("op-8-7;") && !store.text.contains("op-8-8;"))
 var full=PlaybackTrace.Flights()
-for op in 1...8 {for phase in 1...11 {
- let isMark=[6,7,9,10].contains(phase)
+for op in 1...8 {for phase in 1...13 {
+ let isMark=[6,7,9,10,12,13].contains(phase)
  full.save(op:op,phase:phase,marker:isMark ? op:0,text:String(repeating:"x",count:6144))
 }}
-test("worst-case archives preserve room in the 2MiB export",full.text.utf8.count<=25*6145 && full.text.utf8.count+PlaybackTrace.Ring().limit+64*1024<PlaybackTrace.exportBytes)
+test("worst-case archives preserve room in the 2MiB export",full.text.utf8.count<=29*6145 && full.text.utf8.count+PlaybackTrace.Ring().limit+64*1024<PlaybackTrace.exportBytes)
 
 let dump = Journal.shared.exact.text
 test("only measured own sparse bins sorted; wrong graph counted", dump.contains("otherGraph=1") && dump.contains("rows=398 omitted=0") && !dump.contains("OMIT_UNSAFE"))
@@ -148,16 +166,19 @@ for i in 0..<399 {
 }
 let clipped=PlaybackFlight.csv(.init(livePhase:0,liveEntrySec:0,liveGraphStartSec:40,droppedTotal:1,buckets:wide),
  now:100,graph:40,phase:.outcome,op:1,gen:2,marker:1,at:0,slot:0,path:0,serial:3,epoch:1)!
+let post = PlaybackFlight.csv(.init(livePhase:0,liveEntrySec:0,liveGraphStartSec:40,droppedTotal:0,buckets:stereoMany),
+ now:100,graph:40,phase:.afterMarker,op:1,gen:2,marker:1,at:0,slot:0,path:0,serial:3,epoch:1,postStart:97.57)!
+test("post window strictly bounded to actual 2430ms, no pre-marker rows",post.contains("windowMs=2430") && post.utf8.count<=8192 && !post.contains("B,-2540,"))
 let csvLines=clipped.split(separator:"\\n"),nRows=csvLines.count-2
 test("byte budget drops only oldest whole rows and declares exact count", nRows>200 && nRows<399 && clipped.utf8.count<=PlaybackTrace.CompactFlights.chunkLimit && csvLines[0].contains("omitted=\\(399-nRows)") && csvLines.last!.hasPrefix("B,-140,-120"))
 var big=PlaybackTrace.CompactFlights()
-for op in 1...8 { for phase in [6,9,7,10,8,11] {big.save(phase:phase,marker:[8,11].contains(phase) ? 0:op,text:String(repeating:"b",count:65536))}}
-test("six CSV chunks at maximum, regular history stays above 1 MiB",big.text.utf8.count==6*65536+5 && PlaybackTrace.Ring().limit>=1024*1024)
+for op in 1...8 { for phase in [6,9,12,13,7,10,8,11] {big.save(phase:phase,marker:[8,11].contains(phase) ? 0:op,text:String(repeating:"b",count:PlaybackTrace.CompactFlights.limit(for:phase)))}}
+test("eight CSV chunks at maximum, regular history stays above 1 MiB",big.text.utf8.count==6*65536+2*8192+7 && PlaybackTrace.Ring().limit>=1024*1024)
 let native=ExportFixture();native.flights=full;native.compactFlights=big
 native.playback.add(String(repeating:"p",count:native.playback.limit-1))
 let delivered=native.sessionText()
 test("production sessionText cap, whole UTF8 and both saturated archives survive", delivered.utf8.count<=PlaybackTrace.exportBytes && delivered.contains("PLAYBACK FLIGHTS") && delivered.contains("PCM100 (relative ms; no acoustic output)") && delivered.contains(big.text) && delivered.contains(full.text) && delivered.hasSuffix(native.actions.text))
-print("CSVROUNDTRIP\\nPCM100 (relative ms; no acoustic output)\\n" + manual + "\\n" + clipped + "\\n" + stereoCSV + "\\nCSVEND")
+print("CSVROUNDTRIP\\nPCM100 (relative ms; no acoustic output)\\n" + manual + "\\n" + clipped + "\\n" + stereoCSV + "\\n" + post + "\\nCSVEND")
 print("Executed",n,"host/retention tests")
 '''
 swift += """
@@ -183,9 +204,11 @@ with tempfile.TemporaryDirectory() as d:
     before, sample = out.split('CSVROUNDTRIP\n'); sample, after = sample.split('\nCSVEND\n')
     print(before+after,end='')
     captures=analyze(io.BytesIO(sample.encode()),include_pcm100=True)['pcm100']
-    assert len(captures)==3 and all(c['complete_encoding'] for c in captures)
+    assert len(captures)==4 and all(c['complete_encoding'] for c in captures)
     assert captures[0]['data'][0][9:11]==[None,None] and captures[1]['omitted']>0
     assert len(captures[1]['data'])+captures[1]['omitted']==399
+    assert captures[3]['phase']==12 and captures[3]['windowMs']==2430
+    assert captures[3]['data'] and min(r[0] for r in captures[3]['data']) >= -2430
     stereo = dict(zip(captures[2]['columns'],captures[2]['data'][0]))
     assert stereo['channelMask']==2 and stereo['preCorrMilli']==0 and stereo['postHotLMilli']==500
     print('PASS native CSV → offline decoder, including measured values, nulls and oldest-row truncation')
