@@ -179,6 +179,7 @@
  "{d} {month} {y}": "{d} {month} {y}",
  "{first}–{last} из {total}": "{first}–{last} з {total}",
  "{f} Гц": "{f} Гц",
+ "{gain} дБ": "{gain} дБ",
  "{got} из {total} МБ": "{got} з {total} МБ",
  "{hello}, {name}": "{hello}, {name}",
  "{label}: больше": "{label}: більше",

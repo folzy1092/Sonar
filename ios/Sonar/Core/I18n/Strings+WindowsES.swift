@@ -144,6 +144,7 @@ extension I18n {
         "{d} {month} {y}": "{d} de {month} de {y}",
         "{first}–{last} из {total}": "{first}–{last} de {total}",
         "{f} Гц": "{f} Hz",
+        "{gain} дБ": "{gain} dB",
         "{got} из {total} МБ": "{got} de {total} MB",
         "{hello}, {name}": "{hello}, {name}",
         "{label}: больше": "{label}: más",

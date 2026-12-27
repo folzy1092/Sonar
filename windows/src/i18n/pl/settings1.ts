@@ -1,5 +1,6 @@
 // Польский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  '{gain} дБ': '{gain} dB',
   'Волна на полосе перемотки': 'Fala na pasku przewijania',
   'Показывать пики звука для локальных файлов. Без анализа останется обычная полоса.': 'Pokazuj szczyty sygnału dla plików lokalnych. Bez analizy pozostanie zwykły pasek.',
   'Крупный шрифт и плотная сетка': 'Duże tytuły i zwarta siatka',

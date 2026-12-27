@@ -1,5 +1,6 @@
 // Испанский словарь (settings1): ключ — русская строка интерфейса (lib/i18n.svelte.ts).
 export default {
+  '{gain} дБ': '{gain} dB',
   'Волна на полосе перемотки': 'Forma de onda en la barra de reproducción',
   'Показывать пики звука для локальных файлов. Без анализа останется обычная полоса.': 'Muestra los picos de audio de los archivos locales. Sin análisis, se mantiene la barra normal.',
   'Крупный шрифт и плотная сетка': 'Títulos grandes y cuadrícula compacta',
