@@ -1,4 +1,6 @@
 export default {
+  "Начало": "Początek",
+  "Конец": "Koniec",
   'Следующий трек идёт потоком HLS и начнётся без наложения': 'Następny utwór korzysta z HLS i zacznie się bez nakładania',
   'Следующий трек не удалось подготовить для сведения. Переход без наложения.': 'Nie udało się przygotować następnego utworu do miksowania. Przejście bez nakładania.',
   'Сохраняем паузу в конце трека. Переход без наложения.': 'Zachowujemy pauzę na końcu utworu. Przejście bez nakładania.',
