@@ -951,6 +951,12 @@ class RoomLive {
     liveSend({ type: 'room.op', room: id, op, client_rev: cur.rev }).catch((e) => {
       if (!current() || !this.pending.includes(op)) return
       toast.show(failText(e))
+      // Ответ мог потеряться после принятия паузы. Старый снимок playing
+      // не даёт права включать звук даже при сбое более ранней отправки.
+      if (this.pendingPause && this.room?.playing === false) {
+        void this.sendJoin()
+        return
+      }
       this.revert()
     })
   }

@@ -937,6 +937,49 @@ describe('управление комнатой через плеер', () => {
     return r
   }
 
+  it('TRIAL22 потеря отправки у границы не возобновляет хоста по старому снимку', async () => {
+    const r = await setup({ rev: 12 })
+    h.follow.mockClear()
+    h.invoke.mockRejectedValueOnce('no_live')
+    for (let i = 0; i < 4; i++) roomLive.transport('pause', 'room:r1')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(sent().filter(m => m.type === 'room.op')).toEqual([
+      { type: 'room.op', room: 'r1', op: { type: 'pause', position_ms: 800 }, client_rev: 12 },
+    ])
+    expect(roomLive.room?.playing).toBe(false)
+    await vi.advanceTimersByTimeAsync(PREDICT_TTL_MS + 5)
+    // Прежний сервер не возвращает pause_check. Равная ревизия не подтверждает действие.
+    live({ type: 'room.state', room: r })
+    expect(roomLive.room?.playing).toBe(false)
+    expect(h.follow.mock.calls.every(([s]) => !s.playing)).toBe(true)
+    expect(sent().some(m => m.type === 'room.join' && m.pause_check)).toBe(true)
+    live({ type: 'room.state', room: { ...r, rev: 13, playing: false } })
+    roomLive.transport('play', 'room:r1')
+    expect(sent().filter(m => m.type === 'room.op')).toHaveLength(2)
+    expect(roomLive.room?.playing).toBe(true)
+  })
+
+  it('TRIAL16 личная пауза гостя не отправляет команд и не переносит обложку в новую сессию', async () => {
+    h.cards = { 'sc:1': 30000, 'sc:2': 20000 }
+    const r = await setup({ host: 'mira', leader: 'mira', speed: 1.25 })
+    await vi.advanceTimersByTimeAsync(1)
+    for (let i = 0; i < 4; i++) roomLive.transport('pause', 'room:r1')
+    expect(roomLive.localPaused).toBe(true)
+    expect(roomLive.tracks.get('sc:1')?.ref).toBe('sc:1')
+    live({ type: 'room.state', room: { ...r, rev: 2, pos: 1 } })
+    live({ type: 'room.state', room: { ...r, rev: 2, pos: 1 } })
+    expect(h.follow.mock.calls.at(-1)?.[0].playing).toBe(false)
+    expect(sent().filter(m => m.type === 'room.op')).toHaveLength(0)
+    h.session.sessionGeneration++
+    await roomLive.load()
+    expect(roomLive.localPaused).toBe(false)
+    expect(roomLive.tracks.size).toBe(0)
+    expect(roomLive.room).toBeNull()
+    expect(h.stop).toHaveBeenCalled()
+    live({ type: 'room.state', room: { ...r, rev: 3 } })
+    expect(roomLive.room).toBeNull()
+  })
+
   it('двойное нажатие хоста с переданным пультом отправляет две разные ревизии и не стартует после TTL', async () => {
     const r = await setup({leader:'mira', playing:false})
     roomLive.transport('toggle')
