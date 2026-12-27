@@ -1,62 +1,47 @@
 ---
 import { useT, type Lang } from '../../i18n'
-import { middleLevel, paths } from '../../lib/transition-demo'
+import { clip, clock, curve, demoUrl } from '../../lib/transition-demo'
 import Icon from '../Icon.astro'
-
+import { Image } from 'astro:assets'
+import cover from '../../assets/onda-andar-blend.jpg'
 interface Props { lang: Lang }
 const { t } = useT(Astro.props.lang)
-const curves = paths(4)
-const middle = (curve: 'smooth' | 'linear') => t('В середине по {n}%', { n: middleLevel(curve) })
 ---
-<div class="demo" data-transition-demo data-start={t('Послушать переход')} data-stop={t('Остановить пример')}>
-  <div class="caption">
-    <span>{t('Два тестовых сигнала')}</span>
-    <output aria-live="off">0:00 / 0:05</output>
+<div class="demo" data-transition-demo data-start={t('Послушать переход')} data-stop={t('Пауза')}>
+  <div class="sheet"><span class="badge pill pill--deep"><Icon name="sonar:deep" size={14}/> Sonar Deep</span><small>ONDA ANDAR</small></div>
+  <div class="credit"><Image src={cover} width={92} height={92} format="webp" alt="" loading="lazy"/><div><b>no one → 7 stars</b><strong data-now>no one</strong></div><small class="source-pos">{clock(clip.start)}</small></div>
+  <div class="chips"><span>{t('Плавный')}</span><span>{t('Без бита')}</span><span>{t('{n} с',{n:clip.blend})}</span><span>87 → 130 BPM</span></div>
+  <div class="graph" aria-hidden="true">
+    <svg viewBox="0 0 360 52" preserveAspectRatio="none">
+      <path d={curve(0)} fill="none" stroke="var(--a)" stroke-width="2.3" vector-effect="non-scaling-stroke"/>
+      <path d={curve(1)} fill="none" stroke="var(--b)" stroke-width="2.3" vector-effect="non-scaling-stroke"/>
+    </svg>
+    <i class="head"></i>
   </div>
-  <svg class="graph" aria-hidden="true" viewBox="0 0 250 58" preserveAspectRatio="none">
-    {curves.map((d,i) => <path d={d} stroke={i===0?'currentColor':'var(--deep)'} stroke-width="2.4" vector-effect="non-scaling-stroke" fill="none" />)}
-    <line x1="0" x2="0" y1="0" y2="58" stroke="currentColor" stroke-width="1" opacity="0" />
-  </svg>
-  <div class="controls" hidden>
-    <div class="shapes" role="group" aria-label={t('Форма перехода')}>
-      <button type="button" data-curve="smooth" data-level={middle('smooth')} aria-pressed="true">{t('Плавный')}</button>
-      <button type="button" data-curve="linear" data-level={middle('linear')} aria-pressed="false">{t('Линейный')}</button>
-    </div>
-    <button type="button" class="listen btn" aria-label={t('Послушать переход')}>
-      <Icon name="mc:play-fill" size={20} class="start" />
-      <Icon name="mc:stop-fill" size={20} class="stop" />
-    </button>
-    <span class="level" aria-live="polite" aria-atomic="true">{middle('smooth')}</span>
-    <div role="group" aria-label={t('Длина перехода')}>
-      <button type="button" data-width="1" aria-pressed="false">{t('{n} с', {n:1})}</button>
-      <button type="button" data-width="4" aria-pressed="true">{t('{n} с', {n:4})}</button>
-    </div>
+  <div class="points"><span>no one · {clock(clip.start+clip.enterAt)}</span><span>7 stars · {clock(clip.incoming)}</span></div>
+  <audio preload="none" data-src={demoUrl}></audio>
+  <div class="transport" hidden>
+    <button type="button" class="listen" aria-label={t('Послушать переход')}><Icon name="mc:play-fill" class="play" size={19}/><Icon name="mc:pause-fill" class="pause" size={19}/></button>
+    <input type="range" min="0" max={clip.seconds} step=".01" value="0" aria-label={t('Позиция в примере')} aria-valuetext="0:00 / 0:23"/>
+    <output aria-live="off">0:00 / 0:23</output>
   </div>
-  <span class="static">{t('Плавный')} · {t('{n} с', {n:4})} · {middle('smooth')}</span>
-  <span role="status" hidden>{t('Звук недоступен. Попробуй ещё раз.')}</span>
+  <small role="status" hidden>{t('Звук недоступен. Попробуй ещё раз.')}</small>
 </div>
 <script>
   import { setupTransition } from '../../scripts/transition-demo'
-  const root = document.querySelector<HTMLElement>('[data-transition-demo]')
-  if (root) setupTransition(root)
+  document.querySelectorAll<HTMLElement>('[data-transition-demo]').forEach(setupTransition)
 </script>
 <style>
-  .demo { width:100%; min-width:0; display:grid; gap:5px; color:var(--text); font-size:14px; line-height:1.35 }
-  .demo [hidden],.demo:not(.playing) :global(.stop),.playing :global(.start) { display:none }
-  .caption,.controls [role=group] { display:flex; align-items:center; gap:8px }
-  .caption { justify-content:space-between; flex-wrap:wrap; row-gap:0 }
-  output,.static,.level { color:var(--text-2); font-variant-numeric:tabular-nums }
-  .graph { width:100%; height:48px; overflow:visible }
-  .controls { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:6px 10px }
-  .shapes { grid-column:1/-1 }
-  .shapes button { flex:1; padding:4px 8px; overflow-wrap:anywhere }
-  .level { font-size:13px; text-align:center; text-wrap:balance }
-  .controls button { color:var(--text); min-height:44px; min-width:48px; cursor:pointer; border:0; font:inherit; font-weight:600; border-radius:50px }
-  .controls button:focus-visible { outline:2px solid var(--deep); outline-offset:3px }
-  .controls button:hover { background:var(--surface-3) }
-  .controls .listen { width:44px; min-width:44px; height:44px; padding:0; color:var(--bg); background:var(--text); border:none }
-  .controls .listen:hover { background:var(--deep) }
-  .controls [aria-pressed=true] { color:var(--deep); background:var(--surface-3) }
-  .controls [aria-pressed=false]:not(:hover) { background:var(--surface-1) }
-  [role=status] { color:var(--text-2); font-size:13px }
+  .demo{--a:#ecd8be;--b:#93bbff;min-width:0;color:var(--text);font-variant-numeric:tabular-nums;display:grid;gap:8px}
+  .sheet,.points,.transport,.badge,.chips{display:flex;align-items:center;gap:8px}
+  .sheet,.points{justify-content:space-between}
+  .sheet small,.credit b,.points,output{font:500 12px/1.35 var(--font);color:var(--text-2)}
+  .sheet small{text-align:end}.badge{gap:4px;color:var(--deep);font-size:12px}
+  .credit b{letter-spacing:.09em}.credit strong{display:block;font:650 clamp(20px,7cqw,29px)/1.15 var(--font);letter-spacing:-.04em}
+  .credit{display:flex;align-items:center;gap:12px}.credit img{width:48px;height:48px;object-fit:cover;border-radius:8px}.source-pos{margin-inline-start:auto}.source-pos{color:var(--text-2)}[data-now]{color:var(--a)}.incoming [data-now]{color:var(--b)}
+  .chips{flex-wrap:wrap;gap:4px}.chips span{padding:3px 7px;background:var(--surface-2);border-radius:8px;color:var(--text-2);font-size:12px}
+  .graph{height:44px;position:relative;background:var(--surface-2);border-radius:6px;overflow:hidden}.graph svg{width:100%;height:100%}.head{position:absolute;inset:0 auto 0 var(--position,0%);width:2px;background:var(--text)}
+  .points{margin-top:-5px}.transport input{flex:1;min-width:0;accent-color:var(--b);height:44px;cursor:pointer}.listen{display:grid;place-items:center;cursor:pointer;width:44px;height:44px;border:0;border-radius:50%;background:var(--text);color:var(--bg);flex:none}.listen:focus-visible,input:focus-visible{outline:2px solid var(--deep);outline-offset:2px}
+  .demo:not(.playing) :global(.pause),.demo.playing :global(.play){display:none}
+  @media(prefers-reduced-motion:no-preference){.credit strong{transition:color .25s ease}}
 </style>

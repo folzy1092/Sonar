@@ -1,116 +1,78 @@
-import { duration, paths, signal, type Curve, type Width } from '../lib/transition-demo'
+import { clip, frameAt, clock } from '../lib/transition-demo'
 
+/** Titles and cursor use the media clock, never a wall-clock simulation. */
 export function setupTransition(root: HTMLElement) {
+  const bar = root.querySelector<HTMLInputElement>('input')!
   const button = root.querySelector<HTMLButtonElement>('.listen')!
-  const widths = root.querySelectorAll<HTMLButtonElement>('[data-width]')
-  const shapes = root.querySelectorAll<HTMLButtonElement>('[data-curve]')
-  const lines = root.querySelectorAll<SVGPathElement>('.graph path')
-  const cursor = root.querySelector('line')!
-  const timer = root.querySelector('output')!
-  const level = root.querySelector<HTMLElement>('.level')!
-  const warning = root.querySelector<HTMLElement>('[role=status]')!
-  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)')
-  let width: Width = 4
-  let curve: Curve = 'smooth'
-  let ctx: AudioContext | undefined
-  let node: AudioBufferSourceNode | undefined
-  let gains: Record<Curve, GainNode> | undefined
-  let frame = 0
-  let sequence = 0
-
+  const out = root.querySelector<HTMLOutputElement>('output')!
+  const sourcePos=root.querySelector<HTMLElement>('.source-pos')!
+  const name=root.querySelector<HTMLElement>('[data-now]')!
+  const audio=root.querySelector('audio')!
+  const warning=root.querySelector<HTMLElement>('[role=status]')!
+  let position=0, requested=false, generation=0, pendingSeek:number|undefined, raf=0
+  const reduce=matchMedia('(prefers-reduced-motion: reduce)')
+  function paint(value: number) {
+    const {pos,incoming,trackTime,progress}=frameAt(value)
+    position=pos
+    root.classList.toggle('incoming',incoming)
+    root.style.setProperty('--position',`${progress*100}%`)
+    const title=incoming?'7 stars':'no one'
+    const trackClock=clock(trackTime), display=`${clock(pos)} / ${clock(clip.seconds)}`
+    if(name.textContent!==title)name.textContent=title
+    if(sourcePos.textContent!==trackClock)sourcePos.textContent=trackClock
+    if(Math.abs(bar.valueAsNumber-pos)>=.01)bar.value=String(pos)
+    if(out.value!==display)out.value=display
+    if(bar.getAttribute('aria-valuetext')!==display)bar.setAttribute('aria-valuetext',display)
+  }
   function stop() {
-    sequence++
-    cancelAnimationFrame(frame)
-    if (node) {
-      node.onended = null
-      node.stop()
-      node.disconnect()
-      node = undefined
-    }
-    gains = undefined
-    if (ctx && ctx.state !== 'closed') void ctx.close().catch(() => {})
-    ctx = undefined
-    timer.value = '0:00 / 0:05'
-    cursor.setAttribute('opacity', '0')
+    generation++; requested=false
+    audio.pause()
+    cancelAnimationFrame(raf)
     root.classList.remove('playing')
-    button.setAttribute('aria-label', root.dataset.start!)
+    button.setAttribute('aria-label',root.dataset.start!)
   }
-
-  async function start() {
-    const id = ++sequence
-    warning.hidden = true
+  function sample() {
+    cancelAnimationFrame(raf)
+    if(audio.paused||!requested)return
+    if(pendingSeek===undefined)paint(audio.currentTime)
+    if(!reduce.matches)raf=requestAnimationFrame(sample)
+  }
+  function failed() {
+    stop(); warning.hidden=false
+  }
+  button.addEventListener('click', async () => {
+    if(requested){stop();return}
+    const id=++generation
+    warning.hidden=true
+    // MP3 decoders do not all count encoder padding in duration. Treat an
+    // end-scrub as replay even if a timeupdate rounded the endpoint down.
+    if(audio.ended || position>=clip.seconds-.05 || (Number.isFinite(audio.duration) && audio.duration-audio.currentTime<.05)){
+      pendingSeek=0;paint(0)
+    }
+    if(!audio.hasAttribute('src')||audio.error){
+      pendingSeek=position
+      audio.src=audio.dataset.src!
+    }else if(pendingSeek!==undefined && audio.readyState>=1){
+      audio.currentTime=pendingSeek;pendingSeek=undefined
+    }
+    requested=true
     root.classList.add('playing')
-    button.setAttribute('aria-label', root.dataset.stop!)
-    try {
-      const audio = ctx = new AudioContext()
-      if (audio.state !== 'running') await audio.resume()
-      if (id !== sequence) return
-      // Обе версии находятся в одном буфере. Каналы синхронны по сэмплам,
-      // каждый идёт на оба динамика, выбор формы не перематывает пример.
-      const buffer = audio.createBuffer(2, Math.round(duration * audio.sampleRate), audio.sampleRate)
-      const source = audio.createBufferSource()
-      const split = audio.createChannelSplitter(2)
-      gains = { smooth: audio.createGain(), linear: audio.createGain() }
-      for (const [i, kind] of (['smooth', 'linear'] as const).entries()) {
-        signal(buffer.getChannelData(i), audio.sampleRate, width, kind)
-        const gain = gains[kind]
-        gain.gain.value = Number(curve === kind)
-        split.connect(gain, i)
-        gain.connect(audio.destination)
-      }
-      source.buffer = buffer
-      source.connect(split)
-      source.onended = () => { if (id === sequence) stop() }
-      const began = audio.currentTime
-      source.start(began)
-      node = source
-      const progress = () => {
-        if (id !== sequence) return
-        const seconds = Math.min(duration, audio.currentTime - began)
-        const text = '0:0' + Math.floor(seconds) + ' / 0:05'
-        if (timer.value !== text) timer.value = text
-        cursor.setAttribute('opacity', reduced.matches ? '0' : '.82')
-        if (!reduced.matches) cursor.setAttribute('transform', 'translate(' + (seconds / duration * 250) + ' 0)')
-        frame = requestAnimationFrame(progress)
-      }
-      progress()
-    } catch {
-      if (id !== sequence) return
-      stop()
-      warning.hidden = false
-    }
-  }
-
-  function draw() {
-    const curves = paths(width, curve)
-    lines.forEach((line, i) => line.setAttribute('d', curves[i]))
-  }
-
-  for (const option of shapes) option.addEventListener('click', () => {
-    const next = option.dataset.curve === 'linear' ? 'linear' : 'smooth'
-    if (next === curve) return
-    curve = next
-    if (ctx && gains) {
-      const now = ctx.currentTime
-      // Короткая рампа убирает щелчок даже при нескольких быстрых переключениях.
-      gains.smooth.gain.setTargetAtTime(Number(curve === 'smooth'), now, .006)
-      gains.linear.gain.setTargetAtTime(Number(curve === 'linear'), now, .006)
-    }
-    level.textContent = option.dataset.level!
-    shapes.forEach(s => s.setAttribute('aria-pressed', String(s === option)))
-    draw()
+    button.setAttribute('aria-label',root.dataset.stop!)
+    try{await audio.play();if(id===generation)sample()}catch{if(id===generation)failed()}
   })
-  for (const option of widths) option.addEventListener('click', () => {
-    const next = option.dataset.width === '1' ? 1 : 4
-    if (next === width) return
-    stop()
-    width = next
-    widths.forEach(s => s.setAttribute('aria-pressed', String(s === option)))
-    draw()
+  bar.addEventListener('input',()=>{
+    paint(bar.valueAsNumber>=Math.floor(clip.seconds*100)/100 ? clip.seconds : bar.valueAsNumber)
+    if(audio.readyState>=1){pendingSeek=undefined;audio.currentTime=position}
+    else pendingSeek=position
   })
-  button.addEventListener('click', () => root.classList.contains('playing') ? stop() : void start())
-  window.addEventListener('pagehide', stop)
-  document.addEventListener('visibilitychange', () => { if (document.hidden) stop() })
-  root.querySelector<HTMLElement>('.controls')!.hidden = false
-  root.querySelector<HTMLElement>('.static')!.hidden = true
+  audio.addEventListener('loadedmetadata',()=>{
+    if(pendingSeek!==undefined){audio.currentTime=Math.min(pendingSeek,audio.duration||clip.seconds);pendingSeek=undefined}
+  })
+  audio.addEventListener('timeupdate',()=>{if(pendingSeek===undefined)paint(audio.currentTime)})
+  audio.addEventListener('ended',()=>{stop();paint(clip.seconds)})
+  audio.addEventListener('error',failed)
+  reduce.addEventListener('change',sample)
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)stop()})
+  window.addEventListener('pagehide',stop)
+  root.querySelector<HTMLElement>('.transport')!.hidden=false
 }

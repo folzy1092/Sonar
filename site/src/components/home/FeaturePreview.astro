@@ -70,45 +70,22 @@ const list = t('Ночные маршруты')
     </>
   )}
   {art === 'lyrics' && (
-    <>
-      <div class="line">
-        <img width="42" height="42" alt="" src={coverUrl(track.cv)} loading="lazy" />
-        <div><b>{t('Пример текста')}</b><div class="progress"></div></div><small>1:04</small>
+    <div class="lyric-player">
+      <div class="record">
+        <span><b>Red lipstick</b><small>Овсянкин</small></span><small>0:09 / 2:24</small>
       </div>
-      <div class="lyrics">
-        <div>{t('Гаснут окна у реки')}</div>
-        <strong>{[t('Город'),t('дышит'),t('тише')].map(word => <span>{word} </span>)}</strong>
-        <div>{t('Слышно, как идёт трамвай')}</div>
-      </div>
-    </>
+      <blockquote>Тяжко это выкурить, как красная Армада</blockquote>
+      <div class="lyric-foot" aria-hidden="true"><div class="track-rule"><i></i></div><div class="transport-pill"><Icon name="mc:skip-previous-fill" size={16}/><Icon name="mc:pause-fill" size={18}/><Icon name="mc:skip-forward-fill" size={16}/></div></div>
+    </div>
   )}
-  {art === 'sound' && (
-    <>
-      <div class="line">
-        <img width="34" height="34" alt="" src={coverUrl(track.cv)} loading="lazy" />
-        <div><b>{track.title}</b><span>{track.artist}</span></div>
-        <svg class="eq" viewBox="0 0 66 32" role="img" aria-label="EQ">
-          <path stroke="currentColor" stroke-width="2" fill="none" d="M1 8 Q8 4 15 14 T28 22 T45 15 T65 7" />
-        </svg>
-        <button type="button" title={t('Сменить скорость')} data-swap data-next="0,90×">1,00×</button>
-      </div>
-      <span class="pill pill--deep"><Icon name="sonar:deep" size={14} />Sonar Deep</span>
-      <TransitionDemo {lang} />
-    </>
-  )}
+  {art === 'sound' && <TransitionDemo {lang} />}
   {art === 'style' && (
-    <>
-      <div class="surface">
-        <div class="line">
-          <img width="56" height="56" alt="" src={coverUrl(track.cv)} loading="lazy" />
-          <div><b>{track.title}</b><span>{track.artist}</span></div>
-          <Icon name="mc:heart-fill" size={18} />
-        </div>
-        <div class="progress"></div>
-        <div class="nav"><Icon name="mc:home-4-fill" size={19} /><b>{t('Плеер')}</b><Icon name="mc:playlist-line" size={19} /></div>
-      </div>
-      <button type="button" data-swap aria-pressed="false">{t('Переключить тему')}</button>
-    </>
+    <div class="style-pair" role="img" aria-label={t('Один мини-плеер в двух темах')}>
+      {[false,true].map(light=><div class:list={['style-frame',{light}]} aria-hidden="true">
+        <small>{light?t('Светлая'):t('Тёмная')}</small>
+        <div class="style-mini"><img width="40" height="40" src={coverUrl(track.cv)} loading="lazy" alt=""/><span><b>{track.title}</b><small>{track.artist}</small></span><Icon name="mc:pause-fill" size={17}/></div>
+      </div>)}
+    </div>
   )}
   {(art === 'fallback' || art === 'import') && (
     <>
@@ -123,11 +100,9 @@ const list = t('Ночные маршруты')
         </div>
         <button type="button" data-swap data-next={t('Заново')}>{t('Найти другую копию')}</button>
       </> : <>
-        <div aria-live="polite">
-          <div class="source" data-initial><ServiceIcon id="sp" size={19}/><span>open.spotify.com/playlist/…</span></div>
-          <div class="missed" data-added hidden>{songs[4].title} · {songs[4].artist}<br/>{songs[2].title} · {songs[2].artist}</div>
-        </div>
-        <button type="button" data-swap data-next={t('К результату')}>{t('Показать пропущенные')}</button>
+        <details><summary>{t('Показать пропущенные')}<Icon name="mc:down-line" size={16}/></summary>
+          <div class="missed">{songs[4].title} · {songs[4].artist}<br/>{songs[2].title} · {songs[2].artist}</div>
+        </details>
       </>}
     </>
   )}
@@ -144,19 +119,21 @@ const list = t('Ночные маршруты')
   )}
   {art === 'remote' && (
     <div class="devices">
-      <div class="desktop">
-        <div class="bar"><small>{t('Звук на ПК')}</small><Icon name="mc:tv-1-line" size={16}/></div>
-        <img width="62" height="62" alt="" src={coverUrl(track.cv)} loading="lazy" />
-        <b>{track.title}</b>
-        <span aria-live="polite"><span data-initial>{t('Играет')}</span><span data-added hidden>{t('Пауза')}</span></span>
+      <div class="handset">
+        <div class="phone-screen">
+          <small>Sonar</small><Icon name="mc:disc-line" size={26}/>
+          <button type="button" data-swap aria-label={t('Пауза на ПК')} data-label={t('Продолжить на ПК')}>
+            <span data-initial><Icon name="mc:pause-fill" size={17}/></span><span data-added hidden><Icon name="mc:play-fill" size={17}/></span>
+          </button>
+        </div>
+        <small>iOS / Android</small>
       </div>
-      <div class="phone">
-        <img width="44" height="44" alt="" src={coverUrl(track.cv)} loading="lazy" />
-        <b>{track.title}</b>
-        <button type="button" data-swap aria-label={t('Пауза на ПК')} data-label={t('Продолжить на ПК')}>
-          <span data-initial><Icon name="mc:pause-fill" size={19}/></span><span data-added hidden><Icon name="mc:play-fill" size={19}/></span>
-        </button>
-      </div>
+      <div class="device-link" aria-hidden="true"><Icon name="mc:arrow-right-line" size={19}/></div>
+      <div class="monitor"><div class="monitor-screen">
+        <div class="monitor-bar"><Icon name="mc:volume-line" size={13}/>{t('Звук на ПК')}</div>
+        <div class="pc-track"><img width="38" height="38" alt="" loading="lazy" src={coverUrl(track.cv)}/><div><b>{track.title}</b><small>{track.artist}</small></div></div>
+        <span class="pc-state" aria-live="polite"><span data-initial>{t('Играет')}</span><span data-added hidden>{t('Пауза')}</span></span>
+      </div><i aria-hidden="true"></i></div>
     </div>
   )}
   {art === 'stats' && (
@@ -175,11 +152,7 @@ const list = t('Ночные маршруты')
   )}
 </div>
 <script>
-  const observer = new IntersectionObserver(entries => {
-    for (const entry of entries) entry.target.classList.toggle('visible', entry.isIntersecting)
-  })
   for (const sample of document.querySelectorAll<HTMLElement>('[data-feature]')) {
-    if (sample.dataset.feature === 'lyrics') observer.observe(sample)
     for (const tab of sample.querySelectorAll<HTMLButtonElement>('[data-mode]')) {
       tab.addEventListener('click', () => {
         for (const other of sample.querySelectorAll('[data-mode]')) other.setAttribute('aria-pressed', String(other === tab))
@@ -249,37 +222,31 @@ const list = t('Ночные маршруты')
   .more small { display:block; margin-bottom:6px; }
   .progress { height:4px; border-radius:6px; background:var(--border-strong); overflow:hidden; margin-block:6px; }
   .progress::before { content:''; display:block; height:100%; width:40%; background:currentColor; }
-  .lyrics { color:var(--text-2); line-height:1.5; font-size:16px; }
-  .lyrics div:last-child { font-size:14px; }
-  .lyrics strong { display:block; margin-block:8px; font-size:clamp(20px,7.6cqi,26px); line-height:1.2; letter-spacing:-.025em; color:#fff; }
-  .lyrics strong span:last-child { color:#acb1bf; }
-  @media (prefers-reduced-motion:no-preference) {
-    .visible .lyrics span { animation:word 4.8s both infinite; }
-    .visible .lyrics span:nth-child(2) { animation-delay:.8s; }
-    .visible .lyrics span:nth-child(3) { animation-delay:1.6s; }
-    @keyframes word { 0%,62%{color:#fff} 65%,99%{color:#a3a3ab} }
-  }
-  [data-feature=sound] { gap:10px; }
-  .pill { justify-self:start; }
-  .eq { width:22%; color:var(--deep); }
-  .surface,.desktop,.phone { background:var(--surface-2); border-radius:var(--r-lg); padding:16px; }
-  .surface .progress { margin-block:14px; }
-  .surface .nav b { color:var(--deep); }
-  /* Значения themeFrom([174,90,54], 'echo', true) для светлой темы ПК. */
-  .second .surface { background:oklch(.93 .014 43); color:oklch(.18 .004 43); }
-  .second .surface b { font-family:var(--font-display); font-size:15px; }
-  .second .surface span { color:oklch(.4 .013 43); }
-  .second .surface .nav b { color:oklch(.4 .084 43); }
-  .second .surface .progress { background:#d9c5af; }
+  /* A crop of the lyric side of the real full-screen view, not an invented sleeve. */
+  .lyric-player{display:grid;gap:8px;min-width:0;background:linear-gradient(120deg,#26322d 0%,#131917 52%,#0d191b 100%);color:#f4f4ef;border-radius:14px;padding:14px 18px;overflow:hidden}
+  .record,.lyric-foot{display:flex;align-items:center;justify-content:space-between;gap:12px}
+  .record b{font-size:15px}.record small{color:#c6d1ca;font-size:12px}
+  .lyric-player blockquote{margin:0;padding:.65em 0;max-height:5.7em;overflow:hidden;font:650 clamp(20px,5.5cqi,29px)/1.16 var(--font);letter-spacing:-.03em;color:#fafaf7;text-shadow:0 -1.75em 4px #f4f4ef22,0 1.75em 4px #f4f4ef22}
+  .track-rule{background:#626b65;height:3px;flex:1;border-radius:2px}.track-rule i{display:block;width:6.25%;height:100%;background:#fafcf9}
+  .transport-pill{display:flex;align-items:center;gap:14px;border:1px solid #47524a;border-radius:20px;padding:6px 12px;color:#e5ebe8}
+  .style-pair{display:grid;gap:5px}.style-frame{padding:10px 12px;background:#252328;color:#f5ece7;border-radius:12px}.style-frame>small{color:inherit;opacity:.82}
+  .style-frame.light{background:#e8ded6;color:#242124}.style-mini{margin-top:5px;display:flex;gap:9px;align-items:center;border-radius:999px;background:#3a3539;padding:5px 12px 5px 5px}
+  .light .style-mini{background:#f8f2ed}.style-mini img{width:32px;height:32px;border-radius:50%}.style-mini span{line-height:1.08;flex:1}
+  .style-mini small{font-size:11px;color:inherit;opacity:.8}
+  summary{display:flex;align-items:center;justify-content:space-between;font:inherit;cursor:pointer;min-height:44px;color:var(--text);list-style:none}summary::-webkit-details-marker{display:none}
+  summary:focus-visible{outline:2px solid var(--deep);outline-offset:2px} details[open] summary :global(svg){transform:rotate(180deg)}
   .missed,.source { min-height:42px; font-size:13px; overflow-wrap:anywhere; }
   .source[data-initial], .missed { color:var(--text-2); }
-  .devices { justify-content:center; align-items:flex-end; }
-  .desktop,.phone { display:grid; justify-items:center; gap:6px; align-content:center; }
-  .desktop { flex:1; min-height:178px; max-width:220px; background:linear-gradient(#2c2731,#18171d); }
-  .desktop .bar { justify-content:center; margin-bottom:4px; }
-  .phone { padding:18px 12px 12px; border-radius:22px; background:#303036; }
-  .phone button { padding:0; width:44px; height:44px; border-radius:50%; background:var(--text); color:var(--accent-ink); }
-  .phone button span { display:grid; place-items:center; }
+  .devices{justify-content:center;gap:clamp(7px,3cqi,18px);align-items:center}
+  .handset{display:grid;justify-items:center;gap:5px;flex-shrink:0}.handset>small{font-size:11px}
+  .phone-screen{border:2px solid var(--text-3);border-radius:15px;display:grid;place-items:center;gap:5px;padding:7px 8px 5px;background:var(--surface-0)}
+  .phone-screen>small{font-size:10px}.phone-screen button{width:44px;height:44px;display:grid;place-items:center;background:var(--text);color:var(--bg);border-radius:50%;padding:0}
+  .device-link{color:var(--deep);flex:none}.monitor{width:min(60%,180px);display:grid;justify-items:center}
+  .monitor-screen{width:100%;padding:9px 10px 8px;border:2px solid var(--text-3);border-radius:9px;background:var(--surface-0);display:grid;gap:8px}
+  .monitor-bar,.pc-track,.pc-state{display:flex;align-items:center;gap:7px}.monitor-bar,.pc-state{font-size:11px;color:var(--text-2)}.pc-track{line-height:1.1}.pc-track small{font-size:11px}
+  .pc-state::before{content:'';border-radius:50%;background:#83b994;width:6px;height:6px}.second .pc-state::before{background:#baac98}
+  .monitor>i{height:12px;width:28%;border-bottom:3px solid var(--text-3);background:linear-gradient(to right,transparent 39%,var(--text-3) 40% 60%,transparent 61%)}
+  @media(prefers-reduced-motion:no-preference){[data-queue]:not([hidden]),details[open] .missed,[data-added]:not([hidden]){animation:appear .24s var(--ease)}@keyframes appear{from{opacity:.15;transform:translateY(3px)}to{opacity:1;transform:none}}}
   .report { grid-template-columns: .86fr 1.14fr; }
   .report strong { display:block; font-size:clamp(21px,4.6cqi,30px); letter-spacing:-.04em; }
   .albums { margin-block:10px; gap:5px; }

@@ -49,7 +49,7 @@ def check(browser, lang, width):
     click = lambda b: b.tap() if width<500 else b.press('Enter') if width==1280 else b.click()
     for i,name in enumerate(('mix','lists','lyrics','sound','style','fallback','import','offline','remote','stats')):
         card = sample(name)
-        if name in ('lyrics','offline','stats'):
+        if name in ('lyrics','style','sound','import','offline','stats'):
             continue
         action = card.locator('[data-mode="1"]' if name == 'mix' else '[data-swap]')
         click(action)
@@ -61,10 +61,6 @@ def check(browser, lang, width):
         elif name == 'lists':
             assert len(set(card.locator('.line>img[src*="/shots/cv-"]').evaluate_all('els=>els.map(x=>x.src)')))==3
             expect(card.locator('.line:visible')).to_have_count(3)
-        elif name == 'sound':
-            expect(action).to_have_text('0,90×')
-        elif name == 'style':
-            expect(action).to_have_attribute('aria-pressed','true')
         elif name == 'remote':
             expect(card.locator('[data-added]:visible')).to_have_count(2)
         else:
@@ -73,6 +69,21 @@ def check(browser, lang, width):
             items.nth(i).screenshot(path=out/f'changed-{i+1}-{width}.png',animations='disabled')
         click(card.locator('[data-mode="0"]') if name=='mix' else action)
         expect(card.locator('[data-added]:visible')).to_have_count(0)
+    style = sample('style')
+    expect(style.locator('.style-frame')).to_have_count(2)
+    assert style.locator('button').count()==0
+    imp = sample('import')
+    click(imp.locator('summary'))
+    expect(imp.locator('details')).to_have_attribute('open','')
+    expect(imp.locator('.missed')).to_be_visible()
+    click(imp.locator('summary'))
+    expect(imp.locator('.missed')).to_be_hidden()
+    selector = page.locator('.shots__selector')
+    click(selector.locator('[data-show=playlist]'))
+    expect(page.locator('[data-shot=playlist]')).to_be_visible()
+    expect(page.locator('[data-shot=home]')).to_be_hidden()
+    click(selector.locator('[data-show=home]'))
+    expect(page.locator('[data-shot=home]')).to_be_visible()
     assert sum(map(int,sample('stats').locator('.week span').all_text_contents()))==252
     assert not sample('lyrics').evaluate('e=>e.getAnimations({subtree:true}).length')
     assert not errors,errors
