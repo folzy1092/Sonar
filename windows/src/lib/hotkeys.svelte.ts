@@ -124,14 +124,10 @@ class Hotkeys {
   }
 
   run(action: string) {
+    // player.command сам спрашивает режим клипа, затем комнату и только потом локальные деки.
+    if (action === 'toggle' || action === 'next' || action === 'prev') return void player.mediaControl(action)
     if (clips.handles(action)) return
     switch (action) {
-      case 'toggle':
-        return player.toggle()
-      case 'next':
-        return void player.next()
-      case 'prev':
-        return void player.prev()
       case 'seek_back':
         return player.seek(Math.max(0, player.positionMs - SEEK_STEP_MS))
       case 'seek_fwd':

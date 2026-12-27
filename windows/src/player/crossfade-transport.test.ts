@@ -39,6 +39,27 @@ afterEach(() => {
   player.playing = false; player.loading = false; player['startedAt'] = 0
   vi.useRealTimers(); vi.restoreAllMocks()
 })
+it.each(['pause','stop','toggle'])('SMTC и трей · %s пока B загружается останавливает A и не запускает B', async key => {
+  const { a,b,ready,pending } = start()
+  player.mediaControl(key)
+  expect(a.paused).toBe(true)
+  ready()
+  await pending
+  expect(player.current?.ref).toBe('sc:b')
+  expect(b.play).not.toHaveBeenCalled()
+  expect(player.playing).toBe(false)
+})
+
+it('SMTC · к принятой B применяется последняя корректная перемотка', async () => {
+  const { a,b,ready,pending } = start()
+  for (const key of ['seek:1100', 'seek:8100', 'seek:-1', 'seek:', 'seek:NaN', 'seek:9007199254740993']) player.mediaControl(key)
+  expect(a.paused).toBe(true)
+  ready()
+  await pending
+  expect(b.currentTime).toBe(8.1)
+  expect(b.play).toHaveBeenCalledOnce()
+})
+
 it('пауза пока B загружается: A останавливается сразу, B остается на паузе до «Играть»', async () => {
   const { a, b, ready, pending } = start()
   player.command('pause')

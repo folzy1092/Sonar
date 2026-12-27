@@ -85,3 +85,21 @@ describe('пробел и выпадающие списки', () => {
     expect(toggle).toHaveBeenCalledTimes(1)
   })
 })
+
+it('T06 · SMTC, трей и горячие клавиши передают ровно одну команду комнате', () => {
+  const context = player.context, hook = player.roomCommandHook
+  const calls = vi.fn()
+  try {
+    player.context = 'room:transport'
+    player.roomCommandHook = calls
+    for (const action of ['next','previous','toggle','stop','play','seek:1500']) player.mediaControl(action)
+    for (const action of ['next','prev','toggle']) hotkeys.run(action)
+    expect(calls.mock.calls.map(([room,...args]) => {
+      expect(room).toBe('room:transport')
+      return args
+    })).toEqual([['next'],['prev'],['toggle'],['pause'],['play'],['seek',1500],['next'],['prev'],['toggle']])
+  } finally {
+    player.context = context
+    player.roomCommandHook = hook
+  }
+})

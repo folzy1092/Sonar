@@ -807,15 +807,20 @@ class Player {
     })
   }
 
+  /** Одна точка входа для SMTC, трея и горячих клавиш. Старое событие не должно двигать скрытую деку. */
+  mediaControl(action: string) {
+    switch (action) {
+      case 'stop': return this.command('pause')
+      case 'previous': return this.command('prev')
+      case 'play': case 'pause': case 'next': case 'prev': case 'toggle': return this.command(action)
+    }
+    if (!/^seek:[0-9]+$/.test(action) || this.installedBuildBlocked || this.mediaPlayingHook?.() != null) return
+    const ms = Number(action.slice(5))
+    if (Number.isSafeInteger(ms)) this.seek(ms)
+  }
+
   private initRest() {
-    this.offMedia = onMediaControl((action) => {
-      if (action === 'play') void this.command('play')
-      else if (action === 'pause' || action === 'stop') void this.command('pause')
-      else if (action === 'toggle') void this.command('toggle')
-      else if (action === 'next') void this.command('next')
-      else if (action === 'previous') void this.command('prev')
-      else if (action.startsWith('seek:')) this.seek(Number(action.slice(5)))
-    })
+    this.offMedia = onMediaControl(action => { void this.mediaControl(action) })
 
     this.offPlaylist = onPlaylistEdited(id => { void this.refreshPlaylistAccess(id) })
     this.offPlaylistSync = onSyncApplied(() => { if (myQuotasOn()) void this.refreshPlaylistAccess() })
