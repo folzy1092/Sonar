@@ -97,27 +97,42 @@ final class CapsuleStore {
         var day: String
         var tracks: [Track]
         var slots: [DailyCapsule.Slot]
+        var correction: UUID?
     }
 
     private var saved = Saved(day: "", tracks: [], slots: [])
-    @ObservationIgnored private let file: URL
+    @ObservationIgnored private let file: URL?
     @ObservationIgnored private let now: () -> Date
+    @ObservationIgnored private let owner: (() -> ListeningOwner)?
+    @ObservationIgnored private let journal: PlayLog?
+    private var loaded: RecommendationScope?
+    private var scope: RecommendationScope {
+        RecommendationScope(name: "capsule.json", file: file, owner: owner, log: journal)
+    }
 
-    var tracks: [Track] { saved.tracks }
+    var tracks: [Track] { loaded == scope ? saved.tracks : [] }
 
-    init(file: URL? = nil, now: @escaping () -> Date = Date.init) {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        self.file = file ?? base.appendingPathComponent("Sonar/capsule.json")
+    init(file: URL? = nil, owner: (() -> ListeningOwner)? = nil, journal: PlayLog? = nil, now: @escaping () -> Date = Date.init) {
+        self.file = file
+        self.owner = owner
+        self.journal = journal ?? (file == nil ? .shared : nil)
         self.now = now
-        if let data = try? Data(contentsOf: self.file), let s = try? JSONDecoder().decode(Saved.self, from: data) {
-            saved = s
+        select(scope)
+    }
+
+    private func select(_ state: RecommendationScope) {
+        guard loaded != state else { return }
+        loaded = state
+        saved = Saved(day: "", tracks: [], slots: [])
+        if let file = state.file, let data = try? Data(contentsOf: file),
+           let value = try? JSONDecoder().decode(Saved.self, from: data), value.correction == state.version {
+            saved = value
         }
     }
 
     /// Почему трек в капсуле — подпись в списке.
     func note(for ref: String, feed: HomeFeed = .shared) -> String {
-        guard let i = saved.tracks.firstIndex(where: { $0.ref == ref }), i < saved.slots.count else { return "" }
+        guard let i = tracks.firstIndex(where: { $0.ref == ref }), i < saved.slots.count else { return "" }
         switch saved.slots[i] {
         case .stale: return t("Из Любимых — давно не играл")
         case .near:
@@ -130,6 +145,8 @@ final class CapsuleStore {
     /// Освежить, если пора; данные — Любимые, журнал, «Открытия» Главной и «Никогда».
     func refresh(library: LibraryStore = .shared, feed: HomeFeed = .shared, history recent: PlayHistory = .shared,
                  log: PlayLog = .shared, settings: SettingsStore = .shared) {
+        select(scope)
+        guard loaded?.file != nil else { return }
         let today = DailyCapsule.day(now())
         let never = settings.artistPrefs.values.filter { $0.level == .never }.map(\.name)
         let blocked = Set(never.map(DuoMix.key).filter { !$0.isEmpty })
@@ -144,10 +161,10 @@ final class CapsuleStore {
         guard due else { return }
 
         let liked = library.liked.filter { eligible($0) }
-        let history = SmartRunner.history(log)
+        let history = SmartHistory(rows: log.recommendationRows.map { (ref: $0.ref, at: Int(($0.at.timeIntervalSince1970 * 1000).rounded())) }, skipped: [])
         let stale = DailyCapsule.staleOrder(liked: liked, last: history.last,
                                             now: Int(now().timeIntervalSince1970 * 1000))
-        let pool = liked + recent.recent.filter { eligible($0) }
+        let pool = liked + recent.recommendationRecent.filter { eligible($0) }
         var byRef: [String: Track] = [:]
         for t in stale + near + pool where byRef[t.ref] == nil { byRef[t.ref] = t }
 
@@ -160,6 +177,8 @@ final class CapsuleStore {
     }
 
     private func persist() {
+        guard let loaded, loaded == scope, let file = loaded.file else { return }
+        saved.correction = loaded.version
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONEncoder().encode(saved).write(to: file, options: .atomic)

@@ -234,14 +234,14 @@ final class ReleaseNotifier {
     private static func artistRefs() -> [String] {
         let prefs = SettingsStore.shared.artistPrefs
         let log = PlayLog.shared
-        let src = TasteSources.build(rows: log.rows, tracks: log.tracks, liked: LibraryStore.shared.liked,
-                                     signals: PlayHistory.shared.signals, now: Date())
+        let src = TasteSources.build(rows: log.recommendationRows, tracks: log.tracks, liked: LibraryStore.shared.liked,
+                                     signals: PlayHistory.shared.recommendationSignals, now: Date())
         let view = TasteShades.view(src.artists, src.edges, prefs: prefs)
         if view.total >= TasteShades.minPlays {
             let allow = TasteShades.releaseKeys(view, prefs: prefs, follows: [])
             let block = Set(prefs.filter { $0.value.level == .less || $0.value.level == .never }.keys)
             var counts: [String: Int] = [:]
-            for row in log.rows { counts[row.ref, default: 0] += 1 }
+            for row in log.recommendationRows { counts[row.ref, default: 0] += 1 }
             let heard = log.tracks.values.sorted { (counts[$0.ref] ?? 0) > (counts[$1.ref] ?? 0) }
             return TasteShades.releaseRefs(saved: PlaylistStore.shared.artists.map { ($0.artist.ref, $0.artist.name) },
                                            tracks: heard + LibraryStore.shared.liked, allow: allow, block: block,

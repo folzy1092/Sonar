@@ -6,6 +6,7 @@ import UIKit
 /// четырёх обложек), «Недавнее» страницами по четыре трека, «Релизы». Данные — `HomeFeed` и
 /// `PlayHistory` (на телефоне, без сервера).
 struct HomeView: View {
+    private struct Load: Equatable { let offline: Bool; let scope: RecommendationScope }
     var active: Bool
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(LookKey.largeTypePreview) private var largeType = false
@@ -64,7 +65,8 @@ struct HomeView: View {
         .animation(Motion.spring, value: engine.waveMode)
         .animation(Motion.spring, value: offline.isOn)
         .pageBackground()
-        .task(id: offline.isOn) {
+        .task(id: Load(offline: offline.isOn, scope: feed.scope)) {
+            feed.selectCurrent()
             capsule.refresh()
             if !offline.isOn { await feed.refresh() }
             capsule.refresh()

@@ -836,7 +836,7 @@ final class MyWave {
         // кэш — только непустой: моргнула сеть — не держим полчаса пустоту
         if let cache = freshCache, Date().timeIntervalSince(cache.at) < 30 * 60 { return cache.list }
         var artists = PlaylistStore.shared.artists.map(\.artist.ref)
-        for ref in WaveMath.favoriteArtistRefs(liked: liked, recent: history.recent, limit: MusicCore.releaseArtistLimit)
+        for ref in WaveMath.favoriteArtistRefs(liked: liked, recent: history.recommendationRecent, limit: MusicCore.releaseArtistLimit)
             where !artists.contains(ref) {
             artists.append(ref)
         }
@@ -856,7 +856,7 @@ final class MyWave {
         var context = WaveReason.Context(seedOf: origin.seedOf, likes: Set(liked.map(\.ref)), forgotten: Set(forgotten.map(\.ref)),
                                          live: Set(session.good.map(\.ref)), waveSeed: session.seed?.ref, mode: session.mode)
         var pool: [Track] = candidates
-        pool += history.recent
+        pool += history.recommendationRecent
         pool += liked
         pool += session.good
         if let seed = session.seed { pool.append(seed) }
@@ -906,7 +906,7 @@ final class MyWave {
         let seedRefs = freshOnly ? [] : WaveMath.seeds(seed: session.seed.flatMap { inService($0) ? $0 : nil },
                                                        good: session.good.filter(inService), likes: likeRefs,
                                                        finished: history.finishedRefs(limit: 10).filter(fromService),
-                                                       recent: history.recent.filter(inService).map(\.ref),
+                                                       recent: history.recommendationRecent.filter(inService).map(\.ref),
                                                        mode: session.mode, random: random)
         let playedCount = selection.isEmpty || session.seed != nil || mode != .own ? 20 : min(20, history.allPlayedRefs().count)
         let slots = WaveMath.starterSlots(playedCount)
@@ -933,7 +933,7 @@ final class MyWave {
         } else if let seed = session.seed, inService(seed) {
             seed.mainArtistRef.map { [$0] } ?? []
         } else {
-            WaveMath.sample(WaveMath.favoriteArtistRefs(liked: liked.filter(inService), recent: history.recent.filter(inService), limit: 15), mode == .own || mode == .popular ? 2 : 1, random: random)
+            WaveMath.sample(WaveMath.favoriteArtistRefs(liked: liked.filter(inService), recent: history.recommendationRecent.filter(inService), limit: 15), mode == .own || mode == .popular ? 2 : 1, random: random)
         }
         let source = source
         let limit = discovery == .high ? 40 : WaveMath.similarLimit(mode)
@@ -990,7 +990,7 @@ final class MyWave {
         if share > 0 {
             let likedRefs = Set(liked.map(\.ref))
             let tagged = Set(WaveMath.ownMoodRefs(taste.ownMoods, mode: mode, recent: filter.recent))
-            let extra = history.recent.filter { tagged.contains($0.ref) && !likedRefs.contains($0.ref) }
+            let extra = history.recommendationRecent.filter { tagged.contains($0.ref) && !likedRefs.contains($0.ref) }
             // свои теги ограничены только недельным «недавно» (внутри ownMoodRefs), не месяцем
             playedMonth = history.playedRefs(withinDays: 30).subtracting(tagged)
             likedPool = (liked + extra).filter(inService)

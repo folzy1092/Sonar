@@ -230,8 +230,8 @@ struct TasteSettingsView: View {
         }
         .task { starter.refresh() }
         .task {
-            source = TasteSources.build(rows: PlayLog.shared.rows, tracks: PlayLog.shared.tracks, liked: library.liked,
-                                        signals: PlayHistory.shared.signals, now: Date())
+            source = TasteSources.build(rows: PlayLog.shared.recommendationRows, tracks: PlayLog.shared.tracks, liked: library.liked,
+                                        signals: PlayHistory.shared.recommendationSignals, now: Date())
             base = TasteShades.view(source.artists, source.edges, prefs: [:])
             byKey = Dictionary(source.artists.map { ($0.key, $0) }, uniquingKeysWith: { a, _ in a })
             loaded = true

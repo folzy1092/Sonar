@@ -22,6 +22,7 @@ struct PlaySignal: Codable, Equatable, Sendable {
     /// Для пропуска — |оценка| (0.4 / 1); для остальных — 1.
     var weight: Double
     var at: Date
+    var occurrence: UUID? = nil
 }
 
 /// Вкус по истории и Любимым: кого слушаешь, кого пропускаешь (с затуханием) — для волны и «Для вас».
@@ -111,6 +112,60 @@ final class PlayHistory {
     var recent: [Track] { snapshot?.recent ?? [] }
     var signals: [PlaySignal] { snapshot?.signals ?? [] }
 
+    var recommendationSignals: [PlaySignal] { recommendations.signals }
+    var recommendationRecent: [Track] { recommendations.recent }
+
+    private struct Selection {
+        var signals: [PlaySignal]
+        var recent: [Track]
+    }
+    @ObservationIgnored private var filtered: (history: Int, log: Int, selection: Selection)?
+    private var recommendations: Selection {
+        guard let value = snapshot else { return Selection(signals: [], recent: []) }
+        let all = Selection(signals: value.signals, recent: value.recent)
+        guard let log, log.recommendationVersion != nil else { return all }
+        let key = revision &+ archive.generation
+        if let filtered, filtered.history == key && filtered.log == log.revision { return filtered.selection }
+        let excluded = log.originalRows.filter { $0.excluded == true }
+        let selection = excluded.isEmpty ? all : filter(all, excluding: excluded, rows: log.recommendationRows)
+        filtered = (key, log.revision, selection)
+        return selection
+    }
+
+    /// Для старых записей без ID связываем только начало с той же миллисекундой
+    /// и следующий исход этой песни. Другие её прослушивания остаются в подборе.
+    private func filter(_ all: Selection, excluding rows: [PlayRow], rows included: [PlayRow]) -> Selection {
+        let ids = Set(rows.compactMap(\.occurrence))
+        func key(_ ref: String, _ date: Date) -> String {
+            ref + "@" + String(Int64((date.timeIntervalSince1970 * 1000).rounded()))
+        }
+        let legacy = Set(rows.filter { $0.occurrence == nil }.map { key($0.ref, $0.at) })
+        var pending = Set<String>()
+        let signals = all.signals.filter { signal in
+            if let occurrence = signal.occurrence {
+                pending.remove(signal.ref)
+                return !ids.contains(occurrence)
+            }
+            if signal.kind == .play {
+                pending.remove(signal.ref)
+                if legacy.contains(key(signal.ref, signal.at)) { pending.insert(signal.ref); return false }
+                return true
+            }
+            return pending.remove(signal.ref) == nil
+        }
+        var refs = Set(rows.map(\.ref))
+        let tracks = Dictionary(all.recent.map { ($0.ref, $0) }, uniquingKeysWith: { first, _ in first })
+        var recent = [Track]()
+        var seen = Set<String>()
+        for row in included.reversed() where seen.insert(row.ref).inserted {
+            refs.remove(row.ref)
+            if let track = tracks[row.ref] { recent.append(track) }
+            if recent.count == tracks.count { break }
+        }
+        recent += all.recent.filter { !refs.contains($0.ref) && !seen.contains($0.ref) }
+        return Selection(signals: signals, recent: recent)
+    }
+
     private final class Snapshot: Codable {
         var recent: [Track] = []
         var signals: [PlaySignal] = []
@@ -150,21 +205,23 @@ final class PlayHistory {
         value.recent.removeAll { $0.ref == track.ref }
         value.recent.insert(track, at: 0)
         if value.recent.count > Self.recentLimit { value.recent.removeLast(value.recent.count - Self.recentLimit) }
-        let date = now()
-        log?.started(track, at: date, listenedMs: min(30_000, track.durationMs > 0 ? track.durationMs / 2 : 30_000), spans: spans)
-        append(PlaySignal(ref: track.ref, artists: track.artistKeys, kind: .play, weight: 1, at: date), to: value)
+        let date = now(), occurrence = UUID()
+        log?.started(track, at: date, listenedMs: min(30_000, track.durationMs > 0 ? track.durationMs / 2 : 30_000), spans: spans, occurrence: occurrence)
+        append(PlaySignal(ref: track.ref, artists: track.artistKeys, kind: .play, weight: 1, at: date, occurrence: occurrence), to: value)
     }
 
     /// Дослушан (f ≥ 0.8).
-    func finished(_ track: Track) {
+    func finished(_ track: Track, recorded: Bool = true) {
         guard !session.active, let value = snapshot else { return }
-        append(PlaySignal(ref: track.ref, artists: track.artistKeys, kind: .finish, weight: 1, at: now()), to: value)
+        append(PlaySignal(ref: track.ref, artists: track.artistKeys, kind: .finish, weight: 1, at: now(),
+                          occurrence: recorded ? value.signals.last(where: { $0.ref == track.ref && $0.kind == .play })?.occurrence : UUID()), to: value)
     }
 
     /// Пропущен вручную с минусом. reward — оценка исхода (−1 ранний, −0.4 мягкий).
-    func skipped(_ track: Track, reward: Double = -1) {
+    func skipped(_ track: Track, reward: Double = -1, recorded: Bool = true) {
         guard !session.active, reward < 0, let value = snapshot else { return }
-        append(PlaySignal(ref: track.ref, artists: track.artistKeys, kind: .skip, weight: min(2, -reward), at: now()), to: value)
+        append(PlaySignal(ref: track.ref, artists: track.artistKeys, kind: .skip, weight: min(2, -reward), at: now(),
+                          occurrence: recorded ? value.signals.last(where: { $0.ref == track.ref && $0.kind == .play })?.occurrence : UUID()), to: value)
     }
 
     /// Трек сменился: записать дослушанный или пропуск по оценке исхода. Вернёт полную оценку (с лайком
@@ -176,9 +233,9 @@ final class PlayHistory {
         if recorded { log?.ended(track, listenedMs: listenedMs, now: now(), spans: spans) }
         let plain = Outcome.reward(listenedMs: listenedMs, durationMs: track.durationMs, manualSkip: manualSkip)
         if plain >= 1 {
-            finished(track)
+            finished(track, recorded: recorded)
         } else if manualSkip, plain < 0 {
-            skipped(track, reward: plain)
+            skipped(track, reward: plain, recorded: recorded)
         }
         return Outcome.reward(listenedMs: listenedMs, durationMs: track.durationMs, manualSkip: manualSkip, liked: liked, disliked: disliked)
     }
@@ -220,19 +277,19 @@ final class PlayHistory {
 
     /// Все треки, которые хоть раз играли (то, что помнит история), — «Свежее» берёт только то, чего здесь нет.
     func allPlayedRefs() -> Set<String> {
-        Set(signals.lazy.filter { $0.kind == .play }.map(\.ref))
+        Set(recommendationSignals.lazy.filter { $0.kind == .play }.map(\.ref))
     }
 
     /// Слушали за последние days дней — волна их не повторяет.
     func playedRefs(withinDays days: Double) -> Set<String> {
         let cutoff = now().addingTimeInterval(-days * 86_400)
-        return Set(signals.lazy.filter { $0.kind == .play && $0.at >= cutoff }.map(\.ref))
+        return Set(recommendationSignals.lazy.filter { $0.kind == .play && $0.at >= cutoff }.map(\.ref))
     }
 
     /// Последние дослушанные, уникальные, новые первыми.
     func finishedRefs(limit: Int) -> [String] {
         var out: [String] = []
-        for signal in signals.reversed() where signal.kind == .finish && !out.contains(signal.ref) {
+        for signal in recommendationSignals.reversed() where signal.kind == .finish && !out.contains(signal.ref) {
             out.append(signal.ref)
             if out.count >= limit { break }
         }
@@ -240,6 +297,6 @@ final class PlayHistory {
     }
 
     func taste(liked: [Track]) -> Taste {
-        Taste.build(signals: signals, liked: liked, now: now())
+        Taste.build(signals: recommendationSignals, liked: liked, now: now())
     }
 }

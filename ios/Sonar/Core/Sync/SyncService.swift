@@ -378,7 +378,7 @@ final class SyncService {
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
         return SyncEngine(deviceId: account.vault.deviceId, adapters: adapters,
                           file: base.appendingPathComponent("Sonar/sync.json"),
-                          plays: { since in PlayUpload.from(PlayLog.shared.rows, since: since, now: Date()) },
+                          plays: { since in PlayUpload.from(PlayLog.shared.originalRows, since: since, now: Date()) },
                           session: { [account] in
                               let owner = account === AccountStore.shared ? ListeningOwner.current : .unverified
                               return ListeningSession(owner: owner, stamp: account.sessionStamp)

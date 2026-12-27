@@ -73,8 +73,8 @@ struct OfflineHome: View {
 
     /// «Sonar Mix офлайн»: сигналы из истории телефона, лайки из Любимых, случайность — системная.
     private func playMix(_ all: [Track]) {
-        let built = OfflineMixSignals.build(refs: all.map(\.ref), signals: PlayHistory.shared.signals, tracks: all,
-                                            recent: PlayHistory.shared.recent)
+        let built = OfflineMixSignals.build(refs: all.map(\.ref), signals: PlayHistory.shared.recommendationSignals, tracks: all,
+                                            recent: PlayHistory.shared.recommendationRecent)
         let input = MixInput(liked: Set(library.liked.map(\.ref)), signals: built.signals, recentTags: built.recentTags,
                              now: Date().timeIntervalSince1970 * 1000)
         let mix = OfflineMix.rank(all, input: input) { Double.random(in: 0..<1) }

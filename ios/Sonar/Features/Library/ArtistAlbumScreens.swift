@@ -357,8 +357,8 @@ struct ArtistScreen: View {
         let reason = ServiceErrorText.text(error, service: Service(ref: ref), subject: .list)
         // в офлайне — прежнее поведение: сеть закрыта нарочно, «не отвечает» было бы враньём (как ПК)
         let local = OfflineFlag.isOn ? nil : SavedArtistPage.build(
-            artistRef: ref, liked: library.liked, recent: PlayHistory.shared.recent,
-            plays: SavedArtistPage.playCounts(PlayHistory.shared.signals),
+            artistRef: ref, liked: library.liked, recent: PlayHistory.shared.recommendationRecent,
+            plays: SavedArtistPage.playCounts(PlayHistory.shared.recommendationSignals),
             followed: collections.artists.first { $0.artist.ref == ref }?.artist
         )
         guard let local else {
@@ -494,7 +494,7 @@ struct ArtistScreen: View {
 
     /// Свои связи (общие треки в Любимых и истории), потом похожие от сервиса.
     private func similarArtists(_ artist: Artist) -> [Artist] {
-        let own = SimilarArtists.fromTracks(library.liked + PlayHistory.shared.recent, artistRef: artist.ref).map(\.artist)
+        let own = SimilarArtists.fromTracks(library.liked + PlayHistory.shared.recommendationRecent, artistRef: artist.ref).map(\.artist)
         return SimilarArtists.merge(own: own, service: serviceSimilar, artistRef: artist.ref)
     }
 

@@ -29,7 +29,7 @@ let package = Package(name: "SonarImportHost", platforms: [.macOS(.v15)],
     targets: [.target(name: "Sonar"), .testTarget(name: "SonarTests", dependencies: ["Sonar"])])
 """)
     for path in ("Account/PrivateSession", "Account/NowPush", "Models/ServiceRegistry", "Models/Track", "Search/Autocomplete", "Search/SearchMatch",
-                 "Search/SearchHistory", "Search/SearchFilters", "Search/SearchSeed", "Storage/PlayHistory", "Text/Pattern", "Text/TrackText", "Lyrics/TitleSplit",
+                 "Search/SearchHistory", "Search/SearchFilters", "Search/SearchSeed", "Storage/PlayHistory", "Stats/PlayLog", "Stats/ListeningIntervals", "Text/Pattern", "Text/TrackText", "Lyrics/TitleSplit",
                  "Providers/Matching", "Providers/Links", "Import/PlaylistImportMatcher", "Import/ImportCheckpoint",
                  "Import/ImportUndo", "Library/PlaylistAccess", "Storage/PlaylistRows", "Library/PlaylistEditPlan", "Library/VoiceOverEditing", "Storage/PlaylistStore", "Library/PlaylistVersions", "Library/PlaylistCompare",
                  "Models/JSONValue", "Sync/SyncModels", "Sync/SyncJournal", "Sync/PlaylistSync"):
@@ -67,14 +67,6 @@ let package = Package(name: "SonarImportHost", platforms: [.macOS(.v15)],
 import Foundation
 enum RestoreMode { case none, track, queue }
 enum IconName { case soundcloud, yandexMusic, youtubeMusic }
-struct PlaySpan {}
-@MainActor final class PlayLog {
-    static let shared = PlayLog()
-    func backfill(signals: [PlaySignal], recent: [Track]) {}
-    func started(_ track: Track, at: Date, listenedMs: Int, spans: [PlaySpan]?) {}
-    func ended(_ track: Track, listenedMs: Int, now: Date, spans: [PlaySpan]?) {}
-    func clear() {}
-}
 extension CrashLog { static func note(_ text: String) {} }
 @MainActor final class BackgroundHold {
     static let shared = BackgroundHold()
