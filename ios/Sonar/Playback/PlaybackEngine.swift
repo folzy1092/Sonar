@@ -1339,11 +1339,31 @@ final class PlaybackEngine {
         let playable: MusicCore.Playable
         let item: AVPlayerItem
         var handoffTime: Double?
+
+        @MainActor
+        func positioned(for moment: TrackMoment, metadataMs: Int) async -> Self? {
+            guard moment.matches(ref, durationMs: metadataMs, alternate: playable.preview || playable.via != nil),
+                  let measured = try? await item.asset.load(.duration),
+                  let ms = Int(exactly: (measured.seconds * 1000).rounded()),
+                  moment.matches(ref, durationMs: ms, alternate: false) else { return nil }
+            var result = self
+            result.handoffTime = Double(moment.at) / 1000
+            return result
+        }
         var local: Bool {
             switch playable.source {
             case let .file(url, _), let .hls(url, _): return url.isFileURL
             }
         }
+    }
+
+    func seekSharedMoment(_ moment: TrackMoment) -> Bool {
+        guard !playbackBlocked, !sharedSessionProtected, let current, !isLoading, provisionalItem == nil,
+              let ms = Int(exactly: (duration * 1000).rounded()),
+              moment.matches(current.ref, durationMs: ms, alternate: playingPreview || servedAlias != nil) else { return false }
+        let prior = intentGeneration
+        seek(to: Double(moment.at) / 1000)
+        return intentGeneration != prior && self.current?.ref == moment.ref
     }
 
     var shareableMoment: TrackMoment? {
@@ -1374,6 +1394,7 @@ final class PlaybackEngine {
 
     func playShared(_ track: Track, prepared: SharedItem, context: String) async -> Bool {
         guard !playbackBlocked, !sharedSessionProtected, prepared.ref == track.ref, !OfflineMode.shared.isOn || prepared.local else { return false }
+        let stamp = AccountStore.shared.sessionStamp
         let owner = AccountStore.shared.user?.id, before = currentSnapshot(), wasPlaying = isPlaying
         provisionalItem = prepared.item
         defer { if provisionalItem === prepared.item { provisionalItem = nil } }
@@ -1383,7 +1404,8 @@ final class PlaybackEngine {
         let queue = queueId, intent = intentGeneration
         let deadline = ContinuousClock.now.advanced(by: .seconds(15))
         while !Task.isCancelled, ContinuousClock.now < deadline {
-            guard owner == AccountStore.shared.user?.id, queue == queueId, intent == intentGeneration else { return false }
+            guard owner == AccountStore.shared.user?.id, stamp == AccountStore.shared.sessionStamp,
+                  queue == queueId, intent == intentGeneration else { return false }
             if OfflineMode.shared.isOn && !prepared.local { break }
             if current?.ref == track.ref, currentItem === prepared.item, currentItem?.status == .readyToPlay {
                 provisionalItem = nil
@@ -1393,7 +1415,8 @@ final class PlaybackEngine {
             if lastFailedRef == track.ref { break }
             try? await Task.sleep(nanoseconds: 80_000_000)
         }
-        guard owner == AccountStore.shared.user?.id, queue == queueId, intent == intentGeneration else { return false }
+        guard owner == AccountStore.shared.user?.id, stamp == AccountStore.shared.sessionStamp,
+              queue == queueId, intent == intentGeneration else { return false }
         if let snapshot = before {
             bindPlaylist(snapshot.playlistQueue, origin: snapshot.origin)
             tracks = snapshot.tracks; order = snapshot.order; pos = snapshot.pos; contextTitle = snapshot.context

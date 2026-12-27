@@ -12,6 +12,7 @@ import Foundation
 /// - `sonar://room/<id>` — приглашение в комнату из сообщений (docs/ROOMS.md); пока только узнаём — приглашение открывается карточкой в чате.
 enum DeepLink: Equatable {
     case track(String)
+    case moment(TrackMoment)
     case album(String)
     case auth(String)
     case user(String)
@@ -22,25 +23,43 @@ enum DeepLink: Equatable {
 
     @MainActor private static var opening: Task<Void, Never>?
 
+    @MainActor static func cancelOpening() { opening?.cancel() }
+
     init?(_ url: URL) {
         guard url.scheme?.lowercased() == "sonar", let host = url.host()?.lowercased() else { return nil }
         let value = url.pathComponents.dropFirst().joined(separator: "/")
         guard !value.isEmpty else { return nil }
         switch host {
-        case "track":
+        case "track", "album", "user":
             guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
-                  c.user == nil, c.password == nil, c.port == nil, c.query == nil, c.fragment == nil,
+                  c.user == nil, c.password == nil, c.port == nil, c.fragment == nil,
                   c.percentEncodedPath.hasPrefix("/") else { return nil }
-            // Existing iOS notifications may percent-encode the single service separator.
-            // Decode only the separator; service and ID still have to match the strict public-ref grammar.
+            // В уведомлениях разделитель сервиса может быть закодирован.
             let ref = String(c.percentEncodedPath.dropFirst()).replacingOccurrences(of: "%3A", with: ":", options: .caseInsensitive)
-            let parts = ref.split(separator: ":", maxSplits: 1)
-            guard parts.count == 2, parts.joined(separator: ":") == ref,
-                  ShareLinkCodec.validID(String(parts[0]), String(parts[1])) else { return nil }
-            self = .track(ref)
-        case "album": self = .album(value)
+            if host == "user" {
+                guard c.query == nil, FriendsCore.validNick(ref) else { return nil }
+                self = .user(ref)
+                return
+            }
+            let parts = ref.split(separator: ":", omittingEmptySubsequences: false)
+            guard parts.count == 2 else { return nil }
+            let prefix = String(parts[0]), id = String(parts[1])
+            if host == "album" {
+                guard c.query == nil, let service = ServiceRegistry.parse(ref: ref),
+                      service.kind == .album, service.info.implemented else { return nil }
+                if service.info.id == .yt {
+                    guard id.wholeMatch(of: #/[A-Za-z0-9_-]{1,256}/#) != nil else { return nil }
+                } else if !ShareLinkCodec.validID(service.info.id.rawValue, id) { return nil }
+                self = .album(ref)
+            } else if let query = c.percentEncodedQuery {
+                let raw = "sonar://track/\(ref)?\(query)"
+                guard let moment = TrackMoment.parse(raw).first, moment.link == raw else { return nil }
+                self = .moment(moment)
+            } else {
+                guard ShareLinkCodec.validID(prefix, id) else { return nil }
+                self = .track(ref)
+            }
         case "auth": self = .auth(value)
-        case "user": self = .user(value)
         case "room": self = .room(value)
         case "playlist":
             guard ShareLinkCodec.validCode(value) else { return nil }
@@ -67,45 +86,74 @@ enum DeepLink: Equatable {
         switch link {
         case let .album(ref):
             router.push(.album(ref: ref, title: ""), on: chrome.tab, chrome: chrome)
-        case let .track(ref):
-            let owner = AccountStore.shared.user?.id
+        case .track, .moment:
+            let ref: String
+            let moment: TrackMoment?
+            switch link {
+            case let .track(id): ref = id; moment = nil
+            case let .moment(point): ref = point.ref; moment = point
+            default: return
+            }
+            let account = AccountStore.shared
+            let owner = account.user?.id
+            let stamp = account.sessionStamp
+            let local = OfflineMode.shared
+            let offlineRevision = local.revision
             let engine = PlaybackEngine.shared
             let intent = engine.intentGeneration
             opening = Task { @MainActor in
                 // Finish any rollback before inspecting the current queue. A superseded
                 // provisional track is not an already-playing recording for this click.
+                @MainActor func validSession() -> Bool {
+                    !Task.isCancelled && owner == account.user?.id && stamp == account.sessionStamp &&
+                        offlineRevision == local.revision && account.banned == nil && InstalledBuildAccess.shared.permitsUse
+                }
                 await previous?.value
-                guard !Task.isCancelled, owner == AccountStore.shared.user?.id, intent == engine.intentGeneration else { return }
-                let local = OfflineMode.shared
+                guard validSession(), intent == engine.intentGeneration else { return }
                 let known = local.isOn ? local.availableTracks.first(where: { $0.ref == ref }) :
                     (engine.tracks.first { $0.ref == ref && $0.available } ?? ReleaseNotifier.shared.track(ref))
                 let track: Track?
                 if let known { track = known }
                 else if !local.isOn { track = await MusicCore.shared.track(ref: ref) }
                 else { track = nil }
-                guard !Task.isCancelled, owner == AccountStore.shared.user?.id, intent == engine.intentGeneration else { return }
+                guard validSession(), intent == engine.intentGeneration else { return }
                 if let track, track.ref == ref, track.available, engine.sharedSessionProtected {
                     router.showMenu(track); return
                 }
                 let same = engine.current?.ref == ref
-                let prepared: PlaybackEngine.SharedItem?
+                var prepared: PlaybackEngine.SharedItem?
                 if !same, let track, track.ref == ref, track.available, !Task.isCancelled {
                     prepared = try? await engine.prepareShared(track)
                 } else { prepared = nil }
-                guard !Task.isCancelled, owner == AccountStore.shared.user?.id, intent == engine.intentGeneration else { return }
+                guard validSession(), intent == engine.intentGeneration else { return }
                 guard let track, track.ref == ref, track.available,
                       (same && engine.current?.ref == ref) || (prepared != nil && (!local.isOn || prepared?.local == true)) else {
                     router.say(t("Не получилось открыть трек: подключи сервис, откуда им поделились"))
                     return
                 }
                 if engine.sharedSessionProtected { router.showMenu(track); return }
-                if engine.current?.ref != ref {
+                if let moment {
+                    if same {
+                        guard engine.seekSharedMoment(moment) else {
+                            router.say(t("Версия или длительность трека отличается"))
+                            return
+                        }
+                    } else {
+                        prepared = await prepared?.positioned(for: moment, metadataMs: track.durationMs)
+                        guard validSession(), intent == engine.intentGeneration else { return }
+                        guard prepared != nil else {
+                            router.say(t("Версия или длительность трека отличается"))
+                            return
+                        }
+                    }
+                }
+                if !same {
                     guard let prepared, await engine.playShared(track, prepared: prepared, context: t("Поделились")) else {
-                        if !Task.isCancelled, owner == AccountStore.shared.user?.id, intent == engine.intentGeneration { router.say(t("Трек не найден")) }
+                        if validSession(), intent == engine.intentGeneration { router.say(t("Трек не найден")) }
                         return
                     }
                 } else if !engine.isPlaying && !engine.isLoading { engine.userResume() }
-                guard !Task.isCancelled, owner == AccountStore.shared.user?.id, engine.current?.ref == ref else { return }
+                guard validSession(), engine.current?.ref == ref else { return }
                 router.trackMenu = nil
                 router.playerOpen = true
             }
