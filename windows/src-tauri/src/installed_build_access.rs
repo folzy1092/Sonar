@@ -86,6 +86,19 @@ fn public_cached(path: &Path, tag: &str) -> bool {
     && std::fs::read_to_string(path).is_ok_and(|cached| cached == tag)
 }
 
+fn local_access(path: Option<&Path>, tag: &str, offline: bool) -> Option<Access> {
+  if path.is_some_and(|p| public_cached(p, tag)) { return Some(Access::state("public")); }
+  offline.then(|| Access::state("offline"))
+}
+
+fn remember_public(path: Option<&Path>, tag: &str, accepted: &Access) {
+  if accepted.kind != "public" { return; }
+  if let Some(path) = path {
+    if let Some(dir) = path.parent() { let _ = std::fs::create_dir_all(dir); }
+    let _ = std::fs::write(path, tag);
+  }
+}
+
 fn official_session(app: &AppHandle) -> Option<String> {
   // Read Tauri state synchronously: no borrow of the IPC request or DB guard crosses an await.
   let db = app.try_state::<Db>()?;
@@ -106,8 +119,7 @@ pub(crate) async fn installed_build_access(app: AppHandle) -> Access {
   let tag = format!("windows-v{version}");
   let path = app.path().app_data_dir().ok().map(|dir| dir.join("public-installed-build-v1").join(&tag));
   // Public promotion is durable on the server. Cache only the exact current public build, never a private lease.
-  if path.as_deref().is_some_and(|p| public_cached(p, &tag)) { return Access::state("public"); }
-  if crate::offline::guard().is_err() { return Access::state("offline"); }
+  if let Some(local) = local_access(path.as_deref(), &tag, crate::offline::guard().is_err()) { return local; }
 
   // Never send a token belonging to a configured custom account server to the official origin.
   let session = official_session(&app);
@@ -135,12 +147,7 @@ pub(crate) async fn installed_build_access(app: AppHandle) -> Access {
       let Ok(clock) = SystemTime::now().duration_since(UNIX_EPOCH) else { return Access::state("unavailable"); };
       let now = clock.as_millis() as u64;
       let accepted = interpret(d, build, &tag, session.is_some(), now);
-      if accepted.kind == "public" {
-        if let Some(path) = path {
-          if let Some(dir) = path.parent() { let _ = std::fs::create_dir_all(dir); }
-          let _ = std::fs::write(path, &tag);
-        }
-      }
+      remember_public(path.as_deref(), &tag, &accepted);
       return accepted;
     };
     if body.len() + chunk.len() > 4096 { break; }
@@ -157,6 +164,33 @@ mod tests {
     Decision { platform: "windows".into(), build: 42, tag: "windows-v1.2.0+42".into(),
       allowed: true, reason: "entitled".into(), channel: Some("beta".into()), valid_until_ms: Some(1700),
       offline_until_ms: None, fallback_channel: "release".into() }
+  }
+
+  #[test]
+  fn restart_offline_remembers_only_exact_public_build_and_rechecks_private_on_return() {
+    const CHILD: &str = "SONAR_TEST_ACCESS_RESTART";
+    let tag = "windows-v1.2.0+42";
+    if let Some(root) = std::env::var_os(CHILD) {
+      let dir = std::path::PathBuf::from(root);
+      let public = dir.join("release").join(tag);
+      let private = dir.join("beta").join(tag);
+      assert_eq!(local_access(Some(&public), tag, true).unwrap().kind, "public");
+      assert_eq!(local_access(Some(&public), "windows-v1.2.0+43", true).unwrap().kind, "offline");
+      assert!(!private.exists());
+      assert_eq!(local_access(Some(&private), tag, true).unwrap().kind, "offline");
+      assert!(local_access(Some(&private), tag, false).is_none());
+      assert_eq!(interpret(pending(), 42, tag, true, 1500).kind, "restricted");
+      std::process::exit(72);
+    }
+    let dir = crate::local::fixtures::temp_dir("access-restart");
+    let public = Decision { reason: "public".into(), channel: Some("release".into()), valid_until_ms: None, ..pending() };
+    remember_public(Some(&dir.join("release").join(tag)), tag, &interpret(public, 42, tag, false, 1500));
+    remember_public(Some(&dir.join("beta").join(tag)), tag, &interpret(pending(), 42, tag, true, 1500));
+    let name = std::thread::current().name().unwrap().to_owned();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+      .args(["--exact", &name]).env(CHILD, &dir).status().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(status.code(), Some(72));
   }
 
   #[test]
