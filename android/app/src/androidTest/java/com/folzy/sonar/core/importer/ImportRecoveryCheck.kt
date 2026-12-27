@@ -111,6 +111,7 @@ class ImportRecoveryCheck : Instrumentation() {
                         "grid" -> typeGrid()
                         "density" -> densityCheck()
                         "queue-recovery" -> checkQueueRecovery(directory)
+                        "waveform" -> checkWaveform(context, directory)
                         "clip" -> {
                             startActivitySync(Intent(targetContext, SonarActivity::class.java)
                                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

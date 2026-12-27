@@ -39,6 +39,7 @@ import com.folzy.sonar.features.player.EqualizerLogic
 import com.folzy.sonar.features.player.EqualizerSheet
 import com.folzy.sonar.features.player.EqualizerUserPresets
 import com.folzy.sonar.features.player.SleepButtonSetting
+import com.folzy.sonar.features.player.WaveformSetting
 import com.folzy.sonar.features.player.PlayerMaterial
 import com.folzy.sonar.features.player.PlayerSurfacePreferences
 import com.folzy.sonar.features.player.PlayerSurfaceSpec
@@ -169,6 +170,14 @@ fun SettingsScreen(
                     subtitle = t("В меню трека и в листе «Звук»: остановить музыку через время или в конце трека"),
                     checked = SleepButtonSetting.rememberIsOn(),
                     onChange = { SleepButtonSetting.set(context, it) },
+                )
+                RowDivider()
+                ToggleRow(
+                    icon = R.drawable.ic_wave_line,
+                    title = t("Волна на полосе перемотки"),
+                    subtitle = t("Показывать пики звука для локальных файлов. Без анализа останется обычная полоса."),
+                    checked = WaveformSetting.rememberIsOn(),
+                    onChange = { WaveformSetting.set(context, it) },
                 )
                 RowDivider()
                 RestoreModeRow()

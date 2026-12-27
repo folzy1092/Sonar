@@ -220,6 +220,7 @@ private fun LocalFullPlayerScreen(
                                 track.ref, state.durationMs, epoch = state.timelineEpoch, queuePosition = state.pos, context = state.context,
                             ),
                             enabled = !state.isLoading && room?.canSeek != false,
+                            waveform = rememberPlayerWaveform(state),
                             timelineCenter = if (room?.pauseNote != null) ({
                                 Text(room.pauseNote.orEmpty(), color = Theme.textSecondary, style = TypeScale.small.style())
                             }) else if (upNext == null) null else ({

@@ -1,5 +1,6 @@
 package com.folzy.sonar.playback
 
+import com.folzy.sonar.playback.waveform.WaveformSource
 import com.folzy.sonar.Action
 import com.folzy.sonar.Actions
 
@@ -1819,6 +1820,19 @@ class PlaybackService : MediaLibraryService() {
         val ceiling = if (service == ServiceID.Ym) core.streamMaxKbps.coerceAtMost(if (safe) 320 else Int.MAX_VALUE) else null
         val high = if (service == ServiceID.Yt) core.streamYouTubeHigh else null
         return item.buildUpon().setTag(AudioSignal(local, service, ceiling, high, source is StreamSource.Hls)).build()
+    }
+
+    /** Только на главном потоке, до и после фонового чтения. Путь не попадает в снимок плеера. */
+    internal fun waveformFile(source: WaveformSource): java.io.File? {
+        if (source.owner != PlaybackCommands.accountGeneration || source.owner != playbackOwner ||
+            playbackAccount != accountKey() || !timelineEpoch.accepts(source.epoch) || loading ||
+            currentTrack?.ref != source.ref || playbackDurationMs(currentTrack) != source.durationMs ||
+            exo.playbackState != Player.STATE_READY || exo.playerError != null ||
+            PlaybackCommands.forwarder?.isActive == true || finishing != null) return null
+        val item = exo.currentMediaItem?.takeIf { it.mediaId == source.ref } ?: return null
+        val uri = item.localConfiguration?.uri ?: return null
+        if (uri.scheme != "file" || !uri.authority.isNullOrEmpty()) return null
+        return java.io.File(uri.path ?: return null).takeIf { it.isAbsolute }
     }
 
     private fun actualSignal(track: Track?): AudioSignal? {
