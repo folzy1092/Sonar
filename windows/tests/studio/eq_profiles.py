@@ -1,0 +1,111 @@
+"""Y04. Настоящие окно EQ и фильтры Web Audio, синтетические выходы и короткий тон вне устройства."""
+import os
+import sys
+from pathlib import Path
+from urllib.parse import urlsplit
+from playwright.sync_api import expect, sync_playwright
+
+base = os.environ.get('SONAR_FIXTURE', 'http://127.0.0.1:5274')
+assert urlsplit(base).hostname == '127.0.0.1'
+out = Path(sys.argv[1])
+out.mkdir(exist_ok=True, parents=True)
+
+with sync_playwright() as pw:
+    browser = pw.chromium.launch(executable_path=os.environ.get('SONAR_CHROMIUM'), args=['--mute-audio'])
+    page = browser.new_page(viewport={'width':1280, 'height':720}, reduced_motion='reduce')
+    page.set_default_timeout(14000)
+    errors, external = [], []
+    page.on('pageerror', lambda err: errors.append(str(err)))
+
+    def route(r):
+        if r.request.url.startswith((base+'/', 'data:', 'blob:')):
+            return r.continue_()
+        external.append(urlsplit(r.request.url).hostname)
+        return r.abort()
+
+    page.route('**/*', route)
+    page.add_init_script("""
+      window.routeId=''
+      Object.defineProperty(AudioContext.prototype,'sinkId',{ get:()=>routeId })
+      AudioContext.prototype.setSinkId=async function(id) {
+        if(id==='missing')throw Error('fixture')
+        routeId=id
+        this.dispatchEvent(new Event('sinkchange'))
+      }
+      navigator.mediaDevices.enumerateDevices=async()=>['default','test_phones','test_speaker'].map(id=>({
+        kind:'audiooutput', deviceId:id, groupId:id
+      }))
+      navigator.mediaDevices.getUserMedia=async()=>{throw Error('unexpected')}
+    """)
+    page.goto(base+'/tests/studio/lists.html', wait_until='commit')
+    page.wait_for_function('window.listFixture && window.fixture?.settings.loaded',timeout=60000)
+    run = page.evaluate
+    run("""async () => {
+        studio.setup()
+        const {account}=await import('/src/lib/account.svelte.ts')
+        account.checked=true
+        const p=fixture.player
+        p.entryIds=p.tracks.map((_,i)=>100+i)
+        await new Promise(requestAnimationFrame)
+        window.eq=listFixture.eq
+        window.signal=async()=>{
+            const ctx=new OfflineAudioContext(1,24000,48000)
+            const osc=ctx.createOscillator()
+            osc.frequency.value=64
+            const dry=ctx.createGain()
+            dry.gain.value=.02
+            osc.connect(dry)
+            eq.connect(ctx,dry,ctx.destination)
+            osc.start()
+            const data=(await ctx.startRendering()).getChannelData(0)
+            return Math.sqrt(data.slice(12000).reduce((sum,v)=>sum+v*v,0)/12000)
+        }
+        window.snapshot=()=>[p.volume,p.media?.muted,p.positionMs,p.playing,fixture.music.slice()]
+        window.before=snapshot()
+        window.writes=[]
+        fixture.api.setSetting=async (...args)=>writes.push(args)
+        window.output=p.output
+        window.linked=()=>JSON.stringify(Object.entries(localStorage).filter(([k])=>k.startsWith('sonar:eq:devices:')))
+    }""")
+    external.clear()
+    panel = page.locator('[data-local-menu=eq]')
+    button = lambda name: panel.get_by_role('button', name=name, exact=True)
+    page.get_by_role('button', name='Эквалайзер',exact=True).first.click()
+    button('Профили звука').click()
+    expect(button('Сохранить текущую кривую')).to_be_visible()
+    neutral = run('signal()')
+    button('Профили звука').click()
+    button('Акценты').click()
+    button('Басы').click()
+    button('Профили звука').click()
+    assert run("output.choose('test_phones')")
+    button('Сохранить текущую кривую').click()
+    assert run("eq.devices.active==='phones' && !linked().includes('test_phones')")
+    bass = run('signal()')
+    assert bass > 1.3 * neutral, (neutral, bass)
+    button('Привязать к этому выходу').click()
+    assert run("eq.devices.bound==='phones' && linked().includes('test_phones')")
+    page.screenshot(path=out/'phones.png', animations='disabled')
+    assert not run("output.choose('missing')")
+    assert run("eq.devices.active==='phones'")
+    assert run("output.choose('test_speaker')")
+    assert run('!eq.devices.active && !eq.devices.bound')
+    assert abs(run('signal()') / neutral - 1) < .002
+    button('Колонка').click()
+    button('Сохранить текущую кривую').click()
+    button('Машина').click()
+    button('Сохранить текущую кривую').click()
+    assert run("eq.devices.active==='car' && !linked().includes('test_speaker')")
+    page.keyboard.press('Escape')
+    expect(panel).to_have_count(0)
+    assert run("output.choose('test_phones')")
+    assert run("eq.devices.active==='phones'")
+    assert abs(run('signal()') / bass - 1) < .002
+    page.get_by_role('button', name='Эквалайзер',exact=True).first.click()
+    button('Профили звука').click()
+    button('Отвязать от этого выхода').click()
+    assert run("!linked().includes('test_phones')")
+    assert run("JSON.stringify(before)===JSON.stringify(snapshot()) && writes.length===0")
+    assert not external and not errors, (external, errors)
+    print('Y04 · Web Audio RMS', neutral, bass, '· profiles, consent, reconnect, no volume, mute, playback or network changes')
+    browser.close()

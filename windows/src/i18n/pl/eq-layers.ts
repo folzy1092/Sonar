@@ -1,0 +1,16 @@
+export default {
+  "Профили звука": "Profile dźwięku",
+  "Колонка": "Głośnik",
+  "Машина": "Samochód",
+  "Сохранить текущую кривую": "Zapisz bieżącą krzywą",
+  "Заменить профиль?": "Zastąpić profil?",
+  "Профиль пока недоступен": "Profil jest jeszcze niedostępny",
+  "Не удалось сохранить профиль на этом ПК": "Nie udało się zapisać profilu na tym komputerze",
+  "Привязать к этому выходу": "Powiąż z tym wyjściem",
+  "Отвязать от этого выхода": "Odłącz od tego wyjścia",
+  "При выборе этого выхода профиль включится автоматически. Привязка хранится на этом ПК.": "Profil włączy się po wybraniu tego wyjścia. Powiązanie jest zapisane na tym komputerze.",
+  "Для привязки выбери конкретный выход в настройках звука.": "Aby powiązać profil, wybierz konkretne wyjście w ustawieniach dźwięku.",
+  "Удалить все привязки?": "Usunąć wszystkie powiązania?",
+  "Отвязать все выходы ({n})": "Odłącz wszystkie wyjścia ({n})",
+  "Сохранить в профиль «{name}»": "Zapisz w profilu „{name}”",
+}

@@ -2,6 +2,7 @@
 // (свои — «+»). Правки звучат сразу, но пишутся только кнопкой «Сохранить» — одна кривая на все
 // треки; закрыл без сохранения — вернулась сохранённая (решение владельца 2026-11-16). Звук идёт через
 // цепочку BiquadFilter в Web Audio: источник → полосы → анализатор волны → выход.
+import { EqDevices } from './eq-devices.svelte'
 import { EqMonitor, attenuation, measureResponse } from './eq-monitor'
 import { untrack } from 'svelte'
 import { api } from '../lib/api'
@@ -84,15 +85,22 @@ class Equalizer {
   userPresets = $state<EqPreset[]>([])
   /** Сохранённая кривая — одна на все треки (решение владельца 2026-11-16). */
   saved = $state<number[]>(flat())
+  /** У трека свой звук («Для этого трека» в меню скорости): кривая — его, «Сохранить» пишет в трек. */
+  trackMode = $state(false)
+  readonly devices = new EqDevices(() => this.restore())
+  readonly effective = $derived(this.trackMode ? this.saved : this.devices.gains ?? this.saved)
+  revision = $state(0)
+  private restore() {
+    this.revision++
+    this.set(this.effective)
+  }
   /** Кривая «на примерке»: правки звучат сразу, но пока не нажата «Сохранить» — не пишутся. */
-  dirty = $derived(this.gains.some((g, i) => Math.abs(g - this.saved[i]) >= 0.05))
+  dirty = $derived(this.gains.some((g, i) => Math.abs(g - this.effective[i]) >= 0.05))
 
   presets = $derived([...this.userPresets, ...builtinPresets])
   /** Имя пресета, с которым совпадает текущая кривая. */
   activePreset = $derived(this.presets.find((p) => p.gains.every((g, i) => Math.abs(g - this.gains[i]) < 0.05))?.name ?? null)
 
-  /** У трека свой звук («Для этого трека» в меню скорости): кривая — его, «Сохранить» пишет в трек. */
-  trackMode = $state(false)
   /** Общая кривая, пока звучит кривая трека. */
   private globalSaved: number[] = flat()
   /** «Сохранить» в режиме трека — запись звука трека (ставит `tempo.svelte.ts`). */
@@ -122,7 +130,7 @@ class Equalizer {
   private applyGlobalCurve(value: unknown) {
     const general = valid(value) ? value.map(clampDb) : flat()
     if (this.trackMode) this.globalSaved = general
-    else { this.saved = general; this.set(general) }
+    else { this.saved = general; this.restore() }
   }
 
   private profileSettings() {
@@ -208,10 +216,12 @@ class Equalizer {
   /** «Сохранить» — кривая становится общей для всех треков, а у трека со своим звуком — его. */
   save() {
     const g = $state.snapshot(this.gains)
-    if (!this.trackMode && settings.editProfileOverride('audio.eq', g)) return
+    if (!this.trackMode && this.devices.active) return this.devices.save(this.devices.active, g)
+    if (!this.trackMode && settings.editProfileOverride('audio.eq', g)) return true
     this.saved = g
     if (this.trackMode) this.onTrackSave?.()
     else void api.setSetting('audio.eq', g).catch(() => {})
+    return true
   }
 
   /** Кривая трека (null — общая): звучит и сохраняется для трека. */
@@ -219,7 +229,7 @@ class Equalizer {
     if (!this.trackMode) this.globalSaved = $state.snapshot(this.saved)
     this.trackMode = true
     this.saved = valid(gains) ? gains.map(clampDb) : this.globalSaved.slice()
-    this.set(this.saved)
+    this.restore()
   }
 
   /** Трек без своего звука — снова общая кривая. */
@@ -227,12 +237,12 @@ class Equalizer {
     if (!this.trackMode) return
     this.trackMode = false
     this.saved = this.globalSaved.slice()
-    this.set(this.saved)
+    this.restore()
   }
 
   /** Закрыли эквалайзер без сохранения — звучит снова сохранённая кривая. */
   discard() {
-    if (this.dirty) this.set(this.saved)
+    if (this.dirty) this.set(this.effective)
   }
 
   addPreset(name: string) {

@@ -1,0 +1,16 @@
+export default {
+  "Профили звука": "Sound profiles",
+  "Колонка": "Speaker",
+  "Машина": "Car",
+  "Сохранить текущую кривую": "Save current curve",
+  "Заменить профиль?": "Replace profile?",
+  "Профиль пока недоступен": "Profile not available yet",
+  "Не удалось сохранить профиль на этом ПК": "Couldn’t save this profile on this PC",
+  "Привязать к этому выходу": "Link to this output",
+  "Отвязать от этого выхода": "Unlink from this output",
+  "При выборе этого выхода профиль включится автоматически. Привязка хранится на этом ПК.": "This profile will turn on when you select this output. The link stays on this PC.",
+  "Для привязки выбери конкретный выход в настройках звука.": "Select a specific output in Sound settings to link a profile.",
+  "Удалить все привязки?": "Remove all links?",
+  "Отвязать все выходы ({n})": "Unlink all outputs ({n})",
+  "Сохранить в профиль «{name}»": "Save to “{name}”",
+}

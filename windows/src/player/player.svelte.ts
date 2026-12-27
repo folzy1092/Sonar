@@ -755,6 +755,13 @@ class Player {
     window.addEventListener('pagehide', this.onPageHide)
     this.initialQueue = this.restore().finally(() => { this.initialQueue = null })
     void eq.load()
+    $effect.root(() => {
+      $effect(() => {
+        const owner = this.accountKey(), server = account.server, epoch = account.sessionGeneration
+        const sink = this.output.supported && this.output.issue !== 'lost' ? this.output.current : null
+        untrack(() => eq.devices.sync(server, owner, epoch, sink))
+      })
+    })
     // нормализация громкости — включается и выключается сразу, без перезапуска трека
     $effect.root(() => {
       $effect(() => {

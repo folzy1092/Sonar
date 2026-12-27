@@ -1,0 +1,16 @@
+export default {
+  "Профили звука": "Perfiles de sonido",
+  "Колонка": "Altavoz",
+  "Машина": "Coche",
+  "Сохранить текущую кривую": "Guardar curva actual",
+  "Заменить профиль?": "¿Reemplazar el perfil?",
+  "Профиль пока недоступен": "Perfil aún no disponible",
+  "Не удалось сохранить профиль на этом ПК": "No se pudo guardar el perfil en este PC",
+  "Привязать к этому выходу": "Vincular a esta salida",
+  "Отвязать от этого выхода": "Desvincular de esta salida",
+  "При выборе этого выхода профиль включится автоматически. Привязка хранится на этом ПК.": "El perfil se activará al elegir esta salida. El vínculo se guarda en este PC.",
+  "Для привязки выбери конкретный выход в настройках звука.": "Para vincular un perfil, elige una salida específica en los ajustes de sonido.",
+  "Удалить все привязки?": "¿Eliminar todos los vínculos?",
+  "Отвязать все выходы ({n})": "Desvincular todas las salidas ({n})",
+  "Сохранить в профиль «{name}»": "Guardar en «{name}»",
+}

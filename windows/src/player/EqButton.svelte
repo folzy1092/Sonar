@@ -17,7 +17,40 @@
   import { communityEqLibrary } from '../lib/community-eq.svelte'
   import { settingsPanel } from '../pages/settings-section.svelte'
   import { toast } from '../lib/toast.svelte'
+  import { DEVICE_PROFILES, type DeviceProfile } from './eq-devices.svelte'
   import { EQ_FREQS, EQ_GROUPS, EQ_MAX_DB, PRESET_GROUPS, eq, freqLabel, type EqGroup } from './eq.svelte'
+
+  const devices = eq.devices
+  let profiles = $state(false)
+  let profile = $state<DeviceProfile>('phones')
+  let replacing = $state(false)
+  let forget = $state(false)
+  const deviceName = (id: DeviceProfile) => id === 'phones' ? t('Наушники') : id === 'speaker' ? t('Колонка') : t('Машина')
+  const writeError = () => toast.show(t('Не удалось сохранить профиль на этом ПК'))
+  function toggleProfiles() {
+    unpeek()
+    profiles = !profiles
+    profile = devices.active ?? devices.bound ?? 'phones'
+    replacing = forget = false
+  }
+  function storeDevice() {
+    if (devices.has(profile) && !replacing) { replacing = true; return }
+    if (!devices.save(profile, eq.gains)) writeError()
+    replacing = false
+  }
+  function bindDevice() {
+    if (!devices.link(devices.bound === profile ? null : profile)) writeError()
+  }
+  function clearLinks() {
+    if (!forget) { forget = true; return }
+    if (!devices.unlinkAll()) writeError()
+    forget = false
+  }
+  $effect(() => {
+    void eq.revision
+    void player.output.revision
+    replacing = forget = false
+  })
 
   let measured = $state(false)
   let side = $state<'dry' | 'wet' | null>(null)
@@ -91,7 +124,7 @@
   function close() {
     unpeek()
     open = false
-    naming = false
+    naming = profiles = false
     eq.discard()
   }
 
@@ -125,7 +158,7 @@
   }
 
   function save() {
-    eq.save()
+    if (!eq.save()) return writeError()
     justSaved = true
     clearTimeout(savedTimer)
     savedTimer = setTimeout(() => (justSaved = false), 1600)
@@ -179,12 +212,51 @@
 
   {#if open && !catalogAway}
     <div class="pop" class:down={bounds.down} style:max-height="{bounds.room}px" style:width="{bounds.width}px" style:right="{bounds.inset}px" style:--menu-gap="{bounds.gap}px" data-local-menu="eq" role="dialog" aria-label={t('Эквалайзер')} tabindex="0" in:pop={{ y: bounds.down ? -8 : 8 }} out:pop={{ y: bounds.down ? -8 : 8 }}>
+      <div class="top">
       <button class="head" role="switch" aria-checked={eq.enabled} onclick={() => eq.setEnabled(!eq.enabled)}>
-        <span class="ht"><b>{t('Эквалайзер')}</b><small>{t('Настройка звука по частотам')}</small></span>
+        <span class="ht"><b>{t('Эквалайзер')}</b><small>{eq.trackMode ? t('Для этого трека') : devices.active ? deviceName(devices.active) : t('Общий')}</small></span>
         <i class="switch" class:on={eq.enabled} aria-hidden="true"></i>
       </button>
 
+        <button class="chip shortcut" aria-expanded={profiles} class:on={profiles} onclick={toggleProfiles}>{t('Профили звука')}</button>
+      </div>
+
       <div class="body" class:off={!eq.enabled}>
+        {#if profiles}
+          <div class="grid">
+            {#each DEVICE_PROFILES as id}
+              <button class="chip" class:on={profile === id} aria-pressed={profile === id}
+                onclick={() => { profile = id; replacing = forget = false }}>{deviceName(id)}</button>
+            {/each}
+          </div>
+          <div class="response profiles">
+            {#if !devices.ready}
+              <small>{t('Профиль пока недоступен')}</small>
+            {:else}
+              <div class="actions">
+                {#if devices.has(profile)}
+                  <button class="chip" onclick={() => devices.select(devices.active === profile ? null : profile)}>
+                    {devices.active === profile ? t('Выключить') : t('Включить')}
+                  </button>
+                {/if}
+                <button class="chip" onclick={storeDevice}>{replacing ? t('Заменить профиль?') : t('Сохранить текущую кривую')}</button>
+              </div>
+              {#if devices.has(profile)}
+                {#if devices.canLink}
+                  <button class="chip" disabled={player.output.pending} onclick={bindDevice}>
+                    {devices.bound === profile ? t('Отвязать от этого выхода') : t('Привязать к этому выходу')}
+                  </button>
+                  <small>{t('При выборе этого выхода профиль включится автоматически. Привязка хранится на этом ПК.')}</small>
+                {:else}
+                  <small>{t('Для привязки выбери конкретный выход в настройках звука.')}</small>
+                {/if}
+              {/if}
+              {#if devices.linkedCount}
+                <button class="chip" onclick={clearLinks}>{forget ? t('Удалить все привязки?') : t('Отвязать все выходы ({n})', { n: devices.linkedCount })}</button>
+              {/if}
+            {/if}
+          </div>
+        {:else}
         <div class="tabs" use:indicator={{ key: group, kind: 'pill' }}>
           {#each EQ_GROUPS as g (g.id)}
             <button class:on={group === g.id} aria-pressed={group === g.id} onclick={() => (group = g.id)}>{t(g.label)}</button>
@@ -246,6 +318,7 @@
             {/if}
           </div>
         {/key}
+        {/if}
 
         <div class="bands">
           {#each EQ_FREQS as f, i (f)}
@@ -315,7 +388,7 @@
 
         <button class="save" class:on={justSaved && !eq.dirty} disabled={!eq.dirty && !justSaved} onclick={save}>
           {#key justSaved && !eq.dirty}
-            <span class="lbl">{#if justSaved && !eq.dirty}<Icon name="check" size={15} /> {t('Сохранено')}{:else}{eq.trackMode ? t('Сохранить для этого трека') : t('Сохранить для всех треков')}{/if}</span>
+            <span class="lbl">{#if justSaved && !eq.dirty}<Icon name="check" size={15} /> {t('Сохранено')}{:else}{eq.trackMode ? t('Сохранить для этого трека') : devices.active ? t('Сохранить в профиль «{name}»', {name: deviceName(devices.active)}) : t('Сохранить для всех треков')}{/if}</span>
           {/key}
         </button>
       </div>
@@ -332,6 +405,12 @@
   .response .compare button { white-space:normal; height:auto; min-height:32px; padding:4px }
   .response .compare button.on { background:var(--text); color:var(--on-text); border-radius:9px }
   .response button:disabled { opacity:.6 }
+  .top, .actions { display:flex; gap:var(--sp-2); align-items:center; }
+  .top .head { flex:1; min-width:0; }
+  .top .ht, button.chip { overflow-wrap:anywhere; }
+  button.chip { padding:4px 6px; }
+  .actions button { flex:1; }
+  .shortcut { max-width:42%; }
   .eq {
     position: relative;
   }
