@@ -112,6 +112,10 @@ fun LibraryScreen(
     var importing by rememberSaveable { mutableStateOf(false) }
     var smartDraft by rememberSaveable(stateSaver = SmartDraft.saver) { mutableStateOf<SmartDraft?>(null) }
 
+    var folders by remember { mutableStateOf<Long?>(null) }
+    folders?.let { owner ->
+        LibraryFolderSheet(own, owner, onOpenPlaylist) { folders = null }
+    }
     val likedTitle = t("Любимые")
     val filter = LibraryFilter(LibraryLogic.shelfFor(shelf, offline), sort, source, if (searching) query else "", offline)
     val downloadedTitle = t("Скачанное")
@@ -145,6 +149,7 @@ fun LibraryScreen(
                             if (!searching) query = ""
                         },
                         onCreate = { creating = true },
+                        onFolders = { folders = SonarApp.account.ownerGeneration.value },
                         onCreateSmart = { smartDraft = SmartDraft.blank },
                         onImportFromServices = if (importSheet != null && !offline) ({ importing = true }) else null,
                         onImportByLink = if (onImportByLink != null && !offline) onImportByLink else null,

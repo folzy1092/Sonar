@@ -68,6 +68,7 @@ fun LibraryTopBar(
     /** Пункты переноса в меню «+»: `null` — пункта нет (в офлайне оба `null`). */
     onImportFromServices: (() -> Unit)? = null,
     onImportByLink: (() -> Unit)? = null,
+    onFolders: (() -> Unit)? = null,
 ) {
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.background(Theme.raised.copy(alpha = SURFACE_ALPHA), CircleShape)) {
@@ -81,7 +82,7 @@ fun LibraryTopBar(
             onClick = onToggleSearch,
             size = BarButton,
         )
-        PlusMenu(onCreate, onCreateSmart, onImportFromServices, onImportByLink, Modifier.padding(start = Sp.s3))
+        PlusMenu(onCreate, onCreateSmart, onImportFromServices, onImportByLink, onFolders, Modifier.padding(start = Sp.s3))
     }
 }
 
@@ -92,11 +93,13 @@ private fun PlusMenu(
     onCreateSmart: () -> Unit,
     onImportFromServices: (() -> Unit)?,
     onImportByLink: (() -> Unit)?,
+    onFolders: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     var open by remember { mutableStateOf(false) }
     val items = buildList {
         add(MenuItem(t("Новый плейлист"), onCreate))
+        onFolders?.let { add(MenuItem(t("Папки"), it)) }
         add(MenuItem(t("Умный плейлист — по правилам"), onCreateSmart))
         onImportFromServices?.let { add(MenuItem(t("Импорт из сервисов"), it)) }
         onImportByLink?.let { add(MenuItem(t("Перенести по ссылке"), it)) }

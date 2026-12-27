@@ -122,6 +122,8 @@ import com.folzy.sonar.playback.wave.WaveOptionsStore
 import com.folzy.sonar.core.sync.ProfileLookSyncAdapter
 import com.folzy.sonar.core.account.ProfileLookStore
 import com.folzy.sonar.core.sync.SyncAdapter
+import com.folzy.sonar.core.sync.FolderStore
+import com.folzy.sonar.core.sync.FolderSync
 import com.folzy.sonar.core.sync.SyncEngine
 import com.folzy.sonar.core.sync.SyncService
 import com.folzy.sonar.core.sync.SyncTransport
@@ -215,6 +217,25 @@ class SonarApp : Application() {
 
     /** Настройки `privacy.*` (Аккаунт → Приватность): в `SharedPreferences` "settings", с сервером едут синком (`PrivacySyncAdapter`). */
     val privacy: PrivacyStore by lazy { PrivacyStore(PrefsPrivacyPersistence(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE))) }
+    @Volatile private var folderChange: (() -> Unit)? = null
+    private val folderStores = mutableMapOf<String, FolderStore>()
+
+    /** Папки относятся к медиатеке. Сброс внешнего вида и локальных настроек их не удаляет. */
+    internal fun foldersFor(server: String?, user: String?): FolderStore {
+        val owner = com.folzy.sonar.playback.eqLocalId(server.orEmpty() + "\u0000" + (user?.let { "u:$it" } ?: "guest"))
+        return synchronized(folderStores) {
+            folderStores.getOrPut(owner) {
+                val prefs = getSharedPreferences("library-folders-v1.$owner", Context.MODE_PRIVATE)
+                val rows = prefs.all.mapNotNull { (key, value) -> (value as? String)?.let { key to it } }.toMap()
+                FolderStore(rows, { changes ->
+                    val edit = prefs.edit()
+                    for ((key, value) in changes) edit.putString(key, value)
+                    edit.commit()
+                }, { folderChange?.invoke() })
+            }
+        }
+    }
+
     private val waveOptions: WaveOptionsStore by lazy { WaveOptionsStore(getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)) }
 
     /** Оформление профиля с ПК (`profile.background`, `profile.color`): только читаем, едет синком (`ProfileLookSyncAdapter`). */
@@ -793,12 +814,14 @@ class SonarApp : Application() {
                 playlists.onChange = onChange
                 privacy.onChange = onChange
                 waveOptions.onChange = onChange
+                folderChange = onChange
             },
             detach = {
                 library.onChange = null
                 playlists.onChange = null
                 privacy.onChange = null
                 waveOptions.onChange = null
+                folderChange = null
             },
             log = appJournal,
         )
@@ -830,7 +853,8 @@ class SonarApp : Application() {
             DislikesSyncAdapter(library, artist, now),
             TrackPrefsSyncAdapter(library),
             PlaylistSyncAdapter(playlists, now),
-            WaveOptionsSyncAdapter(waveOptions, PrivacySyncAdapter(privacy)),
+            FolderSync(foldersFor(apiClient.currentBase(), accountStore.user?.id),
+                WaveOptionsSyncAdapter(waveOptions, PrivacySyncAdapter(privacy))),
             ProfileLookSyncAdapter(profileLook),
         )
         return SyncEngine(
